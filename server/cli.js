@@ -28,18 +28,18 @@ function findUserByEmail(users, email) {
 
 async function createUser(email, name, password) {
   if (!email || !name || !password) {
-    console.error('사용법: node cli.js create-user <이메일> <이름> <비밀번호>');
-    process.exit(1);
+    console.error('사용법: create-user <이메일> <이름> <비밀번호>');
+    return;
   }
   if (password.length < 4) {
     console.error('오류: 비밀번호는 4자 이상이어야 합니다.');
-    process.exit(1);
+    return;
   }
 
   const users = readJSON(USERS_FILE);
   if (findUserByEmail(users, email)) {
     console.error(`오류: 이미 존재하는 이메일입니다 (${email})`);
-    process.exit(1);
+    return;
   }
 
   const id = `u_${nanoid(12)}`;
@@ -104,19 +104,19 @@ function listUsers() {
 
 async function resetPassword(email, password) {
   if (!email || !password) {
-    console.error('사용법: node cli.js reset-password <이메일> <새비밀번호>');
-    process.exit(1);
+    console.error('사용법: reset-password <이메일> <새비밀번호>');
+    return;
   }
   if (password.length < 4) {
     console.error('오류: 비밀번호는 4자 이상이어야 합니다.');
-    process.exit(1);
+    return;
   }
 
   const users = readJSON(USERS_FILE);
   const user = findUserByEmail(users, email);
   if (!user) {
     console.error(`오류: 사용자를 찾을 수 없습니다 (${email})`);
-    process.exit(1);
+    return;
   }
 
   user.passwordHash = await bcrypt.hash(password, 10);
@@ -130,15 +130,15 @@ async function resetPassword(email, password) {
 
 function deleteUser(email) {
   if (!email) {
-    console.error('사용법: node cli.js delete-user <이메일>');
-    process.exit(1);
+    console.error('사용법: delete-user <이메일>');
+    return;
   }
 
   const users = readJSON(USERS_FILE);
   const user = findUserByEmail(users, email);
   if (!user) {
     console.error(`오류: 사용자를 찾을 수 없습니다 (${email})`);
-    process.exit(1);
+    return;
   }
 
   delete users[user.id];
@@ -147,29 +147,40 @@ function deleteUser(email) {
   console.log(`✓ 사용자 삭제 완료 (${user.name} / ${user.email})`);
 }
 
-// ── Main ──
-
-const [,, command, ...args] = process.argv;
-
-switch (command) {
-  case 'create-user':
-    createUser(args[0], args[1], args[2]);
-    break;
-  case 'list-users':
-    listUsers();
-    break;
-  case 'reset-password':
-    resetPassword(args[0], args[1]);
-    break;
-  case 'delete-user':
-    deleteUser(args[0]);
-    break;
-  default:
-    console.log('Quilt CLI\n');
-    console.log('사용법:');
-    console.log('  node cli.js create-user <이메일> <이름> <비밀번호>   계정 생성');
-    console.log('  node cli.js list-users                              사용자 목록');
-    console.log('  node cli.js reset-password <이메일> <새비밀번호>    비밀번호 재설정');
-    console.log('  node cli.js delete-user <이메일>                    사용자 삭제');
-    break;
+function showHelp() {
+  console.log('');
+  console.log('사용 가능한 명령어:');
+  console.log('  create-user <이메일> <이름> <비밀번호>   계정 생성');
+  console.log('  list-users                              사용자 목록');
+  console.log('  reset-password <이메일> <새비밀번호>    비밀번호 재설정');
+  console.log('  delete-user <이메일>                    사용자 삭제');
+  console.log('  help                                    도움말');
+  console.log('');
 }
+
+async function runCommand(line) {
+  const args = line.trim().split(/\s+/);
+  const cmd = args[0];
+  switch (cmd) {
+    case 'create-user': await createUser(args[1], args[2], args[3]); break;
+    case 'list-users': listUsers(); break;
+    case 'reset-password': await resetPassword(args[1], args[2]); break;
+    case 'delete-user': deleteUser(args[1]); break;
+    case 'help': showHelp(); break;
+    case '': case undefined: break;
+    default: console.log(`알 수 없는 명령어: ${cmd} (help로 도움말 확인)`);
+  }
+}
+
+// ── Standalone CLI ──
+if (require.main === module) {
+  const [,, command, ...args] = process.argv;
+  if (!command) {
+    console.log('Quilt CLI\n');
+    showHelp();
+  } else {
+    runCommand(process.argv.slice(2).join(' '));
+  }
+}
+
+module.exports = { createUser, listUsers, resetPassword, deleteUser, showHelp, runCommand };

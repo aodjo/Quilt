@@ -2,12 +2,14 @@ const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
+const readline = require('readline');
 const session = require('express-session');
 const FileStore = require('session-file-store')(session);
 
 const apiRouter = require('./routes/api');
 const { authRouter } = require('./routes/auth');
 const { requireAuth } = require('./middleware/auth');
+const { runCommand, showHelp } = require('./cli');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -62,5 +64,29 @@ app.use((err, req, res, _next) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`API server running at http://localhost:${PORT}`);
+  console.log('');
+  console.log(`  Quilt 서버 실행 중 (http://localhost:${PORT})`);
+  console.log(`  관리 명령어를 입력하세요. help로 도움말 확인.`);
+  console.log('');
+
+  // Interactive REPL for admin commands
+  if (process.stdin.isTTY || process.env.QUILT_INTERACTIVE === '1') {
+    const rl = readline.createInterface({
+      input: process.stdin,
+      output: process.stdout,
+      prompt: 'quilt> ',
+    });
+
+    rl.prompt();
+
+    rl.on('line', async (line) => {
+      await runCommand(line);
+      rl.prompt();
+    });
+
+    rl.on('close', () => {
+      console.log('\n서버를 종료합니다.');
+      process.exit(0);
+    });
+  }
 });
