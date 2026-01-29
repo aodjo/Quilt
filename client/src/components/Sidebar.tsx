@@ -325,7 +325,10 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
       <div className="sidebar-bottom">
         <Link to="/trash" className="sidebar-action-btn" style={{ textDecoration: 'none' }}>
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-            <path d="M3 4h10M6 4V3a1 1 0 011-1h2a1 1 0 011 1v1M5 4v9a1 1 0 001 1h4a1 1 0 001-1V4" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
+            <path d="M2.5 4.5h11" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
+            <path d="M6.5 2.5h3a1 1 0 011 1v1h-5v-1a1 1 0 011-1z" stroke="currentColor" strokeWidth="1.25"/>
+            <path d="M4 4.5l.5 8.5a1 1 0 001 1h5a1 1 0 001-1l.5-8.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
+            <path d="M6.5 7v4M9.5 7v4" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
           </svg>
           휴지통
         </Link>
