@@ -3,7 +3,7 @@ import * as api from '../lib/api';
 
 export function LoginPage() {
   // Login state
-  const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -19,7 +19,7 @@ export function LoginPage() {
     setError('');
     setLoading(true);
     try {
-      const result = await api.login(email, password);
+      const result = await api.login(username, password);
       if (result.mustChangePassword) {
         setLoginPassword(password);
         setNeedsChange(true);
@@ -105,11 +105,11 @@ export function LoginPage() {
 
         <form onSubmit={handleLogin} className="login-form">
           <input
-            type="email"
+            type="text"
             className="login-input"
-            placeholder="이메일"
-            value={email}
-            onChange={e => setEmail(e.target.value)}
+            placeholder="아이디"
+            value={username}
+            onChange={e => setUsername(e.target.value)}
             required
           />
           <input

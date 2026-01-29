@@ -17,7 +17,7 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 
 export interface User {
   id: string;
-  email: string;
+  username: string;
   name: string;
   createdAt: number;
   updatedAt: number;
@@ -51,13 +51,13 @@ export interface Team {
 }
 
 export interface TeamDetail extends Team {
-  memberDetails: { id: string; name: string; email: string }[];
+  memberDetails: { id: string; name: string; username: string }[];
 }
 
 export interface Invite {
   id: string;
   teamId: string;
-  email: string;
+  username: string;
   invitedBy: string;
   status: string;
   createdAt: number;
@@ -106,11 +106,11 @@ export interface DbData {
 
 // ── Auth ──
 
-export function login(email: string, password: string) {
+export function login(username: string, password: string) {
   return request<{ user: User; mustChangePassword: boolean }>(`${BASE}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ username, password }),
   });
 }
 
@@ -312,11 +312,11 @@ export function deleteTeam(teamId: string) {
   return request<{ success: boolean }>(`${BASE}/teams/${teamId}`, { method: 'DELETE' });
 }
 
-export function inviteToTeam(teamId: string, email: string) {
+export function inviteToTeam(teamId: string, username: string) {
   return request<Invite>(`${BASE}/teams/${teamId}/invite`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email }),
+    body: JSON.stringify({ username }),
   });
 }
 

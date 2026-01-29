@@ -96,9 +96,9 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
     }
   };
 
-  const handleInviteTeam = async (email: string, teamId: string) => {
+  const handleInviteTeam = async (username: string, teamId: string) => {
     try {
-      await api.inviteToTeam(teamId, email);
+      await api.inviteToTeam(teamId, username);
       alert('초대를 보냈습니다.');
     } catch (e: any) {
       alert(e.message || '초대 실패');
@@ -233,8 +233,8 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
       <InputModal
         open={modal?.type === 'inviteTeam'}
         title="멤버 초대"
-        placeholder="이메일 주소"
-        onConfirm={(email) => { if (modal?.type === 'inviteTeam') handleInviteTeam(email, modal.teamId); }}
+        placeholder="아이디"
+        onConfirm={(username) => { if (modal?.type === 'inviteTeam') handleInviteTeam(username, modal.teamId); }}
         onClose={closeModal}
       />
 

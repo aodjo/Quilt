@@ -15,10 +15,10 @@ function writeUsers(data) {
   fs.writeFileSync(USERS_FILE, JSON.stringify(data, null, 2), 'utf-8');
 }
 
-function findUserByEmail(email) {
+function findUserByUsername(username) {
   const users = readUsers();
-  const lower = email.toLowerCase();
-  return Object.values(users).find(u => u.email.toLowerCase() === lower) || null;
+  const lower = username.toLowerCase();
+  return Object.values(users).find(u => u.username.toLowerCase() === lower) || null;
 }
 
 function sanitizeUser(user) {
@@ -29,19 +29,19 @@ function sanitizeUser(user) {
 // POST /api/auth/login
 router.post('/login', async (req, res) => {
   try {
-    const { email, password } = req.body;
-    if (!email || !password) {
-      return res.status(400).json({ error: '이메일과 비밀번호를 입력하세요.' });
+    const { username, password } = req.body;
+    if (!username || !password) {
+      return res.status(400).json({ error: '아이디와 비밀번호를 입력하세요.' });
     }
 
-    const user = findUserByEmail(email);
+    const user = findUserByUsername(username);
     if (!user) {
-      return res.status(401).json({ error: '이메일 또는 비밀번호가 잘못되었습니다.' });
+      return res.status(401).json({ error: '아이디 또는 비밀번호가 잘못되었습니다.' });
     }
 
     const match = await bcrypt.compare(password, user.passwordHash);
     if (!match) {
-      return res.status(401).json({ error: '이메일 또는 비밀번호가 잘못되었습니다.' });
+      return res.status(401).json({ error: '아이디 또는 비밀번호가 잘못되었습니다.' });
     }
 
     const safe = sanitizeUser(user);
@@ -56,7 +56,6 @@ router.post('/login', async (req, res) => {
 // GET /api/auth/me
 router.get('/me', (req, res) => {
   if (!req.session?.user) return res.json({ user: null });
-  // Read fresh from disk to get current mustChangePassword state
   const users = readUsers();
   const user = users[req.session.user.id];
   if (!user) return res.json({ user: null });
@@ -94,7 +93,6 @@ router.post('/change-password', async (req, res) => {
     user.updatedAt = Date.now();
     writeUsers(users);
 
-    // Update session
     req.session.user = sanitizeUser(user);
     res.json({ success: true });
   } catch (e) {
@@ -110,4 +108,4 @@ router.post('/logout', (req, res) => {
   });
 });
 
-module.exports = { authRouter: router, readUsers, findUserByEmail };
+module.exports = { authRouter: router, readUsers, findUserByUsername };

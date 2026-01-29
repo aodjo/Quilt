@@ -243,7 +243,7 @@ router.get('/teams/:teamId', (req, res) => {
   const users = readUsers();
   const members = team.members.map(uid => {
     const u = users[uid];
-    return { id: uid, name: u?.name || '(알 수 없음)', email: u?.email || '' };
+    return { id: uid, name: u?.name || '(알 수 없음)', username: u?.username || '' };
   });
   res.json({ ...team, memberDetails: members });
 });
@@ -269,9 +269,9 @@ router.post('/teams/:teamId/invite', (req, res) => {
   if (!team) return res.status(404).json({ error: 'Not found' });
   if (!team.members.includes(req.userId)) return res.status(403).json({ error: 'Forbidden' });
 
-  const { email } = req.body;
-  if (!email) return res.status(400).json({ error: '이메일을 입력하세요.' });
-  const invite = teams.createInvite(req.params.teamId, email, req.userId);
+  const { username } = req.body;
+  if (!username) return res.status(400).json({ error: '아이디를 입력하세요.' });
+  const invite = teams.createInvite(req.params.teamId, username, req.userId);
   res.json(invite);
 });
 
@@ -287,7 +287,7 @@ router.post('/teams/:teamId/leave', (req, res) => {
 
 router.get('/invites', (req, res) => {
   const user = req.session.user;
-  res.json({ invites: teams.getUserInvites(user.email) });
+  res.json({ invites: teams.getUserInvites(user.username) });
 });
 
 router.post('/invites/:inviteId/accept', (req, res) => {

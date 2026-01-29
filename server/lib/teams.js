@@ -79,25 +79,25 @@ function removeMember(teamId, userId) {
 
 // ── Invites ──
 
-function createInvite(teamId, email, invitedBy) {
+function createInvite(teamId, username, invitedBy) {
   const invites = readInvites();
   // Check for existing pending invite
   const existing = Object.values(invites).find(
-    inv => inv.teamId === teamId && inv.email.toLowerCase() === email.toLowerCase() && inv.status === 'pending'
+    inv => inv.teamId === teamId && inv.username.toLowerCase() === username.toLowerCase() && inv.status === 'pending'
   );
   if (existing) return existing;
 
   const id = `inv_${nanoid(12)}`;
-  invites[id] = { id, teamId, email: email.toLowerCase(), invitedBy, status: 'pending', createdAt: Date.now() };
+  invites[id] = { id, teamId, username: username.toLowerCase(), invitedBy, status: 'pending', createdAt: Date.now() };
   writeInvites(invites);
   return invites[id];
 }
 
-function getUserInvites(userEmail) {
+function getUserInvites(username) {
   const invites = readInvites();
   const teams = readTeams();
   return Object.values(invites)
-    .filter(inv => inv.email.toLowerCase() === userEmail.toLowerCase() && inv.status === 'pending')
+    .filter(inv => inv.username.toLowerCase() === username.toLowerCase() && inv.status === 'pending')
     .map(inv => ({
       ...inv,
       teamName: teams[inv.teamId]?.name || '(삭제된 팀)',
