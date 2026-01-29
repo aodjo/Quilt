@@ -36,9 +36,14 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [userMenu, setUserMenu] = useState(false);
+  const [sectionOpen, setSectionOpen] = useState<Record<string, boolean>>({ personal: true });
   const userMenuRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const { pages, favorites, teams } = useAppContext();
+
+  const toggleSection = (key: string) => {
+    setSectionOpen(prev => ({ ...prev, [key]: !prev[key] }));
+  };
 
   useEffect(() => {
     if (!userMenu) return;
@@ -226,32 +231,56 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
 
       {/* Personal pages */}
       <div className="sidebar-section">
-        <div className="sidebar-section-title">
-          개인 페이지
-          <button className="sidebar-section-add" onClick={() => handleNewPage(null, 'personal')}>+</button>
+        <div className="sidebar-section-title" onClick={() => toggleSection('personal')}>
+          <span className="sidebar-section-left">
+            <svg className={`sidebar-section-chevron ${sectionOpen.personal !== false ? 'open' : ''}`} width="10" height="10" viewBox="0 0 10 10" fill="none">
+              <path d="M3.5 2L6.5 5L3.5 8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
+            </svg>
+            개인 페이지
+          </span>
+          <button className="sidebar-section-add" onClick={(e) => { e.stopPropagation(); handleNewPage(null, 'personal'); }}>+</button>
         </div>
-        <ul>
-          {personalTree.map(item => (
-            <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} />
-          ))}
-        </ul>
+        {sectionOpen.personal !== false && (
+          <>
+            <ul>
+              {personalTree.map(item => (
+                <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} />
+              ))}
+            </ul>
+            <button className="sidebar-inline-add" onClick={() => handleNewPage(null, 'personal')}>
+              + 새 페이지
+            </button>
+          </>
+        )}
       </div>
 
       {/* Team pages */}
       {teams.map(team => (
         <div className="sidebar-section" key={team.id}>
-          <div className="sidebar-section-title">
-            {team.name}
-            <button className="sidebar-section-add" onClick={() => handleNewPage(null, 'team', team.id)}>+</button>
+          <div className="sidebar-section-title" onClick={() => toggleSection(team.id)}>
+            <span className="sidebar-section-left">
+              <svg className={`sidebar-section-chevron ${sectionOpen[team.id] !== false ? 'open' : ''}`} width="10" height="10" viewBox="0 0 10 10" fill="none">
+                <path d="M3.5 2L6.5 5L3.5 8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
+              </svg>
+              {team.name}
+            </span>
+            <button className="sidebar-section-add" onClick={(e) => { e.stopPropagation(); handleNewPage(null, 'team', team.id); }}>+</button>
           </div>
-          <ul>
-            {(teamTrees[team.id] || []).map(item => (
-              <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} />
-            ))}
-          </ul>
-          <button className="sidebar-team-action" onClick={() => setModal({ type: 'inviteTeam', teamId: team.id })}>
-            멤버 초대
-          </button>
+          {sectionOpen[team.id] !== false && (
+            <>
+              <ul>
+                {(teamTrees[team.id] || []).map(item => (
+                  <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} />
+                ))}
+              </ul>
+              <button className="sidebar-inline-add" onClick={() => handleNewPage(null, 'team', team.id)}>
+                + 새 페이지
+              </button>
+              <button className="sidebar-team-action" onClick={() => setModal({ type: 'inviteTeam', teamId: team.id })}>
+                멤버 초대
+              </button>
+            </>
+          )}
         </div>
       ))}
 
