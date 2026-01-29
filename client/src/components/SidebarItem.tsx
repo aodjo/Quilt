@@ -33,7 +33,7 @@ function isDescendantOf(node: TreeNode, targetId: string): boolean {
 
 export function PageIcon() {
   return (
-    <svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+    <svg width="20" height="20" viewBox="0 0 16 16" fill="none">
       <path
         d="M4.5 1.5h5l3 3v8a1.5 1.5 0 01-1.5 1.5h-6A1.5 1.5 0 013.5 12.5v-10A1 1 0 014.5 1.5z"
         stroke="currentColor" strokeWidth="1.25"
@@ -45,7 +45,7 @@ export function PageIcon() {
 
 export function DatabaseIcon() {
   return (
-    <svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+    <svg width="20" height="20" viewBox="0 0 16 16" fill="none">
       <rect x="2.5" y="2.5" width="11" height="11" rx="1" stroke="currentColor" strokeWidth="1.25" />
       <line x1="2.5" y1="6" x2="13.5" y2="6" stroke="currentColor" strokeWidth="1.25" />
       <line x1="6" y1="6" x2="6" y2="13.5" stroke="currentColor" strokeWidth="1.25" />
