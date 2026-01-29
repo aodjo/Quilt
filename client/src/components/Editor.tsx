@@ -10,6 +10,7 @@ import { PageHeader } from './PageHeader';
 import { EmojiPicker } from './EmojiPicker';
 import { CoverPicker } from './CoverPicker';
 import { Comments } from './Comments';
+import { CustomSideMenuController } from './CustomDragHandleMenu';
 
 interface Props {
   pageId: string;
@@ -164,7 +165,10 @@ export function Editor({ pageId, onRefresh }: Props) {
             save(json);
           }}
           theme={theme}
-        />
+          sideMenu={false}
+        >
+          <CustomSideMenuController />
+        </BlockNoteView>
       </div>
       <Comments pageId={pageId} />
       {saving && <div className="save-indicator">저장 중...</div>}
