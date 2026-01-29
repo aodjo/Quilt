@@ -62,6 +62,7 @@
   border-radius: 6px;
   padding: 6px 8px;
   position: relative;
+  width: fit-content;
 }
 .sidebar-header-btn:hover {
   background: var(--bg-hover);
