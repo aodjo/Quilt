@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { useCreateBlockNote } from '@blocknote/react';
 import { BlockNoteView } from '@blocknote/mantine';
+import { ko } from '@blocknote/core/locales';
 import '@blocknote/mantine/style.css';
 import { useDocument } from '../hooks/useDocument';
 import { useAppContext } from '../App';
@@ -30,6 +31,7 @@ export function Editor({ pageId, onRefresh }: Props) {
   const isFavorite = favorites.includes(pageId);
 
   const editor = useCreateBlockNote({
+    dictionary: ko,
     domAttributes: {
       editor: { class: 'notion-editor' },
     },
