@@ -8,6 +8,7 @@ interface Props {
   onContextMenu: (e: React.MouseEvent, item: TreeNode) => void;
   onDragStart?: (e: React.DragEvent, item: TreeNode) => void;
   onDropItem?: (draggedId: string, targetId: string, position: 'before' | 'after' | 'inside') => void;
+  onNewSubPage?: (parentId: string) => void;
 }
 
 const STORAGE_KEY = 'sidebar-open-pages';
@@ -49,7 +50,7 @@ export function DatabaseIcon() {
   );
 }
 
-export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropItem }: Props) {
+export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropItem, onNewSubPage }: Props) {
   const location = useLocation();
   const indent = 12 + depth * 12;
   const currentPageId = location.pathname.slice(1);
@@ -58,9 +59,7 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
   const isDb = item.type === 'database';
 
   const savedOpen = getOpenPages();
-  const defaultOpen = hasChildren
-    ? (savedOpen.includes(item.id) || isDescendantActive(item, currentPageId))
-    : false;
+  const defaultOpen = savedOpen.includes(item.id) || (hasChildren && isDescendantActive(item, currentPageId));
   const [open, setOpen] = useState(defaultOpen);
   const [dropPosition, setDropPosition] = useState<'before' | 'after' | 'inside' | null>(null);
 
@@ -119,10 +118,7 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
     setDropPosition(null);
   };
 
-  const iconAreaClasses = [
-    'nav-icon-area',
-    hasChildren ? 'has-children' : '',
-  ].filter(Boolean).join(' ');
+  const iconAreaClasses = ['nav-icon-area', 'has-toggle'].filter(Boolean).join(' ');
 
   const renderIcon = () => {
     if (item.icon) return <span className="nav-emoji-icon">{item.icon}</span>;
@@ -149,7 +145,7 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
           draggable={false}
           onContextMenu={(e) => onContextMenu(e, item)}
         >
-        <div className={iconAreaClasses} onClick={hasChildren ? toggle : undefined}>
+        <div className={iconAreaClasses} onClick={toggle}>
           <span className="nav-chevron-icon">
             <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
               <path
@@ -165,11 +161,22 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
         </span>
         </Link>
       </div>
-      {hasChildren && open && (
+      {open && (
         <ul>
-          {item.children!.map(child => (
-            <SidebarItem key={child.id} item={child} depth={depth + 1} onContextMenu={onContextMenu} onDragStart={onDragStart} onDropItem={onDropItem} />
+          {hasChildren && item.children!.map(child => (
+            <SidebarItem key={child.id} item={child} depth={depth + 1} onContextMenu={onContextMenu} onDragStart={onDragStart} onDropItem={onDropItem} onNewSubPage={onNewSubPage} />
           ))}
+          {onNewSubPage && (
+            <li>
+              <button
+                className="sidebar-inline-add"
+                style={{ paddingLeft: 12 + (depth + 1) * 12 }}
+                onClick={() => onNewSubPage(item.id)}
+              >
+                + 새 페이지
+              </button>
+            </li>
+          )}
         </ul>
       )}
     </li>

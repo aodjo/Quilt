@@ -183,10 +183,10 @@
   border-radius: 3px;
   color: var(--text-secondary);
 }
-.nav-icon-area.has-children {
+.nav-icon-area.has-toggle {
   cursor: pointer;
 }
-.nav-icon-area.has-children:hover {
+.nav-icon-area.has-toggle:hover {
   background: var(--bg-active);
 }
 .nav-page-icon,
@@ -211,11 +211,11 @@
 }
 
 /* Hover: fade in chevron, fade out icon (only for items with children) */
-.nav-row:hover .nav-icon-area.has-children .nav-chevron-icon {
+.nav-row:hover .nav-icon-area.has-toggle .nav-chevron-icon {
   opacity: 1;
   visibility: visible;
 }
-.nav-row:hover .nav-icon-area.has-children .nav-page-icon {
+.nav-row:hover .nav-icon-area.has-toggle .nav-page-icon {
   opacity: 0;
   visibility: hidden;
 }

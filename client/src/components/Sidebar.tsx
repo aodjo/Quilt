@@ -244,7 +244,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
           <>
             <ul>
               {personalTree.map(item => (
-                <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} />
+                <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} onNewSubPage={(parentId) => handleNewPage(parentId, 'personal')} />
               ))}
             </ul>
             <button className="sidebar-inline-add" onClick={() => handleNewPage(null, 'personal')}>
@@ -270,7 +270,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
             <>
               <ul>
                 {(teamTrees[team.id] || []).map(item => (
-                  <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} />
+                  <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} onNewSubPage={(parentId) => handleNewPage(parentId, 'team', team.id)} />
                 ))}
               </ul>
               <button className="sidebar-inline-add" onClick={() => handleNewPage(null, 'team', team.id)}>
