@@ -70,7 +70,7 @@ app.listen(PORT, () => {
   console.log('');
 
   // Interactive REPL for admin commands
-  if (process.stdin.isTTY || process.env.QUILT_INTERACTIVE === '1') {
+  if (process.stdin.isTTY || process.env.QUILT_INTERACTIVE === '1' || process.stdin.readable) {
     const rl = readline.createInterface({
       input: process.stdin,
       output: process.stdout,
