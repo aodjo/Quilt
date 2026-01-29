@@ -31,6 +31,14 @@ function createPage({ title, parentId, type, scope, ownerId, teamId } = {}) {
   const pages = readPages();
   const now = Date.now();
 
+  // Calculate next order for siblings
+  const siblings = Object.values(pages).filter(p =>
+    (parentId ? p.parentId === parentId : !p.parentId) &&
+    p.scope === (scope || 'personal') &&
+    (scope === 'team' ? p.teamId === teamId : p.ownerId === ownerId)
+  );
+  const maxOrder = siblings.reduce((max, p) => Math.max(max, p.order ?? 0), -1);
+
   pages[id] = {
     id,
     title: title || '제목 없음',
@@ -41,6 +49,7 @@ function createPage({ title, parentId, type, scope, ownerId, teamId } = {}) {
     scope: scope || 'personal',
     ownerId: ownerId || null,
     teamId: teamId || null,
+    order: maxOrder + 1,
     createdAt: now,
     updatedAt: now,
   };
@@ -113,6 +122,35 @@ function deletePage(id) {
   return { trashId };
 }
 
+function reorderPage(pageId, targetParentId, targetOrder) {
+  const pages = readPages();
+  const page = pages[pageId];
+  if (!page) return null;
+
+  const newParentId = targetParentId === undefined ? page.parentId : targetParentId;
+  page.parentId = newParentId;
+
+  // Get siblings at target location (excluding the moved page)
+  const siblings = Object.values(pages).filter(p =>
+    p.id !== pageId &&
+    (newParentId ? p.parentId === newParentId : !p.parentId) &&
+    p.scope === page.scope &&
+    (page.scope === 'team' ? p.teamId === page.teamId : p.ownerId === page.ownerId)
+  );
+  siblings.sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt));
+
+  // Insert at target position and reassign orders
+  const order = Math.max(0, Math.min(targetOrder, siblings.length));
+  siblings.splice(order, 0, page);
+  for (let i = 0; i < siblings.length; i++) {
+    pages[siblings[i].id].order = i;
+  }
+
+  page.updatedAt = Date.now();
+  writePages(pages);
+  return page;
+}
+
 // ── Access Check ──
 
 function canAccessPage(userId, page) {
@@ -150,7 +188,7 @@ function buildTree(pageList) {
     }
   }
   const sortNodes = (nodes) => {
-    nodes.sort((a, b) => a.createdAt - b.createdAt);
+    nodes.sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt));
     for (const n of nodes) {
       if (n.children.length > 0) sortNodes(n.children);
     }
@@ -463,6 +501,10 @@ function migratePageScopes() {
       delete page.favorite;
       changed = true;
     }
+    if (page.order === undefined) {
+      page.order = page.createdAt;
+      changed = true;
+    }
   }
   if (changed) writePages(pages);
 }
@@ -553,7 +595,7 @@ migratePageScopes();
 
 module.exports = {
   readPages, writePages,
-  createPage, getPage, updatePage, deletePage,
+  createPage, getPage, updatePage, deletePage, reorderPage,
   canAccessPage,
   getPageTree, buildTree,
   getPageContent, savePageContent,

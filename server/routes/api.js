@@ -79,6 +79,16 @@ router.put('/pages/:id/content', (req, res) => {
   res.json({ success: true });
 });
 
+router.put('/pages/:id/reorder', (req, res) => {
+  const page = checkAccess(req, res, req.params.id);
+  if (!page) return;
+  const { parentId, order } = req.body;
+  if (order === undefined) return res.status(400).json({ error: 'order required' });
+  const updated = pages.reorderPage(req.params.id, parentId, order);
+  if (!updated) return res.status(404).json({ error: 'Not found' });
+  res.json({ success: true });
+});
+
 router.delete('/pages/:id', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;

@@ -32,6 +32,7 @@ export interface Page {
   scope: 'personal' | 'team';
   ownerId: string | null;
   teamId: string | null;
+  order: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -179,6 +180,14 @@ export function saveContent(id: string, content: string) {
 
 export function deletePage(id: string) {
   return request<{ success: boolean }>(`${BASE}/pages/${id}`, { method: 'DELETE' });
+}
+
+export function reorderPage(id: string, parentId: string | null, order: number) {
+  return request<{ success: boolean }>(`${BASE}/pages/${id}/reorder`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ parentId, order }),
+  });
 }
 
 // ── Search ──

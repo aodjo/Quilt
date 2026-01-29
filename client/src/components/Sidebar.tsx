@@ -99,6 +99,62 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
     }
   };
 
+  const findNodeInTree = (tree: TreeNode[], id: string): TreeNode | null => {
+    for (const node of tree) {
+      if (node.id === id) return node;
+      const found = findNodeInTree(node.children || [], id);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  const getSiblings = (targetId: string): TreeNode[] => {
+    const findParentList = (tree: TreeNode[], id: string): TreeNode[] | null => {
+      for (const node of tree) {
+        if (node.id === id) return tree;
+        const found = findParentList(node.children || [], id);
+        if (found) return found;
+      }
+      return null;
+    };
+    // Search personal tree
+    const pList = findParentList(personalTree, targetId);
+    if (pList) return pList;
+    // Search team trees
+    for (const tid of Object.keys(teamTrees)) {
+      const tList = findParentList(teamTrees[tid] || [], targetId);
+      if (tList) return tList;
+    }
+    return [];
+  };
+
+  const handleDropItem = async (draggedId: string, targetId: string, position: 'before' | 'after' | 'inside') => {
+    const targetPage = pages[targetId];
+    if (!targetPage) return;
+
+    let parentId: string | null;
+    let order: number;
+
+    if (position === 'inside') {
+      parentId = targetId;
+      const target = findNodeInTree(personalTree, targetId) ||
+        Object.values(teamTrees).reduce<TreeNode | null>((acc, tree) => acc || findNodeInTree(tree, targetId), null);
+      order = target?.children?.length ?? 0;
+    } else {
+      parentId = targetPage.parentId;
+      const siblings = getSiblings(targetId);
+      const targetIndex = siblings.findIndex(s => s.id === targetId);
+      order = position === 'before' ? targetIndex : targetIndex + 1;
+    }
+
+    try {
+      await api.reorderPage(draggedId, parentId, order);
+      onRefresh();
+    } catch (e) {
+      console.error('Failed to reorder', e);
+    }
+  };
+
   const handleInviteTeam = async (username: string, teamId: string) => {
     try {
       await api.inviteToTeam(teamId, username);
@@ -167,7 +223,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
         </div>
         <ul>
           {personalTree.map(item => (
-            <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} />
+            <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} />
           ))}
         </ul>
       </div>
@@ -181,7 +237,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
           </div>
           <ul>
             {(teamTrees[team.id] || []).map(item => (
-              <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} />
+              <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} />
             ))}
           </ul>
           <button className="sidebar-team-action" onClick={() => setModal({ type: 'inviteTeam', teamId: team.id })}>

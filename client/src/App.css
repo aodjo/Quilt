@@ -225,6 +225,20 @@
   background: var(--bg-active);
 }
 
+/* ── Drag & Drop ── */
+.nav-row.drop-before {
+  box-shadow: 0 -2px 0 0 var(--accent) inset;
+}
+.nav-row.drop-after {
+  box-shadow: 0 2px 0 0 var(--accent) inset;
+}
+.nav-row.drop-inside {
+  background: rgba(35, 131, 226, 0.08);
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+  border-radius: 4px;
+}
+
 /* ── Context Menu ── */
 .context-menu {
   position: fixed;

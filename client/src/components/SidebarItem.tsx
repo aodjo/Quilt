@@ -6,6 +6,8 @@ interface Props {
   item: TreeNode;
   depth: number;
   onContextMenu: (e: React.MouseEvent, item: TreeNode) => void;
+  onDragStart?: (e: React.DragEvent, item: TreeNode) => void;
+  onDropItem?: (draggedId: string, targetId: string | null, position: 'before' | 'after' | 'inside') => void;
 }
 
 const STORAGE_KEY = 'sidebar-open-pages';
@@ -22,6 +24,11 @@ function saveOpenPages(ids: string[]) {
 function isDescendantActive(node: TreeNode, activeId: string): boolean {
   if (node.id === activeId) return true;
   return (node.children || []).some(c => isDescendantActive(c, activeId));
+}
+
+function isDescendantOf(node: TreeNode, targetId: string): boolean {
+  if (node.id === targetId) return true;
+  return (node.children || []).some(c => isDescendantOf(c, targetId));
 }
 
 export function PageIcon() {
@@ -46,7 +53,7 @@ export function DatabaseIcon() {
   );
 }
 
-export function SidebarItem({ item, depth, onContextMenu }: Props) {
+export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropItem }: Props) {
   const location = useLocation();
   const indent = 12 + depth * 20;
   const currentPageId = location.pathname.slice(1);
@@ -59,6 +66,7 @@ export function SidebarItem({ item, depth, onContextMenu }: Props) {
     ? (savedOpen.includes(item.id) || isDescendantActive(item, currentPageId))
     : false;
   const [open, setOpen] = useState(defaultOpen);
+  const [dropPosition, setDropPosition] = useState<'before' | 'after' | 'inside' | null>(null);
 
   useEffect(() => {
     if (hasChildren && isDescendantActive(item, location.pathname.slice(1)) && !open) setOpen(true);
@@ -74,6 +82,41 @@ export function SidebarItem({ item, depth, onContextMenu }: Props) {
     saveOpenPages(saved);
   };
 
+  const handleDragStart = (e: React.DragEvent) => {
+    e.dataTransfer.setData('text/plain', item.id);
+    e.dataTransfer.effectAllowed = 'move';
+    onDragStart?.(e, item);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const rect = e.currentTarget.getBoundingClientRect();
+    const y = e.clientY - rect.top;
+    const h = rect.height;
+    if (y < h * 0.25) {
+      setDropPosition('before');
+    } else if (y > h * 0.75) {
+      setDropPosition('after');
+    } else {
+      setDropPosition('inside');
+    }
+  };
+
+  const handleDragLeave = () => {
+    setDropPosition(null);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const draggedId = e.dataTransfer.getData('text/plain');
+    if (draggedId && draggedId !== item.id && dropPosition) {
+      onDropItem?.(draggedId, item.id, dropPosition);
+    }
+    setDropPosition(null);
+  };
+
   const iconAreaClasses = [
     'nav-icon-area',
     hasChildren ? 'has-children' : '',
@@ -85,13 +128,20 @@ export function SidebarItem({ item, depth, onContextMenu }: Props) {
     return <PageIcon />;
   };
 
+  const dropClass = dropPosition ? `drop-${dropPosition}` : '';
+
   return (
     <li>
       <Link
         to={`/${item.id}`}
-        className={`nav-row ${isActive ? 'active' : ''}`}
+        className={`nav-row ${isActive ? 'active' : ''} ${dropClass}`}
         style={{ paddingLeft: indent, textDecoration: 'none', color: 'inherit' }}
         onContextMenu={(e) => onContextMenu(e, item)}
+        draggable
+        onDragStart={handleDragStart}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
       >
         <div className={iconAreaClasses} onClick={hasChildren ? toggle : undefined}>
           <span className="nav-chevron-icon">
@@ -111,7 +161,7 @@ export function SidebarItem({ item, depth, onContextMenu }: Props) {
       {hasChildren && open && (
         <ul>
           {item.children!.map(child => (
-            <SidebarItem key={child.id} item={child} depth={depth + 1} onContextMenu={onContextMenu} />
+            <SidebarItem key={child.id} item={child} depth={depth + 1} onContextMenu={onContextMenu} onDragStart={onDragStart} onDropItem={onDropItem} />
           ))}
         </ul>
       )}
