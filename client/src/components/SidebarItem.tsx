@@ -141,15 +141,13 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
       <div
         className={`nav-row ${isActive ? 'active' : ''} ${dropClass}`}
         style={{ paddingLeft: indent }}
+        draggable
+        onDragStart={handleDragStart}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
-        <span
-          className="nav-drag-handle"
-          draggable
-          onDragStart={handleDragStart}
-        >
+        <span className="nav-drag-handle">
           <svg width="6" height="10" viewBox="0 0 6 10" fill="currentColor">
             <circle cx="1.5" cy="1.5" r="1" /><circle cx="4.5" cy="1.5" r="1" />
             <circle cx="1.5" cy="5" r="1" /><circle cx="4.5" cy="5" r="1" />
