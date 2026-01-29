@@ -170,7 +170,7 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
             <li>
               <button
                 className="sidebar-inline-add"
-                style={{ paddingLeft: 12 + (depth + 1) * 12 + 26 }}
+                style={{ paddingLeft: 12 + (depth + 1) * 12 }}
                 onClick={() => onNewSubPage(item.id)}
               >
                 + 새 페이지
