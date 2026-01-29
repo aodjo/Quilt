@@ -26,9 +26,9 @@ function findUserByUsername(users, username) {
 
 // ── Commands ──
 
-async function createUser(username, name, password) {
-  if (!username || !name || !password) {
-    console.error('사용법: create-user <아이디> <이름> <비밀번호>');
+async function createUser(username, password) {
+  if (!username || !password) {
+    console.error('사용법: create-user <아이디> <비밀번호>');
     return;
   }
   if (password.length < 4) {
@@ -49,7 +49,6 @@ async function createUser(username, name, password) {
   users[id] = {
     id,
     username: username.toLowerCase(),
-    name,
     passwordHash,
     mustChangePassword: true,
     createdAt: now,
@@ -80,11 +79,7 @@ async function createUser(username, name, password) {
     // ignore
   }
 
-  console.log(`✓ 사용자 생성 완료`);
-  console.log(`  ID:    ${id}`);
-  console.log(`  아이디: ${username.toLowerCase()}`);
-  console.log(`  이름:   ${name}`);
-  console.log(`  초기 비밀번호가 설정되었습니다. 첫 로그인 시 변경해야 합니다.`);
+  console.log(`✓ 사용자 생성 완료 (${username.toLowerCase()})`);
 }
 
 function listUsers() {
@@ -98,7 +93,7 @@ function listUsers() {
   for (const u of list) {
     const date = new Date(u.createdAt).toLocaleDateString('ko-KR');
     const flag = u.mustChangePassword ? ' [비밀번호 변경 필요]' : '';
-    console.log(`  ${u.id}  ${u.username}  ${u.name}  (${date})${flag}`);
+    console.log(`  ${u.id}  ${u.username}  (${date})${flag}`);
   }
 }
 
@@ -124,7 +119,7 @@ async function resetPassword(username, password) {
   user.updatedAt = Date.now();
   writeJSON(USERS_FILE, users);
 
-  console.log(`✓ 비밀번호 재설정 완료 (${user.name} / ${user.username})`);
+  console.log(`✓ 비밀번호 재설정 완료 (${user.username})`);
   console.log(`  다음 로그인 시 비밀번호를 변경해야 합니다.`);
 }
 
@@ -144,13 +139,13 @@ function deleteUser(username) {
   delete users[user.id];
   writeJSON(USERS_FILE, users);
 
-  console.log(`✓ 사용자 삭제 완료 (${user.name} / ${user.username})`);
+  console.log(`✓ 사용자 삭제 완료 (${user.username})`);
 }
 
 function showHelp() {
   console.log('');
   console.log('사용 가능한 명령어:');
-  console.log('  create-user <아이디> <이름> <비밀번호>   계정 생성');
+  console.log('  create-user <아이디> <비밀번호>          계정 생성');
   console.log('  list-users                              사용자 목록');
   console.log('  reset-password <아이디> <새비밀번호>    비밀번호 재설정');
   console.log('  delete-user <아이디>                    사용자 삭제');
@@ -162,7 +157,7 @@ async function runCommand(line) {
   const args = line.trim().split(/\s+/);
   const cmd = args[0];
   switch (cmd) {
-    case 'create-user': await createUser(args[1], args[2], args[3]); break;
+    case 'create-user': await createUser(args[1], args[2]); break;
     case 'list-users': listUsers(); break;
     case 'reset-password': await resetPassword(args[1], args[2]); break;
     case 'delete-user': deleteUser(args[1]); break;

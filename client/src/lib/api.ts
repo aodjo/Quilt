@@ -18,7 +18,6 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 export interface User {
   id: string;
   username: string;
-  name: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -51,7 +50,7 @@ export interface Team {
 }
 
 export interface TeamDetail extends Team {
-  memberDetails: { id: string; name: string; username: string }[];
+  memberDetails: { id: string; username: string }[];
 }
 
 export interface Invite {

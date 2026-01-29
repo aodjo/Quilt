@@ -112,7 +112,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
     <nav className="sidebar">
       <div className="sidebar-header">
         <div className="sidebar-icon">Q</div>
-        <div className="sidebar-title">{user?.name || 'Quilt'}</div>
+        <div className="sidebar-title">{user?.username || 'Quilt'}</div>
       </div>
 
       {/* Search */}
@@ -251,7 +251,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
 
       {user && (
         <div className="sidebar-user">
-          <span className="sidebar-user-name">{user.name}</span>
+          <span className="sidebar-user-name">{user.username}</span>
           <button className="sidebar-user-logout" onClick={async () => {
             await api.logout();
             window.location.href = '/login';

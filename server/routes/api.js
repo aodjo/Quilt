@@ -212,7 +212,7 @@ router.post('/comments/:id', (req, res) => {
   if (!text) return res.status(400).json({ error: 'text required' });
   const users = readUsers();
   const user = users[req.userId];
-  const comment = pages.addComment(req.params.id, text, req.userId, user?.name || '익명');
+  const comment = pages.addComment(req.params.id, text, req.userId, user?.username || '익명');
   res.json({ success: true, comment });
 });
 
@@ -243,7 +243,7 @@ router.get('/teams/:teamId', (req, res) => {
   const users = readUsers();
   const members = team.members.map(uid => {
     const u = users[uid];
-    return { id: uid, name: u?.name || '(알 수 없음)', username: u?.username || '' };
+    return { id: uid, username: u?.username || '(알 수 없음)' };
   });
   res.json({ ...team, memberDetails: members });
 });
