@@ -708,15 +708,20 @@
   margin: 8px 12px;
 }
 .sidebar-section-title {
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--text-secondary);
-  text-transform: uppercase;
-  padding: 10px 10px 6px;
-  letter-spacing: 0.5px;
+  padding: 6px 10px;
+  min-height: 30px;
+  border-radius: 4px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  cursor: default;
+  transition: background 0.06s;
+}
+.sidebar-section-title:hover {
+  background: var(--bg-hover);
 }
 .sidebar-section-add {
   background: none;
