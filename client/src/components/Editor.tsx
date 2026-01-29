@@ -23,7 +23,6 @@ export function Editor({ pageId, onRefresh }: Props) {
   const [ready, setReady] = useState(false);
   const [showIconPicker, setShowIconPicker] = useState(false);
   const [showCoverPicker, setShowCoverPicker] = useState(false);
-  const [showComments, setShowComments] = useState(false);
   const iconPickerRef = useRef<HTMLDivElement>(null);
   const coverPickerRef = useRef<HTMLDivElement>(null);
 
@@ -94,8 +93,7 @@ export function Editor({ pageId, onRefresh }: Props) {
   }
 
   return (
-    <>
-      <div className="page">
+    <div className="page">
         {/* Cover */}
         {cover && (
           <div
@@ -137,16 +135,6 @@ export function Editor({ pageId, onRefresh }: Props) {
               <path d="M8 2l1.8 3.7 4 .6-2.9 2.8.7 4L8 11.3 4.4 13.1l.7-4L2.2 6.3l4-.6L8 2z" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round"/>
             </svg>
             {isFavorite ? '즐겨찾기 해제' : '즐겨찾기'}
-          </button>
-          <button
-            className={`page-toolbar-btn ${showComments ? 'active-comment' : ''}`}
-            onClick={() => setShowComments(v => !v)}
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M2.5 3h11A1.5 1.5 0 0115 4.5v6a1.5 1.5 0 01-1.5 1.5H5l-3 2.5V4.5A1.5 1.5 0 013.5 3h-1z" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
-              <path d="M5.5 7h5M5.5 9.5h3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
-            </svg>
-            댓글
           </button>
         </div>
 
@@ -197,16 +185,8 @@ export function Editor({ pageId, onRefresh }: Props) {
             <CustomSideMenuController />
           </BlockNoteView>
         </div>
+        <Comments pageId={pageId} />
         {saving && <div className="save-indicator">저장 중...</div>}
       </div>
-
-      <aside className={`comments-sidebar ${showComments ? 'open' : ''}`}>
-        <div className="comments-sidebar-header">
-          <span className="comments-sidebar-title">댓글</span>
-          <button className="comments-sidebar-close" onClick={() => setShowComments(false)}>&times;</button>
-        </div>
-        <Comments pageId={pageId} open={showComments} />
-      </aside>
-    </>
   );
 }
