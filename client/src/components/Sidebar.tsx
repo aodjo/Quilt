@@ -370,7 +370,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
 
 
       <div className="sidebar-credit">
-        <a href="https://github.com/aodjo/Quilt" target="_blank" rel="noopener noreferrer">Quilt</a> — Self-hosted knowledge base
+        Powered by <a href="https://github.com/aodjo/Quilt" target="_blank" rel="noopener noreferrer">Quilt</a> v{__APP_VERSION__}
       </div>
     </nav>
   );
