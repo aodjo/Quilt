@@ -200,15 +200,13 @@ export function Editor({ pageId, onRefresh }: Props) {
         {saving && <div className="save-indicator">저장 중...</div>}
       </div>
 
-      {showComments && (
-        <aside className="comments-sidebar">
-          <div className="comments-sidebar-header">
-            <span className="comments-sidebar-title">댓글</span>
-            <button className="comments-sidebar-close" onClick={() => setShowComments(false)}>&times;</button>
-          </div>
-          <Comments pageId={pageId} open={showComments} />
-        </aside>
-      )}
+      <aside className={`comments-sidebar ${showComments ? 'open' : ''}`}>
+        <div className="comments-sidebar-header">
+          <span className="comments-sidebar-title">댓글</span>
+          <button className="comments-sidebar-close" onClick={() => setShowComments(false)}>&times;</button>
+        </div>
+        <Comments pageId={pageId} open={showComments} />
+      </aside>
     </>
   );
 }

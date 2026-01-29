@@ -1256,14 +1256,20 @@
 
 /* ── Comments Right Sidebar ── */
 .comments-sidebar {
-  width: 320px;
-  min-width: 320px;
-  border-left: 1px solid var(--border-color);
+  width: 0;
+  min-width: 0;
+  border-left: 1px solid transparent;
   background: var(--bg-primary);
   display: flex;
   flex-direction: column;
   height: 100%;
   overflow: hidden;
+  transition: width 0.25s ease, min-width 0.25s ease, border-color 0.25s ease;
+}
+.comments-sidebar.open {
+  width: 320px;
+  min-width: 320px;
+  border-left-color: var(--border-color);
 }
 .comments-sidebar-header {
   display: flex;
