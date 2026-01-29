@@ -1504,6 +1504,21 @@
   padding: 6px 8px;
   border-top: 1px solid var(--border-color);
 }
+.sidebar-credit {
+  margin-top: auto;
+  padding: 10px 12px;
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: center;
+}
+.sidebar-credit a {
+  color: var(--text-secondary);
+  text-decoration: none;
+  font-weight: 600;
+}
+.sidebar-credit a:hover {
+  color: var(--text-primary);
+}
 
 /* ── BlockNote overrides ── */
 .bn-container,
