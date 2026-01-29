@@ -113,21 +113,19 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
 
   return (
     <nav className="sidebar">
-      <div className="sidebar-header">
-        <div className="sidebar-header-btn" onClick={() => setUserMenu(v => !v)} ref={userMenuRef}>
-          <div className="sidebar-icon">Q</div>
-          <div className="sidebar-title">{user?.username || 'Quilt'}</div>
-          {userMenu && user && (
-            <div className="sidebar-user-menu">
-              <div className="sidebar-user-menu-info">{user.username}</div>
-              <button className="sidebar-user-menu-item" onClick={async (e) => {
-                e.stopPropagation();
-                await api.logout();
-                window.location.href = '/login';
-              }}>로그아웃</button>
-            </div>
-          )}
-        </div>
+      <div className="sidebar-header-btn" onClick={() => setUserMenu(v => !v)} ref={userMenuRef}>
+        <div className="sidebar-icon">Q</div>
+        <div className="sidebar-title">{user?.username || 'Quilt'}</div>
+        {userMenu && user && (
+          <div className="sidebar-user-menu">
+            <div className="sidebar-user-menu-info">{user.username}</div>
+            <button className="sidebar-user-menu-item" onClick={async (e) => {
+              e.stopPropagation();
+              await api.logout();
+              window.location.href = '/login';
+            }}>로그아웃</button>
+          </div>
+        )}
       </div>
 
       {/* Search */}
