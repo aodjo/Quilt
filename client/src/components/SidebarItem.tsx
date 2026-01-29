@@ -94,9 +94,10 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
     const rect = e.currentTarget.getBoundingClientRect();
     const y = e.clientY - rect.top;
     const h = rect.height;
-    if (y < h * 0.25) {
+    const threshold = 6;
+    if (y < threshold) {
       setDropPosition('before');
-    } else if (y > h * 0.75) {
+    } else if (y > h - threshold) {
       setDropPosition('after');
     } else {
       setDropPosition('inside');
