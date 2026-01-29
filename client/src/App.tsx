@@ -120,7 +120,7 @@ export default function App() {
           <Route path="/login" element={<LoginPage />} />
           <Route path="/*" element={
             <div className="app-layout">
-              <Sidebar tree={tree} onRefresh={refresh} user={user} recent={recent} onSearchOpen={() => setSearchOpen(true)} theme={theme} onToggleTheme={toggleTheme} />
+              <Sidebar tree={tree} onRefresh={refresh} user={user} onSearchOpen={() => setSearchOpen(true)} theme={theme} onToggleTheme={toggleTheme} />
               <main className="main">
                 <Routes>
                   <Route path="/trash" element={<TrashView onRestored={refresh} />} />

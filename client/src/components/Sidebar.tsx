@@ -2,7 +2,7 @@ import { SidebarItem, PageIcon } from './SidebarItem';
 import { ContextMenu } from './ContextMenu';
 import { InputModal, ConfirmModal } from './Modal';
 import type { TreeNode } from '../lib/api';
-import type { RecentPage } from '../hooks/useRecentDocs';
+
 import { useState, useCallback } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAppContext } from '../App';
@@ -12,7 +12,7 @@ interface Props {
   tree: TreeNode[];
   onRefresh: () => void;
   user?: { name: string; email: string; avatar: string } | null;
-  recent?: RecentPage[];
+
   onSearchOpen?: () => void;
   theme?: 'light' | 'dark';
   onToggleTheme?: () => void;
@@ -30,7 +30,7 @@ type ModalState =
   | { type: 'delete'; item: TreeNode }
   | null;
 
-export function Sidebar({ tree, onRefresh, user, recent = [], onSearchOpen, theme, onToggleTheme }: Props) {
+export function Sidebar({ tree, onRefresh, user, onSearchOpen, theme, onToggleTheme }: Props) {
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const navigate = useNavigate();
@@ -126,26 +126,7 @@ export function Sidebar({ tree, onRefresh, user, recent = [], onSearchOpen, them
         </div>
       )}
 
-      {/* Recent Pages */}
-      {recent.length > 0 && (
-        <div className="sidebar-section">
-          <div className="sidebar-section-title">최근 문서</div>
-          <ul>
-            {recent.slice(0, 5).map(r => {
-              const page = pages[r.id];
-              const icon = page?.icon;
-              return (
-                <li key={r.id}>
-                  <Link to={`/${r.id}`} className="sidebar-item-link">
-                    <span className="sidebar-item-icon">{icon || <PageIcon />}</span>
-                    <span className="sidebar-item-label">{r.title || '제목 없음'}</span>
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
+      {(favorites.length > 0) && <div className="sidebar-divider" />}
 
       {/* Tree */}
       <div className="sidebar-nav">
