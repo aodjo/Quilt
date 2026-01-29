@@ -1,6 +1,6 @@
-import { SidebarItem, PageIcon } from './SidebarItem';
+import { SidebarItem, PageIcon, DatabaseIcon } from './SidebarItem';
 import { ContextMenu } from './ContextMenu';
-import { InputModal, ConfirmModal } from './Modal';
+import { Modal, InputModal, ConfirmModal } from './Modal';
 import type { TreeNode, User, Team } from '../lib/api';
 
 import { useState, useCallback, useRef, useEffect } from 'react';
@@ -25,6 +25,7 @@ interface MenuState {
 }
 
 type ModalState =
+  | { type: 'newItem' }
   | { type: 'newDatabase'; parentId?: string | null; scope?: string; teamId?: string | null }
   | { type: 'rename'; item: TreeNode }
   | { type: 'delete'; item: TreeNode }
@@ -257,7 +258,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
       <div className="sidebar-divider" />
 
       <div className="sidebar-actions">
-        <button className="new-page-btn" onClick={() => setModal({ type: 'newDatabase' })}>+ 새 데이터베이스</button>
+        <button className="new-page-btn" onClick={() => setModal({ type: 'newItem' })}>+ 새로 만들기</button>
       </div>
 
       {menu && (
@@ -271,6 +272,20 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
           onDelete={() => { setModal({ type: 'delete', item: menu.item }); closeMenu(); }}
         />
       )}
+
+      <Modal open={modal?.type === 'newItem'} onClose={closeModal}>
+        <div className="modal-title">새로 만들기</div>
+        <div className="new-item-options">
+          <button className="new-item-option" onClick={() => { handleNewPage(null, 'personal'); closeModal(); }}>
+            <PageIcon />
+            <span>빈 페이지</span>
+          </button>
+          <button className="new-item-option" onClick={() => { closeModal(); setModal({ type: 'newDatabase' }); }}>
+            <DatabaseIcon />
+            <span>빈 데이터베이스</span>
+          </button>
+        </div>
+      </Modal>
 
       <InputModal
         open={modal?.type === 'newDatabase'}

@@ -436,6 +436,34 @@
   background: var(--bg-hover);
 }
 
+/* ── New Item Options ── */
+.new-item-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.new-item-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: none;
+  background: none;
+  border-radius: 6px;
+  font-size: 14px;
+  color: var(--text-primary);
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.08s;
+}
+.new-item-option:hover {
+  background: var(--bg-hover);
+}
+.new-item-option svg {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
 /* ── Modal ── */
 .modal-overlay {
   position: fixed;
