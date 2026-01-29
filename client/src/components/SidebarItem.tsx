@@ -154,6 +154,7 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
         <Link
           to={`/${item.id}`}
           className="nav-row-link"
+          draggable={false}
           onContextMenu={(e) => onContextMenu(e, item)}
         >
         <div className={iconAreaClasses} onClick={hasChildren ? toggle : undefined}>
