@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { useAppContext } from '../App';
 import * as api from '../lib/api';
 import type { Comment } from '../lib/api';
 
@@ -7,6 +8,7 @@ interface Props {
 }
 
 export function Comments({ pageId }: Props) {
+  const { user } = useAppContext();
   const [comments, setComments] = useState<Comment[]>([]);
   const [text, setText] = useState('');
   const [open, setOpen] = useState(false);
@@ -45,7 +47,9 @@ export function Comments({ pageId }: Props) {
               <div className="comment-header">
                 <span className="comment-author">{c.author}</span>
                 <span className="comment-date">{new Date(c.createdAt).toLocaleString('ko-KR')}</span>
-                <button className="comment-delete" onClick={() => remove(c.id)}>&times;</button>
+                {user && c.authorId === user.id && (
+                  <button className="comment-delete" onClick={() => remove(c.id)}>&times;</button>
+                )}
               </div>
               <div className="comment-text">{c.text}</div>
             </div>

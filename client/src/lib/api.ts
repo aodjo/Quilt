@@ -15,6 +15,14 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 
 // ── Types ──
 
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface Page {
   id: string;
   title: string;
@@ -22,13 +30,38 @@ export interface Page {
   type: 'doc' | 'database';
   icon: string;
   cover: string;
-  favorite: boolean;
+  scope: 'personal' | 'team';
+  ownerId: string | null;
+  teamId: string | null;
   createdAt: number;
   updatedAt: number;
 }
 
 export interface TreeNode extends Page {
   children: TreeNode[];
+}
+
+export interface Team {
+  id: string;
+  name: string;
+  ownerId: string;
+  members: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TeamDetail extends Team {
+  memberDetails: { id: string; name: string; email: string }[];
+}
+
+export interface Invite {
+  id: string;
+  teamId: string;
+  email: string;
+  invitedBy: string;
+  status: string;
+  createdAt: number;
+  teamName: string;
 }
 
 export interface TrashItem {
@@ -48,6 +81,7 @@ export interface Comment {
   id: string;
   text: string;
   author: string;
+  authorId: string;
   createdAt: number;
 }
 
@@ -70,25 +104,65 @@ export interface DbData {
   rows: DbRow[];
 }
 
+// ── Auth ──
+
+export function login(email: string, password: string) {
+  return request<{ user: User; mustChangePassword: boolean }>(`${BASE}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+export function fetchMe() {
+  return request<{ user: User | null; mustChangePassword?: boolean }>(`${BASE}/auth/me`);
+}
+
+export function changePassword(currentPassword: string, newPassword: string) {
+  return request<{ success: boolean }>(`${BASE}/auth/change-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+}
+
+export function logout() {
+  return request<{ success: boolean }>(`${BASE}/auth/logout`, { method: 'POST' });
+}
+
 // ── Pages ──
 
+export interface FetchPagesResult {
+  tree: {
+    personal: TreeNode[];
+    teams: Record<string, TreeNode[]>;
+  };
+  favorites: string[];
+  teams: Team[];
+}
+
 export function fetchPages() {
-  return request<{ tree: TreeNode[] }>(`${BASE}/pages`);
+  return request<FetchPagesResult>(`${BASE}/pages`);
 }
 
 export function fetchPage(id: string) {
   return request<Page & { content: string }>(`${BASE}/pages/${id}`);
 }
 
-export function createPage(parentId?: string | null, type?: string) {
+export function createPage(opts: { parentId?: string | null; type?: string; scope?: string; teamId?: string | null }) {
   return request<Page>(`${BASE}/pages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ parentId: parentId || null, type: type || 'doc' }),
+    body: JSON.stringify({
+      parentId: opts.parentId || null,
+      type: opts.type || 'doc',
+      scope: opts.scope || 'personal',
+      teamId: opts.teamId || null,
+    }),
   });
 }
 
-export function updatePage(id: string, fields: Partial<Pick<Page, 'title' | 'icon' | 'cover' | 'favorite' | 'parentId'>>) {
+export function updatePage(id: string, fields: Partial<Pick<Page, 'title' | 'icon' | 'cover' | 'parentId'>>) {
   return request<Page>(`${BASE}/pages/${id}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -114,6 +188,16 @@ export function search(query: string) {
   return request<{ results: { id: string; title: string; type: string; icon: string; snippet: string }[] }>(
     `${BASE}/search?q=${encodeURIComponent(query)}`
   );
+}
+
+// ── Favorites ──
+
+export function fetchFavorites() {
+  return request<{ favorites: string[] }>(`${BASE}/favorites`);
+}
+
+export function toggleFavorite(pageId: string) {
+  return request<{ favorites: string[] }>(`${BASE}/favorites/${pageId}`, { method: 'PUT' });
 }
 
 // ── Database ──
@@ -186,11 +270,11 @@ export function fetchComments(pageId: string) {
   return request<{ comments: Comment[] }>(`${BASE}/comments/${pageId}`);
 }
 
-export function addComment(pageId: string, text: string, author?: string) {
+export function addComment(pageId: string, text: string) {
   return request<{ success: boolean; comment: Comment }>(`${BASE}/comments/${pageId}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, author }),
+    body: JSON.stringify({ text }),
   });
 }
 
@@ -198,12 +282,58 @@ export function deleteComment(pageId: string, commentId: string) {
   return request<{ success: boolean }>(`${BASE}/comments/${pageId}/${commentId}`, { method: 'DELETE' });
 }
 
-// ── Auth ──
+// ── Teams ──
 
-export function fetchMe() {
-  return request<{ user: any | null }>(`${BASE}/auth/me`);
+export function fetchTeams() {
+  return request<{ teams: Team[] }>(`${BASE}/teams`);
 }
 
-export function logout() {
-  return request<{ success: boolean }>(`${BASE}/auth/logout`, { method: 'POST' });
+export function createTeam(name: string) {
+  return request<Team>(`${BASE}/teams`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+}
+
+export function fetchTeam(teamId: string) {
+  return request<TeamDetail>(`${BASE}/teams/${teamId}`);
+}
+
+export function updateTeam(teamId: string, fields: { name?: string }) {
+  return request<Team>(`${BASE}/teams/${teamId}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(fields),
+  });
+}
+
+export function deleteTeam(teamId: string) {
+  return request<{ success: boolean }>(`${BASE}/teams/${teamId}`, { method: 'DELETE' });
+}
+
+export function inviteToTeam(teamId: string, email: string) {
+  return request<Invite>(`${BASE}/teams/${teamId}/invite`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+}
+
+export function leaveTeam(teamId: string) {
+  return request<{ success: boolean }>(`${BASE}/teams/${teamId}/leave`, { method: 'POST' });
+}
+
+// ── Invites ──
+
+export function fetchInvites() {
+  return request<{ invites: Invite[] }>(`${BASE}/invites`);
+}
+
+export function acceptInvite(inviteId: string) {
+  return request<{ success: boolean; team: Team }>(`${BASE}/invites/${inviteId}/accept`, { method: 'POST' });
+}
+
+export function declineInvite(inviteId: string) {
+  return request<{ success: boolean }>(`${BASE}/invites/${inviteId}/decline`, { method: 'POST' });
 }

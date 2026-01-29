@@ -1,7 +1,7 @@
 import { SidebarItem, PageIcon } from './SidebarItem';
 import { ContextMenu } from './ContextMenu';
 import { InputModal, ConfirmModal } from './Modal';
-import type { TreeNode } from '../lib/api';
+import type { TreeNode, User, Team } from '../lib/api';
 
 import { useState, useCallback } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
@@ -9,10 +9,10 @@ import { useAppContext } from '../App';
 import * as api from '../lib/api';
 
 interface Props {
-  tree: TreeNode[];
+  personalTree: TreeNode[];
+  teamTrees: Record<string, TreeNode[]>;
   onRefresh: () => void;
-  user?: { name: string; email: string; avatar: string } | null;
-
+  user?: User | null;
   onSearchOpen?: () => void;
   theme?: 'light' | 'dark';
   onToggleTheme?: () => void;
@@ -25,16 +25,18 @@ interface MenuState {
 }
 
 type ModalState =
-  | { type: 'newDatabase'; parentId?: string | null }
+  | { type: 'newDatabase'; parentId?: string | null; scope?: string; teamId?: string | null }
   | { type: 'rename'; item: TreeNode }
   | { type: 'delete'; item: TreeNode }
+  | { type: 'newTeam' }
+  | { type: 'inviteTeam'; teamId: string }
   | null;
 
-export function Sidebar({ tree, onRefresh, user, onSearchOpen, theme, onToggleTheme }: Props) {
+export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen, theme, onToggleTheme }: Props) {
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const navigate = useNavigate();
-  const { pages } = useAppContext();
+  const { pages, favorites, teams } = useAppContext();
 
   const handleContextMenu = (e: React.MouseEvent, item: TreeNode) => {
     e.preventDefault();
@@ -44,9 +46,9 @@ export function Sidebar({ tree, onRefresh, user, onSearchOpen, theme, onToggleTh
   const closeMenu = () => setMenu(null);
   const closeModal = useCallback(() => setModal(null), []);
 
-  const handleNewPage = async (parentId?: string | null) => {
+  const handleNewPage = async (parentId?: string | null, scope?: string, teamId?: string | null) => {
     try {
-      const page = await api.createPage(parentId, 'doc');
+      const page = await api.createPage({ parentId, type: 'doc', scope: scope || 'personal', teamId });
       onRefresh();
       navigate(`/${page.id}`);
     } catch (e) {
@@ -54,9 +56,9 @@ export function Sidebar({ tree, onRefresh, user, onSearchOpen, theme, onToggleTh
     }
   };
 
-  const handleNewDatabase = async (name: string, parentId?: string | null) => {
+  const handleNewDatabase = async (name: string, parentId?: string | null, scope?: string, teamId?: string | null) => {
     try {
-      const page = await api.createPage(parentId, 'database');
+      const page = await api.createPage({ parentId, type: 'database', scope: scope || 'personal', teamId });
       if (name) await api.updatePage(page.id, { title: name });
       onRefresh();
       navigate(`/${page.id}`);
@@ -85,14 +87,32 @@ export function Sidebar({ tree, onRefresh, user, onSearchOpen, theme, onToggleTh
     }
   };
 
-  // Favorites
-  const favorites = Object.values(pages).filter(p => p.favorite);
+  const handleCreateTeam = async (name: string) => {
+    try {
+      await api.createTeam(name);
+      onRefresh();
+    } catch (e) {
+      console.error('Failed to create team', e);
+    }
+  };
+
+  const handleInviteTeam = async (email: string, teamId: string) => {
+    try {
+      await api.inviteToTeam(teamId, email);
+      alert('초대를 보냈습니다.');
+    } catch (e: any) {
+      alert(e.message || '초대 실패');
+    }
+  };
+
+  // Favorite pages
+  const favPages = favorites.map(id => pages[id]).filter(Boolean);
 
   return (
     <nav className="sidebar">
       <div className="sidebar-header">
-        <div className="sidebar-icon">N</div>
-        <div className="sidebar-title">Notes</div>
+        <div className="sidebar-icon">Q</div>
+        <div className="sidebar-title">{user?.name || 'Quilt'}</div>
       </div>
 
       {/* Search */}
@@ -105,16 +125,14 @@ export function Sidebar({ tree, onRefresh, user, onSearchOpen, theme, onToggleTh
           검색
           <span className="sidebar-action-kbd">Ctrl+K</span>
         </button>
-        <button className="new-page-btn" onClick={() => handleNewPage(null)}>+ 새 페이지</button>
-        <button className="new-page-btn" onClick={() => setModal({ type: 'newDatabase' })}>+ 새 데이터베이스</button>
       </div>
 
       {/* Favorites */}
-      {favorites.length > 0 && (
+      {favPages.length > 0 && (
         <div className="sidebar-section">
           <div className="sidebar-section-title">즐겨찾기</div>
           <ul>
-            {favorites.map(p => (
+            {favPages.map(p => (
               <li key={p.id}>
                 <Link to={`/${p.id}`} className="sidebar-item-link">
                   <span className="sidebar-item-icon">{p.icon || <PageIcon />}</span>
@@ -126,15 +144,44 @@ export function Sidebar({ tree, onRefresh, user, onSearchOpen, theme, onToggleTh
         </div>
       )}
 
-      {(favorites.length > 0) && <div className="sidebar-divider" />}
+      {favPages.length > 0 && <div className="sidebar-divider" />}
 
-      {/* Tree */}
-      <div className="sidebar-nav">
+      {/* Personal pages */}
+      <div className="sidebar-section">
+        <div className="sidebar-section-title">
+          개인 페이지
+          <button className="sidebar-section-add" onClick={() => handleNewPage(null, 'personal')}>+</button>
+        </div>
         <ul>
-          {tree.map(item => (
+          {personalTree.map(item => (
             <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} />
           ))}
         </ul>
+      </div>
+
+      {/* Team pages */}
+      {teams.map(team => (
+        <div className="sidebar-section" key={team.id}>
+          <div className="sidebar-section-title">
+            {team.name}
+            <button className="sidebar-section-add" onClick={() => handleNewPage(null, 'team', team.id)}>+</button>
+          </div>
+          <ul>
+            {(teamTrees[team.id] || []).map(item => (
+              <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} />
+            ))}
+          </ul>
+          <button className="sidebar-team-action" onClick={() => setModal({ type: 'inviteTeam', teamId: team.id })}>
+            멤버 초대
+          </button>
+        </div>
+      ))}
+
+      <div className="sidebar-divider" />
+
+      <div className="sidebar-actions">
+        <button className="new-page-btn" onClick={() => setModal({ type: 'newDatabase' })}>+ 새 데이터베이스</button>
+        <button className="new-page-btn" onClick={() => setModal({ type: 'newTeam' })}>+ 새 팀</button>
       </div>
 
       {menu && (
@@ -143,7 +190,7 @@ export function Sidebar({ tree, onRefresh, user, onSearchOpen, theme, onToggleTh
           y={menu.y}
           item={menu.item}
           onClose={closeMenu}
-          onNewPage={() => { handleNewPage(menu.item.id); closeMenu(); }}
+          onNewPage={() => { handleNewPage(menu.item.id, menu.item.scope, menu.item.teamId); closeMenu(); }}
           onRename={() => { setModal({ type: 'rename', item: menu.item }); closeMenu(); }}
           onDelete={() => { setModal({ type: 'delete', item: menu.item }); closeMenu(); }}
         />
@@ -153,7 +200,7 @@ export function Sidebar({ tree, onRefresh, user, onSearchOpen, theme, onToggleTh
         open={modal?.type === 'newDatabase'}
         title="새 데이터베이스"
         placeholder="데이터베이스 이름"
-        onConfirm={(name) => { if (modal?.type === 'newDatabase') handleNewDatabase(name, modal.parentId); }}
+        onConfirm={(name) => { if (modal?.type === 'newDatabase') handleNewDatabase(name, modal.parentId, modal.scope, modal.teamId); }}
         onClose={closeModal}
       />
       <InputModal
@@ -176,6 +223,20 @@ export function Sidebar({ tree, onRefresh, user, onSearchOpen, theme, onToggleTh
         onConfirm={() => { if (modal?.type === 'delete') handleDelete(modal.item); }}
         onClose={closeModal}
       />
+      <InputModal
+        open={modal?.type === 'newTeam'}
+        title="새 팀"
+        placeholder="팀 이름"
+        onConfirm={handleCreateTeam}
+        onClose={closeModal}
+      />
+      <InputModal
+        open={modal?.type === 'inviteTeam'}
+        title="멤버 초대"
+        placeholder="이메일 주소"
+        onConfirm={(email) => { if (modal?.type === 'inviteTeam') handleInviteTeam(email, modal.teamId); }}
+        onClose={closeModal}
+      />
 
       <div className="sidebar-bottom">
         <Link to="/trash" className="sidebar-action-btn" style={{ textDecoration: 'none' }}>
@@ -190,7 +251,6 @@ export function Sidebar({ tree, onRefresh, user, onSearchOpen, theme, onToggleTh
 
       {user && (
         <div className="sidebar-user">
-          {user.avatar && <img src={user.avatar} alt="" className="sidebar-user-avatar" />}
           <span className="sidebar-user-name">{user.name}</span>
           <button className="sidebar-user-logout" onClick={async () => {
             await api.logout();

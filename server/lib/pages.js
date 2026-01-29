@@ -8,6 +8,7 @@ const TRASH_DIR = path.join(__dirname, '../data/trash');
 const TRASH_META = path.join(__dirname, '../data/trash-meta.json');
 const HISTORY_DIR = path.join(__dirname, '../data/history');
 const COMMENTS_FILE = path.join(__dirname, '../data/comments.json');
+const FAVORITES_FILE = path.join(__dirname, '../data/favorites.json');
 
 // Ensure dirs exist
 [DOCS_DIR, TRASH_DIR, HISTORY_DIR].forEach(d => {
@@ -25,7 +26,7 @@ function writePages(data) {
   fs.writeFileSync(PAGES_FILE, JSON.stringify(data, null, 2), 'utf-8');
 }
 
-function createPage({ title, parentId, type } = {}) {
+function createPage({ title, parentId, type, scope, ownerId, teamId } = {}) {
   const id = nanoid(12);
   const pages = readPages();
   const now = Date.now();
@@ -37,12 +38,13 @@ function createPage({ title, parentId, type } = {}) {
     type: type || 'doc',
     icon: '',
     cover: '',
-    favorite: false,
+    scope: scope || 'personal',
+    ownerId: ownerId || null,
+    teamId: teamId || null,
     createdAt: now,
     updatedAt: now,
   };
 
-  // Create content file
   if (type === 'database') {
     const dbData = {
       title: pages[id].title,
@@ -67,7 +69,7 @@ function updatePage(id, fields) {
   const pages = readPages();
   if (!pages[id]) return null;
 
-  const allowed = ['title', 'icon', 'cover', 'favorite', 'parentId'];
+  const allowed = ['title', 'icon', 'cover', 'parentId'];
   for (const key of allowed) {
     if (fields[key] !== undefined) {
       pages[id][key] = fields[key];
@@ -83,7 +85,6 @@ function deletePage(id) {
   const page = pages[id];
   if (!page) return null;
 
-  // Move content file to trash
   const trashId = nanoid(12);
   const ext = page.type === 'database' ? '.db.json' : '.md';
   const srcFile = path.join(DOCS_DIR, `${id}${ext}`);
@@ -93,7 +94,6 @@ function deletePage(id) {
     fs.renameSync(srcFile, destFile);
   }
 
-  // Save trash meta
   const trashMeta = readTrashMeta();
   trashMeta[trashId] = {
     pageId: id,
@@ -102,7 +102,6 @@ function deletePage(id) {
   };
   writeTrashMeta(trashMeta);
 
-  // Also delete any child pages recursively
   const childIds = Object.keys(pages).filter(k => pages[k].parentId === id);
   delete pages[id];
   writePages(pages);
@@ -114,28 +113,42 @@ function deletePage(id) {
   return { trashId };
 }
 
-// ── Tree Building ──
+// ── Access Check ──
 
-function getPageTree() {
-  const pages = readPages();
-  const list = Object.values(pages);
+function canAccessPage(userId, page) {
+  if (!page) return false;
+  if (page.scope === 'personal') return page.ownerId === userId;
+  if (page.scope === 'team') {
+    const teams = readTeamsFile();
+    const team = teams[page.teamId];
+    return team && team.members.includes(userId);
+  }
+  // Legacy pages without scope (migration pending)
+  if (!page.scope) return true;
+  return false;
+}
 
-  // Build a map of id → node with children
+function readTeamsFile() {
+  const TEAMS_FILE = path.join(__dirname, '../data/teams.json');
+  try { return JSON.parse(fs.readFileSync(TEAMS_FILE, 'utf-8')); }
+  catch { return {}; }
+}
+
+// ── Tree Building (scoped) ──
+
+function buildTree(pageList) {
   const nodeMap = {};
-  for (const p of list) {
+  for (const p of pageList) {
     nodeMap[p.id] = { ...p, children: [] };
   }
-
   const roots = [];
-  for (const p of list) {
+  for (const p of pageList) {
     if (p.parentId && nodeMap[p.parentId]) {
       nodeMap[p.parentId].children.push(nodeMap[p.id]);
     } else {
       roots.push(nodeMap[p.id]);
     }
   }
-
-  // Sort by createdAt
   const sortNodes = (nodes) => {
     nodes.sort((a, b) => a.createdAt - b.createdAt);
     for (const n of nodes) {
@@ -143,8 +156,25 @@ function getPageTree() {
     }
   };
   sortNodes(roots);
-
   return roots;
+}
+
+function getPageTree(userId, teamIds) {
+  const pages = readPages();
+  const all = Object.values(pages);
+
+  const personal = all.filter(p => p.scope === 'personal' && p.ownerId === userId);
+  const teams = {};
+  for (const tid of teamIds) {
+    teams[tid] = all.filter(p => p.scope === 'team' && p.teamId === tid);
+  }
+
+  return {
+    personal: buildTree(personal),
+    teams: Object.fromEntries(
+      Object.entries(teams).map(([tid, list]) => [tid, buildTree(list)])
+    ),
+  };
 }
 
 // ── Content ──
@@ -164,17 +194,13 @@ function savePageContent(id, content) {
 
   const filePath = path.join(DOCS_DIR, `${id}.md`);
 
-  // Save history before overwrite
   if (fs.existsSync(filePath)) {
     const old = fs.readFileSync(filePath, 'utf-8');
-    if (old.trim()) {
-      saveHistory(id, old);
-    }
+    if (old.trim()) saveHistory(id, old);
   }
 
   fs.writeFileSync(filePath, content, 'utf-8');
 
-  // Update timestamp
   const pages = readPages();
   if (pages[id]) {
     pages[id].updatedAt = Date.now();
@@ -223,15 +249,22 @@ function writeTrashMeta(data) {
   fs.writeFileSync(TRASH_META, JSON.stringify(data, null, 2), 'utf-8');
 }
 
-function getTrashList() {
+function getTrashList(userId, teamIds) {
   const meta = readTrashMeta();
-  return Object.entries(meta).map(([trashId, info]) => ({
-    trashId,
-    title: info.pageMeta.title,
-    type: info.pageMeta.type,
-    icon: info.pageMeta.icon || '',
-    deletedAt: info.deletedAt,
-  }));
+  return Object.entries(meta)
+    .filter(([, info]) => {
+      const pm = info.pageMeta;
+      if (pm.scope === 'personal') return pm.ownerId === userId;
+      if (pm.scope === 'team') return teamIds.includes(pm.teamId);
+      return pm.ownerId === userId || !pm.ownerId; // legacy
+    })
+    .map(([trashId, info]) => ({
+      trashId,
+      title: info.pageMeta.title,
+      type: info.pageMeta.type,
+      icon: info.pageMeta.icon || '',
+      deletedAt: info.deletedAt,
+    }));
 }
 
 function restoreFromTrash(trashId) {
@@ -243,14 +276,10 @@ function restoreFromTrash(trashId) {
   const pageMeta = item.pageMeta;
   const ext = pageMeta.type === 'database' ? '.db.json' : '.md';
 
-  // Move file back
   const src = path.join(TRASH_DIR, `${trashId}${ext}`);
   const dest = path.join(DOCS_DIR, `${pageId}${ext}`);
-  if (fs.existsSync(src)) {
-    fs.renameSync(src, dest);
-  }
+  if (fs.existsSync(src)) fs.renameSync(src, dest);
 
-  // Restore page meta (without old parentId if parent was deleted)
   const pages = readPages();
   const parentExists = pageMeta.parentId && pages[pageMeta.parentId];
   pages[pageId] = {
@@ -260,10 +289,8 @@ function restoreFromTrash(trashId) {
   };
   writePages(pages);
 
-  // Remove from trash
   delete meta[trashId];
   writeTrashMeta(meta);
-
   return pages[pageId];
 }
 
@@ -281,14 +308,49 @@ function permanentDelete(trashId) {
   return true;
 }
 
-function emptyTrash() {
+function emptyTrash(userId, teamIds) {
   const meta = readTrashMeta();
   for (const [trashId, item] of Object.entries(meta)) {
-    const ext = item.pageMeta.type === 'database' ? '.db.json' : '.md';
-    const filePath = path.join(TRASH_DIR, `${trashId}${ext}`);
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    const pm = item.pageMeta;
+    const canDelete = (pm.scope === 'personal' && pm.ownerId === userId) ||
+      (pm.scope === 'team' && teamIds.includes(pm.teamId)) ||
+      (!pm.scope && (pm.ownerId === userId || !pm.ownerId));
+    if (canDelete) {
+      const ext = pm.type === 'database' ? '.db.json' : '.md';
+      const filePath = path.join(TRASH_DIR, `${trashId}${ext}`);
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      delete meta[trashId];
+    }
   }
-  writeTrashMeta({});
+  writeTrashMeta(meta);
+}
+
+// ── Favorites (per-user) ──
+
+function readFavorites() {
+  try { return JSON.parse(fs.readFileSync(FAVORITES_FILE, 'utf-8')); }
+  catch { return {}; }
+}
+function writeFavorites(data) {
+  fs.writeFileSync(FAVORITES_FILE, JSON.stringify(data, null, 2), 'utf-8');
+}
+
+function getUserFavorites(userId) {
+  const favs = readFavorites();
+  return favs[userId] || [];
+}
+
+function toggleFavorite(userId, pageId) {
+  const favs = readFavorites();
+  if (!favs[userId]) favs[userId] = [];
+  const idx = favs[userId].indexOf(pageId);
+  if (idx === -1) {
+    favs[userId].push(pageId);
+  } else {
+    favs[userId].splice(idx, 1);
+  }
+  writeFavorites(favs);
+  return favs[userId];
 }
 
 // ── Comments ──
@@ -306,13 +368,14 @@ function getComments(pageId) {
   return all[pageId] || [];
 }
 
-function addComment(pageId, text, author) {
+function addComment(pageId, text, authorId, authorName) {
   const all = readComments();
   if (!all[pageId]) all[pageId] = [];
   const comment = {
     id: nanoid(8),
     text,
-    author: author || 'anonymous',
+    authorId: authorId || 'anonymous',
+    authorName: authorName || '익명',
     createdAt: Date.now(),
   };
   all[pageId].push(comment);
@@ -328,24 +391,26 @@ function deleteComment(pageId, commentId) {
   return true;
 }
 
-// ── Search ──
+// ── Search (scoped) ──
 
-function searchPages(query) {
+function searchPages(query, userId, teamIds) {
   const pages = readPages();
   const q = query.toLowerCase();
   const results = [];
 
   for (const page of Object.values(pages)) {
+    // Access check
+    if (page.scope === 'personal' && page.ownerId !== userId) continue;
+    if (page.scope === 'team' && !teamIds.includes(page.teamId)) continue;
+
     let matched = false;
     let snippet = '';
 
-    // Title match
     if (page.title.toLowerCase().includes(q)) {
       matched = true;
       snippet = page.title;
     }
 
-    // Content match
     if (!matched || !snippet) {
       const ext = page.type === 'database' ? '.db.json' : '.md';
       const filePath = path.join(DOCS_DIR, `${page.id}${ext}`);
@@ -362,13 +427,7 @@ function searchPages(query) {
     }
 
     if (matched) {
-      results.push({
-        id: page.id,
-        title: page.title,
-        type: page.type,
-        icon: page.icon,
-        snippet,
-      });
+      results.push({ id: page.id, title: page.title, type: page.type, icon: page.icon, snippet });
     }
   }
 
@@ -390,11 +449,39 @@ function writeDatabase(pageId, data) {
 
 // ── Migration ──
 
+function migratePageScopes() {
+  const pages = readPages();
+  let changed = false;
+  for (const page of Object.values(pages)) {
+    if (!page.scope) {
+      page.scope = 'personal';
+      page.ownerId = null;
+      page.teamId = null;
+      changed = true;
+    }
+    if ('favorite' in page) {
+      delete page.favorite;
+      changed = true;
+    }
+  }
+  if (changed) writePages(pages);
+}
+
+function claimOrphanPages(userId) {
+  const pages = readPages();
+  let changed = false;
+  for (const page of Object.values(pages)) {
+    if (page.scope === 'personal' && !page.ownerId) {
+      page.ownerId = userId;
+      changed = true;
+    }
+  }
+  if (changed) writePages(pages);
+}
+
 function migrateFromFilesystem() {
   const pages = readPages();
-  if (Object.keys(pages).length > 0) return; // Already migrated
-
-  // Check if docs/ has old-style files
+  if (Object.keys(pages).length > 0) return;
   if (!fs.existsSync(DOCS_DIR)) return;
 
   const META_FILE = path.join(__dirname, '../data/meta.json');
@@ -408,60 +495,38 @@ function migrateFromFilesystem() {
       const relPath = path.relative(DOCS_DIR, fullPath);
 
       if (entry.isDirectory()) {
-        // Create a page for the folder
         const id = nanoid(12);
         const now = Date.now();
         const meta = oldMeta[relPath] || {};
         pages[id] = {
-          id,
-          title: entry.name,
-          parentId,
-          type: 'doc',
-          icon: meta.icon || '',
-          cover: meta.cover || '',
-          favorite: meta.favorite || false,
-          createdAt: now,
-          updatedAt: now,
+          id, title: entry.name, parentId, type: 'doc',
+          icon: meta.icon || '', cover: meta.cover || '',
+          scope: 'personal', ownerId: null, teamId: null,
+          createdAt: now, updatedAt: now,
         };
-        // Create empty .md for this "folder" page
         fs.writeFileSync(path.join(DOCS_DIR, `${id}.md`), '', 'utf-8');
-        // Recurse
         scanDir(fullPath, id);
       } else if (entry.name.endsWith('.db.json')) {
         const id = nanoid(12);
         const now = Date.now();
         const meta = oldMeta[relPath] || {};
-        const baseName = entry.name.replace('.db.json', '');
         pages[id] = {
-          id,
-          title: baseName,
-          parentId,
-          type: 'database',
-          icon: meta.icon || '',
-          cover: meta.cover || '',
-          favorite: meta.favorite || false,
-          createdAt: now,
-          updatedAt: now,
+          id, title: entry.name.replace('.db.json', ''), parentId, type: 'database',
+          icon: meta.icon || '', cover: meta.cover || '',
+          scope: 'personal', ownerId: null, teamId: null,
+          createdAt: now, updatedAt: now,
         };
-        // Rename file to id-based
         fs.renameSync(fullPath, path.join(DOCS_DIR, `${id}.db.json`));
       } else if (entry.name.endsWith('.md')) {
         const id = nanoid(12);
         const now = Date.now();
         const meta = oldMeta[relPath] || {};
-        const baseName = entry.name.replace('.md', '');
         pages[id] = {
-          id,
-          title: baseName,
-          parentId,
-          type: 'doc',
-          icon: meta.icon || '',
-          cover: meta.cover || '',
-          favorite: meta.favorite || false,
-          createdAt: now,
-          updatedAt: now,
+          id, title: entry.name.replace('.md', ''), parentId, type: 'doc',
+          icon: meta.icon || '', cover: meta.cover || '',
+          scope: 'personal', ownerId: null, teamId: null,
+          createdAt: now, updatedAt: now,
         };
-        // Rename file to id-based
         fs.renameSync(fullPath, path.join(DOCS_DIR, `${id}.md`));
       }
     }
@@ -469,7 +534,6 @@ function migrateFromFilesystem() {
 
   scanDir(DOCS_DIR, null);
 
-  // Clean up empty dirs after migration
   function removeEmptyDirs(dir) {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {
@@ -481,19 +545,23 @@ function migrateFromFilesystem() {
     }
   }
   removeEmptyDirs(DOCS_DIR);
-
   writePages(pages);
 }
+
+// Run migrations on load
+migratePageScopes();
 
 module.exports = {
   readPages, writePages,
   createPage, getPage, updatePage, deletePage,
-  getPageTree,
+  canAccessPage,
+  getPageTree, buildTree,
   getPageContent, savePageContent,
   saveHistory, getHistory, getHistoryVersion,
   getTrashList, restoreFromTrash, permanentDelete, emptyTrash,
+  getUserFavorites, toggleFavorite,
   getComments, addComment, deleteComment,
   searchPages,
   readDatabase, writeDatabase,
-  migrateFromFilesystem,
+  migrateFromFilesystem, claimOrphanPages,
 };

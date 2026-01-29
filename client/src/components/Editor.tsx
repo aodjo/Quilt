@@ -17,7 +17,7 @@ interface Props {
 
 export function Editor({ pageId, onRefresh }: Props) {
   const { content, loading, saving, save } = useDocument(pageId);
-  const { pages, updatePage, addRecent, theme } = useAppContext();
+  const { pages, updatePage, favorites, toggleFavorite, theme } = useAppContext();
   const [ready, setReady] = useState(false);
   const [showIconPicker, setShowIconPicker] = useState(false);
   const [showCoverPicker, setShowCoverPicker] = useState(false);
@@ -27,12 +27,7 @@ export function Editor({ pageId, onRefresh }: Props) {
   const page = pages[pageId];
   const icon = page?.icon;
   const cover = page?.cover;
-  const favorite = page?.favorite;
-
-  // Track recent document visit
-  useEffect(() => {
-    if (pageId && page) addRecent(pageId, page.title);
-  }, [pageId, page?.title, addRecent]);
+  const isFavorite = favorites.includes(pageId);
 
   const editor = useCreateBlockNote({
     domAttributes: {
@@ -100,10 +95,10 @@ export function Editor({ pageId, onRefresh }: Props) {
           </button>
         )}
         <button
-          className={`page-toolbar-btn ${favorite ? 'active' : ''}`}
-          onClick={() => updatePage(pageId, { favorite: !favorite })}
+          className={`page-toolbar-btn ${isFavorite ? 'active' : ''}`}
+          onClick={() => toggleFavorite(pageId)}
         >
-          {favorite ? '★ 즐겨찾기 해제' : '☆ 즐겨찾기'}
+          {isFavorite ? '★ 즐겨찾기 해제' : '☆ 즐겨찾기'}
         </button>
       </div>
 

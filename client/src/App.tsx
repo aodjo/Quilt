@@ -7,25 +7,30 @@ import { TrashView } from './components/TrashView';
 import { LoginPage } from './components/LoginPage';
 import { SearchDialog } from './components/SearchDialog';
 import { usePages } from './hooks/usePages';
-import { useRecentDocs } from './hooks/useRecentDocs';
 import { useTheme } from './hooks/useTheme';
-import type { Page, TreeNode } from './lib/api';
+import type { Page, User, Team } from './lib/api';
 import * as api from './lib/api';
 import './App.css';
 
 // Context
 interface AppContextValue {
+  user: User | null;
   pages: Record<string, Page>;
+  favorites: string[];
+  teams: Team[];
   updatePage: (id: string, fields: Partial<Page>) => Promise<void>;
-  addRecent: (id: string, title: string) => void;
+  toggleFavorite: (pageId: string) => Promise<void>;
   theme: 'light' | 'dark';
   refreshPages: () => void;
 }
 
 const AppContext = createContext<AppContextValue>({
+  user: null,
   pages: {},
+  favorites: [],
+  teams: [],
   updatePage: async () => {},
-  addRecent: () => {},
+  toggleFavorite: async () => {},
   theme: 'light',
   refreshPages: () => {},
 });
@@ -53,15 +58,7 @@ function PageContent({ pages, onRefresh }: { pages: Record<string, Page>; onRefr
   return <Editor pageId={pageId} onRefresh={onRefresh} />;
 }
 
-function HomePage({ tree }: { tree: TreeNode[] }) {
-  const navigate = useNavigate();
-
-  useEffect(() => {
-    if (tree.length > 0) {
-      navigate(`/${tree[0].id}`, { replace: true });
-    }
-  }, [tree, navigate]);
-
+function HomePage() {
   return (
     <div className="page">
       <div className="empty">페이지를 선택하세요.</div>
@@ -69,12 +66,15 @@ function HomePage({ tree }: { tree: TreeNode[] }) {
   );
 }
 
-export default function App() {
-  const [user, setUser] = useState<any>(undefined);
+function LoginRedirect() {
+  const navigate = useNavigate();
+  useEffect(() => { navigate('/login', { replace: true }); }, [navigate]);
+  return null;
+}
+
+function AuthenticatedApp({ user, theme, toggleTheme }: { user: User; theme: 'light' | 'dark'; toggleTheme: () => void }) {
   const [searchOpen, setSearchOpen] = useState(false);
-  const { tree, pages, refresh } = usePages();
-  const { recent, addRecent } = useRecentDocs();
-  const { theme, toggleTheme } = useTheme();
+  const { personalTree, teamTrees, pages, favorites, teams, refresh } = usePages();
 
   const updatePage = useCallback(async (id: string, fields: Partial<Page>) => {
     try {
@@ -85,11 +85,14 @@ export default function App() {
     }
   }, [refresh]);
 
-  useEffect(() => {
-    api.fetchMe()
-      .then(data => setUser(data.user))
-      .catch(() => setUser(null));
-  }, []);
+  const handleToggleFavorite = useCallback(async (pageId: string) => {
+    try {
+      await api.toggleFavorite(pageId);
+      refresh();
+    } catch (e) {
+      console.error('Failed to toggle favorite', e);
+    }
+  }, [refresh]);
 
   // Ctrl+K for search
   useEffect(() => {
@@ -105,6 +108,45 @@ export default function App() {
 
   const closeSearch = useCallback(() => setSearchOpen(false), []);
 
+  return (
+    <AppContext.Provider value={{ user, pages, favorites, teams, updatePage, toggleFavorite: handleToggleFavorite, theme, refreshPages: refresh }}>
+      <div className="app-layout">
+        <Sidebar
+          personalTree={personalTree}
+          teamTrees={teamTrees}
+          onRefresh={refresh}
+          user={user}
+          onSearchOpen={() => setSearchOpen(true)}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+        />
+        <main className="main">
+          <Routes>
+            <Route path="/trash" element={<TrashView onRestored={refresh} />} />
+            <Route path="/:pageId" element={<PageContent pages={pages} onRefresh={refresh} />} />
+            <Route path="/" element={<HomePage />} />
+          </Routes>
+        </main>
+        <SearchDialog open={searchOpen} onClose={closeSearch} />
+      </div>
+    </AppContext.Provider>
+  );
+}
+
+export default function App() {
+  const [user, setUser] = useState<User | null | undefined>(undefined);
+  const [mustChangePassword, setMustChangePassword] = useState(false);
+  const { theme, toggleTheme } = useTheme();
+
+  useEffect(() => {
+    api.fetchMe()
+      .then(data => {
+        setUser(data.user);
+        setMustChangePassword(!!data.mustChangePassword);
+      })
+      .catch(() => setUser(null));
+  }, []);
+
   if (user === undefined) {
     return (
       <div className="app-loading">
@@ -113,26 +155,20 @@ export default function App() {
     );
   }
 
+  // If logged in but must change password, redirect to login page
+  // (LoginPage handles the password change flow after login)
+  const needsPasswordChange = user && mustChangePassword;
+
   return (
-    <AppContext.Provider value={{ pages, updatePage, addRecent, theme, refreshPages: refresh }}>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/*" element={
-            <div className="app-layout">
-              <Sidebar tree={tree} onRefresh={refresh} user={user} onSearchOpen={() => setSearchOpen(true)} theme={theme} onToggleTheme={toggleTheme} />
-              <main className="main">
-                <Routes>
-                  <Route path="/trash" element={<TrashView onRestored={refresh} />} />
-                  <Route path="/:pageId" element={<PageContent pages={pages} onRefresh={refresh} />} />
-                  <Route path="/" element={<HomePage tree={tree} />} />
-                </Routes>
-              </main>
-              <SearchDialog open={searchOpen} onClose={closeSearch} />
-            </div>
-          } />
-        </Routes>
-      </BrowserRouter>
-    </AppContext.Provider>
+    <BrowserRouter>
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/*" element={
+          user && !needsPasswordChange
+            ? <AuthenticatedApp user={user} theme={theme} toggleTheme={toggleTheme} />
+            : <LoginRedirect />
+        } />
+      </Routes>
+    </BrowserRouter>
   );
 }

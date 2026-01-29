@@ -464,9 +464,34 @@
   color: var(--text-secondary);
   margin: 0 0 32px;
 }
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.login-input {
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--input-border);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 14px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.15s;
+}
+.login-input:focus {
+  border-color: var(--text-primary);
+}
+.login-error {
+  color: #e53e3e;
+  font-size: 13px;
+  text-align: left;
+}
 .login-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 10px;
   padding: 10px 24px;
   border-radius: 8px;
@@ -474,17 +499,20 @@
   font-weight: 500;
   font-family: inherit;
   text-decoration: none;
+  border: none;
+  cursor: pointer;
   transition: background 0.15s, box-shadow 0.15s;
 }
-.login-btn.google {
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  border: 1px solid var(--input-border);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+.login-btn.primary {
+  background: var(--text-primary);
+  color: var(--bg-primary);
 }
-.login-btn.google:hover {
-  background: var(--bg-secondary);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+.login-btn.primary:hover {
+  opacity: 0.9;
+}
+.login-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 /* ── Sidebar User ── */
@@ -571,6 +599,46 @@
   text-transform: uppercase;
   padding: 8px 10px 4px;
   letter-spacing: 0.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.sidebar-section-add {
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 4px;
+  border-radius: 4px;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s;
+}
+.sidebar-section:hover .sidebar-section-add {
+  opacity: 1;
+}
+.sidebar-section-add:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.sidebar-team-action {
+  display: block;
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-family: inherit;
+  padding: 4px 10px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.sidebar-section:hover .sidebar-team-action {
+  opacity: 1;
+}
+.sidebar-team-action:hover {
+  color: var(--text-primary);
 }
 .fav-icon {
   font-size: 14px;
