@@ -147,13 +147,6 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
-        <span className="nav-drag-handle">
-          <svg width="6" height="10" viewBox="0 0 6 10" fill="currentColor">
-            <circle cx="1.5" cy="1.5" r="1" /><circle cx="4.5" cy="1.5" r="1" />
-            <circle cx="1.5" cy="5" r="1" /><circle cx="4.5" cy="5" r="1" />
-            <circle cx="1.5" cy="8.5" r="1" /><circle cx="4.5" cy="8.5" r="1" />
-          </svg>
-        </span>
         <Link
           to={`/${item.id}`}
           className="nav-row-link"
