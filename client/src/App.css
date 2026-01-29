@@ -117,58 +117,69 @@
 }
 .nav-row:hover { background: var(--bg-hover); }
 
-.chevron {
-  width: 20px;
+/* ── Nav Icon Area (Notion-style grid overlay) ── */
+.nav-icon-area {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  margin-right: 4px;
+  border-radius: 3px;
+  color: var(--text-secondary);
+}
+.nav-icon-area.has-children {
+  cursor: pointer;
+}
+.nav-icon-area.has-children:hover {
+  background: var(--bg-active);
+}
+.nav-page-icon,
+.nav-chevron-icon {
+  grid-area: 1 / 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
+  transition: opacity 150ms, visibility 150ms;
+}
+.nav-page-icon {
+  opacity: 1;
+  visibility: visible;
+}
+.nav-emoji-icon {
+  font-size: 15px;
+  line-height: 1;
+}
+.nav-chevron-icon {
   opacity: 0;
-  transition: opacity 0.1s;
-}
-.nav-row:hover .chevron,
-.chevron.open { opacity: 1; }
-
-.chevron::before {
-  content: '';
-  display: block;
-  width: 5px; height: 5px;
-  border-right: 1.5px solid var(--text-secondary);
-  border-bottom: 1.5px solid var(--text-secondary);
-  transform: rotate(-45deg);
-  transition: transform 0.12s ease;
-}
-.chevron.open::before {
-  transform: rotate(45deg);
+  visibility: hidden;
 }
 
-.folder-label {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-secondary);
+/* Hover: fade in chevron, fade out icon (only for items with children) */
+.nav-row:hover .nav-icon-area.has-children .nav-chevron-icon {
+  opacity: 1;
+  visibility: visible;
 }
-.nav-row:hover .folder-label { color: var(--text-primary); }
+.nav-row:hover .nav-icon-area.has-children .nav-page-icon {
+  opacity: 0;
+  visibility: hidden;
+}
 
-.file-row .nav-label {
+.nav-label {
   font-size: 14px;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  flex: 1;
+}
+.nav-label.untitled {
+  color: var(--text-muted);
 }
 
-.dot {
-  width: 6px; height: 6px;
-  border-radius: 50%;
-  background: var(--dot-color);
-  flex-shrink: 0;
-  margin-right: 8px;
-}
-
-.file-row.active {
+.nav-row.active {
   background: var(--bg-active);
 }
-.file-row.active .dot { background: var(--text-primary); }
 
 /* ── Context Menu ── */
 .context-menu {

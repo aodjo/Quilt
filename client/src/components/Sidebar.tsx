@@ -1,4 +1,4 @@
-import { SidebarItem } from './SidebarItem';
+import { SidebarItem, PageIcon } from './SidebarItem';
 import { ContextMenu } from './ContextMenu';
 import { InputModal, ConfirmModal } from './Modal';
 import type { TreeNode } from '../lib/api';
@@ -117,8 +117,8 @@ export function Sidebar({ tree, onRefresh, user, recent = [], onSearchOpen, them
             {favorites.map(p => (
               <li key={p.id}>
                 <Link to={`/${p.id}`} className="sidebar-item-link">
-                  <span className="sidebar-item-icon">{p.icon || '\u2b50'}</span>
-                  <span className="sidebar-item-label">{p.title}</span>
+                  <span className="sidebar-item-icon">{p.icon || <PageIcon />}</span>
+                  <span className="sidebar-item-label">{p.title || '제목 없음'}</span>
                 </Link>
               </li>
             ))}
@@ -137,14 +137,8 @@ export function Sidebar({ tree, onRefresh, user, recent = [], onSearchOpen, them
               return (
                 <li key={r.id}>
                   <Link to={`/${r.id}`} className="sidebar-item-link">
-                    <span className="sidebar-item-icon">
-                      {icon || (
-                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" style={{ opacity: 0.5 }}>
-                          <path d="M4 1v2H3a2 2 0 00-2 2v8a2 2 0 002 2h10a2 2 0 002-2V5a2 2 0 00-2-2h-1V1h-2v2H6V1H4zm-1 5h10v7H3V6z" fill="currentColor"/>
-                        </svg>
-                      )}
-                    </span>
-                    <span className="sidebar-item-label">{r.title}</span>
+                    <span className="sidebar-item-icon">{icon || <PageIcon />}</span>
+                    <span className="sidebar-item-label">{r.title || '제목 없음'}</span>
                   </Link>
                 </li>
               );
