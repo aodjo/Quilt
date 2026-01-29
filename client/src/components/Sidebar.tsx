@@ -144,7 +144,15 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
       parentId = targetPage.parentId;
       const siblings = getSiblings(targetId);
       const targetIndex = siblings.findIndex(s => s.id === targetId);
-      order = position === 'before' ? targetIndex : targetIndex + 1;
+      const draggedIndex = siblings.findIndex(s => s.id === draggedId);
+
+      // Server excludes dragged item from siblings before inserting.
+      // If dragged is before target in the same list, adjust index down by 1.
+      let adjusted = targetIndex;
+      if (draggedIndex !== -1 && draggedIndex < targetIndex) {
+        adjusted = targetIndex - 1;
+      }
+      order = position === 'before' ? adjusted : adjusted + 1;
     }
 
     try {
