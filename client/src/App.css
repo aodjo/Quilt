@@ -787,8 +787,8 @@
   width: 100%;
   background: none;
   border: none;
-  padding: 6px 24px;
-  font-size: 13px;
+  padding: 8px 24px;
+  font-size: 14px;
   color: var(--text-secondary);
   cursor: pointer;
   font-family: inherit;
