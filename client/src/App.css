@@ -161,6 +161,42 @@
 }
 .nav-row:hover { background: var(--bg-hover); }
 
+/* ── Nav Drag Handle (Notion-style 6-dot grip) ── */
+.nav-drag-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 24px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  cursor: grab;
+  border-radius: 3px;
+  opacity: 0;
+  transition: opacity 0.1s;
+  margin-left: -2px;
+}
+.nav-row:hover .nav-drag-handle {
+  opacity: 1;
+}
+.nav-drag-handle:hover {
+  background: var(--bg-active);
+  color: var(--text-secondary);
+}
+.nav-drag-handle:active {
+  cursor: grabbing;
+}
+
+/* ── Nav Row Link ── */
+.nav-row-link {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  text-decoration: none;
+  color: inherit;
+}
+
 /* ── Nav Icon Area (Notion-style grid overlay) ── */
 .nav-icon-area {
   width: 22px;

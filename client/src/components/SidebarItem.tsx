@@ -133,17 +133,29 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
 
   return (
     <li>
-      <Link
-        to={`/${item.id}`}
+      <div
         className={`nav-row ${isActive ? 'active' : ''} ${dropClass}`}
-        style={{ paddingLeft: indent, textDecoration: 'none', color: 'inherit' }}
-        onContextMenu={(e) => onContextMenu(e, item)}
-        draggable
-        onDragStart={handleDragStart}
+        style={{ paddingLeft: indent }}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
+        <span
+          className="nav-drag-handle"
+          draggable
+          onDragStart={handleDragStart}
+        >
+          <svg width="6" height="10" viewBox="0 0 6 10" fill="currentColor">
+            <circle cx="1.5" cy="1.5" r="1" /><circle cx="4.5" cy="1.5" r="1" />
+            <circle cx="1.5" cy="5" r="1" /><circle cx="4.5" cy="5" r="1" />
+            <circle cx="1.5" cy="8.5" r="1" /><circle cx="4.5" cy="8.5" r="1" />
+          </svg>
+        </span>
+        <Link
+          to={`/${item.id}`}
+          className="nav-row-link"
+          onContextMenu={(e) => onContextMenu(e, item)}
+        >
         <div className={iconAreaClasses} onClick={hasChildren ? toggle : undefined}>
           <span className="nav-chevron-icon">
             <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
@@ -158,7 +170,8 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
         <span className={`nav-label ${!item.title ? 'untitled' : ''}`}>
           {item.title || '제목 없음'}
         </span>
-      </Link>
+        </Link>
+      </div>
       {hasChildren && open && (
         <ul>
           {item.children!.map(child => (
