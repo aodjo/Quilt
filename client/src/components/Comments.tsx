@@ -5,13 +5,13 @@ import type { Comment } from '../lib/api';
 
 interface Props {
   pageId: string;
+  open: boolean;
 }
 
-export function Comments({ pageId }: Props) {
+export function Comments({ pageId, open }: Props) {
   const { user } = useAppContext();
   const [comments, setComments] = useState<Comment[]>([]);
   const [text, setText] = useState('');
-  const [open, setOpen] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -35,10 +35,6 @@ export function Comments({ pageId }: Props) {
 
   return (
     <div className="comments-section">
-      <button className="comments-toggle" onClick={() => setOpen(!open)}>
-        {open ? '댓글 숨기기' : `댓글 ${comments.length > 0 ? `(${comments.length})` : ''}`}
-      </button>
-
       {open && (
         <div className="comments-panel">
           {comments.length === 0 && <div className="comments-empty">아직 댓글이 없습니다.</div>}

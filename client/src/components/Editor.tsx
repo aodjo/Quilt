@@ -23,6 +23,7 @@ export function Editor({ pageId, onRefresh }: Props) {
   const [ready, setReady] = useState(false);
   const [showIconPicker, setShowIconPicker] = useState(false);
   const [showCoverPicker, setShowCoverPicker] = useState(false);
+  const [showComments, setShowComments] = useState(false);
   const iconPickerRef = useRef<HTMLDivElement>(null);
   const coverPickerRef = useRef<HTMLDivElement>(null);
 
@@ -103,15 +104,27 @@ export function Editor({ pageId, onRefresh }: Props) {
         />
       )}
 
-      {/* Page toolbar: icon/cover/favorite controls */}
+      {/* Page toolbar: icon/cover/favorite/comment controls */}
       <div className="page-toolbar">
         {!icon && (
           <button className="page-toolbar-btn" onClick={() => setShowIconPicker(true)}>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.25"/>
+              <circle cx="5.5" cy="6.5" r="1" fill="currentColor"/>
+              <circle cx="10.5" cy="6.5" r="1" fill="currentColor"/>
+              <path d="M5 10c.8 1.2 2 1.8 3 1.8s2.2-.6 3-1.8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
+            </svg>
             아이콘 추가
           </button>
         )}
         {!cover && (
           <button className="page-toolbar-btn" onClick={() => setShowCoverPicker(true)}>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <rect x="2" y="3" width="12" height="10" rx="1.5" stroke="currentColor" strokeWidth="1.25"/>
+              <circle cx="5.5" cy="6.5" r="1.25" stroke="currentColor" strokeWidth="1"/>
+              <path d="M2 11l3-3 2 2 3-3 4 4v1.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 12.5V11z" fill="currentColor" opacity="0.15"/>
+              <path d="M2 11l3-3 2 2 3-3 4 4" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
+            </svg>
             커버 추가
           </button>
         )}
@@ -119,7 +132,20 @@ export function Editor({ pageId, onRefresh }: Props) {
           className={`page-toolbar-btn ${isFavorite ? 'active' : ''}`}
           onClick={() => toggleFavorite(pageId)}
         >
-          {isFavorite ? '★ 즐겨찾기 해제' : '☆ 즐겨찾기'}
+          <svg width="16" height="16" viewBox="0 0 16 16" fill={isFavorite ? 'currentColor' : 'none'}>
+            <path d="M8 2l1.8 3.7 4 .6-2.9 2.8.7 4L8 11.3 4.4 13.1l.7-4L2.2 6.3l4-.6L8 2z" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round"/>
+          </svg>
+          {isFavorite ? '즐겨찾기 해제' : '즐겨찾기'}
+        </button>
+        <button
+          className={`page-toolbar-btn ${showComments ? 'active-comment' : ''}`}
+          onClick={() => setShowComments(v => !v)}
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <path d="M2.5 3h11A1.5 1.5 0 0115 4.5v6a1.5 1.5 0 01-1.5 1.5H5l-3 2.5V4.5A1.5 1.5 0 013.5 3h-1z" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
+            <path d="M5.5 7h5M5.5 9.5h3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
+          </svg>
+          댓글
         </button>
       </div>
 
@@ -170,7 +196,7 @@ export function Editor({ pageId, onRefresh }: Props) {
           <CustomSideMenuController />
         </BlockNoteView>
       </div>
-      <Comments pageId={pageId} />
+      <Comments pageId={pageId} open={showComments} />
       {saving && <div className="save-indicator">저장 중...</div>}
     </div>
   );
