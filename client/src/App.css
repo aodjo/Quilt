@@ -755,12 +755,16 @@
   align-items: center;
   gap: 4px;
 }
-.sidebar-section-chevron {
+.sidebar-section-chevron-right {
   flex-shrink: 0;
-  transition: transform 0.15s;
-  color: var(--text-secondary);
+  transition: transform 0.15s, opacity 0.15s;
+  color: var(--text-muted);
+  opacity: 0;
 }
-.sidebar-section-chevron.open {
+.sidebar-section-title:hover .sidebar-section-chevron-right {
+  opacity: 1;
+}
+.sidebar-section-chevron-right.open {
   transform: rotate(90deg);
 }
 .sidebar-section-add {

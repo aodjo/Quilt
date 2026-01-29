@@ -257,10 +257,10 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
       <div className="sidebar-section">
         <div className="sidebar-section-title" onClick={() => toggleSection('personal')}>
           <span className="sidebar-section-left">
-            <svg className={`sidebar-section-chevron ${sectionOpen.personal !== false ? 'open' : ''}`} width="10" height="10" viewBox="0 0 10 10" fill="none">
+            개인 페이지
+            <svg className={`sidebar-section-chevron-right ${sectionOpen.personal !== false ? 'open' : ''}`} width="10" height="10" viewBox="0 0 10 10" fill="none">
               <path d="M3.5 2L6.5 5L3.5 8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
             </svg>
-            개인 페이지
           </span>
           <button className="sidebar-section-add" onClick={(e) => { e.stopPropagation(); handleNewPage(null, 'personal'); }}>+</button>
         </div>
@@ -284,10 +284,10 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
         <div className="sidebar-section" key={team.id}>
           <div className="sidebar-section-title" onClick={() => toggleSection(team.id)}>
             <span className="sidebar-section-left">
-              <svg className={`sidebar-section-chevron ${sectionOpen[team.id] !== false ? 'open' : ''}`} width="10" height="10" viewBox="0 0 10 10" fill="none">
+              {team.name}
+              <svg className={`sidebar-section-chevron-right ${sectionOpen[team.id] !== false ? 'open' : ''}`} width="10" height="10" viewBox="0 0 10 10" fill="none">
                 <path d="M3.5 2L6.5 5L3.5 8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
               </svg>
-              {team.name}
             </span>
             <button className="sidebar-section-add" onClick={(e) => { e.stopPropagation(); handleNewPage(null, 'team', team.id); }}>+</button>
           </div>
