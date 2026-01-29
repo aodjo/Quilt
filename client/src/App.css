@@ -234,6 +234,27 @@
   color: var(--text-muted);
 }
 
+.nav-row-add {
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 4px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s;
+}
+.nav-row:hover .nav-row-add {
+  opacity: 1;
+}
+.nav-row-add:hover {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+
 .nav-row.active {
   background: var(--bg-active);
 }

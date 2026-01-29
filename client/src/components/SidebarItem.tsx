@@ -160,23 +160,15 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
           {item.title || '제목 없음'}
         </span>
         </Link>
+        {onNewSubPage && (
+          <button className="nav-row-add" onClick={(e) => { e.stopPropagation(); onNewSubPage(item.id); }}>+</button>
+        )}
       </div>
-      {open && (
+      {open && hasChildren && (
         <ul>
-          {hasChildren && item.children!.map(child => (
+          {item.children!.map(child => (
             <SidebarItem key={child.id} item={child} depth={depth + 1} onContextMenu={onContextMenu} onDragStart={onDragStart} onDropItem={onDropItem} onNewSubPage={onNewSubPage} />
           ))}
-          {onNewSubPage && (
-            <li>
-              <button
-                className="sidebar-inline-add"
-                style={{ paddingLeft: 12 + (depth + 1) * 12 + 10 }}
-                onClick={() => onNewSubPage(item.id)}
-              >
-                + 새 페이지
-              </button>
-            </li>
-          )}
         </ul>
       )}
     </li>
