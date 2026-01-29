@@ -55,7 +55,7 @@ export function DatabaseIcon() {
 
 export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropItem }: Props) {
   const location = useLocation();
-  const indent = 12 + depth * 20;
+  const indent = 12 + depth * 12;
   const currentPageId = location.pathname.slice(1);
   const hasChildren = item.children && item.children.length > 0;
   const isActive = currentPageId === item.id;
