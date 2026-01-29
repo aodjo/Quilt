@@ -744,7 +744,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  cursor: default;
+  cursor: pointer;
   transition: background 0.06s;
 }
 .sidebar-section-title:hover {
