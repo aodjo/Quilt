@@ -33,37 +33,37 @@ export function Comments({ pageId, open }: Props) {
     setComments(prev => prev.filter(c => c.id !== id));
   };
 
+  if (!open) return null;
+
   return (
-    <div className="comments-section">
-      {open && (
-        <div className="comments-panel">
-          {comments.length === 0 && <div className="comments-empty">아직 댓글이 없습니다.</div>}
-          {comments.map(c => (
-            <div key={c.id} className="comment">
-              <div className="comment-header">
-                <span className="comment-author">{c.author}</span>
-                <span className="comment-date">{new Date(c.createdAt).toLocaleString('ko-KR')}</span>
-                {user && c.authorId === user.id && (
-                  <button className="comment-delete" onClick={() => remove(c.id)}>&times;</button>
-                )}
-              </div>
-              <div className="comment-text">{c.text}</div>
+    <div className="comments-panel">
+      {comments.length === 0 && <div className="comments-empty">아직 댓글이 없습니다.</div>}
+      <div className="comments-list">
+        {comments.map(c => (
+          <div key={c.id} className="comment">
+            <div className="comment-header">
+              <span className="comment-author">{c.author}</span>
+              <span className="comment-date">{new Date(c.createdAt).toLocaleString('ko-KR')}</span>
+              {user && c.authorId === user.id && (
+                <button className="comment-delete" onClick={() => remove(c.id)}>&times;</button>
+              )}
             </div>
-          ))}
-          <div className="comment-form">
-            <textarea
-              ref={inputRef}
-              className="comment-input"
-              placeholder="댓글 작성..."
-              value={text}
-              onChange={e => setText(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } }}
-              rows={2}
-            />
-            <button className="comment-submit" onClick={submit} disabled={!text.trim()}>작성</button>
+            <div className="comment-text">{c.text}</div>
           </div>
-        </div>
-      )}
+        ))}
+      </div>
+      <div className="comment-form">
+        <textarea
+          ref={inputRef}
+          className="comment-input"
+          placeholder="댓글 작성..."
+          value={text}
+          onChange={e => setText(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } }}
+          rows={2}
+        />
+        <button className="comment-submit" onClick={submit} disabled={!text.trim()}>작성</button>
+      </div>
     </div>
   );
 }
