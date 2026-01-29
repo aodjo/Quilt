@@ -81,7 +81,7 @@
 }
 .sidebar-user-menu-info {
   padding: 8px 10px;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--text-secondary);
   border-bottom: 1px solid var(--border-color);
   margin-bottom: 4px;
@@ -90,7 +90,7 @@
   display: block;
   width: 100%;
   padding: 6px 10px;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--text-primary);
   background: none;
   border: none;
@@ -116,7 +116,7 @@
 }
 
 .sidebar-title {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -131,7 +131,7 @@
   border: none;
   padding: 6px 10px;
   border-radius: 4px;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--text-secondary);
   cursor: pointer;
   text-align: left;
@@ -174,8 +174,8 @@
 
 /* ── Nav Icon Area (Notion-style grid overlay) ── */
 .nav-icon-area {
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -202,7 +202,7 @@
   visibility: visible;
 }
 .nav-emoji-icon {
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1;
 }
 .nav-chevron-icon {
@@ -221,7 +221,7 @@
 }
 
 .nav-label {
-  font-size: 15px;
+  font-size: 14px;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -673,7 +673,7 @@
   border: none;
   padding: 6px 10px;
   border-radius: 4px;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--text-secondary);
   cursor: pointer;
   text-align: left;
@@ -707,7 +707,7 @@
   margin: 6px 12px;
 }
 .sidebar-section-title {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
   text-transform: uppercase;
@@ -741,7 +741,7 @@
   background: none;
   border: none;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 12px;
   font-family: inherit;
   padding: 4px 10px;
   cursor: pointer;
@@ -774,8 +774,8 @@
   background: var(--bg-hover);
 }
 .sidebar-item-icon {
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -784,7 +784,7 @@
   font-size: 14px;
 }
 .sidebar-item-label {
-  font-size: 15px;
+  font-size: 14px;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
