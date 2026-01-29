@@ -220,24 +220,53 @@ function getPageTree(userId, teamIds) {
 function getPageContent(id) {
   const page = getPage(id);
   if (!page) return null;
-  const ext = page.type === 'database' ? '.db.json' : '.md';
-  const filePath = path.join(DOCS_DIR, `${id}${ext}`);
-  try { return fs.readFileSync(filePath, 'utf-8'); }
-  catch { return ''; }
+
+  if (page.type === 'database') {
+    const filePath = path.join(DOCS_DIR, `${id}.db.json`);
+    try { return fs.readFileSync(filePath, 'utf-8'); }
+    catch { return ''; }
+  }
+
+  // doc: prefer .json (block format), fallback to .md (legacy markdown)
+  const jsonPath = path.join(DOCS_DIR, `${id}.json`);
+  const mdPath = path.join(DOCS_DIR, `${id}.md`);
+
+  if (fs.existsSync(jsonPath)) {
+    try { return fs.readFileSync(jsonPath, 'utf-8'); }
+    catch { return ''; }
+  }
+  if (fs.existsSync(mdPath)) {
+    // return legacy markdown with a format hint
+    try {
+      const md = fs.readFileSync(mdPath, 'utf-8');
+      return md ? JSON.stringify({ format: 'markdown', content: md }) : '';
+    }
+    catch { return ''; }
+  }
+  return '';
 }
 
 function savePageContent(id, content) {
   const page = getPage(id);
   if (!page) return false;
 
-  const filePath = path.join(DOCS_DIR, `${id}.md`);
+  const jsonPath = path.join(DOCS_DIR, `${id}.json`);
+  const mdPath = path.join(DOCS_DIR, `${id}.md`);
 
-  if (fs.existsSync(filePath)) {
-    const old = fs.readFileSync(filePath, 'utf-8');
+  // save history from old file (either format)
+  if (fs.existsSync(jsonPath)) {
+    const old = fs.readFileSync(jsonPath, 'utf-8');
+    if (old.trim()) saveHistory(id, old);
+  } else if (fs.existsSync(mdPath)) {
+    const old = fs.readFileSync(mdPath, 'utf-8');
     if (old.trim()) saveHistory(id, old);
   }
 
-  fs.writeFileSync(filePath, content, 'utf-8');
+  // save as .json, remove legacy .md if exists
+  fs.writeFileSync(jsonPath, content, 'utf-8');
+  if (fs.existsSync(mdPath)) {
+    fs.unlinkSync(mdPath);
+  }
 
   const pages = readPages();
   if (pages[id]) {
@@ -450,18 +479,31 @@ function searchPages(query, userId, teamIds) {
     }
 
     if (!matched || !snippet) {
-      const ext = page.type === 'database' ? '.db.json' : '.md';
-      const filePath = path.join(DOCS_DIR, `${page.id}${ext}`);
-      try {
-        const content = fs.readFileSync(filePath, 'utf-8');
-        const idx = content.toLowerCase().indexOf(q);
-        if (idx !== -1) {
-          matched = true;
-          const start = Math.max(0, idx - 30);
-          const end = Math.min(content.length, idx + query.length + 50);
-          snippet = (start > 0 ? '...' : '') + content.slice(start, end) + (end < content.length ? '...' : '');
-        }
-      } catch {}
+      let searchText = '';
+      if (page.type === 'database') {
+        const filePath = path.join(DOCS_DIR, `${page.id}.db.json`);
+        try { searchText = fs.readFileSync(filePath, 'utf-8'); } catch {}
+      } else {
+        // Try .json (block format) first, then .md (legacy)
+        const jsonPath = path.join(DOCS_DIR, `${page.id}.json`);
+        const mdPath = path.join(DOCS_DIR, `${page.id}.md`);
+        try {
+          if (fs.existsSync(jsonPath)) {
+            const raw = fs.readFileSync(jsonPath, 'utf-8');
+            // Extract text from JSON blocks for search
+            searchText = raw.replace(/"type":"[^"]*"/g, '').replace(/"text":"([^"]*)"/g, '$1').replace(/[{}\[\]",:]/g, ' ');
+          } else if (fs.existsSync(mdPath)) {
+            searchText = fs.readFileSync(mdPath, 'utf-8');
+          }
+        } catch {}
+      }
+      const idx = searchText.toLowerCase().indexOf(q);
+      if (idx !== -1) {
+        matched = true;
+        const start = Math.max(0, idx - 30);
+        const end = Math.min(searchText.length, idx + query.length + 50);
+        snippet = (start > 0 ? '...' : '') + searchText.slice(start, end) + (end < searchText.length ? '...' : '');
+      }
     }
 
     if (matched) {

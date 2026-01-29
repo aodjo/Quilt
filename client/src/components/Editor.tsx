@@ -40,9 +40,27 @@ export function Editor({ pageId, onRefresh }: Props) {
     setReady(false);
 
     async function load() {
-      // BlockNote doesn't support horizontal rules - strip them to avoid literal text
-      const processed = (content || '').replace(/^(-{3,}|_{3,}|\*{3,})$/gm, '');
-      const blocks = await editor.tryParseMarkdownToBlocks(processed);
+      let blocks;
+      if (content) {
+        try {
+          const parsed = JSON.parse(content);
+          if (parsed.format === 'markdown') {
+            // Legacy markdown content - convert to blocks
+            const processed = (parsed.content || '').replace(/^(-{3,}|_{3,}|\*{3,})$/gm, '');
+            blocks = await editor.tryParseMarkdownToBlocks(processed);
+          } else if (Array.isArray(parsed)) {
+            // JSON block format
+            blocks = parsed;
+          } else {
+            blocks = await editor.tryParseMarkdownToBlocks('');
+          }
+        } catch {
+          // Plain text fallback (shouldn't happen)
+          blocks = await editor.tryParseMarkdownToBlocks(content);
+        }
+      } else {
+        blocks = await editor.tryParseMarkdownToBlocks('');
+      }
       editor.replaceBlocks(editor.document, blocks);
       setReady(true);
     }
@@ -138,10 +156,10 @@ export function Editor({ pageId, onRefresh }: Props) {
       <div style={{ opacity: ready ? 1 : 0.3, transition: 'opacity 0.2s' }}>
         <BlockNoteView
           editor={editor}
-          onChange={async () => {
+          onChange={() => {
             if (!ready) return;
-            const md = await editor.blocksToMarkdownLossy(editor.document);
-            save(md);
+            const json = JSON.stringify(editor.document);
+            save(json);
           }}
           theme={theme}
         />
