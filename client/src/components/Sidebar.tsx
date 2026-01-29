@@ -196,7 +196,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
       {/* Search */}
       <div className="sidebar-actions">
         <button className="sidebar-action-btn" onClick={onSearchOpen}>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+          <svg width="18" height="18" viewBox="0 0 16 16" fill="none">
             <path d="M11.5 11.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
             <circle cx="7" cy="7" r="5" stroke="currentColor" strokeWidth="1.5"/>
           </svg>
@@ -324,7 +324,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
 
       <div className="sidebar-bottom">
         <Link to="/trash" className="sidebar-action-btn" style={{ textDecoration: 'none' }}>
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+          <svg width="18" height="18" viewBox="0 0 16 16" fill="none">
             <path d="M2.5 4.5h11" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
             <path d="M6.5 2.5h3a1 1 0 011 1v1h-5v-1a1 1 0 011-1z" stroke="currentColor" strokeWidth="1.25"/>
             <path d="M4 4.5l.5 8.5a1 1 0 001 1h5a1 1 0 001-1l.5-8.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
@@ -335,12 +335,12 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
         {onToggleTheme && (
           <button className="sidebar-action-btn" onClick={onToggleTheme}>
             {theme === 'dark' ? (
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <svg width="18" height="18" viewBox="0 0 16 16" fill="none">
                 <circle cx="8" cy="8" r="3.5" stroke="currentColor" strokeWidth="1.25"/>
                 <path d="M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.75 3.75l1.06 1.06M11.19 11.19l1.06 1.06M3.75 12.25l1.06-1.06M11.19 4.81l1.06-1.06" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
               </svg>
             ) : (
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <svg width="18" height="18" viewBox="0 0 16 16" fill="none">
                 <path d="M13.5 9.5a5.5 5.5 0 01-7-7 5.5 5.5 0 107 7z" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
               </svg>
             )}
