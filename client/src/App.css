@@ -673,8 +673,9 @@
   background: none;
   border: none;
   padding: 6px 10px;
+  min-height: 30px;
   border-radius: 4px;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-secondary);
   cursor: pointer;
   text-align: left;
@@ -683,6 +684,10 @@
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.sidebar-action-btn svg {
+  width: 18px;
+  height: 18px;
 }
 .sidebar-action-btn:hover {
   background: var(--bg-hover);
