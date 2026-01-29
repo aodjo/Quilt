@@ -52,17 +52,18 @@
 .sidebar:hover { overflow-y: auto; }
 
 .sidebar-header {
-  padding: 16px 14px 8px;
-  display: flex;
+  padding: 8px 8px 0;
+}
+.sidebar-header-btn {
+  display: inline-flex;
   align-items: center;
   gap: 8px;
   cursor: pointer;
   border-radius: 6px;
-  margin: 8px 8px 0;
-  padding: 8px;
+  padding: 6px 8px;
   position: relative;
 }
-.sidebar-header:hover {
+.sidebar-header-btn:hover {
   background: var(--bg-hover);
 }
 
