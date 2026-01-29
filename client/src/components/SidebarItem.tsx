@@ -7,7 +7,7 @@ interface Props {
   depth: number;
   onContextMenu: (e: React.MouseEvent, item: TreeNode) => void;
   onDragStart?: (e: React.DragEvent, item: TreeNode) => void;
-  onDropItem?: (draggedId: string, targetId: string | null, position: 'before' | 'after' | 'inside') => void;
+  onDropItem?: (draggedId: string, targetId: string, position: 'before' | 'after' | 'inside') => void;
 }
 
 const STORAGE_KEY = 'sidebar-open-pages';
@@ -26,10 +26,6 @@ function isDescendantActive(node: TreeNode, activeId: string): boolean {
   return (node.children || []).some(c => isDescendantActive(c, activeId));
 }
 
-function isDescendantOf(node: TreeNode, targetId: string): boolean {
-  if (node.id === targetId) return true;
-  return (node.children || []).some(c => isDescendantOf(c, targetId));
-}
 
 export function PageIcon() {
   return (

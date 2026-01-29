@@ -11,7 +11,7 @@ interface Props {
   onDelete: () => void;
 }
 
-export function ContextMenu({ x, y, item, onClose, onNewPage, onRename, onDelete }: Props) {
+export function ContextMenu({ x, y, onClose, onNewPage, onRename, onDelete }: Props) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {

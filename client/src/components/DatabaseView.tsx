@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import * as api from '../lib/api';
-import type { DbData, DbProperty, DbRow } from '../lib/api';
+import type { DbData, DbProperty } from '../lib/api';
 
 interface Props {
   pageId: string;
@@ -61,36 +61,6 @@ export function DatabaseView({ pageId }: Props) {
     setData(updated);
   };
 
-  const updateProperty = async (propId: string, changes: Partial<DbProperty>) => {
-    if (!data) return;
-    const updated = {
-      ...data,
-      schema: {
-        ...data.schema,
-        properties: data.schema.properties.map(p => p.id === propId ? { ...p, ...changes } : p),
-      },
-    };
-    await api.saveDatabase(pageId, updated);
-    setData(updated);
-  };
-
-  const deleteProperty = async (propId: string) => {
-    if (!data) return;
-    const updated = {
-      ...data,
-      schema: {
-        ...data.schema,
-        properties: data.schema.properties.filter(p => p.id !== propId),
-      },
-      rows: data.rows.map(r => {
-        const cells = { ...r.cells };
-        delete cells[propId];
-        return { ...r, cells };
-      }),
-    };
-    await api.saveDatabase(pageId, updated);
-    setData(updated);
-  };
 
   if (loading) return <div className="loading">로딩 중...</div>;
   if (!data) return <div className="empty">데이터베이스를 불러올 수 없습니다.</div>;

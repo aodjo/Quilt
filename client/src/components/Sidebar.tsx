@@ -1,7 +1,7 @@
 import { SidebarItem, PageIcon, DatabaseIcon } from './SidebarItem';
 import { ContextMenu } from './ContextMenu';
 import { Modal, InputModal, ConfirmModal } from './Modal';
-import type { TreeNode, User, Team } from '../lib/api';
+import type { TreeNode, User } from '../lib/api';
 
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
