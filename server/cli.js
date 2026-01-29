@@ -142,13 +142,107 @@ function deleteUser(username) {
   console.log(`✓ 사용자 삭제 완료 (${user.username})`);
 }
 
+function createTeam(teamName, ownerUsername) {
+  if (!teamName || !ownerUsername) {
+    console.error('사용법: create-team <팀이름> <소유자아이디>');
+    return;
+  }
+  const users = readJSON(USERS_FILE);
+  const owner = findUserByUsername(users, ownerUsername);
+  if (!owner) {
+    console.error(`오류: 사용자를 찾을 수 없습니다 (${ownerUsername})`);
+    return;
+  }
+  const teams = readJSON(TEAMS_FILE);
+  const id = `t_${nanoid(12)}`;
+  const now = Date.now();
+  teams[id] = { id, name: teamName, ownerId: owner.id, members: [owner.id], createdAt: now, updatedAt: now };
+  writeJSON(TEAMS_FILE, teams);
+  console.log(`✓ 팀 생성 완료 (${teamName}, 소유자: ${owner.username})`);
+}
+
+function listTeams() {
+  const teams = readJSON(TEAMS_FILE);
+  const users = readJSON(USERS_FILE);
+  const list = Object.values(teams);
+  if (list.length === 0) {
+    console.log('등록된 팀이 없습니다.');
+    return;
+  }
+  console.log(`전체 ${list.length}개 팀:\n`);
+  for (const t of list) {
+    const owner = users[t.ownerId];
+    const members = t.members.map(uid => users[uid]?.username || uid).join(', ');
+    console.log(`  ${t.id}  ${t.name}  (소유자: ${owner?.username || t.ownerId})  [${members}]`);
+  }
+}
+
+function deleteTeam(teamName) {
+  if (!teamName) {
+    console.error('사용법: delete-team <팀이름>');
+    return;
+  }
+  const teams = readJSON(TEAMS_FILE);
+  const team = Object.values(teams).find(t => t.name === teamName);
+  if (!team) {
+    console.error(`오류: 팀을 찾을 수 없습니다 (${teamName})`);
+    return;
+  }
+  delete teams[team.id];
+  writeJSON(TEAMS_FILE, teams);
+  // Clean up invites
+  const invites = readJSON(INVITES_FILE);
+  let changed = false;
+  for (const [id, inv] of Object.entries(invites)) {
+    if (inv.teamId === team.id) { delete invites[id]; changed = true; }
+  }
+  if (changed) writeJSON(INVITES_FILE, invites);
+  console.log(`✓ 팀 삭제 완료 (${teamName})`);
+}
+
+function addMember(teamName, username) {
+  if (!teamName || !username) {
+    console.error('사용법: add-member <팀이름> <아이디>');
+    return;
+  }
+  const users = readJSON(USERS_FILE);
+  const user = findUserByUsername(users, username);
+  if (!user) {
+    console.error(`오류: 사용자를 찾을 수 없습니다 (${username})`);
+    return;
+  }
+  const teams = readJSON(TEAMS_FILE);
+  const team = Object.values(teams).find(t => t.name === teamName);
+  if (!team) {
+    console.error(`오류: 팀을 찾을 수 없습니다 (${teamName})`);
+    return;
+  }
+  if (team.members.includes(user.id)) {
+    console.log(`이미 멤버입니다 (${username} → ${teamName})`);
+    return;
+  }
+  team.members.push(user.id);
+  team.updatedAt = Date.now();
+  writeJSON(TEAMS_FILE, teams);
+  console.log(`✓ 멤버 추가 완료 (${username} → ${teamName})`);
+}
+
 function showHelp() {
   console.log('');
   console.log('사용 가능한 명령어:');
+  console.log('');
+  console.log('  [사용자]');
   console.log('  create-user <아이디> <비밀번호>          계정 생성');
   console.log('  list-users                              사용자 목록');
   console.log('  reset-password <아이디> <새비밀번호>    비밀번호 재설정');
   console.log('  delete-user <아이디>                    사용자 삭제');
+  console.log('');
+  console.log('  [팀]');
+  console.log('  create-team <팀이름> <소유자아이디>     팀 생성');
+  console.log('  list-teams                              팀 목록');
+  console.log('  add-member <팀이름> <아이디>            멤버 추가');
+  console.log('  delete-team <팀이름>                    팀 삭제');
+  console.log('');
   console.log('  help                                    도움말');
   console.log('');
 }
@@ -161,6 +255,10 @@ async function runCommand(line) {
     case 'list-users': listUsers(); break;
     case 'reset-password': await resetPassword(args[1], args[2]); break;
     case 'delete-user': deleteUser(args[1]); break;
+    case 'create-team': createTeam(args[1], args[2]); break;
+    case 'list-teams': listTeams(); break;
+    case 'add-member': addMember(args[1], args[2]); break;
+    case 'delete-team': deleteTeam(args[1]); break;
     case 'help': showHelp(); break;
     case '': case undefined: break;
     default: console.log(`알 수 없는 명령어: ${cmd} (help로 도움말 확인)`);
@@ -178,4 +276,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { createUser, listUsers, resetPassword, deleteUser, showHelp, runCommand };
+module.exports = { createUser, listUsers, resetPassword, deleteUser, createTeam, listTeams, addMember, deleteTeam, showHelp, runCommand };

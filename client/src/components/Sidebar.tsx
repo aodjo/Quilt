@@ -28,7 +28,6 @@ type ModalState =
   | { type: 'newDatabase'; parentId?: string | null; scope?: string; teamId?: string | null }
   | { type: 'rename'; item: TreeNode }
   | { type: 'delete'; item: TreeNode }
-  | { type: 'newTeam' }
   | { type: 'inviteTeam'; teamId: string }
   | null;
 
@@ -84,15 +83,6 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
       navigate('/');
     } catch (e) {
       console.error('Failed to delete', e);
-    }
-  };
-
-  const handleCreateTeam = async (name: string) => {
-    try {
-      await api.createTeam(name);
-      onRefresh();
-    } catch (e) {
-      console.error('Failed to create team', e);
     }
   };
 
@@ -181,7 +171,6 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
 
       <div className="sidebar-actions">
         <button className="new-page-btn" onClick={() => setModal({ type: 'newDatabase' })}>+ 새 데이터베이스</button>
-        <button className="new-page-btn" onClick={() => setModal({ type: 'newTeam' })}>+ 새 팀</button>
       </div>
 
       {menu && (
@@ -221,13 +210,6 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
         }
         danger
         onConfirm={() => { if (modal?.type === 'delete') handleDelete(modal.item); }}
-        onClose={closeModal}
-      />
-      <InputModal
-        open={modal?.type === 'newTeam'}
-        title="새 팀"
-        placeholder="팀 이름"
-        onConfirm={handleCreateTeam}
         onClose={closeModal}
       />
       <InputModal

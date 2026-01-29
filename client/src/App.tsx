@@ -59,9 +59,23 @@ function PageContent({ pages, onRefresh }: { pages: Record<string, Page>; onRefr
 }
 
 function HomePage() {
+  const { user } = useAppContext();
+  const navigate = useNavigate();
+
   return (
     <div className="page">
-      <div className="empty">페이지를 선택하세요.</div>
+      <div className="home-welcome">
+        <h1>👋 안녕하세요, {user?.username || ''}님</h1>
+        <p>사이드바에서 페이지를 선택하거나 새로 만들어 보세요.</p>
+        <div className="home-actions">
+          <button className="home-action-btn" onClick={async () => {
+            try {
+              const page = await api.createPage({ type: 'doc' });
+              navigate(`/${page.id}`);
+            } catch {}
+          }}>+ 새 페이지</button>
+        </div>
+      </div>
     </div>
   );
 }
