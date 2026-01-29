@@ -1,0 +1,158 @@
+import { useEffect, useState, useRef } from 'react';
+import { useCreateBlockNote } from '@blocknote/react';
+import { BlockNoteView } from '@blocknote/mantine';
+import '@blocknote/mantine/style.css';
+import { useDocument } from '../hooks/useDocument';
+import { useAppContext } from '../App';
+import { Breadcrumb } from './Breadcrumb';
+import { PageHeader } from './PageHeader';
+import { EmojiPicker } from './EmojiPicker';
+import { CoverPicker } from './CoverPicker';
+import { Comments } from './Comments';
+
+interface Props {
+  pageId: string;
+  onRefresh: () => void;
+}
+
+export function Editor({ pageId, onRefresh }: Props) {
+  const { content, loading, saving, save } = useDocument(pageId);
+  const { pages, updatePage, addRecent, theme } = useAppContext();
+  const [ready, setReady] = useState(false);
+  const [showIconPicker, setShowIconPicker] = useState(false);
+  const [showCoverPicker, setShowCoverPicker] = useState(false);
+  const iconPickerRef = useRef<HTMLDivElement>(null);
+  const coverPickerRef = useRef<HTMLDivElement>(null);
+
+  const page = pages[pageId];
+  const icon = page?.icon;
+  const cover = page?.cover;
+  const favorite = page?.favorite;
+
+  // Track recent document visit
+  useEffect(() => {
+    if (pageId && page) addRecent(pageId, page.title);
+  }, [pageId, page?.title, addRecent]);
+
+  const editor = useCreateBlockNote({
+    domAttributes: {
+      editor: { class: 'notion-editor' },
+    },
+  });
+
+  useEffect(() => {
+    if (loading || content === null || !editor) return;
+    setReady(false);
+
+    async function load() {
+      // BlockNote doesn't support horizontal rules - strip them to avoid literal text
+      const processed = (content || '').replace(/^(-{3,}|_{3,}|\*{3,})$/gm, '');
+      const blocks = await editor.tryParseMarkdownToBlocks(processed);
+      editor.replaceBlocks(editor.document, blocks);
+      setReady(true);
+    }
+    load();
+  }, [content, loading, editor]);
+
+  // Close pickers on outside click
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (showIconPicker && iconPickerRef.current && !iconPickerRef.current.contains(e.target as Node)) {
+        setShowIconPicker(false);
+      }
+      if (showCoverPicker && coverPickerRef.current && !coverPickerRef.current.contains(e.target as Node)) {
+        setShowCoverPicker(false);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [showIconPicker, showCoverPicker]);
+
+  if (loading) {
+    return (
+      <div className="page">
+        <div className="loading">로딩 중...</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="page">
+      {/* Cover */}
+      {cover && (
+        <div
+          className="page-cover"
+          style={{ background: cover }}
+          onClick={() => setShowCoverPicker(true)}
+        />
+      )}
+
+      {/* Page toolbar: icon/cover/favorite controls */}
+      <div className="page-toolbar">
+        {!icon && (
+          <button className="page-toolbar-btn" onClick={() => setShowIconPicker(true)}>
+            아이콘 추가
+          </button>
+        )}
+        {!cover && (
+          <button className="page-toolbar-btn" onClick={() => setShowCoverPicker(true)}>
+            커버 추가
+          </button>
+        )}
+        <button
+          className={`page-toolbar-btn ${favorite ? 'active' : ''}`}
+          onClick={() => updatePage(pageId, { favorite: !favorite })}
+        >
+          {favorite ? '★ 즐겨찾기 해제' : '☆ 즐겨찾기'}
+        </button>
+      </div>
+
+      <Breadcrumb pageId={pageId} />
+
+      {/* Icon */}
+      <div className="page-icon-area" ref={iconPickerRef}>
+        {icon && (
+          <button className="page-icon-lg" onClick={() => setShowIconPicker(!showIconPicker)}>
+            {icon}
+          </button>
+        )}
+        {showIconPicker && (
+          <EmojiPicker
+            onSelect={(emoji) => updatePage(pageId, { icon: emoji })}
+            onRemove={icon ? () => updatePage(pageId, { icon: '' }) : undefined}
+            onClose={() => setShowIconPicker(false)}
+          />
+        )}
+      </div>
+
+      <PageHeader pageId={pageId} onRefresh={onRefresh} />
+      <hr className="page-divider" />
+
+      {/* Cover picker popover */}
+      {showCoverPicker && (
+        <div className="cover-picker-wrapper" ref={coverPickerRef}>
+          <CoverPicker
+            current={cover}
+            onSelect={(c) => updatePage(pageId, { cover: c })}
+            onRemove={() => updatePage(pageId, { cover: '' })}
+            onClose={() => setShowCoverPicker(false)}
+          />
+        </div>
+      )}
+
+      <div style={{ opacity: ready ? 1 : 0.3, transition: 'opacity 0.2s' }}>
+        <BlockNoteView
+          editor={editor}
+          onChange={async () => {
+            if (!ready) return;
+            const md = await editor.blocksToMarkdownLossy(editor.document);
+            save(md);
+          }}
+          theme={theme}
+        />
+      </div>
+      <Comments pageId={pageId} />
+      {saving && <div className="save-indicator">저장 중...</div>}
+    </div>
+  );
+}
