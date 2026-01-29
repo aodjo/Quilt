@@ -3,7 +3,7 @@ import { ContextMenu } from './ContextMenu';
 import { InputModal, ConfirmModal } from './Modal';
 import type { TreeNode, User, Team } from '../lib/api';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
@@ -34,8 +34,21 @@ type ModalState =
 export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen, theme, onToggleTheme }: Props) {
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
+  const [userMenu, setUserMenu] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const { pages, favorites, teams } = useAppContext();
+
+  useEffect(() => {
+    if (!userMenu) return;
+    const handler = (e: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+        setUserMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [userMenu]);
 
   const handleContextMenu = (e: React.MouseEvent, item: TreeNode) => {
     e.preventDefault();
@@ -100,9 +113,19 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
 
   return (
     <nav className="sidebar">
-      <div className="sidebar-header">
+      <div className="sidebar-header" onClick={() => setUserMenu(v => !v)} ref={userMenuRef}>
         <div className="sidebar-icon">Q</div>
         <div className="sidebar-title">{user?.username || 'Quilt'}</div>
+        {userMenu && user && (
+          <div className="sidebar-user-menu">
+            <div className="sidebar-user-menu-info">{user.username}</div>
+            <button className="sidebar-user-menu-item" onClick={async (e) => {
+              e.stopPropagation();
+              await api.logout();
+              window.location.href = '/login';
+            }}>로그아웃</button>
+          </div>
+        )}
       </div>
 
       {/* Search */}
@@ -231,15 +254,6 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
         )}
       </div>
 
-      {user && (
-        <div className="sidebar-user">
-          <span className="sidebar-user-name">{user.username}</span>
-          <button className="sidebar-user-logout" onClick={async () => {
-            await api.logout();
-            window.location.href = '/login';
-          }}>로그아웃</button>
-        </div>
-      )}
     </nav>
   );
 }
