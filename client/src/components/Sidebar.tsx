@@ -241,16 +241,11 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
           <button className="sidebar-section-add" onClick={(e) => { e.stopPropagation(); handleNewPage(null, 'personal'); }}>+</button>
         </div>
         {sectionOpen.personal !== false && (
-          <>
-            <ul>
-              {personalTree.map(item => (
-                <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} onNewSubPage={(parentId) => handleNewPage(parentId, 'personal')} />
-              ))}
-            </ul>
-            <button className="sidebar-inline-add" onClick={() => handleNewPage(null, 'personal')}>
-              + 새 페이지
-            </button>
-          </>
+          <ul>
+            {personalTree.map(item => (
+              <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} onNewSubPage={(parentId) => handleNewPage(parentId, 'personal')} />
+            ))}
+          </ul>
         )}
       </div>
 
@@ -273,9 +268,6 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
                   <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} onNewSubPage={(parentId) => handleNewPage(parentId, 'team', team.id)} />
                 ))}
               </ul>
-              <button className="sidebar-inline-add" onClick={() => handleNewPage(null, 'team', team.id)}>
-                + 새 페이지
-              </button>
               <button className="sidebar-team-action" onClick={() => setModal({ type: 'inviteTeam', teamId: team.id })}>
                 멤버 초대
               </button>
@@ -284,11 +276,6 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
         </div>
       ))}
 
-      <div className="sidebar-divider" />
-
-      <div className="sidebar-actions">
-        <button className="new-page-btn" onClick={() => setModal({ type: 'newItem' })}>+ 새로 만들기</button>
-      </div>
 
       {menu && (
         <ContextMenu
