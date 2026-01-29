@@ -85,6 +85,11 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
   const handleDragStart = (e: React.DragEvent) => {
     e.dataTransfer.setData('text/plain', item.id);
     e.dataTransfer.effectAllowed = 'move';
+    const row = (e.target as HTMLElement).closest('.nav-row') as HTMLElement;
+    if (row) {
+      const rect = row.getBoundingClientRect();
+      e.dataTransfer.setDragImage(row, e.clientX - rect.left, e.clientY - rect.top);
+    }
     onDragStart?.(e, item);
   };
 
