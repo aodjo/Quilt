@@ -265,11 +265,17 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
           <button className="sidebar-section-add" onClick={(e) => { e.stopPropagation(); handleNewPage(null, 'personal'); }}>+</button>
         </div>
         {sectionOpen.personal !== false && (
-          <ul>
-            {personalTree.map(item => (
-              <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} onNewSubPage={(parentId) => handleNewPage(parentId, 'personal')} />
-            ))}
-          </ul>
+          personalTree.length > 0 ? (
+            <ul>
+              {personalTree.map(item => (
+                <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} onNewSubPage={(parentId) => handleNewPage(parentId, 'personal')} />
+              ))}
+            </ul>
+          ) : (
+            <button className="sidebar-empty-add" onClick={() => handleNewPage(null, 'personal')}>
+              + 새 페이지 만들기
+            </button>
+          )
         )}
       </div>
 

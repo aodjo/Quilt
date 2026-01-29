@@ -782,6 +782,24 @@
   background: var(--bg-hover);
   color: var(--text-primary);
 }
+.sidebar-empty-add {
+  display: block;
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 6px 14px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-family: inherit;
+  text-align: left;
+  border-radius: 4px;
+  transition: background 0.06s;
+}
+.sidebar-empty-add:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
 .sidebar-inline-add {
   display: flex;
   align-items: center;
