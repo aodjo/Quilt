@@ -103,6 +103,13 @@ export interface ContextMenuState {
   y: number;
 }
 
+export interface SlashMenuState {
+  blockId: string;
+  x: number;
+  y: number;
+  filter: string;
+}
+
 interface EditorContextValue {
   state: EditorState;
   dispatch: React.Dispatch<EditorAction>;
@@ -110,6 +117,10 @@ interface EditorContextValue {
   contextMenu: ContextMenuState | null;
   openContextMenu: (blockId: string, x: number, y: number) => void;
   closeContextMenu: () => void;
+  slashMenu: SlashMenuState | null;
+  openSlashMenu: (blockId: string, x: number, y: number) => void;
+  updateSlashFilter: (filter: string) => void;
+  closeSlashMenu: () => void;
 }
 
 const EditorCtx = createContext<EditorContextValue | null>(null);
@@ -141,12 +152,23 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
     setContextMenu(null);
   }, []);
 
+  const [slashMenu, setSlashMenu] = useState<SlashMenuState | null>(null);
+  const openSlashMenu = useCallback((blockId: string, x: number, y: number) => {
+    setSlashMenu({ blockId, x, y, filter: '' });
+  }, []);
+  const updateSlashFilter = useCallback((filter: string) => {
+    setSlashMenu(prev => prev ? { ...prev, filter } : null);
+  }, []);
+  const closeSlashMenu = useCallback(() => {
+    setSlashMenu(null);
+  }, []);
+
   useEffect(() => {
     onChangeRef.current?.(state.blocks);
   }, [state.blocks]);
 
   return (
-    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers, contextMenu, openContextMenu, closeContextMenu }}>
+    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers, contextMenu, openContextMenu, closeContextMenu, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu }}>
       {children}
     </EditorCtx.Provider>
   );

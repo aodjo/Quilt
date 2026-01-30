@@ -18,11 +18,28 @@ interface Props {
 }
 
 export const BlockComponent = memo(function BlockComponent({ block, index, numberedIndex }: Props) {
-  const { state, dispatch, customBlockRenderers } = useEditorContext();
+  const { state, dispatch, customBlockRenderers, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu } = useEditorContext();
 
   const handleContentChange = useCallback((content: InlineContent[]) => {
     dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content });
-  }, [dispatch, block.id]);
+
+    // Slash menu detection
+    const text = content.length > 0 ? content.map(c => c.text).join('') : '';
+    if (text.startsWith('/')) {
+      const filter = text.slice(1);
+      if (!slashMenu || slashMenu.blockId !== block.id) {
+        // Open slash menu at cursor position
+        const el = document.querySelector(`[data-block-id="${block.id}"] [contenteditable]`) as HTMLElement;
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          openSlashMenu(block.id, rect.left, rect.bottom + 4);
+        }
+      }
+      updateSlashFilter(filter);
+    } else if (slashMenu && slashMenu.blockId === block.id) {
+      closeSlashMenu();
+    }
+  }, [dispatch, block.id, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
     const el = e.currentTarget as HTMLElement;
