@@ -156,7 +156,15 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, menuOpenId, setM
           <span className="thread-msg-time">{timeAgo(c.createdAt)}</span>
           {c.resolved && <span className="thread-resolved-badge">해결됨</span>}
         </div>
-        <div className="thread-msg-text">{c.text}</div>
+        <div className="thread-msg-text">
+          {c.text.startsWith('@') ? (() => {
+            const spaceIdx = c.text.indexOf(' ');
+            if (spaceIdx === -1) return c.text;
+            const mention = c.text.slice(0, spaceIdx);
+            const rest = c.text.slice(spaceIdx);
+            return <><span className="thread-mention">{mention}</span>{rest}</>;
+          })() : c.text}
+        </div>
       </div>
       <div className="thread-msg-actions">
         <ActionBtn tooltip="이모지 추가"><EmojiIcon /></ActionBtn>
@@ -212,9 +220,12 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
     onUpdate();
   };
 
-  const openReply = () => {
+  const openReply = (mentionName?: string) => {
     setShowReplyInput(true);
     setExpanded(true);
+    if (mentionName) {
+      setReplyText(`@${mentionName} `);
+    }
     setTimeout(() => replyRef.current?.focus(), 50);
   };
 
@@ -238,7 +249,7 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
       <CommentRow
         c={thread.root}
         onResolve={resolve}
-        onReply={openReply}
+        onReply={() => openReply()}
         onDelete={() => remove(thread.root.id)}
         menuOpenId={menuOpenId}
         setMenuOpenId={setMenuOpenId}
@@ -261,7 +272,7 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
               key={r.id}
               c={r}
               isReply
-              onReply={openReply}
+              onReply={() => openReply(r.authorName)}
               onDelete={() => remove(r.id)}
               menuOpenId={menuOpenId}
               setMenuOpenId={setMenuOpenId}

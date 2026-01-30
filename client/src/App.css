@@ -1526,6 +1526,11 @@
   line-height: 1.5;
   white-space: pre-wrap;
 }
+.thread-mention {
+  color: var(--accent);
+  font-weight: 600;
+  cursor: default;
+}
 
 /* Thread groups */
 .thread-group {
