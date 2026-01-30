@@ -1,8 +1,9 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, useMemo } from 'react';
 import { useCreateBlockNote } from '@blocknote/react';
 import { BlockNoteView } from '@blocknote/mantine';
 import { ko } from '@blocknote/core/locales';
 import '@blocknote/mantine/style.css';
+import { useNavigate } from 'react-router-dom';
 import { useDocument } from '../hooks/useDocument';
 import { useAppContext } from '../App';
 import { Breadcrumb } from './Breadcrumb';
@@ -20,6 +21,7 @@ interface Props {
 export function Editor({ pageId, onRefresh }: Props) {
   const { content, loading, saving, save } = useDocument(pageId);
   const { pages, updatePage, favorites, toggleFavorite, theme } = useAppContext();
+  const navigate = useNavigate();
   const [ready, setReady] = useState(false);
   const [showIconPicker, setShowIconPicker] = useState(false);
   const [showCoverPicker, setShowCoverPicker] = useState(false);
@@ -42,6 +44,13 @@ export function Editor({ pageId, onRefresh }: Props) {
   const icon = page?.icon;
   const cover = page?.cover;
   const isFavorite = favorites.includes(pageId);
+
+  const childPages = useMemo(() =>
+    Object.values(pages)
+      .filter(p => p.parentId === pageId)
+      .sort((a, b) => a.order - b.order),
+    [pages, pageId]
+  );
 
   const editor = useCreateBlockNote({
     dictionary: ko,
@@ -207,6 +216,20 @@ export function Editor({ pageId, onRefresh }: Props) {
             <CustomSideMenuController />
           </BlockNoteView>
         </div>
+        {childPages.length > 0 && (
+          <div className="child-pages">
+            {childPages.map(child => (
+              <button
+                key={child.id}
+                className="child-page-link"
+                onClick={() => navigate(`/${child.id}`)}
+              >
+                <span className="child-page-icon">{child.icon || '📄'}</span>
+                <span className="child-page-title">{child.title || '제목 없음'}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <Comments
           pageId={pageId}
           open={showComments}

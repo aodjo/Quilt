@@ -1948,6 +1948,43 @@
   color: var(--text-primary);
 }
 
+/* ── Child Pages ── */
+.child-pages {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 8px;
+  padding: 4px 0;
+}
+.child-page-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: none;
+  background: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+  color: var(--text-primary);
+  text-align: left;
+  transition: background 0.1s;
+}
+.child-page-link:hover {
+  background: var(--bg-hover);
+}
+.child-page-icon {
+  font-size: 18px;
+  flex-shrink: 0;
+  width: 22px;
+  text-align: center;
+}
+.child-page-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ── BlockNote overrides ── */
 .bn-container,
 .bn-container[data-theming] {
