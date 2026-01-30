@@ -24,7 +24,7 @@
 /* ── Drag handle ── */
 .quilt-drag-handle {
   position: absolute;
-  left: -28px;
+  left: -32px;
   top: 0;
   height: 100%;
   opacity: 0;
