@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { useCreateBlockNote } from '@blocknote/react';
 import { BlockNoteView } from '@blocknote/mantine';
 import { ko } from '@blocknote/core/locales';
@@ -55,7 +55,7 @@ export function Editor({ pageId, onRefresh }: Props) {
 
   // Child page drag-and-drop reordering
   const [dragIdx, setDragIdx] = useState<number | null>(null);
-  const [dropLine, setDropLine] = useState<{ idx: number; pos: 'before' | 'after' } | null>(null);
+  const [dropTarget, setDropTarget] = useState<number | null>(null); // insert BEFORE this index; childPages.length = after last
 
   const handleChildDragStart = useCallback((e: React.DragEvent, idx: number) => {
     setDragIdx(idx);
@@ -67,30 +67,29 @@ export function Editor({ pageId, onRefresh }: Props) {
     e.dataTransfer.dropEffect = 'move';
     const rect = e.currentTarget.getBoundingClientRect();
     const mid = rect.top + rect.height / 2;
-    setDropLine({ idx, pos: e.clientY < mid ? 'before' : 'after' });
+    setDropTarget(e.clientY < mid ? idx : idx + 1);
   }, []);
 
   const handleChildDrop = useCallback(async (e: React.DragEvent) => {
     e.preventDefault();
-    if (dragIdx === null || !dropLine) { setDragIdx(null); setDropLine(null); return; }
-    let targetIdx = dropLine.pos === 'after' ? dropLine.idx + 1 : dropLine.idx;
-    if (targetIdx > dragIdx) targetIdx--;
-    if (targetIdx === dragIdx) { setDragIdx(null); setDropLine(null); return; }
+    if (dragIdx === null || dropTarget === null) { setDragIdx(null); setDropTarget(null); return; }
+    let to = dropTarget > dragIdx ? dropTarget - 1 : dropTarget;
+    if (to === dragIdx) { setDragIdx(null); setDropTarget(null); return; }
     const reordered = [...childPages];
     const [moved] = reordered.splice(dragIdx, 1);
-    reordered.splice(targetIdx, 0, moved);
+    reordered.splice(to, 0, moved);
     for (let i = 0; i < reordered.length; i++) {
       if (reordered[i].order !== i) {
         await updatePage(reordered[i].id, { order: i });
       }
     }
     setDragIdx(null);
-    setDropLine(null);
-  }, [dragIdx, dropLine, childPages, updatePage]);
+    setDropTarget(null);
+  }, [dragIdx, dropTarget, childPages, updatePage]);
 
   const handleChildDragEnd = useCallback(() => {
     setDragIdx(null);
-    setDropLine(null);
+    setDropTarget(null);
   }, []);
 
   const editor = useCreateBlockNote({
@@ -260,27 +259,34 @@ export function Editor({ pageId, onRefresh }: Props) {
         {childPages.length > 0 && (
           <div className="child-pages" onDragOver={(e) => e.preventDefault()} onDrop={handleChildDrop}>
             {childPages.map((child, idx) => (
-              <div
-                key={child.id}
-                className={`child-page-link${dragIdx === idx ? ' dragging' : ''}${dropLine?.idx === idx && dragIdx !== idx ? ` drop-${dropLine.pos}` : ''}`}
-                onDragOver={(e) => handleChildDragOver(e, idx)}
-                onDragEnd={handleChildDragEnd}
-              >
-                <span
-                  className="child-page-drag-handle"
-                  draggable
-                  onDragStart={(e) => handleChildDragStart(e, idx)}
+              <React.Fragment key={child.id}>
+                {dropTarget === idx && dragIdx !== null && dragIdx !== idx && dragIdx !== idx - 1 && (
+                  <div className="child-page-drop-line" />
+                )}
+                <div
+                  className={`child-page-link${dragIdx === idx ? ' dragging' : ''}`}
+                  onDragOver={(e) => handleChildDragOver(e, idx)}
+                  onDragEnd={handleChildDragEnd}
                 >
-                  <DragHandleIcon />
-                </span>
-                <button className="child-page-btn" onClick={() => navigate(`/${child.id}`)}>
-                  <span className="child-page-icon">
-                    {child.icon ? child.icon : child.type === 'database' ? <DatabaseIcon /> : <PageIcon />}
+                  <span
+                    className="child-page-drag-handle"
+                    draggable
+                    onDragStart={(e) => handleChildDragStart(e, idx)}
+                  >
+                    <DragHandleIcon />
                   </span>
-                  <span className="child-page-title">{child.title || '제목 없음'}</span>
-                </button>
-              </div>
+                  <button className="child-page-btn" onClick={() => navigate(`/${child.id}`)}>
+                    <span className="child-page-icon">
+                      {child.icon ? child.icon : child.type === 'database' ? <DatabaseIcon /> : <PageIcon />}
+                    </span>
+                    <span className="child-page-title">{child.title || '제목 없음'}</span>
+                  </button>
+                </div>
+              </React.Fragment>
             ))}
+            {dropTarget === childPages.length && dragIdx !== null && dragIdx !== childPages.length - 1 && (
+              <div className="child-page-drop-line" />
+            )}
           </div>
         )}
         <Comments

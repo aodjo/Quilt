@@ -2002,11 +2002,10 @@
 .child-page-link.dragging {
   opacity: 0.3;
 }
-.child-page-link.drop-before {
-  box-shadow: 0 -2px 0 0 var(--accent);
-}
-.child-page-link.drop-after {
-  box-shadow: 0 2px 0 0 var(--accent);
+.child-page-drop-line {
+  height: 2px;
+  background: var(--accent);
+  border-radius: 1px;
 }
 .child-page-drag-handle {
   position: absolute;
