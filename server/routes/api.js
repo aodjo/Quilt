@@ -218,11 +218,17 @@ router.get('/comments/:id', (req, res) => {
 });
 
 router.post('/comments/:id', (req, res) => {
-  const { text } = req.body;
+  const { text, parentId } = req.body;
   if (!text) return res.status(400).json({ error: 'text required' });
   const users = readUsers();
   const user = users[req.userId];
-  const comment = pages.addComment(req.params.id, text, req.userId, user?.username || '익명');
+  const comment = pages.addComment(req.params.id, text, req.userId, user?.username || '익명', parentId || null);
+  res.json({ success: true, comment });
+});
+
+router.put('/comments/:id/:commentId/resolve', (req, res) => {
+  const comment = pages.resolveComment(req.params.id, req.params.commentId);
+  if (!comment) return res.status(404).json({ error: 'Not found' });
   res.json({ success: true, comment });
 });
 

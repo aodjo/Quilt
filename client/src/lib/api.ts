@@ -83,6 +83,8 @@ export interface Comment {
   authorName: string;
   authorId: string;
   createdAt: number;
+  parentId: string | null;
+  resolved: boolean;
 }
 
 export interface DbProperty {
@@ -278,11 +280,17 @@ export function fetchComments(pageId: string) {
   return request<{ comments: Comment[] }>(`${BASE}/comments/${pageId}`);
 }
 
-export function addComment(pageId: string, text: string) {
+export function addComment(pageId: string, text: string, parentId?: string | null) {
   return request<{ success: boolean; comment: Comment }>(`${BASE}/comments/${pageId}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ text, parentId: parentId || null }),
+  });
+}
+
+export function resolveComment(pageId: string, commentId: string) {
+  return request<{ success: boolean; comment: Comment }>(`${BASE}/comments/${pageId}/${commentId}/resolve`, {
+    method: 'PUT',
   });
 }
 

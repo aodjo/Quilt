@@ -435,7 +435,7 @@ function getComments(pageId) {
   return all[pageId] || [];
 }
 
-function addComment(pageId, text, authorId, authorName) {
+function addComment(pageId, text, authorId, authorName, parentId) {
   const all = readComments();
   if (!all[pageId]) all[pageId] = [];
   const comment = {
@@ -444,8 +444,20 @@ function addComment(pageId, text, authorId, authorName) {
     authorId: authorId || 'anonymous',
     authorName: authorName || '익명',
     createdAt: Date.now(),
+    parentId: parentId || null,
+    resolved: false,
   };
   all[pageId].push(comment);
+  writeComments(all);
+  return comment;
+}
+
+function resolveComment(pageId, commentId) {
+  const all = readComments();
+  if (!all[pageId]) return null;
+  const comment = all[pageId].find(c => c.id === commentId);
+  if (!comment) return null;
+  comment.resolved = !comment.resolved;
   writeComments(all);
   return comment;
 }
@@ -453,7 +465,8 @@ function addComment(pageId, text, authorId, authorName) {
 function deleteComment(pageId, commentId) {
   const all = readComments();
   if (!all[pageId]) return false;
-  all[pageId] = all[pageId].filter(c => c.id !== commentId);
+  // 최상위 댓글 삭제 시 하위 답글도 함께 삭제
+  all[pageId] = all[pageId].filter(c => c.id !== commentId && c.parentId !== commentId);
   writeComments(all);
   return true;
 }
@@ -644,7 +657,7 @@ module.exports = {
   saveHistory, getHistory, getHistoryVersion,
   getTrashList, restoreFromTrash, permanentDelete, emptyTrash,
   getUserFavorites, toggleFavorite,
-  getComments, addComment, deleteComment,
+  getComments, addComment, resolveComment, deleteComment,
   searchPages,
   readDatabase, writeDatabase,
   migrateFromFilesystem, claimOrphanPages,

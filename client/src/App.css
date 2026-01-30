@@ -1527,6 +1527,116 @@
   white-space: pre-wrap;
 }
 
+/* Thread groups */
+.thread-group {
+  border-bottom: 1px solid var(--border-light);
+  padding-bottom: 4px;
+  margin-bottom: 4px;
+}
+.thread-group:last-child {
+  border-bottom: none;
+  margin-bottom: 0;
+}
+.thread-group-resolved {
+  opacity: 0.55;
+}
+.thread-group-resolved:hover {
+  opacity: 0.8;
+}
+.thread-msg-resolved .thread-msg-text {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+.thread-resolved-badge {
+  font-size: 10px;
+  font-weight: 600;
+  color: #0f7b6c;
+  background: rgba(15, 123, 108, 0.1);
+  padding: 1px 6px;
+  border-radius: 3px;
+  margin-left: 2px;
+}
+[data-theme="dark"] .thread-resolved-badge {
+  color: #4db8a4;
+  background: rgba(77, 184, 164, 0.12);
+}
+
+/* Replies */
+.thread-replies {
+  padding-left: 38px;
+}
+.thread-msg-reply {
+  padding: 6px 14px;
+}
+.thread-msg-reply .thread-msg-avatar {
+  width: 22px;
+  height: 22px;
+  font-size: 10px;
+  border-radius: 5px;
+}
+.thread-reply-toggle {
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 14px 4px 52px;
+}
+.thread-reply-toggle:hover {
+  text-decoration: underline;
+}
+
+/* Reply input */
+.thread-reply-input {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 4px 14px 6px 52px;
+}
+.thread-reply-field {
+  flex: 1;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  outline: none;
+  resize: none;
+  line-height: 1.4;
+  box-sizing: border-box;
+  height: 30px;
+}
+.thread-reply-field:focus {
+  border-color: var(--accent);
+}
+.thread-reply-field::placeholder {
+  color: var(--text-muted);
+}
+.thread-reply-send {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  border: none;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: opacity 0.15s;
+}
+.thread-reply-send:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.thread-reply-send:not(:disabled):hover {
+  opacity: 0.85;
+}
+
 /* Input */
 .thread-input {
   display: flex;
