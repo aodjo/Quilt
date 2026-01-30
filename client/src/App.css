@@ -364,7 +364,7 @@
   align-items: center;
   gap: 2px;
   color: var(--text-secondary);
-  padding: 2px 4px;
+  padding: 3px 6px;
   border-radius: 4px;
   transition: background 0.1s;
 }
@@ -373,10 +373,8 @@
   background: var(--bg-hover);
 }
 .bc-sep {
-  display: flex;
-  align-items: center;
   color: var(--text-muted);
-  margin: 0 1px;
+  margin: 0 2px;
 }
 .bc-current {
   display: flex;

@@ -30,13 +30,7 @@ export function Breadcrumb({ pageId }: Props) {
         );
         return (
           <span key={item.id} className="bc-item">
-            {i > 0 && (
-              <span className="bc-sep">
-                <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-                  <path d="M6 3l5 5-5 5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-                </svg>
-              </span>
-            )}
+            {i > 0 && <span className="bc-sep">/</span>}
             {isLast
               ? <span className="bc-current">{label}</span>
               : <Link className="bc-link" to={`/${item.id}`}>{label}</Link>
