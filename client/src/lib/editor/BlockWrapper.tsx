@@ -1,6 +1,12 @@
-import { useState, useCallback, useRef, memo } from 'react';
+import { useState, useCallback, useRef, memo, useEffect } from 'react';
 import { DragHandle } from './DragHandle';
 import { useEditorContext } from './EditorContext';
+
+// Module-level drag state (shared across all BlockWrappers)
+let activeDrag: {
+  blockId: string;
+  sourceEl: HTMLElement;
+} | null = null;
 
 interface Props {
   blockId: string;
@@ -12,111 +18,107 @@ interface Props {
 export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, level, children }: Props) {
   const { dispatch, openContextMenu } = useEditorContext();
   const [hovered, setHovered] = useState(false);
-  const dropPositionRef = useRef<'before' | 'after' | null>(null);
-  const dragCounterRef = useRef(0);
   const wrapperRef = useRef<HTMLDivElement>(null);
-  const isDraggingRef = useRef(false);
   const mouseDownPosRef = useRef<{ x: number; y: number } | null>(null);
+  const didDragRef = useRef(false);
 
   const handleMouseEnter = useCallback(() => setHovered(true), []);
   const handleMouseLeave = useCallback(() => setHovered(false), []);
 
   const handleDragHandleMouseDown = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
     const wrapper = wrapperRef.current;
     if (!wrapper) return;
 
     mouseDownPosRef.current = { x: e.clientX, y: e.clientY };
+    didDragRef.current = false;
 
-    isDraggingRef.current = true;
-    wrapper.setAttribute('draggable', 'true');
     document.body.classList.add('quilt-grabbing');
 
-    const cleanup = () => {
-      wrapper.removeAttribute('draggable');
-      wrapper.classList.remove('dragging');
-      document.body.classList.remove('quilt-grabbing');
-      isDraggingRef.current = false;
-      wrapper.removeEventListener('dragstart', handleDragStart);
-      wrapper.removeEventListener('dragend', handleDragEnd);
+    const handleMouseMove = (me: MouseEvent) => {
+      if (!mouseDownPosRef.current) return;
+      const dx = Math.abs(me.clientX - mouseDownPosRef.current.x);
+      const dy = Math.abs(me.clientY - mouseDownPosRef.current.y);
+
+      // Start drag after 3px threshold
+      if (!didDragRef.current && (dx > 3 || dy > 3)) {
+        didDragRef.current = true;
+        activeDrag = { blockId, sourceEl: wrapper };
+        wrapper.classList.add('dragging');
+      }
+
+      if (!didDragRef.current) return;
+
+      // Find drop target
+      const els = document.elementsFromPoint(me.clientX, me.clientY);
+      const targetBlock = els.find(
+        el => el.classList.contains('quilt-block') && el !== wrapper
+      ) as HTMLElement | undefined;
+
+      // Clear all existing indicators
+      document.querySelectorAll('.drop-before, .drop-after').forEach(el => {
+        el.classList.remove('drop-before', 'drop-after');
+      });
+
+      if (targetBlock) {
+        const rect = targetBlock.getBoundingClientRect();
+        const mid = rect.top + rect.height / 2;
+        if (me.clientY < mid) {
+          targetBlock.classList.add('drop-before');
+        } else {
+          targetBlock.classList.add('drop-after');
+        }
+      }
+    };
+
+    const handleMouseUp = (me: MouseEvent) => {
+      document.removeEventListener('mousemove', handleMouseMove);
       document.removeEventListener('mouseup', handleMouseUp);
+      document.body.classList.remove('quilt-grabbing');
+      wrapper.classList.remove('dragging');
+
+      // Find drop target and perform move
+      if (didDragRef.current && activeDrag) {
+        const dropTarget = document.querySelector('.drop-before, .drop-after') as HTMLElement | null;
+        if (dropTarget) {
+          const targetId = dropTarget.getAttribute('data-block-id');
+          const position = dropTarget.classList.contains('drop-before') ? 'before' : 'after';
+          dropTarget.classList.remove('drop-before', 'drop-after');
+          if (targetId && targetId !== blockId) {
+            dispatch({ type: 'MOVE_BLOCK', fromId: blockId, toId: targetId, position });
+          }
+        }
+      }
+
+      // If didn't drag → open context menu
+      if (!didDragRef.current && mouseDownPosRef.current) {
+        const dx = Math.abs(me.clientX - mouseDownPosRef.current.x);
+        const dy = Math.abs(me.clientY - mouseDownPosRef.current.y);
+        if (dx < 5 && dy < 5) {
+          const rect = wrapper.querySelector('.quilt-drag-handle')?.getBoundingClientRect();
+          if (rect) {
+            openContextMenu(blockId, rect.left, rect.bottom + 4);
+          }
+        }
+      }
+
+      activeDrag = null;
+      mouseDownPosRef.current = null;
+      didDragRef.current = false;
     };
 
-    const handleDragStart = (de: DragEvent) => {
-      if (!de.dataTransfer) return;
-      de.dataTransfer.setData('text/plain', blockId);
-      de.dataTransfer.effectAllowed = 'move';
-      wrapper.classList.add('dragging');
-    };
-
-    const handleDragEnd = () => cleanup();
-    const handleMouseUp = () => cleanup();
-
-    wrapper.addEventListener('dragstart', handleDragStart);
-    wrapper.addEventListener('dragend', handleDragEnd);
+    document.addEventListener('mousemove', handleMouseMove);
     document.addEventListener('mouseup', handleMouseUp);
-  }, [blockId]);
+  }, [blockId, dispatch, openContextMenu]);
 
-  const handleDragHandleClick = useCallback((e: React.MouseEvent) => {
-    if (!isDraggingRef.current || !mouseDownPosRef.current) return;
-    const dx = Math.abs(e.clientX - mouseDownPosRef.current.x);
-    const dy = Math.abs(e.clientY - mouseDownPosRef.current.y);
-    if (dx < 5 && dy < 5) {
-      const handle = e.currentTarget as HTMLElement;
-      const rect = handle.getBoundingClientRect();
-      openContextMenu(blockId, rect.left, rect.bottom + 4);
-    }
-    isDraggingRef.current = false;
-    mouseDownPosRef.current = null;
-  }, [blockId, openContextMenu]);
-
-  // Drop indicator — direct DOM, no React state
-  const setDropClass = useCallback((pos: 'before' | 'after' | null) => {
-    const el = wrapperRef.current;
-    if (!el) return;
-    el.classList.remove('drop-before', 'drop-after');
-    if (pos) el.classList.add(`drop-${pos}`);
+  // Clean up indicators on unmount
+  useEffect(() => {
+    return () => {
+      document.querySelectorAll('.drop-before, .drop-after').forEach(el => {
+        el.classList.remove('drop-before', 'drop-after');
+      });
+    };
   }, []);
-
-  const handleDragEnter = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    dragCounterRef.current++;
-  }, []);
-
-  const handleDragOver = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    const rect = wrapperRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const y = e.clientY - rect.top;
-    const mid = rect.height / 2;
-    const pos = y < mid ? 'before' : 'after';
-    if (dropPositionRef.current !== pos) {
-      dropPositionRef.current = pos;
-      setDropClass(pos);
-    }
-  }, [setDropClass]);
-
-  const handleDragLeave = useCallback(() => {
-    dragCounterRef.current--;
-    if (dragCounterRef.current <= 0) {
-      dragCounterRef.current = 0;
-      dropPositionRef.current = null;
-      setDropClass(null);
-    }
-  }, [setDropClass]);
-
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    dragCounterRef.current = 0;
-    const draggedId = e.dataTransfer.getData('text/plain');
-    const pos = dropPositionRef.current;
-    if (draggedId && draggedId !== blockId && pos) {
-      dispatch({ type: 'MOVE_BLOCK', fromId: draggedId, toId: blockId, position: pos });
-    }
-    dropPositionRef.current = null;
-    setDropClass(null);
-  }, [blockId, dispatch, setDropClass]);
 
   return (
     <div
@@ -127,12 +129,8 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
       data-level={level}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
-      onDragEnter={handleDragEnter}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
     >
-      <DragHandle visible={hovered} onMouseDown={handleDragHandleMouseDown} onClick={handleDragHandleClick} />
+      <DragHandle visible={hovered} onMouseDown={handleDragHandleMouseDown} />
       {children}
     </div>
   );
