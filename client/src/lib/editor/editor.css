@@ -20,15 +20,15 @@
 .quilt-drag-handle {
   position: absolute;
   left: -28px;
-  top: 50%;
-  transform: translateY(-50%);
+  top: 0;
+  height: 100%;
   opacity: 0;
   cursor: grab;
   color: var(--text-muted, #999);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 2px;
+  padding: 0 2px;
   border-radius: 3px;
   transition: opacity 0.12s;
   user-select: none;
@@ -220,6 +220,7 @@
   color: var(--text-primary);
   transition: background 0.1s;
   user-select: none;
+  -webkit-user-drag: none;
 }
 .child-page-block:hover {
   background: var(--bg-hover);

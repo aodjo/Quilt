@@ -13,6 +13,7 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
   const { dispatch, openContextMenu } = useEditorContext();
   const [hovered, setHovered] = useState(false);
   const [dropPosition, setDropPosition] = useState<'before' | 'after' | null>(null);
+  const dropPositionRef = useRef<'before' | 'after' | null>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const isDraggingRef = useRef(false);
   const mouseDownPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -73,10 +74,13 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
     if (!rect) return;
     const y = e.clientY - rect.top;
     const mid = rect.height / 2;
-    setDropPosition(y < mid ? 'before' : 'after');
+    const pos = y < mid ? 'before' : 'after';
+    dropPositionRef.current = pos;
+    setDropPosition(pos);
   }, []);
 
   const handleDragLeave = useCallback(() => {
+    dropPositionRef.current = null;
     setDropPosition(null);
   }, []);
 
@@ -84,11 +88,13 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
     e.preventDefault();
     e.stopPropagation();
     const draggedId = e.dataTransfer.getData('text/plain');
-    if (draggedId && draggedId !== blockId && dropPosition) {
-      dispatch({ type: 'MOVE_BLOCK', fromId: draggedId, toId: blockId, position: dropPosition });
+    const pos = dropPositionRef.current;
+    if (draggedId && draggedId !== blockId && pos) {
+      dispatch({ type: 'MOVE_BLOCK', fromId: draggedId, toId: blockId, position: pos });
     }
+    dropPositionRef.current = null;
     setDropPosition(null);
-  }, [blockId, dropPosition, dispatch]);
+  }, [blockId, dispatch]);
 
   const dropClass = dropPosition ? `drop-${dropPosition}` : '';
 
