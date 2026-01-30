@@ -25,8 +25,10 @@ export function Comments({ pageId, open, onClose }: Props) {
   const { user } = useAppContext();
   const [comments, setComments] = useState<Comment[]>([]);
   const [text, setText] = useState('');
+  const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     api.fetchComments(pageId)
@@ -54,9 +56,22 @@ export function Comments({ pageId, open, onClose }: Props) {
   };
 
   const remove = async (id: string) => {
+    setMenuOpenId(null);
     await api.deleteComment(pageId, id);
     setComments(prev => prev.filter(c => c.id !== id));
   };
+
+  // Close dropdown on outside click
+  useEffect(() => {
+    if (!menuOpenId) return;
+    const handler = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpenId(null);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [menuOpenId]);
 
   return (
       <aside className={`thread-sidebar ${open ? 'open' : ''}`}>
@@ -81,17 +96,51 @@ export function Comments({ pageId, open, onClose }: Props) {
                 <div className="thread-msg-meta">
                   <span className="thread-msg-author">{c.authorName || '익명'}</span>
                   <span className="thread-msg-time">{timeAgo(c.createdAt)}</span>
-                  {user && c.authorId === user.id && (
-                    <button className="thread-msg-more" onClick={() => remove(c.id)}>
-                      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-                        <circle cx="7" cy="3" r="1.25" fill="currentColor"/>
-                        <circle cx="7" cy="7" r="1.25" fill="currentColor"/>
-                        <circle cx="7" cy="11" r="1.25" fill="currentColor"/>
-                      </svg>
-                    </button>
-                  )}
                 </div>
                 <div className="thread-msg-text">{c.text}</div>
+              </div>
+              {/* Notion-style hover actions */}
+              <div className="thread-msg-actions">
+                <button className="thread-msg-action" title="이모지 추가">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                    <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.25"/>
+                    <circle cx="5.8" cy="6.8" r="0.9" fill="currentColor"/>
+                    <circle cx="10.2" cy="6.8" r="0.9" fill="currentColor"/>
+                    <path d="M5.5 9.8c.7 1.1 1.5 1.5 2.5 1.5s1.8-.4 2.5-1.5" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round"/>
+                  </svg>
+                </button>
+                <button className="thread-msg-action" title="해결" onClick={() => remove(c.id)}>
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                    <path d="M3.5 8.5l3 3 6-7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                  </svg>
+                </button>
+                <div className="thread-msg-action-wrap" ref={menuOpenId === c.id ? menuRef : undefined}>
+                  <button
+                    className="thread-msg-action"
+                    title="추가 작업"
+                    onClick={() => setMenuOpenId(menuOpenId === c.id ? null : c.id)}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                      <circle cx="3.5" cy="8" r="1.25" fill="currentColor"/>
+                      <circle cx="8" cy="8" r="1.25" fill="currentColor"/>
+                      <circle cx="12.5" cy="8" r="1.25" fill="currentColor"/>
+                    </svg>
+                  </button>
+                  {menuOpenId === c.id && (
+                    <div className="thread-msg-dropdown">
+                      {user && c.authorId === user.id && (
+                        <button className="thread-msg-dropdown-item danger" onClick={() => remove(c.id)}>
+                          <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+                            <path d="M2.5 4h9M5.5 2.5h3a.75.75 0 01.75.75V4h-4.5V3.25a.75.75 0 01.75-.75z" stroke="currentColor" strokeWidth="1.1"/>
+                            <path d="M3.5 4l.4 7a1 1 0 001 .95h4.2a1 1 0 001-.95l.4-7" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round"/>
+                            <path d="M5.75 6.5v3M8.25 6.5v3" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round"/>
+                          </svg>
+                          삭제
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           ))}

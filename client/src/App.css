@@ -1422,26 +1422,87 @@
   font-size: 11px;
   color: var(--text-muted);
 }
-.thread-msg-more {
-  margin-left: auto;
+.thread-msg-actions {
+  position: absolute;
+  top: -14px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  box-shadow: 0 2px 8px var(--shadow-color);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.1s;
+}
+.thread-msg {
+  position: relative;
+}
+.thread-msg:hover .thread-msg-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.thread-msg-action {
   background: none;
   border: none;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   cursor: pointer;
-  padding: 2px;
-  border-radius: 4px;
-  opacity: 0;
-  transition: opacity 0.1s;
+  padding: 5px 7px;
   display: flex;
   align-items: center;
   justify-content: center;
+  transition: background 0.08s, color 0.08s;
 }
-.thread-msg:hover .thread-msg-more {
-  opacity: 1;
+.thread-msg-action:first-child {
+  border-radius: 5px 0 0 5px;
 }
-.thread-msg-more:hover {
-  background: var(--bg-active);
+.thread-msg-action-wrap:last-child .thread-msg-action {
+  border-radius: 0 5px 5px 0;
+}
+.thread-msg-action:hover {
+  background: var(--bg-hover);
   color: var(--text-primary);
+}
+.thread-msg-action-wrap {
+  position: relative;
+  display: flex;
+}
+.thread-msg-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px var(--shadow-color);
+  min-width: 140px;
+  padding: 4px;
+  z-index: 600;
+}
+.thread-msg-dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  background: none;
+  font-size: 13px;
+  color: var(--text-primary);
+  border-radius: 4px;
+  cursor: pointer;
+  text-align: left;
+}
+.thread-msg-dropdown-item:hover {
+  background: var(--bg-hover);
+}
+.thread-msg-dropdown-item.danger {
+  color: var(--danger);
+}
+.thread-msg-dropdown-item.danger:hover {
+  background: rgba(235, 87, 87, 0.08);
 }
 .thread-msg-text {
   font-size: 14px;
