@@ -61,6 +61,8 @@ export function getCursorOffset(container: HTMLElement): number {
 }
 
 export function isCursorAtStart(container: HTMLElement): boolean {
+  const sel = window.getSelection();
+  if (!sel || !sel.isCollapsed) return false;
   return getCursorOffset(container) === 0;
 }
 
