@@ -41,7 +41,7 @@ export function Comments({ pageId }: Props) {
         <div className="comments-thread">
           {comments.map(c => (
             <div key={c.id} className="comment">
-              <div className="comment-avatar">{c.author.charAt(0).toUpperCase()}</div>
+              <div className="comment-avatar">{c.author ? c.author.charAt(0).toUpperCase() : '?'}</div>
               <div className="comment-body">
                 <div className="comment-header">
                   <span className="comment-author">{c.author}</span>
