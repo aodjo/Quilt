@@ -1348,7 +1348,7 @@
   font-weight: 700;
   color: var(--text-primary);
 }
-.thread-sidebar-more {
+.thread-sidebar-close {
   background: none;
   border: none;
   color: var(--text-secondary);
@@ -1359,7 +1359,7 @@
   align-items: center;
   justify-content: center;
 }
-.thread-sidebar-more:hover {
+.thread-sidebar-close:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -1418,23 +1418,26 @@
   font-size: 11px;
   color: var(--text-muted);
 }
-.thread-msg-delete {
+.thread-msg-more {
   margin-left: auto;
   background: none;
   border: none;
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 16px;
-  padding: 0 2px;
+  padding: 2px;
+  border-radius: 4px;
   opacity: 0;
   transition: opacity 0.1s;
-  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
-.thread-msg:hover .thread-msg-delete {
+.thread-msg:hover .thread-msg-more {
   opacity: 1;
 }
-.thread-msg-delete:hover {
-  color: var(--danger);
+.thread-msg-more:hover {
+  background: var(--bg-active);
+  color: var(--text-primary);
 }
 .thread-msg-text {
   font-size: 14px;

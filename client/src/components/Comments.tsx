@@ -62,11 +62,9 @@ export function Comments({ pageId, open, onClose }: Props) {
       <aside className={`thread-sidebar ${open ? 'open' : ''}`}>
         <div className="thread-sidebar-header">
           <span className="thread-sidebar-title">댓글</span>
-          <button className="thread-sidebar-more" onClick={onClose}>
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <circle cx="3" cy="8" r="1.25" fill="currentColor"/>
-              <circle cx="8" cy="8" r="1.25" fill="currentColor"/>
-              <circle cx="13" cy="8" r="1.25" fill="currentColor"/>
+          <button className="thread-sidebar-close" onClick={onClose}>
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+              <path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
             </svg>
           </button>
         </div>
@@ -84,7 +82,13 @@ export function Comments({ pageId, open, onClose }: Props) {
                   <span className="thread-msg-author">{c.authorName || '익명'}</span>
                   <span className="thread-msg-time">{timeAgo(c.createdAt)}</span>
                   {user && c.authorId === user.id && (
-                    <button className="thread-msg-delete" onClick={() => remove(c.id)}>&times;</button>
+                    <button className="thread-msg-more" onClick={() => remove(c.id)}>
+                      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+                        <circle cx="7" cy="3" r="1.25" fill="currentColor"/>
+                        <circle cx="7" cy="7" r="1.25" fill="currentColor"/>
+                        <circle cx="7" cy="11" r="1.25" fill="currentColor"/>
+                      </svg>
+                    </button>
                   )}
                 </div>
                 <div className="thread-msg-text">{c.text}</div>
