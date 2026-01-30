@@ -43,6 +43,35 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
     const el = e.currentTarget as HTMLElement;
 
+    // Markdown shortcuts on Space (e.g., "# " → heading)
+    if (e.key === ' ' && block.type === 'paragraph') {
+      const text = contentToText(block.content);
+      const shortcuts: Record<string, { type: BlockType; props?: Partial<import('./types').BlockProps> }> = {
+        '#': { type: 'heading', props: { level: 1 } },
+        '##': { type: 'heading', props: { level: 2 } },
+        '###': { type: 'heading', props: { level: 3 } },
+        '####': { type: 'heading', props: { level: 3 } },
+        '-': { type: 'bulletListItem' },
+        '*': { type: 'bulletListItem' },
+        '1.': { type: 'numberedListItem' },
+        '[]': { type: 'checkListItem', props: { checked: false } },
+        '[x]': { type: 'checkListItem', props: { checked: true } },
+        '>': { type: 'quote' },
+        '```': { type: 'codeBlock' },
+      };
+      const match = shortcuts[text];
+      if (match) {
+        e.preventDefault();
+        dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content: [] });
+        dispatch({ type: 'TURN_INTO', id: block.id, blockType: match.type, props: match.props });
+        requestAnimationFrame(() => {
+          const target = document.querySelector(`[data-block-id="${block.id}"] [contenteditable]`) as HTMLElement;
+          target?.focus();
+        });
+        return;
+      }
+    }
+
     // Enter in code block: insert newline (Shift+Enter for new block)
     if (block.type === 'codeBlock' && e.key === 'Enter' && !e.shiftKey) {
       // Allow default newline in code blocks
