@@ -342,18 +342,49 @@
 .breadcrumb {
   display: flex;
   align-items: center;
-  gap: 4px;
-  font-size: 12px;
+  gap: 2px;
+  font-size: 14px;
   color: var(--text-muted);
   position: fixed;
-  top: 8px;
-  left: 260px;
+  top: 10px;
+  left: 272px;
   z-index: 10;
 }
-.bc-link { color: var(--text-secondary); }
-.bc-link:hover { color: var(--text-primary); }
-.bc-sep { color: var(--dot-color); margin: 0 2px; }
-.bc-current { color: var(--text-secondary); }
+.bc-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.bc-icon {
+  font-size: 14px;
+  margin-right: 2px;
+}
+.bc-link {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-secondary);
+  padding: 2px 4px;
+  border-radius: 4px;
+  transition: background 0.1s;
+}
+.bc-link:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.bc-sep {
+  display: flex;
+  align-items: center;
+  color: var(--text-muted);
+  margin: 0 1px;
+}
+.bc-current {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-secondary);
+  padding: 2px 4px;
+}
 
 /* ── Page Header ── */
 .page-title {
