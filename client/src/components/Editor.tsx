@@ -115,9 +115,9 @@ export function Editor({ pageId, onRefresh }: Props) {
   }
 
   return (
+    <>
+    <Breadcrumb pageId={pageId} />
     <div className="page">
-        <Breadcrumb pageId={pageId} />
-
         {/* Cover */}
         {cover && (
           <div
@@ -240,5 +240,6 @@ export function Editor({ pageId, onRefresh }: Props) {
         />
         {saving && <div className="save-indicator">저장 중...</div>}
       </div>
+    </>
   );
 }

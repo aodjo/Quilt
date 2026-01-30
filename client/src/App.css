@@ -345,7 +345,11 @@
   gap: 4px;
   font-size: 12px;
   color: var(--text-muted);
-  margin-bottom: 8px;
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
+  padding: 10px 16px;
+  z-index: 10;
 }
 .bc-link { color: var(--text-secondary); }
 .bc-link:hover { color: var(--text-primary); }
