@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const { nanoid } = require('nanoid');
+const { customAlphabet } = require('nanoid');
+const nanoid = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 22);
 
 const PAGES_FILE = path.join(__dirname, '../data/pages.json');
 const DOCS_DIR = path.join(__dirname, '../../docs');
@@ -27,7 +28,7 @@ function writePages(data) {
 }
 
 function createPage({ title, parentId, type, scope, ownerId, teamId } = {}) {
-  const id = nanoid(12);
+  const id = nanoid();
   const pages = readPages();
   const now = Date.now();
 
@@ -94,7 +95,7 @@ function deletePage(id) {
   const page = pages[id];
   if (!page) return null;
 
-  const trashId = nanoid(12);
+  const trashId = nanoid();
   const ext = page.type === 'database' ? '.db.json' : '.md';
   const srcFile = path.join(DOCS_DIR, `${id}${ext}`);
   const destFile = path.join(TRASH_DIR, `${trashId}${ext}`);
@@ -609,7 +610,7 @@ function migrateFromFilesystem() {
       const relPath = path.relative(DOCS_DIR, fullPath);
 
       if (entry.isDirectory()) {
-        const id = nanoid(12);
+        const id = nanoid();
         const now = Date.now();
         const meta = oldMeta[relPath] || {};
         pages[id] = {
@@ -621,7 +622,7 @@ function migrateFromFilesystem() {
         fs.writeFileSync(path.join(DOCS_DIR, `${id}.md`), '', 'utf-8');
         scanDir(fullPath, id);
       } else if (entry.name.endsWith('.db.json')) {
-        const id = nanoid(12);
+        const id = nanoid();
         const now = Date.now();
         const meta = oldMeta[relPath] || {};
         pages[id] = {
@@ -632,7 +633,7 @@ function migrateFromFilesystem() {
         };
         fs.renameSync(fullPath, path.join(DOCS_DIR, `${id}.db.json`));
       } else if (entry.name.endsWith('.md')) {
-        const id = nanoid(12);
+        const id = nanoid();
         const now = Date.now();
         const meta = oldMeta[relPath] || {};
         pages[id] = {
