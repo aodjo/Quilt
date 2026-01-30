@@ -1,7 +1,54 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
 import type { Comment } from '../lib/api';
+
+function Tooltip({ text, anchorRef }: { text: string; anchorRef: React.RefObject<HTMLElement | null> }) {
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+
+  useEffect(() => {
+    const el = anchorRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setPos({
+      top: rect.top - 6,
+      left: rect.left + rect.width / 2,
+    });
+  }, [anchorRef]);
+
+  if (!pos) return null;
+  return createPortal(
+    <div className="c-tooltip" style={{ top: pos.top, left: pos.left }}>
+      {text}
+    </div>,
+    document.body,
+  );
+}
+
+function ActionBtn({ tooltip, onClick, children }: {
+  tooltip: string;
+  onClick?: () => void;
+  children: React.ReactNode;
+}) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const [hover, setHover] = useState(false);
+
+  return (
+    <>
+      <button
+        ref={ref}
+        className="thread-msg-action"
+        onClick={onClick}
+        onMouseEnter={() => setHover(true)}
+        onMouseLeave={() => setHover(false)}
+      >
+        {children}
+      </button>
+      {hover && <Tooltip text={tooltip} anchorRef={ref} />}
+    </>
+  );
+}
 
 function timeAgo(ts: number): string {
   const diff = Date.now() - ts;
@@ -101,23 +148,22 @@ export function Comments({ pageId, open, onClose }: Props) {
               </div>
               {/* Notion-style hover actions */}
               <div className="thread-msg-actions">
-                <button className="thread-msg-action" data-tooltip="이모지 추가">
+                <ActionBtn tooltip="이모지 추가">
                   <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
                     <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.25"/>
                     <circle cx="5.8" cy="6.8" r="0.9" fill="currentColor"/>
                     <circle cx="10.2" cy="6.8" r="0.9" fill="currentColor"/>
                     <path d="M5.5 9.8c.7 1.1 1.5 1.5 2.5 1.5s1.8-.4 2.5-1.5" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round"/>
                   </svg>
-                </button>
-                <button className="thread-msg-action" data-tooltip="해결" onClick={() => remove(c.id)}>
+                </ActionBtn>
+                <ActionBtn tooltip="해결" onClick={() => remove(c.id)}>
                   <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
                     <path d="M3.5 8.5l3 3 6-7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
                   </svg>
-                </button>
+                </ActionBtn>
                 <div className="thread-msg-action-wrap" ref={menuOpenId === c.id ? menuRef : undefined}>
-                  <button
-                    className="thread-msg-action"
-                    data-tooltip="추가 작업"
+                  <ActionBtn
+                    tooltip="추가 작업"
                     onClick={() => setMenuOpenId(menuOpenId === c.id ? null : c.id)}
                   >
                     <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
@@ -125,7 +171,7 @@ export function Comments({ pageId, open, onClose }: Props) {
                       <circle cx="8" cy="8" r="1.25" fill="currentColor"/>
                       <circle cx="12.5" cy="8" r="1.25" fill="currentColor"/>
                     </svg>
-                  </button>
+                  </ActionBtn>
                   {menuOpenId === c.id && (
                     <div className="thread-msg-dropdown">
                       {user && c.authorId === user.id && (
