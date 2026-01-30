@@ -50,6 +50,38 @@ export function Editor({ pageId, onRefresh }: Props) {
   const page = pages[pageId];
   const icon = page?.icon;
   const cover = page?.cover;
+
+  // Update browser tab title and favicon
+  useEffect(() => {
+    const title = page?.title || '제목 없음';
+    document.title = icon ? `${icon} ${title}` : title;
+
+    // Set emoji favicon
+    const link = document.querySelector("link[rel='icon']") as HTMLLinkElement
+      || (() => { const l = document.createElement('link'); l.rel = 'icon'; document.head.appendChild(l); return l; })();
+
+    if (icon) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 64;
+      canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.font = '52px serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(icon, 32, 36);
+        link.type = 'image/png';
+        link.href = canvas.toDataURL('image/png');
+      }
+    } else {
+      link.type = 'image/svg+xml';
+      link.href = '/vite.svg';
+    }
+
+    return () => {
+      document.title = 'Quilt';
+    };
+  }, [page?.title, icon]);
   const isFavorite = favorites.includes(pageId);
 
   const childPages = useMemo(() =>
