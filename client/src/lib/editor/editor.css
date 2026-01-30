@@ -189,7 +189,7 @@ body.quilt-grabbing * {
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-top: 3px;
+  margin-top: 5px;
   margin-right: 4px;
   cursor: pointer;
   flex-shrink: 0;
