@@ -2053,6 +2053,10 @@
   font-size: 16px;
   padding: 3px 0;
 }
+/* 내용이 있을 때 (블록이 2개 이상) placeholder 숨김 */
+.bn-editor > .bn-block-group:has([data-node-type="blockOuter"] + [data-node-type="blockOuter"]) .bn-inline-content::before {
+  display: none !important;
+}
 .bn-editor .bn-inline-content {
   color: var(--text-primary) !important;
 }
