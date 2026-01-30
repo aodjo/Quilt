@@ -12,6 +12,7 @@ import { EmojiPicker } from './EmojiPicker';
 import { CoverPicker } from './CoverPicker';
 import { Comments } from './Comments';
 import { CustomSideMenuController } from './CustomDragHandleMenu';
+import { PageIcon, DatabaseIcon } from './SidebarItem';
 
 interface Props {
   pageId: string;
@@ -224,7 +225,9 @@ export function Editor({ pageId, onRefresh }: Props) {
                 className="child-page-link"
                 onClick={() => navigate(`/${child.id}`)}
               >
-                <span className="child-page-icon">{child.icon || '📄'}</span>
+                <span className="child-page-icon">
+                  {child.icon ? child.icon : child.type === 'database' ? <DatabaseIcon /> : <PageIcon />}
+                </span>
                 <span className="child-page-title">{child.title || '제목 없음'}</span>
               </button>
             ))}
