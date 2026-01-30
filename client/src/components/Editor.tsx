@@ -54,7 +54,7 @@ export function Editor({ pageId, onRefresh }: Props) {
   // Update browser tab title and favicon
   useEffect(() => {
     const title = page?.title || '제목 없음';
-    document.title = icon ? `${icon} ${title}` : title;
+    document.title = title;
 
     // Remove existing favicon
     document.querySelectorAll("link[rel='icon'], link[rel='shortcut icon']").forEach(el => el.remove());

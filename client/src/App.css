@@ -1080,7 +1080,7 @@
   cursor: pointer;
   padding: 0;
   line-height: 1;
-  margin-bottom: 4px;
+  margin-bottom: 12px;
   transition: transform 0.1s;
 }
 .page-icon-lg:hover {
