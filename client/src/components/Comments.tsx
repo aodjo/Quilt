@@ -101,7 +101,7 @@ export function Comments({ pageId, open, onClose }: Props) {
               </div>
               {/* Notion-style hover actions */}
               <div className="thread-msg-actions">
-                <button className="thread-msg-action" title="이모지 추가">
+                <button className="thread-msg-action" data-tooltip="이모지 추가">
                   <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
                     <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.25"/>
                     <circle cx="5.8" cy="6.8" r="0.9" fill="currentColor"/>
@@ -109,7 +109,7 @@ export function Comments({ pageId, open, onClose }: Props) {
                     <path d="M5.5 9.8c.7 1.1 1.5 1.5 2.5 1.5s1.8-.4 2.5-1.5" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round"/>
                   </svg>
                 </button>
-                <button className="thread-msg-action" title="해결" onClick={() => remove(c.id)}>
+                <button className="thread-msg-action" data-tooltip="해결" onClick={() => remove(c.id)}>
                   <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
                     <path d="M3.5 8.5l3 3 6-7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
                   </svg>
@@ -117,7 +117,7 @@ export function Comments({ pageId, open, onClose }: Props) {
                 <div className="thread-msg-action-wrap" ref={menuOpenId === c.id ? menuRef : undefined}>
                   <button
                     className="thread-msg-action"
-                    title="추가 작업"
+                    data-tooltip="추가 작업"
                     onClick={() => setMenuOpenId(menuOpenId === c.id ? null : c.id)}
                   >
                     <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
