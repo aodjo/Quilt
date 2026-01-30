@@ -1,9 +1,8 @@
-import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
+import { useEffect, useState, useRef, useMemo } from 'react';
 import { useCreateBlockNote } from '@blocknote/react';
 import { BlockNoteView } from '@blocknote/mantine';
 import { ko } from '@blocknote/core/locales';
 import '@blocknote/mantine/style.css';
-import { useNavigate } from 'react-router-dom';
 import { useDocument } from '../hooks/useDocument';
 import { useAppContext } from '../App';
 import { Breadcrumb } from './Breadcrumb';
@@ -12,7 +11,7 @@ import { EmojiPicker } from './EmojiPicker';
 import { CoverPicker } from './CoverPicker';
 import { Comments } from './Comments';
 import { CustomSideMenuController } from './CustomDragHandleMenu';
-import { PageIcon, DatabaseIcon, DragHandleIcon } from './SidebarItem';
+import { schema } from './ChildPageBlock';
 
 interface Props {
   pageId: string;
@@ -22,7 +21,6 @@ interface Props {
 export function Editor({ pageId, onRefresh }: Props) {
   const { content, loading, saving, save } = useDocument(pageId);
   const { pages, updatePage, favorites, toggleFavorite, theme } = useAppContext();
-  const navigate = useNavigate();
   const [ready, setReady] = useState(false);
   const [showIconPicker, setShowIconPicker] = useState(false);
   const [showCoverPicker, setShowCoverPicker] = useState(false);
@@ -53,78 +51,51 @@ export function Editor({ pageId, onRefresh }: Props) {
     [pages, pageId]
   );
 
-  // Child page drag-and-drop reordering
-  const [dragIdx, setDragIdx] = useState<number | null>(null);
-  const [dropTarget, setDropTarget] = useState<number | null>(null); // insert BEFORE this index; childPages.length = after last
-
-  const handleChildDragStart = useCallback((e: React.DragEvent, idx: number) => {
-    setDragIdx(idx);
-    e.dataTransfer.effectAllowed = 'move';
-  }, []);
-
-  const handleChildDragOver = useCallback((e: React.DragEvent, idx: number) => {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    const rect = e.currentTarget.getBoundingClientRect();
-    const mid = rect.top + rect.height / 2;
-    setDropTarget(e.clientY < mid ? idx : idx + 1);
-  }, []);
-
-  const handleChildDrop = useCallback(async (e: React.DragEvent) => {
-    e.preventDefault();
-    if (dragIdx === null || dropTarget === null) { setDragIdx(null); setDropTarget(null); return; }
-    let to = dropTarget > dragIdx ? dropTarget - 1 : dropTarget;
-    if (to === dragIdx) { setDragIdx(null); setDropTarget(null); return; }
-    const reordered = [...childPages];
-    const [moved] = reordered.splice(dragIdx, 1);
-    reordered.splice(to, 0, moved);
-    for (let i = 0; i < reordered.length; i++) {
-      if (reordered[i].order !== i) {
-        await updatePage(reordered[i].id, { order: i });
-      }
-    }
-    setDragIdx(null);
-    setDropTarget(null);
-  }, [dragIdx, dropTarget, childPages, updatePage]);
-
-  const handleChildDragEnd = useCallback(() => {
-    setDragIdx(null);
-    setDropTarget(null);
-  }, []);
-
   const editor = useCreateBlockNote({
+    schema,
     dictionary: ko,
     domAttributes: {
       editor: { class: 'notion-editor' },
     },
   });
 
+  const childPagesRef = useRef(childPages);
+  childPagesRef.current = childPages;
+
   useEffect(() => {
     if (loading || content === null || !editor) return;
     setReady(false);
 
     async function load() {
-      let blocks;
+      let blocks: any[];
       if (content) {
         try {
           const parsed = JSON.parse(content);
           if (parsed.format === 'markdown') {
-            // Legacy markdown content - convert to blocks
             const processed = (parsed.content || '').replace(/^(-{3,}|_{3,}|\*{3,})$/gm, '');
             blocks = await editor.tryParseMarkdownToBlocks(processed);
           } else if (Array.isArray(parsed)) {
-            // JSON block format
             blocks = parsed;
           } else {
             blocks = await editor.tryParseMarkdownToBlocks('');
           }
         } catch {
-          // Plain text fallback (shouldn't happen)
           blocks = await editor.tryParseMarkdownToBlocks(content);
         }
       } else {
         blocks = await editor.tryParseMarkdownToBlocks('');
       }
+
+      // Append child page blocks not already in content
+      const existing = new Set(
+        blocks.filter((b: any) => b.type === 'childPage').map((b: any) => b.props?.pageId)
+      );
+      for (const child of childPagesRef.current) {
+        if (!existing.has(child.id)) {
+          blocks.push({ type: 'childPage', props: { pageId: child.id } });
+        }
+      }
+
       editor.replaceBlocks(editor.document, blocks);
       setReady(true);
     }
@@ -256,39 +227,6 @@ export function Editor({ pageId, onRefresh }: Props) {
             <CustomSideMenuController />
           </BlockNoteView>
         </div>
-        {childPages.length > 0 && (
-          <div className="child-pages" onDragOver={(e) => e.preventDefault()} onDrop={handleChildDrop}>
-            {childPages.map((child, idx) => (
-              <React.Fragment key={child.id}>
-                {dropTarget === idx && dragIdx !== null && dragIdx !== idx && dragIdx !== idx - 1 && (
-                  <div className="child-page-drop-line" />
-                )}
-                <div
-                  className={`child-page-link${dragIdx === idx ? ' dragging' : ''}`}
-                  onDragOver={(e) => handleChildDragOver(e, idx)}
-                  onDragEnd={handleChildDragEnd}
-                >
-                  <span
-                    className="child-page-drag-handle"
-                    draggable
-                    onDragStart={(e) => handleChildDragStart(e, idx)}
-                  >
-                    <DragHandleIcon />
-                  </span>
-                  <button className="child-page-btn" onClick={() => navigate(`/${child.id}`)}>
-                    <span className="child-page-icon">
-                      {child.icon ? child.icon : child.type === 'database' ? <DatabaseIcon /> : <PageIcon />}
-                    </span>
-                    <span className="child-page-title">{child.title || '제목 없음'}</span>
-                  </button>
-                </div>
-              </React.Fragment>
-            ))}
-            {dropTarget === childPages.length && dragIdx !== null && dragIdx !== childPages.length - 1 && (
-              <div className="child-page-drop-line" />
-            )}
-          </div>
-        )}
         <Comments
           pageId={pageId}
           open={showComments}
