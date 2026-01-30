@@ -32,6 +32,7 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
 
     isDraggingRef.current = true;
     wrapper.setAttribute('draggable', 'true');
+    document.body.classList.add('quilt-grabbing');
 
     const handleDragStart = (de: DragEvent) => {
       if (!de.dataTransfer) return;
@@ -43,6 +44,7 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
     const handleDragEnd = () => {
       wrapper.removeAttribute('draggable');
       wrapper.classList.remove('dragging');
+      document.body.classList.remove('quilt-grabbing');
       isDraggingRef.current = false;
       wrapper.removeEventListener('dragstart', handleDragStart);
       wrapper.removeEventListener('dragend', handleDragEnd);
