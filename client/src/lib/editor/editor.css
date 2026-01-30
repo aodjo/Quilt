@@ -47,7 +47,11 @@
   color: var(--text-secondary, #666);
 }
 .quilt-drag-handle:active {
-  cursor: grabbing;
+  cursor: grabbing !important;
+}
+.quilt-block.dragging,
+.quilt-block.dragging * {
+  cursor: grabbing !important;
 }
 
 /* Dragging state */
