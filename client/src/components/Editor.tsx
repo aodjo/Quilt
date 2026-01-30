@@ -27,6 +27,17 @@ export function Editor({ pageId, onRefresh }: Props) {
   const iconPickerRef = useRef<HTMLDivElement>(null);
   const coverPickerRef = useRef<HTMLDivElement>(null);
 
+  // Sync sidebar open state to .main for layout shift
+  useEffect(() => {
+    const main = document.querySelector('.main');
+    if (main) {
+      main.classList.toggle('comments-open', showComments);
+    }
+    return () => {
+      document.querySelector('.main')?.classList.remove('comments-open');
+    };
+  }, [showComments]);
+
   const page = pages[pageId];
   const icon = page?.icon;
   const cover = page?.cover;

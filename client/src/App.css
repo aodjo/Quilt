@@ -326,6 +326,10 @@
   display: flex;
   justify-content: center;
   background: var(--bg-primary);
+  transition: padding-right 0.25s ease;
+}
+.main.comments-open {
+  padding-right: 360px;
 }
 
 .page {
