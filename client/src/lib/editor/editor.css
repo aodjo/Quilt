@@ -208,19 +208,20 @@
   color: #e8ab6a;
 }
 
-/* ── Child page block (styled externally, base reset) ── */
+/* ── Child page block (Notion style) ── */
 .child-page-block {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
+  padding: 3px 2px;
   border-radius: 4px;
   cursor: pointer;
-  font-size: 14px;
-  color: var(--text-primary);
-  transition: background 0.1s;
+  font-size: 16px;
+  color: inherit;
+  fill: inherit;
+  transition: background 20ms ease-in;
   user-select: none;
   -webkit-user-drag: none;
+  text-decoration: none;
 }
 .child-page-block:hover {
   background: var(--bg-hover);
@@ -229,14 +230,37 @@
   color: var(--text-muted);
 }
 .child-page-icon {
+  position: relative;
   display: flex;
   align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 4px;
   flex-shrink: 0;
+}
+.child-page-icon svg {
+  display: block;
+  flex-shrink: 0;
+  color: var(--text-muted, #999);
+}
+.child-page-icon .child-page-emoji {
+  font-size: 18px;
+  line-height: 1;
 }
 .child-page-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 500;
+  line-height: 1.3;
+  border-bottom: 1px solid var(--border-color, rgba(55, 53, 47, 0.16));
+}
+[data-theme="dark"] .child-page-title {
+  border-bottom-color: rgba(255, 255, 255, 0.13);
+}
+.child-page-block.missing .child-page-title {
+  border-bottom-color: transparent;
 }
 
 /* ── Context Menu ── */
