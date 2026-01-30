@@ -13,7 +13,7 @@ export function ParagraphBlock({ block, onContentChange, onKeyDown }: Props) {
       content={block.content}
       onChange={onContentChange}
       onKeyDown={onKeyDown}
-      placeholder="내용을 입력하세요..."
+      placeholder="명령을 사용하려면 '/'를 입력하세요..."
       className="quilt-paragraph"
     />
   );
