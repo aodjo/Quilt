@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, memo, useEffect } from 'react';
 import { DragHandle } from './DragHandle';
 import { useEditorContext } from './EditorContext';
+import { createGhost } from './dragGhost';
 
 // Module-level drag state (shared across all BlockWrappers)
 let activeDrag: {
@@ -9,36 +10,6 @@ let activeDrag: {
   ghost: HTMLElement;
   offsetY: number;
 } | null = null;
-
-function createGhost(blocks: HTMLElement[], mouseY: number): { ghost: HTMLElement; offsetY: number } {
-  const ghost = document.createElement('div');
-  ghost.className = 'quilt-drag-ghost';
-
-  // Use the first block to determine width
-  const firstRect = blocks[0].getBoundingClientRect();
-  ghost.style.width = firstRect.width + 'px';
-
-  for (const block of blocks) {
-    const clone = block.cloneNode(true) as HTMLElement;
-    // Remove drag handles from clone
-    clone.querySelectorAll('.quilt-drag-handle').forEach(h => h.remove());
-    // Reset positioning
-    clone.style.position = 'static';
-    clone.style.opacity = '1';
-    clone.classList.remove('dragging', 'quilt-block-selected');
-    ghost.appendChild(clone);
-  }
-
-  const offsetY = mouseY - firstRect.top;
-  ghost.style.position = 'fixed';
-  ghost.style.top = (mouseY - offsetY) + 'px';
-  ghost.style.left = firstRect.left + 'px';
-  ghost.style.pointerEvents = 'none';
-  ghost.style.zIndex = '9999';
-  document.body.appendChild(ghost);
-
-  return { ghost, offsetY };
-}
 
 interface Props {
   blockId: string;

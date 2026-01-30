@@ -3,6 +3,7 @@ import { useEditorContext } from './EditorContext';
 import { BlockComponent } from './Block';
 import { createBlock } from './utils';
 import { focusBlock } from './selection';
+import { createGhost } from './dragGhost';
 
 function getBlockIdFromPoint(y: number, container: HTMLElement): string | null {
   const blocks = container.querySelectorAll('.quilt-block');
@@ -20,6 +21,7 @@ export function BlockList() {
   const listRef = useRef<HTMLDivElement>(null);
   const dragStartBlockId = useRef<string | null>(null);
   const isDraggingSelection = useRef(false);
+  const ghostRef = useRef<{ ghost: HTMLElement; offsetY: number } | null>(null);
 
   // Calculate numbered list indices
   let numberedCount = 0;
@@ -62,12 +64,16 @@ export function BlockList() {
 
     const currentBlockId = getBlockIdFromPoint(e.clientY, container);
     if (!currentBlockId || currentBlockId === dragStartBlockId.current) {
-      // Still in same block — if we were in block selection, update
+      // Still in same block — if we were in block selection, cancel
       if (isDraggingSelection.current && currentBlockId) {
-        // Collapsed back to single block — cancel block selection
         isDraggingSelection.current = false;
         clearSelection();
-        window.getSelection()?.removeAllRanges();
+        // Remove ghost
+        if (ghostRef.current) {
+          ghostRef.current.ghost.remove();
+          ghostRef.current = null;
+        }
+        document.querySelectorAll('.quilt-block.dragging').forEach(el => el.classList.remove('dragging'));
       }
       return;
     }
@@ -90,11 +96,28 @@ export function BlockList() {
       ids.add(state.blocks[i].id);
     }
     setSelectedBlockIds(ids);
+
+    // Create/update ghost for selected blocks
+    if (ghostRef.current) {
+      ghostRef.current.ghost.remove();
+    }
+    const selectedEls = Array.from(container.querySelectorAll('.quilt-block'))
+      .filter(el => ids.has(el.getAttribute('data-block-id') || '')) as HTMLElement[];
+    if (selectedEls.length > 0) {
+      selectedEls.forEach(el => el.classList.add('dragging'));
+      ghostRef.current = createGhost(selectedEls, e.clientY);
+    }
   }, [state.blocks, clearSelection, setSelectedBlockIds]);
 
   const handleMouseUp = useCallback(() => {
     dragStartBlockId.current = null;
     isDraggingSelection.current = false;
+    // Remove ghost
+    if (ghostRef.current) {
+      ghostRef.current.ghost.remove();
+      ghostRef.current = null;
+    }
+    document.querySelectorAll('.quilt-block.dragging').forEach(el => el.classList.remove('dragging'));
   }, []);
 
   // Handle keyboard for block selection
