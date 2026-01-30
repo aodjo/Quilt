@@ -36,6 +36,8 @@ export function PageIcon() {
         stroke="currentColor" strokeWidth="1.25"
       />
       <path d="M9.5 1.5v3h3" stroke="currentColor" strokeWidth="1.25" />
+      <line x1="5.5" y1="8" x2="10.5" y2="8" stroke="currentColor" strokeWidth="1" strokeLinecap="round" />
+      <line x1="5.5" y1="10.5" x2="9" y2="10.5" stroke="currentColor" strokeWidth="1" strokeLinecap="round" />
     </svg>
   );
 }
