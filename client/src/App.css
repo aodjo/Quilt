@@ -2008,19 +2008,25 @@
 }
 .child-page-drag-handle {
   position: absolute;
-  left: -24px;
+  left: -28px;
   top: 50%;
   transform: translateY(-50%);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-muted);
+  width: 24px;
+  height: 24px;
+  color: var(--bn-colors-sideMenu-text, var(--text-muted));
   cursor: grab;
   opacity: 0;
   transition: opacity 0.1s;
+  border-radius: 4px;
 }
 .child-page-link:hover .child-page-drag-handle {
   opacity: 1;
+}
+.child-page-drag-handle:hover {
+  background: var(--bg-hover);
 }
 .child-page-drag-handle:active {
   cursor: grabbing;
