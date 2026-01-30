@@ -133,7 +133,7 @@ const SendIcon = () => (
 
 // ── Single Comment Row ──
 
-function CommentRow({ c, isReply, onResolve, onReply, onDelete, menuOpenId, setMenuOpenId, menuRef, userId }: {
+function CommentRow({ c, isReply, onResolve, onReply, onDelete, menuOpenId, setMenuOpenId, menuRef, userId, knownAuthors }: {
   c: Comment;
   isReply?: boolean;
   onResolve?: () => void;
@@ -143,6 +143,7 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, menuOpenId, setM
   setMenuOpenId: (id: string | null) => void;
   menuRef: React.RefObject<HTMLDivElement | null>;
   userId?: string;
+  knownAuthors?: Set<string>;
 }) {
   const isOwn = userId && c.authorId === userId;
   return (
@@ -160,9 +161,10 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, menuOpenId, setM
           {c.text.startsWith('@') ? (() => {
             const spaceIdx = c.text.indexOf(' ');
             if (spaceIdx === -1) return c.text;
-            const mention = c.text.slice(0, spaceIdx);
+            const mention = c.text.slice(1, spaceIdx);
+            if (!knownAuthors || !knownAuthors.has(mention)) return c.text;
             const rest = c.text.slice(spaceIdx);
-            return <><span className="thread-mention">{mention}</span>{rest}</>;
+            return <><span className="thread-mention">@{mention}</span>{rest}</>;
           })() : c.text}
         </div>
       </div>
@@ -244,6 +246,12 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
 
   const hasReplies = thread.replies.length > 0;
 
+  const knownAuthors = new Set<string>();
+  if (thread.root.authorName) knownAuthors.add(thread.root.authorName);
+  for (const r of thread.replies) {
+    if (r.authorName) knownAuthors.add(r.authorName);
+  }
+
   return (
     <div className={`thread-group ${thread.root.resolved ? 'thread-group-resolved' : ''}`}>
       <CommentRow
@@ -255,6 +263,7 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
         setMenuOpenId={setMenuOpenId}
         menuRef={menuRef}
         userId={userId}
+        knownAuthors={knownAuthors}
       />
 
       {/* Reply toggle */}
@@ -278,6 +287,7 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
               setMenuOpenId={setMenuOpenId}
               menuRef={menuRef}
               userId={userId}
+              knownAuthors={knownAuthors}
             />
           ))}
         </div>
