@@ -121,6 +121,9 @@ interface EditorContextValue {
   openSlashMenu: (blockId: string, x: number, y: number) => void;
   updateSlashFilter: (filter: string) => void;
   closeSlashMenu: () => void;
+  selectedBlockIds: Set<string>;
+  setSelectedBlockIds: (ids: Set<string>) => void;
+  clearSelection: () => void;
 }
 
 const EditorCtx = createContext<EditorContextValue | null>(null);
@@ -163,12 +166,17 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
     setSlashMenu(null);
   }, []);
 
+  const [selectedBlockIds, setSelectedBlockIds] = useState<Set<string>>(new Set());
+  const clearSelection = useCallback(() => {
+    setSelectedBlockIds(new Set());
+  }, []);
+
   useEffect(() => {
     onChangeRef.current?.(state.blocks);
   }, [state.blocks]);
 
   return (
-    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers, contextMenu, openContextMenu, closeContextMenu, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu }}>
+    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers, contextMenu, openContextMenu, closeContextMenu, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, selectedBlockIds, setSelectedBlockIds, clearSelection }}>
       {children}
     </EditorCtx.Provider>
   );

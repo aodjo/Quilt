@@ -60,6 +60,15 @@ body.quilt-grabbing * {
   opacity: 0.4;
 }
 
+/* Block selection (cross-block drag select) */
+.quilt-block-selected {
+  background: var(--accent-light, rgba(35, 131, 226, 0.12));
+  border-radius: 4px;
+}
+[data-theme="dark"] .quilt-block-selected {
+  background: rgba(35, 131, 226, 0.2);
+}
+
 /* Drop indicators */
 .quilt-block.drop-before::before {
   content: '';

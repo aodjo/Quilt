@@ -16,7 +16,8 @@ interface Props {
 }
 
 export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, level, children }: Props) {
-  const { dispatch, openContextMenu } = useEditorContext();
+  const { dispatch, openContextMenu, selectedBlockIds } = useEditorContext();
+  const isSelected = selectedBlockIds.has(blockId);
   const [hovered, setHovered] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const mouseDownPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -133,7 +134,7 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
   return (
     <div
       ref={wrapperRef}
-      className="quilt-block"
+      className={`quilt-block${isSelected ? ' quilt-block-selected' : ''}`}
       data-block-id={blockId}
       data-type={blockType}
       data-level={level}
