@@ -260,21 +260,32 @@ export function Editor({ pageId, onRefresh }: Props) {
         {childPages.length > 0 && (
           <div className="child-pages">
             {childPages.map((child, idx) => (
-              <button
+              <div
                 key={child.id}
                 className={`child-page-link${dragIdx === idx ? ' dragging' : ''}${overIdx === idx && dragIdx !== idx ? ' drag-over' : ''}`}
-                onClick={() => navigate(`/${child.id}`)}
                 draggable
                 onDragStart={(e) => handleChildDragStart(e, idx)}
                 onDragOver={(e) => handleChildDragOver(e, idx)}
                 onDrop={(e) => handleChildDrop(e, idx)}
                 onDragEnd={handleChildDragEnd}
               >
-                <span className="child-page-icon">
-                  {child.icon ? child.icon : child.type === 'database' ? <DatabaseIcon /> : <PageIcon />}
+                <span
+                  className="child-page-drag-handle"
+                  onMouseDown={(e) => e.stopPropagation()}
+                >
+                  <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor">
+                    <circle cx="5" cy="3" r="1.2"/><circle cx="9" cy="3" r="1.2"/>
+                    <circle cx="5" cy="7" r="1.2"/><circle cx="9" cy="7" r="1.2"/>
+                    <circle cx="5" cy="11" r="1.2"/><circle cx="9" cy="11" r="1.2"/>
+                  </svg>
                 </span>
-                <span className="child-page-title">{child.title || '제목 없음'}</span>
-              </button>
+                <button className="child-page-btn" onClick={() => navigate(`/${child.id}`)}>
+                  <span className="child-page-icon">
+                    {child.icon ? child.icon : child.type === 'database' ? <DatabaseIcon /> : <PageIcon />}
+                  </span>
+                  <span className="child-page-title">{child.title || '제목 없음'}</span>
+                </button>
+              </div>
             ))}
           </div>
         )}

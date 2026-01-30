@@ -1992,16 +1992,9 @@
 .child-page-link {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  border: none;
-  background: none;
   border-radius: 4px;
-  cursor: pointer;
-  font-size: 14px;
-  color: var(--text-primary);
-  text-align: left;
   transition: background 0.1s;
+  position: relative;
 }
 .child-page-link:hover {
   background: var(--bg-hover);
@@ -2012,6 +2005,38 @@
 .child-page-link.drag-over {
   border-top: 2px solid var(--accent);
   margin-top: -2px;
+}
+.child-page-drag-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  cursor: grab;
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+.child-page-link:hover .child-page-drag-handle {
+  opacity: 1;
+}
+.child-page-drag-handle:active {
+  cursor: grabbing;
+}
+.child-page-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-size: 14px;
+  color: var(--text-primary);
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+  font-family: inherit;
 }
 .child-page-icon {
   font-size: 18px;
