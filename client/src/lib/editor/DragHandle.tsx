@@ -3,13 +3,15 @@ import { memo } from 'react';
 interface Props {
   visible: boolean;
   onMouseDown: (e: React.MouseEvent) => void;
+  onClick: (e: React.MouseEvent) => void;
 }
 
-export const DragHandle = memo(function DragHandle({ visible, onMouseDown }: Props) {
+export const DragHandle = memo(function DragHandle({ visible, onMouseDown, onClick }: Props) {
   return (
     <div
       className={`quilt-drag-handle ${visible ? 'visible' : ''}`}
       onMouseDown={onMouseDown}
+      onClick={onClick}
       draggable={false}
     >
       <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">

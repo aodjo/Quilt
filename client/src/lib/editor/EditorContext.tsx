@@ -1,4 +1,4 @@
-import { createContext, useContext, useReducer, useRef, useEffect } from 'react';
+import { createContext, useContext, useReducer, useRef, useEffect, useState, useCallback } from 'react';
 import type { Block, BlockType, BlockProps, InlineContent, CustomBlockRenderer } from './types';
 import { deepClone, findBlockIndex } from './utils';
 
@@ -97,10 +97,19 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
   }
 }
 
+export interface ContextMenuState {
+  blockId: string;
+  x: number;
+  y: number;
+}
+
 interface EditorContextValue {
   state: EditorState;
   dispatch: React.Dispatch<EditorAction>;
   customBlockRenderers: Record<string, CustomBlockRenderer>;
+  contextMenu: ContextMenuState | null;
+  openContextMenu: (blockId: string, x: number, y: number) => void;
+  closeContextMenu: () => void;
 }
 
 const EditorCtx = createContext<EditorContextValue | null>(null);
@@ -124,12 +133,20 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
   onChangeRef.current = onChange;
   const renderers = customBlockRenderers || {};
 
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const openContextMenu = useCallback((blockId: string, x: number, y: number) => {
+    setContextMenu({ blockId, x, y });
+  }, []);
+  const closeContextMenu = useCallback(() => {
+    setContextMenu(null);
+  }, []);
+
   useEffect(() => {
     onChangeRef.current?.(state.blocks);
   }, [state.blocks]);
 
   return (
-    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers }}>
+    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers, contextMenu, openContextMenu, closeContextMenu }}>
       {children}
     </EditorCtx.Provider>
   );

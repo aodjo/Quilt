@@ -10,24 +10,28 @@ interface Props {
 }
 
 export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, level, children }: Props) {
-  const { dispatch } = useEditorContext();
+  const { dispatch, openContextMenu } = useEditorContext();
   const [hovered, setHovered] = useState(false);
   const [dropPosition, setDropPosition] = useState<'before' | 'after' | null>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const isDraggingRef = useRef(false);
+  const mouseDownPosRef = useRef<{ x: number; y: number } | null>(null);
 
   const handleMouseEnter = useCallback(() => setHovered(true), []);
   const handleMouseLeave = useCallback(() => setHovered(false), []);
 
-  const handleDragHandleMouseDown = useCallback((_e: React.MouseEvent) => {
-    // Start a custom drag from the handle
+  const handleDragHandleMouseDown = useCallback((e: React.MouseEvent) => {
+    // Right-click or ctrl+click → open context menu
+    // Left-click → start drag
     const wrapper = wrapperRef.current;
     if (!wrapper) return;
+
+    // Store mouse position for potential context menu
+    mouseDownPosRef.current = { x: e.clientX, y: e.clientY };
 
     isDraggingRef.current = true;
     wrapper.setAttribute('draggable', 'true');
 
-    // Need to start drag on next tick since we just set draggable
     const handleDragStart = (de: DragEvent) => {
       if (!de.dataTransfer) return;
       de.dataTransfer.setData('text/plain', blockId);
@@ -46,6 +50,21 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
     wrapper.addEventListener('dragstart', handleDragStart);
     wrapper.addEventListener('dragend', handleDragEnd);
   }, [blockId]);
+
+  const handleDragHandleClick = useCallback((e: React.MouseEvent) => {
+    // Open context menu on click (not after drag)
+    if (!isDraggingRef.current || !mouseDownPosRef.current) return;
+    const dx = Math.abs(e.clientX - mouseDownPosRef.current.x);
+    const dy = Math.abs(e.clientY - mouseDownPosRef.current.y);
+    // Only open if mouse didn't move much (wasn't a drag)
+    if (dx < 5 && dy < 5) {
+      const handle = e.currentTarget as HTMLElement;
+      const rect = handle.getBoundingClientRect();
+      openContextMenu(blockId, rect.left, rect.bottom + 4);
+    }
+    isDraggingRef.current = false;
+    mouseDownPosRef.current = null;
+  }, [blockId, openContextMenu]);
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -86,7 +105,7 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <DragHandle visible={hovered} onMouseDown={handleDragHandleMouseDown} />
+      <DragHandle visible={hovered} onMouseDown={handleDragHandleMouseDown} onClick={handleDragHandleClick} />
       {children}
     </div>
   );

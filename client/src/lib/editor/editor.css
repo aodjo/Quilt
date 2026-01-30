@@ -237,3 +237,116 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ── Context Menu ── */
+.quilt-context-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 200px;
+  background: var(--bg-primary, #fff);
+  border: 1px solid var(--border-color, #e0e0e0);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.12), 0 0 0 1px rgba(0,0,0,0.04);
+  padding: 4px 0;
+  font-size: 14px;
+  color: var(--text-primary);
+  user-select: none;
+}
+[data-theme="dark"] .quilt-context-menu {
+  background: var(--bg-secondary, #2f2f2f);
+  border-color: var(--border-color, #444);
+  box-shadow: 0 4px 16px rgba(0,0,0,0.3);
+}
+
+.quilt-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  cursor: pointer;
+  transition: background 0.08s;
+  position: relative;
+  white-space: nowrap;
+}
+.quilt-menu-item:hover {
+  background: var(--bg-hover, #f0f0f0);
+}
+[data-theme="dark"] .quilt-menu-item:hover {
+  background: var(--bg-hover, #383838);
+}
+.quilt-menu-item.danger {
+  color: #e03e3e;
+}
+.quilt-menu-item.danger:hover {
+  background: rgba(224, 62, 62, 0.08);
+}
+.quilt-menu-item.has-sub {
+  justify-content: flex-start;
+}
+
+.quilt-menu-arrow {
+  margin-left: auto;
+  font-size: 16px;
+  opacity: 0.5;
+}
+
+.quilt-menu-divider {
+  height: 1px;
+  background: var(--border-color, #e0e0e0);
+  margin: 4px 0;
+}
+[data-theme="dark"] .quilt-menu-divider {
+  background: var(--border-color, #444);
+}
+
+/* Submenu */
+.quilt-submenu {
+  position: absolute;
+  left: 100%;
+  top: 0;
+  min-width: 200px;
+  background: var(--bg-primary, #fff);
+  border: 1px solid var(--border-color, #e0e0e0);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.12);
+  padding: 4px 0;
+  max-height: 400px;
+  overflow-y: auto;
+}
+[data-theme="dark"] .quilt-submenu {
+  background: var(--bg-secondary, #2f2f2f);
+  border-color: var(--border-color, #444);
+}
+
+.quilt-color-submenu {
+  min-width: 220px;
+}
+
+.quilt-menu-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted, #999);
+  padding: 6px 12px 2px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.quilt-color-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  font-weight: 700;
+  font-size: 14px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.quilt-color-swatch-bg {
+  display: inline-block;
+  width: 22px;
+  height: 22px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}

@@ -1,5 +1,6 @@
 import { EditorProvider } from './EditorContext';
 import { BlockList } from './BlockList';
+import { ContextMenu } from './ContextMenu';
 import type { QuiltEditorProps } from './types';
 import './editor.css';
 
@@ -17,6 +18,7 @@ export function QuiltEditor({
     >
       <div className="quilt-editor" data-theme={theme}>
         <BlockList />
+        <ContextMenu />
       </div>
     </EditorProvider>
   );
