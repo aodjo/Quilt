@@ -1016,15 +1016,61 @@
 }
 
 /* ── Page Cover ── */
-.page-cover {
-  height: 160px;
-  border-radius: 0;
-  margin: -40px -24px 0;
-  cursor: pointer;
+/* ── Page Wrapper (full-width cover support) ── */
+.page-wrapper {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* ── Full-width Cover ── */
+.page-cover-container {
+  width: 100%;
+  height: 200px;
+  position: relative;
+  overflow: hidden;
+}
+.page-cover-container.repositioning {
+  cursor: ns-resize;
+}
+
+/* Cover hover overlay */
+.page-cover-overlay {
+  position: absolute;
+  bottom: 12px;
+  right: 12px;
+  display: flex;
+  gap: 6px;
+  opacity: 0;
   transition: opacity 0.15s;
 }
-.page-cover:hover {
-  opacity: 0.9;
+.page-cover-container:hover .page-cover-overlay {
+  opacity: 1;
+}
+.page-cover-container.repositioning .page-cover-overlay {
+  opacity: 1;
+}
+.page-cover-btn {
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  border: none;
+  padding: 4px 12px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  transition: background 0.1s;
+  white-space: nowrap;
+}
+.page-cover-btn:hover {
+  background: rgba(0, 0, 0, 0.7);
+}
+
+/* Page with cover: reduce top padding */
+.page.has-cover {
+  padding-top: 12px;
 }
 
 /* ── Page Toolbar ── */
@@ -1213,6 +1259,92 @@
 }
 .cover-option.selected {
   border-color: var(--accent);
+}
+
+/* Cover picker tabs */
+.cover-picker-tabs {
+  display: flex;
+  gap: 2px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border-light);
+  padding-bottom: 8px;
+}
+.cover-tab {
+  background: none;
+  border: none;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--text-secondary);
+  cursor: pointer;
+  border-radius: 4px;
+  transition: background 0.08s, color 0.08s;
+}
+.cover-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.cover-tab.active {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+/* Cover image input */
+.cover-image-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cover-image-input-row {
+  display: flex;
+  gap: 6px;
+}
+.cover-image-input {
+  flex: 1;
+  padding: 6px 10px;
+  font-size: 13px;
+  font-family: inherit;
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  outline: none;
+  transition: border-color 0.15s;
+}
+.cover-image-input:focus {
+  border-color: var(--accent);
+}
+.cover-image-submit {
+  padding: 6px 14px;
+  font-size: 13px;
+  font-family: inherit;
+  border: none;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 0.1s;
+}
+.cover-image-submit:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.cover-image-submit:not(:disabled):hover {
+  opacity: 0.85;
+}
+.cover-image-preview {
+  border-radius: 6px;
+  overflow: hidden;
+  max-height: 120px;
+  background: var(--bg-secondary);
+}
+.cover-image-preview img {
+  width: 100%;
+  height: 120px;
+  object-fit: cover;
+  display: none;
 }
 
 /* ── Trash ── */

@@ -20,6 +20,19 @@ function NotionPageIcon() {
   );
 }
 
+/** Parse cover string into structured data */
+function parseCover(cover?: string) {
+  if (!cover) return null;
+  if (cover.startsWith('image:')) {
+    const firstColon = cover.indexOf(':');
+    const secondColon = cover.indexOf(':', firstColon + 1);
+    const position = parseInt(cover.substring(firstColon + 1, secondColon)) || 50;
+    const url = cover.substring(secondColon + 1);
+    return { type: 'image' as const, url, position };
+  }
+  return { type: 'css' as const, value: cover, position: 50 };
+}
+
 interface Props {
   pageId: string;
   onRefresh: () => void;
@@ -32,8 +45,11 @@ export function Editor({ pageId, onRefresh }: Props) {
   const [showIconPicker, setShowIconPicker] = useState(false);
   const [showCoverPicker, setShowCoverPicker] = useState(false);
   const [showComments, setShowComments] = useState(false);
+  const [isRepositioning, setIsRepositioning] = useState(false);
+  const [coverPosition, setCoverPosition] = useState(50);
   const iconPickerRef = useRef<HTMLDivElement>(null);
   const coverPickerRef = useRef<HTMLDivElement>(null);
+  const repositionRef = useRef({ startY: 0, startPos: 0, dragging: false });
   const navigate = useNavigate();
 
   // Sync sidebar open state to .main for layout shift
@@ -50,6 +66,15 @@ export function Editor({ pageId, onRefresh }: Props) {
   const page = pages[pageId];
   const icon = page?.icon;
   const cover = page?.cover;
+  const coverData = parseCover(cover);
+  const isImageCover = coverData?.type === 'image';
+
+  // Sync cover position from data
+  useEffect(() => {
+    if (coverData) {
+      setCoverPosition(coverData.position);
+    }
+  }, [cover]);
 
   // Update browser tab title and favicon
   useEffect(() => {
@@ -154,6 +179,48 @@ export function Editor({ pageId, onRefresh }: Props) {
     return () => document.removeEventListener('mousedown', handler);
   }, [showIconPicker, showCoverPicker]);
 
+  // Cover reposition: mouse drag
+  const handleCoverMouseDown = useCallback((e: React.MouseEvent) => {
+    if (!isRepositioning) return;
+    e.preventDefault();
+    repositionRef.current = { startY: e.clientY, startPos: coverPosition, dragging: true };
+
+    const handleMove = (ev: MouseEvent) => {
+      if (!repositionRef.current.dragging) return;
+      const delta = repositionRef.current.startY - ev.clientY;
+      const newPos = Math.max(0, Math.min(100, repositionRef.current.startPos + delta * 0.3));
+      setCoverPosition(newPos);
+    };
+
+    const handleUp = () => {
+      repositionRef.current.dragging = false;
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+    };
+
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+  }, [isRepositioning, coverPosition]);
+
+  const handleSavePosition = useCallback(() => {
+    setIsRepositioning(false);
+    if (coverData?.type === 'image') {
+      updatePage(pageId, { cover: `image:${Math.round(coverPosition)}:${coverData.url}` });
+    }
+  }, [coverData, coverPosition, pageId, updatePage]);
+
+  // Build cover inline styles
+  const effectivePosition = isRepositioning ? coverPosition : (coverData?.position ?? 50);
+  const coverStyle: React.CSSProperties | undefined = coverData
+    ? isImageCover
+      ? {
+          backgroundImage: `url(${coverData.url})`,
+          backgroundSize: 'cover',
+          backgroundPosition: `center ${effectivePosition}%`,
+        }
+      : { background: coverData.value }
+    : undefined;
+
   if (loading) {
     return (
       <div className="page">
@@ -165,16 +232,36 @@ export function Editor({ pageId, onRefresh }: Props) {
   return (
     <>
     <Breadcrumb pageId={pageId} />
-    <div className="page">
-        {/* Cover */}
-        {cover && (
-          <div
-            className="page-cover"
-            style={{ background: cover }}
-            onClick={() => setShowCoverPicker(true)}
-          />
-        )}
+    <div className="page-wrapper">
+      {/* Cover — full width */}
+      {cover && coverStyle && (
+        <div
+          className={`page-cover-container${isRepositioning ? ' repositioning' : ''}`}
+          style={coverStyle}
+          onMouseDown={handleCoverMouseDown}
+        >
+          <div className="page-cover-overlay">
+            {isRepositioning ? (
+              <button className="page-cover-btn" onClick={handleSavePosition}>
+                저장
+              </button>
+            ) : (
+              <>
+                <button className="page-cover-btn" onClick={() => setShowCoverPicker(true)}>
+                  커버 변경
+                </button>
+                {isImageCover && (
+                  <button className="page-cover-btn" onClick={() => setIsRepositioning(true)}>
+                    위치 변경
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
+      <div className={`page${cover ? ' has-cover' : ''}`}>
         {/* Page toolbar: icon/cover/favorite/comment controls */}
         <div className="page-toolbar">
           {!icon && (
@@ -269,6 +356,7 @@ export function Editor({ pageId, onRefresh }: Props) {
         />
         {saving && <div className="save-indicator">저장 중...</div>}
       </div>
+    </div>
     </>
   );
 }
