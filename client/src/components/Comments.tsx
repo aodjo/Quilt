@@ -197,6 +197,18 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onR
                 {r.emoji} {r.count}
               </button>
             ))}
+            <button
+              className="thread-reaction thread-reaction-add"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                onEmojiOpen(c.id, rect);
+              }}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.25"/>
+                <path d="M8 5v6M5 8h6" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
+              </svg>
+            </button>
           </div>
         )}
       </div>
