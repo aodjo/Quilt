@@ -34,6 +34,16 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
     wrapper.setAttribute('draggable', 'true');
     document.body.classList.add('quilt-grabbing');
 
+    const cleanup = () => {
+      wrapper.removeAttribute('draggable');
+      wrapper.classList.remove('dragging');
+      document.body.classList.remove('quilt-grabbing');
+      isDraggingRef.current = false;
+      wrapper.removeEventListener('dragstart', handleDragStart);
+      wrapper.removeEventListener('dragend', handleDragEnd2);
+      document.removeEventListener('mouseup', handleMouseUp);
+    };
+
     const handleDragStart = (de: DragEvent) => {
       if (!de.dataTransfer) return;
       de.dataTransfer.setData('text/plain', blockId);
@@ -41,17 +51,12 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
       wrapper.classList.add('dragging');
     };
 
-    const handleDragEnd = () => {
-      wrapper.removeAttribute('draggable');
-      wrapper.classList.remove('dragging');
-      document.body.classList.remove('quilt-grabbing');
-      isDraggingRef.current = false;
-      wrapper.removeEventListener('dragstart', handleDragStart);
-      wrapper.removeEventListener('dragend', handleDragEnd);
-    };
+    const handleDragEnd2 = () => cleanup();
+    const handleMouseUp = () => cleanup();
 
     wrapper.addEventListener('dragstart', handleDragStart);
-    wrapper.addEventListener('dragend', handleDragEnd);
+    wrapper.addEventListener('dragend', handleDragEnd2);
+    document.addEventListener('mouseup', handleMouseUp);
   }, [blockId]);
 
   const handleDragHandleClick = useCallback((e: React.MouseEvent) => {

@@ -70,6 +70,7 @@ body.quilt-grabbing * {
   background: var(--accent, #2383e2);
   border-radius: 1px;
   z-index: 2;
+  pointer-events: none;
 }
 .quilt-block.drop-after::after {
   content: '';
@@ -81,6 +82,7 @@ body.quilt-grabbing * {
   background: var(--accent, #2383e2);
   border-radius: 1px;
   z-index: 2;
+  pointer-events: none;
 }
 
 /* Editable content area */
