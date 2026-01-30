@@ -49,11 +49,21 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
 
       if (!didDragRef.current) return;
 
-      // Find drop target
-      const els = document.elementsFromPoint(me.clientX, me.clientY);
-      const targetBlock = els.find(
-        el => el.classList.contains('quilt-block') && el !== wrapper
-      ) as HTMLElement | undefined;
+      // Find drop target by Y position (not elementsFromPoint, which misses gutter area)
+      const allBlocks = wrapper.parentElement?.querySelectorAll('.quilt-block') ?? [];
+      let targetBlock: HTMLElement | null = null;
+      let bestDist = Infinity;
+
+      allBlocks.forEach(el => {
+        if (el === wrapper) return;
+        const rect = el.getBoundingClientRect();
+        const mid = rect.top + rect.height / 2;
+        const dist = Math.abs(me.clientY - mid);
+        if (dist < bestDist && me.clientY >= rect.top - 4 && me.clientY <= rect.bottom + 4) {
+          bestDist = dist;
+          targetBlock = el as HTMLElement;
+        }
+      });
 
       // Clear all existing indicators
       document.querySelectorAll('.drop-before, .drop-after').forEach(el => {
@@ -61,12 +71,12 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
       });
 
       if (targetBlock) {
-        const rect = targetBlock.getBoundingClientRect();
+        const rect = (targetBlock as HTMLElement).getBoundingClientRect();
         const mid = rect.top + rect.height / 2;
         if (me.clientY < mid) {
-          targetBlock.classList.add('drop-before');
+          (targetBlock as HTMLElement).classList.add('drop-before');
         } else {
-          targetBlock.classList.add('drop-after');
+          (targetBlock as HTMLElement).classList.add('drop-after');
         }
       }
     };
