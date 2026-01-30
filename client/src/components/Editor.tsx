@@ -269,14 +269,9 @@ export function Editor({ pageId, onRefresh }: Props) {
                 onDrop={(e) => handleChildDrop(e, idx)}
                 onDragEnd={handleChildDragEnd}
               >
-                <span
-                  className="child-page-drag-handle"
-                  onMouseDown={(e) => e.stopPropagation()}
-                >
-                  <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor">
-                    <circle cx="5" cy="3" r="1.2"/><circle cx="9" cy="3" r="1.2"/>
-                    <circle cx="5" cy="7" r="1.2"/><circle cx="9" cy="7" r="1.2"/>
-                    <circle cx="5" cy="11" r="1.2"/><circle cx="9" cy="11" r="1.2"/>
+                <span className="child-page-drag-handle">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/>
                   </svg>
                 </span>
                 <button className="child-page-btn" onClick={() => navigate(`/${child.id}`)}>
