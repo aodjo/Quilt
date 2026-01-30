@@ -55,7 +55,7 @@ export function Editor({ pageId, onRefresh }: Props) {
 
   // Child page drag-and-drop reordering
   const [dragIdx, setDragIdx] = useState<number | null>(null);
-  const [overIdx, setOverIdx] = useState<number | null>(null);
+  const [dropLine, setDropLine] = useState<{ idx: number; pos: 'before' | 'after' } | null>(null);
 
   const handleChildDragStart = useCallback((e: React.DragEvent, idx: number) => {
     setDragIdx(idx);
@@ -65,32 +65,32 @@ export function Editor({ pageId, onRefresh }: Props) {
   const handleChildDragOver = useCallback((e: React.DragEvent, idx: number) => {
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
-    setOverIdx(idx);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const mid = rect.top + rect.height / 2;
+    setDropLine({ idx, pos: e.clientY < mid ? 'before' : 'after' });
   }, []);
 
-  const handleChildDrop = useCallback(async (e: React.DragEvent, dropIdx: number) => {
+  const handleChildDrop = useCallback(async (e: React.DragEvent) => {
     e.preventDefault();
-    if (dragIdx === null || dragIdx === dropIdx) {
-      setDragIdx(null);
-      setOverIdx(null);
-      return;
-    }
+    if (dragIdx === null || !dropLine) { setDragIdx(null); setDropLine(null); return; }
+    let targetIdx = dropLine.pos === 'after' ? dropLine.idx + 1 : dropLine.idx;
+    if (targetIdx > dragIdx) targetIdx--;
+    if (targetIdx === dragIdx) { setDragIdx(null); setDropLine(null); return; }
     const reordered = [...childPages];
     const [moved] = reordered.splice(dragIdx, 1);
-    reordered.splice(dropIdx, 0, moved);
-    // Update order for all affected pages
+    reordered.splice(targetIdx, 0, moved);
     for (let i = 0; i < reordered.length; i++) {
       if (reordered[i].order !== i) {
         await updatePage(reordered[i].id, { order: i });
       }
     }
     setDragIdx(null);
-    setOverIdx(null);
-  }, [dragIdx, childPages, updatePage]);
+    setDropLine(null);
+  }, [dragIdx, dropLine, childPages, updatePage]);
 
   const handleChildDragEnd = useCallback(() => {
     setDragIdx(null);
-    setOverIdx(null);
+    setDropLine(null);
   }, []);
 
   const editor = useCreateBlockNote({
@@ -258,18 +258,19 @@ export function Editor({ pageId, onRefresh }: Props) {
           </BlockNoteView>
         </div>
         {childPages.length > 0 && (
-          <div className="child-pages">
+          <div className="child-pages" onDragOver={(e) => e.preventDefault()} onDrop={handleChildDrop}>
             {childPages.map((child, idx) => (
               <div
                 key={child.id}
-                className={`child-page-link${dragIdx === idx ? ' dragging' : ''}${overIdx === idx && dragIdx !== idx ? ' drag-over' : ''}`}
-                draggable
-                onDragStart={(e) => handleChildDragStart(e, idx)}
+                className={`child-page-link${dragIdx === idx ? ' dragging' : ''}${dropLine?.idx === idx && dragIdx !== idx ? ` drop-${dropLine.pos}` : ''}`}
                 onDragOver={(e) => handleChildDragOver(e, idx)}
-                onDrop={(e) => handleChildDrop(e, idx)}
                 onDragEnd={handleChildDragEnd}
               >
-                <span className="child-page-drag-handle">
+                <span
+                  className="child-page-drag-handle"
+                  draggable
+                  onDragStart={(e) => handleChildDragStart(e, idx)}
+                >
                   <DragHandleIcon />
                 </span>
                 <button className="child-page-btn" onClick={() => navigate(`/${child.id}`)}>

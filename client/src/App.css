@@ -2000,11 +2000,13 @@
   background: var(--bg-hover);
 }
 .child-page-link.dragging {
-  opacity: 0.4;
+  opacity: 0.3;
 }
-.child-page-link.drag-over {
-  border-top: 2px solid var(--accent);
-  margin-top: -2px;
+.child-page-link.drop-before {
+  box-shadow: 0 -2px 0 0 var(--accent);
+}
+.child-page-link.drop-after {
+  box-shadow: 0 2px 0 0 var(--accent);
 }
 .child-page-drag-handle {
   position: absolute;
