@@ -26,7 +26,16 @@ export function useDocument(pageId: string) {
 
     return () => {
       cancelled = true;
-      if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+      // Flush pending save before clearing timeout (page change or unmount)
+      if (pendingContentRef.current !== null) {
+        if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+        const id = pageIdRef.current;
+        const body = JSON.stringify({ content: pendingContentRef.current });
+        navigator.sendBeacon(`/api/pages/${id}/content`, new Blob([body], { type: 'application/json' }));
+        pendingContentRef.current = null;
+      } else if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+      }
     };
   }, [pageId]);
 

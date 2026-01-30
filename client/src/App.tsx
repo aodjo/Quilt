@@ -55,7 +55,7 @@ function PageContent({ pages, onRefresh }: { pages: Record<string, Page>; onRefr
     return <DatabaseView pageId={pageId} />;
   }
 
-  return <Editor pageId={pageId} onRefresh={onRefresh} />;
+  return <Editor key={pageId} pageId={pageId} onRefresh={onRefresh} />;
 }
 
 function HomePage() {
