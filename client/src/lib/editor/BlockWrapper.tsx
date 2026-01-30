@@ -6,6 +6,9 @@ import { useEditorContext } from './EditorContext';
 let activeDrag: {
   blockId: string;
   sourceEl: HTMLElement;
+  ghost: HTMLElement;
+  offsetX: number;
+  offsetY: number;
 } | null = null;
 
 interface Props {
@@ -44,11 +47,35 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
       // Start drag after 3px threshold
       if (!didDragRef.current && (dx > 3 || dy > 3)) {
         didDragRef.current = true;
-        activeDrag = { blockId, sourceEl: wrapper };
         wrapper.classList.add('dragging');
+
+        // Create ghost element
+        const rect = wrapper.getBoundingClientRect();
+        const ghost = wrapper.cloneNode(true) as HTMLElement;
+        ghost.classList.add('quilt-drag-ghost');
+        ghost.style.position = 'fixed';
+        ghost.style.width = rect.width + 'px';
+        ghost.style.top = (me.clientY - (mouseDownPosRef.current!.y - rect.top)) + 'px';
+        ghost.style.left = rect.left + 'px';
+        ghost.style.pointerEvents = 'none';
+        ghost.style.zIndex = '9999';
+        document.body.appendChild(ghost);
+
+        activeDrag = {
+          blockId,
+          sourceEl: wrapper,
+          ghost,
+          offsetX: mouseDownPosRef.current!.x - rect.left,
+          offsetY: mouseDownPosRef.current!.y - rect.top,
+        };
       }
 
       if (!didDragRef.current) return;
+
+      // Move ghost
+      if (activeDrag?.ghost) {
+        activeDrag.ghost.style.top = (me.clientY - activeDrag.offsetY) + 'px';
+      }
 
       // Find drop target by Y position (not elementsFromPoint, which misses gutter area)
       const allBlocks = wrapper.parentElement?.querySelectorAll('.quilt-block') ?? [];
@@ -87,6 +114,11 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
       document.removeEventListener('mouseup', handleMouseUp);
       document.body.classList.remove('quilt-grabbing');
       wrapper.classList.remove('dragging');
+
+      // Remove ghost
+      if (activeDrag?.ghost) {
+        activeDrag.ghost.remove();
+      }
 
       // Find drop target and perform move
       if (didDragRef.current && activeDrag) {
