@@ -32,7 +32,7 @@ export function Comments({ pageId }: Props) {
     setComments(prev => prev.filter(c => c.id !== id));
   };
 
-  const initial = user?.username?.charAt(0).toUpperCase() || '?';
+  const initial = user?.username ? user.username.charAt(0).toUpperCase() : '?';
 
   return (
     <div className="comments-inline">
