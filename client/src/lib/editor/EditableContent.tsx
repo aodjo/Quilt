@@ -54,8 +54,60 @@ export function EditableContent({ content, onChange, onKeyDown, placeholder, tag
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
     if (isComposingRef.current) return;
+
+    // Inline formatting shortcuts
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey) {
+      if (e.key === 'b') {
+        e.preventDefault();
+        document.execCommand('bold', false);
+        syncFromDOM();
+        return;
+      }
+      if (e.key === 'i') {
+        e.preventDefault();
+        document.execCommand('italic', false);
+        syncFromDOM();
+        return;
+      }
+      if (e.key === 'e') {
+        e.preventDefault();
+        toggleInlineCode();
+        return;
+      }
+    }
+
     onKeyDown?.(e);
-  }, [onKeyDown]);
+  }, [onKeyDown, syncFromDOM]);
+
+  const toggleInlineCode = useCallback(() => {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !ref.current) return;
+    const range = sel.getRangeAt(0);
+    if (range.collapsed) return;
+
+    const selectedText = range.toString();
+    // Check if selection is already inside a <code>
+    const parentCode = range.startContainer.parentElement?.closest('code');
+    if (parentCode && ref.current.contains(parentCode)) {
+      // Remove code: replace <code> with <span>
+      const span = document.createElement('span');
+      span.textContent = parentCode.textContent;
+      parentCode.replaceWith(span);
+    } else {
+      // Wrap in code
+      range.deleteContents();
+      const code = document.createElement('code');
+      code.className = 'quilt-inline-code';
+      code.textContent = selectedText;
+      range.insertNode(code);
+      // Move cursor after code
+      range.setStartAfter(code);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    syncFromDOM();
+  }, [syncFromDOM]);
 
   const handlePaste = useCallback((e: React.ClipboardEvent<HTMLElement>) => {
     e.preventDefault();
