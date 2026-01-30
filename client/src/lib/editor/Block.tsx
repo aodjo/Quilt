@@ -22,44 +22,26 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
 
   const handleContentChange = useCallback((content: InlineContent[]) => {
     dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content });
-    // Close slash menu if content changed externally (e.g., paste)
-    if (slashMenu && slashMenu.blockId === block.id) {
+
+    // Slash menu detection
+    const text = content.length > 0 ? content.map(c => c.text).join('') : '';
+    if (text.startsWith('/')) {
+      const filter = text.slice(1);
+      if (!slashMenu || slashMenu.blockId !== block.id) {
+        const el = document.querySelector(`[data-block-id="${block.id}"] [contenteditable]`) as HTMLElement;
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          openSlashMenu(block.id, rect.left, rect.bottom + 4);
+        }
+      }
+      updateSlashFilter(filter);
+    } else if (slashMenu && slashMenu.blockId === block.id) {
       closeSlashMenu();
     }
-  }, [dispatch, block.id, slashMenu, closeSlashMenu]);
+  }, [dispatch, block.id, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
     const el = e.currentTarget as HTMLElement;
-
-    // Slash menu: intercept keys while open
-    if (slashMenu && slashMenu.blockId === block.id) {
-      if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Enter' || e.key === 'Escape') {
-        return; // Let SlashMenu's document handler handle these
-      }
-      if (e.key === 'Backspace') {
-        e.preventDefault();
-        if (slashMenu.filter.length > 0) {
-          updateSlashFilter(slashMenu.filter.slice(0, -1));
-        } else {
-          closeSlashMenu();
-        }
-        return;
-      }
-      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault();
-        updateSlashFilter(slashMenu.filter + e.key);
-        return;
-      }
-      return;
-    }
-
-    // Open slash menu with '/' in empty block
-    if (e.key === '/' && contentToText(block.content) === '') {
-      e.preventDefault();
-      const rect = el.getBoundingClientRect();
-      openSlashMenu(block.id, rect.left, rect.bottom + 4);
-      return;
-    }
 
     // Enter in code block: insert newline (Shift+Enter for new block)
     if (block.type === 'codeBlock' && e.key === 'Enter' && !e.shiftKey) {
@@ -141,7 +123,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         focusBlock(state.blocks[index + 1].id, 'start');
       }
     }
-  }, [block, index, state.blocks, dispatch, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu]);
+  }, [block, index, state.blocks, dispatch]);
 
   const handleToggleCheck = useCallback(() => {
     dispatch({ type: 'UPDATE_BLOCK_PROPS', id: block.id, props: { checked: !block.props.checked } });
