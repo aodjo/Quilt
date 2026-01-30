@@ -12,7 +12,6 @@ interface Props {
 export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, level, children }: Props) {
   const { dispatch, openContextMenu } = useEditorContext();
   const [hovered, setHovered] = useState(false);
-  const [dropPosition, setDropPosition] = useState<'before' | 'after' | null>(null);
   const dropPositionRef = useRef<'before' | 'after' | null>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const isDraggingRef = useRef(false);
@@ -22,12 +21,9 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
   const handleMouseLeave = useCallback(() => setHovered(false), []);
 
   const handleDragHandleMouseDown = useCallback((e: React.MouseEvent) => {
-    // Right-click or ctrl+click → open context menu
-    // Left-click → start drag
     const wrapper = wrapperRef.current;
     if (!wrapper) return;
 
-    // Store mouse position for potential context menu
     mouseDownPosRef.current = { x: e.clientX, y: e.clientY };
 
     isDraggingRef.current = true;
@@ -40,7 +36,7 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
       document.body.classList.remove('quilt-grabbing');
       isDraggingRef.current = false;
       wrapper.removeEventListener('dragstart', handleDragStart);
-      wrapper.removeEventListener('dragend', handleDragEnd2);
+      wrapper.removeEventListener('dragend', handleDragEnd);
       document.removeEventListener('mouseup', handleMouseUp);
     };
 
@@ -51,20 +47,18 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
       wrapper.classList.add('dragging');
     };
 
-    const handleDragEnd2 = () => cleanup();
+    const handleDragEnd = () => cleanup();
     const handleMouseUp = () => cleanup();
 
     wrapper.addEventListener('dragstart', handleDragStart);
-    wrapper.addEventListener('dragend', handleDragEnd2);
+    wrapper.addEventListener('dragend', handleDragEnd);
     document.addEventListener('mouseup', handleMouseUp);
   }, [blockId]);
 
   const handleDragHandleClick = useCallback((e: React.MouseEvent) => {
-    // Open context menu on click (not after drag)
     if (!isDraggingRef.current || !mouseDownPosRef.current) return;
     const dx = Math.abs(e.clientX - mouseDownPosRef.current.x);
     const dy = Math.abs(e.clientY - mouseDownPosRef.current.y);
-    // Only open if mouse didn't move much (wasn't a drag)
     if (dx < 5 && dy < 5) {
       const handle = e.currentTarget as HTMLElement;
       const rect = handle.getBoundingClientRect();
@@ -74,6 +68,14 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
     mouseDownPosRef.current = null;
   }, [blockId, openContextMenu]);
 
+  // Drop indicator — direct DOM, no React state
+  const setDropClass = useCallback((pos: 'before' | 'after' | null) => {
+    const el = wrapperRef.current;
+    if (!el) return;
+    el.classList.remove('drop-before', 'drop-after');
+    if (pos) el.classList.add(`drop-${pos}`);
+  }, []);
+
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
@@ -82,14 +84,16 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
     const y = e.clientY - rect.top;
     const mid = rect.height / 2;
     const pos = y < mid ? 'before' : 'after';
-    dropPositionRef.current = pos;
-    setDropPosition(pos);
-  }, []);
+    if (dropPositionRef.current !== pos) {
+      dropPositionRef.current = pos;
+      setDropClass(pos);
+    }
+  }, [setDropClass]);
 
   const handleDragLeave = useCallback(() => {
     dropPositionRef.current = null;
-    setDropPosition(null);
-  }, []);
+    setDropClass(null);
+  }, [setDropClass]);
 
   const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -100,15 +104,13 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
       dispatch({ type: 'MOVE_BLOCK', fromId: draggedId, toId: blockId, position: pos });
     }
     dropPositionRef.current = null;
-    setDropPosition(null);
-  }, [blockId, dispatch]);
-
-  const dropClass = dropPosition ? `drop-${dropPosition}` : '';
+    setDropClass(null);
+  }, [blockId, dispatch, setDropClass]);
 
   return (
     <div
       ref={wrapperRef}
-      className={`quilt-block ${dropClass}`}
+      className="quilt-block"
       data-block-id={blockId}
       data-type={blockType}
       data-level={level}
