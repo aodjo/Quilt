@@ -1546,7 +1546,7 @@
   align-items: center;
   gap: 4px;
   padding: 2px 8px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-color);
   border-radius: 12px;
   background: var(--bg-secondary);
   font-size: 12px;
@@ -1613,7 +1613,7 @@
 .thread-replies {
   padding-left: 24px;
   margin-left: 14px;
-  border-left: 2px solid var(--border);
+  border-left: 2px solid var(--border-color);
 }
 .thread-msg-reply {
   padding: 6px 14px;
