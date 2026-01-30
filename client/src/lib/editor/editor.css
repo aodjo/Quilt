@@ -215,7 +215,7 @@
 
 /* ── Child page block (Notion style) ── */
 .child-page-block {
-  display: block;
+  display: inline-block;
   border-radius: 4px;
   cursor: pointer;
   color: inherit;
