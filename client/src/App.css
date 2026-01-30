@@ -1977,7 +1977,9 @@
   font-size: 18px;
   flex-shrink: 0;
   width: 22px;
-  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .child-page-title {
   overflow: hidden;
