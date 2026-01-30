@@ -101,7 +101,8 @@ export function Editor({ pageId, onRefresh }: Props) {
   useEffect(() => {
     if (loading || content === null) return;
     const childPageIds = childPages.map(c => c.id);
-    const blocks = parseContent(content, childPageIds);
+    const blocks = parseContent(content, childPageIds)
+      .filter(b => b.type !== 'childPage' || pages[b.props.pageId || '']);
     setInitialBlocks(blocks);
     setReady(true);
   }, [content, loading, childPages]);
@@ -116,16 +117,7 @@ export function Editor({ pageId, onRefresh }: Props) {
     childPage: {
       render: (block: Block) => {
         const childPage = pages[block.props.pageId || ''];
-        if (!childPage) {
-          return (
-            <div className="child-page-block missing" contentEditable={false}>
-              <div className="child-page-inner">
-                <span className="child-page-icon"><NotionPageIcon /></span>
-                <span className="child-page-title">삭제된 페이지</span>
-              </div>
-            </div>
-          );
-        }
+        if (!childPage) return null;
         return (
           <div
             className="child-page-block"
