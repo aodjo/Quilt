@@ -119,6 +119,12 @@ const TrashIcon = () => (
     <path d="M5.75 6.5v3M8.25 6.5v3" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round"/>
   </svg>
 );
+const ReplyIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+    <path d="M6.5 4L3 7.5 6.5 11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+    <path d="M3 7.5h6.5a3 3 0 013 3V12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+  </svg>
+);
 const SendIcon = () => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
     <path d="M2 13V3l12 5-12 5z" fill="currentColor"/>
@@ -127,10 +133,11 @@ const SendIcon = () => (
 
 // ── Single Comment Row ──
 
-function CommentRow({ c, isReply, onResolve, onDelete, menuOpenId, setMenuOpenId, menuRef, userId }: {
+function CommentRow({ c, isReply, onResolve, onReply, onDelete, menuOpenId, setMenuOpenId, menuRef, userId }: {
   c: Comment;
   isReply?: boolean;
   onResolve?: () => void;
+  onReply?: () => void;
   onDelete: () => void;
   menuOpenId: string | null;
   setMenuOpenId: (id: string | null) => void;
@@ -153,6 +160,9 @@ function CommentRow({ c, isReply, onResolve, onDelete, menuOpenId, setMenuOpenId
       </div>
       <div className="thread-msg-actions">
         <ActionBtn tooltip="이모지 추가"><EmojiIcon /></ActionBtn>
+        {onReply && (
+          <ActionBtn tooltip="답글" onClick={onReply}><ReplyIcon /></ActionBtn>
+        )}
         {onResolve && (
           <ActionBtn tooltip={c.resolved ? '해결 취소' : '해결'} onClick={onResolve}><CheckIcon /></ActionBtn>
         )}
@@ -187,6 +197,7 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
   userId?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [showReplyInput, setShowReplyInput] = useState(false);
   const [replyText, setReplyText] = useState('');
   const replyRef = useRef<HTMLTextAreaElement>(null);
 
@@ -201,11 +212,23 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
     onUpdate();
   };
 
+  const openReply = () => {
+    setShowReplyInput(true);
+    setExpanded(true);
+    setTimeout(() => replyRef.current?.focus(), 50);
+  };
+
   const submitReply = async () => {
     if (!replyText.trim()) return;
     await api.addComment(pageId, replyText.trim(), thread.root.id);
     setReplyText('');
+    setShowReplyInput(false);
     onUpdate();
+  };
+
+  const cancelReply = () => {
+    setReplyText('');
+    setShowReplyInput(false);
   };
 
   const hasReplies = thread.replies.length > 0;
@@ -215,6 +238,7 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
       <CommentRow
         c={thread.root}
         onResolve={resolve}
+        onReply={openReply}
         onDelete={() => remove(thread.root.id)}
         menuOpenId={menuOpenId}
         setMenuOpenId={setMenuOpenId}
@@ -237,6 +261,7 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
               key={r.id}
               c={r}
               isReply
+              onReply={openReply}
               onDelete={() => remove(r.id)}
               menuOpenId={menuOpenId}
               setMenuOpenId={setMenuOpenId}
@@ -247,8 +272,8 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
         </div>
       )}
 
-      {/* Reply input (always visible when expanded, or toggle to show) */}
-      {(expanded || !hasReplies) ? (
+      {/* Reply input — only when triggered */}
+      {showReplyInput && (
         <div className="thread-reply-input">
           <textarea
             ref={replyRef}
@@ -256,18 +281,21 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
             placeholder="답글 작성..."
             value={replyText}
             onChange={e => setReplyText(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitReply(); } }}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitReply(); }
+              if (e.key === 'Escape') cancelReply();
+            }}
             rows={1}
           />
           <button className="thread-reply-send" onClick={submitReply} disabled={!replyText.trim()}>
             <SendIcon />
           </button>
         </div>
-      ) : null}
+      )}
 
       {/* Collapse */}
       {expanded && hasReplies && (
-        <button className="thread-reply-toggle" onClick={() => setExpanded(false)}>
+        <button className="thread-reply-toggle" onClick={() => { setExpanded(false); setShowReplyInput(false); }}>
           답글 접기
         </button>
       )}
