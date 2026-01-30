@@ -1612,6 +1612,7 @@
 /* Replies */
 .thread-replies {
   padding-left: 4px;
+  padding-right: 6px;
   margin-left: 20px;
   border-left: 2px solid var(--border-color);
   padding-top: 2px;
