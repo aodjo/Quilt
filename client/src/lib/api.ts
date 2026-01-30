@@ -80,7 +80,7 @@ export interface HistoryVersion {
 export interface Comment {
   id: string;
   text: string;
-  author: string;
+  authorName: string;
   authorId: string;
   createdAt: number;
 }
