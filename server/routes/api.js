@@ -79,6 +79,16 @@ router.put('/pages/:id/content', (req, res) => {
   res.json({ success: true });
 });
 
+// sendBeacon용 (새로고침/탭 닫기 시 즉시 저장)
+router.post('/pages/:id/content', (req, res) => {
+  const page = checkAccess(req, res, req.params.id);
+  if (!page) return;
+  const { content } = req.body;
+  if (content === undefined) return res.status(400).json({ error: 'content required' });
+  pages.savePageContent(req.params.id, content);
+  res.json({ success: true });
+});
+
 router.put('/pages/:id/reorder', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;

@@ -6,6 +6,7 @@ export function useDocument(pageId: string) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingContentRef = useRef<string | null>(null);
   const pageIdRef = useRef(pageId);
 
   useEffect(() => {
@@ -30,8 +31,10 @@ export function useDocument(pageId: string) {
   }, [pageId]);
 
   const save = useCallback((markdown: string) => {
+    pendingContentRef.current = markdown;
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     saveTimeoutRef.current = setTimeout(async () => {
+      pendingContentRef.current = null;
       setSaving(true);
       try {
         await api.saveContent(pageIdRef.current, markdown);
@@ -41,6 +44,19 @@ export function useDocument(pageId: string) {
         setSaving(false);
       }
     }, 1500);
+  }, []);
+
+  // 새로고침/탭 닫기 시 미저장 내용 즉시 저장
+  useEffect(() => {
+    const flush = () => {
+      if (pendingContentRef.current !== null) {
+        const body = JSON.stringify({ content: pendingContentRef.current });
+        navigator.sendBeacon(`/api/pages/${pageIdRef.current}/content`, new Blob([body], { type: 'application/json' }));
+        pendingContentRef.current = null;
+      }
+    };
+    window.addEventListener('beforeunload', flush);
+    return () => window.removeEventListener('beforeunload', flush);
   }, []);
 
   return { content, loading, saving, save };
