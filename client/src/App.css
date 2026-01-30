@@ -1028,6 +1028,9 @@
 .page-toolbar-btn.active {
   color: #e8a838;
 }
+.page-toolbar-btn.active-comment {
+  color: var(--accent);
+}
 
 /* ── Page Icon ── */
 .page-icon-area {

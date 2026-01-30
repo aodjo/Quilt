@@ -137,6 +137,16 @@ export function Editor({ pageId, onRefresh }: Props) {
             </svg>
             {isFavorite ? '즐겨찾기 해제' : '즐겨찾기'}
           </button>
+          <button
+            className={`page-toolbar-btn ${showComments ? 'active-comment' : ''}`}
+            onClick={() => setShowComments(v => !v)}
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <path d="M2.5 3h11A1.5 1.5 0 0115 4.5v6a1.5 1.5 0 01-1.5 1.5H5l-3 2.5V4.5A1.5 1.5 0 013.5 3h-1z" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
+              <path d="M5.5 7h5M5.5 9.5h3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
+            </svg>
+            댓글
+          </button>
         </div>
 
         <Breadcrumb pageId={pageId} />
@@ -189,7 +199,6 @@ export function Editor({ pageId, onRefresh }: Props) {
         <Comments
           pageId={pageId}
           open={showComments}
-          onOpen={() => setShowComments(true)}
           onClose={() => setShowComments(false)}
         />
         {saving && <div className="save-indicator">저장 중...</div>}

@@ -18,11 +18,10 @@ function timeAgo(ts: number): string {
 interface Props {
   pageId: string;
   open: boolean;
-  onOpen: () => void;
   onClose: () => void;
 }
 
-export function Comments({ pageId, open, onOpen, onClose }: Props) {
+export function Comments({ pageId, open, onClose }: Props) {
   const { user } = useAppContext();
   const [comments, setComments] = useState<Comment[]>([]);
   const [text, setText] = useState('');
@@ -59,36 +58,7 @@ export function Comments({ pageId, open, onOpen, onClose }: Props) {
     setComments(prev => prev.filter(c => c.id !== id));
   };
 
-  const count = comments.length;
-
   return (
-    <>
-      {/* Inline trigger (inside page) */}
-      <div className="thread-section">
-        {count > 0 && (
-          <button className="thread-toggle" onClick={onOpen}>
-            <div className="thread-toggle-avatars">
-              {[...new Map(comments.map(c => [c.authorId, c.authorName])).entries()]
-                .slice(0, 3)
-                .map(([id, name]) => (
-                  <span key={id} className="thread-toggle-avatar">
-                    {name ? name.charAt(0).toUpperCase() : '?'}
-                  </span>
-                ))}
-            </div>
-            <span className="thread-toggle-text">{count}개의 댓글</span>
-            <span className="thread-toggle-hint">스레드 보기</span>
-          </button>
-        )}
-        <div className="thread-add-bar" onClick={onOpen}>
-          <div className="thread-add-avatar">
-            {user?.username ? user.username.charAt(0).toUpperCase() : '?'}
-          </div>
-          <span className="thread-add-text">댓글 추가...</span>
-        </div>
-      </div>
-
-      {/* Sidebar panel */}
       <aside className={`thread-sidebar ${open ? 'open' : ''}`}>
         <div className="thread-sidebar-header">
           <span className="thread-sidebar-title">스레드</span>
@@ -137,6 +107,5 @@ export function Comments({ pageId, open, onOpen, onClose }: Props) {
           </button>
         </div>
       </aside>
-    </>
   );
 }
