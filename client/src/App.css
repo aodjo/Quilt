@@ -1645,7 +1645,7 @@
   display: flex;
   align-items: flex-end;
   gap: 6px;
-  padding: 4px 14px 6px 52px;
+  padding: 4px 14px 6px 24px;
 }
 .thread-reply-field {
   flex: 1;
