@@ -215,26 +215,25 @@
 
 /* ── Child page block (Notion style) ── */
 .child-page-block {
-  display: inline-block;
-  border-radius: 4px;
   cursor: pointer;
   color: inherit;
   fill: inherit;
-  transition: background 20ms ease-in;
   user-select: none;
   -webkit-user-drag: none;
   text-decoration: none;
-}
-.child-page-block:hover {
-  background: var(--bg-hover);
 }
 .child-page-block.missing {
   color: var(--text-muted);
 }
 .child-page-inner {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   padding: 3px 2px;
+  border-radius: 4px;
+  transition: background 20ms ease-in;
+}
+.child-page-block:hover .child-page-inner {
+  background: var(--bg-hover);
 }
 .child-page-icon {
   position: relative;
