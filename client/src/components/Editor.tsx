@@ -116,6 +116,8 @@ export function Editor({ pageId, onRefresh }: Props) {
 
   return (
     <div className="page">
+        <Breadcrumb pageId={pageId} />
+
         {/* Cover */}
         {cover && (
           <div
@@ -169,8 +171,6 @@ export function Editor({ pageId, onRefresh }: Props) {
             댓글
           </button>
         </div>
-
-        <Breadcrumb pageId={pageId} />
 
         {/* Icon */}
         <div className="page-icon-area" ref={iconPickerRef}>
