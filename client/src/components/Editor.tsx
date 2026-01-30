@@ -56,11 +56,14 @@ export function Editor({ pageId, onRefresh }: Props) {
     const title = page?.title || '제목 없음';
     document.title = icon ? `${icon} ${title}` : title;
 
-    // Set emoji favicon
-    const link = document.querySelector("link[rel='icon']") as HTMLLinkElement
-      || (() => { const l = document.createElement('link'); l.rel = 'icon'; document.head.appendChild(l); return l; })();
+    // Remove existing favicon
+    document.querySelectorAll("link[rel='icon'], link[rel='shortcut icon']").forEach(el => el.remove());
+
+    const link = document.createElement('link');
+    link.rel = 'icon';
 
     if (icon) {
+      // Render emoji to canvas → data URL
       const canvas = document.createElement('canvas');
       canvas.width = 64;
       canvas.height = 64;
@@ -77,6 +80,8 @@ export function Editor({ pageId, onRefresh }: Props) {
       link.type = 'image/svg+xml';
       link.href = '/vite.svg';
     }
+
+    document.head.appendChild(link);
 
     return () => {
       document.title = 'Quilt';
