@@ -1348,7 +1348,7 @@
   font-weight: 700;
   color: var(--text-primary);
 }
-.thread-sidebar-close {
+.thread-sidebar-more {
   background: none;
   border: none;
   color: var(--text-secondary);
@@ -1359,7 +1359,7 @@
   align-items: center;
   justify-content: center;
 }
-.thread-sidebar-close:hover {
+.thread-sidebar-more:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
 }

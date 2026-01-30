@@ -61,10 +61,12 @@ export function Comments({ pageId, open, onClose }: Props) {
   return (
       <aside className={`thread-sidebar ${open ? 'open' : ''}`}>
         <div className="thread-sidebar-header">
-          <span className="thread-sidebar-title">스레드</span>
-          <button className="thread-sidebar-close" onClick={onClose}>
-            <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+          <span className="thread-sidebar-title">댓글</span>
+          <button className="thread-sidebar-more" onClick={onClose}>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <circle cx="3" cy="8" r="1.25" fill="currentColor"/>
+              <circle cx="8" cy="8" r="1.25" fill="currentColor"/>
+              <circle cx="13" cy="8" r="1.25" fill="currentColor"/>
             </svg>
           </button>
         </div>
@@ -94,7 +96,7 @@ export function Comments({ pageId, open, onClose }: Props) {
           <textarea
             ref={inputRef}
             className="thread-input-field"
-            placeholder="답글 작성..."
+            placeholder="댓글 작성..."
             value={text}
             onChange={e => setText(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } }}
