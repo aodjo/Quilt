@@ -353,6 +353,7 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
             ref={replyRef}
             className="thread-reply-field"
             placeholder="답글 작성..."
+            spellCheck={false}
             value={replyText}
             onChange={e => setReplyText(e.target.value)}
             onKeyDown={e => {
@@ -507,6 +508,7 @@ export function Comments({ pageId, open, onClose }: Props) {
           ref={inputRef}
           className="thread-input-field"
           placeholder="새 댓글 작성..."
+          spellCheck={false}
           value={text}
           onChange={e => setText(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } }}
