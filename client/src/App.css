@@ -1612,6 +1612,8 @@
 /* Replies */
 .thread-replies {
   padding-left: 24px;
+  margin-left: 14px;
+  border-left: 2px solid var(--border);
 }
 .thread-msg-reply {
   padding: 6px 14px;
