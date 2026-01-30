@@ -15,6 +15,9 @@
   position: relative;
   padding: 3px 0;
 }
+.quilt-block[data-type="childPage"] {
+  padding: 1px 0;
+}
 
 /* ── Drag handle ── */
 .quilt-drag-handle {
