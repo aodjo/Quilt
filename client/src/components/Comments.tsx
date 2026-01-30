@@ -5,21 +5,29 @@ import * as api from '../lib/api';
 import type { Comment } from '../lib/api';
 
 function Tooltip({ text, anchorRef }: { text: string; anchorRef: React.RefObject<HTMLElement | null> }) {
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
+  const [style, setStyle] = useState<React.CSSProperties>({ opacity: 0 });
 
   useEffect(() => {
     const el = anchorRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    setPos({
-      top: rect.top - 6,
-      left: rect.left + rect.width / 2,
-    });
+    const tip = tipRef.current;
+    if (!el || !tip) return;
+    const r = el.getBoundingClientRect();
+    const tw = tip.offsetWidth;
+    const th = tip.offsetHeight;
+    const gap = 6;
+    let top = r.top - gap - th;
+    let left = r.left + r.width / 2 - tw / 2;
+    // 위로 넘치면 아래에 표시
+    if (top < 4) top = r.bottom + gap;
+    // 좌우 클램핑
+    if (left < 4) left = 4;
+    if (left + tw > window.innerWidth - 4) left = window.innerWidth - 4 - tw;
+    setStyle({ top, left, opacity: 1 });
   }, [anchorRef]);
 
-  if (!pos) return null;
   return createPortal(
-    <div className="c-tooltip" style={{ top: pos.top, left: pos.left }}>
+    <div ref={tipRef} className="c-tooltip" style={style}>
       {text}
     </div>,
     document.body,

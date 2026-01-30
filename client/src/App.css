@@ -1446,7 +1446,7 @@
   border: none;
   color: var(--text-secondary);
   cursor: pointer;
-  padding: 5px 7px;
+  padding: 4px 5px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1465,7 +1465,6 @@
 /* Portal tooltip */
 .c-tooltip {
   position: fixed;
-  transform: translate(-50%, -100%);
   padding: 3px 8px;
   border-radius: 4px;
   background: #1c1c1c;
@@ -1476,15 +1475,11 @@
   white-space: nowrap;
   pointer-events: none;
   z-index: 9999;
-  animation: c-tooltip-in 0.12s ease;
+  transition: opacity 0.1s;
 }
 [data-theme="dark"] .c-tooltip {
   background: #e3e3e1;
   color: #1c1c1c;
-}
-@keyframes c-tooltip-in {
-  from { opacity: 0; transform: translate(-50%, -100%) scale(0.92); }
-  to   { opacity: 1; transform: translate(-50%, -100%) scale(1); }
 }
 .thread-msg-action-wrap {
   position: relative;
