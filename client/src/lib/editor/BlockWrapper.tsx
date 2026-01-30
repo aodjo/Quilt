@@ -13,6 +13,7 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
   const { dispatch, openContextMenu } = useEditorContext();
   const [hovered, setHovered] = useState(false);
   const dropPositionRef = useRef<'before' | 'after' | null>(null);
+  const dragCounterRef = useRef(0);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const isDraggingRef = useRef(false);
   const mouseDownPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -76,6 +77,11 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
     if (pos) el.classList.add(`drop-${pos}`);
   }, []);
 
+  const handleDragEnter = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    dragCounterRef.current++;
+  }, []);
+
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
@@ -91,13 +97,18 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
   }, [setDropClass]);
 
   const handleDragLeave = useCallback(() => {
-    dropPositionRef.current = null;
-    setDropClass(null);
+    dragCounterRef.current--;
+    if (dragCounterRef.current <= 0) {
+      dragCounterRef.current = 0;
+      dropPositionRef.current = null;
+      setDropClass(null);
+    }
   }, [setDropClass]);
 
   const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    dragCounterRef.current = 0;
     const draggedId = e.dataTransfer.getData('text/plain');
     const pos = dropPositionRef.current;
     if (draggedId && draggedId !== blockId && pos) {
@@ -116,6 +127,7 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
       data-level={level}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
+      onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
