@@ -1,0 +1,178 @@
+import { useRef, useEffect, useCallback } from 'react';
+import type { InlineContent } from './types';
+import { contentToText } from './InlineContent';
+
+interface Props {
+  content: InlineContent[];
+  onChange: (content: InlineContent[]) => void;
+  onKeyDown?: (e: React.KeyboardEvent<HTMLElement>) => void;
+  placeholder?: string;
+  tag?: 'div' | 'pre';
+  className?: string;
+}
+
+export function EditableContent({ content, onChange, onKeyDown, placeholder, tag = 'div', className }: Props) {
+  const ref = useRef<HTMLDivElement>(null);
+  const isComposingRef = useRef(false);
+  const contentRef = useRef(content);
+  contentRef.current = content;
+  const suppressSyncRef = useRef(false);
+
+  // Render content to DOM when content changes from outside
+  useEffect(() => {
+    if (!ref.current || suppressSyncRef.current) {
+      suppressSyncRef.current = false;
+      return;
+    }
+    const el = ref.current;
+    const text = contentToText(content);
+    if (el.textContent !== text) {
+      renderContentToDOM(el, content);
+    }
+  }, [content]);
+
+  const syncFromDOM = useCallback(() => {
+    if (!ref.current) return;
+    const parsed = parseContentFromDOM(ref.current);
+    suppressSyncRef.current = true;
+    onChange(parsed);
+  }, [onChange]);
+
+  const handleInput = useCallback(() => {
+    if (isComposingRef.current) return;
+    syncFromDOM();
+  }, [syncFromDOM]);
+
+  const handleCompositionStart = useCallback(() => {
+    isComposingRef.current = true;
+  }, []);
+
+  const handleCompositionEnd = useCallback(() => {
+    isComposingRef.current = false;
+    syncFromDOM();
+  }, [syncFromDOM]);
+
+  const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
+    if (isComposingRef.current) return;
+    onKeyDown?.(e);
+  }, [onKeyDown]);
+
+  const handlePaste = useCallback((e: React.ClipboardEvent<HTMLElement>) => {
+    e.preventDefault();
+    const text = e.clipboardData.getData('text/plain');
+    document.execCommand('insertText', false, text);
+  }, []);
+
+  const isEmpty = content.length === 0 || contentToText(content) === '';
+  const Tag = tag;
+
+  return (
+    <Tag
+      ref={ref as any}
+      className={`quilt-editable ${className || ''} ${isEmpty ? 'is-empty' : ''}`}
+      contentEditable
+      suppressContentEditableWarning
+      onInput={handleInput}
+      onKeyDown={handleKeyDown}
+      onCompositionStart={handleCompositionStart}
+      onCompositionEnd={handleCompositionEnd}
+      onPaste={handlePaste}
+      data-placeholder={placeholder}
+      spellCheck={false}
+    />
+  );
+}
+
+function renderContentToDOM(el: HTMLElement, content: InlineContent[]) {
+  // Save selection
+  const sel = window.getSelection();
+  const hadFocus = document.activeElement === el;
+
+  el.innerHTML = '';
+  if (content.length === 0) return;
+
+  for (const item of content) {
+    let node: HTMLElement;
+
+    if (item.styles.code) {
+      node = document.createElement('code');
+      node.className = 'quilt-inline-code';
+    } else {
+      node = document.createElement('span');
+    }
+
+    if (item.styles.bold) node.style.fontWeight = 'bold';
+    if (item.styles.italic) node.style.fontStyle = 'italic';
+
+    node.textContent = item.text;
+    el.appendChild(node);
+  }
+
+  // Restore cursor to end if was focused
+  if (hadFocus && sel) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+}
+
+function parseContentFromDOM(el: HTMLElement): InlineContent[] {
+  const result: InlineContent[] = [];
+
+  for (const node of Array.from(el.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = node.textContent || '';
+      if (text) {
+        result.push({ type: 'text', text, styles: {} });
+      }
+    } else if (node instanceof HTMLElement) {
+      const text = node.textContent || '';
+      if (!text) continue;
+      const styles: InlineContent['styles'] = {};
+      const tag = node.tagName.toLowerCase();
+
+      if (tag === 'code') styles.code = true;
+      if (tag === 'strong' || tag === 'b' || node.style.fontWeight === 'bold' || parseInt(node.style.fontWeight) >= 700) {
+        styles.bold = true;
+      }
+      if (tag === 'em' || tag === 'i' || node.style.fontStyle === 'italic') {
+        styles.italic = true;
+      }
+
+      // Check nested elements (e.g. <span><strong>text</strong></span>)
+      if (node.children.length > 0) {
+        for (const child of Array.from(node.querySelectorAll('*'))) {
+          const ct = child.tagName.toLowerCase();
+          if (ct === 'strong' || ct === 'b') styles.bold = true;
+          if (ct === 'em' || ct === 'i') styles.italic = true;
+          if (ct === 'code') styles.code = true;
+        }
+      }
+
+      result.push({ type: 'text', text, styles });
+    }
+  }
+
+  return mergeAdjacentContent(result);
+}
+
+function mergeAdjacentContent(content: InlineContent[]): InlineContent[] {
+  if (content.length <= 1) return content;
+  const result: InlineContent[] = [content[0]];
+  for (let i = 1; i < content.length; i++) {
+    const prev = result[result.length - 1];
+    const curr = content[i];
+    if (
+      prev.styles.bold === curr.styles.bold &&
+      prev.styles.italic === curr.styles.italic &&
+      prev.styles.code === curr.styles.code
+    ) {
+      prev.text += curr.text;
+    } else {
+      result.push(curr);
+    }
+  }
+  return result;
+}

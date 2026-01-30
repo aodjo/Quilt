@@ -1,8 +1,4 @@
-import { useEffect, useState, useRef, useMemo } from 'react';
-import { useCreateBlockNote } from '@blocknote/react';
-import { BlockNoteView } from '@blocknote/mantine';
-import { ko } from '@blocknote/core/locales';
-import '@blocknote/mantine/style.css';
+import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { useDocument } from '../hooks/useDocument';
 import { useAppContext } from '../App';
 import { Breadcrumb } from './Breadcrumb';
@@ -10,8 +6,10 @@ import { PageHeader } from './PageHeader';
 import { EmojiPicker } from './EmojiPicker';
 import { CoverPicker } from './CoverPicker';
 import { Comments } from './Comments';
-import { CustomSideMenuController } from './CustomDragHandleMenu';
-import { schema } from './ChildPageBlock';
+import { QuiltEditor, parseContent, serializeBlocks } from '../lib/editor';
+import type { Block, CustomBlockRenderer } from '../lib/editor';
+import { useNavigate } from 'react-router-dom';
+import { PageIcon, DatabaseIcon } from './SidebarItem';
 
 interface Props {
   pageId: string;
@@ -27,6 +25,7 @@ export function Editor({ pageId, onRefresh }: Props) {
   const [showComments, setShowComments] = useState(false);
   const iconPickerRef = useRef<HTMLDivElement>(null);
   const coverPickerRef = useRef<HTMLDivElement>(null);
+  const navigate = useNavigate();
 
   // Sync sidebar open state to .main for layout shift
   useEffect(() => {
@@ -51,56 +50,49 @@ export function Editor({ pageId, onRefresh }: Props) {
     [pages, pageId]
   );
 
-  const editor = useCreateBlockNote({
-    schema,
-    dictionary: ko,
-    domAttributes: {
-      editor: { class: 'notion-editor' },
-    },
-  });
-
-  const childPagesRef = useRef(childPages);
-  childPagesRef.current = childPages;
+  const [initialBlocks, setInitialBlocks] = useState<Block[] | null>(null);
 
   useEffect(() => {
-    if (loading || content === null || !editor) return;
-    setReady(false);
+    if (loading || content === null) return;
+    const childPageIds = childPages.map(c => c.id);
+    const blocks = parseContent(content, childPageIds);
+    setInitialBlocks(blocks);
+    setReady(true);
+  }, [content, loading, childPages]);
 
-    async function load() {
-      let blocks: any[];
-      if (content) {
-        try {
-          const parsed = JSON.parse(content);
-          if (parsed.format === 'markdown') {
-            const processed = (parsed.content || '').replace(/^(-{3,}|_{3,}|\*{3,})$/gm, '');
-            blocks = await editor.tryParseMarkdownToBlocks(processed);
-          } else if (Array.isArray(parsed)) {
-            blocks = parsed;
-          } else {
-            blocks = await editor.tryParseMarkdownToBlocks('');
-          }
-        } catch {
-          blocks = await editor.tryParseMarkdownToBlocks(content);
+  const handleChange = useCallback((blocks: Block[]) => {
+    if (!ready) return;
+    save(serializeBlocks(blocks));
+  }, [ready, save]);
+
+  // Custom block renderer for child pages
+  const customBlockRenderers = useMemo<Record<string, CustomBlockRenderer>>(() => ({
+    childPage: {
+      render: (block: Block) => {
+        const childPage = pages[block.props.pageId || ''];
+        if (!childPage) {
+          return (
+            <div className="child-page-block missing" contentEditable={false}>
+              <span className="child-page-icon"><PageIcon /></span>
+              <span className="child-page-title">삭제된 페이지</span>
+            </div>
+          );
         }
-      } else {
-        blocks = await editor.tryParseMarkdownToBlocks('');
-      }
-
-      // Append child page blocks not already in content
-      const existing = new Set(
-        blocks.filter((b: any) => b.type === 'childPage').map((b: any) => b.props?.pageId)
-      );
-      for (const child of childPagesRef.current) {
-        if (!existing.has(child.id)) {
-          blocks.push({ type: 'childPage', props: { pageId: child.id } });
-        }
-      }
-
-      editor.replaceBlocks(editor.document, blocks);
-      setReady(true);
-    }
-    load();
-  }, [content, loading, editor]);
+        return (
+          <div
+            className="child-page-block"
+            contentEditable={false}
+            onClick={() => navigate(`/${childPage.id}`)}
+          >
+            <span className="child-page-icon">
+              {childPage.icon ? childPage.icon : childPage.type === 'database' ? <DatabaseIcon /> : <PageIcon />}
+            </span>
+            <span className="child-page-title">{childPage.title || '제목 없음'}</span>
+          </div>
+        );
+      },
+    },
+  }), [pages, navigate]);
 
   // Close pickers on outside click
   useEffect(() => {
@@ -214,18 +206,15 @@ export function Editor({ pageId, onRefresh }: Props) {
         )}
 
         <div style={{ opacity: ready ? 1 : 0.3, transition: 'opacity 0.2s' }}>
-          <BlockNoteView
-            editor={editor}
-            onChange={() => {
-              if (!ready) return;
-              const json = JSON.stringify(editor.document);
-              save(json);
-            }}
-            theme={theme}
-            sideMenu={false}
-          >
-            <CustomSideMenuController />
-          </BlockNoteView>
+          {initialBlocks && (
+            <QuiltEditor
+              key={pageId}
+              initialBlocks={initialBlocks}
+              onChange={handleChange}
+              theme={theme}
+              customBlockRenderers={customBlockRenderers}
+            />
+          )}
         </div>
         <Comments
           pageId={pageId}

@@ -1,0 +1,54 @@
+.quilt-editor {
+  padding: 0;
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.quilt-block-list {
+  position: relative;
+}
+
+/* Block wrapper */
+.quilt-block {
+  position: relative;
+  padding: 3px 0;
+}
+
+/* Editable content area */
+.quilt-editable {
+  outline: none;
+  min-height: 1.6em;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+/* Placeholder for empty blocks */
+.quilt-editable.is-empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-muted, #999);
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  opacity: 0.6;
+}
+
+/* Paragraph */
+.quilt-paragraph {
+  /* default styling inherited from editor */
+}
+
+/* Inline code */
+.quilt-inline-code {
+  font-size: 0.9em;
+  background: var(--bg-hover, #f0f0f0);
+  padding: 2px 5px;
+  border-radius: 3px;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+}
+
+[data-theme="dark"] .quilt-inline-code {
+  color: #e8ab6a;
+}

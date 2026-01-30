@@ -1,0 +1,138 @@
+import { createContext, useContext, useReducer, useRef, useEffect } from 'react';
+import type { Block, BlockType, BlockProps, InlineContent, CustomBlockRenderer } from './types';
+import { deepClone, findBlockIndex } from './utils';
+
+interface EditorState {
+  blocks: Block[];
+}
+
+type EditorAction =
+  | { type: 'SET_BLOCKS'; blocks: Block[] }
+  | { type: 'UPDATE_BLOCK'; id: string; updates: Partial<Block> }
+  | { type: 'UPDATE_BLOCK_CONTENT'; id: string; content: InlineContent[] }
+  | { type: 'UPDATE_BLOCK_PROPS'; id: string; props: Partial<BlockProps> }
+  | { type: 'INSERT_BLOCK_AFTER'; afterId: string; block: Block }
+  | { type: 'DELETE_BLOCK'; id: string }
+  | { type: 'MOVE_BLOCK'; fromId: string; toId: string; position: 'before' | 'after' }
+  | { type: 'DUPLICATE_BLOCK'; id: string }
+  | { type: 'TURN_INTO'; id: string; blockType: BlockType; props?: Partial<BlockProps> };
+
+function editorReducer(state: EditorState, action: EditorAction): EditorState {
+  switch (action.type) {
+    case 'SET_BLOCKS':
+      return { ...state, blocks: action.blocks };
+
+    case 'UPDATE_BLOCK': {
+      const blocks = state.blocks.map(b =>
+        b.id === action.id ? { ...b, ...action.updates } : b
+      );
+      return { ...state, blocks };
+    }
+
+    case 'UPDATE_BLOCK_CONTENT': {
+      const blocks = state.blocks.map(b =>
+        b.id === action.id ? { ...b, content: action.content } : b
+      );
+      return { ...state, blocks };
+    }
+
+    case 'UPDATE_BLOCK_PROPS': {
+      const blocks = state.blocks.map(b =>
+        b.id === action.id ? { ...b, props: { ...b.props, ...action.props } } : b
+      );
+      return { ...state, blocks };
+    }
+
+    case 'INSERT_BLOCK_AFTER': {
+      const idx = findBlockIndex(state.blocks, action.afterId);
+      if (idx === -1) return state;
+      const blocks = [...state.blocks];
+      blocks.splice(idx + 1, 0, action.block);
+      return { ...state, blocks };
+    }
+
+    case 'DELETE_BLOCK': {
+      if (state.blocks.length <= 1) return state;
+      const blocks = state.blocks.filter(b => b.id !== action.id);
+      return { ...state, blocks };
+    }
+
+    case 'MOVE_BLOCK': {
+      const blocks = [...state.blocks];
+      const fromIdx = findBlockIndex(blocks, action.fromId);
+      if (fromIdx === -1) return state;
+      const [moved] = blocks.splice(fromIdx, 1);
+      const toIdx = findBlockIndex(blocks, action.toId);
+      if (toIdx === -1) return state;
+      const insertIdx = action.position === 'before' ? toIdx : toIdx + 1;
+      blocks.splice(insertIdx, 0, moved);
+      return { ...state, blocks };
+    }
+
+    case 'DUPLICATE_BLOCK': {
+      const idx = findBlockIndex(state.blocks, action.id);
+      if (idx === -1) return state;
+      const original = state.blocks[idx];
+      const cloned = deepClone(original);
+      cloned.id = crypto.randomUUID?.() || String(Math.random());
+      const blocks = [...state.blocks];
+      blocks.splice(idx + 1, 0, cloned);
+      return { ...state, blocks };
+    }
+
+    case 'TURN_INTO': {
+      const blocks = state.blocks.map(b => {
+        if (b.id !== action.id) return b;
+        return {
+          ...b,
+          type: action.blockType,
+          props: { ...b.props, ...action.props },
+        };
+      });
+      return { ...state, blocks };
+    }
+
+    default:
+      return state;
+  }
+}
+
+interface EditorContextValue {
+  state: EditorState;
+  dispatch: React.Dispatch<EditorAction>;
+  customBlockRenderers: Record<string, CustomBlockRenderer>;
+}
+
+const EditorCtx = createContext<EditorContextValue | null>(null);
+
+export function useEditorContext() {
+  const ctx = useContext(EditorCtx);
+  if (!ctx) throw new Error('useEditorContext must be used within EditorProvider');
+  return ctx;
+}
+
+interface EditorProviderProps {
+  initialBlocks: Block[];
+  onChange?: (blocks: Block[]) => void;
+  customBlockRenderers?: Record<string, CustomBlockRenderer>;
+  children: React.ReactNode;
+}
+
+export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, children }: EditorProviderProps) {
+  const [state, dispatch] = useReducer(editorReducer, { blocks: initialBlocks });
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const renderers = customBlockRenderers || {};
+
+  useEffect(() => {
+    onChangeRef.current?.(state.blocks);
+  }, [state.blocks]);
+
+  return (
+    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers }}>
+      {children}
+    </EditorCtx.Provider>
+  );
+}
+
+export type { EditorAction };
