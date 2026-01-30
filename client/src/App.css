@@ -344,6 +344,7 @@
   align-items: center;
   gap: 2px;
   font-size: 14px;
+  font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, sans-serif;
   color: var(--text-muted);
   position: fixed;
   top: 10px;
