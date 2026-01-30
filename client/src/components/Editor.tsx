@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useMemo } from 'react';
+import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { useCreateBlockNote } from '@blocknote/react';
 import { BlockNoteView } from '@blocknote/mantine';
 import { ko } from '@blocknote/core/locales';
@@ -52,6 +52,46 @@ export function Editor({ pageId, onRefresh }: Props) {
       .sort((a, b) => a.order - b.order),
     [pages, pageId]
   );
+
+  // Child page drag-and-drop reordering
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [overIdx, setOverIdx] = useState<number | null>(null);
+
+  const handleChildDragStart = useCallback((e: React.DragEvent, idx: number) => {
+    setDragIdx(idx);
+    e.dataTransfer.effectAllowed = 'move';
+  }, []);
+
+  const handleChildDragOver = useCallback((e: React.DragEvent, idx: number) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    setOverIdx(idx);
+  }, []);
+
+  const handleChildDrop = useCallback(async (e: React.DragEvent, dropIdx: number) => {
+    e.preventDefault();
+    if (dragIdx === null || dragIdx === dropIdx) {
+      setDragIdx(null);
+      setOverIdx(null);
+      return;
+    }
+    const reordered = [...childPages];
+    const [moved] = reordered.splice(dragIdx, 1);
+    reordered.splice(dropIdx, 0, moved);
+    // Update order for all affected pages
+    for (let i = 0; i < reordered.length; i++) {
+      if (reordered[i].order !== i) {
+        await updatePage(reordered[i].id, { order: i });
+      }
+    }
+    setDragIdx(null);
+    setOverIdx(null);
+  }, [dragIdx, childPages, updatePage]);
+
+  const handleChildDragEnd = useCallback(() => {
+    setDragIdx(null);
+    setOverIdx(null);
+  }, []);
 
   const editor = useCreateBlockNote({
     dictionary: ko,
@@ -219,11 +259,16 @@ export function Editor({ pageId, onRefresh }: Props) {
         </div>
         {childPages.length > 0 && (
           <div className="child-pages">
-            {childPages.map(child => (
+            {childPages.map((child, idx) => (
               <button
                 key={child.id}
-                className="child-page-link"
+                className={`child-page-link${dragIdx === idx ? ' dragging' : ''}${overIdx === idx && dragIdx !== idx ? ' drag-over' : ''}`}
                 onClick={() => navigate(`/${child.id}`)}
+                draggable
+                onDragStart={(e) => handleChildDragStart(e, idx)}
+                onDragOver={(e) => handleChildDragOver(e, idx)}
+                onDrop={(e) => handleChildDrop(e, idx)}
+                onDragEnd={handleChildDragEnd}
               >
                 <span className="child-page-icon">
                   {child.icon ? child.icon : child.type === 'database' ? <DatabaseIcon /> : <PageIcon />}

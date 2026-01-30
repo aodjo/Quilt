@@ -2006,6 +2006,13 @@
 .child-page-link:hover {
   background: var(--bg-hover);
 }
+.child-page-link.dragging {
+  opacity: 0.4;
+}
+.child-page-link.drag-over {
+  border-top: 2px solid var(--accent);
+  margin-top: -2px;
+}
 .child-page-icon {
   font-size: 18px;
   flex-shrink: 0;
