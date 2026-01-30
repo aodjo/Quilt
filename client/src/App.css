@@ -1532,6 +1532,40 @@
   cursor: default;
 }
 
+/* ── Reactions ── */
+
+.thread-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.thread-reaction {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+  line-height: 1.4;
+}
+
+.thread-reaction:hover {
+  background: var(--hover);
+  border-color: var(--text-secondary);
+}
+
+.thread-reaction.active {
+  background: rgba(46, 170, 220, 0.12);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 /* Thread groups */
 .thread-group {
   border-bottom: 1px solid var(--border-light);

@@ -77,6 +77,12 @@ export interface HistoryVersion {
   date: string;
 }
 
+export interface Reaction {
+  emoji: string;
+  userId: string;
+  userName: string;
+}
+
 export interface Comment {
   id: string;
   text: string;
@@ -85,6 +91,7 @@ export interface Comment {
   createdAt: number;
   parentId: string | null;
   resolved: boolean;
+  reactions: Reaction[];
 }
 
 export interface DbProperty {
@@ -285,6 +292,14 @@ export function addComment(pageId: string, text: string, parentId?: string | nul
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text, parentId: parentId || null }),
+  });
+}
+
+export function reactComment(pageId: string, commentId: string, emoji: string) {
+  return request<{ success: boolean; comment: Comment }>(`${BASE}/comments/${pageId}/${commentId}/react`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ emoji }),
   });
 }
 

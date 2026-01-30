@@ -2,7 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
-import type { Comment } from '../lib/api';
+import type { Comment, Reaction } from '../lib/api';
+import { EmojiPicker } from './EmojiPicker';
 
 // ── Helpers ──
 
@@ -39,6 +40,21 @@ function groupThreads(comments: Comment[]): Thread[] {
   }));
 }
 
+function groupReactions(reactions: Reaction[], userId?: string) {
+  const map = new Map<string, { emoji: string; count: number; users: string[]; hasOwn: boolean }>();
+  for (const r of reactions) {
+    const existing = map.get(r.emoji);
+    if (existing) {
+      existing.count++;
+      existing.users.push(r.userName);
+      if (r.userId === userId) existing.hasOwn = true;
+    } else {
+      map.set(r.emoji, { emoji: r.emoji, count: 1, users: [r.userName], hasOwn: r.userId === userId });
+    }
+  }
+  return Array.from(map.values());
+}
+
 // ── Portal Tooltip ──
 
 function Tooltip({ text, anchorRef }: { text: string; anchorRef: React.RefObject<HTMLElement | null> }) {
@@ -69,7 +85,7 @@ function Tooltip({ text, anchorRef }: { text: string; anchorRef: React.RefObject
 
 function ActionBtn({ tooltip, onClick, children }: {
   tooltip: string;
-  onClick?: () => void;
+  onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
   children: React.ReactNode;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
@@ -133,12 +149,14 @@ const SendIcon = () => (
 
 // ── Single Comment Row ──
 
-function CommentRow({ c, isReply, onResolve, onReply, onDelete, menuOpenId, setMenuOpenId, menuRef, userId, knownAuthors }: {
+function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onReactPill, menuOpenId, setMenuOpenId, menuRef, userId, knownAuthors }: {
   c: Comment;
   isReply?: boolean;
   onResolve?: () => void;
   onReply?: () => void;
   onDelete: () => void;
+  onEmojiOpen: (commentId: string, rect: DOMRect) => void;
+  onReactPill: (commentId: string, emoji: string) => void;
   menuOpenId: string | null;
   setMenuOpenId: (id: string | null) => void;
   menuRef: React.RefObject<HTMLDivElement | null>;
@@ -167,9 +185,26 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, menuOpenId, setM
             return <><span className="thread-mention">@{mention}</span>{rest}</>;
           })() : c.text}
         </div>
+        {c.reactions && c.reactions.length > 0 && (
+          <div className="thread-reactions">
+            {groupReactions(c.reactions, userId).map(r => (
+              <button
+                key={r.emoji}
+                className={`thread-reaction ${r.hasOwn ? 'active' : ''}`}
+                onClick={() => onReactPill(c.id, r.emoji)}
+                title={r.users.join(', ')}
+              >
+                {r.emoji} {r.count}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       <div className="thread-msg-actions">
-        <ActionBtn tooltip="이모지 추가"><EmojiIcon /></ActionBtn>
+        <ActionBtn tooltip="이모지 추가" onClick={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          onEmojiOpen(c.id, rect);
+        }}><EmojiIcon /></ActionBtn>
         {onReply && (
           <ActionBtn tooltip="답글" onClick={onReply}><ReplyIcon /></ActionBtn>
         )}
@@ -197,7 +232,7 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, menuOpenId, setM
 
 // ── Thread Group ──
 
-function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menuRef, userId }: {
+function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menuRef, userId, onEmojiOpen, onReactPill }: {
   thread: Thread;
   pageId: string;
   onUpdate: () => void;
@@ -205,6 +240,8 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
   setMenuOpenId: (id: string | null) => void;
   menuRef: React.RefObject<HTMLDivElement | null>;
   userId?: string;
+  onEmojiOpen: (commentId: string, rect: DOMRect) => void;
+  onReactPill: (commentId: string, emoji: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [showReplyInput, setShowReplyInput] = useState(false);
@@ -259,6 +296,8 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
         onResolve={resolve}
         onReply={() => openReply()}
         onDelete={() => remove(thread.root.id)}
+        onEmojiOpen={onEmojiOpen}
+        onReactPill={onReactPill}
         menuOpenId={menuOpenId}
         setMenuOpenId={setMenuOpenId}
         menuRef={menuRef}
@@ -283,6 +322,8 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
               isReply
               onReply={() => openReply(r.authorName)}
               onDelete={() => remove(r.id)}
+              onEmojiOpen={onEmojiOpen}
+              onReactPill={onReactPill}
               menuOpenId={menuOpenId}
               setMenuOpenId={setMenuOpenId}
               menuRef={menuRef}
@@ -337,9 +378,12 @@ export function Comments({ pageId, open, onClose }: Props) {
   const [comments, setComments] = useState<Comment[]>([]);
   const [text, setText] = useState('');
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [emojiPickerFor, setEmojiPickerFor] = useState<string | null>(null);
+  const [emojiPickerPos, setEmojiPickerPos] = useState<{ top: number; left: number } | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const emojiPickerRef = useRef<HTMLDivElement>(null);
 
   const load = () => {
     api.fetchComments(pageId)
@@ -366,6 +410,30 @@ export function Comments({ pageId, open, onClose }: Props) {
     load();
   };
 
+  const handleEmojiOpen = (commentId: string, rect: DOMRect) => {
+    let top = rect.bottom + 4;
+    let left = Math.min(rect.left, window.innerWidth - 330);
+    if (top + 400 > window.innerHeight) {
+      top = rect.top - 404;
+    }
+    if (left < 4) left = 4;
+    setEmojiPickerFor(commentId);
+    setEmojiPickerPos({ top, left });
+  };
+
+  const handleReact = async (commentId: string, emoji: string) => {
+    await api.reactComment(pageId, commentId, emoji);
+    load();
+  };
+
+  const handleEmojiSelect = (emoji: string) => {
+    if (emojiPickerFor) {
+      handleReact(emojiPickerFor, emoji);
+    }
+    setEmojiPickerFor(null);
+    setEmojiPickerPos(null);
+  };
+
   // Close dropdown on outside click
   useEffect(() => {
     if (!menuOpenId) return;
@@ -377,6 +445,19 @@ export function Comments({ pageId, open, onClose }: Props) {
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, [menuOpenId]);
+
+  // Close emoji picker on outside click
+  useEffect(() => {
+    if (!emojiPickerFor) return;
+    const handler = (e: MouseEvent) => {
+      if (emojiPickerRef.current && !emojiPickerRef.current.contains(e.target as Node)) {
+        setEmojiPickerFor(null);
+        setEmojiPickerPos(null);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [emojiPickerFor]);
 
   const threads = groupThreads(comments);
 
@@ -404,6 +485,8 @@ export function Comments({ pageId, open, onClose }: Props) {
             setMenuOpenId={setMenuOpenId}
             menuRef={menuRef}
             userId={user?.id}
+            onEmojiOpen={handleEmojiOpen}
+            onReactPill={handleReact}
           />
         ))}
       </div>
@@ -421,6 +504,18 @@ export function Comments({ pageId, open, onClose }: Props) {
           <SendIcon />
         </button>
       </div>
+      {emojiPickerFor && emojiPickerPos && createPortal(
+        <div
+          ref={emojiPickerRef}
+          style={{ position: 'fixed', top: emojiPickerPos.top, left: emojiPickerPos.left, zIndex: 10000 }}
+        >
+          <EmojiPicker
+            onSelect={handleEmojiSelect}
+            onClose={() => { setEmojiPickerFor(null); setEmojiPickerPos(null); }}
+          />
+        </div>,
+        document.body,
+      )}
     </aside>
   );
 }

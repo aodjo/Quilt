@@ -446,6 +446,7 @@ function addComment(pageId, text, authorId, authorName, parentId) {
     createdAt: Date.now(),
     parentId: parentId || null,
     resolved: false,
+    reactions: [],
   };
   all[pageId].push(comment);
   writeComments(all);
@@ -458,6 +459,22 @@ function resolveComment(pageId, commentId) {
   const comment = all[pageId].find(c => c.id === commentId);
   if (!comment) return null;
   comment.resolved = !comment.resolved;
+  writeComments(all);
+  return comment;
+}
+
+function toggleReaction(pageId, commentId, emoji, userId, userName) {
+  const all = readComments();
+  if (!all[pageId]) return null;
+  const comment = all[pageId].find(c => c.id === commentId);
+  if (!comment) return null;
+  if (!comment.reactions) comment.reactions = [];
+  const idx = comment.reactions.findIndex(r => r.emoji === emoji && r.userId === userId);
+  if (idx >= 0) {
+    comment.reactions.splice(idx, 1);
+  } else {
+    comment.reactions.push({ emoji, userId, userName });
+  }
   writeComments(all);
   return comment;
 }
@@ -657,7 +674,7 @@ module.exports = {
   saveHistory, getHistory, getHistoryVersion,
   getTrashList, restoreFromTrash, permanentDelete, emptyTrash,
   getUserFavorites, toggleFavorite,
-  getComments, addComment, resolveComment, deleteComment,
+  getComments, addComment, resolveComment, toggleReaction, deleteComment,
   searchPages,
   readDatabase, writeDatabase,
   migrateFromFilesystem, claimOrphanPages,

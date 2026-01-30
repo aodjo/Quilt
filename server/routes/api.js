@@ -232,6 +232,16 @@ router.put('/comments/:id/:commentId/resolve', (req, res) => {
   res.json({ success: true, comment });
 });
 
+router.put('/comments/:id/:commentId/react', (req, res) => {
+  const { emoji } = req.body;
+  if (!emoji) return res.status(400).json({ error: 'emoji required' });
+  const users = readUsers();
+  const user = users[req.userId];
+  const comment = pages.toggleReaction(req.params.id, req.params.commentId, emoji, req.userId, user?.username || '익명');
+  if (!comment) return res.status(404).json({ error: 'Not found' });
+  res.json({ success: true, comment });
+});
+
 router.delete('/comments/:id/:commentId', (req, res) => {
   pages.deleteComment(req.params.id, req.params.commentId);
   res.json({ success: true });
