@@ -16,16 +16,21 @@ export function ListItemBlock({ block, onContentChange, onKeyDown, onToggleCheck
   const isCheck = block.type === 'checkListItem';
 
   return (
-    <div className={`quilt-list-item quilt-list-${block.type}`}>
+    <div className={`quilt-list-item quilt-list-${block.type}${isCheck && block.props.checked ? ' checked' : ''}`}>
       {isBullet && <span className="quilt-list-marker quilt-bullet-marker">•</span>}
       {isNumbered && <span className="quilt-list-marker quilt-number-marker">{(numberedIndex ?? 1)}.</span>}
       {isCheck && (
-        <input
-          type="checkbox"
-          className="quilt-checkbox"
-          checked={!!block.props.checked}
-          onChange={onToggleCheck}
-        />
+        <button
+          className={`quilt-checkbox ${block.props.checked ? 'checked' : ''}`}
+          onClick={onToggleCheck}
+          contentEditable={false}
+        >
+          {block.props.checked ? (
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+              <path d="M2.5 6L5 8.5L9.5 3.5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"/>
+            </svg>
+          ) : null}
+        </button>
       )}
       <EditableContent
         content={block.content}
