@@ -1,5 +1,6 @@
 import { useCallback, memo } from 'react';
 import { useEditorContext } from './EditorContext';
+import { BlockWrapper } from './BlockWrapper';
 import { ParagraphBlock } from './blocks/ParagraphBlock';
 import { HeadingBlock } from './blocks/HeadingBlock';
 import { ListItemBlock } from './blocks/ListItemBlock';
@@ -116,9 +117,9 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
   const customRenderer = customBlockRenderers[block.type];
   if (customRenderer) {
     return (
-      <div className="quilt-block" data-block-id={block.id} data-type={block.type}>
+      <BlockWrapper blockId={block.id} blockType={block.type}>
         {customRenderer.render(block)}
-      </div>
+      </BlockWrapper>
     );
   }
 
@@ -176,13 +177,8 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
   const level = block.type === 'heading' ? block.props.level : undefined;
 
   return (
-    <div
-      className="quilt-block"
-      data-block-id={block.id}
-      data-type={block.type}
-      data-level={level}
-    >
+    <BlockWrapper blockId={block.id} blockType={block.type} level={level}>
       {blockContent}
-    </div>
+    </BlockWrapper>
   );
 });

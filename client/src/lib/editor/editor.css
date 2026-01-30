@@ -16,6 +16,64 @@
   padding: 3px 0;
 }
 
+/* ── Drag handle ── */
+.quilt-drag-handle {
+  position: absolute;
+  left: -28px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  cursor: grab;
+  color: var(--text-muted, #999);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border-radius: 3px;
+  transition: opacity 0.12s;
+  user-select: none;
+  z-index: 1;
+}
+.quilt-drag-handle.visible {
+  opacity: 1;
+}
+.quilt-drag-handle:hover {
+  background: var(--bg-hover, #f0f0f0);
+  color: var(--text-secondary, #666);
+}
+.quilt-drag-handle:active {
+  cursor: grabbing;
+}
+
+/* Dragging state */
+.quilt-block.dragging {
+  opacity: 0.4;
+}
+
+/* Drop indicators */
+.quilt-block.drop-before::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--accent, #2383e2);
+  border-radius: 1px;
+  z-index: 2;
+}
+.quilt-block.drop-after::after {
+  content: '';
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--accent, #2383e2);
+  border-radius: 1px;
+  z-index: 2;
+}
+
 /* Editable content area */
 .quilt-editable {
   outline: none;
