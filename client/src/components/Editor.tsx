@@ -23,6 +23,7 @@ export function Editor({ pageId, onRefresh }: Props) {
   const [ready, setReady] = useState(false);
   const [showIconPicker, setShowIconPicker] = useState(false);
   const [showCoverPicker, setShowCoverPicker] = useState(false);
+  const [showComments, setShowComments] = useState(false);
   const iconPickerRef = useRef<HTMLDivElement>(null);
   const coverPickerRef = useRef<HTMLDivElement>(null);
 
@@ -185,7 +186,12 @@ export function Editor({ pageId, onRefresh }: Props) {
             <CustomSideMenuController />
           </BlockNoteView>
         </div>
-        <Comments pageId={pageId} />
+        <Comments
+          pageId={pageId}
+          open={showComments}
+          onOpen={() => setShowComments(true)}
+          onClose={() => setShowComments(false)}
+        />
         {saving && <div className="save-indicator">저장 중...</div>}
       </div>
   );
