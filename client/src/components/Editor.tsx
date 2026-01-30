@@ -78,7 +78,7 @@ export function Editor({ pageId, onRefresh }: Props) {
       }
     } else {
       link.type = 'image/svg+xml';
-      link.href = '/vite.svg';
+      link.href = '/quilt.svg';
     }
 
     document.head.appendChild(link);
