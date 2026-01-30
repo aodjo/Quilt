@@ -82,8 +82,8 @@
   white-space: pre-wrap;
 }
 
-/* Placeholder for empty blocks */
-.quilt-editable.is-empty::before {
+/* Placeholder for empty blocks — only when focused */
+.quilt-editable.is-empty:focus::before {
   content: attr(data-placeholder);
   color: var(--text-muted, #999);
   pointer-events: none;
