@@ -1612,7 +1612,7 @@
 /* Replies */
 .thread-replies {
   padding-left: 24px;
-  margin-left: 14px;
+  margin-left: 28px;
   border-left: 2px solid var(--border-color);
 }
 .thread-msg-reply {
