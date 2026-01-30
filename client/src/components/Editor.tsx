@@ -82,8 +82,10 @@ export function Editor({ pageId, onRefresh }: Props) {
         if (!childPage) {
           return (
             <div className="child-page-block missing" contentEditable={false}>
-              <span className="child-page-icon"><NotionPageIcon /></span>
-              <span className="child-page-title">삭제된 페이지</span>
+              <div className="child-page-inner">
+                <span className="child-page-icon"><NotionPageIcon /></span>
+                <span className="child-page-title">삭제된 페이지</span>
+              </div>
             </div>
           );
         }
@@ -93,14 +95,16 @@ export function Editor({ pageId, onRefresh }: Props) {
             contentEditable={false}
             onClick={() => navigate(`/${childPage.id}`)}
           >
-            <span className="child-page-icon">
-              {childPage.icon
-                ? <span className="child-page-emoji">{childPage.icon}</span>
-                : childPage.type === 'database'
-                  ? <DatabaseIcon />
-                  : <NotionPageIcon />}
-            </span>
-            <span className="child-page-title">{childPage.title || '제목 없음'}</span>
+            <div className="child-page-inner">
+              <span className="child-page-icon">
+                {childPage.icon
+                  ? <span className="child-page-emoji">{childPage.icon}</span>
+                  : childPage.type === 'database'
+                    ? <DatabaseIcon />
+                    : <NotionPageIcon />}
+              </span>
+              <span className="child-page-title">{childPage.title || '제목 없음'}</span>
+            </div>
           </div>
         );
       },
