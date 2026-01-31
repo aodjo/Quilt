@@ -1032,7 +1032,6 @@
   width: 100%;
   height: 200px;
   position: relative;
-  overflow: hidden;
 }
 .page-cover-container.repositioning {
   cursor: ns-resize;
@@ -1223,6 +1222,11 @@
 .cover-picker-wrapper {
   position: relative;
   z-index: 1500;
+}
+.cover-picker-at-cover {
+  position: absolute;
+  top: 48px;
+  right: 12px;
 }
 .cover-picker {
   background: var(--bg-primary);

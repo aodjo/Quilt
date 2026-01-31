@@ -258,6 +258,17 @@ export function Editor({ pageId, onRefresh }: Props) {
               </>
             )}
           </div>
+          {/* Cover picker near buttons */}
+          {showCoverPicker && (
+            <div className="cover-picker-wrapper cover-picker-at-cover" ref={coverPickerRef}>
+              <CoverPicker
+                current={cover}
+                onSelect={(c) => updatePage(pageId, { cover: c })}
+                onRemove={() => updatePage(pageId, { cover: '' })}
+                onClose={() => setShowCoverPicker(false)}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -326,8 +337,8 @@ export function Editor({ pageId, onRefresh }: Props) {
         <PageHeader pageId={pageId} onRefresh={onRefresh} />
         <hr className="page-divider" />
 
-        {/* Cover picker popover */}
-        {showCoverPicker && (
+        {/* Cover picker — only here when no cover yet */}
+        {showCoverPicker && !cover && (
           <div className="cover-picker-wrapper" ref={coverPickerRef}>
             <CoverPicker
               current={cover}
