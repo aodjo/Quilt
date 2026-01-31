@@ -6,11 +6,12 @@ interface Props {
   index: number;
   onContentChange: (content: InlineContent[]) => void;
   onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => void;
+  onPasteMultiline?: (beforeCursor: string, lines: string[], afterCursor: string) => void;
   onToggleCheck?: () => void;
   numberedIndex?: number;
 }
 
-export function ListItemBlock({ block, onContentChange, onKeyDown, onToggleCheck, numberedIndex }: Props) {
+export function ListItemBlock({ block, onContentChange, onKeyDown, onPasteMultiline, onToggleCheck, numberedIndex }: Props) {
   const isBullet = block.type === 'bulletListItem';
   const isNumbered = block.type === 'numberedListItem';
   const isCheck = block.type === 'checkListItem';
@@ -36,6 +37,7 @@ export function ListItemBlock({ block, onContentChange, onKeyDown, onToggleCheck
         content={block.content}
         onChange={onContentChange}
         onKeyDown={onKeyDown}
+        onPasteMultiline={onPasteMultiline}
         placeholder="목록"
         className="quilt-list-content"
       />

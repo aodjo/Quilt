@@ -5,14 +5,16 @@ interface Props {
   block: Block;
   onContentChange: (content: InlineContent[]) => void;
   onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => void;
+  onPasteMultiline?: (beforeCursor: string, lines: string[], afterCursor: string) => void;
 }
 
-export function ParagraphBlock({ block, onContentChange, onKeyDown }: Props) {
+export function ParagraphBlock({ block, onContentChange, onKeyDown, onPasteMultiline }: Props) {
   return (
     <EditableContent
       content={block.content}
       onChange={onContentChange}
       onKeyDown={onKeyDown}
+      onPasteMultiline={onPasteMultiline}
       placeholder="명령을 사용하려면 '/'를 입력하세요..."
       className="quilt-paragraph"
     />

@@ -6,12 +6,13 @@ interface Props {
   content: InlineContent[];
   onChange: (content: InlineContent[]) => void;
   onKeyDown?: (e: React.KeyboardEvent<HTMLElement>) => void;
+  onPasteMultiline?: (beforeCursor: string, lines: string[], afterCursor: string) => void;
   placeholder?: string;
   tag?: 'div' | 'pre';
   className?: string;
 }
 
-export function EditableContent({ content, onChange, onKeyDown, placeholder, tag = 'div', className }: Props) {
+export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline, placeholder, tag = 'div', className }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const isComposingRef = useRef(false);
   const contentRef = useRef(content);
@@ -112,8 +113,30 @@ export function EditableContent({ content, onChange, onKeyDown, placeholder, tag
   const handlePaste = useCallback((e: React.ClipboardEvent<HTMLElement>) => {
     e.preventDefault();
     const text = e.clipboardData.getData('text/plain');
+    const lines = text.split('\n');
+
+    if (lines.length > 1 && onPasteMultiline) {
+      const el = ref.current;
+      if (el) {
+        const sel = window.getSelection();
+        let cursorOffset = 0;
+        if (sel && sel.rangeCount > 0) {
+          const range = sel.getRangeAt(0);
+          const preRange = document.createRange();
+          preRange.setStart(el, 0);
+          preRange.setEnd(range.startContainer, range.startOffset);
+          cursorOffset = preRange.toString().length;
+        }
+        const fullText = contentToText(contentRef.current);
+        const before = fullText.slice(0, cursorOffset);
+        const after = fullText.slice(cursorOffset);
+        onPasteMultiline(before, lines, after);
+        return;
+      }
+    }
+
     document.execCommand('insertText', false, text);
-  }, []);
+  }, [onPasteMultiline]);
 
   const isEmpty = content.length === 0 || contentToText(content) === '';
   const Tag = tag;

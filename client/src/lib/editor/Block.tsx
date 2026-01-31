@@ -189,6 +189,31 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
     }
   }, [block, index, state.blocks, dispatch]);
 
+  const handlePasteMultiline = useCallback((beforeCursor: string, lines: string[], afterCursor: string) => {
+    // First line merges with text before cursor
+    const firstLineText = beforeCursor + lines[0];
+    const firstContent: InlineContent[] = firstLineText
+      ? [{ type: 'text', text: firstLineText, styles: {} }]
+      : [];
+    dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content: firstContent });
+
+    // Middle lines + last line become new blocks
+    let lastBlockId = block.id;
+    for (let i = 1; i < lines.length; i++) {
+      const isLast = i === lines.length - 1;
+      const lineText = isLast ? lines[i] + afterCursor : lines[i];
+      const lineContent: InlineContent[] = lineText
+        ? [{ type: 'text', text: lineText, styles: {} }]
+        : [];
+      const newBlock = createBlock('paragraph', { content: lineContent });
+      dispatch({ type: 'INSERT_BLOCK_AFTER', afterId: lastBlockId, block: newBlock });
+      lastBlockId = newBlock.id;
+    }
+
+    // Focus the last created block
+    focusBlock(lastBlockId, lastBlockId === block.id ? firstLineText.length : lines[lines.length - 1].length);
+  }, [block.id, dispatch]);
+
   const handleToggleCheck = useCallback(() => {
     dispatch({ type: 'UPDATE_BLOCK_PROPS', id: block.id, props: { checked: !block.props.checked } });
   }, [dispatch, block.id, block.props.checked]);
@@ -211,6 +236,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
             block={block}
             onContentChange={handleContentChange}
             onKeyDown={handleKeyDown}
+            onPasteMultiline={handlePasteMultiline}
           />
         );
       case 'bulletListItem':
@@ -222,6 +248,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
             index={index}
             onContentChange={handleContentChange}
             onKeyDown={handleKeyDown}
+            onPasteMultiline={handlePasteMultiline}
             onToggleCheck={handleToggleCheck}
             numberedIndex={numberedIndex}
           />
@@ -240,6 +267,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
             block={block}
             onContentChange={handleContentChange}
             onKeyDown={handleKeyDown}
+            onPasteMultiline={handlePasteMultiline}
           />
         );
       case 'paragraph':
@@ -249,6 +277,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
             block={block}
             onContentChange={handleContentChange}
             onKeyDown={handleKeyDown}
+            onPasteMultiline={handlePasteMultiline}
           />
         );
     }
