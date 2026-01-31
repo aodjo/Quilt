@@ -276,7 +276,7 @@ async function* parseSSE(stream, provider) {
               yield { type: 'token', text: part.text };
             }
             if (part.functionCall) {
-              yield { type: 'tool_start', id: `gemini_${Date.now()}`, name: part.functionCall.name };
+              yield { type: 'tool_start', id: `gemini_${Date.now()}`, name: part.functionCall.name, rawFunctionCall: part.functionCall };
               yield { type: 'tool_delta', json: JSON.stringify(part.functionCall.args) };
               yield { type: 'tool_use_stop' };
             }
@@ -322,6 +322,7 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
     let fullText = '';
     let currentToolId = null;
     let currentToolName = null;
+    let currentToolRaw = null;
     let toolArgJson = '';
     const toolCalls = [];
     let hasToolUse = false;
@@ -336,6 +337,7 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
         case 'tool_start':
           currentToolId = event.id;
           currentToolName = event.name;
+          currentToolRaw = event.rawFunctionCall || null;
           toolArgJson = '';
           onEvent({ type: 'tool_start', name: event.name });
           break;
@@ -348,9 +350,10 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
           if (currentToolId && currentToolName) {
             let args = {};
             try { args = JSON.parse(toolArgJson); } catch {}
-            toolCalls.push({ id: currentToolId, name: currentToolName, args });
+            toolCalls.push({ id: currentToolId, name: currentToolName, args, rawFunctionCall: currentToolRaw });
             currentToolId = null;
             currentToolName = null;
+            currentToolRaw = null;
             toolArgJson = '';
           }
           break;
@@ -361,9 +364,10 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
           if (currentToolId && currentToolName) {
             let args = {};
             try { args = JSON.parse(toolArgJson); } catch {}
-            toolCalls.push({ id: currentToolId, name: currentToolName, args });
+            toolCalls.push({ id: currentToolId, name: currentToolName, args, rawFunctionCall: currentToolRaw });
             currentToolId = null;
             currentToolName = null;
+            currentToolRaw = null;
             toolArgJson = '';
           }
           break;
@@ -417,10 +421,11 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
           }
         } else if (provider === 'gemini') {
           // Gemini: add model functionCall + user functionResponse
+          // Preserve raw functionCall (includes thought_signature required by Gemini API)
           const modelParts = [];
           if (fullText) modelParts.push({ text: fullText });
           for (const tc of toolCalls) {
-            modelParts.push({ functionCall: { name: tc.name, args: tc.args } });
+            modelParts.push({ functionCall: tc.rawFunctionCall || { name: tc.name, args: tc.args } });
           }
           currentMessages.push({ role: 'assistant', content: modelParts });
 
