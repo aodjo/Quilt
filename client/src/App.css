@@ -2637,6 +2637,7 @@
   line-height: 13px;
   text-align: center;
   vertical-align: -2px;
+  overflow: hidden;
 }
 [data-theme="dark"] .ai-pill-icon-avatar {
   background: rgba(255,255,255,0.15);
