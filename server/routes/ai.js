@@ -11,7 +11,7 @@ router.get('/models', (req, res) => {
 
 // POST /api/ai/chat — SSE 스트리밍 채팅
 router.post('/chat', async (req, res) => {
-  const { provider, model, messages, pageContext, promptType } = req.body;
+  const { provider, model, messages, pageContext, mentionedPages, promptType } = req.body;
 
   if (!provider || !model || !messages) {
     return res.status(400).json({ error: 'provider, model, messages 필수' });
@@ -27,7 +27,13 @@ router.post('/chat', async (req, res) => {
   const basePrompt = ai.getPrompt(promptType === 'inline' ? 'inline' : 'chat');
   let systemPrompt = basePrompt;
   if (pageContext) {
-    systemPrompt += `\n\n## 현재 페이지 컨텍스트\n제목: ${pageContext.title || '(제목 없음)'}\n\n${pageContext.content || '(내용 없음)'}`;
+    systemPrompt += `\n\n## 현재 보고 있는 페이지\n제목: ${pageContext.title || '(제목 없음)'}\n\n${pageContext.content || '(내용 없음)'}`;
+  }
+  if (mentionedPages && mentionedPages.length > 0) {
+    systemPrompt += '\n\n## 사용자가 멘션한 페이지들';
+    for (const p of mentionedPages) {
+      systemPrompt += `\n\n### ${p.title || '(제목 없음)'}\n${p.content || '(내용 없음)'}`;
+    }
   }
 
   // Prepare tools in all formats

@@ -7,6 +7,16 @@ interface Message {
   role: 'user' | 'assistant';
   content: string;
   thinking?: string;
+  toolCalls?: { name: string; label: string }[];
+}
+
+interface ChatSession {
+  id: string;
+  title: string;
+  messages: Message[];
+  model: string;
+  createdAt: number;
+  updatedAt: number;
 }
 
 interface ProviderInfo {
@@ -28,6 +38,28 @@ interface Props {
   onToggleMode: () => void;
   onClose: () => void;
   pageContext?: { title: string; content: string } | null;
+}
+
+// ── Session persistence ──
+
+const SESSIONS_KEY = 'ai-chat-sessions';
+const MODEL_KEY = 'ai-selected-model';
+const MAX_SESSIONS = 30;
+
+function generateId(): string {
+  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+}
+
+function loadSessions(): ChatSession[] {
+  try {
+    return JSON.parse(localStorage.getItem(SESSIONS_KEY) || '[]');
+  } catch {
+    return [];
+  }
+}
+
+function persistSessions(sessions: ChatSession[]) {
+  localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions.slice(0, MAX_SESSIONS)));
 }
 
 function ThinkingBlock({ text, isStreaming }: { text: string; isStreaming: boolean }) {
@@ -81,24 +113,12 @@ function parseInputDOM(el: HTMLElement): { text: string; mentionedPageIds: strin
   return { text, mentionedPageIds: pageIds };
 }
 
-/** Get cursor offset within the contentEditable (text-only offset) */
-function getCECursorOffset(el: HTMLElement): number {
-  const sel = window.getSelection();
-  if (!sel || sel.rangeCount === 0) return 0;
-  const range = sel.getRangeAt(0);
-  const preRange = document.createRange();
-  preRange.setStart(el, 0);
-  preRange.setEnd(range.startContainer, range.startOffset);
-  return preRange.toString().length;
-}
-
 /** Get text content before cursor, walking only text nodes (not pill internals) */
 function getTextBeforeCursor(el: HTMLElement): string {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return '';
   const range = sel.getRangeAt(0);
 
-  // Only consider text typed in direct text nodes, skip pills
   let text = '';
   for (const node of Array.from(el.childNodes)) {
     if (node.nodeType === Node.TEXT_NODE) {
@@ -109,7 +129,6 @@ function getTextBeforeCursor(el: HTMLElement): string {
       text += node.textContent || '';
     } else if (node instanceof HTMLElement) {
       if (node.contains(range.startContainer)) {
-        // Cursor is inside a pill or other element – return text so far
         break;
       }
       if (node.classList.contains('ai-mention-pill')) {
@@ -133,9 +152,21 @@ function MentionIcon({ item }: { item: MentionItem }) {
     }
     return <span className="ai-mention-item-icon ai-mention-icon-svg" dangerouslySetInnerHTML={{ __html: PAGE_ICON_SVG }} />;
   }
-  // user: first-letter avatar
   const letter = (item.name || item.secondary || '?').charAt(0).toUpperCase();
   return <span className="ai-mention-item-icon ai-mention-icon-avatar">{letter}</span>;
+}
+
+function formatDate(ts: number): string {
+  const d = new Date(ts);
+  const now = new Date();
+  const diff = now.getTime() - ts;
+  if (diff < 60000) return '방금 전';
+  if (diff < 3600000) return `${Math.floor(diff / 60000)}분 전`;
+  if (diff < 86400000) return `${Math.floor(diff / 3600000)}시간 전`;
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${d.getMonth() + 1}/${d.getDate()}`;
+  }
+  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
 }
 
 export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
@@ -151,10 +182,17 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [users, setUsers] = useState<MentionItem[]>([]);
+
+  // Session state
+  const [sessions, setSessions] = useState<ChatSession[]>(loadSessions);
+  const [currentSessionId, setCurrentSessionId] = useState(generateId);
+  const [showHistory, setShowHistory] = useState(false);
+
   const inputRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const modelPickerRef = useRef<HTMLDivElement>(null);
   const mentionMenuRef = useRef<HTMLDivElement>(null);
+  const historyRef = useRef<HTMLDivElement>(null);
   const composingRef = useRef(false);
   const userFetchTimer = useRef<ReturnType<typeof setTimeout>>();
 
@@ -164,7 +202,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
   );
   const currentModel = allModels.find(m => m.id === selectedModel);
 
-  // Fetch available models
+  // Fetch available models + restore saved model
   useEffect(() => {
     fetch('/api/ai/models')
       .then(r => r.json())
@@ -172,11 +210,41 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
         const list: ProviderInfo[] = data.providers || [];
         setProviders(list);
         if (list.length > 0) {
-          setSelectedModel(list[0].models[0]?.id || '');
+          const saved = localStorage.getItem(MODEL_KEY);
+          const allMs = list.flatMap(p => p.models);
+          const initial = (saved && allMs.some(m => m.id === saved)) ? saved : allMs[0]?.id || '';
+          setSelectedModel(initial);
         }
       })
       .catch(() => {});
   }, []);
+
+  // Save current session when messages change
+  useEffect(() => {
+    if (messages.length === 0) return;
+    setSessions(prev => {
+      const existing = prev.findIndex(s => s.id === currentSessionId);
+      const title = messages[0].content.slice(0, 30) + (messages[0].content.length > 30 ? '...' : '');
+      const session: ChatSession = {
+        id: currentSessionId,
+        title,
+        messages,
+        model: selectedModel,
+        createdAt: existing >= 0 ? prev[existing].createdAt : Date.now(),
+        updatedAt: Date.now(),
+      };
+      let next: ChatSession[];
+      if (existing >= 0) {
+        next = [...prev];
+        next[existing] = session;
+      } else {
+        next = [session, ...prev];
+      }
+      next.sort((a, b) => b.updatedAt - a.updatedAt);
+      persistSessions(next);
+      return next;
+    });
+  }, [messages, currentSessionId, selectedModel]);
 
   // Scroll to bottom
   useEffect(() => {
@@ -188,17 +256,20 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     inputRef.current?.focus();
   }, [mode]);
 
-  // Close model picker on outside click
+  // Close pickers on outside click
   useEffect(() => {
-    if (!showModelPicker) return;
+    if (!showModelPicker && !showHistory) return;
     const handler = (e: MouseEvent) => {
-      if (modelPickerRef.current && !modelPickerRef.current.contains(e.target as Node)) {
+      if (showModelPicker && modelPickerRef.current && !modelPickerRef.current.contains(e.target as Node)) {
         setShowModelPicker(false);
+      }
+      if (showHistory && historyRef.current && !historyRef.current.contains(e.target as Node)) {
+        setShowHistory(false);
       }
     };
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
-  }, [showModelPicker]);
+  }, [showModelPicker, showHistory]);
 
   // ── Mention logic ──
   const pageList = useMemo(() => Object.values(pages), [pages]);
@@ -285,8 +356,6 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) return;
 
-    // Find the text node containing the @query and replace it
-    const range = sel.getRangeAt(0);
     const textBefore = getTextBeforeCursor(el);
     const atIdx = textBefore.lastIndexOf('@');
     if (atIdx === -1) return;
@@ -308,7 +377,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
         offset += len;
       } else if (node instanceof HTMLElement) {
         if (node.classList.contains('ai-mention-pill')) {
-          offset += 1 + (node.getAttribute('data-mention-name') || '').length; // @name
+          offset += 1 + (node.getAttribute('data-mention-name') || '').length;
         } else if (node.tagName === 'BR') {
           offset += 1;
         } else {
@@ -319,8 +388,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
 
     if (!targetNode) return;
 
-    // Split text node and insert pill
-    const deleteLen = 1 + query.length; // "@" + query
+    const deleteLen = 1 + query.length;
     const beforeText = targetNode.textContent?.slice(0, nodeStart) || '';
     const afterText = targetNode.textContent?.slice(nodeStart + deleteLen) || '';
 
@@ -343,7 +411,6 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
         iconSpan.classList.add('ai-pill-icon-svg');
       }
     } else {
-      // user: first-letter avatar
       const letter = (item.name || '?').charAt(0).toUpperCase();
       iconSpan.textContent = letter;
       iconSpan.classList.add('ai-pill-icon-avatar');
@@ -355,18 +422,16 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     nameSpan.textContent = item.name;
     pill.appendChild(nameSpan);
 
-    // Replace: beforeText + pill + space + afterText
     const parent = targetNode.parentNode!;
     const frag = document.createDocumentFragment();
     if (beforeText) frag.appendChild(document.createTextNode(beforeText));
     frag.appendChild(pill);
-    const trailingText = document.createTextNode('\u00A0' + afterText); // nbsp + rest
+    const trailingText = document.createTextNode('\u00A0' + afterText);
     frag.appendChild(trailingText);
     parent.replaceChild(frag, targetNode);
 
-    // Place cursor after the space
     const newRange = document.createRange();
-    newRange.setStart(trailingText, 1); // after the nbsp
+    newRange.setStart(trailingText, 1);
     newRange.collapse(true);
     sel.removeAllRanges();
     sel.addRange(newRange);
@@ -395,7 +460,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     setMentionQuery(null);
 
     // Fetch mentioned pages' content
-    let extraContexts: { title: string; content: string }[] = [];
+    let mentionedPages: { title: string; content: string }[] = [];
     if (mentionedPageIds.length > 0) {
       const fetched = await Promise.all(
         mentionedPageIds.map(async id => {
@@ -407,20 +472,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
           }
         })
       );
-      extraContexts = fetched.filter(c => c.content);
-    }
-
-    // Build combined context
-    let combinedContext: { title: string; content: string } | null = null;
-    const contextParts: string[] = [];
-    if (includeContext && pageContext) {
-      contextParts.push(`[현재 페이지: ${pageContext.title}]\n${pageContext.content}`);
-    }
-    for (const ctx of extraContexts) {
-      contextParts.push(`[멘션된 페이지: ${ctx.title}]\n${ctx.content}`);
-    }
-    if (contextParts.length > 0) {
-      combinedContext = { title: '컨텍스트', content: contextParts.join('\n\n---\n\n') };
+      mentionedPages = fetched.filter(c => c.content);
     }
 
     const allMessages = [...messages, userMsg];
@@ -433,7 +485,8 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
           provider,
           model: selectedModel,
           messages: allMessages.map(m => ({ role: m.role, content: m.content })),
-          pageContext: combinedContext,
+          pageContext: (includeContext && pageContext) ? pageContext : null,
+          mentionedPages: mentionedPages.length > 0 ? mentionedPages : undefined,
           promptType: 'chat',
         }),
       });
@@ -451,6 +504,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
       const decoder = new TextDecoder();
       let assistantText = '';
       let thinkingText = '';
+      let toolCallsList: { name: string; label: string }[] = [];
       let buffer = '';
 
       setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
@@ -472,7 +526,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
                 thinkingText += data.text;
                 setMessages(prev => {
                   const copy = [...prev];
-                  copy[copy.length - 1] = { role: 'assistant', content: assistantText, thinking: thinkingText };
+                  copy[copy.length - 1] = { role: 'assistant', content: assistantText, thinking: thinkingText, toolCalls: toolCallsList.length > 0 ? [...toolCallsList] : undefined };
                   return copy;
                 });
                 break;
@@ -480,12 +534,20 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
                 assistantText += data.text;
                 setMessages(prev => {
                   const copy = [...prev];
-                  copy[copy.length - 1] = { role: 'assistant', content: assistantText, thinking: thinkingText || undefined };
+                  copy[copy.length - 1] = { role: 'assistant', content: assistantText, thinking: thinkingText || undefined, toolCalls: toolCallsList.length > 0 ? [...toolCallsList] : undefined };
                   return copy;
                 });
                 break;
               case 'tool_start':
                 setToolStatus(`${getToolLabel(data.name)}...`);
+                if (!toolCallsList.some(c => c.name === data.name)) {
+                  toolCallsList = [...toolCallsList, { name: data.name, label: getToolLabel(data.name) }];
+                  setMessages(prev => {
+                    const copy = [...prev];
+                    copy[copy.length - 1] = { ...copy[copy.length - 1], toolCalls: [...toolCallsList] };
+                    return copy;
+                  });
+                }
                 break;
               case 'tool_exec':
                 setToolStatus(`${getToolLabel(data.name)} 실행 중...`);
@@ -497,7 +559,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
                 assistantText += `\n\n오류: ${data.message}`;
                 setMessages(prev => {
                   const copy = [...prev];
-                  copy[copy.length - 1] = { role: 'assistant', content: assistantText };
+                  copy[copy.length - 1] = { role: 'assistant', content: assistantText, toolCalls: toolCallsList.length > 0 ? [...toolCallsList] : undefined };
                   return copy;
                 });
                 break;
@@ -514,13 +576,12 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
 
     setLoading(false);
     setToolStatus(null);
-  }, [loading, selectedModel, messages, pageContext, includeContext, getProviderForModel, pageList]);
+  }, [loading, selectedModel, messages, pageContext, includeContext, getProviderForModel]);
 
   // ── Keyboard handling ──
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (composingRef.current) return;
 
-    // Mention menu navigation
     if (mentionQuery !== null && allMentionItems.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -550,10 +611,44 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     }
   }, [handleSend, mentionQuery, allMentionItems, mentionIndex, insertMentionPill]);
 
-  const handleNewChat = () => {
+  // ── Session management ──
+  const handleNewChat = useCallback(() => {
     setMessages([]);
     setToolStatus(null);
-  };
+    setCurrentSessionId(generateId());
+    if (inputRef.current) inputRef.current.innerHTML = '';
+  }, []);
+
+  const handleLoadSession = useCallback((session: ChatSession) => {
+    setMessages(session.messages);
+    setCurrentSessionId(session.id);
+    setToolStatus(null);
+    setShowHistory(false);
+    // Restore model if available
+    if (session.model && allModels.some(m => m.id === session.model)) {
+      setSelectedModel(session.model);
+    }
+    if (inputRef.current) inputRef.current.innerHTML = '';
+  }, [allModels]);
+
+  const handleDeleteSession = useCallback((sessionId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setSessions(prev => {
+      const next = prev.filter(s => s.id !== sessionId);
+      persistSessions(next);
+      return next;
+    });
+    if (sessionId === currentSessionId) {
+      setMessages([]);
+      setCurrentSessionId(generateId());
+    }
+  }, [currentSessionId]);
+
+  const handleSelectModel = useCallback((modelId: string) => {
+    setSelectedModel(modelId);
+    localStorage.setItem(MODEL_KEY, modelId);
+    setShowModelPicker(false);
+  }, []);
 
   const handleCopy = (text: string, idx: number) => {
     navigator.clipboard.writeText(text);
@@ -587,13 +682,52 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     <div className={`ai-chat ai-chat-${mode}`}>
       {/* Header */}
       <div className="ai-chat-header">
-        <div className="ai-chat-header-left">
+        <div className="ai-chat-header-left" ref={historyRef}>
           <div className="ai-avatar">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M12 2L9.5 9.5 2 12l7.5 2.5L12 22l2.5-7.5L22 12l-7.5-2.5L12 2z" strokeLinejoin="round"/>
             </svg>
           </div>
-          <span className="ai-chat-title">{chatTitle}</span>
+          <button className="ai-chat-title-btn" onClick={() => setShowHistory(!showHistory)}>
+            <span>{chatTitle}</span>
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" className={`ai-history-chevron${showHistory ? ' open' : ''}`}>
+              <path d="M4.238 6.722a.625.625 0 0 1 .884-.884L8 8.716l2.878-2.878a.625.625 0 0 1 .884.884l-3.32 3.32a.625.625 0 0 1-.884 0z"/>
+            </svg>
+          </button>
+          {showHistory && (
+            <div className="ai-history-dropdown">
+              <div className="ai-history-header">
+                <span>대화 기록</span>
+              </div>
+              {sessions.length === 0 ? (
+                <div className="ai-history-empty">저장된 대화가 없습니다</div>
+              ) : (
+                <div className="ai-history-list">
+                  {sessions.map(s => (
+                    <div
+                      key={s.id}
+                      className={`ai-history-item${s.id === currentSessionId ? ' active' : ''}`}
+                      onClick={() => handleLoadSession(s)}
+                    >
+                      <div className="ai-history-item-info">
+                        <span className="ai-history-item-title">{s.title}</span>
+                        <span className="ai-history-item-date">{formatDate(s.updatedAt)}</span>
+                      </div>
+                      <button
+                        className="ai-history-item-delete"
+                        onClick={(e) => handleDeleteSession(s.id, e)}
+                        title="대화 삭제"
+                      >
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                          <path d="M12.642 3.358a.625.625 0 0 0-.884 0L8 7.116 4.242 3.358a.625.625 0 1 0-.884.884L7.116 8l-3.758 3.758a.625.625 0 0 0 .884.884L8 8.884l3.758 3.758a.625.625 0 1 0 .884-.884L8.884 8l3.758-3.758a.625.625 0 0 0 0-.884"/>
+                        </svg>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
         <div className="ai-chat-header-actions">
           <button className="ai-header-btn" onClick={handleNewChat} title="새 AI 채팅">
@@ -643,6 +777,18 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
               </div>
             ) : (
               <>
+                {m.toolCalls && m.toolCalls.length > 0 && (
+                  <div className="ai-tool-used">
+                    {m.toolCalls.map((t, j) => (
+                      <span key={j} className="ai-tool-badge">
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+                          <path d="M7.3 1.075a1.25 1.25 0 0 1 1.4 0l1.225.817a1.25 1.25 0 0 0 .559.2l1.46.2a1.25 1.25 0 0 1 .99.99l.2 1.46c.03.202.1.392.2.559l.817 1.224a1.25 1.25 0 0 1 0 1.401l-.816 1.224a1.25 1.25 0 0 0-.201.56l-.2 1.459a1.25 1.25 0 0 1-.99.99l-1.46.2a1.25 1.25 0 0 0-.56.201l-1.224.816a1.25 1.25 0 0 1-1.401 0l-1.224-.816a1.25 1.25 0 0 0-.56-.2l-1.459-.2a1.25 1.25 0 0 1-.99-.99l-.2-1.46a1.25 1.25 0 0 0-.201-.56L1.075 8.7a1.25 1.25 0 0 1 0-1.401l.816-1.224a1.25 1.25 0 0 0 .2-.56l.2-1.459a1.25 1.25 0 0 1 .99-.99l1.46-.2a1.25 1.25 0 0 0 .56-.201z"/>
+                        </svg>
+                        {t.label}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 {m.thinking && (
                   <ThinkingBlock
                     text={m.thinking}
@@ -782,7 +928,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
                         <button
                           key={m.id}
                           className={`ai-model-option${m.id === selectedModel ? ' selected' : ''}`}
-                          onClick={() => { setSelectedModel(m.id); setShowModelPicker(false); }}
+                          onClick={() => handleSelectModel(m.id)}
                         >
                           {m.name}
                           {m.id === selectedModel && (
