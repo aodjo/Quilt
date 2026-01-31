@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useAppContext } from '../App';
 import { searchUsers } from '../lib/api';
 import * as api from '../lib/api';
+import { marked } from 'marked';
 
 interface Message {
   role: 'user' | 'assistant';
@@ -38,6 +39,13 @@ interface Props {
   onToggleMode: () => void;
   onClose: () => void;
   pageContext?: { title: string; content: string } | null;
+}
+
+// ── Markdown rendering ──
+marked.setOptions({ breaks: true, gfm: true });
+
+function renderMarkdown(text: string): string {
+  return marked.parse(text, { async: false }) as string;
 }
 
 // ── Session persistence ──
@@ -802,9 +810,13 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
                     isStreaming={loading && i === messages.length - 1 && !m.content}
                   />
                 )}
-                <div className="ai-msg-content">
-                  {m.content || (loading && i === messages.length - 1 ? (m.thinking ? '' : '...') : '')}
-                </div>
+                {m.content ? (
+                  <div className="ai-msg-content ai-markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.content) }} />
+                ) : (
+                  <div className="ai-msg-content">
+                    {loading && i === messages.length - 1 ? (m.thinking ? '' : '...') : ''}
+                  </div>
+                )}
                 {m.content && !(loading && i === messages.length - 1) && (
                   <div className="ai-msg-actions">
                     <button
