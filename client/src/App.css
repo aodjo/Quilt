@@ -1068,8 +1068,12 @@
   white-space: nowrap;
 }
 .page-cover-btn:hover {
-  background: var(--bg-hover);
+  background: var(--bg-secondary);
   color: var(--text-primary);
+  filter: brightness(0.95);
+}
+[data-theme="dark"] .page-cover-btn:hover {
+  filter: brightness(1.15);
 }
 
 /* Page with cover: reduce top padding */
