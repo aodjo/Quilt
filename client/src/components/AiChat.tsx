@@ -208,7 +208,18 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
   const mentionMenuRef = useRef<HTMLDivElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
   const composingRef = useRef(false);
+  const loadingRef = useRef(false);
+  const messagesRef = useRef(messages);
+  const pageContextRef = useRef(pageContext);
+  const includeContextRef = useRef(includeContext);
+  const onPageModifiedRef = useRef(onPageModified);
   const userFetchTimer = useRef<ReturnType<typeof setTimeout>>();
+
+  // Keep refs in sync
+  messagesRef.current = messages;
+  pageContextRef.current = pageContext;
+  includeContextRef.current = includeContext;
+  onPageModifiedRef.current = onPageModified;
 
   // Flatten all models with provider info
   const allModels = providers.flatMap(p =>
@@ -457,7 +468,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
   // ── Send message ──
   const handleSend = useCallback(async () => {
     const el = inputRef.current;
-    if (!el || loading || !selectedModel) return;
+    if (!el || loadingRef.current || !selectedModel) return;
 
     const { text, mentionedPageIds } = parseInputDOM(el);
     const trimmed = text.trim();
@@ -469,6 +480,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     const userMsg: Message = { role: 'user', content: trimmed };
     setMessages(prev => [...prev, userMsg]);
     el.innerHTML = '';
+    loadingRef.current = true;
     setLoading(true);
     setToolStatus(null);
     setMentionQuery(null);
@@ -489,7 +501,10 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
       mentionedPages = fetched.filter(c => c.content);
     }
 
-    const allMessages = [...messages, userMsg];
+    // Read latest messages from ref to avoid stale closure
+    const allMessages = [...messagesRef.current];
+    const pc = pageContextRef.current;
+    const ic = includeContextRef.current;
 
     try {
       const res = await fetch('/api/ai/chat', {
@@ -499,7 +514,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
           provider,
           model: selectedModel,
           messages: allMessages.map(m => ({ role: m.role, content: m.content })),
-          pageContext: (includeContext && pageContext) ? pageContext : null,
+          pageContext: (ic && pc) ? pc : null,
           mentionedPages: mentionedPages.length > 0 ? mentionedPages : undefined,
           promptType: 'chat',
         }),
@@ -515,12 +530,13 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
           if (errText) errMsg = errText.slice(0, 200);
         }
         setMessages(prev => [...prev, { role: 'assistant', content: `오류: ${errMsg}` }]);
+        loadingRef.current = false;
         setLoading(false);
         return;
       }
 
       const reader = res.body?.getReader();
-      if (!reader) { setLoading(false); return; }
+      if (!reader) { loadingRef.current = false; setLoading(false); return; }
 
       const decoder = new TextDecoder();
       let assistantText = '';
@@ -562,7 +578,6 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                 break;
               case 'token': {
                 assistantText += data.text;
-                // Append to last text segment or create new one
                 const last = segments[segments.length - 1];
                 if (last && last.type === 'text') {
                   segments = [...segments.slice(0, -1), { type: 'text', text: last.text + data.text }];
@@ -594,7 +609,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
               case 'tool_result':
                 setToolStatus(null);
                 if (['update_blocks', 'create_page'].includes(data.name)) {
-                  onPageModified?.();
+                  onPageModifiedRef.current?.();
                 }
                 break;
               case 'error':
@@ -617,9 +632,10 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
       setMessages(prev => [...prev, { role: 'assistant', content: `오류: ${msg}` }]);
     }
 
+    loadingRef.current = false;
     setLoading(false);
     setToolStatus(null);
-  }, [loading, selectedModel, messages, pageContext, includeContext, getProviderForModel, onPageModified]);
+  }, [selectedModel, getProviderForModel]);
 
   // ── Keyboard handling ──
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
