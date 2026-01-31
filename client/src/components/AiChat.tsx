@@ -14,12 +14,6 @@ interface ProviderInfo {
   models: { id: string; name: string }[];
 }
 
-interface MentionedPage {
-  id: string;
-  title: string;
-  icon: string;
-}
-
 interface Props {
   mode: 'popup' | 'sidebar';
   onToggleMode: () => void;
@@ -62,7 +56,6 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
   const [showModelPicker, setShowModelPicker] = useState(false);
   const [includeContext, setIncludeContext] = useState(true);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
-  const [mentionedPages, setMentionedPages] = useState<MentionedPage[]>([]);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionAtPos, setMentionAtPos] = useState(-1);
@@ -127,10 +120,9 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     if (mentionQuery === null) return [];
     const q = mentionQuery.toLowerCase();
     return pageList
-      .filter(p => !mentionedPages.some(mp => mp.id === p.id))
       .filter(p => !q || p.title.toLowerCase().includes(q))
       .slice(0, 8);
-  }, [mentionQuery, pageList, mentionedPages]);
+  }, [mentionQuery, pageList]);
 
   // Reset mention index when results change
   useEffect(() => {
@@ -181,31 +173,26 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     setMentionQuery(null);
   }, []);
 
-  // Select a page from mention menu
+  // Select a page from mention menu: replace @query with @pageTitle in text
   const selectMentionPage = useCallback((page: { id: string; title: string; icon: string }) => {
-    setMentionedPages(prev => [...prev, { id: page.id, title: page.title || '제목 없음', icon: page.icon }]);
-
-    // Remove @query from input
     const cursorPos = inputRef.current?.selectionStart || input.length;
     const before = input.slice(0, mentionAtPos);
     const after = input.slice(cursorPos);
-    const newInput = before + after;
+    const pageName = page.title || '제목 없음';
+    const replacement = `@${pageName} `;
+    const newInput = before + replacement + after;
     setInput(newInput);
     setMentionQuery(null);
 
-    // Restore focus
+    const newCursor = before.length + replacement.length;
     requestAnimationFrame(() => {
       if (inputRef.current) {
         inputRef.current.focus();
-        inputRef.current.selectionStart = before.length;
-        inputRef.current.selectionEnd = before.length;
+        inputRef.current.selectionStart = newCursor;
+        inputRef.current.selectionEnd = newCursor;
       }
     });
   }, [input, mentionAtPos]);
-
-  const removeMentionedPage = useCallback((pageId: string) => {
-    setMentionedPages(prev => prev.filter(p => p.id !== pageId));
-  }, []);
 
   const handleSend = useCallback(async () => {
     const text = input.trim();
@@ -220,20 +207,28 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     setLoading(true);
     setToolStatus(null);
 
+    // Find mentioned pages by scanning text for @pageTitle
+    const mentionedIds: string[] = [];
+    for (const p of pageList) {
+      if (p.title && text.includes(`@${p.title}`)) {
+        mentionedIds.push(p.id);
+      }
+    }
+
     // Fetch mentioned pages' content for context
     let extraContexts: { title: string; content: string }[] = [];
-    if (mentionedPages.length > 0) {
+    if (mentionedIds.length > 0) {
       const fetched = await Promise.all(
-        mentionedPages.map(async mp => {
+        mentionedIds.map(async id => {
           try {
-            const data = await api.fetchPage(mp.id);
-            return { title: data.title || mp.title, content: data.content || '' };
+            const data = await api.fetchPage(id);
+            return { title: data.title || '', content: data.content || '' };
           } catch {
-            return { title: mp.title, content: '' };
+            return { title: '', content: '' };
           }
         })
       );
-      extraContexts = fetched;
+      extraContexts = fetched.filter(c => c.content);
     }
 
     // Build combined page context
@@ -248,8 +243,6 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     if (contextParts.length > 0) {
       combinedContext = { title: '컨텍스트', content: contextParts.join('\n\n---\n\n') };
     }
-
-    setMentionedPages([]);
 
     const allMessages = [...messages, userMsg];
 
@@ -342,7 +335,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
 
     setLoading(false);
     setToolStatus(null);
-  }, [input, loading, selectedModel, messages, pageContext, includeContext, getProviderForModel]);
+  }, [input, loading, selectedModel, messages, pageContext, includeContext, getProviderForModel, pageList]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     // Mention menu keyboard navigation
@@ -495,27 +488,16 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
       {/* Input Area */}
       <div className="ai-input-area">
         <div className="ai-input-card">
-          {/* Context chips: current page + mentioned pages */}
-          {((pageContext && includeContext) || mentionedPages.length > 0) && (
+          {/* Context chip: current page */}
+          {pageContext && includeContext && (
             <div className="ai-context-chips">
-              {pageContext && includeContext && (
-                <button className="ai-context-chip" onClick={() => setIncludeContext(false)}>
-                  <span className="ai-chip-icon">{'\uD83D\uDCC4'}</span>
-                  <span className="ai-chip-label">{pageContext.title || '현재 페이지'}</span>
-                  <svg className="ai-chip-x" width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
-                    <path d="M12.642 3.358a.625.625 0 0 0-.884 0L8 7.116 4.242 3.358a.625.625 0 1 0-.884.884L7.116 8l-3.758 3.758a.625.625 0 0 0 .884.884L8 8.884l3.758 3.758a.625.625 0 1 0 .884-.884L8.884 8l3.758-3.758a.625.625 0 0 0 0-.884"/>
-                  </svg>
-                </button>
-              )}
-              {mentionedPages.map(mp => (
-                <button key={mp.id} className="ai-context-chip" onClick={() => removeMentionedPage(mp.id)}>
-                  <span className="ai-chip-icon">{mp.icon || '\uD83D\uDCC4'}</span>
-                  <span className="ai-chip-label">{mp.title}</span>
-                  <svg className="ai-chip-x" width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
-                    <path d="M12.642 3.358a.625.625 0 0 0-.884 0L8 7.116 4.242 3.358a.625.625 0 1 0-.884.884L7.116 8l-3.758 3.758a.625.625 0 0 0 .884.884L8 8.884l3.758 3.758a.625.625 0 1 0 .884-.884L8.884 8l3.758-3.758a.625.625 0 0 0 0-.884"/>
-                  </svg>
-                </button>
-              ))}
+              <button className="ai-context-chip" onClick={() => setIncludeContext(false)}>
+                <span className="ai-chip-icon">{'\uD83D\uDCC4'}</span>
+                <span className="ai-chip-label">{pageContext.title || '현재 페이지'}</span>
+                <svg className="ai-chip-x" width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                  <path d="M12.642 3.358a.625.625 0 0 0-.884 0L8 7.116 4.242 3.358a.625.625 0 1 0-.884.884L7.116 8l-3.758 3.758a.625.625 0 0 0 .884.884L8 8.884l3.758 3.758a.625.625 0 1 0 .884-.884L8.884 8l3.758-3.758a.625.625 0 0 0 0-.884"/>
+                </svg>
+              </button>
             </div>
           )}
 
