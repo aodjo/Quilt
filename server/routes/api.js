@@ -1,8 +1,31 @@
 const express = require('express');
 const { nanoid } = require('nanoid');
+const multer = require('multer');
+const path = require('path');
+const fs = require('fs');
 const pages = require('../lib/pages');
 const teams = require('../lib/teams');
 const { readUsers } = require('./auth');
+
+// ── File upload setup ──
+const uploadsDir = path.join(__dirname, '..', 'data', 'uploads');
+if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
+
+const storage = multer.diskStorage({
+  destination: uploadsDir,
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname);
+    cb(null, nanoid(16) + ext);
+  },
+});
+const upload = multer({
+  storage,
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
+  fileFilter: (_req, file, cb) => {
+    if (file.mimetype.startsWith('image/')) cb(null, true);
+    else cb(new Error('이미지 파일만 업로드할 수 있습니다.'));
+  },
+});
 
 const router = express.Router();
 
@@ -336,6 +359,12 @@ router.post('/invites/:inviteId/decline', (req, res) => {
   const ok = teams.declineInvite(req.params.inviteId);
   if (!ok) return res.status(404).json({ error: 'Not found' });
   res.json({ success: true });
+});
+
+// ── File upload ──
+router.post('/upload', upload.single('file'), (req, res) => {
+  if (!req.file) return res.status(400).json({ error: '파일이 없습니다.' });
+  res.json({ url: `/uploads/${req.file.filename}` });
 });
 
 module.exports = router;

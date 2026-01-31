@@ -1346,6 +1346,35 @@
 .cover-image-submit:not(:disabled):hover {
   opacity: 0.85;
 }
+/* Upload drop zone */
+.cover-upload-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 20px;
+  border: 2px dashed var(--border-light);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.cover-upload-zone:hover {
+  border-color: var(--accent);
+  background: rgba(35, 131, 226, 0.04);
+}
+.cover-upload-zone.drag-over {
+  border-color: var(--accent);
+  background: rgba(35, 131, 226, 0.08);
+}
+.cover-upload-icon {
+  color: var(--text-muted);
+}
+.cover-upload-text {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .cover-image-preview {
   border-radius: 6px;
   overflow: hidden;

@@ -41,6 +41,11 @@ app.use(session({
   },
 }));
 
+// ── Static: uploaded files ──
+const uploadsDir = path.join(__dirname, 'data', 'uploads');
+if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
+app.use('/uploads', express.static(uploadsDir));
+
 // ── Routes ──
 app.use('/api/auth', authRouter);
 app.use('/api', requireAuth);

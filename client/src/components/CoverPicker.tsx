@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useRef, useCallback } from 'react';
 
 const GRADIENTS = [
   { id: 'gradient-1', value: 'linear-gradient(135deg, #fdfcfb 0%, #e2d1c3 100%)' },
@@ -31,10 +31,22 @@ interface Props {
   onClose: () => void;
 }
 
+async function uploadFile(file: File): Promise<string> {
+  const form = new FormData();
+  form.append('file', file);
+  const res = await fetch('/api/upload', { method: 'POST', body: form });
+  if (!res.ok) throw new Error('업로드 실패');
+  const data = await res.json();
+  return data.url;
+}
+
 export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
   const isCurrentImage = current?.startsWith('image:');
   const [tab, setTab] = useState<Tab>(isCurrentImage ? 'image' : 'gradient');
   const [imageUrl, setImageUrl] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleImageSubmit = () => {
     const url = imageUrl.trim();
@@ -42,6 +54,32 @@ export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
     onSelect(`image:50:${url}`);
     onClose();
   };
+
+  const handleFileUpload = useCallback(async (file: File) => {
+    if (!file.type.startsWith('image/')) return;
+    setUploading(true);
+    try {
+      const url = await uploadFile(file);
+      onSelect(`image:50:${url}`);
+      onClose();
+    } catch {
+      // silently fail
+    } finally {
+      setUploading(false);
+    }
+  }, [onSelect, onClose]);
+
+  const handleDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    const file = e.dataTransfer.files[0];
+    if (file) handleFileUpload(file);
+  }, [handleFileUpload]);
+
+  const handleFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) handleFileUpload(file);
+  }, [handleFileUpload]);
 
   return (
     <div className="cover-picker" onClick={e => e.stopPropagation()}>
@@ -102,12 +140,40 @@ export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
               value={imageUrl}
               onChange={e => setImageUrl(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && handleImageSubmit()}
-              autoFocus
             />
             <button className="cover-image-submit" onClick={handleImageSubmit} disabled={!imageUrl.trim()}>
               적용
             </button>
           </div>
+
+          {/* Drop zone / file picker */}
+          <div
+            className={`cover-upload-zone${dragOver ? ' drag-over' : ''}`}
+            onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={handleDrop}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              style={{ display: 'none' }}
+              onChange={handleFileChange}
+            />
+            {uploading ? (
+              <span className="cover-upload-text">업로드 중...</span>
+            ) : (
+              <>
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" className="cover-upload-icon">
+                  <path d="M12 16V8m0 0l-3 3m3-3l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                  <path d="M20 16.5A3.5 3.5 0 0018.5 10 5 5 0 008.12 9.88 3.5 3.5 0 004 13.5 3.5 3.5 0 007.5 17" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+                <span className="cover-upload-text">이미지를 드래그하거나 클릭하여 업로드</span>
+              </>
+            )}
+          </div>
+
           {imageUrl.trim() && (
             <div className="cover-image-preview">
               <img
