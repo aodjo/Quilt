@@ -2586,7 +2586,7 @@
 /* ── Mention pill (Discord-style) ── */
 .ai-mention-pill {
   display: inline;
-  padding: 0 4px;
+  padding: 2px 4px;
   border-radius: 4px;
   font-size: inherit;
   line-height: inherit;
