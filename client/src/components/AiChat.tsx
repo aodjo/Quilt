@@ -44,6 +44,7 @@ interface Props {
   onToggleMode: () => void;
   onClose: () => void;
   pageContext?: { id: string; title: string; content: string } | null;
+  onPageModified?: () => void;
 }
 
 // ── Markdown rendering ──
@@ -182,7 +183,7 @@ function formatDate(ts: number): string {
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
+export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModified }: Props) {
   const { pages } = useAppContext();
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(false);
@@ -592,6 +593,9 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
                 break;
               case 'tool_result':
                 setToolStatus(null);
+                if (['update_blocks', 'create_page'].includes(data.name)) {
+                  onPageModified?.();
+                }
                 break;
               case 'error':
                 assistantText += `\n\n오류: ${data.message}`;
@@ -615,7 +619,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
 
     setLoading(false);
     setToolStatus(null);
-  }, [loading, selectedModel, messages, pageContext, includeContext, getProviderForModel]);
+  }, [loading, selectedModel, messages, pageContext, includeContext, getProviderForModel, onPageModified]);
 
   // ── Keyboard handling ──
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {

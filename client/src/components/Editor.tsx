@@ -41,8 +41,8 @@ interface Props {
 }
 
 export function Editor({ pageId, onRefresh }: Props) {
-  const { content, loading, saving, save } = useDocument(pageId);
-  const { pages, updatePage, favorites, toggleFavorite, theme } = useAppContext();
+  const { content, loading, saving, save, reload } = useDocument(pageId);
+  const { pages, updatePage, favorites, toggleFavorite, theme, refreshPages } = useAppContext();
   const [ready, setReady] = useState(false);
   const [showIconPicker, setShowIconPicker] = useState(false);
   const [showCoverPicker, setShowCoverPicker] = useState(false);
@@ -383,6 +383,7 @@ export function Editor({ pageId, onRefresh }: Props) {
         onToggleMode={() => setAiChatMode(m => m === 'popup' ? 'sidebar' : 'popup')}
         onClose={() => setShowAiChat(false)}
         pageContext={page ? { id: page.id, title: page.title || '', content: content || '' } : null}
+        onPageModified={() => { reload(); refreshPages(); }}
       />
     )}
     </>
