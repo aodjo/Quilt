@@ -382,7 +382,7 @@ export function Editor({ pageId, onRefresh }: Props) {
         mode={aiChatMode}
         onToggleMode={() => setAiChatMode(m => m === 'popup' ? 'sidebar' : 'popup')}
         onClose={() => setShowAiChat(false)}
-        pageContext={page ? { title: page.title || '', content: content || '' } : null}
+        pageContext={page ? { id: page.id, title: page.title || '', content: content || '' } : null}
       />
     )}
     </>

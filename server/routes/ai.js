@@ -27,12 +27,12 @@ router.post('/chat', async (req, res) => {
   const basePrompt = ai.getPrompt(promptType === 'inline' ? 'inline' : 'chat');
   let systemPrompt = basePrompt;
   if (pageContext) {
-    systemPrompt += `\n\n## 현재 보고 있는 페이지\n제목: ${pageContext.title || '(제목 없음)'}\n\n${pageContext.content || '(내용 없음)'}`;
+    systemPrompt += `\n\n## 현재 보고 있는 페이지\n페이지 ID: ${pageContext.id || '(알 수 없음)'}\n제목: ${pageContext.title || '(제목 없음)'}\n\n${pageContext.content || '(내용 없음)'}`;
   }
   if (mentionedPages && mentionedPages.length > 0) {
     systemPrompt += '\n\n## 사용자가 멘션한 페이지들';
     for (const p of mentionedPages) {
-      systemPrompt += `\n\n### ${p.title || '(제목 없음)'}\n${p.content || '(내용 없음)'}`;
+      systemPrompt += `\n\n### ${p.title || '(제목 없음)'}\n페이지 ID: ${p.id || '(알 수 없음)'}\n\n${p.content || '(내용 없음)'}`;
     }
   }
 

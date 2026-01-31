@@ -43,7 +43,7 @@ interface Props {
   mode: 'popup' | 'sidebar';
   onToggleMode: () => void;
   onClose: () => void;
-  pageContext?: { title: string; content: string } | null;
+  pageContext?: { id: string; title: string; content: string } | null;
 }
 
 // ── Markdown rendering ──
@@ -473,15 +473,15 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     setMentionQuery(null);
 
     // Fetch mentioned pages' content
-    let mentionedPages: { title: string; content: string }[] = [];
+    let mentionedPages: { id: string; title: string; content: string }[] = [];
     if (mentionedPageIds.length > 0) {
       const fetched = await Promise.all(
         mentionedPageIds.map(async id => {
           try {
             const data = await api.fetchPage(id);
-            return { title: data.title || '', content: data.content || '' };
+            return { id, title: data.title || '', content: data.content || '' };
           } catch {
-            return { title: '', content: '' };
+            return { id, title: '', content: '' };
           }
         })
       );
