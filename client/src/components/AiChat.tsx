@@ -492,8 +492,15 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
       });
 
       if (!res.ok) {
-        const err = await res.json().catch(() => ({ error: 'AI 요청 실패' }));
-        setMessages(prev => [...prev, { role: 'assistant', content: `오류: ${err.error || '알 수 없는 오류'}` }]);
+        const errText = await res.text().catch(() => '');
+        let errMsg = `AI 요청 실패 (${res.status})`;
+        try {
+          const errJson = JSON.parse(errText);
+          if (errJson.error) errMsg = errJson.error;
+        } catch {
+          if (errText) errMsg = errText.slice(0, 200);
+        }
+        setMessages(prev => [...prev, { role: 'assistant', content: `오류: ${errMsg}` }]);
         setLoading(false);
         return;
       }
