@@ -1055,22 +1055,21 @@
   opacity: 1;
 }
 .page-cover-btn {
-  background: var(--bg-primary);
-  color: var(--text-primary);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
   border: none;
-  padding: 6px 14px;
-  border-radius: 6px;
+  padding: 4px 12px;
+  border-radius: 4px;
   font-size: 12px;
   font-weight: 500;
   font-family: inherit;
   cursor: pointer;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
-  transition: background 0.1s, box-shadow 0.1s;
+  transition: background 0.1s, color 0.1s;
   white-space: nowrap;
 }
 .page-cover-btn:hover {
   background: var(--bg-hover);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  color: var(--text-primary);
 }
 
 /* Page with cover: reduce top padding */
