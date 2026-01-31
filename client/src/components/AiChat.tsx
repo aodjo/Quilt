@@ -124,6 +124,20 @@ function getTextBeforeCursor(el: HTMLElement): string {
   return text;
 }
 
+const PAGE_ICON_SVG = '<svg width="14" height="14" viewBox="4.12 2.37 11.75 15.25" fill="currentColor"><path d="M13.3 14.25a.55.55 0 0 1-.55.55h-5.5a.55.55 0 1 1 0-1.1h5.5a.55.55 0 0 1 .55.55m-.55-1.95a.55.55 0 1 0 0-1.1h-5.5a.55.55 0 0 0 0 1.1z"/><path d="M6.25 2.375A2.125 2.125 0 0 0 4.125 4.5v11c0 1.174.951 2.125 2.125 2.125h7.5a2.125 2.125 0 0 0 2.125-2.125V8.121c0-.563-.224-1.104-.622-1.502L11.63 2.997a2.13 2.13 0 0 0-1.502-.622zM5.375 4.5c0-.483.392-.875.875-.875h3.7V6.25A2.05 2.05 0 0 0 12 8.3h2.625v7.2a.875.875 0 0 1-.875.875h-7.5a.875.875 0 0 1-.875-.875zm8.691 2.7H12a.95.95 0 0 1-.95-.95V4.184z"/></svg>';
+
+function MentionIcon({ item }: { item: MentionItem }) {
+  if (item.type === 'page') {
+    if (item.icon) {
+      return <span className="ai-mention-item-icon ai-mention-icon-emoji">{item.icon}</span>;
+    }
+    return <span className="ai-mention-item-icon ai-mention-icon-svg" dangerouslySetInnerHTML={{ __html: PAGE_ICON_SVG }} />;
+  }
+  // user: first-letter avatar
+  const letter = (item.name || item.secondary || '?').charAt(0).toUpperCase();
+  return <span className="ai-mention-item-icon ai-mention-icon-avatar">{letter}</span>;
+}
+
 export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
   const { pages } = useAppContext();
   const [messages, setMessages] = useState<Message[]>([]);
@@ -195,7 +209,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     return pageList
       .filter(p => !q || p.title.toLowerCase().includes(q))
       .slice(0, 5)
-      .map(p => ({ type: 'page' as const, id: p.id, name: p.title || '제목 없음', icon: p.icon || '📄' }));
+      .map(p => ({ type: 'page' as const, id: p.id, name: p.title || '제목 없음', icon: p.icon || '' }));
   }, [mentionQuery, pageList]);
 
   // Fetch users with debounce
@@ -209,7 +223,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
           type: 'user' as const,
           id: u.id,
           name: u.name || u.username,
-          icon: '👤',
+          icon: '',
           secondary: u.username,
         })));
       } catch {
@@ -320,7 +334,20 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
 
     const iconSpan = document.createElement('span');
     iconSpan.className = 'ai-pill-icon';
-    iconSpan.textContent = item.icon;
+    if (item.type === 'page') {
+      if (item.icon) {
+        iconSpan.textContent = item.icon;
+        iconSpan.classList.add('ai-pill-icon-emoji');
+      } else {
+        iconSpan.innerHTML = PAGE_ICON_SVG;
+        iconSpan.classList.add('ai-pill-icon-svg');
+      }
+    } else {
+      // user: first-letter avatar
+      const letter = (item.name || '?').charAt(0).toUpperCase();
+      iconSpan.textContent = letter;
+      iconSpan.classList.add('ai-pill-icon-avatar');
+    }
     pill.appendChild(iconSpan);
 
     const nameSpan = document.createElement('span');
@@ -686,7 +713,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
                       onMouseEnter={() => setMentionIndex(i)}
                       onMouseDown={(e) => { e.preventDefault(); insertMentionPill(item); }}
                     >
-                      <span className="ai-mention-item-icon">{item.icon}</span>
+                      <MentionIcon item={item} />
                       <span className="ai-mention-item-name">{item.name}</span>
                     </div>
                   ))}
@@ -704,7 +731,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
                         onMouseEnter={() => setMentionIndex(idx)}
                         onMouseDown={(e) => { e.preventDefault(); insertMentionPill(item); }}
                       >
-                        <span className="ai-mention-item-icon">{item.icon}</span>
+                        <MentionIcon item={item} />
                         <span className="ai-mention-item-name">{item.name}</span>
                         {item.secondary && item.secondary !== item.name && (
                           <span className="ai-mention-item-secondary">@{item.secondary}</span>
