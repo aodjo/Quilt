@@ -12,12 +12,14 @@ export function QuiltEditor({
   onChange,
   theme = 'light',
   customBlockRenderers,
+  mentionPages,
 }: QuiltEditorProps) {
   return (
     <EditorProvider
       initialBlocks={initialBlocks}
       onChange={onChange}
       customBlockRenderers={customBlockRenderers}
+      mentionPages={mentionPages}
     >
       <div className="quilt-editor" data-theme={theme}>
         <BlockList />

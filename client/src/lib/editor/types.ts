@@ -58,10 +58,17 @@ export interface CustomBlockRenderer {
   render: (block: Block) => React.ReactNode;
 }
 
+export interface MentionPageItem {
+  id: string;
+  title: string;
+  icon: string;
+}
+
 export interface QuiltEditorProps {
   initialBlocks: Block[];
   onChange?: (blocks: Block[]) => void;
   theme?: 'light' | 'dark';
   customBlockRenderers?: Record<string, CustomBlockRenderer>;
   placeholder?: string;
+  mentionPages?: MentionPageItem[];
 }

@@ -1,6 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useEditorContext } from './EditorContext';
-import { useAppContext } from '../../App';
 import { searchUsers } from '../api';
 import { contentToText } from './InlineContent';
 import { focusBlock } from './selection';
@@ -15,8 +14,7 @@ interface MentionItem {
 }
 
 export function MentionMenu() {
-  const { state, dispatch, mentionMenu, closeMentionMenu } = useEditorContext();
-  const { pages } = useAppContext();
+  const { state, dispatch, mentionMenu, closeMentionMenu, mentionPages } = useEditorContext();
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [users, setUsers] = useState<MentionItem[]>([]);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -45,9 +43,9 @@ export function MentionMenu() {
     return () => clearTimeout(fetchTimer.current);
   }, [mentionMenu, filter]);
 
-  // Filter pages client-side
+  // Filter pages client-side from EditorContext
   const pageItems: MentionItem[] = mentionMenu
-    ? Object.values(pages)
+    ? mentionPages
         .filter(p => {
           if (!filter) return true;
           return p.title.toLowerCase().includes(filter.toLowerCase());
@@ -89,7 +87,6 @@ export function MentionMenu() {
 
     const fullText = contentToText(block.content);
     const atOffset = mentionMenu.triggerOffset;
-    // The text to replace: from @ to @ + 1 + filter.length
     const replaceEnd = atOffset + 1 + filter.length;
 
     const mention: MentionContent = {
@@ -108,12 +105,8 @@ export function MentionMenu() {
       newContent.push({ type: 'text', text: before, styles: {} });
     }
     newContent.push(mention);
-    if (after) {
-      newContent.push({ type: 'text', text: after, styles: {} });
-    } else {
-      // Add a trailing space after mention so user can continue typing
-      newContent.push({ type: 'text', text: ' ', styles: {} });
-    }
+    // Add trailing space so user can continue typing
+    newContent.push({ type: 'text', text: after ? after : ' ', styles: {} });
 
     dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: mentionMenu.blockId, content: newContent });
     closeMentionMenu();

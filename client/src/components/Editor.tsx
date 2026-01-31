@@ -364,6 +364,7 @@ export function Editor({ pageId, onRefresh }: Props) {
               onChange={handleChange}
               theme={theme}
               customBlockRenderers={customBlockRenderers}
+              mentionPages={Object.values(pages).map(p => ({ id: p.id, title: p.title, icon: p.icon }))}
             />
           )}
         </div>

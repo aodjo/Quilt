@@ -1,5 +1,5 @@
 import { createContext, useContext, useReducer, useRef, useEffect, useState, useCallback } from 'react';
-import type { Block, BlockType, BlockProps, InlineContent, CustomBlockRenderer } from './types';
+import type { Block, BlockType, BlockProps, InlineContent, CustomBlockRenderer, MentionPageItem } from './types';
 import { deepClone, findBlockIndex } from './utils';
 
 interface EditorState {
@@ -143,6 +143,7 @@ interface EditorContextValue {
   openMentionMenu: (blockId: string, x: number, y: number, triggerOffset: number) => void;
   updateMentionFilter: (filter: string) => void;
   closeMentionMenu: () => void;
+  mentionPages: MentionPageItem[];
   selectedBlockIds: Set<string>;
   setSelectedBlockIds: (ids: Set<string>) => void;
   clearSelection: () => void;
@@ -160,10 +161,11 @@ interface EditorProviderProps {
   initialBlocks: Block[];
   onChange?: (blocks: Block[]) => void;
   customBlockRenderers?: Record<string, CustomBlockRenderer>;
+  mentionPages?: MentionPageItem[];
   children: React.ReactNode;
 }
 
-export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, children }: EditorProviderProps) {
+export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, mentionPages, children }: EditorProviderProps) {
   const [state, dispatch] = useReducer(editorReducer, { blocks: initialBlocks });
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -217,7 +219,7 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
   }, [state.blocks]);
 
   return (
-    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers, contextMenu, openContextMenu, closeContextMenu, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, aiToolbar, openAiToolbar, closeAiToolbar, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu, selectedBlockIds, setSelectedBlockIds, clearSelection }}>
+    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers, contextMenu, openContextMenu, closeContextMenu, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, aiToolbar, openAiToolbar, closeAiToolbar, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu, mentionPages: mentionPages || [], selectedBlockIds, setSelectedBlockIds, clearSelection }}>
       {children}
     </EditorCtx.Provider>
   );
