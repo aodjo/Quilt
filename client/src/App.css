@@ -3014,24 +3014,16 @@
   background: var(--bg-hover);
   color: var(--danger);
 }
-/* ── Tool usage badges ── */
-.ai-tool-used {
+/* ── Tool usage inline badge ── */
+.ai-tool-inline {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-bottom: 4px;
-}
-.ai-tool-badge {
-  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 11px;
+  gap: 5px;
+  font-size: 12px;
   color: var(--text-secondary);
-  background: var(--bg-secondary);
-  padding: 2px 8px;
-  border-radius: 10px;
+  padding: 3px 0;
 }
-.ai-tool-badge svg {
+.ai-tool-inline svg {
   color: var(--accent);
   flex-shrink: 0;
 }

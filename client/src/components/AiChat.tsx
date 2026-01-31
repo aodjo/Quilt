@@ -4,11 +4,16 @@ import { searchUsers } from '../lib/api';
 import * as api from '../lib/api';
 import { marked } from 'marked';
 
+type ContentSegment =
+  | { type: 'text'; text: string }
+  | { type: 'tool'; name: string; label: string };
+
 interface Message {
   role: 'user' | 'assistant';
   content: string;
   thinking?: string;
   toolCalls?: { name: string; label: string }[];
+  segments?: ContentSegment[];
 }
 
 interface ChatSession {
@@ -520,7 +525,16 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
       let assistantText = '';
       let thinkingText = '';
       let toolCallsList: { name: string; label: string }[] = [];
+      let segments: ContentSegment[] = [];
       let buffer = '';
+
+      const buildMsg = (): Message => ({
+        role: 'assistant',
+        content: assistantText,
+        thinking: thinkingText || undefined,
+        toolCalls: toolCallsList.length > 0 ? [...toolCallsList] : undefined,
+        segments: segments.length > 0 ? [...segments] : undefined,
+      });
 
       setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
 
@@ -541,25 +555,34 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
                 thinkingText += data.text;
                 setMessages(prev => {
                   const copy = [...prev];
-                  copy[copy.length - 1] = { role: 'assistant', content: assistantText, thinking: thinkingText, toolCalls: toolCallsList.length > 0 ? [...toolCallsList] : undefined };
+                  copy[copy.length - 1] = buildMsg();
                   return copy;
                 });
                 break;
-              case 'token':
+              case 'token': {
                 assistantText += data.text;
+                // Append to last text segment or create new one
+                const last = segments[segments.length - 1];
+                if (last && last.type === 'text') {
+                  segments = [...segments.slice(0, -1), { type: 'text', text: last.text + data.text }];
+                } else {
+                  segments = [...segments, { type: 'text', text: data.text }];
+                }
                 setMessages(prev => {
                   const copy = [...prev];
-                  copy[copy.length - 1] = { role: 'assistant', content: assistantText, thinking: thinkingText || undefined, toolCalls: toolCallsList.length > 0 ? [...toolCallsList] : undefined };
+                  copy[copy.length - 1] = buildMsg();
                   return copy;
                 });
                 break;
+              }
               case 'tool_start':
                 setToolStatus(`${getToolLabel(data.name)}...`);
                 if (!toolCallsList.some(c => c.name === data.name)) {
                   toolCallsList = [...toolCallsList, { name: data.name, label: getToolLabel(data.name) }];
+                  segments = [...segments, { type: 'tool', name: data.name, label: getToolLabel(data.name) }];
                   setMessages(prev => {
                     const copy = [...prev];
-                    copy[copy.length - 1] = { ...copy[copy.length - 1], toolCalls: [...toolCallsList] };
+                    copy[copy.length - 1] = buildMsg();
                     return copy;
                   });
                 }
@@ -572,9 +595,10 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
                 break;
               case 'error':
                 assistantText += `\n\n오류: ${data.message}`;
+                segments = [...segments, { type: 'text', text: `\n\n오류: ${data.message}` }];
                 setMessages(prev => {
                   const copy = [...prev];
-                  copy[copy.length - 1] = { role: 'assistant', content: assistantText, toolCalls: toolCallsList.length > 0 ? [...toolCallsList] : undefined };
+                  copy[copy.length - 1] = buildMsg();
                   return copy;
                 });
                 break;
@@ -792,25 +816,26 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
               </div>
             ) : (
               <>
-                {m.toolCalls && m.toolCalls.length > 0 && (
-                  <div className="ai-tool-used">
-                    {m.toolCalls.map((t, j) => (
-                      <span key={j} className="ai-tool-badge">
-                        <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
-                          <path d="M7.3 1.075a1.25 1.25 0 0 1 1.4 0l1.225.817a1.25 1.25 0 0 0 .559.2l1.46.2a1.25 1.25 0 0 1 .99.99l.2 1.46c.03.202.1.392.2.559l.817 1.224a1.25 1.25 0 0 1 0 1.401l-.816 1.224a1.25 1.25 0 0 0-.201.56l-.2 1.459a1.25 1.25 0 0 1-.99.99l-1.46.2a1.25 1.25 0 0 0-.56.201l-1.224.816a1.25 1.25 0 0 1-1.401 0l-1.224-.816a1.25 1.25 0 0 0-.56-.2l-1.459-.2a1.25 1.25 0 0 1-.99-.99l-.2-1.46a1.25 1.25 0 0 0-.201-.56L1.075 8.7a1.25 1.25 0 0 1 0-1.401l.816-1.224a1.25 1.25 0 0 0 .2-.56l.2-1.459a1.25 1.25 0 0 1 .99-.99l1.46-.2a1.25 1.25 0 0 0 .56-.201z"/>
-                        </svg>
-                        {t.label}
-                      </span>
-                    ))}
-                  </div>
-                )}
                 {m.thinking && (
                   <ThinkingBlock
                     text={m.thinking}
                     isStreaming={loading && i === messages.length - 1 && !m.content}
                   />
                 )}
-                {m.content ? (
+                {m.segments && m.segments.length > 0 ? (
+                  m.segments.map((seg, j) =>
+                    seg.type === 'text' ? (
+                      <div key={j} className="ai-msg-content ai-markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(seg.text) }} />
+                    ) : (
+                      <div key={j} className="ai-tool-inline">
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+                          <path d="M7.3 1.075a1.25 1.25 0 0 1 1.4 0l1.225.817a1.25 1.25 0 0 0 .559.2l1.46.2a1.25 1.25 0 0 1 .99.99l.2 1.46c.03.202.1.392.2.559l.817 1.224a1.25 1.25 0 0 1 0 1.401l-.816 1.224a1.25 1.25 0 0 0-.201.56l-.2 1.459a1.25 1.25 0 0 1-.99.99l-1.46.2a1.25 1.25 0 0 0-.56.201l-1.224.816a1.25 1.25 0 0 1-1.401 0l-1.224-.816a1.25 1.25 0 0 0-.56-.2l-1.459-.2a1.25 1.25 0 0 1-.99-.99l-.2-1.46a1.25 1.25 0 0 0-.201-.56L1.075 8.7a1.25 1.25 0 0 1 0-1.401l.816-1.224a1.25 1.25 0 0 0 .2-.56l.2-1.459a1.25 1.25 0 0 1 .99-.99l1.46-.2a1.25 1.25 0 0 0 .56-.201z"/>
+                        </svg>
+                        <span>{seg.label}</span>
+                      </div>
+                    )
+                  )
+                ) : m.content ? (
                   <div className="ai-msg-content ai-markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.content) }} />
                 ) : (
                   <div className="ai-msg-content">
