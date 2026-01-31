@@ -2626,16 +2626,16 @@
   vertical-align: -2px;
 }
 .ai-pill-icon-avatar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
+  display: inline-block;
+  width: 13px;
+  height: 13px;
   border-radius: 50%;
   background: rgba(255,255,255,0.3);
   color: inherit;
   font-size: 8px;
   font-weight: 700;
+  line-height: 13px;
+  text-align: center;
   vertical-align: -2px;
 }
 [data-theme="dark"] .ai-pill-icon-avatar {
