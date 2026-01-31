@@ -253,7 +253,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     const atIdx = textBefore.lastIndexOf('@');
     if (atIdx !== -1) {
       const charBefore = atIdx > 0 ? textBefore[atIdx - 1] : '';
-      const isValid = atIdx === 0 || charBefore === ' ' || charBefore === '\n';
+      const isValid = atIdx === 0 || charBefore === ' ' || charBefore === '\n' || charBefore === '\u00A0';
       const query = textBefore.slice(atIdx + 1);
       if (isValid && !query.includes(' ') && !query.includes('\n')) {
         setMentionQuery(query);
