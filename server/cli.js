@@ -8,6 +8,7 @@ const DATA_DIR = path.join(__dirname, 'data');
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
 const INVITES_FILE = path.join(DATA_DIR, 'invites.json');
 const TEAMS_FILE = path.join(DATA_DIR, 'teams.json');
+const AI_CONFIG_FILE = path.join(DATA_DIR, 'ai-config.json');
 
 function readJSON(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf-8')); }
@@ -227,6 +228,59 @@ function addMember(teamName, username) {
   console.log(`✓ 멤버 추가 완료 (${username} → ${teamName})`);
 }
 
+// ── AI Key Management ──
+
+const VALID_PROVIDERS = ['anthropic', 'openai', 'xai', 'gemini'];
+
+function setKey(provider, key) {
+  if (!provider || !key) {
+    console.error('사용법: set-key <provider> <key>');
+    console.error('  지원 프로바이더: ' + VALID_PROVIDERS.join(', '));
+    return;
+  }
+  const p = provider.toLowerCase();
+  if (!VALID_PROVIDERS.includes(p)) {
+    console.error(`오류: 지원하지 않는 프로바이더입니다 (${provider})`);
+    console.error('  지원 프로바이더: ' + VALID_PROVIDERS.join(', '));
+    return;
+  }
+  const config = readJSON(AI_CONFIG_FILE);
+  config[p] = { key };
+  writeJSON(AI_CONFIG_FILE, config);
+  console.log(`✓ ${p} API 키가 설정되었습니다.`);
+}
+
+function listKeys() {
+  const config = readJSON(AI_CONFIG_FILE);
+  const entries = Object.entries(config);
+  if (entries.length === 0) {
+    console.log('설정된 API 키가 없습니다.');
+    console.log('  set-key <provider> <key> 명령으로 키를 추가하세요.');
+    return;
+  }
+  console.log('AI API 키 목록:\n');
+  for (const [provider, data] of entries) {
+    const masked = data.key.substring(0, 8) + '...' + data.key.slice(-4);
+    console.log(`  ${provider.padEnd(12)} ${masked}`);
+  }
+}
+
+function removeKey(provider) {
+  if (!provider) {
+    console.error('사용법: remove-key <provider>');
+    return;
+  }
+  const p = provider.toLowerCase();
+  const config = readJSON(AI_CONFIG_FILE);
+  if (!config[p]) {
+    console.error(`오류: ${p} 키가 설정되어 있지 않습니다.`);
+    return;
+  }
+  delete config[p];
+  writeJSON(AI_CONFIG_FILE, config);
+  console.log(`✓ ${p} API 키가 삭제되었습니다.`);
+}
+
 function showHelp() {
   console.log('');
   console.log('사용 가능한 명령어:');
@@ -242,6 +296,12 @@ function showHelp() {
   console.log('  list-teams                              팀 목록');
   console.log('  add-member <팀이름> <아이디>            멤버 추가');
   console.log('  delete-team <팀이름>                    팀 삭제');
+  console.log('');
+  console.log('  [AI]');
+  console.log('  set-key <provider> <key>                API 키 설정');
+  console.log('  list-keys                               API 키 목록');
+  console.log('  remove-key <provider>                   API 키 삭제');
+  console.log('    지원: anthropic, openai, xai, gemini');
   console.log('');
   console.log('  help                                    도움말');
   console.log('');
@@ -259,6 +319,9 @@ async function runCommand(line) {
     case 'list-teams': listTeams(); break;
     case 'add-member': addMember(args[1], args[2]); break;
     case 'delete-team': deleteTeam(args[1]); break;
+    case 'set-key': setKey(args[1], args[2]); break;
+    case 'list-keys': listKeys(); break;
+    case 'remove-key': removeKey(args[1]); break;
     case 'help': showHelp(); break;
     case '': case undefined: break;
     default: console.log(`알 수 없는 명령어: ${cmd} (help로 도움말 확인)`);
@@ -276,4 +339,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { createUser, listUsers, resetPassword, deleteUser, createTeam, listTeams, addMember, deleteTeam, showHelp, runCommand };
+module.exports = { createUser, listUsers, resetPassword, deleteUser, createTeam, listTeams, addMember, deleteTeam, setKey, listKeys, removeKey, showHelp, runCommand };

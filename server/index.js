@@ -7,6 +7,7 @@ const session = require('express-session');
 const FileStore = require('session-file-store')(session);
 
 const apiRouter = require('./routes/api');
+const aiRouter = require('./routes/ai');
 const { authRouter } = require('./routes/auth');
 const { requireAuth } = require('./middleware/auth');
 const { runCommand, showHelp } = require('./cli');
@@ -49,6 +50,7 @@ app.use('/uploads', express.static(uploadsDir));
 // ── Routes ──
 app.use('/api/auth', authRouter);
 app.use('/api', requireAuth);
+app.use('/api/ai', aiRouter);
 app.use('/api', apiRouter);
 
 // Production: serve React build

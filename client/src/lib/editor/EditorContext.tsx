@@ -110,6 +110,13 @@ export interface SlashMenuState {
   filter: string;
 }
 
+export interface AiToolbarState {
+  blockId: string;
+  x: number;
+  y: number;
+  selectedText: string;
+}
+
 interface EditorContextValue {
   state: EditorState;
   dispatch: React.Dispatch<EditorAction>;
@@ -121,6 +128,9 @@ interface EditorContextValue {
   openSlashMenu: (blockId: string, x: number, y: number) => void;
   updateSlashFilter: (filter: string) => void;
   closeSlashMenu: () => void;
+  aiToolbar: AiToolbarState | null;
+  openAiToolbar: (blockId: string, x: number, y: number, selectedText: string) => void;
+  closeAiToolbar: () => void;
   selectedBlockIds: Set<string>;
   setSelectedBlockIds: (ids: Set<string>) => void;
   clearSelection: () => void;
@@ -166,6 +176,14 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
     setSlashMenu(null);
   }, []);
 
+  const [aiToolbar, setAiToolbar] = useState<AiToolbarState | null>(null);
+  const openAiToolbar = useCallback((blockId: string, x: number, y: number, selectedText: string) => {
+    setAiToolbar({ blockId, x, y, selectedText });
+  }, []);
+  const closeAiToolbar = useCallback(() => {
+    setAiToolbar(null);
+  }, []);
+
   const [selectedBlockIds, setSelectedBlockIds] = useState<Set<string>>(new Set());
   const clearSelection = useCallback(() => {
     setSelectedBlockIds(new Set());
@@ -176,7 +194,7 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
   }, [state.blocks]);
 
   return (
-    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers, contextMenu, openContextMenu, closeContextMenu, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, selectedBlockIds, setSelectedBlockIds, clearSelection }}>
+    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers, contextMenu, openContextMenu, closeContextMenu, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, aiToolbar, openAiToolbar, closeAiToolbar, selectedBlockIds, setSelectedBlockIds, clearSelection }}>
       {children}
     </EditorCtx.Provider>
   );

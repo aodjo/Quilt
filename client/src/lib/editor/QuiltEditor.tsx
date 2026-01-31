@@ -2,6 +2,7 @@ import { EditorProvider } from './EditorContext';
 import { BlockList } from './BlockList';
 import { ContextMenu } from './ContextMenu';
 import { SlashMenu } from './SlashMenu';
+import { AiToolbar } from './AiToolbar';
 import type { QuiltEditorProps } from './types';
 import './editor.css';
 
@@ -21,6 +22,7 @@ export function QuiltEditor({
         <BlockList />
         <ContextMenu />
         <SlashMenu />
+        <AiToolbar />
       </div>
     </EditorProvider>
   );

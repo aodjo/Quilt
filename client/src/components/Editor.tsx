@@ -6,6 +6,8 @@ import { PageHeader } from './PageHeader';
 import { EmojiPicker } from './EmojiPicker';
 import { CoverPicker } from './CoverPicker';
 import { Comments } from './Comments';
+import { AiButton } from './AiButton';
+import { AiChat } from './AiChat';
 import { QuiltEditor, parseContent, serializeBlocks } from '../lib/editor';
 import type { Block, CustomBlockRenderer } from '../lib/editor';
 import { useNavigate } from 'react-router-dom';
@@ -45,6 +47,8 @@ export function Editor({ pageId, onRefresh }: Props) {
   const [showIconPicker, setShowIconPicker] = useState(false);
   const [showCoverPicker, setShowCoverPicker] = useState(false);
   const [showComments, setShowComments] = useState(false);
+  const [showAiChat, setShowAiChat] = useState(false);
+  const [aiChatMode, setAiChatMode] = useState<'popup' | 'sidebar'>('popup');
   const [isRepositioning, setIsRepositioning] = useState(false);
   const [coverPosition, setCoverPosition] = useState(50);
   const iconPickerRef = useRef<HTMLDivElement>(null);
@@ -57,11 +61,14 @@ export function Editor({ pageId, onRefresh }: Props) {
     const main = document.querySelector('.main');
     if (main) {
       main.classList.toggle('comments-open', showComments);
+      main.classList.toggle('ai-chat-open', showAiChat && aiChatMode === 'sidebar');
     }
     return () => {
-      document.querySelector('.main')?.classList.remove('comments-open');
+      const m = document.querySelector('.main');
+      m?.classList.remove('comments-open');
+      m?.classList.remove('ai-chat-open');
     };
-  }, [showComments]);
+  }, [showComments, showAiChat, aiChatMode]);
 
   const page = pages[pageId];
   const icon = page?.icon;
@@ -368,6 +375,15 @@ export function Editor({ pageId, onRefresh }: Props) {
         {saving && <div className="save-indicator">저장 중...</div>}
       </div>
     </div>
+    {!showAiChat && <AiButton open={false} onClick={() => setShowAiChat(true)} />}
+    {showAiChat && (
+      <AiChat
+        mode={aiChatMode}
+        onToggleMode={() => setAiChatMode(m => m === 'popup' ? 'sidebar' : 'popup')}
+        onClose={() => setShowAiChat(false)}
+        pageContext={page ? { title: page.title || '', content: content || '' } : null}
+      />
+    )}
     </>
   );
 }
