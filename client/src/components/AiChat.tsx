@@ -1,4 +1,6 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { useAppContext } from '../App';
+import * as api from '../lib/api';
 
 interface Message {
   role: 'user' | 'assistant';
@@ -10,6 +12,12 @@ interface ProviderInfo {
   provider: string;
   name: string;
   models: { id: string; name: string }[];
+}
+
+interface MentionedPage {
+  id: string;
+  title: string;
+  icon: string;
 }
 
 interface Props {
@@ -44,6 +52,7 @@ function ThinkingBlock({ text, isStreaming }: { text: string; isStreaming: boole
 }
 
 export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
+  const { pages } = useAppContext();
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -53,9 +62,14 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
   const [showModelPicker, setShowModelPicker] = useState(false);
   const [includeContext, setIncludeContext] = useState(true);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [mentionedPages, setMentionedPages] = useState<MentionedPage[]>([]);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionAtPos, setMentionAtPos] = useState(-1);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const modelPickerRef = useRef<HTMLDivElement>(null);
+  const mentionMenuRef = useRef<HTMLDivElement>(null);
 
   // Flatten all models with provider info
   const allModels = providers.flatMap(p =>
@@ -107,12 +121,91 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     el.style.height = Math.min(el.scrollHeight, 240) + 'px';
   }, [input]);
 
+  // Filtered page list for mention dropdown
+  const pageList = useMemo(() => Object.values(pages), [pages]);
+  const mentionResults = useMemo(() => {
+    if (mentionQuery === null) return [];
+    const q = mentionQuery.toLowerCase();
+    return pageList
+      .filter(p => !mentionedPages.some(mp => mp.id === p.id))
+      .filter(p => !q || p.title.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [mentionQuery, pageList, mentionedPages]);
+
+  // Reset mention index when results change
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [mentionResults.length, mentionQuery]);
+
+  // Close mention menu on outside click
+  useEffect(() => {
+    if (mentionQuery === null) return;
+    const handler = (e: MouseEvent) => {
+      if (mentionMenuRef.current && !mentionMenuRef.current.contains(e.target as Node) &&
+          inputRef.current && !inputRef.current.contains(e.target as Node)) {
+        setMentionQuery(null);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [mentionQuery]);
+
   const getProviderForModel = useCallback((modelId: string) => {
     for (const p of providers) {
       if (p.models.some(m => m.id === modelId)) return p.provider;
     }
     return '';
   }, [providers]);
+
+  // Handle input change with @ detection
+  const handleInputChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    setInput(val);
+
+    const cursorPos = e.target.selectionStart;
+    const textBefore = val.slice(0, cursorPos);
+    const atIdx = textBefore.lastIndexOf('@');
+
+    if (atIdx !== -1) {
+      const charBefore = atIdx > 0 ? textBefore[atIdx - 1] : '';
+      const isStartOrSpace = atIdx === 0 || charBefore === ' ' || charBefore === '\n';
+      const query = textBefore.slice(atIdx + 1);
+      const hasSpace = query.includes(' ') || query.includes('\n');
+
+      if (isStartOrSpace && !hasSpace) {
+        setMentionQuery(query);
+        setMentionAtPos(atIdx);
+        return;
+      }
+    }
+    setMentionQuery(null);
+  }, []);
+
+  // Select a page from mention menu
+  const selectMentionPage = useCallback((page: { id: string; title: string; icon: string }) => {
+    setMentionedPages(prev => [...prev, { id: page.id, title: page.title || '제목 없음', icon: page.icon }]);
+
+    // Remove @query from input
+    const cursorPos = inputRef.current?.selectionStart || input.length;
+    const before = input.slice(0, mentionAtPos);
+    const after = input.slice(cursorPos);
+    const newInput = before + after;
+    setInput(newInput);
+    setMentionQuery(null);
+
+    // Restore focus
+    requestAnimationFrame(() => {
+      if (inputRef.current) {
+        inputRef.current.focus();
+        inputRef.current.selectionStart = before.length;
+        inputRef.current.selectionEnd = before.length;
+      }
+    });
+  }, [input, mentionAtPos]);
+
+  const removeMentionedPage = useCallback((pageId: string) => {
+    setMentionedPages(prev => prev.filter(p => p.id !== pageId));
+  }, []);
 
   const handleSend = useCallback(async () => {
     const text = input.trim();
@@ -127,6 +220,37 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     setLoading(true);
     setToolStatus(null);
 
+    // Fetch mentioned pages' content for context
+    let extraContexts: { title: string; content: string }[] = [];
+    if (mentionedPages.length > 0) {
+      const fetched = await Promise.all(
+        mentionedPages.map(async mp => {
+          try {
+            const data = await api.fetchPage(mp.id);
+            return { title: data.title || mp.title, content: data.content || '' };
+          } catch {
+            return { title: mp.title, content: '' };
+          }
+        })
+      );
+      extraContexts = fetched;
+    }
+
+    // Build combined page context
+    let combinedContext: { title: string; content: string } | null = null;
+    const contextParts: string[] = [];
+    if (includeContext && pageContext) {
+      contextParts.push(`[현재 페이지: ${pageContext.title}]\n${pageContext.content}`);
+    }
+    for (const ctx of extraContexts) {
+      contextParts.push(`[멘션된 페이지: ${ctx.title}]\n${ctx.content}`);
+    }
+    if (contextParts.length > 0) {
+      combinedContext = { title: '컨텍스트', content: contextParts.join('\n\n---\n\n') };
+    }
+
+    setMentionedPages([]);
+
     const allMessages = [...messages, userMsg];
 
     try {
@@ -137,7 +261,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
           provider,
           model: selectedModel,
           messages: allMessages.map(m => ({ role: m.role, content: m.content })),
-          pageContext: includeContext ? pageContext : null,
+          pageContext: combinedContext,
           promptType: 'chat',
         }),
       });
@@ -221,11 +345,35 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
   }, [input, loading, selectedModel, messages, pageContext, includeContext, getProviderForModel]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    // Mention menu keyboard navigation
+    if (mentionQuery !== null && mentionResults.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setMentionIndex(prev => Math.min(prev + 1, mentionResults.length - 1));
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setMentionIndex(prev => Math.max(prev - 1, 0));
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        selectMentionPage(mentionResults[mentionIndex]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMentionQuery(null);
+        return;
+      }
+    }
+
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSend();
     }
-  }, [handleSend]);
+  }, [handleSend, mentionQuery, mentionResults, mentionIndex, selectMentionPage]);
 
   const handleNewChat = () => {
     setMessages([]);
@@ -347,25 +495,56 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
       {/* Input Area */}
       <div className="ai-input-area">
         <div className="ai-input-card">
-          {/* Context chip */}
-          {pageContext && includeContext && (
+          {/* Context chips: current page + mentioned pages */}
+          {((pageContext && includeContext) || mentionedPages.length > 0) && (
             <div className="ai-context-chips">
-              <button className="ai-context-chip" onClick={() => setIncludeContext(false)}>
-                <span className="ai-chip-icon">{'\uD83D\uDCC4'}</span>
-                <span className="ai-chip-label">{pageContext.title || '현재 페이지'}</span>
-                <svg className="ai-chip-x" width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
-                  <path d="M12.642 3.358a.625.625 0 0 0-.884 0L8 7.116 4.242 3.358a.625.625 0 1 0-.884.884L7.116 8l-3.758 3.758a.625.625 0 0 0 .884.884L8 8.884l3.758 3.758a.625.625 0 1 0 .884-.884L8.884 8l3.758-3.758a.625.625 0 0 0 0-.884"/>
-                </svg>
-              </button>
+              {pageContext && includeContext && (
+                <button className="ai-context-chip" onClick={() => setIncludeContext(false)}>
+                  <span className="ai-chip-icon">{'\uD83D\uDCC4'}</span>
+                  <span className="ai-chip-label">{pageContext.title || '현재 페이지'}</span>
+                  <svg className="ai-chip-x" width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                    <path d="M12.642 3.358a.625.625 0 0 0-.884 0L8 7.116 4.242 3.358a.625.625 0 1 0-.884.884L7.116 8l-3.758 3.758a.625.625 0 0 0 .884.884L8 8.884l3.758 3.758a.625.625 0 1 0 .884-.884L8.884 8l3.758-3.758a.625.625 0 0 0 0-.884"/>
+                  </svg>
+                </button>
+              )}
+              {mentionedPages.map(mp => (
+                <button key={mp.id} className="ai-context-chip" onClick={() => removeMentionedPage(mp.id)}>
+                  <span className="ai-chip-icon">{mp.icon || '\uD83D\uDCC4'}</span>
+                  <span className="ai-chip-label">{mp.title}</span>
+                  <svg className="ai-chip-x" width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                    <path d="M12.642 3.358a.625.625 0 0 0-.884 0L8 7.116 4.242 3.358a.625.625 0 1 0-.884.884L7.116 8l-3.758 3.758a.625.625 0 0 0 .884.884L8 8.884l3.758 3.758a.625.625 0 1 0 .884-.884L8.884 8l3.758-3.758a.625.625 0 0 0 0-.884"/>
+                  </svg>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Mention dropdown */}
+          {mentionQuery !== null && mentionResults.length > 0 && (
+            <div className="ai-mention-menu" ref={mentionMenuRef}>
+              {mentionResults.map((p, i) => (
+                <div
+                  key={p.id}
+                  className={`ai-mention-item${i === mentionIndex ? ' selected' : ''}`}
+                  onMouseEnter={() => setMentionIndex(i)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    selectMentionPage(p);
+                  }}
+                >
+                  <span className="ai-mention-item-icon">{p.icon || '\uD83D\uDCC4'}</span>
+                  <span className="ai-mention-item-name">{p.title || '제목 없음'}</span>
+                </div>
+              ))}
             </div>
           )}
 
           <textarea
             ref={inputRef}
             className="ai-input"
-            placeholder="AI로 무엇이든 해보세요..."
+            placeholder="AI로 무엇이든 해보세요... (@로 페이지 멘션)"
             value={input}
-            onChange={e => setInput(e.target.value)}
+            onChange={handleInputChange}
             onKeyDown={handleKeyDown}
             rows={1}
             disabled={providers.length === 0}
