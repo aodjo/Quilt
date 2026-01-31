@@ -46,7 +46,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
     // Markdown shortcuts on Space (e.g., "# " → heading)
     if (e.key === ' ' && block.type === 'paragraph') {
       const text = contentToText(block.content);
-      const shortcuts: Record<string, { type: BlockType; props?: Partial<import('./types').BlockProps> }> = {
+      const shortcuts: Record<string, { type: import('./types').BlockType; props?: Partial<import('./types').BlockProps> }> = {
         '#': { type: 'heading', props: { level: 1 } },
         '##': { type: 'heading', props: { level: 2 } },
         '###': { type: 'heading', props: { level: 3 } },

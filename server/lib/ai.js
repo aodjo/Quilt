@@ -16,17 +16,12 @@ function getApiKey(provider) {
   return config[provider]?.key || null;
 }
 
-// ── Prompts (cached) ──
-
-const promptCache = {};
+// ── Prompts ──
 
 function getPrompt(name) {
-  if (promptCache[name]) return promptCache[name];
   const file = path.join(PROMPTS_DIR, `${name}.md`);
   try {
-    const content = fs.readFileSync(file, 'utf-8');
-    promptCache[name] = content;
-    return content;
+    return fs.readFileSync(file, 'utf-8');
   } catch {
     return '';
   }
@@ -170,15 +165,30 @@ async function streamGemini(apiKey, model, messages, systemPrompt, tools) {
       const parts = [];
       for (const block of m.content) {
         if (block.type === 'tool_result') {
+          // Anthropic-style tool result (from initial user messages)
           parts.push({
             functionResponse: {
               name: block.tool_name || 'unknown',
               response: { result: block.content },
             },
           });
+        } else if (block.functionCall) {
+          // Gemini-native functionCall (from tool call loop)
+          parts.push({ functionCall: block.functionCall });
+        } else if (block.functionResponse) {
+          // Gemini-native functionResponse (from tool call loop)
+          parts.push({ functionResponse: block.functionResponse });
+        } else if (block.text) {
+          // Gemini-native text part (from tool call loop)
+          parts.push({ text: block.text });
         }
       }
-      if (parts.length > 0) contents.push({ role: 'user', parts });
+      if (parts.length > 0) {
+        contents.push({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts,
+        });
+      }
     }
   }
 
