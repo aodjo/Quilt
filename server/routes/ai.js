@@ -69,6 +69,9 @@ router.post('/chat', async (req, res) => {
           case 'token':
             sendSSE({ type: 'token', text: event.text });
             break;
+          case 'thinking':
+            sendSSE({ type: 'thinking', text: event.text });
+            break;
           case 'tool_start':
             sendSSE({ type: 'tool_start', name: event.name });
             break;

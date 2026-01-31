@@ -3,6 +3,7 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 interface Message {
   role: 'user' | 'assistant';
   content: string;
+  thinking?: string;
 }
 
 interface ProviderInfo {
@@ -16,6 +17,30 @@ interface Props {
   onToggleMode: () => void;
   onClose: () => void;
   pageContext?: { title: string; content: string } | null;
+}
+
+function ThinkingBlock({ text, isStreaming }: { text: string; isStreaming: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="ai-thinking">
+      <button className="ai-thinking-toggle" onClick={() => setOpen(!open)}>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" style={{ color: 'var(--text-secondary)' }}>
+          <path d="M8 1.385c-2.23 0-4.035 1.793-4.035 3.985 0 .782.193 1.525.56 2.147.09.161.181.312.281.473.454.725.86 1.386.86 2.08a.63.63 0 0 0 .624.625.63.63 0 0 0 .625-.625c.01-1.064-.553-1.972-1.041-2.75l-.27-.448a3 3 0 0 1-.389-1.512C5.215 3.853 6.46 2.625 8 2.625s2.785 1.228 2.785 2.735c0 .558-.137 1.084-.39 1.512l-.269.449-.01.016c-.475.773-1.03 1.675-1.03 2.723a.63.63 0 0 0 .55.62v.015h.074a.63.63 0 0 0 .625-.625c0-.684.406-1.355.859-2.08v-.002l.001-.001q.067-.117.139-.233t.141-.237c.367-.622.56-1.365.56-2.147 0-2.202-1.815-3.985-4.035-3.985m-1.6 10.19a.63.63 0 0 0-.625.625.63.63 0 0 0 .625.625h3.2a.63.63 0 0 0 .625-.625.63.63 0 0 0-.625-.625zm.8 1.8a.63.63 0 0 0-.625.625.63.63 0 0 0 .625.625h1.6A.63.63 0 0 0 9.425 14a.63.63 0 0 0-.625-.625z"/>
+        </svg>
+        <span className="ai-thinking-label">{isStreaming ? '생각 중...' : '생각 완료'}</span>
+        <svg
+          width="16" height="16" viewBox="0 0 16 16" fill="currentColor"
+          className={`ai-thinking-chevron${open ? ' open' : ''}`}
+          style={{ color: 'var(--text-muted)' }}
+        >
+          <path d="M6.722 3.238a.625.625 0 1 0-.884.884L9.716 8l-3.878 3.878a.625.625 0 0 0 .884.884l4.32-4.32a.625.625 0 0 0 0-.884z"/>
+        </svg>
+      </button>
+      {open && (
+        <div className="ai-thinking-content">{text}</div>
+      )}
+    </div>
+  );
 }
 
 export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
@@ -129,6 +154,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
 
       const decoder = new TextDecoder();
       let assistantText = '';
+      let thinkingText = '';
       let buffer = '';
 
       setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
@@ -146,11 +172,19 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
           try {
             const data = JSON.parse(line.slice(6));
             switch (data.type) {
+              case 'thinking':
+                thinkingText += data.text;
+                setMessages(prev => {
+                  const copy = [...prev];
+                  copy[copy.length - 1] = { role: 'assistant', content: assistantText, thinking: thinkingText };
+                  return copy;
+                });
+                break;
               case 'token':
                 assistantText += data.text;
                 setMessages(prev => {
                   const copy = [...prev];
-                  copy[copy.length - 1] = { role: 'assistant', content: assistantText };
+                  copy[copy.length - 1] = { role: 'assistant', content: assistantText, thinking: thinkingText || undefined };
                   return copy;
                 });
                 break;
@@ -269,8 +303,14 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
               </div>
             ) : (
               <>
+                {m.thinking && (
+                  <ThinkingBlock
+                    text={m.thinking}
+                    isStreaming={loading && i === messages.length - 1 && !m.content}
+                  />
+                )}
                 <div className="ai-msg-content">
-                  {m.content || (loading && i === messages.length - 1 ? '...' : '')}
+                  {m.content || (loading && i === messages.length - 1 ? (m.thinking ? '' : '...') : '')}
                 </div>
                 {m.content && !(loading && i === messages.length - 1) && (
                   <div className="ai-msg-actions">

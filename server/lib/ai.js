@@ -272,7 +272,9 @@ async function* parseSSE(stream, provider) {
           const candidate = json.candidates?.[0];
           if (!candidate) continue;
           for (const part of candidate.content?.parts || []) {
-            if (part.text) {
+            if (part.thought && part.text) {
+              yield { type: 'thinking', text: part.text };
+            } else if (part.text) {
               yield { type: 'token', text: part.text };
             }
             if (part.functionCall) {
@@ -332,6 +334,10 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
         case 'token':
           fullText += event.text;
           onEvent({ type: 'token', text: event.text });
+          break;
+
+        case 'thinking':
+          onEvent({ type: 'thinking', text: event.text });
           break;
 
         case 'tool_start':
