@@ -129,6 +129,21 @@ router.delete('/pages/:id', (req, res) => {
   res.json({ success: true });
 });
 
+// ── User Search ──
+
+router.get('/users/search', (req, res) => {
+  const query = (req.query.q || '').trim().toLowerCase();
+  const users = readUsers();
+  const results = Object.values(users)
+    .filter(u => {
+      if (!query) return true;
+      return u.username.toLowerCase().includes(query) || (u.name && u.name.toLowerCase().includes(query));
+    })
+    .map(u => ({ id: u.id, username: u.username, name: u.name || u.username }))
+    .slice(0, 10);
+  res.json({ users: results });
+});
+
 // ── Search ──
 
 router.get('/search', (req, res) => {

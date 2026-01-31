@@ -10,6 +10,19 @@ export function InlineContentRenderer({ content }: Props) {
   return (
     <>
       {content.map((item, i) => {
+        if (item.type === 'mention') {
+          return (
+            <span
+              key={i}
+              className={`quilt-mention quilt-mention-${item.mentionType}`}
+              data-mention-type={item.mentionType}
+              data-mention-id={item.id}
+            >
+              {item.mentionType === 'page' ? '' : '@'}{item.name}
+            </span>
+          );
+        }
+
         let el: React.ReactNode = item.text;
 
         if (item.styles.code) {
@@ -29,5 +42,5 @@ export function InlineContentRenderer({ content }: Props) {
 }
 
 export function contentToText(content: InlineContentType[]): string {
-  return content.map(c => c.text).join('');
+  return content.map(c => c.type === 'mention' ? `@${c.name}` : c.text).join('');
 }

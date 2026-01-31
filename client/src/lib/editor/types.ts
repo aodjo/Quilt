@@ -22,10 +22,19 @@ export type BgColor =
   | 'default' | 'gray' | 'brown' | 'orange' | 'yellow'
   | 'green' | 'blue' | 'purple' | 'pink';
 
-export interface InlineContent {
+export type InlineContent = TextContent | MentionContent;
+
+export interface TextContent {
   type: 'text';
   text: string;
   styles: TextStyle;
+}
+
+export interface MentionContent {
+  type: 'mention';
+  mentionType: 'user' | 'page';
+  id: string;
+  name: string;
 }
 
 export interface BlockProps {

@@ -144,6 +144,18 @@ function renderContentToDOM(el: HTMLElement, content: InlineContent[]) {
   if (content.length === 0) return;
 
   for (const item of content) {
+    if (item.type === 'mention') {
+      const node = document.createElement('span');
+      node.className = `quilt-mention quilt-mention-${item.mentionType}`;
+      node.setAttribute('data-mention-type', item.mentionType);
+      node.setAttribute('data-mention-id', item.id);
+      node.setAttribute('data-mention-name', item.name);
+      node.contentEditable = 'false';
+      node.textContent = `${item.mentionType === 'page' ? '' : '@'}${item.name}`;
+      el.appendChild(node);
+      continue;
+    }
+
     let node: HTMLElement;
 
     if (item.styles.code) {
@@ -180,6 +192,15 @@ function parseContentFromDOM(el: HTMLElement): InlineContent[] {
         result.push({ type: 'text', text, styles: {} });
       }
     } else if (node instanceof HTMLElement) {
+      // Check for mention element
+      if (node.classList.contains('quilt-mention')) {
+        const mentionType = (node.getAttribute('data-mention-type') || 'user') as 'user' | 'page';
+        const id = node.getAttribute('data-mention-id') || '';
+        const name = node.getAttribute('data-mention-name') || node.textContent?.replace(/^@/, '') || '';
+        result.push({ type: 'mention', mentionType, id, name });
+        continue;
+      }
+
       const text = node.textContent || '';
       if (!text) continue;
       const styles: InlineContent['styles'] = {};
@@ -217,6 +238,7 @@ function mergeAdjacentContent(content: InlineContent[]): InlineContent[] {
     const prev = result[result.length - 1];
     const curr = content[i];
     if (
+      prev.type === 'text' && curr.type === 'text' &&
       prev.styles.bold === curr.styles.bold &&
       prev.styles.italic === curr.styles.italic &&
       prev.styles.code === curr.styles.code

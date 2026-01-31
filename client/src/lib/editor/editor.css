@@ -500,6 +500,109 @@ body.quilt-grabbing * {
   margin: 4px 8px;
 }
 
+/* ── Mention Inline ── */
+.quilt-mention {
+  display: inline;
+  background: rgba(35, 131, 226, 0.1);
+  color: rgb(35, 131, 226);
+  padding: 1px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.quilt-mention:hover {
+  background: rgba(35, 131, 226, 0.2);
+}
+.quilt-mention-page {
+  color: var(--text-primary);
+  background: var(--bg-secondary, rgba(0,0,0,0.04));
+  text-decoration: underline;
+  text-decoration-color: rgba(0,0,0,0.2);
+  text-underline-offset: 2px;
+}
+.quilt-mention-page:hover {
+  background: var(--bg-tertiary, rgba(0,0,0,0.08));
+}
+[data-theme="dark"] .quilt-mention {
+  background: rgba(35, 131, 226, 0.2);
+  color: rgb(100, 170, 240);
+}
+[data-theme="dark"] .quilt-mention:hover {
+  background: rgba(35, 131, 226, 0.3);
+}
+[data-theme="dark"] .quilt-mention-page {
+  color: var(--text-primary);
+  background: rgba(255,255,255,0.06);
+  text-decoration-color: rgba(255,255,255,0.2);
+}
+[data-theme="dark"] .quilt-mention-page:hover {
+  background: rgba(255,255,255,0.1);
+}
+
+/* ── Mention Menu ── */
+.quilt-mention-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 240px;
+  max-width: 320px;
+  max-height: 320px;
+  overflow-y: auto;
+  background: var(--bg-primary, #fff);
+  border: 1px solid var(--border-color, #e0e0e0);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.12), 0 0 0 1px rgba(0,0,0,0.04);
+  padding: 4px 0;
+  font-size: 14px;
+  color: var(--text-primary);
+  user-select: none;
+}
+[data-theme="dark"] .quilt-mention-menu {
+  background: var(--bg-secondary, #2f2f2f);
+  border-color: var(--border-color, #444);
+  box-shadow: 0 4px 16px rgba(0,0,0,0.3);
+}
+.quilt-mention-section {
+  padding: 6px 12px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary, #999);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.quilt-mention-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  cursor: pointer;
+  transition: background 0.08s;
+}
+.quilt-mention-item:hover,
+.quilt-mention-item.selected {
+  background: var(--bg-hover, rgba(0,0,0,0.04));
+}
+[data-theme="dark"] .quilt-mention-item:hover,
+[data-theme="dark"] .quilt-mention-item.selected {
+  background: rgba(255,255,255,0.06);
+}
+.quilt-mention-item-icon {
+  flex-shrink: 0;
+  width: 20px;
+  text-align: center;
+  font-size: 14px;
+}
+.quilt-mention-item-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quilt-mention-item-secondary {
+  font-size: 12px;
+  color: var(--text-secondary, #999);
+  flex-shrink: 0;
+}
+
 /* ── AI Toolbar ── */
 .quilt-ai-toolbar {
   position: fixed;

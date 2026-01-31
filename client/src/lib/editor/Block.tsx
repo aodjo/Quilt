@@ -18,13 +18,13 @@ interface Props {
 }
 
 export const BlockComponent = memo(function BlockComponent({ block, index, numberedIndex }: Props) {
-  const { state, dispatch, customBlockRenderers, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu } = useEditorContext();
+  const { state, dispatch, customBlockRenderers, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu } = useEditorContext();
 
   const handleContentChange = useCallback((content: InlineContent[]) => {
     dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content });
 
     // Slash menu detection
-    const text = content.length > 0 ? content.map(c => c.text).join('') : '';
+    const text = contentToText(content);
     if (text.startsWith('/')) {
       const filter = text.slice(1);
       if (!slashMenu || slashMenu.blockId !== block.id) {
@@ -38,7 +38,46 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
     } else if (slashMenu && slashMenu.blockId === block.id) {
       closeSlashMenu();
     }
-  }, [dispatch, block.id, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu]);
+
+    // Mention menu detection: find @ before cursor
+    const el = document.querySelector(`[data-block-id="${block.id}"] [contenteditable]`) as HTMLElement;
+    if (el) {
+      const cursorOffset = getCursorOffset(el);
+      const textBeforeCursor = text.slice(0, cursorOffset);
+      const atIdx = textBeforeCursor.lastIndexOf('@');
+
+      if (atIdx !== -1) {
+        // Only trigger if @ is at start or preceded by whitespace
+        const charBefore = atIdx > 0 ? textBeforeCursor[atIdx - 1] : ' ';
+        const query = textBeforeCursor.slice(atIdx + 1);
+        const hasSpace = query.includes(' ');
+
+        if (!hasSpace && (charBefore === ' ' || charBefore === '\n' || atIdx === 0)) {
+          if (!mentionMenu || mentionMenu.blockId !== block.id) {
+            const rect = el.getBoundingClientRect();
+            // Position near cursor using a rough character width estimate
+            const sel = window.getSelection();
+            let menuX = rect.left;
+            let menuY = rect.bottom + 4;
+            if (sel && sel.rangeCount > 0) {
+              const range = sel.getRangeAt(0);
+              const rangeRect = range.getBoundingClientRect();
+              if (rangeRect.width !== 0 || rangeRect.height !== 0) {
+                menuX = rangeRect.left;
+                menuY = rangeRect.bottom + 4;
+              }
+            }
+            openMentionMenu(block.id, menuX, menuY, atIdx);
+          }
+          updateMentionFilter(query);
+        } else if (mentionMenu && mentionMenu.blockId === block.id) {
+          closeMentionMenu();
+        }
+      } else if (mentionMenu && mentionMenu.blockId === block.id) {
+        closeMentionMenu();
+      }
+    }
+  }, [dispatch, block.id, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
     const el = e.currentTarget as HTMLElement;

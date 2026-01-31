@@ -71,16 +71,26 @@ function mapBlockType(type: string): Block['type'] {
 function normalizeContent(content: any): InlineContent[] {
   if (!content || !Array.isArray(content)) return [];
   return content
-    .filter((c: any) => c.type === 'text')
-    .map((c: any) => ({
-      type: 'text' as const,
-      text: c.text || '',
-      styles: {
-        bold: c.styles?.bold || false,
-        italic: c.styles?.italic || false,
-        code: c.styles?.code || false,
-      },
-    }));
+    .filter((c: any) => c.type === 'text' || c.type === 'mention')
+    .map((c: any) => {
+      if (c.type === 'mention') {
+        return {
+          type: 'mention' as const,
+          mentionType: c.mentionType || 'user',
+          id: c.id || '',
+          name: c.name || '',
+        };
+      }
+      return {
+        type: 'text' as const,
+        text: c.text || '',
+        styles: {
+          bold: c.styles?.bold || false,
+          italic: c.styles?.italic || false,
+          code: c.styles?.code || false,
+        },
+      };
+    });
 }
 
 function parseMarkdownToBlocks(markdown: string): Block[] {

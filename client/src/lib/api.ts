@@ -207,6 +207,12 @@ export function search(query: string) {
   );
 }
 
+export function searchUsers(query: string) {
+  return request<{ users: { id: string; username: string; name: string }[] }>(
+    `${BASE}/users/search?q=${encodeURIComponent(query)}`
+  );
+}
+
 // ── Favorites ──
 
 export function fetchFavorites() {

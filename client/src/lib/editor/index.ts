@@ -6,6 +6,8 @@ export type {
   BlockType,
   BlockProps,
   InlineContent,
+  TextContent,
+  MentionContent,
   TextStyle,
   TextColor,
   BgColor,
