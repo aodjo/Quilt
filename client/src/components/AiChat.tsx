@@ -18,65 +18,25 @@ interface Props {
   pageContext?: { title: string; content: string } | null;
 }
 
-function CustomSelect({ value, options, onChange }: {
-  value: string;
-  options: { value: string; label: string }[];
-  onChange: (value: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const handler = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [open]);
-
-  const selected = options.find(o => o.value === value);
-
-  return (
-    <div className="ai-select" ref={ref}>
-      <button className="ai-select-trigger" onClick={() => setOpen(!open)}>
-        <span className="ai-select-label">{selected?.label || '선택'}</span>
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-          <polyline points="6 9 12 15 18 9" />
-        </svg>
-      </button>
-      {open && (
-        <div className="ai-select-dropdown">
-          {options.map(o => (
-            <div
-              key={o.value}
-              className={`ai-select-option${o.value === value ? ' selected' : ''}`}
-              onClick={() => { onChange(o.value); setOpen(false); }}
-            >
-              {o.label}
-              {o.value === value && (
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
-  const [selectedProvider, setSelectedProvider] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
   const [toolStatus, setToolStatus] = useState<string | null>(null);
+  const [showModelPicker, setShowModelPicker] = useState(false);
+  const [includeContext, setIncludeContext] = useState(true);
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const modelPickerRef = useRef<HTMLDivElement>(null);
+
+  // Flatten all models with provider info
+  const allModels = providers.flatMap(p =>
+    p.models.map(m => ({ ...m, provider: p.provider, providerName: p.name }))
+  );
+  const currentModel = allModels.find(m => m.id === selectedModel);
 
   // Fetch available models
   useEffect(() => {
@@ -86,7 +46,6 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
         const list: ProviderInfo[] = data.providers || [];
         setProviders(list);
         if (list.length > 0) {
-          setSelectedProvider(list[0].provider);
           setSelectedModel(list[0].models[0]?.id || '');
         }
       })
@@ -103,17 +62,39 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     inputRef.current?.focus();
   }, [mode]);
 
-  const handleProviderChange = useCallback((provider: string) => {
-    setSelectedProvider(provider);
-    const p = providers.find(pr => pr.provider === provider);
-    if (p && p.models.length > 0) {
-      setSelectedModel(p.models[0].id);
+  // Close model picker on outside click
+  useEffect(() => {
+    if (!showModelPicker) return;
+    const handler = (e: MouseEvent) => {
+      if (modelPickerRef.current && !modelPickerRef.current.contains(e.target as Node)) {
+        setShowModelPicker(false);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [showModelPicker]);
+
+  // Auto-resize textarea
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight, 240) + 'px';
+  }, [input]);
+
+  const getProviderForModel = useCallback((modelId: string) => {
+    for (const p of providers) {
+      if (p.models.some(m => m.id === modelId)) return p.provider;
     }
+    return '';
   }, [providers]);
 
   const handleSend = useCallback(async () => {
     const text = input.trim();
-    if (!text || loading || !selectedProvider || !selectedModel) return;
+    if (!text || loading || !selectedModel) return;
+
+    const provider = getProviderForModel(selectedModel);
+    if (!provider) return;
 
     const userMsg: Message = { role: 'user', content: text };
     setMessages(prev => [...prev, userMsg]);
@@ -128,10 +109,10 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          provider: selectedProvider,
+          provider,
           model: selectedModel,
           messages: allMessages.map(m => ({ role: m.role, content: m.content })),
-          pageContext,
+          pageContext: includeContext ? pageContext : null,
           promptType: 'chat',
         }),
       });
@@ -203,7 +184,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
 
     setLoading(false);
     setToolStatus(null);
-  }, [input, loading, selectedProvider, selectedModel, messages, pageContext]);
+  }, [input, loading, selectedModel, messages, pageContext, includeContext, getProviderForModel]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -217,87 +198,101 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     setToolStatus(null);
   };
 
-  const currentModels = providers.find(p => p.provider === selectedProvider)?.models || [];
+  const handleCopy = (text: string, idx: number) => {
+    navigator.clipboard.writeText(text);
+    setCopiedIdx(idx);
+    setTimeout(() => setCopiedIdx(null), 1500);
+  };
 
-  const providerOptions = providers.map(p => ({ value: p.provider, label: p.name }));
-  const modelOptions = currentModels.map(m => ({ value: m.id, label: m.name }));
+  // Conversation title from first user message
+  const chatTitle = messages.length > 0
+    ? (messages[0].content.slice(0, 24) + (messages[0].content.length > 24 ? '...' : ''))
+    : '새 대화';
 
   return (
     <div className={`ai-chat ai-chat-${mode}`}>
       {/* Header */}
       <div className="ai-chat-header">
         <div className="ai-chat-header-left">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-            <path d="M12 2L9.5 9.5 2 12l7.5 2.5L12 22l2.5-7.5L22 12l-7.5-2.5L12 2z" strokeLinejoin="round"/>
-          </svg>
-          <span className="ai-chat-title">AI</span>
+          <div className="ai-avatar">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M12 2L9.5 9.5 2 12l7.5 2.5L12 22l2.5-7.5L22 12l-7.5-2.5L12 2z" strokeLinejoin="round"/>
+            </svg>
+          </div>
+          <span className="ai-chat-title">{chatTitle}</span>
         </div>
         <div className="ai-chat-header-actions">
-          <button className="ai-chat-header-btn" onClick={handleNewChat} title="새 대화">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-              <line x1="12" y1="5" x2="12" y2="19" />
-              <line x1="5" y1="12" x2="19" y2="12" />
+          <button className="ai-header-btn" onClick={handleNewChat} title="새 AI 채팅">
+            <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor">
+              <path d="m16.774 4.341-.59.589-1.109-1.11.596-.594a.784.784 0 0 1 1.103 0c.302.302.302.8 0 1.102z"/>
+              <path d="M8.65 12.462l6.816-6.813-1.11-1.11-6.822 6.808a1.1 1.1 0 0 0-.236.393l-.289.932c-.052.196.131.38.315.314l.932-.288a.9.9 0 0 0 .394-.236"/>
+              <path d="M4.375 6.25c0-1.036.84-1.875 1.875-1.875H11a.625.625 0 1 0 0-1.25H6.25A3.125 3.125 0 0 0 3.125 6.25v7.5c0 1.726 1.4 3.125 3.125 3.125h7.5c1.726 0 3.125-1.4 3.125-3.125V9a.625.625 0 1 0-1.25 0v4.75c0 1.036-.84 1.875-1.875 1.875h-7.5a1.875 1.875 0 0 1-1.875-1.875z"/>
             </svg>
           </button>
-          <button className="ai-chat-header-btn" onClick={onToggleMode} title={mode === 'popup' ? '사이드바로 확장' : '팝업으로 축소'}>
+          <button className="ai-header-btn" onClick={onToggleMode} title={mode === 'popup' ? '사이드바로 전환' : '팝업으로 전환'}>
             {mode === 'popup' ? (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <polyline points="15 3 21 3 21 9" />
-                <polyline points="9 21 3 21 3 15" />
-                <line x1="21" y1="3" x2="14" y2="10" />
-                <line x1="3" y1="21" x2="10" y2="14" />
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor">
+                <path d="M11.93 9.125a.5.5 0 0 0-.5.5v3.75a.5.5 0 0 0 .5.5h3.145a.5.5 0 0 0 .5-.5v-3.75a.5.5 0 0 0-.5-.5z"/>
+                <path d="M4.5 4.125A2.125 2.125 0 0 0 2.375 6.25v7.5c0 1.174.951 2.125 2.125 2.125h11a2.125 2.125 0 0 0 2.125-2.125v-7.5A2.125 2.125 0 0 0 15.5 4.125zM3.625 6.25c0-.483.392-.875.875-.875h11c.483 0 .875.392.875.875v7.5a.875.875 0 0 1-.875.875h-11a.875.875 0 0 1-.875-.875z"/>
               </svg>
             ) : (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <polyline points="4 14 10 14 10 20" />
-                <polyline points="20 10 14 10 14 4" />
-                <line x1="14" y1="10" x2="21" y2="3" />
-                <line x1="3" y1="21" x2="10" y2="14" />
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor">
+                <path d="M4.5 4.125A2.125 2.125 0 0 0 2.375 6.25v7.5c0 1.174.951 2.125 2.125 2.125h11a2.125 2.125 0 0 0 2.125-2.125v-7.5A2.125 2.125 0 0 0 15.5 4.125zM3.625 6.25c0-.483.392-.875.875-.875h11c.483 0 .875.392.875.875v7.5a.875.875 0 0 1-.875.875h-11a.875.875 0 0 1-.875-.875z"/>
               </svg>
             )}
           </button>
-          <button className="ai-chat-header-btn" onClick={onClose} title="닫기">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
+          <button className="ai-header-btn" onClick={onClose} title="채팅 숨기기">
+            <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor">
+              <path d="M4 9.375a.625.625 0 1 0 0 1.25h12a.625.625 0 1 0 0-1.25z"/>
             </svg>
           </button>
         </div>
-      </div>
-
-      {/* Model selector */}
-      <div className="ai-model-bar">
-        {providers.length === 0 ? (
-          <span className="ai-no-key">API 키가 설정되지 않았습니다. 서버 CLI에서 set-key 명령을 사용하세요.</span>
-        ) : (
-          <>
-            <CustomSelect
-              value={selectedProvider}
-              options={providerOptions}
-              onChange={handleProviderChange}
-            />
-            <CustomSelect
-              value={selectedModel}
-              options={modelOptions}
-              onChange={setSelectedModel}
-            />
-          </>
-        )}
       </div>
 
       {/* Messages */}
       <div className="ai-messages">
         {messages.length === 0 && (
           <div className="ai-empty">
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" opacity="0.4">
-              <path d="M12 2L9.5 9.5 2 12l7.5 2.5L12 22l2.5-7.5L22 12l-7.5-2.5L12 2z" strokeLinejoin="round"/>
-            </svg>
+            <div className="ai-empty-icon">
+              <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" opacity="0.4">
+                <path d="M12 2L9.5 9.5 2 12l7.5 2.5L12 22l2.5-7.5L22 12l-7.5-2.5L12 2z" strokeLinejoin="round"/>
+              </svg>
+            </div>
             <span>무엇이든 물어보세요</span>
           </div>
         )}
         {messages.map((m, i) => (
-          <div key={i} className={`ai-message ai-message-${m.role}`}>
-            <div className="ai-message-content">{m.content || (m.role === 'assistant' && loading ? '...' : '')}</div>
+          <div key={i} className={`ai-msg ai-msg-${m.role}`}>
+            {m.role === 'user' ? (
+              <div className="ai-msg-bubble">
+                {m.content}
+              </div>
+            ) : (
+              <>
+                <div className="ai-msg-content">
+                  {m.content || (loading && i === messages.length - 1 ? '...' : '')}
+                </div>
+                {m.content && !(loading && i === messages.length - 1) && (
+                  <div className="ai-msg-actions">
+                    <button
+                      className="ai-action-btn"
+                      onClick={() => handleCopy(m.content, i)}
+                      title="답변 복사"
+                    >
+                      {copiedIdx === i ? (
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                          <polyline points="20 6 9 17 4 12" />
+                        </svg>
+                      ) : (
+                        <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                          <path d="M3.25 1.375c-1.036 0-1.875.84-1.875 1.875v6c0 1.036.84 1.875 1.875 1.875h1.625v1.625c0 1.036.84 1.875 1.875 1.875h6c1.036 0 1.875-.84 1.875-1.875v-6c0-1.036-.84-1.875-1.875-1.875h-1.625V3.25c0-1.036-.84-1.875-1.875-1.875zM2.625 3.25c0-.345.28-.625.625-.625h6c.345 0 .625.28.625.625v1.625H6.75c-1.036 0-1.875.84-1.875 1.875v3.125H3.25a.625.625 0 0 1-.625-.625zm3.5 3.5c0-.345.28-.625.625-.625h6c.345 0 .625.28.625.625v6c0 .345-.28.625-.625.625h-6a.625.625 0 0 1-.625-.625z"/>
+                        </svg>
+                      )}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
           </div>
         ))}
         {toolStatus && (
@@ -309,27 +304,82 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Input */}
-      <div className="ai-input-bar">
-        <textarea
-          ref={inputRef}
-          className="ai-input"
-          placeholder="메시지를 입력하세요..."
-          value={input}
-          onChange={e => setInput(e.target.value)}
-          onKeyDown={handleKeyDown}
-          rows={1}
-          disabled={providers.length === 0}
-        />
-        <button
-          className="ai-send-btn"
-          onClick={handleSend}
-          disabled={!input.trim() || loading || providers.length === 0}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
-          </svg>
-        </button>
+      {/* Input Area */}
+      <div className="ai-input-area">
+        <div className="ai-input-card">
+          {/* Context chip */}
+          {pageContext && includeContext && (
+            <div className="ai-context-chips">
+              <button className="ai-context-chip" onClick={() => setIncludeContext(false)}>
+                <span className="ai-chip-icon">{'\uD83D\uDCC4'}</span>
+                <span className="ai-chip-label">{pageContext.title || '현재 페이지'}</span>
+                <svg className="ai-chip-x" width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                  <path d="M12.642 3.358a.625.625 0 0 0-.884 0L8 7.116 4.242 3.358a.625.625 0 1 0-.884.884L7.116 8l-3.758 3.758a.625.625 0 0 0 .884.884L8 8.884l3.758 3.758a.625.625 0 1 0 .884-.884L8.884 8l3.758-3.758a.625.625 0 0 0 0-.884"/>
+                </svg>
+              </button>
+            </div>
+          )}
+
+          <textarea
+            ref={inputRef}
+            className="ai-input"
+            placeholder="AI로 무엇이든 해보세요..."
+            value={input}
+            onChange={e => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            rows={1}
+            disabled={providers.length === 0}
+          />
+
+          <div className="ai-input-toolbar">
+            <div className="ai-toolbar-left">
+              {providers.length === 0 && (
+                <span className="ai-no-key">API 키 없음</span>
+              )}
+            </div>
+            <div className="ai-toolbar-right" ref={modelPickerRef}>
+              <button
+                className="ai-model-btn"
+                onClick={() => setShowModelPicker(!showModelPicker)}
+                disabled={providers.length === 0}
+              >
+                {currentModel?.name || '모델 선택'}
+              </button>
+              {showModelPicker && (
+                <div className="ai-model-picker">
+                  {providers.map(p => (
+                    <div key={p.provider} className="ai-model-group">
+                      <div className="ai-model-group-label">{p.name}</div>
+                      {p.models.map(m => (
+                        <button
+                          key={m.id}
+                          className={`ai-model-option${m.id === selectedModel ? ' selected' : ''}`}
+                          onClick={() => { setSelectedModel(m.id); setShowModelPicker(false); }}
+                        >
+                          {m.name}
+                          {m.id === selectedModel && (
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                              <polyline points="20 6 9 17 4 12" />
+                            </svg>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              )}
+              <button
+                className="ai-send-btn"
+                onClick={handleSend}
+                disabled={!input.trim() || loading || providers.length === 0}
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+                  <path d="M8.53 2.22a.75.75 0 0 0-1.06 0L3.15 6.54A.75.75 0 0 0 4.21 7.6l3.04-3.04v8.737c0 .388.336.703.75.703s.75-.315.75-.703V4.56l3.04 3.04a.75.75 0 0 0 1.06-1.061z"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   );
