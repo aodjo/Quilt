@@ -18,6 +18,55 @@ interface Props {
   pageContext?: { title: string; content: string } | null;
 }
 
+function CustomSelect({ value, options, onChange }: {
+  value: string;
+  options: { value: string; label: string }[];
+  onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handler = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [open]);
+
+  const selected = options.find(o => o.value === value);
+
+  return (
+    <div className="ai-select" ref={ref}>
+      <button className="ai-select-trigger" onClick={() => setOpen(!open)}>
+        <span className="ai-select-label">{selected?.label || '선택'}</span>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <polyline points="6 9 12 15 18 9" />
+        </svg>
+      </button>
+      {open && (
+        <div className="ai-select-dropdown">
+          {options.map(o => (
+            <div
+              key={o.value}
+              className={`ai-select-option${o.value === value ? ' selected' : ''}`}
+              onClick={() => { onChange(o.value); setOpen(false); }}
+            >
+              {o.label}
+              {o.value === value && (
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
@@ -170,6 +219,9 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
 
   const currentModels = providers.find(p => p.provider === selectedProvider)?.models || [];
 
+  const providerOptions = providers.map(p => ({ value: p.provider, label: p.name }));
+  const modelOptions = currentModels.map(m => ({ value: m.id, label: m.name }));
+
   return (
     <div className={`ai-chat ai-chat-${mode}`}>
       {/* Header */}
@@ -219,24 +271,16 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
           <span className="ai-no-key">API 키가 설정되지 않았습니다. 서버 CLI에서 set-key 명령을 사용하세요.</span>
         ) : (
           <>
-            <select
-              className="ai-model-select"
+            <CustomSelect
               value={selectedProvider}
-              onChange={e => handleProviderChange(e.target.value)}
-            >
-              {providers.map(p => (
-                <option key={p.provider} value={p.provider}>{p.name}</option>
-              ))}
-            </select>
-            <select
-              className="ai-model-select"
+              options={providerOptions}
+              onChange={handleProviderChange}
+            />
+            <CustomSelect
               value={selectedModel}
-              onChange={e => setSelectedModel(e.target.value)}
-            >
-              {currentModels.map(m => (
-                <option key={m.id} value={m.id}>{m.name}</option>
-              ))}
-            </select>
+              options={modelOptions}
+              onChange={setSelectedModel}
+            />
           </>
         )}
       </div>

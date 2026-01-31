@@ -375,7 +375,7 @@ export function Editor({ pageId, onRefresh }: Props) {
         {saving && <div className="save-indicator">저장 중...</div>}
       </div>
     </div>
-    {!showAiChat && <AiButton open={false} onClick={() => setShowAiChat(true)} />}
+    <AiButton open={showAiChat} onClick={() => setShowAiChat(v => !v)} />
     {showAiChat && (
       <AiChat
         mode={aiChatMode}
