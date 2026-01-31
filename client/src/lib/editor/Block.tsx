@@ -47,22 +47,18 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
       const atIdx = textBeforeCursor.lastIndexOf('@');
 
       if (atIdx !== -1) {
-        // Only trigger if @ is at start or preceded by whitespace
-        const charBefore = atIdx > 0 ? textBeforeCursor[atIdx - 1] : ' ';
         const query = textBeforeCursor.slice(atIdx + 1);
         const hasSpace = query.includes(' ');
 
-        if (!hasSpace && (charBefore === ' ' || charBefore === '\n' || atIdx === 0)) {
+        if (!hasSpace) {
           if (!mentionMenu || mentionMenu.blockId !== block.id) {
-            const rect = el.getBoundingClientRect();
-            // Position near cursor using a rough character width estimate
+            // Position near cursor
             const sel = window.getSelection();
-            let menuX = rect.left;
-            let menuY = rect.bottom + 4;
+            let menuX = el.getBoundingClientRect().left;
+            let menuY = el.getBoundingClientRect().bottom + 4;
             if (sel && sel.rangeCount > 0) {
-              const range = sel.getRangeAt(0);
-              const rangeRect = range.getBoundingClientRect();
-              if (rangeRect.width !== 0 || rangeRect.height !== 0) {
+              const rangeRect = sel.getRangeAt(0).getBoundingClientRect();
+              if (rangeRect.height > 0) {
                 menuX = rangeRect.left;
                 menuY = rangeRect.bottom + 4;
               }
