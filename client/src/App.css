@@ -2588,10 +2588,10 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 6px;
-  border-radius: 12px;
-  font-size: 13px;
-  line-height: 20px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: inherit;
+  line-height: inherit;
   vertical-align: baseline;
   cursor: default;
   user-select: all;
@@ -2617,7 +2617,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1;
   flex-shrink: 0;
 }
@@ -2625,17 +2625,17 @@
   color: currentColor;
 }
 .ai-pill-icon-svg svg {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
   display: block;
 }
 .ai-pill-icon-avatar {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   border-radius: 50%;
   background: rgba(255,255,255,0.3);
   color: inherit;
-  font-size: 8px;
+  font-size: 9px;
   font-weight: 700;
 }
 [data-theme="dark"] .ai-pill-icon-avatar {
