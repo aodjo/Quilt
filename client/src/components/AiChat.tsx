@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useAppContext } from '../App';
+import { searchUsers } from '../lib/api';
 import * as api from '../lib/api';
 
 interface Message {
@@ -12,6 +13,14 @@ interface ProviderInfo {
   provider: string;
   name: string;
   models: { id: string; name: string }[];
+}
+
+interface MentionItem {
+  type: 'page' | 'user';
+  id: string;
+  name: string;
+  icon: string;
+  secondary?: string;
 }
 
 interface Props {
@@ -45,10 +54,79 @@ function ThinkingBlock({ text, isStreaming }: { text: string; isStreaming: boole
   );
 }
 
+// ── Helpers for contentEditable input ──
+
+/** Extract plain text + mention IDs from contentEditable div */
+function parseInputDOM(el: HTMLElement): { text: string; mentionedPageIds: string[] } {
+  let text = '';
+  const pageIds: string[] = [];
+
+  for (const node of Array.from(el.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      text += node.textContent || '';
+    } else if (node instanceof HTMLElement) {
+      if (node.classList.contains('ai-mention-pill')) {
+        const mType = node.getAttribute('data-mention-type');
+        const mId = node.getAttribute('data-mention-id') || '';
+        const mName = node.getAttribute('data-mention-name') || '';
+        text += `@${mName}`;
+        if (mType === 'page' && mId) pageIds.push(mId);
+      } else if (node.tagName === 'BR') {
+        text += '\n';
+      } else {
+        text += node.textContent || '';
+      }
+    }
+  }
+  return { text, mentionedPageIds: pageIds };
+}
+
+/** Get cursor offset within the contentEditable (text-only offset) */
+function getCECursorOffset(el: HTMLElement): number {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return 0;
+  const range = sel.getRangeAt(0);
+  const preRange = document.createRange();
+  preRange.setStart(el, 0);
+  preRange.setEnd(range.startContainer, range.startOffset);
+  return preRange.toString().length;
+}
+
+/** Get text content before cursor, walking only text nodes (not pill internals) */
+function getTextBeforeCursor(el: HTMLElement): string {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return '';
+  const range = sel.getRangeAt(0);
+
+  // Only consider text typed in direct text nodes, skip pills
+  let text = '';
+  for (const node of Array.from(el.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (node === range.startContainer) {
+        text += (node.textContent || '').slice(0, range.startOffset);
+        break;
+      }
+      text += node.textContent || '';
+    } else if (node instanceof HTMLElement) {
+      if (node.contains(range.startContainer)) {
+        // Cursor is inside a pill or other element – return text so far
+        break;
+      }
+      if (node.classList.contains('ai-mention-pill')) {
+        text += `@${node.getAttribute('data-mention-name') || ''}`;
+      } else if (node.tagName === 'BR') {
+        text += '\n';
+      } else {
+        text += node.textContent || '';
+      }
+    }
+  }
+  return text;
+}
+
 export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
   const { pages } = useAppContext();
   const [messages, setMessages] = useState<Message[]>([]);
-  const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [selectedModel, setSelectedModel] = useState('');
@@ -58,11 +136,13 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
-  const [mentionAtPos, setMentionAtPos] = useState(-1);
+  const [users, setUsers] = useState<MentionItem[]>([]);
+  const inputRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
   const modelPickerRef = useRef<HTMLDivElement>(null);
   const mentionMenuRef = useRef<HTMLDivElement>(null);
+  const composingRef = useRef(false);
+  const userFetchTimer = useRef<ReturnType<typeof setTimeout>>();
 
   // Flatten all models with provider info
   const allModels = providers.flatMap(p =>
@@ -106,28 +186,45 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     return () => document.removeEventListener('mousedown', handler);
   }, [showModelPicker]);
 
-  // Auto-resize textarea
-  useEffect(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = Math.min(el.scrollHeight, 240) + 'px';
-  }, [input]);
-
-  // Filtered page list for mention dropdown
+  // ── Mention logic ──
   const pageList = useMemo(() => Object.values(pages), [pages]);
-  const mentionResults = useMemo(() => {
+
+  const pageResults: MentionItem[] = useMemo(() => {
     if (mentionQuery === null) return [];
     const q = mentionQuery.toLowerCase();
     return pageList
       .filter(p => !q || p.title.toLowerCase().includes(q))
-      .slice(0, 8);
+      .slice(0, 5)
+      .map(p => ({ type: 'page' as const, id: p.id, name: p.title || '제목 없음', icon: p.icon || '📄' }));
   }, [mentionQuery, pageList]);
 
-  // Reset mention index when results change
+  // Fetch users with debounce
+  useEffect(() => {
+    if (mentionQuery === null) { setUsers([]); return; }
+    clearTimeout(userFetchTimer.current);
+    userFetchTimer.current = setTimeout(async () => {
+      try {
+        const { users: found } = await searchUsers(mentionQuery);
+        setUsers(found.map(u => ({
+          type: 'user' as const,
+          id: u.id,
+          name: u.name || u.username,
+          icon: '👤',
+          secondary: u.username,
+        })));
+      } catch {
+        setUsers([]);
+      }
+    }, 150);
+    return () => clearTimeout(userFetchTimer.current);
+  }, [mentionQuery]);
+
+  const allMentionItems = useMemo(() => [...pageResults, ...users], [pageResults, users]);
+
+  // Reset mention index
   useEffect(() => {
     setMentionIndex(0);
-  }, [mentionResults.length, mentionQuery]);
+  }, [allMentionItems.length, mentionQuery]);
 
   // Close mention menu on outside click
   useEffect(() => {
@@ -149,77 +246,132 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     return '';
   }, [providers]);
 
-  // Handle input change with @ detection
-  const handleInputChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const val = e.target.value;
-    setInput(val);
-
-    const cursorPos = e.target.selectionStart;
-    const textBefore = val.slice(0, cursorPos);
+  // ── @ detection on input ──
+  const detectMention = useCallback(() => {
+    if (!inputRef.current || composingRef.current) return;
+    const textBefore = getTextBeforeCursor(inputRef.current);
     const atIdx = textBefore.lastIndexOf('@');
-
     if (atIdx !== -1) {
       const charBefore = atIdx > 0 ? textBefore[atIdx - 1] : '';
-      const isStartOrSpace = atIdx === 0 || charBefore === ' ' || charBefore === '\n';
+      const isValid = atIdx === 0 || charBefore === ' ' || charBefore === '\n';
       const query = textBefore.slice(atIdx + 1);
-      const hasSpace = query.includes(' ') || query.includes('\n');
-
-      if (isStartOrSpace && !hasSpace) {
+      if (isValid && !query.includes(' ') && !query.includes('\n')) {
         setMentionQuery(query);
-        setMentionAtPos(atIdx);
         return;
       }
     }
     setMentionQuery(null);
   }, []);
 
-  // Select a page from mention menu: replace @query with @pageTitle in text
-  const selectMentionPage = useCallback((page: { id: string; title: string; icon: string }) => {
-    const cursorPos = inputRef.current?.selectionStart || input.length;
-    const before = input.slice(0, mentionAtPos);
-    const after = input.slice(cursorPos);
-    const pageName = page.title || '제목 없음';
-    const replacement = `@${pageName} `;
-    const newInput = before + replacement + after;
-    setInput(newInput);
-    setMentionQuery(null);
+  // ── Insert mention pill into contentEditable ──
+  const insertMentionPill = useCallback((item: MentionItem) => {
+    const el = inputRef.current;
+    if (!el) return;
 
-    const newCursor = before.length + replacement.length;
-    requestAnimationFrame(() => {
-      if (inputRef.current) {
-        inputRef.current.focus();
-        inputRef.current.selectionStart = newCursor;
-        inputRef.current.selectionEnd = newCursor;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+
+    // Find the text node containing the @query and replace it
+    const range = sel.getRangeAt(0);
+    const textBefore = getTextBeforeCursor(el);
+    const atIdx = textBefore.lastIndexOf('@');
+    if (atIdx === -1) return;
+
+    const query = textBefore.slice(atIdx + 1);
+
+    // Walk text nodes to find the @query
+    let offset = 0;
+    let targetNode: Text | null = null;
+    let nodeStart = 0;
+    for (const node of Array.from(el.childNodes)) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const len = node.textContent?.length || 0;
+        if (offset + len > atIdx) {
+          targetNode = node as Text;
+          nodeStart = atIdx - offset;
+          break;
+        }
+        offset += len;
+      } else if (node instanceof HTMLElement) {
+        if (node.classList.contains('ai-mention-pill')) {
+          offset += 1 + (node.getAttribute('data-mention-name') || '').length; // @name
+        } else if (node.tagName === 'BR') {
+          offset += 1;
+        } else {
+          offset += node.textContent?.length || 0;
+        }
       }
-    });
-  }, [input, mentionAtPos]);
+    }
 
+    if (!targetNode) return;
+
+    // Split text node and insert pill
+    const deleteLen = 1 + query.length; // "@" + query
+    const beforeText = targetNode.textContent?.slice(0, nodeStart) || '';
+    const afterText = targetNode.textContent?.slice(nodeStart + deleteLen) || '';
+
+    // Create pill element
+    const pill = document.createElement('span');
+    pill.className = `ai-mention-pill ai-mention-pill-${item.type}`;
+    pill.contentEditable = 'false';
+    pill.setAttribute('data-mention-type', item.type);
+    pill.setAttribute('data-mention-id', item.id);
+    pill.setAttribute('data-mention-name', item.name);
+
+    const iconSpan = document.createElement('span');
+    iconSpan.className = 'ai-pill-icon';
+    iconSpan.textContent = item.icon;
+    pill.appendChild(iconSpan);
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'ai-pill-name';
+    nameSpan.textContent = item.name;
+    pill.appendChild(nameSpan);
+
+    // Replace: beforeText + pill + space + afterText
+    const parent = targetNode.parentNode!;
+    const frag = document.createDocumentFragment();
+    if (beforeText) frag.appendChild(document.createTextNode(beforeText));
+    frag.appendChild(pill);
+    const trailingText = document.createTextNode('\u00A0' + afterText); // nbsp + rest
+    frag.appendChild(trailingText);
+    parent.replaceChild(frag, targetNode);
+
+    // Place cursor after the space
+    const newRange = document.createRange();
+    newRange.setStart(trailingText, 1); // after the nbsp
+    newRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(newRange);
+
+    setMentionQuery(null);
+    el.focus();
+  }, []);
+
+  // ── Send message ──
   const handleSend = useCallback(async () => {
-    const text = input.trim();
-    if (!text || loading || !selectedModel) return;
+    const el = inputRef.current;
+    if (!el || loading || !selectedModel) return;
+
+    const { text, mentionedPageIds } = parseInputDOM(el);
+    const trimmed = text.trim();
+    if (!trimmed) return;
 
     const provider = getProviderForModel(selectedModel);
     if (!provider) return;
 
-    const userMsg: Message = { role: 'user', content: text };
+    const userMsg: Message = { role: 'user', content: trimmed };
     setMessages(prev => [...prev, userMsg]);
-    setInput('');
+    el.innerHTML = '';
     setLoading(true);
     setToolStatus(null);
+    setMentionQuery(null);
 
-    // Find mentioned pages by scanning text for @pageTitle
-    const mentionedIds: string[] = [];
-    for (const p of pageList) {
-      if (p.title && text.includes(`@${p.title}`)) {
-        mentionedIds.push(p.id);
-      }
-    }
-
-    // Fetch mentioned pages' content for context
+    // Fetch mentioned pages' content
     let extraContexts: { title: string; content: string }[] = [];
-    if (mentionedIds.length > 0) {
+    if (mentionedPageIds.length > 0) {
       const fetched = await Promise.all(
-        mentionedIds.map(async id => {
+        mentionedPageIds.map(async id => {
           try {
             const data = await api.fetchPage(id);
             return { title: data.title || '', content: data.content || '' };
@@ -231,7 +383,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
       extraContexts = fetched.filter(c => c.content);
     }
 
-    // Build combined page context
+    // Build combined context
     let combinedContext: { title: string; content: string } | null = null;
     const contextParts: string[] = [];
     if (includeContext && pageContext) {
@@ -335,14 +487,17 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
 
     setLoading(false);
     setToolStatus(null);
-  }, [input, loading, selectedModel, messages, pageContext, includeContext, getProviderForModel, pageList]);
+  }, [loading, selectedModel, messages, pageContext, includeContext, getProviderForModel, pageList]);
 
+  // ── Keyboard handling ──
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    // Mention menu keyboard navigation
-    if (mentionQuery !== null && mentionResults.length > 0) {
+    if (composingRef.current) return;
+
+    // Mention menu navigation
+    if (mentionQuery !== null && allMentionItems.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setMentionIndex(prev => Math.min(prev + 1, mentionResults.length - 1));
+        setMentionIndex(prev => Math.min(prev + 1, allMentionItems.length - 1));
         return;
       }
       if (e.key === 'ArrowUp') {
@@ -352,7 +507,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
       }
       if (e.key === 'Enter') {
         e.preventDefault();
-        selectMentionPage(mentionResults[mentionIndex]);
+        insertMentionPill(allMentionItems[mentionIndex]);
         return;
       }
       if (e.key === 'Escape') {
@@ -366,7 +521,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
       e.preventDefault();
       handleSend();
     }
-  }, [handleSend, mentionQuery, mentionResults, mentionIndex, selectMentionPage]);
+  }, [handleSend, mentionQuery, allMentionItems, mentionIndex, insertMentionPill]);
 
   const handleNewChat = () => {
     setMessages([]);
@@ -379,10 +534,27 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
     setTimeout(() => setCopiedIdx(null), 1500);
   };
 
+  const handlePaste = useCallback((e: React.ClipboardEvent) => {
+    e.preventDefault();
+    const text = e.clipboardData.getData('text/plain');
+    document.execCommand('insertText', false, text);
+  }, []);
+
+  // Check if input is empty for placeholder & send button
+  const [isEmpty, setIsEmpty] = useState(true);
+  const checkEmpty = useCallback(() => {
+    if (!inputRef.current) return;
+    const text = inputRef.current.textContent || '';
+    setIsEmpty(!text.trim());
+  }, []);
+
   // Conversation title from first user message
   const chatTitle = messages.length > 0
     ? (messages[0].content.slice(0, 24) + (messages[0].content.length > 24 ? '...' : ''))
     : '새 대화';
+
+  const hasPages = pageResults.length > 0;
+  const hasUsers = users.length > 0;
 
   return (
     <div className={`ai-chat ai-chat-${mode}`}>
@@ -502,34 +674,62 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
           )}
 
           {/* Mention dropdown */}
-          {mentionQuery !== null && mentionResults.length > 0 && (
+          {mentionQuery !== null && allMentionItems.length > 0 && (
             <div className="ai-mention-menu" ref={mentionMenuRef}>
-              {mentionResults.map((p, i) => (
-                <div
-                  key={p.id}
-                  className={`ai-mention-item${i === mentionIndex ? ' selected' : ''}`}
-                  onMouseEnter={() => setMentionIndex(i)}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    selectMentionPage(p);
-                  }}
-                >
-                  <span className="ai-mention-item-icon">{p.icon || '\uD83D\uDCC4'}</span>
-                  <span className="ai-mention-item-name">{p.title || '제목 없음'}</span>
-                </div>
-              ))}
+              {hasPages && (
+                <>
+                  <div className="ai-mention-section">페이지</div>
+                  {pageResults.map((item, i) => (
+                    <div
+                      key={`p-${item.id}`}
+                      className={`ai-mention-item${i === mentionIndex ? ' selected' : ''}`}
+                      onMouseEnter={() => setMentionIndex(i)}
+                      onMouseDown={(e) => { e.preventDefault(); insertMentionPill(item); }}
+                    >
+                      <span className="ai-mention-item-icon">{item.icon}</span>
+                      <span className="ai-mention-item-name">{item.name}</span>
+                    </div>
+                  ))}
+                </>
+              )}
+              {hasUsers && (
+                <>
+                  <div className="ai-mention-section">유저</div>
+                  {users.map((item, j) => {
+                    const idx = pageResults.length + j;
+                    return (
+                      <div
+                        key={`u-${item.id}`}
+                        className={`ai-mention-item${idx === mentionIndex ? ' selected' : ''}`}
+                        onMouseEnter={() => setMentionIndex(idx)}
+                        onMouseDown={(e) => { e.preventDefault(); insertMentionPill(item); }}
+                      >
+                        <span className="ai-mention-item-icon">{item.icon}</span>
+                        <span className="ai-mention-item-name">{item.name}</span>
+                        {item.secondary && item.secondary !== item.name && (
+                          <span className="ai-mention-item-secondary">@{item.secondary}</span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </>
+              )}
             </div>
           )}
 
-          <textarea
+          {/* ContentEditable input */}
+          <div
             ref={inputRef}
-            className="ai-input"
-            placeholder="AI로 무엇이든 해보세요... (@로 페이지 멘션)"
-            value={input}
-            onChange={handleInputChange}
+            className={`ai-input ai-input-ce${isEmpty ? ' is-empty' : ''}`}
+            contentEditable
+            suppressContentEditableWarning
+            data-placeholder="AI로 무엇이든 해보세요... (@로 멘션)"
+            onInput={() => { detectMention(); checkEmpty(); }}
+            onCompositionStart={() => { composingRef.current = true; }}
+            onCompositionEnd={() => { composingRef.current = false; detectMention(); }}
             onKeyDown={handleKeyDown}
-            rows={1}
-            disabled={providers.length === 0}
+            onPaste={handlePaste}
+            spellCheck={false}
           />
 
           <div className="ai-input-toolbar">
@@ -572,7 +772,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext }: Props) {
               <button
                 className="ai-send-btn"
                 onClick={handleSend}
-                disabled={!input.trim() || loading || providers.length === 0}
+                disabled={isEmpty || loading || providers.length === 0}
               >
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
                   <path d="M8.53 2.22a.75.75 0 0 0-1.06 0L3.15 6.54A.75.75 0 0 0 4.21 7.6l3.04-3.04v8.737c0 .388.336.703.75.703s.75-.315.75-.703V4.56l3.04 3.04a.75.75 0 0 0 1.06-1.061z"/>

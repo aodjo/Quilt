@@ -2525,6 +2525,14 @@
   overflow-y: auto;
   padding: 4px 0;
 }
+.ai-mention-section {
+  padding: 6px 12px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
 .ai-mention-item {
   display: flex;
   align-items: center;
@@ -2553,11 +2561,53 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ai-mention-item-secondary {
+  color: var(--text-muted);
+  font-size: 12px;
+  margin-left: auto;
+}
 
-/* Input textarea */
+/* ── Mention pill (Discord-style) ── */
+.ai-mention-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 20px;
+  vertical-align: baseline;
+  cursor: default;
+  user-select: all;
+  white-space: nowrap;
+}
+.ai-mention-pill-page {
+  background: rgba(35, 131, 226, 0.14);
+  color: #2383e2;
+}
+.ai-mention-pill-user {
+  background: rgba(142, 99, 219, 0.14);
+  color: #8e63db;
+}
+[data-theme="dark"] .ai-mention-pill-page {
+  background: rgba(35, 131, 226, 0.22);
+  color: #6fb3f2;
+}
+[data-theme="dark"] .ai-mention-pill-user {
+  background: rgba(142, 99, 219, 0.22);
+  color: #b89cee;
+}
+.ai-pill-icon {
+  font-size: 12px;
+  line-height: 1;
+}
+.ai-pill-name {
+  font-weight: 500;
+}
+
+/* Input (contentEditable div) */
 .ai-input {
   width: 100%;
-  resize: none;
   border: none;
   padding: 12px 14px 0;
   font-size: 14px;
@@ -2570,9 +2620,14 @@
   font-family: inherit;
   box-sizing: border-box;
   overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
-.ai-input::placeholder {
+.ai-input-ce.is-empty::before {
+  content: attr(data-placeholder);
   color: var(--text-muted);
+  pointer-events: none;
+  position: absolute;
 }
 
 /* Input toolbar */
