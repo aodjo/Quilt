@@ -1041,7 +1041,7 @@
 /* Cover hover overlay */
 .page-cover-overlay {
   position: absolute;
-  bottom: 12px;
+  top: 12px;
   right: 12px;
   display: flex;
   gap: 6px;
@@ -1055,8 +1055,8 @@
   opacity: 1;
 }
 .page-cover-btn {
-  background: rgba(0, 0, 0, 0.45);
-  color: rgba(255, 255, 255, 0.9);
+  background: var(--bg-primary);
+  color: var(--text-primary);
   border: none;
   padding: 6px 14px;
   border-radius: 6px;
@@ -1064,13 +1064,13 @@
   font-weight: 500;
   font-family: inherit;
   cursor: pointer;
-  backdrop-filter: blur(8px);
-  transition: background 0.1s;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
+  transition: background 0.1s, box-shadow 0.1s;
   white-space: nowrap;
 }
 .page-cover-btn:hover {
-  background: rgba(0, 0, 0, 0.65);
-  color: #fff;
+  background: var(--bg-hover);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
 }
 
 /* Page with cover: reduce top padding */
