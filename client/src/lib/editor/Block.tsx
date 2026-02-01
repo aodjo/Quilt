@@ -23,30 +23,10 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
   const handleContentChange = useCallback((content: InlineContent[]) => {
     dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content });
 
-    // Slash menu detection
+    // Slash menu filter update (menu opening is handled in handleKeyDown)
     const text = contentToText(content);
-    if (text.startsWith('/')) {
-      const filter = text.slice(1);
-      if (!slashMenu || slashMenu.blockId !== block.id) {
-        const el = document.querySelector(`[data-block-id="${block.id}"] [contenteditable]`) as HTMLElement;
-        if (el) {
-          const rect = el.getBoundingClientRect();
-          openSlashMenu(block.id, rect.left, rect.bottom + 4, 'blocks');
-        }
-      }
-      updateSlashFilter(filter);
-    } else if (text.startsWith(' ')) {
-      const filter = text.slice(1);
-      if (!slashMenu || slashMenu.blockId !== block.id) {
-        const el = document.querySelector(`[data-block-id="${block.id}"] [contenteditable]`) as HTMLElement;
-        if (el) {
-          const rect = el.getBoundingClientRect();
-          openSlashMenu(block.id, rect.left, rect.bottom + 4, 'ai');
-        }
-      }
-      updateSlashFilter(filter);
-    } else if (slashMenu && slashMenu.blockId === block.id) {
-      closeSlashMenu();
+    if (slashMenu && slashMenu.blockId === block.id) {
+      updateSlashFilter(text);
     }
 
     // Mention menu detection: find @ before cursor
@@ -83,7 +63,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         closeMentionMenu();
       }
     }
-  }, [dispatch, block.id, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu]);
+  }, [dispatch, block.id, slashMenu, updateSlashFilter, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
     const el = e.currentTarget as HTMLElement;
@@ -117,6 +97,20 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
       }
     }
 
+    // Slash/AI menu: eat trigger character on empty blocks
+    if ((e.key === '/' || e.key === ' ') && !slashMenu) {
+      const text = contentToText(block.content);
+      if (!text) {
+        e.preventDefault();
+        const target = document.querySelector(`[data-block-id="${block.id}"] [contenteditable]`) as HTMLElement;
+        if (target) {
+          const rect = target.getBoundingClientRect();
+          openSlashMenu(block.id, rect.left, rect.bottom + 4, e.key === '/' ? 'blocks' : 'ai');
+        }
+        return;
+      }
+    }
+
     // Enter in code block: insert newline (Shift+Enter for new block)
     if (block.type === 'codeBlock' && e.key === 'Enter' && !e.shiftKey) {
       // Allow default newline in code blocks
@@ -124,6 +118,12 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
     }
 
     if (e.key === 'Enter' && !e.shiftKey) {
+      // Close slash menu if open (no matching items)
+      if (slashMenu && slashMenu.blockId === block.id) {
+        e.preventDefault();
+        closeSlashMenu();
+        return;
+      }
       e.preventDefault();
       const offset = getCursorOffset(el);
       const fullText = contentToText(block.content);
@@ -152,6 +152,13 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
       const newBlock = createBlock(newType, { content: afterContent, props: newProps });
       dispatch({ type: 'INSERT_BLOCK_AFTER', afterId: block.id, block: newBlock });
       focusBlock(newBlock.id, 'start');
+    }
+
+    // Close slash menu on Backspace at block start
+    if (e.key === 'Backspace' && slashMenu && slashMenu.blockId === block.id && isCursorAtStart(el)) {
+      e.preventDefault();
+      closeSlashMenu();
+      return;
     }
 
     if (e.key === 'Backspace' && isCursorAtStart(el)) {
@@ -197,7 +204,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         focusBlock(state.blocks[index + 1].id, 'start');
       }
     }
-  }, [block, index, state.blocks, dispatch]);
+  }, [block, index, state.blocks, dispatch, slashMenu, openSlashMenu, closeSlashMenu]);
 
   const handlePasteMultiline = useCallback((beforeCursor: string, lines: string[], afterCursor: string) => {
     // First line merges with text before cursor

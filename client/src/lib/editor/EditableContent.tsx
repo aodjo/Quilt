@@ -1,5 +1,5 @@
 import { useRef, useEffect, useCallback } from 'react';
-import type { InlineContent } from './types';
+import type { InlineContent, TextStyle } from './types';
 import { contentToText } from './InlineContent';
 
 interface Props {
@@ -226,7 +226,7 @@ function parseContentFromDOM(el: HTMLElement): InlineContent[] {
 
       const text = node.textContent || '';
       if (!text) continue;
-      const styles: InlineContent['styles'] = {};
+      const styles: TextStyle = {};
       const tag = node.tagName.toLowerCase();
 
       if (tag === 'code') styles.code = true;

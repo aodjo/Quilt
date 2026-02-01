@@ -18,7 +18,7 @@ export function MentionMenu() {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [users, setUsers] = useState<MentionItem[]>([]);
   const menuRef = useRef<HTMLDivElement>(null);
-  const fetchTimer = useRef<ReturnType<typeof setTimeout>>();
+  const fetchTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const filter = mentionMenu?.filter || '';
 

@@ -44,5 +44,5 @@ export function findBlockIndex(blocks: Block[], id: string): number {
 }
 
 export function isContentEmpty(content: InlineContent[]): boolean {
-  return content.length === 0 || content.every(c => c.text === '');
+  return content.length === 0 || content.every(c => c.type === 'mention' || c.text === '');
 }

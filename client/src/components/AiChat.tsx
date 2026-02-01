@@ -213,7 +213,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
   const pageContextRef = useRef(pageContext);
   const includeContextRef = useRef(includeContext);
   const onPageModifiedRef = useRef(onPageModified);
-  const userFetchTimer = useRef<ReturnType<typeof setTimeout>>();
+  const userFetchTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   // Keep refs in sync
   messagesRef.current = messages;

@@ -34,7 +34,6 @@ interface SlashItem {
   props?: Partial<BlockProps>;
   icon: React.ReactNode;
   aiAction?: string;
-  separator?: boolean;
 }
 
 const AI_ITEMS: SlashItem[] = [
@@ -61,7 +60,7 @@ export function SlashMenu() {
   const [aiAction, setAiAction] = useState<{ action: string; blockId: string } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const items = slashMenu?.mode === 'ai' ? AI_ITEMS : BLOCK_TYPES;
+  const items: SlashItem[] = slashMenu?.mode === 'ai' ? AI_ITEMS : BLOCK_TYPES;
   const filteredItems = slashMenu
     ? items.filter(item => matchesFilter(item.label, slashMenu.filter))
     : [];
@@ -158,7 +157,6 @@ export function SlashMenu() {
     >
       {filteredItems.map((item, i) => (
         <div key={item.label}>
-          {item.separator && i > 0 && <div className="quilt-slash-separator" />}
           <div
             className={`quilt-slash-item ${i === selectedIndex ? 'selected' : ''}`}
             onMouseEnter={() => setSelectedIndex(i)}
