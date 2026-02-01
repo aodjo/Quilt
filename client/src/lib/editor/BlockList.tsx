@@ -4,9 +4,35 @@ import { BlockComponent } from './Block';
 import { createBlock } from './utils';
 import { focusBlock } from './selection';
 
+function getCaretFromPoint(x: number, y: number): { node: Node; offset: number } | null {
+  // Standard (Chrome, Safari, Edge)
+  if (document.caretRangeFromPoint) {
+    const range = document.caretRangeFromPoint(x, y);
+    if (range) return { node: range.startContainer, offset: range.startOffset };
+  }
+  // Firefox
+  if ((document as any).caretPositionFromPoint) {
+    const pos = (document as any).caretPositionFromPoint(x, y);
+    if (pos) return { node: pos.offsetNode, offset: pos.offset };
+  }
+  return null;
+}
+
+function findBlockId(node: Node): string {
+  const el = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
+  return el?.closest('[data-block-id]')?.getAttribute('data-block-id') || '';
+}
+
 export function BlockList() {
   const { state, dispatch, selectedBlockIds, clearSelection } = useEditorContext();
   const listRef = useRef<HTMLDivElement>(null);
+
+  const dragState = useRef<{
+    startNode: Node;
+    startOffset: number;
+    startBlockId: string;
+    crossBlock: boolean;
+  } | null>(null);
 
   // Calculate numbered list indices
   let numberedCount = 0;
@@ -26,12 +52,67 @@ export function BlockList() {
   const handleMouseDown = useCallback((e: React.MouseEvent) => {
     if ((e.target as HTMLElement).closest('.quilt-drag-handle')) return;
     if ((e.target as HTMLElement).closest('.quilt-format-toolbar')) return;
+    if ((e.target as HTMLElement).closest('.quilt-context-menu')) return;
+    if ((e.target as HTMLElement).closest('.quilt-slash-menu')) return;
+    if ((e.target as HTMLElement).closest('.quilt-mention-menu')) return;
 
-    // Clear block selection on click — native text selection takes over
+    // Clear block selection on click
     if (selectedBlockIds.size > 0) {
       clearSelection();
     }
+
+    // Record start caret for cross-block text selection
+    const caret = getCaretFromPoint(e.clientX, e.clientY);
+    if (caret) {
+      dragState.current = {
+        startNode: caret.node,
+        startOffset: caret.offset,
+        startBlockId: findBlockId(caret.node),
+        crossBlock: false,
+      };
+    }
   }, [selectedBlockIds.size, clearSelection]);
+
+  // Cross-block text selection via mousemove
+  useEffect(() => {
+    const handleMouseMove = (e: MouseEvent) => {
+      const drag = dragState.current;
+      if (!drag) return;
+
+      const caret = getCaretFromPoint(e.clientX, e.clientY);
+      if (!caret) return;
+
+      const currentBlockId = findBlockId(caret.node);
+
+      // Mark as cross-block once we leave the starting block
+      if (currentBlockId && currentBlockId !== drag.startBlockId) {
+        drag.crossBlock = true;
+      }
+
+      // Within same block and never crossed — let native contentEditable handle it
+      if (!drag.crossBlock) return;
+
+      // Cross-block: programmatically set selection
+      const sel = window.getSelection();
+      if (!sel) return;
+      try {
+        sel.setBaseAndExtent(drag.startNode, drag.startOffset, caret.node, caret.offset);
+      } catch {
+        // Invalid node/offset — ignore
+      }
+    };
+
+    const handleMouseUp = () => {
+      dragState.current = null;
+    };
+
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, []);
 
   // Handle keyboard for block selection
   useEffect(() => {
