@@ -17,10 +17,20 @@ export function SettingsModal({ open, onClose }: Props) {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const messageTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const fileRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const dragCounter = useRef(0);
 
+  const showMessage = (msg: { type: 'success' | 'error'; text: string }) => {
+    clearTimeout(messageTimer.current);
+    setMessage(msg);
+    if (msg.type === 'success') {
+      messageTimer.current = setTimeout(() => setMessage(null), 3000);
+    }
+  };
+
+  // Reset form when modal opens
   useEffect(() => {
     if (open && user) {
       setName(user.name || '');
@@ -30,7 +40,8 @@ export function SettingsModal({ open, onClose }: Props) {
       setConfirmPassword('');
       setMessage(null);
     }
-  }, [open, user]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   const handleAvatarClick = () => {
     fileRef.current?.click();
@@ -41,7 +52,7 @@ export function SettingsModal({ open, onClose }: Props) {
       const { url } = await api.uploadFile(file);
       setProfileImage(url);
     } catch (err: any) {
-      setMessage({ type: 'error', text: err.message || '이미지 업로드 실패' });
+      showMessage({ type: 'error', text: err.message || '이미지 업로드 실패' });
     }
   };
 
@@ -66,9 +77,9 @@ export function SettingsModal({ open, onClose }: Props) {
     try {
       await api.updateProfile({ name, profileImage });
       refreshUser();
-      setMessage({ type: 'success', text: '프로필이 저장되었습니다.' });
+      showMessage({ type: 'success', text: '프로필이 저장되었습니다.' });
     } catch (err: any) {
-      setMessage({ type: 'error', text: err.message || '프로필 저장 실패' });
+      showMessage({ type: 'error', text: err.message || '프로필 저장 실패' });
     } finally {
       setSaving(false);
     }
@@ -76,15 +87,15 @@ export function SettingsModal({ open, onClose }: Props) {
 
   const handleChangePassword = async () => {
     if (!currentPassword || !newPassword) {
-      setMessage({ type: 'error', text: '비밀번호를 입력하세요.' });
+      showMessage({ type: 'error', text: '비밀번호를 입력하세요.' });
       return;
     }
     if (newPassword !== confirmPassword) {
-      setMessage({ type: 'error', text: '새 비밀번호가 일치하지 않습니다.' });
+      showMessage({ type: 'error', text: '새 비밀번호가 일치하지 않습니다.' });
       return;
     }
     if (newPassword.length < 4) {
-      setMessage({ type: 'error', text: '새 비밀번호는 4자 이상이어야 합니다.' });
+      showMessage({ type: 'error', text: '새 비밀번호는 4자 이상이어야 합니다.' });
       return;
     }
     setSaving(true);
@@ -94,9 +105,9 @@ export function SettingsModal({ open, onClose }: Props) {
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      setMessage({ type: 'success', text: '비밀번호가 변경되었습니다.' });
+      showMessage({ type: 'success', text: '비밀번호가 변경되었습니다.' });
     } catch (err: any) {
-      setMessage({ type: 'error', text: err.message || '비밀번호 변경 실패' });
+      showMessage({ type: 'error', text: err.message || '비밀번호 변경 실패' });
     } finally {
       setSaving(false);
     }
