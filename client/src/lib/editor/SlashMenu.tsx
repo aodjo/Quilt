@@ -82,10 +82,13 @@ export function SlashMenu() {
     return () => document.removeEventListener('mousedown', handler);
   }, [slashMenu, closeSlashMenu]);
 
-  // Close on scroll
+  // Close on scroll (but not when scrolling inside the menu itself)
   useEffect(() => {
     if (!slashMenu) return;
-    const handler = () => closeSlashMenu();
+    const handler = (e: Event) => {
+      if (menuRef.current && menuRef.current.contains(e.target as Node)) return;
+      closeSlashMenu();
+    };
     window.addEventListener('scroll', handler, true);
     return () => window.removeEventListener('scroll', handler, true);
   }, [slashMenu, closeSlashMenu]);
