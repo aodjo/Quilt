@@ -315,7 +315,8 @@ export function FormatToolbar() {
       <button
         className={`quilt-format-btn${dropdown === 'ai' ? ' active' : ''}`}
         data-tooltip="AI"
-        onMouseDown={e => { e.preventDefault(); setDropdown(dropdown === 'ai' ? null : 'ai'); }}
+        onMouseDown={e => e.preventDefault()}
+        onMouseEnter={() => setDropdown('ai')}
       >
         <Sparkles {...ICON} />
       </button>
