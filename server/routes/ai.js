@@ -23,12 +23,14 @@ router.post('/chat', async (req, res) => {
     return res.status(400).json({ error: `${provider} API 키가 설정되지 않았습니다.` });
   }
 
-  // Build system prompt — 툴별 프롬프트 파일 로딩 (inline-continue, inline-improve 등)
+  // Build system prompt — 툴별 프롬프트 파일 로딩 (prompts/inline/continue.md 등)
   let basePrompt;
   if (promptType === 'chat') {
     basePrompt = ai.getPrompt('chat');
+  } else if (promptType?.startsWith('inline-')) {
+    basePrompt = ai.getPrompt('inline/' + promptType.slice(7));
   } else {
-    basePrompt = ai.getPrompt(promptType) || ai.getPrompt('inline');
+    basePrompt = ai.getPrompt('chat');
   }
   let systemPrompt = basePrompt;
   if (pageContext) {
