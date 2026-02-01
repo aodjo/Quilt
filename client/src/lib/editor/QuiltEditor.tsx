@@ -1,11 +1,45 @@
-import { EditorProvider } from './EditorContext';
+import { useCallback } from 'react';
+import { EditorProvider, useEditorContext } from './EditorContext';
 import { BlockList } from './BlockList';
 import { ContextMenu } from './ContextMenu';
 import { SlashMenu } from './SlashMenu';
 import { MentionMenu } from './MentionMenu';
-import { AiToolbar } from './AiToolbar';
+import { FormatToolbar } from './FormatToolbar';
 import type { QuiltEditorProps } from './types';
 import './editor.css';
+
+function EditorInner({ theme }: { theme: string }) {
+  const { openFormatToolbar, closeFormatToolbar, formatToolbar } = useEditorContext();
+
+  const handleMouseUp = useCallback(() => {
+    // Small delay to let selection settle
+    requestAnimationFrame(() => {
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim()) {
+        const range = sel.getRangeAt(0);
+        const rect = range.getBoundingClientRect();
+        openFormatToolbar(
+          rect.left + rect.width / 2,
+          rect.top - 8,
+        );
+      } else if (!formatToolbar) {
+        // Don't close if toolbar is already open (prevents closing from toolbar interactions)
+      } else {
+        closeFormatToolbar();
+      }
+    });
+  }, [openFormatToolbar, closeFormatToolbar, formatToolbar]);
+
+  return (
+    <div className="quilt-editor" data-theme={theme} onMouseUp={handleMouseUp}>
+      <BlockList />
+      <ContextMenu />
+      <SlashMenu />
+      <MentionMenu />
+      <FormatToolbar />
+    </div>
+  );
+}
 
 export function QuiltEditor({
   initialBlocks,
@@ -21,13 +55,7 @@ export function QuiltEditor({
       customBlockRenderers={customBlockRenderers}
       mentionPages={mentionPages}
     >
-      <div className="quilt-editor" data-theme={theme}>
-        <BlockList />
-        <ContextMenu />
-        <SlashMenu />
-        <MentionMenu />
-        <AiToolbar />
-      </div>
+      <EditorInner theme={theme} />
     </EditorProvider>
   );
 }

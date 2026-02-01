@@ -2,57 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useEditorContext } from './EditorContext';
 import type { BlockType, BlockProps } from './types';
 import { Type, Heading1, Heading2, Heading3, List, ListOrdered, ListChecks, Code, TextQuote } from 'lucide-react';
-
-// ── Color constants ──
-const TEXT_COLORS = [
-  { value: 'default', label: '기본 텍스트' },
-  { value: 'gray', label: '회색 텍스트' },
-  { value: 'brown', label: '갈색 텍스트' },
-  { value: 'orange', label: '주황색 텍스트' },
-  { value: 'yellow', label: '노란색 텍스트' },
-  { value: 'green', label: '초록색 텍스트' },
-  { value: 'blue', label: '파란색 텍스트' },
-  { value: 'purple', label: '보라색 텍스트' },
-  { value: 'pink', label: '분홍색 텍스트' },
-  { value: 'red', label: '빨간색 텍스트' },
-];
-
-const BG_COLORS = [
-  { value: 'default', label: '기본 배경' },
-  { value: 'gray', label: '회색 배경' },
-  { value: 'brown', label: '갈색 배경' },
-  { value: 'orange', label: '주황색 배경' },
-  { value: 'yellow', label: '노란색 배경' },
-  { value: 'green', label: '초록색 배경' },
-  { value: 'blue', label: '파란색 배경' },
-  { value: 'purple', label: '보라색 배경' },
-  { value: 'pink', label: '분홍색 배경' },
-];
-
-export const COLOR_MAP: Record<string, string> = {
-  default: 'currentColor',
-  gray: '#9b9a97',
-  brown: '#64473a',
-  orange: '#d9730d',
-  yellow: '#dfab01',
-  green: '#0f7b6c',
-  blue: '#0b6e99',
-  purple: '#6940a5',
-  pink: '#ad1a72',
-  red: '#e03e3e',
-};
-
-export const BG_COLOR_MAP: Record<string, string> = {
-  default: 'transparent',
-  gray: '#ebeced',
-  brown: '#e9e5e3',
-  orange: '#faebdd',
-  yellow: '#fbf3db',
-  green: '#ddedea',
-  blue: '#ddebf1',
-  purple: '#eae4f2',
-  pink: '#f4dfeb',
-};
+import { TEXT_COLORS, BG_COLORS, COLOR_MAP, BG_COLOR_MAP } from './colors';
 
 const ICON_PROPS = { size: 18, strokeWidth: 1.75 } as const;
 

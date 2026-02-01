@@ -111,11 +111,9 @@ export interface SlashMenuState {
   mode: 'blocks' | 'ai';
 }
 
-export interface AiToolbarState {
-  blockId: string;
+export interface FormatToolbarState {
   x: number;
   y: number;
-  selectedText: string;
 }
 
 export interface MentionMenuState {
@@ -137,9 +135,9 @@ interface EditorContextValue {
   openSlashMenu: (blockId: string, x: number, y: number, mode?: 'blocks' | 'ai') => void;
   updateSlashFilter: (filter: string) => void;
   closeSlashMenu: () => void;
-  aiToolbar: AiToolbarState | null;
-  openAiToolbar: (blockId: string, x: number, y: number, selectedText: string) => void;
-  closeAiToolbar: () => void;
+  formatToolbar: FormatToolbarState | null;
+  openFormatToolbar: (x: number, y: number) => void;
+  closeFormatToolbar: () => void;
   mentionMenu: MentionMenuState | null;
   openMentionMenu: (blockId: string, x: number, y: number, triggerOffset: number) => void;
   updateMentionFilter: (filter: string) => void;
@@ -191,12 +189,12 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
     setSlashMenu(null);
   }, []);
 
-  const [aiToolbar, setAiToolbar] = useState<AiToolbarState | null>(null);
-  const openAiToolbar = useCallback((blockId: string, x: number, y: number, selectedText: string) => {
-    setAiToolbar({ blockId, x, y, selectedText });
+  const [formatToolbar, setFormatToolbar] = useState<FormatToolbarState | null>(null);
+  const openFormatToolbar = useCallback((x: number, y: number) => {
+    setFormatToolbar({ x, y });
   }, []);
-  const closeAiToolbar = useCallback(() => {
-    setAiToolbar(null);
+  const closeFormatToolbar = useCallback(() => {
+    setFormatToolbar(null);
   }, []);
 
   const [mentionMenu, setMentionMenu] = useState<MentionMenuState | null>(null);
@@ -220,7 +218,7 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
   }, [state.blocks]);
 
   return (
-    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers, contextMenu, openContextMenu, closeContextMenu, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, aiToolbar, openAiToolbar, closeAiToolbar, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu, mentionPages: mentionPages || [], selectedBlockIds, setSelectedBlockIds, clearSelection }}>
+    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers, contextMenu, openContextMenu, closeContextMenu, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, formatToolbar, openFormatToolbar, closeFormatToolbar, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu, mentionPages: mentionPages || [], selectedBlockIds, setSelectedBlockIds, clearSelection }}>
       {children}
     </EditorCtx.Provider>
   );
