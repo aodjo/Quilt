@@ -3040,6 +3040,10 @@
   justify-content: space-between;
   margin-bottom: 16px;
 }
+.settings-header .modal-title {
+  font-size: 18px;
+  margin-bottom: 0;
+}
 .settings-close {
   background: none;
   border: none;
