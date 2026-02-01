@@ -4,7 +4,7 @@ const { customAlphabet } = require('nanoid');
 const nanoid = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 22);
 
 const PAGES_FILE = path.join(__dirname, '../data/pages.json');
-const DOCS_DIR = path.join(__dirname, '../../docs');
+const DOCS_DIR = path.join(__dirname, '../data/docs');
 const TRASH_DIR = path.join(__dirname, '../data/trash');
 const TRASH_META = path.join(__dirname, '../data/trash-meta.json');
 const HISTORY_DIR = path.join(__dirname, '../data/history');
