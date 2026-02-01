@@ -168,13 +168,13 @@ export function SettingsModal({ open, onClose }: Props) {
                   placeholder="사용자명을 입력하세요"
                 />
               </div>
-              {profileImage && (
-                <button className="settings-avatar-remove" onClick={() => setProfileImage('')}>
-                  이미지 제거
-                </button>
-              )}
             </div>
           </div>
+          {profileImage && (
+            <button className="settings-avatar-remove" onClick={() => setProfileImage('')}>
+              이미지 제거
+            </button>
+          )}
 
           <button
             className="settings-save-btn"
