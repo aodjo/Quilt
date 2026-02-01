@@ -108,6 +108,7 @@ export interface SlashMenuState {
   x: number;
   y: number;
   filter: string;
+  mode: 'blocks' | 'ai';
 }
 
 export interface AiToolbarState {
@@ -133,7 +134,7 @@ interface EditorContextValue {
   openContextMenu: (blockId: string, x: number, y: number) => void;
   closeContextMenu: () => void;
   slashMenu: SlashMenuState | null;
-  openSlashMenu: (blockId: string, x: number, y: number) => void;
+  openSlashMenu: (blockId: string, x: number, y: number, mode?: 'blocks' | 'ai') => void;
   updateSlashFilter: (filter: string) => void;
   closeSlashMenu: () => void;
   aiToolbar: AiToolbarState | null;
@@ -180,8 +181,8 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
   }, []);
 
   const [slashMenu, setSlashMenu] = useState<SlashMenuState | null>(null);
-  const openSlashMenu = useCallback((blockId: string, x: number, y: number) => {
-    setSlashMenu({ blockId, x, y, filter: '' });
+  const openSlashMenu = useCallback((blockId: string, x: number, y: number, mode: 'blocks' | 'ai' = 'blocks') => {
+    setSlashMenu({ blockId, x, y, filter: '', mode });
   }, []);
   const updateSlashFilter = useCallback((filter: string) => {
     setSlashMenu(prev => prev ? { ...prev, filter } : null);

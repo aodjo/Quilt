@@ -31,7 +31,17 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         const el = document.querySelector(`[data-block-id="${block.id}"] [contenteditable]`) as HTMLElement;
         if (el) {
           const rect = el.getBoundingClientRect();
-          openSlashMenu(block.id, rect.left, rect.bottom + 4);
+          openSlashMenu(block.id, rect.left, rect.bottom + 4, 'blocks');
+        }
+      }
+      updateSlashFilter(filter);
+    } else if (text.startsWith(' ')) {
+      const filter = text.slice(1);
+      if (!slashMenu || slashMenu.blockId !== block.id) {
+        const el = document.querySelector(`[data-block-id="${block.id}"] [contenteditable]`) as HTMLElement;
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          openSlashMenu(block.id, rect.left, rect.bottom + 4, 'ai');
         }
       }
       updateSlashFilter(filter);

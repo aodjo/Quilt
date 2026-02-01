@@ -38,7 +38,7 @@ interface SlashItem {
 }
 
 const AI_ITEMS: SlashItem[] = [
-  { type: 'paragraph', label: 'AI로 이어 쓰기', icon: AI_ICON, aiAction: 'continue', separator: true },
+  { type: 'paragraph', label: 'AI로 이어 쓰기', icon: AI_ICON, aiAction: 'continue' },
   { type: 'paragraph', label: 'AI로 무엇이든 작성', icon: AI_ICON, aiAction: 'write' },
   { type: 'paragraph', label: 'AI 요약 추가', icon: AI_ICON, aiAction: 'summarize' },
   { type: 'paragraph', label: 'AI 액션 아이템', icon: AI_ICON, aiAction: 'action-items' },
@@ -46,8 +46,6 @@ const AI_ITEMS: SlashItem[] = [
   { type: 'paragraph', label: 'AI 표 만들기', icon: AI_ICON, aiAction: 'table' },
   { type: 'paragraph', label: 'AI 플로우차트', icon: AI_ICON, aiAction: 'flowchart' },
 ];
-
-const ALL_ITEMS: SlashItem[] = [...BLOCK_TYPES, ...AI_ITEMS];
 
 function matchesFilter(label: string, filter: string): boolean {
   if (!filter) return true;
@@ -63,8 +61,9 @@ export function SlashMenu() {
   const [aiAction, setAiAction] = useState<{ action: string; blockId: string } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
+  const items = slashMenu?.mode === 'ai' ? AI_ITEMS : BLOCK_TYPES;
   const filteredItems = slashMenu
-    ? ALL_ITEMS.filter(item => matchesFilter(item.label, slashMenu.filter))
+    ? items.filter(item => matchesFilter(item.label, slashMenu.filter))
     : [];
 
   // Reset selection when filter changes
