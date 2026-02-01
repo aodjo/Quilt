@@ -646,6 +646,7 @@ body.quilt-grabbing * {
   padding: 0;
   position: relative;
   flex-shrink: 0;
+  overflow: visible;
 }
 .quilt-format-btn:hover {
   background: var(--bg-hover, rgba(55, 53, 47, 0.06));
