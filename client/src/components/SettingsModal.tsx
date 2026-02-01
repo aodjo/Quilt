@@ -111,7 +111,7 @@ export function SettingsModal({ open, onClose }: Props) {
         <div className="settings-section">
           <div className="settings-section-title">프로필</div>
 
-          <div className="settings-avatar-row">
+          <div className="settings-profile-row">
             <div className="settings-avatar" onClick={handleAvatarClick}>
               {profileImage ? (
                 <img src={profileImage} alt="프로필" />
@@ -129,26 +129,26 @@ export function SettingsModal({ open, onClose }: Props) {
               style={{ display: 'none' }}
               onChange={handleFileChange}
             />
-            {profileImage && (
-              <button className="settings-avatar-remove" onClick={() => setProfileImage('')}>
-                이미지 제거
-              </button>
-            )}
-          </div>
-
-          <div className="settings-field">
-            <label className="settings-label">아이디</label>
-            <input className="settings-input" value={user.username} disabled />
-          </div>
-
-          <div className="settings-field">
-            <label className="settings-label">사용자명</label>
-            <input
-              className="settings-input"
-              value={name}
-              onChange={e => setName(e.target.value)}
-              placeholder="사용자명을 입력하세요"
-            />
+            <div className="settings-profile-fields">
+              <div className="settings-field">
+                <label className="settings-label">아이디</label>
+                <input className="settings-input" value={user.username} disabled />
+              </div>
+              <div className="settings-field">
+                <label className="settings-label">사용자명</label>
+                <input
+                  className="settings-input"
+                  value={name}
+                  onChange={e => setName(e.target.value)}
+                  placeholder="사용자명을 입력하세요"
+                />
+              </div>
+              {profileImage && (
+                <button className="settings-avatar-remove" onClick={() => setProfileImage('')}>
+                  이미지 제거
+                </button>
+              )}
+            </div>
           </div>
 
           <button
