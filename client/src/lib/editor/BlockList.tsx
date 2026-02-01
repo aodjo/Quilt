@@ -32,6 +32,7 @@ export function BlockList() {
     startOffset: number;
     startBlockId: string;
     crossBlock: boolean;
+    startEditable: HTMLElement | null;
   } | null>(null);
 
   // Calculate numbered list indices
@@ -64,11 +65,16 @@ export function BlockList() {
     // Record start caret for cross-block text selection
     const caret = getCaretFromPoint(e.clientX, e.clientY);
     if (caret) {
+      const el = caret.node.nodeType === Node.ELEMENT_NODE
+        ? caret.node as HTMLElement
+        : caret.node.parentElement;
+      const editable = el?.closest('[contenteditable]') as HTMLElement | null;
       dragState.current = {
         startNode: caret.node,
         startOffset: caret.offset,
         startBlockId: findBlockId(caret.node),
         crossBlock: false,
+        startEditable: editable,
       };
     }
   }, [selectedBlockIds.size, clearSelection]);
@@ -86,6 +92,11 @@ export function BlockList() {
 
       // Mark as cross-block once we leave the starting block
       if (currentBlockId && currentBlockId !== drag.startBlockId) {
+        if (!drag.crossBlock) {
+          // First cross-block: blur starting contentEditable to stop
+          // browser's native selection tracking from overriding setBaseAndExtent
+          drag.startEditable?.blur();
+        }
         drag.crossBlock = true;
       }
 
