@@ -18,7 +18,7 @@ interface Props {
 }
 
 export const BlockComponent = memo(function BlockComponent({ block, index, numberedIndex }: Props) {
-  const { state, dispatch, customBlockRenderers, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu, openAiToolbar, closeAiToolbar } = useEditorContext();
+  const { state, dispatch, customBlockRenderers, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu } = useEditorContext();
 
   const handleContentChange = useCallback((content: InlineContent[]) => {
     dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content });
@@ -248,20 +248,6 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
     focusBlock(lastBlockId, lastBlockId === block.id ? firstLineText.length : lines[lines.length - 1].length);
   }, [block.id, dispatch]);
 
-  const handleMouseUp = useCallback(() => {
-    const sel = window.getSelection();
-    if (sel && !sel.isCollapsed) {
-      const selectedText = sel.toString().trim();
-      if (selectedText) {
-        const range = sel.getRangeAt(0);
-        const rect = range.getBoundingClientRect();
-        openAiToolbar(block.id, rect.left, rect.top - 4, selectedText);
-        return;
-      }
-    }
-    closeAiToolbar();
-  }, [block.id, openAiToolbar, closeAiToolbar]);
-
   const handleToggleCheck = useCallback(() => {
     dispatch({ type: 'UPDATE_BLOCK_PROPS', id: block.id, props: { checked: !block.props.checked } });
   }, [dispatch, block.id, block.props.checked]);
@@ -270,7 +256,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
   const customRenderer = customBlockRenderers[block.type];
   if (customRenderer) {
     return (
-      <BlockWrapper blockId={block.id} blockType={block.type} onMouseUp={handleMouseUp}>
+      <BlockWrapper blockId={block.id} blockType={block.type}>
         {customRenderer.render(block)}
       </BlockWrapper>
     );
@@ -334,7 +320,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
   const level = block.type === 'heading' ? block.props.level : undefined;
 
   return (
-    <BlockWrapper blockId={block.id} blockType={block.type} level={level} onMouseUp={handleMouseUp}>
+    <BlockWrapper blockId={block.id} blockType={block.type} level={level}>
       {blockContent}
     </BlockWrapper>
   );
