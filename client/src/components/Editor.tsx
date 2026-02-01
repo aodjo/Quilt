@@ -154,7 +154,7 @@ export function Editor({ pageId, onRefresh }: Props) {
           <div
             className="child-page-block"
             contentEditable={false}
-            onClick={() => navigate(`/${childPage.id}`)}
+            data-page-id={childPage.id}
           >
             <div className="child-page-inner">
               <span className="child-page-icon">
@@ -356,7 +356,24 @@ export function Editor({ pageId, onRefresh }: Props) {
           </div>
         )}
 
-        <div style={{ opacity: ready ? 1 : 0.3, transition: 'opacity 0.2s' }}>
+        <div
+          style={{ opacity: ready ? 1 : 0.3, transition: 'opacity 0.2s' }}
+          onClick={(e) => {
+            const target = e.target as HTMLElement;
+            // Child page block click → navigate
+            const childPageBlock = target.closest('.child-page-block');
+            if (childPageBlock) {
+              const pid = childPageBlock.getAttribute('data-page-id');
+              if (pid) { navigate(`/${pid}`); return; }
+            }
+            // Page mention click → navigate
+            const mention = target.closest('.quilt-mention-page');
+            if (mention) {
+              const pid = mention.getAttribute('data-mention-id');
+              if (pid) { navigate(`/${pid}`); return; }
+            }
+          }}
+        >
           {initialBlocks && (
             <QuiltEditor
               key={pageId}
