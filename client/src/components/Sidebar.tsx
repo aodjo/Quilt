@@ -1,6 +1,7 @@
 import { SidebarItem, PageIcon, DatabaseIcon } from './SidebarItem';
 import { ContextMenu } from './ContextMenu';
 import { Modal, InputModal, ConfirmModal } from './Modal';
+import { SettingsModal } from './SettingsModal';
 import type { TreeNode, User } from '../lib/api';
 
 import { useState, useCallback, useRef, useEffect } from 'react';
@@ -36,6 +37,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [userMenu, setUserMenu] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [sectionOpen, setSectionOpen] = useState<Record<string, boolean>>({ personal: true });
   const userMenuRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -189,6 +191,11 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
         {userMenu && user && (
           <div className="sidebar-user-menu">
             <div className="sidebar-user-menu-info">{user.username}</div>
+            <button className="sidebar-user-menu-item" onClick={(e) => {
+              e.stopPropagation();
+              setUserMenu(false);
+              setShowSettings(true);
+            }}>설정</button>
             <button className="sidebar-user-menu-item" onClick={async (e) => {
               e.stopPropagation();
               await api.logout();
@@ -372,6 +379,8 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
       <div className="sidebar-credit">
         Powered by <a href="https://github.com/aodjo/Quilt" target="_blank" rel="noopener noreferrer">Quilt</a> v{__APP_VERSION__}
       </div>
+
+      <SettingsModal open={showSettings} onClose={() => setShowSettings(false)} />
     </nav>
   );
 }

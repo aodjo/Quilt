@@ -15,6 +15,7 @@ import './App.css';
 // Context
 interface AppContextValue {
   user: User | null;
+  refreshUser: () => void;
   pages: Record<string, Page>;
   favorites: string[];
   teams: Team[];
@@ -26,6 +27,7 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue>({
   user: null,
+  refreshUser: () => {},
   pages: {},
   favorites: [],
   teams: [],
@@ -86,7 +88,7 @@ function LoginRedirect() {
   return null;
 }
 
-function AuthenticatedApp({ user, theme, toggleTheme }: { user: User; theme: 'light' | 'dark'; toggleTheme: () => void }) {
+function AuthenticatedApp({ user, refreshUser, theme, toggleTheme }: { user: User; refreshUser: () => void; theme: 'light' | 'dark'; toggleTheme: () => void }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const { personalTree, teamTrees, pages, favorites, teams, refresh } = usePages();
 
@@ -123,7 +125,7 @@ function AuthenticatedApp({ user, theme, toggleTheme }: { user: User; theme: 'li
   const closeSearch = useCallback(() => setSearchOpen(false), []);
 
   return (
-    <AppContext.Provider value={{ user, pages, favorites, teams, updatePage, toggleFavorite: handleToggleFavorite, theme, refreshPages: refresh }}>
+    <AppContext.Provider value={{ user, refreshUser, pages, favorites, teams, updatePage, toggleFavorite: handleToggleFavorite, theme, refreshPages: refresh }}>
       <div className="app-layout">
         <Sidebar
           personalTree={personalTree}
@@ -152,7 +154,7 @@ export default function App() {
   const [mustChangePassword, setMustChangePassword] = useState(false);
   const { theme, toggleTheme } = useTheme();
 
-  useEffect(() => {
+  const refreshUser = useCallback(() => {
     api.fetchMe()
       .then(data => {
         setUser(data.user);
@@ -160,6 +162,10 @@ export default function App() {
       })
       .catch(() => setUser(null));
   }, []);
+
+  useEffect(() => {
+    refreshUser();
+  }, [refreshUser]);
 
   if (user === undefined) {
     return (
@@ -179,7 +185,7 @@ export default function App() {
         <Route path="/login" element={<LoginPage />} />
         <Route path="/*" element={
           user && !needsPasswordChange
-            ? <AuthenticatedApp user={user} theme={theme} toggleTheme={toggleTheme} />
+            ? <AuthenticatedApp user={user} refreshUser={refreshUser} theme={theme} toggleTheme={toggleTheme} />
             : <LoginRedirect />
         } />
       </Routes>

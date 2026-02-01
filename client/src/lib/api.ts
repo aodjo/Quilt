@@ -18,6 +18,8 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 export interface User {
   id: string;
   username: string;
+  name: string;
+  profileImage: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -132,6 +134,23 @@ export function changePassword(currentPassword: string, newPassword: string) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ currentPassword, newPassword }),
+  });
+}
+
+export function updateProfile(fields: { name?: string; profileImage?: string }) {
+  return request<{ user: User }>(`${BASE}/auth/profile`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(fields),
+  });
+}
+
+export function uploadFile(file: File) {
+  const form = new FormData();
+  form.append('file', file);
+  return request<{ url: string }>(`${BASE}/upload`, {
+    method: 'POST',
+    body: form,
   });
 }
 

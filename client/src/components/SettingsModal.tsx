@@ -1,0 +1,211 @@
+import { useState, useRef, useEffect } from 'react';
+import { Modal } from './Modal';
+import { useAppContext } from '../App';
+import * as api from '../lib/api';
+
+interface Props {
+  open: boolean;
+  onClose: () => void;
+}
+
+export function SettingsModal({ open, onClose }: Props) {
+  const { user, refreshUser } = useAppContext();
+  const [name, setName] = useState('');
+  const [profileImage, setProfileImage] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (open && user) {
+      setName(user.name || '');
+      setProfileImage(user.profileImage || '');
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setMessage(null);
+    }
+  }, [open, user]);
+
+  const handleAvatarClick = () => {
+    fileRef.current?.click();
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const { url } = await api.uploadFile(file);
+      setProfileImage(url);
+    } catch (err: any) {
+      setMessage({ type: 'error', text: err.message || '이미지 업로드 실패' });
+    }
+    // Reset so same file can be selected again
+    e.target.value = '';
+  };
+
+  const handleSaveProfile = async () => {
+    setSaving(true);
+    setMessage(null);
+    try {
+      await api.updateProfile({ name, profileImage });
+      refreshUser();
+      setMessage({ type: 'success', text: '프로필이 저장되었습니다.' });
+    } catch (err: any) {
+      setMessage({ type: 'error', text: err.message || '프로필 저장 실패' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleChangePassword = async () => {
+    if (!currentPassword || !newPassword) {
+      setMessage({ type: 'error', text: '비밀번호를 입력하세요.' });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setMessage({ type: 'error', text: '새 비밀번호가 일치하지 않습니다.' });
+      return;
+    }
+    if (newPassword.length < 4) {
+      setMessage({ type: 'error', text: '새 비밀번호는 4자 이상이어야 합니다.' });
+      return;
+    }
+    setSaving(true);
+    setMessage(null);
+    try {
+      await api.changePassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setMessage({ type: 'success', text: '비밀번호가 변경되었습니다.' });
+    } catch (err: any) {
+      setMessage({ type: 'error', text: err.message || '비밀번호 변경 실패' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!user) return null;
+
+  return (
+    <Modal open={open} onClose={onClose}>
+      <div className="settings-modal">
+        <div className="settings-header">
+          <div className="modal-title">설정</div>
+          <button className="settings-close" onClick={onClose}>
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+              <path d="M1 1l12 12M13 1L1 13" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+            </svg>
+          </button>
+        </div>
+
+        {message && (
+          <div className={`settings-message ${message.type}`}>{message.text}</div>
+        )}
+
+        {/* Profile section */}
+        <div className="settings-section">
+          <div className="settings-section-title">프로필</div>
+
+          <div className="settings-avatar-row">
+            <div className="settings-avatar" onClick={handleAvatarClick}>
+              {profileImage ? (
+                <img src={profileImage} alt="프로필" />
+              ) : (
+                <div className="settings-avatar-placeholder">
+                  {(name || user.username || '?')[0].toUpperCase()}
+                </div>
+              )}
+              <div className="settings-avatar-overlay">변경</div>
+            </div>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              style={{ display: 'none' }}
+              onChange={handleFileChange}
+            />
+            {profileImage && (
+              <button className="settings-avatar-remove" onClick={() => setProfileImage('')}>
+                이미지 제거
+              </button>
+            )}
+          </div>
+
+          <div className="settings-field">
+            <label className="settings-label">아이디</label>
+            <input className="settings-input" value={user.username} disabled />
+          </div>
+
+          <div className="settings-field">
+            <label className="settings-label">사용자명</label>
+            <input
+              className="settings-input"
+              value={name}
+              onChange={e => setName(e.target.value)}
+              placeholder="사용자명을 입력하세요"
+            />
+          </div>
+
+          <button
+            className="settings-save-btn"
+            onClick={handleSaveProfile}
+            disabled={saving}
+          >
+            {saving ? '저장 중...' : '프로필 저장'}
+          </button>
+        </div>
+
+        {/* Password section */}
+        <div className="settings-section">
+          <div className="settings-section-title">비밀번호 변경</div>
+
+          <div className="settings-field">
+            <label className="settings-label">현재 비밀번호</label>
+            <input
+              className="settings-input"
+              type="password"
+              value={currentPassword}
+              onChange={e => setCurrentPassword(e.target.value)}
+              placeholder="현재 비밀번호"
+            />
+          </div>
+
+          <div className="settings-field">
+            <label className="settings-label">새 비밀번호</label>
+            <input
+              className="settings-input"
+              type="password"
+              value={newPassword}
+              onChange={e => setNewPassword(e.target.value)}
+              placeholder="새 비밀번호 (4자 이상)"
+            />
+          </div>
+
+          <div className="settings-field">
+            <label className="settings-label">새 비밀번호 확인</label>
+            <input
+              className="settings-input"
+              type="password"
+              value={confirmPassword}
+              onChange={e => setConfirmPassword(e.target.value)}
+              placeholder="새 비밀번호 확인"
+            />
+          </div>
+
+          <button
+            className="settings-save-btn"
+            onClick={handleChangePassword}
+            disabled={saving}
+          >
+            {saving ? '변경 중...' : '비밀번호 변경'}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}

@@ -3028,5 +3028,168 @@
   flex-shrink: 0;
 }
 
+/* ── Settings Modal ── */
+.settings-modal {
+  width: 440px;
+  max-width: 90vw;
+}
+.settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+.settings-close {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--text-secondary);
+  padding: 4px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.settings-close:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.settings-message {
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+.settings-message.success {
+  background: rgba(35, 131, 226, 0.1);
+  color: var(--accent);
+}
+.settings-message.error {
+  background: rgba(235, 87, 87, 0.1);
+  color: var(--danger);
+}
+.settings-section {
+  padding: 16px 0;
+  border-top: 1px solid var(--border-color);
+}
+.settings-section:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+.settings-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.settings-avatar-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.settings-avatar {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  overflow: hidden;
+  cursor: pointer;
+  position: relative;
+  background: var(--bg-hover);
+  flex-shrink: 0;
+}
+.settings-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.settings-avatar-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-hover);
+}
+.settings-avatar-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0;
+  transition: opacity 0.15s;
+  border-radius: 50%;
+}
+.settings-avatar:hover .settings-avatar-overlay {
+  opacity: 1;
+}
+.settings-avatar-remove {
+  background: none;
+  border: none;
+  color: var(--danger);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.settings-avatar-remove:hover {
+  text-decoration: underline;
+}
+.settings-field {
+  margin-bottom: 10px;
+}
+.settings-label {
+  display: block;
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+.settings-input {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 14px;
+  outline: none;
+  box-sizing: border-box;
+}
+.settings-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(35, 131, 226, 0.15);
+}
+.settings-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.settings-save-btn {
+  margin-top: 8px;
+  padding: 7px 16px;
+  border: none;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.settings-save-btn:hover {
+  opacity: 0.9;
+}
+.settings-save-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* ── Dark Mode Overrides (only for properties not covered by CSS variables) ── */
 [data-theme="dark"] .modal-overlay { background: rgba(0, 0, 0, 0.6); }

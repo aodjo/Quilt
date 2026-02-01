@@ -23,6 +23,9 @@ function findUserByUsername(username) {
 
 function sanitizeUser(user) {
   const { passwordHash, mustChangePassword, ...safe } = user;
+  // Ensure profile fields are always present
+  safe.name = safe.name || '';
+  safe.profileImage = safe.profileImage || '';
   return safe;
 }
 
@@ -98,6 +101,34 @@ router.post('/change-password', async (req, res) => {
   } catch (e) {
     console.error('Change password error:', e);
     res.status(500).json({ error: '비밀번호 변경에 실패했습니다.' });
+  }
+});
+
+// PUT /api/auth/profile
+router.put('/profile', (req, res) => {
+  try {
+    if (!req.session?.user) {
+      return res.status(401).json({ error: '로그인이 필요합니다.' });
+    }
+
+    const { name, profileImage } = req.body;
+    const users = readUsers();
+    const user = users[req.session.user.id];
+    if (!user) {
+      return res.status(404).json({ error: '사용자를 찾을 수 없습니다.' });
+    }
+
+    if (typeof name === 'string') user.name = name.trim();
+    if (typeof profileImage === 'string') user.profileImage = profileImage;
+    user.updatedAt = Date.now();
+    writeUsers(users);
+
+    const safe = sanitizeUser(user);
+    req.session.user = safe;
+    res.json({ user: safe });
+  } catch (e) {
+    console.error('Update profile error:', e);
+    res.status(500).json({ error: '프로필 변경에 실패했습니다.' });
   }
 });
 
