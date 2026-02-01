@@ -82,6 +82,14 @@ export function SlashMenu() {
     return () => document.removeEventListener('mousedown', handler);
   }, [slashMenu, closeSlashMenu]);
 
+  // Close on scroll
+  useEffect(() => {
+    if (!slashMenu) return;
+    const handler = () => closeSlashMenu();
+    window.addEventListener('scroll', handler, true);
+    return () => window.removeEventListener('scroll', handler, true);
+  }, [slashMenu, closeSlashMenu]);
+
   // Keyboard navigation
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     if (!slashMenu) return;
@@ -149,11 +157,32 @@ export function SlashMenu() {
 
   if (!slashMenu || filteredItems.length === 0) return null;
 
+  // Clamp position to keep menu inside viewport
+  const menuWidth = 220;
+  const menuHeight = Math.min(filteredItems.length * 36 + 8, 320);
+  let top = slashMenu.y;
+  let left = slashMenu.x;
+
+  if (top + menuHeight > window.innerHeight) {
+    // Position above the trigger instead
+    const blockEl = document.querySelector(`[data-block-id="${slashMenu.blockId}"]`) as HTMLElement;
+    if (blockEl) {
+      top = blockEl.getBoundingClientRect().top - menuHeight - 4;
+    } else {
+      top = window.innerHeight - menuHeight - 8;
+    }
+  }
+  if (left + menuWidth > window.innerWidth) {
+    left = window.innerWidth - menuWidth - 8;
+  }
+  if (top < 0) top = 8;
+  if (left < 0) left = 8;
+
   return (
     <div
       ref={menuRef}
       className="quilt-slash-menu"
-      style={{ top: slashMenu.y, left: slashMenu.x }}
+      style={{ top, left }}
     >
       {filteredItems.map((item, i) => (
         <div key={item.label}>
