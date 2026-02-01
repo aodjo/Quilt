@@ -19,6 +19,7 @@ export function SettingsModal({ open, onClose }: Props) {
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+  const dragCounter = useRef(0);
 
   useEffect(() => {
     if (open && user) {
@@ -127,10 +128,10 @@ export function SettingsModal({ open, onClose }: Props) {
             <div
               className={`settings-avatar${dragging ? ' dragging' : ''}`}
               onClick={handleAvatarClick}
-              onDragEnter={(e) => { e.preventDefault(); setDragging(true); }}
+              onDragEnter={(e) => { e.preventDefault(); dragCounter.current++; setDragging(true); }}
               onDragOver={(e) => { e.preventDefault(); }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={handleDrop}
+              onDragLeave={() => { dragCounter.current--; if (dragCounter.current <= 0) { dragCounter.current = 0; setDragging(false); } }}
+              onDrop={(e) => { dragCounter.current = 0; handleDrop(e); }}
             >
               {profileImage ? (
                 <img src={profileImage} alt="프로필" />
