@@ -28,6 +28,7 @@ export function FormatToolbar() {
   const [aiResult, setAiResult] = useState<string | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const savedSelRef = useRef<{ text: string; blockId: string | null } | null>(null);
+  const readyRef = useRef(false);
 
   // Reset state when toolbar opens/closes
   useEffect(() => {
@@ -42,6 +43,12 @@ export function FormatToolbar() {
       const el = node?.nodeType === Node.ELEMENT_NODE ? node as Element : node?.parentElement;
       const blockId = el?.closest('[data-block-id]')?.getAttribute('data-block-id') || null;
       savedSelRef.current = { text, blockId };
+      // Prevent hover triggers from firing immediately when toolbar renders under cursor
+      readyRef.current = false;
+      const timer = setTimeout(() => { readyRef.current = true; }, 200);
+      return () => clearTimeout(timer);
+    } else {
+      readyRef.current = false;
     }
   }, [formatToolbar]);
 
@@ -316,7 +323,7 @@ export function FormatToolbar() {
         className={`quilt-format-btn${dropdown === 'ai' ? ' active' : ''}`}
         data-tooltip="AI"
         onMouseDown={e => e.preventDefault()}
-        onMouseEnter={() => setDropdown('ai')}
+        onMouseEnter={() => { if (readyRef.current) setDropdown('ai'); }}
       >
         <Sparkles {...ICON} />
       </button>
