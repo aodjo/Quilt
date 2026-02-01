@@ -23,12 +23,14 @@ router.post('/chat', async (req, res) => {
     return res.status(400).json({ error: `${provider} API 키가 설정되지 않았습니다.` });
   }
 
-  // Build system prompt — 툴별 프롬프트 파일 로딩 (prompts/inline/continue.md 등)
+  // Build system prompt — 툴별 프롬프트 파일 로딩 (prompts/inline/*.md, prompts/toolbar/*.md)
   let basePrompt;
   if (promptType === 'chat') {
     basePrompt = ai.getPrompt('chat');
   } else if (promptType?.startsWith('inline-')) {
     basePrompt = ai.getPrompt('inline/' + promptType.slice(7));
+  } else if (promptType?.startsWith('toolbar-')) {
+    basePrompt = ai.getPrompt('toolbar/' + promptType.slice(8));
   } else {
     basePrompt = ai.getPrompt('chat');
   }
@@ -74,7 +76,7 @@ router.post('/chat', async (req, res) => {
       model,
       messages: chatMessages,
       systemPrompt,
-      tools: promptType?.startsWith('inline') ? null : tools,
+      tools: (promptType?.startsWith('inline') || promptType?.startsWith('toolbar')) ? null : tools,
       userId: req.userId,
       executeTool: aiTools.executeTool,
       onEvent: (event) => {

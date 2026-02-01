@@ -64,7 +64,7 @@ export function AiToolbar() {
           messages: [{ role: 'user', content: action.lang
             ? `${action.lang}로 번역:\n\n${aiToolbar.selectedText}`
             : aiToolbar.selectedText }],
-          promptType: `inline-${action.id}`,
+          promptType: `toolbar-${action.id}`,
         }),
       });
 
