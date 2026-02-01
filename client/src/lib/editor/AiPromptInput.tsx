@@ -4,7 +4,6 @@ import { createBlock } from './utils';
 import { X } from 'lucide-react';
 
 interface ActionConfig {
-  systemPrompt: string;
   placeholder: string;
   needsInput: boolean;
   buildUserMessage: (userPrompt: string, pageContent: string) => string;
@@ -12,46 +11,39 @@ interface ActionConfig {
 
 const ACTION_CONFIGS: Record<string, ActionConfig> = {
   continue: {
-    systemPrompt: '주어진 맥락에 이어서 자연스럽게 글을 이어 써주세요. 마크다운 형식을 사용하세요. 결과만 출력하세요.',
     placeholder: '',
     needsInput: false,
-    buildUserMessage: (_, pageContent) => `다음 글을 이어 써주세요:\n\n${pageContent}`,
+    buildUserMessage: (_, pageContent) => pageContent,
   },
   write: {
-    systemPrompt: '사용자의 요청에 따라 글을 작성해주세요. 마크다운 형식을 사용하세요. 결과만 출력하세요.',
     placeholder: '작성할 내용을 설명하세요...',
     needsInput: true,
     buildUserMessage: (userPrompt, pageContent) =>
       pageContent.trim() ? `${userPrompt}\n\n참고 맥락:\n${pageContent}` : userPrompt,
   },
   summarize: {
-    systemPrompt: '주어진 내용을 간결하게 요약해주세요. 마크다운 형식을 사용하세요. 결과만 출력하세요.',
     placeholder: '',
     needsInput: false,
-    buildUserMessage: (_, pageContent) => `다음 내용을 요약해주세요:\n\n${pageContent}`,
+    buildUserMessage: (_, pageContent) => pageContent,
   },
   'action-items': {
-    systemPrompt: '주어진 내용에서 할 일(액션 아이템)을 추출해주세요. 각 항목은 "- [ ] " 형식으로 작성하세요. 결과만 출력하세요.',
     placeholder: '',
     needsInput: false,
-    buildUserMessage: (_, pageContent) => `다음 내용에서 액션 아이템을 추출해주세요:\n\n${pageContent}`,
+    buildUserMessage: (_, pageContent) => pageContent,
   },
   brainstorm: {
-    systemPrompt: '주어진 주제에 대해 창의적으로 아이디어를 브레인스토밍해주세요. 글머리 기호 목록으로 작성하세요. 결과만 출력하세요.',
     placeholder: '브레인스토밍할 주제를 입력하세요...',
     needsInput: true,
     buildUserMessage: (userPrompt, pageContent) =>
-      pageContent.trim() ? `주제: ${userPrompt}\n\n참고 맥락:\n${pageContent}` : `주제: ${userPrompt}`,
+      pageContent.trim() ? `${userPrompt}\n\n참고 맥락:\n${pageContent}` : userPrompt,
   },
   table: {
-    systemPrompt: '주어진 내용을 마크다운 표 형식으로 정리해주세요. 결과만 출력하세요.',
     placeholder: '표로 정리할 내용을 입력하세요...',
     needsInput: true,
     buildUserMessage: (userPrompt, pageContent) =>
       pageContent.trim() ? `${userPrompt}\n\n참고 맥락:\n${pageContent}` : userPrompt,
   },
   flowchart: {
-    systemPrompt: '주어진 프로세스를 단계별 번호 목록으로 정리해주세요. 결과만 출력하세요.',
     placeholder: '플로우차트로 정리할 프로세스를 입력하세요...',
     needsInput: true,
     buildUserMessage: (userPrompt, pageContent) =>
@@ -124,11 +116,8 @@ export function AiPromptInput({ blockId, action, onClose }: Props) {
         body: JSON.stringify({
           provider,
           model,
-          messages: [
-            { role: 'system', content: actionConfig.systemPrompt },
-            { role: 'user', content: userMessage },
-          ],
-          promptType: 'inline',
+          messages: [{ role: 'user', content: userMessage }],
+          promptType: `inline-${action}`,
         }),
       });
 

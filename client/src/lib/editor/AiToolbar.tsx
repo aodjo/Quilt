@@ -2,15 +2,15 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { useEditorContext } from './EditorContext';
 
 const AI_ACTIONS = [
-  { id: 'improve', label: '글쓰기 개선', prompt: '다음 텍스트의 글쓰기를 개선해주세요. 더 자연스럽고 명확하게 다듬어주세요:' },
-  { id: 'fix', label: '맞춤법 교정', prompt: '다음 텍스트의 맞춤법과 문법을 교정해주세요:' },
-  { id: 'shorter', label: '더 짧게', prompt: '다음 텍스트를 핵심만 남기고 짧게 축약해주세요:' },
-  { id: 'longer', label: '더 길게', prompt: '다음 텍스트를 더 상세하고 풍부하게 확장해주세요:' },
-  { id: 'summarize', label: '요약', prompt: '다음 텍스트를 요약해주세요:' },
-  { id: 'explain', label: '설명', prompt: '다음 텍스트를 쉽게 풀어서 설명해주세요:' },
-  { id: 'translate-en', label: '영어로 번역', prompt: '다음 텍스트를 영어로 번역해주세요:' },
-  { id: 'translate-ko', label: '한국어로 번역', prompt: '다음 텍스트를 한국어로 번역해주세요:' },
-  { id: 'translate-ja', label: '일본어로 번역', prompt: '다음 텍스트를 일본어로 번역해주세요:' },
+  { id: 'improve', label: '글쓰기 개선' },
+  { id: 'fix', label: '맞춤법 교정' },
+  { id: 'shorter', label: '더 짧게' },
+  { id: 'longer', label: '더 길게' },
+  { id: 'summarize', label: '요약' },
+  { id: 'explain', label: '설명' },
+  { id: 'translate-en', label: '영어로 번역' },
+  { id: 'translate-ko', label: '한국어로 번역' },
+  { id: 'translate-ja', label: '일본어로 번역' },
 ];
 
 export function AiToolbar() {
@@ -61,8 +61,8 @@ export function AiToolbar() {
         body: JSON.stringify({
           provider,
           model,
-          messages: [{ role: 'user', content: `${action.prompt}\n\n${aiToolbar.selectedText}` }],
-          promptType: 'inline',
+          messages: [{ role: 'user', content: aiToolbar.selectedText }],
+          promptType: `inline-${action.id}`,
         }),
       });
 
