@@ -18,6 +18,7 @@ export function SettingsModal({ open, onClose }: Props) {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
     if (open && user) {
@@ -32,6 +33,19 @@ export function SettingsModal({ open, onClose }: Props) {
 
   const handleAvatarClick = () => {
     fileRef.current?.click();
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file || !file.type.startsWith('image/')) return;
+    try {
+      const { url } = await api.uploadFile(file);
+      setProfileImage(url);
+    } catch (err: any) {
+      setMessage({ type: 'error', text: err.message || '이미지 업로드 실패' });
+    }
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -110,7 +124,14 @@ export function SettingsModal({ open, onClose }: Props) {
         {/* Profile section */}
         <div className="settings-section">
           <div className="settings-profile-row">
-            <div className="settings-avatar" onClick={handleAvatarClick}>
+            <div
+              className={`settings-avatar${dragging ? ' dragging' : ''}`}
+              onClick={handleAvatarClick}
+              onDragEnter={(e) => { e.preventDefault(); setDragging(true); }}
+              onDragOver={(e) => { e.preventDefault(); }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={handleDrop}
+            >
               {profileImage ? (
                 <img src={profileImage} alt="프로필" />
               ) : (
@@ -118,7 +139,12 @@ export function SettingsModal({ open, onClose }: Props) {
                   {(name || user.username || '?')[0].toUpperCase()}
                 </div>
               )}
-              <div className="settings-avatar-overlay">변경</div>
+              <div className="settings-avatar-overlay">
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                  <path d="M14.5 2.5l3 3L6 17H3v-3L14.5 2.5z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                  <path d="M12 5l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+                </svg>
+              </div>
             </div>
             <input
               ref={fileRef}
