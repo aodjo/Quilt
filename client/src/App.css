@@ -3032,8 +3032,7 @@
 
 /* ── Settings Modal ── */
 .settings-modal {
-  width: 440px;
-  max-width: 90vw;
+  width: 100%;
 }
 .settings-header {
   display: flex;
