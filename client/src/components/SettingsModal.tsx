@@ -109,8 +109,6 @@ export function SettingsModal({ open, onClose }: Props) {
 
         {/* Profile section */}
         <div className="settings-section">
-          <div className="settings-section-title">프로필</div>
-
           <div className="settings-profile-row">
             <div className="settings-avatar" onClick={handleAvatarClick}>
               {profileImage ? (
