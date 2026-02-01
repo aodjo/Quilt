@@ -8,9 +8,9 @@ const AI_ACTIONS = [
   { id: 'longer', label: '더 길게' },
   { id: 'summarize', label: '요약' },
   { id: 'explain', label: '설명' },
-  { id: 'translate-en', label: '영어로 번역' },
-  { id: 'translate-ko', label: '한국어로 번역' },
-  { id: 'translate-ja', label: '일본어로 번역' },
+  { id: 'translate', label: '영어로 번역', lang: '영어' },
+  { id: 'translate', label: '한국어로 번역', lang: '한국어' },
+  { id: 'translate', label: '일본어로 번역', lang: '일본어' },
 ];
 
 export function AiToolbar() {
@@ -61,7 +61,9 @@ export function AiToolbar() {
         body: JSON.stringify({
           provider,
           model,
-          messages: [{ role: 'user', content: aiToolbar.selectedText }],
+          messages: [{ role: 'user', content: action.lang
+            ? `${action.lang}로 번역:\n\n${aiToolbar.selectedText}`
+            : aiToolbar.selectedText }],
           promptType: `inline-${action.id}`,
         }),
       });
@@ -142,7 +144,7 @@ export function AiToolbar() {
           <div className="quilt-ai-toolbar-label">AI 액션</div>
           {AI_ACTIONS.map(action => (
             <div
-              key={action.id}
+              key={action.label}
               className="quilt-ai-toolbar-item"
               onMouseDown={e => {
                 e.preventDefault();
