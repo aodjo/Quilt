@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useEditorContext } from './EditorContext';
 import type { BlockType, BlockProps } from './types';
-import { Type, Heading1, Heading2, Heading3, List, ListOrdered, ListChecks, Code, TextQuote, Sigma } from 'lucide-react';
+import { Type, Heading1, Heading2, Heading3, List, ListOrdered, ListChecks, Code, TextQuote, Sigma, Globe } from 'lucide-react';
 import { TEXT_COLORS, BG_COLORS, COLOR_MAP, BG_COLOR_MAP } from './colors';
 
 const ICON_PROPS = { size: 18, strokeWidth: 1.75 } as const;
@@ -17,6 +17,7 @@ const BLOCK_TYPES: { type: BlockType; label: string; props?: Partial<BlockProps>
   { type: 'codeBlock', label: '코드', icon: <Code {...ICON_PROPS} /> },
   { type: 'quote', label: '인용', icon: <TextQuote {...ICON_PROPS} /> },
   { type: 'mathBlock', label: '수식', icon: <Sigma {...ICON_PROPS} /> },
+  { type: 'urlEmbed', label: 'URL 임베드', icon: <Globe {...ICON_PROPS} /> },
 ];
 
 export function ContextMenu() {

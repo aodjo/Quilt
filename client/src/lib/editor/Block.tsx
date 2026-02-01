@@ -7,6 +7,7 @@ import { ListItemBlock } from './blocks/ListItemBlock';
 import { CodeBlock } from './blocks/CodeBlock';
 import { QuoteBlock } from './blocks/QuoteBlock';
 import { MathBlock } from './blocks/MathBlock';
+import { UrlEmbedBlock } from './blocks/UrlEmbedBlock';
 import type { Block as BlockType, InlineContent } from './types';
 import { createBlock } from './utils';
 import { focusBlock, isCursorAtStart, getCursorOffset } from './selection';
@@ -309,6 +310,13 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
       case 'mathBlock':
         return (
           <MathBlock
+            block={block}
+            onPropsChange={(props) => dispatch({ type: 'UPDATE_BLOCK_PROPS', id: block.id, props })}
+          />
+        );
+      case 'urlEmbed':
+        return (
+          <UrlEmbedBlock
             block={block}
             onPropsChange={(props) => dispatch({ type: 'UPDATE_BLOCK_PROPS', id: block.id, props })}
           />

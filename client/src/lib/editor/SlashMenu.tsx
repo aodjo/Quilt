@@ -17,6 +17,7 @@ const SEARCH_ALIASES: Record<string, string[]> = {
   '코드': ['code', 'codeblock', '코'],
   '인용': ['quote', 'blockquote', '인'],
   '수식': ['math', 'latex', 'equation', '수', '수식', 'katex'],
+  'URL 임베드': ['url', 'embed', 'link', 'bookmark', '임베드', '링크', '북마크'],
   // AI items
   'AI로 이어 쓰기': ['ai', 'continue', '이어', '이어쓰기'],
   'AI로 무엇이든 작성': ['ai', 'write', '작성', '무엇'],

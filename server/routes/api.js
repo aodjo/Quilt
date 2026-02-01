@@ -382,4 +382,60 @@ router.post('/upload', upload.single('file'), (req, res) => {
   res.json({ url: `/uploads/${req.file.filename}` });
 });
 
+// ── OG metadata ──
+router.get('/og', async (req, res) => {
+  const { url } = req.query;
+  if (!url || typeof url !== 'string') {
+    return res.status(400).json({ error: 'url 파라미터 필수' });
+  }
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+
+    const response = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; QuiltBot/1.0)' },
+    });
+    clearTimeout(timeout);
+
+    if (!response.ok) {
+      return res.status(502).json({ error: '페이지를 불러올 수 없습니다.' });
+    }
+
+    const html = await response.text();
+
+    // Parse OG meta tags
+    const getOg = (property) => {
+      const match = html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${property}["'][^>]+content=["']([^"']*)["']`, 'i'))
+        || html.match(new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]+(?:property|name)=["']${property}["']`, 'i'));
+      return match?.[1] || '';
+    };
+
+    const title = getOg('og:title') || (html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] || '').trim();
+    const description = getOg('og:description') || getOg('description');
+    const image = getOg('og:image');
+    const siteName = getOg('og:site_name');
+    const favicon = (() => {
+      const iconMatch = html.match(/<link[^>]+rel=["'](?:shortcut )?icon["'][^>]+href=["']([^"']*)["']/i)
+        || html.match(/<link[^>]+href=["']([^"']*)["'][^>]+rel=["'](?:shortcut )?icon["']/i);
+      if (!iconMatch) return '';
+      const href = iconMatch[1];
+      if (href.startsWith('http')) return href;
+      try {
+        return new URL(href, url).href;
+      } catch {
+        return '';
+      }
+    })();
+
+    res.json({ title, description, image, siteName, favicon, url });
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      return res.status(504).json({ error: '타임아웃' });
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
 module.exports = router;
