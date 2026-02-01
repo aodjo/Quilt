@@ -77,6 +77,14 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
     const el = e.currentTarget as HTMLElement;
 
+    // Switch from blocks menu to AI menu on Space
+    if (e.key === ' ' && slashMenu && slashMenu.blockId === block.id && slashMenu.mode === 'blocks') {
+      e.preventDefault();
+      dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content: [] });
+      openSlashMenu(block.id, slashMenu.x, slashMenu.y, 'ai');
+      return;
+    }
+
     // Markdown shortcuts on Space (e.g., "# " → heading)
     if (e.key === ' ' && block.type === 'paragraph') {
       const text = contentToText(block.content);
