@@ -15,10 +15,11 @@ interface Props {
   blockId: string;
   blockType: string;
   level?: number;
+  onMouseUp?: () => void;
   children: React.ReactNode;
 }
 
-export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, level, children }: Props) {
+export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, level, onMouseUp, children }: Props) {
   const { dispatch, openContextMenu, selectedBlockIds } = useEditorContext();
   const isSelected = selectedBlockIds.has(blockId);
   const [hovered, setHovered] = useState(false);
@@ -173,6 +174,7 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
       data-level={level}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
+      onMouseUp={onMouseUp}
     >
       <DragHandle visible={hovered} onMouseDown={handleDragHandleMouseDown} />
       {children}
