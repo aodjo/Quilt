@@ -36,29 +36,29 @@ export function SettingsModal({ open, onClose }: Props) {
     fileRef.current?.click();
   };
 
-  const handleDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
-    setDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (!file || !file.type.startsWith('image/')) return;
+  const uploadAndSaveImage = async (file: File) => {
     try {
       const { url } = await api.uploadFile(file);
       setProfileImage(url);
+      await api.updateProfile({ name, profileImage: url });
+      refreshUser();
     } catch (err: any) {
       setMessage({ type: 'error', text: err.message || '이미지 업로드 실패' });
     }
   };
 
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file || !file.type.startsWith('image/')) return;
+    await uploadAndSaveImage(file);
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    try {
-      const { url } = await api.uploadFile(file);
-      setProfileImage(url);
-    } catch (err: any) {
-      setMessage({ type: 'error', text: err.message || '이미지 업로드 실패' });
-    }
-    // Reset so same file can be selected again
+    await uploadAndSaveImage(file);
     e.target.value = '';
   };
 
@@ -171,7 +171,11 @@ export function SettingsModal({ open, onClose }: Props) {
             </div>
           </div>
           {profileImage && (
-            <button className="settings-avatar-remove" onClick={() => setProfileImage('')}>
+            <button className="settings-avatar-remove" onClick={async () => {
+              setProfileImage('');
+              await api.updateProfile({ name, profileImage: '' });
+              refreshUser();
+            }}>
               이미지 제거
             </button>
           )}
