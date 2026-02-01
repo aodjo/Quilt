@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useEditorContext } from './EditorContext';
 import type { BlockType, BlockProps } from './types';
+import { Type, Heading1, Heading2, Heading3, List, ListOrdered, ListChecks, Code, TextQuote } from 'lucide-react';
 
 // ── Color constants ──
 const TEXT_COLORS = [
@@ -53,16 +54,18 @@ export const BG_COLOR_MAP: Record<string, string> = {
   pink: '#f4dfeb',
 };
 
+const ICON_PROPS = { size: 18, strokeWidth: 1.75 } as const;
+
 const BLOCK_TYPES: { type: BlockType; label: string; props?: Partial<BlockProps>; icon: React.ReactNode }[] = [
-  { type: 'paragraph', label: '텍스트', icon: <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M3 3h10M3 6.5h7M3 10h9M3 13.5h5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/></svg> },
-  { type: 'heading', label: '제목1', props: { level: 1 }, icon: <span style={{ fontWeight: 700, fontSize: 14, lineHeight: '16px' }}>H1</span> },
-  { type: 'heading', label: '제목2', props: { level: 2 }, icon: <span style={{ fontWeight: 700, fontSize: 13, lineHeight: '16px' }}>H2</span> },
-  { type: 'heading', label: '제목3', props: { level: 3 }, icon: <span style={{ fontWeight: 700, fontSize: 12, lineHeight: '16px' }}>H3</span> },
-  { type: 'bulletListItem', label: '글머리 기호 목록', icon: <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="3.5" cy="4.5" r="1.5" fill="currentColor"/><path d="M7 4.5h6" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/><circle cx="3.5" cy="8.5" r="1.5" fill="currentColor"/><path d="M7 8.5h6" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/><circle cx="3.5" cy="12.5" r="1.5" fill="currentColor"/><path d="M7 12.5h6" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/></svg> },
-  { type: 'numberedListItem', label: '번호 매기기 목록', icon: <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M3.5 2v3.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round"/><path d="M2.5 3l1-1" stroke="currentColor" strokeWidth="1" strokeLinecap="round"/><path d="M7.5 3.75h6" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/><path d="M2 10a1.25 1.25 0 012.5 0c0 .6-2.5 1.4-2.5 2.5h2.5" stroke="currentColor" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" fill="none"/><path d="M7.5 11h6" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/></svg> },
-  { type: 'checkListItem', label: '할 일 목록', icon: <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="1.5" y="2" width="5" height="5" rx="1.25" stroke="currentColor" strokeWidth="1.1"/><path d="M3 4.8l1.2 1.2 2-2.5" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round"/><path d="M8.5 4.5h6" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/><rect x="1.5" y="9" width="5" height="5" rx="1.25" stroke="currentColor" strokeWidth="1.1"/><path d="M8.5 11.5h6" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/></svg> },
-  { type: 'codeBlock', label: '코드', icon: <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M5.5 4L2.5 8l3 4M10.5 4l3 4-3 4" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/></svg> },
-  { type: 'quote', label: '인용', icon: <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M3 3v10" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"/><path d="M7 5h6M7 8h5M7 11h4" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/></svg> },
+  { type: 'paragraph', label: '텍스트', icon: <Type {...ICON_PROPS} /> },
+  { type: 'heading', label: '제목1', props: { level: 1 }, icon: <Heading1 {...ICON_PROPS} /> },
+  { type: 'heading', label: '제목2', props: { level: 2 }, icon: <Heading2 {...ICON_PROPS} /> },
+  { type: 'heading', label: '제목3', props: { level: 3 }, icon: <Heading3 {...ICON_PROPS} /> },
+  { type: 'bulletListItem', label: '글머리 기호 목록', icon: <List {...ICON_PROPS} /> },
+  { type: 'numberedListItem', label: '번호 매기기 목록', icon: <ListOrdered {...ICON_PROPS} /> },
+  { type: 'checkListItem', label: '할 일 목록', icon: <ListChecks {...ICON_PROPS} /> },
+  { type: 'codeBlock', label: '코드', icon: <Code {...ICON_PROPS} /> },
+  { type: 'quote', label: '인용', icon: <TextQuote {...ICON_PROPS} /> },
 ];
 
 export function ContextMenu() {

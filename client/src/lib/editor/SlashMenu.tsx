@@ -3,6 +3,7 @@ import { useEditorContext } from './EditorContext';
 import { BLOCK_TYPES } from './ContextMenu';
 import { AiPromptInput } from './AiPromptInput';
 import type { BlockType, BlockProps } from './types';
+import { Sparkles } from 'lucide-react';
 
 // Search aliases for Korean input
 const SEARCH_ALIASES: Record<string, string[]> = {
@@ -25,11 +26,7 @@ const SEARCH_ALIASES: Record<string, string[]> = {
   'AI 플로우차트': ['ai', 'flow', 'flowchart', '플로우', '플로우차트'],
 };
 
-const AI_ICON = (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-    <path d="M12 2L9.5 9.5 2 12l7.5 2.5L12 22l2.5-7.5L22 12l-7.5-2.5L12 2z" strokeLinejoin="round"/>
-  </svg>
-);
+const AI_ICON = <Sparkles size={18} strokeWidth={1.75} />;
 
 interface SlashItem {
   type: BlockType;
