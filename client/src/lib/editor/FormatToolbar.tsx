@@ -217,6 +217,7 @@ export function FormatToolbar() {
         className="quilt-format-toolbar quilt-format-ai-result"
         style={{ top: y, left: x }}
         onMouseDown={e => e.preventDefault()}
+        onMouseUp={e => e.stopPropagation()}
       >
         <div className="quilt-ai-result-text">{aiResult}</div>
         <div className="quilt-ai-result-actions">
@@ -234,6 +235,7 @@ export function FormatToolbar() {
         className="quilt-format-toolbar quilt-format-ai-loading"
         style={{ top: y, left: x }}
         onMouseDown={e => e.preventDefault()}
+        onMouseUp={e => e.stopPropagation()}
       >
         <span className="ai-tool-spinner" />
         AI 처리 중...
@@ -247,6 +249,7 @@ export function FormatToolbar() {
       className="quilt-format-toolbar"
       style={{ top: y, left: x }}
       onMouseDown={e => e.preventDefault()}
+      onMouseUp={e => e.stopPropagation()}
     >
       {/* Type dropdown */}
       <button
