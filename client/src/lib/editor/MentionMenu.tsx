@@ -85,9 +85,8 @@ export function MentionMenu() {
     const block = state.blocks.find(b => b.id === mentionMenu.blockId);
     if (!block) { closeMentionMenu(); return; }
 
-    const fullText = contentToText(block.content);
     const atOffset = mentionMenu.triggerOffset;
-    const replaceEnd = atOffset + 1 + filter.length;
+    const replaceEnd = atOffset + 1 + filter.length; // "@" + query
 
     const mention: MentionContent = {
       type: 'mention',
@@ -96,23 +95,22 @@ export function MentionMenu() {
       name: item.name,
     };
 
-    // Build new content: text before @, mention, text after query
-    const newContent: InlineContent[] = [];
-    const before = fullText.slice(0, atOffset);
-    const after = fullText.slice(replaceEnd);
+    // Slice the InlineContent[] array preserving existing mentions/styles
+    const beforeContent = sliceContent(block.content, 0, atOffset);
+    const afterContent = sliceContent(block.content, replaceEnd);
 
-    if (before) {
-      newContent.push({ type: 'text', text: before, styles: {} });
-    }
-    newContent.push(mention);
-    // Add trailing space so user can continue typing
-    newContent.push({ type: 'text', text: after ? after : ' ', styles: {} });
+    const newContent: InlineContent[] = [
+      ...beforeContent,
+      mention,
+      ...(afterContent.length > 0 ? afterContent : [{ type: 'text' as const, text: ' ', styles: {} }]),
+    ];
 
     dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: mentionMenu.blockId, content: newContent });
     closeMentionMenu();
 
     // Focus block after mention
-    const cursorPos = before.length + `@${item.name}`.length + 1;
+    const beforeLen = contentToText(beforeContent).length;
+    const cursorPos = beforeLen + `@${item.name}`.length + 1;
     focusBlock(mentionMenu.blockId, cursorPos);
   }, [mentionMenu, state.blocks, filter, dispatch, closeMentionMenu]);
 
@@ -209,4 +207,40 @@ export function MentionMenu() {
       )}
     </div>
   );
+}
+
+/** Slice InlineContent[] by character offset range, preserving mentions and styles */
+function sliceContent(content: InlineContent[], start: number, end?: number): InlineContent[] {
+  const result: InlineContent[] = [];
+  let pos = 0;
+  const effectiveEnd = end ?? Infinity;
+
+  for (const item of content) {
+    const itemLen = item.type === 'mention' ? `@${item.name}`.length : item.text.length;
+    const itemStart = pos;
+    const itemEnd = pos + itemLen;
+    pos = itemEnd;
+
+    // Completely outside range
+    if (itemEnd <= start || itemStart >= effectiveEnd) continue;
+
+    // Completely inside range
+    if (itemStart >= start && itemEnd <= effectiveEnd) {
+      result.push(item);
+      continue;
+    }
+
+    // Partially overlapping — only text items can be sliced
+    if (item.type === 'text') {
+      const sliceStart = Math.max(0, start - itemStart);
+      const sliceEnd = Math.min(itemLen, effectiveEnd - itemStart);
+      const sliced = item.text.slice(sliceStart, sliceEnd);
+      if (sliced) {
+        result.push({ type: 'text', text: sliced, styles: { ...item.styles } });
+      }
+    }
+    // Mentions that partially overlap are skipped (can't split a mention)
+  }
+
+  return result;
 }

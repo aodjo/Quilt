@@ -14,6 +14,7 @@ type EditorAction =
   | { type: 'INSERT_BLOCK_AFTER'; afterId: string; block: Block }
   | { type: 'DELETE_BLOCK'; id: string }
   | { type: 'MOVE_BLOCK'; fromId: string; toId: string; position: 'before' | 'after' }
+  | { type: 'MOVE_BLOCKS'; ids: string[]; toId: string; position: 'before' | 'after' }
   | { type: 'DUPLICATE_BLOCK'; id: string }
   | { type: 'TURN_INTO'; id: string; blockType: BlockType; props?: Partial<BlockProps> };
 
@@ -67,6 +68,18 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
       const insertIdx = action.position === 'before' ? toIdx : toIdx + 1;
       blocks.splice(insertIdx, 0, moved);
       return { ...state, blocks };
+    }
+
+    case 'MOVE_BLOCKS': {
+      const idSet = new Set(action.ids);
+      // Preserve original order of moved blocks
+      const movedBlocks = state.blocks.filter(b => idSet.has(b.id));
+      const remaining = state.blocks.filter(b => !idSet.has(b.id));
+      const toIdx = remaining.findIndex(b => b.id === action.toId);
+      if (toIdx === -1) return state;
+      const insertIdx = action.position === 'before' ? toIdx : toIdx + 1;
+      remaining.splice(insertIdx, 0, ...movedBlocks);
+      return { ...state, blocks: remaining };
     }
 
     case 'DUPLICATE_BLOCK': {

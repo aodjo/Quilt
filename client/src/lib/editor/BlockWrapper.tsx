@@ -78,11 +78,15 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
 
       // Find drop target by Y position (not elementsFromPoint, which misses gutter area)
       const allBlocks = wrapper.parentElement?.querySelectorAll('.quilt-block') ?? [];
+      const draggingIds = (selectedBlockIds.size > 1 && selectedBlockIds.has(blockId))
+        ? selectedBlockIds
+        : new Set([blockId]);
       let targetBlock: HTMLElement | null = null;
       let bestDist = Infinity;
 
       allBlocks.forEach(el => {
-        if (el === wrapper) return;
+        const elId = el.getAttribute('data-block-id') || '';
+        if (draggingIds.has(elId)) return;
         const rect = el.getBoundingClientRect();
         const mid = rect.top + rect.height / 2;
         const dist = Math.abs(me.clientY - mid);
@@ -128,8 +132,15 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
           const targetId = dropTarget.getAttribute('data-block-id');
           const position = dropTarget.classList.contains('drop-before') ? 'before' : 'after';
           dropTarget.classList.remove('drop-before', 'drop-after');
-          if (targetId && targetId !== blockId) {
-            dispatch({ type: 'MOVE_BLOCK', fromId: blockId, toId: targetId, position });
+          if (targetId) {
+            if (selectedBlockIds.size > 1 && selectedBlockIds.has(blockId)) {
+              // Multi-block drag: move all selected blocks
+              if (!selectedBlockIds.has(targetId)) {
+                dispatch({ type: 'MOVE_BLOCKS', ids: Array.from(selectedBlockIds), toId: targetId, position });
+              }
+            } else if (targetId !== blockId) {
+              dispatch({ type: 'MOVE_BLOCK', fromId: blockId, toId: targetId, position });
+            }
           }
         }
       }
