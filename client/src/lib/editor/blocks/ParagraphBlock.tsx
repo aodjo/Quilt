@@ -15,7 +15,7 @@ export function ParagraphBlock({ block, onContentChange, onKeyDown, onPasteMulti
       onChange={onContentChange}
       onKeyDown={onKeyDown}
       onPasteMultiline={onPasteMultiline}
-      placeholder="AI 기능을 이용하려면 'Space'를, 명령을 사용하시려면 '/'를 입력하세요..."
+      placeholder="AI 기능을 이용하려면 'Space', 명령을 사용하시려면 '/'를 입력하세요..."
       className="quilt-paragraph"
     />
   );
