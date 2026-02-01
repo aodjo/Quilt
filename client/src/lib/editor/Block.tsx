@@ -23,10 +23,19 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
   const handleContentChange = useCallback((content: InlineContent[]) => {
     dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content });
 
-    // Slash menu filter update (menu opening is handled in handleKeyDown)
+    // Slash menu: filter update or fallback trigger detection
     const text = contentToText(content);
     if (slashMenu && slashMenu.blockId === block.id) {
       updateSlashFilter(text);
+    } else if (!slashMenu && (text === '/' || text === ' ')) {
+      // Fallback: keydown didn't catch the trigger — clear it and open menu
+      const el = document.querySelector(`[data-block-id="${block.id}"] [contenteditable]`) as HTMLElement;
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        const mode = text === '/' ? 'blocks' : 'ai';
+        dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content: [] });
+        openSlashMenu(block.id, rect.left, rect.bottom + 4, mode);
+      }
     }
 
     // Mention menu detection: find @ before cursor
@@ -63,7 +72,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         closeMentionMenu();
       }
     }
-  }, [dispatch, block.id, slashMenu, updateSlashFilter, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu]);
+  }, [dispatch, block.id, slashMenu, openSlashMenu, updateSlashFilter, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
     const el = e.currentTarget as HTMLElement;
