@@ -6,12 +6,20 @@ export type BlockType =
   | 'checkListItem'
   | 'codeBlock'
   | 'quote'
-  | 'childPage';
+  | 'childPage'
+  | 'mathBlock'
+  | 'urlEmbed';
 
 export interface TextStyle {
   bold?: boolean;
   italic?: boolean;
   code?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+  textColor?: string;
+  backgroundColor?: string;
+  link?: string;
+  latex?: boolean;
 }
 
 export type TextColor =
@@ -44,6 +52,8 @@ export interface BlockProps {
   level?: 1 | 2 | 3;
   checked?: boolean;
   pageId?: string;
+  latex?: string;
+  url?: string;
 }
 
 export interface Block {

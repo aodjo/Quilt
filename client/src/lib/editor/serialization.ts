@@ -48,6 +48,8 @@ function normalizeBlocks(raw: any[]): Block[] {
       level: b.props?.level,
       checked: b.props?.checked,
       pageId: b.props?.pageId,
+      ...(b.props?.latex ? { latex: b.props.latex } : {}),
+      ...(b.props?.url ? { url: b.props.url } : {}),
     },
     content: normalizeContent(b.content),
     children: b.children ? normalizeBlocks(b.children) : [],
@@ -64,6 +66,8 @@ function mapBlockType(type: string): Block['type'] {
     codeBlock: 'codeBlock',
     quote: 'quote',
     childPage: 'childPage',
+    mathBlock: 'mathBlock',
+    urlEmbed: 'urlEmbed',
   };
   return typeMap[type] || 'paragraph';
 }
@@ -88,6 +92,12 @@ function normalizeContent(content: any): InlineContent[] {
           bold: c.styles?.bold || false,
           italic: c.styles?.italic || false,
           code: c.styles?.code || false,
+          underline: c.styles?.underline || false,
+          strikethrough: c.styles?.strikethrough || false,
+          ...(c.styles?.textColor ? { textColor: c.styles.textColor } : {}),
+          ...(c.styles?.backgroundColor ? { backgroundColor: c.styles.backgroundColor } : {}),
+          ...(c.styles?.link ? { link: c.styles.link } : {}),
+          ...(c.styles?.latex ? { latex: true } : {}),
         },
       };
     });
