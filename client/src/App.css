@@ -3178,7 +3178,9 @@
   cursor: not-allowed;
 }
 .settings-save-btn {
+  display: block;
   margin-top: 8px;
+  margin-left: auto;
   padding: 7px 16px;
   border: none;
   border-radius: 6px;
