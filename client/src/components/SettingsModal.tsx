@@ -106,6 +106,9 @@ export function SettingsModal({ open, onClose }: Props) {
 
   if (!user) return null;
 
+  const profileDirty = name !== (user.name || '') || profileImage !== (user.profileImage || '');
+  const passwordDirty = currentPassword.length > 0 && newPassword.length > 0 && confirmPassword.length > 0;
+
   return (
     <Modal open={open} onClose={onClose}>
       <div className="settings-modal">
@@ -185,7 +188,7 @@ export function SettingsModal({ open, onClose }: Props) {
           <button
             className="settings-save-btn"
             onClick={handleSaveProfile}
-            disabled={saving}
+            disabled={saving || !profileDirty}
           >
             {saving ? '저장 중...' : '프로필 저장'}
           </button>
@@ -231,7 +234,7 @@ export function SettingsModal({ open, onClose }: Props) {
           <button
             className="settings-save-btn"
             onClick={handleChangePassword}
-            disabled={saving}
+            disabled={saving || !passwordDirty}
           >
             {saving ? '변경 중...' : '비밀번호 변경'}
           </button>
