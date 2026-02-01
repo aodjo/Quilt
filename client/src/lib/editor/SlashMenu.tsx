@@ -96,15 +96,19 @@ export function SlashMenu() {
 
     if (e.key === 'ArrowDown') {
       e.preventDefault();
+      e.stopPropagation();
       setSelectedIndex(prev => Math.min(prev + 1, filteredItems.length - 1));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
+      e.stopPropagation();
       setSelectedIndex(prev => Math.max(prev - 1, 0));
     } else if (e.key === 'Enter' && filteredItems.length > 0) {
       e.preventDefault();
+      e.stopPropagation();
       selectItem(filteredItems[selectedIndex]);
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       closeSlashMenu();
     }
   }, [slashMenu, filteredItems, selectedIndex, closeSlashMenu]);
