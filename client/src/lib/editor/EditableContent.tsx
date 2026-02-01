@@ -75,6 +75,25 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
         toggleInlineCode();
         return;
       }
+      if (e.key === 'u') {
+        e.preventDefault();
+        document.execCommand('underline', false);
+        syncFromDOM();
+        return;
+      }
+      if (e.key === 'k') {
+        e.preventDefault();
+        toggleLink();
+        return;
+      }
+    }
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
+      if (e.key === 'S' || e.key === 's') {
+        e.preventDefault();
+        document.execCommand('strikeThrough', false);
+        syncFromDOM();
+        return;
+      }
     }
 
     onKeyDown?.(e);
@@ -107,6 +126,38 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
       sel.removeAllRanges();
       sel.addRange(range);
     }
+    syncFromDOM();
+  }, [syncFromDOM]);
+
+  const toggleLink = useCallback(() => {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !ref.current) return;
+    const range = sel.getRangeAt(0);
+
+    // Check if cursor is inside a link
+    const parentLink = range.startContainer.parentElement?.closest('a');
+    if (parentLink && ref.current.contains(parentLink)) {
+      // Remove link: unwrap <a>
+      const span = document.createElement('span');
+      span.textContent = parentLink.textContent;
+      parentLink.replaceWith(span);
+      syncFromDOM();
+      return;
+    }
+
+    if (range.collapsed) return;
+    const url = prompt('URL:');
+    if (!url) return;
+    document.execCommand('createLink', false, url);
+    // Add class to created link
+    const links = ref.current.querySelectorAll('a');
+    links.forEach(a => {
+      if (!a.classList.contains('quilt-inline-link')) {
+        a.classList.add('quilt-inline-link');
+        a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noopener');
+      }
+    });
     syncFromDOM();
   }, [syncFromDOM]);
 
@@ -179,17 +230,42 @@ function renderContentToDOM(el: HTMLElement, content: InlineContent[]) {
       continue;
     }
 
+    // Inline LaTeX: non-editable span
+    if (item.styles.latex) {
+      const node = document.createElement('span');
+      node.className = 'quilt-inline-latex';
+      node.contentEditable = 'false';
+      node.setAttribute('data-latex', item.text);
+      node.textContent = item.text;
+      el.appendChild(node);
+      continue;
+    }
+
     let node: HTMLElement;
 
     if (item.styles.code) {
       node = document.createElement('code');
       node.className = 'quilt-inline-code';
+    } else if (item.styles.link) {
+      node = document.createElement('a');
+      (node as HTMLAnchorElement).href = item.styles.link;
+      node.className = 'quilt-inline-link';
+      node.setAttribute('target', '_blank');
+      node.setAttribute('rel', 'noopener');
     } else {
       node = document.createElement('span');
     }
 
     if (item.styles.bold) node.style.fontWeight = 'bold';
     if (item.styles.italic) node.style.fontStyle = 'italic';
+
+    const textDec: string[] = [];
+    if (item.styles.underline) textDec.push('underline');
+    if (item.styles.strikethrough) textDec.push('line-through');
+    if (textDec.length > 0) node.style.textDecoration = textDec.join(' ');
+
+    if (item.styles.textColor) node.style.color = item.styles.textColor;
+    if (item.styles.backgroundColor) node.style.backgroundColor = item.styles.backgroundColor;
 
     node.textContent = item.text;
     el.appendChild(node);
@@ -224,6 +300,15 @@ function parseContentFromDOM(el: HTMLElement): InlineContent[] {
         continue;
       }
 
+      // Check for inline LaTeX
+      if (node.classList.contains('quilt-inline-latex')) {
+        const latexSrc = node.getAttribute('data-latex') || node.textContent || '';
+        if (latexSrc) {
+          result.push({ type: 'text', text: latexSrc, styles: { latex: true } });
+        }
+        continue;
+      }
+
       const text = node.textContent || '';
       if (!text) continue;
       const styles: TextStyle = {};
@@ -236,6 +321,21 @@ function parseContentFromDOM(el: HTMLElement): InlineContent[] {
       if (tag === 'em' || tag === 'i' || node.style.fontStyle === 'italic') {
         styles.italic = true;
       }
+      if (tag === 'u' || node.style.textDecoration?.includes('underline')) {
+        styles.underline = true;
+      }
+      if (tag === 's' || tag === 'del' || tag === 'strike' || node.style.textDecoration?.includes('line-through')) {
+        styles.strikethrough = true;
+      }
+      if (tag === 'a') {
+        styles.link = (node as HTMLAnchorElement).href;
+      }
+      if (node.style.color) {
+        styles.textColor = node.style.color;
+      }
+      if (node.style.backgroundColor) {
+        styles.backgroundColor = node.style.backgroundColor;
+      }
 
       // Check nested elements (e.g. <span><strong>text</strong></span>)
       if (node.children.length > 0) {
@@ -244,6 +344,9 @@ function parseContentFromDOM(el: HTMLElement): InlineContent[] {
           if (ct === 'strong' || ct === 'b') styles.bold = true;
           if (ct === 'em' || ct === 'i') styles.italic = true;
           if (ct === 'code') styles.code = true;
+          if (ct === 'u') styles.underline = true;
+          if (ct === 's' || ct === 'del' || ct === 'strike') styles.strikethrough = true;
+          if (ct === 'a') styles.link = (child as HTMLAnchorElement).href;
         }
       }
 
@@ -254,6 +357,20 @@ function parseContentFromDOM(el: HTMLElement): InlineContent[] {
   return mergeAdjacentContent(result);
 }
 
+function stylesEqual(a: TextStyle, b: TextStyle): boolean {
+  return (
+    !!a.bold === !!b.bold &&
+    !!a.italic === !!b.italic &&
+    !!a.code === !!b.code &&
+    !!a.underline === !!b.underline &&
+    !!a.strikethrough === !!b.strikethrough &&
+    !!a.latex === !!b.latex &&
+    (a.textColor || '') === (b.textColor || '') &&
+    (a.backgroundColor || '') === (b.backgroundColor || '') &&
+    (a.link || '') === (b.link || '')
+  );
+}
+
 function mergeAdjacentContent(content: InlineContent[]): InlineContent[] {
   if (content.length <= 1) return content;
   const result: InlineContent[] = [content[0]];
@@ -262,9 +379,7 @@ function mergeAdjacentContent(content: InlineContent[]): InlineContent[] {
     const curr = content[i];
     if (
       prev.type === 'text' && curr.type === 'text' &&
-      prev.styles.bold === curr.styles.bold &&
-      prev.styles.italic === curr.styles.italic &&
-      prev.styles.code === curr.styles.code
+      stylesEqual(prev.styles, curr.styles)
     ) {
       prev.text += curr.text;
     } else {

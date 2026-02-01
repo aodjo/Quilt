@@ -23,6 +23,20 @@ export function InlineContentRenderer({ content }: Props) {
           );
         }
 
+        // Inline LaTeX
+        if (item.styles.latex) {
+          return (
+            <span
+              key={i}
+              className="quilt-inline-latex"
+              data-latex={item.text}
+              contentEditable={false}
+            >
+              {item.text}
+            </span>
+          );
+        }
+
         let el: React.ReactNode = item.text;
 
         if (item.styles.code) {
@@ -34,8 +48,21 @@ export function InlineContentRenderer({ content }: Props) {
         if (item.styles.italic) {
           el = <em>{el}</em>;
         }
+        if (item.styles.underline) {
+          el = <u>{el}</u>;
+        }
+        if (item.styles.strikethrough) {
+          el = <s>{el}</s>;
+        }
+        if (item.styles.link) {
+          el = <a href={item.styles.link} className="quilt-inline-link" target="_blank" rel="noopener">{el}</a>;
+        }
 
-        return <span key={i} data-index={i}>{el}</span>;
+        const inlineStyle: React.CSSProperties = {};
+        if (item.styles.textColor) inlineStyle.color = item.styles.textColor;
+        if (item.styles.backgroundColor) inlineStyle.backgroundColor = item.styles.backgroundColor;
+
+        return <span key={i} data-index={i} style={Object.keys(inlineStyle).length > 0 ? inlineStyle : undefined}>{el}</span>;
       })}
     </>
   );
