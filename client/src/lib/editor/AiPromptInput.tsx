@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useEditorContext } from './EditorContext';
 import { createBlock } from './utils';
+import { X } from 'lucide-react';
 
 interface Props {
   blockId: string;
@@ -14,10 +15,30 @@ export function AiPromptInput({ blockId, action, onClose }: Props) {
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<{ top: number; left: number; width: number } | null>(null);
+
+  // Calculate position near the block
+  useEffect(() => {
+    const blockEl = document.querySelector(`[data-block-id="${blockId}"]`) as HTMLElement;
+    if (blockEl) {
+      const rect = blockEl.getBoundingClientRect();
+      let top = rect.bottom + 4;
+      const left = rect.left;
+      const width = rect.width;
+      // If it would go off-screen, position above
+      const estimatedHeight = 50;
+      if (top + estimatedHeight > window.innerHeight) {
+        top = rect.top - estimatedHeight - 4;
+      }
+      if (top < 0) top = 8;
+      setPosition({ top, left, width });
+    }
+  }, [blockId]);
 
   useEffect(() => {
     inputRef.current?.focus();
-  }, []);
+  }, [position]);
 
   const getSystemPrompt = (act: string): string => {
     switch (act) {
@@ -175,8 +196,14 @@ export function AiPromptInput({ blockId, action, onClose }: Props) {
     onClose();
   }, [result, blockId, dispatch, onClose]);
 
+  if (!position) return null;
+
   return (
-    <div className="quilt-ai-prompt-input">
+    <div
+      ref={containerRef}
+      className="quilt-ai-prompt-input"
+      style={{ top: position.top, left: position.left, width: position.width }}
+    >
       {!autoExecute && !loading && !result && (
         <div className="quilt-ai-prompt-row">
           <input
@@ -188,6 +215,7 @@ export function AiPromptInput({ blockId, action, onClose }: Props) {
             onKeyDown={e => {
               if (e.key === 'Enter') { e.preventDefault(); handleSubmit(); }
               if (e.key === 'Escape') onClose();
+              if (e.key === 'Backspace' && !prompt) { e.preventDefault(); onClose(); }
             }}
           />
           <button
@@ -197,12 +225,18 @@ export function AiPromptInput({ blockId, action, onClose }: Props) {
           >
             실행
           </button>
+          <button className="quilt-ai-prompt-close" onClick={onClose} title="닫기">
+            <X size={14} />
+          </button>
         </div>
       )}
       {loading && (
         <div className="quilt-ai-loading">
           <span className="ai-tool-spinner" />
           AI 생성 중...
+          <button className="quilt-ai-prompt-close" onClick={onClose} title="닫기">
+            <X size={14} />
+          </button>
         </div>
       )}
       {result && (

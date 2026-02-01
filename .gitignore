@@ -1,5 +1,4 @@
 node_modules/
 dist/
 .env
-server/data/sessions/
-server/data/ai-config.json
+server/data/

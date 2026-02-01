@@ -694,11 +694,12 @@ body.quilt-grabbing * {
 
 /* ── AI Prompt Input ── */
 .quilt-ai-prompt-input {
+  position: fixed;
+  z-index: 1000;
   background: var(--bg-primary, #fff);
   border: 1px solid var(--accent, #2383e2);
   border-radius: 8px;
   padding: 8px;
-  margin: 4px 0;
   box-shadow: 0 2px 12px var(--shadow-color, rgba(0,0,0,0.12));
 }
 
@@ -736,4 +737,30 @@ body.quilt-grabbing * {
 }
 .quilt-ai-prompt-submit:not(:disabled):hover {
   filter: brightness(1.1);
+}
+.quilt-ai-prompt-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary, #999);
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+}
+.quilt-ai-prompt-close:hover {
+  background: var(--hover-bg, rgba(0,0,0,0.06));
+  color: var(--text-primary, #37352f);
+}
+.quilt-ai-loading {
+  position: relative;
+}
+.quilt-ai-loading > .quilt-ai-prompt-close {
+  position: absolute;
+  right: 0;
+  top: 0;
 }
