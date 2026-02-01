@@ -4,35 +4,31 @@ import { BlockComponent } from './Block';
 import { createBlock } from './utils';
 import { focusBlock } from './selection';
 
-function getCaretFromPoint(x: number, y: number): { node: Node; offset: number } | null {
-  // Standard (Chrome, Safari, Edge)
-  if (document.caretRangeFromPoint) {
-    const range = document.caretRangeFromPoint(x, y);
-    if (range) return { node: range.startContainer, offset: range.startOffset };
-  }
-  // Firefox
-  if ((document as any).caretPositionFromPoint) {
-    const pos = (document as any).caretPositionFromPoint(x, y);
-    if (pos) return { node: pos.offsetNode, offset: pos.offset };
-  }
-  return null;
-}
-
 function findBlockId(node: Node): string {
   const el = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
   return el?.closest('[data-block-id]')?.getAttribute('data-block-id') || '';
 }
 
+function getBlockIdFromPoint(x: number, y: number): string {
+  const el = document.elementFromPoint(x, y);
+  if (!el) return '';
+  const block = el.closest('[data-block-id]');
+  return block?.getAttribute('data-block-id') || '';
+}
+
 export function BlockList() {
-  const { state, dispatch, selectedBlockIds, clearSelection } = useEditorContext();
+  const { state, dispatch, selectedBlockIds, setSelectedBlockIds, clearSelection } = useEditorContext();
   const listRef = useRef<HTMLDivElement>(null);
 
+  // Refs for accessing latest state in document-level listeners
+  const blocksRef = useRef(state.blocks);
+  blocksRef.current = state.blocks;
+  const setSelectedRef = useRef(setSelectedBlockIds);
+  setSelectedRef.current = setSelectedBlockIds;
+
   const dragState = useRef<{
-    startNode: Node;
-    startOffset: number;
     startBlockId: string;
     crossBlock: boolean;
-    startEditable: HTMLElement | null;
   } | null>(null);
 
   // Calculate numbered list indices
@@ -62,54 +58,51 @@ export function BlockList() {
       clearSelection();
     }
 
-    // Record start caret for cross-block text selection
-    const caret = getCaretFromPoint(e.clientX, e.clientY);
-    if (caret) {
-      const el = caret.node.nodeType === Node.ELEMENT_NODE
-        ? caret.node as HTMLElement
-        : caret.node.parentElement;
-      const editable = el?.closest('[contenteditable]') as HTMLElement | null;
+    // Record start block for cross-block selection
+    const blockId = findBlockId(e.target as Node) || getBlockIdFromPoint(e.clientX, e.clientY);
+    if (blockId) {
       dragState.current = {
-        startNode: caret.node,
-        startOffset: caret.offset,
-        startBlockId: findBlockId(caret.node),
+        startBlockId: blockId,
         crossBlock: false,
-        startEditable: editable,
       };
     }
   }, [selectedBlockIds.size, clearSelection]);
 
-  // Cross-block text selection via mousemove
+  // Cross-block selection via mousemove → block-level selection
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
+      if (e.buttons !== 1) return;
       const drag = dragState.current;
       if (!drag) return;
 
-      const caret = getCaretFromPoint(e.clientX, e.clientY);
-      if (!caret) return;
+      const currentBlockId = getBlockIdFromPoint(e.clientX, e.clientY)
+        || findBlockId(e.target as Node);
+      if (!currentBlockId) return;
 
-      const currentBlockId = findBlockId(caret.node);
-
-      // Mark as cross-block once we leave the starting block
-      if (currentBlockId && currentBlockId !== drag.startBlockId) {
+      if (currentBlockId !== drag.startBlockId) {
         if (!drag.crossBlock) {
-          // First cross-block: blur starting contentEditable to stop
-          // browser's native selection tracking from overriding setBaseAndExtent
-          drag.startEditable?.blur();
+          drag.crossBlock = true;
+          // Clear native text selection when entering block-level selection
+          window.getSelection()?.removeAllRanges();
         }
-        drag.crossBlock = true;
-      }
 
-      // Within same block and never crossed — let native contentEditable handle it
-      if (!drag.crossBlock) return;
+        // Select all blocks between start and current (inclusive)
+        const blocks = blocksRef.current;
+        const startIdx = blocks.findIndex(b => b.id === drag.startBlockId);
+        const endIdx = blocks.findIndex(b => b.id === currentBlockId);
+        if (startIdx === -1 || endIdx === -1) return;
 
-      // Cross-block: programmatically set selection
-      const sel = window.getSelection();
-      if (!sel) return;
-      try {
-        sel.setBaseAndExtent(drag.startNode, drag.startOffset, caret.node, caret.offset);
-      } catch {
-        // Invalid node/offset — ignore
+        const from = Math.min(startIdx, endIdx);
+        const to = Math.max(startIdx, endIdx);
+        const ids = new Set(blocks.slice(from, to + 1).map(b => b.id));
+        setSelectedRef.current(ids);
+
+        // Keep clearing native selection during drag
+        window.getSelection()?.removeAllRanges();
+      } else if (drag.crossBlock) {
+        // Moved back to start block only — clear block selection
+        drag.crossBlock = false;
+        setSelectedRef.current(new Set());
       }
     };
 
