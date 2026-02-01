@@ -125,27 +125,38 @@ export function SettingsModal({ open, onClose }: Props) {
         {/* Profile section */}
         <div className="settings-section">
           <div className="settings-profile-row">
-            <div
-              className={`settings-avatar${dragging ? ' dragging' : ''}`}
-              onClick={handleAvatarClick}
-              onDragEnter={(e) => { e.preventDefault(); dragCounter.current++; setDragging(true); }}
-              onDragOver={(e) => { e.preventDefault(); }}
-              onDragLeave={() => { dragCounter.current--; if (dragCounter.current <= 0) { dragCounter.current = 0; setDragging(false); } }}
-              onDrop={(e) => { dragCounter.current = 0; handleDrop(e); }}
-            >
-              {profileImage ? (
-                <img src={profileImage} alt="프로필" />
-              ) : (
-                <div className="settings-avatar-placeholder">
-                  {(name || user.username || '?')[0].toUpperCase()}
+            <div className="settings-avatar-col">
+              <div
+                className={`settings-avatar${dragging ? ' dragging' : ''}`}
+                onClick={handleAvatarClick}
+                onDragEnter={(e) => { e.preventDefault(); dragCounter.current++; setDragging(true); }}
+                onDragOver={(e) => { e.preventDefault(); }}
+                onDragLeave={() => { dragCounter.current--; if (dragCounter.current <= 0) { dragCounter.current = 0; setDragging(false); } }}
+                onDrop={(e) => { dragCounter.current = 0; handleDrop(e); }}
+              >
+                {profileImage ? (
+                  <img src={profileImage} alt="프로필" />
+                ) : (
+                  <div className="settings-avatar-placeholder">
+                    {(name || user.username || '?')[0].toUpperCase()}
+                  </div>
+                )}
+                <div className="settings-avatar-overlay">
+                  <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                    <path d="M14.5 2.5l3 3L6 17H3v-3L14.5 2.5z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                    <path d="M12 5l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+                  </svg>
                 </div>
-              )}
-              <div className="settings-avatar-overlay">
-                <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
-                  <path d="M14.5 2.5l3 3L6 17H3v-3L14.5 2.5z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-                  <path d="M12 5l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
-                </svg>
               </div>
+              {profileImage && (
+                <button className="settings-avatar-remove" onClick={async () => {
+                  setProfileImage('');
+                  await api.updateProfile({ name, profileImage: '' });
+                  refreshUser();
+                }}>
+                  이미지 제거
+                </button>
+              )}
             </div>
             <input
               ref={fileRef}
@@ -170,15 +181,6 @@ export function SettingsModal({ open, onClose }: Props) {
               </div>
             </div>
           </div>
-          {profileImage && (
-            <button className="settings-avatar-remove" onClick={async () => {
-              setProfileImage('');
-              await api.updateProfile({ name, profileImage: '' });
-              refreshUser();
-            }}>
-              이미지 제거
-            </button>
-          )}
 
           <button
             className="settings-save-btn"
