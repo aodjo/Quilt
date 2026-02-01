@@ -805,14 +805,59 @@ body.quilt-grabbing * {
 
 /* Inline LaTeX */
 .quilt-inline-latex {
-  font-family: 'KaTeX_Math', 'Times New Roman', serif;
   background: var(--bg-secondary, #f7f6f3);
   padding: 1px 4px;
   border-radius: 3px;
   cursor: pointer;
+  display: inline-block;
 }
 [data-theme="dark"] .quilt-inline-latex {
   background: rgba(255,255,255,0.06);
+}
+
+/* Math Block */
+.quilt-math-block {
+  margin: 4px 0;
+  border-radius: 6px;
+}
+.quilt-math-block.editing {
+  background: var(--bg-secondary, #f7f6f3);
+  padding: 12px;
+}
+.quilt-math-block.rendered {
+  padding: 16px;
+  cursor: pointer;
+  text-align: center;
+}
+.quilt-math-block.rendered:hover {
+  background: var(--bg-hover, rgba(55, 53, 47, 0.03));
+  border-radius: 6px;
+}
+.quilt-math-rendered {
+  font-size: 1.2em;
+}
+.quilt-math-input {
+  width: 100%;
+  border: 1px solid var(--border-color, #e0e0e0);
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-size: 14px;
+  font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+  background: var(--bg-primary, #fff);
+  color: var(--text-primary, #37352f);
+  resize: vertical;
+  outline: none;
+}
+.quilt-math-input:focus {
+  border-color: var(--accent, #2383e2);
+}
+[data-theme="dark"] .quilt-math-block.editing {
+  background: var(--bg-secondary, #2f2f2f);
+}
+[data-theme="dark"] .quilt-math-input {
+  background: var(--bg-primary, #1f1f1f);
+  border-color: var(--border-color, #444);
+  color: var(--text-primary, #e0ddd8);
 }
 
 /* ── AI Prompt Input ── */

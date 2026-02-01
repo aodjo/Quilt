@@ -1,6 +1,7 @@
 import { useRef, useEffect, useCallback } from 'react';
 import type { InlineContent, TextStyle } from './types';
 import { contentToText } from './InlineContent';
+import katex from 'katex';
 
 interface Props {
   content: InlineContent[];
@@ -230,13 +231,17 @@ function renderContentToDOM(el: HTMLElement, content: InlineContent[]) {
       continue;
     }
 
-    // Inline LaTeX: non-editable span
+    // Inline LaTeX: non-editable span with KaTeX rendering
     if (item.styles.latex) {
       const node = document.createElement('span');
       node.className = 'quilt-inline-latex';
       node.contentEditable = 'false';
       node.setAttribute('data-latex', item.text);
-      node.textContent = item.text;
+      try {
+        katex.render(item.text, node, { throwOnError: false });
+      } catch {
+        node.textContent = item.text;
+      }
       el.appendChild(node);
       continue;
     }

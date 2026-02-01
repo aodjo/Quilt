@@ -6,6 +6,7 @@ import { HeadingBlock } from './blocks/HeadingBlock';
 import { ListItemBlock } from './blocks/ListItemBlock';
 import { CodeBlock } from './blocks/CodeBlock';
 import { QuoteBlock } from './blocks/QuoteBlock';
+import { MathBlock } from './blocks/MathBlock';
 import type { Block as BlockType, InlineContent } from './types';
 import { createBlock } from './utils';
 import { focusBlock, isCursorAtStart, getCursorOffset } from './selection';
@@ -100,6 +101,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         '[x]': { type: 'checkListItem', props: { checked: true } },
         '>': { type: 'quote' },
         '```': { type: 'codeBlock' },
+        '$$': { type: 'mathBlock' },
       };
       const match = shortcuts[text];
       if (match) {
@@ -302,6 +304,13 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
             onContentChange={handleContentChange}
             onKeyDown={handleKeyDown}
             onPasteMultiline={handlePasteMultiline}
+          />
+        );
+      case 'mathBlock':
+        return (
+          <MathBlock
+            block={block}
+            onPropsChange={(props) => dispatch({ type: 'UPDATE_BLOCK_PROPS', id: block.id, props })}
           />
         );
       case 'paragraph':

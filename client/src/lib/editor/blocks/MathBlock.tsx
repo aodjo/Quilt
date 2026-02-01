@@ -1,0 +1,72 @@
+import { useState, useRef, useEffect, useCallback } from 'react';
+import type { Block } from '../types';
+import katex from 'katex';
+
+interface Props {
+  block: Block;
+  onPropsChange: (props: Partial<Block['props']>) => void;
+}
+
+export function MathBlock({ block, onPropsChange }: Props) {
+  const [editing, setEditing] = useState(!block.props.latex);
+  const [source, setSource] = useState(block.props.latex || '');
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const renderRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!editing && block.props.latex && renderRef.current) {
+      try {
+        katex.render(block.props.latex, renderRef.current, {
+          throwOnError: false,
+          displayMode: true,
+        });
+      } catch {
+        renderRef.current.textContent = block.props.latex;
+      }
+    }
+  }, [editing, block.props.latex]);
+
+  useEffect(() => {
+    if (editing && inputRef.current) {
+      inputRef.current.focus();
+    }
+  }, [editing]);
+
+  const handleBlur = useCallback(() => {
+    if (source.trim()) {
+      onPropsChange({ latex: source });
+      setEditing(false);
+    }
+  }, [source, onPropsChange]);
+
+  if (editing) {
+    return (
+      <div className="quilt-math-block editing">
+        <textarea
+          ref={inputRef}
+          className="quilt-math-input"
+          value={source}
+          onChange={e => setSource(e.target.value)}
+          onBlur={handleBlur}
+          onKeyDown={e => {
+            if (e.key === 'Enter' && e.shiftKey) {
+              e.preventDefault();
+              handleBlur();
+            }
+          }}
+          placeholder="LaTeX 수식 입력 (예: E = mc^2)"
+          rows={2}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="quilt-math-block rendered"
+      onClick={() => { setSource(block.props.latex || ''); setEditing(true); }}
+    >
+      <div ref={renderRef} className="quilt-math-rendered" />
+    </div>
+  );
+}

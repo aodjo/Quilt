@@ -6,6 +6,7 @@ import { SlashMenu } from './SlashMenu';
 import { MentionMenu } from './MentionMenu';
 import { FormatToolbar } from './FormatToolbar';
 import type { QuiltEditorProps } from './types';
+import 'katex/dist/katex.min.css';
 import './editor.css';
 
 function EditorInner({ theme }: { theme: string }) {

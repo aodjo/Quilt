@@ -1,4 +1,5 @@
 import type { InlineContent as InlineContentType } from './types';
+import katex from 'katex';
 
 interface Props {
   content: InlineContentType[];
@@ -25,15 +26,18 @@ export function InlineContentRenderer({ content }: Props) {
 
         // Inline LaTeX
         if (item.styles.latex) {
+          let html = item.text;
+          try {
+            html = katex.renderToString(item.text, { throwOnError: false });
+          } catch { /* use raw text */ }
           return (
             <span
               key={i}
               className="quilt-inline-latex"
               data-latex={item.text}
               contentEditable={false}
-            >
-              {item.text}
-            </span>
+              dangerouslySetInnerHTML={{ __html: html }}
+            />
           );
         }
 
