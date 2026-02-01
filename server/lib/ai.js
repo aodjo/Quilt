@@ -19,7 +19,8 @@ function getApiKey(provider) {
 // ── Prompts ──
 
 function getPrompt(name) {
-  const file = path.join(PROMPTS_DIR, `${name}.md`);
+  const file = path.resolve(PROMPTS_DIR, `${name}.md`);
+  if (!file.startsWith(PROMPTS_DIR)) return '';
   try {
     return fs.readFileSync(file, 'utf-8');
   } catch {
