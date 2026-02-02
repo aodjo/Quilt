@@ -3,6 +3,8 @@ import { useEditorContext } from './EditorContext';
 import { BlockComponent } from './Block';
 import { createBlock } from './utils';
 import { focusBlock } from './selection';
+import { contentToText } from './InlineContent';
+import type { InlineContent } from './types';
 
 function getCaretFromPoint(x: number, y: number): { node: Node; offset: number } | null {
   // Standard (Chrome, Safari, Edge)
@@ -133,6 +135,98 @@ export function BlockList() {
       document.removeEventListener('mouseup', handleMouseUp);
     };
   }, []);
+
+  // Handle typing/delete over cross-block text selection
+  useEffect(() => {
+    const getCharOffset = (container: HTMLElement, node: Node, offset: number): number => {
+      try {
+        const range = document.createRange();
+        range.setStart(container, 0);
+        range.setEnd(node, offset);
+        return range.toString().length;
+      } catch { return 0; }
+    };
+
+    const NON_INPUT_KEYS = new Set([
+      'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Escape', 'Tab',
+      'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+      'Home', 'End', 'PageUp', 'PageDown',
+      'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
+    ]);
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+
+      const range = sel.getRangeAt(0);
+      const startBlockId = findBlockId(range.startContainer);
+      const endBlockId = findBlockId(range.endContainer);
+
+      // Only handle cross-block selections
+      if (!startBlockId || !endBlockId || startBlockId === endBlockId) return;
+
+      // Skip modifier combos (Ctrl+Z etc. handled elsewhere)
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      // Skip non-input keys
+      if (NON_INPUT_KEYS.has(e.key)) return;
+
+      e.preventDefault();
+
+      // Calculate character offsets in start/end blocks
+      const startEl = document.querySelector(`[data-block-id="${startBlockId}"] [contenteditable]`) as HTMLElement;
+      const endEl = document.querySelector(`[data-block-id="${endBlockId}"] [contenteditable]`) as HTMLElement;
+      if (!startEl || !endEl) return;
+
+      const startOffset = getCharOffset(startEl, range.startContainer, range.startOffset);
+      const endOffset = getCharOffset(endEl, range.endContainer, range.endOffset);
+
+      const startIdx = state.blocks.findIndex(b => b.id === startBlockId);
+      const endIdx = state.blocks.findIndex(b => b.id === endBlockId);
+      if (startIdx === -1 || endIdx === -1) return;
+
+      const startText = contentToText(state.blocks[startIdx].content);
+      const endText = contentToText(state.blocks[endIdx].content);
+
+      const beforeText = startText.slice(0, startOffset);
+      const afterText = endText.slice(endOffset);
+
+      // Delete intermediate + end blocks (reverse order to preserve indices)
+      for (let i = endIdx; i > startIdx; i--) {
+        dispatch({ type: 'DELETE_BLOCK', id: state.blocks[i].id });
+      }
+
+      if (e.key === 'Enter') {
+        // Keep beforeText in first block, afterText in a new block
+        const beforeContent: InlineContent[] = beforeText
+          ? [{ type: 'text', text: beforeText, styles: {} }]
+          : [];
+        dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: startBlockId, content: beforeContent });
+
+        const afterContent: InlineContent[] = afterText
+          ? [{ type: 'text', text: afterText, styles: {} }]
+          : [];
+        const newBlock = createBlock('paragraph', { content: afterContent });
+        dispatch({ type: 'INSERT_BLOCK_AFTER', afterId: startBlockId, block: newBlock });
+        focusBlock(newBlock.id, 'start');
+      } else {
+        // Character input or Backspace/Delete
+        const insertChar = (e.key === 'Backspace' || e.key === 'Delete') ? '' :
+                           (e.key.length === 1 ? e.key : '');
+        const mergedText = beforeText + insertChar + afterText;
+        const mergedContent: InlineContent[] = mergedText
+          ? [{ type: 'text', text: mergedText, styles: {} }]
+          : [];
+
+        dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: startBlockId, content: mergedContent });
+        focusBlock(startBlockId, beforeText.length + insertChar.length);
+      }
+
+      sel.removeAllRanges();
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [state.blocks, dispatch]);
 
   // Handle keyboard for block selection
   useEffect(() => {
