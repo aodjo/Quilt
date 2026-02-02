@@ -33,25 +33,36 @@ function EditorInner({ theme }: { theme: string }) {
   }, [openFormatToolbar, closeFormatToolbar, formatToolbar]);
 
   // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y for undo/redo
+  // Attached to document so it works even when focus is on body
+  // (e.g. after using format toolbar or context menu to change block type)
   useEffect(() => {
     const el = editorRef.current;
     if (!el) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
+      const target = e.target as HTMLElement;
+      // Only handle when focus is within the editor or on body (after menu interactions)
+      if (!el.contains(target) && target !== document.body) return;
+      // Skip if inside a modal input
+      if (target.closest('input, textarea, [role="dialog"]')) return;
+
+      const isZ = e.key === 'z' || e.key === 'Z' || e.code === 'KeyZ';
+      const isY = e.key === 'y' || e.key === 'Y' || e.code === 'KeyY';
+
+      if ((e.ctrlKey || e.metaKey) && isZ && !e.shiftKey) {
         e.preventDefault();
         undo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 'z' && e.shiftKey) {
+      } else if ((e.ctrlKey || e.metaKey) && isZ && e.shiftKey) {
         e.preventDefault();
         redo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 'y') {
+      } else if ((e.ctrlKey || e.metaKey) && isY) {
         e.preventDefault();
         redo();
       }
     };
 
-    el.addEventListener('keydown', handleKeyDown);
-    return () => el.removeEventListener('keydown', handleKeyDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
   }, [undo, redo]);
 
   return (
