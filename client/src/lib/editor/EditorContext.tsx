@@ -2,6 +2,9 @@ import { createContext, useContext, useReducer, useRef, useEffect, useState, use
 import type { Block, BlockType, BlockProps, InlineContent, CustomBlockRenderer, MentionPageItem } from './types';
 import { deepClone, findBlockIndex } from './utils';
 
+const MAX_HISTORY = 100;
+const CONTENT_DEBOUNCE_MS = 500;
+
 interface EditorState {
   blocks: Block[];
 }
@@ -159,6 +162,8 @@ interface EditorContextValue {
   selectedBlockIds: Set<string>;
   setSelectedBlockIds: (ids: Set<string>) => void;
   clearSelection: () => void;
+  undo: () => void;
+  redo: () => void;
 }
 
 const EditorCtx = createContext<EditorContextValue | null>(null);
@@ -178,10 +183,76 @@ interface EditorProviderProps {
 }
 
 export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, mentionPages, children }: EditorProviderProps) {
-  const [state, dispatch] = useReducer(editorReducer, { blocks: initialBlocks });
+  const [state, rawDispatch] = useReducer(editorReducer, { blocks: initialBlocks });
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const renderers = customBlockRenderers || {};
+
+  // --- Undo/Redo history ---
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const historyRef = useRef<{
+    past: Block[][];
+    future: Block[][];
+  }>({ past: [], future: [] });
+
+  const batchRef = useRef(false);
+  const contentDebounceRef = useRef({ time: 0, blockId: '' });
+
+  const pushSnapshot = useCallback(() => {
+    const h = historyRef.current;
+    h.past.push(deepClone(stateRef.current.blocks));
+    if (h.past.length > MAX_HISTORY) h.past.shift();
+    h.future = [];
+  }, []);
+
+  const dispatch: React.Dispatch<EditorAction> = useCallback((action: EditorAction) => {
+    const now = Date.now();
+    const cd = contentDebounceRef.current;
+
+    if (action.type === 'UPDATE_BLOCK_CONTENT') {
+      // Debounce content edits: only push snapshot if >500ms or different block
+      if (now - cd.time > CONTENT_DEBOUNCE_MS || cd.blockId !== action.id) {
+        if (!batchRef.current) {
+          pushSnapshot();
+          batchRef.current = true;
+          Promise.resolve().then(() => { batchRef.current = false; });
+        }
+        cd.time = now;
+        cd.blockId = action.id;
+      }
+    } else if (action.type !== 'SET_BLOCKS') {
+      // Structural change: always push (but only once per microtask batch)
+      if (!batchRef.current) {
+        pushSnapshot();
+        batchRef.current = true;
+        Promise.resolve().then(() => { batchRef.current = false; });
+      }
+      cd.time = 0;
+      cd.blockId = '';
+    }
+
+    rawDispatch(action);
+  }, [pushSnapshot]);
+
+  const undo = useCallback(() => {
+    const h = historyRef.current;
+    if (h.past.length === 0) return;
+    h.future.push(deepClone(stateRef.current.blocks));
+    const prevBlocks = h.past.pop()!;
+    rawDispatch({ type: 'SET_BLOCKS', blocks: prevBlocks });
+    contentDebounceRef.current = { time: 0, blockId: '' };
+  }, []);
+
+  const redo = useCallback(() => {
+    const h = historyRef.current;
+    if (h.future.length === 0) return;
+    h.past.push(deepClone(stateRef.current.blocks));
+    const nextBlocks = h.future.pop()!;
+    rawDispatch({ type: 'SET_BLOCKS', blocks: nextBlocks });
+    contentDebounceRef.current = { time: 0, blockId: '' };
+  }, []);
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const openContextMenu = useCallback((blockId: string, x: number, y: number) => {
@@ -231,7 +302,7 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
   }, [state.blocks]);
 
   return (
-    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers, contextMenu, openContextMenu, closeContextMenu, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, formatToolbar, openFormatToolbar, closeFormatToolbar, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu, mentionPages: mentionPages || [], selectedBlockIds, setSelectedBlockIds, clearSelection }}>
+    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers, contextMenu, openContextMenu, closeContextMenu, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, formatToolbar, openFormatToolbar, closeFormatToolbar, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu, mentionPages: mentionPages || [], selectedBlockIds, setSelectedBlockIds, clearSelection, undo, redo }}>
       {children}
     </EditorCtx.Provider>
   );
