@@ -60,25 +60,41 @@ function EditorInner({ theme }: { theme: string }) {
         e.preventDefault();
         redo();
       } else if ((e.ctrlKey || e.metaKey) && isA && !e.shiftKey) {
-        // Ctrl+A: select all blocks
+        // Ctrl+A: first → select within block (native), second → select all blocks
         const sel = window.getSelection();
         if (!sel) return;
 
         const editables = el.querySelectorAll('[data-block-id] [contenteditable]');
         if (editables.length === 0) return;
 
-        e.preventDefault();
-        const first = editables[0];
-        const last = editables[editables.length - 1];
-        try {
-          sel.setBaseAndExtent(first, 0, last, last.childNodes.length);
-        } catch {
-          const range = document.createRange();
-          range.setStart(first, 0);
-          range.setEnd(last, last.childNodes.length);
-          sel.removeAllRanges();
-          sel.addRange(range);
+        const currentEditable = target.closest?.('[contenteditable]') as HTMLElement;
+        const inEditor = currentEditable && el.contains(currentEditable);
+        const textLen = currentEditable?.textContent?.length || 0;
+        const alreadyFullySelected = inEditor && (
+          textLen === 0 ||
+          (!sel.isCollapsed && sel.toString().length >= textLen)
+        );
+
+        if (alreadyFullySelected || !inEditor) {
+          // Second Ctrl+A or not in any editable → select all blocks
+          e.preventDefault();
+          // Blur focused contentEditable so browser doesn't reclaim selection
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
+          const first = editables[0];
+          const last = editables[editables.length - 1];
+          try {
+            sel.setBaseAndExtent(first, 0, last, last.childNodes.length);
+          } catch {
+            const range = document.createRange();
+            range.setStart(first, 0);
+            range.setEnd(last, last.childNodes.length);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
         }
+        // else: first Ctrl+A — let native handle single-block select all
       }
     };
 
