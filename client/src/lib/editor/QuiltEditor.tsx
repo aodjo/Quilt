@@ -60,36 +60,25 @@ function EditorInner({ theme }: { theme: string }) {
         e.preventDefault();
         redo();
       } else if ((e.ctrlKey || e.metaKey) && isA && !e.shiftKey) {
-        // Ctrl+A: if current block is already fully selected (or empty), select all blocks
+        // Ctrl+A: select all blocks
         const sel = window.getSelection();
         if (!sel) return;
 
         const editables = el.querySelectorAll('[data-block-id] [contenteditable]');
-        if (editables.length <= 1) return; // single block — let native handle
+        if (editables.length === 0) return;
 
-        const currentEditable = target.closest?.('[contenteditable]') as HTMLElement;
-        const isEmpty = (currentEditable?.textContent?.length || 0) === 0;
-        const isFullySelected = currentEditable && el.contains(currentEditable) && (
-          isEmpty ||
-          (!sel.isCollapsed && sel.toString().length >= (currentEditable.textContent?.length || 0))
-        );
-        const noEditableFocused = !currentEditable || !el.contains(currentEditable);
-
-        if (isFullySelected || noEditableFocused) {
-          e.preventDefault();
-          const first = editables[0];
-          const last = editables[editables.length - 1];
-          try {
-            sel.setBaseAndExtent(first, 0, last, last.childNodes.length);
-          } catch {
-            const range = document.createRange();
-            range.setStart(first, 0);
-            range.setEnd(last, last.childNodes.length);
-            sel.removeAllRanges();
-            sel.addRange(range);
-          }
+        e.preventDefault();
+        const first = editables[0];
+        const last = editables[editables.length - 1];
+        try {
+          sel.setBaseAndExtent(first, 0, last, last.childNodes.length);
+        } catch {
+          const range = document.createRange();
+          range.setStart(first, 0);
+          range.setEnd(last, last.childNodes.length);
+          sel.removeAllRanges();
+          sel.addRange(range);
         }
-        // else: let native Ctrl+A handle single-block selection first
       }
     };
 
