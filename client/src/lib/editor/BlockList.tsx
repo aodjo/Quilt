@@ -121,18 +121,31 @@ export function BlockList() {
 
     const handleMouseUp = () => {
       const drag = dragState.current;
-      // Restore contentEditable on the starting element
       if (drag?.crossBlock && drag.startEditable) {
-        drag.startEditable.contentEditable = 'true';
-        // Open format toolbar for cross-block selection
-        requestAnimationFrame(() => {
-          const sel = window.getSelection();
-          if (sel && !sel.isCollapsed && sel.toString().trim()) {
+        // Get selection rect BEFORE restoring contentEditable (browser may invalidate selection after)
+        const sel = window.getSelection();
+        let toolbarX = 0, toolbarY = 0;
+        let hasSelection = false;
+
+        if (sel && !sel.isCollapsed && sel.toString().trim() && sel.rangeCount > 0) {
+          try {
             const range = sel.getRangeAt(0);
             const rect = range.getBoundingClientRect();
-            openFormatToolbar(rect.left + rect.width / 2, rect.top - 8);
-          }
-        });
+            if (rect.width > 0 || rect.height > 0) {
+              toolbarX = rect.left + rect.width / 2;
+              toolbarY = rect.top - 8;
+              hasSelection = true;
+            }
+          } catch { /* ignore */ }
+        }
+
+        // Restore contentEditable
+        drag.startEditable.contentEditable = 'true';
+
+        // Show toolbar with pre-computed position
+        if (hasSelection) {
+          openFormatToolbar(toolbarX, toolbarY);
+        }
       }
       dragState.current = null;
     };
