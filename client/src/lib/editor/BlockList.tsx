@@ -26,7 +26,7 @@ function findBlockId(node: Node): string {
 }
 
 export function BlockList() {
-  const { state, dispatch, selectedBlockIds, clearSelection } = useEditorContext();
+  const { state, dispatch, selectedBlockIds, clearSelection, openFormatToolbar } = useEditorContext();
   const listRef = useRef<HTMLDivElement>(null);
 
   const dragState = useRef<{
@@ -124,6 +124,15 @@ export function BlockList() {
       // Restore contentEditable on the starting element
       if (drag?.crossBlock && drag.startEditable) {
         drag.startEditable.contentEditable = 'true';
+        // Open format toolbar for cross-block selection
+        requestAnimationFrame(() => {
+          const sel = window.getSelection();
+          if (sel && !sel.isCollapsed && sel.toString().trim()) {
+            const range = sel.getRangeAt(0);
+            const rect = range.getBoundingClientRect();
+            openFormatToolbar(rect.left + rect.width / 2, rect.top - 8);
+          }
+        });
       }
       dragState.current = null;
     };
@@ -134,7 +143,7 @@ export function BlockList() {
       document.removeEventListener('mousemove', handleMouseMove);
       document.removeEventListener('mouseup', handleMouseUp);
     };
-  }, []);
+  }, [openFormatToolbar]);
 
   // Handle typing/delete over cross-block text selection
   useEffect(() => {
