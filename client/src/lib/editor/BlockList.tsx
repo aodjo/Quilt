@@ -101,17 +101,11 @@ export function BlockList() {
         try {
           const range = document.createRange();
 
-          // Determine direction
-          const startBlockEl = document.querySelector(`[data-block-id="${drag.startBlockId}"]`);
-          const endBlockEl = document.querySelector(`[data-block-id="${currentBlockId}"]`);
-          if (!startBlockEl || !endBlockEl) return;
+          // Use compareDocumentPosition to determine correct order
+          const position = drag.startNode.compareDocumentPosition(caret.node);
+          const isStartFirst = position & Node.DOCUMENT_POSITION_FOLLOWING;
 
-          const startRect = startBlockEl.getBoundingClientRect();
-          const endRect = endBlockEl.getBoundingClientRect();
-          const isForward = endRect.top > startRect.top ||
-                           (endRect.top === startRect.top && e.clientX > drag.startX);
-
-          if (isForward) {
+          if (isStartFirst) {
             range.setStart(drag.startNode, drag.startOffset);
             range.setEnd(caret.node, caret.offset);
           } else {
