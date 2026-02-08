@@ -14,6 +14,8 @@ function findBlockId(node: Node): string {
 export function BlockList() {
   const { state, dispatch, selectedBlockIds, clearSelection, openFormatToolbar } = useEditorContext();
   const listRef = useRef<HTMLDivElement>(null);
+  const isDraggingRef = useRef(false);
+  const disabledEditablesRef = useRef<HTMLElement[]>([]);
 
   // Calculate numbered list indices
   let numberedCount = 0;
@@ -41,33 +43,82 @@ export function BlockList() {
     if (selectedBlockIds.size > 0) {
       clearSelection();
     }
+
+    // Start tracking for potential cross-block drag
+    isDraggingRef.current = true;
   }, [selectedBlockIds.size, clearSelection]);
 
-  // Simple mouseup handler for cross-block selection toolbar
+  // Cross-block text selection handling
   useEffect(() => {
-    const handleMouseUp = () => {
-      // Small delay to let browser finalize selection
-      setTimeout(() => {
-        const sel = window.getSelection();
-        if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+    let startBlockId: string | null = null;
 
+    const handleMouseMove = (e: MouseEvent) => {
+      if (!isDraggingRef.current || e.buttons !== 1) return;
+
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+
+      const range = sel.getRangeAt(0);
+      const currentStartBlockId = findBlockId(range.startContainer);
+      const currentEndBlockId = findBlockId(range.endContainer);
+
+      // Record start block on first move
+      if (!startBlockId && currentStartBlockId) {
+        startBlockId = currentStartBlockId;
+      }
+
+      // Check if we've crossed into a different block
+      const isCrossBlock = currentStartBlockId && currentEndBlockId &&
+                          currentStartBlockId !== currentEndBlockId;
+
+      // Disable all contentEditables when crossing blocks (only once)
+      if (isCrossBlock && disabledEditablesRef.current.length === 0) {
+        const editables = listRef.current?.querySelectorAll('[contenteditable="true"]');
+        if (editables) {
+          editables.forEach(el => {
+            const htmlEl = el as HTMLElement;
+            htmlEl.setAttribute('contenteditable', 'false');
+            disabledEditablesRef.current.push(htmlEl);
+          });
+        }
+        // Add class for CSS user-select
+        listRef.current?.classList.add('cross-block-selecting');
+      }
+    };
+
+    const handleMouseUp = () => {
+      // Restore contentEditables
+      disabledEditablesRef.current.forEach(el => {
+        el.setAttribute('contenteditable', 'true');
+      });
+      disabledEditablesRef.current = [];
+      listRef.current?.classList.remove('cross-block-selecting');
+
+      // Check for cross-block selection and show toolbar
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
         const range = sel.getRangeAt(0);
         const startBlockId = findBlockId(range.startContainer);
         const endBlockId = findBlockId(range.endContainer);
 
-        // Only show toolbar for cross-block selections
-        if (!startBlockId || !endBlockId || startBlockId === endBlockId) return;
-
-        // Get selection rect for toolbar position
-        const rect = range.getBoundingClientRect();
-        if (rect.width > 0 || rect.height > 0) {
-          openFormatToolbar(rect.left + rect.width / 2, rect.top - 8);
+        if (startBlockId && endBlockId && startBlockId !== endBlockId) {
+          const rect = range.getBoundingClientRect();
+          if (rect.width > 0 || rect.height > 0) {
+            openFormatToolbar(rect.left + rect.width / 2, rect.top - 8);
+          }
         }
-      }, 10);
+      }
+
+      isDraggingRef.current = false;
+      startBlockId = null;
     };
 
+    document.addEventListener('mousemove', handleMouseMove);
     document.addEventListener('mouseup', handleMouseUp);
-    return () => document.removeEventListener('mouseup', handleMouseUp);
+    return () => {
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleMouseUp);
+    };
   }, [openFormatToolbar]);
 
   // Handle typing/delete over cross-block text selection
