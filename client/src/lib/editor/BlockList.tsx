@@ -87,6 +87,8 @@ export function BlockList() {
 
       const currentBlockId = findBlockId(caret.node);
 
+      console.log('drag:', { startBlockId: drag.startBlockId, currentBlockId, crossBlock: drag.crossBlock });
+
       // Detect cross-block
       if (currentBlockId && currentBlockId !== drag.startBlockId) {
         if (!drag.crossBlock) {
