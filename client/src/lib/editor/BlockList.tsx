@@ -6,20 +6,6 @@ import { focusBlock } from './selection';
 import { contentToText } from './InlineContent';
 import type { InlineContent } from './types';
 
-function getCaretFromPoint(x: number, y: number): { node: Node; offset: number } | null {
-  // Standard (Chrome, Safari, Edge)
-  if (document.caretRangeFromPoint) {
-    const range = document.caretRangeFromPoint(x, y);
-    if (range) return { node: range.startContainer, offset: range.startOffset };
-  }
-  // Firefox
-  if ((document as any).caretPositionFromPoint) {
-    const pos = (document as any).caretPositionFromPoint(x, y);
-    if (pos) return { node: pos.offsetNode, offset: pos.offset };
-  }
-  return null;
-}
-
 function findBlockId(node: Node): string {
   const el = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
   return el?.closest('[data-block-id]')?.getAttribute('data-block-id') || '';
@@ -28,14 +14,6 @@ function findBlockId(node: Node): string {
 export function BlockList() {
   const { state, dispatch, selectedBlockIds, clearSelection, openFormatToolbar } = useEditorContext();
   const listRef = useRef<HTMLDivElement>(null);
-
-  const dragState = useRef<{
-    startNode: Node;
-    startOffset: number;
-    startBlockId: string;
-    crossBlock: boolean;
-    startEditable: HTMLElement | null;
-  } | null>(null);
 
   // Calculate numbered list indices
   let numberedCount = 0;
@@ -63,99 +41,33 @@ export function BlockList() {
     if (selectedBlockIds.size > 0) {
       clearSelection();
     }
-
-    // Record start caret for cross-block text selection
-    const caret = getCaretFromPoint(e.clientX, e.clientY);
-    if (caret) {
-      const el = caret.node.nodeType === Node.ELEMENT_NODE
-        ? caret.node as HTMLElement
-        : caret.node.parentElement;
-      const editable = el?.closest('[contenteditable]') as HTMLElement | null;
-      dragState.current = {
-        startNode: caret.node,
-        startOffset: caret.offset,
-        startBlockId: findBlockId(caret.node),
-        crossBlock: false,
-        startEditable: editable,
-      };
-    }
   }, [selectedBlockIds.size, clearSelection]);
 
-  // Cross-block text selection via mousemove
+  // Simple mouseup handler for cross-block selection toolbar
   useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      if (e.buttons !== 1) return;
-      const drag = dragState.current;
-      if (!drag) return;
-
-      const caret = getCaretFromPoint(e.clientX, e.clientY);
-      if (!caret) return;
-
-      const currentBlockId = findBlockId(caret.node);
-
-      // Mark as cross-block once we leave the starting block
-      if (currentBlockId && currentBlockId !== drag.startBlockId) {
-        if (!drag.crossBlock) {
-          drag.crossBlock = true;
-          // Temporarily disable contentEditable on starting element to kill
-          // the browser's native selection drag that overrides setBaseAndExtent
-          if (drag.startEditable) {
-            drag.startEditable.contentEditable = 'false';
-          }
-          window.getSelection()?.removeAllRanges();
-        }
-      }
-
-      // Within same block and never crossed — let native contentEditable handle it
-      if (!drag.crossBlock) return;
-
-      // Cross-block: programmatically set selection
-      const sel = window.getSelection();
-      if (!sel) return;
-      try {
-        sel.setBaseAndExtent(drag.startNode, drag.startOffset, caret.node, caret.offset);
-      } catch {
-        // Invalid node/offset — ignore
-      }
-    };
-
     const handleMouseUp = () => {
-      const drag = dragState.current;
-      if (drag?.crossBlock && drag.startEditable) {
-        // Get selection rect BEFORE restoring contentEditable (browser may invalidate selection after)
+      // Small delay to let browser finalize selection
+      setTimeout(() => {
         const sel = window.getSelection();
-        let toolbarX = 0, toolbarY = 0;
-        let hasSelection = false;
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
 
-        if (sel && !sel.isCollapsed && sel.toString().trim() && sel.rangeCount > 0) {
-          try {
-            const range = sel.getRangeAt(0);
-            const rect = range.getBoundingClientRect();
-            if (rect.width > 0 || rect.height > 0) {
-              toolbarX = rect.left + rect.width / 2;
-              toolbarY = rect.top - 8;
-              hasSelection = true;
-            }
-          } catch { /* ignore */ }
+        const range = sel.getRangeAt(0);
+        const startBlockId = findBlockId(range.startContainer);
+        const endBlockId = findBlockId(range.endContainer);
+
+        // Only show toolbar for cross-block selections
+        if (!startBlockId || !endBlockId || startBlockId === endBlockId) return;
+
+        // Get selection rect for toolbar position
+        const rect = range.getBoundingClientRect();
+        if (rect.width > 0 || rect.height > 0) {
+          openFormatToolbar(rect.left + rect.width / 2, rect.top - 8);
         }
-
-        // Restore contentEditable
-        drag.startEditable.contentEditable = 'true';
-
-        // Show toolbar with pre-computed position
-        if (hasSelection) {
-          openFormatToolbar(toolbarX, toolbarY);
-        }
-      }
-      dragState.current = null;
+      }, 10);
     };
 
-    document.addEventListener('mousemove', handleMouseMove);
     document.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-    };
+    return () => document.removeEventListener('mouseup', handleMouseUp);
   }, [openFormatToolbar]);
 
   // Handle typing/delete over cross-block text selection
