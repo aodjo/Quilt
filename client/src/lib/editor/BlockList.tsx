@@ -6,6 +6,18 @@ import { focusBlock } from './selection';
 import { contentToText } from './InlineContent';
 import type { InlineContent } from './types';
 
+function getCaretFromPoint(x: number, y: number): { node: Node; offset: number } | null {
+  if (document.caretRangeFromPoint) {
+    const range = document.caretRangeFromPoint(x, y);
+    if (range) return { node: range.startContainer, offset: range.startOffset };
+  }
+  if ((document as any).caretPositionFromPoint) {
+    const pos = (document as any).caretPositionFromPoint(x, y);
+    if (pos) return { node: pos.offsetNode, offset: pos.offset };
+  }
+  return null;
+}
+
 function findBlockId(node: Node): string {
   const el = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
   return el?.closest('[data-block-id]')?.getAttribute('data-block-id') || '';
@@ -14,8 +26,15 @@ function findBlockId(node: Node): string {
 export function BlockList() {
   const { state, dispatch, selectedBlockIds, clearSelection, openFormatToolbar } = useEditorContext();
   const listRef = useRef<HTMLDivElement>(null);
-  const isDraggingRef = useRef(false);
-  const disabledEditablesRef = useRef<HTMLElement[]>([]);
+
+  const dragState = useRef<{
+    startX: number;
+    startY: number;
+    startNode: Node;
+    startOffset: number;
+    startBlockId: string;
+    crossBlock: boolean;
+  } | null>(null);
 
   // Calculate numbered list indices
   let numberedCount = 0;
@@ -39,69 +58,83 @@ export function BlockList() {
     if ((e.target as HTMLElement).closest('.quilt-slash-menu')) return;
     if ((e.target as HTMLElement).closest('.quilt-mention-menu')) return;
 
-    // Clear block selection on click
     if (selectedBlockIds.size > 0) {
       clearSelection();
     }
 
-    // Start tracking for potential cross-block drag
-    isDraggingRef.current = true;
+    const caret = getCaretFromPoint(e.clientX, e.clientY);
+    if (caret) {
+      dragState.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        startNode: caret.node,
+        startOffset: caret.offset,
+        startBlockId: findBlockId(caret.node),
+        crossBlock: false,
+      };
+    }
   }, [selectedBlockIds.size, clearSelection]);
 
-  // Cross-block text selection handling
+  // Cross-block text selection
   useEffect(() => {
-    let startBlockId: string | null = null;
-
     const handleMouseMove = (e: MouseEvent) => {
-      if (!isDraggingRef.current || e.buttons !== 1) return;
+      if (e.buttons !== 1) return;
+      const drag = dragState.current;
+      if (!drag) return;
 
-      const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0) return;
+      const caret = getCaretFromPoint(e.clientX, e.clientY);
+      if (!caret) return;
 
-      const range = sel.getRangeAt(0);
-      const currentStartBlockId = findBlockId(range.startContainer);
-      const currentEndBlockId = findBlockId(range.endContainer);
+      const currentBlockId = findBlockId(caret.node);
 
-      // Record start block on first move
-      if (!startBlockId && currentStartBlockId) {
-        startBlockId = currentStartBlockId;
-      }
-
-      // Check if we've crossed into a different block
-      const isCrossBlock = currentStartBlockId && currentEndBlockId &&
-                          currentStartBlockId !== currentEndBlockId;
-
-      // Disable all contentEditables when crossing blocks (only once)
-      if (isCrossBlock && disabledEditablesRef.current.length === 0) {
-        const editables = listRef.current?.querySelectorAll('[contenteditable="true"]');
-        if (editables) {
-          editables.forEach(el => {
-            const htmlEl = el as HTMLElement;
-            htmlEl.setAttribute('contenteditable', 'false');
-            disabledEditablesRef.current.push(htmlEl);
-          });
+      // Detect cross-block
+      if (currentBlockId && currentBlockId !== drag.startBlockId) {
+        if (!drag.crossBlock) {
+          drag.crossBlock = true;
+          listRef.current?.classList.add('cross-block-selecting');
         }
-        // Add class for CSS user-select
-        listRef.current?.classList.add('cross-block-selecting');
+
+        // Programmatically set selection
+        const sel = window.getSelection();
+        if (!sel) return;
+
+        try {
+          const range = document.createRange();
+
+          // Determine direction
+          const startBlockEl = document.querySelector(`[data-block-id="${drag.startBlockId}"]`);
+          const endBlockEl = document.querySelector(`[data-block-id="${currentBlockId}"]`);
+          if (!startBlockEl || !endBlockEl) return;
+
+          const startRect = startBlockEl.getBoundingClientRect();
+          const endRect = endBlockEl.getBoundingClientRect();
+          const isForward = endRect.top > startRect.top ||
+                           (endRect.top === startRect.top && e.clientX > drag.startX);
+
+          if (isForward) {
+            range.setStart(drag.startNode, drag.startOffset);
+            range.setEnd(caret.node, caret.offset);
+          } else {
+            range.setStart(caret.node, caret.offset);
+            range.setEnd(drag.startNode, drag.startOffset);
+          }
+
+          sel.removeAllRanges();
+          sel.addRange(range);
+        } catch {
+          // Ignore range errors
+        }
       }
     };
 
     const handleMouseUp = () => {
-      // Restore contentEditables
-      disabledEditablesRef.current.forEach(el => {
-        el.setAttribute('contenteditable', 'true');
-      });
-      disabledEditablesRef.current = [];
+      const drag = dragState.current;
       listRef.current?.classList.remove('cross-block-selecting');
 
-      // Check for cross-block selection and show toolbar
-      const sel = window.getSelection();
-      if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
-        const range = sel.getRangeAt(0);
-        const startBlockId = findBlockId(range.startContainer);
-        const endBlockId = findBlockId(range.endContainer);
-
-        if (startBlockId && endBlockId && startBlockId !== endBlockId) {
+      if (drag?.crossBlock) {
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+          const range = sel.getRangeAt(0);
           const rect = range.getBoundingClientRect();
           if (rect.width > 0 || rect.height > 0) {
             openFormatToolbar(rect.left + rect.width / 2, rect.top - 8);
@@ -109,8 +142,7 @@ export function BlockList() {
         }
       }
 
-      isDraggingRef.current = false;
-      startBlockId = null;
+      dragState.current = null;
     };
 
     document.addEventListener('mousemove', handleMouseMove);
@@ -147,17 +179,13 @@ export function BlockList() {
       const startBlockId = findBlockId(range.startContainer);
       const endBlockId = findBlockId(range.endContainer);
 
-      // Only handle cross-block selections
       if (!startBlockId || !endBlockId || startBlockId === endBlockId) return;
 
-      // Skip modifier combos (Ctrl+Z etc. handled elsewhere)
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      // Skip non-input keys
       if (NON_INPUT_KEYS.has(e.key)) return;
 
       e.preventDefault();
 
-      // Calculate character offsets in start/end blocks
       const startEl = document.querySelector(`[data-block-id="${startBlockId}"] [contenteditable]`) as HTMLElement;
       const endEl = document.querySelector(`[data-block-id="${endBlockId}"] [contenteditable]`) as HTMLElement;
       if (!startEl || !endEl) return;
@@ -175,13 +203,11 @@ export function BlockList() {
       const beforeText = startText.slice(0, startOffset);
       const afterText = endText.slice(endOffset);
 
-      // Delete intermediate + end blocks (reverse order to preserve indices)
       for (let i = endIdx; i > startIdx; i--) {
         dispatch({ type: 'DELETE_BLOCK', id: state.blocks[i].id });
       }
 
       if (e.key === 'Enter') {
-        // Keep beforeText in first block, afterText in a new block
         const beforeContent: InlineContent[] = beforeText
           ? [{ type: 'text', text: beforeText, styles: {} }]
           : [];
@@ -194,7 +220,6 @@ export function BlockList() {
         dispatch({ type: 'INSERT_BLOCK_AFTER', afterId: startBlockId, block: newBlock });
         focusBlock(newBlock.id, 'start');
       } else {
-        // Character input or Backspace/Delete
         const insertChar = (e.key === 'Backspace' || e.key === 'Delete') ? '' :
                            (e.key.length === 1 ? e.key : '');
         const mergedText = beforeText + insertChar + afterText;
