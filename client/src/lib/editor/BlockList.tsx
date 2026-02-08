@@ -101,14 +101,23 @@ export function BlockList() {
         try {
           const range = document.createRange();
 
-          // Use compareDocumentPosition to determine correct order
-          const position = drag.startNode.compareDocumentPosition(caret.node);
-          const isStartFirst = position & Node.DOCUMENT_POSITION_FOLLOWING;
+          // Compare block indices to determine order
+          const allBlocks = listRef.current?.querySelectorAll('[data-block-id]');
+          if (!allBlocks) return;
 
-          if (isStartFirst) {
+          let startIdx = -1, endIdx = -1;
+          allBlocks.forEach((el, i) => {
+            const id = el.getAttribute('data-block-id');
+            if (id === drag.startBlockId) startIdx = i;
+            if (id === currentBlockId) endIdx = i;
+          });
+
+          if (startIdx <= endIdx) {
+            // Forward drag (down)
             range.setStart(drag.startNode, drag.startOffset);
             range.setEnd(caret.node, caret.offset);
           } else {
+            // Backward drag (up)
             range.setStart(caret.node, caret.offset);
             range.setEnd(drag.startNode, drag.startOffset);
           }
