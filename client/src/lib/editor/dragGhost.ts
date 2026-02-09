@@ -1,5 +1,21 @@
-// Shared ghost creation for drag operations
+/**
+ * Drag ghost creation for block drag-and-drop operations.
+ *
+ * Creates a visual clone of dragged blocks that follows the cursor
+ * during drag operations.
+ */
 
+/**
+ * Creates a ghost element showing dragged blocks.
+ *
+ * Clones the provided block elements, removes drag handles,
+ * positions the ghost at the mouse location, and appends to body.
+ * The ghost follows the cursor during the drag operation.
+ *
+ * @param blocks - Array of block elements being dragged
+ * @param mouseY - Current mouse Y position
+ * @returns Object containing the ghost element and Y offset for positioning
+ */
 export function createGhost(blocks: HTMLElement[], mouseY: number): { ghost: HTMLElement; offsetY: number } {
   const ghost = document.createElement('div');
   ghost.className = 'quilt-drag-ghost';
@@ -27,6 +43,13 @@ export function createGhost(blocks: HTMLElement[], mouseY: number): { ghost: HTM
   return { ghost, offsetY };
 }
 
+/**
+ * Removes a ghost element from the DOM.
+ *
+ * Safely handles null input for cases where ghost may not exist.
+ *
+ * @param ghost - Ghost element to remove, or null
+ */
 export function removeGhost(ghost: HTMLElement | null) {
   ghost?.remove();
 }

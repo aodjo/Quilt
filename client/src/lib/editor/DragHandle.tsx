@@ -1,10 +1,31 @@
+/**
+ * DragHandle - Visual handle for dragging blocks.
+ *
+ * Displays a grip icon that users can click and drag to reorder blocks.
+ * Visibility is controlled by parent component based on hover state.
+ */
 import { memo } from 'react';
 
+/**
+ * Props for the DragHandle component.
+ *
+ * @property visible - Whether the handle should be visible
+ * @property onMouseDown - Handler for initiating drag operations
+ */
 interface Props {
   visible: boolean;
   onMouseDown: (e: React.MouseEvent) => void;
 }
 
+/**
+ * Renders a draggable handle icon.
+ *
+ * Uses a 6-dot grip SVG icon. The handle is always in the DOM
+ * but only visible when the visible prop is true.
+ *
+ * @param props - DragHandle props
+ * @returns React element for the drag handle
+ */
 export const DragHandle = memo(function DragHandle({ visible, onMouseDown }: Props) {
   return (
     <div
