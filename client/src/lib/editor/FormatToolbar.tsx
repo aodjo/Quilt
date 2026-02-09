@@ -33,13 +33,30 @@ const AI_ACTIONS = [
   { id: 'translate', label: '일본어로 번역', lang: '일본어' },
 ] as const;
 
-/** Finds the block element containing the given DOM node. */
+/**
+ * Finds the block element containing the given DOM node.
+ *
+ * Traverses up the DOM tree to find the closest ancestor with data-block-id.
+ *
+ * @param node - Any DOM node within a block
+ * @returns The block Element, or null if not found
+ */
 function getBlockElement(node: Node): Element | null {
   const el = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
   return el?.closest('[data-block-id]') || null;
 }
 
-/** Calculates character offset from container start to the given position. */
+/**
+ * Calculates character offset from container start to the given position.
+ *
+ * Creates a range from container start to the given node/offset and
+ * returns the string length (character count).
+ *
+ * @param container - The container element (usually contentEditable)
+ * @param node - The target node
+ * @param offset - The offset within the target node
+ * @returns Character count from container start
+ */
 function getCharOffset(container: HTMLElement, node: Node, offset: number): number {
   try {
     const range = document.createRange();
@@ -52,9 +69,16 @@ function getCharOffset(container: HTMLElement, node: Node, offset: number): numb
 }
 
 /**
- * Sets a Range's start and end based on character offsets.
- * Walks through text nodes to find the correct positions.
- * @returns true if successful, false if positions couldn't be found
+ * Sets a Range's start and end positions based on character offsets.
+ *
+ * Walks through all text nodes in the container using TreeWalker,
+ * counting characters until reaching the target offsets.
+ *
+ * @param container - The container element to search within
+ * @param range - The Range object to modify
+ * @param start - Character offset for range start
+ * @param end - Character offset for range end
+ * @returns True if both positions were set successfully
  */
 function setRangeAtCharOffset(container: HTMLElement, range: Range, start: number, end: number): boolean {
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
@@ -78,7 +102,14 @@ function setRangeAtCharOffset(container: HTMLElement, range: Range, start: numbe
   return true;
 }
 
-/** Returns ordered array of block IDs covered by the current selection. */
+/**
+ * Returns ordered array of block IDs covered by the current selection.
+ *
+ * For single-block selection, returns array with one ID.
+ * For cross-block selection, returns all block IDs from start to end.
+ *
+ * @returns Array of block ID strings, ordered by document position
+ */
 function getSelectedBlockIds(): string[] {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return [];
@@ -102,7 +133,13 @@ function getSelectedBlockIds(): string[] {
     .filter(Boolean);
 }
 
-/** Returns true if current selection spans multiple blocks. */
+/**
+ * Checks if current selection spans multiple blocks.
+ *
+ * Compares the block elements containing the selection's start and end.
+ *
+ * @returns True if selection crosses block boundaries
+ */
 function isCrossBlock(): boolean {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
@@ -193,7 +230,13 @@ export function FormatToolbar() {
     };
   }, [formatToolbar, closeFormatToolbar]);
 
-  /** Restore cross-block selection from saved data */
+  /**
+   * Restores cross-block selection from saved character offsets.
+   *
+   * After applying formatting, the browser selection is lost. This function
+   * recreates the selection using saved block IDs and character offsets.
+   * Uses TreeWalker to find the correct text nodes at each offset.
+   */
   const restoreSelection = useCallback(() => {
     const saved = savedSelRef.current;
     if (!saved || saved.blockIds.length <= 1 || !saved.startBlockId || !saved.endBlockId) return;
@@ -252,7 +295,20 @@ export function FormatToolbar() {
 
   /**
    * Checks if a formatting command is active for all text in the selection.
-   * Used to determine toggle behavior (apply vs remove) for cross-block formatting.
+   *
+   * Used to determine toggle behavior for cross-block formatting:
+   * - If ALL selected text has the format, clicking will REMOVE it
+   * - If ANY selected text lacks the format, clicking will APPLY it
+   *
+   * Temporarily enables contentEditable on each block to use queryCommandState.
+   *
+   * @param cmd - The execCommand name (e.g., 'bold', 'italic')
+   * @param blocks - Array of block elements
+   * @param startIdx - Index of first selected block
+   * @param endIdx - Index of last selected block
+   * @param startOffset - Character offset in first block
+   * @param endOffset - Character offset in last block
+   * @returns True if all selected text has the formatting
    */
   const checkAllHaveFormat = useCallback((cmd: string, blocks: Element[], startIdx: number, endIdx: number, startOffset: number, endOffset: number): boolean => {
     const sel = window.getSelection();
@@ -307,11 +363,19 @@ export function FormatToolbar() {
   /**
    * Applies formatting via execCommand, handling both single and cross-block selections.
    *
-   * For cross-block: iterates through each block, temporarily enables contentEditable,
-   * sets the correct range portion, executes the command, then restores state.
+   * For cross-block selections:
+   * 1. Iterates through each selected block
+   * 2. Temporarily enables contentEditable (required for execCommand)
+   * 3. Sets the correct range portion for that block
+   * 4. Executes the command
+   * 5. Restores contentEditable state
+   * 6. Restores the original selection
    *
-   * Toggle commands (bold, italic, etc.) check all blocks first to ensure consistent
-   * behavior - if all have the format, remove it; otherwise, apply to all.
+   * Toggle commands (bold, italic, underline, strikeThrough) check all blocks first
+   * to ensure consistent behavior - if all have the format, remove it; otherwise apply.
+   *
+   * @param cmd - The execCommand name (e.g., 'bold', 'foreColor', 'hiliteColor')
+   * @param val - Optional value for the command (e.g., color hex code)
    */
   const execFormat = useCallback((cmd: string, val?: string) => {
     const saved = savedSelRef.current;
@@ -452,6 +516,13 @@ export function FormatToolbar() {
     }
   }, [restoreSelection, checkAllHaveFormat]);
 
+  /**
+   * Gets the ID of the first selected block.
+   *
+   * Checks saved selection first, falls back to current browser selection.
+   *
+   * @returns Block ID string or null if none found
+   */
   const getBlockId = useCallback((): string | null => {
     const ids = savedSelRef.current?.blockIds;
     if (ids && ids.length > 0) return ids[0];
@@ -462,6 +533,14 @@ export function FormatToolbar() {
     return el?.closest('[data-block-id]')?.getAttribute('data-block-id') || null;
   }, []);
 
+  /**
+   * Converts selected blocks to a different block type.
+   *
+   * Dispatches TURN_INTO action for all selected blocks.
+   *
+   * @param type - Target block type (e.g., 'heading', 'bulletListItem')
+   * @param props - Optional props for the new block type (e.g., { level: 2 })
+   */
   const handleTurnInto = useCallback((type: (typeof BLOCK_TYPES)[number]['type'], props?: Record<string, any>) => {
     const ids = savedSelRef.current?.blockIds || [];
     if (ids.length > 0) {
@@ -475,6 +554,13 @@ export function FormatToolbar() {
     setDropdown(null);
   }, [dispatch, getBlockId]);
 
+  /**
+   * Applies text color to selected text.
+   *
+   * Uses execCommand 'foreColor'. For 'default', removes formatting instead.
+   *
+   * @param color - Color name from COLOR_MAP or hex value
+   */
   const handleTextColor = useCallback((color: string) => {
     const hex = COLOR_MAP[color] || color;
     if (color === 'default') {
@@ -485,6 +571,13 @@ export function FormatToolbar() {
     setDropdown(null);
   }, [execFormat]);
 
+  /**
+   * Applies background/highlight color to selected text.
+   *
+   * Uses execCommand 'hiliteColor'. Theme-aware colors from BG_COLOR_MAP.
+   *
+   * @param color - Color name from BG_COLOR_MAP or rgba value
+   */
   const handleBgColor = useCallback((color: string) => {
     const hex = currentBgColorMap[color] || color;
     if (color === 'default') {
@@ -495,6 +588,12 @@ export function FormatToolbar() {
     setDropdown(null);
   }, [execFormat, currentBgColorMap]);
 
+  /**
+   * Toggles link on selected text.
+   *
+   * If cursor is inside a link, removes it (unlink).
+   * Otherwise, prompts for URL and creates link with security attributes.
+   */
   const handleLink = useCallback(() => {
     const sel = window.getSelection();
     if (sel && sel.rangeCount > 0) {
@@ -516,6 +615,14 @@ export function FormatToolbar() {
     }
   }, []);
 
+  /**
+   * Executes an AI action on the selected text.
+   *
+   * Sends selected text to AI API with the specified action type.
+   * Streams the response and displays result in toolbar.
+   *
+   * @param action - AI action object with id, label, and optional lang for translation
+   */
   const handleAiAction = useCallback(async (action: typeof AI_ACTIONS[number]) => {
     const selectedText = savedSelRef.current?.text;
     if (!selectedText || aiLoading) return;
@@ -586,6 +693,12 @@ export function FormatToolbar() {
     setAiLoading(false);
   }, [aiLoading]);
 
+  /**
+   * Accepts AI result and replaces selected text with it.
+   *
+   * Puts AI result in the first selected block and deletes any additional
+   * blocks that were part of the original selection.
+   */
   const handleAiAccept = useCallback(() => {
     const saved = savedSelRef.current;
     if (!saved || !aiResult || saved.blockIds.length === 0) return;
