@@ -1,3 +1,15 @@
+/**
+ * API Routes - Core REST API for notes application.
+ *
+ * Provides endpoints for:
+ * - Page CRUD operations with access control
+ * - Database (table) operations
+ * - Team and invitation management
+ * - File uploads (images)
+ * - Search, favorites, trash, history
+ * - Comments and reactions
+ * - Open Graph metadata fetching
+ */
 const express = require('express');
 const { nanoid } = require('nanoid');
 const multer = require('multer');
@@ -7,10 +19,13 @@ const pages = require('../lib/pages');
 const teams = require('../lib/teams');
 const { readUsers } = require('./auth');
 
-// ── File upload setup ──
+// ── File Upload Configuration ──
+
+/** Directory for uploaded files. */
 const uploadsDir = path.join(__dirname, '..', 'data', 'uploads');
 if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
 
+/** Multer storage configuration for unique filenames. */
 const storage = multer.diskStorage({
   destination: uploadsDir,
   filename: (_req, file, cb) => {
@@ -18,9 +33,10 @@ const storage = multer.diskStorage({
     cb(null, nanoid(16) + ext);
   },
 });
+/** Multer upload middleware (10MB limit, images only). */
 const upload = multer({
   storage,
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
+  limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (file.mimetype.startsWith('image/')) cb(null, true);
     else cb(new Error('이미지 파일만 업로드할 수 있습니다.'));
@@ -32,12 +48,28 @@ const router = express.Router();
 // Run migration on first load
 pages.migrateFromFilesystem();
 
-// Helper: get user's team IDs
+// ── Helper Functions ──
+
+/**
+ * Gets all team IDs for a user.
+ *
+ * @param {string} userId - User ID
+ * @returns {Array<string>} Array of team IDs
+ */
 function getUserTeamIds(userId) {
   return teams.getUserTeams(userId).map(t => t.id);
 }
 
-// Helper: access check for a page
+/**
+ * Checks access permission for a page.
+ *
+ * Returns the page if accessible, or sends error response and returns null.
+ *
+ * @param {import('express').Request} req - Express request
+ * @param {import('express').Response} res - Express response
+ * @param {string|Object} pageOrId - Page ID or page object
+ * @returns {Object|null} Page object or null if access denied
+ */
 function checkAccess(req, res, pageOrId) {
   const page = typeof pageOrId === 'string' ? pages.getPage(pageOrId) : pageOrId;
   if (!page) { res.status(404).json({ error: 'Not found' }); return null; }
@@ -45,8 +77,9 @@ function checkAccess(req, res, pageOrId) {
   return page;
 }
 
-// ── Pages ──
+// ── Page Routes ──
 
+/** GET /api/pages - Get page tree with favorites and teams. */
 router.get('/pages', (req, res) => {
   const teamIds = getUserTeamIds(req.userId);
   const tree = pages.getPageTree(req.userId, teamIds);
@@ -59,6 +92,7 @@ router.get('/pages', (req, res) => {
   res.json({ tree, favorites, teams: userTeams });
 });
 
+/** GET /api/pages/:id - Get single page with content. */
 router.get('/pages/:id', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
@@ -66,6 +100,7 @@ router.get('/pages/:id', (req, res) => {
   res.json({ ...page, content });
 });
 
+/** POST /api/pages - Create new page. */
 router.post('/pages', (req, res) => {
   const { title, parentId, type, scope, teamId } = req.body;
 
@@ -86,6 +121,7 @@ router.post('/pages', (req, res) => {
   res.json(page);
 });
 
+/** PUT /api/pages/:id - Update page metadata. */
 router.put('/pages/:id', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
@@ -93,6 +129,7 @@ router.put('/pages/:id', (req, res) => {
   res.json(updated);
 });
 
+/** PUT /api/pages/:id/content - Update page content. */
 router.put('/pages/:id/content', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
@@ -102,7 +139,7 @@ router.put('/pages/:id/content', (req, res) => {
   res.json({ success: true });
 });
 
-// sendBeacon용 (새로고침/탭 닫기 시 즉시 저장)
+/** POST /api/pages/:id/content - Save content via sendBeacon (for tab close). */
 router.post('/pages/:id/content', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
@@ -112,6 +149,7 @@ router.post('/pages/:id/content', (req, res) => {
   res.json({ success: true });
 });
 
+/** PUT /api/pages/:id/reorder - Move page to new parent/position. */
 router.put('/pages/:id/reorder', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
@@ -122,6 +160,7 @@ router.put('/pages/:id/reorder', (req, res) => {
   res.json({ success: true });
 });
 
+/** DELETE /api/pages/:id - Move page to trash. */
 router.delete('/pages/:id', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
@@ -131,6 +170,7 @@ router.delete('/pages/:id', (req, res) => {
 
 // ── User Search ──
 
+/** GET /api/users/search - Search users by username or name. */
 router.get('/users/search', (req, res) => {
   const query = (req.query.q || '').trim().toLowerCase();
   const users = readUsers();
@@ -146,6 +186,7 @@ router.get('/users/search', (req, res) => {
 
 // ── Search ──
 
+/** GET /api/search - Search pages by title and content. */
 router.get('/search', (req, res) => {
   const query = (req.query.q || '').trim();
   if (!query) return res.json({ results: [] });
@@ -155,17 +196,20 @@ router.get('/search', (req, res) => {
 
 // ── Favorites ──
 
+/** GET /api/favorites - Get user's favorite page IDs. */
 router.get('/favorites', (req, res) => {
   res.json({ favorites: pages.getUserFavorites(req.userId) });
 });
 
+/** PUT /api/favorites/:pageId - Toggle favorite status. */
 router.put('/favorites/:pageId', (req, res) => {
   const favorites = pages.toggleFavorite(req.userId, req.params.pageId);
   res.json({ favorites });
 });
 
-// ── Database ──
+// ── Database (Table) Routes ──
 
+/** GET /api/database/:id - Get database schema and rows. */
 router.get('/database/:id', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
@@ -174,6 +218,7 @@ router.get('/database/:id', (req, res) => {
   res.json(data);
 });
 
+/** PUT /api/database/:id - Update database schema/data. */
 router.put('/database/:id', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
@@ -181,6 +226,7 @@ router.put('/database/:id', (req, res) => {
   res.json({ success: true });
 });
 
+/** POST /api/database/:id/row - Add new row to database. */
 router.post('/database/:id/row', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
@@ -193,6 +239,7 @@ router.post('/database/:id/row', (req, res) => {
   res.json({ success: true, row });
 });
 
+/** PUT /api/database/:id/row/:rowId - Update row cells. */
 router.put('/database/:id/row/:rowId', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
@@ -206,6 +253,7 @@ router.put('/database/:id/row/:rowId', (req, res) => {
   res.json({ success: true, row });
 });
 
+/** DELETE /api/database/:id/row/:rowId - Delete row from database. */
 router.delete('/database/:id/row/:rowId', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
@@ -217,8 +265,9 @@ router.delete('/database/:id/row/:rowId', (req, res) => {
   res.json({ success: true });
 });
 
-// ── Trash ──
+// ── Trash Routes ──
 
+/** GET /api/trash - Get trashed pages sorted by deletion time. */
 router.get('/trash', (req, res) => {
   const teamIds = getUserTeamIds(req.userId);
   const items = pages.getTrashList(req.userId, teamIds);
@@ -226,31 +275,36 @@ router.get('/trash', (req, res) => {
   res.json({ items });
 });
 
+/** POST /api/trash/:id/restore - Restore page from trash. */
 router.post('/trash/:id/restore', (req, res) => {
   const page = pages.restoreFromTrash(req.params.id);
   if (!page) return res.status(404).json({ error: 'Not found' });
   res.json({ success: true, page });
 });
 
+/** DELETE /api/trash/:id - Permanently delete page. */
 router.delete('/trash/:id', (req, res) => {
   pages.permanentDelete(req.params.id);
   res.json({ success: true });
 });
 
+/** DELETE /api/trash - Empty trash (permanently delete all). */
 router.delete('/trash', (req, res) => {
   const teamIds = getUserTeamIds(req.userId);
   pages.emptyTrash(req.userId, teamIds);
   res.json({ success: true });
 });
 
-// ── History ──
+// ── History Routes ──
 
+/** GET /api/history/:id - Get version history for a page. */
 router.get('/history/:id', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
   res.json({ versions: pages.getHistory(req.params.id) });
 });
 
+/** GET /api/history/:id/version/:filename - Get specific history version. */
 router.get('/history/:id/version/:filename', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
@@ -259,12 +313,14 @@ router.get('/history/:id/version/:filename', (req, res) => {
   res.json({ content, filename: req.params.filename });
 });
 
-// ── Comments ──
+// ── Comment Routes ──
 
+/** GET /api/comments/:id - Get comments for a page. */
 router.get('/comments/:id', (req, res) => {
   res.json({ comments: pages.getComments(req.params.id) });
 });
 
+/** POST /api/comments/:id - Add comment to page. */
 router.post('/comments/:id', (req, res) => {
   const { text, parentId } = req.body;
   if (!text) return res.status(400).json({ error: 'text required' });
@@ -274,12 +330,14 @@ router.post('/comments/:id', (req, res) => {
   res.json({ success: true, comment });
 });
 
+/** PUT /api/comments/:id/:commentId/resolve - Mark comment as resolved. */
 router.put('/comments/:id/:commentId/resolve', (req, res) => {
   const comment = pages.resolveComment(req.params.id, req.params.commentId);
   if (!comment) return res.status(404).json({ error: 'Not found' });
   res.json({ success: true, comment });
 });
 
+/** PUT /api/comments/:id/:commentId/react - Toggle emoji reaction. */
 router.put('/comments/:id/:commentId/react', (req, res) => {
   const { emoji } = req.body;
   if (!emoji) return res.status(400).json({ error: 'emoji required' });
@@ -290,13 +348,15 @@ router.put('/comments/:id/:commentId/react', (req, res) => {
   res.json({ success: true, comment });
 });
 
+/** DELETE /api/comments/:id/:commentId - Delete comment. */
 router.delete('/comments/:id/:commentId', (req, res) => {
   pages.deleteComment(req.params.id, req.params.commentId);
   res.json({ success: true });
 });
 
-// ── Teams ──
+// ── Team Routes ──
 
+/** POST /api/teams - Create new team. */
 router.post('/teams', (req, res) => {
   const { name } = req.body;
   if (!name) return res.status(400).json({ error: '팀 이름을 입력하세요.' });
@@ -304,10 +364,12 @@ router.post('/teams', (req, res) => {
   res.json(team);
 });
 
+/** GET /api/teams - Get user's teams. */
 router.get('/teams', (req, res) => {
   res.json({ teams: teams.getUserTeams(req.userId) });
 });
 
+/** GET /api/teams/:teamId - Get team details with member info. */
 router.get('/teams/:teamId', (req, res) => {
   const team = teams.getTeam(req.params.teamId);
   if (!team) return res.status(404).json({ error: 'Not found' });
@@ -322,6 +384,7 @@ router.get('/teams/:teamId', (req, res) => {
   res.json({ ...team, memberDetails: members });
 });
 
+/** PUT /api/teams/:teamId - Update team (owner only). */
 router.put('/teams/:teamId', (req, res) => {
   const team = teams.getTeam(req.params.teamId);
   if (!team) return res.status(404).json({ error: 'Not found' });
@@ -330,6 +393,7 @@ router.put('/teams/:teamId', (req, res) => {
   res.json(updated);
 });
 
+/** DELETE /api/teams/:teamId - Delete team (owner only). */
 router.delete('/teams/:teamId', (req, res) => {
   const team = teams.getTeam(req.params.teamId);
   if (!team) return res.status(404).json({ error: 'Not found' });
@@ -338,6 +402,7 @@ router.delete('/teams/:teamId', (req, res) => {
   res.json({ success: true });
 });
 
+/** POST /api/teams/:teamId/invite - Invite user to team. */
 router.post('/teams/:teamId/invite', (req, res) => {
   const team = teams.getTeam(req.params.teamId);
   if (!team) return res.status(404).json({ error: 'Not found' });
@@ -349,6 +414,7 @@ router.post('/teams/:teamId/invite', (req, res) => {
   res.json(invite);
 });
 
+/** POST /api/teams/:teamId/leave - Leave team (non-owner only). */
 router.post('/teams/:teamId/leave', (req, res) => {
   const team = teams.getTeam(req.params.teamId);
   if (!team) return res.status(404).json({ error: 'Not found' });
@@ -357,32 +423,43 @@ router.post('/teams/:teamId/leave', (req, res) => {
   res.json({ success: true });
 });
 
-// ── Invites ──
+// ── Invite Routes ──
 
+/** GET /api/invites - Get pending invitations for current user. */
 router.get('/invites', (req, res) => {
   const user = req.session.user;
   res.json({ invites: teams.getUserInvites(user.username) });
 });
 
+/** POST /api/invites/:inviteId/accept - Accept team invitation. */
 router.post('/invites/:inviteId/accept', (req, res) => {
   const team = teams.acceptInvite(req.params.inviteId, req.userId);
   if (!team) return res.status(404).json({ error: 'Not found' });
   res.json({ success: true, team });
 });
 
+/** POST /api/invites/:inviteId/decline - Decline team invitation. */
 router.post('/invites/:inviteId/decline', (req, res) => {
   const ok = teams.declineInvite(req.params.inviteId);
   if (!ok) return res.status(404).json({ error: 'Not found' });
   res.json({ success: true });
 });
 
-// ── File upload ──
+// ── File Upload Route ──
+
+/** POST /api/upload - Upload image file. */
 router.post('/upload', upload.single('file'), (req, res) => {
   if (!req.file) return res.status(400).json({ error: '파일이 없습니다.' });
   res.json({ url: `/uploads/${req.file.filename}` });
 });
 
-// ── OG metadata ──
+// ── Open Graph Metadata Route ──
+
+/**
+ * GET /api/og
+ * Fetches Open Graph metadata from a URL for link previews.
+ * Extracts title, description, image, site name, and favicon.
+ */
 router.get('/og', async (req, res) => {
   const { url } = req.query;
   if (!url || typeof url !== 'string') {

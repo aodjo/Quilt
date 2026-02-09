@@ -1,32 +1,80 @@
 #!/usr/bin/env node
+/**
+ * Quilt CLI - Command-line administration tool.
+ *
+ * Provides commands for:
+ * - User management (create, list, delete, reset password)
+ * - Team management (create, list, delete, add members)
+ * - AI API key management (set, list, remove)
+ *
+ * Can be run standalone or imported for interactive server CLI.
+ */
 const fs = require('fs');
 const path = require('path');
 const bcrypt = require('bcryptjs');
 const { nanoid } = require('nanoid');
 
+/** Data directory path. */
 const DATA_DIR = path.join(__dirname, 'data');
+
+/** Path to users JSON file. */
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
+
+/** Path to invitations JSON file. */
 const INVITES_FILE = path.join(DATA_DIR, 'invites.json');
+
+/** Path to teams JSON file. */
 const TEAMS_FILE = path.join(DATA_DIR, 'teams.json');
+
+/** Path to AI configuration JSON file. */
 const AI_CONFIG_FILE = path.join(DATA_DIR, 'ai-config.json');
 
+/**
+ * Reads JSON data from a file.
+ *
+ * @param {string} file - Path to JSON file
+ * @returns {Object} Parsed JSON or empty object on error
+ */
 function readJSON(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf-8')); }
   catch { return {}; }
 }
 
+/**
+ * Writes JSON data to a file.
+ *
+ * Creates data directory if it doesn't exist.
+ *
+ * @param {string} file - Path to JSON file
+ * @param {Object} data - Data to write
+ */
 function writeJSON(file, data) {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf-8');
 }
 
+/**
+ * Finds a user by username (case-insensitive).
+ *
+ * @param {Object} users - Users map
+ * @param {string} username - Username to search
+ * @returns {Object|null} User data or null
+ */
 function findUserByUsername(users, username) {
   const lower = username.toLowerCase();
   return Object.values(users).find(u => u.username.toLowerCase() === lower) || null;
 }
 
-// ── Commands ──
+// ── User Commands ──
 
+/**
+ * Creates a new user account.
+ *
+ * Auto-accepts any pending team invitations for this username.
+ *
+ * @param {string} username - Username (will be lowercased)
+ * @param {string} password - Password (min 4 characters)
+ */
 async function createUser(username, password) {
   if (!username || !password) {
     console.error('사용법: create-user <아이디> <비밀번호>');
@@ -83,6 +131,7 @@ async function createUser(username, password) {
   console.log(`✓ 사용자 생성 완료 (${username.toLowerCase()})`);
 }
 
+/** Lists all registered users. */
 function listUsers() {
   const users = readJSON(USERS_FILE);
   const list = Object.values(users);
@@ -98,6 +147,14 @@ function listUsers() {
   }
 }
 
+/**
+ * Resets a user's password.
+ *
+ * Sets mustChangePassword flag to force change on next login.
+ *
+ * @param {string} username - Username
+ * @param {string} password - New password
+ */
 async function resetPassword(username, password) {
   if (!username || !password) {
     console.error('사용법: reset-password <아이디> <새비밀번호>');
@@ -124,6 +181,11 @@ async function resetPassword(username, password) {
   console.log(`  다음 로그인 시 비밀번호를 변경해야 합니다.`);
 }
 
+/**
+ * Deletes a user account.
+ *
+ * @param {string} username - Username to delete
+ */
 function deleteUser(username) {
   if (!username) {
     console.error('사용법: delete-user <아이디>');
@@ -143,6 +205,14 @@ function deleteUser(username) {
   console.log(`✓ 사용자 삭제 완료 (${user.username})`);
 }
 
+// ── Team Commands ──
+
+/**
+ * Creates a new team.
+ *
+ * @param {string} teamName - Team name
+ * @param {string} ownerUsername - Username of team owner
+ */
 function createTeam(teamName, ownerUsername) {
   if (!teamName || !ownerUsername) {
     console.error('사용법: create-team <팀이름> <소유자아이디>');
@@ -162,6 +232,7 @@ function createTeam(teamName, ownerUsername) {
   console.log(`✓ 팀 생성 완료 (${teamName}, 소유자: ${owner.username})`);
 }
 
+/** Lists all teams with members. */
 function listTeams() {
   const teams = readJSON(TEAMS_FILE);
   const users = readJSON(USERS_FILE);
@@ -178,6 +249,11 @@ function listTeams() {
   }
 }
 
+/**
+ * Deletes a team and its invitations.
+ *
+ * @param {string} teamName - Team name to delete
+ */
 function deleteTeam(teamName) {
   if (!teamName) {
     console.error('사용법: delete-team <팀이름>');
@@ -201,6 +277,12 @@ function deleteTeam(teamName) {
   console.log(`✓ 팀 삭제 완료 (${teamName})`);
 }
 
+/**
+ * Adds a user to a team.
+ *
+ * @param {string} teamName - Team name
+ * @param {string} username - Username to add
+ */
 function addMember(teamName, username) {
   if (!teamName || !username) {
     console.error('사용법: add-member <팀이름> <아이디>');
@@ -228,10 +310,17 @@ function addMember(teamName, username) {
   console.log(`✓ 멤버 추가 완료 (${username} → ${teamName})`);
 }
 
-// ── AI Key Management ──
+// ── AI Key Commands ──
 
+/** Supported AI provider names. */
 const VALID_PROVIDERS = ['anthropic', 'openai', 'xai', 'gemini'];
 
+/**
+ * Sets an AI provider API key.
+ *
+ * @param {string} provider - Provider name (anthropic, openai, xai, gemini)
+ * @param {string} key - API key
+ */
 function setKey(provider, key) {
   if (!provider || !key) {
     console.error('사용법: set-key <provider> <key>');
@@ -250,6 +339,7 @@ function setKey(provider, key) {
   console.log(`✓ ${p} API 키가 설정되었습니다.`);
 }
 
+/** Lists configured AI API keys (masked). */
 function listKeys() {
   const config = readJSON(AI_CONFIG_FILE);
   const entries = Object.entries(config);
@@ -265,6 +355,11 @@ function listKeys() {
   }
 }
 
+/**
+ * Removes an AI provider API key.
+ *
+ * @param {string} provider - Provider name
+ */
 function removeKey(provider) {
   if (!provider) {
     console.error('사용법: remove-key <provider>');
@@ -281,6 +376,7 @@ function removeKey(provider) {
   console.log(`✓ ${p} API 키가 삭제되었습니다.`);
 }
 
+/** Displays help message with all available commands. */
 function showHelp() {
   console.log('');
   console.log('사용 가능한 명령어:');
@@ -307,6 +403,11 @@ function showHelp() {
   console.log('');
 }
 
+/**
+ * Parses and executes a CLI command.
+ *
+ * @param {string} line - Command line input
+ */
 async function runCommand(line) {
   const args = line.trim().split(/\s+/);
   const cmd = args[0];

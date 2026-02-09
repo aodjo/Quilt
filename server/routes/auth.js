@@ -1,29 +1,61 @@
+/**
+ * Authentication Routes - User login, logout, and profile management.
+ *
+ * Handles user authentication via bcrypt password hashing,
+ * session management, and profile updates.
+ */
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const fs = require('fs');
 const path = require('path');
 
 const router = express.Router();
+
+/** Path to users JSON file. */
 const USERS_FILE = path.join(__dirname, '../data/users.json');
 
+/**
+ * Reads all users from storage.
+ *
+ * @returns {Object} Map of user ID to user data
+ */
 function readUsers() {
   try { return JSON.parse(fs.readFileSync(USERS_FILE, 'utf-8')); }
   catch { return {}; }
 }
 
+/**
+ * Writes users data to storage.
+ *
+ * @param {Object} data - Map of user ID to user data
+ */
 function writeUsers(data) {
   fs.writeFileSync(USERS_FILE, JSON.stringify(data, null, 2), 'utf-8');
 }
 
+/**
+ * Finds a user by username (case-insensitive).
+ *
+ * @param {string} username - Username to search for
+ * @returns {Object|null} User data or null if not found
+ */
 function findUserByUsername(username) {
   const users = readUsers();
   const lower = username.toLowerCase();
   return Object.values(users).find(u => u.username.toLowerCase() === lower) || null;
 }
 
+/**
+ * Creates a safe user object for client response.
+ *
+ * Removes sensitive fields (passwordHash, mustChangePassword)
+ * and ensures profile fields have default values.
+ *
+ * @param {Object} user - Full user data
+ * @returns {Object} Sanitized user data safe for client
+ */
 function sanitizeUser(user) {
   const { passwordHash, mustChangePassword, ...safe } = user;
-  // Ensure profile fields are always present
   safe.name = safe.name || '';
   safe.profileImage = safe.profileImage || '';
   return safe;

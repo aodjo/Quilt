@@ -1,15 +1,33 @@
+/**
+ * AI Routes - AI chat streaming and model information endpoints.
+ *
+ * Provides SSE-based streaming chat with multiple AI providers
+ * and dynamic prompt loading based on context type.
+ */
 const express = require('express');
 const ai = require('../lib/ai');
 const aiTools = require('../lib/ai-tools');
 
 const router = express.Router();
 
-// GET /api/ai/models — 사용 가능한 모델 목록
+/**
+ * GET /api/ai/models
+ * Returns available AI models grouped by provider.
+ */
 router.get('/models', (req, res) => {
   res.json({ providers: ai.getAvailableModels() });
 });
 
-// POST /api/ai/chat — SSE 스트리밍 채팅
+/**
+ * POST /api/ai/chat
+ * SSE streaming chat endpoint.
+ *
+ * Streams AI responses via Server-Sent Events with support for:
+ * - Multiple providers (Anthropic, OpenAI, xAI, Gemini)
+ * - Context-aware prompts (chat, inline, toolbar)
+ * - Tool calling for page operations
+ * - Page context and mentions
+ */
 router.post('/chat', async (req, res) => {
   const { provider, model, messages, pageContext, mentionedPages, promptType } = req.body;
 
@@ -23,7 +41,7 @@ router.post('/chat', async (req, res) => {
     return res.status(400).json({ error: `${provider} API 키가 설정되지 않았습니다.` });
   }
 
-  // Build system prompt — 툴별 프롬프트 파일 로딩 (prompts/inline/*.md, prompts/toolbar/*.md)
+  // Load appropriate prompt based on prompt type
   let basePrompt;
   if (promptType === 'chat') {
     basePrompt = ai.getPrompt('chat');
@@ -45,14 +63,14 @@ router.post('/chat', async (req, res) => {
     }
   }
 
-  // Prepare tools in all formats
+  // Prepare tools in provider-specific formats
   const tools = {
     anthropic: aiTools.toAnthropicTools(),
     openai: aiTools.toOpenAITools(),
     gemini: aiTools.toGeminiTools(),
   };
 
-  // Set up SSE
+  // Set up SSE headers for streaming
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
@@ -60,6 +78,7 @@ router.post('/chat', async (req, res) => {
     'X-Accel-Buffering': 'no',
   });
 
+  /** Sends an SSE event to the client. */
   const sendSSE = (data) => {
     res.write(`data: ${JSON.stringify(data)}\n\n`);
   };
