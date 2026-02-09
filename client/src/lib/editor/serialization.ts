@@ -1,7 +1,7 @@
 import type { Block, InlineContent } from './types';
 import { createBlock } from './utils';
 
-export function parseContent(raw: string, childPageIds?: string[]): Block[] {
+export function parseContent(raw: string): Block[] {
   if (!raw) return [createBlock('paragraph')];
 
   let blocks: Block[];
@@ -16,18 +16,6 @@ export function parseContent(raw: string, childPageIds?: string[]): Block[] {
     }
   } catch {
     blocks = parseMarkdownToBlocks(raw);
-  }
-
-  // Append child page blocks not already present
-  if (childPageIds?.length) {
-    const existing = new Set(
-      blocks.filter(b => b.type === 'childPage').map(b => b.props.pageId)
-    );
-    for (const id of childPageIds) {
-      if (!existing.has(id)) {
-        blocks.push(createBlock('childPage', { props: { pageId: id } }));
-      }
-    }
   }
 
   if (blocks.length === 0) {
@@ -47,7 +35,6 @@ function normalizeBlocks(raw: any[]): Block[] {
       textAlignment: b.props?.textAlignment || 'left',
       level: b.props?.level,
       checked: b.props?.checked,
-      pageId: b.props?.pageId,
       ...(b.props?.latex ? { latex: b.props.latex } : {}),
       ...(b.props?.url ? { url: b.props.url } : {}),
     },
@@ -65,7 +52,6 @@ function mapBlockType(type: string): Block['type'] {
     checkListItem: 'checkListItem',
     codeBlock: 'codeBlock',
     quote: 'quote',
-    childPage: 'childPage',
     mathBlock: 'mathBlock',
     urlEmbed: 'urlEmbed',
   };

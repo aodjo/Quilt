@@ -189,7 +189,6 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
       }
       if (index === 0) return;
       const prevBlock = state.blocks[index - 1];
-      if (prevBlock.type === 'childPage') return;
 
       const prevText = contentToText(prevBlock.content);
       const currentText = contentToText(block.content);

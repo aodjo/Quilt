@@ -9,18 +9,8 @@ import { Comments } from './Comments';
 import { AiButton } from './AiButton';
 import { AiChat } from './AiChat';
 import { QuiltEditor, parseContent, serializeBlocks } from '../lib/editor';
-import type { Block, CustomBlockRenderer } from '../lib/editor';
+import type { Block } from '../lib/editor';
 import { useNavigate } from 'react-router-dom';
-import { DatabaseIcon } from './SidebarItem';
-
-function NotionPageIcon() {
-  return (
-    <svg viewBox="4.12 2.37 11.75 15.25" style={{ width: 20, height: 20, display: 'block', flexShrink: 0 }} fill="currentColor">
-      <path d="M13.3 14.25a.55.55 0 0 1-.55.55h-5.5a.55.55 0 1 1 0-1.1h5.5a.55.55 0 0 1 .55.55m-.55-1.95a.55.55 0 1 0 0-1.1h-5.5a.55.55 0 0 0 0 1.1z" />
-      <path d="M6.25 2.375A2.125 2.125 0 0 0 4.125 4.5v11c0 1.174.951 2.125 2.125 2.125h7.5a2.125 2.125 0 0 0 2.125-2.125V8.121c0-.563-.224-1.104-.622-1.502L11.63 2.997a2.13 2.13 0 0 0-1.502-.622zM5.375 4.5c0-.483.392-.875.875-.875h3.7V6.25A2.05 2.05 0 0 0 12 8.3h2.625v7.2a.875.875 0 0 1-.875.875h-7.5a.875.875 0 0 1-.875-.875zm8.691 2.7H12a.95.95 0 0 1-.95-.95V4.184z" />
-    </svg>
-  );
-}
 
 /** Parse cover string into structured data */
 function parseCover(cover?: string) {
@@ -121,56 +111,20 @@ export function Editor({ pageId, onRefresh }: Props) {
   }, [page?.title, icon]);
   const isFavorite = favorites.includes(pageId);
 
-  const childPages = useMemo(() =>
-    Object.values(pages)
-      .filter(p => p.parentId === pageId)
-      .sort((a, b) => a.order - b.order),
-    [pages, pageId]
-  );
-
   const [initialBlocks, setInitialBlocks] = useState<Block[] | null>(null);
 
   useEffect(() => {
     if (loading || content === null) return;
-    const childPageIds = childPages.map(c => c.id);
-    const blocks = parseContent(content, childPageIds)
-      .filter(b => b.type !== 'childPage' || pages[b.props.pageId || '']);
+    const blocks = parseContent(content);
     setInitialBlocks(blocks);
     setReady(true);
-  }, [content, loading, childPages]);
+  }, [content, loading]);
 
   const handleChange = useCallback((blocks: Block[]) => {
     if (!ready) return;
     save(serializeBlocks(blocks));
   }, [ready, save]);
 
-  // Custom block renderer for child pages
-  const customBlockRenderers = useMemo<Record<string, CustomBlockRenderer>>(() => ({
-    childPage: {
-      render: (block: Block) => {
-        const childPage = pages[block.props.pageId || ''];
-        if (!childPage) return null;
-        return (
-          <div
-            className="child-page-block"
-            contentEditable={false}
-            data-page-id={childPage.id}
-          >
-            <div className="child-page-inner">
-              <span className="child-page-icon">
-                {childPage.icon
-                  ? <span className="child-page-emoji">{childPage.icon}</span>
-                  : childPage.type === 'database'
-                    ? <DatabaseIcon />
-                    : <NotionPageIcon />}
-              </span>
-              <span className="child-page-title">{childPage.title || '제목 없음'}</span>
-            </div>
-          </div>
-        );
-      },
-    },
-  }), [pages, navigate]);
 
   // Close pickers on outside click
   useEffect(() => {
@@ -360,12 +314,6 @@ export function Editor({ pageId, onRefresh }: Props) {
           style={{ opacity: ready ? 1 : 0.3, transition: 'opacity 0.2s' }}
           onClick={(e) => {
             const target = e.target as HTMLElement;
-            // Child page block click → navigate
-            const childPageBlock = target.closest('.child-page-block');
-            if (childPageBlock) {
-              const pid = childPageBlock.getAttribute('data-page-id');
-              if (pid) { navigate(`/${pid}`); return; }
-            }
             // Page mention click → navigate
             const mention = target.closest('.quilt-mention-page');
             if (mention) {
@@ -380,7 +328,6 @@ export function Editor({ pageId, onRefresh }: Props) {
               initialBlocks={initialBlocks}
               onChange={handleChange}
               theme={theme}
-              customBlockRenderers={customBlockRenderers}
               mentionPages={Object.values(pages).map(p => ({ id: p.id, title: p.title, icon: p.icon }))}
             />
           )}

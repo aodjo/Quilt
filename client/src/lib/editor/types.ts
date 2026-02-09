@@ -6,7 +6,6 @@ export type BlockType =
   | 'checkListItem'
   | 'codeBlock'
   | 'quote'
-  | 'childPage'
   | 'mathBlock'
   | 'urlEmbed';
 
@@ -51,7 +50,6 @@ export interface BlockProps {
   textAlignment?: 'left' | 'center' | 'right';
   level?: 1 | 2 | 3;
   checked?: boolean;
-  pageId?: string;
   latex?: string;
   url?: string;
 }
