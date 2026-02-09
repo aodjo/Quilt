@@ -200,7 +200,7 @@ async function streamOpenAI(apiKey, model, messages, systemPrompt, tools, baseUr
 async function streamGemini(apiKey, model, messages, systemPrompt, tools) {
   const contents = [];
   for (const m of messages) {
-    if (typeof m.content === 'string') {
+    if (typeof m.content === 'string' && m.content.trim()) {
       contents.push({
         role: m.role === 'assistant' ? 'model' : 'user',
         parts: [{ text: m.content }],
@@ -234,6 +234,10 @@ async function streamGemini(apiKey, model, messages, systemPrompt, tools) {
         });
       }
     }
+  }
+
+  if (contents.length === 0) {
+    throw new Error('메시지 내용이 비어있습니다.');
   }
 
   const body = {

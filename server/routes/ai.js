@@ -35,6 +35,15 @@ router.post('/chat', async (req, res) => {
     return res.status(400).json({ error: 'provider, model, messages 필수' });
   }
 
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return res.status(400).json({ error: '메시지가 비어있습니다.' });
+  }
+
+  const validMessages = messages.filter(m => m.content && (typeof m.content === 'string' ? m.content.trim() : true));
+  if (validMessages.length === 0) {
+    return res.status(400).json({ error: '유효한 메시지가 없습니다.' });
+  }
+
   // Validate provider has key
   const apiKey = ai.getApiKey(provider);
   if (!apiKey) {
@@ -84,7 +93,7 @@ router.post('/chat', async (req, res) => {
   };
 
   // Convert messages: ensure format matches provider expectations
-  const chatMessages = messages.map(m => ({
+  const chatMessages = validMessages.map(m => ({
     role: m.role,
     content: m.content,
   }));
