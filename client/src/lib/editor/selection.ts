@@ -1,8 +1,23 @@
 /**
  * Selection utilities for managing cursor position and focus in contentEditable blocks.
+ *
+ * These functions handle the complexity of working with the Selection API
+ * in contentEditable elements, including character offset calculations
+ * and cross-text-node cursor positioning.
  */
 
-/** Focuses a block and sets cursor position (start, end, or specific character offset). */
+/**
+ * Focuses a block and sets cursor position.
+ *
+ * Uses requestAnimationFrame to ensure DOM is ready before focusing.
+ * Supports three position modes:
+ * - 'start': Places cursor at the beginning
+ * - 'end': Places cursor at the end
+ * - number: Places cursor at specific character offset
+ *
+ * @param blockId - The ID of the block to focus
+ * @param position - Where to place the cursor (default: 'end')
+ */
 export function focusBlock(blockId: string, position: 'start' | 'end' | number = 'end') {
   requestAnimationFrame(() => {
     const el = document.querySelector(
@@ -33,6 +48,18 @@ export function focusBlock(blockId: string, position: 'start' | 'end' | number =
   });
 }
 
+/**
+ * Sets cursor at a specific character offset within an element.
+ *
+ * Walks through all text nodes counting characters until reaching
+ * the target offset, then positions the cursor there.
+ * Falls back to end of element if offset exceeds content length.
+ *
+ * @param el - The container element
+ * @param offset - Target character offset
+ * @param range - Range object to modify
+ * @param sel - Selection object to update
+ */
 function setCursorAtOffset(el: HTMLElement, offset: number, range: Range, sel: Selection) {
   let remaining = offset;
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -48,14 +75,22 @@ function setCursorAtOffset(el: HTMLElement, offset: number, range: Range, sel: S
     }
     remaining -= len;
   }
-  // Fallback: set to end
   range.selectNodeContents(el);
   range.collapse(false);
   sel.removeAllRanges();
   sel.addRange(range);
 }
 
-/** Returns the character offset of the cursor from the container start. */
+/**
+ * Calculates the character offset of the current cursor position.
+ *
+ * Creates a range from the container start to the current cursor position,
+ * then measures the text length within that range. This provides a consistent
+ * way to track cursor position across different text nodes.
+ *
+ * @param container - The contentEditable container element
+ * @returns The number of characters from the start to the cursor position
+ */
 export function getCursorOffset(container: HTMLElement): number {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return 0;
@@ -66,18 +101,46 @@ export function getCursorOffset(container: HTMLElement): number {
   return preRange.toString().length;
 }
 
+/**
+ * Checks if the cursor is at the beginning of the container.
+ *
+ * Returns true only when the selection is collapsed (no text selected)
+ * and the cursor offset is exactly zero.
+ *
+ * @param container - The contentEditable container element
+ * @returns True if cursor is at the start, false otherwise
+ */
 export function isCursorAtStart(container: HTMLElement): boolean {
   const sel = window.getSelection();
   if (!sel || !sel.isCollapsed) return false;
   return getCursorOffset(container) === 0;
 }
 
+/**
+ * Checks if the cursor is at the end of the container.
+ *
+ * Compares the current cursor offset with the total text content length.
+ * Uses >= comparison to handle edge cases where offset might slightly
+ * exceed length due to browser quirks.
+ *
+ * @param container - The contentEditable container element
+ * @returns True if cursor is at the end, false otherwise
+ */
 export function isCursorAtEnd(container: HTMLElement): boolean {
   const offset = getCursorOffset(container);
   const total = container.textContent?.length || 0;
   return offset >= total;
 }
 
+/**
+ * Extracts the plain text content from an HTML element.
+ *
+ * Provides a null-safe wrapper around textContent that returns
+ * an empty string instead of null when the element has no text.
+ *
+ * @param el - The HTML element to extract text from
+ * @returns The text content of the element, or empty string if none
+ */
 export function getTextContent(el: HTMLElement): string {
   return el.textContent || '';
 }
