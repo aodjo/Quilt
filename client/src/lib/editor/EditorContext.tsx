@@ -127,9 +127,18 @@ export interface SlashMenuState {
   mode: 'blocks' | 'ai';
 }
 
+export interface CrossBlockSelection {
+  blockIds: string[];
+  startBlockId: string;
+  endBlockId: string;
+  startCharOffset: number;
+  endCharOffset: number;
+}
+
 export interface FormatToolbarState {
   x: number;
   y: number;
+  crossBlockSelection?: CrossBlockSelection;
 }
 
 export interface MentionMenuState {
@@ -152,7 +161,7 @@ interface EditorContextValue {
   updateSlashFilter: (filter: string) => void;
   closeSlashMenu: () => void;
   formatToolbar: FormatToolbarState | null;
-  openFormatToolbar: (x: number, y: number) => void;
+  openFormatToolbar: (x: number, y: number, crossBlockSelection?: CrossBlockSelection) => void;
   closeFormatToolbar: () => void;
   mentionMenu: MentionMenuState | null;
   openMentionMenu: (blockId: string, x: number, y: number, triggerOffset: number) => void;
@@ -274,8 +283,8 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
   }, []);
 
   const [formatToolbar, setFormatToolbar] = useState<FormatToolbarState | null>(null);
-  const openFormatToolbar = useCallback((x: number, y: number) => {
-    setFormatToolbar({ x, y });
+  const openFormatToolbar = useCallback((x: number, y: number, crossBlockSelection?: CrossBlockSelection) => {
+    setFormatToolbar({ x, y, crossBlockSelection });
   }, []);
   const closeFormatToolbar = useCallback(() => {
     setFormatToolbar(null);
@@ -308,4 +317,4 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
   );
 }
 
-export type { EditorAction };
+export type { EditorAction, CrossBlockSelection };

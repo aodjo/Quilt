@@ -1,5 +1,5 @@
 import { useRef, useCallback, useEffect } from 'react';
-import { useEditorContext } from './EditorContext';
+import { useEditorContext, type CrossBlockSelection } from './EditorContext';
 import { BlockComponent } from './Block';
 import { createBlock } from './utils';
 import { focusBlock } from './selection';
@@ -185,21 +185,70 @@ export function BlockList() {
       const drag = dragState.current;
       listRef.current?.classList.remove('cross-block-selecting');
 
-      // Restore contentEditables
-      listRef.current?.querySelectorAll('[contenteditable="false"]').forEach(el => {
-        (el as HTMLElement).setAttribute('contenteditable', 'true');
-      });
+      let crossBlockSelection: CrossBlockSelection | undefined;
 
       if (drag?.crossBlock) {
         const sel = window.getSelection();
         if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
           const range = sel.getRangeAt(0);
+
+          // Save selection info BEFORE restoring contentEditables
+          const startBlockEl = range.startContainer.nodeType === Node.ELEMENT_NODE
+            ? (range.startContainer as Element).closest('[data-block-id]')
+            : range.startContainer.parentElement?.closest('[data-block-id]');
+          const endBlockEl = range.endContainer.nodeType === Node.ELEMENT_NODE
+            ? (range.endContainer as Element).closest('[data-block-id]')
+            : range.endContainer.parentElement?.closest('[data-block-id]');
+
+          if (startBlockEl && endBlockEl) {
+            const startBlockId = startBlockEl.getAttribute('data-block-id') || '';
+            const endBlockId = endBlockEl.getAttribute('data-block-id') || '';
+
+            // Get all block IDs in selection
+            const blockList = startBlockEl.closest('.quilt-block-list');
+            if (blockList) {
+              const allBlocks = Array.from(blockList.querySelectorAll(':scope > [data-block-id]'));
+              const startIdx = allBlocks.indexOf(startBlockEl);
+              const endIdx = allBlocks.indexOf(endBlockEl);
+              const from = Math.min(startIdx, endIdx);
+              const to = Math.max(startIdx, endIdx);
+              const blockIds = allBlocks.slice(from, to + 1)
+                .map(el => el.getAttribute('data-block-id') || '')
+                .filter(Boolean);
+
+              // Calculate character offsets
+              const getCharOffset = (container: Element, node: Node, offset: number): number => {
+                try {
+                  const editable = container.querySelector('[contenteditable]');
+                  if (!editable) return 0;
+                  const r = document.createRange();
+                  r.setStart(editable, 0);
+                  r.setEnd(node, offset);
+                  return r.toString().length;
+                } catch { return 0; }
+              };
+
+              crossBlockSelection = {
+                blockIds,
+                startBlockId,
+                endBlockId,
+                startCharOffset: getCharOffset(startBlockEl, range.startContainer, range.startOffset),
+                endCharOffset: getCharOffset(endBlockEl, range.endContainer, range.endOffset),
+              };
+            }
+          }
+
           const rect = range.getBoundingClientRect();
           if (rect.width > 0 || rect.height > 0) {
-            openFormatToolbar(rect.left + rect.width / 2, rect.top - 8);
+            openFormatToolbar(rect.left + rect.width / 2, rect.top - 8, crossBlockSelection);
           }
         }
       }
+
+      // Restore contentEditables
+      listRef.current?.querySelectorAll('[contenteditable="false"]').forEach(el => {
+        (el as HTMLElement).setAttribute('contenteditable', 'true');
+      });
 
       dragState.current = null;
     };

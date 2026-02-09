@@ -102,7 +102,14 @@ export function FormatToolbar() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiResult, setAiResult] = useState<string | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
-  const savedSelRef = useRef<{ text: string; blockIds: string[] } | null>(null);
+  const savedSelRef = useRef<{
+    text: string;
+    blockIds: string[];
+    startBlockId?: string;
+    endBlockId?: string;
+    startCharOffset?: number;
+    endCharOffset?: number;
+  } | null>(null);
   const readyRef = useRef(false);
 
   // Reset state when toolbar opens/closes
@@ -113,8 +120,22 @@ export function FormatToolbar() {
       setAiResult(null);
       const sel = window.getSelection();
       const text = sel?.toString().trim() || '';
-      const blockIds = getSelectedBlockIds();
-      savedSelRef.current = { text, blockIds };
+
+      // Use crossBlockSelection from formatToolbar if available
+      const cbs = formatToolbar.crossBlockSelection;
+      if (cbs) {
+        savedSelRef.current = {
+          text,
+          blockIds: cbs.blockIds,
+          startBlockId: cbs.startBlockId,
+          endBlockId: cbs.endBlockId,
+          startCharOffset: cbs.startCharOffset,
+          endCharOffset: cbs.endCharOffset,
+        };
+      } else {
+        savedSelRef.current = { text, blockIds: getSelectedBlockIds() };
+      }
+
       readyRef.current = false;
       const timer = setTimeout(() => { readyRef.current = true; }, 200);
       return () => clearTimeout(timer);
@@ -140,13 +161,169 @@ export function FormatToolbar() {
     };
   }, [formatToolbar, closeFormatToolbar]);
 
+  /** Restore cross-block selection from saved data */
+  const restoreSelection = useCallback(() => {
+    const saved = savedSelRef.current;
+    if (!saved || saved.blockIds.length <= 1 || !saved.startBlockId || !saved.endBlockId) return;
+
+    const sel = window.getSelection();
+    if (!sel) return;
+
+    const startBlockEl = document.querySelector(`[data-block-id="${saved.startBlockId}"]`);
+    const endBlockEl = document.querySelector(`[data-block-id="${saved.endBlockId}"]`);
+    if (!startBlockEl || !endBlockEl) return;
+
+    const startEditable = startBlockEl.querySelector('[contenteditable]') as HTMLElement;
+    const endEditable = endBlockEl.querySelector('[contenteditable]') as HTMLElement;
+    if (!startEditable || !endEditable) return;
+
+    try {
+      const range = document.createRange();
+
+      // Set start position
+      const startWalker = document.createTreeWalker(startEditable, NodeFilter.SHOW_TEXT);
+      let startCount = 0;
+      let startNode: Text | null = null;
+      let startOffset = 0;
+      let textNode: Text | null;
+      while ((textNode = startWalker.nextNode() as Text | null)) {
+        if (startCount + textNode.length >= (saved.startCharOffset || 0)) {
+          startNode = textNode;
+          startOffset = (saved.startCharOffset || 0) - startCount;
+          break;
+        }
+        startCount += textNode.length;
+      }
+
+      // Set end position
+      const endWalker = document.createTreeWalker(endEditable, NodeFilter.SHOW_TEXT);
+      let endCount = 0;
+      let endNode: Text | null = null;
+      let endOffset = 0;
+      while ((textNode = endWalker.nextNode() as Text | null)) {
+        if (endCount + textNode.length >= (saved.endCharOffset || 0)) {
+          endNode = textNode;
+          endOffset = (saved.endCharOffset || 0) - endCount;
+          break;
+        }
+        endCount += textNode.length;
+      }
+
+      if (startNode && endNode) {
+        range.setStart(startNode, startOffset);
+        range.setEnd(endNode, endOffset);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    } catch (e) {
+      console.error('Failed to restore selection:', e);
+    }
+  }, []);
+
+  /** Check if a command state is active for all blocks in selection */
+  const checkAllHaveFormat = useCallback((cmd: string, blocks: Element[], startIdx: number, endIdx: number, startOffset: number, endOffset: number): boolean => {
+    const sel = window.getSelection();
+    if (!sel) return false;
+
+    for (let i = startIdx; i <= endIdx; i++) {
+      const editable = blocks[i].querySelector('[contenteditable]') as HTMLElement;
+      if (!editable) continue;
+
+      editable.focus();
+      const r = document.createRange();
+
+      if (i === startIdx) {
+        const totalLen = editable.textContent?.length || 0;
+        if (!setRangeAtCharOffset(editable, r, startOffset, i === endIdx ? endOffset : totalLen)) continue;
+      } else if (i === endIdx) {
+        if (!setRangeAtCharOffset(editable, r, 0, endOffset)) continue;
+      } else {
+        r.selectNodeContents(editable);
+      }
+
+      sel.removeAllRanges();
+      sel.addRange(r);
+
+      // If any part doesn't have the format, return false
+      if (!document.queryCommandState(cmd)) {
+        return false;
+      }
+    }
+    return true;
+  }, []);
+
   /** Apply execCommand across blocks — handles both single and cross-block */
   const execFormat = useCallback((cmd: string, val?: string) => {
+    const saved = savedSelRef.current;
+
+    // Check if we have saved cross-block selection
+    if (saved && saved.blockIds.length > 1 && saved.startBlockId && saved.endBlockId) {
+      const sel = window.getSelection();
+      if (!sel) return;
+
+      const blockList = document.querySelector('.quilt-block-list');
+      if (!blockList) return;
+
+      const allBlocks = Array.from(blockList.querySelectorAll(':scope > [data-block-id]'));
+      const startIdx = allBlocks.findIndex(el => el.getAttribute('data-block-id') === saved.startBlockId);
+      const endIdx = allBlocks.findIndex(el => el.getAttribute('data-block-id') === saved.endBlockId);
+      if (startIdx === -1 || endIdx === -1) return;
+
+      const from = Math.min(startIdx, endIdx);
+      const to = Math.max(startIdx, endIdx);
+
+      // For toggle commands (bold, italic, underline, strikeThrough), check if all have the format
+      const toggleCommands = ['bold', 'italic', 'underline', 'strikeThrough'];
+      let shouldApply = true;
+      if (toggleCommands.includes(cmd)) {
+        const allHaveFormat = checkAllHaveFormat(cmd, allBlocks, from, to, saved.startCharOffset || 0, saved.endCharOffset || 0);
+        shouldApply = !allHaveFormat; // If all have it, we want to remove; if not all, we want to apply
+      }
+
+      for (let i = from; i <= to; i++) {
+        const editable = allBlocks[i].querySelector('[contenteditable]') as HTMLElement;
+        if (!editable) continue;
+
+        editable.focus();
+        const r = document.createRange();
+
+        if (i === from) {
+          const totalLen = editable.textContent?.length || 0;
+          if (!setRangeAtCharOffset(editable, r, saved.startCharOffset || 0, i === to ? (saved.endCharOffset || totalLen) : totalLen)) continue;
+        } else if (i === to) {
+          if (!setRangeAtCharOffset(editable, r, 0, saved.endCharOffset || 0)) continue;
+        } else {
+          r.selectNodeContents(editable);
+        }
+
+        sel.removeAllRanges();
+        sel.addRange(r);
+
+        // For toggle commands, check current state and only execute if needed
+        if (toggleCommands.includes(cmd)) {
+          const hasFormat = document.queryCommandState(cmd);
+          if (shouldApply && !hasFormat) {
+            document.execCommand(cmd, false, val);
+          } else if (!shouldApply && hasFormat) {
+            document.execCommand(cmd, false, val);
+          }
+        } else {
+          document.execCommand(cmd, false, val);
+        }
+      }
+
+      // Restore selection after applying format
+      restoreSelection();
+      return;
+    }
+
+    // Single block or fallback to live selection
     if (!isCrossBlock()) {
       document.execCommand(cmd, false, val);
       return;
     }
 
+    // Live cross-block selection (shouldn't normally reach here now)
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) return;
     const range = sel.getRangeAt(0);
@@ -190,7 +367,7 @@ export function FormatToolbar() {
       sel.addRange(r);
       document.execCommand(cmd, false, val);
     }
-  }, []);
+  }, [restoreSelection, checkAllHaveFormat]);
 
   const getBlockId = useCallback((): string | null => {
     const ids = savedSelRef.current?.blockIds;
