@@ -478,7 +478,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     if (!provider) return;
 
     const userMsg: Message = { role: 'user', content: trimmed };
-    setMessages(prev => [...prev, userMsg]);
+    setMessages(prev => [...prev, userMsg, { role: 'assistant', content: '' }]);
     el.innerHTML = '';
     loadingRef.current = true;
     setLoading(true);
@@ -528,14 +528,27 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
         } catch {
           if (errText) errMsg = errText.slice(0, 200);
         }
-        setMessages(prev => [...prev, { role: 'assistant', content: `오류: ${errMsg}` }]);
+        setMessages(prev => {
+          const copy = [...prev];
+          copy[copy.length - 1] = { role: 'assistant', content: `오류: ${errMsg}` };
+          return copy;
+        });
         loadingRef.current = false;
         setLoading(false);
         return;
       }
 
       const reader = res.body?.getReader();
-      if (!reader) { loadingRef.current = false; setLoading(false); return; }
+      if (!reader) {
+        setMessages(prev => {
+          const copy = [...prev];
+          copy[copy.length - 1] = { role: 'assistant', content: '오류: 응답을 읽을 수 없습니다.' };
+          return copy;
+        });
+        loadingRef.current = false;
+        setLoading(false);
+        return;
+      }
 
       const decoder = new TextDecoder();
       let assistantText = '';
@@ -551,8 +564,6 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
         toolCalls: toolCallsList.length > 0 ? [...toolCallsList] : undefined,
         segments: segments.length > 0 ? [...segments] : undefined,
       });
-
-      setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
 
       while (true) {
         const { done, value } = await reader.read();
@@ -628,7 +639,11 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '네트워크 오류';
-      setMessages(prev => [...prev, { role: 'assistant', content: `오류: ${msg}` }]);
+      setMessages(prev => {
+        const copy = [...prev];
+        copy[copy.length - 1] = { role: 'assistant', content: `오류: ${msg}` };
+        return copy;
+      });
     }
 
     loadingRef.current = false;
