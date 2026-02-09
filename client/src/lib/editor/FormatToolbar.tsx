@@ -1,6 +1,6 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useEditorContext } from './EditorContext';
-import { TEXT_COLORS, BG_COLORS, COLOR_MAP, BG_COLOR_MAP } from './colors';
+import { TEXT_COLORS, BG_COLORS, COLOR_MAP, BG_COLOR_MAP, BG_COLOR_MAP_DARK } from './colors';
 import { BLOCK_TYPES } from './ContextMenu';
 import {
   Bold, Italic, Underline, Strikethrough, Code2, Link2,
@@ -112,35 +112,51 @@ export function FormatToolbar() {
   } | null>(null);
   const readyRef = useRef(false);
 
+  // Get current background color map based on theme
+  const currentBgColorMap = useMemo(() => {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark' ||
+                   document.body.getAttribute('data-theme') === 'dark';
+    return isDark ? BG_COLOR_MAP_DARK : BG_COLOR_MAP;
+  }, [formatToolbar]); // Re-check when toolbar opens
+
+  // Track if we've initialized for current toolbar session
+  const initializedRef = useRef(false);
+
   // Reset state when toolbar opens/closes
   useEffect(() => {
     if (formatToolbar) {
-      setDropdown(null);
-      setAiLoading(false);
-      setAiResult(null);
-      const sel = window.getSelection();
-      const text = sel?.toString().trim() || '';
+      // Only initialize once per toolbar session
+      if (!initializedRef.current) {
+        initializedRef.current = true;
+        setDropdown(null);
+        setAiLoading(false);
+        setAiResult(null);
+        const sel = window.getSelection();
+        const text = sel?.toString().trim() || '';
 
-      // Use crossBlockSelection from formatToolbar if available
-      const cbs = formatToolbar.crossBlockSelection;
-      if (cbs) {
-        savedSelRef.current = {
-          text,
-          blockIds: cbs.blockIds,
-          startBlockId: cbs.startBlockId,
-          endBlockId: cbs.endBlockId,
-          startCharOffset: cbs.startCharOffset,
-          endCharOffset: cbs.endCharOffset,
-        };
-      } else {
-        savedSelRef.current = { text, blockIds: getSelectedBlockIds() };
+        // Use crossBlockSelection from formatToolbar if available
+        const cbs = formatToolbar.crossBlockSelection;
+        if (cbs) {
+          savedSelRef.current = {
+            text,
+            blockIds: cbs.blockIds,
+            startBlockId: cbs.startBlockId,
+            endBlockId: cbs.endBlockId,
+            startCharOffset: cbs.startCharOffset,
+            endCharOffset: cbs.endCharOffset,
+          };
+        } else {
+          savedSelRef.current = { text, blockIds: getSelectedBlockIds() };
+        }
+
+        readyRef.current = false;
+        setTimeout(() => { readyRef.current = true; }, 200);
       }
-
-      readyRef.current = false;
-      const timer = setTimeout(() => { readyRef.current = true; }, 200);
-      return () => clearTimeout(timer);
     } else {
+      // Toolbar closed - reset for next session
+      initializedRef.current = false;
       readyRef.current = false;
+      savedSelRef.current = null;
     }
   }, [formatToolbar]);
 
@@ -210,10 +226,8 @@ export function FormatToolbar() {
       }
 
       if (startNode && endNode) {
-        range.setStart(startNode, startOffset);
-        range.setEnd(endNode, endOffset);
-        sel.removeAllRanges();
-        sel.addRange(range);
+        // Use setBaseAndExtent for cross-block selection (works better with disabled contentEditables)
+        sel.setBaseAndExtent(startNode, startOffset, endNode, endOffset);
       }
     } catch (e) {
       console.error('Failed to restore selection:', e);
@@ -229,14 +243,26 @@ export function FormatToolbar() {
       const editable = blocks[i].querySelector('[contenteditable]') as HTMLElement;
       if (!editable) continue;
 
+      // Temporarily enable contentEditable for queryCommandState to work
+      const wasDisabled = editable.getAttribute('contenteditable') === 'false';
+      if (wasDisabled) {
+        editable.setAttribute('contenteditable', 'true');
+      }
+
       editable.focus();
       const r = document.createRange();
 
       if (i === startIdx) {
         const totalLen = editable.textContent?.length || 0;
-        if (!setRangeAtCharOffset(editable, r, startOffset, i === endIdx ? endOffset : totalLen)) continue;
+        if (!setRangeAtCharOffset(editable, r, startOffset, i === endIdx ? endOffset : totalLen)) {
+          if (wasDisabled) editable.setAttribute('contenteditable', 'false');
+          continue;
+        }
       } else if (i === endIdx) {
-        if (!setRangeAtCharOffset(editable, r, 0, endOffset)) continue;
+        if (!setRangeAtCharOffset(editable, r, 0, endOffset)) {
+          if (wasDisabled) editable.setAttribute('contenteditable', 'false');
+          continue;
+        }
       } else {
         r.selectNodeContents(editable);
       }
@@ -245,7 +271,14 @@ export function FormatToolbar() {
       sel.addRange(r);
 
       // If any part doesn't have the format, return false
-      if (!document.queryCommandState(cmd)) {
+      const hasFormat = document.queryCommandState(cmd);
+
+      // Restore disabled state
+      if (wasDisabled) {
+        editable.setAttribute('contenteditable', 'false');
+      }
+
+      if (!hasFormat) {
         return false;
       }
     }
@@ -256,8 +289,18 @@ export function FormatToolbar() {
   const execFormat = useCallback((cmd: string, val?: string) => {
     const saved = savedSelRef.current;
 
+    console.log('execFormat:', {
+      cmd,
+      val,
+      saved,
+      blockIdsLength: saved?.blockIds?.length,
+      startBlockId: saved?.startBlockId,
+      endBlockId: saved?.endBlockId
+    });
+
     // Check if we have saved cross-block selection
     if (saved && saved.blockIds.length > 1 && saved.startBlockId && saved.endBlockId) {
+      console.log('Cross-block mode, from/to:', saved.startBlockId, saved.endBlockId);
       const sel = window.getSelection();
       if (!sel) return;
 
@@ -272,11 +315,17 @@ export function FormatToolbar() {
       const from = Math.min(startIdx, endIdx);
       const to = Math.max(startIdx, endIdx);
 
+      // Determine if selection was made upward (end block is above start block)
+      const isUpward = endIdx < startIdx;
+      // Get the correct offsets based on direction
+      const firstBlockOffset = isUpward ? (saved.endCharOffset || 0) : (saved.startCharOffset || 0);
+      const lastBlockOffset = isUpward ? (saved.startCharOffset || 0) : (saved.endCharOffset || 0);
+
       // For toggle commands (bold, italic, underline, strikeThrough), check if all have the format
       const toggleCommands = ['bold', 'italic', 'underline', 'strikeThrough'];
       let shouldApply = true;
       if (toggleCommands.includes(cmd)) {
-        const allHaveFormat = checkAllHaveFormat(cmd, allBlocks, from, to, saved.startCharOffset || 0, saved.endCharOffset || 0);
+        const allHaveFormat = checkAllHaveFormat(cmd, allBlocks, from, to, firstBlockOffset, lastBlockOffset);
         shouldApply = !allHaveFormat; // If all have it, we want to remove; if not all, we want to apply
       }
 
@@ -284,14 +333,26 @@ export function FormatToolbar() {
         const editable = allBlocks[i].querySelector('[contenteditable]') as HTMLElement;
         if (!editable) continue;
 
+        // Temporarily enable contentEditable for execCommand to work
+        const wasDisabled = editable.getAttribute('contenteditable') === 'false';
+        if (wasDisabled) {
+          editable.setAttribute('contenteditable', 'true');
+        }
+
         editable.focus();
         const r = document.createRange();
 
         if (i === from) {
           const totalLen = editable.textContent?.length || 0;
-          if (!setRangeAtCharOffset(editable, r, saved.startCharOffset || 0, i === to ? (saved.endCharOffset || totalLen) : totalLen)) continue;
+          if (!setRangeAtCharOffset(editable, r, firstBlockOffset, i === to ? lastBlockOffset : totalLen)) {
+            if (wasDisabled) editable.setAttribute('contenteditable', 'false');
+            continue;
+          }
         } else if (i === to) {
-          if (!setRangeAtCharOffset(editable, r, 0, saved.endCharOffset || 0)) continue;
+          if (!setRangeAtCharOffset(editable, r, 0, lastBlockOffset)) {
+            if (wasDisabled) editable.setAttribute('contenteditable', 'false');
+            continue;
+          }
         } else {
           r.selectNodeContents(editable);
         }
@@ -309,6 +370,11 @@ export function FormatToolbar() {
           }
         } else {
           document.execCommand(cmd, false, val);
+        }
+
+        // Restore disabled state
+        if (wasDisabled) {
+          editable.setAttribute('contenteditable', 'false');
         }
       }
 
@@ -403,14 +469,14 @@ export function FormatToolbar() {
   }, [execFormat]);
 
   const handleBgColor = useCallback((color: string) => {
-    const hex = BG_COLOR_MAP[color] || color;
+    const hex = currentBgColorMap[color] || color;
     if (color === 'default') {
       execFormat('hiliteColor', 'transparent');
     } else {
       execFormat('hiliteColor', hex);
     }
     setDropdown(null);
-  }, [execFormat]);
+  }, [execFormat, currentBgColorMap]);
 
   const handleLink = useCallback(() => {
     const sel = window.getSelection();
@@ -681,7 +747,7 @@ export function FormatToolbar() {
               <span
                 className="quilt-color-swatch-bg"
                 style={{
-                  background: BG_COLOR_MAP[c.value],
+                  background: currentBgColorMap[c.value],
                   border: c.value === 'default' ? '1px solid var(--border-color, #ddd)' : 'none',
                 }}
               />

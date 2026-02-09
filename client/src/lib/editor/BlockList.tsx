@@ -55,8 +55,9 @@ function findBlockId(node: Node): string {
 }
 
 export function BlockList() {
-  const { state, dispatch, selectedBlockIds, clearSelection, openFormatToolbar } = useEditorContext();
+  const { state, dispatch, selectedBlockIds, clearSelection, openFormatToolbar, formatToolbar } = useEditorContext();
   const listRef = useRef<HTMLDivElement>(null);
+  const prevToolbarRef = useRef(formatToolbar);
 
   const dragState = useRef<{
     startX: number;
@@ -105,6 +106,17 @@ export function BlockList() {
       };
     }
   }, [selectedBlockIds.size, clearSelection]);
+
+  // Restore contentEditables when format toolbar closes
+  useEffect(() => {
+    if (prevToolbarRef.current && !formatToolbar) {
+      // Toolbar just closed - restore contentEditables
+      listRef.current?.querySelectorAll('[contenteditable="false"]').forEach(el => {
+        (el as HTMLElement).setAttribute('contenteditable', 'true');
+      });
+    }
+    prevToolbarRef.current = formatToolbar;
+  }, [formatToolbar]);
 
   // Cross-block text selection
   useEffect(() => {
@@ -240,12 +252,16 @@ export function BlockList() {
 
           const rect = range.getBoundingClientRect();
           if (rect.width > 0 || rect.height > 0) {
+            // Keep contentEditables disabled while toolbar is open
+            // They will be restored when toolbar closes
             openFormatToolbar(rect.left + rect.width / 2, rect.top - 8, crossBlockSelection);
+            dragState.current = null;
+            return; // Don't restore contentEditables yet
           }
         }
       }
 
-      // Restore contentEditables
+      // Restore contentEditables (only if toolbar not opened)
       listRef.current?.querySelectorAll('[contenteditable="false"]').forEach(el => {
         (el as HTMLElement).setAttribute('contenteditable', 'true');
       });

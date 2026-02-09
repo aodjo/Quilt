@@ -36,14 +36,28 @@ export const COLOR_MAP: Record<string, string> = {
   red: '#e03e3e',
 };
 
+// Light theme: transparent highlights
 export const BG_COLOR_MAP: Record<string, string> = {
   default: 'transparent',
-  gray: '#ebeced',
-  brown: '#e9e5e3',
-  orange: '#faebdd',
-  yellow: '#fbf3db',
-  green: '#ddedea',
-  blue: '#ddebf1',
-  purple: '#eae4f2',
-  pink: '#f4dfeb',
+  gray: 'rgba(160, 160, 160, 0.4)',
+  brown: 'rgba(180, 130, 80, 0.4)',
+  orange: 'rgba(255, 180, 100, 0.5)',
+  yellow: 'rgba(255, 235, 60, 0.5)',
+  green: 'rgba(100, 200, 130, 0.45)',
+  blue: 'rgba(100, 180, 255, 0.45)',
+  purple: 'rgba(180, 130, 220, 0.45)',
+  pink: 'rgba(255, 130, 180, 0.45)',
+};
+
+// Dark theme: more saturated for visibility on dark backgrounds
+export const BG_COLOR_MAP_DARK: Record<string, string> = {
+  default: 'transparent',
+  gray: 'rgba(140, 140, 140, 0.5)',
+  brown: 'rgba(160, 110, 60, 0.55)',
+  orange: 'rgba(220, 140, 50, 0.55)',
+  yellow: 'rgba(200, 180, 40, 0.55)',
+  green: 'rgba(60, 160, 100, 0.55)',
+  blue: 'rgba(70, 140, 220, 0.55)',
+  purple: 'rgba(150, 100, 200, 0.55)',
+  pink: 'rgba(220, 100, 150, 0.55)',
 };
