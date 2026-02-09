@@ -285,7 +285,9 @@ async function* parseSSE(stream, provider) {
               yield { type: 'tool_start', id: json.content_block.id, name: json.content_block.name };
             }
           } else if (json.type === 'content_block_delta') {
-            if (json.delta?.type === 'text_delta') {
+            if (json.delta?.type === 'thinking_delta') {
+              yield { type: 'thinking', text: json.delta.thinking };
+            } else if (json.delta?.type === 'text_delta') {
               yield { type: 'token', text: json.delta.text };
             } else if (json.delta?.type === 'input_json_delta') {
               yield { type: 'tool_delta', json: json.delta.partial_json };

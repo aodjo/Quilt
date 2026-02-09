@@ -2364,13 +2364,15 @@
   flex-direction: column;
   gap: 8px;
   padding: 4px 0;
+  min-width: 200px;
 }
 .ai-skeleton-line {
   height: 14px;
   border-radius: 4px;
-  background: linear-gradient(90deg, rgba(128,128,128,0.15) 25%, rgba(128,128,128,0.25) 50%, rgba(128,128,128,0.15) 75%);
-  background-size: 200% 100%;
+  background: var(--border-color);
   animation: skeleton-shimmer 1.5s infinite;
+  background: linear-gradient(90deg, var(--border-color) 0%, var(--bg-hover) 50%, var(--border-color) 100%);
+  background-size: 200% 100%;
 }
 @keyframes skeleton-shimmer {
   0% { background-position: 200% 0; }
