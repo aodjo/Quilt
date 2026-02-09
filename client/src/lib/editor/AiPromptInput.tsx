@@ -1,14 +1,29 @@
+/**
+ * AiPromptInput - Inline AI action prompt component.
+ *
+ * Displays an input field for AI actions that require user input,
+ * shows loading state during generation, and allows accepting
+ * or rejecting the AI-generated content.
+ */
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useEditorContext } from './EditorContext';
 import { createBlock } from './utils';
 import { X } from 'lucide-react';
 
+/**
+ * Configuration for an AI action type.
+ *
+ * @property placeholder - Input placeholder text
+ * @property needsInput - Whether action requires user input
+ * @property buildUserMessage - Builds the prompt message from user input and context
+ */
 interface ActionConfig {
   placeholder: string;
   needsInput: boolean;
   buildUserMessage: (userPrompt: string, pageContent: string) => string;
 }
 
+/** Configuration map for each AI action type. */
 const ACTION_CONFIGS: Record<string, ActionConfig> = {
   continue: {
     placeholder: '',
@@ -51,12 +66,31 @@ const ACTION_CONFIGS: Record<string, ActionConfig> = {
   },
 };
 
+/**
+ * Props for AiPromptInput component.
+ *
+ * @property blockId - ID of the block where AI content will be inserted
+ * @property action - AI action type identifier
+ * @property onClose - Callback when input is closed
+ */
 interface Props {
   blockId: string;
   action: string;
   onClose: () => void;
 }
 
+/**
+ * Renders an inline AI prompt input near a block.
+ *
+ * Workflow:
+ * 1. For actions needing input, shows text field
+ * 2. On submit, calls AI API with page context
+ * 3. Streams response and displays result
+ * 4. User can accept (insert as blocks) or reject
+ *
+ * @param props - AiPromptInput props
+ * @returns Positioned input overlay
+ */
 export function AiPromptInput({ blockId, action, onClose }: Props) {
   const { dispatch } = useEditorContext();
   const [prompt, setPrompt] = useState('');
