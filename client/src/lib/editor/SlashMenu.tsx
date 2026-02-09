@@ -1,3 +1,9 @@
+/**
+ * SlashMenu - Command palette triggered by typing "/" in a block.
+ *
+ * Displays a filterable list of block types and AI actions.
+ * Supports keyboard navigation and fuzzy search with Korean aliases.
+ */
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useEditorContext } from './EditorContext';
 import { BLOCK_TYPES } from './ContextMenu';
@@ -5,7 +11,7 @@ import { AiPromptInput } from './AiPromptInput';
 import type { BlockType, BlockProps } from './types';
 import { Sparkles } from 'lucide-react';
 
-// Search aliases for Korean input
+/** Search aliases mapping Korean labels to searchable terms. */
 const SEARCH_ALIASES: Record<string, string[]> = {
   '텍스트': ['text', 'paragraph', 'p', '텍', '텍스'],
   '제목1': ['h1', 'heading1', '제목', '제'],
@@ -30,6 +36,15 @@ const SEARCH_ALIASES: Record<string, string[]> = {
 
 const AI_ICON = <Sparkles size={18} strokeWidth={1.75} />;
 
+/**
+ * Item definition for the slash menu.
+ *
+ * @property type - Block type to convert to
+ * @property label - Display label for the menu item
+ * @property props - Optional block props to apply
+ * @property icon - Icon to display next to the label
+ * @property aiAction - Optional AI action identifier
+ */
 interface SlashItem {
   type: BlockType;
   label: string;
@@ -38,6 +53,7 @@ interface SlashItem {
   aiAction?: string;
 }
 
+/** Available AI action items for the AI mode menu. */
 const AI_ITEMS: SlashItem[] = [
   { type: 'paragraph', label: 'AI로 이어 쓰기', icon: AI_ICON, aiAction: 'continue' },
   { type: 'paragraph', label: 'AI로 무엇이든 작성', icon: AI_ICON, aiAction: 'write' },
@@ -48,6 +64,15 @@ const AI_ITEMS: SlashItem[] = [
   { type: 'paragraph', label: 'AI 플로우차트', icon: AI_ICON, aiAction: 'flowchart' },
 ];
 
+/**
+ * Checks if a menu item matches the filter text.
+ *
+ * Matches against the label directly or any of its search aliases.
+ *
+ * @param label - Item label to check
+ * @param filter - User-entered filter text
+ * @returns True if the item matches the filter
+ */
 function matchesFilter(label: string, filter: string): boolean {
   if (!filter) return true;
   const lower = filter.toLowerCase();
@@ -56,6 +81,15 @@ function matchesFilter(label: string, filter: string): boolean {
   return aliases.some(a => a.includes(lower));
 }
 
+/**
+ * Renders the slash command menu.
+ *
+ * Shows block types in 'blocks' mode or AI actions in 'ai' mode.
+ * Filters items based on text typed after the slash.
+ * Supports keyboard navigation (arrows, enter, escape).
+ *
+ * @returns Menu overlay or null when closed
+ */
 export function SlashMenu() {
   const { dispatch, slashMenu, closeSlashMenu } = useEditorContext();
   const [selectedIndex, setSelectedIndex] = useState(0);

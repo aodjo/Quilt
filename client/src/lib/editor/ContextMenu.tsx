@@ -1,11 +1,19 @@
+/**
+ * ContextMenu - Right-click menu for block operations.
+ *
+ * Provides block type conversion, color changes, duplication,
+ * and deletion. Includes submenus for block types and colors.
+ */
 import { useState, useEffect, useRef } from 'react';
 import { useEditorContext } from './EditorContext';
 import type { BlockType, BlockProps } from './types';
 import { Type, Heading1, Heading2, Heading3, List, ListOrdered, ListChecks, Code, TextQuote, Sigma, Globe } from 'lucide-react';
 import { TEXT_COLORS, BG_COLORS, COLOR_MAP, BG_COLOR_MAP } from './colors';
 
+/** Common icon properties for consistency. */
 const ICON_PROPS = { size: 18, strokeWidth: 1.75 } as const;
 
+/** Available block types with icons and labels. */
 const BLOCK_TYPES: { type: BlockType; label: string; props?: Partial<BlockProps>; icon: React.ReactNode }[] = [
   { type: 'paragraph', label: '텍스트', icon: <Type {...ICON_PROPS} /> },
   { type: 'heading', label: '제목1', props: { level: 1 }, icon: <Heading1 {...ICON_PROPS} /> },
@@ -20,6 +28,17 @@ const BLOCK_TYPES: { type: BlockType; label: string; props?: Partial<BlockProps>
   { type: 'urlEmbed', label: 'URL 임베드', icon: <Globe {...ICON_PROPS} /> },
 ];
 
+/**
+ * Renders the block context menu with submenus.
+ *
+ * Features:
+ * - Turn Into: Convert block to different type
+ * - Colors: Change text and background colors
+ * - Duplicate: Clone the block
+ * - Delete: Remove the block
+ *
+ * @returns Context menu overlay or null when closed
+ */
 export function ContextMenu() {
   const { dispatch, contextMenu: menu, closeContextMenu: onClose } = useEditorContext();
   const [sub, setSub] = useState<'turnInto' | 'colors' | null>(null);

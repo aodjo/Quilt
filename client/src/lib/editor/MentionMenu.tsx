@@ -215,7 +215,17 @@ export function MentionMenu() {
   );
 }
 
-/** Slice InlineContent[] by character offset range, preserving mentions and styles */
+/**
+ * Slices InlineContent array by character offset range.
+ *
+ * Preserves mentions and text styles. Text content can be partially
+ * sliced, but mentions are either fully included or excluded.
+ *
+ * @param content - Array of inline content to slice
+ * @param start - Start character offset
+ * @param end - End character offset (defaults to content end)
+ * @returns Sliced portion of the content array
+ */
 function sliceContent(content: InlineContent[], start: number, end?: number): InlineContent[] {
   const result: InlineContent[] = [];
   let pos = 0;
