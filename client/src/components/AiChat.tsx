@@ -501,8 +501,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
       mentionedPages = fetched.filter(c => c.content);
     }
 
-    // Read latest messages from ref to avoid stale closure
-    const allMessages = [...messagesRef.current];
+    const allMessages = [...messagesRef.current, userMsg];
     const pc = pageContextRef.current;
     const ic = includeContextRef.current;
 
