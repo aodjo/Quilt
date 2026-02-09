@@ -1,14 +1,34 @@
+/**
+ * EditorContext - Central state management for the block editor.
+ *
+ * Provides React Context for sharing editor state, dispatch functions,
+ * and UI state (menus, toolbars, selection) across all editor components.
+ * Implements undo/redo with debounced content history.
+ */
 import { createContext, useContext, useReducer, useRef, useEffect, useState, useCallback } from 'react';
 import type { Block, BlockType, BlockProps, InlineContent, CustomBlockRenderer, MentionPageItem } from './types';
 import { deepClone, findBlockIndex } from './utils';
 
+/** Maximum number of undo history snapshots to retain. */
 const MAX_HISTORY = 100;
+
+/** Debounce interval for content changes before creating undo snapshots. */
 const CONTENT_DEBOUNCE_MS = 500;
 
+/**
+ * Core editor state containing the block tree.
+ *
+ * @property blocks - Array of blocks representing the document structure
+ */
 interface EditorState {
   blocks: Block[];
 }
 
+/**
+ * Union type of all possible editor actions.
+ *
+ * Supports block CRUD operations, movement, and type transformations.
+ */
 type EditorAction =
   | { type: 'SET_BLOCKS'; blocks: Block[] }
   | { type: 'UPDATE_BLOCK'; id: string; updates: Partial<Block> }
@@ -21,6 +41,17 @@ type EditorAction =
   | { type: 'DUPLICATE_BLOCK'; id: string }
   | { type: 'TURN_INTO'; id: string; blockType: BlockType; props?: Partial<BlockProps> };
 
+/**
+ * Reducer for editor state transitions.
+ *
+ * Handles all block operations including updates, insertions, deletions,
+ * movement, duplication, and type transformations. Maintains immutability
+ * by returning new state objects on changes.
+ *
+ * @param state - Current editor state
+ * @param action - Action describing the state change
+ * @returns New editor state after applying the action
+ */
 function editorReducer(state: EditorState, action: EditorAction): EditorState {
   switch (action.type) {
     case 'SET_BLOCKS':
@@ -113,12 +144,28 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
   }
 }
 
+/**
+ * State for the block context menu (right-click menu).
+ *
+ * @property blockId - ID of the block the menu applies to
+ * @property x - Horizontal position for menu placement
+ * @property y - Vertical position for menu placement
+ */
 export interface ContextMenuState {
   blockId: string;
   x: number;
   y: number;
 }
 
+/**
+ * State for the slash command menu.
+ *
+ * @property blockId - ID of the block where slash was typed
+ * @property x - Horizontal position for menu placement
+ * @property y - Vertical position for menu placement
+ * @property filter - Current text filter after the slash
+ * @property mode - Menu mode: 'blocks' for block types, 'ai' for AI commands
+ */
 export interface SlashMenuState {
   blockId: string;
   x: number;
@@ -127,6 +174,15 @@ export interface SlashMenuState {
   mode: 'blocks' | 'ai';
 }
 
+/**
+ * Represents a text selection spanning multiple blocks.
+ *
+ * @property blockIds - Ordered array of all selected block IDs
+ * @property startBlockId - ID of the block where selection begins
+ * @property endBlockId - ID of the block where selection ends
+ * @property startCharOffset - Character offset within the start block
+ * @property endCharOffset - Character offset within the end block
+ */
 export interface CrossBlockSelection {
   blockIds: string[];
   startBlockId: string;
@@ -135,12 +191,28 @@ export interface CrossBlockSelection {
   endCharOffset: number;
 }
 
+/**
+ * State for the floating format toolbar.
+ *
+ * @property x - Horizontal position for toolbar placement
+ * @property y - Vertical position for toolbar placement
+ * @property crossBlockSelection - Optional cross-block selection data
+ */
 export interface FormatToolbarState {
   x: number;
   y: number;
   crossBlockSelection?: CrossBlockSelection;
 }
 
+/**
+ * State for the page mention autocomplete menu.
+ *
+ * @property blockId - ID of the block where @ was typed
+ * @property x - Horizontal position for menu placement
+ * @property y - Vertical position for menu placement
+ * @property filter - Current text filter after the @ symbol
+ * @property triggerOffset - Character offset where @ was typed
+ */
 export interface MentionMenuState {
   blockId: string;
   x: number;
@@ -149,40 +221,87 @@ export interface MentionMenuState {
   triggerOffset: number;
 }
 
+/**
+ * Complete context value provided to all editor components.
+ *
+ * Contains editor state, dispatch function, menu states and handlers,
+ * selection management, and undo/redo functionality.
+ */
 interface EditorContextValue {
+  /** Current editor state containing blocks */
   state: EditorState;
+  /** Dispatch function for editor actions */
   dispatch: React.Dispatch<EditorAction>;
+  /** Custom block type renderers provided by the consumer */
   customBlockRenderers: Record<string, CustomBlockRenderer>;
+  /** Current context menu state, null when closed */
   contextMenu: ContextMenuState | null;
+  /** Opens context menu at specified position for a block */
   openContextMenu: (blockId: string, x: number, y: number) => void;
+  /** Closes the context menu */
   closeContextMenu: () => void;
+  /** Current slash menu state, null when closed */
   slashMenu: SlashMenuState | null;
+  /** Opens slash menu at specified position */
   openSlashMenu: (blockId: string, x: number, y: number, mode?: 'blocks' | 'ai') => void;
+  /** Updates the filter text in slash menu */
   updateSlashFilter: (filter: string) => void;
+  /** Closes the slash menu */
   closeSlashMenu: () => void;
+  /** Current format toolbar state, null when closed */
   formatToolbar: FormatToolbarState | null;
+  /** Opens format toolbar at specified position */
   openFormatToolbar: (x: number, y: number, crossBlockSelection?: CrossBlockSelection) => void;
+  /** Closes the format toolbar */
   closeFormatToolbar: () => void;
+  /** Current mention menu state, null when closed */
   mentionMenu: MentionMenuState | null;
+  /** Opens mention menu at specified position */
   openMentionMenu: (blockId: string, x: number, y: number, triggerOffset: number) => void;
+  /** Updates the filter text in mention menu */
   updateMentionFilter: (filter: string) => void;
+  /** Closes the mention menu */
   closeMentionMenu: () => void;
+  /** Available pages for @ mentions */
   mentionPages: MentionPageItem[];
+  /** Set of currently selected block IDs */
   selectedBlockIds: Set<string>;
+  /** Updates the selected block IDs */
   setSelectedBlockIds: (ids: Set<string>) => void;
+  /** Clears all block selection */
   clearSelection: () => void;
+  /** Reverts to previous state */
   undo: () => void;
+  /** Reapplies previously undone state */
   redo: () => void;
 }
 
 const EditorCtx = createContext<EditorContextValue | null>(null);
 
+/**
+ * Hook to access the editor context.
+ *
+ * Must be called within an EditorProvider component tree.
+ * Throws an error if used outside of the provider.
+ *
+ * @returns The editor context value with state and dispatch functions
+ * @throws Error if called outside EditorProvider
+ */
 export function useEditorContext() {
   const ctx = useContext(EditorCtx);
   if (!ctx) throw new Error('useEditorContext must be used within EditorProvider');
   return ctx;
 }
 
+/**
+ * Props for the EditorProvider component.
+ *
+ * @property initialBlocks - Initial block structure for the editor
+ * @property onChange - Callback fired when blocks change
+ * @property customBlockRenderers - Custom renderers for block types
+ * @property mentionPages - Available pages for @ mentions
+ * @property children - Child components that will have access to context
+ */
 interface EditorProviderProps {
   initialBlocks: Block[];
   onChange?: (blocks: Block[]) => void;
@@ -191,6 +310,16 @@ interface EditorProviderProps {
   children: React.ReactNode;
 }
 
+/**
+ * Provider component that wraps the editor and provides context.
+ *
+ * Sets up the editor state reducer, undo/redo history, and all
+ * menu/toolbar state management. Children can access the context
+ * via the useEditorContext hook.
+ *
+ * @param props - EditorProviderProps
+ * @returns React element wrapping children with editor context
+ */
 export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, mentionPages, children }: EditorProviderProps) {
   const [state, rawDispatch] = useReducer(editorReducer, { blocks: initialBlocks });
   const onChangeRef = useRef(onChange);
@@ -201,14 +330,25 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
   const stateRef = useRef(state);
   stateRef.current = state;
 
+  /** History stacks for undo/redo functionality */
   const historyRef = useRef<{
     past: Block[][];
     future: Block[][];
   }>({ past: [], future: [] });
 
+  /** Prevents multiple snapshots within the same microtask */
   const batchRef = useRef(false);
+
+  /** Tracks content edit debouncing to avoid excessive snapshots */
   const contentDebounceRef = useRef({ time: 0, blockId: '' });
 
+  /**
+   * Saves current state to undo history.
+   *
+   * Deep clones the current blocks and pushes to past stack.
+   * Clears future stack since new changes invalidate redo history.
+   * Enforces MAX_HISTORY limit by removing oldest entries.
+   */
   const pushSnapshot = useCallback(() => {
     const h = historyRef.current;
     h.past.push(deepClone(stateRef.current.blocks));
@@ -216,6 +356,15 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
     h.future = [];
   }, []);
 
+  /**
+   * Enhanced dispatch that manages undo history.
+   *
+   * Wraps the raw dispatch to automatically create undo snapshots.
+   * Content edits are debounced to avoid excessive history entries
+   * during typing. Structural changes always create a snapshot.
+   *
+   * @param action - The editor action to dispatch
+   */
   const dispatch: React.Dispatch<EditorAction> = useCallback((action: EditorAction) => {
     const now = Date.now();
     const cd = contentDebounceRef.current;
@@ -245,6 +394,13 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
     rawDispatch(action);
   }, [pushSnapshot]);
 
+  /**
+   * Reverts to the previous state in history.
+   *
+   * Pops the last snapshot from past stack and applies it.
+   * Pushes current state to future stack to enable redo.
+   * Resets content debounce state to ensure clean history.
+   */
   const undo = useCallback(() => {
     const h = historyRef.current;
     if (h.past.length === 0) return;
@@ -254,6 +410,13 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
     contentDebounceRef.current = { time: 0, blockId: '' };
   }, []);
 
+  /**
+   * Reapplies a previously undone state.
+   *
+   * Pops the last snapshot from future stack and applies it.
+   * Pushes current state to past stack to enable undo.
+   * Resets content debounce state to ensure clean history.
+   */
   const redo = useCallback(() => {
     const h = historyRef.current;
     if (h.future.length === 0) return;
@@ -263,49 +426,116 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
     contentDebounceRef.current = { time: 0, blockId: '' };
   }, []);
 
+  // --- Context Menu State ---
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+
+  /**
+   * Opens the block context menu at the specified position.
+   *
+   * @param blockId - ID of the block to show menu for
+   * @param x - Horizontal position in pixels
+   * @param y - Vertical position in pixels
+   */
   const openContextMenu = useCallback((blockId: string, x: number, y: number) => {
     setContextMenu({ blockId, x, y });
   }, []);
+
+  /** Closes the context menu. */
   const closeContextMenu = useCallback(() => {
     setContextMenu(null);
   }, []);
 
+  // --- Slash Menu State ---
   const [slashMenu, setSlashMenu] = useState<SlashMenuState | null>(null);
+
+  /**
+   * Opens the slash command menu at the specified position.
+   *
+   * @param blockId - ID of the block containing the slash
+   * @param x - Horizontal position in pixels
+   * @param y - Vertical position in pixels
+   * @param mode - Menu mode: 'blocks' for block types, 'ai' for AI commands
+   */
   const openSlashMenu = useCallback((blockId: string, x: number, y: number, mode: 'blocks' | 'ai' = 'blocks') => {
     setSlashMenu({ blockId, x, y, filter: '', mode });
   }, []);
+
+  /**
+   * Updates the filter text in the slash menu.
+   *
+   * @param filter - New filter text to apply
+   */
   const updateSlashFilter = useCallback((filter: string) => {
     setSlashMenu(prev => prev ? { ...prev, filter } : null);
   }, []);
+
+  /** Closes the slash menu. */
   const closeSlashMenu = useCallback(() => {
     setSlashMenu(null);
   }, []);
 
+  // --- Format Toolbar State ---
   const [formatToolbar, setFormatToolbar] = useState<FormatToolbarState | null>(null);
+
+  /**
+   * Opens the format toolbar at the specified position.
+   *
+   * @param x - Horizontal position in pixels
+   * @param y - Vertical position in pixels
+   * @param crossBlockSelection - Optional cross-block selection data
+   */
   const openFormatToolbar = useCallback((x: number, y: number, crossBlockSelection?: CrossBlockSelection) => {
     setFormatToolbar({ x, y, crossBlockSelection });
   }, []);
+
+  /** Closes the format toolbar. */
   const closeFormatToolbar = useCallback(() => {
     setFormatToolbar(null);
   }, []);
 
+  // --- Mention Menu State ---
   const [mentionMenu, setMentionMenu] = useState<MentionMenuState | null>(null);
+
+  /**
+   * Opens the mention menu at the specified position.
+   *
+   * @param blockId - ID of the block containing the @ symbol
+   * @param x - Horizontal position in pixels
+   * @param y - Vertical position in pixels
+   * @param triggerOffset - Character offset where @ was typed
+   */
   const openMentionMenu = useCallback((blockId: string, x: number, y: number, triggerOffset: number) => {
     setMentionMenu({ blockId, x, y, filter: '', triggerOffset });
   }, []);
+
+  /**
+   * Updates the filter text in the mention menu.
+   *
+   * @param filter - New filter text to apply
+   */
   const updateMentionFilter = useCallback((filter: string) => {
     setMentionMenu(prev => prev ? { ...prev, filter } : null);
   }, []);
+
+  /** Closes the mention menu. */
   const closeMentionMenu = useCallback(() => {
     setMentionMenu(null);
   }, []);
 
+  // --- Block Selection State ---
   const [selectedBlockIds, setSelectedBlockIds] = useState<Set<string>>(new Set());
+
+  /** Clears all selected block IDs. */
   const clearSelection = useCallback(() => {
     setSelectedBlockIds(new Set());
   }, []);
 
+  /**
+   * Effect: Notifies parent component of block changes.
+   *
+   * Uses ref to avoid recreating effect when onChange callback changes.
+   * Fires whenever blocks array reference changes.
+   */
   useEffect(() => {
     onChangeRef.current?.(state.blocks);
   }, [state.blocks]);
