@@ -17,6 +17,17 @@ import type { InlineContent, TextStyle } from './types';
 import { contentToText } from './InlineContent';
 import katex from 'katex';
 
+/**
+ * Props for EditableContent component.
+ *
+ * @property content - Array of InlineContent items representing the block's text and formatting
+ * @property onChange - Callback fired when content changes due to user editing
+ * @property onKeyDown - Optional keyboard event handler for custom key bindings
+ * @property onPasteMultiline - Optional callback for handling multi-line paste (creates new blocks)
+ * @property placeholder - Placeholder text shown when content is empty
+ * @property tag - HTML tag to render ('div' for most blocks, 'pre' for code blocks)
+ * @property className - Additional CSS classes
+ */
 interface Props {
   content: InlineContent[];
   onChange: (content: InlineContent[]) => void;
@@ -47,6 +58,10 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
     }
   }, [content]);
 
+  /**
+   * Extracts content from DOM and updates React state.
+   * Sets suppressSyncRef to prevent re-render from triggering another DOM update.
+   */
   const syncFromDOM = useCallback(() => {
     if (!ref.current) return;
     const parsed = parseContentFromDOM(ref.current);
@@ -54,24 +69,47 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
     onChange(parsed);
   }, [onChange]);
 
+  /**
+   * Handles native input events from contentEditable.
+   * Skips sync during IME composition to avoid breaking CJK input.
+   */
   const handleInput = useCallback(() => {
     if (isComposingRef.current) return;
     syncFromDOM();
   }, [syncFromDOM]);
 
+  /**
+   * Marks the start of IME composition (CJK input).
+   * Prevents syncFromDOM during composition to avoid breaking input.
+   */
   const handleCompositionStart = useCallback(() => {
     isComposingRef.current = true;
   }, []);
 
+  /**
+   * Marks the end of IME composition and syncs the final result.
+   */
   const handleCompositionEnd = useCallback(() => {
     isComposingRef.current = false;
     syncFromDOM();
   }, [syncFromDOM]);
 
+  /**
+   * Handles keyboard shortcuts for inline formatting.
+   *
+   * Supported shortcuts:
+   * - Ctrl/Cmd+B: Bold
+   * - Ctrl/Cmd+I: Italic
+   * - Ctrl/Cmd+U: Underline
+   * - Ctrl/Cmd+E: Inline code
+   * - Ctrl/Cmd+K: Link
+   * - Ctrl/Cmd+Shift+S: Strikethrough
+   *
+   * @param e - React keyboard event
+   */
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
     if (isComposingRef.current) return;
 
-    // Inline formatting shortcuts
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey) {
       if (e.key === 'b') {
         e.preventDefault();
@@ -114,6 +152,13 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
     onKeyDown?.(e);
   }, [onKeyDown, syncFromDOM]);
 
+  /**
+   * Toggles inline code formatting on the current selection.
+   *
+   * If selection is inside a <code> element, removes the code formatting.
+   * Otherwise, wraps the selected text in a <code> element.
+   * Does nothing if selection is collapsed (no text selected).
+   */
   const toggleInlineCode = useCallback(() => {
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0 || !ref.current) return;
@@ -121,7 +166,6 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
     if (range.collapsed) return;
 
     const selectedText = range.toString();
-    // Check if selection is already inside a <code>
     const parentCode = range.startContainer.parentElement?.closest('code');
     if (parentCode && ref.current.contains(parentCode)) {
       // Remove code: replace <code> with <span>
@@ -144,12 +188,18 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
     syncFromDOM();
   }, [syncFromDOM]);
 
+  /**
+   * Toggles link on the current selection.
+   *
+   * If cursor is inside an existing link, removes the link.
+   * Otherwise, prompts user for URL and wraps selection in <a> tag.
+   * Adds security attributes (target="_blank", rel="noopener") to new links.
+   */
   const toggleLink = useCallback(() => {
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0 || !ref.current) return;
     const range = sel.getRangeAt(0);
 
-    // Check if cursor is inside a link
     const parentLink = range.startContainer.parentElement?.closest('a');
     if (parentLink && ref.current.contains(parentLink)) {
       // Remove link: unwrap <a>
@@ -176,6 +226,15 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
     syncFromDOM();
   }, [syncFromDOM]);
 
+  /**
+   * Handles paste events, converting clipboard text to plain text.
+   *
+   * For multi-line paste: if onPasteMultiline callback is provided,
+   * splits text at cursor position and delegates to parent for creating new blocks.
+   * For single-line paste: inserts text at cursor using execCommand.
+   *
+   * @param e - React clipboard event
+   */
   const handlePaste = useCallback((e: React.ClipboardEvent<HTMLElement>) => {
     e.preventDefault();
     const text = e.clipboardData.getData('text/plain');
@@ -204,9 +263,14 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
     document.execCommand('insertText', false, text);
   }, [onPasteMultiline]);
 
-  // Handle drop to normalize nested background styles
+  /**
+   * Handles drop events to clean up nested styles from drag-and-drop.
+   *
+   * Browsers often create deeply nested elements when dragging styled text.
+   * This handler waits for the drop to complete, then normalizes the DOM
+   * to remove duplicate wrapper elements and background colors.
+   */
   const handleDrop = useCallback(() => {
-    // Use setTimeout to let the browser complete the drop operation first
     setTimeout(() => {
       if (!ref.current) return;
       normalizeNestedStyles(ref.current);
@@ -241,11 +305,12 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
  * Converts our structured content model into browser DOM:
  * - Text items → <span> with inline styles (bold, italic, colors, etc.)
  * - Code items → <code> elements
- * - Links → <a> elements with security attributes
- * - Mentions → Non-editable <span> with data attributes
- * - LaTeX → Non-editable <span> rendered via KaTeX
+ * - Links → <a> elements with security attributes (target="_blank", rel="noopener")
+ * - Mentions → Non-editable <span> with data-mention-* attributes
+ * - LaTeX → Non-editable <span> rendered via KaTeX library
  *
- * Preserves cursor position at end if element was focused.
+ * @param el - The contentEditable HTMLElement to render into
+ * @param content - Array of InlineContent items to render
  */
 function renderContentToDOM(el: HTMLElement, content: InlineContent[]) {
   const sel = window.getSelection();
@@ -339,6 +404,9 @@ function renderContentToDOM(el: HTMLElement, content: InlineContent[]) {
  *
  * Extracts styles from both element tags (<strong>, <em>) and inline styles.
  * Also checks nested children for styles applied by execCommand.
+ *
+ * @param el - The contentEditable HTMLElement to parse
+ * @returns Array of InlineContent items with merged adjacent identical styles
  */
 function parseContentFromDOM(el: HTMLElement): InlineContent[] {
   const result: InlineContent[] = [];
@@ -434,6 +502,8 @@ function parseContentFromDOM(el: HTMLElement): InlineContent[] {
  * This function:
  * 1. Removes duplicate background colors from parent elements (keeps innermost)
  * 2. Unwraps unnecessary wrapper spans that have no styles
+ *
+ * @param el - The contentEditable HTMLElement to normalize
  */
 function normalizeNestedStyles(el: HTMLElement) {
   const elementsWithBg = Array.from(el.querySelectorAll('[style*="background"]'));
@@ -471,7 +541,16 @@ function normalizeNestedStyles(el: HTMLElement) {
   });
 }
 
-/** Compares two TextStyle objects for equality (used for merging adjacent content). */
+/**
+ * Compares two TextStyle objects for equality.
+ *
+ * Used by mergeAdjacentContent to determine if adjacent text items
+ * can be merged into a single item.
+ *
+ * @param a - First TextStyle object
+ * @param b - Second TextStyle object
+ * @returns True if all style properties are equal
+ */
 function stylesEqual(a: TextStyle, b: TextStyle): boolean {
   return (
     !!a.bold === !!b.bold &&
@@ -486,7 +565,16 @@ function stylesEqual(a: TextStyle, b: TextStyle): boolean {
   );
 }
 
-/** Merges adjacent text items with identical styles to reduce content array size. */
+/**
+ * Merges adjacent text items with identical styles.
+ *
+ * Reduces content array size by combining consecutive text items
+ * that have the same formatting. Improves storage efficiency and
+ * simplifies content processing.
+ *
+ * @param content - Array of InlineContent items to merge
+ * @returns New array with adjacent identical-style text items combined
+ */
 function mergeAdjacentContent(content: InlineContent[]): InlineContent[] {
   if (content.length <= 1) return content;
   const result: InlineContent[] = [content[0]];
