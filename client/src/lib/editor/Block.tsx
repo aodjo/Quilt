@@ -1,3 +1,10 @@
+/**
+ * Block - Main block component that routes to specific block renderers.
+ *
+ * Handles block-level keyboard events, content changes, slash commands,
+ * mention menus, and markdown shortcuts. Delegates rendering to
+ * type-specific components (ParagraphBlock, HeadingBlock, etc.).
+ */
 import { useCallback, memo } from 'react';
 import { useEditorContext } from './EditorContext';
 import { BlockWrapper } from './BlockWrapper';
@@ -13,15 +20,45 @@ import { createBlock } from './utils';
 import { focusBlock, isCursorAtStart, getCursorOffset } from './selection';
 import { contentToText } from './InlineContent';
 
+/**
+ * Props for the BlockComponent.
+ *
+ * @property block - The block data to render
+ * @property index - Position of this block in the blocks array
+ * @property numberedIndex - Optional index for numbered list items
+ */
 interface Props {
   block: BlockType;
   index: number;
   numberedIndex?: number;
 }
 
+/**
+ * Renders a block based on its type with full editing support.
+ *
+ * Features:
+ * - Slash commands (/) for block type conversion
+ * - AI menu (space on empty block) for AI operations
+ * - Markdown shortcuts (# for heading, - for bullet, etc.)
+ * - Mention detection and menu (@username)
+ * - Enter to split blocks, Backspace to merge
+ * - Arrow navigation between blocks
+ * - Custom block renderer support
+ *
+ * @param props - BlockComponent props
+ * @returns Block wrapped in BlockWrapper with appropriate renderer
+ */
 export const BlockComponent = memo(function BlockComponent({ block, index, numberedIndex }: Props) {
   const { state, dispatch, customBlockRenderers, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu } = useEditorContext();
 
+  /**
+   * Handles content changes from the editable area.
+   *
+   * Updates block content and manages slash menu / mention menu state
+   * based on content changes. Detects @ triggers for mention menu.
+   *
+   * @param content - New inline content array
+   */
   const handleContentChange = useCallback((content: InlineContent[]) => {
     dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content });
 
@@ -76,6 +113,19 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
     }
   }, [dispatch, block.id, slashMenu, openSlashMenu, updateSlashFilter, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu]);
 
+  /**
+   * Handles keyboard events for block-level navigation and editing.
+   *
+   * Supports:
+   * - Slash/space for command menus
+   * - Markdown shortcuts (# heading, - bullet, > quote, etc.)
+   * - Enter to split blocks or close menus
+   * - Backspace to merge blocks or convert to paragraph
+   * - Arrow keys for block navigation
+   * - Tab for code block indentation
+   *
+   * @param e - Keyboard event from the editable element
+   */
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
     const el = e.currentTarget as HTMLElement;
 
@@ -225,6 +275,17 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
     }
   }, [block, index, state.blocks, dispatch, slashMenu, openSlashMenu, closeSlashMenu]);
 
+  /**
+   * Handles pasting of multiline text.
+   *
+   * First line merges with text before cursor in current block.
+   * Subsequent lines create new paragraph blocks.
+   * Last line includes text after cursor.
+   *
+   * @param beforeCursor - Text before cursor in current block
+   * @param lines - Array of pasted text lines
+   * @param afterCursor - Text after cursor in current block
+   */
   const handlePasteMultiline = useCallback((beforeCursor: string, lines: string[], afterCursor: string) => {
     // First line merges with text before cursor
     const firstLineText = beforeCursor + lines[0];
@@ -250,6 +311,11 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
     focusBlock(lastBlockId, lastBlockId === block.id ? firstLineText.length : lines[lines.length - 1].length);
   }, [block.id, dispatch]);
 
+  /**
+   * Toggles the checked state of a checkListItem block.
+   *
+   * Inverts the current checked property value.
+   */
   const handleToggleCheck = useCallback(() => {
     dispatch({ type: 'UPDATE_BLOCK_PROPS', id: block.id, props: { checked: !block.props.checked } });
   }, [dispatch, block.id, block.props.checked]);

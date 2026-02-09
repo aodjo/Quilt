@@ -1,10 +1,33 @@
+/**
+ * InlineContent - Renders styled inline content within blocks.
+ *
+ * Handles rendering of text with various styles (bold, italic, etc.),
+ * links, code, LaTeX formulas, and mentions.
+ */
 import type { InlineContent as InlineContentType } from './types';
 import katex from 'katex';
 
+/**
+ * Props for the InlineContentRenderer component.
+ *
+ * @property content - Array of inline content items to render
+ */
 interface Props {
   content: InlineContentType[];
 }
 
+/**
+ * Renders an array of inline content with appropriate styling.
+ *
+ * Handles multiple content types:
+ * - Text with styles (bold, italic, underline, strikethrough, code)
+ * - Links with target="_blank" for security
+ * - Inline LaTeX rendered via KaTeX
+ * - Mentions for users and pages
+ *
+ * @param props - InlineContentRenderer props
+ * @returns React fragment containing styled content, or null if empty
+ */
 export function InlineContentRenderer({ content }: Props) {
   if (content.length === 0) return null;
 
@@ -72,6 +95,15 @@ export function InlineContentRenderer({ content }: Props) {
   );
 }
 
+/**
+ * Extracts plain text from inline content array.
+ *
+ * Mentions are converted to "@name" format.
+ * All content is concatenated without separators.
+ *
+ * @param content - Array of inline content items
+ * @returns Plain text representation of the content
+ */
 export function contentToText(content: InlineContentType[]): string {
   return content.map(c => c.type === 'mention' ? `@${c.name}` : c.text).join('');
 }
