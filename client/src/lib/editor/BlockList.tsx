@@ -22,7 +22,13 @@ import type { InlineContent } from './types';
 
 /**
  * Gets caret position from screen coordinates.
- * Uses caretRangeFromPoint (Chrome/Safari) or caretPositionFromPoint (Firefox).
+ *
+ * Uses browser-specific APIs to find the text node and offset at a given point.
+ * Chrome/Safari use caretRangeFromPoint, Firefox uses caretPositionFromPoint.
+ *
+ * @param x - Screen X coordinate (clientX from mouse event)
+ * @param y - Screen Y coordinate (clientY from mouse event)
+ * @returns Object with node and offset, or null if no caret found at point
  */
 function getCaretFromPoint(x: number, y: number): { node: Node; offset: number } | null {
   if (document.caretRangeFromPoint) {
@@ -38,10 +44,15 @@ function getCaretFromPoint(x: number, y: number): { node: Node; offset: number }
 
 /**
  * Normalizes a caret position to a text node.
- * Element nodes cause issues with Selection API, so we find the nearest text node.
  *
- * @param preferEnd - If true, returns last text node (for downward drag);
- *                    if false, returns first text node (for upward drag)
+ * Element nodes cause issues with Selection API (setBaseAndExtent fails),
+ * so we walk the DOM tree to find the nearest text node.
+ *
+ * @param node - The DOM node to normalize
+ * @param offset - The offset within the node
+ * @param preferEnd - If true, returns last text node at end (for downward drag);
+ *                    if false, returns first text node at start (for upward drag)
+ * @returns Object with text node and appropriate offset
  */
 function normalizeToTextNode(node: Node, offset: number, preferEnd: boolean): { node: Node; offset: number } {
   if (node.nodeType === Node.TEXT_NODE) {
@@ -70,7 +81,14 @@ function normalizeToTextNode(node: Node, offset: number, preferEnd: boolean): { 
   return { node, offset };
 }
 
-/** Finds the block ID containing the given DOM node. */
+/**
+ * Finds the block ID containing the given DOM node.
+ *
+ * Traverses up the DOM tree to find the closest element with data-block-id attribute.
+ *
+ * @param node - Any DOM node within a block
+ * @returns The block ID string, or empty string if not found
+ */
 function findBlockId(node: Node): string {
   const el = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
   return el?.closest('[data-block-id]')?.getAttribute('data-block-id') || '';
@@ -105,6 +123,14 @@ export function BlockList() {
     return undefined;
   });
 
+  /**
+   * Handles mousedown to start tracking potential cross-block selection.
+   *
+   * Ignores clicks on UI elements (drag handle, menus, toolbar).
+   * Records the starting position for potential drag selection.
+   *
+   * @param e - React mouse event
+   */
   const handleMouseDown = useCallback((e: React.MouseEvent) => {
     if ((e.target as HTMLElement).closest('.quilt-drag-handle')) return;
     if ((e.target as HTMLElement).closest('.quilt-format-toolbar')) return;
@@ -129,10 +155,14 @@ export function BlockList() {
     }
   }, [selectedBlockIds.size, clearSelection]);
 
-  // Restore contentEditables when format toolbar closes
+  /**
+   * Effect: Restores contentEditable state when format toolbar closes.
+   *
+   * During cross-block selection, contentEditable is disabled to allow
+   * native selection across blocks. This effect re-enables it when done.
+   */
   useEffect(() => {
     if (prevToolbarRef.current && !formatToolbar) {
-      // Toolbar just closed - restore contentEditables
       listRef.current?.querySelectorAll('[contenteditable="false"]').forEach(el => {
         (el as HTMLElement).setAttribute('contenteditable', 'true');
       });
@@ -140,9 +170,22 @@ export function BlockList() {
     prevToolbarRef.current = formatToolbar;
   }, [formatToolbar]);
 
-  // Cross-block text selection via mouse drag
+  /**
+   * Effect: Handles cross-block text selection via mouse drag.
+   *
+   * When user drags across multiple blocks:
+   * 1. Disables contentEditable on all blocks (allows native selection)
+   * 2. Programmatically sets selection using setBaseAndExtent
+   * 3. On mouseup, captures selection info and opens format toolbar
+   */
   useEffect(() => {
-    /** Fallback for when caret detection fails (e.g., mouse is in gutter area) */
+    /**
+     * Fallback for finding block when caret detection fails.
+     * Used when mouse is in gutter area outside text content.
+     *
+     * @param y - Screen Y coordinate
+     * @returns Block info or null
+     */
     const findBlockAtY = (y: number): { blockId: string; element: HTMLElement } | null => {
       const blocks = listRef.current?.querySelectorAll('.quilt-block');
       if (!blocks) return null;
@@ -299,8 +342,19 @@ export function BlockList() {
     };
   }, [openFormatToolbar]);
 
-  // Handle typing/delete over cross-block text selection
+  /**
+   * Effect: Handles typing and deletion over cross-block text selection.
+   *
+   * When user types or presses delete with text selected across multiple blocks:
+   * - Deletes intermediate blocks
+   * - Merges remaining text from first and last blocks
+   * - For Enter key, splits into two blocks
+   * - Places cursor at appropriate position
+   */
   useEffect(() => {
+    /**
+     * Calculates character offset from container start to given position.
+     */
     const getCharOffset = (container: HTMLElement, node: Node, offset: number): number => {
       try {
         const range = document.createRange();
@@ -384,7 +438,13 @@ export function BlockList() {
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [state.blocks, dispatch]);
 
-  // Handle keyboard for block selection
+  /**
+   * Effect: Handles keyboard events for block-level selection.
+   *
+   * When blocks are selected (via drag handle):
+   * - Backspace/Delete: Removes selected blocks, creates empty block if all deleted
+   * - Escape: Clears block selection
+   */
   useEffect(() => {
     if (selectedBlockIds.size === 0) return;
 
