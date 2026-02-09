@@ -1,16 +1,32 @@
+/**
+ * AI Library - Multi-provider AI streaming and configuration.
+ *
+ * Supports Anthropic, OpenAI, xAI (Grok), and Google Gemini APIs.
+ * Handles streaming responses, tool calling, and model management.
+ */
 const fs = require('fs');
 const path = require('path');
 
+/** Path to AI configuration file with API keys. */
 const AI_CONFIG_FILE = path.join(__dirname, '..', 'data', 'ai-config.json');
+
+/** Directory containing system prompt templates. */
 const PROMPTS_DIR = path.join(__dirname, '..', 'prompts');
 
 // ── Config ──
 
+/** Reads AI configuration from storage. */
 function readConfig() {
   try { return JSON.parse(fs.readFileSync(AI_CONFIG_FILE, 'utf-8')); }
   catch { return {}; }
 }
 
+/**
+ * Gets API key for a provider.
+ *
+ * @param {string} provider - Provider name
+ * @returns {string|null} API key or null
+ */
 function getApiKey(provider) {
   const config = readConfig();
   return config[provider]?.key || null;
@@ -18,6 +34,12 @@ function getApiKey(provider) {
 
 // ── Prompts ──
 
+/**
+ * Loads a system prompt template by name.
+ *
+ * @param {string} name - Prompt template name (without .md extension)
+ * @returns {string} Prompt content or empty string
+ */
 function getPrompt(name) {
   const file = path.resolve(PROMPTS_DIR, `${name}.md`);
   if (!file.startsWith(PROMPTS_DIR)) return '';
@@ -30,6 +52,7 @@ function getPrompt(name) {
 
 // ── Model Registry ──
 
+/** Available AI models by provider. */
 const MODEL_REGISTRY = {
   anthropic: {
     name: 'Anthropic',
@@ -70,6 +93,11 @@ const MODEL_REGISTRY = {
   },
 };
 
+/**
+ * Gets available models based on configured API keys.
+ *
+ * @returns {Array} Providers with their available models
+ */
 function getAvailableModels() {
   const config = readConfig();
   const result = [];
@@ -94,6 +122,16 @@ function getProviderForModel(modelId) {
 
 // ── Provider Adapters ──
 
+/**
+ * Streams a chat completion from Anthropic API.
+ *
+ * @param {string} apiKey - Anthropic API key
+ * @param {string} model - Model ID
+ * @param {Array} messages - Conversation messages
+ * @param {string} systemPrompt - System prompt
+ * @param {Array} tools - Tool definitions
+ * @returns {Object} Stream result with provider info
+ */
 async function streamAnthropic(apiKey, model, messages, systemPrompt, tools) {
   const body = {
     model,
@@ -297,7 +335,22 @@ async function* parseSSE(stream, provider) {
   }
 }
 
-// Main streaming function with tool call loop
+/**
+ * Main streaming function with automatic tool call handling.
+ *
+ * Streams AI responses and automatically executes tool calls,
+ * continuing the conversation loop until completion.
+ *
+ * @param {Object} options - Chat options
+ * @param {string} options.provider - AI provider name
+ * @param {string} options.model - Model ID
+ * @param {Array} options.messages - Conversation messages
+ * @param {string} options.systemPrompt - System prompt
+ * @param {Object} options.tools - Tool definitions by provider
+ * @param {Function} options.onEvent - Event callback for streaming
+ * @param {Function} options.executeTool - Tool execution function
+ * @param {string} options.userId - User ID for tool execution
+ */
 async function streamChat({ provider, model, messages, systemPrompt, tools, onEvent, executeTool, userId }) {
   const apiKey = getApiKey(provider);
   if (!apiKey) throw new Error(`${provider} API 키가 설정되지 않았습니다.`);

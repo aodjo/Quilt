@@ -1,7 +1,13 @@
+/**
+ * AI Tools - Tool definitions and execution for AI function calling.
+ *
+ * Defines tools that AI can call (search, read, create, update pages)
+ * and provides format converters for different AI providers.
+ */
 const pages = require('./pages');
 const teams = require('./teams');
 
-// Tool definitions for AI function calling
+/** Tool definitions for AI function calling. */
 const TOOL_DEFINITIONS = [
   {
     name: 'search_pages',
@@ -51,7 +57,7 @@ const TOOL_DEFINITIONS = [
   },
 ];
 
-// Convert tool definitions to Anthropic format
+/** Converts tool definitions to Anthropic API format. */
 function toAnthropicTools() {
   return TOOL_DEFINITIONS.map(t => ({
     name: t.name,
@@ -60,7 +66,7 @@ function toAnthropicTools() {
   }));
 }
 
-// Convert tool definitions to OpenAI format
+/** Converts tool definitions to OpenAI API format. */
 function toOpenAITools() {
   return TOOL_DEFINITIONS.map(t => ({
     type: 'function',
@@ -72,7 +78,7 @@ function toOpenAITools() {
   }));
 }
 
-// Convert tool definitions to Gemini format
+/** Converts tool definitions to Gemini API format. */
 function toGeminiTools() {
   return [{
     functionDeclarations: TOOL_DEFINITIONS.map(t => ({
@@ -83,7 +89,16 @@ function toGeminiTools() {
   }];
 }
 
-// Execute a tool call and return the result
+/**
+ * Executes a tool call and returns the result.
+ *
+ * Handles: search_pages, read_page, create_page, update_blocks.
+ *
+ * @param {string} name - Tool name
+ * @param {Object} args - Tool arguments
+ * @param {string} userId - User ID for access control
+ * @returns {string} JSON stringified result
+ */
 function executeTool(name, args, userId) {
   const teamIds = teams.getUserTeams(userId).map(t => t.id);
 
