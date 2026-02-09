@@ -1,6 +1,25 @@
+/**
+ * Serialization utilities for converting between formats.
+ *
+ * Handles parsing of JSON block data, markdown content,
+ * and serialization back to JSON for storage.
+ */
 import type { Block, InlineContent } from './types';
 import { createBlock } from './utils';
 
+/**
+ * Parses raw content string into block structure.
+ *
+ * Supports multiple input formats:
+ * - JSON array of blocks: Direct block structure
+ * - JSON with markdown format: { format: 'markdown', content: '...' }
+ * - Plain markdown: Parsed line by line into blocks
+ *
+ * Always returns at least one empty paragraph block.
+ *
+ * @param raw - Raw content string to parse
+ * @returns Array of Block objects
+ */
 export function parseContent(raw: string): Block[] {
   if (!raw) return [createBlock('paragraph')];
 
@@ -25,6 +44,15 @@ export function parseContent(raw: string): Block[] {
   return blocks;
 }
 
+/**
+ * Normalizes raw block data to ensure valid structure.
+ *
+ * Fills in missing IDs, maps block types, and applies default
+ * property values. Recursively processes children blocks.
+ *
+ * @param raw - Array of raw block-like objects
+ * @returns Array of properly structured Block objects
+ */
 function normalizeBlocks(raw: any[]): Block[] {
   return raw.map(b => ({
     id: b.id || crypto.randomUUID?.() || String(Math.random()),
@@ -43,6 +71,15 @@ function normalizeBlocks(raw: any[]): Block[] {
   }));
 }
 
+/**
+ * Maps a string type to a valid BlockType.
+ *
+ * Returns 'paragraph' for unknown types to ensure
+ * graceful degradation with malformed data.
+ *
+ * @param type - String type name from raw data
+ * @returns Valid BlockType value
+ */
 function mapBlockType(type: string): Block['type'] {
   const typeMap: Record<string, Block['type']> = {
     paragraph: 'paragraph',
@@ -58,6 +95,15 @@ function mapBlockType(type: string): Block['type'] {
   return typeMap[type] || 'paragraph';
 }
 
+/**
+ * Normalizes raw inline content to ensure valid structure.
+ *
+ * Filters to only valid content types (text, mention) and
+ * applies default values for missing style properties.
+ *
+ * @param content - Raw content array from parsed data
+ * @returns Array of properly structured InlineContent objects
+ */
 function normalizeContent(content: any): InlineContent[] {
   if (!content || !Array.isArray(content)) return [];
   return content
@@ -89,6 +135,22 @@ function normalizeContent(content: any): InlineContent[] {
     });
 }
 
+/**
+ * Parses markdown text into block structure.
+ *
+ * Supports common markdown elements:
+ * - Headings (# ## ###)
+ * - Bullet lists (- or *)
+ * - Numbered lists (1. 2. etc)
+ * - Checkboxes (- [x] or - [ ])
+ * - Blockquotes (>)
+ * - Code blocks (```)
+ *
+ * Removes horizontal rules and handles unclosed code blocks.
+ *
+ * @param markdown - Markdown text to parse
+ * @returns Array of Block objects
+ */
 function parseMarkdownToBlocks(markdown: string): Block[] {
   const processed = markdown.replace(/^(-{3,}|_{3,}|\*{3,})$/gm, '');
   const lines = processed.split('\n');
@@ -165,6 +227,12 @@ function parseMarkdownToBlocks(markdown: string): Block[] {
   return blocks;
 }
 
+/**
+ * Serializes blocks to JSON string for storage.
+ *
+ * @param blocks - Array of blocks to serialize
+ * @returns JSON string representation of the blocks
+ */
 export function serializeBlocks(blocks: Block[]): string {
   return JSON.stringify(blocks);
 }
