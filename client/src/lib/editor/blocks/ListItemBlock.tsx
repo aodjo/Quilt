@@ -1,6 +1,23 @@
+/**
+ * ListItemBlock - Unified component for all list item types.
+ *
+ * Renders bullet, numbered, and checklist items with appropriate
+ * markers and styling.
+ */
 import { EditableContent } from '../EditableContent';
 import type { Block, InlineContent } from '../types';
 
+/**
+ * Props for ListItemBlock component.
+ *
+ * @property block - Block data with type determining list style
+ * @property index - Position in the blocks array
+ * @property onContentChange - Callback when content changes
+ * @property onKeyDown - Keyboard event handler
+ * @property onPasteMultiline - Handler for multiline paste
+ * @property onToggleCheck - Toggle callback for checkListItem
+ * @property numberedIndex - Display number for numberedListItem
+ */
 interface Props {
   block: Block;
   index: number;
@@ -11,6 +28,16 @@ interface Props {
   numberedIndex?: number;
 }
 
+/**
+ * Renders a list item with type-appropriate marker.
+ *
+ * - bulletListItem: Shows bullet marker (•)
+ * - numberedListItem: Shows sequential number
+ * - checkListItem: Shows interactive checkbox
+ *
+ * @param props - ListItemBlock props
+ * @returns List item with marker and editable content
+ */
 export function ListItemBlock({ block, onContentChange, onKeyDown, onPasteMultiline, onToggleCheck, numberedIndex }: Props) {
   const isBullet = block.type === 'bulletListItem';
   const isNumbered = block.type === 'numberedListItem';

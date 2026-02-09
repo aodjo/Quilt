@@ -1,6 +1,22 @@
+/**
+ * UrlEmbedBlock - URL bookmark card with Open Graph preview.
+ *
+ * Shows input form when no URL is set. After URL submission,
+ * fetches OG metadata from server and displays a rich preview card.
+ */
 import { useState, useRef, useEffect, useCallback } from 'react';
 import type { Block } from '../types';
 
+/**
+ * Open Graph metadata for URL previews.
+ *
+ * @property title - Page title
+ * @property description - Page description
+ * @property image - Preview image URL
+ * @property siteName - Website name
+ * @property favicon - Site favicon URL
+ * @property url - Canonical URL
+ */
 interface OgData {
   title: string;
   description: string;
@@ -10,11 +26,29 @@ interface OgData {
   url: string;
 }
 
+/**
+ * Props for UrlEmbedBlock component.
+ *
+ * @property block - Block data with url in props
+ * @property onPropsChange - Callback to update block props
+ */
 interface Props {
   block: Block;
   onPropsChange: (props: Partial<Block['props']>) => void;
 }
 
+/**
+ * Renders a URL embed with input form or OG preview card.
+ *
+ * States:
+ * - No URL: Shows input form
+ * - Loading: Shows loading indicator
+ * - Error: Shows plain link with error
+ * - Success: Shows rich preview card with OG data
+ *
+ * @param props - UrlEmbedBlock props
+ * @returns URL input form or preview card
+ */
 export function UrlEmbedBlock({ block, onPropsChange }: Props) {
   const [url, setUrl] = useState(block.props.url || '');
   const [ogData, setOgData] = useState<OgData | null>(null);

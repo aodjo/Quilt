@@ -1,12 +1,33 @@
+/**
+ * MathBlock - LaTeX math formula block.
+ *
+ * Supports both editing mode (textarea input) and rendered mode
+ * (KaTeX display). Click to edit, Shift+Enter or blur to save.
+ */
 import { useState, useRef, useEffect, useCallback } from 'react';
 import type { Block } from '../types';
 import katex from 'katex';
 
+/**
+ * Props for MathBlock component.
+ *
+ * @property block - Block data with latex in props
+ * @property onPropsChange - Callback to update block props
+ */
 interface Props {
   block: Block;
   onPropsChange: (props: Partial<Block['props']>) => void;
 }
 
+/**
+ * Renders a LaTeX math block with edit/display toggle.
+ *
+ * Displays rendered math when latex is set, shows textarea
+ * input when editing or when no formula exists yet.
+ *
+ * @param props - MathBlock props
+ * @returns Editable or rendered math block
+ */
 export function MathBlock({ block, onPropsChange }: Props) {
   const [editing, setEditing] = useState(!block.props.latex);
   const [source, setSource] = useState(block.props.latex || '');
