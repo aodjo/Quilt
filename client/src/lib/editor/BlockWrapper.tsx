@@ -12,7 +12,12 @@ import { DragHandle } from './DragHandle';
 import { useEditorContext } from './EditorContext';
 import { createGhost } from './dragGhost';
 
-/** Shared drag state across all BlockWrapper instances */
+/**
+ * Shared drag state across all BlockWrapper instances.
+ *
+ * Module-level state is used because drag operations span multiple
+ * components and need to be coordinated globally.
+ */
 let activeDrag: {
   blockId: string;
   sourceEl: HTMLElement;
@@ -20,6 +25,14 @@ let activeDrag: {
   offsetY: number;
 } | null = null;
 
+/**
+ * Props for BlockWrapper component.
+ *
+ * @property blockId - Unique identifier for the block
+ * @property blockType - Type of block (e.g., 'paragraph', 'heading')
+ * @property level - Optional nesting level for indentation
+ * @property children - Block content to render
+ */
 interface Props {
   blockId: string;
   blockType: string;
@@ -35,9 +48,25 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
   const mouseDownPosRef = useRef<{ x: number; y: number } | null>(null);
   const didDragRef = useRef(false);
 
+  /** Shows drag handle on mouse enter */
   const handleMouseEnter = useCallback(() => setHovered(true), []);
+  /** Hides drag handle on mouse leave */
   const handleMouseLeave = useCallback(() => setHovered(false), []);
 
+  /**
+   * Handles mousedown on the drag handle to initiate block dragging.
+   *
+   * Implements a complete drag-and-drop flow:
+   * 1. Records initial mouse position
+   * 2. On 3px movement threshold, enters drag mode
+   * 3. Creates ghost element showing dragged blocks
+   * 4. Tracks mouse position to show drop indicators
+   * 5. On mouseup, performs block move or opens context menu (if no drag)
+   *
+   * Supports multi-block drag when multiple blocks are selected.
+   *
+   * @param e - React mouse event from drag handle
+   */
   const handleDragHandleMouseDown = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     const wrapper = wrapperRef.current;
@@ -168,6 +197,12 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
     document.addEventListener('mouseup', handleMouseUp);
   }, [blockId, dispatch, openContextMenu, selectedBlockIds]);
 
+  /**
+   * Effect: Cleans up drop indicator classes on unmount.
+   *
+   * Ensures no stale drop indicators remain if component unmounts
+   * during a drag operation.
+   */
   useEffect(() => {
     return () => {
       document.querySelectorAll('.drop-before, .drop-after').forEach(el => {
