@@ -1,3 +1,11 @@
+/**
+ * Color constants for text and background styling.
+ *
+ * Provides color options for the format toolbar and color maps
+ * for rendering styled content in both light and dark themes.
+ */
+
+/** Available text color options with display labels. */
 export const TEXT_COLORS = [
   { value: 'default', label: '기본 텍스트' },
   { value: 'gray', label: '회색' },
@@ -11,6 +19,7 @@ export const TEXT_COLORS = [
   { value: 'red', label: '빨간색' },
 ];
 
+/** Available background color options with display labels. */
 export const BG_COLORS = [
   { value: 'default', label: '기본 배경' },
   { value: 'gray', label: '회색' },
@@ -23,6 +32,7 @@ export const BG_COLORS = [
   { value: 'pink', label: '분홍색' },
 ];
 
+/** Maps color names to CSS color values for text. */
 export const COLOR_MAP: Record<string, string> = {
   default: 'currentColor',
   gray: '#9b9a97',
@@ -36,7 +46,11 @@ export const COLOR_MAP: Record<string, string> = {
   red: '#e03e3e',
 };
 
-// Light theme: transparent highlights
+/**
+ * Maps color names to CSS background colors for light theme.
+ *
+ * Uses semi-transparent colors for subtle highlighting.
+ */
 export const BG_COLOR_MAP: Record<string, string> = {
   default: 'transparent',
   gray: 'rgba(160, 160, 160, 0.4)',
@@ -49,7 +63,11 @@ export const BG_COLOR_MAP: Record<string, string> = {
   pink: 'rgba(255, 130, 180, 0.45)',
 };
 
-// Dark theme: more saturated for visibility on dark backgrounds
+/**
+ * Maps color names to CSS background colors for dark theme.
+ *
+ * Uses more saturated colors for better visibility on dark backgrounds.
+ */
 export const BG_COLOR_MAP_DARK: Record<string, string> = {
   default: 'transparent',
   gray: 'rgba(140, 140, 140, 0.5)',
