@@ -18,6 +18,37 @@ function getCaretFromPoint(x: number, y: number): { node: Node; offset: number }
   return null;
 }
 
+// Normalize caret to text node (element nodes cause selection issues)
+function normalizeToTextNode(node: Node, offset: number, preferEnd: boolean): { node: Node; offset: number } {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return { node, offset };
+  }
+
+  // Find text node within element
+  const el = node as Element;
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+
+  if (preferEnd) {
+    // Get last text node
+    let lastText: Text | null = null;
+    let text: Text | null;
+    while ((text = walker.nextNode() as Text | null)) {
+      lastText = text;
+    }
+    if (lastText) {
+      return { node: lastText, offset: lastText.length };
+    }
+  } else {
+    // Get first text node
+    const firstText = walker.nextNode();
+    if (firstText) {
+      return { node: firstText, offset: 0 };
+    }
+  }
+
+  return { node, offset };
+}
+
 function findBlockId(node: Node): string {
   const el = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
   return el?.closest('[data-block-id]')?.getAttribute('data-block-id') || '';
@@ -77,64 +108,87 @@ export function BlockList() {
 
   // Cross-block text selection
   useEffect(() => {
+    // Find block at Y position (for when caret detection fails in gutter area)
+    const findBlockAtY = (y: number): { blockId: string; element: HTMLElement } | null => {
+      const blocks = listRef.current?.querySelectorAll('.quilt-block');
+      if (!blocks) return null;
+
+      for (const block of blocks) {
+        const rect = block.getBoundingClientRect();
+        if (y >= rect.top && y <= rect.bottom) {
+          const blockId = block.getAttribute('data-block-id');
+          if (blockId) return { blockId, element: block as HTMLElement };
+        }
+      }
+      return null;
+    };
+
     const handleMouseMove = (e: MouseEvent) => {
       if (e.buttons !== 1) return;
       const drag = dragState.current;
       if (!drag) return;
 
-      const caret = getCaretFromPoint(e.clientX, e.clientY);
-      if (!caret) return;
+      let caret = getCaretFromPoint(e.clientX, e.clientY);
+      let currentBlockId = caret ? findBlockId(caret.node) : '';
 
-      const currentBlockId = findBlockId(caret.node);
-
-      console.log('drag:', { startBlockId: drag.startBlockId, currentBlockId, crossBlock: drag.crossBlock });
-
-      // Detect cross-block
-      if (currentBlockId && currentBlockId !== drag.startBlockId) {
-        if (!drag.crossBlock) {
-          drag.crossBlock = true;
-          listRef.current?.classList.add('cross-block-selecting');
-        }
-
-        // Programmatically set selection
-        const sel = window.getSelection();
-        if (!sel) return;
-
-        try {
-          const range = document.createRange();
-
-          // Compare block indices to determine order
-          const allBlocks = listRef.current?.querySelectorAll('[data-block-id]');
-          if (!allBlocks) return;
-
-          let startIdx = -1, endIdx = -1;
-          allBlocks.forEach((el, i) => {
-            const id = el.getAttribute('data-block-id');
-            if (id === drag.startBlockId) startIdx = i;
-            if (id === currentBlockId) endIdx = i;
-          });
-
-          if (startIdx <= endIdx) {
-            // Forward drag (down)
-            range.setStart(drag.startNode, drag.startOffset);
-            range.setEnd(caret.node, caret.offset);
-          } else {
-            // Backward drag (up)
-            range.setStart(caret.node, caret.offset);
-            range.setEnd(drag.startNode, drag.startOffset);
+      // Fallback: if caret not found or blockId empty, find block by Y position
+      if (!currentBlockId) {
+        const blockAtY = findBlockAtY(e.clientY);
+        if (blockAtY) {
+          currentBlockId = blockAtY.blockId;
+          // Set caret to the contenteditable's first text node
+          const contentEl = blockAtY.element.querySelector('[contenteditable]');
+          if (contentEl) {
+            const textNode = normalizeToTextNode(contentEl, 0, false);
+            caret = textNode;
           }
-
-          sel.removeAllRanges();
-          sel.addRange(range);
-        } catch {
-          // Ignore range errors
         }
+      }
+
+      if (!currentBlockId || currentBlockId === drag.startBlockId) return;
+
+      // First time crossing blocks: set up cross-block mode
+      if (!drag.crossBlock) {
+        drag.crossBlock = true;
+        listRef.current?.classList.add('cross-block-selecting');
+
+        // Disable all contentEditables to allow cross-block selection
+        listRef.current?.querySelectorAll('[contenteditable="true"]').forEach(el => {
+          (el as HTMLElement).setAttribute('contenteditable', 'false');
+        });
+      }
+
+      // Programmatically set selection
+      const sel = window.getSelection();
+      if (!sel || !caret) return;
+
+      // Determine direction: is current block above or below start?
+      const startEl = document.querySelector(`[data-block-id="${drag.startBlockId}"]`);
+      const currentEl = document.querySelector(`[data-block-id="${currentBlockId}"]`);
+      if (!startEl || !currentEl) return;
+
+      const isDraggingUp = !!(currentEl.compareDocumentPosition(startEl) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+      // Normalize caret to text node
+      // Up drag: prefer start of text (false), Down drag: prefer end of text (true)
+      const normalizedCaret = normalizeToTextNode(caret.node, caret.offset, !isDraggingUp);
+
+      try {
+        // Use setBaseAndExtent for proper direction handling
+        sel.setBaseAndExtent(drag.startNode, drag.startOffset, normalizedCaret.node, normalizedCaret.offset);
+      } catch (err) {
+        console.error('Selection error:', err);
       }
     };
 
     const handleMouseUp = () => {
       const drag = dragState.current;
       listRef.current?.classList.remove('cross-block-selecting');
+
+      // Restore contentEditables
+      listRef.current?.querySelectorAll('[contenteditable="false"]').forEach(el => {
+        (el as HTMLElement).setAttribute('contenteditable', 'true');
+      });
 
       if (drag?.crossBlock) {
         const sel = window.getSelection();
