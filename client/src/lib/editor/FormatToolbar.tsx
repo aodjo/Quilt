@@ -1,3 +1,15 @@
+/**
+ * FormatToolbar - Floating toolbar for inline text formatting.
+ *
+ * Appears when user selects text (single or cross-block).
+ * Supports: bold, italic, underline, strikethrough, code, link,
+ * text color, background color, block type conversion, and AI actions.
+ *
+ * Cross-block formatting is complex because:
+ * 1. contentEditable is disabled during selection (to allow cross-block selection)
+ * 2. We must temporarily re-enable it per block to apply execCommand
+ * 3. Selection must be restored after each operation
+ */
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useEditorContext } from './EditorContext';
 import { TEXT_COLORS, BG_COLORS, COLOR_MAP, BG_COLOR_MAP, BG_COLOR_MAP_DARK } from './colors';
@@ -21,13 +33,13 @@ const AI_ACTIONS = [
   { id: 'translate', label: '일본어로 번역', lang: '일본어' },
 ] as const;
 
-/* ── Cross-block helpers ── */
-
+/** Finds the block element containing the given DOM node. */
 function getBlockElement(node: Node): Element | null {
   const el = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
   return el?.closest('[data-block-id]') || null;
 }
 
+/** Calculates character offset from container start to the given position. */
 function getCharOffset(container: HTMLElement, node: Node, offset: number): number {
   try {
     const range = document.createRange();
@@ -39,6 +51,11 @@ function getCharOffset(container: HTMLElement, node: Node, offset: number): numb
   }
 }
 
+/**
+ * Sets a Range's start and end based on character offsets.
+ * Walks through text nodes to find the correct positions.
+ * @returns true if successful, false if positions couldn't be found
+ */
 function setRangeAtCharOffset(container: HTMLElement, range: Range, start: number, end: number): boolean {
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
   let count = 0;
@@ -61,7 +78,7 @@ function setRangeAtCharOffset(container: HTMLElement, range: Range, start: numbe
   return true;
 }
 
-/** Get ordered block IDs covered by the current selection */
+/** Returns ordered array of block IDs covered by the current selection. */
 function getSelectedBlockIds(): string[] {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return [];
@@ -85,6 +102,7 @@ function getSelectedBlockIds(): string[] {
     .filter(Boolean);
 }
 
+/** Returns true if current selection spans multiple blocks. */
 function isCrossBlock(): boolean {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
@@ -93,8 +111,6 @@ function isCrossBlock(): boolean {
   const b = getBlockElement(range.endContainer);
   return !!(a && b && a !== b);
 }
-
-/* ── Component ── */
 
 export function FormatToolbar() {
   const { formatToolbar, closeFormatToolbar, dispatch } = useEditorContext();
@@ -234,7 +250,10 @@ export function FormatToolbar() {
     }
   }, []);
 
-  /** Check if a command state is active for all blocks in selection */
+  /**
+   * Checks if a formatting command is active for all text in the selection.
+   * Used to determine toggle behavior (apply vs remove) for cross-block formatting.
+   */
   const checkAllHaveFormat = useCallback((cmd: string, blocks: Element[], startIdx: number, endIdx: number, startOffset: number, endOffset: number): boolean => {
     const sel = window.getSelection();
     if (!sel) return false;
@@ -285,7 +304,15 @@ export function FormatToolbar() {
     return true;
   }, []);
 
-  /** Apply execCommand across blocks — handles both single and cross-block */
+  /**
+   * Applies formatting via execCommand, handling both single and cross-block selections.
+   *
+   * For cross-block: iterates through each block, temporarily enables contentEditable,
+   * sets the correct range portion, executes the command, then restores state.
+   *
+   * Toggle commands (bold, italic, etc.) check all blocks first to ensure consistent
+   * behavior - if all have the format, remove it; otherwise, apply to all.
+   */
   const execFormat = useCallback((cmd: string, val?: string) => {
     const saved = savedSelRef.current;
 
@@ -691,9 +718,7 @@ export function FormatToolbar() {
         <Sparkles {...ICON} />
       </button>
 
-      {/* ── Dropdowns ── */}
-
-      {/* Type dropdown */}
+      {/* Dropdown menus */}
       {dropdown === 'type' && (
         <div className="quilt-format-dropdown">
           {BLOCK_TYPES.map(item => (
@@ -709,7 +734,6 @@ export function FormatToolbar() {
         </div>
       )}
 
-      {/* Text color dropdown */}
       {dropdown === 'textColor' && (
         <div className="quilt-format-dropdown quilt-format-color-dropdown">
           {TEXT_COLORS.map(c => (
@@ -725,7 +749,6 @@ export function FormatToolbar() {
         </div>
       )}
 
-      {/* Background color dropdown */}
       {dropdown === 'bgColor' && (
         <div className="quilt-format-dropdown quilt-format-color-dropdown">
           {BG_COLORS.map(c => (
@@ -747,7 +770,6 @@ export function FormatToolbar() {
         </div>
       )}
 
-      {/* AI dropdown */}
       {dropdown === 'ai' && (
         <div className="quilt-format-dropdown">
           {AI_ACTIONS.map(action => (

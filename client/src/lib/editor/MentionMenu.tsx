@@ -1,3 +1,9 @@
+/**
+ * MentionMenu - Popup menu for @mentions (users and pages).
+ *
+ * Triggered when user types @ in a block. Searches users via API
+ * and filters pages from EditorContext. Supports keyboard navigation.
+ */
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useEditorContext } from './EditorContext';
 import { searchUsers } from '../api';

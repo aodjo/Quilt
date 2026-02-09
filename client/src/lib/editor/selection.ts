@@ -1,3 +1,8 @@
+/**
+ * Selection utilities for managing cursor position and focus in contentEditable blocks.
+ */
+
+/** Focuses a block and sets cursor position (start, end, or specific character offset). */
 export function focusBlock(blockId: string, position: 'start' | 'end' | number = 'end') {
   requestAnimationFrame(() => {
     const el = document.querySelector(
@@ -50,6 +55,7 @@ function setCursorAtOffset(el: HTMLElement, offset: number, range: Range, sel: S
   sel.addRange(range);
 }
 
+/** Returns the character offset of the cursor from the container start. */
 export function getCursorOffset(container: HTMLElement): number {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return 0;

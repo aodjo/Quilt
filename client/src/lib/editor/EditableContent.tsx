@@ -1,3 +1,17 @@
+/**
+ * EditableContent - A contentEditable wrapper with bidirectional sync.
+ *
+ * This component manages the complexity of keeping React state in sync with
+ * browser's contentEditable DOM. It uses a two-way binding approach:
+ *
+ * 1. State → DOM: When `content` prop changes externally, renderContentToDOM()
+ *    rebuilds the DOM while preserving cursor position.
+ *
+ * 2. DOM → State: When user edits, parseContentFromDOM() extracts structured
+ *    InlineContent from the browser's DOM (handles execCommand results, paste, etc.)
+ *
+ * The suppressSyncRef prevents infinite loops during the sync cycle.
+ */
 import { useRef, useEffect, useCallback } from 'react';
 import type { InlineContent, TextStyle } from './types';
 import { contentToText } from './InlineContent';
@@ -221,8 +235,19 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
   );
 }
 
+/**
+ * Renders InlineContent array to DOM nodes inside the contentEditable element.
+ *
+ * Converts our structured content model into browser DOM:
+ * - Text items → <span> with inline styles (bold, italic, colors, etc.)
+ * - Code items → <code> elements
+ * - Links → <a> elements with security attributes
+ * - Mentions → Non-editable <span> with data attributes
+ * - LaTeX → Non-editable <span> rendered via KaTeX
+ *
+ * Preserves cursor position at end if element was focused.
+ */
 function renderContentToDOM(el: HTMLElement, content: InlineContent[]) {
-  // Save selection
   const sel = window.getSelection();
   const hadFocus = document.activeElement === el;
 
@@ -303,6 +328,18 @@ function renderContentToDOM(el: HTMLElement, content: InlineContent[]) {
   }
 }
 
+/**
+ * Parses DOM nodes back into InlineContent array.
+ *
+ * Handles various DOM structures that can result from:
+ * - User typing and browser's native editing
+ * - execCommand formatting (bold, italic, createLink, etc.)
+ * - Paste operations (may include nested tags)
+ * - Drag and drop (can create deeply nested structures)
+ *
+ * Extracts styles from both element tags (<strong>, <em>) and inline styles.
+ * Also checks nested children for styles applied by execCommand.
+ */
 function parseContentFromDOM(el: HTMLElement): InlineContent[] {
   const result: InlineContent[] = [];
 
@@ -387,10 +424,18 @@ function parseContentFromDOM(el: HTMLElement): InlineContent[] {
   return mergeAdjacentContent(result);
 }
 
-/** Remove nested/duplicate background colors from drag-and-drop operations.
- *  Keeps the innermost (original) background color, removes outer duplicates. */
+/**
+ * Cleans up nested/duplicate styles after drag-and-drop operations.
+ *
+ * When dragging styled text, browsers often wrap the content in additional
+ * elements, creating structures like:
+ *   <span style="background:yellow"><span style="background:yellow">text</span></span>
+ *
+ * This function:
+ * 1. Removes duplicate background colors from parent elements (keeps innermost)
+ * 2. Unwraps unnecessary wrapper spans that have no styles
+ */
 function normalizeNestedStyles(el: HTMLElement) {
-  // Find all elements with background color
   const elementsWithBg = Array.from(el.querySelectorAll('[style*="background"]'));
 
   elementsWithBg.forEach(parent => {
@@ -426,6 +471,7 @@ function normalizeNestedStyles(el: HTMLElement) {
   });
 }
 
+/** Compares two TextStyle objects for equality (used for merging adjacent content). */
 function stylesEqual(a: TextStyle, b: TextStyle): boolean {
   return (
     !!a.bold === !!b.bold &&
@@ -440,6 +486,7 @@ function stylesEqual(a: TextStyle, b: TextStyle): boolean {
   );
 }
 
+/** Merges adjacent text items with identical styles to reduce content array size. */
 function mergeAdjacentContent(content: InlineContent[]): InlineContent[] {
   if (content.length <= 1) return content;
   const result: InlineContent[] = [content[0]];

@@ -1,3 +1,17 @@
+/**
+ * BlockList - Renders all blocks and handles cross-block interactions.
+ *
+ * Key features:
+ * - Cross-block text selection via mouse drag
+ * - Keyboard handling for multi-block deletion
+ * - Numbered list index calculation
+ *
+ * Cross-block selection works by:
+ * 1. On mousedown, record start position and block
+ * 2. On mousemove across blocks, disable contentEditable to allow native selection
+ * 3. On mouseup, capture selection info and open format toolbar
+ * 4. When toolbar closes, restore contentEditable state
+ */
 import { useRef, useCallback, useEffect } from 'react';
 import { useEditorContext, type CrossBlockSelection } from './EditorContext';
 import { BlockComponent } from './Block';
@@ -6,6 +20,10 @@ import { focusBlock } from './selection';
 import { contentToText } from './InlineContent';
 import type { InlineContent } from './types';
 
+/**
+ * Gets caret position from screen coordinates.
+ * Uses caretRangeFromPoint (Chrome/Safari) or caretPositionFromPoint (Firefox).
+ */
 function getCaretFromPoint(x: number, y: number): { node: Node; offset: number } | null {
   if (document.caretRangeFromPoint) {
     const range = document.caretRangeFromPoint(x, y);
@@ -18,18 +36,22 @@ function getCaretFromPoint(x: number, y: number): { node: Node; offset: number }
   return null;
 }
 
-// Normalize caret to text node (element nodes cause selection issues)
+/**
+ * Normalizes a caret position to a text node.
+ * Element nodes cause issues with Selection API, so we find the nearest text node.
+ *
+ * @param preferEnd - If true, returns last text node (for downward drag);
+ *                    if false, returns first text node (for upward drag)
+ */
 function normalizeToTextNode(node: Node, offset: number, preferEnd: boolean): { node: Node; offset: number } {
   if (node.nodeType === Node.TEXT_NODE) {
     return { node, offset };
   }
 
-  // Find text node within element
   const el = node as Element;
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
 
   if (preferEnd) {
-    // Get last text node
     let lastText: Text | null = null;
     let text: Text | null;
     while ((text = walker.nextNode() as Text | null)) {
@@ -39,7 +61,6 @@ function normalizeToTextNode(node: Node, offset: number, preferEnd: boolean): { 
       return { node: lastText, offset: lastText.length };
     }
   } else {
-    // Get first text node
     const firstText = walker.nextNode();
     if (firstText) {
       return { node: firstText, offset: 0 };
@@ -49,6 +70,7 @@ function normalizeToTextNode(node: Node, offset: number, preferEnd: boolean): { 
   return { node, offset };
 }
 
+/** Finds the block ID containing the given DOM node. */
 function findBlockId(node: Node): string {
   const el = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
   return el?.closest('[data-block-id]')?.getAttribute('data-block-id') || '';
@@ -118,9 +140,9 @@ export function BlockList() {
     prevToolbarRef.current = formatToolbar;
   }, [formatToolbar]);
 
-  // Cross-block text selection
+  // Cross-block text selection via mouse drag
   useEffect(() => {
-    // Find block at Y position (for when caret detection fails in gutter area)
+    /** Fallback for when caret detection fails (e.g., mouse is in gutter area) */
     const findBlockAtY = (y: number): { blockId: string; element: HTMLElement } | null => {
       const blocks = listRef.current?.querySelectorAll('.quilt-block');
       if (!blocks) return null;

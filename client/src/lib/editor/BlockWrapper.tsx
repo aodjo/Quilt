@@ -1,9 +1,18 @@
+/**
+ * BlockWrapper - Container for each block with drag-and-drop support.
+ *
+ * Features:
+ * - Drag handle for reordering blocks
+ * - Visual drop indicators (before/after)
+ * - Multi-block drag when multiple blocks are selected
+ * - Right-click opens context menu
+ */
 import { useState, useCallback, useRef, memo, useEffect } from 'react';
 import { DragHandle } from './DragHandle';
 import { useEditorContext } from './EditorContext';
 import { createGhost } from './dragGhost';
 
-// Module-level drag state (shared across all BlockWrappers)
+/** Shared drag state across all BlockWrapper instances */
 let activeDrag: {
   blockId: string;
   sourceEl: HTMLElement;
@@ -44,16 +53,14 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
       const dx = Math.abs(me.clientX - mouseDownPosRef.current.x);
       const dy = Math.abs(me.clientY - mouseDownPosRef.current.y);
 
-      // Start drag after 3px threshold
+      // Start drag after 3px threshold to distinguish from click
       if (!didDragRef.current && (dx > 3 || dy > 3)) {
         didDragRef.current = true;
         wrapper.classList.add('dragging');
 
-        // Collect blocks to include in ghost (selected or just this one)
         const parent = wrapper.parentElement;
         let dragBlocks: HTMLElement[] = [wrapper];
         if (parent && selectedBlockIds.size > 1 && selectedBlockIds.has(blockId)) {
-          // Drag all selected blocks
           dragBlocks = Array.from(parent.querySelectorAll('.quilt-block'))
             .filter(el => selectedBlockIds.has(el.getAttribute('data-block-id') || '')) as HTMLElement[];
           dragBlocks.forEach(el => el.classList.add('dragging'));
@@ -71,12 +78,11 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
 
       if (!didDragRef.current) return;
 
-      // Move ghost
       if (activeDrag?.ghost) {
         activeDrag.ghost.style.top = (me.clientY - activeDrag.offsetY) + 'px';
       }
 
-      // Find drop target by Y position (not elementsFromPoint, which misses gutter area)
+      // Find drop target by Y position
       const allBlocks = wrapper.parentElement?.querySelectorAll('.quilt-block') ?? [];
       const draggingIds = (selectedBlockIds.size > 1 && selectedBlockIds.has(blockId))
         ? selectedBlockIds
@@ -96,7 +102,6 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
         }
       });
 
-      // Clear all existing indicators
       document.querySelectorAll('.drop-before, .drop-after').forEach(el => {
         el.classList.remove('drop-before', 'drop-after');
       });
@@ -117,7 +122,6 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
       document.removeEventListener('mouseup', handleMouseUp);
       document.body.classList.remove('quilt-grabbing');
 
-      // Remove ghost and dragging state from all blocks
       if (activeDrag?.ghost) {
         activeDrag.ghost.remove();
       }
@@ -125,7 +129,6 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
         el.classList.remove('dragging');
       });
 
-      // Find drop target and perform move
       if (didDragRef.current && activeDrag) {
         const dropTarget = document.querySelector('.drop-before, .drop-after') as HTMLElement | null;
         if (dropTarget) {
@@ -134,7 +137,6 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
           dropTarget.classList.remove('drop-before', 'drop-after');
           if (targetId) {
             if (selectedBlockIds.size > 1 && selectedBlockIds.has(blockId)) {
-              // Multi-block drag: move all selected blocks
               if (!selectedBlockIds.has(targetId)) {
                 dispatch({ type: 'MOVE_BLOCKS', ids: Array.from(selectedBlockIds), toId: targetId, position });
               }
@@ -145,7 +147,7 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
         }
       }
 
-      // If didn't drag → open context menu
+      // Click without drag opens context menu
       if (!didDragRef.current && mouseDownPosRef.current) {
         const dx = Math.abs(me.clientX - mouseDownPosRef.current.x);
         const dy = Math.abs(me.clientY - mouseDownPosRef.current.y);
@@ -166,7 +168,6 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
     document.addEventListener('mouseup', handleMouseUp);
   }, [blockId, dispatch, openContextMenu, selectedBlockIds]);
 
-  // Clean up indicators on unmount
   useEffect(() => {
     return () => {
       document.querySelectorAll('.drop-before, .drop-after').forEach(el => {
