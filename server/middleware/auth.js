@@ -1,3 +1,20 @@
+/**
+ * Authentication middleware for protecting API routes.
+ *
+ * Checks for valid session and attaches userId to request.
+ */
+
+/**
+ * Express middleware that requires authenticated session.
+ *
+ * Allows requests to /auth/* routes without authentication.
+ * For all other routes, validates session and extracts user ID.
+ *
+ * @param {import('express').Request} req - Express request object
+ * @param {import('express').Response} res - Express response object
+ * @param {import('express').NextFunction} next - Next middleware function
+ * @returns {void}
+ */
 function requireAuth(req, res, next) {
   if (req.path.startsWith('/auth/')) return next();
   if (!req.session || !req.session.user) {

@@ -1,3 +1,14 @@
+/**
+ * Quilt Server - Main entry point for the notes application backend.
+ *
+ * Sets up Express server with:
+ * - Session management via file-based storage
+ * - CORS for cross-origin requests
+ * - Authentication middleware
+ * - API routes for pages, AI, and auth
+ * - Static file serving for uploads and client build
+ * - Interactive CLI for server administration
+ */
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
@@ -13,6 +24,8 @@ const { requireAuth } = require('./middleware/auth');
 const { runCommand, showHelp } = require('./cli');
 
 const app = express();
+
+/** Server port, configurable via PORT environment variable. */
 const PORT = process.env.PORT || 3001;
 
 // ── Middleware ──

@@ -1,32 +1,79 @@
+/**
+ * Pages Library - CRUD operations for pages and documents.
+ *
+ * Handles page metadata, content storage, history versioning,
+ * trash management, favorites, comments, and search functionality.
+ * Supports both personal and team-scoped pages.
+ */
 const fs = require('fs');
 const path = require('path');
 const { customAlphabet } = require('nanoid');
+
+/** Custom nanoid generator for page IDs. */
 const nanoid = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 22);
 
+/** Path to pages metadata JSON file. */
 const PAGES_FILE = path.join(__dirname, '../data/pages.json');
+
+/** Directory for document content files. */
 const DOCS_DIR = path.join(__dirname, '../data/docs');
+
+/** Directory for trashed documents. */
 const TRASH_DIR = path.join(__dirname, '../data/trash');
+
+/** Path to trash metadata JSON file. */
 const TRASH_META = path.join(__dirname, '../data/trash-meta.json');
+
+/** Directory for version history files. */
 const HISTORY_DIR = path.join(__dirname, '../data/history');
+
+/** Path to comments JSON file. */
 const COMMENTS_FILE = path.join(__dirname, '../data/comments.json');
+
+/** Path to favorites JSON file. */
 const FAVORITES_FILE = path.join(__dirname, '../data/favorites.json');
 
-// Ensure dirs exist
+// Ensure directories exist
 [DOCS_DIR, TRASH_DIR, HISTORY_DIR].forEach(d => {
   if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
 });
 
 // ── Pages CRUD ──
 
+/**
+ * Reads all pages metadata from storage.
+ *
+ * @returns {Object} Map of page ID to page metadata
+ */
 function readPages() {
   try { return JSON.parse(fs.readFileSync(PAGES_FILE, 'utf-8')); }
   catch { return {}; }
 }
 
+/**
+ * Writes pages metadata to storage.
+ *
+ * @param {Object} data - Map of page ID to page metadata
+ */
 function writePages(data) {
   fs.writeFileSync(PAGES_FILE, JSON.stringify(data, null, 2), 'utf-8');
 }
 
+/**
+ * Creates a new page with metadata and empty content file.
+ *
+ * Automatically calculates order based on siblings at the same level.
+ * Creates either .md file for documents or .db.json for databases.
+ *
+ * @param {Object} options - Page creation options
+ * @param {string} [options.title] - Page title
+ * @param {string} [options.parentId] - Parent page ID for nesting
+ * @param {string} [options.type] - Page type: 'doc' or 'database'
+ * @param {string} [options.scope] - Access scope: 'personal' or 'team'
+ * @param {string} [options.ownerId] - Owner user ID for personal pages
+ * @param {string} [options.teamId] - Team ID for team pages
+ * @returns {Object} Created page metadata
+ */
 function createPage({ title, parentId, type, scope, ownerId, teamId } = {}) {
   const id = nanoid();
   const pages = readPages();
@@ -70,11 +117,26 @@ function createPage({ title, parentId, type, scope, ownerId, teamId } = {}) {
   return pages[id];
 }
 
+/**
+ * Retrieves a page by ID.
+ *
+ * @param {string} id - Page ID
+ * @returns {Object|null} Page metadata or null if not found
+ */
 function getPage(id) {
   const pages = readPages();
   return pages[id] || null;
 }
 
+/**
+ * Updates page metadata fields.
+ *
+ * Only allows updating: title, icon, cover, parentId.
+ *
+ * @param {string} id - Page ID
+ * @param {Object} fields - Fields to update
+ * @returns {Object|null} Updated page or null if not found
+ */
 function updatePage(id, fields) {
   const pages = readPages();
   if (!pages[id]) return null;
@@ -90,6 +152,15 @@ function updatePage(id, fields) {
   return pages[id];
 }
 
+/**
+ * Moves a page to trash.
+ *
+ * Moves content file to trash directory, saves metadata to trash-meta,
+ * and recursively deletes all child pages.
+ *
+ * @param {string} id - Page ID to delete
+ * @returns {Object|null} Trash info with trashId, or null if not found
+ */
 function deletePage(id) {
   const pages = readPages();
   const page = pages[id];
@@ -123,6 +194,16 @@ function deletePage(id) {
   return { trashId };
 }
 
+/**
+ * Reorders a page within the tree structure.
+ *
+ * Can move to a different parent and/or change position among siblings.
+ *
+ * @param {string} pageId - Page ID to reorder
+ * @param {string|undefined} targetParentId - New parent ID (undefined keeps current)
+ * @param {number} targetOrder - Target position among siblings
+ * @returns {Object|null} Updated page or null if not found
+ */
 function reorderPage(pageId, targetParentId, targetOrder) {
   const pages = readPages();
   const page = pages[pageId];
@@ -154,6 +235,16 @@ function reorderPage(pageId, targetParentId, targetOrder) {
 
 // ── Access Check ──
 
+/**
+ * Checks if a user can access a page.
+ *
+ * Personal pages: only owner can access.
+ * Team pages: any team member can access.
+ *
+ * @param {string} userId - User ID to check
+ * @param {Object} page - Page metadata
+ * @returns {boolean} True if user can access the page
+ */
 function canAccessPage(userId, page) {
   if (!page) return false;
   if (page.scope === 'personal') return page.ownerId === userId;
@@ -175,6 +266,14 @@ function readTeamsFile() {
 
 // ── Tree Building (scoped) ──
 
+/**
+ * Builds a hierarchical tree from a flat page list.
+ *
+ * Creates parent-child relationships and sorts by order/createdAt.
+ *
+ * @param {Array} pageList - Flat array of page metadata
+ * @returns {Array} Tree structure with nested children arrays
+ */
 function buildTree(pageList) {
   const nodeMap = {};
   for (const p of pageList) {
@@ -198,6 +297,15 @@ function buildTree(pageList) {
   return roots;
 }
 
+/**
+ * Gets the full page tree for a user.
+ *
+ * Returns separate trees for personal pages and each team.
+ *
+ * @param {string} userId - User ID
+ * @param {Array} teamIds - Array of team IDs user belongs to
+ * @returns {Object} Object with personal and teams tree structures
+ */
 function getPageTree(userId, teamIds) {
   const pages = readPages();
   const all = Object.values(pages);
@@ -218,6 +326,15 @@ function getPageTree(userId, teamIds) {
 
 // ── Content ──
 
+/**
+ * Reads page content from storage.
+ *
+ * For documents: prefers .json (block format), falls back to .md (legacy).
+ * For databases: reads .db.json file.
+ *
+ * @param {string} id - Page ID
+ * @returns {string|null} Content string or null if page not found
+ */
 function getPageContent(id) {
   const page = getPage(id);
   if (!page) return null;
@@ -247,6 +364,16 @@ function getPageContent(id) {
   return '';
 }
 
+/**
+ * Saves page content to storage.
+ *
+ * Creates a history snapshot before saving.
+ * Converts legacy .md files to .json format.
+ *
+ * @param {string} id - Page ID
+ * @param {string} content - Content to save
+ * @returns {boolean} True if saved successfully
+ */
 function savePageContent(id, content) {
   const page = getPage(id);
   if (!page) return false;
@@ -279,6 +406,14 @@ function savePageContent(id, content) {
 
 // ── History ──
 
+/**
+ * Saves a content snapshot to history.
+ *
+ * Keeps up to 20 versions per page, oldest are deleted.
+ *
+ * @param {string} pageId - Page ID
+ * @param {string} content - Content to save
+ */
 function saveHistory(pageId, content) {
   const histDir = path.join(HISTORY_DIR, pageId);
   if (!fs.existsSync(histDir)) fs.mkdirSync(histDir, { recursive: true });
@@ -309,6 +444,7 @@ function getHistoryVersion(pageId, filename) {
 
 // ── Trash ──
 
+/** Reads trash metadata from storage. */
 function readTrashMeta() {
   try { return JSON.parse(fs.readFileSync(TRASH_META, 'utf-8')); }
   catch { return {}; }
@@ -317,6 +453,13 @@ function writeTrashMeta(data) {
   fs.writeFileSync(TRASH_META, JSON.stringify(data, null, 2), 'utf-8');
 }
 
+/**
+ * Gets list of trashed pages accessible to user.
+ *
+ * @param {string} userId - User ID
+ * @param {Array} teamIds - Team IDs user belongs to
+ * @returns {Array} List of trashed page info
+ */
 function getTrashList(userId, teamIds) {
   const meta = readTrashMeta();
   return Object.entries(meta)
@@ -335,6 +478,15 @@ function getTrashList(userId, teamIds) {
     }));
 }
 
+/**
+ * Restores a page from trash.
+ *
+ * Moves content file back to docs directory and recreates page metadata.
+ * If original parent no longer exists, restores to root level.
+ *
+ * @param {string} trashId - Trash item ID
+ * @returns {Object|null} Restored page metadata or null if not found
+ */
 function restoreFromTrash(trashId) {
   const meta = readTrashMeta();
   const item = meta[trashId];
@@ -491,6 +643,17 @@ function deleteComment(pageId, commentId) {
 
 // ── Search (scoped) ──
 
+/**
+ * Searches pages by title and content.
+ *
+ * Only searches pages the user has access to.
+ * Returns matching pages with text snippets.
+ *
+ * @param {string} query - Search query
+ * @param {string} userId - User ID for access check
+ * @param {Array} teamIds - Team IDs for access check
+ * @returns {Array} Matching pages with snippets
+ */
 function searchPages(query, userId, teamIds) {
   const pages = readPages();
   const q = query.toLowerCase();
