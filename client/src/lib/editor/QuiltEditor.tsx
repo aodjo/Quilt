@@ -1,3 +1,9 @@
+/**
+ * QuiltEditor - Main entry point component for the block editor.
+ *
+ * Wraps all editor functionality including the block list, menus,
+ * and format toolbar. Provides context for all child components.
+ */
 import { useCallback, useRef, useEffect } from 'react';
 import { EditorProvider, useEditorContext } from './EditorContext';
 import { BlockList } from './BlockList';
@@ -9,10 +15,25 @@ import type { QuiltEditorProps } from './types';
 import 'katex/dist/katex.min.css';
 import './editor.css';
 
+/**
+ * Inner editor component that requires EditorProvider context.
+ *
+ * Handles text selection for format toolbar and keyboard shortcuts
+ * for undo/redo and select-all operations.
+ *
+ * @param props.theme - Color theme ('light' or 'dark')
+ * @returns Editor UI with block list and overlay menus
+ */
 function EditorInner({ theme }: { theme: string }) {
   const { openFormatToolbar, closeFormatToolbar, formatToolbar, undo, redo } = useEditorContext();
   const editorRef = useRef<HTMLDivElement>(null);
 
+  /**
+   * Handles mouse up to show format toolbar on text selection.
+   *
+   * Uses requestAnimationFrame to let the selection settle before
+   * checking if there's a non-empty text selection.
+   */
   const handleMouseUp = useCallback(() => {
     // Small delay to let selection settle
     requestAnimationFrame(() => {
@@ -32,9 +53,13 @@ function EditorInner({ theme }: { theme: string }) {
     });
   }, [openFormatToolbar, closeFormatToolbar, formatToolbar]);
 
-  // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y for undo/redo
-  // Attached to document so it works even when focus is on body
-  // (e.g. after using format toolbar or context menu to change block type)
+  /**
+   * Effect: Sets up global keyboard shortcuts for undo/redo and select-all.
+   *
+   * Handles Ctrl+Z (undo), Ctrl+Shift+Z/Ctrl+Y (redo), and Ctrl+A
+   * (first press selects within block, second press selects all blocks).
+   * Attached to document to work even when focus is on body.
+   */
   useEffect(() => {
     const el = editorRef.current;
     if (!el) return;
@@ -113,6 +138,15 @@ function EditorInner({ theme }: { theme: string }) {
   );
 }
 
+/**
+ * Main QuiltEditor component - the public API for the block editor.
+ *
+ * Wraps the editor in a context provider with the initial configuration.
+ * All editor state and functionality is managed internally.
+ *
+ * @param props - QuiltEditorProps including initial blocks and callbacks
+ * @returns Complete block editor with all features enabled
+ */
 export function QuiltEditor({
   initialBlocks,
   onChange,
