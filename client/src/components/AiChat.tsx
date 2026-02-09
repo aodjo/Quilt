@@ -871,7 +871,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                   )
                 ) : m.content ? (
                   <div className="ai-msg-content ai-markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.content) }} />
-                ) : loading && i === messages.length - 1 && !m.thinking ? (
+                ) : loading ? (
                   <div className="ai-msg-skeleton">
                     <div className="ai-skeleton-line" style={{ width: '85%' }} />
                     <div className="ai-skeleton-line" style={{ width: '70%' }} />
