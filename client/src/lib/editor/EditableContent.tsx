@@ -190,6 +190,16 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
     document.execCommand('insertText', false, text);
   }, [onPasteMultiline]);
 
+  // Handle drop to normalize nested background styles
+  const handleDrop = useCallback(() => {
+    // Use setTimeout to let the browser complete the drop operation first
+    setTimeout(() => {
+      if (!ref.current) return;
+      normalizeNestedStyles(ref.current);
+      syncFromDOM();
+    }, 0);
+  }, [syncFromDOM]);
+
   const isEmpty = content.length === 0 || contentToText(content) === '';
   const Tag = tag;
 
@@ -204,6 +214,7 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
       onCompositionStart={handleCompositionStart}
       onCompositionEnd={handleCompositionEnd}
       onPaste={handlePaste}
+      onDrop={handleDrop}
       data-placeholder={placeholder}
       spellCheck={false}
     />
@@ -267,7 +278,13 @@ function renderContentToDOM(el: HTMLElement, content: InlineContent[]) {
     const textDec: string[] = [];
     if (item.styles.underline) textDec.push('underline');
     if (item.styles.strikethrough) textDec.push('line-through');
-    if (textDec.length > 0) node.style.textDecoration = textDec.join(' ');
+    if (textDec.length > 0) {
+      node.style.textDecoration = textDec.join(' ');
+      // Match underline/strikethrough color to text color
+      if (item.styles.textColor) {
+        node.style.textDecorationColor = item.styles.textColor;
+      }
+    }
 
     if (item.styles.textColor) node.style.color = item.styles.textColor;
     if (item.styles.backgroundColor) node.style.backgroundColor = item.styles.backgroundColor;
@@ -346,12 +363,20 @@ function parseContentFromDOM(el: HTMLElement): InlineContent[] {
       if (node.children.length > 0) {
         for (const child of Array.from(node.querySelectorAll('*'))) {
           const ct = child.tagName.toLowerCase();
+          const childEl = child as HTMLElement;
           if (ct === 'strong' || ct === 'b') styles.bold = true;
           if (ct === 'em' || ct === 'i') styles.italic = true;
           if (ct === 'code') styles.code = true;
           if (ct === 'u') styles.underline = true;
           if (ct === 's' || ct === 'del' || ct === 'strike') styles.strikethrough = true;
           if (ct === 'a') styles.link = (child as HTMLAnchorElement).href;
+          // Also extract color and background from nested elements
+          if (childEl.style.color && !styles.textColor) {
+            styles.textColor = childEl.style.color;
+          }
+          if (childEl.style.backgroundColor && !styles.backgroundColor) {
+            styles.backgroundColor = childEl.style.backgroundColor;
+          }
         }
       }
 
@@ -360,6 +385,45 @@ function parseContentFromDOM(el: HTMLElement): InlineContent[] {
   }
 
   return mergeAdjacentContent(result);
+}
+
+/** Remove nested/duplicate background colors from drag-and-drop operations.
+ *  Keeps the innermost (original) background color, removes outer duplicates. */
+function normalizeNestedStyles(el: HTMLElement) {
+  // Find all elements with background color
+  const elementsWithBg = Array.from(el.querySelectorAll('[style*="background"]'));
+
+  elementsWithBg.forEach(parent => {
+    const parentEl = parent as HTMLElement;
+    const parentBg = parentEl.style.backgroundColor;
+    if (!parentBg) return;
+
+    // Check if this element has children with background
+    const childrenWithBg = parentEl.querySelectorAll('[style*="background"]');
+    if (childrenWithBg.length > 0) {
+      // Remove background from parent, keep child's original background
+      parentEl.style.backgroundColor = '';
+    }
+  });
+
+  // Flatten unnecessary wrapper spans
+  const spans = Array.from(el.querySelectorAll('span'));
+  spans.forEach(span => {
+    // Skip if already removed from DOM
+    if (!span.parentNode) return;
+
+    // If span has only one child element and same text content
+    if (span.childNodes.length === 1 && span.firstChild instanceof HTMLElement) {
+      const child = span.firstChild as HTMLElement;
+      if (span.textContent === child.textContent) {
+        // If parent span has no meaningful styles, unwrap it
+        const hasParentStyles = span.style.cssText.trim().length > 0;
+        if (!hasParentStyles) {
+          span.replaceWith(child);
+        }
+      }
+    }
+  });
 }
 
 function stylesEqual(a: TextStyle, b: TextStyle): boolean {

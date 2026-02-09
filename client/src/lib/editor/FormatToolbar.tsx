@@ -289,18 +289,8 @@ export function FormatToolbar() {
   const execFormat = useCallback((cmd: string, val?: string) => {
     const saved = savedSelRef.current;
 
-    console.log('execFormat:', {
-      cmd,
-      val,
-      saved,
-      blockIdsLength: saved?.blockIds?.length,
-      startBlockId: saved?.startBlockId,
-      endBlockId: saved?.endBlockId
-    });
-
     // Check if we have saved cross-block selection
     if (saved && saved.blockIds.length > 1 && saved.startBlockId && saved.endBlockId) {
-      console.log('Cross-block mode, from/to:', saved.startBlockId, saved.endBlockId);
       const sel = window.getSelection();
       if (!sel) return;
 
