@@ -29,7 +29,8 @@ router.get('/models', (req, res) => {
  * - Page context and mentions
  */
 router.post('/chat', async (req, res) => {
-  const { provider, model, messages, pageContext, mentionedPages, promptType } = req.body;
+  const { provider, model, messages, pageContext, mentionedPages, promptType, thinking } = req.body;
+  console.log('[AI Chat] Request:', { provider, model, thinking, messageCount: messages?.length });
 
   if (!provider || !model || !messages) {
     return res.status(400).json({ error: 'provider, model, messages 필수' });
@@ -107,6 +108,7 @@ router.post('/chat', async (req, res) => {
       tools: (promptType?.startsWith('inline') || promptType?.startsWith('toolbar')) ? null : tools,
       userId: req.userId,
       executeTool: aiTools.executeTool,
+      thinking: !!thinking,
       onEvent: (event) => {
         switch (event.type) {
           case 'token':

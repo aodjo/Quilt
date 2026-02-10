@@ -28,7 +28,7 @@ interface ChatSession {
 interface ProviderInfo {
   provider: string;
   name: string;
-  models: { id: string; name: string }[];
+  models: { id: string; name: string; supportsThinking?: boolean }[];
 }
 
 interface MentionItem {
@@ -58,6 +58,7 @@ function renderMarkdown(text: string): string {
 
 const SESSIONS_KEY = 'ai-chat-sessions';
 const MODEL_KEY = 'ai-selected-model';
+const THINKING_KEY = 'ai-thinking-enabled';
 const MAX_SESSIONS = 30;
 
 function generateId(): string {
@@ -76,15 +77,45 @@ function persistSessions(sessions: ChatSession[]) {
   localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions.slice(0, MAX_SESSIONS)));
 }
 
+function extractThinkingTitle(text: string): string | null {
+  const match = text.match(/^\*\*(.+?)\*\*/);
+  return match ? match[1] : null;
+}
+
 function ThinkingBlock({ text, isStreaming }: { text: string; isStreaming: boolean }) {
   const [open, setOpen] = useState(false);
+  const [displayTitle, setDisplayTitle] = useState<string | null>(null);
+  const [animating, setAnimating] = useState(false);
+  const prevTitleRef = useRef<string | null>(null);
+
+  const currentTitle = extractThinkingTitle(text);
+
+  useEffect(() => {
+    if (currentTitle && currentTitle !== prevTitleRef.current) {
+      if (prevTitleRef.current !== null) {
+        setAnimating(true);
+        setTimeout(() => {
+          setDisplayTitle(currentTitle);
+          setAnimating(false);
+        }, 150);
+      } else {
+        setDisplayTitle(currentTitle);
+      }
+      prevTitleRef.current = currentTitle;
+    }
+  }, [currentTitle]);
+
+  const label = isStreaming
+    ? (displayTitle || '생각 중...')
+    : '생각 완료';
+
   return (
     <div className="ai-thinking">
       <button className="ai-thinking-toggle" onClick={() => setOpen(!open)}>
         <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" style={{ color: 'var(--text-secondary)' }}>
           <path d="M8 1.385c-2.23 0-4.035 1.793-4.035 3.985 0 .782.193 1.525.56 2.147.09.161.181.312.281.473.454.725.86 1.386.86 2.08a.63.63 0 0 0 .624.625.63.63 0 0 0 .625-.625c.01-1.064-.553-1.972-1.041-2.75l-.27-.448a3 3 0 0 1-.389-1.512C5.215 3.853 6.46 2.625 8 2.625s2.785 1.228 2.785 2.735c0 .558-.137 1.084-.39 1.512l-.269.449-.01.016c-.475.773-1.03 1.675-1.03 2.723a.63.63 0 0 0 .55.62v.015h.074a.63.63 0 0 0 .625-.625c0-.684.406-1.355.859-2.08v-.002l.001-.001q.067-.117.139-.233t.141-.237c.367-.622.56-1.365.56-2.147 0-2.202-1.815-3.985-4.035-3.985m-1.6 10.19a.63.63 0 0 0-.625.625.63.63 0 0 0 .625.625h3.2a.63.63 0 0 0 .625-.625.63.63 0 0 0-.625-.625zm.8 1.8a.63.63 0 0 0-.625.625.63.63 0 0 0 .625.625h1.6A.63.63 0 0 0 9.425 14a.63.63 0 0 0-.625-.625z"/>
         </svg>
-        <span className="ai-thinking-label">{isStreaming ? '생각 중...' : '생각 완료'}</span>
+        <span className={`ai-thinking-label${animating ? ' slide-up' : ''}`}>{label}</span>
         <svg
           width="16" height="16" viewBox="0 0 16 16" fill="currentColor"
           className={`ai-thinking-chevron${open ? ' open' : ''}`}
@@ -94,7 +125,14 @@ function ThinkingBlock({ text, isStreaming }: { text: string; isStreaming: boole
         </svg>
       </button>
       {open && (
-        <div className="ai-thinking-content">{text}</div>
+        <div className="ai-thinking-content">
+          {text.split(/(\*\*[^*]+\*\*)/).map((part, i) => {
+            if (part.startsWith('**') && part.endsWith('**')) {
+              return <strong key={i}>{part.slice(2, -2)}</strong>;
+            }
+            return part;
+          })}
+        </div>
       )}
     </div>
   );
@@ -192,6 +230,10 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
   const [toolStatus, setToolStatus] = useState<string | null>(null);
   const [showModelPicker, setShowModelPicker] = useState(false);
   const [includeContext, setIncludeContext] = useState(true);
+  const [thinkingEnabled, setThinkingEnabled] = useState(() => {
+    try { return localStorage.getItem(THINKING_KEY) === 'true'; }
+    catch { return false; }
+  });
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -226,6 +268,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     p.models.map(m => ({ ...m, provider: p.provider, providerName: p.name }))
   );
   const currentModel = allModels.find(m => m.id === selectedModel);
+  const supportsThinking = currentModel?.supportsThinking ?? false;
 
   // Fetch available models + restore saved model
   useEffect(() => {
@@ -506,6 +549,8 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     const ic = includeContextRef.current;
 
     try {
+      const thinkingParam = thinkingEnabled && supportsThinking;
+      console.log('[AI Chat Request]', { provider, model: selectedModel, thinkingEnabled, supportsThinking, thinkingParam });
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -516,6 +561,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
           pageContext: (ic && pc) ? pc : null,
           mentionedPages: mentionedPages.length > 0 ? mentionedPages : undefined,
           promptType: 'chat',
+          thinking: thinkingParam,
         }),
       });
 
@@ -577,6 +623,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
           if (!line.startsWith('data: ')) continue;
           try {
             const data = JSON.parse(line.slice(6));
+            console.log('[SSE Event]', data.type, data.type === 'token' || data.type === 'thinking' ? data.text?.slice(0, 30) : data);
             switch (data.type) {
               case 'thinking':
                 thinkingText += data.text;
@@ -649,7 +696,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     loadingRef.current = false;
     setLoading(false);
     setToolStatus(null);
-  }, [selectedModel, getProviderForModel]);
+  }, [selectedModel, getProviderForModel, thinkingEnabled, supportsThinking]);
 
   // ── Keyboard handling ──
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
@@ -722,6 +769,15 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     localStorage.setItem(MODEL_KEY, modelId);
     setShowModelPicker(false);
   }, []);
+
+  const handleToggleThinking = useCallback(() => {
+    setThinkingEnabled(prev => {
+      const next = !prev;
+      console.log('[Thinking Toggle]', { prev, next, supportsThinking });
+      localStorage.setItem(THINKING_KEY, String(next));
+      return next;
+    });
+  }, [supportsThinking]);
 
   const handleCopy = (text: string, idx: number) => {
     navigator.clipboard.writeText(text);
@@ -1021,6 +1077,16 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                   ))}
                 </div>
               )}
+              <button
+                className={`ai-thinking-btn${thinkingEnabled && supportsThinking ? ' active' : ''}${!supportsThinking ? ' disabled' : ''}`}
+                onClick={handleToggleThinking}
+                disabled={!supportsThinking}
+                title={supportsThinking ? (thinkingEnabled ? 'Thinking 끄기' : 'Thinking 켜기') : '이 모델은 Thinking을 지원하지 않습니다'}
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+                  <path d="M8 1.385c-2.23 0-4.035 1.793-4.035 3.985 0 .782.193 1.525.56 2.147.09.161.181.312.281.473.454.725.86 1.386.86 2.08a.63.63 0 0 0 .624.625.63.63 0 0 0 .625-.625c.01-1.064-.553-1.972-1.041-2.75l-.27-.448a3 3 0 0 1-.389-1.512C5.215 3.853 6.46 2.625 8 2.625s2.785 1.228 2.785 2.735c0 .558-.137 1.084-.39 1.512l-.269.449-.01.016c-.475.773-1.03 1.675-1.03 2.723a.63.63 0 0 0 .55.62v.015h.074a.63.63 0 0 0 .625-.625c0-.684.406-1.355.859-2.08v-.002l.001-.001q.067-.117.139-.233t.141-.237c.367-.622.56-1.365.56-2.147 0-2.202-1.815-3.985-4.035-3.985m-1.6 10.19a.63.63 0 0 0-.625.625.63.63 0 0 0 .625.625h3.2a.63.63 0 0 0 .625-.625.63.63 0 0 0-.625-.625zm.8 1.8a.63.63 0 0 0-.625.625.63.63 0 0 0 .625.625h1.6A.63.63 0 0 0 9.425 14a.63.63 0 0 0-.625-.625z"/>
+                </svg>
+              </button>
               <button
                 className="ai-send-btn"
                 onClick={handleSend}

@@ -6,6 +6,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { GoogleGenAI } = require('@google/genai');
 
 /** Path to AI configuration file with API keys. */
 const AI_CONFIG_FILE = path.join(__dirname, '..', 'data', 'ai-config.json');
@@ -57,38 +58,37 @@ const MODEL_REGISTRY = {
   anthropic: {
     name: 'Anthropic',
     models: [
-      { id: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
-      { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5'  },
-      { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5' },
-      { id: 'claude-opus-4-5', name: 'Claude Opus 4.5' },
-      { id: 'claude-opus-4-1', name: 'Claude Opus 4.1' },
-      { id: 'claude-opus-4-0', name: 'Claude Opus 4' },
-      { id: 'claude-sonnet-4-0', name: 'Claude Sonnet 4' },
-      { id: 'claude-3-7-sonnet-latest', name: 'Claude Sonnet 3.7' },
-
+      { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', supportsThinking: true },
+      { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', supportsThinking: true },
+      { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', supportsThinking: true },
+      { id: 'claude-opus-4-5', name: 'Claude Opus 4.5', supportsThinking: true },
+      { id: 'claude-opus-4-1', name: 'Claude Opus 4.1', supportsThinking: true },
+      { id: 'claude-opus-4-0', name: 'Claude Opus 4', supportsThinking: true },
+      { id: 'claude-sonnet-4-0', name: 'Claude Sonnet 4', supportsThinking: true },
+      { id: 'claude-3-7-sonnet-latest', name: 'Claude Sonnet 3.7', supportsThinking: true },
     ],
   },
   openai: {
     name: 'OpenAI',
     models: [
-      { id: 'gpt-4o', name: 'GPT-4o' },
-      { id: 'gpt-4o-mini', name: 'GPT-4o Mini' },
+      { id: 'gpt-4o', name: 'GPT-4o', supportsThinking: false },
+      { id: 'gpt-4o-mini', name: 'GPT-4o Mini', supportsThinking: false },
     ],
   },
   xai: {
     name: 'xAI (Grok)',
     models: [
-      { id: 'grok-3', name: 'Grok 3' },
-      { id: 'grok-3-mini', name: 'Grok 3 Mini' },
+      { id: 'grok-3', name: 'Grok 3', supportsThinking: false },
+      { id: 'grok-3-mini', name: 'Grok 3 Mini', supportsThinking: false },
     ],
   },
   gemini: {
     name: 'Google (Gemini)',
     models: [
-      { id: 'gemini-3-flash-preview', name: 'Gemini 3 Flash' },
-      { id: 'gemini-3-pro-preview', name: 'Gemini 3 Pro' },
-      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
-      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
+      { id: 'gemini-3-flash-preview', name: 'Gemini 3 Flash', supportsThinking: true },
+      { id: 'gemini-3-pro-preview', name: 'Gemini 3 Pro', supportsThinking: true },
+      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', supportsThinking: true },
+      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', supportsThinking: true },
     ],
   },
 };
@@ -130,16 +130,23 @@ function getProviderForModel(modelId) {
  * @param {Array} messages - Conversation messages
  * @param {string} systemPrompt - System prompt
  * @param {Array} tools - Tool definitions
+ * @param {boolean} thinking - Enable extended thinking
  * @returns {Object} Stream result with provider info
  */
-async function streamAnthropic(apiKey, model, messages, systemPrompt, tools) {
+async function streamAnthropic(apiKey, model, messages, systemPrompt, tools, thinking = false) {
   const body = {
     model,
-    max_tokens: 4096,
+    max_tokens: thinking ? 16000 : 4096,
     system: systemPrompt,
     messages,
     stream: true,
   };
+  if (thinking) {
+    body.thinking = {
+      type: 'enabled',
+      budget_tokens: 8000,
+    };
+  }
   if (tools && tools.length > 0) body.tools = tools;
 
   const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -197,7 +204,20 @@ async function streamOpenAI(apiKey, model, messages, systemPrompt, tools, baseUr
   return { stream: res.body, provider: 'openai' };
 }
 
-async function streamGemini(apiKey, model, messages, systemPrompt, tools) {
+/**
+ * Streams a chat completion from Gemini API using @google/genai SDK.
+ *
+ * @param {string} apiKey - Gemini API key
+ * @param {string} model - Model ID
+ * @param {Array} messages - Conversation messages
+ * @param {string} systemPrompt - System prompt
+ * @param {Array} tools - Tool definitions
+ * @param {boolean} thinking - Enable thinking mode
+ * @returns {AsyncGenerator} Yields parsed events
+ */
+async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, thinking = false) {
+  const ai = new GoogleGenAI({ apiKey });
+
   const contents = [];
   for (const m of messages) {
     if (typeof m.content === 'string' && m.content.trim()) {
@@ -209,7 +229,6 @@ async function streamGemini(apiKey, model, messages, systemPrompt, tools) {
       const parts = [];
       for (const block of m.content) {
         if (block.type === 'tool_result') {
-          // Anthropic-style tool result (from initial user messages)
           parts.push({
             functionResponse: {
               name: block.tool_name || 'unknown',
@@ -217,13 +236,10 @@ async function streamGemini(apiKey, model, messages, systemPrompt, tools) {
             },
           });
         } else if (block.functionCall) {
-          // Gemini-native functionCall (from tool call loop)
           parts.push({ functionCall: block.functionCall });
         } else if (block.functionResponse) {
-          // Gemini-native functionResponse (from tool call loop)
           parts.push({ functionResponse: block.functionResponse });
         } else if (block.text) {
-          // Gemini-native text part (from tool call loop)
           parts.push({ text: block.text });
         }
       }
@@ -240,24 +256,42 @@ async function streamGemini(apiKey, model, messages, systemPrompt, tools) {
     throw new Error('메시지 내용이 비어있습니다.');
   }
 
-  const body = {
-    contents,
-    systemInstruction: { parts: [{ text: systemPrompt }] },
+  const config = {
+    systemInstruction: systemPrompt,
   };
-  if (tools && tools.length > 0) body.tools = tools;
+  if (thinking) {
+    config.thinkingConfig = {
+      includeThoughts: true,
+    };
+  }
+  if (tools && tools.length > 0) {
+    config.tools = tools;
+  }
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${apiKey}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+  const response = await ai.models.generateContentStream({
+    model,
+    contents,
+    config,
   });
 
-  if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`Gemini API error ${res.status}: ${err}`);
+  for await (const chunk of response) {
+    for (const candidate of chunk.candidates || []) {
+      for (const part of candidate.content?.parts || []) {
+        console.log('[Gemini Part]', Object.keys(part), part.thought);
+        if (part.thought) {
+          console.log('[Gemini THOUGHT]', part.text?.slice(0, 80));
+          yield { type: 'thinking', text: part.text };
+        } else if (part.text) {
+          yield { type: 'token', text: part.text };
+        }
+        if (part.functionCall) {
+          yield { type: 'tool_start', id: `gemini_${Date.now()}`, name: part.functionCall.name, rawFunctionCall: part.functionCall };
+          yield { type: 'tool_delta', json: JSON.stringify(part.functionCall.args) };
+          yield { type: 'tool_use_stop' };
+        }
+      }
+    }
   }
-  return { stream: res.body, provider: 'gemini' };
 }
 
 // ── Unified Stream Handler ──
@@ -321,6 +355,7 @@ async function* parseSSE(stream, provider) {
         } else if (provider === 'gemini') {
           const candidate = json.candidates?.[0];
           if (!candidate) continue;
+          console.log('[Gemini Raw Parts]', JSON.stringify(candidate.content?.parts));
           for (const part of candidate.content?.parts || []) {
             if (part.thought && part.text) {
               yield { type: 'thinking', text: part.text };
@@ -356,8 +391,10 @@ async function* parseSSE(stream, provider) {
  * @param {Function} options.onEvent - Event callback for streaming
  * @param {Function} options.executeTool - Tool execution function
  * @param {string} options.userId - User ID for tool execution
+ * @param {boolean} options.thinking - Enable extended thinking
  */
-async function streamChat({ provider, model, messages, systemPrompt, tools, onEvent, executeTool, userId }) {
+async function streamChat({ provider, model, messages, systemPrompt, tools, onEvent, executeTool, userId, thinking = false }) {
+  console.log('[streamChat]', { provider, model, thinking });
   const apiKey = getApiKey(provider);
   if (!apiKey) throw new Error(`${provider} API 키가 설정되지 않았습니다.`);
 
@@ -368,19 +405,25 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
   while (iterations < maxIterations) {
     iterations++;
 
-    let streamResult;
+    let eventSource;
     switch (provider) {
-      case 'anthropic':
-        streamResult = await streamAnthropic(apiKey, model, currentMessages, systemPrompt, tools?.anthropic);
+      case 'anthropic': {
+        const streamResult = await streamAnthropic(apiKey, model, currentMessages, systemPrompt, tools?.anthropic, thinking);
+        eventSource = parseSSE(streamResult.stream, streamResult.provider);
         break;
-      case 'openai':
-        streamResult = await streamOpenAI(apiKey, model, currentMessages, systemPrompt, tools?.openai);
+      }
+      case 'openai': {
+        const streamResult = await streamOpenAI(apiKey, model, currentMessages, systemPrompt, tools?.openai);
+        eventSource = parseSSE(streamResult.stream, streamResult.provider);
         break;
-      case 'xai':
-        streamResult = await streamOpenAI(apiKey, model, currentMessages, systemPrompt, tools?.openai, 'https://api.x.ai/v1');
+      }
+      case 'xai': {
+        const streamResult = await streamOpenAI(apiKey, model, currentMessages, systemPrompt, tools?.openai, 'https://api.x.ai/v1');
+        eventSource = parseSSE(streamResult.stream, streamResult.provider);
         break;
+      }
       case 'gemini':
-        streamResult = await streamGemini(apiKey, model, currentMessages, systemPrompt, tools?.gemini);
+        eventSource = streamGeminiSDK(apiKey, model, currentMessages, systemPrompt, tools?.gemini, thinking);
         break;
       default:
         throw new Error(`지원하지 않는 프로바이더: ${provider}`);
@@ -394,14 +437,16 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
     const toolCalls = [];
     let hasToolUse = false;
 
-    for await (const event of parseSSE(streamResult.stream, streamResult.provider)) {
+    for await (const event of eventSource) {
       switch (event.type) {
         case 'token':
+          console.log('[SSE token]', event.text.slice(0, 50));
           fullText += event.text;
           onEvent({ type: 'token', text: event.text });
           break;
 
         case 'thinking':
+          console.log('[SSE thinking]', event.text.slice(0, 50));
           onEvent({ type: 'thinking', text: event.text });
           break;
 
