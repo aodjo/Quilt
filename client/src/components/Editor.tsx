@@ -41,6 +41,7 @@ export function Editor({ pageId, onRefresh }: Props) {
   const [aiChatMode, setAiChatMode] = useState<'popup' | 'sidebar'>('popup');
   const [isRepositioning, setIsRepositioning] = useState(false);
   const [coverPosition, setCoverPosition] = useState(50);
+  const [editorKey, setEditorKey] = useState(0);
   const iconPickerRef = useRef<HTMLDivElement>(null);
   const coverPickerRef = useRef<HTMLDivElement>(null);
   const repositionRef = useRef({ startY: 0, startPos: 0, dragging: false });
@@ -111,13 +112,15 @@ export function Editor({ pageId, onRefresh }: Props) {
   }, [page?.title, icon]);
   const isFavorite = favorites.includes(pageId);
 
-  const [initialBlocks, setInitialBlocks] = useState<Block[] | null>(null);
+  const initialBlocks = useMemo(() => {
+    if (loading || content === null) return null;
+    return parseContent(content);
+  }, [content, loading, editorKey]);
 
   useEffect(() => {
-    if (loading || content === null) return;
-    const blocks = parseContent(content);
-    setInitialBlocks(blocks);
-    setReady(true);
+    if (!loading && content !== null) {
+      setReady(true);
+    }
   }, [content, loading]);
 
   const handleChange = useCallback((blocks: Block[]) => {
@@ -324,7 +327,7 @@ export function Editor({ pageId, onRefresh }: Props) {
         >
           {initialBlocks && (
             <QuiltEditor
-              key={pageId}
+              key={`${pageId}-${editorKey}`}
               initialBlocks={initialBlocks}
               onChange={handleChange}
               theme={theme}
@@ -347,7 +350,7 @@ export function Editor({ pageId, onRefresh }: Props) {
         onToggleMode={() => setAiChatMode(m => m === 'popup' ? 'sidebar' : 'popup')}
         onClose={() => setShowAiChat(false)}
         pageContext={page ? { id: page.id, title: page.title || '', content: content || '' } : null}
-        onPageModified={() => { reload(); refreshPages(); }}
+        onPageModified={async () => { await reload(); refreshPages(); setEditorKey(k => k + 1); }}
       />
     )}
     </>

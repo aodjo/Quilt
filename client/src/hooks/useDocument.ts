@@ -68,11 +68,14 @@ export function useDocument(pageId: string) {
     return () => window.removeEventListener('beforeunload', flush);
   }, []);
 
-  const reload = useCallback(() => {
+  const reload = useCallback(async () => {
     if (!pageIdRef.current) return;
-    api.fetchPage(pageIdRef.current)
-      .then(data => setContent(data.content))
-      .catch(() => {});
+    try {
+      const data = await api.fetchPage(pageIdRef.current);
+      setContent(data.content);
+    } catch {
+      // Ignore errors
+    }
   }, []);
 
   return { content, loading, saving, save, reload };

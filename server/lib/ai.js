@@ -281,7 +281,7 @@ async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, th
           yield { type: 'thinking', text: part.text };
         } else if (part.text) {
           yield { type: 'token', text: part.text };
-        } 
+        }
         if (part.functionCall) {
           yield { type: 'tool_start', id: `gemini_${Date.now()}`, name: part.functionCall.name, rawFunctionCall: part.functionCall };
           yield { type: 'tool_delta', json: JSON.stringify(part.functionCall.args) };
@@ -485,11 +485,14 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
     }
 
     // If there were tool calls, execute them and continue the loop
+    console.log('[Tool Check]', { hasToolUse, toolCallsCount: toolCalls.length, hasExecuteTool: !!executeTool });
     if (hasToolUse && toolCalls.length > 0 && executeTool) {
       const toolResults = [];
       for (const tc of toolCalls) {
+        console.log('[Executing Tool]', tc.name, tc.args);
         onEvent({ type: 'tool_exec', name: tc.name, args: tc.args });
         const result = executeTool(tc.name, tc.args, userId);
+        console.log('[Tool Result]', tc.name, result);
         toolResults.push({ id: tc.id, name: tc.name, result });
         onEvent({ type: 'tool_result', name: tc.name, result });
       }
