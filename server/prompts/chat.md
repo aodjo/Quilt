@@ -24,6 +24,18 @@
 - "프로젝트 노트 찾아줘" → search_pages를 즉시 호출
 - "이 페이지에 목차 추가해줘" → update_blocks를 호출
 
+## update_blocks 블록 형식
+update_blocks의 content는 JSON 블록 배열입니다. 지원하는 블록 타입:
+- **paragraph**: 일반 텍스트 `{"type":"paragraph","content":[{"type":"text","text":"내용","styles":{}}]}`
+- **heading**: 제목 (level: 1~3) `{"type":"heading","props":{"level":1},"content":[...]}`
+- **bulletListItem**: 불릿 리스트 `{"type":"bulletListItem","content":[...]}`
+- **numberedListItem**: 번호 리스트 `{"type":"numberedListItem","content":[...]}`
+- **checkListItem**: 체크리스트 `{"type":"checkListItem","props":{"checked":false},"content":[...]}`
+- **codeBlock**: 코드 블럭 `{"type":"codeBlock","props":{"language":"javascript"},"content":[{"type":"text","text":"코드내용","styles":{}}]}`
+- **quote**: 인용문 `{"type":"quote","content":[...]}`
+
+styles로 텍스트 스타일 적용: `{"bold":true}`, `{"italic":true}`, `{"code":true}`
+
 ## 가이드라인
 - 도구를 호출한 후 결과를 사용자에게 알려주세요.
 - 마크다운 형식으로 응답합니다.

@@ -49,15 +49,17 @@ export function parseContent(raw: string): Block[] {
  *
  * Fills in missing IDs, maps block types, and applies default
  * property values. Recursively processes children blocks.
+ * Splits blocks containing newlines in text content into multiple blocks.
  *
  * @param raw - Array of raw block-like objects
  * @returns Array of properly structured Block objects
  */
 function normalizeBlocks(raw: any[]): Block[] {
-  return raw.map(b => ({
-    id: b.id || crypto.randomUUID?.() || String(Math.random()),
-    type: mapBlockType(b.type),
-    props: {
+  const result: Block[] = [];
+
+  for (const b of raw) {
+    const blockType = mapBlockType(b.type);
+    const baseProps = {
       textColor: b.props?.textColor || 'default',
       backgroundColor: b.props?.backgroundColor || 'default',
       textAlignment: b.props?.textAlignment || 'left',
@@ -65,10 +67,64 @@ function normalizeBlocks(raw: any[]): Block[] {
       checked: b.props?.checked,
       ...(b.props?.latex ? { latex: b.props.latex } : {}),
       ...(b.props?.url ? { url: b.props.url } : {}),
-    },
-    content: normalizeContent(b.content),
-    children: b.children ? normalizeBlocks(b.children) : [],
-  }));
+    };
+
+    // Check if content has newlines that need splitting (skip codeBlock)
+    if (blockType !== 'codeBlock' && Array.isArray(b.content)) {
+      const splitBlocks = splitBlockByNewlines(b.content, blockType, baseProps);
+      if (splitBlocks.length > 1) {
+        result.push(...splitBlocks);
+        continue;
+      }
+    }
+
+    result.push({
+      id: b.id || crypto.randomUUID?.() || String(Math.random()),
+      type: blockType,
+      props: baseProps,
+      content: normalizeContent(b.content),
+      children: b.children ? normalizeBlocks(b.children) : [],
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Splits a block's content by newlines into multiple blocks.
+ *
+ * @param content - Raw content array
+ * @param blockType - The block type to use for split blocks
+ * @param baseProps - Base props to apply to each block
+ * @returns Array of blocks, or empty if no splitting needed
+ */
+function splitBlockByNewlines(content: any[], blockType: Block['type'], baseProps: any): Block[] {
+  // Combine all text content to check for newlines
+  let fullText = '';
+  for (const c of content) {
+    if (c.type === 'text' && c.text) {
+      fullText += c.text;
+    }
+  }
+
+  // If no newlines, return empty to signal no splitting needed
+  if (!fullText.includes('\n')) return [];
+
+  // Split by newlines and create separate blocks
+  const lines = fullText.split('\n');
+  const blocks: Block[] = [];
+
+  for (const line of lines) {
+    blocks.push({
+      id: crypto.randomUUID?.() || String(Math.random()),
+      type: blockType,
+      props: { ...baseProps },
+      content: line ? [{ type: 'text', text: line, styles: {} }] : [],
+      children: [],
+    });
+  }
+
+  return blocks;
 }
 
 /**

@@ -762,14 +762,30 @@ export function FormatToolbar() {
       onMouseUp={e => e.stopPropagation()}
     >
       {/* Type dropdown */}
-      <button
-        className={`quilt-format-btn${dropdown === 'type' ? ' active' : ''}`}
-        data-tooltip="블록 타입"
-        onMouseDown={e => e.preventDefault()}
-        onMouseEnter={() => { if (readyRef.current) setDropdown('type'); }}
-      >
-        <Type {...ICON} />
-      </button>
+      <div className="quilt-format-btn-wrapper">
+        <button
+          className={`quilt-format-btn${dropdown === 'type' ? ' active' : ''}`}
+          data-tooltip="블록 타입"
+          onMouseDown={e => e.preventDefault()}
+          onMouseEnter={() => { if (readyRef.current) setDropdown('type'); }}
+        >
+          <Type {...ICON} />
+        </button>
+        {dropdown === 'type' && (
+          <div className="quilt-format-dropdown">
+            {BLOCK_TYPES.map(item => (
+              <div
+                key={item.label}
+                className="quilt-format-dropdown-item"
+                onMouseDown={e => { e.preventDefault(); handleTurnInto(item.type, item.props); }}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       <div className="quilt-format-separator" />
 
@@ -804,101 +820,88 @@ export function FormatToolbar() {
       <div className="quilt-format-separator" />
 
       {/* Text color */}
-      <button
-        className={`quilt-format-btn${dropdown === 'textColor' ? ' active' : ''}`}
-        data-tooltip="텍스트 색"
-        onMouseDown={e => e.preventDefault()}
-        onMouseEnter={() => { if (readyRef.current) setDropdown('textColor'); }}
-      >
-        <Baseline {...ICON} />
-      </button>
+      <div className="quilt-format-btn-wrapper">
+        <button
+          className={`quilt-format-btn${dropdown === 'textColor' ? ' active' : ''}`}
+          data-tooltip="텍스트 색"
+          onMouseDown={e => e.preventDefault()}
+          onMouseEnter={() => { if (readyRef.current) setDropdown('textColor'); }}
+        >
+          <Baseline {...ICON} />
+        </button>
+        {dropdown === 'textColor' && (
+          <div className="quilt-format-dropdown quilt-format-color-dropdown">
+            {TEXT_COLORS.map(c => (
+              <div
+                key={c.value}
+                className="quilt-format-dropdown-item"
+                onMouseDown={e => { e.preventDefault(); handleTextColor(c.value); }}
+              >
+                <span className="quilt-color-swatch" style={{ color: COLOR_MAP[c.value] }}>A</span>
+                <span>{c.label}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
       {/* Background color */}
-      <button
-        className={`quilt-format-btn${dropdown === 'bgColor' ? ' active' : ''}`}
-        data-tooltip="배경 색"
-        onMouseDown={e => e.preventDefault()}
-        onMouseEnter={() => { if (readyRef.current) setDropdown('bgColor'); }}
-      >
-        <Highlighter {...ICON} />
-      </button>
+      <div className="quilt-format-btn-wrapper">
+        <button
+          className={`quilt-format-btn${dropdown === 'bgColor' ? ' active' : ''}`}
+          data-tooltip="배경 색"
+          onMouseDown={e => e.preventDefault()}
+          onMouseEnter={() => { if (readyRef.current) setDropdown('bgColor'); }}
+        >
+          <Highlighter {...ICON} />
+        </button>
+        {dropdown === 'bgColor' && (
+          <div className="quilt-format-dropdown quilt-format-color-dropdown">
+            {BG_COLORS.map(c => (
+              <div
+                key={c.value}
+                className="quilt-format-dropdown-item"
+                onMouseDown={e => { e.preventDefault(); handleBgColor(c.value); }}
+              >
+                <span
+                  className="quilt-color-swatch-bg"
+                  style={{
+                    background: currentBgColorMap[c.value],
+                    border: c.value === 'default' ? '1px solid var(--border-color, #ddd)' : 'none',
+                  }}
+                />
+                <span>{c.label}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       <div className="quilt-format-separator" />
 
       {/* AI */}
-      <button
-        className={`quilt-format-btn${dropdown === 'ai' ? ' active' : ''}`}
-        data-tooltip="AI"
-        onMouseDown={e => e.preventDefault()}
-        onMouseEnter={() => { if (readyRef.current) setDropdown('ai'); }}
-      >
-        <Sparkles {...ICON} />
-      </button>
-
-      {/* Dropdown menus */}
-      {dropdown === 'type' && (
-        <div className="quilt-format-dropdown">
-          {BLOCK_TYPES.map(item => (
-            <div
-              key={item.label}
-              className="quilt-format-dropdown-item"
-              onMouseDown={e => { e.preventDefault(); handleTurnInto(item.type, item.props); }}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {dropdown === 'textColor' && (
-        <div className="quilt-format-dropdown quilt-format-color-dropdown">
-          {TEXT_COLORS.map(c => (
-            <div
-              key={c.value}
-              className="quilt-format-dropdown-item"
-              onMouseDown={e => { e.preventDefault(); handleTextColor(c.value); }}
-            >
-              <span className="quilt-color-swatch" style={{ color: COLOR_MAP[c.value] }}>A</span>
-              <span>{c.label}</span>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {dropdown === 'bgColor' && (
-        <div className="quilt-format-dropdown quilt-format-color-dropdown">
-          {BG_COLORS.map(c => (
-            <div
-              key={c.value}
-              className="quilt-format-dropdown-item"
-              onMouseDown={e => { e.preventDefault(); handleBgColor(c.value); }}
-            >
-              <span
-                className="quilt-color-swatch-bg"
-                style={{
-                  background: currentBgColorMap[c.value],
-                  border: c.value === 'default' ? '1px solid var(--border-color, #ddd)' : 'none',
-                }}
-              />
-              <span>{c.label}</span>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {dropdown === 'ai' && (
-        <div className="quilt-format-dropdown">
-          {AI_ACTIONS.map(action => (
-            <div
-              key={action.label}
-              className="quilt-format-dropdown-item"
-              onMouseDown={e => { e.preventDefault(); handleAiAction(action); }}
-            >
-              <span>{action.label}</span>
-            </div>
-          ))}
-        </div>
-      )}
+      <div className="quilt-format-btn-wrapper">
+        <button
+          className={`quilt-format-btn${dropdown === 'ai' ? ' active' : ''}`}
+          data-tooltip="AI"
+          onMouseDown={e => e.preventDefault()}
+          onMouseEnter={() => { if (readyRef.current) setDropdown('ai'); }}
+        >
+          <Sparkles {...ICON} />
+        </button>
+        {dropdown === 'ai' && (
+          <div className="quilt-format-dropdown">
+            {AI_ACTIONS.map(action => (
+              <div
+                key={action.label}
+                className="quilt-format-dropdown-item"
+                onMouseDown={e => { e.preventDefault(); handleAiAction(action); }}
+              >
+                <span>{action.label}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

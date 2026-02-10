@@ -644,12 +644,17 @@ body.quilt-grabbing * {
   background: var(--border-color, #444);
 }
 
+/* Button wrapper for dropdown positioning */
+.quilt-format-btn-wrapper {
+  position: relative;
+  display: flex;
+}
+
 /* Dropdowns */
 .quilt-format-dropdown {
   position: absolute;
   top: 100%;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
   margin-top: 6px;
   min-width: 180px;
   max-height: 320px;
