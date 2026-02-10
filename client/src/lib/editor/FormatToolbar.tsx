@@ -765,7 +765,8 @@ export function FormatToolbar() {
       <button
         className={`quilt-format-btn${dropdown === 'type' ? ' active' : ''}`}
         data-tooltip="블록 타입"
-        onMouseDown={e => { e.preventDefault(); setDropdown(dropdown === 'type' ? null : 'type'); }}
+        onMouseDown={e => e.preventDefault()}
+        onMouseEnter={() => { if (readyRef.current) setDropdown('type'); }}
       >
         <Type {...ICON} />
       </button>
@@ -773,30 +774,30 @@ export function FormatToolbar() {
       <div className="quilt-format-separator" />
 
       {/* Bold */}
-      <button className="quilt-format-btn" data-tooltip="굵게" onMouseDown={e => { e.preventDefault(); execFormat('bold'); }}>
+      <button className="quilt-format-btn" data-tooltip="굵게" onMouseDown={e => { e.preventDefault(); execFormat('bold'); }} onMouseEnter={() => setDropdown(null)}>
         <Bold {...ICON} />
       </button>
       {/* Italic */}
-      <button className="quilt-format-btn" data-tooltip="기울임" onMouseDown={e => { e.preventDefault(); execFormat('italic'); }}>
+      <button className="quilt-format-btn" data-tooltip="기울임" onMouseDown={e => { e.preventDefault(); execFormat('italic'); }} onMouseEnter={() => setDropdown(null)}>
         <Italic {...ICON} />
       </button>
       {/* Underline */}
-      <button className="quilt-format-btn" data-tooltip="밑줄" onMouseDown={e => { e.preventDefault(); execFormat('underline'); }}>
+      <button className="quilt-format-btn" data-tooltip="밑줄" onMouseDown={e => { e.preventDefault(); execFormat('underline'); }} onMouseEnter={() => setDropdown(null)}>
         <Underline {...ICON} />
       </button>
       {/* Strikethrough */}
-      <button className="quilt-format-btn" data-tooltip="취소선" onMouseDown={e => { e.preventDefault(); execFormat('strikeThrough'); }}>
+      <button className="quilt-format-btn" data-tooltip="취소선" onMouseDown={e => { e.preventDefault(); execFormat('strikeThrough'); }} onMouseEnter={() => setDropdown(null)}>
         <Strikethrough {...ICON} />
       </button>
       {/* Code */}
-      <button className="quilt-format-btn" data-tooltip="코드" onMouseDown={e => { e.preventDefault(); execFormat('insertHTML', '<code class="quilt-inline-code">' + (window.getSelection()?.toString() || '') + '</code>'); }}>
+      <button className="quilt-format-btn" data-tooltip="코드" onMouseDown={e => { e.preventDefault(); execFormat('insertHTML', '<code class="quilt-inline-code">' + (window.getSelection()?.toString() || '') + '</code>'); }} onMouseEnter={() => setDropdown(null)}>
         <Code2 {...ICON} />
       </button>
 
       <div className="quilt-format-separator" />
 
       {/* Link */}
-      <button className="quilt-format-btn" data-tooltip="링크" onMouseDown={e => { e.preventDefault(); handleLink(); }}>
+      <button className="quilt-format-btn" data-tooltip="링크" onMouseDown={e => { e.preventDefault(); handleLink(); }} onMouseEnter={() => setDropdown(null)}>
         <Link2 {...ICON} />
       </button>
 
@@ -806,7 +807,8 @@ export function FormatToolbar() {
       <button
         className={`quilt-format-btn${dropdown === 'textColor' ? ' active' : ''}`}
         data-tooltip="텍스트 색"
-        onMouseDown={e => { e.preventDefault(); setDropdown(dropdown === 'textColor' ? null : 'textColor'); }}
+        onMouseDown={e => e.preventDefault()}
+        onMouseEnter={() => { if (readyRef.current) setDropdown('textColor'); }}
       >
         <Baseline {...ICON} />
       </button>
@@ -814,7 +816,8 @@ export function FormatToolbar() {
       <button
         className={`quilt-format-btn${dropdown === 'bgColor' ? ' active' : ''}`}
         data-tooltip="배경 색"
-        onMouseDown={e => { e.preventDefault(); setDropdown(dropdown === 'bgColor' ? null : 'bgColor'); }}
+        onMouseDown={e => e.preventDefault()}
+        onMouseEnter={() => { if (readyRef.current) setDropdown('bgColor'); }}
       >
         <Highlighter {...ICON} />
       </button>
