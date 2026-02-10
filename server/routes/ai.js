@@ -11,6 +11,41 @@ const aiTools = require('../lib/ai-tools');
 const router = express.Router();
 
 /**
+ * Builds a context message from page context and mentioned pages.
+ * Separates page data from system instructions for cleaner prompts.
+ *
+ * @param {Object} pageContext - Current page context {id, title, content}
+ * @param {Array} mentionedPages - Array of mentioned pages
+ * @returns {string|null} Formatted context message or null if no context
+ */
+function buildContextMessage(pageContext, mentionedPages) {
+  if (!pageContext && (!mentionedPages || mentionedPages.length === 0)) {
+    return null;
+  }
+
+  let context = '[시스템 컨텍스트]\n아래는 사용자가 참조하도록 제공한 페이지 정보입니다.\n';
+
+  if (pageContext) {
+    context += `\n## 현재 페이지\n`;
+    context += `- 제목: ${pageContext.title || '(제목 없음)'}\n`;
+    context += `- ID: ${pageContext.id || '(알 수 없음)'}\n`;
+    context += `\n### 내용\n${pageContext.content || '(내용 없음)'}\n`;
+  }
+
+  if (mentionedPages && mentionedPages.length > 0) {
+    context += `\n## 멘션된 페이지들\n`;
+    for (const p of mentionedPages) {
+      context += `\n### ${p.title || '(제목 없음)'}\n`;
+      context += `- ID: ${p.id || '(알 수 없음)'}\n`;
+      context += `${p.content || '(내용 없음)'}\n`;
+    }
+  }
+
+  context += '\n[컨텍스트 끝]';
+  return context;
+}
+
+/**
  * GET /api/ai/models
  * Returns available AI models grouped by provider.
  */
@@ -61,16 +96,10 @@ router.post('/chat', async (req, res) => {
   } else {
     basePrompt = ai.getPrompt('chat');
   }
-  let systemPrompt = basePrompt;
-  if (pageContext) {
-    systemPrompt += `\n\n## 현재 보고 있는 페이지\n페이지 ID: ${pageContext.id || '(알 수 없음)'}\n제목: ${pageContext.title || '(제목 없음)'}\n\n${pageContext.content || '(내용 없음)'}`;
-  }
-  if (mentionedPages && mentionedPages.length > 0) {
-    systemPrompt += '\n\n## 사용자가 멘션한 페이지들';
-    for (const p of mentionedPages) {
-      systemPrompt += `\n\n### ${p.title || '(제목 없음)'}\n페이지 ID: ${p.id || '(알 수 없음)'}\n\n${p.content || '(내용 없음)'}`;
-    }
-  }
+  const systemPrompt = basePrompt;
+
+  // Build context message separately from system prompt
+  const contextContent = buildContextMessage(pageContext, mentionedPages);
 
   // Prepare tools in provider-specific formats
   const tools = {
@@ -92,11 +121,14 @@ router.post('/chat', async (req, res) => {
     res.write(`data: ${JSON.stringify(data)}\n\n`);
   };
 
-  // Convert messages: ensure format matches provider expectations
-  const chatMessages = validMessages.map(m => ({
+  // Build chat messages with context at the beginning if available
+  const baseMessages = validMessages.map(m => ({
     role: m.role,
     content: m.content,
   }));
+  const chatMessages = contextContent
+    ? [{ role: 'user', content: contextContent }, ...baseMessages]
+    : baseMessages;
 
   try {
     await ai.streamChat({
