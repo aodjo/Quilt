@@ -550,7 +550,6 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
 
     try {
       const thinkingParam = thinkingEnabled && supportsThinking;
-      console.log('[AI Chat Request]', { provider, model: selectedModel, thinkingEnabled, supportsThinking, thinkingParam });
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -623,7 +622,6 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
           if (!line.startsWith('data: ')) continue;
           try {
             const data = JSON.parse(line.slice(6));
-            console.log('[SSE Event]', data.type, data.type === 'token' || data.type === 'thinking' ? data.text?.slice(0, 30) : data);
             switch (data.type) {
               case 'thinking':
                 thinkingText += data.text;
@@ -773,11 +771,10 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
   const handleToggleThinking = useCallback(() => {
     setThinkingEnabled(prev => {
       const next = !prev;
-      console.log('[Thinking Toggle]', { prev, next, supportsThinking });
       localStorage.setItem(THINKING_KEY, String(next));
       return next;
     });
-  }, [supportsThinking]);
+  }, []);
 
   const handleCopy = (text: string, idx: number) => {
     navigator.clipboard.writeText(text);

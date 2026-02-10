@@ -30,7 +30,6 @@ router.get('/models', (req, res) => {
  */
 router.post('/chat', async (req, res) => {
   const { provider, model, messages, pageContext, mentionedPages, promptType, thinking } = req.body;
-  console.log('[AI Chat] Request:', { provider, model, thinking, messageCount: messages?.length });
 
   if (!provider || !model || !messages) {
     return res.status(400).json({ error: 'provider, model, messages 필수' });

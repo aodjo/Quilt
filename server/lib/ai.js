@@ -277,13 +277,11 @@ async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, th
   for await (const chunk of response) {
     for (const candidate of chunk.candidates || []) {
       for (const part of candidate.content?.parts || []) {
-        console.log('[Gemini Part]', Object.keys(part), part.thought);
         if (part.thought) {
-          console.log('[Gemini THOUGHT]', part.text?.slice(0, 80));
           yield { type: 'thinking', text: part.text };
         } else if (part.text) {
           yield { type: 'token', text: part.text };
-        }
+        } 
         if (part.functionCall) {
           yield { type: 'tool_start', id: `gemini_${Date.now()}`, name: part.functionCall.name, rawFunctionCall: part.functionCall };
           yield { type: 'tool_delta', json: JSON.stringify(part.functionCall.args) };
@@ -355,7 +353,6 @@ async function* parseSSE(stream, provider) {
         } else if (provider === 'gemini') {
           const candidate = json.candidates?.[0];
           if (!candidate) continue;
-          console.log('[Gemini Raw Parts]', JSON.stringify(candidate.content?.parts));
           for (const part of candidate.content?.parts || []) {
             if (part.thought && part.text) {
               yield { type: 'thinking', text: part.text };
@@ -394,7 +391,6 @@ async function* parseSSE(stream, provider) {
  * @param {boolean} options.thinking - Enable extended thinking
  */
 async function streamChat({ provider, model, messages, systemPrompt, tools, onEvent, executeTool, userId, thinking = false }) {
-  console.log('[streamChat]', { provider, model, thinking });
   const apiKey = getApiKey(provider);
   if (!apiKey) throw new Error(`${provider} API 키가 설정되지 않았습니다.`);
 
@@ -440,13 +436,11 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
     for await (const event of eventSource) {
       switch (event.type) {
         case 'token':
-          console.log('[SSE token]', event.text.slice(0, 50));
           fullText += event.text;
           onEvent({ type: 'token', text: event.text });
           break;
 
         case 'thinking':
-          console.log('[SSE thinking]', event.text.slice(0, 50));
           onEvent({ type: 'thinking', text: event.text });
           break;
 
