@@ -251,15 +251,25 @@ export function Editor({ pageId, onRefresh }: Props) {
             </button>
           )}
           {!cover && (
-            <button className="page-toolbar-btn" onClick={() => setShowCoverPicker(true)}>
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <rect x="2" y="3" width="12" height="10" rx="1.5" stroke="currentColor" strokeWidth="1.25"/>
-                <circle cx="5.5" cy="6.5" r="1.25" stroke="currentColor" strokeWidth="1"/>
-                <path d="M2 11l3-3 2 2 3-3 4 4v1.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 12.5V11z" fill="currentColor" opacity="0.15"/>
-                <path d="M2 11l3-3 2 2 3-3 4 4" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
-              </svg>
-              커버 추가
-            </button>
+            <div className="page-cover-btn-area" ref={coverPickerRef}>
+              <button className="page-toolbar-btn" onClick={() => setShowCoverPicker(true)}>
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                  <rect x="2" y="3" width="12" height="10" rx="1.5" stroke="currentColor" strokeWidth="1.25"/>
+                  <circle cx="5.5" cy="6.5" r="1.25" stroke="currentColor" strokeWidth="1"/>
+                  <path d="M2 11l3-3 2 2 3-3 4 4v1.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 12.5V11z" fill="currentColor" opacity="0.15"/>
+                  <path d="M2 11l3-3 2 2 3-3 4 4" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+                커버 추가
+              </button>
+              {showCoverPicker && (
+                <CoverPicker
+                  current={cover}
+                  onSelect={(c) => updatePage(pageId, { cover: c })}
+                  onRemove={() => updatePage(pageId, { cover: '' })}
+                  onClose={() => setShowCoverPicker(false)}
+                />
+              )}
+            </div>
           )}
           <button
             className={`page-toolbar-btn ${isFavorite ? 'active' : ''}`}
@@ -300,18 +310,6 @@ export function Editor({ pageId, onRefresh }: Props) {
 
         <PageHeader pageId={pageId} onRefresh={onRefresh} />
         <hr className="page-divider" />
-
-        {/* Cover picker — only here when no cover yet */}
-        {showCoverPicker && !cover && (
-          <div className="cover-picker-wrapper" ref={coverPickerRef}>
-            <CoverPicker
-              current={cover}
-              onSelect={(c) => updatePage(pageId, { cover: c })}
-              onRemove={() => updatePage(pageId, { cover: '' })}
-              onClose={() => setShowCoverPicker(false)}
-            />
-          </div>
-        )}
 
         <div
           style={{ opacity: ready ? 1 : 0.3, transition: 'opacity 0.2s' }}

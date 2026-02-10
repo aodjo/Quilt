@@ -1124,6 +1124,18 @@
   color: var(--accent);
 }
 
+/* ── Page Cover Button ── */
+.page-cover-btn-area {
+  position: relative;
+}
+.page-cover-btn-area .cover-picker {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  margin-top: 4px;
+  z-index: 1500;
+}
+
 /* ── Page Icon ── */
 .page-icon-area {
   position: relative;
