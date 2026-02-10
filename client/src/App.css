@@ -2402,8 +2402,15 @@
   margin: 4px 0 8px;
   padding-left: 20px;
 }
+.ai-markdown ul {
+  list-style-type: disc;
+}
+.ai-markdown ol {
+  list-style-type: decimal;
+}
 .ai-markdown li {
   margin: 2px 0;
+  display: list-item;
 }
 .ai-markdown li > p {
   margin: 0;

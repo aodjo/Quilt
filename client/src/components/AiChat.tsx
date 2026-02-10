@@ -523,6 +523,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     const userMsg: Message = { role: 'user', content: trimmed };
     setMessages(prev => [...prev, userMsg, { role: 'assistant', content: '' }]);
     el.innerHTML = '';
+    setIsEmpty(true);
     loadingRef.current = true;
     setLoading(true);
     setToolStatus(null);
