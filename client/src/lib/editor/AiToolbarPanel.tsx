@@ -10,81 +10,35 @@ import { Pencil, FileText, CheckSquare } from 'lucide-react';
 
 const ICON = { size: 18, strokeWidth: 1.5 } as const;
 
-interface InlineStyle {
-  bold?: boolean;
-  italic?: boolean;
-  underline?: boolean;
-  strikethrough?: boolean;
-  code?: boolean;
-}
-
 interface TextContent {
   type: 'text';
   text: string;
-  styles: InlineStyle;
+  styles: Record<string, boolean>;
 }
 
 /**
- * Parses markdown-style formatting to content array with styles.
+ * Parses AI JSON response to content array.
+ * Falls back to plain text if parsing fails.
  */
-function parseMarkdownToContent(text: string): TextContent[] {
-  const result: TextContent[] = [];
-
-  // Pattern to match markdown formatting
-  // Order matters: longer patterns first
-  const patterns = [
-    { regex: /\*\*\*(.+?)\*\*\*/g, styles: { bold: true, italic: true } },
-    { regex: /\*\*(.+?)\*\*/g, styles: { bold: true } },
-    { regex: /\*(.+?)\*/g, styles: { italic: true } },
-    { regex: /__(.+?)__/g, styles: { bold: true } },
-    { regex: /_(.+?)_/g, styles: { italic: true } },
-    { regex: /~~(.+?)~~/g, styles: { strikethrough: true } },
-    { regex: /`(.+?)`/g, styles: { code: true } },
-  ];
-
-  // Simple approach: process text and extract styled segments
-  const segments: { start: number; end: number; text: string; styles: InlineStyle }[] = [];
-
-  for (const { regex, styles } of patterns) {
-    regex.lastIndex = 0;
-    let match;
-    while ((match = regex.exec(text)) !== null) {
-      segments.push({
-        start: match.index,
-        end: match.index + match[0].length,
-        text: match[1],
-        styles,
-      });
+function parseAiResponse(text: string): TextContent[] {
+  try {
+    // Try to extract JSON from markdown code block or raw JSON
+    let jsonStr = text.trim();
+    const codeBlockMatch = jsonStr.match(/```(?:json)?\s*([\s\S]*?)```/);
+    if (codeBlockMatch) {
+      jsonStr = codeBlockMatch[1].trim();
     }
-  }
 
-  // Sort by start position
-  segments.sort((a, b) => a.start - b.start);
-
-  // Remove overlapping segments (keep first)
-  const filtered: typeof segments = [];
-  for (const seg of segments) {
-    const overlaps = filtered.some(f =>
-      (seg.start >= f.start && seg.start < f.end) ||
-      (seg.end > f.start && seg.end <= f.end)
-    );
-    if (!overlaps) filtered.push(seg);
-  }
-
-  // Build result
-  let pos = 0;
-  for (const seg of filtered) {
-    if (seg.start > pos) {
-      result.push({ type: 'text', text: text.slice(pos, seg.start), styles: {} });
+    const parsed = JSON.parse(jsonStr);
+    if (Array.isArray(parsed) && parsed.length > 0 && parsed[0].type === 'text') {
+      return parsed;
     }
-    result.push({ type: 'text', text: seg.text, styles: seg.styles });
-    pos = seg.end;
-  }
-  if (pos < text.length) {
-    result.push({ type: 'text', text: text.slice(pos), styles: {} });
+  } catch {
+    // JSON parsing failed
   }
 
-  return result.length > 0 ? result : [{ type: 'text', text, styles: {} }];
+  // Fallback: return as plain text
+  return [{ type: 'text', text, styles: {} }];
 }
 
 interface AiAction {
@@ -258,7 +212,7 @@ export function AiToolbarPanel({ x, y, selectedText, blockIds, onClose }: Props)
 
   const handleAccept = useCallback(() => {
     if (!result || blockIds.length === 0) return;
-    const content = parseMarkdownToContent(result);
+    const content = parseAiResponse(result);
     dispatch({
       type: 'UPDATE_BLOCK_CONTENT',
       id: blockIds[0],
