@@ -73,25 +73,26 @@ export function AiToolbarPanel({ x, y, selectedText, blockIds, onClose }: Props)
     inputRef.current?.focus();
   }, []);
 
-  // Close on outside click
+  // Close on outside click - but not during loading or when showing result
   useEffect(() => {
     const handler = (e: MouseEvent) => {
+      if (loading || result) return; // Don't close during AI operation
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         onClose();
       }
     };
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
-  }, [onClose]);
+  }, [onClose, loading, result]);
 
-  // Close on escape
+  // Close on escape - but not during loading
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !loading) onClose();
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [onClose]);
+  }, [onClose, loading]);
 
   const executeAi = useCallback(async (actionId: string, customPrompt?: string) => {
     if (loading) return;
@@ -193,7 +194,7 @@ export function AiToolbarPanel({ x, y, selectedText, blockIds, onClose }: Props)
 
   // Adjust position to stay in viewport
   const adjustedY = Math.min(y, window.innerHeight - 400);
-  const adjustedX = Math.min(Math.max(x - 150, 10), window.innerWidth - 320);
+  const adjustedX = Math.min(Math.max(x - 200, 10), window.innerWidth - 420);
 
   return (
     <div

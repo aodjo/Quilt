@@ -1138,7 +1138,7 @@ body.quilt-grabbing * {
 .quilt-ai-panel {
   position: fixed;
   z-index: 1200;
-  width: 300px;
+  width: 400px;
   background: var(--bg-primary, #fff);
   border: 1px solid var(--border-color, #e0e0e0);
   border-radius: 12px;
