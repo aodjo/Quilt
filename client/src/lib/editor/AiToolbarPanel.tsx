@@ -107,7 +107,7 @@ interface Props {
 }
 
 export function AiToolbarPanel({ x, y, selectedText, blockIds, onClose }: Props) {
-  const { state, dispatch } = useEditorContext();
+  const { state, dispatch, saveSnapshot } = useEditorContext();
   const [prompt, setPrompt] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<string | null>(null);
@@ -241,6 +241,10 @@ export function AiToolbarPanel({ x, y, selectedText, blockIds, onClose }: Props)
 
   const handleAccept = useCallback(() => {
     if (!result || blockIds.length === 0) return;
+
+    // Save snapshot for undo before applying AI changes
+    saveSnapshot();
+
     const content = parseAiResponse(result);
     dispatch({
       type: 'UPDATE_BLOCK_CONTENT',
@@ -251,7 +255,7 @@ export function AiToolbarPanel({ x, y, selectedText, blockIds, onClose }: Props)
       dispatch({ type: 'DELETE_BLOCK', id: blockIds[i] });
     }
     onClose();
-  }, [result, blockIds, dispatch, onClose]);
+  }, [result, blockIds, dispatch, onClose, saveSnapshot]);
 
   // Adjust position to stay in viewport
   const adjustedY = Math.min(y, window.innerHeight - 400);

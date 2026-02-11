@@ -274,6 +274,8 @@ interface EditorContextValue {
   undo: () => void;
   /** Reapplies previously undone state */
   redo: () => void;
+  /** Saves current state to undo history */
+  saveSnapshot: () => void;
 }
 
 const EditorCtx = createContext<EditorContextValue | null>(null);
@@ -541,7 +543,7 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
   }, [state.blocks]);
 
   return (
-    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers, contextMenu, openContextMenu, closeContextMenu, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, formatToolbar, openFormatToolbar, closeFormatToolbar, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu, mentionPages: mentionPages || [], selectedBlockIds, setSelectedBlockIds, clearSelection, undo, redo }}>
+    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers, contextMenu, openContextMenu, closeContextMenu, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, formatToolbar, openFormatToolbar, closeFormatToolbar, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu, mentionPages: mentionPages || [], selectedBlockIds, setSelectedBlockIds, clearSelection, undo, redo, saveSnapshot: pushSnapshot }}>
       {children}
     </EditorCtx.Provider>
   );
