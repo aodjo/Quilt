@@ -53,6 +53,29 @@ function getPrompt(name) {
 
 // ── Model Registry ──
 
+/** JSON schema for toolbar structured output (Gemini). */
+const TOOLBAR_JSON_SCHEMA = {
+  type: 'array',
+  items: {
+    type: 'object',
+    properties: {
+      type: { type: 'string', enum: ['text'] },
+      text: { type: 'string' },
+      styles: {
+        type: 'object',
+        properties: {
+          bold: { type: 'boolean' },
+          italic: { type: 'boolean' },
+          strikethrough: { type: 'boolean' },
+          code: { type: 'boolean' },
+          underline: { type: 'boolean' },
+        },
+      },
+    },
+    required: ['type', 'text', 'styles'],
+  },
+};
+
 /** Available AI models by provider. */
 const MODEL_REGISTRY = {
   anthropic: {
@@ -213,9 +236,10 @@ async function streamOpenAI(apiKey, model, messages, systemPrompt, tools, baseUr
  * @param {string} systemPrompt - System prompt
  * @param {Array} tools - Tool definitions
  * @param {boolean} thinking - Enable thinking mode
+ * @param {Object} jsonSchema - Optional JSON schema for structured output
  * @returns {AsyncGenerator} Yields parsed events
  */
-async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, thinking = false) {
+async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, thinking = false, jsonSchema = null) {
   const ai = new GoogleGenAI({ apiKey });
 
   const contents = [];
@@ -266,6 +290,10 @@ async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, th
   }
   if (tools && tools.length > 0) {
     config.tools = tools;
+  }
+  if (jsonSchema) {
+    config.responseMimeType = 'application/json';
+    config.responseSchema = jsonSchema;
   }
 
   const response = await ai.models.generateContentStream({
@@ -389,8 +417,9 @@ async function* parseSSE(stream, provider) {
  * @param {Function} options.executeTool - Tool execution function
  * @param {string} options.userId - User ID for tool execution
  * @param {boolean} options.thinking - Enable extended thinking
+ * @param {Object} options.jsonSchema - JSON schema for structured output (Gemini only)
  */
-async function streamChat({ provider, model, messages, systemPrompt, tools, onEvent, executeTool, userId, thinking = false }) {
+async function streamChat({ provider, model, messages, systemPrompt, tools, onEvent, executeTool, userId, thinking = false, jsonSchema = null }) {
   const apiKey = getApiKey(provider);
   if (!apiKey) throw new Error(`${provider} API 키가 설정되지 않았습니다.`);
 
@@ -419,7 +448,7 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
         break;
       }
       case 'gemini':
-        eventSource = streamGeminiSDK(apiKey, model, currentMessages, systemPrompt, tools?.gemini, thinking);
+        eventSource = streamGeminiSDK(apiKey, model, currentMessages, systemPrompt, tools?.gemini, thinking, jsonSchema);
         break;
       default:
         throw new Error(`지원하지 않는 프로바이더: ${provider}`);
@@ -568,4 +597,5 @@ module.exports = {
   getProviderForModel,
   streamChat,
   MODEL_REGISTRY,
+  TOOLBAR_JSON_SCHEMA,
 };
