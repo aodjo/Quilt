@@ -42,12 +42,19 @@ function parseAiResponse(text: string): TextContent[] {
 }
 
 /**
- * Extracts display text from AI response for preview.
- * Parses JSON and concatenates text content.
+ * Renders AI response content with styles for preview.
  */
-function getDisplayText(text: string): string {
+function renderStyledContent(text: string): React.ReactNode {
   const content = parseAiResponse(text);
-  return content.map(c => c.text).join('');
+  return content.map((c, i) => {
+    let el: React.ReactNode = c.text;
+    if (c.styles.bold) el = <strong key={`b${i}`}>{el}</strong>;
+    if (c.styles.italic) el = <em key={`i${i}`}>{el}</em>;
+    if (c.styles.underline) el = <u key={`u${i}`}>{el}</u>;
+    if (c.styles.strikethrough) el = <s key={`s${i}`}>{el}</s>;
+    if (c.styles.code) el = <code key={`c${i}`}>{el}</code>;
+    return <span key={i}>{el}</span>;
+  });
 }
 
 interface AiAction {
@@ -298,7 +305,7 @@ export function AiToolbarPanel({ x, y, selectedText, blockIds, onClose }: Props)
       {/* Result */}
       {result && !loading && (
         <div className="quilt-ai-panel-result">
-          <div className="quilt-ai-panel-result-text">{getDisplayText(result)}</div>
+          <div className="quilt-ai-panel-result-text">{renderStyledContent(result)}</div>
           <div className="quilt-ai-panel-result-actions">
             <button className="quilt-ai-accept" onClick={handleAccept}>교체</button>
             <button className="quilt-ai-reject" onClick={() => setResult(null)}>다시</button>
