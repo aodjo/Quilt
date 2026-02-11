@@ -201,6 +201,9 @@ export function AiToolbarPanel({ x, y, selectedText, blockIds, onClose }: Props)
       ref={containerRef}
       className="quilt-ai-panel"
       style={{ top: adjustedY, left: adjustedX }}
+      onMouseDown={e => e.stopPropagation()}
+      onMouseUp={e => e.stopPropagation()}
+      onClick={e => e.stopPropagation()}
     >
       {/* Input area */}
       <div className="quilt-ai-panel-input-area">
