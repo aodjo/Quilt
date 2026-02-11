@@ -202,9 +202,9 @@ export function FormatToolbar() {
     }
   }, [formatToolbar]);
 
-  // Close on outside mousedown
+  // Close on outside mousedown - but not when AI panel is open (it handles its own)
   useEffect(() => {
-    if (!formatToolbar) return;
+    if (!formatToolbar || showAiPanel) return;
     const handler = (e: MouseEvent) => {
       if (toolbarRef.current && !toolbarRef.current.contains(e.target as Node)) {
         closeFormatToolbar();
@@ -217,7 +217,7 @@ export function FormatToolbar() {
       clearTimeout(timer);
       document.removeEventListener('mousedown', handler);
     };
-  }, [formatToolbar, closeFormatToolbar]);
+  }, [formatToolbar, closeFormatToolbar, showAiPanel]);
 
   /**
    * Restores cross-block selection from saved character offsets.

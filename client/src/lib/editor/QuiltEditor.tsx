@@ -47,10 +47,11 @@ function EditorInner({ theme }: { theme: string }) {
           rect.top - 8,
         );
       } else if (formatToolbar) {
-        // Only close if click was outside the toolbar
+        // Only close if click was outside the toolbar or AI panel
         const toolbar = document.querySelector('.quilt-format-toolbar');
-        if (toolbar && toolbar.contains(target)) {
-          // Click was inside toolbar - don't close
+        const aiPanel = document.querySelector('.quilt-ai-panel');
+        if ((toolbar && toolbar.contains(target)) || (aiPanel && aiPanel.contains(target))) {
+          // Click was inside toolbar or AI panel - don't close
         } else {
           closeFormatToolbar();
         }
