@@ -17,7 +17,7 @@ import { useEditorContext, type CrossBlockSelection } from './EditorContext';
 import { BlockComponent } from './Block';
 import { createBlock } from './utils';
 import { focusBlock } from './selection';
-import { contentToText } from './InlineContent';
+import { contentToText, splitContentAt, mergeContent } from './InlineContent';
 import type { InlineContent } from './types';
 
 /**
@@ -397,37 +397,32 @@ export function BlockList() {
       const endIdx = state.blocks.findIndex(b => b.id === endBlockId);
       if (startIdx === -1 || endIdx === -1) return;
 
-      const startText = contentToText(state.blocks[startIdx].content);
-      const endText = contentToText(state.blocks[endIdx].content);
-
-      const beforeText = startText.slice(0, startOffset);
-      const afterText = endText.slice(endOffset);
+      // Split content at selection points, preserving styles
+      const [beforeContent] = splitContentAt(state.blocks[startIdx].content, startOffset);
+      const [, afterContent] = splitContentAt(state.blocks[endIdx].content, endOffset);
 
       for (let i = endIdx; i > startIdx; i--) {
         dispatch({ type: 'DELETE_BLOCK', id: state.blocks[i].id });
       }
 
       if (e.key === 'Enter') {
-        const beforeContent: InlineContent[] = beforeText
-          ? [{ type: 'text', text: beforeText, styles: {} }]
-          : [];
         dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: startBlockId, content: beforeContent });
 
-        const afterContent: InlineContent[] = afterText
-          ? [{ type: 'text', text: afterText, styles: {} }]
-          : [];
         const newBlock = createBlock('paragraph', { content: afterContent });
         dispatch({ type: 'INSERT_BLOCK_AFTER', afterId: startBlockId, block: newBlock });
         focusBlock(newBlock.id, 'start');
       } else {
         const insertChar = (e.key === 'Backspace' || e.key === 'Delete') ? '' :
                            (e.key.length === 1 ? e.key : '');
-        const mergedText = beforeText + insertChar + afterText;
-        const mergedContent: InlineContent[] = mergedText
-          ? [{ type: 'text', text: mergedText, styles: {} }]
-          : [];
 
-        dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: startBlockId, content: mergedContent });
+        // Insert typed character with no style, then merge with after content
+        const insertContent: InlineContent[] = insertChar
+          ? [{ type: 'text', text: insertChar, styles: {} }]
+          : [];
+        const merged = mergeContent(mergeContent(beforeContent, insertContent), afterContent);
+        const beforeText = contentToText(beforeContent);
+
+        dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: startBlockId, content: merged });
         focusBlock(startBlockId, beforeText.length + insertChar.length);
       }
 

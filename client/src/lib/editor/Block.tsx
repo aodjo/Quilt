@@ -18,7 +18,7 @@ import { UrlEmbedBlock } from './blocks/UrlEmbedBlock';
 import type { Block as BlockType, InlineContent } from './types';
 import { createBlock } from './utils';
 import { focusBlock, isCursorAtStart, getCursorOffset } from './selection';
-import { contentToText } from './InlineContent';
+import { contentToText, splitContentAt, mergeContent } from './InlineContent';
 
 /**
  * Props for the BlockComponent.
@@ -197,8 +197,6 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
       e.preventDefault();
       const offset = getCursorOffset(el);
       const fullText = contentToText(block.content);
-      const beforeText = fullText.slice(0, offset);
-      const afterText = fullText.slice(offset);
 
       // For list items: if empty, convert to paragraph
       const isListType = ['bulletListItem', 'numberedListItem', 'checkListItem'].includes(block.type);
@@ -207,18 +205,15 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         return;
       }
 
-      // Update current block with text before cursor
-      const beforeContent: InlineContent[] = beforeText
-        ? [{ type: 'text', text: beforeText, styles: {} }]
-        : [];
+      // Split content at cursor position, preserving styles
+      const [beforeContent, afterContent] = splitContentAt(block.content, offset);
+
+      // Update current block with content before cursor
       dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content: beforeContent });
 
       // Create new block: same type for list items, paragraph for others
       const newType = isListType ? block.type : 'paragraph';
       const newProps = block.type === 'checkListItem' ? { checked: false } : {};
-      const afterContent: InlineContent[] = afterText
-        ? [{ type: 'text', text: afterText, styles: {} }]
-        : [];
       const newBlock = createBlock(newType, { content: afterContent, props: newProps });
       dispatch({ type: 'INSERT_BLOCK_AFTER', afterId: block.id, block: newBlock });
       focusBlock(newBlock.id, 'start');
@@ -240,13 +235,11 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
       if (index === 0) return;
       const prevBlock = state.blocks[index - 1];
 
+      // Merge content preserving styles
       const prevText = contentToText(prevBlock.content);
-      const currentText = contentToText(block.content);
-      const mergedContent: InlineContent[] = (prevText + currentText)
-        ? [{ type: 'text', text: prevText + currentText, styles: {} }]
-        : [];
+      const merged = mergeContent(prevBlock.content, block.content);
 
-      dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: prevBlock.id, content: mergedContent });
+      dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: prevBlock.id, content: merged });
       dispatch({ type: 'DELETE_BLOCK', id: block.id });
       focusBlock(prevBlock.id, prevText.length);
     }
