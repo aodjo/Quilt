@@ -154,9 +154,10 @@ function getProviderForModel(modelId) {
  * @param {string} systemPrompt - System prompt
  * @param {Array} tools - Tool definitions
  * @param {boolean} thinking - Enable extended thinking
+ * @param {Object} jsonSchema - Optional JSON schema for structured output
  * @returns {Object} Stream result with provider info
  */
-async function streamAnthropic(apiKey, model, messages, systemPrompt, tools, thinking = false) {
+async function streamAnthropic(apiKey, model, messages, systemPrompt, tools, thinking = false, jsonSchema = null) {
   const body = {
     model,
     max_tokens: thinking ? 16000 : 4096,
@@ -171,6 +172,14 @@ async function streamAnthropic(apiKey, model, messages, systemPrompt, tools, thi
     };
   }
   if (tools && tools.length > 0) body.tools = tools;
+  if (jsonSchema) {
+    body.output_config = {
+      format: {
+        type: 'json_schema',
+        schema: jsonSchema,
+      },
+    };
+  }
 
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
@@ -189,7 +198,19 @@ async function streamAnthropic(apiKey, model, messages, systemPrompt, tools, thi
   return { stream: res.body, provider: 'anthropic' };
 }
 
-async function streamOpenAI(apiKey, model, messages, systemPrompt, tools, baseUrl = 'https://api.openai.com/v1') {
+/**
+ * Streams a chat completion from OpenAI-compatible API.
+ *
+ * @param {string} apiKey - API key
+ * @param {string} model - Model ID
+ * @param {Array} messages - Conversation messages
+ * @param {string} systemPrompt - System prompt
+ * @param {Array} tools - Tool definitions
+ * @param {string} baseUrl - API base URL
+ * @param {Object} jsonSchema - Optional JSON schema for structured output
+ * @returns {Object} Stream result with provider info
+ */
+async function streamOpenAI(apiKey, model, messages, systemPrompt, tools, baseUrl = 'https://api.openai.com/v1', jsonSchema = null) {
   const oaiMessages = [{ role: 'system', content: systemPrompt }];
   for (const m of messages) {
     if (typeof m.content === 'string') {
@@ -210,6 +231,16 @@ async function streamOpenAI(apiKey, model, messages, systemPrompt, tools, baseUr
     stream: true,
   };
   if (tools && tools.length > 0) body.tools = tools;
+  if (jsonSchema) {
+    body.response_format = {
+      type: 'json_schema',
+      json_schema: {
+        name: 'toolbar_response',
+        strict: true,
+        schema: jsonSchema,
+      },
+    };
+  }
 
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
@@ -433,17 +464,17 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
     let eventSource;
     switch (provider) {
       case 'anthropic': {
-        const streamResult = await streamAnthropic(apiKey, model, currentMessages, systemPrompt, tools?.anthropic, thinking);
+        const streamResult = await streamAnthropic(apiKey, model, currentMessages, systemPrompt, tools?.anthropic, thinking, jsonSchema);
         eventSource = parseSSE(streamResult.stream, streamResult.provider);
         break;
       }
       case 'openai': {
-        const streamResult = await streamOpenAI(apiKey, model, currentMessages, systemPrompt, tools?.openai);
+        const streamResult = await streamOpenAI(apiKey, model, currentMessages, systemPrompt, tools?.openai, 'https://api.openai.com/v1', jsonSchema);
         eventSource = parseSSE(streamResult.stream, streamResult.provider);
         break;
       }
       case 'xai': {
-        const streamResult = await streamOpenAI(apiKey, model, currentMessages, systemPrompt, tools?.openai, 'https://api.x.ai/v1');
+        const streamResult = await streamOpenAI(apiKey, model, currentMessages, systemPrompt, tools?.openai, 'https://api.x.ai/v1', jsonSchema);
         eventSource = parseSSE(streamResult.stream, streamResult.provider);
         break;
       }

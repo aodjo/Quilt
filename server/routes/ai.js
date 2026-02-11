@@ -130,9 +130,9 @@ router.post('/chat', async (req, res) => {
     ? [{ role: 'user', content: contextContent }, ...baseMessages]
     : baseMessages;
 
-  // Use structured output for toolbar requests with Gemini
+  // Use structured output for toolbar requests (all providers)
   const isToolbar = promptType?.startsWith('toolbar');
-  const jsonSchema = (isToolbar && provider === 'gemini') ? ai.TOOLBAR_JSON_SCHEMA : null;
+  const jsonSchema = isToolbar ? ai.TOOLBAR_JSON_SCHEMA : null;
 
   try {
     await ai.streamChat({
