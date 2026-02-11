@@ -100,7 +100,7 @@ interface Props {
 }
 
 export function AiToolbarPanel({ x, y, selectedText, blockIds, onClose }: Props) {
-  const { dispatch } = useEditorContext();
+  const { state, dispatch } = useEditorContext();
   const [prompt, setPrompt] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<string | null>(null);
@@ -153,11 +153,24 @@ export function AiToolbarPanel({ x, y, selectedText, blockIds, onClose }: Props)
       const model = providers[0].models[0]?.id;
 
       const action = AI_CATEGORIES.flatMap(c => c.actions).find(a => a.id === actionId);
-      let messageContent = selectedText;
+
+      // Get block content with styles
+      const blockContents: TextContent[][] = [];
+      for (const id of blockIds) {
+        const block = state.blocks.find(b => b.id === id);
+        if (block?.content) {
+          blockContents.push(block.content as TextContent[]);
+        }
+      }
+      const contentJson = JSON.stringify(blockContents.flat());
+
+      let messageContent: string;
       if (customPrompt) {
-        messageContent = `${customPrompt}\n\n대상 텍스트:\n${selectedText}`;
+        messageContent = `${customPrompt}\n\n대상 콘텐츠:\n${contentJson}`;
       } else if (action?.promptPrefix) {
-        messageContent = `${action.promptPrefix}\n\n${selectedText}`;
+        messageContent = `${action.promptPrefix}\n\n${contentJson}`;
+      } else {
+        messageContent = contentJson;
       }
 
       const promptType = customPrompt ? 'toolbar-custom' : `toolbar-${actionId.replace('-', '/')}`;
@@ -212,7 +225,7 @@ export function AiToolbarPanel({ x, y, selectedText, blockIds, onClose }: Props)
       setResult('네트워크 오류');
     }
     setLoading(false);
-  }, [loading, selectedText]);
+  }, [loading, state.blocks, blockIds]);
 
   const handleSubmit = useCallback(() => {
     if (!prompt.trim()) return;
