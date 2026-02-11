@@ -139,10 +139,40 @@ function isCrossBlock(): boolean {
   return !!(a && b && a !== b);
 }
 
+/**
+ * Detects active formatting styles from current selection.
+ *
+ * Uses document.queryCommandState for standard formatting and
+ * checks parent elements for code formatting.
+ *
+ * @returns Object with boolean flags for each active style
+ */
+function detectActiveStyles(): { bold: boolean; italic: boolean; underline: boolean; strikethrough: boolean; code: boolean } {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) {
+    return { bold: false, italic: false, underline: false, strikethrough: false, code: false };
+  }
+
+  // Check if selection is inside a code element
+  const range = sel.getRangeAt(0);
+  const container = range.commonAncestorContainer;
+  const el = container.nodeType === Node.ELEMENT_NODE ? container as Element : container.parentElement;
+  const inCode = !!el?.closest('code');
+
+  return {
+    bold: document.queryCommandState('bold'),
+    italic: document.queryCommandState('italic'),
+    underline: document.queryCommandState('underline'),
+    strikethrough: document.queryCommandState('strikeThrough'),
+    code: inCode,
+  };
+}
+
 export function FormatToolbar() {
   const { formatToolbar, closeFormatToolbar, dispatch } = useEditorContext();
   const [dropdown, setDropdown] = useState<'type' | 'textColor' | 'bgColor' | null>(null);
   const [showAiPanel, setShowAiPanel] = useState(false);
+  const [activeStyles, setActiveStyles] = useState({ bold: false, italic: false, underline: false, strikethrough: false, code: false });
   const toolbarRef = useRef<HTMLDivElement>(null);
   const savedSelRef = useRef<{
     text: string;
@@ -192,6 +222,9 @@ export function FormatToolbar() {
 
         readyRef.current = false;
         setTimeout(() => { readyRef.current = true; }, 200);
+
+        // Detect active styles from selection
+        setActiveStyles(detectActiveStyles());
       }
     } else {
       // Toolbar closed - reset for next session
@@ -199,6 +232,7 @@ export function FormatToolbar() {
       readyRef.current = false;
       savedSelRef.current = null;
       setShowAiPanel(false);
+      setActiveStyles({ bold: false, italic: false, underline: false, strikethrough: false, code: false });
     }
   }, [formatToolbar]);
 
@@ -672,23 +706,23 @@ export function FormatToolbar() {
       <div className="quilt-format-separator" />
 
       {/* Bold */}
-      <button className="quilt-format-btn" data-tooltip="굵게" onMouseDown={e => { e.preventDefault(); execFormat('bold'); }} onMouseEnter={() => setDropdown(null)}>
+      <button className={`quilt-format-btn${activeStyles.bold ? ' active' : ''}`} data-tooltip="굵게" onMouseDown={e => { e.preventDefault(); execFormat('bold'); setActiveStyles(s => ({ ...s, bold: !s.bold })); }} onMouseEnter={() => setDropdown(null)}>
         <Bold {...ICON} />
       </button>
       {/* Italic */}
-      <button className="quilt-format-btn" data-tooltip="기울임" onMouseDown={e => { e.preventDefault(); execFormat('italic'); }} onMouseEnter={() => setDropdown(null)}>
+      <button className={`quilt-format-btn${activeStyles.italic ? ' active' : ''}`} data-tooltip="기울임" onMouseDown={e => { e.preventDefault(); execFormat('italic'); setActiveStyles(s => ({ ...s, italic: !s.italic })); }} onMouseEnter={() => setDropdown(null)}>
         <Italic {...ICON} />
       </button>
       {/* Underline */}
-      <button className="quilt-format-btn" data-tooltip="밑줄" onMouseDown={e => { e.preventDefault(); execFormat('underline'); }} onMouseEnter={() => setDropdown(null)}>
+      <button className={`quilt-format-btn${activeStyles.underline ? ' active' : ''}`} data-tooltip="밑줄" onMouseDown={e => { e.preventDefault(); execFormat('underline'); setActiveStyles(s => ({ ...s, underline: !s.underline })); }} onMouseEnter={() => setDropdown(null)}>
         <Underline {...ICON} />
       </button>
       {/* Strikethrough */}
-      <button className="quilt-format-btn" data-tooltip="취소선" onMouseDown={e => { e.preventDefault(); execFormat('strikeThrough'); }} onMouseEnter={() => setDropdown(null)}>
+      <button className={`quilt-format-btn${activeStyles.strikethrough ? ' active' : ''}`} data-tooltip="취소선" onMouseDown={e => { e.preventDefault(); execFormat('strikeThrough'); setActiveStyles(s => ({ ...s, strikethrough: !s.strikethrough })); }} onMouseEnter={() => setDropdown(null)}>
         <Strikethrough {...ICON} />
       </button>
       {/* Code */}
-      <button className="quilt-format-btn" data-tooltip="코드" onMouseDown={e => { e.preventDefault(); execFormat('insertHTML', '<code class="quilt-inline-code">' + (window.getSelection()?.toString() || '') + '</code>'); }} onMouseEnter={() => setDropdown(null)}>
+      <button className={`quilt-format-btn${activeStyles.code ? ' active' : ''}`} data-tooltip="코드" onMouseDown={e => { e.preventDefault(); execFormat('insertHTML', '<code class="quilt-inline-code">' + (window.getSelection()?.toString() || '') + '</code>'); setActiveStyles(s => ({ ...s, code: !s.code })); }} onMouseEnter={() => setDropdown(null)}>
         <Code2 {...ICON} />
       </button>
 
