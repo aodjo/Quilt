@@ -14,6 +14,7 @@ import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useEditorContext } from './EditorContext';
 import { TEXT_COLORS, BG_COLORS, COLOR_MAP, BG_COLOR_MAP, BG_COLOR_MAP_DARK } from './colors';
 import { BLOCK_TYPES } from './ContextMenu';
+import { AiToolbarPanel } from './AiToolbarPanel';
 import {
   Bold, Italic, Underline, Strikethrough, Code2, Link2,
   Type, Sparkles, Highlighter, Baseline,
@@ -21,17 +22,6 @@ import {
 
 const ICON = { size: 16, strokeWidth: 2 } as const;
 
-const AI_ACTIONS = [
-  { id: 'improve', label: '글쓰기 개선' },
-  { id: 'fix', label: '맞춤법 교정' },
-  { id: 'shorter', label: '더 짧게' },
-  { id: 'longer', label: '더 길게' },
-  { id: 'summarize', label: '요약' },
-  { id: 'explain', label: '설명' },
-  { id: 'translate', label: '영어로 번역', lang: '영어' },
-  { id: 'translate', label: '한국어로 번역', lang: '한국어' },
-  { id: 'translate', label: '일본어로 번역', lang: '일본어' },
-] as const;
 
 /**
  * Finds the block element containing the given DOM node.
@@ -151,9 +141,8 @@ function isCrossBlock(): boolean {
 
 export function FormatToolbar() {
   const { formatToolbar, closeFormatToolbar, dispatch } = useEditorContext();
-  const [dropdown, setDropdown] = useState<'type' | 'textColor' | 'bgColor' | 'ai' | null>(null);
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiResult, setAiResult] = useState<string | null>(null);
+  const [dropdown, setDropdown] = useState<'type' | 'textColor' | 'bgColor' | null>(null);
+  const [showAiPanel, setShowAiPanel] = useState(false);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const savedSelRef = useRef<{
     text: string;
@@ -182,8 +171,7 @@ export function FormatToolbar() {
       if (!initializedRef.current) {
         initializedRef.current = true;
         setDropdown(null);
-        setAiLoading(false);
-        setAiResult(null);
+        setShowAiPanel(false);
         const sel = window.getSelection();
         const text = sel?.toString().trim() || '';
 
@@ -210,6 +198,7 @@ export function FormatToolbar() {
       initializedRef.current = false;
       readyRef.current = false;
       savedSelRef.current = null;
+      setShowAiPanel(false);
     }
   }, [formatToolbar]);
 
@@ -253,8 +242,6 @@ export function FormatToolbar() {
     if (!startEditable || !endEditable) return;
 
     try {
-      const range = document.createRange();
-
       // Set start position
       const startWalker = document.createTreeWalker(startEditable, NodeFilter.SHOW_TEXT);
       let startCount = 0;
@@ -616,140 +603,35 @@ export function FormatToolbar() {
   }, []);
 
   /**
-   * Executes an AI action on the selected text.
-   *
-   * Sends selected text to AI API with the specified action type.
-   * Streams the response and displays result in toolbar.
-   *
-   * @param action - AI action object with id, label, and optional lang for translation
+   * Opens AI panel.
    */
-  const handleAiAction = useCallback(async (action: typeof AI_ACTIONS[number]) => {
-    const selectedText = savedSelRef.current?.text;
-    if (!selectedText || aiLoading) return;
-
-    setAiLoading(true);
-    setAiResult(null);
-
-    try {
-      const modelsRes = await fetch('/api/ai/models');
-      const modelsData = await modelsRes.json();
-      const providers = modelsData.providers || [];
-      if (providers.length === 0) {
-        setAiResult('API 키가 설정되지 않았습니다.');
-        setAiLoading(false);
-        return;
-      }
-      const provider = providers[0].provider;
-      const model = providers[0].models[0]?.id;
-
-      const res = await fetch('/api/ai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          provider,
-          model,
-          messages: [{
-            role: 'user',
-            content: 'lang' in action && action.lang
-              ? `${action.lang}로 번역:\n\n${selectedText}`
-              : selectedText,
-          }],
-          promptType: `toolbar-${action.id}`,
-        }),
-      });
-
-      if (!res.ok) {
-        setAiResult('AI 요청 실패');
-        setAiLoading(false);
-        return;
-      }
-
-      const reader = res.body?.getReader();
-      if (!reader) { setAiLoading(false); return; }
-
-      const decoder = new TextDecoder();
-      let text = '';
-      let buffer = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          try {
-            const data = JSON.parse(line.slice(6));
-            if (data.type === 'token') text += data.text;
-          } catch { /* skip */ }
-        }
-      }
-
-      setAiResult(text);
-    } catch {
-      setAiResult('네트워크 오류');
-    }
-    setAiLoading(false);
-  }, [aiLoading]);
+  const handleOpenAiPanel = useCallback(() => {
+    setDropdown(null);
+    setShowAiPanel(true);
+  }, []);
 
   /**
-   * Accepts AI result and replaces selected text with it.
-   *
-   * Puts AI result in the first selected block and deletes any additional
-   * blocks that were part of the original selection.
+   * Handles AI panel close.
    */
-  const handleAiAccept = useCallback(() => {
-    const saved = savedSelRef.current;
-    if (!saved || !aiResult || saved.blockIds.length === 0) return;
-
-    // Put AI result in the first block
-    dispatch({
-      type: 'UPDATE_BLOCK_CONTENT',
-      id: saved.blockIds[0],
-      content: [{ type: 'text', text: aiResult, styles: {} }],
-    });
-    // Delete remaining blocks that were part of the selection
-    for (let i = 1; i < saved.blockIds.length; i++) {
-      dispatch({ type: 'DELETE_BLOCK', id: saved.blockIds[i] });
-    }
+  const handleCloseAiPanel = useCallback(() => {
+    setShowAiPanel(false);
     closeFormatToolbar();
-  }, [aiResult, dispatch, closeFormatToolbar]);
+  }, [closeFormatToolbar]);
 
   if (!formatToolbar) return null;
   const { x, y } = formatToolbar;
 
-  // If AI result is showing, render result panel instead
-  if (aiResult) {
+  // Show AI panel
+  if (showAiPanel) {
+    const saved = savedSelRef.current;
     return (
-      <div
-        ref={toolbarRef}
-        className="quilt-format-toolbar quilt-format-ai-result"
-        style={{ top: y, left: x }}
-        onMouseDown={e => e.preventDefault()}
-        onMouseUp={e => e.stopPropagation()}
-      >
-        <div className="quilt-ai-result-text">{aiResult}</div>
-        <div className="quilt-ai-result-actions">
-          <button className="quilt-ai-accept" onMouseDown={e => { e.preventDefault(); handleAiAccept(); }}>교체</button>
-          <button className="quilt-ai-reject" onMouseDown={e => { e.preventDefault(); closeFormatToolbar(); }}>취소</button>
-        </div>
-      </div>
-    );
-  }
-
-  if (aiLoading) {
-    return (
-      <div
-        ref={toolbarRef}
-        className="quilt-format-toolbar quilt-format-ai-loading"
-        style={{ top: y, left: x }}
-        onMouseDown={e => e.preventDefault()}
-        onMouseUp={e => e.stopPropagation()}
-      >
-        <span className="ai-tool-spinner" />
-        AI 처리 중...
-      </div>
+      <AiToolbarPanel
+        x={x}
+        y={y}
+        selectedText={saved?.text || ''}
+        blockIds={saved?.blockIds || []}
+        onClose={handleCloseAiPanel}
+      />
     );
   }
 
@@ -879,29 +761,15 @@ export function FormatToolbar() {
       <div className="quilt-format-separator" />
 
       {/* AI */}
-      <div className="quilt-format-btn-wrapper">
-        <button
-          className={`quilt-format-btn${dropdown === 'ai' ? ' active' : ''}`}
-          data-tooltip="AI"
-          onMouseDown={e => e.preventDefault()}
-          onMouseEnter={() => { if (readyRef.current) setDropdown('ai'); }}
-        >
-          <Sparkles {...ICON} />
-        </button>
-        {dropdown === 'ai' && (
-          <div className="quilt-format-dropdown">
-            {AI_ACTIONS.map(action => (
-              <div
-                key={action.label}
-                className="quilt-format-dropdown-item"
-                onMouseDown={e => { e.preventDefault(); handleAiAction(action); }}
-              >
-                <span>{action.label}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      <button
+        className="quilt-format-btn"
+        data-tooltip="AI에게 요청"
+        onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }}
+        onClick={handleOpenAiPanel}
+        onMouseEnter={() => setDropdown(null)}
+      >
+        <Sparkles {...ICON} />
+      </button>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { BsReverseLayoutSidebarInsetReverse } from "react-icons/bs";
 import { useAppContext } from '../App';
 import { searchUsers } from '../lib/api';
 import * as api from '../lib/api';
@@ -866,14 +867,12 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
           </button>
           <button className="ai-header-btn" onClick={onToggleMode} title={mode === 'popup' ? '사이드바로 전환' : '팝업으로 전환'}>
             {mode === 'popup' ? (
-              <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor">
-                <path d="M11.93 9.125a.5.5 0 0 0-.5.5v3.75a.5.5 0 0 0 .5.5h3.145a.5.5 0 0 0 .5-.5v-3.75a.5.5 0 0 0-.5-.5z"/>
-                <path d="M4.5 4.125A2.125 2.125 0 0 0 2.375 6.25v7.5c0 1.174.951 2.125 2.125 2.125h11a2.125 2.125 0 0 0 2.125-2.125v-7.5A2.125 2.125 0 0 0 15.5 4.125zM3.625 6.25c0-.483.392-.875.875-.875h11c.483 0 .875.392.875.875v7.5a.875.875 0 0 1-.875.875h-11a.875.875 0 0 1-.875-.875z"/>
-              </svg>
+              <BsReverseLayoutSidebarInsetReverse />
             ) : (
-              <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor">
-                <path d="M4.5 4.125A2.125 2.125 0 0 0 2.375 6.25v7.5c0 1.174.951 2.125 2.125 2.125h11a2.125 2.125 0 0 0 2.125-2.125v-7.5A2.125 2.125 0 0 0 15.5 4.125zM3.625 6.25c0-.483.392-.875.875-.875h11c.483 0 .875.392.875.875v7.5a.875.875 0 0 1-.875.875h-11a.875.875 0 0 1-.875-.875z"/>
-              </svg>
+                <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor">
+                  <path d="M11.93 9.125a.5.5 0 0 0-.5.5v3.75a.5.5 0 0 0 .5.5h3.145a.5.5 0 0 0 .5-.5v-3.75a.5.5 0 0 0-.5-.5z"/>
+                  <path d="M4.5 4.125A2.125 2.125 0 0 0 2.375 6.25v7.5c0 1.174.951 2.125 2.125 2.125h11a2.125 2.125 0 0 0 2.125-2.125v-7.5A2.125 2.125 0 0 0 15.5 4.125zM3.625 6.25c0-.483.392-.875.875-.875h11c.483 0 .875.392.875.875v7.5a.875.875 0 0 1-.875.875h-11a.875.875 0 0 1-.875-.875z"/>
+                </svg>
             )}
           </button>
           <button className="ai-header-btn" onClick={onClose} title="채팅 숨기기">

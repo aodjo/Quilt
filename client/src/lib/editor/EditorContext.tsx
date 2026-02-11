@@ -547,4 +547,4 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
   );
 }
 
-export type { EditorAction, CrossBlockSelection };
+export type { EditorAction };

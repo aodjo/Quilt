@@ -696,7 +696,44 @@ body.quilt-grabbing * {
   min-width: 200px;
 }
 
-/* AI result/loading in format toolbar */
+/* AI input/result/loading in format toolbar */
+.quilt-format-ai-input {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  min-width: 280px;
+}
+.quilt-format-ai-input .quilt-ai-prompt-field {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 14px;
+  color: var(--text-primary);
+  padding: 6px 8px;
+}
+.quilt-format-ai-input .quilt-ai-prompt-field::placeholder {
+  color: var(--text-muted);
+}
+.quilt-ai-submit-btn {
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  background: var(--accent);
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.quilt-ai-submit-btn:hover {
+  opacity: 0.9;
+}
+.quilt-ai-submit-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .quilt-format-ai-result {
   display: flex;
   flex-direction: column;
@@ -1095,4 +1132,161 @@ body.quilt-grabbing * {
 }
 [data-theme="dark"] .quilt-ai-badge {
   background: linear-gradient(135deg, #9333ea 0%, #4f46e5 100%);
+}
+
+/* ── AI Toolbar Panel (Notion-style) ── */
+.quilt-ai-panel {
+  position: fixed;
+  z-index: 1200;
+  width: 300px;
+  background: var(--bg-primary, #fff);
+  border: 1px solid var(--border-color, #e0e0e0);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.15), 0 0 0 1px rgba(0,0,0,0.04);
+  font-size: 14px;
+  color: var(--text-primary);
+  overflow: hidden;
+}
+[data-theme="dark"] .quilt-ai-panel {
+  background: var(--bg-secondary, #2f2f2f);
+  border-color: var(--border-color, #444);
+  box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+}
+
+.quilt-ai-panel-input-area {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-color, #e0e0e0);
+}
+[data-theme="dark"] .quilt-ai-panel-input-area {
+  border-bottom-color: var(--border-color, #444);
+}
+
+.quilt-ai-panel-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 14px;
+  color: var(--text-primary);
+  padding: 4px 0;
+}
+.quilt-ai-panel-input::placeholder {
+  color: var(--text-muted, #999);
+}
+
+.quilt-ai-panel-submit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent, #2383e2);
+  color: #fff;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 0.15s;
+}
+.quilt-ai-panel-submit:hover:not(:disabled) {
+  opacity: 0.85;
+}
+.quilt-ai-panel-submit:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.quilt-ai-panel-loading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px;
+  font-size: 13px;
+  color: var(--text-secondary, #666);
+}
+
+.quilt-ai-panel-result {
+  padding: 12px;
+}
+.quilt-ai-panel-result-text {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  max-height: 200px;
+  overflow-y: auto;
+  padding: 10px;
+  background: var(--bg-secondary, #f7f6f3);
+  border-radius: 8px;
+  margin-bottom: 10px;
+}
+[data-theme="dark"] .quilt-ai-panel-result-text {
+  background: rgba(255,255,255,0.05);
+}
+
+.quilt-ai-panel-result-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.quilt-ai-panel-menu {
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.quilt-ai-panel-category {
+  padding: 4px 0;
+}
+.quilt-ai-panel-category:not(:last-child) {
+  border-bottom: 1px solid var(--border-color, #ebebea);
+}
+[data-theme="dark"] .quilt-ai-panel-category:not(:last-child) {
+  border-bottom-color: var(--border-color, #3a3a3a);
+}
+
+.quilt-ai-panel-category-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted, #999);
+  padding: 6px 14px 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.quilt-ai-panel-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 14px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 14px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.1s;
+}
+.quilt-ai-panel-action:hover,
+.quilt-ai-panel-action.hovered {
+  background: var(--bg-hover, rgba(55, 53, 47, 0.06));
+}
+[data-theme="dark"] .quilt-ai-panel-action:hover,
+[data-theme="dark"] .quilt-ai-panel-action.hovered {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.quilt-ai-panel-action-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary, #666);
+}
+.quilt-ai-panel-action-label {
+  flex: 1;
 }

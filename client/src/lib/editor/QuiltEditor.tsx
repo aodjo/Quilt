@@ -34,7 +34,8 @@ function EditorInner({ theme }: { theme: string }) {
    * Uses requestAnimationFrame to let the selection settle before
    * checking if there's a non-empty text selection.
    */
-  const handleMouseUp = useCallback(() => {
+  const handleMouseUp = useCallback((e: React.MouseEvent) => {
+    const target = e.target as Node;
     // Small delay to let selection settle
     requestAnimationFrame(() => {
       const sel = window.getSelection();
@@ -45,10 +46,14 @@ function EditorInner({ theme }: { theme: string }) {
           rect.left + rect.width / 2,
           rect.top - 8,
         );
-      } else if (!formatToolbar) {
-        // Don't close if toolbar is already open (prevents closing from toolbar interactions)
-      } else {
-        closeFormatToolbar();
+      } else if (formatToolbar) {
+        // Only close if click was outside the toolbar
+        const toolbar = document.querySelector('.quilt-format-toolbar');
+        if (toolbar && toolbar.contains(target)) {
+          // Click was inside toolbar - don't close
+        } else {
+          closeFormatToolbar();
+        }
       }
     });
   }, [openFormatToolbar, closeFormatToolbar, formatToolbar]);
