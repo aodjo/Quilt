@@ -41,6 +41,15 @@ function parseAiResponse(text: string): TextContent[] {
   return [{ type: 'text', text, styles: {} }];
 }
 
+/**
+ * Extracts display text from AI response for preview.
+ * Parses JSON and concatenates text content.
+ */
+function getDisplayText(text: string): string {
+  const content = parseAiResponse(text);
+  return content.map(c => c.text).join('');
+}
+
 interface AiAction {
   id: string;
   label: string;
@@ -276,7 +285,7 @@ export function AiToolbarPanel({ x, y, selectedText, blockIds, onClose }: Props)
       {/* Result */}
       {result && !loading && (
         <div className="quilt-ai-panel-result">
-          <div className="quilt-ai-panel-result-text">{result}</div>
+          <div className="quilt-ai-panel-result-text">{getDisplayText(result)}</div>
           <div className="quilt-ai-panel-result-actions">
             <button className="quilt-ai-accept" onClick={handleAccept}>교체</button>
             <button className="quilt-ai-reject" onClick={() => setResult(null)}>다시</button>
