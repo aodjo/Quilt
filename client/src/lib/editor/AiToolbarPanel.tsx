@@ -10,6 +10,83 @@ import { Pencil, FileText, CheckSquare } from 'lucide-react';
 
 const ICON = { size: 18, strokeWidth: 1.5 } as const;
 
+interface InlineStyle {
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+  code?: boolean;
+}
+
+interface TextContent {
+  type: 'text';
+  text: string;
+  styles: InlineStyle;
+}
+
+/**
+ * Parses markdown-style formatting to content array with styles.
+ */
+function parseMarkdownToContent(text: string): TextContent[] {
+  const result: TextContent[] = [];
+
+  // Pattern to match markdown formatting
+  // Order matters: longer patterns first
+  const patterns = [
+    { regex: /\*\*\*(.+?)\*\*\*/g, styles: { bold: true, italic: true } },
+    { regex: /\*\*(.+?)\*\*/g, styles: { bold: true } },
+    { regex: /\*(.+?)\*/g, styles: { italic: true } },
+    { regex: /__(.+?)__/g, styles: { bold: true } },
+    { regex: /_(.+?)_/g, styles: { italic: true } },
+    { regex: /~~(.+?)~~/g, styles: { strikethrough: true } },
+    { regex: /`(.+?)`/g, styles: { code: true } },
+  ];
+
+  // Simple approach: process text and extract styled segments
+  const segments: { start: number; end: number; text: string; styles: InlineStyle }[] = [];
+
+  for (const { regex, styles } of patterns) {
+    regex.lastIndex = 0;
+    let match;
+    while ((match = regex.exec(text)) !== null) {
+      segments.push({
+        start: match.index,
+        end: match.index + match[0].length,
+        text: match[1],
+        styles,
+      });
+    }
+  }
+
+  // Sort by start position
+  segments.sort((a, b) => a.start - b.start);
+
+  // Remove overlapping segments (keep first)
+  const filtered: typeof segments = [];
+  for (const seg of segments) {
+    const overlaps = filtered.some(f =>
+      (seg.start >= f.start && seg.start < f.end) ||
+      (seg.end > f.start && seg.end <= f.end)
+    );
+    if (!overlaps) filtered.push(seg);
+  }
+
+  // Build result
+  let pos = 0;
+  for (const seg of filtered) {
+    if (seg.start > pos) {
+      result.push({ type: 'text', text: text.slice(pos, seg.start), styles: {} });
+    }
+    result.push({ type: 'text', text: seg.text, styles: seg.styles });
+    pos = seg.end;
+  }
+  if (pos < text.length) {
+    result.push({ type: 'text', text: text.slice(pos), styles: {} });
+  }
+
+  return result.length > 0 ? result : [{ type: 'text', text, styles: {} }];
+}
+
 interface AiAction {
   id: string;
   label: string;
@@ -181,10 +258,11 @@ export function AiToolbarPanel({ x, y, selectedText, blockIds, onClose }: Props)
 
   const handleAccept = useCallback(() => {
     if (!result || blockIds.length === 0) return;
+    const content = parseMarkdownToContent(result);
     dispatch({
       type: 'UPDATE_BLOCK_CONTENT',
       id: blockIds[0],
-      content: [{ type: 'text', text: result, styles: {} }],
+      content,
     });
     for (let i = 1; i < blockIds.length; i++) {
       dispatch({ type: 'DELETE_BLOCK', id: blockIds[i] });
