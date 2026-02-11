@@ -142,8 +142,8 @@ function isCrossBlock(): boolean {
 /**
  * Detects active formatting styles from current selection.
  *
- * Uses document.queryCommandState for standard formatting and
- * checks parent elements for code formatting.
+ * Checks if ANY part of the selection contains each style,
+ * not just if the entire selection has the style.
  *
  * @returns Object with boolean flags for each active style
  */
@@ -153,19 +153,74 @@ function detectActiveStyles(): { bold: boolean; italic: boolean; underline: bool
     return { bold: false, italic: false, underline: false, strikethrough: false, code: false };
   }
 
-  // Check if selection is inside a code element
   const range = sel.getRangeAt(0);
   const container = range.commonAncestorContainer;
-  const el = container.nodeType === Node.ELEMENT_NODE ? container as Element : container.parentElement;
-  const inCode = !!el?.closest('code');
 
-  return {
-    bold: document.queryCommandState('bold'),
-    italic: document.queryCommandState('italic'),
-    underline: document.queryCommandState('underline'),
-    strikethrough: document.queryCommandState('strikeThrough'),
-    code: inCode,
+  // Get the common ancestor element
+  const rootEl = container.nodeType === Node.ELEMENT_NODE
+    ? container as HTMLElement
+    : container.parentElement;
+
+  if (!rootEl) {
+    return { bold: false, italic: false, underline: false, strikethrough: false, code: false };
+  }
+
+  // Check styles by looking for styled elements within selection
+  let bold = false, italic = false, underline = false, strikethrough = false, code = false;
+
+  // Helper to check if element or its ancestors have a style
+  const checkNode = (node: Node) => {
+    const el = node.nodeType === Node.ELEMENT_NODE ? node as HTMLElement : node.parentElement;
+    if (!el) return;
+
+    // Check for bold
+    if (el.closest('b, strong') || el.style?.fontWeight === 'bold' || parseInt(el.style?.fontWeight || '0') >= 700) {
+      bold = true;
+    }
+    // Check for italic
+    if (el.closest('i, em') || el.style?.fontStyle === 'italic') {
+      italic = true;
+    }
+    // Check for underline
+    if (el.closest('u') || el.style?.textDecoration?.includes('underline')) {
+      underline = true;
+    }
+    // Check for strikethrough
+    if (el.closest('s, strike, del') || el.style?.textDecoration?.includes('line-through')) {
+      strikethrough = true;
+    }
+    // Check for code
+    if (el.closest('code')) {
+      code = true;
+    }
   };
+
+  // Walk through all nodes in the selection
+  if (range.collapsed) {
+    // Cursor only - check current position
+    checkNode(range.startContainer);
+  } else {
+    // Selection - walk through nodes
+    const walker = document.createTreeWalker(
+      rootEl,
+      NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+      {
+        acceptNode: (node) => {
+          return range.intersectsNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+        }
+      }
+    );
+
+    let node: Node | null = walker.currentNode;
+    while (node) {
+      if (range.intersectsNode(node)) {
+        checkNode(node);
+      }
+      node = walker.nextNode();
+    }
+  }
+
+  return { bold, italic, underline, strikethrough, code };
 }
 
 export function FormatToolbar() {
