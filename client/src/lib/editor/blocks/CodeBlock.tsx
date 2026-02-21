@@ -111,11 +111,19 @@ export function CodeBlock({ block, onContentChange, onKeyDown, onPropsChange }: 
 
   useEffect(() => {
     const handleFocusIn = (e: FocusEvent) => {
+      // Ignore focus on language selector
+      if (dropdownRef.current?.contains(e.target as Node)) {
+        return;
+      }
       if (containerRef.current?.contains(e.target as Node)) {
         setIsFocused(true);
       }
     };
     const handleFocusOut = (e: FocusEvent) => {
+      // Ignore if focus moves to language selector
+      if (dropdownRef.current?.contains(e.relatedTarget as Node)) {
+        return;
+      }
       if (containerRef.current && !containerRef.current.contains(e.relatedTarget as Node)) {
         setIsFocused(false);
       }
