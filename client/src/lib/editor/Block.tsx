@@ -354,6 +354,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
             block={block}
             onContentChange={handleContentChange}
             onKeyDown={handleKeyDown}
+            onPropsChange={(props) => dispatch({ type: 'UPDATE_BLOCK_PROPS', id: block.id, props })}
           />
         );
       case 'quote':

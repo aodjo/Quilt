@@ -99,6 +99,7 @@ export interface MentionContent {
  * @property checked - Checkbox state for checkListItem blocks
  * @property latex - LaTeX source for mathBlock blocks
  * @property url - URL for urlEmbed blocks
+ * @property language - Programming language for codeBlock blocks
  */
 export interface BlockProps {
   textColor?: TextColor;
@@ -108,6 +109,7 @@ export interface BlockProps {
   checked?: boolean;
   latex?: string;
   url?: string;
+  language?: string;
 }
 
 /**
