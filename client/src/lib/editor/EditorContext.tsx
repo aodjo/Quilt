@@ -354,7 +354,6 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
   const pushSnapshot = useCallback(() => {
     const h = historyRef.current;
     const snapshot = deepClone(stateRef.current.blocks);
-    console.log('[Snapshot] Saving:', JSON.stringify(snapshot.map(b => b.content)));
     h.past.push(snapshot);
     if (h.past.length > MAX_HISTORY) h.past.shift();
     h.future = [];
@@ -407,11 +406,9 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
    */
   const undo = useCallback(() => {
     const h = historyRef.current;
-    console.log('[Undo] History length:', h.past.length);
     if (h.past.length === 0) return;
     h.future.push(deepClone(stateRef.current.blocks));
     const prevBlocks = h.past.pop()!;
-    console.log('[Undo] Restoring blocks:', JSON.stringify(prevBlocks.map(b => b.content)));
     rawDispatch({ type: 'SET_BLOCKS', blocks: prevBlocks });
     contentDebounceRef.current = { time: 0, blockId: '' };
   }, []);

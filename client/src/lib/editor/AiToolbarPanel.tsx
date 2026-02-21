@@ -242,17 +242,9 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
   const handleAccept = useCallback(() => {
     if (!result || blockIds.length === 0) return;
 
-    // Debug: log current state before changes
-    const originalBlock = state.blocks.find(b => b.id === blockIds[0]);
-    console.log('[AI Accept] Original content:', JSON.stringify(originalBlock?.content));
-    console.log('[AI Accept] AI result:', result);
-
-    // Save snapshot for undo before applying AI changes
     saveSnapshot();
 
     const content = parseAiResponse(result);
-    console.log('[AI Accept] Parsed content:', JSON.stringify(content));
-
     dispatch({
       type: 'UPDATE_BLOCK_CONTENT',
       id: blockIds[0],
@@ -262,7 +254,7 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
       dispatch({ type: 'DELETE_BLOCK', id: blockIds[i] });
     }
     onClose();
-  }, [result, blockIds, dispatch, onClose, saveSnapshot, state.blocks]);
+  }, [result, blockIds, dispatch, onClose, saveSnapshot]);
 
   // Adjust position to stay in viewport
   const adjustedY = Math.min(y, window.innerHeight - 400);
