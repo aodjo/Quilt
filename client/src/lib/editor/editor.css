@@ -1394,18 +1394,33 @@ body.quilt-grabbing * {
 }
 
 .quilt-code-highlighted {
-  pointer-events: none;
-}
-
-.quilt-code-editable.hidden {
   position: absolute;
   inset: 0;
-  opacity: 0;
   pointer-events: none;
+  z-index: 0;
 }
 
-.quilt-code-editable:not(.hidden) {
+.quilt-code-editable {
   position: relative;
+  z-index: 1;
+  background: transparent;
+}
+
+/* When code exists, make editable text transparent so highlighting shows through */
+.quilt-code-editable.has-code {
+  color: transparent;
+  caret-color: var(--text-primary, #37352f);
+}
+.quilt-code-editable.has-code::selection,
+.quilt-code-editable.has-code *::selection {
+  background: rgba(35, 131, 226, 0.3);
+}
+[data-theme="dark"] .quilt-code-editable.has-code {
+  caret-color: var(--text-primary, #e0ddd8);
+}
+[data-theme="dark"] .quilt-code-editable.has-code::selection,
+[data-theme="dark"] .quilt-code-editable.has-code *::selection {
+  background: rgba(56, 139, 253, 0.4);
 }
 
 /* ── Prism.js Syntax Highlighting Theme ── */

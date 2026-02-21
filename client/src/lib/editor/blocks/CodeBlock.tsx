@@ -74,7 +74,6 @@ interface Props {
  */
 export function CodeBlock({ block, onContentChange, onKeyDown, onPropsChange }: Props) {
   const [isHovered, setIsHovered] = useState(false);
-  const [isFocused, setIsFocused] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -109,35 +108,8 @@ export function CodeBlock({ block, onContentChange, onKeyDown, onPropsChange }: 
     return () => document.removeEventListener('mousedown', handler);
   }, [dropdownOpen]);
 
-  useEffect(() => {
-    const handleFocusIn = (e: FocusEvent) => {
-      // Ignore focus on language selector
-      if (dropdownRef.current?.contains(e.target as Node)) {
-        return;
-      }
-      if (containerRef.current?.contains(e.target as Node)) {
-        setIsFocused(true);
-      }
-    };
-    const handleFocusOut = (e: FocusEvent) => {
-      // Ignore if focus moves to language selector
-      if (dropdownRef.current?.contains(e.relatedTarget as Node)) {
-        return;
-      }
-      if (containerRef.current && !containerRef.current.contains(e.relatedTarget as Node)) {
-        setIsFocused(false);
-      }
-    };
-    document.addEventListener('focusin', handleFocusIn);
-    document.addEventListener('focusout', handleFocusOut);
-    return () => {
-      document.removeEventListener('focusin', handleFocusIn);
-      document.removeEventListener('focusout', handleFocusOut);
-    };
-  }, []);
-
   const currentLang = LANGUAGES.find(l => l.id === language) || LANGUAGES[0];
-  const showHighlight = !isFocused && codeText.length > 0;
+  const hasCode = codeText.length > 0;
 
   return (
     <div
@@ -179,7 +151,7 @@ export function CodeBlock({ block, onContentChange, onKeyDown, onPropsChange }: 
       )}
 
       <div className="quilt-code-wrapper">
-        {showHighlight && (
+        {hasCode && (
           <pre
             className="quilt-code-content quilt-code-highlighted"
             aria-hidden="true"
@@ -192,7 +164,7 @@ export function CodeBlock({ block, onContentChange, onKeyDown, onPropsChange }: 
           onKeyDown={onKeyDown}
           placeholder="코드를 입력하세요..."
           tag="pre"
-          className={`quilt-code-content quilt-code-editable${showHighlight ? ' hidden' : ''}`}
+          className={`quilt-code-content quilt-code-editable${hasCode ? ' has-code' : ''}`}
         />
       </div>
     </div>
