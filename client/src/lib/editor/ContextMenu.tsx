@@ -9,23 +9,24 @@ import { useEditorContext } from './EditorContext';
 import type { BlockType, BlockProps } from './types';
 import { Type, Heading1, Heading2, Heading3, List, ListOrdered, ListChecks, Code, TextQuote, Sigma, Globe } from 'lucide-react';
 import { TEXT_COLORS, BG_COLORS, COLOR_MAP, BG_COLOR_MAP } from './colors';
+import { useI18n } from '../../i18n';
 
 /** Common icon properties for consistency. */
 const ICON_PROPS = { size: 18, strokeWidth: 1.75 } as const;
 
 /** Available block types with icons and labels. */
-const BLOCK_TYPES: { type: BlockType; label: string; props?: Partial<BlockProps>; icon: React.ReactNode }[] = [
-  { type: 'paragraph', label: '텍스트', icon: <Type {...ICON_PROPS} /> },
-  { type: 'heading', label: '제목1', props: { level: 1 }, icon: <Heading1 {...ICON_PROPS} /> },
-  { type: 'heading', label: '제목2', props: { level: 2 }, icon: <Heading2 {...ICON_PROPS} /> },
-  { type: 'heading', label: '제목3', props: { level: 3 }, icon: <Heading3 {...ICON_PROPS} /> },
-  { type: 'bulletListItem', label: '글머리 기호 목록', icon: <List {...ICON_PROPS} /> },
-  { type: 'numberedListItem', label: '번호 매기기 목록', icon: <ListOrdered {...ICON_PROPS} /> },
-  { type: 'checkListItem', label: '할 일 목록', icon: <ListChecks {...ICON_PROPS} /> },
-  { type: 'codeBlock', label: '코드', icon: <Code {...ICON_PROPS} /> },
-  { type: 'quote', label: '인용', icon: <TextQuote {...ICON_PROPS} /> },
-  { type: 'mathBlock', label: '수식', icon: <Sigma {...ICON_PROPS} /> },
-  { type: 'urlEmbed', label: 'URL 임베드', icon: <Globe {...ICON_PROPS} /> },
+const BLOCK_TYPES: { type: BlockType; labelKey: string; props?: Partial<BlockProps>; icon: React.ReactNode }[] = [
+  { type: 'paragraph', labelKey: 'block.paragraph', icon: <Type {...ICON_PROPS} /> },
+  { type: 'heading', labelKey: 'block.heading1', props: { level: 1 }, icon: <Heading1 {...ICON_PROPS} /> },
+  { type: 'heading', labelKey: 'block.heading2', props: { level: 2 }, icon: <Heading2 {...ICON_PROPS} /> },
+  { type: 'heading', labelKey: 'block.heading3', props: { level: 3 }, icon: <Heading3 {...ICON_PROPS} /> },
+  { type: 'bulletListItem', labelKey: 'block.bulletListItem', icon: <List {...ICON_PROPS} /> },
+  { type: 'numberedListItem', labelKey: 'block.numberedListItem', icon: <ListOrdered {...ICON_PROPS} /> },
+  { type: 'checkListItem', labelKey: 'block.checkListItem', icon: <ListChecks {...ICON_PROPS} /> },
+  { type: 'codeBlock', labelKey: 'block.codeBlock', icon: <Code {...ICON_PROPS} /> },
+  { type: 'quote', labelKey: 'block.quote', icon: <TextQuote {...ICON_PROPS} /> },
+  { type: 'mathBlock', labelKey: 'block.mathBlock', icon: <Sigma {...ICON_PROPS} /> },
+  { type: 'urlEmbed', labelKey: 'block.urlEmbed', icon: <Globe {...ICON_PROPS} /> },
 ];
 
 /**
@@ -40,6 +41,7 @@ const BLOCK_TYPES: { type: BlockType; label: string; props?: Partial<BlockProps>
  * @returns Context menu overlay or null when closed
  */
 export function ContextMenu() {
+  const { t } = useI18n();
   const { dispatch, contextMenu: menu, closeContextMenu: onClose } = useEditorContext();
   const [sub, setSub] = useState<'turnInto' | 'colors' | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -99,7 +101,7 @@ export function ContextMenu() {
           <path d="M12.5 5.5H5M12.5 5.5L10 3M12.5 5.5L10 8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
           <path d="M3.5 10.5H11M3.5 10.5L6 8M3.5 10.5L6 13" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
         </svg>
-        <span>전환</span>
+        <span>{t('contextMenu.convert')}</span>
         <span className="quilt-menu-arrow">›</span>
       </div>
 
@@ -112,7 +114,7 @@ export function ContextMenu() {
           <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.25"/>
           <path d="M8 2.5v11M2.5 8h11" stroke="currentColor" strokeWidth="1.25"/>
         </svg>
-        <span>색</span>
+        <span>{t('contextMenu.colors')}</span>
         <span className="quilt-menu-arrow">›</span>
       </div>
 
@@ -124,7 +126,7 @@ export function ContextMenu() {
           <rect x="5" y="5" width="8" height="8" rx="1.5" stroke="currentColor" strokeWidth="1.25"/>
           <path d="M11 3H4.5A1.5 1.5 0 003 4.5V11" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
         </svg>
-        <span>복제</span>
+        <span>{t('contextMenu.duplicate')}</span>
       </div>
 
       {/* Delete */}
@@ -135,7 +137,7 @@ export function ContextMenu() {
           <path d="M4 4.5l.5 8.5a1 1 0 001 1h5a1 1 0 001-1l.5-8.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
           <path d="M6.5 7v4M9.5 7v4" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
         </svg>
-        <span>삭제</span>
+        <span>{t('contextMenu.delete')}</span>
       </div>
 
       {/* Submenu: Turn Into */}
@@ -143,12 +145,12 @@ export function ContextMenu() {
         <div className="quilt-submenu" style={{ top: 0 }}>
           {BLOCK_TYPES.map((item) => (
             <div
-              key={item.label}
+              key={item.labelKey}
               className="quilt-menu-item"
               onClick={() => handleTurnInto(item.type, item.props)}
             >
               {item.icon}
-              <span>{item.label}</span>
+              <span>{t(item.labelKey)}</span>
             </div>
           ))}
         </div>
@@ -157,18 +159,18 @@ export function ContextMenu() {
       {/* Submenu: Colors */}
       {sub === 'colors' && (
         <div className="quilt-submenu quilt-color-submenu" style={{ top: 0 }}>
-          <div className="quilt-menu-section-label">텍스트 색상</div>
+          <div className="quilt-menu-section-label">{t('contextMenu.textColors')}</div>
           {TEXT_COLORS.map((c) => (
             <div key={'t-' + c.value} className="quilt-menu-item" onClick={() => handleTextColor(c.value)}>
               <span className="quilt-color-swatch" style={{ color: COLOR_MAP[c.value] }}>A</span>
-              <span>{c.label}</span>
+              <span>{t(c.labelKey)}</span>
             </div>
           ))}
-          <div className="quilt-menu-section-label" style={{ marginTop: 4 }}>배경 색상</div>
+          <div className="quilt-menu-section-label" style={{ marginTop: 4 }}>{t('contextMenu.backgroundColors')}</div>
           {BG_COLORS.map((c) => (
             <div key={'b-' + c.value} className="quilt-menu-item" onClick={() => handleBgColor(c.value)}>
               <span className="quilt-color-swatch-bg" style={{ background: BG_COLOR_MAP[c.value], border: c.value === 'default' ? '1px solid var(--border-color, #ddd)' : 'none' }} />
-              <span>{c.label}</span>
+              <span>{t(c.labelKey)}</span>
             </div>
           ))}
         </div>

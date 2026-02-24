@@ -7,29 +7,29 @@
 
 /** Available text color options with display labels. */
 export const TEXT_COLORS = [
-  { value: 'default', label: '기본 텍스트' },
-  { value: 'gray', label: '회색' },
-  { value: 'brown', label: '갈색' },
-  { value: 'orange', label: '주황색' },
-  { value: 'yellow', label: '노란색' },
-  { value: 'green', label: '초록색' },
-  { value: 'blue', label: '파란색' },
-  { value: 'purple', label: '보라색' },
-  { value: 'pink', label: '분홍색' },
-  { value: 'red', label: '빨간색' },
+  { value: 'default', labelKey: 'color.text.default' },
+  { value: 'gray', labelKey: 'color.gray' },
+  { value: 'brown', labelKey: 'color.brown' },
+  { value: 'orange', labelKey: 'color.orange' },
+  { value: 'yellow', labelKey: 'color.yellow' },
+  { value: 'green', labelKey: 'color.green' },
+  { value: 'blue', labelKey: 'color.blue' },
+  { value: 'purple', labelKey: 'color.purple' },
+  { value: 'pink', labelKey: 'color.pink' },
+  { value: 'red', labelKey: 'color.red' },
 ];
 
 /** Available background color options with display labels. */
 export const BG_COLORS = [
-  { value: 'default', label: '기본 배경' },
-  { value: 'gray', label: '회색' },
-  { value: 'brown', label: '갈색' },
-  { value: 'orange', label: '주황색' },
-  { value: 'yellow', label: '노란색' },
-  { value: 'green', label: '초록색' },
-  { value: 'blue', label: '파란색' },
-  { value: 'purple', label: '보라색' },
-  { value: 'pink', label: '분홍색' },
+  { value: 'default', labelKey: 'color.bg.default' },
+  { value: 'gray', labelKey: 'color.gray' },
+  { value: 'brown', labelKey: 'color.brown' },
+  { value: 'orange', labelKey: 'color.orange' },
+  { value: 'yellow', labelKey: 'color.yellow' },
+  { value: 'green', labelKey: 'color.green' },
+  { value: 'blue', labelKey: 'color.blue' },
+  { value: 'purple', labelKey: 'color.purple' },
+  { value: 'pink', labelKey: 'color.pink' },
 ];
 
 /** Maps color names to CSS color values for text. */

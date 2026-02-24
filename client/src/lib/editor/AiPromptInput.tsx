@@ -5,10 +5,11 @@
  * shows loading state during generation, and allows accepting
  * or rejecting the AI-generated content.
  */
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useEditorContext } from './EditorContext';
 import { createBlock } from './utils';
 import { X } from 'lucide-react';
+import { useI18n } from '../../i18n';
 
 /**
  * Configuration for an AI action type.
@@ -24,47 +25,49 @@ interface ActionConfig {
 }
 
 /** Configuration map for each AI action type. */
-const ACTION_CONFIGS: Record<string, ActionConfig> = {
-  continue: {
-    placeholder: '',
-    needsInput: false,
-    buildUserMessage: (_, pageContent) => pageContent,
-  },
-  write: {
-    placeholder: '작성할 내용을 설명하세요...',
-    needsInput: true,
-    buildUserMessage: (userPrompt, pageContent) =>
-      pageContent.trim() ? `${userPrompt}\n\n참고 맥락:\n${pageContent}` : userPrompt,
-  },
-  summarize: {
-    placeholder: '',
-    needsInput: false,
-    buildUserMessage: (_, pageContent) => pageContent,
-  },
-  'action-items': {
-    placeholder: '',
-    needsInput: false,
-    buildUserMessage: (_, pageContent) => pageContent,
-  },
-  brainstorm: {
-    placeholder: '브레인스토밍할 주제를 입력하세요...',
-    needsInput: true,
-    buildUserMessage: (userPrompt, pageContent) =>
-      pageContent.trim() ? `${userPrompt}\n\n참고 맥락:\n${pageContent}` : userPrompt,
-  },
-  table: {
-    placeholder: '표로 정리할 내용을 입력하세요...',
-    needsInput: true,
-    buildUserMessage: (userPrompt, pageContent) =>
-      pageContent.trim() ? `${userPrompt}\n\n참고 맥락:\n${pageContent}` : userPrompt,
-  },
-  flowchart: {
-    placeholder: '플로우차트로 정리할 프로세스를 입력하세요...',
-    needsInput: true,
-    buildUserMessage: (userPrompt, pageContent) =>
-      pageContent.trim() ? `${userPrompt}\n\n참고 맥락:\n${pageContent}` : userPrompt,
-  },
-};
+function getActionConfigs(t: (key: string, params?: Record<string, string | number>) => string): Record<string, ActionConfig> {
+  return {
+    continue: {
+      placeholder: '',
+      needsInput: false,
+      buildUserMessage: (_, pageContent) => pageContent,
+    },
+    write: {
+      placeholder: t('aiPrompt.writePlaceholder'),
+      needsInput: true,
+      buildUserMessage: (userPrompt, pageContent) =>
+        pageContent.trim() ? `${userPrompt}\n\n${t('aiPrompt.referenceContext')}:\n${pageContent}` : userPrompt,
+    },
+    summarize: {
+      placeholder: '',
+      needsInput: false,
+      buildUserMessage: (_, pageContent) => pageContent,
+    },
+    'action-items': {
+      placeholder: '',
+      needsInput: false,
+      buildUserMessage: (_, pageContent) => pageContent,
+    },
+    brainstorm: {
+      placeholder: t('aiPrompt.brainstormPlaceholder'),
+      needsInput: true,
+      buildUserMessage: (userPrompt, pageContent) =>
+        pageContent.trim() ? `${userPrompt}\n\n${t('aiPrompt.referenceContext')}:\n${pageContent}` : userPrompt,
+    },
+    table: {
+      placeholder: t('aiPrompt.tablePlaceholder'),
+      needsInput: true,
+      buildUserMessage: (userPrompt, pageContent) =>
+        pageContent.trim() ? `${userPrompt}\n\n${t('aiPrompt.referenceContext')}:\n${pageContent}` : userPrompt,
+    },
+    flowchart: {
+      placeholder: t('aiPrompt.flowchartPlaceholder'),
+      needsInput: true,
+      buildUserMessage: (userPrompt, pageContent) =>
+        pageContent.trim() ? `${userPrompt}\n\n${t('aiPrompt.referenceContext')}:\n${pageContent}` : userPrompt,
+    },
+  };
+}
 
 /**
  * Props for AiPromptInput component.
@@ -92,6 +95,7 @@ interface Props {
  * @returns Positioned input overlay
  */
 export function AiPromptInput({ blockId, action, onClose }: Props) {
+  const { t } = useI18n();
   const { dispatch } = useEditorContext();
   const [prompt, setPrompt] = useState('');
   const [loading, setLoading] = useState(false);
@@ -122,7 +126,8 @@ export function AiPromptInput({ blockId, action, onClose }: Props) {
     inputRef.current?.focus();
   }, [position]);
 
-  const actionConfig = ACTION_CONFIGS[action] || ACTION_CONFIGS['write'];
+  const actionConfigs = useMemo(() => getActionConfigs(t), [t]);
+  const actionConfig = actionConfigs[action] || actionConfigs.write;
   const needsPromptInput = actionConfig.needsInput;
   const autoExecute = !needsPromptInput;
 
@@ -135,7 +140,7 @@ export function AiPromptInput({ blockId, action, onClose }: Props) {
       const modelsData = await modelsRes.json();
       const providers = modelsData.providers || [];
       if (providers.length === 0) {
-        setResult('API 키가 설정되지 않았습니다.');
+        setResult(t('aiPrompt.noApiKey'));
         setLoading(false);
         return;
       }
@@ -156,7 +161,7 @@ export function AiPromptInput({ blockId, action, onClose }: Props) {
       });
 
       if (!res.ok) {
-        setResult('AI 요청 실패');
+        setResult(t('aiPrompt.requestFailed'));
         setLoading(false);
         return;
       }
@@ -185,10 +190,10 @@ export function AiPromptInput({ blockId, action, onClose }: Props) {
 
       setResult(text);
     } catch {
-      setResult('네트워크 오류');
+      setResult(t('aiPrompt.networkError'));
     }
     setLoading(false);
-  }, [action, prompt]);
+  }, [actionConfig, prompt, t]);
 
   // Auto-execute for actions that don't need user input
   useEffect(() => {
@@ -291,9 +296,9 @@ export function AiPromptInput({ blockId, action, onClose }: Props) {
             onClick={handleSubmit}
             disabled={!prompt.trim()}
           >
-            실행
+            {t('aiPrompt.execute')}
           </button>
-          <button className="quilt-ai-prompt-close" onClick={onClose} title="닫기">
+          <button className="quilt-ai-prompt-close" onClick={onClose} title={t('aiPrompt.close')}>
             <X size={14} />
           </button>
         </div>
@@ -301,8 +306,8 @@ export function AiPromptInput({ blockId, action, onClose }: Props) {
       {loading && (
         <div className="quilt-ai-loading">
           <span className="ai-tool-spinner" />
-          AI 생성 중...
-          <button className="quilt-ai-prompt-close" onClick={onClose} title="닫기">
+          {t('aiPrompt.generating')}
+          <button className="quilt-ai-prompt-close" onClick={onClose} title={t('aiPrompt.close')}>
             <X size={14} />
           </button>
         </div>
@@ -311,8 +316,8 @@ export function AiPromptInput({ blockId, action, onClose }: Props) {
         <div className="quilt-ai-result">
           <div className="quilt-ai-result-text">{result}</div>
           <div className="quilt-ai-result-actions">
-            <button className="quilt-ai-accept" onClick={handleAccept}>삽입</button>
-            <button className="quilt-ai-reject" onClick={onClose}>취소</button>
+            <button className="quilt-ai-accept" onClick={handleAccept}>{t('aiPrompt.insert')}</button>
+            <button className="quilt-ai-reject" onClick={onClose}>{t('common.cancel')}</button>
           </div>
         </div>
       )}

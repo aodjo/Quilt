@@ -1,14 +1,18 @@
+import { useI18n } from '../i18n';
+
 interface Props {
   open: boolean;
   onClick: () => void;
 }
 
 export function AiButton({ open, onClick }: Props) {
+  const { t } = useI18n();
+
   return (
     <button
       className={`ai-fab${open ? ' ai-fab-active' : ''}`}
       onClick={onClick}
-      title="AI 어시스턴트"
+      title={t('aiButton.title')}
     >
       {open ? (
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">

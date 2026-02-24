@@ -11,6 +11,7 @@ import { AiChat } from './AiChat';
 import { QuiltEditor, parseContent, serializeBlocks } from '../lib/editor';
 import type { Block } from '../lib/editor';
 import { useNavigate } from 'react-router-dom';
+import { useI18n } from '../i18n';
 
 /** Parse cover string into structured data */
 function parseCover(cover?: string) {
@@ -31,6 +32,7 @@ interface Props {
 }
 
 export function Editor({ pageId, onRefresh }: Props) {
+  const { t } = useI18n();
   const { content, loading, saving, save, reload } = useDocument(pageId);
   const { pages, updatePage, favorites, toggleFavorite, theme, refreshPages } = useAppContext();
   const [ready, setReady] = useState(false);
@@ -76,7 +78,7 @@ export function Editor({ pageId, onRefresh }: Props) {
 
   // Update browser tab title and favicon
   useEffect(() => {
-    const title = page?.title || '제목 없음';
+    const title = page?.title || t('editor.untitled');
     document.title = title;
 
     // Remove existing favicon
@@ -109,7 +111,7 @@ export function Editor({ pageId, onRefresh }: Props) {
     return () => {
       document.title = 'Quilt';
     };
-  }, [page?.title, icon]);
+  }, [page?.title, icon, t]);
   const isFavorite = favorites.includes(pageId);
 
   const initialBlocks = useMemo(() => {
@@ -188,7 +190,7 @@ export function Editor({ pageId, onRefresh }: Props) {
   if (loading) {
     return (
       <div className="page">
-        <div className="loading">로딩 중...</div>
+        <div className="loading">{t('editor.loading')}</div>
       </div>
     );
   }
@@ -207,16 +209,16 @@ export function Editor({ pageId, onRefresh }: Props) {
           <div className="page-cover-overlay">
             {isRepositioning ? (
               <button className="page-cover-btn" onClick={handleSavePosition}>
-                저장
+                {t('editor.cover.save')}
               </button>
             ) : (
               <>
                 <button className="page-cover-btn" onClick={() => setShowCoverPicker(true)}>
-                  커버 변경
+                  {t('editor.cover.change')}
                 </button>
                 {isImageCover && (
                   <button className="page-cover-btn" onClick={() => setIsRepositioning(true)}>
-                    위치 변경
+                    {t('editor.cover.reposition')}
                   </button>
                 )}
               </>
@@ -247,7 +249,7 @@ export function Editor({ pageId, onRefresh }: Props) {
                 <circle cx="10.5" cy="6.5" r="1" fill="currentColor"/>
                 <path d="M5 10c.8 1.2 2 1.8 3 1.8s2.2-.6 3-1.8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
               </svg>
-              아이콘 추가
+              {t('editor.icon.add')}
             </button>
           )}
           {!cover && (
@@ -259,7 +261,7 @@ export function Editor({ pageId, onRefresh }: Props) {
                   <path d="M2 11l3-3 2 2 3-3 4 4v1.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 12.5V11z" fill="currentColor" opacity="0.15"/>
                   <path d="M2 11l3-3 2 2 3-3 4 4" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
                 </svg>
-                커버 추가
+                {t('editor.cover.add')}
               </button>
               {showCoverPicker && (
                 <CoverPicker
@@ -278,7 +280,7 @@ export function Editor({ pageId, onRefresh }: Props) {
             <svg width="16" height="16" viewBox="0 0 16 16" fill={isFavorite ? 'currentColor' : 'none'}>
               <path d="M8 2l1.8 3.7 4 .6-2.9 2.8.7 4L8 11.3 4.4 13.1l.7-4L2.2 6.3l4-.6L8 2z" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round"/>
             </svg>
-            {isFavorite ? '즐겨찾기 해제' : '즐겨찾기'}
+            {isFavorite ? t('editor.favorite.remove') : t('editor.favorite.add')}
           </button>
           <button
             className={`page-toolbar-btn ${showComments ? 'active-comment' : ''}`}
@@ -288,7 +290,7 @@ export function Editor({ pageId, onRefresh }: Props) {
               <path d="M2.5 3h11A1.5 1.5 0 0115 4.5v6a1.5 1.5 0 01-1.5 1.5H5l-3 2.5V4.5A1.5 1.5 0 013.5 3h-1z" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
               <path d="M5.5 7h5M5.5 9.5h3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
             </svg>
-            댓글
+            {t('editor.comments')}
           </button>
         </div>
 
@@ -338,7 +340,7 @@ export function Editor({ pageId, onRefresh }: Props) {
           open={showComments}
           onClose={() => setShowComments(false)}
         />
-        {saving && <div className="save-indicator">저장 중...</div>}
+        {saving && <div className="save-indicator">{t('editor.saving')}</div>}
       </div>
     </div>
     {!showAiChat && <AiButton open={false} onClick={() => setShowAiChat(true)} />}

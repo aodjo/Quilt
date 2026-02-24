@@ -10,28 +10,29 @@ import { BLOCK_TYPES } from './ContextMenu';
 import { AiPromptInput } from './AiPromptInput';
 import type { BlockType, BlockProps } from './types';
 import { Sparkles } from 'lucide-react';
+import { useI18n } from '../../i18n';
 
-/** Search aliases mapping Korean labels to searchable terms. */
+/** Search aliases mapping labels to searchable terms. */
 const SEARCH_ALIASES: Record<string, string[]> = {
-  '텍스트': ['text', 'paragraph', 'p', '텍', '텍스'],
-  '제목1': ['h1', 'heading1', '제목', '제'],
-  '제목2': ['h2', 'heading2', '제목', '제'],
-  '제목3': ['h3', 'heading3', '제목', '제'],
-  '글머리 기호 목록': ['bullet', 'list', 'ul', '글머리', '목록', '글'],
-  '번호 매기기 목록': ['number', 'numbered', 'ol', '번호', '목록', '번'],
-  '할 일 목록': ['todo', 'check', 'checkbox', '할일', '할', '체크'],
-  '코드': ['code', 'codeblock', '코'],
-  '인용': ['quote', 'blockquote', '인'],
-  '수식': ['math', 'latex', 'equation', '수', '수식', 'katex'],
-  'URL 임베드': ['url', 'embed', 'link', 'bookmark', '임베드', '링크', '북마크'],
+  'block.paragraph': ['text', 'paragraph', 'p', '텍스트', '텍', '텍스'],
+  'block.heading1': ['h1', 'heading1', 'heading 1', '제목1', '제목', '제'],
+  'block.heading2': ['h2', 'heading2', 'heading 2', '제목2', '제목', '제'],
+  'block.heading3': ['h3', 'heading3', 'heading 3', '제목3', '제목', '제'],
+  'block.bulletListItem': ['bullet', 'bulleted', 'list', 'ul', '글머리', '목록', '글'],
+  'block.numberedListItem': ['number', 'numbered', 'ordered', 'ol', '번호', '목록', '번'],
+  'block.checkListItem': ['todo', 'check', 'checkbox', 'task', '할일', '할', '체크'],
+  'block.codeBlock': ['code', 'codeblock', '코드', '코'],
+  'block.quote': ['quote', 'blockquote', '인용', '인'],
+  'block.mathBlock': ['math', 'latex', 'equation', '수식', '수', 'katex'],
+  'block.urlEmbed': ['url', 'embed', 'link', 'bookmark', '임베드', '링크', '북마크'],
   // AI items
-  'AI로 이어 쓰기': ['ai', 'continue', '이어', '이어쓰기'],
-  'AI로 무엇이든 작성': ['ai', 'write', '작성', '무엇'],
-  'AI 요약 추가': ['ai', 'summary', 'summarize', '요약'],
-  'AI 액션 아이템': ['ai', 'action', 'todo', '액션', '할일'],
-  'AI 아이디어 브레인스토밍': ['ai', 'brainstorm', 'idea', '아이디어', '브레인'],
-  'AI 표 만들기': ['ai', 'table', '표'],
-  'AI 플로우차트': ['ai', 'flow', 'flowchart', '플로우', '플로우차트'],
+  'slash.ai.continue': ['ai', 'continue', '이어', '이어쓰기'],
+  'slash.ai.write': ['ai', 'write', '작성', '무엇'],
+  'slash.ai.summarize': ['ai', 'summary', 'summarize', '요약'],
+  'slash.ai.actionItems': ['ai', 'action', 'todo', '액션', '할일'],
+  'slash.ai.brainstorm': ['ai', 'brainstorm', 'idea', '아이디어', '브레인'],
+  'slash.ai.table': ['ai', 'table', '표'],
+  'slash.ai.flowchart': ['ai', 'flow', 'flowchart', '플로우', '플로우차트'],
 };
 
 const AI_ICON = <Sparkles size={18} strokeWidth={1.75} />;
@@ -47,7 +48,8 @@ const AI_ICON = <Sparkles size={18} strokeWidth={1.75} />;
  */
 interface SlashItem {
   type: BlockType;
-  label: string;
+  labelKey: string;
+  searchAliasKey: string;
   props?: Partial<BlockProps>;
   icon: React.ReactNode;
   aiAction?: string;
@@ -55,13 +57,13 @@ interface SlashItem {
 
 /** Available AI action items for the AI mode menu. */
 const AI_ITEMS: SlashItem[] = [
-  { type: 'paragraph', label: 'AI로 이어 쓰기', icon: AI_ICON, aiAction: 'continue' },
-  { type: 'paragraph', label: 'AI로 무엇이든 작성', icon: AI_ICON, aiAction: 'write' },
-  { type: 'paragraph', label: 'AI 요약 추가', icon: AI_ICON, aiAction: 'summarize' },
-  { type: 'paragraph', label: 'AI 액션 아이템', icon: AI_ICON, aiAction: 'action-items' },
-  { type: 'paragraph', label: 'AI 아이디어 브레인스토밍', icon: AI_ICON, aiAction: 'brainstorm' },
-  { type: 'paragraph', label: 'AI 표 만들기', icon: AI_ICON, aiAction: 'table' },
-  { type: 'paragraph', label: 'AI 플로우차트', icon: AI_ICON, aiAction: 'flowchart' },
+  { type: 'paragraph', labelKey: 'slash.ai.continue', searchAliasKey: 'slash.ai.continue', icon: AI_ICON, aiAction: 'continue' },
+  { type: 'paragraph', labelKey: 'slash.ai.write', searchAliasKey: 'slash.ai.write', icon: AI_ICON, aiAction: 'write' },
+  { type: 'paragraph', labelKey: 'slash.ai.summarize', searchAliasKey: 'slash.ai.summarize', icon: AI_ICON, aiAction: 'summarize' },
+  { type: 'paragraph', labelKey: 'slash.ai.actionItems', searchAliasKey: 'slash.ai.actionItems', icon: AI_ICON, aiAction: 'action-items' },
+  { type: 'paragraph', labelKey: 'slash.ai.brainstorm', searchAliasKey: 'slash.ai.brainstorm', icon: AI_ICON, aiAction: 'brainstorm' },
+  { type: 'paragraph', labelKey: 'slash.ai.table', searchAliasKey: 'slash.ai.table', icon: AI_ICON, aiAction: 'table' },
+  { type: 'paragraph', labelKey: 'slash.ai.flowchart', searchAliasKey: 'slash.ai.flowchart', icon: AI_ICON, aiAction: 'flowchart' },
 ];
 
 /**
@@ -73,11 +75,11 @@ const AI_ITEMS: SlashItem[] = [
  * @param filter - User-entered filter text
  * @returns True if the item matches the filter
  */
-function matchesFilter(label: string, filter: string): boolean {
+function matchesFilter(label: string, aliasKey: string, filter: string): boolean {
   if (!filter) return true;
   const lower = filter.toLowerCase();
   if (label.toLowerCase().includes(lower)) return true;
-  const aliases = SEARCH_ALIASES[label] || [];
+  const aliases = SEARCH_ALIASES[aliasKey] || [];
   return aliases.some(a => a.includes(lower));
 }
 
@@ -91,14 +93,16 @@ function matchesFilter(label: string, filter: string): boolean {
  * @returns Menu overlay or null when closed
  */
 export function SlashMenu() {
+  const { t } = useI18n();
   const { dispatch, slashMenu, closeSlashMenu } = useEditorContext();
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [aiAction, setAiAction] = useState<{ action: string; blockId: string } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const items: SlashItem[] = slashMenu?.mode === 'ai' ? AI_ITEMS : BLOCK_TYPES;
+  const blockItems: SlashItem[] = BLOCK_TYPES.map(item => ({ ...item, searchAliasKey: item.labelKey }));
+  const items: SlashItem[] = slashMenu?.mode === 'ai' ? AI_ITEMS : blockItems;
   const filteredItems = slashMenu
-    ? items.filter(item => matchesFilter(item.label, slashMenu.filter))
+    ? items.filter(item => matchesFilter(t(item.labelKey), item.searchAliasKey, slashMenu.filter))
     : [];
 
   // Reset selection when filter changes
@@ -228,7 +232,7 @@ export function SlashMenu() {
       style={{ top, left }}
     >
       {filteredItems.map((item, i) => (
-        <div key={item.label}>
+        <div key={`${item.searchAliasKey}-${i}`}>
           <div
             className={`quilt-slash-item ${i === selectedIndex ? 'selected' : ''}`}
             onMouseEnter={() => setSelectedIndex(i)}
@@ -238,7 +242,7 @@ export function SlashMenu() {
             }}
           >
             <div className="quilt-slash-icon">{item.icon}</div>
-            <span>{item.label}</span>
+            <span>{t(item.labelKey)}</span>
           </div>
         </div>
       ))}

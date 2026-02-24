@@ -4,6 +4,7 @@ import { useAppContext } from '../App';
 import { searchUsers } from '../lib/api';
 import * as api from '../lib/api';
 import { marked } from 'marked';
+import { useI18n } from '../i18n';
 
 type ContentSegment =
   | { type: 'text'; text: string }
@@ -84,6 +85,7 @@ function extractThinkingTitle(text: string): string | null {
 }
 
 function ThinkingBlock({ text, isStreaming }: { text: string; isStreaming: boolean }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [displayTitle, setDisplayTitle] = useState<string | null>(null);
   const [animating, setAnimating] = useState(false);
@@ -107,8 +109,8 @@ function ThinkingBlock({ text, isStreaming }: { text: string; isStreaming: boole
   }, [currentTitle]);
 
   const label = isStreaming
-    ? (displayTitle || '생각 중...')
-    : '생각 완료';
+    ? (displayTitle || t('aiChat.thinkingInProgress'))
+    : t('aiChat.thinkingDone');
 
   return (
     <div className="ai-thinking">
@@ -209,20 +211,20 @@ function MentionIcon({ item }: { item: MentionItem }) {
   return <span className="ai-mention-item-icon ai-mention-icon-avatar">{letter}</span>;
 }
 
-function formatDate(ts: number): string {
+function formatDate(ts: number, locale: 'ko' | 'en', t: (key: string, params?: Record<string, string | number>) => string): string {
   const d = new Date(ts);
   const now = new Date();
   const diff = now.getTime() - ts;
-  if (diff < 60000) return '방금 전';
-  if (diff < 3600000) return `${Math.floor(diff / 60000)}분 전`;
-  if (diff < 86400000) return `${Math.floor(diff / 3600000)}시간 전`;
-  if (d.getFullYear() === now.getFullYear()) {
-    return `${d.getMonth() + 1}/${d.getDate()}`;
-  }
-  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+  if (diff < 60000) return t('aiChat.justNow');
+  if (diff < 3600000) return t('aiChat.minutesAgo', { count: Math.floor(diff / 60000) });
+  if (diff < 86400000) return t('aiChat.hoursAgo', { count: Math.floor(diff / 3600000) });
+  return d.toLocaleDateString(locale === 'ko' ? 'ko-KR' : 'en-US', d.getFullYear() === now.getFullYear()
+    ? { month: 'numeric', day: 'numeric' }
+    : { year: 'numeric', month: 'numeric', day: 'numeric' });
 }
 
 export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModified }: Props) {
+  const { locale, t } = useI18n();
   const { pages } = useAppContext();
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(false);
@@ -349,8 +351,8 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     return pageList
       .filter(p => !q || p.title.toLowerCase().includes(q))
       .slice(0, 5)
-      .map(p => ({ type: 'page' as const, id: p.id, name: p.title || '제목 없음', icon: p.icon || '' }));
-  }, [mentionQuery, pageList]);
+      .map(p => ({ type: 'page' as const, id: p.id, name: p.title || t('common.untitled'), icon: p.icon || '' }));
+  }, [mentionQuery, pageList, t]);
 
   // Fetch users with debounce
   useEffect(() => {
@@ -568,7 +570,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
-        let errMsg = `AI 요청 실패 (${res.status})`;
+        let errMsg = t('aiChat.requestFailedWithStatus', { status: res.status });
         try {
           const errJson = JSON.parse(errText);
           if (errJson.error) errMsg = errJson.error;
@@ -577,7 +579,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
         }
         setMessages(prev => {
           const copy = [...prev];
-          copy[copy.length - 1] = { role: 'assistant', content: `오류: ${errMsg}` };
+          copy[copy.length - 1] = { role: 'assistant', content: t('aiChat.errorPrefix', { message: errMsg }) };
           return copy;
         });
         loadingRef.current = false;
@@ -589,7 +591,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
       if (!reader) {
         setMessages(prev => {
           const copy = [...prev];
-          copy[copy.length - 1] = { role: 'assistant', content: '오류: 응답을 읽을 수 없습니다.' };
+          copy[copy.length - 1] = { role: 'assistant', content: t('aiChat.readResponseFailed') };
           return copy;
         });
         loadingRef.current = false;
@@ -649,10 +651,10 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                 break;
               }
               case 'tool_start':
-                setToolStatus(`${getToolLabel(data.name)}...`);
+                setToolStatus(`${getToolLabel(data.name, t)}...`);
                 if (!toolCallsList.some(c => c.name === data.name)) {
-                  toolCallsList = [...toolCallsList, { name: data.name, label: getToolLabel(data.name) }];
-                  segments = [...segments, { type: 'tool', name: data.name, label: getToolLabel(data.name) }];
+                  toolCallsList = [...toolCallsList, { name: data.name, label: getToolLabel(data.name, t) }];
+                  segments = [...segments, { type: 'tool', name: data.name, label: getToolLabel(data.name, t) }];
                   setMessages(prev => {
                     const copy = [...prev];
                     copy[copy.length - 1] = buildMsg();
@@ -661,7 +663,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                 }
                 break;
               case 'tool_exec':
-                setToolStatus(`${getToolLabel(data.name)} 실행 중...`);
+                setToolStatus(t('aiChat.toolExecuting', { tool: getToolLabel(data.name, t) }));
                 break;
               case 'tool_result':
                 setToolStatus(null);
@@ -670,8 +672,8 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                 }
                 break;
               case 'error':
-                assistantText += `\n\n오류: ${data.message}`;
-                segments = [...segments, { type: 'text', text: `\n\n오류: ${data.message}` }];
+                assistantText += `\n\n${t('aiChat.errorPrefix', { message: data.message })}`;
+                segments = [...segments, { type: 'text', text: `\n\n${t('aiChat.errorPrefix', { message: data.message })}` }];
                 setMessages(prev => {
                   const copy = [...prev];
                   copy[copy.length - 1] = buildMsg();
@@ -685,10 +687,10 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
         }
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : '네트워크 오류';
+      const msg = err instanceof Error ? err.message : t('aiChat.networkError');
       setMessages(prev => {
         const copy = [...prev];
-        copy[copy.length - 1] = { role: 'assistant', content: `오류: ${msg}` };
+        copy[copy.length - 1] = { role: 'assistant', content: t('aiChat.errorPrefix', { message: msg }) };
         return copy;
       });
     }
@@ -696,7 +698,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     loadingRef.current = false;
     setLoading(false);
     setToolStatus(null);
-  }, [selectedModel, getProviderForModel, thinkingEnabled, supportsThinking]);
+  }, [selectedModel, getProviderForModel, thinkingEnabled, supportsThinking, t]);
 
   // ── Keyboard handling ──
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
@@ -801,7 +803,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
   // Conversation title from first user message
   const chatTitle = messages.length > 0
     ? (messages[0].content.slice(0, 24) + (messages[0].content.length > 24 ? '...' : ''))
-    : '새 대화';
+    : t('aiChat.newChat');
 
   const hasPages = pageResults.length > 0;
   const hasUsers = users.length > 0;
@@ -825,10 +827,10 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
           {showHistory && (
             <div className="ai-history-dropdown">
               <div className="ai-history-header">
-                <span>대화 기록</span>
+                <span>{t('aiChat.historyTitle')}</span>
               </div>
               {sessions.length === 0 ? (
-                <div className="ai-history-empty">저장된 대화가 없습니다</div>
+                <div className="ai-history-empty">{t('aiChat.historyEmpty')}</div>
               ) : (
                 <div className="ai-history-list">
                   {sessions.map(s => (
@@ -839,12 +841,12 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                     >
                       <div className="ai-history-item-info">
                         <span className="ai-history-item-title">{s.title}</span>
-                        <span className="ai-history-item-date">{formatDate(s.updatedAt)}</span>
+                        <span className="ai-history-item-date">{formatDate(s.updatedAt, locale, t)}</span>
                       </div>
                       <button
                         className="ai-history-item-delete"
                         onClick={(e) => handleDeleteSession(s.id, e)}
-                        title="대화 삭제"
+                        title={t('aiChat.deleteHistory')}
                       >
                         <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
                           <path d="M12.642 3.358a.625.625 0 0 0-.884 0L8 7.116 4.242 3.358a.625.625 0 1 0-.884.884L7.116 8l-3.758 3.758a.625.625 0 0 0 .884.884L8 8.884l3.758 3.758a.625.625 0 1 0 .884-.884L8.884 8l3.758-3.758a.625.625 0 0 0 0-.884"/>
@@ -858,14 +860,14 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
           )}
         </div>
         <div className="ai-chat-header-actions">
-          <button className="ai-header-btn" onClick={handleNewChat} title="새 AI 채팅">
+          <button className="ai-header-btn" onClick={handleNewChat} title={t('aiChat.newAiChat')}>
             <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor">
               <path d="m16.774 4.341-.59.589-1.109-1.11.596-.594a.784.784 0 0 1 1.103 0c.302.302.302.8 0 1.102z"/>
               <path d="M8.65 12.462l6.816-6.813-1.11-1.11-6.822 6.808a1.1 1.1 0 0 0-.236.393l-.289.932c-.052.196.131.38.315.314l.932-.288a.9.9 0 0 0 .394-.236"/>
               <path d="M4.375 6.25c0-1.036.84-1.875 1.875-1.875H11a.625.625 0 1 0 0-1.25H6.25A3.125 3.125 0 0 0 3.125 6.25v7.5c0 1.726 1.4 3.125 3.125 3.125h7.5c1.726 0 3.125-1.4 3.125-3.125V9a.625.625 0 1 0-1.25 0v4.75c0 1.036-.84 1.875-1.875 1.875h-7.5a1.875 1.875 0 0 1-1.875-1.875z"/>
             </svg>
           </button>
-          <button className="ai-header-btn" onClick={onToggleMode} title={mode === 'popup' ? '사이드바로 전환' : '팝업으로 전환'}>
+          <button className="ai-header-btn" onClick={onToggleMode} title={mode === 'popup' ? t('aiChat.switchToSidebar') : t('aiChat.switchToPopup')}>
             {mode === 'popup' ? (
               <BsReverseLayoutSidebarInsetReverse />
             ) : (
@@ -875,7 +877,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                 </svg>
             )}
           </button>
-          <button className="ai-header-btn" onClick={onClose} title="채팅 숨기기">
+          <button className="ai-header-btn" onClick={onClose} title={t('aiChat.hideChat')}>
             <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor">
               <path d="M4 9.375a.625.625 0 1 0 0 1.25h12a.625.625 0 1 0 0-1.25z"/>
             </svg>
@@ -892,7 +894,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                 <path d="M12 2L9.5 9.5 2 12l7.5 2.5L12 22l2.5-7.5L22 12l-7.5-2.5L12 2z" strokeLinejoin="round"/>
               </svg>
             </div>
-            <span>무엇이든 물어보세요</span>
+            <span>{t('aiChat.emptyPrompt')}</span>
           </div>
         )}
         {messages.map((m, i) => (
@@ -935,7 +937,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                     <button
                       className="ai-action-btn"
                       onClick={() => handleCopy(m.content, i)}
-                      title="답변 복사"
+                      title={t('aiChat.copyResponse')}
                     >
                       {copiedIdx === i ? (
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -970,7 +972,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
             <div className="ai-context-chips">
               <button className="ai-context-chip" onClick={() => setIncludeContext(false)}>
                 <span className="ai-chip-icon">{'\uD83D\uDCC4'}</span>
-                <span className="ai-chip-label">{pageContext.title || '현재 페이지'}</span>
+                <span className="ai-chip-label">{pageContext.title || t('aiChat.currentPage')}</span>
                 <svg className="ai-chip-x" width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
                   <path d="M12.642 3.358a.625.625 0 0 0-.884 0L8 7.116 4.242 3.358a.625.625 0 1 0-.884.884L7.116 8l-3.758 3.758a.625.625 0 0 0 .884.884L8 8.884l3.758 3.758a.625.625 0 1 0 .884-.884L8.884 8l3.758-3.758a.625.625 0 0 0 0-.884"/>
                 </svg>
@@ -983,7 +985,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
             <div className="ai-mention-menu" ref={mentionMenuRef}>
               {hasPages && (
                 <>
-                  <div className="ai-mention-section">페이지</div>
+                  <div className="ai-mention-section">{t('aiChat.mentionPages')}</div>
                   {pageResults.map((item, i) => (
                     <div
                       key={`p-${item.id}`}
@@ -999,7 +1001,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
               )}
               {hasUsers && (
                 <>
-                  <div className="ai-mention-section">유저</div>
+                  <div className="ai-mention-section">{t('aiChat.mentionUsers')}</div>
                   {users.map((item, j) => {
                     const idx = pageResults.length + j;
                     return (
@@ -1028,7 +1030,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
             className={`ai-input ai-input-ce${isEmpty ? ' is-empty' : ''}`}
             contentEditable
             suppressContentEditableWarning
-            data-placeholder="AI로 무엇이든 해보세요... (@로 멘션)"
+            data-placeholder={t('aiChat.inputPlaceholder')}
             onInput={() => { detectMention(); checkEmpty(); }}
             onCompositionStart={() => { composingRef.current = true; }}
             onCompositionEnd={() => { composingRef.current = false; detectMention(); }}
@@ -1040,7 +1042,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
           <div className="ai-input-toolbar">
             <div className="ai-toolbar-left">
               {providers.length === 0 && (
-                <span className="ai-no-key">API 키 없음</span>
+                <span className="ai-no-key">{t('aiChat.noApiKey')}</span>
               )}
             </div>
             <div className="ai-toolbar-right" ref={modelPickerRef}>
@@ -1049,7 +1051,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                 onClick={() => setShowModelPicker(!showModelPicker)}
                 disabled={providers.length === 0}
               >
-                {currentModel?.name || '모델 선택'}
+                {currentModel?.name || t('aiChat.selectModel')}
               </button>
               {showModelPicker && (
                 <div className="ai-model-picker">
@@ -1078,7 +1080,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                 className={`ai-thinking-btn${thinkingEnabled && supportsThinking ? ' active' : ''}${!supportsThinking ? ' disabled' : ''}`}
                 onClick={handleToggleThinking}
                 disabled={!supportsThinking}
-                title={supportsThinking ? (thinkingEnabled ? 'Thinking 끄기' : 'Thinking 켜기') : '이 모델은 Thinking을 지원하지 않습니다'}
+                title={supportsThinking ? (thinkingEnabled ? t('aiChat.thinkingDisable') : t('aiChat.thinkingEnable')) : t('aiChat.thinkingUnsupported')}
               >
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
                   <path d="M8 1.385c-2.23 0-4.035 1.793-4.035 3.985 0 .782.193 1.525.56 2.147.09.161.181.312.281.473.454.725.86 1.386.86 2.08a.63.63 0 0 0 .624.625.63.63 0 0 0 .625-.625c.01-1.064-.553-1.972-1.041-2.75l-.27-.448a3 3 0 0 1-.389-1.512C5.215 3.853 6.46 2.625 8 2.625s2.785 1.228 2.785 2.735c0 .558-.137 1.084-.39 1.512l-.269.449-.01.016c-.475.773-1.03 1.675-1.03 2.723a.63.63 0 0 0 .55.62v.015h.074a.63.63 0 0 0 .625-.625c0-.684.406-1.355.859-2.08v-.002l.001-.001q.067-.117.139-.233t.141-.237c.367-.622.56-1.365.56-2.147 0-2.202-1.815-3.985-4.035-3.985m-1.6 10.19a.63.63 0 0 0-.625.625.63.63 0 0 0 .625.625h3.2a.63.63 0 0 0 .625-.625.63.63 0 0 0-.625-.625zm.8 1.8a.63.63 0 0 0-.625.625.63.63 0 0 0 .625.625h1.6A.63.63 0 0 0 9.425 14a.63.63 0 0 0-.625-.625z"/>
@@ -1101,12 +1103,12 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
   );
 }
 
-function getToolLabel(name: string): string {
+function getToolLabel(name: string, t: (key: string, params?: Record<string, string | number>) => string): string {
   switch (name) {
-    case 'search_pages': return '페이지 검색';
-    case 'read_page': return '페이지 읽기';
-    case 'create_page': return '페이지 생성';
-    case 'update_blocks': return '블록 수정';
+    case 'search_pages': return t('aiChat.tool.searchPages');
+    case 'read_page': return t('aiChat.tool.readPage');
+    case 'create_page': return t('aiChat.tool.createPage');
+    case 'update_blocks': return t('aiChat.tool.updateBlocks');
     default: return name;
   }
 }

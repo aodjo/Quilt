@@ -7,6 +7,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useEditorContext } from './EditorContext';
 import { Pencil, FileText, CheckSquare } from 'lucide-react';
+import { useI18n } from '../../i18n';
 
 const ICON = { size: 18, strokeWidth: 1.5 } as const;
 
@@ -70,33 +71,35 @@ interface AiCategory {
   actions: AiAction[];
 }
 
-const AI_CATEGORIES: AiCategory[] = [
-  {
-    label: '편집',
-    actions: [
-      { id: 'improve', label: '글쓰기 개선', icon: <Pencil {...ICON} /> },
-      { id: 'fix', label: '맞춤법 교정', icon: <Pencil {...ICON} /> },
-      { id: 'shorter', label: '더 짧게', icon: <Pencil {...ICON} /> },
-      { id: 'longer', label: '더 길게', icon: <Pencil {...ICON} /> },
-    ],
-  },
-  {
-    label: '변환',
-    actions: [
-      { id: 'summarize', label: '요약', icon: <FileText {...ICON} /> },
-      { id: 'explain', label: '설명', icon: <FileText {...ICON} /> },
-      { id: 'action-items', label: '액션 아이템 추출', icon: <CheckSquare {...ICON} /> },
-    ],
-  },
-  {
-    label: '번역',
-    actions: [
-      { id: 'translate-en', label: '영어로 번역', icon: <Pencil {...ICON} />, promptPrefix: '영어로 번역:' },
-      { id: 'translate-ko', label: '한국어로 번역', icon: <Pencil {...ICON} />, promptPrefix: '한국어로 번역:' },
-      { id: 'translate-ja', label: '일본어로 번역', icon: <Pencil {...ICON} />, promptPrefix: '일본어로 번역:' },
-    ],
-  },
-];
+function getAiCategories(t: (key: string, params?: Record<string, string | number>) => string): AiCategory[] {
+  return [
+    {
+      label: t('aiToolbar.category.edit'),
+      actions: [
+        { id: 'improve', label: t('aiToolbar.action.improve'), icon: <Pencil {...ICON} /> },
+        { id: 'fix', label: t('aiToolbar.action.fix'), icon: <Pencil {...ICON} /> },
+        { id: 'shorter', label: t('aiToolbar.action.shorter'), icon: <Pencil {...ICON} /> },
+        { id: 'longer', label: t('aiToolbar.action.longer'), icon: <Pencil {...ICON} /> },
+      ],
+    },
+    {
+      label: t('aiToolbar.category.transform'),
+      actions: [
+        { id: 'summarize', label: t('aiToolbar.action.summarize'), icon: <FileText {...ICON} /> },
+        { id: 'explain', label: t('aiToolbar.action.explain'), icon: <FileText {...ICON} /> },
+        { id: 'action-items', label: t('aiToolbar.action.actionItems'), icon: <CheckSquare {...ICON} /> },
+      ],
+    },
+    {
+      label: t('aiToolbar.category.translate'),
+      actions: [
+        { id: 'translate-en', label: t('aiToolbar.action.translateEn'), icon: <Pencil {...ICON} />, promptPrefix: t('aiToolbar.prompt.translateEn') },
+        { id: 'translate-ko', label: t('aiToolbar.action.translateKo'), icon: <Pencil {...ICON} />, promptPrefix: t('aiToolbar.prompt.translateKo') },
+        { id: 'translate-ja', label: t('aiToolbar.action.translateJa'), icon: <Pencil {...ICON} />, promptPrefix: t('aiToolbar.prompt.translateJa') },
+      ],
+    },
+  ];
+}
 
 interface Props {
   x: number;
@@ -107,6 +110,7 @@ interface Props {
 }
 
 export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, onClose }: Props) {
+  const { t } = useI18n();
   const { state, dispatch, saveSnapshot } = useEditorContext();
   const [prompt, setPrompt] = useState('');
   const [loading, setLoading] = useState(false);
@@ -114,6 +118,7 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
   const [hoveredAction, setHoveredAction] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const aiCategories = getAiCategories(t);
 
   // Focus input on mount
   useEffect(() => {
@@ -151,7 +156,7 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
       const modelsData = await modelsRes.json();
       const providers = modelsData.providers || [];
       if (providers.length === 0) {
-        setResult('API 키가 설정되지 않았습니다.');
+        setResult(t('aiToolbar.noApiKey'));
         setLoading(false);
         return;
       }
@@ -159,7 +164,7 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
       const provider = providers[0].provider;
       const model = providers[0].models[0]?.id;
 
-      const action = AI_CATEGORIES.flatMap(c => c.actions).find(a => a.id === actionId);
+      const action = aiCategories.flatMap(c => c.actions).find(a => a.id === actionId);
 
       // Get block content with styles
       const blockContents: TextContent[][] = [];
@@ -173,7 +178,7 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
 
       let messageContent: string;
       if (customPrompt) {
-        messageContent = `${customPrompt}\n\n대상 콘텐츠:\n${contentJson}`;
+        messageContent = `${customPrompt}\n\n${t('aiToolbar.targetContent')}:\n${contentJson}`;
       } else if (action?.promptPrefix) {
         messageContent = `${action.promptPrefix}\n\n${contentJson}`;
       } else {
@@ -194,7 +199,7 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
       });
 
       if (!res.ok) {
-        setResult('AI 요청 실패');
+        setResult(t('aiToolbar.requestFailed'));
         setLoading(false);
         return;
       }
@@ -229,10 +234,10 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
 
       setResult(text);
     } catch {
-      setResult('네트워크 오류');
+      setResult(t('aiToolbar.networkError'));
     }
     setLoading(false);
-  }, [loading, state.blocks, blockIds]);
+  }, [loading, state.blocks, blockIds, aiCategories, t]);
 
   const handleSubmit = useCallback(() => {
     if (!prompt.trim()) return;
@@ -275,7 +280,7 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
           ref={inputRef}
           type="text"
           className="quilt-ai-panel-input"
-          placeholder="AI에게 무엇이든 요청하세요..."
+          placeholder={t('aiToolbar.inputPlaceholder')}
           value={prompt}
           onChange={e => setPrompt(e.target.value)}
           onKeyDown={e => {
@@ -301,7 +306,7 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
       {loading && (
         <div className="quilt-ai-panel-loading">
           <span className="ai-tool-spinner" />
-          AI 처리 중...
+          {t('aiToolbar.processing')}
         </div>
       )}
 
@@ -310,9 +315,9 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
         <div className="quilt-ai-panel-result">
           <div className="quilt-ai-panel-result-text">{renderStyledContent(result)}</div>
           <div className="quilt-ai-panel-result-actions">
-            <button className="quilt-ai-accept" onClick={handleAccept}>교체</button>
-            <button className="quilt-ai-reject" onClick={() => setResult(null)}>다시</button>
-            <button className="quilt-ai-reject" onClick={onClose}>취소</button>
+            <button className="quilt-ai-accept" onClick={handleAccept}>{t('aiToolbar.replace')}</button>
+            <button className="quilt-ai-reject" onClick={() => setResult(null)}>{t('aiToolbar.retry')}</button>
+            <button className="quilt-ai-reject" onClick={onClose}>{t('common.cancel')}</button>
           </div>
         </div>
       )}
@@ -320,7 +325,7 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
       {/* Action menu - only show when not loading and no result */}
       {!loading && !result && (
         <div className="quilt-ai-panel-menu">
-          {AI_CATEGORIES.map(category => (
+          {aiCategories.map(category => (
             <div key={category.label} className="quilt-ai-panel-category">
               <div className="quilt-ai-panel-category-label">{category.label}</div>
               {category.actions.map(action => (

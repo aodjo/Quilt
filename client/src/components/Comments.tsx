@@ -4,19 +4,20 @@ import { useAppContext } from '../App';
 import * as api from '../lib/api';
 import type { Comment, Reaction } from '../lib/api';
 import { EmojiPicker } from './EmojiPicker';
+import { useI18n } from '../i18n';
 
 // ── Helpers ──
 
-function timeAgo(ts: number): string {
+function timeAgo(ts: number, locale: 'ko' | 'en', t: (key: string, params?: Record<string, string | number>) => string): string {
   const diff = Date.now() - ts;
   const m = Math.floor(diff / 60000);
-  if (m < 1) return '방금';
-  if (m < 60) return `${m}분 전`;
+  if (m < 1) return t('comments.justNow');
+  if (m < 60) return t('comments.minutesAgo', { count: m });
   const h = Math.floor(m / 60);
-  if (h < 24) return `${h}시간 전`;
+  if (h < 24) return t('comments.hoursAgo', { count: h });
   const d = Math.floor(h / 24);
-  if (d < 7) return `${d}일 전`;
-  return new Date(ts).toLocaleDateString('ko-KR');
+  if (d < 7) return t('comments.daysAgo', { count: d });
+  return new Date(ts).toLocaleDateString(locale === 'ko' ? 'ko-KR' : 'en-US');
 }
 
 interface Thread {
@@ -149,7 +150,7 @@ const SendIcon = () => (
 
 // ── Single Comment Row ──
 
-function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onReactPill, menuOpenId, setMenuOpenId, menuRef, userId, knownAuthors }: {
+function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onReactPill, menuOpenId, setMenuOpenId, menuRef, userId, knownAuthors, locale, t }: {
   c: Comment;
   isReply?: boolean;
   onResolve?: () => void;
@@ -162,6 +163,8 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onR
   menuRef: React.RefObject<HTMLDivElement | null>;
   userId?: string;
   knownAuthors?: Set<string>;
+  locale: 'ko' | 'en';
+  t: (key: string, params?: Record<string, string | number>) => string;
 }) {
   const isOwn = userId && c.authorId === userId;
   return (
@@ -171,9 +174,9 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onR
       </div>
       <div className="thread-msg-content">
         <div className="thread-msg-meta">
-          <span className="thread-msg-author">{c.authorName || '익명'}</span>
-          <span className="thread-msg-time">{timeAgo(c.createdAt)}</span>
-          {c.resolved && <span className="thread-resolved-badge">해결됨</span>}
+          <span className="thread-msg-author">{c.authorName || t('comments.anonymous')}</span>
+          <span className="thread-msg-time">{timeAgo(c.createdAt, locale, t)}</span>
+          {c.resolved && <span className="thread-resolved-badge">{t('comments.resolved')}</span>}
         </div>
         <div className="thread-msg-text">
           {c.text.startsWith('@') ? (() => {
@@ -213,25 +216,25 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onR
         )}
       </div>
       <div className="thread-msg-actions">
-        <ActionBtn tooltip="이모지 추가" onClick={(e) => {
+        <ActionBtn tooltip={t('comments.tooltip.addEmoji')} onClick={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
           onEmojiOpen(c.id, rect);
         }}><EmojiIcon /></ActionBtn>
         {onReply && (
-          <ActionBtn tooltip="답글" onClick={onReply}><ReplyIcon /></ActionBtn>
+          <ActionBtn tooltip={t('comments.tooltip.reply')} onClick={onReply}><ReplyIcon /></ActionBtn>
         )}
         {onResolve && (
-          <ActionBtn tooltip={c.resolved ? '해결 취소' : '해결'} onClick={onResolve}><CheckIcon /></ActionBtn>
+          <ActionBtn tooltip={c.resolved ? t('comments.tooltip.unresolve') : t('comments.tooltip.resolve')} onClick={onResolve}><CheckIcon /></ActionBtn>
         )}
         <div className="thread-msg-action-wrap" ref={menuOpenId === c.id ? menuRef : undefined}>
-          <ActionBtn tooltip="추가 작업" onClick={() => setMenuOpenId(menuOpenId === c.id ? null : c.id)}>
+          <ActionBtn tooltip={t('comments.tooltip.more')} onClick={() => setMenuOpenId(menuOpenId === c.id ? null : c.id)}>
             <DotsIcon />
           </ActionBtn>
           {menuOpenId === c.id && (
             <div className="thread-msg-dropdown">
               {isOwn && (
                 <button className="thread-msg-dropdown-item danger" onClick={onDelete}>
-                  <TrashIcon /> 삭제
+                  <TrashIcon /> {t('comments.delete')}
                 </button>
               )}
             </div>
@@ -244,7 +247,7 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onR
 
 // ── Thread Group ──
 
-function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menuRef, userId, onEmojiOpen, onReactPill }: {
+function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menuRef, userId, onEmojiOpen, onReactPill, locale, t }: {
   thread: Thread;
   pageId: string;
   onUpdate: () => void;
@@ -254,6 +257,8 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
   userId?: string;
   onEmojiOpen: (commentId: string, rect: DOMRect) => void;
   onReactPill: (commentId: string, emoji: string) => void;
+  locale: 'ko' | 'en';
+  t: (key: string, params?: Record<string, string | number>) => string;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [showReplyInput, setShowReplyInput] = useState(false);
@@ -315,12 +320,14 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
         menuRef={menuRef}
         userId={userId}
         knownAuthors={knownAuthors}
+        locale={locale}
+        t={t}
       />
 
       {/* Reply toggle */}
       {hasReplies && !expanded && (
         <button className="thread-reply-toggle" onClick={() => setExpanded(true)}>
-          {thread.replies.length}개 답글
+          {t('comments.repliesCount', { count: thread.replies.length })}
         </button>
       )}
 
@@ -341,6 +348,8 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
               menuRef={menuRef}
               userId={userId}
               knownAuthors={knownAuthors}
+              locale={locale}
+              t={t}
             />
           ))}
         </div>
@@ -352,7 +361,7 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
           <textarea
             ref={replyRef}
             className="thread-reply-field"
-            placeholder="답글 작성..."
+            placeholder={t('comments.replyPlaceholder')}
             spellCheck={false}
             value={replyText}
             onChange={e => setReplyText(e.target.value)}
@@ -371,7 +380,7 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
       {/* Collapse */}
       {expanded && hasReplies && (
         <button className="thread-reply-toggle" onClick={() => { setExpanded(false); setShowReplyInput(false); }}>
-          답글 접기
+          {t('comments.collapseReplies')}
         </button>
       )}
     </div>
@@ -387,6 +396,7 @@ interface Props {
 }
 
 export function Comments({ pageId, open, onClose }: Props) {
+  const { locale, t } = useI18n();
   const { user } = useAppContext();
   const [comments, setComments] = useState<Comment[]>([]);
   const [text, setText] = useState('');
@@ -477,7 +487,7 @@ export function Comments({ pageId, open, onClose }: Props) {
   return (
     <aside className={`thread-sidebar ${open ? 'open' : ''}`}>
       <div className="thread-sidebar-header">
-        <span className="thread-sidebar-title">댓글</span>
+        <span className="thread-sidebar-title">{t('comments.title')}</span>
         <button className="thread-sidebar-close" onClick={onClose}>
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
             <path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
@@ -486,12 +496,12 @@ export function Comments({ pageId, open, onClose }: Props) {
       </div>
       <div className="thread-messages" ref={listRef}>
         {threads.length === 0 && (
-          <div className="thread-empty">아직 댓글이 없습니다.</div>
+          <div className="thread-empty">{t('comments.empty')}</div>
         )}
-        {threads.map(t => (
+        {threads.map(threadItem => (
           <ThreadGroup
-            key={t.root.id}
-            thread={t}
+            key={threadItem.root.id}
+            thread={threadItem}
             pageId={pageId}
             onUpdate={load}
             menuOpenId={menuOpenId}
@@ -500,6 +510,8 @@ export function Comments({ pageId, open, onClose }: Props) {
             userId={user?.id}
             onEmojiOpen={handleEmojiOpen}
             onReactPill={handleReact}
+            locale={locale}
+            t={t}
           />
         ))}
       </div>
@@ -507,7 +519,7 @@ export function Comments({ pageId, open, onClose }: Props) {
         <textarea
           ref={inputRef}
           className="thread-input-field"
-          placeholder="새 댓글 작성..."
+          placeholder={t('comments.newCommentPlaceholder')}
           spellCheck={false}
           value={text}
           onChange={e => setText(e.target.value)}
