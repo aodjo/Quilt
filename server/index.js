@@ -2,7 +2,7 @@
  * Quilt Server - Main entry point for the notes application backend.
  *
  * Sets up Express server with:
- * - Session management via file-based storage
+ * - Session management via SQLite storage
  * - CORS for cross-origin requests
  * - Authentication middleware
  * - API routes for pages, AI, and auth
@@ -15,13 +15,13 @@ const path = require('path');
 const fs = require('fs');
 const readline = require('readline');
 const session = require('express-session');
-const FileStore = require('session-file-store')(session);
+const { SQLiteSessionStore } = require('./lib/sqlite-session-store');
 
 const apiRouter = require('./routes/api');
 const aiRouter = require('./routes/ai');
 const { authRouter } = require('./routes/auth');
 const { requireAuth } = require('./middleware/auth');
-const { runCommand, showHelp } = require('./cli');
+const { runCommand } = require('./cli');
 
 const app = express();
 
@@ -35,16 +35,8 @@ app.use(cors({
 }));
 app.use(express.json({ limit: '5mb' }));
 
-// Session
-const sessionsDir = path.join(__dirname, 'data', 'sessions');
-if (!fs.existsSync(sessionsDir)) fs.mkdirSync(sessionsDir, { recursive: true });
-
 app.use(session({
-  store: new FileStore({
-    path: sessionsDir,
-    ttl: 86400 * 7,
-    retries: 0,
-  }),
+  store: new SQLiteSessionStore({ ttlMs: 86400 * 7 * 1000 }),
   secret: process.env.SESSION_SECRET || 'notes-app-secret-change-me',
   resave: false,
   saveUninitialized: false,
