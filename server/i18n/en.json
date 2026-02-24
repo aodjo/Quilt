@@ -1,0 +1,59 @@
+{
+  "common": {
+    "anonymous": "Anonymous",
+    "unknown": "(Unknown)"
+  },
+  "errors": {
+    "unauthorized": "Authentication required.",
+    "forbidden": "Forbidden.",
+    "notFound": "Not found.",
+    "internal": "Internal server error.",
+    "timeout": "Timeout",
+    "network": "Network error"
+  },
+  "auth": {
+    "loginRequiredFields": "Please enter username and password.",
+    "loginInvalidCredentials": "Invalid username or password.",
+    "loginFailed": "Failed to login.",
+    "changePasswordRequiredFields": "Please enter current and new password.",
+    "changePasswordTooShort": "New password must be at least 4 characters.",
+    "userNotFound": "User not found.",
+    "currentPasswordInvalid": "Current password is incorrect.",
+    "changePasswordFailed": "Failed to change password.",
+    "profileUpdateFailed": "Failed to update profile."
+  },
+  "api": {
+    "imageOnly": "Only image files can be uploaded.",
+    "teamNotMember": "You are not a member of this team.",
+    "contentRequired": "content is required.",
+    "orderRequired": "order is required.",
+    "textRequired": "text is required.",
+    "emojiRequired": "emoji is required.",
+    "teamNameRequired": "Please enter a team name.",
+    "teamOwnerOnlyUpdate": "Only team owner can update this team.",
+    "teamOwnerOnlyDelete": "Only team owner can delete this team.",
+    "usernameRequired": "Please enter a username.",
+    "teamOwnerCannotLeave": "Team owner cannot leave. Delete the team instead.",
+    "fileRequired": "No file provided.",
+    "urlRequired": "url parameter is required.",
+    "pageFetchFailed": "Unable to fetch the page.",
+    "rowNotFound": "Row not found."
+  },
+  "ai": {
+    "requiredFields": "provider, model, and messages are required.",
+    "messagesEmpty": "Messages are empty.",
+    "noValidMessages": "No valid messages found.",
+    "apiKeyMissing": "{provider} API key is not configured.",
+    "contextHeader": "[SYSTEM CONTEXT]\nThe following page data is provided for reference.\n",
+    "contextCurrentPageTitle": "\n## Current Page\n",
+    "contextTitleLine": "- Title: {title}\n",
+    "contextIdLine": "- ID: {id}\n",
+    "contextContentHeader": "\n### Content\n{content}\n",
+    "contextMentionHeader": "\n## Mentioned Pages\n",
+    "contextMentionTitle": "\n### {title}\n",
+    "contextEnd": "\n[END CONTEXT]",
+    "untitled": "(Untitled)",
+    "noContent": "(No content)",
+    "unknown": "(Unknown)"
+  }
+}
