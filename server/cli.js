@@ -9,48 +9,28 @@
  *
  * Can be run standalone or imported for interactive server CLI.
  */
-const fs = require('fs');
-const path = require('path');
 const bcrypt = require('bcryptjs');
 const { nanoid } = require('nanoid');
-
-/** Data directory path. */
-const DATA_DIR = path.join(__dirname, 'data');
-
-/** Path to users JSON file. */
-const USERS_FILE = path.join(DATA_DIR, 'users.json');
-
-/** Path to invitations JSON file. */
-const INVITES_FILE = path.join(DATA_DIR, 'invites.json');
-
-/** Path to teams JSON file. */
-const TEAMS_FILE = path.join(DATA_DIR, 'teams.json');
-
-/** Path to AI configuration JSON file. */
-const AI_CONFIG_FILE = path.join(DATA_DIR, 'ai-config.json');
+const { readNamespace, writeNamespace } = require('./lib/db');
 
 /**
- * Reads JSON data from a file.
+ * Reads data from a DB namespace.
  *
- * @param {string} file - Path to JSON file
- * @returns {Object} Parsed JSON or empty object on error
+ * @param {string} namespace - Namespace name
+ * @return {Object} Parsed object or empty object on error
  */
-function readJSON(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf-8')); }
-  catch { return {}; }
+function readStore(namespace) {
+  return readNamespace(namespace, {});
 }
 
 /**
- * Writes JSON data to a file.
+ * Writes data to a DB namespace.
  *
- * Creates data directory if it doesn't exist.
- *
- * @param {string} file - Path to JSON file
+ * @param {string} namespace - Namespace name
  * @param {Object} data - Data to write
  */
-function writeJSON(file, data) {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf-8');
+function writeStore(namespace, data) {
+  writeNamespace(namespace, data);
 }
 
 /**
@@ -58,14 +38,14 @@ function writeJSON(file, data) {
  *
  * @param {Object} users - Users map
  * @param {string} username - Username to search
- * @returns {Object|null} User data or null
+ * @return {Object|null} User data or null
  */
 function findUserByUsername(users, username) {
   const lower = username.toLowerCase();
   return Object.values(users).find(u => u.username.toLowerCase() === lower) || null;
 }
 
-// ── User Commands ──
+// ?? User Commands ??
 
 /**
  * Creates a new user account.
@@ -77,17 +57,17 @@ function findUserByUsername(users, username) {
  */
 async function createUser(username, password) {
   if (!username || !password) {
-    console.error('사용법: create-user <아이디> <비밀번호>');
+    console.error('?ъ슜踰? create-user <?꾩씠?? <鍮꾨?踰덊샇>');
     return;
   }
   if (password.length < 4) {
-    console.error('오류: 비밀번호는 4자 이상이어야 합니다.');
+    console.error('?ㅻ쪟: 鍮꾨?踰덊샇??4???댁긽?댁뼱???⑸땲??');
     return;
   }
 
-  const users = readJSON(USERS_FILE);
+  const users = readStore('users');
   if (findUserByUsername(users, username)) {
-    console.error(`오류: 이미 존재하는 아이디입니다 (${username})`);
+    console.error(`?ㅻ쪟: ?대? 議댁옱?섎뒗 ?꾩씠?붿엯?덈떎 (${username})`);
     return;
   }
 
@@ -103,12 +83,12 @@ async function createUser(username, password) {
     createdAt: now,
     updatedAt: now,
   };
-  writeJSON(USERS_FILE, users);
+  writeStore('users', users);
 
   // Auto-accept pending invites for this username
   try {
-    const invites = readJSON(INVITES_FILE);
-    const teams = readJSON(TEAMS_FILE);
+    const invites = readStore('invites');
+    const teams = readStore('teams');
     let changed = false;
     for (const inv of Object.values(invites)) {
       if (inv.username.toLowerCase() === username.toLowerCase() && inv.status === 'pending') {
@@ -120,29 +100,29 @@ async function createUser(username, password) {
       }
     }
     if (changed) {
-      writeJSON(INVITES_FILE, invites);
-      writeJSON(TEAMS_FILE, teams);
-      console.log('  → 대기 중인 초대를 자동 수락했습니다.');
+      writeStore('invites', invites);
+      writeStore('teams', teams);
+      console.log('  ???湲?以묒씤 珥덈?瑜??먮룞 ?섎씫?덉뒿?덈떎.');
     }
   } catch (e) {
     // ignore
   }
 
-  console.log(`✓ 사용자 생성 완료 (${username.toLowerCase()})`);
+  console.log(`???ъ슜???앹꽦 ?꾨즺 (${username.toLowerCase()})`);
 }
 
 /** Lists all registered users. */
 function listUsers() {
-  const users = readJSON(USERS_FILE);
+  const users = readStore('users');
   const list = Object.values(users);
   if (list.length === 0) {
-    console.log('등록된 사용자가 없습니다.');
+    console.log('?깅줉???ъ슜?먭? ?놁뒿?덈떎.');
     return;
   }
-  console.log(`전체 ${list.length}명:\n`);
+  console.log(`?꾩껜 ${list.length}紐?\n`);
   for (const u of list) {
     const date = new Date(u.createdAt).toLocaleDateString('ko-KR');
-    const flag = u.mustChangePassword ? ' [비밀번호 변경 필요]' : '';
+    const flag = u.mustChangePassword ? ' [鍮꾨?踰덊샇 蹂寃??꾩슂]' : '';
     console.log(`  ${u.id}  ${u.username}  (${date})${flag}`);
   }
 }
@@ -157,28 +137,28 @@ function listUsers() {
  */
 async function resetPassword(username, password) {
   if (!username || !password) {
-    console.error('사용법: reset-password <아이디> <새비밀번호>');
+    console.error('?ъ슜踰? reset-password <?꾩씠?? <?덈퉬諛踰덊샇>');
     return;
   }
   if (password.length < 4) {
-    console.error('오류: 비밀번호는 4자 이상이어야 합니다.');
+    console.error('?ㅻ쪟: 鍮꾨?踰덊샇??4???댁긽?댁뼱???⑸땲??');
     return;
   }
 
-  const users = readJSON(USERS_FILE);
+  const users = readStore('users');
   const user = findUserByUsername(users, username);
   if (!user) {
-    console.error(`오류: 사용자를 찾을 수 없습니다 (${username})`);
+    console.error(`?ㅻ쪟: ?ъ슜?먮? 李얠쓣 ???놁뒿?덈떎 (${username})`);
     return;
   }
 
   user.passwordHash = await bcrypt.hash(password, 10);
   user.mustChangePassword = true;
   user.updatedAt = Date.now();
-  writeJSON(USERS_FILE, users);
+  writeStore('users', users);
 
-  console.log(`✓ 비밀번호 재설정 완료 (${user.username})`);
-  console.log(`  다음 로그인 시 비밀번호를 변경해야 합니다.`);
+  console.log(`??鍮꾨?踰덊샇 ?ъ꽕???꾨즺 (${user.username})`);
+  console.log(`  ?ㅼ쓬 濡쒓렇????鍮꾨?踰덊샇瑜?蹂寃쏀빐???⑸땲??`);
 }
 
 /**
@@ -188,24 +168,24 @@ async function resetPassword(username, password) {
  */
 function deleteUser(username) {
   if (!username) {
-    console.error('사용법: delete-user <아이디>');
+    console.error('?ъ슜踰? delete-user <?꾩씠??');
     return;
   }
 
-  const users = readJSON(USERS_FILE);
+  const users = readStore('users');
   const user = findUserByUsername(users, username);
   if (!user) {
-    console.error(`오류: 사용자를 찾을 수 없습니다 (${username})`);
+    console.error(`?ㅻ쪟: ?ъ슜?먮? 李얠쓣 ???놁뒿?덈떎 (${username})`);
     return;
   }
 
   delete users[user.id];
-  writeJSON(USERS_FILE, users);
+  writeStore('users', users);
 
-  console.log(`✓ 사용자 삭제 완료 (${user.username})`);
+  console.log(`???ъ슜????젣 ?꾨즺 (${user.username})`);
 }
 
-// ── Team Commands ──
+// ?? Team Commands ??
 
 /**
  * Creates a new team.
@@ -215,37 +195,37 @@ function deleteUser(username) {
  */
 function createTeam(teamName, ownerUsername) {
   if (!teamName || !ownerUsername) {
-    console.error('사용법: create-team <팀이름> <소유자아이디>');
+    console.error('?ъ슜踰? create-team <??대쫫> <?뚯쑀?먯븘?대뵒>');
     return;
   }
-  const users = readJSON(USERS_FILE);
+  const users = readStore('users');
   const owner = findUserByUsername(users, ownerUsername);
   if (!owner) {
-    console.error(`오류: 사용자를 찾을 수 없습니다 (${ownerUsername})`);
+    console.error(`?ㅻ쪟: ?ъ슜?먮? 李얠쓣 ???놁뒿?덈떎 (${ownerUsername})`);
     return;
   }
-  const teams = readJSON(TEAMS_FILE);
+  const teams = readStore('teams');
   const id = `t_${nanoid(12)}`;
   const now = Date.now();
   teams[id] = { id, name: teamName, ownerId: owner.id, members: [owner.id], createdAt: now, updatedAt: now };
-  writeJSON(TEAMS_FILE, teams);
-  console.log(`✓ 팀 생성 완료 (${teamName}, 소유자: ${owner.username})`);
+  writeStore('teams', teams);
+  console.log(`??? ?앹꽦 ?꾨즺 (${teamName}, ?뚯쑀?? ${owner.username})`);
 }
 
 /** Lists all teams with members. */
 function listTeams() {
-  const teams = readJSON(TEAMS_FILE);
-  const users = readJSON(USERS_FILE);
+  const teams = readStore('teams');
+  const users = readStore('users');
   const list = Object.values(teams);
   if (list.length === 0) {
-    console.log('등록된 팀이 없습니다.');
+    console.log('?깅줉??????놁뒿?덈떎.');
     return;
   }
-  console.log(`전체 ${list.length}개 팀:\n`);
+  console.log(`?꾩껜 ${list.length}媛??:\n`);
   for (const t of list) {
     const owner = users[t.ownerId];
     const members = t.members.map(uid => users[uid]?.username || uid).join(', ');
-    console.log(`  ${t.id}  ${t.name}  (소유자: ${owner?.username || t.ownerId})  [${members}]`);
+    console.log(`  ${t.id}  ${t.name}  (?뚯쑀?? ${owner?.username || t.ownerId})  [${members}]`);
   }
 }
 
@@ -256,25 +236,25 @@ function listTeams() {
  */
 function deleteTeam(teamName) {
   if (!teamName) {
-    console.error('사용법: delete-team <팀이름>');
+    console.error('?ъ슜踰? delete-team <??대쫫>');
     return;
   }
-  const teams = readJSON(TEAMS_FILE);
+  const teams = readStore('teams');
   const team = Object.values(teams).find(t => t.name === teamName);
   if (!team) {
-    console.error(`오류: 팀을 찾을 수 없습니다 (${teamName})`);
+    console.error(`?ㅻ쪟: ???李얠쓣 ???놁뒿?덈떎 (${teamName})`);
     return;
   }
   delete teams[team.id];
-  writeJSON(TEAMS_FILE, teams);
+  writeStore('teams', teams);
   // Clean up invites
-  const invites = readJSON(INVITES_FILE);
+  const invites = readStore('invites');
   let changed = false;
   for (const [id, inv] of Object.entries(invites)) {
     if (inv.teamId === team.id) { delete invites[id]; changed = true; }
   }
-  if (changed) writeJSON(INVITES_FILE, invites);
-  console.log(`✓ 팀 삭제 완료 (${teamName})`);
+  if (changed) writeStore('invites', invites);
+  console.log(`??? ??젣 ?꾨즺 (${teamName})`);
 }
 
 /**
@@ -285,32 +265,32 @@ function deleteTeam(teamName) {
  */
 function addMember(teamName, username) {
   if (!teamName || !username) {
-    console.error('사용법: add-member <팀이름> <아이디>');
+    console.error('?ъ슜踰? add-member <??대쫫> <?꾩씠??');
     return;
   }
-  const users = readJSON(USERS_FILE);
+  const users = readStore('users');
   const user = findUserByUsername(users, username);
   if (!user) {
-    console.error(`오류: 사용자를 찾을 수 없습니다 (${username})`);
+    console.error(`?ㅻ쪟: ?ъ슜?먮? 李얠쓣 ???놁뒿?덈떎 (${username})`);
     return;
   }
-  const teams = readJSON(TEAMS_FILE);
+  const teams = readStore('teams');
   const team = Object.values(teams).find(t => t.name === teamName);
   if (!team) {
-    console.error(`오류: 팀을 찾을 수 없습니다 (${teamName})`);
+    console.error(`?ㅻ쪟: ???李얠쓣 ???놁뒿?덈떎 (${teamName})`);
     return;
   }
   if (team.members.includes(user.id)) {
-    console.log(`이미 멤버입니다 (${username} → ${teamName})`);
+    console.log(`?대? 硫ㅻ쾭?낅땲??(${username} ??${teamName})`);
     return;
   }
   team.members.push(user.id);
   team.updatedAt = Date.now();
-  writeJSON(TEAMS_FILE, teams);
-  console.log(`✓ 멤버 추가 완료 (${username} → ${teamName})`);
+  writeStore('teams', teams);
+  console.log(`??硫ㅻ쾭 異붽? ?꾨즺 (${username} ??${teamName})`);
 }
 
-// ── AI Key Commands ──
+// ?? AI Key Commands ??
 
 /** Supported AI provider names. */
 const VALID_PROVIDERS = ['anthropic', 'openai', 'xai', 'gemini'];
@@ -323,32 +303,32 @@ const VALID_PROVIDERS = ['anthropic', 'openai', 'xai', 'gemini'];
  */
 function setKey(provider, key) {
   if (!provider || !key) {
-    console.error('사용법: set-key <provider> <key>');
-    console.error('  지원 프로바이더: ' + VALID_PROVIDERS.join(', '));
+    console.error('?ъ슜踰? set-key <provider> <key>');
+    console.error('  吏???꾨줈諛붿씠?? ' + VALID_PROVIDERS.join(', '));
     return;
   }
   const p = provider.toLowerCase();
   if (!VALID_PROVIDERS.includes(p)) {
-    console.error(`오류: 지원하지 않는 프로바이더입니다 (${provider})`);
-    console.error('  지원 프로바이더: ' + VALID_PROVIDERS.join(', '));
+    console.error(`?ㅻ쪟: 吏?먰븯吏 ?딅뒗 ?꾨줈諛붿씠?붿엯?덈떎 (${provider})`);
+    console.error('  吏???꾨줈諛붿씠?? ' + VALID_PROVIDERS.join(', '));
     return;
   }
-  const config = readJSON(AI_CONFIG_FILE);
+  const config = readStore('ai-config');
   config[p] = { key };
-  writeJSON(AI_CONFIG_FILE, config);
-  console.log(`✓ ${p} API 키가 설정되었습니다.`);
+  writeStore('ai-config', config);
+  console.log(`??${p} API ?ㅺ? ?ㅼ젙?섏뿀?듬땲??`);
 }
 
 /** Lists configured AI API keys (masked). */
 function listKeys() {
-  const config = readJSON(AI_CONFIG_FILE);
+  const config = readStore('ai-config');
   const entries = Object.entries(config);
   if (entries.length === 0) {
-    console.log('설정된 API 키가 없습니다.');
-    console.log('  set-key <provider> <key> 명령으로 키를 추가하세요.');
+    console.log('?ㅼ젙??API ?ㅺ? ?놁뒿?덈떎.');
+    console.log('  set-key <provider> <key> 紐낅졊?쇰줈 ?ㅻ? 異붽??섏꽭??');
     return;
   }
-  console.log('AI API 키 목록:\n');
+  console.log('AI API ??紐⑸줉:\n');
   for (const [provider, data] of entries) {
     const masked = data.key.substring(0, 8) + '...' + data.key.slice(-4);
     console.log(`  ${provider.padEnd(12)} ${masked}`);
@@ -362,44 +342,44 @@ function listKeys() {
  */
 function removeKey(provider) {
   if (!provider) {
-    console.error('사용법: remove-key <provider>');
+    console.error('?ъ슜踰? remove-key <provider>');
     return;
   }
   const p = provider.toLowerCase();
-  const config = readJSON(AI_CONFIG_FILE);
+  const config = readStore('ai-config');
   if (!config[p]) {
-    console.error(`오류: ${p} 키가 설정되어 있지 않습니다.`);
+    console.error(`?ㅻ쪟: ${p} ?ㅺ? ?ㅼ젙?섏뼱 ?덉? ?딆뒿?덈떎.`);
     return;
   }
   delete config[p];
-  writeJSON(AI_CONFIG_FILE, config);
-  console.log(`✓ ${p} API 키가 삭제되었습니다.`);
+  writeStore('ai-config', config);
+  console.log(`??${p} API ?ㅺ? ??젣?섏뿀?듬땲??`);
 }
 
 /** Displays help message with all available commands. */
 function showHelp() {
   console.log('');
-  console.log('사용 가능한 명령어:');
+  console.log('Available commands:');
   console.log('');
-  console.log('  [사용자]');
-  console.log('  create-user <아이디> <비밀번호>          계정 생성');
-  console.log('  list-users                              사용자 목록');
-  console.log('  reset-password <아이디> <새비밀번호>    비밀번호 재설정');
-  console.log('  delete-user <아이디>                    사용자 삭제');
+  console.log('  [Users]');
+  console.log('  create-user <username> <password>       Create account');
+  console.log('  list-users                              List users');
+  console.log('  reset-password <username> <newPassword> Reset password');
+  console.log('  delete-user <username>                  Delete user');
   console.log('');
-  console.log('  [팀]');
-  console.log('  create-team <팀이름> <소유자아이디>     팀 생성');
-  console.log('  list-teams                              팀 목록');
-  console.log('  add-member <팀이름> <아이디>            멤버 추가');
-  console.log('  delete-team <팀이름>                    팀 삭제');
+  console.log('  [Teams]');
+  console.log('  create-team <teamName> <ownerUsername>  Create team');
+  console.log('  list-teams                              List teams');
+  console.log('  add-member <teamName> <username>        Add member');
+  console.log('  delete-team <teamName>                  Delete team');
   console.log('');
   console.log('  [AI]');
-  console.log('  set-key <provider> <key>                API 키 설정');
-  console.log('  list-keys                               API 키 목록');
-  console.log('  remove-key <provider>                   API 키 삭제');
-  console.log('    지원: anthropic, openai, xai, gemini');
+  console.log('  set-key <provider> <key>                Set API key');
+  console.log('  list-keys                               List API keys');
+  console.log('  remove-key <provider>                   Remove API key');
+  console.log('    providers: anthropic, openai, xai, gemini');
   console.log('');
-  console.log('  help                                    도움말');
+  console.log('  help                                    Show this help');
   console.log('');
 }
 
@@ -425,11 +405,11 @@ async function runCommand(line) {
     case 'remove-key': removeKey(args[1]); break;
     case 'help': showHelp(); break;
     case '': case undefined: break;
-    default: console.log(`알 수 없는 명령어: ${cmd} (help로 도움말 확인)`);
+    default: console.log(`?????녿뒗 紐낅졊?? ${cmd} (help濡??꾩?留??뺤씤)`);
   }
 }
 
-// ── Standalone CLI ──
+// ?? Standalone CLI ??
 if (require.main === module) {
   const [,, command, ...args] = process.argv;
   if (!command) {

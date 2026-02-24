@@ -7,39 +7,36 @@
 const fs = require('fs');
 const path = require('path');
 const { GoogleGenAI } = require('@google/genai');
-
-/** Path to AI configuration file with API keys. */
-const AI_CONFIG_FILE = path.join(__dirname, '..', 'data', 'ai-config.json');
+const { readNamespace } = require('./db');
 
 /** Directory containing system prompt templates. */
 const PROMPTS_DIR = path.join(__dirname, '..', 'prompts');
 
-// ── Config ──
+// ?? Config ??
 
 /** Reads AI configuration from storage. */
 function readConfig() {
-  try { return JSON.parse(fs.readFileSync(AI_CONFIG_FILE, 'utf-8')); }
-  catch { return {}; }
+  return readNamespace('ai-config', {});
 }
 
 /**
  * Gets API key for a provider.
  *
  * @param {string} provider - Provider name
- * @returns {string|null} API key or null
+ * @return {string|null} API key or null
  */
 function getApiKey(provider) {
   const config = readConfig();
   return config[provider]?.key || null;
 }
 
-// ── Prompts ──
+// ?? Prompts ??
 
 /**
  * Loads a system prompt template by name.
  *
  * @param {string} name - Prompt template name (without .md extension)
- * @returns {string} Prompt content or empty string
+ * @return {string} Prompt content or empty string
  */
 function getPrompt(name) {
   const file = path.resolve(PROMPTS_DIR, `${name}.md`);
@@ -51,7 +48,7 @@ function getPrompt(name) {
   }
 }
 
-// ── Model Registry ──
+// ?? Model Registry ??
 
 /** JSON schema for toolbar structured output (Gemini). */
 const TOOLBAR_JSON_SCHEMA = {
@@ -119,7 +116,7 @@ const MODEL_REGISTRY = {
 /**
  * Gets available models based on configured API keys.
  *
- * @returns {Array} Providers with their available models
+ * @return {Array} Providers with their available models
  */
 function getAvailableModels() {
   const config = readConfig();
@@ -143,7 +140,7 @@ function getProviderForModel(modelId) {
   return null;
 }
 
-// ── Provider Adapters ──
+// ?? Provider Adapters ??
 
 /**
  * Streams a chat completion from Anthropic API.
@@ -155,7 +152,7 @@ function getProviderForModel(modelId) {
  * @param {Array} tools - Tool definitions
  * @param {boolean} thinking - Enable extended thinking
  * @param {Object} jsonSchema - Optional JSON schema for structured output
- * @returns {Object} Stream result with provider info
+ * @return {Object} Stream result with provider info
  */
 async function streamAnthropic(apiKey, model, messages, systemPrompt, tools, thinking = false, jsonSchema = null) {
   const body = {
@@ -208,7 +205,7 @@ async function streamAnthropic(apiKey, model, messages, systemPrompt, tools, thi
  * @param {Array} tools - Tool definitions
  * @param {string} baseUrl - API base URL
  * @param {Object} jsonSchema - Optional JSON schema for structured output
- * @returns {Object} Stream result with provider info
+ * @return {Object} Stream result with provider info
  */
 async function streamOpenAI(apiKey, model, messages, systemPrompt, tools, baseUrl = 'https://api.openai.com/v1', jsonSchema = null) {
   const oaiMessages = [{ role: 'system', content: systemPrompt }];
@@ -268,7 +265,7 @@ async function streamOpenAI(apiKey, model, messages, systemPrompt, tools, baseUr
  * @param {Array} tools - Tool definitions
  * @param {boolean} thinking - Enable thinking mode
  * @param {Object} jsonSchema - Optional JSON schema for structured output
- * @returns {AsyncGenerator} Yields parsed events
+ * @return {AsyncGenerator} Yields parsed events
  */
 async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, thinking = false, jsonSchema = null) {
   const ai = new GoogleGenAI({ apiKey });
@@ -308,7 +305,7 @@ async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, th
   }
 
   if (contents.length === 0) {
-    throw new Error('메시지 내용이 비어있습니다.');
+    throw new Error('硫붿떆吏 ?댁슜??鍮꾩뼱?덉뒿?덈떎.');
   }
 
   const config = {
@@ -351,7 +348,7 @@ async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, th
   }
 }
 
-// ── Unified Stream Handler ──
+// ?? Unified Stream Handler ??
 
 async function* parseSSE(stream, provider) {
   const decoder = new TextDecoder();
@@ -452,7 +449,7 @@ async function* parseSSE(stream, provider) {
  */
 async function streamChat({ provider, model, messages, systemPrompt, tools, onEvent, executeTool, userId, thinking = false, jsonSchema = null }) {
   const apiKey = getApiKey(provider);
-  if (!apiKey) throw new Error(`${provider} API 키가 설정되지 않았습니다.`);
+  if (!apiKey) throw new Error(`${provider} API ?ㅺ? ?ㅼ젙?섏? ?딆븯?듬땲??`);
 
   let currentMessages = [...messages];
   let iterations = 0;
@@ -482,7 +479,7 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
         eventSource = streamGeminiSDK(apiKey, model, currentMessages, systemPrompt, tools?.gemini, thinking, jsonSchema);
         break;
       default:
-        throw new Error(`지원하지 않는 프로바이더: ${provider}`);
+        throw new Error(`吏?먰븯吏 ?딅뒗 ?꾨줈諛붿씠?? ${provider}`);
     }
 
     let fullText = '';

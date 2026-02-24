@@ -4,36 +4,27 @@
  * Handles team CRUD operations, member management,
  * and invitation workflow for collaborative workspaces.
  */
-const fs = require('fs');
-const path = require('path');
 const { nanoid } = require('nanoid');
-
-/** Path to teams metadata JSON file. */
-const TEAMS_FILE = path.join(__dirname, '../data/teams.json');
-
-/** Path to invitations JSON file. */
-const INVITES_FILE = path.join(__dirname, '../data/invites.json');
+const { readNamespace, writeNamespace } = require('./db');
 
 /** Reads all teams from storage. */
 function readTeams() {
-  try { return JSON.parse(fs.readFileSync(TEAMS_FILE, 'utf-8')); }
-  catch { return {}; }
+  return readNamespace('teams', {});
 }
 
 /** Writes teams data to storage. */
 function writeTeams(data) {
-  fs.writeFileSync(TEAMS_FILE, JSON.stringify(data, null, 2), 'utf-8');
+  writeNamespace('teams', data);
 }
 
 /** Reads all invitations from storage. */
 function readInvites() {
-  try { return JSON.parse(fs.readFileSync(INVITES_FILE, 'utf-8')); }
-  catch { return {}; }
+  return readNamespace('invites', {});
 }
 
 /** Writes invitations data to storage. */
 function writeInvites(data) {
-  fs.writeFileSync(INVITES_FILE, JSON.stringify(data, null, 2), 'utf-8');
+  writeNamespace('invites', data);
 }
 
 /**
@@ -41,7 +32,7 @@ function writeInvites(data) {
  *
  * @param {string} name - Team name
  * @param {string} ownerId - User ID of team owner
- * @returns {Object} Created team metadata
+ * @return {Object} Created team metadata
  */
 function createTeam(name, ownerId) {
   const teams = readTeams();
@@ -56,7 +47,7 @@ function createTeam(name, ownerId) {
  * Gets a team by ID.
  *
  * @param {string} teamId - Team ID
- * @returns {Object|null} Team metadata or null
+ * @return {Object|null} Team metadata or null
  */
 function getTeam(teamId) {
   const teams = readTeams();
@@ -67,7 +58,7 @@ function getTeam(teamId) {
  * Gets all teams a user belongs to.
  *
  * @param {string} userId - User ID
- * @returns {Array} Array of team metadata
+ * @return {Array} Array of team metadata
  */
 function getUserTeams(userId) {
   const teams = readTeams();
@@ -79,7 +70,7 @@ function getUserTeams(userId) {
  *
  * @param {string} teamId - Team ID
  * @param {Object} fields - Fields to update
- * @returns {Object|null} Updated team or null
+ * @return {Object|null} Updated team or null
  */
 function updateTeam(teamId, fields) {
   const teams = readTeams();
@@ -118,7 +109,7 @@ function removeMember(teamId, userId) {
   return team;
 }
 
-// ── Invites ──
+// ?? Invites ??
 
 /**
  * Creates an invitation to join a team.
@@ -128,7 +119,7 @@ function removeMember(teamId, userId) {
  * @param {string} teamId - Team ID to invite to
  * @param {string} username - Username to invite
  * @param {string} invitedBy - User ID of inviter
- * @returns {Object} Created or existing invitation
+ * @return {Object} Created or existing invitation
  */
 function createInvite(teamId, username, invitedBy) {
   const invites = readInvites();
@@ -148,7 +139,7 @@ function createInvite(teamId, username, invitedBy) {
  * Gets pending invitations for a user.
  *
  * @param {string} username - Username to check
- * @returns {Array} Pending invitations with team names
+ * @return {Array} Pending invitations with team names
  */
 function getUserInvites(username) {
   const invites = readInvites();
@@ -157,7 +148,7 @@ function getUserInvites(username) {
     .filter(inv => inv.username.toLowerCase() === username.toLowerCase() && inv.status === 'pending')
     .map(inv => ({
       ...inv,
-      teamName: teams[inv.teamId]?.name || '(삭제된 팀)',
+      teamName: teams[inv.teamId]?.name || '(??젣???)',
     }));
 }
 
@@ -166,7 +157,7 @@ function getUserInvites(username) {
  *
  * @param {string} inviteId - Invitation ID
  * @param {string} userId - User ID accepting the invite
- * @returns {Object|null} Team metadata or null
+ * @return {Object|null} Team metadata or null
  */
 function acceptInvite(inviteId, userId) {
   const invites = readInvites();

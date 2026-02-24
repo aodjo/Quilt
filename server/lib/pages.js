@@ -1,127 +1,199 @@
 /**
- * Pages Library - CRUD operations for pages and documents.
- *
- * Handles page metadata, content storage, history versioning,
- * trash management, favorites, comments, and search functionality.
- * Supports both personal and team-scoped pages.
+ * Pages library backed by SQLite storage.
  */
 const fs = require('fs');
 const path = require('path');
 const { customAlphabet } = require('nanoid');
+const {
+  readNamespace,
+  writeNamespace,
+  getPageContent: getStoredPageContent,
+  setPageContent: setStoredPageContent,
+  removePageContent: removeStoredPageContent,
+  getTrashContent: getStoredTrashContent,
+  setTrashContent: setStoredTrashContent,
+  removeTrashContent: removeStoredTrashContent,
+} = require('./db');
 
-/** Custom nanoid generator for page IDs. */
+/**
+ * Generates page and comment IDs.
+ *
+ * @return {string}
+ */
 const nanoid = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 22);
 
-/** Path to pages metadata JSON file. */
-const PAGES_FILE = path.join(__dirname, '../data/pages.json');
+const DATA_DIR = path.join(__dirname, '..', 'data');
+const DOCS_DIR = path.join(DATA_DIR, 'docs');
+const HISTORY_DIR = path.join(DATA_DIR, 'history');
 
-/** Directory for document content files. */
-const DOCS_DIR = path.join(__dirname, '../data/docs');
-
-/** Directory for trashed documents. */
-const TRASH_DIR = path.join(__dirname, '../data/trash');
-
-/** Path to trash metadata JSON file. */
-const TRASH_META = path.join(__dirname, '../data/trash-meta.json');
-
-/** Directory for version history files. */
-const HISTORY_DIR = path.join(__dirname, '../data/history');
-
-/** Path to comments JSON file. */
-const COMMENTS_FILE = path.join(__dirname, '../data/comments.json');
-
-/** Path to favorites JSON file. */
-const FAVORITES_FILE = path.join(__dirname, '../data/favorites.json');
-
-// Ensure directories exist
-[DOCS_DIR, TRASH_DIR, HISTORY_DIR].forEach(d => {
-  if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
-});
-
-// ── Pages CRUD ──
+if (!fs.existsSync(HISTORY_DIR)) {
+  fs.mkdirSync(HISTORY_DIR, { recursive: true });
+}
 
 /**
- * Reads all pages metadata from storage.
+ * Reads all pages metadata.
  *
- * @returns {Object} Map of page ID to page metadata
+ * @return {Object<string, Object>}
  */
 function readPages() {
-  try { return JSON.parse(fs.readFileSync(PAGES_FILE, 'utf-8')); }
-  catch { return {}; }
+  return readNamespace('pages', {});
 }
 
 /**
- * Writes pages metadata to storage.
+ * Writes all pages metadata.
  *
- * @param {Object} data - Map of page ID to page metadata
+ * @param {Object<string, Object>} data
+ * @return {void}
  */
 function writePages(data) {
-  fs.writeFileSync(PAGES_FILE, JSON.stringify(data, null, 2), 'utf-8');
+  writeNamespace('pages', data);
 }
 
 /**
- * Creates a new page with metadata and empty content file.
+ * Reads team metadata for access checks.
  *
- * Automatically calculates order based on siblings at the same level.
- * Creates either .md file for documents or .db.json for databases.
- *
- * @param {Object} options - Page creation options
- * @param {string} [options.title] - Page title
- * @param {string} [options.parentId] - Parent page ID for nesting
- * @param {string} [options.type] - Page type: 'doc' or 'database'
- * @param {string} [options.scope] - Access scope: 'personal' or 'team'
- * @param {string} [options.ownerId] - Owner user ID for personal pages
- * @param {string} [options.teamId] - Team ID for team pages
- * @returns {Object} Created page metadata
+ * @return {Object<string, Object>}
  */
-function createPage({ title, parentId, type, scope, ownerId, teamId } = {}) {
-  const id = nanoid();
-  const pages = readPages();
-  const now = Date.now();
+function readTeamsFile() {
+  return readNamespace('teams', {});
+}
 
-  // Calculate next order for siblings
-  const siblings = Object.values(pages).filter(p =>
-    (parentId ? p.parentId === parentId : !p.parentId) &&
-    p.scope === (scope || 'personal') &&
-    (scope === 'team' ? p.teamId === teamId : p.ownerId === ownerId)
-  );
-  const maxOrder = siblings.reduce((max, p) => Math.max(max, p.order ?? 0), -1);
+/**
+ * Reads trash metadata.
+ *
+ * @return {Object<string, Object>}
+ */
+function readTrashMeta() {
+  return readNamespace('trash-meta', {});
+}
 
-  pages[id] = {
-    id,
-    title: title || '제목 없음',
-    parentId: parentId || null,
-    type: type || 'doc',
-    icon: '',
-    cover: '',
-    scope: scope || 'personal',
-    ownerId: ownerId || null,
-    teamId: teamId || null,
-    order: maxOrder + 1,
-    createdAt: now,
-    updatedAt: now,
-  };
+/**
+ * Writes trash metadata.
+ *
+ * @param {Object<string, Object>} data
+ * @return {void}
+ */
+function writeTrashMeta(data) {
+  writeNamespace('trash-meta', data);
+}
 
-  if (type === 'database') {
-    const dbData = {
-      title: pages[id].title,
-      schema: { properties: [{ id: 'title', name: '제목', type: 'title' }] },
-      rows: [],
+/**
+ * Reads favorite metadata.
+ *
+ * @return {Object<string, string[]>}
+ */
+function readFavorites() {
+  return readNamespace('favorites', {});
+}
+
+/**
+ * Writes favorite metadata.
+ *
+ * @param {Object<string, string[]>} data
+ * @return {void}
+ */
+function writeFavorites(data) {
+  writeNamespace('favorites', data);
+}
+
+/**
+ * Reads comment metadata.
+ *
+ * @return {Object<string, Object[]>}
+ */
+function readComments() {
+  return readNamespace('comments', {});
+}
+
+/**
+ * Writes comment metadata.
+ *
+ * @param {Object<string, Object[]>} data
+ * @return {void}
+ */
+function writeComments(data) {
+  writeNamespace('comments', data);
+}
+
+/**
+ * Creates an empty content payload for a new page.
+ *
+ * @param {Object} page
+ * @param {string} page.type
+ * @param {string} page.title
+ * @return {{ type: string, content: string }}
+ */
+function buildInitialContent(page) {
+  if (page.type === 'database') {
+    return {
+      type: 'database',
+      content: JSON.stringify({
+        title: page.title,
+        schema: { properties: [{ id: 'title', name: '?쒕ぉ', type: 'title' }] },
+        rows: [],
+      }, null, 2),
     };
-    fs.writeFileSync(path.join(DOCS_DIR, `${id}.db.json`), JSON.stringify(dbData, null, 2), 'utf-8');
-  } else {
-    fs.writeFileSync(path.join(DOCS_DIR, `${id}.md`), '', 'utf-8');
   }
 
-  writePages(pages);
-  return pages[id];
+  return { type: 'doc', content: '' };
 }
 
 /**
- * Retrieves a page by ID.
+ * Returns true when user can access a page.
  *
- * @param {string} id - Page ID
- * @returns {Object|null} Page metadata or null if not found
+ * @param {string} userId
+ * @param {Object} page
+ * @return {boolean}
+ */
+function canAccessPage(userId, page) {
+  if (!page) return false;
+  if (page.scope === 'personal') return page.ownerId === userId;
+  if (page.scope === 'team') {
+    const teams = readTeamsFile();
+    const team = teams[page.teamId];
+    return !!team && team.members.includes(userId);
+  }
+  if (!page.scope) return true;
+  return false;
+}
+
+/**
+ * Creates a hierarchical tree from a flat page list.
+ *
+ * @param {Object[]} pageList
+ * @return {Object[]}
+ */
+function buildTree(pageList) {
+  const nodeMap = {};
+  for (const p of pageList) {
+    nodeMap[p.id] = { ...p, children: [] };
+  }
+
+  const roots = [];
+  for (const p of pageList) {
+    if (p.parentId && nodeMap[p.parentId]) {
+      nodeMap[p.parentId].children.push(nodeMap[p.id]);
+    } else {
+      roots.push(nodeMap[p.id]);
+    }
+  }
+
+  const sortNodes = (nodes) => {
+    nodes.sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt));
+    for (const n of nodes) {
+      if (n.children.length > 0) sortNodes(n.children);
+    }
+  };
+
+  sortNodes(roots);
+  return roots;
+}
+
+/**
+ * Gets page metadata by ID.
+ *
+ * @param {string} id
+ * @return {Object|null}
  */
 function getPage(id) {
   const pages = readPages();
@@ -129,13 +201,60 @@ function getPage(id) {
 }
 
 /**
- * Updates page metadata fields.
+ * Creates a page and initial content.
  *
- * Only allows updating: title, icon, cover, parentId.
+ * @param {Object} options
+ * @param {string} [options.title]
+ * @param {string|null} [options.parentId]
+ * @param {'doc'|'database'} [options.type]
+ * @param {'personal'|'team'} [options.scope]
+ * @param {string|null} [options.ownerId]
+ * @param {string|null} [options.teamId]
+ * @return {Object}
+ */
+function createPage({ title, parentId, type, scope, ownerId, teamId } = {}) {
+  const id = nanoid();
+  const pages = readPages();
+  const now = Date.now();
+
+  const safeScope = scope || 'personal';
+  const safeType = type || 'doc';
+
+  const siblings = Object.values(pages).filter(p =>
+    (parentId ? p.parentId === parentId : !p.parentId) &&
+    p.scope === safeScope &&
+    (safeScope === 'team' ? p.teamId === teamId : p.ownerId === ownerId)
+  );
+  const maxOrder = siblings.reduce((max, p) => Math.max(max, p.order ?? 0), -1);
+
+  pages[id] = {
+    id,
+    title: title || '?쒕ぉ ?놁쓬',
+    parentId: parentId || null,
+    type: safeType,
+    icon: '',
+    cover: '',
+    scope: safeScope,
+    ownerId: ownerId || null,
+    teamId: teamId || null,
+    order: maxOrder + 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const initial = buildInitialContent(pages[id]);
+  setStoredPageContent(id, initial.type, initial.content);
+
+  writePages(pages);
+  return pages[id];
+}
+
+/**
+ * Updates page metadata.
  *
- * @param {string} id - Page ID
- * @param {Object} fields - Fields to update
- * @returns {Object|null} Updated page or null if not found
+ * @param {string} id
+ * @param {Object} fields
+ * @return {Object|null}
  */
 function updatePage(id, fields) {
   const pages = readPages();
@@ -147,6 +266,7 @@ function updatePage(id, fields) {
       pages[id][key] = fields[key];
     }
   }
+
   pages[id].updatedAt = Date.now();
   writePages(pages);
   return pages[id];
@@ -155,11 +275,8 @@ function updatePage(id, fields) {
 /**
  * Moves a page to trash.
  *
- * Moves content file to trash directory, saves metadata to trash-meta,
- * and recursively deletes all child pages.
- *
- * @param {string} id - Page ID to delete
- * @returns {Object|null} Trash info with trashId, or null if not found
+ * @param {string} id
+ * @return {{ trashId: string }|null}
  */
 function deletePage(id) {
   const pages = readPages();
@@ -167,12 +284,10 @@ function deletePage(id) {
   if (!page) return null;
 
   const trashId = nanoid();
-  const ext = page.type === 'database' ? '.db.json' : '.md';
-  const srcFile = path.join(DOCS_DIR, `${id}${ext}`);
-  const destFile = path.join(TRASH_DIR, `${trashId}${ext}`);
-
-  if (fs.existsSync(srcFile)) {
-    fs.renameSync(srcFile, destFile);
+  const content = getStoredPageContent(id);
+  if (content) {
+    setStoredTrashContent(trashId, content.type, content.content, Date.now());
+    removeStoredPageContent(id);
   }
 
   const trashMeta = readTrashMeta();
@@ -195,14 +310,12 @@ function deletePage(id) {
 }
 
 /**
- * Reorders a page within the tree structure.
+ * Reorders a page among siblings.
  *
- * Can move to a different parent and/or change position among siblings.
- *
- * @param {string} pageId - Page ID to reorder
- * @param {string|undefined} targetParentId - New parent ID (undefined keeps current)
- * @param {number} targetOrder - Target position among siblings
- * @returns {Object|null} Updated page or null if not found
+ * @param {string} pageId
+ * @param {string|null|undefined} targetParentId
+ * @param {number} targetOrder
+ * @return {Object|null}
  */
 function reorderPage(pageId, targetParentId, targetOrder) {
   const pages = readPages();
@@ -212,7 +325,6 @@ function reorderPage(pageId, targetParentId, targetOrder) {
   const newParentId = targetParentId === undefined ? page.parentId : targetParentId;
   page.parentId = newParentId;
 
-  // Get siblings at target location (excluding the moved page)
   const siblings = Object.values(pages).filter(p =>
     p.id !== pageId &&
     (newParentId ? p.parentId === newParentId : !p.parentId) &&
@@ -221,7 +333,6 @@ function reorderPage(pageId, targetParentId, targetOrder) {
   );
   siblings.sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt));
 
-  // Insert at target position and reassign orders
   const order = Math.max(0, Math.min(targetOrder, siblings.length));
   siblings.splice(order, 0, page);
   for (let i = 0; i < siblings.length; i++) {
@@ -233,78 +344,12 @@ function reorderPage(pageId, targetParentId, targetOrder) {
   return page;
 }
 
-// ── Access Check ──
-
 /**
- * Checks if a user can access a page.
+ * Returns the page tree for one user.
  *
- * Personal pages: only owner can access.
- * Team pages: any team member can access.
- *
- * @param {string} userId - User ID to check
- * @param {Object} page - Page metadata
- * @returns {boolean} True if user can access the page
- */
-function canAccessPage(userId, page) {
-  if (!page) return false;
-  if (page.scope === 'personal') return page.ownerId === userId;
-  if (page.scope === 'team') {
-    const teams = readTeamsFile();
-    const team = teams[page.teamId];
-    return team && team.members.includes(userId);
-  }
-  // Legacy pages without scope (migration pending)
-  if (!page.scope) return true;
-  return false;
-}
-
-function readTeamsFile() {
-  const TEAMS_FILE = path.join(__dirname, '../data/teams.json');
-  try { return JSON.parse(fs.readFileSync(TEAMS_FILE, 'utf-8')); }
-  catch { return {}; }
-}
-
-// ── Tree Building (scoped) ──
-
-/**
- * Builds a hierarchical tree from a flat page list.
- *
- * Creates parent-child relationships and sorts by order/createdAt.
- *
- * @param {Array} pageList - Flat array of page metadata
- * @returns {Array} Tree structure with nested children arrays
- */
-function buildTree(pageList) {
-  const nodeMap = {};
-  for (const p of pageList) {
-    nodeMap[p.id] = { ...p, children: [] };
-  }
-  const roots = [];
-  for (const p of pageList) {
-    if (p.parentId && nodeMap[p.parentId]) {
-      nodeMap[p.parentId].children.push(nodeMap[p.id]);
-    } else {
-      roots.push(nodeMap[p.id]);
-    }
-  }
-  const sortNodes = (nodes) => {
-    nodes.sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt));
-    for (const n of nodes) {
-      if (n.children.length > 0) sortNodes(n.children);
-    }
-  };
-  sortNodes(roots);
-  return roots;
-}
-
-/**
- * Gets the full page tree for a user.
- *
- * Returns separate trees for personal pages and each team.
- *
- * @param {string} userId - User ID
- * @param {Array} teamIds - Array of team IDs user belongs to
- * @returns {Object} Object with personal and teams tree structures
+ * @param {string} userId
+ * @param {string[]} teamIds
+ * @return {{ personal: Object[], teams: Record<string, Object[]> }}
  */
 function getPageTree(userId, teamIds) {
   const pages = readPages();
@@ -318,101 +363,59 @@ function getPageTree(userId, teamIds) {
 
   return {
     personal: buildTree(personal),
-    teams: Object.fromEntries(
-      Object.entries(teams).map(([tid, list]) => [tid, buildTree(list)])
-    ),
+    teams: Object.fromEntries(Object.entries(teams).map(([tid, list]) => [tid, buildTree(list)])),
   };
 }
 
-// ── Content ──
-
 /**
- * Reads page content from storage.
+ * Gets persisted page content.
  *
- * For documents: prefers .json (block format), falls back to .md (legacy).
- * For databases: reads .db.json file.
- *
- * @param {string} id - Page ID
- * @returns {string|null} Content string or null if page not found
+ * @param {string} id
+ * @return {string|null}
  */
 function getPageContent(id) {
   const page = getPage(id);
   if (!page) return null;
 
-  if (page.type === 'database') {
-    const filePath = path.join(DOCS_DIR, `${id}.db.json`);
-    try { return fs.readFileSync(filePath, 'utf-8'); }
-    catch { return ''; }
-  }
-
-  // doc: prefer .json (block format), fallback to .md (legacy markdown)
-  const jsonPath = path.join(DOCS_DIR, `${id}.json`);
-  const mdPath = path.join(DOCS_DIR, `${id}.md`);
-
-  if (fs.existsSync(jsonPath)) {
-    try { return fs.readFileSync(jsonPath, 'utf-8'); }
-    catch { return ''; }
-  }
-  if (fs.existsSync(mdPath)) {
-    // return legacy markdown with a format hint
-    try {
-      const md = fs.readFileSync(mdPath, 'utf-8');
-      return md ? JSON.stringify({ format: 'markdown', content: md }) : '';
-    }
-    catch { return ''; }
-  }
-  return '';
+  const row = getStoredPageContent(id);
+  if (!row) return '';
+  return row.content || '';
 }
 
 /**
- * Saves page content to storage.
+ * Saves page content and creates history snapshot.
  *
- * Creates a history snapshot before saving.
- * Converts legacy .md files to .json format.
- *
- * @param {string} id - Page ID
- * @param {string} content - Content to save
- * @returns {boolean} True if saved successfully
+ * @param {string} id
+ * @param {string} content
+ * @return {boolean}
  */
 function savePageContent(id, content) {
   const page = getPage(id);
   if (!page) return false;
 
-  const jsonPath = path.join(DOCS_DIR, `${id}.json`);
-  const mdPath = path.join(DOCS_DIR, `${id}.md`);
-
-  // save history from old file (either format)
-  if (fs.existsSync(jsonPath)) {
-    const old = fs.readFileSync(jsonPath, 'utf-8');
-    if (old.trim()) saveHistory(id, old);
-  } else if (fs.existsSync(mdPath)) {
-    const old = fs.readFileSync(mdPath, 'utf-8');
-    if (old.trim()) saveHistory(id, old);
+  const prev = getStoredPageContent(id);
+  if (prev && prev.content && prev.content.trim()) {
+    saveHistory(id, prev.content);
   }
 
-  // save as .json, remove legacy .md if exists
-  fs.writeFileSync(jsonPath, content, 'utf-8');
-  if (fs.existsSync(mdPath)) {
-    fs.unlinkSync(mdPath);
-  }
+  const contentType = page.type === 'database' ? 'database' : 'doc';
+  setStoredPageContent(id, contentType, content);
 
   const pages = readPages();
   if (pages[id]) {
     pages[id].updatedAt = Date.now();
     writePages(pages);
   }
+
   return true;
 }
 
-// ── History ──
-
 /**
- * Saves a content snapshot to history.
+ * Saves one history snapshot for a page.
  *
- * Keeps up to 20 versions per page, oldest are deleted.
- *
- * @param {string} pageId - Page ID
- * @param {string} content - Content to save
+ * @param {string} pageId
+ * @param {string} content
+ * @return {void}
  */
 function saveHistory(pageId, content) {
   const histDir = path.join(HISTORY_DIR, pageId);
@@ -427,6 +430,12 @@ function saveHistory(pageId, content) {
   }
 }
 
+/**
+ * Returns history versions for a page.
+ *
+ * @param {string} pageId
+ * @return {Array<{filename: string, date: string}>}
+ */
 function getHistory(pageId) {
   const histDir = path.join(HISTORY_DIR, pageId);
   if (!fs.existsSync(histDir)) return [];
@@ -436,38 +445,38 @@ function getHistory(pageId) {
   }));
 }
 
+/**
+ * Returns one history file content.
+ *
+ * @param {string} pageId
+ * @param {string} filename
+ * @return {string|null}
+ */
 function getHistoryVersion(pageId, filename) {
   const filePath = path.join(HISTORY_DIR, pageId, filename);
-  try { return fs.readFileSync(filePath, 'utf-8'); }
-  catch { return null; }
-}
-
-// ── Trash ──
-
-/** Reads trash metadata from storage. */
-function readTrashMeta() {
-  try { return JSON.parse(fs.readFileSync(TRASH_META, 'utf-8')); }
-  catch { return {}; }
-}
-function writeTrashMeta(data) {
-  fs.writeFileSync(TRASH_META, JSON.stringify(data, null, 2), 'utf-8');
+  try {
+    return fs.readFileSync(filePath, 'utf-8');
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Gets list of trashed pages accessible to user.
+ * Gets trash items visible to a user.
  *
- * @param {string} userId - User ID
- * @param {Array} teamIds - Team IDs user belongs to
- * @returns {Array} List of trashed page info
+ * @param {string} userId
+ * @param {string[]} teamIds
+ * @return {Object[]}
  */
 function getTrashList(userId, teamIds) {
   const meta = readTrashMeta();
+
   return Object.entries(meta)
     .filter(([, info]) => {
       const pm = info.pageMeta;
       if (pm.scope === 'personal') return pm.ownerId === userId;
       if (pm.scope === 'team') return teamIds.includes(pm.teamId);
-      return pm.ownerId === userId || !pm.ownerId; // legacy
+      return pm.ownerId === userId || !pm.ownerId;
     })
     .map(([trashId, info]) => ({
       trashId,
@@ -479,13 +488,10 @@ function getTrashList(userId, teamIds) {
 }
 
 /**
- * Restores a page from trash.
+ * Restores one trash item.
  *
- * Moves content file back to docs directory and recreates page metadata.
- * If original parent no longer exists, restores to root level.
- *
- * @param {string} trashId - Trash item ID
- * @returns {Object|null} Restored page metadata or null if not found
+ * @param {string} trashId
+ * @return {Object|null}
  */
 function restoreFromTrash(trashId) {
   const meta = readTrashMeta();
@@ -494,11 +500,12 @@ function restoreFromTrash(trashId) {
 
   const pageId = item.pageId;
   const pageMeta = item.pageMeta;
-  const ext = pageMeta.type === 'database' ? '.db.json' : '.md';
 
-  const src = path.join(TRASH_DIR, `${trashId}${ext}`);
-  const dest = path.join(DOCS_DIR, `${pageId}${ext}`);
-  if (fs.existsSync(src)) fs.renameSync(src, dest);
+  const trashContent = getStoredTrashContent(trashId);
+  if (trashContent) {
+    setStoredPageContent(pageId, trashContent.type, trashContent.content);
+    removeStoredTrashContent(trashId);
+  }
 
   const pages = readPages();
   const parentExists = pageMeta.parentId && pages[pageMeta.parentId];
@@ -514,145 +521,215 @@ function restoreFromTrash(trashId) {
   return pages[pageId];
 }
 
+/**
+ * Permanently deletes one trash item.
+ *
+ * @param {string} trashId
+ * @return {boolean}
+ */
 function permanentDelete(trashId) {
   const meta = readTrashMeta();
   const item = meta[trashId];
   if (!item) return false;
 
-  const ext = item.pageMeta.type === 'database' ? '.db.json' : '.md';
-  const filePath = path.join(TRASH_DIR, `${trashId}${ext}`);
-  if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-
+  removeStoredTrashContent(trashId);
   delete meta[trashId];
   writeTrashMeta(meta);
   return true;
 }
 
+/**
+ * Empties trash items accessible to a user.
+ *
+ * @param {string} userId
+ * @param {string[]} teamIds
+ * @return {void}
+ */
 function emptyTrash(userId, teamIds) {
   const meta = readTrashMeta();
   for (const [trashId, item] of Object.entries(meta)) {
     const pm = item.pageMeta;
-    const canDelete = (pm.scope === 'personal' && pm.ownerId === userId) ||
+    const canDelete =
+      (pm.scope === 'personal' && pm.ownerId === userId) ||
       (pm.scope === 'team' && teamIds.includes(pm.teamId)) ||
       (!pm.scope && (pm.ownerId === userId || !pm.ownerId));
+
     if (canDelete) {
-      const ext = pm.type === 'database' ? '.db.json' : '.md';
-      const filePath = path.join(TRASH_DIR, `${trashId}${ext}`);
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      removeStoredTrashContent(trashId);
       delete meta[trashId];
     }
   }
   writeTrashMeta(meta);
 }
 
-// ── Favorites (per-user) ──
-
-function readFavorites() {
-  try { return JSON.parse(fs.readFileSync(FAVORITES_FILE, 'utf-8')); }
-  catch { return {}; }
-}
-function writeFavorites(data) {
-  fs.writeFileSync(FAVORITES_FILE, JSON.stringify(data, null, 2), 'utf-8');
-}
-
+/**
+ * Returns user favorite page IDs.
+ *
+ * @param {string} userId
+ * @return {string[]}
+ */
 function getUserFavorites(userId) {
   const favs = readFavorites();
   return favs[userId] || [];
 }
 
+/**
+ * Toggles one favorite page.
+ *
+ * @param {string} userId
+ * @param {string} pageId
+ * @return {string[]}
+ */
 function toggleFavorite(userId, pageId) {
   const favs = readFavorites();
   if (!favs[userId]) favs[userId] = [];
+
   const idx = favs[userId].indexOf(pageId);
-  if (idx === -1) {
-    favs[userId].push(pageId);
-  } else {
-    favs[userId].splice(idx, 1);
-  }
+  if (idx === -1) favs[userId].push(pageId);
+  else favs[userId].splice(idx, 1);
+
   writeFavorites(favs);
   return favs[userId];
 }
 
-// ── Comments ──
-
-function readComments() {
-  try { return JSON.parse(fs.readFileSync(COMMENTS_FILE, 'utf-8')); }
-  catch { return {}; }
-}
-function writeComments(data) {
-  fs.writeFileSync(COMMENTS_FILE, JSON.stringify(data, null, 2), 'utf-8');
-}
-
+/**
+ * Returns comments for a page.
+ *
+ * @param {string} pageId
+ * @return {Object[]}
+ */
 function getComments(pageId) {
   const all = readComments();
   return all[pageId] || [];
 }
 
+/**
+ * Adds one comment.
+ *
+ * @param {string} pageId
+ * @param {string} text
+ * @param {string} authorId
+ * @param {string} authorName
+ * @param {string|null} parentId
+ * @return {Object}
+ */
 function addComment(pageId, text, authorId, authorName, parentId) {
   const all = readComments();
   if (!all[pageId]) all[pageId] = [];
+
   const comment = {
     id: nanoid(8),
     text,
     authorId: authorId || 'anonymous',
-    authorName: authorName || '익명',
+    authorName: authorName || '?듬챸',
     createdAt: Date.now(),
     parentId: parentId || null,
     resolved: false,
     reactions: [],
   };
+
   all[pageId].push(comment);
   writeComments(all);
   return comment;
 }
 
+/**
+ * Toggles comment resolved state.
+ *
+ * @param {string} pageId
+ * @param {string} commentId
+ * @return {Object|null}
+ */
 function resolveComment(pageId, commentId) {
   const all = readComments();
   if (!all[pageId]) return null;
+
   const comment = all[pageId].find(c => c.id === commentId);
   if (!comment) return null;
+
   comment.resolved = !comment.resolved;
   writeComments(all);
   return comment;
 }
 
+/**
+ * Toggles one reaction on a comment.
+ *
+ * @param {string} pageId
+ * @param {string} commentId
+ * @param {string} emoji
+ * @param {string} userId
+ * @param {string} userName
+ * @return {Object|null}
+ */
 function toggleReaction(pageId, commentId, emoji, userId, userName) {
   const all = readComments();
   if (!all[pageId]) return null;
+
   const comment = all[pageId].find(c => c.id === commentId);
   if (!comment) return null;
+
   if (!comment.reactions) comment.reactions = [];
   const idx = comment.reactions.findIndex(r => r.emoji === emoji && r.userId === userId);
-  if (idx >= 0) {
-    comment.reactions.splice(idx, 1);
-  } else {
-    comment.reactions.push({ emoji, userId, userName });
-  }
+  if (idx >= 0) comment.reactions.splice(idx, 1);
+  else comment.reactions.push({ emoji, userId, userName });
+
   writeComments(all);
   return comment;
 }
 
+/**
+ * Deletes a comment and its direct replies.
+ *
+ * @param {string} pageId
+ * @param {string} commentId
+ * @return {boolean}
+ */
 function deleteComment(pageId, commentId) {
   const all = readComments();
   if (!all[pageId]) return false;
-  // 최상위 댓글 삭제 시 하위 답글도 함께 삭제
+
   all[pageId] = all[pageId].filter(c => c.id !== commentId && c.parentId !== commentId);
   writeComments(all);
   return true;
 }
 
-// ── Search (scoped) ──
+/**
+ * Converts raw page content to searchable plain text.
+ *
+ * @param {Object} page
+ * @param {string} raw
+ * @return {string}
+ */
+function toSearchText(page, raw) {
+  if (!raw) return '';
+  if (page.type === 'database') return raw;
+
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (parsed.format === 'markdown' && typeof parsed.content === 'string') {
+        return parsed.content;
+      }
+    }
+  } catch {}
+
+  return raw
+    .replace(/"type":"[^"]*"/g, '')
+    .replace(/"text":"([^"]*)"/g, '$1')
+    .replace(/[{}\[\]",:]/g, ' ');
+}
 
 /**
  * Searches pages by title and content.
  *
- * Only searches pages the user has access to.
- * Returns matching pages with text snippets.
- *
- * @param {string} query - Search query
- * @param {string} userId - User ID for access check
- * @param {Array} teamIds - Team IDs for access check
- * @returns {Array} Matching pages with snippets
+ * @param {string} query
+ * @param {string} userId
+ * @param {string[]} teamIds
+ * @return {Object[]}
  */
 function searchPages(query, userId, teamIds) {
   const pages = readPages();
@@ -660,7 +737,6 @@ function searchPages(query, userId, teamIds) {
   const results = [];
 
   for (const page of Object.values(pages)) {
-    // Access check
     if (page.scope === 'personal' && page.ownerId !== userId) continue;
     if (page.scope === 'team' && !teamIds.includes(page.teamId)) continue;
 
@@ -673,30 +749,17 @@ function searchPages(query, userId, teamIds) {
     }
 
     if (!matched || !snippet) {
-      let searchText = '';
-      if (page.type === 'database') {
-        const filePath = path.join(DOCS_DIR, `${page.id}.db.json`);
-        try { searchText = fs.readFileSync(filePath, 'utf-8'); } catch {}
-      } else {
-        // Try .json (block format) first, then .md (legacy)
-        const jsonPath = path.join(DOCS_DIR, `${page.id}.json`);
-        const mdPath = path.join(DOCS_DIR, `${page.id}.md`);
-        try {
-          if (fs.existsSync(jsonPath)) {
-            const raw = fs.readFileSync(jsonPath, 'utf-8');
-            // Extract text from JSON blocks for search
-            searchText = raw.replace(/"type":"[^"]*"/g, '').replace(/"text":"([^"]*)"/g, '$1').replace(/[{}\[\]",:]/g, ' ');
-          } else if (fs.existsSync(mdPath)) {
-            searchText = fs.readFileSync(mdPath, 'utf-8');
-          }
-        } catch {}
-      }
+      const raw = getStoredPageContent(page.id)?.content || '';
+      const searchText = toSearchText(page, raw);
       const idx = searchText.toLowerCase().indexOf(q);
       if (idx !== -1) {
         matched = true;
         const start = Math.max(0, idx - 30);
         const end = Math.min(searchText.length, idx + query.length + 50);
-        snippet = (start > 0 ? '...' : '') + searchText.slice(start, end) + (end < searchText.length ? '...' : '');
+        snippet =
+          (start > 0 ? '...' : '') +
+          searchText.slice(start, end) +
+          (end < searchText.length ? '...' : '');
       }
     }
 
@@ -708,24 +771,43 @@ function searchPages(query, userId, teamIds) {
   return results;
 }
 
-// ── Database helpers ──
-
+/**
+ * Reads a database page payload.
+ *
+ * @param {string} pageId
+ * @return {Object|null}
+ */
 function readDatabase(pageId) {
-  const filePath = path.join(DOCS_DIR, `${pageId}.db.json`);
-  try { return JSON.parse(fs.readFileSync(filePath, 'utf-8')); }
-  catch { return null; }
+  const row = getStoredPageContent(pageId);
+  if (!row) return null;
+
+  try {
+    return JSON.parse(row.content);
+  } catch {
+    return null;
+  }
 }
 
+/**
+ * Writes a database page payload.
+ *
+ * @param {string} pageId
+ * @param {Object} data
+ * @return {void}
+ */
 function writeDatabase(pageId, data) {
-  const filePath = path.join(DOCS_DIR, `${pageId}.db.json`);
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+  setStoredPageContent(pageId, 'database', JSON.stringify(data, null, 2));
 }
 
-// ── Migration ──
-
+/**
+ * Migrates legacy page metadata fields.
+ *
+ * @return {void}
+ */
 function migratePageScopes() {
   const pages = readPages();
   let changed = false;
+
   for (const page of Object.values(pages)) {
     if (!page.scope) {
       page.scope = 'personal';
@@ -733,40 +815,85 @@ function migratePageScopes() {
       page.teamId = null;
       changed = true;
     }
+
     if ('favorite' in page) {
       delete page.favorite;
       changed = true;
     }
+
     if (page.order === undefined) {
       page.order = page.createdAt;
       changed = true;
     }
   }
+
   if (changed) writePages(pages);
 }
 
+/**
+ * Claims orphan personal pages for first active user.
+ *
+ * @param {string} userId
+ * @return {void}
+ */
 function claimOrphanPages(userId) {
   const pages = readPages();
   let changed = false;
+
   for (const page of Object.values(pages)) {
     if (page.scope === 'personal' && !page.ownerId) {
       page.ownerId = userId;
       changed = true;
     }
   }
+
   if (changed) writePages(pages);
 }
 
+/**
+ * Reads text file content safely.
+ *
+ * @param {string} filePath
+ * @return {string}
+ */
+function safeRead(filePath) {
+  try {
+    return fs.readFileSync(filePath, 'utf-8');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Converts markdown to legacy JSON wrapper string.
+ *
+ * @param {string} markdown
+ * @return {string}
+ */
+function toMarkdownWrapper(markdown) {
+  if (!markdown) return '';
+  return JSON.stringify({ format: 'markdown', content: markdown });
+}
+
+/**
+ * Imports very old filesystem-only data when metadata is empty.
+ *
+ * @return {void}
+ */
 function migrateFromFilesystem() {
   const pages = readPages();
   if (Object.keys(pages).length > 0) return;
   if (!fs.existsSync(DOCS_DIR)) return;
 
-  const META_FILE = path.join(__dirname, '../data/meta.json');
+  const META_FILE = path.join(DATA_DIR, 'meta.json');
   let oldMeta = {};
-  try { oldMeta = JSON.parse(fs.readFileSync(META_FILE, 'utf-8')); } catch {}
+  try {
+    oldMeta = JSON.parse(fs.readFileSync(META_FILE, 'utf-8'));
+  } catch {
+    oldMeta = {};
+  }
 
-  function scanDir(dir, parentId) {
+  const scanDir = (dir, parentId) => {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
@@ -776,70 +903,118 @@ function migrateFromFilesystem() {
         const id = nanoid();
         const now = Date.now();
         const meta = oldMeta[relPath] || {};
+
         pages[id] = {
-          id, title: entry.name, parentId, type: 'doc',
-          icon: meta.icon || '', cover: meta.cover || '',
-          scope: 'personal', ownerId: null, teamId: null,
-          createdAt: now, updatedAt: now,
+          id,
+          title: entry.name,
+          parentId,
+          type: 'doc',
+          icon: meta.icon || '',
+          cover: meta.cover || '',
+          scope: 'personal',
+          ownerId: null,
+          teamId: null,
+          createdAt: now,
+          updatedAt: now,
         };
-        fs.writeFileSync(path.join(DOCS_DIR, `${id}.md`), '', 'utf-8');
+
+        setStoredPageContent(id, 'doc', '');
         scanDir(fullPath, id);
-      } else if (entry.name.endsWith('.db.json')) {
-        const id = nanoid();
-        const now = Date.now();
-        const meta = oldMeta[relPath] || {};
+        continue;
+      }
+
+      const now = Date.now();
+      const id = nanoid();
+      const meta = oldMeta[relPath] || {};
+
+      if (entry.name.endsWith('.db.json')) {
         pages[id] = {
-          id, title: entry.name.replace('.db.json', ''), parentId, type: 'database',
-          icon: meta.icon || '', cover: meta.cover || '',
-          scope: 'personal', ownerId: null, teamId: null,
-          createdAt: now, updatedAt: now,
+          id,
+          title: entry.name.replace('.db.json', ''),
+          parentId,
+          type: 'database',
+          icon: meta.icon || '',
+          cover: meta.cover || '',
+          scope: 'personal',
+          ownerId: null,
+          teamId: null,
+          createdAt: now,
+          updatedAt: now,
         };
-        fs.renameSync(fullPath, path.join(DOCS_DIR, `${id}.db.json`));
+
+        setStoredPageContent(id, 'database', safeRead(fullPath));
+      } else if (entry.name.endsWith('.json')) {
+        pages[id] = {
+          id,
+          title: entry.name.replace('.json', ''),
+          parentId,
+          type: 'doc',
+          icon: meta.icon || '',
+          cover: meta.cover || '',
+          scope: 'personal',
+          ownerId: null,
+          teamId: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        setStoredPageContent(id, 'doc', safeRead(fullPath));
       } else if (entry.name.endsWith('.md')) {
-        const id = nanoid();
-        const now = Date.now();
-        const meta = oldMeta[relPath] || {};
         pages[id] = {
-          id, title: entry.name.replace('.md', ''), parentId, type: 'doc',
-          icon: meta.icon || '', cover: meta.cover || '',
-          scope: 'personal', ownerId: null, teamId: null,
-          createdAt: now, updatedAt: now,
+          id,
+          title: entry.name.replace('.md', ''),
+          parentId,
+          type: 'doc',
+          icon: meta.icon || '',
+          cover: meta.cover || '',
+          scope: 'personal',
+          ownerId: null,
+          teamId: null,
+          createdAt: now,
+          updatedAt: now,
         };
-        fs.renameSync(fullPath, path.join(DOCS_DIR, `${id}.md`));
+
+        setStoredPageContent(id, 'doc', toMarkdownWrapper(safeRead(fullPath)));
       }
     }
-  }
+  };
 
   scanDir(DOCS_DIR, null);
-
-  function removeEmptyDirs(dir) {
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        const full = path.join(dir, entry.name);
-        removeEmptyDirs(full);
-        try { fs.rmdirSync(full); } catch {}
-      }
-    }
-  }
-  removeEmptyDirs(DOCS_DIR);
   writePages(pages);
 }
 
-// Run migrations on load
 migratePageScopes();
 
 module.exports = {
-  readPages, writePages,
-  createPage, getPage, updatePage, deletePage, reorderPage,
+  readPages,
+  writePages,
+  createPage,
+  getPage,
+  updatePage,
+  deletePage,
+  reorderPage,
   canAccessPage,
-  getPageTree, buildTree,
-  getPageContent, savePageContent,
-  saveHistory, getHistory, getHistoryVersion,
-  getTrashList, restoreFromTrash, permanentDelete, emptyTrash,
-  getUserFavorites, toggleFavorite,
-  getComments, addComment, resolveComment, toggleReaction, deleteComment,
+  getPageTree,
+  buildTree,
+  getPageContent,
+  savePageContent,
+  saveHistory,
+  getHistory,
+  getHistoryVersion,
+  getTrashList,
+  restoreFromTrash,
+  permanentDelete,
+  emptyTrash,
+  getUserFavorites,
+  toggleFavorite,
+  getComments,
+  addComment,
+  resolveComment,
+  toggleReaction,
+  deleteComment,
   searchPages,
-  readDatabase, writeDatabase,
-  migrateFromFilesystem, claimOrphanPages,
+  readDatabase,
+  writeDatabase,
+  migrateFromFilesystem,
+  claimOrphanPages,
 };
