@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import * as api from '../lib/api';
+import { useI18n } from '../i18n';
 
 export function LoginPage() {
+  const { t } = useI18n();
   // Login state
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -28,7 +30,7 @@ export function LoginPage() {
         window.location.href = '/';
       }
     } catch (err: any) {
-      setError(err.message || '오류가 발생했습니다.');
+      setError(err.message || t('login.errorGeneric'));
     } finally {
       setLoading(false);
     }
@@ -39,11 +41,11 @@ export function LoginPage() {
     setError('');
 
     if (newPassword.length < 4) {
-      setError('새 비밀번호는 4자 이상이어야 합니다.');
+      setError(t('login.passwordTooShort'));
       return;
     }
     if (newPassword !== confirmPassword) {
-      setError('비밀번호가 일치하지 않습니다.');
+      setError(t('login.passwordMismatch'));
       return;
     }
 
@@ -52,7 +54,7 @@ export function LoginPage() {
       await api.changePassword(loginPassword, newPassword);
       window.location.href = '/';
     } catch (err: any) {
-      setError(err.message || '오류가 발생했습니다.');
+      setError(err.message || t('login.errorGeneric'));
     } finally {
       setLoading(false);
     }
@@ -63,14 +65,14 @@ export function LoginPage() {
       <div className="login-page">
         <div className="login-card">
           <div className="login-logo">Q</div>
-          <h1 className="login-title">비밀번호 변경</h1>
-          <p className="login-desc">초기 비밀번호를 변경해주세요.</p>
+          <h1 className="login-title">{t('login.changeTitle')}</h1>
+          <p className="login-desc">{t('login.changeDesc')}</p>
 
           <form onSubmit={handleChangePassword} className="login-form">
             <input
               type="password"
               className="login-input"
-              placeholder="새 비밀번호"
+              placeholder={t('login.newPassword')}
               value={newPassword}
               onChange={e => setNewPassword(e.target.value)}
               required
@@ -80,7 +82,7 @@ export function LoginPage() {
             <input
               type="password"
               className="login-input"
-              placeholder="새 비밀번호 확인"
+              placeholder={t('login.newPasswordConfirm')}
               value={confirmPassword}
               onChange={e => setConfirmPassword(e.target.value)}
               required
@@ -88,7 +90,7 @@ export function LoginPage() {
             />
             {error && <div className="login-error">{error}</div>}
             <button type="submit" className="login-btn primary" disabled={loading}>
-              {loading ? '처리 중...' : '비밀번호 변경'}
+              {loading ? t('login.processing') : t('login.changePassword')}
             </button>
           </form>
         </div>
@@ -101,13 +103,13 @@ export function LoginPage() {
       <div className="login-card">
         <div className="login-logo">Q</div>
         <h1 className="login-title">Quilt</h1>
-        <p className="login-desc">팀 문서 관리 플랫폼</p>
+        <p className="login-desc">{t('login.platformDesc')}</p>
 
         <form onSubmit={handleLogin} className="login-form">
           <input
             type="text"
             className="login-input"
-            placeholder="아이디"
+            placeholder={t('login.usernamePlaceholder')}
             value={username}
             onChange={e => setUsername(e.target.value)}
             required
@@ -115,7 +117,7 @@ export function LoginPage() {
           <input
             type="password"
             className="login-input"
-            placeholder="비밀번호"
+            placeholder={t('login.passwordPlaceholder')}
             value={password}
             onChange={e => setPassword(e.target.value)}
             required
@@ -123,7 +125,7 @@ export function LoginPage() {
           />
           {error && <div className="login-error">{error}</div>}
           <button type="submit" className="login-btn primary" disabled={loading}>
-            {loading ? '처리 중...' : '로그인'}
+            {loading ? t('login.processing') : t('login.login')}
           </button>
         </form>
       </div>

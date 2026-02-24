@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import type { TreeNode } from '../lib/api';
+import { useI18n } from '../i18n';
 
 interface Props {
   item: TreeNode;
@@ -56,6 +57,7 @@ export function DatabaseIcon() {
 }
 
 export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropItem, onNewSubPage }: Props) {
+  const { t } = useI18n();
   const location = useLocation();
   const indent = 12 + depth * 12;
   const currentPageId = location.pathname.slice(1);
@@ -162,7 +164,7 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
           <span className="nav-page-icon">{renderIcon()}</span>
         </div>
         <span className={`nav-label ${!item.title ? 'untitled' : ''}`}>
-          {item.title || '제목 없음'}
+          {item.title || t('common.untitled')}
         </span>
         </Link>
         {onNewSubPage && (
@@ -181,7 +183,7 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
                 style={{ paddingLeft: 12 + (depth + 1) * 12 }}
                 onClick={() => onNewSubPage(item.id)}
               >
-                + 새 페이지
+                {t('app.newPage')}
               </button>
             </li>
           )}

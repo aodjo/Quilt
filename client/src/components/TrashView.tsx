@@ -1,12 +1,14 @@
 import { useState, useEffect } from 'react';
 import * as api from '../lib/api';
 import type { TrashItem } from '../lib/api';
+import { useI18n } from '../i18n';
 
 interface Props {
   onRestored: () => void;
 }
 
 export function TrashView({ onRestored }: Props) {
+  const { locale, t } = useI18n();
   const [items, setItems] = useState<TrashItem[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -39,19 +41,19 @@ export function TrashView({ onRestored }: Props) {
     setItems([]);
   };
 
-  if (loading) return <div className="page"><div className="loading">로딩 중...</div></div>;
+  if (loading) return <div className="page"><div className="loading">{t('common.loading')}</div></div>;
 
   return (
     <div className="page">
-      <h1 className="page-title">휴지통</h1>
+      <h1 className="page-title">{t('trash.title')}</h1>
       <hr className="page-divider" />
       {items.length > 0 && (
         <div className="trash-toolbar">
-          <button className="trash-empty-btn" onClick={emptyAll}>휴지통 비우기</button>
+          <button className="trash-empty-btn" onClick={emptyAll}>{t('trash.emptyButton')}</button>
         </div>
       )}
       {items.length === 0 ? (
-        <div className="empty">휴지통이 비어있습니다.</div>
+        <div className="empty">{t('trash.empty')}</div>
       ) : (
         <div className="trash-list">
           {items.map(item => (
@@ -61,10 +63,10 @@ export function TrashView({ onRestored }: Props) {
               </span>
               <div className="trash-item-info">
                 <div className="trash-item-path">{item.title}</div>
-                <div className="trash-item-date">{new Date(item.deletedAt).toLocaleString('ko-KR')}</div>
+                <div className="trash-item-date">{new Date(item.deletedAt).toLocaleString(locale === 'ko' ? 'ko-KR' : 'en-US')}</div>
               </div>
-              <button className="trash-item-btn" onClick={() => restore(item.trashId)}>복구</button>
-              <button className="trash-item-btn danger" onClick={() => permanentDelete(item.trashId)}>영구 삭제</button>
+              <button className="trash-item-btn" onClick={() => restore(item.trashId)}>{t('trash.restore')}</button>
+              <button className="trash-item-btn danger" onClick={() => permanentDelete(item.trashId)}>{t('trash.deletePermanent')}</button>
             </div>
           ))}
         </div>

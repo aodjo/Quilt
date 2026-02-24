@@ -10,38 +10,44 @@ const aiTools = require('../lib/ai-tools');
 
 const router = express.Router();
 
+function tr(req, key, params) {
+  const t = req.t || ((k) => k);
+  return t(key, params);
+}
+
 /**
  * Builds a context message from page context and mentioned pages.
  * Separates page data from system instructions for cleaner prompts.
  *
+ * @param {import('express').Request} req - Express request
  * @param {Object} pageContext - Current page context {id, title, content}
  * @param {Array} mentionedPages - Array of mentioned pages
  * @returns {string|null} Formatted context message or null if no context
  */
-function buildContextMessage(pageContext, mentionedPages) {
+function buildContextMessage(req, pageContext, mentionedPages) {
   if (!pageContext && (!mentionedPages || mentionedPages.length === 0)) {
     return null;
   }
 
-  let context = '[시스템 컨텍스트]\n아래는 사용자가 참조하도록 제공한 페이지 정보입니다.\n';
+  let context = tr(req, 'ai.contextHeader');
 
   if (pageContext) {
-    context += `\n## 현재 페이지\n`;
-    context += `- 제목: ${pageContext.title || '(제목 없음)'}\n`;
-    context += `- ID: ${pageContext.id || '(알 수 없음)'}\n`;
-    context += `\n### 내용\n${pageContext.content || '(내용 없음)'}\n`;
+    context += tr(req, 'ai.contextCurrentPageTitle');
+    context += tr(req, 'ai.contextTitleLine', { title: pageContext.title || tr(req, 'ai.untitled') });
+    context += tr(req, 'ai.contextIdLine', { id: pageContext.id || tr(req, 'ai.unknown') });
+    context += tr(req, 'ai.contextContentHeader', { content: pageContext.content || tr(req, 'ai.noContent') });
   }
 
   if (mentionedPages && mentionedPages.length > 0) {
-    context += `\n## 멘션된 페이지들\n`;
+    context += tr(req, 'ai.contextMentionHeader');
     for (const p of mentionedPages) {
-      context += `\n### ${p.title || '(제목 없음)'}\n`;
-      context += `- ID: ${p.id || '(알 수 없음)'}\n`;
-      context += `${p.content || '(내용 없음)'}\n`;
+      context += tr(req, 'ai.contextMentionTitle', { title: p.title || tr(req, 'ai.untitled') });
+      context += tr(req, 'ai.contextIdLine', { id: p.id || tr(req, 'ai.unknown') });
+      context += `${p.content || tr(req, 'ai.noContent')}\n`;
     }
   }
 
-  context += '\n[컨텍스트 끝]';
+  context += tr(req, 'ai.contextEnd');
   return context;
 }
 
@@ -67,22 +73,22 @@ router.post('/chat', async (req, res) => {
   const { provider, model, messages, pageContext, mentionedPages, promptType, thinking } = req.body;
 
   if (!provider || !model || !messages) {
-    return res.status(400).json({ error: 'provider, model, messages 필수' });
+    return res.status(400).json({ error: tr(req, 'ai.requiredFields') });
   }
 
   if (!Array.isArray(messages) || messages.length === 0) {
-    return res.status(400).json({ error: '메시지가 비어있습니다.' });
+    return res.status(400).json({ error: tr(req, 'ai.messagesEmpty') });
   }
 
   const validMessages = messages.filter(m => m.content && (typeof m.content === 'string' ? m.content.trim() : true));
   if (validMessages.length === 0) {
-    return res.status(400).json({ error: '유효한 메시지가 없습니다.' });
+    return res.status(400).json({ error: tr(req, 'ai.noValidMessages') });
   }
 
   // Validate provider has key
   const apiKey = ai.getApiKey(provider);
   if (!apiKey) {
-    return res.status(400).json({ error: `${provider} API 키가 설정되지 않았습니다.` });
+    return res.status(400).json({ error: tr(req, 'ai.apiKeyMissing', { provider }) });
   }
 
   // Load appropriate prompt based on prompt type
@@ -99,7 +105,7 @@ router.post('/chat', async (req, res) => {
   const systemPrompt = basePrompt;
 
   // Build context message separately from system prompt
-  const contextContent = buildContextMessage(pageContext, mentionedPages);
+  const contextContent = buildContextMessage(req, pageContext, mentionedPages);
 
   // Prepare tools in provider-specific formats
   const tools = {

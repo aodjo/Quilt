@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import * as api from '../lib/api';
+import { useI18n } from '../i18n';
 
 interface Props {
   open: boolean;
@@ -16,6 +17,7 @@ interface SearchResult {
 }
 
 export function SearchDialog({ open, onClose }: Props) {
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
   const [selected, setSelected] = useState(0);
@@ -92,7 +94,7 @@ export function SearchDialog({ open, onClose }: Props) {
           <input
             ref={inputRef}
             className="search-input"
-            placeholder="검색..."
+            placeholder={t('search.placeholder')}
             value={query}
             onChange={e => handleChange(e.target.value)}
             onKeyDown={handleKeyDown}
@@ -101,8 +103,8 @@ export function SearchDialog({ open, onClose }: Props) {
         </div>
         {query.trim() && (
           <div className="search-results">
-            {loading && <div className="search-empty">검색 중...</div>}
-            {!loading && results.length === 0 && <div className="search-empty">결과 없음</div>}
+            {loading && <div className="search-empty">{t('search.loading')}</div>}
+            {!loading && results.length === 0 && <div className="search-empty">{t('search.noResults')}</div>}
             {results.map((r, i) => (
               <div
                 key={r.id}

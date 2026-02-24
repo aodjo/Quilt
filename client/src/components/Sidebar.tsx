@@ -8,6 +8,7 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
+import { useI18n } from '../i18n';
 
 interface Props {
   personalTree: TreeNode[];
@@ -34,6 +35,7 @@ type ModalState =
   | null;
 
 export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen, theme, onToggleTheme }: Props) {
+  const { locale, setLocale, t } = useI18n();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [userMenu, setUserMenu] = useState(false);
@@ -174,9 +176,9 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
   const handleInviteTeam = async (username: string, teamId: string) => {
     try {
       await api.inviteToTeam(teamId, username);
-      alert('초대를 보냈습니다.');
+      alert(t('sidebar.inviteSent'));
     } catch (e: any) {
-      alert(e.message || '초대 실패');
+      alert(e.message || t('sidebar.inviteFailed'));
     }
   };
 
@@ -195,12 +197,21 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
               e.stopPropagation();
               setUserMenu(false);
               setShowSettings(true);
-            }}>설정</button>
+            }}>{t('sidebar.settings')}</button>
+            <button
+              className="sidebar-user-menu-item"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLocale(locale === 'ko' ? 'en' : 'ko');
+              }}
+            >
+              {t('sidebar.language')}: {locale === 'ko' ? t('sidebar.languageKo') : t('sidebar.languageEn')}
+            </button>
             <button className="sidebar-user-menu-item" onClick={async (e) => {
               e.stopPropagation();
               await api.logout();
               window.location.href = '/login';
-            }}>로그아웃</button>
+            }}>{t('sidebar.logout')}</button>
           </div>
         )}
       </div>
@@ -212,7 +223,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
             <path d="M11.5 11.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
             <circle cx="7" cy="7" r="5" stroke="currentColor" strokeWidth="1.5"/>
           </svg>
-          검색
+          {t('sidebar.search')}
           <span className="sidebar-action-kbd">Ctrl+K</span>
         </button>
         <Link to="/trash" className="sidebar-action-btn" style={{ textDecoration: 'none' }}>
@@ -222,7 +233,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
             <path d="M4 4.5l.5 8.5a1 1 0 001 1h5a1 1 0 001-1l.5-8.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
             <path d="M6.5 7v4M9.5 7v4" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
           </svg>
-          휴지통
+          {t('sidebar.trash')}
         </Link>
         {onToggleTheme && (
           <button className="sidebar-action-btn" onClick={onToggleTheme}>
@@ -236,7 +247,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
                 <path d="M13.5 9.5a5.5 5.5 0 01-7-7 5.5 5.5 0 107 7z" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
               </svg>
             )}
-            {theme === 'dark' ? '라이트 모드' : '다크 모드'}
+            {theme === 'dark' ? t('sidebar.lightMode') : t('sidebar.darkMode')}
           </button>
         )}
       </div>
@@ -244,13 +255,13 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
       {/* Favorites */}
       {favPages.length > 0 && (
         <div className="sidebar-section">
-          <div className="sidebar-section-title">즐겨찾기</div>
+          <div className="sidebar-section-title">{t('sidebar.favorites')}</div>
           <ul>
             {favPages.map(p => (
               <li key={p.id}>
                 <Link to={`/${p.id}`} className="sidebar-item-link">
                   <span className="sidebar-item-icon">{p.icon || <PageIcon />}</span>
-                  <span className="sidebar-item-label">{p.title || '제목 없음'}</span>
+                  <span className="sidebar-item-label">{p.title || t('common.untitled')}</span>
                 </Link>
               </li>
             ))}
@@ -264,7 +275,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
       <div className="sidebar-section">
         <div className="sidebar-section-title" onClick={() => toggleSection('personal')}>
           <span className="sidebar-section-left">
-            개인 페이지
+            {t('sidebar.personalPages')}
             <svg className={`sidebar-section-chevron-right ${sectionOpen.personal !== false ? 'open' : ''}`} width="10" height="10" viewBox="0 0 10 10" fill="none">
               <path d="M3.5 2L6.5 5L3.5 8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
             </svg>
@@ -280,7 +291,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
             </ul>
           ) : (
             <button className="sidebar-empty-add" onClick={() => handleNewPage(null, 'personal')}>
-              + 새 페이지 만들기
+              {t('sidebar.createNewPage')}
             </button>
           )
         )}
@@ -306,7 +317,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
                 ))}
               </ul>
               <button className="sidebar-team-action" onClick={() => setModal({ type: 'inviteTeam', teamId: team.id })}>
-                멤버 초대
+                {t('sidebar.inviteMember')}
               </button>
             </>
           )}
@@ -327,40 +338,40 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
       )}
 
       <Modal open={modal?.type === 'newItem'} onClose={closeModal}>
-        <div className="modal-title">새로 만들기</div>
+        <div className="modal-title">{t('sidebar.createNew')}</div>
         <div className="new-item-options">
           <button className="new-item-option" onClick={() => { handleNewPage(null, 'personal'); closeModal(); }}>
             <PageIcon />
-            <span>빈 페이지</span>
+            <span>{t('sidebar.emptyPage')}</span>
           </button>
           <button className="new-item-option" onClick={() => { closeModal(); setModal({ type: 'newDatabase' }); }}>
             <DatabaseIcon />
-            <span>빈 데이터베이스</span>
+            <span>{t('sidebar.emptyDatabase')}</span>
           </button>
         </div>
       </Modal>
 
       <InputModal
         open={modal?.type === 'newDatabase'}
-        title="새 데이터베이스"
-        placeholder="데이터베이스 이름"
+        title={t('sidebar.newDatabaseTitle')}
+        placeholder={t('sidebar.databaseNamePlaceholder')}
         onConfirm={(name) => { if (modal?.type === 'newDatabase') handleNewDatabase(name, modal.parentId, modal.scope, modal.teamId); }}
         onClose={closeModal}
       />
       <InputModal
         open={modal?.type === 'rename'}
-        title="이름 변경"
-        placeholder="새 이름"
+        title={t('sidebar.renameTitle')}
+        placeholder={t('sidebar.newNamePlaceholder')}
         defaultValue={modal?.type === 'rename' ? modal.item.title : ''}
         onConfirm={(newName) => { if (modal?.type === 'rename') handleRename(newName, modal.item); }}
         onClose={closeModal}
       />
       <ConfirmModal
         open={modal?.type === 'delete'}
-        title="삭제"
+        title={t('sidebar.deleteTitle')}
         message={
           modal?.type === 'delete'
-            ? `"${modal.item.title}" 페이지를 삭제하시겠습니까?`
+            ? t('sidebar.deleteConfirmMessage', { title: modal.item.title || t('common.untitled') })
             : ''
         }
         danger
@@ -369,8 +380,8 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
       />
       <InputModal
         open={modal?.type === 'inviteTeam'}
-        title="멤버 초대"
-        placeholder="아이디"
+        title={t('sidebar.inviteTitle')}
+        placeholder={t('sidebar.usernamePlaceholder')}
         onConfirm={(username) => { if (modal?.type === 'inviteTeam') handleInviteTeam(username, modal.teamId); }}
         onClose={closeModal}
       />

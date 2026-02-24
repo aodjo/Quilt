@@ -37,9 +37,9 @@ const storage = multer.diskStorage({
 const upload = multer({
   storage,
   limits: { fileSize: 10 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => {
+  fileFilter: (req, file, cb) => {
     if (file.mimetype.startsWith('image/')) cb(null, true);
-    else cb(new Error('이미지 파일만 업로드할 수 있습니다.'));
+    else cb(new Error(tr(req, 'api.imageOnly')));
   },
 });
 
@@ -47,6 +47,11 @@ const router = express.Router();
 
 // Run migration on first load
 pages.migrateFromFilesystem();
+
+function tr(req, key, params) {
+  const t = req.t || ((k) => k);
+  return t(key, params);
+}
 
 // ── Helper Functions ──
 
@@ -72,8 +77,8 @@ function getUserTeamIds(userId) {
  */
 function checkAccess(req, res, pageOrId) {
   const page = typeof pageOrId === 'string' ? pages.getPage(pageOrId) : pageOrId;
-  if (!page) { res.status(404).json({ error: 'Not found' }); return null; }
-  if (!pages.canAccessPage(req.userId, page)) { res.status(403).json({ error: 'Forbidden' }); return null; }
+  if (!page) { res.status(404).json({ error: tr(req, 'errors.notFound') }); return null; }
+  if (!pages.canAccessPage(req.userId, page)) { res.status(403).json({ error: tr(req, 'errors.forbidden') }); return null; }
   return page;
 }
 
@@ -108,7 +113,7 @@ router.post('/pages', (req, res) => {
   if (scope === 'team' && teamId) {
     const team = teams.getTeam(teamId);
     if (!team || !team.members.includes(req.userId)) {
-      return res.status(403).json({ error: 'Not a member of this team' });
+      return res.status(403).json({ error: tr(req, 'api.teamNotMember') });
     }
   }
 
@@ -134,7 +139,7 @@ router.put('/pages/:id/content', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
   const { content } = req.body;
-  if (content === undefined) return res.status(400).json({ error: 'content required' });
+  if (content === undefined) return res.status(400).json({ error: tr(req, 'api.contentRequired') });
   pages.savePageContent(req.params.id, content);
   res.json({ success: true });
 });
@@ -144,7 +149,7 @@ router.post('/pages/:id/content', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
   const { content } = req.body;
-  if (content === undefined) return res.status(400).json({ error: 'content required' });
+  if (content === undefined) return res.status(400).json({ error: tr(req, 'api.contentRequired') });
   pages.savePageContent(req.params.id, content);
   res.json({ success: true });
 });
@@ -154,9 +159,9 @@ router.put('/pages/:id/reorder', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
   const { parentId, order } = req.body;
-  if (order === undefined) return res.status(400).json({ error: 'order required' });
+  if (order === undefined) return res.status(400).json({ error: tr(req, 'api.orderRequired') });
   const updated = pages.reorderPage(req.params.id, parentId, order);
-  if (!updated) return res.status(404).json({ error: 'Not found' });
+  if (!updated) return res.status(404).json({ error: tr(req, 'errors.notFound') });
   res.json({ success: true });
 });
 
@@ -214,7 +219,7 @@ router.get('/database/:id', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
   const data = pages.readDatabase(req.params.id);
-  if (!data) return res.status(404).json({ error: 'Not found' });
+  if (!data) return res.status(404).json({ error: tr(req, 'errors.notFound') });
   res.json(data);
 });
 
@@ -231,7 +236,7 @@ router.post('/database/:id/row', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
   const data = pages.readDatabase(req.params.id);
-  if (!data) return res.status(404).json({ error: 'Not found' });
+  if (!data) return res.status(404).json({ error: tr(req, 'errors.notFound') });
 
   const row = { id: nanoid(8), cells: req.body.cells || {}, createdAt: new Date().toISOString() };
   data.rows.push(row);
@@ -244,10 +249,10 @@ router.put('/database/:id/row/:rowId', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
   const data = pages.readDatabase(req.params.id);
-  if (!data) return res.status(404).json({ error: 'Not found' });
+  if (!data) return res.status(404).json({ error: tr(req, 'errors.notFound') });
 
   const row = data.rows.find(r => r.id === req.params.rowId);
-  if (!row) return res.status(404).json({ error: 'Row not found' });
+  if (!row) return res.status(404).json({ error: tr(req, 'api.rowNotFound') });
   Object.assign(row.cells, req.body.cells || {});
   pages.writeDatabase(req.params.id, data);
   res.json({ success: true, row });
@@ -258,7 +263,7 @@ router.delete('/database/:id/row/:rowId', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
   const data = pages.readDatabase(req.params.id);
-  if (!data) return res.status(404).json({ error: 'Not found' });
+  if (!data) return res.status(404).json({ error: tr(req, 'errors.notFound') });
 
   data.rows = data.rows.filter(r => r.id !== req.params.rowId);
   pages.writeDatabase(req.params.id, data);
@@ -278,7 +283,7 @@ router.get('/trash', (req, res) => {
 /** POST /api/trash/:id/restore - Restore page from trash. */
 router.post('/trash/:id/restore', (req, res) => {
   const page = pages.restoreFromTrash(req.params.id);
-  if (!page) return res.status(404).json({ error: 'Not found' });
+  if (!page) return res.status(404).json({ error: tr(req, 'errors.notFound') });
   res.json({ success: true, page });
 });
 
@@ -309,7 +314,7 @@ router.get('/history/:id/version/:filename', (req, res) => {
   const page = checkAccess(req, res, req.params.id);
   if (!page) return;
   const content = pages.getHistoryVersion(req.params.id, req.params.filename);
-  if (content === null) return res.status(404).json({ error: 'Not found' });
+  if (content === null) return res.status(404).json({ error: tr(req, 'errors.notFound') });
   res.json({ content, filename: req.params.filename });
 });
 
@@ -323,28 +328,28 @@ router.get('/comments/:id', (req, res) => {
 /** POST /api/comments/:id - Add comment to page. */
 router.post('/comments/:id', (req, res) => {
   const { text, parentId } = req.body;
-  if (!text) return res.status(400).json({ error: 'text required' });
+  if (!text) return res.status(400).json({ error: tr(req, 'api.textRequired') });
   const users = readUsers();
   const user = users[req.userId];
-  const comment = pages.addComment(req.params.id, text, req.userId, user?.username || '익명', parentId || null);
+  const comment = pages.addComment(req.params.id, text, req.userId, user?.username || tr(req, 'common.anonymous'), parentId || null);
   res.json({ success: true, comment });
 });
 
 /** PUT /api/comments/:id/:commentId/resolve - Mark comment as resolved. */
 router.put('/comments/:id/:commentId/resolve', (req, res) => {
   const comment = pages.resolveComment(req.params.id, req.params.commentId);
-  if (!comment) return res.status(404).json({ error: 'Not found' });
+  if (!comment) return res.status(404).json({ error: tr(req, 'errors.notFound') });
   res.json({ success: true, comment });
 });
 
 /** PUT /api/comments/:id/:commentId/react - Toggle emoji reaction. */
 router.put('/comments/:id/:commentId/react', (req, res) => {
   const { emoji } = req.body;
-  if (!emoji) return res.status(400).json({ error: 'emoji required' });
+  if (!emoji) return res.status(400).json({ error: tr(req, 'api.emojiRequired') });
   const users = readUsers();
   const user = users[req.userId];
-  const comment = pages.toggleReaction(req.params.id, req.params.commentId, emoji, req.userId, user?.username || '익명');
-  if (!comment) return res.status(404).json({ error: 'Not found' });
+  const comment = pages.toggleReaction(req.params.id, req.params.commentId, emoji, req.userId, user?.username || tr(req, 'common.anonymous'));
+  if (!comment) return res.status(404).json({ error: tr(req, 'errors.notFound') });
   res.json({ success: true, comment });
 });
 
@@ -359,7 +364,7 @@ router.delete('/comments/:id/:commentId', (req, res) => {
 /** POST /api/teams - Create new team. */
 router.post('/teams', (req, res) => {
   const { name } = req.body;
-  if (!name) return res.status(400).json({ error: '팀 이름을 입력하세요.' });
+  if (!name) return res.status(400).json({ error: tr(req, 'api.teamNameRequired') });
   const team = teams.createTeam(name, req.userId);
   res.json(team);
 });
@@ -372,14 +377,14 @@ router.get('/teams', (req, res) => {
 /** GET /api/teams/:teamId - Get team details with member info. */
 router.get('/teams/:teamId', (req, res) => {
   const team = teams.getTeam(req.params.teamId);
-  if (!team) return res.status(404).json({ error: 'Not found' });
-  if (!team.members.includes(req.userId)) return res.status(403).json({ error: 'Forbidden' });
+  if (!team) return res.status(404).json({ error: tr(req, 'errors.notFound') });
+  if (!team.members.includes(req.userId)) return res.status(403).json({ error: tr(req, 'errors.forbidden') });
 
   // Include member info
   const users = readUsers();
   const members = team.members.map(uid => {
     const u = users[uid];
-    return { id: uid, username: u?.username || '(알 수 없음)' };
+    return { id: uid, username: u?.username || tr(req, 'common.unknown') };
   });
   res.json({ ...team, memberDetails: members });
 });
@@ -387,8 +392,8 @@ router.get('/teams/:teamId', (req, res) => {
 /** PUT /api/teams/:teamId - Update team (owner only). */
 router.put('/teams/:teamId', (req, res) => {
   const team = teams.getTeam(req.params.teamId);
-  if (!team) return res.status(404).json({ error: 'Not found' });
-  if (team.ownerId !== req.userId) return res.status(403).json({ error: '팀 소유자만 수정할 수 있습니다.' });
+  if (!team) return res.status(404).json({ error: tr(req, 'errors.notFound') });
+  if (team.ownerId !== req.userId) return res.status(403).json({ error: tr(req, 'api.teamOwnerOnlyUpdate') });
   const updated = teams.updateTeam(req.params.teamId, req.body);
   res.json(updated);
 });
@@ -396,8 +401,8 @@ router.put('/teams/:teamId', (req, res) => {
 /** DELETE /api/teams/:teamId - Delete team (owner only). */
 router.delete('/teams/:teamId', (req, res) => {
   const team = teams.getTeam(req.params.teamId);
-  if (!team) return res.status(404).json({ error: 'Not found' });
-  if (team.ownerId !== req.userId) return res.status(403).json({ error: '팀 소유자만 삭제할 수 있습니다.' });
+  if (!team) return res.status(404).json({ error: tr(req, 'errors.notFound') });
+  if (team.ownerId !== req.userId) return res.status(403).json({ error: tr(req, 'api.teamOwnerOnlyDelete') });
   teams.deleteTeam(req.params.teamId);
   res.json({ success: true });
 });
@@ -405,11 +410,11 @@ router.delete('/teams/:teamId', (req, res) => {
 /** POST /api/teams/:teamId/invite - Invite user to team. */
 router.post('/teams/:teamId/invite', (req, res) => {
   const team = teams.getTeam(req.params.teamId);
-  if (!team) return res.status(404).json({ error: 'Not found' });
-  if (!team.members.includes(req.userId)) return res.status(403).json({ error: 'Forbidden' });
+  if (!team) return res.status(404).json({ error: tr(req, 'errors.notFound') });
+  if (!team.members.includes(req.userId)) return res.status(403).json({ error: tr(req, 'errors.forbidden') });
 
   const { username } = req.body;
-  if (!username) return res.status(400).json({ error: '아이디를 입력하세요.' });
+  if (!username) return res.status(400).json({ error: tr(req, 'api.usernameRequired') });
   const invite = teams.createInvite(req.params.teamId, username, req.userId);
   res.json(invite);
 });
@@ -417,8 +422,8 @@ router.post('/teams/:teamId/invite', (req, res) => {
 /** POST /api/teams/:teamId/leave - Leave team (non-owner only). */
 router.post('/teams/:teamId/leave', (req, res) => {
   const team = teams.getTeam(req.params.teamId);
-  if (!team) return res.status(404).json({ error: 'Not found' });
-  if (team.ownerId === req.userId) return res.status(400).json({ error: '팀 소유자는 탈퇴할 수 없습니다. 팀을 삭제하세요.' });
+  if (!team) return res.status(404).json({ error: tr(req, 'errors.notFound') });
+  if (team.ownerId === req.userId) return res.status(400).json({ error: tr(req, 'api.teamOwnerCannotLeave') });
   teams.removeMember(req.params.teamId, req.userId);
   res.json({ success: true });
 });
@@ -434,14 +439,14 @@ router.get('/invites', (req, res) => {
 /** POST /api/invites/:inviteId/accept - Accept team invitation. */
 router.post('/invites/:inviteId/accept', (req, res) => {
   const team = teams.acceptInvite(req.params.inviteId, req.userId);
-  if (!team) return res.status(404).json({ error: 'Not found' });
+  if (!team) return res.status(404).json({ error: tr(req, 'errors.notFound') });
   res.json({ success: true, team });
 });
 
 /** POST /api/invites/:inviteId/decline - Decline team invitation. */
 router.post('/invites/:inviteId/decline', (req, res) => {
   const ok = teams.declineInvite(req.params.inviteId);
-  if (!ok) return res.status(404).json({ error: 'Not found' });
+  if (!ok) return res.status(404).json({ error: tr(req, 'errors.notFound') });
   res.json({ success: true });
 });
 
@@ -449,7 +454,7 @@ router.post('/invites/:inviteId/decline', (req, res) => {
 
 /** POST /api/upload - Upload image file. */
 router.post('/upload', upload.single('file'), (req, res) => {
-  if (!req.file) return res.status(400).json({ error: '파일이 없습니다.' });
+  if (!req.file) return res.status(400).json({ error: tr(req, 'api.fileRequired') });
   res.json({ url: `/uploads/${req.file.filename}` });
 });
 
@@ -463,7 +468,7 @@ router.post('/upload', upload.single('file'), (req, res) => {
 router.get('/og', async (req, res) => {
   const { url } = req.query;
   if (!url || typeof url !== 'string') {
-    return res.status(400).json({ error: 'url 파라미터 필수' });
+    return res.status(400).json({ error: tr(req, 'api.urlRequired') });
   }
 
   try {
@@ -477,7 +482,7 @@ router.get('/og', async (req, res) => {
     clearTimeout(timeout);
 
     if (!response.ok) {
-      return res.status(502).json({ error: '페이지를 불러올 수 없습니다.' });
+      return res.status(502).json({ error: tr(req, 'api.pageFetchFailed') });
     }
 
     const html = await response.text();
@@ -509,9 +514,9 @@ router.get('/og', async (req, res) => {
     res.json({ title, description, image, siteName, favicon, url });
   } catch (err) {
     if (err.name === 'AbortError') {
-      return res.status(504).json({ error: '타임아웃' });
+      return res.status(504).json({ error: tr(req, 'errors.timeout') });
     }
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: tr(req, 'errors.network') });
   }
 });
 

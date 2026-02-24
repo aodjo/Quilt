@@ -18,7 +18,8 @@
 function requireAuth(req, res, next) {
   if (req.path.startsWith('/auth/')) return next();
   if (!req.session || !req.session.user) {
-    return res.status(401).json({ error: 'Unauthorized' });
+    const t = req.t || ((key) => key);
+    return res.status(401).json({ error: t('errors.unauthorized') });
   }
   req.userId = req.session.user.id;
   next();

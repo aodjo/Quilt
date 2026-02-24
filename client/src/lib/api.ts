@@ -1,7 +1,16 @@
+import { getPreferredLocale } from '../i18n/locale';
+
 const BASE = '/api';
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, { credentials: 'include', ...options });
+  const locale = getPreferredLocale();
+  const headers = new Headers(options?.headers || undefined);
+  headers.set('x-app-locale', locale);
+  if (!headers.has('accept-language')) {
+    headers.set('accept-language', locale);
+  }
+
+  const res = await fetch(url, { credentials: 'include', ...options, headers });
   if (res.status === 401) {
     window.location.href = '/login';
     throw new Error('Unauthorized');

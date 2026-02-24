@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { Modal } from './Modal';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
+import { useI18n } from '../i18n';
 
 interface Props {
   open: boolean;
@@ -9,6 +10,7 @@ interface Props {
 }
 
 export function SettingsModal({ open, onClose }: Props) {
+  const { locale, setLocale, t } = useI18n();
   const { user, refreshUser } = useAppContext();
   const [name, setName] = useState('');
   const [profileImage, setProfileImage] = useState('');
@@ -52,7 +54,7 @@ export function SettingsModal({ open, onClose }: Props) {
       const { url } = await api.uploadFile(file);
       setProfileImage(url);
     } catch (err: any) {
-      showMessage({ type: 'error', text: err.message || '이미지 업로드 실패' });
+      showMessage({ type: 'error', text: err.message || t('settings.imageUploadFailed') });
     }
   };
 
@@ -77,9 +79,9 @@ export function SettingsModal({ open, onClose }: Props) {
     try {
       await api.updateProfile({ name, profileImage });
       refreshUser();
-      showMessage({ type: 'success', text: '프로필이 저장되었습니다.' });
+      showMessage({ type: 'success', text: t('settings.profileSaved') });
     } catch (err: any) {
-      showMessage({ type: 'error', text: err.message || '프로필 저장 실패' });
+      showMessage({ type: 'error', text: err.message || t('settings.profileSaveFailed') });
     } finally {
       setSaving(false);
     }
@@ -87,15 +89,15 @@ export function SettingsModal({ open, onClose }: Props) {
 
   const handleChangePassword = async () => {
     if (!currentPassword || !newPassword) {
-      showMessage({ type: 'error', text: '비밀번호를 입력하세요.' });
+      showMessage({ type: 'error', text: t('settings.passwordRequired') });
       return;
     }
     if (newPassword !== confirmPassword) {
-      showMessage({ type: 'error', text: '새 비밀번호가 일치하지 않습니다.' });
+      showMessage({ type: 'error', text: t('settings.passwordMismatch') });
       return;
     }
     if (newPassword.length < 4) {
-      showMessage({ type: 'error', text: '새 비밀번호는 4자 이상이어야 합니다.' });
+      showMessage({ type: 'error', text: t('settings.passwordTooShort') });
       return;
     }
     setSaving(true);
@@ -105,9 +107,9 @@ export function SettingsModal({ open, onClose }: Props) {
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      showMessage({ type: 'success', text: '비밀번호가 변경되었습니다.' });
+      showMessage({ type: 'success', text: t('settings.passwordChanged') });
     } catch (err: any) {
-      showMessage({ type: 'error', text: err.message || '비밀번호 변경 실패' });
+      showMessage({ type: 'error', text: err.message || t('settings.passwordChangeFailed') });
     } finally {
       setSaving(false);
     }
@@ -122,7 +124,7 @@ export function SettingsModal({ open, onClose }: Props) {
     <Modal open={open} onClose={onClose}>
       <div className="settings-modal">
         <div className="settings-header">
-          <div className="modal-title">설정</div>
+          <div className="modal-title">{t('settings.title')}</div>
           <button className="settings-close" onClick={onClose}>
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
               <path d="M1 1l12 12M13 1L1 13" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
@@ -147,7 +149,7 @@ export function SettingsModal({ open, onClose }: Props) {
                 onDrop={(e) => { dragCounter.current = 0; handleDrop(e); }}
               >
                 {profileImage ? (
-                  <img src={profileImage} alt="프로필" />
+                  <img src={profileImage} alt={t('settings.profileAlt')} />
                 ) : (
                   <div className="settings-avatar-placeholder">
                     {(name || user.username || '?')[0].toUpperCase()}
@@ -162,7 +164,7 @@ export function SettingsModal({ open, onClose }: Props) {
               </div>
               {profileImage && (
                 <button className="settings-avatar-remove" onClick={() => setProfileImage('')}>
-                  이미지 제거
+                  {t('settings.removeImage')}
                 </button>
               )}
             </div>
@@ -175,16 +177,16 @@ export function SettingsModal({ open, onClose }: Props) {
             />
             <div className="settings-profile-fields">
               <div className="settings-field">
-                <label className="settings-label">아이디</label>
+                <label className="settings-label">{t('settings.idLabel')}</label>
                 <input className="settings-input" value={user.username} disabled />
               </div>
               <div className="settings-field">
-                <label className="settings-label">사용자명</label>
+                <label className="settings-label">{t('settings.displayNameLabel')}</label>
                 <input
                   className="settings-input"
                   value={name}
                   onChange={e => setName(e.target.value)}
-                  placeholder="사용자명을 입력하세요"
+                  placeholder={t('settings.displayNamePlaceholder')}
                 />
               </div>
             </div>
@@ -195,44 +197,44 @@ export function SettingsModal({ open, onClose }: Props) {
             onClick={handleSaveProfile}
             disabled={saving || !profileDirty}
           >
-            {saving ? '저장 중...' : '프로필 저장'}
+            {saving ? t('settings.saving') : t('settings.saveProfile')}
           </button>
         </div>
 
         {/* Password section */}
         <div className="settings-section">
-          <div className="settings-section-title">비밀번호 변경</div>
+          <div className="settings-section-title">{t('settings.passwordSection')}</div>
 
           <div className="settings-field">
-            <label className="settings-label">현재 비밀번호</label>
+            <label className="settings-label">{t('settings.currentPasswordLabel')}</label>
             <input
               className="settings-input"
               type="password"
               value={currentPassword}
               onChange={e => setCurrentPassword(e.target.value)}
-              placeholder="현재 비밀번호"
+              placeholder={t('settings.currentPasswordPlaceholder')}
             />
           </div>
 
           <div className="settings-field">
-            <label className="settings-label">새 비밀번호</label>
+            <label className="settings-label">{t('settings.newPasswordLabel')}</label>
             <input
               className="settings-input"
               type="password"
               value={newPassword}
               onChange={e => setNewPassword(e.target.value)}
-              placeholder="새 비밀번호 (4자 이상)"
+              placeholder={t('settings.newPasswordPlaceholder')}
             />
           </div>
 
           <div className="settings-field">
-            <label className="settings-label">새 비밀번호 확인</label>
+            <label className="settings-label">{t('settings.confirmPasswordLabel')}</label>
             <input
               className="settings-input"
               type="password"
               value={confirmPassword}
               onChange={e => setConfirmPassword(e.target.value)}
-              placeholder="새 비밀번호 확인"
+              placeholder={t('settings.confirmPasswordPlaceholder')}
             />
           </div>
 
@@ -241,8 +243,22 @@ export function SettingsModal({ open, onClose }: Props) {
             onClick={handleChangePassword}
             disabled={saving || !passwordDirty}
           >
-            {saving ? '변경 중...' : '비밀번호 변경'}
+            {saving ? t('settings.changing') : t('settings.changePassword')}
           </button>
+        </div>
+
+        <div className="settings-section">
+          <div className="settings-field">
+            <label className="settings-label">{t('settings.languageLabel')}</label>
+            <select
+              className="settings-input"
+              value={locale}
+              onChange={(e) => setLocale(e.target.value as 'ko' | 'en')}
+            >
+              <option value="ko">{t('settings.languageKo')}</option>
+              <option value="en">{t('settings.languageEn')}</option>
+            </select>
+          </div>
         </div>
       </div>
     </Modal>

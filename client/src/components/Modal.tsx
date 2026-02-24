@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useI18n } from '../i18n';
 
 /* ── Overlay ── */
 interface ModalProps {
@@ -39,6 +40,7 @@ interface InputModalProps {
 }
 
 export function InputModal({ open, title, placeholder, defaultValue = '', onConfirm, onClose }: InputModalProps) {
+  const { t } = useI18n();
   const [value, setValue] = useState(defaultValue);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -69,8 +71,8 @@ export function InputModal({ open, title, placeholder, defaultValue = '', onConf
         onKeyDown={e => { if (e.key === 'Enter') submit(); }}
       />
       <div className="modal-actions">
-        <button className="modal-btn" onClick={onClose}>취소</button>
-        <button className="modal-btn primary" onClick={submit}>확인</button>
+        <button className="modal-btn" onClick={onClose}>{t('common.cancel')}</button>
+        <button className="modal-btn primary" onClick={submit}>{t('common.confirm')}</button>
       </div>
     </Modal>
   );
@@ -87,17 +89,19 @@ interface ConfirmModalProps {
 }
 
 export function ConfirmModal({ open, title, message, danger, onConfirm, onClose }: ConfirmModalProps) {
+  const { t } = useI18n();
+
   return (
     <Modal open={open} onClose={onClose}>
       <div className="modal-title">{title}</div>
       <div className="modal-message">{message}</div>
       <div className="modal-actions">
-        <button className="modal-btn" onClick={onClose}>취소</button>
+        <button className="modal-btn" onClick={onClose}>{t('common.cancel')}</button>
         <button
           className={`modal-btn ${danger ? 'danger' : 'primary'}`}
           onClick={() => { onConfirm(); onClose(); }}
         >
-          확인
+          {t('common.confirm')}
         </button>
       </div>
     </Modal>

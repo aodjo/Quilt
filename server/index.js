@@ -21,6 +21,7 @@ const apiRouter = require('./routes/api');
 const aiRouter = require('./routes/ai');
 const { authRouter } = require('./routes/auth');
 const { requireAuth } = require('./middleware/auth');
+const { i18nMiddleware } = require('./lib/i18n');
 const { runCommand } = require('./cli');
 
 const app = express();
@@ -46,6 +47,7 @@ app.use(session({
     sameSite: 'lax',
   },
 }));
+app.use(i18nMiddleware);
 
 // ── Static: uploaded files ──
 const uploadsDir = path.join(__dirname, 'data', 'uploads');
@@ -70,8 +72,9 @@ if (fs.existsSync(clientDist)) {
 // Global error handler
 app.use((err, req, res, _next) => {
   console.error('[ERROR]', err.message || err);
+  const t = req.t || ((key) => key);
   res.status(err.status || 500).json({
-    error: err.message || 'Internal server error',
+    error: err.message || t('errors.internal'),
   });
 });
 

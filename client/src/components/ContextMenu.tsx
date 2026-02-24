@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { TreeNode } from '../lib/api';
+import { useI18n } from '../i18n';
 
 interface Props {
   x: number;
@@ -12,6 +13,7 @@ interface Props {
 }
 
 export function ContextMenu({ x, y, onClose, onNewPage, onRename, onDelete }: Props) {
+  const { t } = useI18n();
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -24,10 +26,10 @@ export function ContextMenu({ x, y, onClose, onNewPage, onRename, onDelete }: Pr
 
   return (
     <div ref={ref} className="context-menu" style={{ top: y, left: x }}>
-      <button onClick={onNewPage}>하위 페이지 추가</button>
+      <button onClick={onNewPage}>{t('context.newSubPage')}</button>
       <div className="context-divider" />
-      <button onClick={onRename}>이름 변경</button>
-      <button className="danger" onClick={onDelete}>삭제</button>
+      <button onClick={onRename}>{t('context.rename')}</button>
+      <button className="danger" onClick={onDelete}>{t('context.delete')}</button>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { useAppContext } from '../App';
+import { useI18n } from '../i18n';
 
 interface Props {
   pageId: string;
@@ -7,9 +8,10 @@ interface Props {
 }
 
 export function PageHeader({ pageId, onRefresh }: Props) {
+  const { t } = useI18n();
   const { pages, updatePage } = useAppContext();
   const page = pages[pageId];
-  const title = page?.title || '제목 없음';
+  const title = page?.title || t('common.untitled');
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(title);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -38,7 +40,7 @@ export function PageHeader({ pageId, onRefresh }: Props) {
   }
 
   return (
-    <h1 className="page-title" onClick={() => setEditing(true)} title="클릭하여 이름 변경">
+    <h1 className="page-title" onClick={() => setEditing(true)} title={t('page.renameTitle')}>
       {title}
     </h1>
   );

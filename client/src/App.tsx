@@ -10,6 +10,7 @@ import { usePages } from './hooks/usePages';
 import { useTheme } from './hooks/useTheme';
 import type { Page, User, Team } from './lib/api';
 import * as api from './lib/api';
+import { useI18n } from './i18n';
 import './App.css';
 
 // Context
@@ -41,6 +42,7 @@ export const useAppContext = () => useContext(AppContext);
 
 function PageContent({ pages, onRefresh }: { pages: Record<string, Page>; onRefresh: () => void }) {
   const { pageId } = useParams<{ pageId: string }>();
+  const { t } = useI18n();
 
   if (!pageId) return null;
 
@@ -48,7 +50,7 @@ function PageContent({ pages, onRefresh }: { pages: Record<string, Page>; onRefr
   if (!page) {
     return (
       <div className="page">
-        <div className="empty">페이지를 찾을 수 없습니다.</div>
+        <div className="empty">{t('app.pageNotFound')}</div>
       </div>
     );
   }
@@ -62,20 +64,21 @@ function PageContent({ pages, onRefresh }: { pages: Record<string, Page>; onRefr
 
 function HomePage() {
   const { user } = useAppContext();
+  const { t } = useI18n();
   const navigate = useNavigate();
 
   return (
     <div className="page">
       <div className="home-welcome">
-        <h1>👋 안녕하세요, {user?.username || ''}님</h1>
-        <p>사이드바에서 페이지를 선택하거나 새로 만들어 보세요.</p>
+        <h1>{t('app.homeGreeting', { username: user?.username || '' })}</h1>
+        <p>{t('app.homeDescription')}</p>
         <div className="home-actions">
           <button className="home-action-btn" onClick={async () => {
             try {
               const page = await api.createPage({ type: 'doc' });
               navigate(`/${page.id}`);
             } catch {}
-          }}>+ 새 페이지</button>
+          }}>{t('app.newPage')}</button>
         </div>
       </div>
     </div>

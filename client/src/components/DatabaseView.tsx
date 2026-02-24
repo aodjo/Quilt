@@ -1,12 +1,14 @@
 import { useState, useEffect, useCallback } from 'react';
 import * as api from '../lib/api';
 import type { DbData, DbProperty } from '../lib/api';
+import { useI18n } from '../i18n';
 
 interface Props {
   pageId: string;
 }
 
 export function DatabaseView({ pageId }: Props) {
+  const { t } = useI18n();
   const [data, setData] = useState<DbData | null>(null);
   const [loading, setLoading] = useState(true);
   const [sortBy, setSortBy] = useState<string | null>(null);
@@ -52,7 +54,7 @@ export function DatabaseView({ pageId }: Props) {
   const addProperty = async () => {
     if (!data) return;
     const id = 'col_' + Date.now().toString(36);
-    const newProp: DbProperty = { id, name: '새 열', type: 'text' };
+    const newProp: DbProperty = { id, name: t('db.newColumn'), type: 'text' };
     const updated = {
       ...data,
       schema: { ...data.schema, properties: [...data.schema.properties, newProp] },
@@ -62,8 +64,8 @@ export function DatabaseView({ pageId }: Props) {
   };
 
 
-  if (loading) return <div className="loading">로딩 중...</div>;
-  if (!data) return <div className="empty">데이터베이스를 불러올 수 없습니다.</div>;
+  if (loading) return <div className="loading">{t('common.loading')}</div>;
+  if (!data) return <div className="empty">{t('db.loadFailed')}</div>;
 
   const { schema, rows } = data;
   const props = schema.properties;
@@ -99,13 +101,13 @@ export function DatabaseView({ pageId }: Props) {
           value={filterCol || ''}
           onChange={e => setFilterCol(e.target.value || null)}
         >
-          <option value="">필터 없음</option>
+          <option value="">{t('db.noFilter')}</option>
           {props.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
         {filterCol && (
           <input
             className="db-filter-input"
-            placeholder="필터 값..."
+            placeholder={t('db.filterPlaceholder')}
             value={filterVal}
             onChange={e => setFilterVal(e.target.value)}
           />
@@ -146,7 +148,7 @@ export function DatabaseView({ pageId }: Props) {
                   </td>
                 ))}
                 <td className="db-cell db-cell-actions">
-                  <button className="db-row-delete" onClick={() => deleteRow(row.id)} title="삭제">&times;</button>
+                  <button className="db-row-delete" onClick={() => deleteRow(row.id)} title={t('db.delete')}>&times;</button>
                 </td>
               </tr>
             ))}
@@ -154,13 +156,15 @@ export function DatabaseView({ pageId }: Props) {
         </table>
       </div>
 
-      <button className="db-add-row" onClick={addRow}>+ 새 행</button>
+      <button className="db-add-row" onClick={addRow}>{t('db.addRow')}</button>
     </div>
   );
 }
 
 /* ── Cell Editor ── */
 function CellEditor({ property, value, onChange }: { property: DbProperty; value: any; onChange: (v: any) => void }) {
+  const { t } = useI18n();
+
   switch (property.type) {
     case 'title':
     case 'text':
@@ -169,7 +173,7 @@ function CellEditor({ property, value, onChange }: { property: DbProperty; value
           className="db-cell-input"
           value={value}
           onChange={e => onChange(e.target.value)}
-          placeholder={property.type === 'title' ? '제목 없음' : ''}
+          placeholder={property.type === 'title' ? t('common.untitled') : ''}
         />
       );
     case 'number':
@@ -188,7 +192,7 @@ function CellEditor({ property, value, onChange }: { property: DbProperty; value
           value={value}
           onChange={e => onChange(e.target.value)}
         >
-          <option value="">선택...</option>
+          <option value="">{t('db.selectPlaceholder')}</option>
           {(property.options || []).map(opt => (
             <option key={opt} value={opt}>{opt}</option>
           ))}
