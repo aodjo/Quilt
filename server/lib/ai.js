@@ -12,7 +12,7 @@ const { readNamespace } = require('./db');
 /** Directory containing system prompt templates. */
 const PROMPTS_DIR = path.join(__dirname, '..', 'prompts');
 
-// ?? Config ??
+// ── Config ──
 
 /** Reads AI configuration from storage. */
 function readConfig() {
@@ -30,7 +30,7 @@ function getApiKey(provider) {
   return config[provider]?.key || null;
 }
 
-// ?? Prompts ??
+// ── Prompts ──
 
 /**
  * Loads a system prompt template by name.
@@ -48,7 +48,7 @@ function getPrompt(name) {
   }
 }
 
-// ?? Model Registry ??
+// ── Model Registry ──
 
 /** JSON schema for toolbar structured output (Gemini). */
 const TOOLBAR_JSON_SCHEMA = {
@@ -140,7 +140,7 @@ function getProviderForModel(modelId) {
   return null;
 }
 
-// ?? Provider Adapters ??
+// ── Provider Adapters ──
 
 /**
  * Streams a chat completion from Anthropic API.
@@ -305,7 +305,7 @@ async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, th
   }
 
   if (contents.length === 0) {
-    throw new Error('硫붿떆吏 ?댁슜??鍮꾩뼱?덉뒿?덈떎.');
+    throw new Error('메시지 내용이 비어있습니다.');
   }
 
   const config = {
@@ -348,7 +348,7 @@ async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, th
   }
 }
 
-// ?? Unified Stream Handler ??
+// ── Unified Stream Handler ──
 
 async function* parseSSE(stream, provider) {
   const decoder = new TextDecoder();
@@ -449,7 +449,7 @@ async function* parseSSE(stream, provider) {
  */
 async function streamChat({ provider, model, messages, systemPrompt, tools, onEvent, executeTool, userId, thinking = false, jsonSchema = null }) {
   const apiKey = getApiKey(provider);
-  if (!apiKey) throw new Error(`${provider} API ?ㅺ? ?ㅼ젙?섏? ?딆븯?듬땲??`);
+  if (!apiKey) throw new Error(`${provider} API 키가 설정되지 않았습니다.`);
 
   let currentMessages = [...messages];
   let iterations = 0;
@@ -479,7 +479,7 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
         eventSource = streamGeminiSDK(apiKey, model, currentMessages, systemPrompt, tools?.gemini, thinking, jsonSchema);
         break;
       default:
-        throw new Error(`吏?먰븯吏 ?딅뒗 ?꾨줈諛붿씠?? ${provider}`);
+        throw new Error(`지원하지 않는 프로바이더: ${provider}`);
     }
 
     let fullText = '';

@@ -128,7 +128,7 @@ function buildInitialContent(page) {
       type: 'database',
       content: JSON.stringify({
         title: page.title,
-        schema: { properties: [{ id: 'title', name: '?쒕ぉ', type: 'title' }] },
+        schema: { properties: [{ id: 'title', name: '제목', type: 'title' }] },
         rows: [],
       }, null, 2),
     };
@@ -228,7 +228,7 @@ function createPage({ title, parentId, type, scope, ownerId, teamId } = {}) {
 
   pages[id] = {
     id,
-    title: title || '?쒕ぉ ?놁쓬',
+    title: title || '제목 없음',
     parentId: parentId || null,
     type: safeType,
     icon: '',
@@ -608,7 +608,7 @@ function addComment(pageId, text, authorId, authorName, parentId) {
     id: nanoid(8),
     text,
     authorId: authorId || 'anonymous',
-    authorName: authorName || '?듬챸',
+    authorName: authorName || '익명',
     createdAt: Date.now(),
     parentId: parentId || null,
     resolved: false,

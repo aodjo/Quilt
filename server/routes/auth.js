@@ -61,17 +61,17 @@ router.post('/login', async (req, res) => {
   try {
     const { username, password } = req.body;
     if (!username || !password) {
-      return res.status(400).json({ error: '?꾩씠?붿? 鍮꾨?踰덊샇瑜??낅젰?섏꽭??' });
+      return res.status(400).json({ error: '아이디와 비밀번호를 입력하세요.' });
     }
 
     const user = findUserByUsername(username);
     if (!user) {
-      return res.status(401).json({ error: '?꾩씠???먮뒗 鍮꾨?踰덊샇媛 ?섎せ?섏뿀?듬땲??' });
+      return res.status(401).json({ error: '아이디 또는 비밀번호가 잘못되었습니다.' });
     }
 
     const match = await bcrypt.compare(password, user.passwordHash);
     if (!match) {
-      return res.status(401).json({ error: '?꾩씠???먮뒗 鍮꾨?踰덊샇媛 ?섎せ?섏뿀?듬땲??' });
+      return res.status(401).json({ error: '아이디 또는 비밀번호가 잘못되었습니다.' });
     }
 
     const safe = sanitizeUser(user);
@@ -79,7 +79,7 @@ router.post('/login', async (req, res) => {
     res.json({ user: safe, mustChangePassword: !!user.mustChangePassword });
   } catch (e) {
     console.error('Login error:', e);
-    res.status(500).json({ error: '濡쒓렇?몄뿉 ?ㅽ뙣?덉뒿?덈떎.' });
+    res.status(500).json({ error: '로그인에 실패했습니다.' });
   }
 });
 
@@ -96,26 +96,26 @@ router.get('/me', (req, res) => {
 router.post('/change-password', async (req, res) => {
   try {
     if (!req.session?.user) {
-      return res.status(401).json({ error: '濡쒓렇?몄씠 ?꾩슂?⑸땲??' });
+      return res.status(401).json({ error: '로그인이 필요합니다.' });
     }
 
     const { currentPassword, newPassword } = req.body;
     if (!currentPassword || !newPassword) {
-      return res.status(400).json({ error: '?꾩옱 鍮꾨?踰덊샇? ??鍮꾨?踰덊샇瑜??낅젰?섏꽭??' });
+      return res.status(400).json({ error: '현재 비밀번호와 새 비밀번호를 입력하세요.' });
     }
     if (newPassword.length < 4) {
-      return res.status(400).json({ error: '??鍮꾨?踰덊샇??4???댁긽?댁뼱???⑸땲??' });
+      return res.status(400).json({ error: '새 비밀번호는 4자 이상이어야 합니다.' });
     }
 
     const users = readUsers();
     const user = users[req.session.user.id];
     if (!user) {
-      return res.status(404).json({ error: '?ъ슜?먮? 李얠쓣 ???놁뒿?덈떎.' });
+      return res.status(404).json({ error: '사용자를 찾을 수 없습니다.' });
     }
 
     const match = await bcrypt.compare(currentPassword, user.passwordHash);
     if (!match) {
-      return res.status(401).json({ error: '?꾩옱 鍮꾨?踰덊샇媛 ?섎せ?섏뿀?듬땲??' });
+      return res.status(401).json({ error: '현재 비밀번호가 잘못되었습니다.' });
     }
 
     user.passwordHash = await bcrypt.hash(newPassword, 10);
@@ -127,7 +127,7 @@ router.post('/change-password', async (req, res) => {
     res.json({ success: true });
   } catch (e) {
     console.error('Change password error:', e);
-    res.status(500).json({ error: '鍮꾨?踰덊샇 蹂寃쎌뿉 ?ㅽ뙣?덉뒿?덈떎.' });
+    res.status(500).json({ error: '비밀번호 변경에 실패했습니다.' });
   }
 });
 
@@ -135,14 +135,14 @@ router.post('/change-password', async (req, res) => {
 router.put('/profile', (req, res) => {
   try {
     if (!req.session?.user) {
-      return res.status(401).json({ error: '濡쒓렇?몄씠 ?꾩슂?⑸땲??' });
+      return res.status(401).json({ error: '로그인이 필요합니다.' });
     }
 
     const { name, profileImage } = req.body;
     const users = readUsers();
     const user = users[req.session.user.id];
     if (!user) {
-      return res.status(404).json({ error: '?ъ슜?먮? 李얠쓣 ???놁뒿?덈떎.' });
+      return res.status(404).json({ error: '사용자를 찾을 수 없습니다.' });
     }
 
     if (typeof name === 'string') user.name = name.trim();
@@ -155,7 +155,7 @@ router.put('/profile', (req, res) => {
     res.json({ user: safe });
   } catch (e) {
     console.error('Update profile error:', e);
-    res.status(500).json({ error: '?꾨줈??蹂寃쎌뿉 ?ㅽ뙣?덉뒿?덈떎.' });
+    res.status(500).json({ error: '프로필 변경에 실패했습니다.' });
   }
 });
 

@@ -109,7 +109,7 @@ function removeMember(teamId, userId) {
   return team;
 }
 
-// ?? Invites ??
+// ── Invites ──
 
 /**
  * Creates an invitation to join a team.
@@ -148,7 +148,7 @@ function getUserInvites(username) {
     .filter(inv => inv.username.toLowerCase() === username.toLowerCase() && inv.status === 'pending')
     .map(inv => ({
       ...inv,
-      teamName: teams[inv.teamId]?.name || '(??젣???)',
+      teamName: teams[inv.teamId]?.name || '(삭제된 팀)',
     }));
 }
 

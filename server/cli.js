@@ -28,6 +28,7 @@ function readStore(namespace) {
  *
  * @param {string} namespace - Namespace name
  * @param {Object} data - Data to write
+ * @return {void}
  */
 function writeStore(namespace, data) {
   writeNamespace(namespace, data);
@@ -45,7 +46,7 @@ function findUserByUsername(users, username) {
   return Object.values(users).find(u => u.username.toLowerCase() === lower) || null;
 }
 
-// ?? User Commands ??
+// ── User Commands ──
 
 /**
  * Creates a new user account.
@@ -57,17 +58,17 @@ function findUserByUsername(users, username) {
  */
 async function createUser(username, password) {
   if (!username || !password) {
-    console.error('?ъ슜踰? create-user <?꾩씠?? <鍮꾨?踰덊샇>');
+    console.error('사용법: create-user <아이디> <비밀번호>');
     return;
   }
   if (password.length < 4) {
-    console.error('?ㅻ쪟: 鍮꾨?踰덊샇??4???댁긽?댁뼱???⑸땲??');
+    console.error('오류: 비밀번호는 4자 이상이어야 합니다.');
     return;
   }
 
   const users = readStore('users');
   if (findUserByUsername(users, username)) {
-    console.error(`?ㅻ쪟: ?대? 議댁옱?섎뒗 ?꾩씠?붿엯?덈떎 (${username})`);
+    console.error(`오류: 이미 존재하는 아이디입니다 (${username})`);
     return;
   }
 
@@ -102,13 +103,13 @@ async function createUser(username, password) {
     if (changed) {
       writeStore('invites', invites);
       writeStore('teams', teams);
-      console.log('  ???湲?以묒씤 珥덈?瑜??먮룞 ?섎씫?덉뒿?덈떎.');
+      console.log('  → 대기 중인 초대를 자동 수락했습니다.');
     }
   } catch (e) {
     // ignore
   }
 
-  console.log(`???ъ슜???앹꽦 ?꾨즺 (${username.toLowerCase()})`);
+  console.log(`✓ 사용자 생성 완료 (${username.toLowerCase()})`);
 }
 
 /** Lists all registered users. */
@@ -116,13 +117,13 @@ function listUsers() {
   const users = readStore('users');
   const list = Object.values(users);
   if (list.length === 0) {
-    console.log('?깅줉???ъ슜?먭? ?놁뒿?덈떎.');
+    console.log('등록된 사용자가 없습니다.');
     return;
   }
-  console.log(`?꾩껜 ${list.length}紐?\n`);
+  console.log(`전체 ${list.length}명:\n`);
   for (const u of list) {
     const date = new Date(u.createdAt).toLocaleDateString('ko-KR');
-    const flag = u.mustChangePassword ? ' [鍮꾨?踰덊샇 蹂寃??꾩슂]' : '';
+    const flag = u.mustChangePassword ? ' [비밀번호 변경 필요]' : '';
     console.log(`  ${u.id}  ${u.username}  (${date})${flag}`);
   }
 }
@@ -137,18 +138,18 @@ function listUsers() {
  */
 async function resetPassword(username, password) {
   if (!username || !password) {
-    console.error('?ъ슜踰? reset-password <?꾩씠?? <?덈퉬諛踰덊샇>');
+    console.error('사용법: reset-password <아이디> <새비밀번호>');
     return;
   }
   if (password.length < 4) {
-    console.error('?ㅻ쪟: 鍮꾨?踰덊샇??4???댁긽?댁뼱???⑸땲??');
+    console.error('오류: 비밀번호는 4자 이상이어야 합니다.');
     return;
   }
 
   const users = readStore('users');
   const user = findUserByUsername(users, username);
   if (!user) {
-    console.error(`?ㅻ쪟: ?ъ슜?먮? 李얠쓣 ???놁뒿?덈떎 (${username})`);
+    console.error(`오류: 사용자를 찾을 수 없습니다 (${username})`);
     return;
   }
 
@@ -157,8 +158,8 @@ async function resetPassword(username, password) {
   user.updatedAt = Date.now();
   writeStore('users', users);
 
-  console.log(`??鍮꾨?踰덊샇 ?ъ꽕???꾨즺 (${user.username})`);
-  console.log(`  ?ㅼ쓬 濡쒓렇????鍮꾨?踰덊샇瑜?蹂寃쏀빐???⑸땲??`);
+  console.log(`✓ 비밀번호 재설정 완료 (${user.username})`);
+  console.log(`  다음 로그인 시 비밀번호를 변경해야 합니다.`);
 }
 
 /**
@@ -168,24 +169,24 @@ async function resetPassword(username, password) {
  */
 function deleteUser(username) {
   if (!username) {
-    console.error('?ъ슜踰? delete-user <?꾩씠??');
+    console.error('사용법: delete-user <아이디>');
     return;
   }
 
   const users = readStore('users');
   const user = findUserByUsername(users, username);
   if (!user) {
-    console.error(`?ㅻ쪟: ?ъ슜?먮? 李얠쓣 ???놁뒿?덈떎 (${username})`);
+    console.error(`오류: 사용자를 찾을 수 없습니다 (${username})`);
     return;
   }
 
   delete users[user.id];
   writeStore('users', users);
 
-  console.log(`???ъ슜????젣 ?꾨즺 (${user.username})`);
+  console.log(`✓ 사용자 삭제 완료 (${user.username})`);
 }
 
-// ?? Team Commands ??
+// ── Team Commands ──
 
 /**
  * Creates a new team.
@@ -195,13 +196,13 @@ function deleteUser(username) {
  */
 function createTeam(teamName, ownerUsername) {
   if (!teamName || !ownerUsername) {
-    console.error('?ъ슜踰? create-team <??대쫫> <?뚯쑀?먯븘?대뵒>');
+    console.error('사용법: create-team <팀이름> <소유자아이디>');
     return;
   }
   const users = readStore('users');
   const owner = findUserByUsername(users, ownerUsername);
   if (!owner) {
-    console.error(`?ㅻ쪟: ?ъ슜?먮? 李얠쓣 ???놁뒿?덈떎 (${ownerUsername})`);
+    console.error(`오류: 사용자를 찾을 수 없습니다 (${ownerUsername})`);
     return;
   }
   const teams = readStore('teams');
@@ -209,7 +210,7 @@ function createTeam(teamName, ownerUsername) {
   const now = Date.now();
   teams[id] = { id, name: teamName, ownerId: owner.id, members: [owner.id], createdAt: now, updatedAt: now };
   writeStore('teams', teams);
-  console.log(`??? ?앹꽦 ?꾨즺 (${teamName}, ?뚯쑀?? ${owner.username})`);
+  console.log(`✓ 팀 생성 완료 (${teamName}, 소유자: ${owner.username})`);
 }
 
 /** Lists all teams with members. */
@@ -218,14 +219,14 @@ function listTeams() {
   const users = readStore('users');
   const list = Object.values(teams);
   if (list.length === 0) {
-    console.log('?깅줉??????놁뒿?덈떎.');
+    console.log('등록된 팀이 없습니다.');
     return;
   }
-  console.log(`?꾩껜 ${list.length}媛??:\n`);
+  console.log(`전체 ${list.length}개 팀:\n`);
   for (const t of list) {
     const owner = users[t.ownerId];
     const members = t.members.map(uid => users[uid]?.username || uid).join(', ');
-    console.log(`  ${t.id}  ${t.name}  (?뚯쑀?? ${owner?.username || t.ownerId})  [${members}]`);
+    console.log(`  ${t.id}  ${t.name}  (소유자: ${owner?.username || t.ownerId})  [${members}]`);
   }
 }
 
@@ -236,13 +237,13 @@ function listTeams() {
  */
 function deleteTeam(teamName) {
   if (!teamName) {
-    console.error('?ъ슜踰? delete-team <??대쫫>');
+    console.error('사용법: delete-team <팀이름>');
     return;
   }
   const teams = readStore('teams');
   const team = Object.values(teams).find(t => t.name === teamName);
   if (!team) {
-    console.error(`?ㅻ쪟: ???李얠쓣 ???놁뒿?덈떎 (${teamName})`);
+    console.error(`오류: 팀을 찾을 수 없습니다 (${teamName})`);
     return;
   }
   delete teams[team.id];
@@ -254,7 +255,7 @@ function deleteTeam(teamName) {
     if (inv.teamId === team.id) { delete invites[id]; changed = true; }
   }
   if (changed) writeStore('invites', invites);
-  console.log(`??? ??젣 ?꾨즺 (${teamName})`);
+  console.log(`✓ 팀 삭제 완료 (${teamName})`);
 }
 
 /**
@@ -265,32 +266,32 @@ function deleteTeam(teamName) {
  */
 function addMember(teamName, username) {
   if (!teamName || !username) {
-    console.error('?ъ슜踰? add-member <??대쫫> <?꾩씠??');
+    console.error('사용법: add-member <팀이름> <아이디>');
     return;
   }
   const users = readStore('users');
   const user = findUserByUsername(users, username);
   if (!user) {
-    console.error(`?ㅻ쪟: ?ъ슜?먮? 李얠쓣 ???놁뒿?덈떎 (${username})`);
+    console.error(`오류: 사용자를 찾을 수 없습니다 (${username})`);
     return;
   }
   const teams = readStore('teams');
   const team = Object.values(teams).find(t => t.name === teamName);
   if (!team) {
-    console.error(`?ㅻ쪟: ???李얠쓣 ???놁뒿?덈떎 (${teamName})`);
+    console.error(`오류: 팀을 찾을 수 없습니다 (${teamName})`);
     return;
   }
   if (team.members.includes(user.id)) {
-    console.log(`?대? 硫ㅻ쾭?낅땲??(${username} ??${teamName})`);
+    console.log(`이미 멤버입니다 (${username} → ${teamName})`);
     return;
   }
   team.members.push(user.id);
   team.updatedAt = Date.now();
   writeStore('teams', teams);
-  console.log(`??硫ㅻ쾭 異붽? ?꾨즺 (${username} ??${teamName})`);
+  console.log(`✓ 멤버 추가 완료 (${username} → ${teamName})`);
 }
 
-// ?? AI Key Commands ??
+// ── AI Key Commands ──
 
 /** Supported AI provider names. */
 const VALID_PROVIDERS = ['anthropic', 'openai', 'xai', 'gemini'];
@@ -303,20 +304,20 @@ const VALID_PROVIDERS = ['anthropic', 'openai', 'xai', 'gemini'];
  */
 function setKey(provider, key) {
   if (!provider || !key) {
-    console.error('?ъ슜踰? set-key <provider> <key>');
-    console.error('  吏???꾨줈諛붿씠?? ' + VALID_PROVIDERS.join(', '));
+    console.error('사용법: set-key <provider> <key>');
+    console.error('  지원 프로바이더: ' + VALID_PROVIDERS.join(', '));
     return;
   }
   const p = provider.toLowerCase();
   if (!VALID_PROVIDERS.includes(p)) {
-    console.error(`?ㅻ쪟: 吏?먰븯吏 ?딅뒗 ?꾨줈諛붿씠?붿엯?덈떎 (${provider})`);
-    console.error('  吏???꾨줈諛붿씠?? ' + VALID_PROVIDERS.join(', '));
+    console.error(`오류: 지원하지 않는 프로바이더입니다 (${provider})`);
+    console.error('  지원 프로바이더: ' + VALID_PROVIDERS.join(', '));
     return;
   }
   const config = readStore('ai-config');
   config[p] = { key };
   writeStore('ai-config', config);
-  console.log(`??${p} API ?ㅺ? ?ㅼ젙?섏뿀?듬땲??`);
+  console.log(`✓ ${p} API 키가 설정되었습니다.`);
 }
 
 /** Lists configured AI API keys (masked). */
@@ -324,11 +325,11 @@ function listKeys() {
   const config = readStore('ai-config');
   const entries = Object.entries(config);
   if (entries.length === 0) {
-    console.log('?ㅼ젙??API ?ㅺ? ?놁뒿?덈떎.');
-    console.log('  set-key <provider> <key> 紐낅졊?쇰줈 ?ㅻ? 異붽??섏꽭??');
+    console.log('설정된 API 키가 없습니다.');
+    console.log('  set-key <provider> <key> 명령으로 키를 추가하세요.');
     return;
   }
-  console.log('AI API ??紐⑸줉:\n');
+  console.log('AI API 키 목록:\n');
   for (const [provider, data] of entries) {
     const masked = data.key.substring(0, 8) + '...' + data.key.slice(-4);
     console.log(`  ${provider.padEnd(12)} ${masked}`);
@@ -342,44 +343,44 @@ function listKeys() {
  */
 function removeKey(provider) {
   if (!provider) {
-    console.error('?ъ슜踰? remove-key <provider>');
+    console.error('사용법: remove-key <provider>');
     return;
   }
   const p = provider.toLowerCase();
   const config = readStore('ai-config');
   if (!config[p]) {
-    console.error(`?ㅻ쪟: ${p} ?ㅺ? ?ㅼ젙?섏뼱 ?덉? ?딆뒿?덈떎.`);
+    console.error(`오류: ${p} 키가 설정되어 있지 않습니다.`);
     return;
   }
   delete config[p];
   writeStore('ai-config', config);
-  console.log(`??${p} API ?ㅺ? ??젣?섏뿀?듬땲??`);
+  console.log(`✓ ${p} API 키가 삭제되었습니다.`);
 }
 
 /** Displays help message with all available commands. */
 function showHelp() {
   console.log('');
-  console.log('Available commands:');
+  console.log('사용 가능한 명령어:');
   console.log('');
-  console.log('  [Users]');
-  console.log('  create-user <username> <password>       Create account');
-  console.log('  list-users                              List users');
-  console.log('  reset-password <username> <newPassword> Reset password');
-  console.log('  delete-user <username>                  Delete user');
+  console.log('  [사용자]');
+  console.log('  create-user <아이디> <비밀번호>          계정 생성');
+  console.log('  list-users                              사용자 목록');
+  console.log('  reset-password <아이디> <새비밀번호>    비밀번호 재설정');
+  console.log('  delete-user <아이디>                    사용자 삭제');
   console.log('');
-  console.log('  [Teams]');
-  console.log('  create-team <teamName> <ownerUsername>  Create team');
-  console.log('  list-teams                              List teams');
-  console.log('  add-member <teamName> <username>        Add member');
-  console.log('  delete-team <teamName>                  Delete team');
+  console.log('  [팀]');
+  console.log('  create-team <팀이름> <소유자아이디>     팀 생성');
+  console.log('  list-teams                              팀 목록');
+  console.log('  add-member <팀이름> <아이디>            멤버 추가');
+  console.log('  delete-team <팀이름>                    팀 삭제');
   console.log('');
   console.log('  [AI]');
-  console.log('  set-key <provider> <key>                Set API key');
-  console.log('  list-keys                               List API keys');
-  console.log('  remove-key <provider>                   Remove API key');
-  console.log('    providers: anthropic, openai, xai, gemini');
+  console.log('  set-key <provider> <key>                API 키 설정');
+  console.log('  list-keys                               API 키 목록');
+  console.log('  remove-key <provider>                   API 키 삭제');
+  console.log('    지원: anthropic, openai, xai, gemini');
   console.log('');
-  console.log('  help                                    Show this help');
+  console.log('  help                                    도움말');
   console.log('');
 }
 
@@ -405,11 +406,11 @@ async function runCommand(line) {
     case 'remove-key': removeKey(args[1]); break;
     case 'help': showHelp(); break;
     case '': case undefined: break;
-    default: console.log(`?????녿뒗 紐낅졊?? ${cmd} (help濡??꾩?留??뺤씤)`);
+    default: console.log(`알 수 없는 명령어: ${cmd} (help로 도움말 확인)`);
   }
 }
 
-// ?? Standalone CLI ??
+// ── Standalone CLI ──
 if (require.main === module) {
   const [,, command, ...args] = process.argv;
   if (!command) {
