@@ -13,6 +13,10 @@ const {
   getTrashContent: getStoredTrashContent,
   setTrashContent: setStoredTrashContent,
   removeTrashContent: removeStoredTrashContent,
+  addHistoryVersion,
+  listHistoryVersions,
+  getHistoryVersion: getStoredHistoryVersion,
+  pruneHistoryVersions,
 } = require('./db');
 
 /**
@@ -24,11 +28,6 @@ const nanoid = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 22);
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const DOCS_DIR = path.join(DATA_DIR, 'docs');
-const HISTORY_DIR = path.join(DATA_DIR, 'history');
-
-if (!fs.existsSync(HISTORY_DIR)) {
-  fs.mkdirSync(HISTORY_DIR, { recursive: true });
-}
 
 /**
  * Reads all pages metadata.
@@ -418,16 +417,9 @@ function savePageContent(id, content) {
  * @return {void}
  */
 function saveHistory(pageId, content) {
-  const histDir = path.join(HISTORY_DIR, pageId);
-  if (!fs.existsSync(histDir)) fs.mkdirSync(histDir, { recursive: true });
-
-  const ts = new Date().toISOString().replace(/[:.]/g, '-');
-  fs.writeFileSync(path.join(histDir, `${ts}.md`), content, 'utf-8');
-
-  const files = fs.readdirSync(histDir).sort().reverse();
-  for (const f of files.slice(20)) {
-    fs.unlinkSync(path.join(histDir, f));
-  }
+  const filename = `${new Date().toISOString().replace(/[:.]/g, '-')}.md`;
+  addHistoryVersion(pageId, filename, content, Date.now());
+  pruneHistoryVersions(pageId, 20);
 }
 
 /**
@@ -437,11 +429,10 @@ function saveHistory(pageId, content) {
  * @return {Array<{filename: string, date: string}>}
  */
 function getHistory(pageId) {
-  const histDir = path.join(HISTORY_DIR, pageId);
-  if (!fs.existsSync(histDir)) return [];
-  return fs.readdirSync(histDir).sort().reverse().map(f => ({
-    filename: f,
-    date: f.replace('.md', '').replace(/-/g, (m, i) => i > 18 ? '.' : i === 10 ? 'T' : i > 12 ? ':' : '-'),
+  const rows = listHistoryVersions(pageId);
+  return rows.map(row => ({
+    filename: row.filename,
+    date: row.filename.replace('.md', '').replace(/-/g, (m, i) => i > 18 ? '.' : i === 10 ? 'T' : i > 12 ? ':' : '-'),
   }));
 }
 
@@ -453,12 +444,8 @@ function getHistory(pageId) {
  * @return {string|null}
  */
 function getHistoryVersion(pageId, filename) {
-  const filePath = path.join(HISTORY_DIR, pageId, filename);
-  try {
-    return fs.readFileSync(filePath, 'utf-8');
-  } catch {
-    return null;
-  }
+  const row = getStoredHistoryVersion(pageId, filename);
+  return row ? row.content : null;
 }
 
 /**

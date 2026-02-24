@@ -11,6 +11,7 @@ const Database = require('better-sqlite3');
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const DOCS_DIR = path.join(DATA_DIR, 'docs');
 const TRASH_DIR = path.join(DATA_DIR, 'trash');
+const HISTORY_DIR = path.join(DATA_DIR, 'history');
 const DB_FILE = path.join(DATA_DIR, 'quilt.db');
 
 if (!fs.existsSync(DATA_DIR)) {
@@ -42,6 +43,14 @@ CREATE TABLE IF NOT EXISTS trash_content (
   deleted_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS page_history (
+  page_id TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(page_id, filename)
+);
+
 CREATE TABLE IF NOT EXISTS migrations (
   name TEXT PRIMARY KEY,
   applied_at INTEGER NOT NULL
@@ -49,6 +58,7 @@ CREATE TABLE IF NOT EXISTS migrations (
 `);
 
 const MIGRATION_NAME = 'json_files_to_sqlite_v1';
+const HISTORY_MIGRATION_NAME = 'history_files_to_sqlite_v1';
 
 /**
  * Reads JSON from a file with fallback.
@@ -186,6 +196,77 @@ function getTrashContent(trashId) {
  */
 function removeTrashContent(trashId) {
   db.prepare('DELETE FROM trash_content WHERE trash_id = ?').run(trashId);
+}
+
+/**
+ * Inserts one history version row.
+ *
+ * @param {string} pageId
+ * @param {string} filename
+ * @param {string} content
+ * @param {number} [createdAt=Date.now()]
+ * @return {void}
+ */
+function addHistoryVersion(pageId, filename, content, createdAt = Date.now()) {
+  db.prepare(`
+    INSERT INTO page_history(page_id, filename, content, created_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(page_id, filename) DO UPDATE SET
+      content = excluded.content,
+      created_at = excluded.created_at
+  `).run(pageId, filename, content ?? '', createdAt);
+}
+
+/**
+ * Lists history versions for a page.
+ *
+ * @param {string} pageId
+ * @return {{ filename: string, createdAt: number }[]}
+ */
+function listHistoryVersions(pageId) {
+  return db.prepare(`
+    SELECT filename, created_at AS createdAt
+    FROM page_history
+    WHERE page_id = ?
+    ORDER BY filename DESC
+  `).all(pageId);
+}
+
+/**
+ * Gets one history version row.
+ *
+ * @param {string} pageId
+ * @param {string} filename
+ * @return {{ filename: string, content: string, createdAt: number }|null}
+ */
+function getHistoryVersion(pageId, filename) {
+  const row = db.prepare(`
+    SELECT filename, content, created_at AS createdAt
+    FROM page_history
+    WHERE page_id = ? AND filename = ?
+  `).get(pageId, filename);
+  return row || null;
+}
+
+/**
+ * Prunes old history versions for a page.
+ *
+ * @param {string} pageId
+ * @param {number} [keepCount=20]
+ * @return {void}
+ */
+function pruneHistoryVersions(pageId, keepCount = 20) {
+  const rows = listHistoryVersions(pageId);
+  const toDelete = rows.slice(keepCount);
+  if (toDelete.length === 0) return;
+
+  const del = db.prepare('DELETE FROM page_history WHERE page_id = ? AND filename = ?');
+  const tx = db.transaction((id, list) => {
+    for (const row of list) {
+      del.run(id, row.filename);
+    }
+  });
+  tx(pageId, toDelete);
 }
 
 /**
@@ -358,7 +439,62 @@ function migrateFromLegacyJson() {
   removeMigratedFiles();
 }
 
+/**
+ * Converts history filename to unix timestamp.
+ *
+ * @param {string} filename
+ * @return {number}
+ */
+function historyFilenameToTimestamp(filename) {
+  const value = filename.replace(/\.md$/i, '');
+  const iso = value.replace(
+    /^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/,
+    '$1:$2:$3.$4Z'
+  );
+  const ts = Date.parse(iso);
+  if (Number.isFinite(ts)) return ts;
+  return Date.now();
+}
+
+/**
+ * Migrates legacy history files into SQLite once.
+ *
+ * @return {void}
+ */
+function migrateHistoryFromFiles() {
+  const applied = db.prepare('SELECT 1 FROM migrations WHERE name = ?').get(HISTORY_MIGRATION_NAME);
+  if (applied) return;
+
+  const tx = db.transaction(() => {
+    if (fs.existsSync(HISTORY_DIR)) {
+      const pageEntries = fs.readdirSync(HISTORY_DIR, { withFileTypes: true });
+      for (const pageEntry of pageEntries) {
+        if (!pageEntry.isDirectory()) continue;
+        const pageId = pageEntry.name;
+        const pageDir = path.join(HISTORY_DIR, pageId);
+        const files = fs.readdirSync(pageDir, { withFileTypes: true });
+
+        for (const file of files) {
+          if (!file.isFile() || !file.name.endsWith('.md')) continue;
+          const filePath = path.join(pageDir, file.name);
+          const content = fs.readFileSync(filePath, 'utf-8');
+          addHistoryVersion(pageId, file.name, content, historyFilenameToTimestamp(file.name));
+        }
+      }
+    }
+
+    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(HISTORY_MIGRATION_NAME, Date.now());
+  });
+
+  tx();
+
+  if (fs.existsSync(HISTORY_DIR)) {
+    fs.rmSync(HISTORY_DIR, { recursive: true, force: true });
+  }
+}
+
 migrateFromLegacyJson();
+migrateHistoryFromFiles();
 
 module.exports = {
   db,
@@ -371,4 +507,8 @@ module.exports = {
   getTrashContent,
   setTrashContent,
   removeTrashContent,
+  addHistoryVersion,
+  listHistoryVersions,
+  getHistoryVersion,
+  pruneHistoryVersions,
 };
