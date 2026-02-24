@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback } from 'react';
+import { useI18n } from '../i18n';
 
 const GRADIENTS = [
   { id: 'gradient-1', value: 'linear-gradient(135deg, #fdfcfb 0%, #e2d1c3 100%)' },
@@ -35,12 +36,13 @@ async function uploadFile(file: File): Promise<string> {
   const form = new FormData();
   form.append('file', file);
   const res = await fetch('/api/upload', { method: 'POST', body: form });
-  if (!res.ok) throw new Error('업로드 실패');
+  if (!res.ok) throw new Error('Upload failed');
   const data = await res.json();
   return data.url;
 }
 
 export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
+  const { t } = useI18n();
   const isCurrentImage = current?.startsWith('image:');
   const [tab, setTab] = useState<Tab>(isCurrentImage ? 'image' : 'gradient');
   const [imageUrl, setImageUrl] = useState('');
@@ -84,23 +86,23 @@ export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
   return (
     <div className="cover-picker" onClick={e => e.stopPropagation()}>
       <div className="cover-picker-header">
-        <span>커버 선택</span>
+        <span>{t('coverPicker.title')}</span>
         {current && (
           <button className="cover-picker-remove" onClick={() => { onRemove(); onClose(); }}>
-            커버 제거
+            {t('coverPicker.remove')}
           </button>
         )}
       </div>
 
       <div className="cover-picker-tabs">
         <button className={`cover-tab ${tab === 'gradient' ? 'active' : ''}`} onClick={() => setTab('gradient')}>
-          그라디언트
+          {t('coverPicker.tab.gradient')}
         </button>
         <button className={`cover-tab ${tab === 'solid' ? 'active' : ''}`} onClick={() => setTab('solid')}>
-          단색
+          {t('coverPicker.tab.solid')}
         </button>
         <button className={`cover-tab ${tab === 'image' ? 'active' : ''}`} onClick={() => setTab('image')}>
-          이미지
+          {t('coverPicker.tab.image')}
         </button>
       </div>
 
@@ -136,13 +138,13 @@ export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
             <input
               type="text"
               className="cover-image-input"
-              placeholder="이미지 URL을 입력하세요..."
+              placeholder={t('coverPicker.imageUrlPlaceholder')}
               value={imageUrl}
               onChange={e => setImageUrl(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && handleImageSubmit()}
             />
             <button className="cover-image-submit" onClick={handleImageSubmit} disabled={!imageUrl.trim()}>
-              적용
+              {t('coverPicker.apply')}
             </button>
           </div>
 
@@ -162,14 +164,14 @@ export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
               onChange={handleFileChange}
             />
             {uploading ? (
-              <span className="cover-upload-text">업로드 중...</span>
+              <span className="cover-upload-text">{t('coverPicker.uploading')}</span>
             ) : (
               <>
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" className="cover-upload-icon">
                   <path d="M12 16V8m0 0l-3 3m3-3l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
                   <path d="M20 16.5A3.5 3.5 0 0018.5 10 5 5 0 008.12 9.88 3.5 3.5 0 004 13.5 3.5 3.5 0 007.5 17" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
                 </svg>
-                <span className="cover-upload-text">이미지를 드래그하거나 클릭하여 업로드</span>
+                <span className="cover-upload-text">{t('coverPicker.uploadHint')}</span>
               </>
             )}
           </div>
@@ -178,7 +180,7 @@ export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
             <div className="cover-image-preview">
               <img
                 src={imageUrl.trim()}
-                alt="미리보기"
+                alt={t('coverPicker.previewAlt')}
                 onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }}
                 onLoad={e => { (e.target as HTMLImageElement).style.display = 'block'; }}
               />

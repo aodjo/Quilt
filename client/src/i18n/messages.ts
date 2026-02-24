@@ -100,6 +100,34 @@ export const messages: Record<Locale, MessageMap> = {
 
     'page.renameTitle': '클릭하여 이름 변경',
 
+    'coverPicker.title': '커버 선택',
+    'coverPicker.remove': '커버 제거',
+    'coverPicker.tab.gradient': '그라디언트',
+    'coverPicker.tab.solid': '단색',
+    'coverPicker.tab.image': '이미지',
+    'coverPicker.imageUrlPlaceholder': '이미지 URL을 입력하세요...',
+    'coverPicker.apply': '적용',
+    'coverPicker.uploading': '업로드 중...',
+    'coverPicker.uploadHint': '이미지를 드래그하거나 클릭하여 업로드',
+    'coverPicker.previewAlt': '미리보기',
+
+    'emoji.searchPlaceholder': '이모지 검색...',
+    'emoji.removeIcon': '아이콘 제거',
+    'emoji.group.frequent': '자주 사용',
+    'emoji.group.faces': '표정',
+    'emoji.group.animalsNature': '동물/자연',
+    'emoji.group.objects': '사물',
+    'emoji.group.symbols': '기호',
+
+    'mention.users': '유저',
+    'mention.pages': '페이지',
+
+    'urlEmbed.loadFailed': '링크를 불러올 수 없습니다.',
+    'urlEmbed.networkError': '네트워크 오류',
+    'urlEmbed.placeholder': 'URL을 입력하세요...',
+    'urlEmbed.submit': '임베드',
+    'urlEmbed.loading': '불러오는 중...',
+
     'db.newColumn': '새 열',
     'db.loadFailed': '데이터베이스를 불러올 수 없습니다.',
     'db.noFilter': '필터 없음',
@@ -174,6 +202,15 @@ export const messages: Record<Locale, MessageMap> = {
     'editor.favorite.add': '즐겨찾기',
     'editor.comments': '댓글',
     'editor.saving': '저장 중...',
+
+    'placeholder.list': '목록',
+    'placeholder.heading1': '제목 1',
+    'placeholder.heading2': '제목 2',
+    'placeholder.heading3': '제목 3',
+    'placeholder.code': '코드를 입력하세요...',
+    'placeholder.paragraph': "AI 기능을 이용하려면 'Space', 명령을 사용하시려면 '/'를 입력하세요...",
+    'placeholder.math': 'LaTeX 수식 입력 (예: E = mc^2)',
+    'placeholder.quote': '인용문',
 
     'block.paragraph': '텍스트',
     'block.heading1': '제목1',
@@ -360,6 +397,34 @@ export const messages: Record<Locale, MessageMap> = {
 
     'page.renameTitle': 'Click to rename',
 
+    'coverPicker.title': 'Choose cover',
+    'coverPicker.remove': 'Remove cover',
+    'coverPicker.tab.gradient': 'Gradient',
+    'coverPicker.tab.solid': 'Solid',
+    'coverPicker.tab.image': 'Image',
+    'coverPicker.imageUrlPlaceholder': 'Enter image URL...',
+    'coverPicker.apply': 'Apply',
+    'coverPicker.uploading': 'Uploading...',
+    'coverPicker.uploadHint': 'Drag an image here or click to upload',
+    'coverPicker.previewAlt': 'Preview',
+
+    'emoji.searchPlaceholder': 'Search emoji...',
+    'emoji.removeIcon': 'Remove icon',
+    'emoji.group.frequent': 'Frequently used',
+    'emoji.group.faces': 'Faces',
+    'emoji.group.animalsNature': 'Animals/Nature',
+    'emoji.group.objects': 'Objects',
+    'emoji.group.symbols': 'Symbols',
+
+    'mention.users': 'Users',
+    'mention.pages': 'Pages',
+
+    'urlEmbed.loadFailed': 'Unable to load this link.',
+    'urlEmbed.networkError': 'Network error',
+    'urlEmbed.placeholder': 'Enter URL...',
+    'urlEmbed.submit': 'Embed',
+    'urlEmbed.loading': 'Loading...',
+
     'db.newColumn': 'New Column',
     'db.loadFailed': 'Unable to load database.',
     'db.noFilter': 'No filter',
@@ -434,6 +499,15 @@ export const messages: Record<Locale, MessageMap> = {
     'editor.favorite.add': 'Favorite',
     'editor.comments': 'Comments',
     'editor.saving': 'Saving...',
+
+    'placeholder.list': 'List',
+    'placeholder.heading1': 'Heading 1',
+    'placeholder.heading2': 'Heading 2',
+    'placeholder.heading3': 'Heading 3',
+    'placeholder.code': 'Enter code...',
+    'placeholder.paragraph': "Type 'Space' for AI or '/' for commands...",
+    'placeholder.math': 'Enter LaTeX formula (e.g. E = mc^2)',
+    'placeholder.quote': 'Quote',
 
     'block.paragraph': 'Text',
     'block.heading1': 'Heading 1',

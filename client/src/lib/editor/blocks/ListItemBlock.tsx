@@ -6,6 +6,7 @@
  */
 import { EditableContent } from '../EditableContent';
 import type { Block, InlineContent } from '../types';
+import { useI18n } from '../../../i18n';
 
 /**
  * Props for ListItemBlock component.
@@ -39,6 +40,7 @@ interface Props {
  * @returns List item with marker and editable content
  */
 export function ListItemBlock({ block, onContentChange, onKeyDown, onPasteMultiline, onToggleCheck, numberedIndex }: Props) {
+  const { t } = useI18n();
   const isBullet = block.type === 'bulletListItem';
   const isNumbered = block.type === 'numberedListItem';
   const isCheck = block.type === 'checkListItem';
@@ -65,7 +67,7 @@ export function ListItemBlock({ block, onContentChange, onKeyDown, onPasteMultil
         onChange={onContentChange}
         onKeyDown={onKeyDown}
         onPasteMultiline={onPasteMultiline}
-        placeholder="목록"
+        placeholder={t('placeholder.list')}
         className="quilt-list-content"
       />
     </div>

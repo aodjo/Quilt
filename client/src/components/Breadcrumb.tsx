@@ -1,11 +1,13 @@
 import { Link } from 'react-router-dom';
 import { useAppContext } from '../App';
+import { useI18n } from '../i18n';
 
 interface Props {
   pageId: string;
 }
 
 export function Breadcrumb({ pageId }: Props) {
+  const { t } = useI18n();
   const { pages } = useAppContext();
 
   // Build breadcrumb chain from parentId
@@ -25,7 +27,7 @@ export function Breadcrumb({ pageId }: Props) {
         const label = (
           <>
             {item.icon && <span className="bc-icon">{item.icon}</span>}
-            <span>{item.title || '제목 없음'}</span>
+            <span>{item.title || t('common.untitled')}</span>
           </>
         );
         return (

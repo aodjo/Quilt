@@ -6,6 +6,7 @@
  */
 import { EditableContent } from '../EditableContent';
 import type { Block, InlineContent } from '../types';
+import { useI18n } from '../../../i18n';
 
 /**
  * Props for ParagraphBlock component.
@@ -29,13 +30,14 @@ interface Props {
  * @returns Editable paragraph element
  */
 export function ParagraphBlock({ block, onContentChange, onKeyDown, onPasteMultiline }: Props) {
+  const { t } = useI18n();
   return (
     <EditableContent
       content={block.content}
       onChange={onContentChange}
       onKeyDown={onKeyDown}
       onPasteMultiline={onPasteMultiline}
-      placeholder="AI 기능을 이용하려면 'Space', 명령을 사용하시려면 '/'를 입력하세요..."
+      placeholder={t('placeholder.paragraph')}
       className="quilt-paragraph"
     />
   );

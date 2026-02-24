@@ -10,6 +10,7 @@ import { searchUsers } from '../api';
 import { contentToText } from './InlineContent';
 import { focusBlock } from './selection';
 import type { InlineContent, MentionContent } from './types';
+import { useI18n } from '../../i18n';
 
 interface MentionItem {
   mentionType: 'user' | 'page';
@@ -20,6 +21,7 @@ interface MentionItem {
 }
 
 export function MentionMenu() {
+  const { t } = useI18n();
   const { state, dispatch, mentionMenu, closeMentionMenu, mentionPages } = useEditorContext();
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [users, setUsers] = useState<MentionItem[]>([]);
@@ -60,7 +62,7 @@ export function MentionMenu() {
         .map(p => ({
           mentionType: 'page' as const,
           id: p.id,
-          name: p.title || '제목 없음',
+          name: p.title || t('common.untitled'),
           icon: p.icon || '📄',
         }))
     : [];
@@ -169,7 +171,7 @@ export function MentionMenu() {
     >
       {hasUsers && (
         <>
-          <div className="quilt-mention-section">유저</div>
+          <div className="quilt-mention-section">{t('mention.users')}</div>
           {users.map((item, i) => (
             <div
               key={`user-${item.id}`}
@@ -191,7 +193,7 @@ export function MentionMenu() {
       )}
       {hasPages && (
         <>
-          <div className="quilt-mention-section">페이지</div>
+          <div className="quilt-mention-section">{t('mention.pages')}</div>
           {pageItems.map((item, j) => {
             const idx = users.length + j;
             return (

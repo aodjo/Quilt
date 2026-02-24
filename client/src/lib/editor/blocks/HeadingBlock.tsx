@@ -6,6 +6,7 @@
  */
 import { EditableContent } from '../EditableContent';
 import type { Block, InlineContent } from '../types';
+import { useI18n } from '../../../i18n';
 
 /**
  * Props for HeadingBlock component.
@@ -22,11 +23,10 @@ interface Props {
   onPasteMultiline?: (beforeCursor: string, lines: string[], afterCursor: string) => void;
 }
 
-/** Placeholder text for each heading level. */
-const PLACEHOLDERS: Record<number, string> = {
-  1: '제목 1',
-  2: '제목 2',
-  3: '제목 3',
+const PLACEHOLDER_KEYS: Record<number, string> = {
+  1: 'placeholder.heading1',
+  2: 'placeholder.heading2',
+  3: 'placeholder.heading3',
 };
 
 /**
@@ -36,6 +36,7 @@ const PLACEHOLDERS: Record<number, string> = {
  * @returns Editable heading element
  */
 export function HeadingBlock({ block, onContentChange, onKeyDown, onPasteMultiline }: Props) {
+  const { t } = useI18n();
   const level = block.props.level || 1;
   return (
     <EditableContent
@@ -43,7 +44,7 @@ export function HeadingBlock({ block, onContentChange, onKeyDown, onPasteMultili
       onChange={onContentChange}
       onKeyDown={onKeyDown}
       onPasteMultiline={onPasteMultiline}
-      placeholder={PLACEHOLDERS[level]}
+      placeholder={t(PLACEHOLDER_KEYS[level] || PLACEHOLDER_KEYS[1])}
       className={`quilt-heading quilt-heading-${level}`}
     />
   );

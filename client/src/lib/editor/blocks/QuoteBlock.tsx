@@ -5,6 +5,7 @@
  */
 import { EditableContent } from '../EditableContent';
 import type { Block, InlineContent } from '../types';
+import { useI18n } from '../../../i18n';
 
 /**
  * Props for QuoteBlock component.
@@ -28,6 +29,7 @@ interface Props {
  * @returns Quote block with left border styling
  */
 export function QuoteBlock({ block, onContentChange, onKeyDown, onPasteMultiline }: Props) {
+  const { t } = useI18n();
   return (
     <div className="quilt-quote">
       <EditableContent
@@ -35,7 +37,7 @@ export function QuoteBlock({ block, onContentChange, onKeyDown, onPasteMultiline
         onChange={onContentChange}
         onKeyDown={onKeyDown}
         onPasteMultiline={onPasteMultiline}
-        placeholder="인용문"
+        placeholder={t('placeholder.quote')}
         className="quilt-quote-content"
       />
     </div>

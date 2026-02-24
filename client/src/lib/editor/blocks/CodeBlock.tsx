@@ -10,6 +10,7 @@ import { EditableContent } from '../EditableContent';
 import { contentToText } from '../InlineContent';
 import type { Block, InlineContent } from '../types';
 import Prism from 'prismjs';
+import { useI18n } from '../../../i18n';
 import 'prismjs/components/prism-javascript';
 import 'prismjs/components/prism-typescript';
 import 'prismjs/components/prism-jsx';
@@ -73,6 +74,7 @@ interface Props {
  * @returns Code block with highlighting and language dropdown on hover
  */
 export function CodeBlock({ block, onContentChange, onKeyDown, onPropsChange }: Props) {
+  const { t } = useI18n();
   const [isHovered, setIsHovered] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -162,7 +164,7 @@ export function CodeBlock({ block, onContentChange, onKeyDown, onPropsChange }: 
           content={block.content}
           onChange={onContentChange}
           onKeyDown={onKeyDown}
-          placeholder="코드를 입력하세요..."
+          placeholder={t('placeholder.code')}
           tag="pre"
           className={`quilt-code-content quilt-code-editable${hasCode ? ' has-code' : ''}`}
         />

@@ -7,6 +7,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import type { Block } from '../types';
 import katex from 'katex';
+import { useI18n } from '../../../i18n';
 
 /**
  * Props for MathBlock component.
@@ -29,6 +30,7 @@ interface Props {
  * @returns Editable or rendered math block
  */
 export function MathBlock({ block, onPropsChange }: Props) {
+  const { t } = useI18n();
   const [editing, setEditing] = useState(!block.props.latex);
   const [source, setSource] = useState(block.props.latex || '');
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -75,7 +77,7 @@ export function MathBlock({ block, onPropsChange }: Props) {
               handleBlur();
             }
           }}
-          placeholder="LaTeX 수식 입력 (예: E = mc^2)"
+          placeholder={t('placeholder.math')}
           rows={2}
         />
       </div>

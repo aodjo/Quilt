@@ -6,6 +6,7 @@
  */
 import { useState, useRef, useEffect, useCallback } from 'react';
 import type { Block } from '../types';
+import { useI18n } from '../../../i18n';
 
 /**
  * Open Graph metadata for URL previews.
@@ -50,6 +51,7 @@ interface Props {
  * @returns URL input form or preview card
  */
 export function UrlEmbedBlock({ block, onPropsChange }: Props) {
+  const { t } = useI18n();
   const [url, setUrl] = useState(block.props.url || '');
   const [ogData, setOgData] = useState<OgData | null>(null);
   const [loading, setLoading] = useState(false);
@@ -62,17 +64,17 @@ export function UrlEmbedBlock({ block, onPropsChange }: Props) {
     try {
       const res = await fetch(`/api/og?url=${encodeURIComponent(targetUrl)}`);
       if (!res.ok) {
-        setError('링크를 불러올 수 없습니다.');
+        setError(t('urlEmbed.loadFailed'));
         setLoading(false);
         return;
       }
       const data = await res.json();
       setOgData(data);
     } catch {
-      setError('네트워크 오류');
+      setError(t('urlEmbed.networkError'));
     }
     setLoading(false);
-  }, []);
+  }, [t]);
 
   // Fetch OG data when URL is set
   useEffect(() => {
@@ -113,9 +115,9 @@ export function UrlEmbedBlock({ block, onPropsChange }: Props) {
               handleSubmit();
             }
           }}
-          placeholder="URL을 입력하세요..."
+          placeholder={t('urlEmbed.placeholder')}
         />
-        <button className="quilt-url-submit" onClick={handleSubmit}>임베드</button>
+        <button className="quilt-url-submit" onClick={handleSubmit}>{t('urlEmbed.submit')}</button>
       </div>
     );
   }
@@ -123,7 +125,7 @@ export function UrlEmbedBlock({ block, onPropsChange }: Props) {
   if (loading) {
     return (
       <div className="quilt-url-embed quilt-url-embed-loading">
-        불러오는 중...
+        {t('urlEmbed.loading')}
       </div>
     );
   }
