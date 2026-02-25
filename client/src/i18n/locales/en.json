@@ -43,6 +43,8 @@
   "sidebar.usernamePlaceholder": "Username",
   "sidebar.inviteSent": "Invitation sent.",
   "sidebar.inviteFailed": "Failed to invite.",
+  "sidebar.invalidMove": "Cannot move a parent page under its own child page.",
+  "sidebar.reorderFailed": "Failed to move page.",
   "sidebar.language": "Language",
   "sidebar.languageKo": "Korean",
   "sidebar.languageEn": "English",

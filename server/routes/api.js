@@ -161,6 +161,7 @@ router.put('/pages/:id/reorder', (req, res) => {
   const { parentId, order } = req.body;
   if (order === undefined) return res.status(400).json({ error: tr(req, 'api.orderRequired') });
   const updated = pages.reorderPage(req.params.id, parentId, order);
+  if (updated === false) return res.status(400).json({ error: tr(req, 'api.invalidParentMove') });
   if (!updated) return res.status(404).json({ error: tr(req, 'errors.notFound') });
   res.json({ success: true });
 });

@@ -37,7 +37,8 @@
     "fileRequired": "No file provided.",
     "urlRequired": "url parameter is required.",
     "pageFetchFailed": "Unable to fetch the page.",
-    "rowNotFound": "Row not found."
+    "rowNotFound": "Row not found.",
+    "invalidParentMove": "Cannot move a parent page under its own child page."
   },
   "ai": {
     "requiredFields": "provider, model, and messages are required.",

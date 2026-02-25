@@ -164,14 +164,29 @@ function canAccessPage(userId, page) {
  */
 function buildTree(pageList) {
   const nodeMap = {};
+  const parentMap = {};
   for (const p of pageList) {
     nodeMap[p.id] = { ...p, children: [] };
+    parentMap[p.id] = p.parentId || null;
   }
+
+  const createsCycle = (childId, parentId) => {
+    let cursor = parentId;
+    const visited = new Set();
+    while (cursor) {
+      if (cursor === childId) return true;
+      if (visited.has(cursor)) return true;
+      visited.add(cursor);
+      cursor = parentMap[cursor] || null;
+    }
+    return false;
+  };
 
   const roots = [];
   for (const p of pageList) {
-    if (p.parentId && nodeMap[p.parentId]) {
-      nodeMap[p.parentId].children.push(nodeMap[p.id]);
+    const parentId = p.parentId;
+    if (parentId && nodeMap[parentId] && !createsCycle(p.id, parentId)) {
+      nodeMap[parentId].children.push(nodeMap[p.id]);
     } else {
       roots.push(nodeMap[p.id]);
     }
@@ -186,6 +201,35 @@ function buildTree(pageList) {
 
   sortNodes(roots);
   return roots;
+}
+
+/**
+ * Returns true when a page can be moved under a parent.
+ *
+ * @param {Object<string, Object>} pages
+ * @param {Object} page
+ * @param {string|null|undefined} parentId
+ * @return {boolean}
+ */
+function canMoveToParent(pages, page, parentId) {
+  if (parentId === null || parentId === undefined) return true;
+  if (parentId === page.id) return false;
+
+  const parent = pages[parentId];
+  if (!parent) return false;
+  if (parent.scope !== page.scope) return false;
+  if (page.scope === 'team' && parent.teamId !== page.teamId) return false;
+  if (page.scope === 'personal' && parent.ownerId !== page.ownerId) return false;
+
+  let cursor = parent;
+  const visited = new Set();
+  while (cursor) {
+    if (cursor.id === page.id) return false;
+    if (visited.has(cursor.id)) return false;
+    visited.add(cursor.id);
+    cursor = cursor.parentId ? pages[cursor.parentId] : null;
+  }
+  return true;
 }
 
 /**
@@ -314,7 +358,7 @@ function deletePage(id) {
  * @param {string} pageId
  * @param {string|null|undefined} targetParentId
  * @param {number} targetOrder
- * @return {Object|null}
+ * @return {Object|false|null}
  */
 function reorderPage(pageId, targetParentId, targetOrder) {
   const pages = readPages();
@@ -322,6 +366,7 @@ function reorderPage(pageId, targetParentId, targetOrder) {
   if (!page) return null;
 
   const newParentId = targetParentId === undefined ? page.parentId : targetParentId;
+  if (!canMoveToParent(pages, page, newParentId)) return false;
   page.parentId = newParentId;
 
   const siblings = Object.values(pages).filter(p =>
@@ -332,7 +377,9 @@ function reorderPage(pageId, targetParentId, targetOrder) {
   );
   siblings.sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt));
 
-  const order = Math.max(0, Math.min(targetOrder, siblings.length));
+  const orderInput = Number(targetOrder);
+  const normalizedOrder = Number.isFinite(orderInput) ? Math.trunc(orderInput) : siblings.length;
+  const order = Math.max(0, Math.min(normalizedOrder, siblings.length));
   siblings.splice(order, 0, page);
   for (let i = 0; i < siblings.length; i++) {
     pages[siblings[i].id].order = i;

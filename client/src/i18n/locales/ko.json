@@ -43,6 +43,8 @@
   "sidebar.usernamePlaceholder": "아이디",
   "sidebar.inviteSent": "초대를 보냈습니다.",
   "sidebar.inviteFailed": "초대 실패",
+  "sidebar.invalidMove": "상위 페이지를 하위 페이지로 이동할 수 없습니다.",
+  "sidebar.reorderFailed": "페이지 이동에 실패했습니다.",
   "sidebar.language": "언어",
   "sidebar.languageKo": "한국어",
   "sidebar.languageEn": "English",

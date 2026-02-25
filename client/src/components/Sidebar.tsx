@@ -138,6 +138,18 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
     return [];
   };
 
+  const wouldCreateCycle = (draggedId: string, nextParentId: string | null) => {
+    let cursor = nextParentId;
+    const visited = new Set<string>();
+    while (cursor) {
+      if (cursor === draggedId) return true;
+      if (visited.has(cursor)) return true;
+      visited.add(cursor);
+      cursor = pages[cursor]?.parentId || null;
+    }
+    return false;
+  };
+
   const handleDropItem = async (draggedId: string, targetId: string, position: 'before' | 'after' | 'inside') => {
     const targetPage = pages[targetId];
     if (!targetPage) return;
@@ -165,10 +177,16 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
       order = position === 'before' ? adjusted : adjusted + 1;
     }
 
+    if (wouldCreateCycle(draggedId, parentId)) {
+      alert(t('sidebar.invalidMove'));
+      return;
+    }
+
     try {
       await api.reorderPage(draggedId, parentId, order);
       onRefresh();
-    } catch (e) {
+    } catch (e: any) {
+      alert(e?.message || t('sidebar.reorderFailed'));
       console.error('Failed to reorder', e);
     }
   };
