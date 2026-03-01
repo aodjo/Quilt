@@ -67,6 +67,7 @@ function normalizeBlocks(raw: any[]): Block[] {
       checked: b.props?.checked,
       ...(b.props?.latex ? { latex: b.props.latex } : {}),
       ...(b.props?.url ? { url: b.props.url } : {}),
+      ...(b.props?.language ? { language: b.props.language } : {}),
     };
 
     // Check if content has newlines that need splitting (skip codeBlock)
