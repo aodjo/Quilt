@@ -15,11 +15,13 @@ import {
   resetAdminUserPassword,
   setAdminAiKey,
 } from '../lib/api';
+import { useI18n } from '../i18n';
 import { CustomDropdown } from './CustomDropdown';
 
 const DEFAULT_PASSWORD = '1234';
 
 export function AdminDashboardPage() {
+  const { t } = useI18n();
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [teams, setTeams] = useState<AdminTeam[]>([]);
@@ -36,6 +38,7 @@ export function AdminDashboardPage() {
   const [teamOwnerId, setTeamOwnerId] = useState('');
   const [memberPickByTeam, setMemberPickByTeam] = useState<Record<string, string>>({});
   const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
+  const [keyEditByProvider, setKeyEditByProvider] = useState<Record<string, boolean>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -55,11 +58,11 @@ export function AdminDashboardPage() {
         setTeamOwnerId(usersRes.users[0].id);
       }
     } catch (e: any) {
-      setError(e?.message || 'Failed to load admin dashboard');
+      setError(e?.message || t('admin.errorLoadFailed'));
     } finally {
       setLoading(false);
     }
-  }, [teamOwnerId]);
+  }, [teamOwnerId, t]);
 
   useEffect(() => {
     load();
@@ -73,7 +76,7 @@ export function AdminDashboardPage() {
       await task();
       await load();
     } catch (e: any) {
-      setError(e?.message || 'Action failed');
+      setError(e?.message || t('admin.errorActionFailed'));
     } finally {
       setBusy(false);
     }
@@ -95,7 +98,7 @@ export function AdminDashboardPage() {
   };
 
   const handleResetPassword = async (userId: string) => {
-    const input = window.prompt('새 비밀번호를 입력하세요 (최소 4자)', DEFAULT_PASSWORD);
+    const input = window.prompt(t('admin.prompt.newPassword'), DEFAULT_PASSWORD);
     if (!input) return;
     await runTask(async () => {
       await resetAdminUserPassword(userId, input);
@@ -103,7 +106,7 @@ export function AdminDashboardPage() {
   };
 
   const handleDeleteUser = async (user: AdminUser) => {
-    if (!window.confirm(`${user.username} 사용자를 삭제할까요?`)) return;
+    if (!window.confirm(t('admin.confirm.deleteUser', { username: user.username }))) return;
     await runTask(async () => {
       await deleteAdminUser(user.id);
     });
@@ -128,24 +131,34 @@ export function AdminDashboardPage() {
   };
 
   const handleDeleteTeam = async (team: AdminTeam) => {
-    if (!window.confirm(`${team.name} 팀을 삭제할까요?`)) return;
+    if (!window.confirm(t('admin.confirm.deleteTeam', { team: team.name }))) return;
     await runTask(async () => {
       await deleteAdminTeam(team.id);
     });
   };
 
-  const handleSetKey = async (provider: string) => {
-    const value = (keyInputs[provider] || '').trim();
-    if (!value) return;
-    await runTask(async () => {
-      await setAdminAiKey(provider, value);
+  const handleToggleOrSaveKey = async (provider: string, configured: boolean) => {
+    const isEditing = Boolean(keyEditByProvider[provider]);
+    if (!isEditing) {
+      setKeyEditByProvider(prev => ({ ...prev, [provider]: true }));
       setKeyInputs(prev => ({ ...prev, [provider]: '' }));
-    });
-  };
+      return;
+    }
 
-  const handleDeleteKey = async (provider: string) => {
+    const value = (keyInputs[provider] || '').trim();
+    if (!value && !configured) {
+      setKeyEditByProvider(prev => ({ ...prev, [provider]: false }));
+      return;
+    }
+
     await runTask(async () => {
-      await deleteAdminAiKey(provider);
+      if (value) {
+        await setAdminAiKey(provider, value);
+      } else {
+        await deleteAdminAiKey(provider);
+      }
+      setKeyInputs(prev => ({ ...prev, [provider]: '' }));
+      setKeyEditByProvider(prev => ({ ...prev, [provider]: false }));
     });
   };
 
@@ -157,7 +170,7 @@ export function AdminDashboardPage() {
   };
 
   if (loading) {
-    return <div className="admin-dashboard-loading">Loading admin dashboard...</div>;
+    return <div className="admin-dashboard-loading">{t('admin.loading')}</div>;
   }
 
   return (
@@ -165,55 +178,55 @@ export function AdminDashboardPage() {
       <div className="admin-dashboard-shell">
         <header className="admin-dashboard-header">
           <div>
-            <div className="admin-dashboard-badge">관리자 모드</div>
-            <h1>Admin Dashboard</h1>
-            <p>{overview?.admin?.username || 'admin'} 계정 전용 관리 화면</p>
+            <div className="admin-dashboard-badge">{t('admin.badge')}</div>
+            <h1>{t('admin.title')}</h1>
+            <p>{t('admin.subtitle', { username: overview?.admin?.username || 'admin' })}</p>
           </div>
           <div className="admin-dashboard-actions">
-            <button onClick={load} disabled={busy}>새로고침</button>
-            <button onClick={handleLogout}>로그아웃</button>
+            <button onClick={load} disabled={busy}>{t('admin.refresh')}</button>
+            <button onClick={handleLogout}>{t('admin.logout')}</button>
           </div>
         </header>
 
-        {busy && <div className="admin-dashboard-busy">작업을 처리 중입니다...</div>}
+        {busy && <div className="admin-dashboard-busy">{t('admin.busy')}</div>}
         {error && <div className="admin-dashboard-error">{error}</div>}
 
         <section className="admin-dashboard-cards">
-          <div className="admin-card"><strong>사용자</strong><span>{overview?.counts.users ?? 0}</span></div>
-          <div className="admin-card"><strong>팀</strong><span>{overview?.counts.teams ?? 0}</span></div>
-          <div className="admin-card"><strong>대기 초대</strong><span>{overview?.counts.pendingInvites ?? 0}</span></div>
-          <div className="admin-card"><strong>AI Key 설정</strong><span>{overview?.counts.configuredProviders ?? 0}</span></div>
+          <div className="admin-card"><strong>{t('admin.cards.users')}</strong><span>{overview?.counts.users ?? 0}</span></div>
+          <div className="admin-card"><strong>{t('admin.cards.teams')}</strong><span>{overview?.counts.teams ?? 0}</span></div>
+          <div className="admin-card"><strong>{t('admin.cards.pendingInvites')}</strong><span>{overview?.counts.pendingInvites ?? 0}</span></div>
+          <div className="admin-card"><strong>{t('admin.cards.aiKeys')}</strong><span>{overview?.counts.configuredProviders ?? 0}</span></div>
         </section>
 
         <div className="admin-panel-grid">
           <section className="admin-panel">
-            <h2>사용자 관리</h2>
+            <h2>{t('admin.sections.users')}</h2>
             <form className="admin-inline-form is-single-line" onSubmit={handleCreateUser}>
-              <input value={newUsername} onChange={e => setNewUsername(e.target.value)} placeholder="username" />
-              <input value={newPassword} onChange={e => setNewPassword(e.target.value)} placeholder="password" />
-              <input value={newName} onChange={e => setNewName(e.target.value)} placeholder="name(optional)" />
-              <button type="submit" disabled={busy}>생성</button>
+              <input value={newUsername} onChange={e => setNewUsername(e.target.value)} placeholder={t('admin.placeholder.username')} />
+              <input value={newPassword} onChange={e => setNewPassword(e.target.value)} placeholder={t('admin.placeholder.password')} />
+              <input value={newName} onChange={e => setNewName(e.target.value)} placeholder={t('admin.placeholder.nameOptional')} />
+              <button type="submit" disabled={busy}>{t('admin.actions.create')}</button>
             </form>
             <div className="admin-table-wrap">
               <table className="admin-table">
                 <thead>
                   <tr>
-                    <th>Username</th>
-                    <th>Name</th>
-                    <th>비번변경</th>
-                    <th>액션</th>
+                    <th>{t('admin.table.username')}</th>
+                    <th>{t('admin.table.name')}</th>
+                    <th>{t('admin.table.passwordChange')}</th>
+                    <th>{t('admin.table.actions')}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {users.map((user) => (
                     <tr key={user.id}>
-                      <td>{user.username}{user.isDefaultAdmin ? ' (admin)' : ''}</td>
+                      <td>{user.username}{user.isDefaultAdmin ? ` ${t('admin.defaultAdminSuffix')}` : ''}</td>
                       <td>{user.name || '-'}</td>
-                      <td>{user.mustChangePassword ? '예' : '아니오'}</td>
+                      <td>{user.mustChangePassword ? t('admin.yes') : t('admin.no')}</td>
                       <td>
                         <div className="admin-table-actions">
-                          <button onClick={() => handleResetPassword(user.id)} disabled={busy}>비번 초기화</button>
-                          <button onClick={() => handleDeleteUser(user)} disabled={busy || user.isDefaultAdmin}>삭제</button>
+                          <button onClick={() => handleResetPassword(user.id)} disabled={busy}>{t('admin.actions.resetPassword')}</button>
+                          <button onClick={() => handleDeleteUser(user)} disabled={busy || user.isDefaultAdmin}>{t('admin.actions.delete')}</button>
                         </div>
                       </td>
                     </tr>
@@ -224,20 +237,20 @@ export function AdminDashboardPage() {
           </section>
 
           <section className="admin-panel">
-            <h2>팀 관리</h2>
+            <h2>{t('admin.sections.teams')}</h2>
             <form className="admin-inline-form" onSubmit={handleCreateTeam}>
-              <input value={teamName} onChange={e => setTeamName(e.target.value)} placeholder="team name" />
+              <input value={teamName} onChange={e => setTeamName(e.target.value)} placeholder={t('admin.placeholder.teamName')} />
               <CustomDropdown
                 value={teamOwnerId}
                 onChange={setTeamOwnerId}
-                placeholder="owner 선택"
+                placeholder={t('admin.placeholder.ownerSelect')}
                 className="admin-dropdown"
                 options={[
-                  { value: '', label: 'owner 선택' },
+                  { value: '', label: t('admin.placeholder.ownerSelect') },
                   ...users.map((u) => ({ value: u.id, label: u.username })),
                 ]}
               />
-              <button type="submit" disabled={busy}>팀 생성</button>
+              <button type="submit" disabled={busy}>{t('admin.actions.createTeam')}</button>
             </form>
 
             {teams.map((team) => (
@@ -245,27 +258,27 @@ export function AdminDashboardPage() {
                 <div className="admin-team-top">
                   <div>
                     <strong>{team.name}</strong>
-                    <span> owner: {team.ownerUsername || team.ownerId || '-'}</span>
+                    <span>{t('admin.ownerLabel', { owner: team.ownerUsername || team.ownerId || '-' })}</span>
                   </div>
-                  <button onClick={() => handleDeleteTeam(team)} disabled={busy}>팀 삭제</button>
+                  <button onClick={() => handleDeleteTeam(team)} disabled={busy}>{t('admin.actions.deleteTeam')}</button>
                 </div>
                 <div className="admin-team-members">
-                  {team.memberDetails.length === 0 ? '멤버 없음' : team.memberDetails.map(m => m.username).join(', ')}
+                  {team.memberDetails.length === 0 ? t('admin.team.noMembers') : team.memberDetails.map(m => m.username).join(', ')}
                 </div>
                 <div className="admin-inline-form">
                   <CustomDropdown
                     value={memberPickByTeam[team.id] || ''}
                     onChange={(value) => setMemberPickByTeam(prev => ({ ...prev, [team.id]: value }))}
-                    placeholder="멤버 추가"
+                    placeholder={t('admin.placeholder.addMember')}
                     className="admin-dropdown"
                     options={[
-                      { value: '', label: '멤버 추가' },
+                      { value: '', label: t('admin.placeholder.addMember') },
                       ...users
                         .filter((u) => !team.members.includes(u.id))
                         .map((u) => ({ value: u.id, label: u.username })),
                     ]}
                   />
-                  <button onClick={() => handleAddMember(team.id)} disabled={busy}>멤버 추가</button>
+                  <button onClick={() => handleAddMember(team.id)} disabled={busy}>{t('admin.actions.addMember')}</button>
                 </div>
               </div>
             ))}
@@ -273,36 +286,46 @@ export function AdminDashboardPage() {
         </div>
 
         <section className="admin-panel">
-          <h2>AI Key 관리</h2>
+          <h2>{t('admin.sections.aiKeys')}</h2>
+          <p className="admin-note">{t('admin.ai.clearToDelete')}</p>
           <div className="admin-ai-grid">
-            {providers.map((provider) => (
-              <div key={provider.provider} className="admin-ai-item">
-                <div className="admin-ai-head">
-                  <strong>{provider.provider}</strong>
-                  <span>{provider.configured ? provider.masked : '미설정'}</span>
-                </div>
-                <div className="admin-inline-form is-single-line">
-                  <input
-                    value={keyInputs[provider.provider] || ''}
-                    onChange={(e) => setKeyInputs(prev => ({ ...prev, [provider.provider]: e.target.value }))}
-                    placeholder="new api key"
-                  />
-                  <div className="admin-inline-actions">
-                    <button onClick={() => handleSetKey(provider.provider)} disabled={busy}>저장</button>
-                    <button onClick={() => handleDeleteKey(provider.provider)} disabled={busy || !provider.configured}>삭제</button>
+            {providers.map((provider) => {
+              const isEditing = Boolean(keyEditByProvider[provider.provider]);
+              const value = isEditing
+                ? (keyInputs[provider.provider] || '')
+                : (provider.configured ? provider.masked : '');
+
+              return (
+                <div key={provider.provider} className="admin-ai-item">
+                  <div className="admin-ai-head">
+                    <strong>{provider.provider}</strong>
+                    <span>{provider.configured ? provider.masked : t('admin.ai.unconfigured')}</span>
+                  </div>
+                  <div className="admin-inline-form is-single-line">
+                    <input
+                      value={value}
+                      onChange={(e) => setKeyInputs(prev => ({ ...prev, [provider.provider]: e.target.value }))}
+                      placeholder={isEditing ? t('admin.placeholder.newApiKey') : t('admin.ai.clickEdit')}
+                      disabled={!isEditing || busy}
+                    />
+                    <div className="admin-inline-actions">
+                      <button onClick={() => handleToggleOrSaveKey(provider.provider, provider.configured)} disabled={busy}>
+                        {isEditing ? t('admin.actions.save') : t('admin.actions.edit')}
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
 
         <section className="admin-panel">
-          <h2>운영 안내</h2>
+          <h2>{t('admin.sections.opsGuide')}</h2>
           <p className="admin-note">
-            새 계정은 기본적으로 비밀번호 변경이 강제됩니다. 비밀번호 초기화도 동일하게 변경 강제가 켜집니다.
+            {t('admin.note.passwordPolicy')}
           </p>
-          <p className="admin-note">기본 관리자(admin)는 삭제할 수 없습니다.</p>
+          <p className="admin-note">{t('admin.note.defaultAdminProtected')}</p>
         </section>
       </div>
     </div>
