@@ -276,7 +276,6 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
-  animation: admin-fade-in 160ms ease-out;
 }
 
 .admin-dashboard-loading {
@@ -292,20 +291,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-}
-
-.admin-dashboard-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 24px;
-  border-radius: 999px;
-  padding: 0 10px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  background: rgba(35, 131, 226, 0.14);
-  color: var(--accent);
-  margin-bottom: 8px;
 }
 
 .admin-dashboard-header h1 {
@@ -697,17 +682,6 @@
   margin: 6px 0;
   color: var(--text-secondary);
   font-size: 13px;
-}
-
-@keyframes admin-fade-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 
 @media (max-width: 768px) {

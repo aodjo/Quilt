@@ -17,6 +17,7 @@ import {
 } from '../lib/api';
 import { useI18n } from '../i18n';
 import { CustomDropdown } from './CustomDropdown';
+import { InputModal } from './Modal';
 
 const DEFAULT_PASSWORD = '1234';
 
@@ -39,6 +40,7 @@ export function AdminDashboardPage() {
   const [memberPickByTeam, setMemberPickByTeam] = useState<Record<string, string>>({});
   const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
   const [keyEditByProvider, setKeyEditByProvider] = useState<Record<string, boolean>>({});
+  const [resetPasswordTarget, setResetPasswordTarget] = useState<AdminUser | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -97,11 +99,14 @@ export function AdminDashboardPage() {
     });
   };
 
-  const handleResetPassword = async (userId: string) => {
-    const input = window.prompt(t('admin.prompt.newPassword'), DEFAULT_PASSWORD);
-    if (!input) return;
+  const handleOpenResetPasswordModal = (user: AdminUser) => {
+    setResetPasswordTarget(user);
+  };
+
+  const handleConfirmResetPassword = async (newPassword: string) => {
+    if (!resetPasswordTarget) return;
     await runTask(async () => {
-      await resetAdminUserPassword(userId, input);
+      await resetAdminUserPassword(resetPasswordTarget.id, newPassword);
     });
   };
 
@@ -178,7 +183,6 @@ export function AdminDashboardPage() {
       <div className="admin-dashboard-shell">
         <header className="admin-dashboard-header">
           <div>
-            <div className="admin-dashboard-badge">{t('admin.badge')}</div>
             <h1>{t('admin.title')}</h1>
             <p>{t('admin.subtitle', { username: overview?.admin?.username || 'admin' })}</p>
           </div>
@@ -225,7 +229,7 @@ export function AdminDashboardPage() {
                       <td>{user.mustChangePassword ? t('admin.yes') : t('admin.no')}</td>
                       <td>
                         <div className="admin-table-actions">
-                          <button onClick={() => handleResetPassword(user.id)} disabled={busy}>{t('admin.actions.resetPassword')}</button>
+                          <button onClick={() => handleOpenResetPasswordModal(user)} disabled={busy}>{t('admin.actions.resetPassword')}</button>
                           <button onClick={() => handleDeleteUser(user)} disabled={busy || user.isDefaultAdmin}>{t('admin.actions.delete')}</button>
                         </div>
                       </td>
@@ -327,6 +331,15 @@ export function AdminDashboardPage() {
           </p>
           <p className="admin-note">{t('admin.note.defaultAdminProtected')}</p>
         </section>
+
+        <InputModal
+          open={Boolean(resetPasswordTarget)}
+          title={t('admin.prompt.newPassword')}
+          placeholder={t('admin.placeholder.password')}
+          defaultValue={DEFAULT_PASSWORD}
+          onConfirm={handleConfirmResetPassword}
+          onClose={() => setResetPasswordTarget(null)}
+        />
       </div>
     </div>
   );

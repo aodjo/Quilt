@@ -12,8 +12,14 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 
   const res = await fetch(url, { credentials: 'include', ...options, headers });
   if (res.status === 401) {
-    window.location.href = '/login';
-    throw new Error('Unauthorized');
+    const body = await res.json().catch(() => ({}));
+    const message = body.error || 'Unauthorized';
+    const isLoginRequest = url.includes('/auth/login');
+    const isOnLoginPage = typeof window !== 'undefined' && window.location.pathname === '/login';
+    if (!isLoginRequest && !isOnLoginPage) {
+      window.location.href = '/login';
+    }
+    throw new Error(message);
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
