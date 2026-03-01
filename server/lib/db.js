@@ -26,6 +26,7 @@ db.pragma('foreign_keys = ON');
 const MIGRATION_NAME = 'json_files_to_sqlite_v1';
 const HISTORY_MIGRATION_NAME = 'history_files_to_sqlite_v1';
 const RELATIONAL_MIGRATION_NAME = 'namespace_tables_to_relational_v1';
+const RELATIONAL_FK_MIGRATION_NAME = 'relational_fk_constraints_v1';
 
 const LEGACY_NAMESPACE_TABLES = {
   users: { table: 'users_data', keyColumn: 'user_id' },
@@ -57,7 +58,8 @@ CREATE TABLE IF NOT EXISTS teams (
   name TEXT NOT NULL,
   owner_id TEXT,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY(owner_id) REFERENCES users(id) ON DELETE SET NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_teams_owner_id ON teams(owner_id);
@@ -68,7 +70,8 @@ CREATE TABLE IF NOT EXISTS team_members (
   position INTEGER NOT NULL DEFAULT 0,
   joined_at INTEGER NOT NULL,
   PRIMARY KEY(team_id, user_id),
-  FOREIGN KEY(team_id) REFERENCES teams(id) ON DELETE CASCADE
+  FOREIGN KEY(team_id) REFERENCES teams(id) ON DELETE CASCADE,
+  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_team_members_user_id ON team_members(user_id);
@@ -79,7 +82,9 @@ CREATE TABLE IF NOT EXISTS invites (
   username TEXT NOT NULL,
   invited_by TEXT,
   status TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  FOREIGN KEY(team_id) REFERENCES teams(id) ON DELETE CASCADE,
+  FOREIGN KEY(invited_by) REFERENCES users(id) ON DELETE SET NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_invites_team_id ON invites(team_id);
@@ -103,7 +108,10 @@ CREATE TABLE IF NOT EXISTS pages_meta (
   team_id TEXT,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY(parent_id) REFERENCES pages_meta(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY(owner_id) REFERENCES users(id) ON DELETE SET NULL,
+  FOREIGN KEY(team_id) REFERENCES teams(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_pages_meta_parent_id ON pages_meta(parent_id);
@@ -115,7 +123,9 @@ CREATE TABLE IF NOT EXISTS favorites (
   page_id TEXT NOT NULL,
   position INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
-  PRIMARY KEY(user_id, page_id)
+  PRIMARY KEY(user_id, page_id),
+  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY(page_id) REFERENCES pages_meta(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_favorites_page_id ON favorites(page_id);
@@ -130,7 +140,9 @@ CREATE TABLE IF NOT EXISTS comments (
   parent_id TEXT,
   resolved INTEGER NOT NULL DEFAULT 0,
   position INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY(page_id, comment_id)
+  PRIMARY KEY(page_id, comment_id),
+  FOREIGN KEY(page_id) REFERENCES pages_meta(id) ON DELETE CASCADE,
+  FOREIGN KEY(page_id, parent_id) REFERENCES comments(page_id, comment_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
 );
 
 CREATE INDEX IF NOT EXISTS idx_comments_page_id ON comments(page_id);
@@ -160,14 +172,16 @@ CREATE TABLE IF NOT EXISTS page_content (
   page_id TEXT PRIMARY KEY,
   type TEXT NOT NULL,
   content TEXT NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY(page_id) REFERENCES pages_meta(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS trash_content (
   trash_id TEXT PRIMARY KEY,
   type TEXT NOT NULL,
   content TEXT NOT NULL,
-  deleted_at INTEGER NOT NULL
+  deleted_at INTEGER NOT NULL,
+  FOREIGN KEY(trash_id) REFERENCES trash_meta(trash_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS page_history (
@@ -175,7 +189,8 @@ CREATE TABLE IF NOT EXISTS page_history (
   filename TEXT NOT NULL,
   content TEXT NOT NULL,
   created_at INTEGER NOT NULL,
-  PRIMARY KEY(page_id, filename)
+  PRIMARY KEY(page_id, filename),
+  FOREIGN KEY(page_id) REFERENCES pages_meta(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS migrations (
@@ -1044,6 +1059,343 @@ function migrateLegacyNamespacesToRelational() {
 }
 
 /**
+ * Rebuilds relational tables with explicit FK constraints.
+ *
+ * SQLite cannot add FK constraints with ALTER TABLE, so this migration
+ * recreates tables and copies valid rows.
+ *
+ * @return {void}
+ */
+function migrateRelationalForeignKeys() {
+  const applied = db.prepare('SELECT 1 FROM migrations WHERE name = ?').get(RELATIONAL_FK_MIGRATION_NAME);
+  if (applied) return;
+
+  const tx = db.transaction(() => {
+    db.exec(`
+DROP TABLE IF EXISTS users_new;
+DROP TABLE IF EXISTS teams_new;
+DROP TABLE IF EXISTS team_members_new;
+DROP TABLE IF EXISTS invites_new;
+DROP TABLE IF EXISTS ai_provider_keys_new;
+DROP TABLE IF EXISTS pages_meta_new;
+DROP TABLE IF EXISTS favorites_new;
+DROP TABLE IF EXISTS comments_new;
+DROP TABLE IF EXISTS comment_reactions_new;
+DROP TABLE IF EXISTS trash_meta_new;
+DROP TABLE IF EXISTS trash_content_new;
+DROP TABLE IF EXISTS page_content_new;
+DROP TABLE IF EXISTS page_history_new;
+
+CREATE TABLE users_new (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  must_change_password INTEGER NOT NULL DEFAULT 0,
+  name TEXT DEFAULT '',
+  profile_image TEXT DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE teams_new (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  owner_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY(owner_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE TABLE team_members_new (
+  team_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  joined_at INTEGER NOT NULL,
+  PRIMARY KEY(team_id, user_id),
+  FOREIGN KEY(team_id) REFERENCES teams(id) ON DELETE CASCADE,
+  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE invites_new (
+  id TEXT PRIMARY KEY,
+  team_id TEXT,
+  username TEXT NOT NULL,
+  invited_by TEXT,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  FOREIGN KEY(team_id) REFERENCES teams(id) ON DELETE CASCADE,
+  FOREIGN KEY(invited_by) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE TABLE ai_provider_keys_new (
+  provider TEXT PRIMARY KEY,
+  api_key TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE pages_meta_new (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  parent_id TEXT,
+  type TEXT NOT NULL,
+  icon TEXT DEFAULT '',
+  cover TEXT DEFAULT '',
+  scope TEXT,
+  owner_id TEXT,
+  team_id TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY(parent_id) REFERENCES pages_meta(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY(owner_id) REFERENCES users(id) ON DELETE SET NULL,
+  FOREIGN KEY(team_id) REFERENCES teams(id) ON DELETE CASCADE
+);
+
+CREATE TABLE favorites_new (
+  user_id TEXT NOT NULL,
+  page_id TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(user_id, page_id),
+  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY(page_id) REFERENCES pages_meta(id) ON DELETE CASCADE
+);
+
+CREATE TABLE comments_new (
+  page_id TEXT NOT NULL,
+  comment_id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  author_id TEXT NOT NULL,
+  author_name TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  parent_id TEXT,
+  resolved INTEGER NOT NULL DEFAULT 0,
+  position INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(page_id, comment_id),
+  FOREIGN KEY(page_id) REFERENCES pages_meta(id) ON DELETE CASCADE,
+  FOREIGN KEY(page_id, parent_id) REFERENCES comments(page_id, comment_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE TABLE comment_reactions_new (
+  page_id TEXT NOT NULL,
+  comment_id TEXT NOT NULL,
+  emoji TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  user_name TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(page_id, comment_id, emoji, user_id),
+  FOREIGN KEY(page_id, comment_id) REFERENCES comments(page_id, comment_id) ON DELETE CASCADE
+);
+
+CREATE TABLE trash_meta_new (
+  trash_id TEXT PRIMARY KEY,
+  page_id TEXT NOT NULL,
+  page_meta_json TEXT NOT NULL,
+  deleted_at INTEGER NOT NULL
+);
+
+CREATE TABLE trash_content_new (
+  trash_id TEXT PRIMARY KEY,
+  type TEXT NOT NULL,
+  content TEXT NOT NULL,
+  deleted_at INTEGER NOT NULL,
+  FOREIGN KEY(trash_id) REFERENCES trash_meta(trash_id) ON DELETE CASCADE
+);
+
+CREATE TABLE page_content_new (
+  page_id TEXT PRIMARY KEY,
+  type TEXT NOT NULL,
+  content TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY(page_id) REFERENCES pages_meta(id) ON DELETE CASCADE
+);
+
+CREATE TABLE page_history_new (
+  page_id TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(page_id, filename),
+  FOREIGN KEY(page_id) REFERENCES pages_meta(id) ON DELETE CASCADE
+);
+    `);
+
+    db.exec(`
+INSERT INTO users_new(id, username, password_hash, must_change_password, name, profile_image, created_at, updated_at)
+SELECT id, username, password_hash, must_change_password, name, profile_image, created_at, updated_at
+FROM users;
+
+INSERT INTO teams_new(id, name, owner_id, created_at, updated_at)
+SELECT
+  t.id,
+  t.name,
+  CASE WHEN u.id IS NOT NULL THEN t.owner_id ELSE NULL END,
+  t.created_at,
+  t.updated_at
+FROM teams t
+LEFT JOIN users u ON u.id = t.owner_id;
+
+INSERT OR IGNORE INTO team_members_new(team_id, user_id, position, joined_at)
+SELECT tm.team_id, tm.user_id, tm.position, tm.joined_at
+FROM team_members tm
+JOIN teams t ON t.id = tm.team_id
+JOIN users u ON u.id = tm.user_id;
+
+INSERT INTO invites_new(id, team_id, username, invited_by, status, created_at)
+SELECT
+  i.id,
+  CASE WHEN t.id IS NOT NULL THEN i.team_id ELSE NULL END,
+  i.username,
+  CASE WHEN u.id IS NOT NULL THEN i.invited_by ELSE NULL END,
+  i.status,
+  i.created_at
+FROM invites i
+LEFT JOIN teams t ON t.id = i.team_id
+LEFT JOIN users u ON u.id = i.invited_by;
+
+INSERT INTO ai_provider_keys_new(provider, api_key, updated_at)
+SELECT provider, api_key, updated_at
+FROM ai_provider_keys;
+
+INSERT INTO pages_meta_new(
+  id, title, parent_id, type, icon, cover, scope, owner_id, team_id, sort_order, created_at, updated_at
+)
+SELECT
+  p.id,
+  p.title,
+  CASE
+    WHEN p.parent_id IS NOT NULL
+      AND p.parent_id != p.id
+      AND EXISTS (SELECT 1 FROM pages_meta p2 WHERE p2.id = p.parent_id)
+    THEN p.parent_id
+    ELSE NULL
+  END AS parent_id,
+  p.type,
+  p.icon,
+  p.cover,
+  p.scope,
+  CASE WHEN u.id IS NOT NULL THEN p.owner_id ELSE NULL END AS owner_id,
+  CASE WHEN t.id IS NOT NULL THEN p.team_id ELSE NULL END AS team_id,
+  p.sort_order,
+  p.created_at,
+  p.updated_at
+FROM pages_meta p
+LEFT JOIN users u ON u.id = p.owner_id
+LEFT JOIN teams t ON t.id = p.team_id;
+
+INSERT OR IGNORE INTO favorites_new(user_id, page_id, position, created_at)
+SELECT f.user_id, f.page_id, f.position, f.created_at
+FROM favorites f
+JOIN users u ON u.id = f.user_id
+JOIN pages_meta p ON p.id = f.page_id;
+
+INSERT OR IGNORE INTO comments_new(
+  page_id, comment_id, text, author_id, author_name, created_at, parent_id, resolved, position
+)
+SELECT
+  c.page_id,
+  c.comment_id,
+  c.text,
+  c.author_id,
+  c.author_name,
+  c.created_at,
+  CASE
+    WHEN c.parent_id IS NOT NULL
+      AND EXISTS (
+        SELECT 1
+        FROM comments c2
+        WHERE c2.page_id = c.page_id
+          AND c2.comment_id = c.parent_id
+      )
+    THEN c.parent_id
+    ELSE NULL
+  END AS parent_id,
+  c.resolved,
+  c.position
+FROM comments c
+JOIN pages_meta p ON p.id = c.page_id;
+
+INSERT OR IGNORE INTO comment_reactions_new(page_id, comment_id, emoji, user_id, user_name, position)
+SELECT r.page_id, r.comment_id, r.emoji, r.user_id, r.user_name, r.position
+FROM comment_reactions r
+JOIN comments_new c ON c.page_id = r.page_id AND c.comment_id = r.comment_id;
+
+INSERT INTO trash_meta_new(trash_id, page_id, page_meta_json, deleted_at)
+SELECT trash_id, page_id, page_meta_json, deleted_at
+FROM trash_meta;
+
+INSERT INTO trash_content_new(trash_id, type, content, deleted_at)
+SELECT tc.trash_id, tc.type, tc.content, tc.deleted_at
+FROM trash_content tc
+JOIN trash_meta tm ON tm.trash_id = tc.trash_id;
+
+INSERT INTO page_content_new(page_id, type, content, updated_at)
+SELECT pc.page_id, pc.type, pc.content, pc.updated_at
+FROM page_content pc
+JOIN pages_meta p ON p.id = pc.page_id;
+
+INSERT INTO page_history_new(page_id, filename, content, created_at)
+SELECT ph.page_id, ph.filename, ph.content, ph.created_at
+FROM page_history ph
+JOIN pages_meta p ON p.id = ph.page_id;
+    `);
+
+    db.exec(`
+DROP TABLE comment_reactions;
+DROP TABLE comments;
+DROP TABLE favorites;
+DROP TABLE page_history;
+DROP TABLE page_content;
+DROP TABLE trash_content;
+DROP TABLE trash_meta;
+DROP TABLE team_members;
+DROP TABLE invites;
+DROP TABLE pages_meta;
+DROP TABLE teams;
+DROP TABLE users;
+DROP TABLE ai_provider_keys;
+
+ALTER TABLE users_new RENAME TO users;
+ALTER TABLE teams_new RENAME TO teams;
+ALTER TABLE team_members_new RENAME TO team_members;
+ALTER TABLE invites_new RENAME TO invites;
+ALTER TABLE ai_provider_keys_new RENAME TO ai_provider_keys;
+ALTER TABLE pages_meta_new RENAME TO pages_meta;
+ALTER TABLE favorites_new RENAME TO favorites;
+ALTER TABLE comments_new RENAME TO comments;
+ALTER TABLE comment_reactions_new RENAME TO comment_reactions;
+ALTER TABLE trash_meta_new RENAME TO trash_meta;
+ALTER TABLE trash_content_new RENAME TO trash_content;
+ALTER TABLE page_content_new RENAME TO page_content;
+ALTER TABLE page_history_new RENAME TO page_history;
+
+CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
+CREATE INDEX IF NOT EXISTS idx_teams_owner_id ON teams(owner_id);
+CREATE INDEX IF NOT EXISTS idx_team_members_user_id ON team_members(user_id);
+CREATE INDEX IF NOT EXISTS idx_invites_team_id ON invites(team_id);
+CREATE INDEX IF NOT EXISTS idx_invites_username ON invites(username);
+CREATE INDEX IF NOT EXISTS idx_pages_meta_parent_id ON pages_meta(parent_id);
+CREATE INDEX IF NOT EXISTS idx_pages_meta_owner_id ON pages_meta(owner_id);
+CREATE INDEX IF NOT EXISTS idx_pages_meta_team_id ON pages_meta(team_id);
+CREATE INDEX IF NOT EXISTS idx_favorites_page_id ON favorites(page_id);
+CREATE INDEX IF NOT EXISTS idx_comments_page_id ON comments(page_id);
+CREATE INDEX IF NOT EXISTS idx_comments_parent_id ON comments(parent_id);
+CREATE INDEX IF NOT EXISTS idx_trash_meta_page_id ON trash_meta(page_id);
+    `);
+
+    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(RELATIONAL_FK_MIGRATION_NAME, Date.now());
+  });
+
+  const previousForeignKeys = !!db.pragma('foreign_keys', { simple: true });
+  try {
+    db.pragma('foreign_keys = OFF');
+    tx();
+  } finally {
+    db.pragma(`foreign_keys = ${previousForeignKeys ? 'ON' : 'OFF'}`);
+  }
+}
+
+/**
  * Upserts page content row.
  *
  * @param {string} pageId
@@ -1431,6 +1783,7 @@ function migrateHistoryFromFiles() {
 migrateLegacyNamespacesToRelational();
 migrateFromLegacyJson();
 migrateHistoryFromFiles();
+migrateRelationalForeignKeys();
 
 module.exports = {
   db,
