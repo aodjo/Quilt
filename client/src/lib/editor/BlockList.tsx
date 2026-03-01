@@ -130,16 +130,39 @@ export function BlockList() {
    * Records the starting position for potential drag selection.
    *
    * @param e - React mouse event
-   */
+  */
   const handleMouseDown = useCallback((e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest('.quilt-drag-handle')) return;
-    if ((e.target as HTMLElement).closest('.quilt-format-toolbar')) return;
-    if ((e.target as HTMLElement).closest('.quilt-context-menu')) return;
-    if ((e.target as HTMLElement).closest('.quilt-slash-menu')) return;
-    if ((e.target as HTMLElement).closest('.quilt-mention-menu')) return;
+    const target = e.target as HTMLElement;
+    if (e.button !== 0) return;
+
+    if (target.closest('.quilt-drag-handle')) return;
+    if (target.closest('.quilt-format-toolbar')) return;
+    if (target.closest('.quilt-context-menu')) return;
+    if (target.closest('.quilt-slash-menu')) return;
+    if (target.closest('.quilt-mention-menu')) return;
 
     if (selectedBlockIds.size > 0) {
       clearSelection();
+    }
+
+    // Clicking block chrome (marker, gutter, wrapper padding) should still focus the block.
+    if (!target.closest('[contenteditable]') && !target.closest('button, a, input, textarea')) {
+      const clickedBlock = target.closest('[data-block-id]');
+      const clickedBlockId = clickedBlock?.getAttribute('data-block-id');
+      if (clickedBlockId) {
+        e.preventDefault();
+        focusBlock(clickedBlockId, 'end');
+        dragState.current = null;
+        return;
+      }
+
+      // Clicking empty area below blocks moves cursor to end of the last block.
+      if (target === listRef.current && state.blocks.length > 0) {
+        e.preventDefault();
+        focusBlock(state.blocks[state.blocks.length - 1].id, 'end');
+        dragState.current = null;
+        return;
+      }
     }
 
     const caret = getCaretFromPoint(e.clientX, e.clientY);
@@ -153,7 +176,7 @@ export function BlockList() {
         crossBlock: false,
       };
     }
-  }, [selectedBlockIds.size, clearSelection]);
+  }, [selectedBlockIds.size, clearSelection, state.blocks]);
 
   /**
    * Effect: Restores contentEditable state when format toolbar closes.

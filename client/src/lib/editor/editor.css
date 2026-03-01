@@ -8,6 +8,7 @@
 
 .quilt-block-list {
   position: relative;
+  padding-bottom: 120px;
 }
 
 /* Cross-block text selection mode */

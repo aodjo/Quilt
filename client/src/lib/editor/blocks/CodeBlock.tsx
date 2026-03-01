@@ -67,6 +67,32 @@ interface Props {
   onPropsChange?: (props: Partial<Block['props']>) => void;
 }
 
+function normalizeCodeContent(content: InlineContent[]): InlineContent[] {
+  const text = contentToText(content);
+  return text ? [{ type: 'text', text, styles: {} }] : [];
+}
+
+function isPlainCodeContent(content: InlineContent[]): boolean {
+  if (content.length === 0) return true;
+  if (content.length !== 1) return false;
+
+  const item = content[0];
+  if (item.type !== 'text') return false;
+
+  const styles = item.styles;
+  return !(
+    styles.bold ||
+    styles.italic ||
+    styles.code ||
+    styles.underline ||
+    styles.strikethrough ||
+    styles.textColor ||
+    styles.backgroundColor ||
+    styles.link ||
+    styles.latex
+  );
+}
+
 /**
  * Renders a code block with syntax highlighting and language selector.
  *
@@ -81,7 +107,8 @@ export function CodeBlock({ block, onContentChange, onKeyDown, onPropsChange }: 
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const language = block.props.language || 'plaintext';
-  const codeText = useMemo(() => contentToText(block.content), [block.content]);
+  const normalizedContent = useMemo(() => normalizeCodeContent(block.content), [block.content]);
+  const codeText = useMemo(() => contentToText(normalizedContent), [normalizedContent]);
 
   const highlightedCode = useMemo(() => {
     if (language === 'plaintext' || !Prism.languages[language]) {
@@ -98,6 +125,17 @@ export function CodeBlock({ block, onContentChange, onKeyDown, onPropsChange }: 
     onPropsChange?.({ language: langId });
     setDropdownOpen(false);
   }, [onPropsChange]);
+
+  const handleCodeChange = useCallback((content: InlineContent[]) => {
+    onContentChange(normalizeCodeContent(content));
+  }, [onContentChange]);
+
+  // Code blocks should never keep inline styles/mentions: normalize legacy or pasted rich content.
+  useEffect(() => {
+    if (!isPlainCodeContent(block.content)) {
+      onContentChange(normalizedContent);
+    }
+  }, [block.content, normalizedContent, onContentChange]);
 
   useEffect(() => {
     if (!dropdownOpen) return;
@@ -161,8 +199,8 @@ export function CodeBlock({ block, onContentChange, onKeyDown, onPropsChange }: 
           />
         )}
         <EditableContent
-          content={block.content}
-          onChange={onContentChange}
+          content={normalizedContent}
+          onChange={handleCodeChange}
           onKeyDown={onKeyDown}
           placeholder={t('placeholder.code')}
           tag="pre"
