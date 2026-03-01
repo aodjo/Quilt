@@ -33,6 +33,50 @@ export interface User {
   updatedAt: number;
 }
 
+export interface AdminUser {
+  id: string;
+  username: string;
+  name: string;
+  profileImage: string;
+  mustChangePassword: boolean;
+  createdAt: number;
+  updatedAt: number;
+  isDefaultAdmin: boolean;
+}
+
+export interface AdminOverview {
+  counts: {
+    users: number;
+    teams: number;
+    pendingInvites: number;
+    configuredProviders: number;
+  };
+  admin: AdminUser;
+}
+
+export interface AdminTeamMember {
+  id: string;
+  username: string;
+  name: string;
+}
+
+export interface AdminTeam {
+  id: string;
+  name: string;
+  ownerId: string | null;
+  ownerUsername: string;
+  members: string[];
+  memberDetails: AdminTeamMember[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AdminAiProvider {
+  provider: string;
+  configured: boolean;
+  masked: string;
+}
+
 export interface Page {
   id: string;
   title: string;
@@ -165,6 +209,80 @@ export function uploadFile(file: File) {
 
 export function logout() {
   return request<{ success: boolean }>(`${BASE}/auth/logout`, { method: 'POST' });
+}
+
+export function fetchAdminOverview() {
+  return request<AdminOverview>(`${BASE}/auth/admin/overview`);
+}
+
+export function fetchAdminUsers() {
+  return request<{ users: AdminUser[] }>(`${BASE}/auth/admin/users`);
+}
+
+export function createAdminUser(payload: { username: string; password: string; name?: string }) {
+  return request<{ user: AdminUser }>(`${BASE}/auth/admin/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function resetAdminUserPassword(userId: string, password: string) {
+  return request<{ success: boolean }>(`${BASE}/auth/admin/users/${userId}/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+}
+
+export function deleteAdminUser(userId: string) {
+  return request<{ success: boolean }>(`${BASE}/auth/admin/users/${userId}`, {
+    method: 'DELETE',
+  });
+}
+
+export function fetchAdminTeams() {
+  return request<{ teams: AdminTeam[] }>(`${BASE}/auth/admin/teams`);
+}
+
+export function createAdminTeam(payload: { name: string; ownerId: string }) {
+  return request<{ team: AdminTeam }>(`${BASE}/auth/admin/teams`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function addAdminTeamMember(teamId: string, userId: string) {
+  return request<{ team: AdminTeam }>(`${BASE}/auth/admin/teams/${teamId}/members`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId }),
+  });
+}
+
+export function deleteAdminTeam(teamId: string) {
+  return request<{ success: boolean }>(`${BASE}/auth/admin/teams/${teamId}`, {
+    method: 'DELETE',
+  });
+}
+
+export function fetchAdminAiKeys() {
+  return request<{ providers: AdminAiProvider[] }>(`${BASE}/auth/admin/ai-keys`);
+}
+
+export function setAdminAiKey(provider: string, key: string) {
+  return request<{ success: boolean }>(`${BASE}/auth/admin/ai-keys/${provider}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key }),
+  });
+}
+
+export function deleteAdminAiKey(provider: string) {
+  return request<{ success: boolean }>(`${BASE}/auth/admin/ai-keys/${provider}`, {
+    method: 'DELETE',
+  });
 }
 
 // ── Pages ──

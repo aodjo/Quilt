@@ -259,6 +259,330 @@
   background: var(--bg-active);
 }
 
+.admin-dashboard-page {
+  min-height: 100vh;
+  background:
+    radial-gradient(1400px 400px at 20% -40%, rgba(35, 131, 226, 0.08), transparent 60%),
+    radial-gradient(1000px 380px at 120% -20%, rgba(35, 131, 226, 0.06), transparent 55%),
+    var(--bg-primary);
+  color: var(--text-primary);
+  padding: 20px;
+  box-sizing: border-box;
+}
+
+.admin-dashboard-shell {
+  max-width: 1240px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  animation: admin-fade-in 160ms ease-out;
+}
+
+.admin-dashboard-loading {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+
+.admin-dashboard-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.admin-dashboard-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  border-radius: 999px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: rgba(35, 131, 226, 0.14);
+  color: var(--accent);
+  margin-bottom: 8px;
+}
+
+.admin-dashboard-header h1 {
+  margin: 0;
+  font-size: 30px;
+  line-height: 1;
+}
+
+.admin-dashboard-header p {
+  margin: 8px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.admin-dashboard-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.admin-dashboard-actions button,
+.admin-inline-form button,
+.admin-table-actions button,
+.admin-team-top button {
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border-radius: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  font-size: 13px;
+  transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
+}
+
+.admin-dashboard-actions button:hover,
+.admin-inline-form button:hover,
+.admin-table-actions button:hover,
+.admin-team-top button:hover {
+  background: var(--bg-hover);
+  border-color: var(--input-border);
+  transform: translateY(-1px);
+}
+
+.admin-dashboard-actions button:disabled,
+.admin-inline-form button:disabled,
+.admin-table-actions button:disabled,
+.admin-team-top button:disabled {
+  cursor: default;
+  opacity: 0.55;
+  transform: none;
+}
+
+.admin-dashboard-busy {
+  border: 1px solid rgba(35, 131, 226, 0.28);
+  background: rgba(35, 131, 226, 0.1);
+  color: var(--accent);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+
+.admin-dashboard-error {
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+
+.admin-dashboard-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.admin-card {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+
+.admin-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 16px var(--shadow-color);
+  border-color: var(--input-border);
+}
+
+.admin-card strong {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.admin-card span {
+  font-size: 26px;
+  font-weight: 700;
+}
+
+.admin-panel-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.admin-panel {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 14px;
+  box-shadow: 0 6px 12px var(--shadow-color);
+}
+
+.admin-panel h2 {
+  margin: 0 0 10px;
+  font-size: 17px;
+}
+
+.admin-inline-form {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.admin-inline-form input,
+.admin-inline-form select {
+  min-width: 150px;
+  border: 1px solid var(--input-border);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.admin-inline-form input:focus,
+.admin-inline-form select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(35, 131, 226, 0.15);
+}
+
+.admin-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-primary);
+}
+
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.admin-table th,
+.admin-table td {
+  border-top: 1px solid var(--border-light);
+  text-align: left;
+  padding: 8px;
+}
+
+.admin-table th {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.admin-table-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.admin-team-card {
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  border-radius: 10px;
+  padding: 10px;
+  margin-bottom: 8px;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.admin-team-card:hover {
+  border-color: var(--input-border);
+  background: var(--bg-hover);
+}
+
+.admin-team-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.admin-team-top span {
+  margin-left: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.admin-team-members {
+  margin: 8px 0;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.admin-ai-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 10px;
+}
+
+.admin-ai-item {
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  border-radius: 10px;
+  padding: 10px;
+  transition: border-color 120ms ease;
+}
+
+.admin-ai-item:hover {
+  border-color: var(--input-border);
+}
+
+.admin-ai-head {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  gap: 12px;
+}
+
+.admin-ai-head span {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.admin-note {
+  margin: 6px 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+@keyframes admin-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (max-width: 768px) {
+  .admin-dashboard-page {
+    padding: 12px;
+  }
+
+  .admin-dashboard-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .admin-panel-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-inline-form {
+    flex-direction: column;
+  }
+}
+
 /* ── Drag & Drop ── */
 .nav-row.drop-before::before {
   content: '';

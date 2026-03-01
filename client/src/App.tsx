@@ -5,6 +5,7 @@ import { Editor } from './components/Editor';
 import { DatabaseView } from './components/DatabaseView';
 import { TrashView } from './components/TrashView';
 import { LoginPage } from './components/LoginPage';
+import { AdminDashboardPage } from './components/AdminDashboardPage';
 import { SearchDialog } from './components/SearchDialog';
 import { usePages } from './hooks/usePages';
 import { useTheme } from './hooks/useTheme';
@@ -181,6 +182,7 @@ export default function App() {
   // If logged in but must change password, redirect to login page
   // (LoginPage handles the password change flow after login)
   const needsPasswordChange = user && mustChangePassword;
+  const isAdminUser = !!user && user.username.toLowerCase() === 'admin';
 
   return (
     <BrowserRouter>
@@ -188,7 +190,11 @@ export default function App() {
         <Route path="/login" element={<LoginPage />} />
         <Route path="/*" element={
           user && !needsPasswordChange
-            ? <AuthenticatedApp user={user} refreshUser={refreshUser} theme={theme} toggleTheme={toggleTheme} />
+            ? (
+              isAdminUser
+                ? <AdminDashboardPage />
+                : <AuthenticatedApp user={user} refreshUser={refreshUser} theme={theme} toggleTheme={toggleTheme} />
+            )
             : <LoginRedirect />
         } />
       </Routes>
