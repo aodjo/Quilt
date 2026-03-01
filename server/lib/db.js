@@ -23,7 +23,11 @@ db.pragma('journal_mode = WAL');
 db.pragma('synchronous = NORMAL');
 db.pragma('foreign_keys = ON');
 
-const NAMESPACE_TABLES = {
+const MIGRATION_NAME = 'json_files_to_sqlite_v1';
+const HISTORY_MIGRATION_NAME = 'history_files_to_sqlite_v1';
+const RELATIONAL_MIGRATION_NAME = 'namespace_tables_to_relational_v1';
+
+const LEGACY_NAMESPACE_TABLES = {
   users: { table: 'users_data', keyColumn: 'user_id' },
   teams: { table: 'teams_data', keyColumn: 'team_id' },
   invites: { table: 'invites_data', keyColumn: 'invite_id' },
@@ -35,45 +39,122 @@ const NAMESPACE_TABLES = {
 };
 
 db.exec(`
-CREATE TABLE IF NOT EXISTS users_data (
-  user_id TEXT PRIMARY KEY,
-  value TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  must_change_password INTEGER NOT NULL DEFAULT 0,
+  name TEXT DEFAULT '',
+  profile_image TEXT DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS teams_data (
-  team_id TEXT PRIMARY KEY,
-  value TEXT NOT NULL
+CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
+
+CREATE TABLE IF NOT EXISTS teams (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  owner_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS invites_data (
-  invite_id TEXT PRIMARY KEY,
-  value TEXT NOT NULL
+CREATE INDEX IF NOT EXISTS idx_teams_owner_id ON teams(owner_id);
+
+CREATE TABLE IF NOT EXISTS team_members (
+  team_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  joined_at INTEGER NOT NULL,
+  PRIMARY KEY(team_id, user_id),
+  FOREIGN KEY(team_id) REFERENCES teams(id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS ai_config_data (
+CREATE INDEX IF NOT EXISTS idx_team_members_user_id ON team_members(user_id);
+
+CREATE TABLE IF NOT EXISTS invites (
+  id TEXT PRIMARY KEY,
+  team_id TEXT,
+  username TEXT NOT NULL,
+  invited_by TEXT,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_invites_team_id ON invites(team_id);
+CREATE INDEX IF NOT EXISTS idx_invites_username ON invites(username);
+
+CREATE TABLE IF NOT EXISTS ai_provider_keys (
   provider TEXT PRIMARY KEY,
-  value TEXT NOT NULL
+  api_key TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS pages_meta_data (
-  page_id TEXT PRIMARY KEY,
-  value TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS pages_meta (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  parent_id TEXT,
+  type TEXT NOT NULL,
+  icon TEXT DEFAULT '',
+  cover TEXT DEFAULT '',
+  scope TEXT,
+  owner_id TEXT,
+  team_id TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS favorites_data (
-  user_id TEXT PRIMARY KEY,
-  value TEXT NOT NULL
+CREATE INDEX IF NOT EXISTS idx_pages_meta_parent_id ON pages_meta(parent_id);
+CREATE INDEX IF NOT EXISTS idx_pages_meta_owner_id ON pages_meta(owner_id);
+CREATE INDEX IF NOT EXISTS idx_pages_meta_team_id ON pages_meta(team_id);
+
+CREATE TABLE IF NOT EXISTS favorites (
+  user_id TEXT NOT NULL,
+  page_id TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(user_id, page_id)
 );
 
-CREATE TABLE IF NOT EXISTS comments_data (
-  page_id TEXT PRIMARY KEY,
-  value TEXT NOT NULL
+CREATE INDEX IF NOT EXISTS idx_favorites_page_id ON favorites(page_id);
+
+CREATE TABLE IF NOT EXISTS comments (
+  page_id TEXT NOT NULL,
+  comment_id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  author_id TEXT NOT NULL,
+  author_name TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  parent_id TEXT,
+  resolved INTEGER NOT NULL DEFAULT 0,
+  position INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(page_id, comment_id)
 );
 
-CREATE TABLE IF NOT EXISTS trash_meta_data (
+CREATE INDEX IF NOT EXISTS idx_comments_page_id ON comments(page_id);
+CREATE INDEX IF NOT EXISTS idx_comments_parent_id ON comments(parent_id);
+
+CREATE TABLE IF NOT EXISTS comment_reactions (
+  page_id TEXT NOT NULL,
+  comment_id TEXT NOT NULL,
+  emoji TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  user_name TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(page_id, comment_id, emoji, user_id),
+  FOREIGN KEY(page_id, comment_id) REFERENCES comments(page_id, comment_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS trash_meta (
   trash_id TEXT PRIMARY KEY,
-  value TEXT NOT NULL
+  page_id TEXT NOT NULL,
+  page_meta_json TEXT NOT NULL,
+  deleted_at INTEGER NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_trash_meta_page_id ON trash_meta(page_id);
 
 CREATE TABLE IF NOT EXISTS page_content (
   page_id TEXT PRIMARY KEY,
@@ -103,20 +184,186 @@ CREATE TABLE IF NOT EXISTS migrations (
 );
 `);
 
-const MIGRATION_NAME = 'json_files_to_sqlite_v1';
-const HISTORY_MIGRATION_NAME = 'history_files_to_sqlite_v1';
-const KV_STORE_MIGRATION_NAME = 'kv_store_to_namespace_tables_v1';
+const usersStatements = {
+  selectAll: db.prepare(`
+    SELECT
+      id,
+      username,
+      password_hash AS passwordHash,
+      must_change_password AS mustChangePassword,
+      name,
+      profile_image AS profileImage,
+      created_at AS createdAt,
+      updated_at AS updatedAt
+    FROM users
+    ORDER BY created_at ASC, id ASC
+  `),
+  clear: db.prepare('DELETE FROM users'),
+  insert: db.prepare(`
+    INSERT OR REPLACE INTO users(
+      id, username, password_hash, must_change_password, name, profile_image, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `),
+};
 
-const namespaceStatements = Object.fromEntries(
-  Object.entries(NAMESPACE_TABLES).map(([namespace, cfg]) => ([
-    namespace,
-    {
-      selectAll: db.prepare(`SELECT ${cfg.keyColumn} AS id, value FROM ${cfg.table}`),
-      clear: db.prepare(`DELETE FROM ${cfg.table}`),
-      insert: db.prepare(`INSERT INTO ${cfg.table}(${cfg.keyColumn}, value) VALUES (?, ?)`),
-    },
-  ]))
-);
+const teamsStatements = {
+  selectTeams: db.prepare(`
+    SELECT
+      id,
+      name,
+      owner_id AS ownerId,
+      created_at AS createdAt,
+      updated_at AS updatedAt
+    FROM teams
+    ORDER BY created_at ASC, id ASC
+  `),
+  selectMembers: db.prepare(`
+    SELECT
+      team_id AS teamId,
+      user_id AS userId
+    FROM team_members
+    ORDER BY team_id ASC, position ASC, joined_at ASC
+  `),
+  clearMembers: db.prepare('DELETE FROM team_members'),
+  clearTeams: db.prepare('DELETE FROM teams'),
+  insertTeam: db.prepare(`
+    INSERT OR REPLACE INTO teams(id, name, owner_id, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+  `),
+  insertMember: db.prepare(`
+    INSERT OR REPLACE INTO team_members(team_id, user_id, position, joined_at)
+    VALUES (?, ?, ?, ?)
+  `),
+};
+
+const invitesStatements = {
+  selectAll: db.prepare(`
+    SELECT
+      id,
+      team_id AS teamId,
+      username,
+      invited_by AS invitedBy,
+      status,
+      created_at AS createdAt
+    FROM invites
+    ORDER BY created_at ASC, id ASC
+  `),
+  clear: db.prepare('DELETE FROM invites'),
+  insert: db.prepare(`
+    INSERT OR REPLACE INTO invites(id, team_id, username, invited_by, status, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `),
+};
+
+const aiConfigStatements = {
+  selectAll: db.prepare(`
+    SELECT provider, api_key AS key
+    FROM ai_provider_keys
+    ORDER BY provider ASC
+  `),
+  clear: db.prepare('DELETE FROM ai_provider_keys'),
+  insert: db.prepare(`
+    INSERT OR REPLACE INTO ai_provider_keys(provider, api_key, updated_at)
+    VALUES (?, ?, ?)
+  `),
+};
+
+const pagesStatements = {
+  selectAll: db.prepare(`
+    SELECT
+      id,
+      title,
+      parent_id AS parentId,
+      type,
+      icon,
+      cover,
+      scope,
+      owner_id AS ownerId,
+      team_id AS teamId,
+      sort_order AS "order",
+      created_at AS createdAt,
+      updated_at AS updatedAt
+    FROM pages_meta
+    ORDER BY created_at ASC, id ASC
+  `),
+  clear: db.prepare('DELETE FROM pages_meta'),
+  insert: db.prepare(`
+    INSERT OR REPLACE INTO pages_meta(
+      id, title, parent_id, type, icon, cover, scope, owner_id, team_id, sort_order, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `),
+};
+
+const favoritesStatements = {
+  selectAll: db.prepare(`
+    SELECT
+      user_id AS userId,
+      page_id AS pageId
+    FROM favorites
+    ORDER BY user_id ASC, position ASC, created_at ASC
+  `),
+  clear: db.prepare('DELETE FROM favorites'),
+  insert: db.prepare(`
+    INSERT OR REPLACE INTO favorites(user_id, page_id, position, created_at)
+    VALUES (?, ?, ?, ?)
+  `),
+};
+
+const commentsStatements = {
+  selectComments: db.prepare(`
+    SELECT
+      page_id AS pageId,
+      comment_id AS commentId,
+      text,
+      author_id AS authorId,
+      author_name AS authorName,
+      created_at AS createdAt,
+      parent_id AS parentId,
+      resolved,
+      position
+    FROM comments
+    ORDER BY page_id ASC, position ASC, created_at ASC, comment_id ASC
+  `),
+  selectReactions: db.prepare(`
+    SELECT
+      page_id AS pageId,
+      comment_id AS commentId,
+      emoji,
+      user_id AS userId,
+      user_name AS userName
+    FROM comment_reactions
+    ORDER BY page_id ASC, comment_id ASC, position ASC
+  `),
+  clearReactions: db.prepare('DELETE FROM comment_reactions'),
+  clearComments: db.prepare('DELETE FROM comments'),
+  insertComment: db.prepare(`
+    INSERT OR REPLACE INTO comments(
+      page_id, comment_id, text, author_id, author_name, created_at, parent_id, resolved, position
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `),
+  insertReaction: db.prepare(`
+    INSERT OR REPLACE INTO comment_reactions(
+      page_id, comment_id, emoji, user_id, user_name, position
+    ) VALUES (?, ?, ?, ?, ?, ?)
+  `),
+};
+
+const trashMetaStatements = {
+  selectAll: db.prepare(`
+    SELECT
+      trash_id AS trashId,
+      page_id AS pageId,
+      page_meta_json AS pageMetaJson,
+      deleted_at AS deletedAt
+    FROM trash_meta
+    ORDER BY deleted_at ASC, trash_id ASC
+  `),
+  clear: db.prepare('DELETE FROM trash_meta'),
+  insert: db.prepare(`
+    INSERT OR REPLACE INTO trash_meta(trash_id, page_id, page_meta_json, deleted_at)
+    VALUES (?, ?, ?, ?)
+  `),
+};
 
 /**
  * Reads JSON from a file with fallback.
@@ -160,28 +407,507 @@ function normalizeNamespaceValue(value) {
 }
 
 /**
- * Replaces one namespace table with object-map entries.
+ * Parses JSON safely.
+ *
+ * @param {string} raw
+ * @param {any} fallback
+ * @return {any}
+ */
+function parseJsonSafe(raw, fallback) {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Converts value to finite integer timestamp.
+ *
+ * @param {any} value
+ * @param {number} [fallback=Date.now()]
+ * @return {number}
+ */
+function toTimestamp(value, fallback = Date.now()) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.trunc(n) : fallback;
+}
+
+/**
+ * Replaces users namespace.
+ *
+ * @param {any} value
+ * @return {void}
+ */
+function replaceUsers(value) {
+  const normalized = normalizeNamespaceValue(value);
+  usersStatements.clear.run();
+
+  for (const [key, raw] of Object.entries(normalized)) {
+    const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const now = Date.now();
+    const id = String(row.id || key);
+    usersStatements.insert.run(
+      id,
+      String(row.username || ''),
+      String(row.passwordHash || ''),
+      row.mustChangePassword ? 1 : 0,
+      typeof row.name === 'string' ? row.name : '',
+      typeof row.profileImage === 'string' ? row.profileImage : '',
+      toTimestamp(row.createdAt, now),
+      toTimestamp(row.updatedAt, now)
+    );
+  }
+}
+
+/**
+ * Reads users namespace.
+ *
+ * @return {Object<string, Object>}
+ */
+function readUsersNamespace() {
+  const rows = usersStatements.selectAll.all();
+  const result = {};
+  for (const row of rows) {
+    result[row.id] = {
+      id: row.id,
+      username: row.username,
+      passwordHash: row.passwordHash,
+      mustChangePassword: !!row.mustChangePassword,
+      name: row.name || '',
+      profileImage: row.profileImage || '',
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  }
+  return result;
+}
+
+/**
+ * Replaces teams namespace.
+ *
+ * @param {any} value
+ * @return {void}
+ */
+function replaceTeams(value) {
+  const normalized = normalizeNamespaceValue(value);
+  teamsStatements.clearMembers.run();
+  teamsStatements.clearTeams.run();
+
+  for (const [key, raw] of Object.entries(normalized)) {
+    const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const now = Date.now();
+    const id = String(row.id || key);
+    const ownerId = row.ownerId == null ? null : String(row.ownerId);
+    teamsStatements.insertTeam.run(
+      id,
+      String(row.name || ''),
+      ownerId,
+      toTimestamp(row.createdAt, now),
+      toTimestamp(row.updatedAt, now)
+    );
+
+    const members = Array.isArray(row.members) ? row.members.map(m => String(m)) : [];
+    if (ownerId && !members.includes(ownerId)) {
+      members.unshift(ownerId);
+    }
+    const uniqueMembers = [];
+    const seen = new Set();
+    for (const memberId of members) {
+      if (!memberId || seen.has(memberId)) continue;
+      seen.add(memberId);
+      uniqueMembers.push(memberId);
+    }
+
+    for (let i = 0; i < uniqueMembers.length; i++) {
+      teamsStatements.insertMember.run(id, uniqueMembers[i], i, now);
+    }
+  }
+}
+
+/**
+ * Reads teams namespace.
+ *
+ * @return {Object<string, Object>}
+ */
+function readTeamsNamespace() {
+  const teams = {};
+  for (const row of teamsStatements.selectTeams.all()) {
+    teams[row.id] = {
+      id: row.id,
+      name: row.name,
+      ownerId: row.ownerId,
+      members: [],
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  }
+
+  for (const row of teamsStatements.selectMembers.all()) {
+    if (!teams[row.teamId]) continue;
+    teams[row.teamId].members.push(row.userId);
+  }
+
+  return teams;
+}
+
+/**
+ * Replaces invites namespace.
+ *
+ * @param {any} value
+ * @return {void}
+ */
+function replaceInvites(value) {
+  const normalized = normalizeNamespaceValue(value);
+  invitesStatements.clear.run();
+
+  for (const [key, raw] of Object.entries(normalized)) {
+    const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const now = Date.now();
+    const id = String(row.id || key);
+    invitesStatements.insert.run(
+      id,
+      row.teamId == null ? null : String(row.teamId),
+      String(row.username || '').toLowerCase(),
+      row.invitedBy == null ? null : String(row.invitedBy),
+      String(row.status || 'pending'),
+      toTimestamp(row.createdAt, now)
+    );
+  }
+}
+
+/**
+ * Reads invites namespace.
+ *
+ * @return {Object<string, Object>}
+ */
+function readInvitesNamespace() {
+  const rows = invitesStatements.selectAll.all();
+  const result = {};
+  for (const row of rows) {
+    result[row.id] = {
+      id: row.id,
+      teamId: row.teamId,
+      username: row.username,
+      invitedBy: row.invitedBy,
+      status: row.status,
+      createdAt: row.createdAt,
+    };
+  }
+  return result;
+}
+
+/**
+ * Replaces ai-config namespace.
+ *
+ * @param {any} value
+ * @return {void}
+ */
+function replaceAiConfig(value) {
+  const normalized = normalizeNamespaceValue(value);
+  aiConfigStatements.clear.run();
+  const now = Date.now();
+
+  for (const [provider, raw] of Object.entries(normalized)) {
+    const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const key = typeof row.key === 'string' ? row.key : (row.key == null ? '' : String(row.key));
+    aiConfigStatements.insert.run(String(provider), key, now);
+  }
+}
+
+/**
+ * Reads ai-config namespace.
+ *
+ * @return {Object<string, Object>}
+ */
+function readAiConfigNamespace() {
+  const rows = aiConfigStatements.selectAll.all();
+  const result = {};
+  for (const row of rows) {
+    result[row.provider] = { key: row.key };
+  }
+  return result;
+}
+
+/**
+ * Replaces pages namespace.
+ *
+ * @param {any} value
+ * @return {void}
+ */
+function replacePages(value) {
+  const normalized = normalizeNamespaceValue(value);
+  pagesStatements.clear.run();
+
+  for (const [key, raw] of Object.entries(normalized)) {
+    const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const now = Date.now();
+    const id = String(row.id || key);
+    pagesStatements.insert.run(
+      id,
+      String(row.title || ''),
+      row.parentId == null ? null : String(row.parentId),
+      String(row.type || 'doc'),
+      typeof row.icon === 'string' ? row.icon : '',
+      typeof row.cover === 'string' ? row.cover : '',
+      row.scope == null ? null : String(row.scope),
+      row.ownerId == null ? null : String(row.ownerId),
+      row.teamId == null ? null : String(row.teamId),
+      toTimestamp(row.order, toTimestamp(row.createdAt, now)),
+      toTimestamp(row.createdAt, now),
+      toTimestamp(row.updatedAt, now)
+    );
+  }
+}
+
+/**
+ * Reads pages namespace.
+ *
+ * @return {Object<string, Object>}
+ */
+function readPagesNamespace() {
+  const rows = pagesStatements.selectAll.all();
+  const result = {};
+  for (const row of rows) {
+    result[row.id] = {
+      id: row.id,
+      title: row.title,
+      parentId: row.parentId,
+      type: row.type,
+      icon: row.icon || '',
+      cover: row.cover || '',
+      scope: row.scope,
+      ownerId: row.ownerId,
+      teamId: row.teamId,
+      order: row.order,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  }
+  return result;
+}
+
+/**
+ * Replaces favorites namespace.
+ *
+ * @param {any} value
+ * @return {void}
+ */
+function replaceFavorites(value) {
+  const normalized = normalizeNamespaceValue(value);
+  favoritesStatements.clear.run();
+  const now = Date.now();
+
+  for (const [userId, raw] of Object.entries(normalized)) {
+    if (!Array.isArray(raw)) continue;
+    const seen = new Set();
+    let position = 0;
+    for (const pageId of raw) {
+      const normalizedPageId = String(pageId || '');
+      if (!normalizedPageId || seen.has(normalizedPageId)) continue;
+      seen.add(normalizedPageId);
+      favoritesStatements.insert.run(String(userId), normalizedPageId, position, now);
+      position++;
+    }
+  }
+}
+
+/**
+ * Reads favorites namespace.
+ *
+ * @return {Object<string, string[]>}
+ */
+function readFavoritesNamespace() {
+  const result = {};
+  for (const row of favoritesStatements.selectAll.all()) {
+    if (!result[row.userId]) result[row.userId] = [];
+    result[row.userId].push(row.pageId);
+  }
+  return result;
+}
+
+/**
+ * Replaces comments namespace.
+ *
+ * @param {any} value
+ * @return {void}
+ */
+function replaceComments(value) {
+  const normalized = normalizeNamespaceValue(value);
+  commentsStatements.clearReactions.run();
+  commentsStatements.clearComments.run();
+
+  for (const [pageId, raw] of Object.entries(normalized)) {
+    if (!Array.isArray(raw)) continue;
+
+    for (let i = 0; i < raw.length; i++) {
+      const comment = raw[i] && typeof raw[i] === 'object' && !Array.isArray(raw[i]) ? raw[i] : {};
+      const commentId = String(comment.id || `comment_${i}`);
+      const now = Date.now();
+      commentsStatements.insertComment.run(
+        String(pageId),
+        commentId,
+        String(comment.text || ''),
+        String(comment.authorId || 'anonymous'),
+        String(comment.authorName || 'anonymous'),
+        toTimestamp(comment.createdAt, now),
+        comment.parentId == null ? null : String(comment.parentId),
+        comment.resolved ? 1 : 0,
+        i
+      );
+
+      const reactions = Array.isArray(comment.reactions) ? comment.reactions : [];
+      for (let j = 0; j < reactions.length; j++) {
+        const reaction = reactions[j] && typeof reactions[j] === 'object' && !Array.isArray(reactions[j]) ? reactions[j] : {};
+        const emoji = String(reaction.emoji || '');
+        const userId = String(reaction.userId || '');
+        if (!emoji || !userId) continue;
+        commentsStatements.insertReaction.run(
+          String(pageId),
+          commentId,
+          emoji,
+          userId,
+          String(reaction.userName || 'anonymous'),
+          j
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Reads comments namespace.
+ *
+ * @return {Object<string, Object[]>}
+ */
+function readCommentsNamespace() {
+  const result = {};
+  const commentMap = new Map();
+
+  for (const row of commentsStatements.selectComments.all()) {
+    if (!result[row.pageId]) result[row.pageId] = [];
+    const comment = {
+      id: row.commentId,
+      text: row.text,
+      authorId: row.authorId,
+      authorName: row.authorName,
+      createdAt: row.createdAt,
+      parentId: row.parentId,
+      resolved: !!row.resolved,
+      reactions: [],
+    };
+    result[row.pageId].push(comment);
+    commentMap.set(`${row.pageId}:${row.commentId}`, comment);
+  }
+
+  for (const row of commentsStatements.selectReactions.all()) {
+    const key = `${row.pageId}:${row.commentId}`;
+    const comment = commentMap.get(key);
+    if (!comment) continue;
+    comment.reactions.push({
+      emoji: row.emoji,
+      userId: row.userId,
+      userName: row.userName,
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Replaces trash-meta namespace.
+ *
+ * @param {any} value
+ * @return {void}
+ */
+function replaceTrashMeta(value) {
+  const normalized = normalizeNamespaceValue(value);
+  trashMetaStatements.clear.run();
+
+  for (const [key, raw] of Object.entries(normalized)) {
+    const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const pageMeta = row.pageMeta && typeof row.pageMeta === 'object' && !Array.isArray(row.pageMeta)
+      ? row.pageMeta
+      : {};
+    const pageId = row.pageId == null ? '' : String(row.pageId);
+    trashMetaStatements.insert.run(
+      String(key),
+      pageId,
+      JSON.stringify(pageMeta),
+      toTimestamp(row.deletedAt, Date.now())
+    );
+  }
+}
+
+/**
+ * Reads trash-meta namespace.
+ *
+ * @return {Object<string, Object>}
+ */
+function readTrashMetaNamespace() {
+  const result = {};
+  for (const row of trashMetaStatements.selectAll.all()) {
+    result[row.trashId] = {
+      pageId: row.pageId,
+      pageMeta: parseJsonSafe(row.pageMetaJson, {}),
+      deletedAt: row.deletedAt,
+    };
+  }
+  return result;
+}
+
+const namespaceHandlers = {
+  users: {
+    replaceAll: replaceUsers,
+    readAll: readUsersNamespace,
+  },
+  teams: {
+    replaceAll: replaceTeams,
+    readAll: readTeamsNamespace,
+  },
+  invites: {
+    replaceAll: replaceInvites,
+    readAll: readInvitesNamespace,
+  },
+  'ai-config': {
+    replaceAll: replaceAiConfig,
+    readAll: readAiConfigNamespace,
+  },
+  pages: {
+    replaceAll: replacePages,
+    readAll: readPagesNamespace,
+  },
+  favorites: {
+    replaceAll: replaceFavorites,
+    readAll: readFavoritesNamespace,
+  },
+  comments: {
+    replaceAll: replaceComments,
+    readAll: readCommentsNamespace,
+  },
+  'trash-meta': {
+    replaceAll: replaceTrashMeta,
+    readAll: readTrashMetaNamespace,
+  },
+};
+
+/**
+ * Replaces one namespace data using relational tables.
  *
  * @param {string} namespace
  * @param {any} value
  * @return {void}
  */
 function replaceNamespaceRows(namespace, value) {
-  const stmts = namespaceStatements[namespace];
-  if (!stmts) {
+  const handler = namespaceHandlers[namespace];
+  if (!handler) {
     throw new Error(`Unsupported namespace: ${namespace}`);
   }
-
-  const normalized = normalizeNamespaceValue(value);
-  stmts.clear.run();
-  for (const [id, rowValue] of Object.entries(normalized)) {
-    const payload = JSON.stringify(rowValue === undefined ? null : rowValue);
-    stmts.insert.run(String(id), payload);
-  }
+  handler.replaceAll(value);
 }
 
 /**
- * Writes one namespace payload (object-map) into its dedicated table.
+ * Writes one namespace payload (object-map) into relational tables.
  *
  * @param {string} namespace
  * @param {any} value
@@ -195,59 +921,124 @@ function writeNamespace(namespace, value) {
 }
 
 /**
- * Reads one namespace payload from its dedicated table.
+ * Reads one namespace payload from relational tables.
  *
  * @param {string} namespace
  * @param {Object} [fallback={}]
  * @return {Object}
  */
 function readNamespace(namespace, fallback = {}) {
-  const stmts = namespaceStatements[namespace];
-  if (!stmts) return fallback;
-
-  const rows = stmts.selectAll.all();
-  if (rows.length === 0) return fallback;
-
-  const result = {};
-  for (const row of rows) {
-    try {
-      result[row.id] = JSON.parse(row.value);
-    } catch {
-      result[row.id] = {};
-    }
-  }
+  const handler = namespaceHandlers[namespace];
+  if (!handler) return fallback;
+  const result = handler.readAll();
+  if (!result || typeof result !== 'object') return fallback;
+  if (Object.keys(result).length === 0) return fallback;
   return result;
 }
 
 /**
- * Migrates legacy kv_store rows into dedicated namespace tables.
+ * Returns true when any relational namespace table already has rows.
+ *
+ * @return {boolean}
+ */
+function hasRelationalNamespaceData() {
+  const relationalTables = [
+    'users',
+    'teams',
+    'team_members',
+    'invites',
+    'ai_provider_keys',
+    'pages_meta',
+    'favorites',
+    'comments',
+    'comment_reactions',
+    'trash_meta',
+  ];
+
+  for (const tableName of relationalTables) {
+    const row = db.prepare(`SELECT 1 FROM ${tableName} LIMIT 1`).get();
+    if (row) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true when legacy namespace storage tables are present.
+ *
+ * @return {boolean}
+ */
+function hasLegacyNamespaceSources() {
+  if (hasTable('kv_store')) return true;
+  return Object.values(LEGACY_NAMESPACE_TABLES).some(cfg => hasTable(cfg.table));
+}
+
+/**
+ * Collects legacy namespace payload from kv_store and legacy namespace tables.
+ *
+ * @return {Object<string, Object>}
+ */
+function collectLegacyNamespacePayload() {
+  const payload = {};
+  for (const namespace of Object.keys(namespaceHandlers)) {
+    payload[namespace] = {};
+  }
+
+  if (hasTable('kv_store')) {
+    const kvRows = db.prepare('SELECT namespace, value FROM kv_store').all();
+    for (const row of kvRows) {
+      if (!payload[row.namespace]) continue;
+      payload[row.namespace] = normalizeNamespaceValue(parseJsonSafe(row.value, {}));
+    }
+  }
+
+  for (const [namespace, cfg] of Object.entries(LEGACY_NAMESPACE_TABLES)) {
+    if (!hasTable(cfg.table)) continue;
+    const rows = db.prepare(`SELECT ${cfg.keyColumn} AS id, value FROM ${cfg.table}`).all();
+    const merged = { ...payload[namespace] };
+    for (const row of rows) {
+      merged[String(row.id)] = parseJsonSafe(row.value, {});
+    }
+    payload[namespace] = merged;
+  }
+
+  return payload;
+}
+
+/**
+ * Migrates legacy kv_store / namespace KV tables into relational tables.
  *
  * @return {void}
  */
-function migrateFromKvStore() {
-  const applied = db.prepare('SELECT 1 FROM migrations WHERE name = ?').get(KV_STORE_MIGRATION_NAME);
+function migrateLegacyNamespacesToRelational() {
+  const applied = db.prepare('SELECT 1 FROM migrations WHERE name = ?').get(RELATIONAL_MIGRATION_NAME);
   if (applied) return;
 
-  if (!hasTable('kv_store')) {
-    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(KV_STORE_MIGRATION_NAME, Date.now());
+  if (!hasLegacyNamespaceSources()) {
+    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(RELATIONAL_MIGRATION_NAME, Date.now());
     return;
   }
 
-  const rows = db.prepare('SELECT namespace, value FROM kv_store').all();
+  const shouldImportLegacy = !hasRelationalNamespaceData();
+  const legacyPayload = shouldImportLegacy ? collectLegacyNamespacePayload() : null;
+
   const tx = db.transaction(() => {
-    for (const row of rows) {
-      if (!NAMESPACE_TABLES[row.namespace]) continue;
-      let parsed = {};
-      try {
-        parsed = JSON.parse(row.value);
-      } catch {
-        parsed = {};
+    if (legacyPayload) {
+      for (const [namespace, value] of Object.entries(legacyPayload)) {
+        replaceNamespaceRows(namespace, value);
       }
-      replaceNamespaceRows(row.namespace, parsed);
     }
 
-    db.exec('DROP TABLE IF EXISTS kv_store');
-    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(KV_STORE_MIGRATION_NAME, Date.now());
+    if (hasTable('kv_store')) {
+      db.exec('DROP TABLE IF EXISTS kv_store');
+    }
+
+    for (const cfg of Object.values(LEGACY_NAMESPACE_TABLES)) {
+      if (hasTable(cfg.table)) {
+        db.exec(`DROP TABLE IF EXISTS ${cfg.table}`);
+      }
+    }
+
+    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(RELATIONAL_MIGRATION_NAME, Date.now());
   });
   tx();
 }
@@ -637,7 +1428,7 @@ function migrateHistoryFromFiles() {
   }
 }
 
-migrateFromKvStore();
+migrateLegacyNamespacesToRelational();
 migrateFromLegacyJson();
 migrateHistoryFromFiles();
 
