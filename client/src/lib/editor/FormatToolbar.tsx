@@ -229,6 +229,7 @@ export function FormatToolbar() {
   const { formatToolbar, closeFormatToolbar, dispatch } = useEditorContext();
   const [dropdown, setDropdown] = useState<'type' | 'textColor' | 'bgColor' | null>(null);
   const [showAiPanel, setShowAiPanel] = useState(false);
+  const [showTooltips, setShowTooltips] = useState(true);
   const [activeStyles, setActiveStyles] = useState({ bold: false, italic: false, underline: false, strikethrough: false, code: false });
   const toolbarRef = useRef<HTMLDivElement>(null);
   const savedSelRef = useRef<{
@@ -289,6 +290,7 @@ export function FormatToolbar() {
       readyRef.current = false;
       savedSelRef.current = null;
       setShowAiPanel(false);
+      setShowTooltips(true);
       setActiveStyles({ bold: false, italic: false, underline: false, strikethrough: false, code: false });
     }
   }, [formatToolbar]);
@@ -729,9 +731,10 @@ export function FormatToolbar() {
   return (
     <div
       ref={toolbarRef}
-      className="quilt-format-toolbar"
+      className={`quilt-format-toolbar${showTooltips ? '' : ' tooltips-hidden'}`}
       style={{ top: y, left: x }}
-      onMouseDown={e => e.preventDefault()}
+      onMouseDown={e => { e.preventDefault(); setShowTooltips(false); }}
+      onMouseMove={() => { if (!showTooltips) setShowTooltips(true); }}
       onMouseUp={e => e.stopPropagation()}
     >
       {/* Type dropdown */}

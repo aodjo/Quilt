@@ -637,6 +637,9 @@ body.quilt-grabbing * {
   pointer-events: none;
   z-index: 10;
 }
+.quilt-format-toolbar.tooltips-hidden .quilt-format-btn[data-tooltip]:hover::after {
+  display: none;
+}
 
 .quilt-format-separator {
   width: 1px;
