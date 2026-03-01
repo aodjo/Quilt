@@ -77,6 +77,19 @@ function EditorInner({ theme }: { theme: string }) {
       // Skip if inside a modal input
       if (target.closest('input, textarea, [role="dialog"]')) return;
 
+      // If editing starts after selection, hide floating format toolbar immediately.
+      const isEditingKey = !e.ctrlKey && !e.metaKey && !e.altKey && (
+        e.key.length === 1 ||
+        e.key === 'Backspace' ||
+        e.key === 'Delete' ||
+        e.key === 'Enter' ||
+        e.key === 'Tab' ||
+        e.key === 'Process'
+      );
+      if (formatToolbar && isEditingKey) {
+        closeFormatToolbar();
+      }
+
       const isZ = e.key === 'z' || e.key === 'Z' || e.code === 'KeyZ';
       const isY = e.key === 'y' || e.key === 'Y' || e.code === 'KeyY';
       const isA = e.key === 'a' || e.key === 'A' || e.code === 'KeyA';
@@ -129,9 +142,24 @@ function EditorInner({ theme }: { theme: string }) {
       }
     };
 
+    const handleBeforeInput = (e: Event) => {
+      const evt = e as InputEvent;
+      const target = evt.target as HTMLElement | null;
+      if (!target) return;
+      if (!el.contains(target)) return;
+      if (target.closest('input, textarea, [role="dialog"]')) return;
+      if (formatToolbar) {
+        closeFormatToolbar();
+      }
+    };
+
     document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [undo, redo]);
+    document.addEventListener('beforeinput', handleBeforeInput);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('beforeinput', handleBeforeInput);
+    };
+  }, [undo, redo, formatToolbar, closeFormatToolbar]);
 
   return (
     <div ref={editorRef} className="quilt-editor" data-theme={theme} onMouseUp={handleMouseUp}>
