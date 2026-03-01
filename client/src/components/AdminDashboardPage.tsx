@@ -15,6 +15,7 @@ import {
   resetAdminUserPassword,
   setAdminAiKey,
 } from '../lib/api';
+import { CustomDropdown } from './CustomDropdown';
 
 const DEFAULT_PASSWORD = '1234';
 
@@ -224,10 +225,16 @@ export function AdminDashboardPage() {
             <h2>팀 관리</h2>
             <form className="admin-inline-form" onSubmit={handleCreateTeam}>
               <input value={teamName} onChange={e => setTeamName(e.target.value)} placeholder="team name" />
-              <select value={teamOwnerId} onChange={e => setTeamOwnerId(e.target.value)}>
-                <option value="">owner 선택</option>
-                {users.map((u) => <option key={u.id} value={u.id}>{u.username}</option>)}
-              </select>
+              <CustomDropdown
+                value={teamOwnerId}
+                onChange={setTeamOwnerId}
+                placeholder="owner 선택"
+                className="admin-dropdown"
+                options={[
+                  { value: '', label: 'owner 선택' },
+                  ...users.map((u) => ({ value: u.id, label: u.username })),
+                ]}
+              />
               <button type="submit" disabled={busy}>팀 생성</button>
             </form>
 
@@ -244,15 +251,18 @@ export function AdminDashboardPage() {
                   {team.memberDetails.length === 0 ? '멤버 없음' : team.memberDetails.map(m => m.username).join(', ')}
                 </div>
                 <div className="admin-inline-form">
-                  <select
+                  <CustomDropdown
                     value={memberPickByTeam[team.id] || ''}
-                    onChange={(e) => setMemberPickByTeam(prev => ({ ...prev, [team.id]: e.target.value }))}
-                  >
-                    <option value="">멤버 추가</option>
-                    {users
-                      .filter(u => !team.members.includes(u.id))
-                      .map((u) => <option key={u.id} value={u.id}>{u.username}</option>)}
-                  </select>
+                    onChange={(value) => setMemberPickByTeam(prev => ({ ...prev, [team.id]: value }))}
+                    placeholder="멤버 추가"
+                    className="admin-dropdown"
+                    options={[
+                      { value: '', label: '멤버 추가' },
+                      ...users
+                        .filter((u) => !team.members.includes(u.id))
+                        .map((u) => ({ value: u.id, label: u.username })),
+                    ]}
+                  />
                   <button onClick={() => handleAddMember(team.id)} disabled={busy}>멤버 추가</button>
                 </div>
               </div>
