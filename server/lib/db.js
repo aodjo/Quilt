@@ -23,9 +23,55 @@ db.pragma('journal_mode = WAL');
 db.pragma('synchronous = NORMAL');
 db.pragma('foreign_keys = ON');
 
+const NAMESPACE_TABLES = {
+  users: { table: 'users_data', keyColumn: 'user_id' },
+  teams: { table: 'teams_data', keyColumn: 'team_id' },
+  invites: { table: 'invites_data', keyColumn: 'invite_id' },
+  'ai-config': { table: 'ai_config_data', keyColumn: 'provider' },
+  pages: { table: 'pages_meta_data', keyColumn: 'page_id' },
+  favorites: { table: 'favorites_data', keyColumn: 'user_id' },
+  comments: { table: 'comments_data', keyColumn: 'page_id' },
+  'trash-meta': { table: 'trash_meta_data', keyColumn: 'trash_id' },
+};
+
 db.exec(`
-CREATE TABLE IF NOT EXISTS kv_store (
-  namespace TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS users_data (
+  user_id TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS teams_data (
+  team_id TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS invites_data (
+  invite_id TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_config_data (
+  provider TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pages_meta_data (
+  page_id TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS favorites_data (
+  user_id TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS comments_data (
+  page_id TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS trash_meta_data (
+  trash_id TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
 
@@ -59,6 +105,18 @@ CREATE TABLE IF NOT EXISTS migrations (
 
 const MIGRATION_NAME = 'json_files_to_sqlite_v1';
 const HISTORY_MIGRATION_NAME = 'history_files_to_sqlite_v1';
+const KV_STORE_MIGRATION_NAME = 'kv_store_to_namespace_tables_v1';
+
+const namespaceStatements = Object.fromEntries(
+  Object.entries(NAMESPACE_TABLES).map(([namespace, cfg]) => ([
+    namespace,
+    {
+      selectAll: db.prepare(`SELECT ${cfg.keyColumn} AS id, value FROM ${cfg.table}`),
+      clear: db.prepare(`DELETE FROM ${cfg.table}`),
+      insert: db.prepare(`INSERT INTO ${cfg.table}(${cfg.keyColumn}, value) VALUES (?, ?)`),
+    },
+  ]))
+);
 
 /**
  * Reads JSON from a file with fallback.
@@ -76,36 +134,122 @@ function readJson(file, fallback) {
 }
 
 /**
- * Writes one namespace payload.
+ * Returns true if a table exists.
  *
- * @param {string} namespace
- * @param {Object} value
- * @return {void}
+ * @param {string} tableName
+ * @return {boolean}
  */
-function writeNamespace(namespace, value) {
-  const payload = JSON.stringify(value ?? {});
-  db.prepare(`
-    INSERT INTO kv_store(namespace, value)
-    VALUES (?, ?)
-    ON CONFLICT(namespace) DO UPDATE SET value = excluded.value
-  `).run(namespace, payload);
+function hasTable(tableName) {
+  const row = db.prepare(`
+    SELECT name
+    FROM sqlite_master
+    WHERE type = 'table' AND name = ?
+  `).get(tableName);
+  return !!row;
 }
 
 /**
- * Reads one namespace payload.
+ * Normalizes namespace payload to an object map.
+ *
+ * @param {any} value
+ * @return {Object<string, any>}
+ */
+function normalizeNamespaceValue(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  return value;
+}
+
+/**
+ * Replaces one namespace table with object-map entries.
+ *
+ * @param {string} namespace
+ * @param {any} value
+ * @return {void}
+ */
+function replaceNamespaceRows(namespace, value) {
+  const stmts = namespaceStatements[namespace];
+  if (!stmts) {
+    throw new Error(`Unsupported namespace: ${namespace}`);
+  }
+
+  const normalized = normalizeNamespaceValue(value);
+  stmts.clear.run();
+  for (const [id, rowValue] of Object.entries(normalized)) {
+    const payload = JSON.stringify(rowValue === undefined ? null : rowValue);
+    stmts.insert.run(String(id), payload);
+  }
+}
+
+/**
+ * Writes one namespace payload (object-map) into its dedicated table.
+ *
+ * @param {string} namespace
+ * @param {any} value
+ * @return {void}
+ */
+function writeNamespace(namespace, value) {
+  const tx = db.transaction((ns, v) => {
+    replaceNamespaceRows(ns, v);
+  });
+  tx(namespace, value);
+}
+
+/**
+ * Reads one namespace payload from its dedicated table.
  *
  * @param {string} namespace
  * @param {Object} [fallback={}]
  * @return {Object}
  */
 function readNamespace(namespace, fallback = {}) {
-  const row = db.prepare('SELECT value FROM kv_store WHERE namespace = ?').get(namespace);
-  if (!row) return fallback;
-  try {
-    return JSON.parse(row.value);
-  } catch {
-    return fallback;
+  const stmts = namespaceStatements[namespace];
+  if (!stmts) return fallback;
+
+  const rows = stmts.selectAll.all();
+  if (rows.length === 0) return fallback;
+
+  const result = {};
+  for (const row of rows) {
+    try {
+      result[row.id] = JSON.parse(row.value);
+    } catch {
+      result[row.id] = {};
+    }
   }
+  return result;
+}
+
+/**
+ * Migrates legacy kv_store rows into dedicated namespace tables.
+ *
+ * @return {void}
+ */
+function migrateFromKvStore() {
+  const applied = db.prepare('SELECT 1 FROM migrations WHERE name = ?').get(KV_STORE_MIGRATION_NAME);
+  if (applied) return;
+
+  if (!hasTable('kv_store')) {
+    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(KV_STORE_MIGRATION_NAME, Date.now());
+    return;
+  }
+
+  const rows = db.prepare('SELECT namespace, value FROM kv_store').all();
+  const tx = db.transaction(() => {
+    for (const row of rows) {
+      if (!NAMESPACE_TABLES[row.namespace]) continue;
+      let parsed = {};
+      try {
+        parsed = JSON.parse(row.value);
+      } catch {
+        parsed = {};
+      }
+      replaceNamespaceRows(row.namespace, parsed);
+    }
+
+    db.exec('DROP TABLE IF EXISTS kv_store');
+    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(KV_STORE_MIGRATION_NAME, Date.now());
+  });
+  tx();
 }
 
 /**
@@ -493,6 +637,7 @@ function migrateHistoryFromFiles() {
   }
 }
 
+migrateFromKvStore();
 migrateFromLegacyJson();
 migrateHistoryFromFiles();
 
