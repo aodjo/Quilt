@@ -229,7 +229,7 @@ export function FormatToolbar() {
   const { formatToolbar, closeFormatToolbar, dispatch } = useEditorContext();
   const [dropdown, setDropdown] = useState<'type' | 'textColor' | 'bgColor' | null>(null);
   const [showAiPanel, setShowAiPanel] = useState(false);
-  const [showTooltips, setShowTooltips] = useState(true);
+  const [showTooltips, setShowTooltips] = useState(false);
   const [activeStyles, setActiveStyles] = useState({ bold: false, italic: false, underline: false, strikethrough: false, code: false });
   const toolbarRef = useRef<HTMLDivElement>(null);
   const savedSelRef = useRef<{
@@ -260,6 +260,7 @@ export function FormatToolbar() {
         initializedRef.current = true;
         setDropdown(null);
         setShowAiPanel(false);
+        setShowTooltips(false);
         const sel = window.getSelection();
         const text = sel?.toString().trim() || '';
 
@@ -293,6 +294,14 @@ export function FormatToolbar() {
       setShowTooltips(true);
       setActiveStyles({ bold: false, italic: false, underline: false, strikethrough: false, code: false });
     }
+  }, [formatToolbar]);
+
+  // Typing right after selection should keep tooltips hidden until mouse moves on toolbar.
+  useEffect(() => {
+    if (!formatToolbar) return;
+    const handleKeyDown = () => setShowTooltips(false);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => document.removeEventListener('keydown', handleKeyDown, true);
   }, [formatToolbar]);
 
   // Close on outside mousedown - but not when AI panel is open (it handles its own)
