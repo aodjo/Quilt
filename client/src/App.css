@@ -327,6 +327,7 @@
 
 .admin-dashboard-actions button,
 .admin-inline-form > button,
+.admin-inline-actions > button,
 .admin-table-actions > button,
 .admin-team-top > button {
   border: 1px solid var(--border-color);
@@ -337,10 +338,16 @@
   cursor: pointer;
   font-size: 13px;
   transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
+  white-space: nowrap;
+}
+
+.admin-inline-form > button {
+  flex: 0 0 auto;
 }
 
 .admin-dashboard-actions button:hover,
 .admin-inline-form > button:hover,
+.admin-inline-actions > button:hover,
 .admin-table-actions > button:hover,
 .admin-team-top > button:hover {
   background: var(--bg-hover);
@@ -349,6 +356,7 @@
 
 .admin-dashboard-actions button:disabled,
 .admin-inline-form > button:disabled,
+.admin-inline-actions > button:disabled,
 .admin-table-actions > button:disabled,
 .admin-team-top > button:disabled {
   cursor: default;
@@ -430,6 +438,30 @@
   gap: 8px;
   flex-wrap: wrap;
   margin-bottom: 10px;
+}
+
+.admin-inline-form.is-single-line {
+  flex-wrap: nowrap;
+  align-items: center;
+  overflow-x: auto;
+}
+
+.admin-inline-form.is-single-line input,
+.admin-inline-form.is-single-line select,
+.admin-inline-form.is-single-line .custom-dropdown {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.admin-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.admin-inline-actions > button {
+  white-space: nowrap;
 }
 
 .admin-inline-form input,
@@ -520,12 +552,15 @@
   right: 0;
   max-height: 220px;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   border: 1px solid var(--border-color);
   background: var(--bg-primary);
   border-radius: 10px;
   box-shadow: 0 10px 20px var(--shadow-color);
   z-index: 200;
-  padding: 4px;
+  padding: 6px;
 }
 
 .custom-dropdown-item,
@@ -537,7 +572,7 @@
   color: var(--text-primary);
   text-align: left;
   border-radius: 7px;
-  padding: 8px 10px;
+  padding: 10px 10px;
   font-size: 13px;
   line-height: 1.25;
 }
@@ -691,6 +726,10 @@
 
   .admin-inline-form {
     flex-direction: column;
+  }
+
+  .admin-inline-form.is-single-line {
+    flex-direction: row;
   }
 }
 

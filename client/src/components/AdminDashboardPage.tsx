@@ -29,7 +29,7 @@ export function AdminDashboardPage() {
   const [busy, setBusy] = useState(false);
 
   const [newUsername, setNewUsername] = useState('');
-  const [newPassword, setNewPassword] = useState(DEFAULT_PASSWORD);
+  const [newPassword, setNewPassword] = useState('');
   const [newName, setNewName] = useState('');
 
   const [teamName, setTeamName] = useState('');
@@ -89,7 +89,7 @@ export function AdminDashboardPage() {
         name: newName.trim(),
       });
       setNewUsername('');
-      setNewPassword(DEFAULT_PASSWORD);
+      setNewPassword('');
       setNewName('');
     });
   };
@@ -188,11 +188,11 @@ export function AdminDashboardPage() {
         <div className="admin-panel-grid">
           <section className="admin-panel">
             <h2>사용자 관리</h2>
-            <form className="admin-inline-form" onSubmit={handleCreateUser}>
+            <form className="admin-inline-form is-single-line" onSubmit={handleCreateUser}>
               <input value={newUsername} onChange={e => setNewUsername(e.target.value)} placeholder="username" />
               <input value={newPassword} onChange={e => setNewPassword(e.target.value)} placeholder="password" />
               <input value={newName} onChange={e => setNewName(e.target.value)} placeholder="name(optional)" />
-              <button type="submit" disabled={busy}>사용자 생성</button>
+              <button type="submit" disabled={busy}>생성</button>
             </form>
             <div className="admin-table-wrap">
               <table className="admin-table">
@@ -210,9 +210,11 @@ export function AdminDashboardPage() {
                       <td>{user.username}{user.isDefaultAdmin ? ' (admin)' : ''}</td>
                       <td>{user.name || '-'}</td>
                       <td>{user.mustChangePassword ? '예' : '아니오'}</td>
-                      <td className="admin-table-actions">
-                        <button onClick={() => handleResetPassword(user.id)} disabled={busy}>비번 초기화</button>
-                        <button onClick={() => handleDeleteUser(user)} disabled={busy || user.isDefaultAdmin}>삭제</button>
+                      <td>
+                        <div className="admin-table-actions">
+                          <button onClick={() => handleResetPassword(user.id)} disabled={busy}>비번 초기화</button>
+                          <button onClick={() => handleDeleteUser(user)} disabled={busy || user.isDefaultAdmin}>삭제</button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -279,14 +281,16 @@ export function AdminDashboardPage() {
                   <strong>{provider.provider}</strong>
                   <span>{provider.configured ? provider.masked : '미설정'}</span>
                 </div>
-                <div className="admin-inline-form">
+                <div className="admin-inline-form is-single-line">
                   <input
                     value={keyInputs[provider.provider] || ''}
                     onChange={(e) => setKeyInputs(prev => ({ ...prev, [provider.provider]: e.target.value }))}
                     placeholder="new api key"
                   />
-                  <button onClick={() => handleSetKey(provider.provider)} disabled={busy}>저장</button>
-                  <button onClick={() => handleDeleteKey(provider.provider)} disabled={busy || !provider.configured}>삭제</button>
+                  <div className="admin-inline-actions">
+                    <button onClick={() => handleSetKey(provider.provider)} disabled={busy}>저장</button>
+                    <button onClick={() => handleDeleteKey(provider.provider)} disabled={busy || !provider.configured}>삭제</button>
+                  </div>
                 </div>
               </div>
             ))}
