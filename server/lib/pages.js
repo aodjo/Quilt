@@ -871,6 +871,9 @@ function migratePageScopes() {
  * @return {void}
  */
 function claimOrphanPages(userId) {
+  const users = readNamespace('users', {});
+  if (!users[userId]) return;
+
   const pages = readPages();
   let changed = false;
 

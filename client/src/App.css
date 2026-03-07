@@ -669,8 +669,26 @@
 .admin-ai-head {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   margin-bottom: 8px;
   gap: 12px;
+}
+
+.admin-ai-provider {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.admin-ai-provider-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  font-size: 24px;
+  color: var(--text-secondary);
 }
 
 .admin-ai-head span {

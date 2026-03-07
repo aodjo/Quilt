@@ -3,6 +3,7 @@
  *
  * Checks for valid session and attaches userId to request.
  */
+const { readNamespace } = require('../lib/db');
 
 /**
  * Express middleware that requires authenticated session.
@@ -21,7 +22,16 @@ function requireAuth(req, res, next) {
     const t = req.t || ((key) => key);
     return res.status(401).json({ error: t('errors.unauthorized') });
   }
-  req.userId = req.session.user.id;
+
+  const userId = req.session.user.id;
+  const users = readNamespace('users', {});
+  if (!users[userId]) {
+    req.session.destroy(() => {});
+    const t = req.t || ((key) => key);
+    return res.status(401).json({ error: t('errors.unauthorized') });
+  }
+
+  req.userId = userId;
   next();
 }
 

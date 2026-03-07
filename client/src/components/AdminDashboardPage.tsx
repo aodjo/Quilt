@@ -16,6 +16,8 @@ import {
   setAdminAiKey,
 } from '../lib/api';
 import { useI18n } from '../i18n';
+import { AiOutlineOpenAI } from 'react-icons/ai';
+import { RiClaudeFill, RiGeminiFill, RiTwitterXFill } from 'react-icons/ri';
 import { CustomDropdown } from './CustomDropdown';
 import { InputModal } from './Modal';
 
@@ -41,6 +43,15 @@ export function AdminDashboardPage() {
   const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
   const [keyEditByProvider, setKeyEditByProvider] = useState<Record<string, boolean>>({});
   const [resetPasswordTarget, setResetPasswordTarget] = useState<AdminUser | null>(null);
+
+  const getProviderIcon = (provider: string) => {
+    const key = provider.toLowerCase();
+    if (key.includes('openai')) return <AiOutlineOpenAI />;
+    if (key.includes('xai') || key.includes('grok') || key.includes('twitterx')) return <RiTwitterXFill />;
+    if (key.includes('gemini') || key.includes('google')) return <RiGeminiFill />;
+    if (key.includes('claude') || key.includes('anthropic')) return <RiClaudeFill />;
+    return null;
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -302,8 +313,11 @@ export function AdminDashboardPage() {
               return (
                 <div key={provider.provider} className="admin-ai-item">
                   <div className="admin-ai-head">
-                    <strong>{provider.provider}</strong>
-                    <span>{provider.configured ? provider.masked : t('admin.ai.unconfigured')}</span>
+                    <div className="admin-ai-provider">
+                      <span className="admin-ai-provider-icon" aria-hidden="true">{getProviderIcon(provider.provider)}</span>
+                      <strong>{provider.provider}</strong>
+                    </div>
+                    {provider.configured && <span>{provider.masked}</span>}
                   </div>
                   <div className="admin-inline-form is-single-line">
                     <input
