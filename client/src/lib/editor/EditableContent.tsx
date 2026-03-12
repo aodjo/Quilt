@@ -52,8 +52,8 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
       return;
     }
     const el = ref.current;
-    const text = contentToText(content);
-    if (el.textContent !== text) {
+    const currentContent = parseContentFromDOM(el);
+    if (!contentEqual(currentContent, content)) {
       renderContentToDOM(el, content);
     }
   }, [content]);
@@ -593,4 +593,34 @@ function mergeAdjacentContent(content: InlineContent[]): InlineContent[] {
     }
   }
   return result;
+}
+
+function contentEqual(a: InlineContent[], b: InlineContent[]): boolean {
+  if (a.length !== b.length) return false;
+
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i];
+    const right = b[i];
+
+    if (left.type !== right.type) return false;
+
+    if (left.type === 'mention' && right.type === 'mention') {
+      if (
+        left.mentionType !== right.mentionType ||
+        left.id !== right.id ||
+        left.name !== right.name
+      ) {
+        return false;
+      }
+      continue;
+    }
+
+    if (left.type === 'text' && right.type === 'text') {
+      if (left.text !== right.text || !stylesEqual(left.styles, right.styles)) {
+        return false;
+      }
+    }
+  }
+
+  return true;
 }

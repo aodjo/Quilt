@@ -15,6 +15,8 @@ import { useEditorContext } from './EditorContext';
 import { TEXT_COLORS, BG_COLORS, COLOR_MAP, BG_COLOR_MAP, BG_COLOR_MAP_DARK } from './colors';
 import { BLOCK_TYPES } from './ContextMenu';
 import { AiToolbarPanel } from './AiToolbarPanel';
+import { contentToText, splitContentAt, mergeContent } from './InlineContent';
+import type { InlineContent, TextStyle } from './types';
 import {
   Bold, Italic, Underline, Strikethrough, Code2, Link2,
   Type, Sparkles, Highlighter, Baseline,
@@ -22,6 +24,36 @@ import {
 import { useI18n } from '../../i18n';
 
 const ICON = { size: 16, strokeWidth: 2 } as const;
+
+function removeCodeStyle(styles: TextStyle): TextStyle {
+  const next = { ...styles };
+  delete next.code;
+  return next;
+}
+
+function isSelectionFullyCode(content: InlineContent[]): boolean {
+  let hasText = false;
+  for (const item of content) {
+    if (item.type !== 'text' || !item.text) continue;
+    hasText = true;
+    if (!item.styles.code) {
+      return false;
+    }
+  }
+  return hasText;
+}
+
+function toggleCodeInRange(content: InlineContent[], start: number, end: number, shouldRemove: boolean): InlineContent[] {
+  const [before, tail] = splitContentAt(content, start);
+  const [selected, after] = splitContentAt(tail, end - start);
+  const toggled = selected.map((item) => {
+    if (item.type !== 'text') return item;
+    return shouldRemove
+      ? { ...item, styles: removeCodeStyle(item.styles) }
+      : { ...item, styles: { ...item.styles, code: true } };
+  });
+  return mergeContent(mergeContent(before, toggled), after);
+}
 
 
 /**
@@ -226,7 +258,7 @@ function detectActiveStyles(): { bold: boolean; italic: boolean; underline: bool
 
 export function FormatToolbar() {
   const { t } = useI18n();
-  const { formatToolbar, closeFormatToolbar, dispatch } = useEditorContext();
+  const { state, formatToolbar, closeFormatToolbar, dispatch } = useEditorContext();
   const [dropdown, setDropdown] = useState<'type' | 'textColor' | 'bgColor' | null>(null);
   const [showAiPanel, setShowAiPanel] = useState(false);
   const [showTooltips, setShowTooltips] = useState(false);
@@ -276,7 +308,20 @@ export function FormatToolbar() {
             endCharOffset: cbs.endCharOffset,
           };
         } else {
-          savedSelRef.current = { text, blockIds: getSelectedBlockIds() };
+          const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+          const startBlockEl = range ? getBlockElement(range.startContainer) : null;
+          const endBlockEl = range ? getBlockElement(range.endContainer) : null;
+          const startEditable = startBlockEl?.querySelector('[contenteditable]') as HTMLElement | null;
+          const endEditable = endBlockEl?.querySelector('[contenteditable]') as HTMLElement | null;
+
+          savedSelRef.current = {
+            text,
+            blockIds: getSelectedBlockIds(),
+            startBlockId: startBlockEl?.getAttribute('data-block-id') || undefined,
+            endBlockId: endBlockEl?.getAttribute('data-block-id') || undefined,
+            startCharOffset: range && startEditable ? getCharOffset(startEditable, range.startContainer, range.startOffset) : undefined,
+            endCharOffset: range && endEditable ? getCharOffset(endEditable, range.endContainer, range.endOffset) : undefined,
+          };
         }
 
         readyRef.current = false;
@@ -605,6 +650,44 @@ export function FormatToolbar() {
     }
   }, [restoreSelection, checkAllHaveFormat]);
 
+  const execInlineCode = useCallback(() => {
+    const saved = savedSelRef.current;
+    if (!saved?.startBlockId || !saved?.endBlockId) return;
+
+    const startIdx = state.blocks.findIndex((block) => block.id === saved.startBlockId);
+    const endIdx = state.blocks.findIndex((block) => block.id === saved.endBlockId);
+    if (startIdx === -1 || endIdx === -1) return;
+
+    const from = Math.min(startIdx, endIdx);
+    const to = Math.max(startIdx, endIdx);
+    const ranges: { id: string; content: InlineContent[]; start: number; end: number }[] = [];
+
+    for (let i = from; i <= to; i++) {
+      const block = state.blocks[i];
+      const start = i === from ? (saved.startCharOffset || 0) : 0;
+      const end = i === to ? (saved.endCharOffset || 0) : contentToText(block.content).length;
+      if (end <= start) continue;
+      ranges.push({ id: block.id, content: block.content, start, end });
+    }
+
+    if (ranges.length === 0) return;
+
+    const shouldRemove = ranges.every((range) => {
+      const [, tail] = splitContentAt(range.content, range.start);
+      const [selected] = splitContentAt(tail, range.end - range.start);
+      return isSelectionFullyCode(selected);
+    });
+
+    for (const range of ranges) {
+      dispatch({
+        type: 'UPDATE_BLOCK_CONTENT',
+        id: range.id,
+        content: toggleCodeInRange(range.content, range.start, range.end, shouldRemove),
+      });
+    }
+    setActiveStyles((prev) => ({ ...prev, code: !shouldRemove }));
+  }, [state.blocks, dispatch]);
+
   /**
    * Gets the ID of the first selected block.
    *
@@ -791,7 +874,7 @@ export function FormatToolbar() {
         <Strikethrough {...ICON} />
       </button>
       {/* Code */}
-      <button className={`quilt-format-btn${activeStyles.code ? ' active' : ''}`} data-tooltip={t('format.code')} onMouseDown={e => { e.preventDefault(); execFormat('insertHTML', '<code class="quilt-inline-code">' + (window.getSelection()?.toString() || '') + '</code>'); setActiveStyles(s => ({ ...s, code: !s.code })); }} onMouseEnter={() => setDropdown(null)}>
+      <button className={`quilt-format-btn${activeStyles.code ? ' active' : ''}`} data-tooltip={t('format.code')} onMouseDown={e => { e.preventDefault(); execInlineCode(); }} onMouseEnter={() => setDropdown(null)}>
         <Code2 {...ICON} />
       </button>
 

@@ -9,6 +9,7 @@ import { useEditorContext } from './EditorContext';
 import { BLOCK_TYPES } from './ContextMenu';
 import { AiPromptInput } from './AiPromptInput';
 import type { BlockType, BlockProps } from './types';
+import { contentToText } from './InlineContent';
 import { Sparkles } from 'lucide-react';
 import { useI18n } from '../../i18n';
 
@@ -94,7 +95,7 @@ function matchesFilter(label: string, aliasKey: string, filter: string): boolean
  */
 export function SlashMenu() {
   const { t } = useI18n();
-  const { dispatch, slashMenu, closeSlashMenu } = useEditorContext();
+  const { state, dispatch, slashMenu, closeSlashMenu } = useEditorContext();
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [aiAction, setAiAction] = useState<{ action: string; blockId: string } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -165,8 +166,17 @@ export function SlashMenu() {
   const selectItem = useCallback((item: SlashItem) => {
     if (!slashMenu) return;
 
-    // Clear the slash text
-    dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: slashMenu.blockId, content: [] });
+    const block = state.blocks.find((entry) => entry.id === slashMenu.blockId);
+    const blockText = block ? contentToText(block.content) : '';
+    const isTemporarySlashInput =
+      blockText === '' ||
+      blockText === '/' ||
+      blockText === ' ' ||
+      blockText === slashMenu.filter;
+
+    if (isTemporarySlashInput) {
+      dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: slashMenu.blockId, content: [] });
+    }
 
     if (item.aiAction) {
       // Trigger AI inline action
@@ -182,7 +192,7 @@ export function SlashMenu() {
       const el = document.querySelector(`[data-block-id="${slashMenu.blockId}"] [contenteditable]`) as HTMLElement;
       el?.focus();
     });
-  }, [slashMenu, dispatch, closeSlashMenu]);
+  }, [slashMenu, state.blocks, dispatch, closeSlashMenu]);
 
   // Scroll selected into view
   useEffect(() => {
