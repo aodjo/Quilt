@@ -285,10 +285,9 @@ function createPage({ title, parentId, type, scope, ownerId, teamId } = {}) {
     updatedAt: now,
   };
 
+  writePages(pages);
   const initial = buildInitialContent(pages[id]);
   setStoredPageContent(id, initial.type, initial.content);
-
-  writePages(pages);
   return pages[id];
 }
 
@@ -327,12 +326,6 @@ function deletePage(id) {
   if (!page) return null;
 
   const trashId = nanoid();
-  const content = getStoredPageContent(id);
-  if (content) {
-    setStoredTrashContent(trashId, content.type, content.content, Date.now());
-    removeStoredPageContent(id);
-  }
-
   const trashMeta = readTrashMeta();
   trashMeta[trashId] = {
     pageId: id,
@@ -340,6 +333,12 @@ function deletePage(id) {
     deletedAt: Date.now(),
   };
   writeTrashMeta(trashMeta);
+
+  const content = getStoredPageContent(id);
+  if (content) {
+    setStoredTrashContent(trashId, content.type, content.content, Date.now());
+    removeStoredPageContent(id);
+  }
 
   const childIds = Object.keys(pages).filter(k => pages[k].parentId === id);
   delete pages[id];
@@ -535,12 +534,6 @@ function restoreFromTrash(trashId) {
   const pageId = item.pageId;
   const pageMeta = item.pageMeta;
 
-  const trashContent = getStoredTrashContent(trashId);
-  if (trashContent) {
-    setStoredPageContent(pageId, trashContent.type, trashContent.content);
-    removeStoredTrashContent(trashId);
-  }
-
   const pages = readPages();
   const parentExists = pageMeta.parentId && pages[pageMeta.parentId];
   pages[pageId] = {
@@ -549,6 +542,12 @@ function restoreFromTrash(trashId) {
     updatedAt: Date.now(),
   };
   writePages(pages);
+
+  const trashContent = getStoredTrashContent(trashId);
+  if (trashContent) {
+    setStoredPageContent(pageId, trashContent.type, trashContent.content);
+    removeStoredTrashContent(trashId);
+  }
 
   delete meta[trashId];
   writeTrashMeta(meta);
@@ -921,6 +920,7 @@ function migrateFromFilesystem() {
   const pages = readPages();
   if (Object.keys(pages).length > 0) return;
   if (!fs.existsSync(DOCS_DIR)) return;
+  const pendingContents = [];
 
   const META_FILE = path.join(DATA_DIR, 'meta.json');
   let oldMeta = {};
@@ -955,7 +955,7 @@ function migrateFromFilesystem() {
           updatedAt: now,
         };
 
-        setStoredPageContent(id, 'doc', '');
+        pendingContents.push({ id, type: 'doc', content: '' });
         scanDir(fullPath, id);
         continue;
       }
@@ -979,7 +979,7 @@ function migrateFromFilesystem() {
           updatedAt: now,
         };
 
-        setStoredPageContent(id, 'database', safeRead(fullPath));
+        pendingContents.push({ id, type: 'database', content: safeRead(fullPath) });
       } else if (entry.name.endsWith('.json')) {
         pages[id] = {
           id,
@@ -995,7 +995,7 @@ function migrateFromFilesystem() {
           updatedAt: now,
         };
 
-        setStoredPageContent(id, 'doc', safeRead(fullPath));
+        pendingContents.push({ id, type: 'doc', content: safeRead(fullPath) });
       } else if (entry.name.endsWith('.md')) {
         pages[id] = {
           id,
@@ -1011,13 +1011,16 @@ function migrateFromFilesystem() {
           updatedAt: now,
         };
 
-        setStoredPageContent(id, 'doc', toMarkdownWrapper(safeRead(fullPath)));
+        pendingContents.push({ id, type: 'doc', content: toMarkdownWrapper(safeRead(fullPath)) });
       }
     }
   };
 
   scanDir(DOCS_DIR, null);
   writePages(pages);
+  for (const entry of pendingContents) {
+    setStoredPageContent(entry.id, entry.type, entry.content);
+  }
 }
 
 migratePageScopes();

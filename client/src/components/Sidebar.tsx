@@ -71,7 +71,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
   const handleNewPage = async (parentId?: string | null, scope?: string, teamId?: string | null) => {
     try {
       const page = await api.createPage({ parentId, type: 'doc', scope: scope || 'personal', teamId });
-      onRefresh();
+      await onRefresh();
       navigate(`/${page.id}`);
     } catch (e) {
       console.error('Failed to create page', e);
@@ -82,7 +82,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
     try {
       const page = await api.createPage({ parentId, type: 'database', scope: scope || 'personal', teamId });
       if (name) await api.updatePage(page.id, { title: name });
-      onRefresh();
+      await onRefresh();
       navigate(`/${page.id}`);
     } catch (e) {
       console.error('Failed to create database', e);

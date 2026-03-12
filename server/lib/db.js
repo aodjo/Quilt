@@ -96,6 +96,12 @@ CREATE TABLE IF NOT EXISTS ai_provider_keys (
   updated_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS app_config (
+  config_key TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS pages_meta (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
@@ -215,9 +221,17 @@ const usersStatements = {
   `),
   clear: db.prepare('DELETE FROM users'),
   insert: db.prepare(`
-    INSERT OR REPLACE INTO users(
+    INSERT INTO users(
       id, username, password_hash, must_change_password, name, profile_image, created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      username = excluded.username,
+      password_hash = excluded.password_hash,
+      must_change_password = excluded.must_change_password,
+      name = excluded.name,
+      profile_image = excluded.profile_image,
+      created_at = excluded.created_at,
+      updated_at = excluded.updated_at
   `),
 };
 
@@ -242,12 +256,20 @@ const teamsStatements = {
   clearMembers: db.prepare('DELETE FROM team_members'),
   clearTeams: db.prepare('DELETE FROM teams'),
   insertTeam: db.prepare(`
-    INSERT OR REPLACE INTO teams(id, name, owner_id, created_at, updated_at)
+    INSERT INTO teams(id, name, owner_id, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      name = excluded.name,
+      owner_id = excluded.owner_id,
+      created_at = excluded.created_at,
+      updated_at = excluded.updated_at
   `),
   insertMember: db.prepare(`
-    INSERT OR REPLACE INTO team_members(team_id, user_id, position, joined_at)
+    INSERT INTO team_members(team_id, user_id, position, joined_at)
     VALUES (?, ?, ?, ?)
+    ON CONFLICT(team_id, user_id) DO UPDATE SET
+      position = excluded.position,
+      joined_at = excluded.joined_at
   `),
 };
 
@@ -265,8 +287,14 @@ const invitesStatements = {
   `),
   clear: db.prepare('DELETE FROM invites'),
   insert: db.prepare(`
-    INSERT OR REPLACE INTO invites(id, team_id, username, invited_by, status, created_at)
+    INSERT INTO invites(id, team_id, username, invited_by, status, created_at)
     VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      team_id = excluded.team_id,
+      username = excluded.username,
+      invited_by = excluded.invited_by,
+      status = excluded.status,
+      created_at = excluded.created_at
   `),
 };
 
@@ -278,8 +306,29 @@ const aiConfigStatements = {
   `),
   clear: db.prepare('DELETE FROM ai_provider_keys'),
   insert: db.prepare(`
-    INSERT OR REPLACE INTO ai_provider_keys(provider, api_key, updated_at)
+    INSERT INTO ai_provider_keys(provider, api_key, updated_at)
     VALUES (?, ?, ?)
+    ON CONFLICT(provider) DO UPDATE SET
+      api_key = excluded.api_key,
+      updated_at = excluded.updated_at
+  `),
+};
+
+const appConfigStatements = {
+  selectAll: db.prepare(`
+    SELECT
+      config_key AS configKey,
+      value_json AS valueJson
+    FROM app_config
+    ORDER BY config_key ASC
+  `),
+  clear: db.prepare('DELETE FROM app_config'),
+  insert: db.prepare(`
+    INSERT INTO app_config(config_key, value_json, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(config_key) DO UPDATE SET
+      value_json = excluded.value_json,
+      updated_at = excluded.updated_at
   `),
 };
 
@@ -303,9 +352,21 @@ const pagesStatements = {
   `),
   clear: db.prepare('DELETE FROM pages_meta'),
   insert: db.prepare(`
-    INSERT OR REPLACE INTO pages_meta(
+    INSERT INTO pages_meta(
       id, title, parent_id, type, icon, cover, scope, owner_id, team_id, sort_order, created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      title = excluded.title,
+      parent_id = excluded.parent_id,
+      type = excluded.type,
+      icon = excluded.icon,
+      cover = excluded.cover,
+      scope = excluded.scope,
+      owner_id = excluded.owner_id,
+      team_id = excluded.team_id,
+      sort_order = excluded.sort_order,
+      created_at = excluded.created_at,
+      updated_at = excluded.updated_at
   `),
 };
 
@@ -319,8 +380,11 @@ const favoritesStatements = {
   `),
   clear: db.prepare('DELETE FROM favorites'),
   insert: db.prepare(`
-    INSERT OR REPLACE INTO favorites(user_id, page_id, position, created_at)
+    INSERT INTO favorites(user_id, page_id, position, created_at)
     VALUES (?, ?, ?, ?)
+    ON CONFLICT(user_id, page_id) DO UPDATE SET
+      position = excluded.position,
+      created_at = excluded.created_at
   `),
 };
 
@@ -352,14 +416,25 @@ const commentsStatements = {
   clearReactions: db.prepare('DELETE FROM comment_reactions'),
   clearComments: db.prepare('DELETE FROM comments'),
   insertComment: db.prepare(`
-    INSERT OR REPLACE INTO comments(
+    INSERT INTO comments(
       page_id, comment_id, text, author_id, author_name, created_at, parent_id, resolved, position
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(page_id, comment_id) DO UPDATE SET
+      text = excluded.text,
+      author_id = excluded.author_id,
+      author_name = excluded.author_name,
+      created_at = excluded.created_at,
+      parent_id = excluded.parent_id,
+      resolved = excluded.resolved,
+      position = excluded.position
   `),
   insertReaction: db.prepare(`
-    INSERT OR REPLACE INTO comment_reactions(
+    INSERT INTO comment_reactions(
       page_id, comment_id, emoji, user_id, user_name, position
     ) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(page_id, comment_id, emoji, user_id) DO UPDATE SET
+      user_name = excluded.user_name,
+      position = excluded.position
   `),
 };
 
@@ -375,8 +450,12 @@ const trashMetaStatements = {
   `),
   clear: db.prepare('DELETE FROM trash_meta'),
   insert: db.prepare(`
-    INSERT OR REPLACE INTO trash_meta(trash_id, page_id, page_meta_json, deleted_at)
+    INSERT INTO trash_meta(trash_id, page_id, page_meta_json, deleted_at)
     VALUES (?, ?, ?, ?)
+    ON CONFLICT(trash_id) DO UPDATE SET
+      page_id = excluded.page_id,
+      page_meta_json = excluded.page_meta_json,
+      deleted_at = excluded.deleted_at
   `),
 };
 
@@ -449,6 +528,36 @@ function toTimestamp(value, fallback = Date.now()) {
 }
 
 /**
+ * Builds an ID set from one table.
+ *
+ * @param {string} tableName
+ * @param {string} [idColumn='id']
+ * @return {Set<string>}
+ */
+function readIdSet(tableName, idColumn = 'id') {
+  const rows = db.prepare(`SELECT ${idColumn} AS id FROM ${tableName}`).all();
+  return new Set(rows.map((row) => String(row.id)));
+}
+
+/**
+ * Deletes rows that are not included in keepIds.
+ *
+ * @param {string} tableName
+ * @param {string} idColumn
+ * @param {Set<string>} keepIds
+ * @return {void}
+ */
+function deleteRowsNotInSet(tableName, idColumn, keepIds) {
+  const ids = Array.from(keepIds);
+  if (ids.length === 0) {
+    db.prepare(`DELETE FROM ${tableName}`).run();
+    return;
+  }
+  const placeholders = ids.map(() => '?').join(', ');
+  db.prepare(`DELETE FROM ${tableName} WHERE ${idColumn} NOT IN (${placeholders})`).run(...ids);
+}
+
+/**
  * Replaces users namespace.
  *
  * @param {any} value
@@ -456,12 +565,13 @@ function toTimestamp(value, fallback = Date.now()) {
  */
 function replaceUsers(value) {
   const normalized = normalizeNamespaceValue(value);
-  usersStatements.clear.run();
+  const keepUserIds = new Set();
 
   for (const [key, raw] of Object.entries(normalized)) {
     const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const now = Date.now();
     const id = String(row.id || key);
+    keepUserIds.add(id);
     usersStatements.insert.run(
       id,
       String(row.username || ''),
@@ -473,6 +583,8 @@ function replaceUsers(value) {
       toTimestamp(row.updatedAt, now)
     );
   }
+
+  deleteRowsNotInSet('users', 'id', keepUserIds);
 }
 
 /**
@@ -506,14 +618,17 @@ function readUsersNamespace() {
  */
 function replaceTeams(value) {
   const normalized = normalizeNamespaceValue(value);
-  teamsStatements.clearMembers.run();
-  teamsStatements.clearTeams.run();
+  const validUserIds = readIdSet('users');
+  const keepTeamIds = new Set();
+  const nextMembers = [];
 
   for (const [key, raw] of Object.entries(normalized)) {
     const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const now = Date.now();
     const id = String(row.id || key);
-    const ownerId = row.ownerId == null ? null : String(row.ownerId);
+    const rawOwnerId = row.ownerId == null ? null : String(row.ownerId);
+    const ownerId = rawOwnerId && validUserIds.has(rawOwnerId) ? rawOwnerId : null;
+    keepTeamIds.add(id);
     teamsStatements.insertTeam.run(
       id,
       String(row.name || ''),
@@ -530,13 +645,20 @@ function replaceTeams(value) {
     const seen = new Set();
     for (const memberId of members) {
       if (!memberId || seen.has(memberId)) continue;
+      if (!validUserIds.has(memberId)) continue;
       seen.add(memberId);
       uniqueMembers.push(memberId);
     }
 
     for (let i = 0; i < uniqueMembers.length; i++) {
-      teamsStatements.insertMember.run(id, uniqueMembers[i], i, now);
+      nextMembers.push([id, uniqueMembers[i], i, now]);
     }
+  }
+
+  deleteRowsNotInSet('teams', 'id', keepTeamIds);
+  teamsStatements.clearMembers.run();
+  for (const [teamId, userId, position, joinedAt] of nextMembers) {
+    teamsStatements.insertMember.run(teamId, userId, position, joinedAt);
   }
 }
 
@@ -574,17 +696,21 @@ function readTeamsNamespace() {
  */
 function replaceInvites(value) {
   const normalized = normalizeNamespaceValue(value);
+  const validTeamIds = readIdSet('teams');
+  const validUserIds = readIdSet('users');
   invitesStatements.clear.run();
 
   for (const [key, raw] of Object.entries(normalized)) {
     const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const now = Date.now();
     const id = String(row.id || key);
+    const rawTeamId = row.teamId == null ? null : String(row.teamId);
+    const rawInvitedBy = row.invitedBy == null ? null : String(row.invitedBy);
     invitesStatements.insert.run(
       id,
-      row.teamId == null ? null : String(row.teamId),
+      rawTeamId && validTeamIds.has(rawTeamId) ? rawTeamId : null,
       String(row.username || '').toLowerCase(),
-      row.invitedBy == null ? null : String(row.invitedBy),
+      rawInvitedBy && validUserIds.has(rawInvitedBy) ? rawInvitedBy : null,
       String(row.status || 'pending'),
       toTimestamp(row.createdAt, now)
     );
@@ -645,6 +771,38 @@ function readAiConfigNamespace() {
 }
 
 /**
+ * Replaces app-config namespace.
+ *
+ * @param {any} value
+ * @return {void}
+ */
+function replaceAppConfig(value) {
+  const normalized = normalizeNamespaceValue(value);
+  appConfigStatements.clear.run();
+  const now = Date.now();
+
+  for (const [configKey, raw] of Object.entries(normalized)) {
+    const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    appConfigStatements.insert.run(String(configKey), JSON.stringify(row), now);
+  }
+}
+
+/**
+ * Reads app-config namespace.
+ *
+ * @return {Object<string, Object>}
+ */
+function readAppConfigNamespace() {
+  const rows = appConfigStatements.selectAll.all();
+  const result = {};
+  for (const row of rows) {
+    const parsed = parseJsonSafe(row.valueJson, {});
+    result[row.configKey] = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  }
+  return result;
+}
+
+/**
  * Replaces pages namespace.
  *
  * @param {any} value
@@ -652,27 +810,41 @@ function readAiConfigNamespace() {
  */
 function replacePages(value) {
   const normalized = normalizeNamespaceValue(value);
-  pagesStatements.clear.run();
-
+  const validUserIds = readIdSet('users');
+  const validTeamIds = readIdSet('teams');
+  const keepPageIds = new Set();
+  const rows = [];
   for (const [key, raw] of Object.entries(normalized)) {
     const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-    const now = Date.now();
     const id = String(row.id || key);
+    keepPageIds.add(id);
+    rows.push({ id, row });
+  }
+
+  for (const entry of rows) {
+    const { id, row } = entry;
+    const now = Date.now();
+    const rawParentId = row.parentId == null ? null : String(row.parentId);
+    const rawOwnerId = row.ownerId == null ? null : String(row.ownerId);
+    const rawTeamId = row.teamId == null ? null : String(row.teamId);
+
     pagesStatements.insert.run(
       id,
       String(row.title || ''),
-      row.parentId == null ? null : String(row.parentId),
+      rawParentId && rawParentId !== id && keepPageIds.has(rawParentId) ? rawParentId : null,
       String(row.type || 'doc'),
       typeof row.icon === 'string' ? row.icon : '',
       typeof row.cover === 'string' ? row.cover : '',
       row.scope == null ? null : String(row.scope),
-      row.ownerId == null ? null : String(row.ownerId),
-      row.teamId == null ? null : String(row.teamId),
+      rawOwnerId && validUserIds.has(rawOwnerId) ? rawOwnerId : null,
+      rawTeamId && validTeamIds.has(rawTeamId) ? rawTeamId : null,
       toTimestamp(row.order, toTimestamp(row.createdAt, now)),
       toTimestamp(row.createdAt, now),
       toTimestamp(row.updatedAt, now)
     );
   }
+
+  deleteRowsNotInSet('pages_meta', 'id', keepPageIds);
 }
 
 /**
@@ -710,18 +882,23 @@ function readPagesNamespace() {
  */
 function replaceFavorites(value) {
   const normalized = normalizeNamespaceValue(value);
+  const validUserIds = readIdSet('users');
+  const validPageIds = readIdSet('pages_meta');
   favoritesStatements.clear.run();
   const now = Date.now();
 
   for (const [userId, raw] of Object.entries(normalized)) {
+    const normalizedUserId = String(userId || '');
+    if (!normalizedUserId || !validUserIds.has(normalizedUserId)) continue;
     if (!Array.isArray(raw)) continue;
     const seen = new Set();
     let position = 0;
     for (const pageId of raw) {
       const normalizedPageId = String(pageId || '');
       if (!normalizedPageId || seen.has(normalizedPageId)) continue;
+      if (!validPageIds.has(normalizedPageId)) continue;
       seen.add(normalizedPageId);
-      favoritesStatements.insert.run(String(userId), normalizedPageId, position, now);
+      favoritesStatements.insert.run(normalizedUserId, normalizedPageId, position, now);
       position++;
     }
   }
@@ -749,42 +926,60 @@ function readFavoritesNamespace() {
  */
 function replaceComments(value) {
   const normalized = normalizeNamespaceValue(value);
+  const validPageIds = readIdSet('pages_meta');
   commentsStatements.clearReactions.run();
   commentsStatements.clearComments.run();
 
   for (const [pageId, raw] of Object.entries(normalized)) {
+    const normalizedPageId = String(pageId || '');
+    if (!normalizedPageId || !validPageIds.has(normalizedPageId)) continue;
     if (!Array.isArray(raw)) continue;
 
+    const normalizedComments = [];
+    const commentIds = new Set();
     for (let i = 0; i < raw.length; i++) {
       const comment = raw[i] && typeof raw[i] === 'object' && !Array.isArray(raw[i]) ? raw[i] : {};
       const commentId = String(comment.id || `comment_${i}`);
+      if (!commentId || commentIds.has(commentId)) continue;
+      commentIds.add(commentId);
+      normalizedComments.push({ comment, commentId });
+    }
+
+    for (let i = 0; i < normalizedComments.length; i++) {
+      const entry = normalizedComments[i];
+      const comment = entry.comment;
+      const commentId = entry.commentId;
+      const rawParentId = comment.parentId == null ? null : String(comment.parentId);
+      const parentId = rawParentId && rawParentId !== commentId && commentIds.has(rawParentId) ? rawParentId : null;
       const now = Date.now();
       commentsStatements.insertComment.run(
-        String(pageId),
+        normalizedPageId,
         commentId,
         String(comment.text || ''),
         String(comment.authorId || 'anonymous'),
         String(comment.authorName || 'anonymous'),
         toTimestamp(comment.createdAt, now),
-        comment.parentId == null ? null : String(comment.parentId),
+        parentId,
         comment.resolved ? 1 : 0,
         i
       );
 
       const reactions = Array.isArray(comment.reactions) ? comment.reactions : [];
+      let reactionPosition = 0;
       for (let j = 0; j < reactions.length; j++) {
         const reaction = reactions[j] && typeof reactions[j] === 'object' && !Array.isArray(reactions[j]) ? reactions[j] : {};
         const emoji = String(reaction.emoji || '');
         const userId = String(reaction.userId || '');
         if (!emoji || !userId) continue;
         commentsStatements.insertReaction.run(
-          String(pageId),
+          normalizedPageId,
           commentId,
           emoji,
           userId,
           String(reaction.userName || 'anonymous'),
-          j
+          reactionPosition
         );
+        reactionPosition++;
       }
     }
   }
@@ -837,21 +1032,25 @@ function readCommentsNamespace() {
  */
 function replaceTrashMeta(value) {
   const normalized = normalizeNamespaceValue(value);
-  trashMetaStatements.clear.run();
+  const keepTrashIds = new Set();
 
   for (const [key, raw] of Object.entries(normalized)) {
     const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const pageMeta = row.pageMeta && typeof row.pageMeta === 'object' && !Array.isArray(row.pageMeta)
       ? row.pageMeta
       : {};
+    const trashId = String(key);
     const pageId = row.pageId == null ? '' : String(row.pageId);
+    keepTrashIds.add(trashId);
     trashMetaStatements.insert.run(
-      String(key),
+      trashId,
       pageId,
       JSON.stringify(pageMeta),
       toTimestamp(row.deletedAt, Date.now())
     );
   }
+
+  deleteRowsNotInSet('trash_meta', 'trash_id', keepTrashIds);
 }
 
 /**
@@ -887,6 +1086,10 @@ const namespaceHandlers = {
   'ai-config': {
     replaceAll: replaceAiConfig,
     readAll: readAiConfigNamespace,
+  },
+  'app-config': {
+    replaceAll: replaceAppConfig,
+    readAll: readAppConfigNamespace,
   },
   pages: {
     replaceAll: replacePages,
@@ -963,6 +1166,7 @@ function hasRelationalNamespaceData() {
     'team_members',
     'invites',
     'ai_provider_keys',
+    'app_config',
     'pages_meta',
     'favorites',
     'comments',

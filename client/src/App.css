@@ -702,6 +702,83 @@
   font-size: 13px;
 }
 
+.admin-login-branding-form {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+}
+
+.admin-login-branding-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.admin-login-branding-row input {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.admin-login-branding-save {
+  align-self: flex-end;
+}
+
+.admin-login-branding-logo {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+  background: var(--text-primary);
+  color: var(--bg-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+  font-weight: 700;
+  border: 0;
+  padding: 0;
+  appearance: none;
+  cursor: pointer;
+  position: relative;
+  overflow: hidden;
+}
+
+.admin-login-branding-logo:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.admin-login-branding-logo.has-image {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  color: transparent;
+  overflow: hidden;
+}
+
+.admin-login-branding-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.admin-login-branding-logo-overlay {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  opacity: 0;
+  transition: opacity 120ms ease;
+  pointer-events: none;
+}
+
+.admin-login-branding-logo:hover:not(:disabled) .admin-login-branding-logo-overlay,
+.admin-login-branding-logo:focus-visible:not(:disabled) .admin-login-branding-logo-overlay {
+  opacity: 1;
+}
+
 @media (max-width: 768px) {
   .admin-dashboard-page {
     padding: 12px;
@@ -1132,13 +1209,37 @@
   justify-content: center;
   font-size: 24px;
   font-weight: 700;
-  margin-bottom: 16px;
+  overflow: hidden;
+  flex-shrink: 0;
 }
+
+.login-logo.has-image {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  color: transparent;
+}
+
+.login-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.login-branding-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
 .login-title {
   font-size: 24px;
   font-weight: 700;
   color: var(--text-primary);
-  margin: 0 0 8px;
+  margin: 0;
+  line-height: 1.2;
 }
 .login-desc {
   font-size: 14px;

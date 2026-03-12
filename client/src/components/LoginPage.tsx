@@ -1,6 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import * as api from '../lib/api';
+import type { LoginBranding } from '../lib/api';
 import { useI18n } from '../i18n';
+
+const DEFAULT_LOGIN_BRANDING: LoginBranding = {
+  logo: '',
+  title: 'Quilt',
+  description: '',
+};
+
+function isLogoImage(value: string): boolean {
+  return /^\/uploads\/|^https?:\/\//i.test(value.trim());
+}
 
 export function LoginPage() {
   const { t } = useI18n();
@@ -15,6 +26,23 @@ export function LoginPage() {
   const [loginPassword, setLoginPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [branding, setBranding] = useState<LoginBranding>(DEFAULT_LOGIN_BRANDING);
+  const logoIsImage = isLogoImage(branding.logo);
+
+  useEffect(() => {
+    let active = true;
+    api.fetchLoginBranding()
+      .then((res) => {
+        if (!active) return;
+        if (res?.branding) {
+          setBranding(res.branding);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -64,8 +92,16 @@ export function LoginPage() {
     return (
       <div className="login-page">
         <div className="login-card">
-          <div className="login-logo">Q</div>
-          <h1 className="login-title">{t('login.changeTitle')}</h1>
+          <div className="login-branding-head">
+            <div className={`login-logo${logoIsImage ? ' has-image' : ''}`}>
+              {logoIsImage ? (
+                <img src={branding.logo} alt={t('login.logoAlt')} />
+              ) : (
+                'Q'
+              )}
+            </div>
+            <h1 className="login-title">{t('login.changeTitle')}</h1>
+          </div>
           <p className="login-desc">{t('login.changeDesc')}</p>
 
           <form onSubmit={handleChangePassword} className="login-form">
@@ -101,9 +137,17 @@ export function LoginPage() {
   return (
     <div className="login-page">
       <div className="login-card">
-        <div className="login-logo">Q</div>
-        <h1 className="login-title">Quilt</h1>
-        <p className="login-desc">{t('login.platformDesc')}</p>
+        <div className="login-branding-head">
+          <div className={`login-logo${logoIsImage ? ' has-image' : ''}`}>
+            {logoIsImage ? (
+              <img src={branding.logo} alt={t('login.logoAlt')} />
+            ) : (
+              'Q'
+            )}
+          </div>
+          <h1 className="login-title">{branding.title}</h1>
+        </div>
+        <p className="login-desc">{branding.description || t('login.platformDesc')}</p>
 
         <form onSubmit={handleLogin} className="login-form">
           <input

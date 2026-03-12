@@ -83,6 +83,12 @@ export interface AdminAiProvider {
   masked: string;
 }
 
+export interface LoginBranding {
+  logo: string;
+  title: string;
+  description: string;
+}
+
 export interface Page {
   id: string;
   title: string;
@@ -188,6 +194,10 @@ export function fetchMe() {
   return request<{ user: User | null; mustChangePassword?: boolean }>(`${BASE}/auth/me`);
 }
 
+export function fetchLoginBranding() {
+  return request<{ branding: LoginBranding }>(`${BASE}/auth/login-branding`);
+}
+
 export function changePassword(currentPassword: string, newPassword: string) {
   return request<{ success: boolean }>(`${BASE}/auth/change-password`, {
     method: 'POST',
@@ -288,6 +298,14 @@ export function setAdminAiKey(provider: string, key: string) {
 export function deleteAdminAiKey(provider: string) {
   return request<{ success: boolean }>(`${BASE}/auth/admin/ai-keys/${provider}`, {
     method: 'DELETE',
+  });
+}
+
+export function setAdminLoginBranding(payload: LoginBranding) {
+  return request<{ branding: LoginBranding }>(`${BASE}/auth/admin/login-branding`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
   });
 }
 

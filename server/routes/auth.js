@@ -10,6 +10,21 @@ const router = express.Router();
 const DEFAULT_ADMIN_USERNAME = 'admin';
 const DEFAULT_ADMIN_PASSWORD = '1234';
 const VALID_PROVIDERS = ['anthropic', 'openai', 'xai', 'gemini'];
+const DEFAULT_LOGIN_BRANDING = Object.freeze({
+  logo: '',
+  title: 'Quilt',
+  description: '',
+});
+
+/**
+ * Returns true when value looks like a logo image URL.
+ *
+ * @param {string} value
+ * @return {boolean}
+ */
+function isLogoImageUrl(value) {
+  return /^\/uploads\/|^https?:\/\//i.test(value);
+}
 
 /**
  * Reads all users.
@@ -206,6 +221,57 @@ function writeAiConfig(config) {
 }
 
 /**
+ * Sanitizes login branding payload and applies defaults.
+ *
+ * @param {any} value
+ * @return {{ logo: string, title: string, description: string }}
+ */
+function sanitizeLoginBranding(value) {
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  const rawLogo = String(raw.logo || '').trim();
+  const logo = isLogoImageUrl(rawLogo) ? rawLogo.slice(0, 512) : DEFAULT_LOGIN_BRANDING.logo;
+  const title = String(raw.title || '').trim().slice(0, 60) || DEFAULT_LOGIN_BRANDING.title;
+  const description = String(raw.description || '').trim().slice(0, 160);
+  return { logo, title, description };
+}
+
+/**
+ * Reads login branding from app-config namespace.
+ *
+ * @return {{ logo: string, title: string, description: string }}
+ */
+function readLoginBranding() {
+  const appConfig = readNamespace('app-config', {});
+  const rawBranding = appConfig.loginBranding;
+  const branding = sanitizeLoginBranding(rawBranding);
+  const needsRewrite = !rawBranding
+    || typeof rawBranding !== 'object'
+    || Array.isArray(rawBranding)
+    || rawBranding.logo !== branding.logo
+    || rawBranding.title !== branding.title
+    || rawBranding.description !== branding.description;
+  if (needsRewrite) {
+    appConfig.loginBranding = branding;
+    writeNamespace('app-config', appConfig);
+  }
+  return branding;
+}
+
+/**
+ * Writes login branding into app-config namespace.
+ *
+ * @param {any} value
+ * @return {{ logo: string, title: string, description: string }}
+ */
+function writeLoginBranding(value) {
+  const appConfig = readNamespace('app-config', {});
+  const branding = sanitizeLoginBranding(value);
+  appConfig.loginBranding = branding;
+  writeNamespace('app-config', appConfig);
+  return branding;
+}
+
+/**
  * Masks key for display.
  *
  * @param {string} key
@@ -276,6 +342,16 @@ router.get('/me', (req, res) => {
   const user = users[req.session.user.id];
   if (!user) return res.json({ user: null });
   return res.json({ user: sanitizeUser(user), mustChangePassword: !!user.mustChangePassword });
+});
+
+router.get('/login-branding', (req, res) => {
+  const t = req.t || ((key) => key);
+  try {
+    return res.json({ branding: readLoginBranding() });
+  } catch (error) {
+    console.error('Login branding read error:', error);
+    return res.status(500).json({ error: t('errors.internal') });
+  }
 });
 
 router.post('/change-password', async (req, res) => {
@@ -681,6 +757,20 @@ router.get('/admin/ai-keys', (req, res) => {
     return res.json({ providers });
   } catch (error) {
     console.error('Admin ai keys list error:', error);
+    return res.status(500).json({ error: t('errors.internal') });
+  }
+});
+
+router.put('/admin/login-branding', (req, res) => {
+  const t = req.t || ((key) => key);
+  try {
+    const adminUser = requireDefaultAdmin(req, res, t);
+    if (!adminUser) return;
+
+    const branding = writeLoginBranding(req.body);
+    return res.json({ branding });
+  } catch (error) {
+    console.error('Admin login branding set error:', error);
     return res.status(500).json({ error: t('errors.internal') });
   }
 });

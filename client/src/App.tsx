@@ -64,7 +64,7 @@ function PageContent({ pages, onRefresh }: { pages: Record<string, Page>; onRefr
 }
 
 function HomePage() {
-  const { user } = useAppContext();
+  const { user, refreshPages } = useAppContext();
   const { t } = useI18n();
   const navigate = useNavigate();
 
@@ -77,6 +77,7 @@ function HomePage() {
           <button className="home-action-btn" onClick={async () => {
             try {
               const page = await api.createPage({ type: 'doc' });
+              await refreshPages();
               navigate(`/${page.id}`);
             } catch {}
           }}>{t('app.newPage')}</button>
