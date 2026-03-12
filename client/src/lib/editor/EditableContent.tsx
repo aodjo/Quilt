@@ -411,82 +411,84 @@ function renderContentToDOM(el: HTMLElement, content: InlineContent[]) {
 function parseContentFromDOM(el: HTMLElement): InlineContent[] {
   const result: InlineContent[] = [];
 
-  for (const node of Array.from(el.childNodes)) {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const text = node.textContent || '';
-      if (text) {
-        result.push({ type: 'text', text, styles: {} });
-      }
-    } else if (node instanceof HTMLElement) {
-      // Check for mention element
-      if (node.classList.contains('quilt-mention')) {
-        const mentionType = (node.getAttribute('data-mention-type') || 'user') as 'user' | 'page';
-        const id = node.getAttribute('data-mention-id') || '';
-        const name = node.getAttribute('data-mention-name') || node.textContent?.replace(/^@/, '') || '';
-        result.push({ type: 'mention', mentionType, id, name });
-        continue;
-      }
+  const appendText = (text: string, styles: TextStyle) => {
+    if (!text) return;
+    result.push({ type: 'text', text, styles });
+  };
 
-      // Check for inline LaTeX
-      if (node.classList.contains('quilt-inline-latex')) {
-        const latexSrc = node.getAttribute('data-latex') || node.textContent || '';
-        if (latexSrc) {
-          result.push({ type: 'text', text: latexSrc, styles: { latex: true } });
-        }
-        continue;
-      }
+  const getNodeStyles = (node: HTMLElement, inherited: TextStyle): TextStyle => {
+    const styles: TextStyle = { ...inherited };
+    const tag = node.tagName.toLowerCase();
+    const fontWeight = parseInt(node.style.fontWeight, 10);
 
-      const text = node.textContent || '';
-      if (!text) continue;
-      const styles: TextStyle = {};
-      const tag = node.tagName.toLowerCase();
-
-      if (tag === 'code') styles.code = true;
-      if (tag === 'strong' || tag === 'b' || node.style.fontWeight === 'bold' || parseInt(node.style.fontWeight) >= 700) {
-        styles.bold = true;
-      }
-      if (tag === 'em' || tag === 'i' || node.style.fontStyle === 'italic') {
-        styles.italic = true;
-      }
-      if (tag === 'u' || node.style.textDecoration?.includes('underline')) {
-        styles.underline = true;
-      }
-      if (tag === 's' || tag === 'del' || tag === 'strike' || node.style.textDecoration?.includes('line-through')) {
-        styles.strikethrough = true;
-      }
-      if (tag === 'a') {
-        styles.link = (node as HTMLAnchorElement).href;
-      }
-      if (node.style.color) {
-        styles.textColor = node.style.color;
-      }
-      if (node.style.backgroundColor) {
-        styles.backgroundColor = node.style.backgroundColor;
-      }
-
-      // Check nested elements (e.g. <span><strong>text</strong></span>)
-      if (node.children.length > 0) {
-        for (const child of Array.from(node.querySelectorAll('*'))) {
-          const ct = child.tagName.toLowerCase();
-          const childEl = child as HTMLElement;
-          if (ct === 'strong' || ct === 'b') styles.bold = true;
-          if (ct === 'em' || ct === 'i') styles.italic = true;
-          if (ct === 'code') styles.code = true;
-          if (ct === 'u') styles.underline = true;
-          if (ct === 's' || ct === 'del' || ct === 'strike') styles.strikethrough = true;
-          if (ct === 'a') styles.link = (child as HTMLAnchorElement).href;
-          // Also extract color and background from nested elements
-          if (childEl.style.color && !styles.textColor) {
-            styles.textColor = childEl.style.color;
-          }
-          if (childEl.style.backgroundColor && !styles.backgroundColor) {
-            styles.backgroundColor = childEl.style.backgroundColor;
-          }
-        }
-      }
-
-      result.push({ type: 'text', text, styles });
+    if (tag === 'code') styles.code = true;
+    if (tag === 'strong' || tag === 'b' || node.style.fontWeight === 'bold' || (!Number.isNaN(fontWeight) && fontWeight >= 700)) {
+      styles.bold = true;
     }
+    if (tag === 'em' || tag === 'i' || node.style.fontStyle === 'italic') {
+      styles.italic = true;
+    }
+    if (tag === 'u' || node.style.textDecoration?.includes('underline')) {
+      styles.underline = true;
+    }
+    if (tag === 's' || tag === 'del' || tag === 'strike' || node.style.textDecoration?.includes('line-through')) {
+      styles.strikethrough = true;
+    }
+    if (tag === 'a') {
+      styles.link = (node as HTMLAnchorElement).href;
+    }
+    if (node.style.color) {
+      styles.textColor = node.style.color;
+    }
+    if (node.style.backgroundColor) {
+      styles.backgroundColor = node.style.backgroundColor;
+    }
+
+    return styles;
+  };
+
+  const walk = (node: ChildNode, inherited: TextStyle) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      appendText(node.textContent || '', { ...inherited });
+      return;
+    }
+
+    if (!(node instanceof HTMLElement)) return;
+
+    if (node.tagName.toLowerCase() === 'br') {
+      appendText('\n', { ...inherited });
+      return;
+    }
+
+    if (node.classList.contains('quilt-mention')) {
+      const mentionType = (node.getAttribute('data-mention-type') || 'user') as 'user' | 'page';
+      const id = node.getAttribute('data-mention-id') || '';
+      const name = node.getAttribute('data-mention-name') || node.textContent?.replace(/^@/, '') || '';
+      result.push({ type: 'mention', mentionType, id, name });
+      return;
+    }
+
+    if (node.classList.contains('quilt-inline-latex')) {
+      const latexSrc = node.getAttribute('data-latex') || node.textContent || '';
+      if (latexSrc) {
+        result.push({ type: 'text', text: latexSrc, styles: { latex: true } });
+      }
+      return;
+    }
+
+    const styles = getNodeStyles(node, inherited);
+    if (node.childNodes.length === 0) {
+      appendText(node.textContent || '', styles);
+      return;
+    }
+
+    for (const child of Array.from(node.childNodes)) {
+      walk(child, styles);
+    }
+  };
+
+  for (const node of Array.from(el.childNodes)) {
+    walk(node, {});
   }
 
   return mergeAdjacentContent(result);
