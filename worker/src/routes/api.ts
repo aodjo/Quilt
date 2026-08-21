@@ -20,7 +20,6 @@ import {
   insertPage,
   updatePage,
   setPageOrders,
-  searchPages,
   getPageContent,
   setPageContent,
   listHistory,
@@ -43,6 +42,8 @@ import {
   setInviteStatus,
 } from '../db/teams';
 import { listFavorites, toggleFavorite } from '../db/favorites';
+import { replacePageTokens, searchByTokens, clearPageTokens } from '../db/search-index';
+import { getKeyMaterial, getPublicKey, createKeyMaterial, updateVaultWrapper } from '../db/keys';
 import { listTrashForUser, getTrashItem, trashPage, restoreFromTrash, permanentDelete, emptyTrash } from '../db/trash';
 import { searchUsers, getUserById } from '../db/users';
 import { uploadExtension, MAX_UPLOAD_BYTES } from '../lib/r2';
@@ -166,7 +167,14 @@ apiRouter.get('/pages/:id', async (c) => {
 apiRouter.post('/pages', async (c) => {
   const t = c.get('t');
   const userId = c.get('userId');
-  const body = await readJson<{ title?: string; parentId?: string; type?: string; scope?: string; teamId?: string }>(c);
+  const body = await readJson<{
+    title?: string;
+    parentId?: string;
+    type?: string;
+    scope?: string;
+    teamId?: string;
+    wrappedKey?: string;
+  }>(c);
 
   const scope = body.scope === 'team' ? 'team' : 'personal';
   const teamId = scope === 'team' ? String(body.teamId ?? '') : null;
@@ -202,6 +210,9 @@ apiRouter.post('/pages', async (c) => {
     ownerId: userId,
     teamId,
     order: siblings.length,
+    // Generated on the device and already wrapped by the user's vault key.
+    // The Worker stores it verbatim; it cannot unwrap it.
+    wrappedKey: typeof body.wrappedKey === 'string' ? body.wrappedKey : null,
     createdAt: now,
     updatedAt: now,
   };
@@ -242,7 +253,10 @@ async function savePageContent(
   const got = await accessPage(c, id);
   if ('response' in got) return got.response;
 
-  const body = await readJson<{ content?: string }>(c);
+  // `content` is ciphertext. The Worker moves it around and never opens it —
+  // the key lives on the device. `tokens` are HMACs of the plaintext terms,
+  // computed on the device too, which is what keeps search working here.
+  const body = await readJson<{ content?: string; tokens?: unknown }>(c);
   if (body.content === undefined) return c.json({ error: t('api.contentRequired') }, 400);
 
   const previous = await getPageContent(c.env.DB, got.page.id);
@@ -253,6 +267,18 @@ async function savePageContent(
   }
 
   await setPageContent(c.env.DB, got.page.id, got.page.type, String(body.content));
+
+  // Absent tokens leave the index alone rather than clearing it: a client that
+  // has not unlocked its vault cannot compute them, and silently dropping the
+  // page out of search would look like data loss.
+  if (Array.isArray(body.tokens)) {
+    await replacePageTokens(
+      c.env.DB,
+      got.page.id,
+      body.tokens.filter((token): token is string => typeof token === 'string'),
+    );
+  }
+
   return c.json({ success: true });
 }
 
@@ -315,7 +341,105 @@ apiRouter.delete('/pages/:id', async (c) => {
   const got = await accessPage(c, c.req.param('id'));
   if ('response' in got) return got.response;
   await trashPage(c.env.DB, got.page.id);
+  // A trashed page must stop being findable. The foreign key only cascades on a
+  // hard delete, and this is a soft one.
+  await clearPageTokens(c.env.DB, got.page.id);
   return c.json({ success: true });
+});
+
+// ── Encryption keys ──
+//
+// The Worker is a filing cabinet for these values and nothing else. It stores
+// what the device produced and hands it back on request. There is deliberately
+// no endpoint that accepts a password, derives anything, or returns a key that
+// is not already wrapped.
+
+/** GET /api/keys — the caller's own key material, for unlocking on this device. */
+apiRouter.get('/keys', async (c) => {
+  const material = await getKeyMaterial(c.env.DB, c.get('userId'));
+  // Null is a normal answer, not an error: it means this account has no vault
+  // yet and the client should run first-time setup.
+  return c.json({ keys: material });
+});
+
+/** POST /api/keys — first-time vault setup. */
+apiRouter.post('/keys', async (c) => {
+  const t = c.get('t');
+  const body = await readJson<Record<string, unknown>>(c);
+
+  const material = {
+    kdfSalt: String(body.kdfSalt ?? ''),
+    kdfIterations: Number(body.kdfIterations ?? 0),
+    wrappedVaultKey: String(body.wrappedVaultKey ?? ''),
+    wrappedPrivateKey: String(body.wrappedPrivateKey ?? ''),
+    publicKey: String(body.publicKey ?? ''),
+    recoveryWrappedVaultKey:
+      typeof body.recoveryWrappedVaultKey === 'string' ? body.recoveryWrappedVaultKey : null,
+  };
+
+  if (
+    !material.kdfSalt ||
+    !material.wrappedVaultKey ||
+    !material.wrappedPrivateKey ||
+    !material.publicKey ||
+    !Number.isFinite(material.kdfIterations) ||
+    material.kdfIterations <= 0
+  ) {
+    return c.json({ error: t('api.contentRequired') }, 400);
+  }
+
+  // Create-only. An overwrite would replace the one wrapper that leads back to
+  // this user's vault key, and every note they own would become unreadable — by
+  // them, permanently, with no error at the moment it happened.
+  const created = await createKeyMaterial(c.env.DB, c.get('userId'), material);
+  if (!created) return c.json({ error: t('errors.forbidden') }, 409);
+
+  return c.json({ success: true });
+});
+
+/**
+ * PUT /api/keys/wrapper — re-wrap after a password change.
+ *
+ * Only the password-derived wrapper and its salt move. The vault key itself is
+ * unchanged, which is why no note is re-encrypted and no search token is
+ * rebuilt.
+ */
+apiRouter.put('/keys/wrapper', async (c) => {
+  const t = c.get('t');
+  const body = await readJson<Record<string, unknown>>(c);
+
+  const kdfSalt = String(body.kdfSalt ?? '');
+  const kdfIterations = Number(body.kdfIterations ?? 0);
+  const wrappedVaultKey = String(body.wrappedVaultKey ?? '');
+  if (!kdfSalt || !wrappedVaultKey || !Number.isFinite(kdfIterations) || kdfIterations <= 0) {
+    return c.json({ error: t('api.contentRequired') }, 400);
+  }
+
+  if (!(await getKeyMaterial(c.env.DB, c.get('userId')))) {
+    return c.json({ error: t('errors.notFound') }, 404);
+  }
+
+  await updateVaultWrapper(c.env.DB, c.get('userId'), {
+    kdfSalt,
+    kdfIterations,
+    wrappedVaultKey,
+    recoveryWrappedVaultKey:
+      typeof body.recoveryWrappedVaultKey === 'string' ? body.recoveryWrappedVaultKey : null,
+  });
+  return c.json({ success: true });
+});
+
+/**
+ * GET /api/keys/public/:userId — someone else's public key, for sharing.
+ *
+ * Public keys are not secret, but the lookup still sits behind authentication:
+ * an open endpoint would let anyone enumerate which user ids exist.
+ */
+apiRouter.get('/keys/public/:userId', async (c) => {
+  const t = c.get('t');
+  const publicKey = await getPublicKey(c.env.DB, c.req.param('userId'));
+  if (!publicKey) return c.json({ error: t('errors.notFound') }, 404);
+  return c.json({ publicKey });
 });
 
 // ── Users and search ──
@@ -329,11 +453,40 @@ apiRouter.get('/users/search', async (c) => {
 });
 
 /** GET /api/search */
-apiRouter.get('/search', async (c) => {
-  const query = (c.req.query('q') ?? '').trim();
-  if (!query) return c.json({ results: [] });
+/**
+ * POST /api/search
+ *
+ * A POST, not a GET, because the body carries query token hashes. Putting them
+ * in a query string would write them into access logs and browser history —
+ * which would not reveal the search term, but would make the same search
+ * trivially linkable across requests.
+ *
+ * The server matches hashes and returns page ids and ciphertext titles; the
+ * client decrypts the titles and builds any snippet itself, because nothing
+ * here can read a word of the note.
+ */
+apiRouter.post('/search', async (c) => {
+  const body = await readJson<{ tokens?: unknown }>(c);
+  const tokens = Array.isArray(body.tokens)
+    ? body.tokens.filter((token): token is string => typeof token === 'string')
+    : [];
+  if (tokens.length === 0) return c.json({ results: [] });
+
   const userId = c.get('userId');
-  const results = await searchPages(c.env.DB, query, userId, await userTeamIds(c.env.DB, userId));
+  const hits = await searchByTokens(c.env.DB, tokens, userId, await userTeamIds(c.env.DB, userId));
+
+  const results = [];
+  for (const hit of hits) {
+    const page = await getPage(c.env.DB, hit.pageId);
+    if (!page) continue;
+    results.push({
+      id: page.id,
+      title: page.title,
+      icon: page.icon,
+      wrappedKey: page.wrappedKey ?? null,
+      matches: hit.matches,
+    });
+  }
   return c.json({ results });
 });
 

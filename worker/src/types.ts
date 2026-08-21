@@ -86,6 +86,13 @@ export interface Page {
   ownerId: string | null;
   teamId: string | null;
   order: number;
+  /**
+   * The page's own key, wrapped by the owner's vault key.
+   *
+   * Null only for a page created before encryption existed. The server stores
+   * it and hands it back; it cannot open it.
+   */
+  wrappedKey: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -169,6 +176,30 @@ export interface LoginBranding {
   logo: string;
   title: string;
   description: string;
+}
+
+// ── End-to-end encryption ──
+
+/**
+ * A user's key material, as stored.
+ *
+ * Every field is produced and consumed on the device. The Worker persists them
+ * and hands them back at unlock; it has no code path that uses them, and must
+ * never grow one — these values are the only thing standing between the service
+ * operator and every note in the database.
+ *
+ * Mirrors StoredKeyMaterial in client/src/lib/crypto/keys.ts. The two must stay
+ * in step, because they are the same JSON on either side of the wire.
+ */
+export interface StoredKeyMaterial {
+  kdfSalt: string;
+  kdfIterations: number;
+  wrappedVaultKey: string;
+  wrappedPrivateKey: string;
+  /** Not secret: other users need it to share a page with this one. */
+  publicKey: string;
+  /** Null when the user declined a recovery key — then nobody can recover. */
+  recoveryWrappedVaultKey: string | null;
 }
 
 export interface SsoConfig {

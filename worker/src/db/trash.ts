@@ -82,6 +82,7 @@ function normalizePageMeta(raw: unknown, pageId: string): Page {
     scope,
     ownerId: typeof meta.ownerId === 'string' && meta.ownerId ? meta.ownerId : null,
     teamId: typeof meta.teamId === 'string' && meta.teamId ? meta.teamId : null,
+    wrappedKey: null,
     order: toInt(meta.order, createdAt),
     createdAt,
     updatedAt: toInt(meta.updatedAt, createdAt),

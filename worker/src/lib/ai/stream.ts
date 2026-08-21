@@ -335,7 +335,7 @@ export async function streamChat(o: StreamOptions): Promise<void> {
     for (const call of calls) {
       // Arguments and results carry private note content and are never logged.
       o.onEvent({ type: 'tool_exec', name: call.name });
-      const result = await executeTool(o.db, call.name, call.args, o.userId);
+      const result = await executeTool(call.name);
       results.push({ id: call.id, name: call.name, result });
       o.onEvent({ type: 'tool_result', name: call.name });
     }

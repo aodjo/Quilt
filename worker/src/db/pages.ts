@@ -23,7 +23,8 @@ interface PageRow {
   scope: string | null;
   owner_id: string | null;
   team_id: string | null;
-  sort_order: number;
+  sort_order: number | null;
+  wrapped_key: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -76,6 +77,7 @@ const PAGE_COLUMNS_JOINED = `
   p.owner_id,
   p.team_id,
   p.sort_order,
+  p.wrapped_key,
   p.created_at,
   p.updated_at
 `;
@@ -92,6 +94,7 @@ const PAGE_COLUMNS_BY_FIELD: Record<keyof Page, string> = {
   ownerId: 'owner_id',
   teamId: 'team_id',
   order: 'sort_order',
+  wrappedKey: 'wrapped_key',
   createdAt: 'created_at',
   updatedAt: 'updated_at',
 };
@@ -127,6 +130,7 @@ export function rowToPage(row: PageRow): Page {
     ownerId: row.owner_id ?? null,
     teamId: row.team_id ?? null,
     order: toInt(row.sort_order, 0),
+    wrappedKey: row.wrapped_key ?? null,
     createdAt: toInt(row.created_at, 0),
     updatedAt: toInt(row.updated_at, 0),
   };

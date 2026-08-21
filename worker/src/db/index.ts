@@ -108,6 +108,11 @@ export {
 } from './config';
 export type { AiProviderKey } from './config';
 
+export { getKeyMaterial, getPublicKey, createKeyMaterial, updateVaultWrapper } from './keys';
+
+export { replacePageTokens, searchByTokens, clearPageTokens } from './search-index';
+export type { SearchHit } from './search-index';
+
 export { putOAuthState, consumeOAuthState, pruneOAuthStates } from './oauth';
 export type { OAuthStateRecord } from './oauth';
 
