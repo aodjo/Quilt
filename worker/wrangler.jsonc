@@ -11,6 +11,23 @@
 
   "observability": { "enabled": true },
 
+  // Custom domains. Cloudflare creates and manages the DNS records for these,
+  // so no A or CNAME is set by hand.
+  //
+  // The zone must live in the SAME account as this Worker (account_id above),
+  // or the deploy fails with a zone-not-found error rather than silently
+  // binding nothing.
+  "routes": [
+    { "pattern": "quilt.md", "custom_domain": true },
+    { "pattern": "www.quilt.md", "custom_domain": true }
+  ],
+
+  // The workers.dev URL stays enabled while the custom domain is being set up.
+  // Turn it off once quilt.md serves: two origins for one app means session
+  // cookies that do not carry across them and a second surface to think about
+  // for every security decision.
+  "workers_dev": true,
+
   // The SPA is served from the same origin as the API, so there is no CORS
   // preflight and no cross-site cookie problem. run_worker_first keeps /api/*
   // from ever being shadowed by a static file, and single-page-application
