@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AdminAiProvider, AdminOverview, AdminTeam, AdminUser, LoginBranding } from '../lib/api';
+import type { AdminAiProvider, AdminOverview, AdminTeam, AdminUser, LoginBranding, SsoConfig } from '../lib/api';
 import {
   addAdminTeamMember,
   createAdminTeam,
@@ -15,6 +15,8 @@ import {
   logout,
   resetAdminUserPassword,
   setAdminLoginBranding,
+  fetchAdminSsoConfig,
+  setAdminSsoConfig,
   setAdminAiKey,
   uploadFile,
 } from '../lib/api';
@@ -24,7 +26,43 @@ import { RiClaudeFill, RiGeminiFill, RiTwitterXFill } from 'react-icons/ri';
 import { CustomDropdown } from './CustomDropdown';
 import { InputModal } from './Modal';
 
-const DEFAULT_PASSWORD = '1234';
+/** Characters used for suggested passwords; visually ambiguous ones are omitted. */
+const PASSWORD_ALPHABET = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+/**
+ * Suggests a random password that satisfies the server's minimum length.
+ *
+ * The admin sees it in the reset dialog and can copy it or type their own;
+ * pre-filling a fixed well-known value would recreate the default-credential
+ * problem the server-side random seed exists to prevent.
+ */
+function suggestPassword(): string {
+  const bytes = new Uint32Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, n => PASSWORD_ALPHABET[n % PASSWORD_ALPHABET.length]).join('');
+}
+
+/** Safe default: sign-in off, and nobody may self-register. */
+const DEFAULT_SSO_CONFIG: SsoConfig = {
+  enabled: false,
+  allowedDomains: [],
+};
+
+/**
+ * Turns the comma-separated domain field into a clean list.
+ *
+ * Lowercased and de-duplicated, with a leading '@' or protocol tolerated
+ * because operators paste both.
+ */
+function parseDomains(text: string): string[] {
+  const seen = new Set<string>();
+  for (const raw of text.split(/[,\s]+/)) {
+    const d = raw.trim().toLowerCase().replace(/^@/, '').replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    if (d) seen.add(d);
+  }
+  return [...seen];
+}
+
 const DEFAULT_LOGIN_BRANDING: LoginBranding = {
   logo: '',
   title: 'Quilt',
@@ -55,7 +93,12 @@ export function AdminDashboardPage() {
   const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
   const [keyEditByProvider, setKeyEditByProvider] = useState<Record<string, boolean>>({});
   const [resetPasswordTarget, setResetPasswordTarget] = useState<AdminUser | null>(null);
+  const [resetPasswordSuggestion, setResetPasswordSuggestion] = useState('');
   const [loginBranding, setLoginBranding] = useState<LoginBranding>(DEFAULT_LOGIN_BRANDING);
+  const [ssoConfig, setSsoConfig] = useState<SsoConfig>(DEFAULT_SSO_CONFIG);
+  // Kept as raw text while editing so a half-typed domain is not reformatted
+  // out from under the cursor; parsed into the list only on save.
+  const [ssoDomainsText, setSsoDomainsText] = useState('');
   const logoFileRef = useRef<HTMLInputElement>(null);
 
   const getProviderIcon = (provider: string) => {
@@ -71,18 +114,21 @@ export function AdminDashboardPage() {
     setLoading(true);
     setError('');
     try {
-      const [overviewRes, usersRes, teamsRes, providersRes, brandingRes] = await Promise.all([
+      const [overviewRes, usersRes, teamsRes, providersRes, brandingRes, ssoRes] = await Promise.all([
         fetchAdminOverview(),
         fetchAdminUsers(),
         fetchAdminTeams(),
         fetchAdminAiKeys(),
         fetchLoginBranding(),
+        fetchAdminSsoConfig(),
       ]);
       setOverview(overviewRes);
       setUsers(usersRes.users);
       setTeams(teamsRes.teams);
       setProviders(providersRes.providers);
       setLoginBranding(brandingRes.branding);
+      setSsoConfig(ssoRes.config);
+      setSsoDomainsText(ssoRes.config.allowedDomains.join(', '));
       if (!teamOwnerId && usersRes.users.length > 0) {
         setTeamOwnerId(usersRes.users[0].id);
       }
@@ -127,6 +173,7 @@ export function AdminDashboardPage() {
   };
 
   const handleOpenResetPasswordModal = (user: AdminUser) => {
+    setResetPasswordSuggestion(suggestPassword());
     setResetPasswordTarget(user);
   };
 
@@ -191,6 +238,21 @@ export function AdminDashboardPage() {
       }
       setKeyInputs(prev => ({ ...prev, [provider]: '' }));
       setKeyEditByProvider(prev => ({ ...prev, [provider]: false }));
+    });
+  };
+
+  const handleSaveSsoConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runTask(async () => {
+      const payload: SsoConfig = {
+        enabled: ssoConfig.enabled,
+        allowedDomains: parseDomains(ssoDomainsText),
+      };
+      const result = await setAdminSsoConfig(payload);
+      setSsoConfig(result.config);
+      // Reflect the server's normalized list back into the field so the
+      // operator sees exactly what was stored.
+      setSsoDomainsText(result.config.allowedDomains.join(', '));
     });
   };
 
@@ -413,25 +475,10 @@ export function AdminDashboardPage() {
                 maxLength={60}
               />
             </div>
-            <div className="admin-login-branding-row">
-              <button
-                type="button"
-                className={`admin-login-branding-logo${isLogoImage(loginBranding.logo) ? ' has-image' : ''}`}
-                onClick={() => logoFileRef.current?.click()}
-                disabled={busy}
-                aria-label={t('admin.actions.uploadLogo')}
-                title={t('admin.actions.uploadLogo')}
-              >
-                {isLogoImage(loginBranding.logo)
-                  ? <img src={loginBranding.logo} alt={t('login.logoAlt')} />
-                  : (loginBranding.logo || 'Q')}
-                <span className="admin-login-branding-logo-overlay" aria-hidden="true">
-                  <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-                    <path d="M14.5 2.5l3 3L6 17H3v-3L14.5 2.5z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                    <path d="M12 5l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                  </svg>
-                </span>
-              </button>
+            {/* The description row deliberately has no logo button: there is one
+                logo, and the copy of this control that used to sit here opened
+                the same file picker as the one above it. */}
+            <div className="admin-login-branding-row is-full">
               <input
                 value={loginBranding.description}
                 onChange={(e) => setLoginBranding(prev => ({ ...prev, description: e.target.value }))}
@@ -451,6 +498,43 @@ export function AdminDashboardPage() {
         </section>
 
         <section className="admin-panel">
+          <h2>{t('admin.sections.sso')}</h2>
+          <p className="admin-note">{t('admin.note.sso')}</p>
+          <form className="admin-inline-form admin-sso-form" onSubmit={handleSaveSsoConfig}>
+            <label className="admin-sso-toggle">
+              <input
+                type="checkbox"
+                checked={ssoConfig.enabled}
+                onChange={(e) => setSsoConfig(prev => ({ ...prev, enabled: e.target.checked }))}
+                disabled={busy}
+              />
+              <span>{t('admin.sso.enable')}</span>
+            </label>
+
+            <label className="admin-sso-field">
+              <span className="admin-sso-label">{t('admin.sso.allowedDomains')}</span>
+              <input
+                value={ssoDomainsText}
+                onChange={(e) => setSsoDomainsText(e.target.value)}
+                placeholder={t('admin.placeholder.ssoDomains')}
+                disabled={busy || !ssoConfig.enabled}
+              />
+            </label>
+
+            {/* The empty case is the one an operator can get wrong, so it is
+                stated rather than left to be inferred from a blank field. */}
+            <p className="admin-note">
+              {parseDomains(ssoDomainsText).length === 0
+                ? t('admin.note.ssoDomainsEmpty')
+                : t('admin.note.ssoDomainsSet')}
+            </p>
+            <p className="admin-note">{t('admin.note.ssoLinking')}</p>
+
+            <button className="admin-login-branding-save" type="submit" disabled={busy}>{t('admin.actions.save')}</button>
+          </form>
+        </section>
+
+        <section className="admin-panel">
           <h2>{t('admin.sections.opsGuide')}</h2>
           <p className="admin-note">
             {t('admin.note.passwordPolicy')}
@@ -462,7 +546,7 @@ export function AdminDashboardPage() {
           open={Boolean(resetPasswordTarget)}
           title={t('admin.prompt.newPassword')}
           placeholder={t('admin.placeholder.password')}
-          defaultValue={DEFAULT_PASSWORD}
+          defaultValue={resetPasswordSuggestion}
           onConfirm={handleConfirmResetPassword}
           onClose={() => setResetPasswordTarget(null)}
         />

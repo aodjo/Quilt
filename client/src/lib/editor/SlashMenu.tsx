@@ -9,7 +9,7 @@ import { useEditorContext } from './EditorContext';
 import { BLOCK_TYPES } from './ContextMenu';
 import { AiPromptInput } from './AiPromptInput';
 import type { BlockType, BlockProps } from './types';
-import { contentToText } from './InlineContent';
+import { contentToText } from './inline';
 import { Sparkles } from 'lucide-react';
 import { useI18n } from '../../i18n';
 

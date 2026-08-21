@@ -3,7 +3,7 @@ import { BsReverseLayoutSidebarInsetReverse } from "react-icons/bs";
 import { useAppContext } from '../App';
 import { searchUsers } from '../lib/api';
 import * as api from '../lib/api';
-import { marked } from 'marked';
+import { marked, type RendererObject } from 'marked';
 import { useI18n } from '../i18n';
 
 type ContentSegment =
@@ -50,7 +50,142 @@ interface Props {
 }
 
 // ── Markdown rendering ──
+
+/**
+ * marked passes raw HTML through untouched, and model output is attacker
+ * influenced (page content is injected into the prompt), so the rendered HTML
+ * has to be made safe here — no sanitizer library is available. The renderer
+ * overrides below close the two ways markup can reach the DOM: raw HTML tokens
+ * are printed as literal text, and link/image URLs are limited to a scheme
+ * allowlist. Everything else keeps marked's default output.
+ */
+
+const HTML_ESCAPES: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+/** Schemes allowed in a rendered href/src; site-relative URLs are also allowed. */
+const SAFE_URL_SCHEMES = ['http:', 'https:', 'mailto:'];
+
+/** Character references a scheme can be smuggled behind (lowercased names). */
+const URL_ENTITIES: Record<string, string> = {
+  amp: '&',
+  colon: ':',
+  tab: '\t',
+  newline: '\n',
+  sol: '/',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+};
+
+/**
+ * Escapes markup characters in text that must never be parsed as HTML.
+ * Existing character references are left intact, which is what marked's own
+ * escaper does, so legitimate markdown renders exactly as before.
+ */
+function escapeHtml(value: string): string {
+  return value.replace(
+    /[<>"']|&(?!(?:#\d{1,7}|#[Xx][\da-fA-F]{1,6}|\w+);)/g,
+    ch => HTML_ESCAPES[ch]
+  );
+}
+
+/**
+ * Escapes a URL for a double-quoted attribute. Unlike escapeHtml this always
+ * encodes '&', so a character reference such as '&#106;avascript:' can never be
+ * decoded back into a scheme by the browser.
+ */
+function escapeUrlAttr(value: string): string {
+  return value.replace(/[&<>"']/g, ch => HTML_ESCAPES[ch]);
+}
+
+/** Decodes the numeric and named character references browsers resolve in attributes. */
+function decodeEntities(value: string): string {
+  return value.replace(/&(#\d{1,7}|#[Xx][\da-fA-F]{1,6}|[a-zA-Z][\dA-Za-z]*);?/g, (match, body: string) => {
+    if (body.charAt(0) === '#') {
+      const hex = body.charAt(1) === 'x' || body.charAt(1) === 'X';
+      const code = hex ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return match;
+      return String.fromCodePoint(code);
+    }
+    const named = URL_ENTITIES[body.toLowerCase()];
+    return named === undefined ? match : named;
+  });
+}
+
+/** Drops the whitespace and control characters browsers ignore inside a URL. */
+function stripBlankChars(value: string): string {
+  let out = '';
+  for (const ch of value) {
+    const code = ch.codePointAt(0) as number;
+    if (code > 0x20 && code !== 0x7f) out += ch;
+  }
+  return out;
+}
+
+/**
+ * Returns the URL to render, or null when it must be dropped.
+ * The scheme is inspected after decoding character references and stripping the
+ * control characters browsers ignore, so 'java&#9;script:' and '&#106;avascript:'
+ * style evasions are rejected along with plain javascript:, data: and vbscript:.
+ */
+function sanitizeUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const probe = stripBlankChars(decodeEntities(url)).toLowerCase();
+  const colon = probe.indexOf(':');
+  if (colon !== -1) {
+    // A ':' after the first '/', '?' or '#' belongs to the path, not to a scheme.
+    const boundary = probe.search(/[/?#]/);
+    if ((boundary === -1 || colon < boundary) && !SAFE_URL_SCHEMES.includes(probe.slice(0, colon + 1))) {
+      return null;
+    }
+  }
+  try {
+    // Same cleaning marked applies, so ordinary links look unchanged.
+    return encodeURI(url).replace(/%25/g, '%');
+  } catch {
+    return null;
+  }
+}
+
+const safeRenderer: RendererObject = {
+  /** Raw HTML — block tokens and inline tags alike — is rendered as literal text. */
+  html({ text }) {
+    return escapeHtml(text);
+  },
+  /**
+   * Text collected inside a raw block (<script>/<style>/<pre>) is flagged as
+   * pre-escaped by marked and would otherwise be emitted verbatim; force it
+   * through the escaper. Every other text token keeps the default handling.
+   */
+  text(token) {
+    if ('escaped' in token && token.escaped) return escapeHtml(token.text);
+    return false;
+  },
+  link({ href, title, tokens }) {
+    const label = this.parser.parseInline(tokens);
+    const safeHref = sanitizeUrl(href);
+    if (safeHref === null) return label;
+    const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+    return `<a href="${escapeUrlAttr(safeHref)}"${titleAttr}>${label}</a>`;
+  },
+  image({ href, title, text, tokens }) {
+    const alt = tokens ? this.parser.parseInline(tokens, this.parser.textRenderer) : text;
+    const safeSrc = sanitizeUrl(href);
+    if (safeSrc === null) return escapeHtml(alt);
+    const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+    return `<img src="${escapeUrlAttr(safeSrc)}" alt="${escapeHtml(alt)}"${titleAttr}>`;
+  },
+};
+
 marked.setOptions({ breaks: true, gfm: true });
+marked.use({ renderer: safeRenderer });
 
 function renderMarkdown(text: string): string {
   return marked.parse(text, { async: false }) as string;

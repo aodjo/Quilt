@@ -14,7 +14,7 @@
  */
 import { useRef, useEffect, useCallback } from 'react';
 import type { InlineContent, TextStyle } from './types';
-import { contentToText } from './InlineContent';
+import { contentToText, mentionText } from './inline';
 import katex from 'katex';
 
 /**
@@ -309,6 +309,11 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
  * - Mentions → Non-editable <span> with data-mention-* attributes
  * - LaTeX → Non-editable <span> rendered via KaTeX library
  *
+ * The mention chip's text comes from `mentionText`, the same function the model
+ * measures offsets with. Callers convert DOM positions to model offsets via
+ * `Range.toString().length`, so anything painted here that the model measures
+ * differently shifts every offset in the block.
+ *
  * @param el - The contentEditable HTMLElement to render into
  * @param content - Array of InlineContent items to render
  */
@@ -327,7 +332,7 @@ function renderContentToDOM(el: HTMLElement, content: InlineContent[]) {
       node.setAttribute('data-mention-id', item.id);
       node.setAttribute('data-mention-name', item.name);
       node.contentEditable = 'false';
-      node.textContent = `${item.mentionType === 'page' ? '' : '@'}${item.name}`;
+      node.textContent = mentionText(item);
       el.appendChild(node);
       continue;
     }

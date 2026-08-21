@@ -719,6 +719,48 @@
   flex: 1 1 auto;
 }
 
+/* Description row carries no logo control, so it is inset to line its input
+   up with the title input that sits beside the 48px logo button. */
+.admin-login-branding-row.is-full {
+  padding-left: 56px;
+}
+
+/* ── Admin: Google sign-in ── */
+
+.admin-sso-form {
+  gap: 12px;
+}
+
+.admin-sso-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.admin-sso-toggle input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--text-primary);
+  cursor: pointer;
+}
+
+.admin-sso-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.admin-sso-label {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.admin-sso-field input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .admin-login-branding-save {
   align-self: flex-end;
 }
@@ -974,6 +1016,36 @@
   border-radius: 6px;
   font-size: 13px;
   opacity: 0.9;
+}
+
+.save-indicator.save-indicator-error {
+  background: var(--danger, #d93025);
+  color: #fff;
+  opacity: 1;
+}
+
+.editor-parse-error {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color, #e0e0e0);
+  border-radius: 6px;
+  background: var(--bg-secondary, #f7f7f5);
+  color: var(--text-primary);
+  overflow-x: auto;
+}
+
+.editor-parse-error-notice {
+  margin: 0 0 10px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--danger, #d93025);
+  color: var(--danger, #d93025);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 /* ── Folder View ── */
@@ -1295,6 +1367,106 @@
 .login-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+
+/* ── Login: single sign-on ── */
+
+.login-sso {
+  margin-top: 28px;
+}
+
+/* Rule with the label sitting in a gap, rather than a label stacked over a
+   rule -- keeps the vertical rhythm of the card intact. */
+.login-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 22px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.login-divider::before,
+.login-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border-color);
+}
+
+.login-sso-pitch {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 18px;
+  text-align: left;
+}
+
+/* The globe is texture, not a headline: it sits at the weight of secondary
+   text so it reads as a quiet artifact rather than competing with the form. */
+.ascii-globe {
+  margin: 0;
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9px;
+  /* Monospace advance width is ~0.6em, not 0.5em, so a 2:1 column-to-row grid
+     only comes out circular if the line box is 1.2em tall. */
+  line-height: 1.2;
+  letter-spacing: 0;
+  white-space: pre;
+  color: var(--text-primary);
+  opacity: 0.72;
+  user-select: none;
+}
+
+.login-sso-copy {
+  min-width: 0;
+}
+.login-sso-question {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+.login-sso-hint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+/* Themed rather than Google's fixed white chip: a white button on the dark
+   theme's card would be the only pure-white surface on the page. The coloured
+   mark carries the brand recognition on its own. */
+.login-btn.google {
+  width: 100%;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  transition: border-color 0.15s, background 0.15s;
+}
+.login-btn.google:hover {
+  background: var(--bg-secondary);
+  border-color: var(--text-secondary);
+}
+.login-btn.google:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
+}
+
+.login-google-mark {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 420px) {
+  .login-sso-pitch {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
 }
 
 /* ── Sidebar User ── */

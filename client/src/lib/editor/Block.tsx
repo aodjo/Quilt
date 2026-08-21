@@ -18,7 +18,7 @@ import { UrlEmbedBlock } from './blocks/UrlEmbedBlock';
 import type { Block as BlockType, InlineContent } from './types';
 import { createBlock } from './utils';
 import { focusBlock, isCursorAtStart, getCursorOffset } from './selection';
-import { contentToText, splitContentAt, mergeContent } from './InlineContent';
+import { contentToText, splitContentAt, mergeContent } from './inline';
 
 /**
  * Props for the BlockComponent.

@@ -7,7 +7,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useEditorContext } from './EditorContext';
 import { searchUsers } from '../api';
-import { contentToText } from './InlineContent';
+import { contentToText, mentionText, splitContentAt } from './inline';
 import { focusBlock } from './selection';
 import type { InlineContent, MentionContent } from './types';
 import { useI18n } from '../../i18n';
@@ -103,9 +103,13 @@ export function MentionMenu() {
       name: item.name,
     };
 
-    // Slice the InlineContent[] array preserving existing mentions/styles
-    const beforeContent = sliceContent(block.content, 0, atOffset);
-    const afterContent = sliceContent(block.content, replaceEnd);
+    // Slice the InlineContent[] array preserving existing mentions/styles.
+    // Both cuts go through the shared splitter rather than a local slicer: this
+    // file used to carry its own copy that measured mentions as '@' + name, so
+    // it dropped or kept the wrong run whenever a page mention preceded the
+    // trigger.
+    const beforeContent = splitContentAt(block.content, atOffset)[0];
+    const afterContent = splitContentAt(block.content, replaceEnd)[1];
 
     const newContent: InlineContent[] = [
       ...beforeContent,
@@ -116,9 +120,11 @@ export function MentionMenu() {
     dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: mentionMenu.blockId, content: newContent });
     closeMentionMenu();
 
-    // Focus block after mention
+    // Focus block after mention. The caret offset is a RENDERED offset, so the
+    // mention has to be measured the way it is painted; the trailing +1 is the
+    // separating space that follows the chip, not part of the chip's width.
     const beforeLen = contentToText(beforeContent).length;
-    const cursorPos = beforeLen + `@${item.name}`.length + 1;
+    const cursorPos = beforeLen + mentionText(mention).length + 1;
     focusBlock(mentionMenu.blockId, cursorPos);
   }, [mentionMenu, state.blocks, filter, dispatch, closeMentionMenu]);
 
@@ -215,50 +221,4 @@ export function MentionMenu() {
       )}
     </div>
   );
-}
-
-/**
- * Slices InlineContent array by character offset range.
- *
- * Preserves mentions and text styles. Text content can be partially
- * sliced, but mentions are either fully included or excluded.
- *
- * @param content - Array of inline content to slice
- * @param start - Start character offset
- * @param end - End character offset (defaults to content end)
- * @returns Sliced portion of the content array
- */
-function sliceContent(content: InlineContent[], start: number, end?: number): InlineContent[] {
-  const result: InlineContent[] = [];
-  let pos = 0;
-  const effectiveEnd = end ?? Infinity;
-
-  for (const item of content) {
-    const itemLen = item.type === 'mention' ? `@${item.name}`.length : item.text.length;
-    const itemStart = pos;
-    const itemEnd = pos + itemLen;
-    pos = itemEnd;
-
-    // Completely outside range
-    if (itemEnd <= start || itemStart >= effectiveEnd) continue;
-
-    // Completely inside range
-    if (itemStart >= start && itemEnd <= effectiveEnd) {
-      result.push(item);
-      continue;
-    }
-
-    // Partially overlapping — only text items can be sliced
-    if (item.type === 'text') {
-      const sliceStart = Math.max(0, start - itemStart);
-      const sliceEnd = Math.min(itemLen, effectiveEnd - itemStart);
-      const sliced = item.text.slice(sliceStart, sliceEnd);
-      if (sliced) {
-        result.push({ type: 'text', text: sliced, styles: { ...item.styles } });
-      }
-    }
-    // Mentions that partially overlap are skipped (can't split a mention)
-  }
-
-  return result;
 }

@@ -58,10 +58,27 @@ function renderStyledContent(text: string): React.ReactNode {
   });
 }
 
+/**
+ * Prompt files that exist in server/prompts/toolbar/ (basename without .md).
+ * The server resolves promptType 'toolbar-<basename>' to that file and rejects
+ * anything else, so every action must map onto one of these.
+ */
+type ToolbarPrompt =
+  | 'custom'
+  | 'explain'
+  | 'fix'
+  | 'improve'
+  | 'longer'
+  | 'shorter'
+  | 'summarize'
+  | 'translate';
+
 interface AiAction {
   id: string;
   label: string;
   icon: React.ReactNode;
+  /** Prompt file this action runs with. */
+  prompt: ToolbarPrompt;
   needsInput?: boolean;
   promptPrefix?: string;
 }
@@ -76,26 +93,29 @@ function getAiCategories(t: (key: string, params?: Record<string, string | numbe
     {
       label: t('aiToolbar.category.edit'),
       actions: [
-        { id: 'improve', label: t('aiToolbar.action.improve'), icon: <Pencil {...ICON} /> },
-        { id: 'fix', label: t('aiToolbar.action.fix'), icon: <Pencil {...ICON} /> },
-        { id: 'shorter', label: t('aiToolbar.action.shorter'), icon: <Pencil {...ICON} /> },
-        { id: 'longer', label: t('aiToolbar.action.longer'), icon: <Pencil {...ICON} /> },
+        { id: 'improve', label: t('aiToolbar.action.improve'), icon: <Pencil {...ICON} />, prompt: 'improve' },
+        { id: 'fix', label: t('aiToolbar.action.fix'), icon: <Pencil {...ICON} />, prompt: 'fix' },
+        { id: 'shorter', label: t('aiToolbar.action.shorter'), icon: <Pencil {...ICON} />, prompt: 'shorter' },
+        { id: 'longer', label: t('aiToolbar.action.longer'), icon: <Pencil {...ICON} />, prompt: 'longer' },
       ],
     },
     {
       label: t('aiToolbar.category.transform'),
       actions: [
-        { id: 'summarize', label: t('aiToolbar.action.summarize'), icon: <FileText {...ICON} /> },
-        { id: 'explain', label: t('aiToolbar.action.explain'), icon: <FileText {...ICON} /> },
-        { id: 'action-items', label: t('aiToolbar.action.actionItems'), icon: <CheckSquare {...ICON} /> },
+        { id: 'summarize', label: t('aiToolbar.action.summarize'), icon: <FileText {...ICON} />, prompt: 'summarize' },
+        { id: 'explain', label: t('aiToolbar.action.explain'), icon: <FileText {...ICON} />, prompt: 'explain' },
+        // No dedicated prompt file exists, so the generic custom prompt runs with
+        // the instruction carried in the message content.
+        { id: 'action-items', label: t('aiToolbar.action.actionItems'), icon: <CheckSquare {...ICON} />, prompt: 'custom', promptPrefix: t('aiToolbar.action.actionItems') },
       ],
     },
     {
       label: t('aiToolbar.category.translate'),
       actions: [
-        { id: 'translate-en', label: t('aiToolbar.action.translateEn'), icon: <Pencil {...ICON} />, promptPrefix: t('aiToolbar.prompt.translateEn') },
-        { id: 'translate-ko', label: t('aiToolbar.action.translateKo'), icon: <Pencil {...ICON} />, promptPrefix: t('aiToolbar.prompt.translateKo') },
-        { id: 'translate-ja', label: t('aiToolbar.action.translateJa'), icon: <Pencil {...ICON} />, promptPrefix: t('aiToolbar.prompt.translateJa') },
+        // The target language travels in the message content; the prompt file is shared.
+        { id: 'translate-en', label: t('aiToolbar.action.translateEn'), icon: <Pencil {...ICON} />, prompt: 'translate', promptPrefix: t('aiToolbar.prompt.translateEn') },
+        { id: 'translate-ko', label: t('aiToolbar.action.translateKo'), icon: <Pencil {...ICON} />, prompt: 'translate', promptPrefix: t('aiToolbar.prompt.translateKo') },
+        { id: 'translate-ja', label: t('aiToolbar.action.translateJa'), icon: <Pencil {...ICON} />, prompt: 'translate', promptPrefix: t('aiToolbar.prompt.translateJa') },
       ],
     },
   ];
@@ -115,6 +135,7 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
   const [prompt, setPrompt] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [hoveredAction, setHoveredAction] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -125,17 +146,17 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
     inputRef.current?.focus();
   }, []);
 
-  // Close on outside click - but not during loading or when showing result
+  // Close on outside click - but not during loading or when showing result/error
   useEffect(() => {
     const handler = (e: MouseEvent) => {
-      if (loading || result) return; // Don't close during AI operation
+      if (loading || result || error) return; // Don't close during AI operation
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         onClose();
       }
     };
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
-  }, [onClose, loading, result]);
+  }, [onClose, loading, result, error]);
 
   // Close on escape - but not during loading
   useEffect(() => {
@@ -150,13 +171,14 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
     if (loading) return;
     setLoading(true);
     setResult(null);
+    setError(null);
 
     try {
       const modelsRes = await fetch('/api/ai/models');
       const modelsData = await modelsRes.json();
       const providers = modelsData.providers || [];
       if (providers.length === 0) {
-        setResult(t('aiToolbar.noApiKey'));
+        setError(t('aiToolbar.noApiKey'));
         setLoading(false);
         return;
       }
@@ -185,7 +207,8 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
         messageContent = contentJson;
       }
 
-      const promptType = customPrompt ? 'toolbar-custom' : `toolbar-${actionId.replace('-', '/')}`;
+      // Must stay in the 'toolbar-<basename>' shape the server allowlists.
+      const promptType = customPrompt ? 'toolbar-custom' : `toolbar-${action?.prompt || 'custom'}`;
 
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
@@ -199,13 +222,14 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
       });
 
       if (!res.ok) {
-        setResult(t('aiToolbar.requestFailed'));
+        setError(t('aiToolbar.requestFailed'));
         setLoading(false);
         return;
       }
 
       const reader = res.body?.getReader();
       if (!reader) {
+        setError(t('aiToolbar.requestFailed'));
         setLoading(false);
         return;
       }
@@ -213,6 +237,7 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
       const decoder = new TextDecoder();
       let text = '';
       let buffer = '';
+      let streamError: string | null = null;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -227,14 +252,33 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
             if (data.type === 'token') {
               text += data.text;
               setResult(text);
+            } else if (data.type === 'error') {
+              streamError = typeof data.message === 'string' ? data.message : '';
             }
           } catch { /* skip */ }
         }
       }
 
+      // A stream that failed mid-flight leaves partial or empty output; show the
+      // failure instead of silently ending with nothing.
+      if (streamError !== null) {
+        setResult(null);
+        setError(streamError
+          ? `${t('aiToolbar.requestFailed')}: ${streamError}`
+          : t('aiToolbar.requestFailed'));
+        setLoading(false);
+        return;
+      }
+
+      if (!text) {
+        setError(t('aiToolbar.requestFailed'));
+        setLoading(false);
+        return;
+      }
+
       setResult(text);
     } catch {
-      setResult(t('aiToolbar.networkError'));
+      setError(t('aiToolbar.networkError'));
     }
     setLoading(false);
   }, [loading, state.blocks, blockIds, aiCategories, t]);
@@ -310,6 +354,17 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
         </div>
       )}
 
+      {/* Error */}
+      {error && !loading && (
+        <div className="quilt-ai-panel-result quilt-ai-panel-error">
+          <div className="quilt-ai-panel-result-text">{error}</div>
+          <div className="quilt-ai-panel-result-actions">
+            <button className="quilt-ai-reject" onClick={() => setError(null)}>{t('aiToolbar.retry')}</button>
+            <button className="quilt-ai-reject" onClick={onClose}>{t('common.cancel')}</button>
+          </div>
+        </div>
+      )}
+
       {/* Result */}
       {result && !loading && (
         <div className="quilt-ai-panel-result">
@@ -322,8 +377,8 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
         </div>
       )}
 
-      {/* Action menu - only show when not loading and no result */}
-      {!loading && !result && (
+      {/* Action menu - only show when not loading and no result or error */}
+      {!loading && !result && !error && (
         <div className="quilt-ai-panel-menu">
           {aiCategories.map(category => (
             <div key={category.label} className="quilt-ai-panel-category">

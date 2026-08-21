@@ -8,6 +8,49 @@ import type { Block, InlineContent } from './types';
 import { createBlock } from './utils';
 
 /**
+ * Block id marking a document whose stored content could not be parsed.
+ *
+ * parseContent() returns a single block carrying this id when the stored
+ * content is JSON-shaped but malformed. The block keeps the original raw
+ * string verbatim as its text, and serializeBlocks() writes that raw string
+ * straight back, so an unreadable document is never overwritten by a lossy
+ * reinterpretation of itself.
+ */
+export const PARSE_ERROR_BLOCK_ID = '__quilt-parse-error__';
+
+/**
+ * Checks whether parseContent() returned a parse-error placeholder.
+ *
+ * Callers should surface a "this page could not be loaded" state instead of
+ * treating the result as ordinary editable content.
+ *
+ * @param blocks - Blocks returned by parseContent
+ * @returns True when the stored document failed to parse
+ */
+export function isParseError(blocks: Block[]): boolean {
+  return blocks.length === 1 && blocks[0].id === PARSE_ERROR_BLOCK_ID;
+}
+
+/**
+ * Builds the placeholder returned for unparseable JSON-shaped content.
+ *
+ * The raw string is preserved verbatim as the block's text so the original
+ * bytes stay visible and recoverable from the UI.
+ *
+ * @param raw - The raw content string that failed to parse
+ * @returns A single marked paragraph block
+ */
+function createParseErrorBlock(raw: string): Block {
+  return {
+    id: PARSE_ERROR_BLOCK_ID,
+    type: 'paragraph',
+    props: { textColor: 'default', backgroundColor: 'default', textAlignment: 'left' },
+    content: [{ type: 'text', text: raw, styles: {} }],
+    children: [],
+  };
+}
+
+/**
  * Parses raw content string into block structure.
  *
  * Supports multiple input formats:
@@ -15,26 +58,48 @@ import { createBlock } from './utils';
  * - JSON with markdown format: { format: 'markdown', content: '...' }
  * - Plain markdown: Parsed line by line into blocks
  *
- * Always returns at least one empty paragraph block.
+ * The markdown parser is only used for input that is genuinely legacy
+ * markdown (it does not start with '[' or '{'). JSON-shaped input that fails
+ * to parse returns the parse-error placeholder instead of being silently
+ * degraded into unstyled markdown text.
+ *
+ * Always returns at least one block.
  *
  * @param raw - Raw content string to parse
- * @returns Array of Block objects
+ * @returns Array of Block objects, or a single parse-error block
  */
 export function parseContent(raw: string): Block[] {
   if (!raw) return [createBlock('paragraph')];
 
+  const trimmed = raw.trim();
+  const looksLikeJson = trimmed.startsWith('[') || trimmed.startsWith('{');
+
   let blocks: Block[];
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed.format === 'markdown') {
-      blocks = parseMarkdownToBlocks(parsed.content || '');
+  if (!looksLikeJson) {
+    blocks = parseMarkdownToBlocks(raw);
+  } else {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      // Corrupt or truncated JSON. Reinterpreting it as markdown would drop the
+      // real structure and destroy it on the next save, so fail loudly instead.
+      return [createParseErrorBlock(raw)];
+    }
+
+    const wrapper = parsed as { format?: string; content?: string } | null;
+    if (wrapper && wrapper.format === 'markdown') {
+      blocks = parseMarkdownToBlocks(wrapper.content || '');
     } else if (Array.isArray(parsed)) {
-      blocks = normalizeBlocks(parsed);
+      try {
+        blocks = normalizeBlocks(parsed);
+      } catch {
+        // Valid JSON, but the block array is malformed beyond normalization.
+        return [createParseErrorBlock(raw)];
+      }
     } else {
       blocks = [createBlock('paragraph')];
     }
-  } catch {
-    blocks = parseMarkdownToBlocks(raw);
   }
 
   if (blocks.length === 0) {
@@ -49,7 +114,20 @@ export function parseContent(raw: string): Block[] {
  *
  * Fills in missing IDs, maps block types, and applies default
  * property values. Recursively processes children blocks.
- * Splits blocks containing newlines in text content into multiple blocks.
+ *
+ * A newline inside a text run is a SOFT BREAK — what the user typed with
+ * Shift+Enter — and is preserved as-is. Loading used to split such a block
+ * into one block per line, which was wrong three times over: it invented block
+ * boundaries the user never asked for, it discarded the original block id, and
+ * it took an early `continue` that skipped the children branch below, so every
+ * descendant of the block was destroyed and the truncated tree was written
+ * back on the next save.
+ *
+ * Nothing needs the split. `.quilt-editable` is `white-space: pre-wrap`, so a
+ * newline in a text node already renders as a line break — codeBlock has
+ * relied on exactly that all along. And the legacy markdown parser splits on
+ * newlines itself, emitting one block per line, so it never hands a text run
+ * containing one to this function.
  *
  * @param raw - Array of raw block-like objects
  * @returns Array of properly structured Block objects
@@ -70,15 +148,6 @@ function normalizeBlocks(raw: any[]): Block[] {
       ...(b.props?.language ? { language: b.props.language } : {}),
     };
 
-    // Check if content has newlines that need splitting (skip codeBlock)
-    if (blockType !== 'codeBlock' && Array.isArray(b.content)) {
-      const splitBlocks = splitBlockByNewlines(b.content, blockType, baseProps);
-      if (splitBlocks.length > 1) {
-        result.push(...splitBlocks);
-        continue;
-      }
-    }
-
     result.push({
       id: b.id || crypto.randomUUID?.() || String(Math.random()),
       type: blockType,
@@ -89,43 +158,6 @@ function normalizeBlocks(raw: any[]): Block[] {
   }
 
   return result;
-}
-
-/**
- * Splits a block's content by newlines into multiple blocks.
- *
- * @param content - Raw content array
- * @param blockType - The block type to use for split blocks
- * @param baseProps - Base props to apply to each block
- * @returns Array of blocks, or empty if no splitting needed
- */
-function splitBlockByNewlines(content: any[], blockType: Block['type'], baseProps: any): Block[] {
-  // Combine all text content to check for newlines
-  let fullText = '';
-  for (const c of content) {
-    if (c.type === 'text' && c.text) {
-      fullText += c.text;
-    }
-  }
-
-  // If no newlines, return empty to signal no splitting needed
-  if (!fullText.includes('\n')) return [];
-
-  // Split by newlines and create separate blocks
-  const lines = fullText.split('\n');
-  const blocks: Block[] = [];
-
-  for (const line of lines) {
-    blocks.push({
-      id: crypto.randomUUID?.() || String(Math.random()),
-      type: blockType,
-      props: { ...baseProps },
-      content: line ? [{ type: 'text', text: line, styles: {} }] : [],
-      children: [],
-    });
-  }
-
-  return blocks;
 }
 
 /**
@@ -287,9 +319,16 @@ function parseMarkdownToBlocks(markdown: string): Block[] {
 /**
  * Serializes blocks to JSON string for storage.
  *
+ * A parse-error placeholder is never written back as JSON: the preserved raw
+ * string is returned instead, so a save triggered while an unreadable document
+ * is open rewrites the original bytes rather than destroying them.
+ *
  * @param blocks - Array of blocks to serialize
  * @returns JSON string representation of the blocks
  */
 export function serializeBlocks(blocks: Block[]): string {
+  if (isParseError(blocks)) {
+    return blocks[0].content.map(c => (c.type === 'text' ? c.text : '')).join('');
+  }
   return JSON.stringify(blocks);
 }

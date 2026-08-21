@@ -15,7 +15,7 @@ import { useEditorContext } from './EditorContext';
 import { TEXT_COLORS, BG_COLORS, COLOR_MAP, BG_COLOR_MAP, BG_COLOR_MAP_DARK } from './colors';
 import { BLOCK_TYPES } from './ContextMenu';
 import { AiToolbarPanel } from './AiToolbarPanel';
-import { contentToText, splitContentAt, mergeContent } from './InlineContent';
+import { contentToText, splitContentAt, mergeContent } from './inline';
 import type { InlineContent, TextStyle } from './types';
 import {
   Bold, Italic, Underline, Strikethrough, Code2, Link2,
@@ -458,37 +458,37 @@ export function FormatToolbar() {
         editable.setAttribute('contenteditable', 'true');
       }
 
-      editable.focus();
-      const r = document.createRange();
+      // finally guarantees the disabled state is put back on every exit path,
+      // including a thrown queryCommandState / Range error.
+      try {
+        editable.focus();
+        const r = document.createRange();
 
-      if (i === startIdx) {
-        const totalLen = editable.textContent?.length || 0;
-        if (!setRangeAtCharOffset(editable, r, startOffset, i === endIdx ? endOffset : totalLen)) {
-          if (wasDisabled) editable.setAttribute('contenteditable', 'false');
-          continue;
+        if (i === startIdx) {
+          const totalLen = editable.textContent?.length || 0;
+          if (!setRangeAtCharOffset(editable, r, startOffset, i === endIdx ? endOffset : totalLen)) {
+            continue;
+          }
+        } else if (i === endIdx) {
+          if (!setRangeAtCharOffset(editable, r, 0, endOffset)) {
+            continue;
+          }
+        } else {
+          r.selectNodeContents(editable);
         }
-      } else if (i === endIdx) {
-        if (!setRangeAtCharOffset(editable, r, 0, endOffset)) {
-          if (wasDisabled) editable.setAttribute('contenteditable', 'false');
-          continue;
+
+        sel.removeAllRanges();
+        sel.addRange(r);
+
+        // If any part doesn't have the format, return false
+        if (!document.queryCommandState(cmd)) {
+          return false;
         }
-      } else {
-        r.selectNodeContents(editable);
-      }
-
-      sel.removeAllRanges();
-      sel.addRange(r);
-
-      // If any part doesn't have the format, return false
-      const hasFormat = document.queryCommandState(cmd);
-
-      // Restore disabled state
-      if (wasDisabled) {
-        editable.setAttribute('contenteditable', 'false');
-      }
-
-      if (!hasFormat) {
-        return false;
+      } finally {
+        // Restore disabled state
+        if (wasDisabled) {
+          editable.setAttribute('contenteditable', 'false');
+        }
       }
     }
     return true;
@@ -544,57 +544,62 @@ export function FormatToolbar() {
         shouldApply = !allHaveFormat; // If all have it, we want to remove; if not all, we want to apply
       }
 
-      for (let i = from; i <= to; i++) {
-        const editable = allBlocks[i].querySelector('[contenteditable]') as HTMLElement;
-        if (!editable) continue;
+      // The outer finally guarantees the selection is restored even if one of
+      // the execCommand iterations throws, so the toolbar never strands the
+      // blocks it flipped.
+      try {
+        for (let i = from; i <= to; i++) {
+          const editable = allBlocks[i].querySelector('[contenteditable]') as HTMLElement;
+          if (!editable) continue;
 
-        // Temporarily enable contentEditable for execCommand to work
-        const wasDisabled = editable.getAttribute('contenteditable') === 'false';
-        if (wasDisabled) {
-          editable.setAttribute('contenteditable', 'true');
-        }
-
-        editable.focus();
-        const r = document.createRange();
-
-        if (i === from) {
-          const totalLen = editable.textContent?.length || 0;
-          if (!setRangeAtCharOffset(editable, r, firstBlockOffset, i === to ? lastBlockOffset : totalLen)) {
-            if (wasDisabled) editable.setAttribute('contenteditable', 'false');
-            continue;
+          // Temporarily enable contentEditable for execCommand to work
+          const wasDisabled = editable.getAttribute('contenteditable') === 'false';
+          if (wasDisabled) {
+            editable.setAttribute('contenteditable', 'true');
           }
-        } else if (i === to) {
-          if (!setRangeAtCharOffset(editable, r, 0, lastBlockOffset)) {
-            if (wasDisabled) editable.setAttribute('contenteditable', 'false');
-            continue;
+
+          try {
+            editable.focus();
+            const r = document.createRange();
+
+            if (i === from) {
+              const totalLen = editable.textContent?.length || 0;
+              if (!setRangeAtCharOffset(editable, r, firstBlockOffset, i === to ? lastBlockOffset : totalLen)) {
+                continue;
+              }
+            } else if (i === to) {
+              if (!setRangeAtCharOffset(editable, r, 0, lastBlockOffset)) {
+                continue;
+              }
+            } else {
+              r.selectNodeContents(editable);
+            }
+
+            sel.removeAllRanges();
+            sel.addRange(r);
+
+            // For toggle commands, check current state and only execute if needed
+            if (toggleCommands.includes(cmd)) {
+              const hasFormat = document.queryCommandState(cmd);
+              if (shouldApply && !hasFormat) {
+                document.execCommand(cmd, false, val);
+              } else if (!shouldApply && hasFormat) {
+                document.execCommand(cmd, false, val);
+              }
+            } else {
+              document.execCommand(cmd, false, val);
+            }
+          } finally {
+            // Restore disabled state
+            if (wasDisabled) {
+              editable.setAttribute('contenteditable', 'false');
+            }
           }
-        } else {
-          r.selectNodeContents(editable);
         }
-
-        sel.removeAllRanges();
-        sel.addRange(r);
-
-        // For toggle commands, check current state and only execute if needed
-        if (toggleCommands.includes(cmd)) {
-          const hasFormat = document.queryCommandState(cmd);
-          if (shouldApply && !hasFormat) {
-            document.execCommand(cmd, false, val);
-          } else if (!shouldApply && hasFormat) {
-            document.execCommand(cmd, false, val);
-          }
-        } else {
-          document.execCommand(cmd, false, val);
-        }
-
-        // Restore disabled state
-        if (wasDisabled) {
-          editable.setAttribute('contenteditable', 'false');
-        }
+      } finally {
+        // Restore selection after applying format
+        restoreSelection();
       }
-
-      // Restore selection after applying format
-      restoreSelection();
       return;
     }
 

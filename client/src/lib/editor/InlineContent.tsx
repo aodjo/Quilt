@@ -3,8 +3,15 @@
  *
  * Handles rendering of text with various styles (bold, italic, etc.),
  * links, code, LaTeX formulas, and mentions.
+ *
+ * This file is the VIEW layer only. The pure model that operates on
+ * `InlineContent[]` (contentToText, splitContentAt, mergeContent, isSameStyles)
+ * lives in `./inline` so it can be imported without a JSX-capable runtime.
+ * Import those from `./inline` directly — this file deliberately re-exports
+ * nothing, so there is exactly one path to the model.
  */
 import type { InlineContent as InlineContentType } from './types';
+import { mentionText } from './inline';
 import katex from 'katex';
 
 /**
@@ -25,6 +32,11 @@ interface Props {
  * - Inline LaTeX rendered via KaTeX
  * - Mentions for users and pages
  *
+ * Page mentions render without a leading '@' and user mentions keep theirs.
+ * That string comes from `mentionText` in `./inline` rather than being spelled
+ * out here, because the model measures offsets with the same function and the
+ * two drifting apart is what caused the page-mention off-by-one.
+ *
  * @param props - InlineContentRenderer props
  * @returns React fragment containing styled content, or null if empty
  */
@@ -42,7 +54,7 @@ export function InlineContentRenderer({ content }: Props) {
               data-mention-type={item.mentionType}
               data-mention-id={item.id}
             >
-              {item.mentionType === 'page' ? '' : '@'}{item.name}
+              {mentionText(item)}
             </span>
           );
         }
@@ -93,102 +105,4 @@ export function InlineContentRenderer({ content }: Props) {
       })}
     </>
   );
-}
-
-/**
- * Extracts plain text from inline content array.
- *
- * Mentions are converted to "@name" format.
- * All content is concatenated without separators.
- *
- * @param content - Array of inline content items
- * @returns Plain text representation of the content
- */
-export function contentToText(content: InlineContentType[]): string {
-  return content.map(c => c.type === 'mention' ? `@${c.name}` : c.text).join('');
-}
-
-/**
- * Splits content array at a character offset, preserving styles.
- *
- * @param content - Array of inline content
- * @param offset - Character offset to split at
- * @returns Tuple of [before, after] content arrays
- */
-export function splitContentAt(
-  content: InlineContentType[],
-  offset: number
-): [InlineContentType[], InlineContentType[]] {
-  const before: InlineContentType[] = [];
-  const after: InlineContentType[] = [];
-  let pos = 0;
-
-  for (const item of content) {
-    const itemLen = item.type === 'mention' ? `@${item.name}`.length : item.text.length;
-    const itemEnd = pos + itemLen;
-
-    if (itemEnd <= offset) {
-      // Entire item is before the split point
-      before.push(item);
-    } else if (pos >= offset) {
-      // Entire item is after the split point
-      after.push(item);
-    } else {
-      // Item spans the split point - need to split it
-      if (item.type === 'mention') {
-        // Mentions can't be split, put in before
-        before.push(item);
-      } else {
-        const splitPos = offset - pos;
-        const beforeText = item.text.slice(0, splitPos);
-        const afterText = item.text.slice(splitPos);
-        if (beforeText) {
-          before.push({ ...item, text: beforeText });
-        }
-        if (afterText) {
-          after.push({ ...item, text: afterText });
-        }
-      }
-    }
-    pos = itemEnd;
-  }
-
-  return [before, after];
-}
-
-/**
- * Merges two content arrays, preserving styles.
- * Combines adjacent text items with same styles.
- *
- * @param first - First content array
- * @param second - Second content array
- * @returns Merged content array
- */
-export function mergeContent(
-  first: InlineContentType[],
-  second: InlineContentType[]
-): InlineContentType[] {
-  if (first.length === 0) return second;
-  if (second.length === 0) return first;
-
-  const result = [...first];
-  const lastItem = result[result.length - 1];
-  const firstSecondItem = second[0];
-
-  // Try to merge last item of first with first item of second if same type and styles
-  if (
-    lastItem.type === 'text' &&
-    firstSecondItem.type === 'text' &&
-    JSON.stringify(lastItem.styles) === JSON.stringify(firstSecondItem.styles)
-  ) {
-    result[result.length - 1] = {
-      ...lastItem,
-      text: lastItem.text + firstSecondItem.text,
-    };
-    result.push(...second.slice(1));
-  } else {
-    result.push(...second);
-  }
-
-  return result;
 }

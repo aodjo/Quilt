@@ -7,7 +7,7 @@
  */
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { EditableContent } from '../EditableContent';
-import { contentToText } from '../InlineContent';
+import { contentToText } from '../inline';
 import type { Block, InlineContent } from '../types';
 import Prism from 'prismjs';
 import { useI18n } from '../../../i18n';

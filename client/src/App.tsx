@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, createContext, useContext } from 'react';
-import { BrowserRouter, Routes, Route, useParams, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { Sidebar } from './components/Sidebar';
 import { Editor } from './components/Editor';
 import { DatabaseView } from './components/DatabaseView';
@@ -7,6 +7,7 @@ import { TrashView } from './components/TrashView';
 import { LoginPage } from './components/LoginPage';
 import { AdminDashboardPage } from './components/AdminDashboardPage';
 import { SearchDialog } from './components/SearchDialog';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { usePages } from './hooks/usePages';
 import { useTheme } from './hooks/useTheme';
 import type { Page, User, Team } from './lib/api';
@@ -41,7 +42,7 @@ const AppContext = createContext<AppContextValue>({
 
 export const useAppContext = () => useContext(AppContext);
 
-function PageContent({ pages, onRefresh }: { pages: Record<string, Page>; onRefresh: () => void }) {
+function PageContent({ pages, pagesLoading, onRefresh }: { pages: Record<string, Page>; pagesLoading: boolean; onRefresh: () => void }) {
   const { pageId } = useParams<{ pageId: string }>();
   const { t } = useI18n();
 
@@ -49,6 +50,14 @@ function PageContent({ pages, onRefresh }: { pages: Record<string, Page>; onRefr
 
   const page = pages[pageId];
   if (!page) {
+    // The tree is still loading on a hard refresh; don't flash "not found".
+    if (pagesLoading) {
+      return (
+        <div className="page">
+          <div className="empty">{t('common.loading')}</div>
+        </div>
+      );
+    }
     return (
       <div className="page">
         <div className="empty">{t('app.pageNotFound')}</div>
@@ -95,7 +104,8 @@ function LoginRedirect() {
 
 function AuthenticatedApp({ user, refreshUser, theme, toggleTheme }: { user: User; refreshUser: () => void; theme: 'light' | 'dark'; toggleTheme: () => void }) {
   const [searchOpen, setSearchOpen] = useState(false);
-  const { personalTree, teamTrees, pages, favorites, teams, refresh } = usePages();
+  const { personalTree, teamTrees, pages, favorites, teams, loading: pagesLoading, refresh } = usePages();
+  const location = useLocation();
 
   const updatePage = useCallback(async (id: string, fields: Partial<Page>) => {
     try {
@@ -142,11 +152,14 @@ function AuthenticatedApp({ user, refreshUser, theme, toggleTheme }: { user: Use
           onToggleTheme={toggleTheme}
         />
         <main className="main">
-          <Routes>
-            <Route path="/trash" element={<TrashView onRestored={refresh} />} />
-            <Route path="/:pageId" element={<PageContent pages={pages} onRefresh={refresh} />} />
-            <Route path="/" element={<HomePage />} />
-          </Routes>
+          {/* Keyed by path so navigating away clears a captured error. */}
+          <ErrorBoundary key={location.pathname}>
+            <Routes>
+              <Route path="/trash" element={<TrashView onRestored={refresh} />} />
+              <Route path="/:pageId" element={<PageContent pages={pages} pagesLoading={pagesLoading} onRefresh={refresh} />} />
+              <Route path="/" element={<HomePage />} />
+            </Routes>
+          </ErrorBoundary>
         </main>
         <SearchDialog open={searchOpen} onClose={closeSearch} />
       </div>
@@ -187,18 +200,20 @@ export default function App() {
 
   return (
     <BrowserRouter>
-      <Routes>
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/*" element={
-          user && !needsPasswordChange
-            ? (
-              isAdminUser
-                ? <AdminDashboardPage />
-                : <AuthenticatedApp user={user} refreshUser={refreshUser} theme={theme} toggleTheme={toggleTheme} />
-            )
-            : <LoginRedirect />
-        } />
-      </Routes>
+      <ErrorBoundary>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/*" element={
+            user && !needsPasswordChange
+              ? (
+                isAdminUser
+                  ? <AdminDashboardPage />
+                  : <AuthenticatedApp user={user} refreshUser={refreshUser} theme={theme} toggleTheme={toggleTheme} />
+              )
+              : <LoginRedirect />
+          } />
+        </Routes>
+      </ErrorBoundary>
     </BrowserRouter>
   );
 }

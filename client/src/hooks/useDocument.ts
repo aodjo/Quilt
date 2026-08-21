@@ -1,17 +1,105 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import * as api from '../lib/api';
+import { getPreferredLocale } from '../i18n/locale';
+
+const SAVE_DEBOUNCE_MS = 1500;
+
+/** Browsers cap sendBeacon payloads at roughly 64KB; stay under it with a margin. */
+const BEACON_MAX_BYTES = 60000;
+
+/**
+ * Persists unsaved content with a request that survives page teardown.
+ * Prefers navigator.sendBeacon, but falls back to a keepalive fetch when the
+ * payload is too large for a beacon or the browser refuses to queue it.
+ *
+ * @param pageId Page whose content is being flushed
+ * @param content Markdown content to persist
+ * @param onFailure Called when the flush could not be handed off or was rejected
+ * @return Nothing
+ */
+function flushContent(pageId: string, content: string, onFailure: (e: unknown) => void) {
+  const url = `/api/pages/${pageId}/content`;
+  const body = JSON.stringify({ content });
+  const blob = new Blob([body], { type: 'application/json' });
+
+  const keepaliveFetch = () => {
+    const locale = getPreferredLocale();
+    fetch(url, {
+      method: 'PUT',
+      credentials: 'include',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-app-locale': locale,
+        'accept-language': locale,
+      },
+      body,
+    })
+      .then(res => {
+        if (res.ok) return;
+        if (res.status === 401 && typeof window !== 'undefined' && window.location.pathname !== '/login') {
+          window.location.href = '/login';
+        }
+        onFailure(new Error(`HTTP ${res.status}`));
+      })
+      .catch(onFailure);
+  };
+
+  // Oversized payloads are silently dropped by sendBeacon, so never try it.
+  if (blob.size > BEACON_MAX_BYTES || typeof navigator.sendBeacon !== 'function') {
+    keepaliveFetch();
+    return;
+  }
+
+  let queued = false;
+  try {
+    queued = navigator.sendBeacon(url, blob);
+  } catch {
+    queued = false;
+  }
+  if (!queued) keepaliveFetch();
+}
 
 export function useDocument(pageId: string) {
   const [content, setContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingContentRef = useRef<string | null>(null);
   const pageIdRef = useRef(pageId);
+  // Bumped by reload() so an in-flight save cannot re-queue superseded markdown.
+  const reloadSeqRef = useRef(0);
 
   useEffect(() => {
     pageIdRef.current = pageId;
   }, [pageId]);
+
+  /**
+   * Cancels the queued debounced save and drops the content it buffered.
+   *
+   * @return The content that was dropped, or null when nothing was queued
+   */
+  const cancelPendingSave = useCallback(() => {
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    const pending = pendingContentRef.current;
+    pendingContentRef.current = null;
+    return pending;
+  }, []);
+
+  /**
+   * Records a failed save/flush so the UI can warn about unsaved work.
+   *
+   * @param e Thrown error or rejection value
+   * @return Nothing
+   */
+  const reportSaveFailure = useCallback((e: unknown) => {
+    console.error('Failed to save', e);
+    setSaveError(e instanceof Error ? e.message : String(e));
+  }, []);
 
   useEffect(() => {
     if (!pageId) return;
@@ -27,56 +115,67 @@ export function useDocument(pageId: string) {
     return () => {
       cancelled = true;
       // Flush pending save before clearing timeout (page change or unmount)
-      if (pendingContentRef.current !== null) {
-        if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-        const id = pageIdRef.current;
-        const body = JSON.stringify({ content: pendingContentRef.current });
-        navigator.sendBeacon(`/api/pages/${id}/content`, new Blob([body], { type: 'application/json' }));
-        pendingContentRef.current = null;
-      } else if (saveTimeoutRef.current) {
-        clearTimeout(saveTimeoutRef.current);
+      const pending = cancelPendingSave();
+      if (pending !== null) {
+        flushContent(pageIdRef.current, pending, reportSaveFailure);
       }
     };
-  }, [pageId]);
+  }, [pageId, cancelPendingSave, reportSaveFailure]);
 
   const save = useCallback((markdown: string) => {
     pendingContentRef.current = markdown;
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     saveTimeoutRef.current = setTimeout(async () => {
+      saveTimeoutRef.current = null;
       pendingContentRef.current = null;
+      const seq = reloadSeqRef.current;
       setSaving(true);
       try {
         await api.saveContent(pageIdRef.current, markdown);
+        setSaveError(null);
       } catch (e) {
-        console.error('Failed to save', e);
+        // Re-queue the unsaved markdown so the next save/flush retries it
+        // instead of dropping the user's work on the floor — unless a reload
+        // has since replaced the document with a newer server copy.
+        if (seq === reloadSeqRef.current && pendingContentRef.current === null) {
+          pendingContentRef.current = markdown;
+        }
+        reportSaveFailure(e);
       } finally {
         setSaving(false);
       }
-    }, 1500);
-  }, []);
+    }, SAVE_DEBOUNCE_MS);
+  }, [reportSaveFailure]);
 
   // 새로고침/탭 닫기 시 미저장 내용 즉시 저장
   useEffect(() => {
     const flush = () => {
-      if (pendingContentRef.current !== null) {
-        const body = JSON.stringify({ content: pendingContentRef.current });
-        navigator.sendBeacon(`/api/pages/${pageIdRef.current}/content`, new Blob([body], { type: 'application/json' }));
-        pendingContentRef.current = null;
+      const pending = cancelPendingSave();
+      if (pending !== null) {
+        flushContent(pageIdRef.current, pending, reportSaveFailure);
       }
     };
     window.addEventListener('beforeunload', flush);
     return () => window.removeEventListener('beforeunload', flush);
-  }, []);
+  }, [cancelPendingSave, reportSaveFailure]);
 
   const reload = useCallback(async () => {
     if (!pageIdRef.current) return;
+    // Drop any queued save first: we are about to adopt the server copy, so a
+    // late-firing timer would PUT pre-reload markdown over it.
+    reloadSeqRef.current += 1;
+    cancelPendingSave();
     try {
       const data = await api.fetchPage(pageIdRef.current);
+      // ...and again, in case the user typed while the fetch was in flight.
+      reloadSeqRef.current += 1;
+      cancelPendingSave();
       setContent(data.content);
+      setSaveError(null);
     } catch {
       // Ignore errors
     }
-  }, []);
+  }, [cancelPendingSave]);
 
-  return { content, loading, saving, save, reload };
+  return { content, loading, saving, save, reload, saveError };
 }

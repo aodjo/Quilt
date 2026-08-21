@@ -2,6 +2,13 @@ import { getPreferredLocale } from '../i18n/locale';
 
 const BASE = '/api';
 
+/**
+ * Minimum password length. Must stay in step with MIN_PASSWORD_LENGTH in
+ * server/routes/auth.js — the server rejects anything shorter, so a smaller
+ * value here only turns a clear local message into a server error.
+ */
+export const MIN_PASSWORD_LENGTH = 8;
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const locale = getPreferredLocale();
   const headers = new Headers(options?.headers || undefined);
@@ -198,6 +205,24 @@ export function fetchLoginBranding() {
   return request<{ branding: LoginBranding }>(`${BASE}/auth/login-branding`);
 }
 
+/**
+ * Reports which single sign-on providers are actually usable.
+ *
+ * Google is only true when the server has both OAuth secrets configured, so
+ * the login page never offers a button that would dead-end.
+ */
+export function fetchSsoStatus() {
+  return request<{ google: boolean }>(`${BASE}/auth/sso-status`);
+}
+
+/**
+ * Where the Google sign-in button navigates.
+ *
+ * This is a full page navigation rather than a fetch: the OAuth flow redirects
+ * to Google and back, which XHR cannot follow.
+ */
+export const GOOGLE_SIGN_IN_URL = `${BASE}/auth/google`;
+
 export function changePassword(currentPassword: string, newPassword: string) {
   return request<{ success: boolean }>(`${BASE}/auth/change-password`, {
     method: 'POST',
@@ -303,6 +328,30 @@ export function deleteAdminAiKey(provider: string) {
 
 export function setAdminLoginBranding(payload: LoginBranding) {
   return request<{ branding: LoginBranding }>(`${BASE}/auth/admin/login-branding`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+/**
+ * Google sign-in policy.
+ *
+ * `allowedDomains` governs who may get an account created for them on first
+ * sign-in. An empty list means nobody: SSO can then only sign in to accounts
+ * that already exist, which is the safe default for an internal workspace.
+ */
+export interface SsoConfig {
+  enabled: boolean;
+  allowedDomains: string[];
+}
+
+export function fetchAdminSsoConfig() {
+  return request<{ config: SsoConfig }>(`${BASE}/auth/admin/sso-config`);
+}
+
+export function setAdminSsoConfig(payload: SsoConfig) {
+  return request<{ config: SsoConfig }>(`${BASE}/auth/admin/sso-config`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

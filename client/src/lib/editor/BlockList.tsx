@@ -17,7 +17,7 @@ import { useEditorContext, type CrossBlockSelection } from './EditorContext';
 import { BlockComponent } from './Block';
 import { createBlock } from './utils';
 import { focusBlock } from './selection';
-import { contentToText, splitContentAt, mergeContent } from './InlineContent';
+import { contentToText, splitContentAt, mergeContent } from './inline';
 import type { InlineContent } from './types';
 
 /**
@@ -94,10 +94,70 @@ function findBlockId(node: Node): string {
   return el?.closest('[data-block-id]')?.getAttribute('data-block-id') || '';
 }
 
+/**
+ * Calculates the character offset from a container's start to a DOM position.
+ *
+ * Creates a range from the container start to the given node/offset and
+ * returns the length of its text.
+ *
+ * @param container - The contentEditable container element
+ * @param node - The target node
+ * @param offset - The offset within the target node
+ * @returns Character count from the container start, 0 if the range is invalid
+ */
+function getCharOffset(container: HTMLElement, node: Node, offset: number): number {
+  try {
+    const range = document.createRange();
+    range.setStart(container, 0);
+    range.setEnd(node, offset);
+    return range.toString().length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Attribute tagging the editables that cross-block selection turned off.
+ *
+ * Only tagged elements are re-enabled on restore, so inline chrome that is
+ * legitimately contenteditable="false" (mention chips, inline KaTeX spans)
+ * is never made editable by accident.
+ */
+const CE_DISABLED_ATTR = 'data-quilt-ce-disabled';
+
+/**
+ * Disables every block editable in the list so the browser can extend a
+ * native selection across block boundaries.
+ *
+ * Each element actually flipped is tagged with CE_DISABLED_ATTR so
+ * restoreEditables() can put back exactly this set.
+ *
+ * @param root - The block list element, or null
+ */
+function disableEditables(root: HTMLElement | null): void {
+  root?.querySelectorAll('[contenteditable="true"]').forEach(el => {
+    el.setAttribute(CE_DISABLED_ATTR, 'true');
+    el.setAttribute('contenteditable', 'false');
+  });
+}
+
+/**
+ * Re-enables exactly the editables that disableEditables() turned off.
+ *
+ * Safe to call at any time: it is a no-op when nothing is tagged.
+ *
+ * @param root - The block list element, or null
+ */
+function restoreEditables(root: HTMLElement | null): void {
+  root?.querySelectorAll(`[${CE_DISABLED_ATTR}]`).forEach(el => {
+    el.setAttribute('contenteditable', 'true');
+    el.removeAttribute(CE_DISABLED_ATTR);
+  });
+}
+
 export function BlockList() {
   const { state, dispatch, selectedBlockIds, clearSelection, openFormatToolbar, formatToolbar } = useEditorContext();
   const listRef = useRef<HTMLDivElement>(null);
-  const prevToolbarRef = useRef(formatToolbar);
 
   const dragState = useRef<{
     startX: number;
@@ -179,19 +239,26 @@ export function BlockList() {
   }, [selectedBlockIds.size, clearSelection, state.blocks]);
 
   /**
-   * Effect: Restores contentEditable state when format toolbar closes.
+   * Effect: Restores contentEditable state whenever no format toolbar is open.
    *
-   * During cross-block selection, contentEditable is disabled to allow
-   * native selection across blocks. This effect re-enables it when done.
+   * During cross-block selection, contentEditable is disabled to allow native
+   * selection across blocks, and it stays disabled while the toolbar is open.
+   * This runs on every render where the toolbar is closed rather than only on
+   * the exact open -> closed transition, so a missed transition (an exception
+   * in the execCommand loop, a navigation) can never leave blocks permanently
+   * read-only.
    */
   useEffect(() => {
-    if (prevToolbarRef.current && !formatToolbar) {
-      listRef.current?.querySelectorAll('[contenteditable="false"]').forEach(el => {
-        (el as HTMLElement).setAttribute('contenteditable', 'true');
-      });
-    }
-    prevToolbarRef.current = formatToolbar;
+    if (!formatToolbar) restoreEditables(listRef.current);
   }, [formatToolbar]);
+
+  /**
+   * Effect: Safety net that restores contentEditable state on unmount.
+   */
+  useEffect(() => {
+    const list = listRef.current;
+    return () => restoreEditables(list);
+  }, []);
 
   /**
    * Effect: Handles cross-block text selection via mouse drag.
@@ -253,9 +320,7 @@ export function BlockList() {
         listRef.current?.classList.add('cross-block-selecting');
 
         // Disable all contentEditables to allow cross-block selection
-        listRef.current?.querySelectorAll('[contenteditable="true"]').forEach(el => {
-          (el as HTMLElement).setAttribute('contenteditable', 'false');
-        });
+        disableEditables(listRef.current);
       }
 
       // Programmatically set selection
@@ -281,80 +346,83 @@ export function BlockList() {
       }
     };
 
+    /**
+     * Calculates a character offset relative to a block's editable element.
+     *
+     * @param blockEl - The block wrapper element
+     * @param node - The target node
+     * @param offset - The offset within the target node
+     * @returns Character count from the editable's start, 0 if there is none
+     */
+    const getBlockCharOffset = (blockEl: Element, node: Node, offset: number): number => {
+      const editable = blockEl.querySelector('[contenteditable]') as HTMLElement | null;
+      if (!editable) return 0;
+      return getCharOffset(editable, node, offset);
+    };
+
     const handleMouseUp = () => {
       const drag = dragState.current;
       listRef.current?.classList.remove('cross-block-selecting');
 
-      let crossBlockSelection: CrossBlockSelection | undefined;
+      // The toolbar takes ownership of the disabled editables when it opens;
+      // in every other outcome - including a thrown error - they are restored.
+      let toolbarOpened = false;
 
-      if (drag?.crossBlock) {
-        const sel = window.getSelection();
-        if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
-          const range = sel.getRangeAt(0);
+      try {
+        let crossBlockSelection: CrossBlockSelection | undefined;
 
-          // Save selection info BEFORE restoring contentEditables
-          const startBlockEl = range.startContainer.nodeType === Node.ELEMENT_NODE
-            ? (range.startContainer as Element).closest('[data-block-id]')
-            : range.startContainer.parentElement?.closest('[data-block-id]');
-          const endBlockEl = range.endContainer.nodeType === Node.ELEMENT_NODE
-            ? (range.endContainer as Element).closest('[data-block-id]')
-            : range.endContainer.parentElement?.closest('[data-block-id]');
+        if (drag?.crossBlock) {
+          const sel = window.getSelection();
+          if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+            const range = sel.getRangeAt(0);
 
-          if (startBlockEl && endBlockEl) {
-            const startBlockId = startBlockEl.getAttribute('data-block-id') || '';
-            const endBlockId = endBlockEl.getAttribute('data-block-id') || '';
+            // Save selection info BEFORE restoring contentEditables
+            const startBlockEl = range.startContainer.nodeType === Node.ELEMENT_NODE
+              ? (range.startContainer as Element).closest('[data-block-id]')
+              : range.startContainer.parentElement?.closest('[data-block-id]');
+            const endBlockEl = range.endContainer.nodeType === Node.ELEMENT_NODE
+              ? (range.endContainer as Element).closest('[data-block-id]')
+              : range.endContainer.parentElement?.closest('[data-block-id]');
 
-            // Get all block IDs in selection
-            const blockList = startBlockEl.closest('.quilt-block-list');
-            if (blockList) {
-              const allBlocks = Array.from(blockList.querySelectorAll(':scope > [data-block-id]'));
-              const startIdx = allBlocks.indexOf(startBlockEl);
-              const endIdx = allBlocks.indexOf(endBlockEl);
-              const from = Math.min(startIdx, endIdx);
-              const to = Math.max(startIdx, endIdx);
-              const blockIds = allBlocks.slice(from, to + 1)
-                .map(el => el.getAttribute('data-block-id') || '')
-                .filter(Boolean);
+            if (startBlockEl && endBlockEl) {
+              const startBlockId = startBlockEl.getAttribute('data-block-id') || '';
+              const endBlockId = endBlockEl.getAttribute('data-block-id') || '';
 
-              // Calculate character offsets
-              const getCharOffset = (container: Element, node: Node, offset: number): number => {
-                try {
-                  const editable = container.querySelector('[contenteditable]');
-                  if (!editable) return 0;
-                  const r = document.createRange();
-                  r.setStart(editable, 0);
-                  r.setEnd(node, offset);
-                  return r.toString().length;
-                } catch { return 0; }
-              };
+              // Get all block IDs in selection
+              const blockList = startBlockEl.closest('.quilt-block-list');
+              if (blockList) {
+                const allBlocks = Array.from(blockList.querySelectorAll(':scope > [data-block-id]'));
+                const startIdx = allBlocks.indexOf(startBlockEl);
+                const endIdx = allBlocks.indexOf(endBlockEl);
+                const from = Math.min(startIdx, endIdx);
+                const to = Math.max(startIdx, endIdx);
+                const blockIds = allBlocks.slice(from, to + 1)
+                  .map(el => el.getAttribute('data-block-id') || '')
+                  .filter(Boolean);
 
-              crossBlockSelection = {
-                blockIds,
-                startBlockId,
-                endBlockId,
-                startCharOffset: getCharOffset(startBlockEl, range.startContainer, range.startOffset),
-                endCharOffset: getCharOffset(endBlockEl, range.endContainer, range.endOffset),
-              };
+                crossBlockSelection = {
+                  blockIds,
+                  startBlockId,
+                  endBlockId,
+                  startCharOffset: getBlockCharOffset(startBlockEl, range.startContainer, range.startOffset),
+                  endCharOffset: getBlockCharOffset(endBlockEl, range.endContainer, range.endOffset),
+                };
+              }
+            }
+
+            const rect = range.getBoundingClientRect();
+            if (rect.width > 0 || rect.height > 0) {
+              // Keep contentEditables disabled while toolbar is open
+              // They will be restored when toolbar closes
+              openFormatToolbar(rect.left + rect.width / 2, rect.top - 8, crossBlockSelection);
+              toolbarOpened = true;
             }
           }
-
-          const rect = range.getBoundingClientRect();
-          if (rect.width > 0 || rect.height > 0) {
-            // Keep contentEditables disabled while toolbar is open
-            // They will be restored when toolbar closes
-            openFormatToolbar(rect.left + rect.width / 2, rect.top - 8, crossBlockSelection);
-            dragState.current = null;
-            return; // Don't restore contentEditables yet
-          }
         }
+      } finally {
+        if (!toolbarOpened) restoreEditables(listRef.current);
+        dragState.current = null;
       }
-
-      // Restore contentEditables (only if toolbar not opened)
-      listRef.current?.querySelectorAll('[contenteditable="false"]').forEach(el => {
-        (el as HTMLElement).setAttribute('contenteditable', 'true');
-      });
-
-      dragState.current = null;
     };
 
     document.addEventListener('mousemove', handleMouseMove);
@@ -375,18 +443,6 @@ export function BlockList() {
    * - Places cursor at appropriate position
    */
   useEffect(() => {
-    /**
-     * Calculates character offset from container start to given position.
-     */
-    const getCharOffset = (container: HTMLElement, node: Node, offset: number): number => {
-      try {
-        const range = document.createRange();
-        range.setStart(container, 0);
-        range.setEnd(node, offset);
-        return range.toString().length;
-      } catch { return 0; }
-    };
-
     const NON_INPUT_KEYS = new Set([
       'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Escape', 'Tab',
       'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',

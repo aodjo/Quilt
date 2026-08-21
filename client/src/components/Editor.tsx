@@ -8,7 +8,7 @@ import { CoverPicker } from './CoverPicker';
 import { Comments } from './Comments';
 import { AiButton } from './AiButton';
 import { AiChat } from './AiChat';
-import { QuiltEditor, parseContent, serializeBlocks } from '../lib/editor';
+import { QuiltEditor, parseContent, serializeBlocks, isParseError } from '../lib/editor';
 import type { Block } from '../lib/editor';
 import { useNavigate } from 'react-router-dom';
 import { useI18n } from '../i18n';
@@ -33,7 +33,7 @@ interface Props {
 
 export function Editor({ pageId, onRefresh }: Props) {
   const { t } = useI18n();
-  const { content, loading, saving, save, reload } = useDocument(pageId);
+  const { content, loading, saving, save, reload, saveError } = useDocument(pageId);
   const { pages, updatePage, favorites, toggleFavorite, theme, refreshPages } = useAppContext();
   const [ready, setReady] = useState(false);
   const [showIconPicker, setShowIconPicker] = useState(false);
@@ -119,6 +119,11 @@ export function Editor({ pageId, onRefresh }: Props) {
     return parseContent(content);
   }, [content, loading, editorKey]);
 
+  // Stored content that could not be parsed is shown read-only. Mounting the
+  // editor on the placeholder would let an edit serialize back over the real
+  // content, turning a recoverable load failure into permanent data loss.
+  const parseFailed = !!initialBlocks && isParseError(initialBlocks);
+
   useEffect(() => {
     if (!loading && content !== null) {
       setReady(true);
@@ -126,9 +131,9 @@ export function Editor({ pageId, onRefresh }: Props) {
   }, [content, loading]);
 
   const handleChange = useCallback((blocks: Block[]) => {
-    if (!ready) return;
+    if (!ready || parseFailed) return;
     save(serializeBlocks(blocks));
-  }, [ready, save]);
+  }, [ready, parseFailed, save]);
 
 
   // Close pickers on outside click
@@ -325,7 +330,13 @@ export function Editor({ pageId, onRefresh }: Props) {
             }
           }}
         >
-          {initialBlocks && (
+          {initialBlocks && parseFailed && (
+            <>
+              <p className="editor-parse-error-notice">{t('editor.parseErrorNotice')}</p>
+              <pre className="editor-parse-error">{content}</pre>
+            </>
+          )}
+          {initialBlocks && !parseFailed && (
             <QuiltEditor
               key={`${pageId}-${editorKey}`}
               initialBlocks={initialBlocks}
@@ -340,7 +351,8 @@ export function Editor({ pageId, onRefresh }: Props) {
           open={showComments}
           onClose={() => setShowComments(false)}
         />
-        {saving && <div className="save-indicator">{t('editor.saving')}</div>}
+        {saveError && <div className="save-indicator save-indicator-error">{t('editor.saveFailed')}</div>}
+        {saving && !saveError && <div className="save-indicator">{t('editor.saving')}</div>}
       </div>
     </div>
     {!showAiChat && <AiButton open={false} onClick={() => setShowAiChat(true)} />}

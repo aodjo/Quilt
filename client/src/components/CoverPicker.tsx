@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback } from 'react';
+import * as api from '../lib/api';
 import { useI18n } from '../i18n';
 
 const GRADIENTS = [
@@ -32,15 +33,6 @@ interface Props {
   onClose: () => void;
 }
 
-async function uploadFile(file: File): Promise<string> {
-  const form = new FormData();
-  form.append('file', file);
-  const res = await fetch('/api/upload', { method: 'POST', body: form });
-  if (!res.ok) throw new Error('Upload failed');
-  const data = await res.json();
-  return data.url;
-}
-
 export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
   const { t } = useI18n();
   const isCurrentImage = current?.startsWith('image:');
@@ -61,11 +53,12 @@ export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
     if (!file.type.startsWith('image/')) return;
     setUploading(true);
     try {
-      const url = await uploadFile(file);
+      // Shared api helper: carries credentials, the locale header and 401 handling.
+      const { url } = await api.uploadFile(file);
       onSelect(`image:50:${url}`);
       onClose();
-    } catch {
-      // silently fail
+    } catch (e) {
+      console.error('Failed to upload cover image', e);
     } finally {
       setUploading(false);
     }

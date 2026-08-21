@@ -96,7 +96,7 @@ export function SettingsModal({ open, onClose }: Props) {
       showMessage({ type: 'error', text: t('settings.passwordMismatch') });
       return;
     }
-    if (newPassword.length < 4) {
+    if (newPassword.length < api.MIN_PASSWORD_LENGTH) {
       showMessage({ type: 'error', text: t('settings.passwordTooShort') });
       return;
     }

@@ -6,8 +6,9 @@
  */
 
 export { QuiltEditor } from './QuiltEditor';
-export { parseContent, serializeBlocks } from './serialization';
+export { parseContent, serializeBlocks, isParseError } from './serialization';
 export { createBlock, generateId } from './utils';
+export { contentToText, splitContentAt, mergeContent, isSameStyles } from './inline';
 export type {
   Block,
   BlockType,
