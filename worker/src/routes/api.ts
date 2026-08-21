@@ -1,0 +1,779 @@
+/**
+ * Core REST API: pages, content, database pages, trash, history, comments,
+ * teams, invites, uploads and link previews.
+ *
+ * Ports server/routes/api.js. This router sits BEHIND requireAuth, so a caller
+ * always exists — but authorization is per resource, and every ownership check
+ * in the Express original is reproduced here. Each one exists because it was
+ * missing once: comments, favourites, trash restore/delete and invite
+ * accept/decline were all reachable with nothing but a guessed id.
+ */
+import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { customAlphabet } from 'nanoid';
+import type { AppEnv, Comment, Invite, Page, Team } from '../types';
+import { canAccessPage } from '../db/access';
+import {
+  getPage,
+  listPagesForUser,
+  listSiblingPages,
+  insertPage,
+  updatePage,
+  setPageOrders,
+  searchPages,
+  getPageContent,
+  setPageContent,
+  listHistory,
+  getHistoryVersion,
+  addHistoryVersion,
+  pruneHistory,
+} from '../db/pages';
+import { listComments, getComment, insertComment, deleteComment, setResolved, toggleReaction } from '../db/comments';
+import {
+  getTeam,
+  listTeamsForUser,
+  insertTeam,
+  updateTeam,
+  deleteTeam,
+  removeMember,
+  addMember,
+  getInvite,
+  listInvitesForUsername,
+  insertInvite,
+  setInviteStatus,
+} from '../db/teams';
+import { listFavorites, toggleFavorite } from '../db/favorites';
+import { listTrashForUser, getTrashItem, trashPage, restoreFromTrash, permanentDelete, emptyTrash } from '../db/trash';
+import { searchUsers, getUserById } from '../db/users';
+import { uploadExtension, MAX_UPLOAD_BYTES } from '../lib/r2';
+import { fetchOgPreview } from '../lib/og';
+
+/** Page and comment ids, matching the Express alphabet and length. */
+const pageId = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 22);
+const commentId = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 8);
+const uploadKey = customAlphabet('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', 16);
+
+/** History snapshots retained per page. */
+const HISTORY_KEEP = 20;
+
+export const apiRouter = new Hono<AppEnv>();
+
+// ── Helpers ──
+
+/** Reads a JSON body, treating a malformed one as empty. */
+async function readJson<T>(c: { req: { json<U>(): Promise<U> } }): Promise<Partial<T>> {
+  try {
+    return (await c.req.json<T>()) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** Team ids the caller belongs to. */
+async function userTeamIds(db: D1Database, userId: string): Promise<string[]> {
+  return (await listTeamsForUser(db, userId)).map((t) => t.id);
+}
+
+/** Nests a flat page list, guarding against parent cycles. */
+function buildTree(pages: Page[]): Array<Page & { children: unknown[] }> {
+  const nodes = new Map<string, Page & { children: unknown[] }>();
+  const parentOf = new Map<string, string | null>();
+  for (const p of pages) {
+    nodes.set(p.id, { ...p, children: [] });
+    parentOf.set(p.id, p.parentId);
+  }
+
+  const createsCycle = (childId: string, parentId: string): boolean => {
+    let cursor: string | null = parentId;
+    const seen = new Set<string>();
+    while (cursor) {
+      if (cursor === childId || seen.has(cursor)) return true;
+      seen.add(cursor);
+      cursor = parentOf.get(cursor) ?? null;
+    }
+    return false;
+  };
+
+  const roots: Array<Page & { children: unknown[] }> = [];
+  for (const p of pages) {
+    const node = nodes.get(p.id);
+    if (!node) continue;
+    const parent = p.parentId ? nodes.get(p.parentId) : undefined;
+    if (p.parentId && parent && !createsCycle(p.id, p.parentId)) {
+      (parent.children as unknown[]).push(node);
+    } else {
+      roots.push(node);
+    }
+  }
+
+  const sort = (list: Array<Page & { children: unknown[] }>) => {
+    list.sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt));
+    for (const n of list) sort(n.children as Array<Page & { children: unknown[] }>);
+  };
+  sort(roots);
+  return roots;
+}
+
+/**
+ * Loads a page and confirms the caller may touch it.
+ *
+ * Returns either the page or the response to send instead, so handlers read as
+ * `const got = await accessPage(c, id); if ('response' in got) return got.response;`
+ */
+async function accessPage(
+  c: Context<AppEnv>,
+  id: string,
+): Promise<{ page: Page } | { response: Response }> {
+  const t = c.get('t');
+  const page = await getPage(c.env.DB, id);
+  if (!page) return { response: c.json({ error: t('errors.notFound') }, 404) };
+  if (!(await canAccessPage(c.env.DB, c.get('userId'), page))) {
+    return { response: c.json({ error: t('errors.forbidden') }, 403) };
+  }
+  return { page };
+}
+
+// ── Pages ──
+
+/** GET /api/pages — sidebar tree, favourites and teams in one call. */
+apiRouter.get('/pages', async (c) => {
+  const userId = c.get('userId');
+  const teams = await listTeamsForUser(c.env.DB, userId);
+  const teamIds = teams.map((t) => t.id);
+  const [pages, favorites] = await Promise.all([
+    listPagesForUser(c.env.DB, userId, teamIds),
+    listFavorites(c.env.DB, userId),
+  ]);
+
+  const personal = pages.filter((p) => p.scope === 'personal' && p.ownerId === userId);
+  const byTeam: Record<string, unknown> = {};
+  for (const id of teamIds) {
+    byTeam[id] = buildTree(pages.filter((p) => p.scope === 'team' && p.teamId === id));
+  }
+
+  return c.json({ tree: { personal: buildTree(personal), teams: byTeam }, favorites, teams });
+});
+
+/** GET /api/pages/:id */
+apiRouter.get('/pages/:id', async (c) => {
+  const got = await accessPage(c, c.req.param('id'));
+  if ('response' in got) return got.response;
+  const content = await getPageContent(c.env.DB, got.page.id);
+  return c.json({ ...got.page, content: content?.content ?? '' });
+});
+
+/** POST /api/pages */
+apiRouter.post('/pages', async (c) => {
+  const t = c.get('t');
+  const userId = c.get('userId');
+  const body = await readJson<{ title?: string; parentId?: string; type?: string; scope?: string; teamId?: string }>(c);
+
+  const scope = body.scope === 'team' ? 'team' : 'personal';
+  const teamId = scope === 'team' ? String(body.teamId ?? '') : null;
+
+  if (scope === 'team') {
+    const team = teamId ? await getTeam(c.env.DB, teamId) : null;
+    if (!team || !team.members.includes(userId)) {
+      return c.json({ error: t('api.teamNotMember') }, 403);
+    }
+  }
+
+  const parentId = body.parentId ? String(body.parentId) : null;
+  const siblings = await listSiblingPages(c.env.DB, {
+    parentId,
+    scope,
+    ownerId: scope === 'team' ? null : userId,
+    teamId,
+  });
+
+  const now = Date.now();
+  const page: Page = {
+    id: pageId(),
+    title: String(body.title ?? ''),
+    parentId,
+    type: body.type === 'database' ? 'database' : 'doc',
+    icon: '',
+    cover: '',
+    scope,
+    // The creator is recorded as owner even on a team page, matching Express.
+    // Scope alone decides visibility, but the owner is the fallback that makes
+    // a team page recoverable from trash after its team has been deleted — with
+    // a null owner here, that page would be preserved and yet unreachable.
+    ownerId: userId,
+    teamId,
+    order: siblings.length,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await insertPage(c.env.DB, page);
+
+  // A database page is useless without its schema, so it is seeded here rather
+  // than left for the first save to invent.
+  const initial =
+    page.type === 'database'
+      ? JSON.stringify({ title: page.title, schema: { properties: [{ id: 'title', name: '제목', type: 'title' }] }, rows: [] }, null, 2)
+      : '';
+  await setPageContent(c.env.DB, page.id, page.type, initial);
+
+  return c.json(page);
+});
+
+/** PUT /api/pages/:id — metadata only. */
+apiRouter.put('/pages/:id', async (c) => {
+  const got = await accessPage(c, c.req.param('id'));
+  if ('response' in got) return got.response;
+
+  const body = await readJson<Partial<Page>>(c);
+  const patch: Partial<Page> = {};
+  if (typeof body.title === 'string') patch.title = body.title;
+  if (typeof body.icon === 'string') patch.icon = body.icon;
+  if (typeof body.cover === 'string') patch.cover = body.cover;
+  await updatePage(c.env.DB, got.page.id, patch);
+
+  return c.json((await getPage(c.env.DB, got.page.id)) ?? got.page);
+});
+
+/** Shared by the PUT and the sendBeacon POST, which must behave identically. */
+async function savePageContent(
+  c: Context<AppEnv>,
+  id: string,
+): Promise<Response> {
+  const t = c.get('t');
+  const got = await accessPage(c, id);
+  if ('response' in got) return got.response;
+
+  const body = await readJson<{ content?: string }>(c);
+  if (body.content === undefined) return c.json({ error: t('api.contentRequired') }, 400);
+
+  const previous = await getPageContent(c.env.DB, got.page.id);
+  if (previous?.content) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    await addHistoryVersion(c.env.DB, got.page.id, `${stamp}.md`, previous.content);
+    await pruneHistory(c.env.DB, got.page.id, HISTORY_KEEP);
+  }
+
+  await setPageContent(c.env.DB, got.page.id, got.page.type, String(body.content));
+  return c.json({ success: true });
+}
+
+apiRouter.put('/pages/:id/content', (c) => savePageContent(c, c.req.param('id')));
+
+// The client falls back to sendBeacon when a tab closes, and a beacon can only
+// POST. Same handler so the two paths cannot drift.
+apiRouter.post('/pages/:id/content', (c) => savePageContent(c, c.req.param('id')));
+
+/** PUT /api/pages/:id/reorder */
+apiRouter.put('/pages/:id/reorder', async (c) => {
+  const t = c.get('t');
+  const got = await accessPage(c, c.req.param('id'));
+  if ('response' in got) return got.response;
+
+  const body = await readJson<{ parentId?: string | null; order?: number }>(c);
+  if (body.order === undefined) return c.json({ error: t('api.orderRequired') }, 400);
+
+  const page = got.page;
+  const nextParentId = body.parentId ?? null;
+
+  if (nextParentId) {
+    const parent = await getPage(c.env.DB, nextParentId);
+    // A page may only move under a parent in the same space, and never under
+    // itself or its own descendant.
+    if (!parent || parent.scope !== page.scope || parent.id === page.id) {
+      return c.json({ error: t('api.invalidParentMove') }, 400);
+    }
+    if (page.scope === 'team' ? parent.teamId !== page.teamId : parent.ownerId !== page.ownerId) {
+      return c.json({ error: t('api.invalidParentMove') }, 400);
+    }
+    let cursor: Page | null = parent;
+    const seen = new Set<string>();
+    while (cursor) {
+      if (cursor.id === page.id || seen.has(cursor.id)) {
+        return c.json({ error: t('api.invalidParentMove') }, 400);
+      }
+      seen.add(cursor.id);
+      cursor = cursor.parentId ? await getPage(c.env.DB, cursor.parentId) : null;
+    }
+  }
+
+  await updatePage(c.env.DB, page.id, { parentId: nextParentId, order: Number(body.order) });
+
+  // Renumber the destination so the requested position is stable rather than
+  // depending on ties in sort_order.
+  const siblings = await listSiblingPages(c.env.DB, {
+    parentId: nextParentId,
+    scope: page.scope,
+    ownerId: page.scope === 'team' ? null : page.ownerId,
+    teamId: page.scope === 'team' ? page.teamId : null,
+  });
+  await setPageOrders(c.env.DB, siblings.map((s, i) => ({ id: s.id, order: i })));
+
+  return c.json({ success: true });
+});
+
+/** DELETE /api/pages/:id — soft delete into trash. */
+apiRouter.delete('/pages/:id', async (c) => {
+  const got = await accessPage(c, c.req.param('id'));
+  if ('response' in got) return got.response;
+  await trashPage(c.env.DB, got.page.id);
+  return c.json({ success: true });
+});
+
+// ── Users and search ──
+
+/** GET /api/users/search — an empty query returns nothing, not everyone. */
+apiRouter.get('/users/search', async (c) => {
+  const query = (c.req.query('q') ?? '').trim();
+  if (!query) return c.json({ users: [] });
+  const users = await searchUsers(c.env.DB, query, 10);
+  return c.json({ users: users.map((u) => ({ id: u.id, username: u.username, name: u.name || u.username })) });
+});
+
+/** GET /api/search */
+apiRouter.get('/search', async (c) => {
+  const query = (c.req.query('q') ?? '').trim();
+  if (!query) return c.json({ results: [] });
+  const userId = c.get('userId');
+  const results = await searchPages(c.env.DB, query, userId, await userTeamIds(c.env.DB, userId));
+  return c.json({ results });
+});
+
+// ── Favourites ──
+
+apiRouter.get('/favorites', async (c) => c.json({ favorites: await listFavorites(c.env.DB, c.get('userId')) }));
+
+apiRouter.put('/favorites/:pageId', async (c) => {
+  const got = await accessPage(c, c.req.param('pageId'));
+  if ('response' in got) return got.response;
+  return c.json({ favorites: await toggleFavorite(c.env.DB, c.get('userId'), got.page.id) });
+});
+
+// ── Database pages ──
+
+/** Reads a database page's JSON payload. */
+async function readDatabase(db: D1Database, id: string): Promise<{ rows: Array<Record<string, unknown>> } | null> {
+  const row = await getPageContent(db, id);
+  if (!row) return null;
+  try {
+    return JSON.parse(row.content) as { rows: Array<Record<string, unknown>> };
+  } catch {
+    return null;
+  }
+}
+
+apiRouter.get('/database/:id', async (c) => {
+  const t = c.get('t');
+  const got = await accessPage(c, c.req.param('id'));
+  if ('response' in got) return got.response;
+  const data = await readDatabase(c.env.DB, got.page.id);
+  if (!data) return c.json({ error: t('errors.notFound') }, 404);
+  return c.json(data);
+});
+
+apiRouter.put('/database/:id', async (c) => {
+  const got = await accessPage(c, c.req.param('id'));
+  if ('response' in got) return got.response;
+  const body = await readJson<Record<string, unknown>>(c);
+  await setPageContent(c.env.DB, got.page.id, 'database', JSON.stringify(body, null, 2));
+  return c.json({ success: true });
+});
+
+apiRouter.post('/database/:id/row', async (c) => {
+  const t = c.get('t');
+  const got = await accessPage(c, c.req.param('id'));
+  if ('response' in got) return got.response;
+  const data = await readDatabase(c.env.DB, got.page.id);
+  if (!data) return c.json({ error: t('errors.notFound') }, 404);
+
+  const body = await readJson<{ cells?: Record<string, unknown> }>(c);
+  const row = { id: commentId(), cells: body.cells ?? {}, createdAt: new Date().toISOString() };
+  data.rows = Array.isArray(data.rows) ? data.rows : [];
+  data.rows.push(row);
+  await setPageContent(c.env.DB, got.page.id, 'database', JSON.stringify(data, null, 2));
+  return c.json({ success: true, row });
+});
+
+apiRouter.put('/database/:id/row/:rowId', async (c) => {
+  const t = c.get('t');
+  const got = await accessPage(c, c.req.param('id'));
+  if ('response' in got) return got.response;
+  const data = await readDatabase(c.env.DB, got.page.id);
+  if (!data) return c.json({ error: t('errors.notFound') }, 404);
+
+  const row = (data.rows ?? []).find((r) => r.id === c.req.param('rowId')) as
+    | { cells?: Record<string, unknown> }
+    | undefined;
+  if (!row) return c.json({ error: t('api.rowNotFound') }, 404);
+
+  const body = await readJson<{ cells?: Record<string, unknown> }>(c);
+  row.cells = { ...(row.cells ?? {}), ...(body.cells ?? {}) };
+  await setPageContent(c.env.DB, got.page.id, 'database', JSON.stringify(data, null, 2));
+  return c.json({ success: true, row });
+});
+
+apiRouter.delete('/database/:id/row/:rowId', async (c) => {
+  const t = c.get('t');
+  const got = await accessPage(c, c.req.param('id'));
+  if ('response' in got) return got.response;
+  const data = await readDatabase(c.env.DB, got.page.id);
+  if (!data) return c.json({ error: t('errors.notFound') }, 404);
+
+  data.rows = (data.rows ?? []).filter((r) => r.id !== c.req.param('rowId'));
+  await setPageContent(c.env.DB, got.page.id, 'database', JSON.stringify(data, null, 2));
+  return c.json({ success: true });
+});
+
+// ── Trash ──
+
+apiRouter.get('/trash', async (c) => {
+  const userId = c.get('userId');
+  const entries = await listTrashForUser(c.env.DB, userId, await userTeamIds(c.env.DB, userId));
+  entries.sort((a, b) => b.deletedAt - a.deletedAt);
+  // Flattened to the shape TrashView renders. The storage layer returns the
+  // whole page snapshot; handing that to the client verbatim would leave the
+  // list blank, since it reads title/type/icon off the top level.
+  return c.json({
+    items: entries.map((e) => ({
+      trashId: e.trashId,
+      title: e.pageMeta.title,
+      type: e.pageMeta.type,
+      icon: e.pageMeta.icon || '',
+      deletedAt: e.deletedAt,
+    })),
+  });
+});
+
+/**
+ * Confirms the caller owns a trash entry.
+ *
+ * Distinguishes "no such entry" from "not yours", which is why the lookup is
+ * separate from the access check: without it any signed-in user could
+ * permanently destroy another user's page by guessing a trash id.
+ */
+async function accessTrash(
+  c: Context<AppEnv>,
+  id: string,
+): Promise<Response | null> {
+  const t = c.get('t');
+  const item = await getTrashItem(c.env.DB, id);
+  if (!item) return c.json({ error: t('errors.notFound') }, 404);
+
+  const userId = c.get('userId');
+  const teamIds = await userTeamIds(c.env.DB, userId);
+  const { canAccessTrashMeta } = await import('../db/access');
+  if (!(await canAccessTrashMeta(c.env.DB, userId, teamIds, item.pageMeta))) {
+    return c.json({ error: t('errors.forbidden') }, 403);
+  }
+  return null;
+}
+
+apiRouter.post('/trash/:id/restore', async (c) => {
+  const t = c.get('t');
+  const denied = await accessTrash(c, c.req.param('id'));
+  if (denied) return denied;
+  const page = await restoreFromTrash(c.env.DB, c.req.param('id'));
+  if (!page) return c.json({ error: t('errors.notFound') }, 404);
+  return c.json({ success: true, page });
+});
+
+apiRouter.delete('/trash/:id', async (c) => {
+  const denied = await accessTrash(c, c.req.param('id'));
+  if (denied) return denied;
+  await permanentDelete(c.env.DB, c.req.param('id'));
+  return c.json({ success: true });
+});
+
+apiRouter.delete('/trash', async (c) => {
+  const userId = c.get('userId');
+  await emptyTrash(c.env.DB, userId, await userTeamIds(c.env.DB, userId));
+  return c.json({ success: true });
+});
+
+// ── History ──
+
+apiRouter.get('/history/:id', async (c) => {
+  const got = await accessPage(c, c.req.param('id'));
+  if ('response' in got) return got.response;
+  const versions = await listHistory(c.env.DB, got.page.id);
+  return c.json({
+    versions: versions.map((v) => ({
+      filename: v.filename,
+      date: v.filename.replace('.md', '').replace(/-/g, (_m, i: number) => (i > 18 ? '.' : i === 10 ? 'T' : i > 12 ? ':' : '-')),
+    })),
+  });
+});
+
+apiRouter.get('/history/:id/version/:filename', async (c) => {
+  const t = c.get('t');
+  const got = await accessPage(c, c.req.param('id'));
+  if ('response' in got) return got.response;
+  const filename = c.req.param('filename');
+  const version = await getHistoryVersion(c.env.DB, got.page.id, filename);
+  if (!version) return c.json({ error: t('errors.notFound') }, 404);
+  return c.json({ content: version, filename });
+});
+
+// ── Comments ──
+
+/**
+ * Confirms the caller may act on a specific comment.
+ *
+ * Page access alone is not enough for delete and resolve: inside a shared team
+ * every member could otherwise remove anyone's comment.
+ */
+async function accessComment(
+  c: Context<AppEnv>,
+  page: Page,
+  id: string,
+): Promise<{ comment: Comment } | { response: Response }> {
+  const t = c.get('t');
+  const comment = await getComment(c.env.DB, page.id, id);
+  if (!comment) return { response: c.json({ error: t('errors.notFound') }, 404) };
+  const userId = c.get('userId');
+  if (comment.authorId !== userId && page.ownerId !== userId) {
+    return { response: c.json({ error: t('errors.forbidden') }, 403) };
+  }
+  return { comment };
+}
+
+apiRouter.get('/comments/:id', async (c) => {
+  const got = await accessPage(c, c.req.param('id'));
+  if ('response' in got) return got.response;
+  return c.json({ comments: await listComments(c.env.DB, got.page.id) });
+});
+
+apiRouter.post('/comments/:id', async (c) => {
+  const t = c.get('t');
+  const got = await accessPage(c, c.req.param('id'));
+  if ('response' in got) return got.response;
+
+  const body = await readJson<{ text?: string; parentId?: string | null }>(c);
+  const text = String(body.text ?? '');
+  if (!text) return c.json({ error: t('api.textRequired') }, 400);
+
+  const user = c.get('user');
+  const comment: Comment = {
+    pageId: got.page.id,
+    id: commentId(),
+    text,
+    authorId: user.id,
+    authorName: user.username || t('common.anonymous'),
+    parentId: body.parentId ? String(body.parentId) : null,
+    resolved: false,
+    createdAt: Date.now(),
+    reactions: [],
+  };
+  await insertComment(c.env.DB, comment);
+  return c.json({ success: true, comment });
+});
+
+apiRouter.put('/comments/:id/:commentId/resolve', async (c) => {
+  const got = await accessPage(c, c.req.param('id'));
+  if ('response' in got) return got.response;
+  const target = await accessComment(c, got.page, c.req.param('commentId'));
+  if ('response' in target) return target.response;
+
+  await setResolved(c.env.DB, got.page.id, target.comment.id, !target.comment.resolved);
+  return c.json({ success: true, comment: await getComment(c.env.DB, got.page.id, target.comment.id) });
+});
+
+apiRouter.put('/comments/:id/:commentId/react', async (c) => {
+  const t = c.get('t');
+  const got = await accessPage(c, c.req.param('id'));
+  if ('response' in got) return got.response;
+
+  const body = await readJson<{ emoji?: string }>(c);
+  const emoji = String(body.emoji ?? '');
+  if (!emoji) return c.json({ error: t('api.emojiRequired') }, 400);
+
+  const user = c.get('user');
+  // Anyone who can read the page may react; only authorship gates delete and
+  // resolve, matching the Express behaviour.
+  const result = await toggleReaction(c.env.DB, got.page.id, c.req.param('commentId'), emoji, user.id, user.username);
+  if (result === null) return c.json({ error: t('errors.notFound') }, 404);
+  return c.json({ success: true, comment: await getComment(c.env.DB, got.page.id, c.req.param('commentId')) });
+});
+
+apiRouter.delete('/comments/:id/:commentId', async (c) => {
+  const got = await accessPage(c, c.req.param('id'));
+  if ('response' in got) return got.response;
+  const target = await accessComment(c, got.page, c.req.param('commentId'));
+  if ('response' in target) return target.response;
+
+  await deleteComment(c.env.DB, got.page.id, target.comment.id);
+  return c.json({ success: true });
+});
+
+// ── Teams ──
+
+apiRouter.get('/teams', async (c) => c.json({ teams: await listTeamsForUser(c.env.DB, c.get('userId')) }));
+
+apiRouter.post('/teams', async (c) => {
+  const t = c.get('t');
+  const body = await readJson<{ name?: string }>(c);
+  const name = String(body.name ?? '').trim();
+  if (!name) return c.json({ error: t('api.teamNameRequired') }, 400);
+
+  const userId = c.get('userId');
+  const now = Date.now();
+  const team: Team = { id: `t_${commentId()}`, name, ownerId: userId, members: [userId], createdAt: now, updatedAt: now };
+  await insertTeam(c.env.DB, team);
+  return c.json(team);
+});
+
+apiRouter.get('/teams/:teamId', async (c) => {
+  const t = c.get('t');
+  const team = await getTeam(c.env.DB, c.req.param('teamId'));
+  if (!team) return c.json({ error: t('errors.notFound') }, 404);
+  if (!team.members.includes(c.get('userId'))) return c.json({ error: t('errors.forbidden') }, 403);
+
+  const members = await Promise.all(team.members.map((id) => getUserById(c.env.DB, id)));
+  return c.json({
+    ...team,
+    memberDetails: team.members.map((id, i) => ({ id, username: members[i]?.username ?? t('common.unknown') })),
+  });
+});
+
+apiRouter.put('/teams/:teamId', async (c) => {
+  const t = c.get('t');
+  const team = await getTeam(c.env.DB, c.req.param('teamId'));
+  if (!team) return c.json({ error: t('errors.notFound') }, 404);
+  if (team.ownerId !== c.get('userId')) return c.json({ error: t('api.teamOwnerOnlyUpdate') }, 403);
+
+  const body = await readJson<{ name?: string }>(c);
+  await updateTeam(c.env.DB, team.id, typeof body.name === 'string' ? { name: body.name.trim() } : {});
+  return c.json((await getTeam(c.env.DB, team.id)) ?? team);
+});
+
+apiRouter.delete('/teams/:teamId', async (c) => {
+  const t = c.get('t');
+  const team = await getTeam(c.env.DB, c.req.param('teamId'));
+  if (!team) return c.json({ error: t('errors.notFound') }, 404);
+  if (team.ownerId !== c.get('userId')) return c.json({ error: t('api.teamOwnerOnlyDelete') }, 403);
+
+  // pages_meta.team_id cascades, so the team's pages must reach trash BEFORE
+  // the team row goes. Deleting the team first hard-deletes every page, its
+  // content, its comments and its history with no way back.
+  const pages = await c.env.DB.prepare('SELECT id FROM pages_meta WHERE team_id = ?').bind(team.id).all<{ id: string }>();
+  for (const row of pages.results ?? []) await trashPage(c.env.DB, row.id);
+
+  await deleteTeam(c.env.DB, team.id);
+  return c.json({ success: true });
+});
+
+apiRouter.post('/teams/:teamId/invite', async (c) => {
+  const t = c.get('t');
+  const team = await getTeam(c.env.DB, c.req.param('teamId'));
+  if (!team) return c.json({ error: t('errors.notFound') }, 404);
+  if (!team.members.includes(c.get('userId'))) return c.json({ error: t('errors.forbidden') }, 403);
+
+  const body = await readJson<{ username?: string }>(c);
+  const username = String(body.username ?? '').trim();
+  if (!username) return c.json({ error: t('api.usernameRequired') }, 400);
+
+  const invite: Invite = {
+    id: `inv_${commentId()}`,
+    teamId: team.id,
+    username: username.toLowerCase(),
+    invitedBy: c.get('userId'),
+    status: 'pending',
+    createdAt: Date.now(),
+  };
+  await insertInvite(c.env.DB, invite);
+  return c.json(invite);
+});
+
+apiRouter.post('/teams/:teamId/leave', async (c) => {
+  const t = c.get('t');
+  const team = await getTeam(c.env.DB, c.req.param('teamId'));
+  if (!team) return c.json({ error: t('errors.notFound') }, 404);
+  if (team.ownerId === c.get('userId')) return c.json({ error: t('api.teamOwnerCannotLeave') }, 400);
+
+  await removeMember(c.env.DB, team.id, c.get('userId'));
+  return c.json({ success: true });
+});
+
+// ── Invites ──
+
+apiRouter.get('/invites', async (c) =>
+  c.json({ invites: await listInvitesForUsername(c.env.DB, c.get('user').username) }),
+);
+
+/**
+ * Confirms an invite is addressed to the caller.
+ *
+ * Without this any signed-in user who learned an invite id could join that team
+ * and gain read/write on every one of its pages.
+ */
+async function accessInvite(
+  c: Context<AppEnv>,
+  id: string,
+): Promise<{ invite: Invite } | { response: Response }> {
+  const t = c.get('t');
+  const invite = await getInvite(c.env.DB, id);
+  if (!invite || invite.status !== 'pending') return { response: c.json({ error: t('errors.notFound') }, 404) };
+  if (invite.username.toLowerCase() !== c.get('user').username.toLowerCase()) {
+    return { response: c.json({ error: t('errors.forbidden') }, 403) };
+  }
+  return { invite };
+}
+
+apiRouter.post('/invites/:inviteId/accept', async (c) => {
+  const t = c.get('t');
+  const got = await accessInvite(c, c.req.param('inviteId'));
+  if ('response' in got) return got.response;
+  if (!got.invite.teamId) return c.json({ error: t('errors.notFound') }, 404);
+
+  await addMember(c.env.DB, got.invite.teamId, c.get('userId'));
+  await setInviteStatus(c.env.DB, got.invite.id, 'accepted');
+  return c.json({ success: true, team: await getTeam(c.env.DB, got.invite.teamId) });
+});
+
+apiRouter.post('/invites/:inviteId/decline', async (c) => {
+  const got = await accessInvite(c, c.req.param('inviteId'));
+  if ('response' in got) return got.response;
+  await setInviteStatus(c.env.DB, got.invite.id, 'declined');
+  return c.json({ success: true });
+});
+
+// ── Uploads ──
+
+/** POST /api/upload */
+apiRouter.post('/upload', async (c) => {
+  const t = c.get('t');
+
+  let form: FormData;
+  try {
+    form = await c.req.formData();
+  } catch {
+    return c.json({ error: t('api.fileRequired') }, 400);
+  }
+
+  const file = form.get('file');
+  if (!(file instanceof File)) return c.json({ error: t('api.fileRequired') }, 400);
+  if (file.size > MAX_UPLOAD_BYTES) return c.json({ error: t('api.fileRequired') }, 400);
+
+  // The extension comes from the sniffed type, never from file.name. Taking it
+  // from the filename is what allowed an HTML payload to be stored as .html and
+  // served from this origin.
+  const ext = uploadExtension(file.type);
+  if (!ext) return c.json({ error: t('api.imageOnly') }, 400);
+
+  const key = `${uploadKey()}${ext}`;
+  await c.env.BUCKET.put(key, file.stream(), { httpMetadata: { contentType: file.type } });
+  return c.json({ url: `/uploads/${key}` });
+});
+
+// ── Link previews ──
+
+/** GET /api/og */
+apiRouter.get('/og', async (c) => {
+  const t = c.get('t');
+  const url = c.req.query('url');
+  if (!url) return c.json({ error: t('api.urlRequired') }, 400);
+
+  const preview = await fetchOgPreview(url);
+  // One response for every failure mode. Distinct statuses would turn this into
+  // a probe for which hosts and ports answer.
+  if (!preview) return c.json({ error: t('api.pageFetchFailed') }, 502);
+  return c.json(preview);
+});

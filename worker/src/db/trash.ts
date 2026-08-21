@@ -1,0 +1,735 @@
+/**
+ * Trash accessors: the soft-delete side of pages.
+ *
+ * WHY THE SNAPSHOT EXISTS. pages_meta is the parent of page_content,
+ * page_history, comments, comment_reactions and favorites, all ON DELETE
+ * CASCADE. Deleting the pages_meta row therefore destroys every one of them,
+ * and a trash entry that only remembers the page metadata restores an empty
+ * page — that is the exact bug the Express version was fixed for
+ * (server/lib/pages.js trashPageTree, and the regression test in
+ * server/test/data-preservation.test.js). So trashPage reads all of it first,
+ * writes it into trash_meta's *_json columns, and only then deletes the page —
+ * all inside a single db.batch(), which is the only transaction D1 offers.
+ *
+ * Trashing a page trashes its whole subtree, each descendant getting its own
+ * trash entry, exactly as the recursive Express version did.
+ */
+import { customAlphabet } from 'nanoid';
+import type { Comment, Page, Reaction, TrashItem } from '../types';
+import { chunk, parseJsonArray, parseJsonSafe, placeholders, toBool, toInt } from './util';
+import { listPageTree, pageStatements } from './pages';
+
+export { canAccessTrashMeta } from './access';
+
+/** Trash ids use the same alphabet and length as page ids in the Express app. */
+const trashId = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 22);
+
+/** Raw trash_meta row without the snapshot columns. */
+interface TrashMetaRow {
+  trash_id: string;
+  page_id: string;
+  page_meta_json: string;
+  deleted_at: number;
+}
+
+/** Raw trash_meta row including the snapshot columns. */
+interface TrashMetaFullRow extends TrashMetaRow {
+  comments_json: string;
+  reactions_json: string;
+  favorites_json: string;
+  history_json: string;
+}
+
+/** trash_content columns the restore path reads. */
+interface TrashContentRow {
+  type: string;
+  content: string;
+}
+
+/** A trashed page as the trash list needs it: no snapshot payloads. */
+export type TrashListEntry = Omit<TrashItem, 'comments' | 'reactions' | 'favorites' | 'history'>;
+
+/** Reaction as stored in the flat snapshot array. */
+type SnapshotReaction = Reaction & { pageId: string; commentId: string };
+
+/** Favorite as stored in the snapshot. */
+type SnapshotFavorite = { userId: string; pageId: string; position: number; createdAt: number };
+
+/** History version as stored in the snapshot. */
+type SnapshotHistory = { filename: string; content: string; createdAt: number };
+
+/**
+ * Rebuilds a Page from a trash snapshot, filling in anything a legacy row lacks.
+ *
+ * The snapshot is JSON written by an older version of this app, so it is
+ * treated as untrusted input rather than as a Page.
+ *
+ * @param raw Parsed page_meta_json.
+ * @param pageId Page id from the trash row, authoritative.
+ * @return Page metadata.
+ */
+function normalizePageMeta(raw: unknown, pageId: string): Page {
+  const meta = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+  const scope = meta.scope === 'personal' || meta.scope === 'team' ? meta.scope : null;
+  const createdAt = toInt(meta.createdAt, 0);
+  return {
+    id: typeof meta.id === 'string' && meta.id ? meta.id : pageId,
+    title: typeof meta.title === 'string' ? meta.title : '',
+    parentId: typeof meta.parentId === 'string' && meta.parentId ? meta.parentId : null,
+    type: meta.type === 'database' ? 'database' : 'doc',
+    icon: typeof meta.icon === 'string' ? meta.icon : '',
+    cover: typeof meta.cover === 'string' ? meta.cover : '',
+    scope,
+    ownerId: typeof meta.ownerId === 'string' && meta.ownerId ? meta.ownerId : null,
+    teamId: typeof meta.teamId === 'string' && meta.teamId ? meta.teamId : null,
+    order: toInt(meta.order, createdAt),
+    createdAt,
+    updatedAt: toInt(meta.updatedAt, createdAt),
+  };
+}
+
+/**
+ * Lists the trashed pages one user may see.
+ *
+ * The access rule from canAccessTrashMeta is pushed into SQL — including the
+ * "the team was deleted, hand it back to the owner" fallback — so the Worker
+ * never reads trash rows belonging to other people. Page metadata lives in a
+ * JSON column, hence json_extract; the snapshot columns are deliberately not
+ * selected because a list view has no use for every comment of every deleted
+ * page.
+ *
+ * @param db D1 binding.
+ * @param userId Caller's user id.
+ * @param teamIds Teams the caller belongs to.
+ * @return Visible trash entries, oldest deletion first.
+ */
+export async function listTrashForUser(
+  db: D1Database,
+  userId: string,
+  teamIds: readonly string[] = [],
+): Promise<TrashListEntry[]> {
+  if (!userId) return [];
+
+  const statements = accessPredicates(userId, teamIds).map((predicate) =>
+    db
+      .prepare(`
+        SELECT trash_id, page_id, page_meta_json, deleted_at
+        FROM trash_meta
+        WHERE ${predicate.sql}
+        ORDER BY deleted_at ASC, trash_id ASC
+      `)
+      .bind(...predicate.values),
+  );
+
+  const batches = await db.batch<TrashMetaRow>(statements);
+  const seen = new Set<string>();
+  const items: TrashListEntry[] = [];
+  for (const result of batches) {
+    for (const row of result.results ?? []) {
+      if (seen.has(row.trash_id)) continue;
+      seen.add(row.trash_id);
+      items.push({
+        trashId: row.trash_id,
+        pageId: row.page_id,
+        pageMeta: normalizePageMeta(parseJsonSafe<unknown>(row.page_meta_json, {}), row.page_id),
+        deletedAt: toInt(row.deleted_at, 0),
+      });
+    }
+  }
+  return items;
+}
+
+/**
+ * Builds the SQL form of canAccessTrashMeta, chunked to fit D1's parameter cap.
+ *
+ * One predicate is the normal case; a user in more than 50 teams gets one
+ * predicate per chunk and the caller de-duplicates (or, for a DELETE, simply
+ * runs each — deleting the same row twice is harmless).
+ *
+ * @param userId Caller's user id.
+ * @param teamIds Teams the caller belongs to.
+ * @return Predicate fragments with their bind values.
+ */
+function accessPredicates(
+  userId: string,
+  teamIds: readonly string[],
+): Array<{ sql: string; values: unknown[] }> {
+  const ownerFallback = `(
+    NOT EXISTS (SELECT 1 FROM teams WHERE id = json_extract(page_meta_json, '$.teamId'))
+    AND json_extract(page_meta_json, '$.ownerId') = ?
+  )`;
+
+  const build = (ids: readonly string[]): { sql: string; values: unknown[] } => {
+    const teamMatch = ids.length
+      ? `json_extract(page_meta_json, '$.teamId') IN (${placeholders(ids.length)}) OR `
+      : '';
+    return {
+      sql: `
+        CASE json_extract(page_meta_json, '$.scope')
+          WHEN 'team' THEN (${teamMatch}${ownerFallback})
+          ELSE json_extract(page_meta_json, '$.ownerId') = ?
+        END
+      `,
+      values: [...ids, userId, userId],
+    };
+  };
+
+  const chunks = chunk(teamIds);
+  return chunks.length === 0 ? [build([])] : chunks.map(build);
+}
+
+/**
+ * Reads one trash entry with its full snapshot.
+ *
+ * @param db D1 binding.
+ * @param id Trash id.
+ * @return The trash item, or null.
+ */
+export async function getTrashItem(db: D1Database, id: string): Promise<TrashItem | null> {
+  if (!id) return null;
+  const row = await db
+    .prepare(`
+      SELECT trash_id, page_id, page_meta_json, comments_json, reactions_json,
+             favorites_json, history_json, deleted_at
+      FROM trash_meta
+      WHERE trash_id = ?
+    `)
+    .bind(id)
+    .first<TrashMetaFullRow>();
+  if (!row) return null;
+
+  return {
+    trashId: row.trash_id,
+    pageId: row.page_id,
+    pageMeta: normalizePageMeta(parseJsonSafe<unknown>(row.page_meta_json, {}), row.page_id),
+    deletedAt: toInt(row.deleted_at, 0),
+    comments: parseJsonArray<Comment>(row.comments_json),
+    reactions: parseJsonArray<SnapshotReaction>(row.reactions_json),
+    favorites: parseJsonArray<SnapshotFavorite>(row.favorites_json),
+    history: parseJsonArray<SnapshotHistory>(row.history_json),
+  };
+}
+
+// ── Trashing ──
+
+/** Everything hanging off one page, read before the page row is deleted. */
+interface PageSnapshot {
+  comments: Comment[];
+  reactions: SnapshotReaction[];
+  favorites: SnapshotFavorite[];
+  history: SnapshotHistory[];
+  content: { type: string; content: string } | null;
+}
+
+/**
+ * Moves a page and its whole subtree to the trash.
+ *
+ * Everything is read first, the complete statement list is computed, and the
+ * whole thing is submitted as ONE db.batch — D1's only transaction. Either the
+ * snapshots land and the pages disappear, or nothing happens; there is no
+ * window in which a page is deleted but its comments were not saved.
+ *
+ * Cost is one read batch plus two or three write statements per page in the
+ * subtree, so a subtree of a few hundred pages fits inside D1's 1,000-query
+ * budget. A pathologically deep tree beyond that fails atomically rather than
+ * half-deleting.
+ *
+ * @param db D1 binding.
+ * @param pageId Page at the top of the subtree.
+ * @return The trash id of the requested page, or null when it does not exist.
+ */
+export async function trashPage(db: D1Database, pageId: string): Promise<string | null> {
+  const tree = await listPageTree(db, pageId);
+  const root = tree.find((page) => page.id === pageId);
+  if (!root) return null;
+
+  const ids = tree.map((page) => page.id);
+  const snapshots = await readPageSnapshots(db, ids);
+  const now = Date.now();
+
+  // Deepest pages first. The snapshots are already taken, so this only keeps
+  // the parent_id ON DELETE SET NULL side effect from touching rows that are
+  // about to be deleted anyway.
+  const depths = depthsWithin(tree);
+  const ordered = [...tree].sort((a, b) => (depths.get(b.id) ?? 0) - (depths.get(a.id) ?? 0));
+
+  const statements: D1PreparedStatement[] = [];
+  const trashIds = new Map<string, string>();
+
+  for (const page of ordered) {
+    const id = trashId();
+    trashIds.set(page.id, id);
+    const snapshot = snapshots.get(page.id) ?? emptySnapshot();
+
+    statements.push(
+      db
+        .prepare(`
+          INSERT INTO trash_meta(
+            trash_id, page_id, page_meta_json, comments_json, reactions_json,
+            favorites_json, history_json, deleted_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .bind(
+          id,
+          page.id,
+          JSON.stringify(page),
+          JSON.stringify(snapshot.comments),
+          JSON.stringify(snapshot.reactions),
+          JSON.stringify(snapshot.favorites),
+          JSON.stringify(snapshot.history),
+          now,
+        ),
+    );
+
+    if (snapshot.content) {
+      // Must follow the trash_meta insert: trash_content has a foreign key to
+      // it, and statements inside a batch run in order.
+      statements.push(
+        db
+          .prepare('INSERT INTO trash_content(trash_id, type, content, deleted_at) VALUES (?, ?, ?, ?)')
+          .bind(id, snapshot.content.type, snapshot.content.content, now),
+      );
+    }
+
+    statements.push(db.prepare('DELETE FROM pages_meta WHERE id = ?').bind(page.id));
+  }
+
+  await db.batch(statements);
+  return trashIds.get(pageId) ?? null;
+}
+
+/**
+ * Measures how deep each page sits inside the subtree being trashed.
+ *
+ * Walks each page's parent chain once, stopping at a page outside the subtree
+ * and guarding against a cycle in corrupted data.
+ *
+ * @param tree Every page in the subtree.
+ * @return Depth per page id, counting from 0 at the root.
+ */
+function depthsWithin(tree: readonly Page[]): Map<string, number> {
+  const byId = new Map(tree.map((entry) => [entry.id, entry]));
+  const depths = new Map<string, number>();
+
+  for (const page of tree) {
+    const seen = new Set<string>([page.id]);
+    let depth = 0;
+    let cursor: Page | undefined = page;
+    while (cursor?.parentId) {
+      const parent: Page | undefined = byId.get(cursor.parentId);
+      if (!parent || seen.has(parent.id)) break;
+      seen.add(parent.id);
+      cursor = parent;
+      depth += 1;
+    }
+    depths.set(page.id, depth);
+  }
+
+  return depths;
+}
+
+/**
+ * An empty snapshot, for a page with nothing hanging off it.
+ *
+ * @return Empty snapshot.
+ */
+function emptySnapshot(): PageSnapshot {
+  return { comments: [], reactions: [], favorites: [], history: [], content: null };
+}
+
+/**
+ * Reads everything a pages_meta delete would cascade away, for several pages.
+ *
+ * Five statements per chunk of 50 page ids, all in one batch, instead of five
+ * per page.
+ *
+ * @param db D1 binding.
+ * @param pageIds Pages to snapshot.
+ * @return Snapshot per page id.
+ */
+async function readPageSnapshots(
+  db: D1Database,
+  pageIds: readonly string[],
+): Promise<Map<string, PageSnapshot>> {
+  const snapshots = new Map<string, PageSnapshot>();
+  for (const id of pageIds) snapshots.set(id, emptySnapshot());
+  if (pageIds.length === 0) return snapshots;
+
+  const groups = chunk(pageIds);
+  const statements: D1PreparedStatement[] = [];
+  for (const ids of groups) {
+    const list = placeholders(ids.length);
+    statements.push(
+      db
+        .prepare(`
+          SELECT page_id, comment_id, text, author_id, author_name, created_at, parent_id, resolved
+          FROM comments
+          WHERE page_id IN (${list})
+          ORDER BY page_id ASC, position ASC, created_at ASC, comment_id ASC
+        `)
+        .bind(...ids),
+      db
+        .prepare(`
+          SELECT page_id, comment_id, emoji, user_id, user_name
+          FROM comment_reactions
+          WHERE page_id IN (${list})
+          ORDER BY page_id ASC, comment_id ASC, position ASC
+        `)
+        .bind(...ids),
+      db
+        .prepare(`
+          SELECT user_id, page_id, position, created_at
+          FROM favorites
+          WHERE page_id IN (${list})
+          ORDER BY page_id ASC, position ASC, created_at ASC
+        `)
+        .bind(...ids),
+      db
+        .prepare(`
+          SELECT page_id, filename, content, created_at
+          FROM page_history
+          WHERE page_id IN (${list})
+          ORDER BY page_id ASC, filename ASC
+        `)
+        .bind(...ids),
+      db
+        .prepare(`
+          SELECT page_id, type, content
+          FROM page_content
+          WHERE page_id IN (${list})
+        `)
+        .bind(...ids),
+    );
+  }
+
+  const results = await db.batch(statements);
+  const commentsByKey = new Map<string, Comment>();
+
+  for (let i = 0; i < results.length; i += 5) {
+    const rows = (index: number): Record<string, unknown>[] =>
+      (results[i + index]?.results ?? []) as Record<string, unknown>[];
+
+    for (const row of rows(0)) {
+      const pageIdValue = String(row.page_id);
+      const comment: Comment = {
+        pageId: pageIdValue,
+        id: String(row.comment_id),
+        text: String(row.text ?? ''),
+        authorId: String(row.author_id ?? ''),
+        authorName: String(row.author_name ?? ''),
+        parentId: row.parent_id == null ? null : String(row.parent_id),
+        resolved: toBool(row.resolved),
+        createdAt: toInt(row.created_at, 0),
+        reactions: [],
+      };
+      snapshots.get(pageIdValue)?.comments.push(comment);
+      commentsByKey.set(`${pageIdValue}:${comment.id}`, comment);
+    }
+
+    for (const row of rows(1)) {
+      const pageIdValue = String(row.page_id);
+      const reaction: SnapshotReaction = {
+        pageId: pageIdValue,
+        commentId: String(row.comment_id),
+        emoji: String(row.emoji ?? ''),
+        userId: String(row.user_id ?? ''),
+        userName: String(row.user_name ?? ''),
+      };
+      snapshots.get(pageIdValue)?.reactions.push(reaction);
+      // Kept on the comment too so a snapshot is self-describing; the flat
+      // array above stays the one the restore replays.
+      commentsByKey.get(`${pageIdValue}:${reaction.commentId}`)?.reactions.push({
+        emoji: reaction.emoji,
+        userId: reaction.userId,
+        userName: reaction.userName,
+      });
+    }
+
+    for (const row of rows(2)) {
+      const pageIdValue = String(row.page_id);
+      snapshots.get(pageIdValue)?.favorites.push({
+        userId: String(row.user_id),
+        pageId: pageIdValue,
+        position: toInt(row.position, 0),
+        createdAt: toInt(row.created_at, 0),
+      });
+    }
+
+    for (const row of rows(3)) {
+      const pageIdValue = String(row.page_id);
+      snapshots.get(pageIdValue)?.history.push({
+        filename: String(row.filename),
+        content: String(row.content ?? ''),
+        createdAt: toInt(row.created_at, 0),
+      });
+    }
+
+    for (const row of rows(4)) {
+      const pageIdValue = String(row.page_id);
+      const snapshot = snapshots.get(pageIdValue);
+      if (!snapshot) continue;
+      snapshot.content = {
+        type: row.type === 'database' ? 'database' : 'doc',
+        content: String(row.content ?? ''),
+      };
+    }
+  }
+
+  return snapshots;
+}
+
+// ── Restoring ──
+
+/**
+ * Restores one trashed page together with everything that was snapshotted.
+ *
+ * Reads first (does the old parent still exist? does the team still exist?
+ * which favouriting users still exist?), then writes the page, its content, its
+ * comments, reactions, favorites and history and drops the trash entry — all in
+ * one batch, so a half-restored page is not a state this can produce.
+ *
+ * Rows whose foreign key no longer resolves are skipped rather than restored,
+ * because a rejected batch would restore nothing at all.
+ *
+ * @param db D1 binding.
+ * @param id Trash id.
+ * @return The restored page, or null when the trash entry is gone.
+ */
+export async function restoreFromTrash(db: D1Database, id: string): Promise<Page | null> {
+  const item = await getTrashItem(db, id);
+  if (!item) return null;
+
+  const pageId = item.pageId;
+  const meta = item.pageMeta;
+  const favoriteUserIds = [...new Set(item.favorites.map((f) => f.userId).filter(Boolean))];
+
+  const checks: D1PreparedStatement[] = [
+    db.prepare('SELECT type, content FROM trash_content WHERE trash_id = ?').bind(id),
+    // `id = NULL` is never true, so a page with no parent (or whose team is
+    // already gone) comes back with no rows instead of needing a special case.
+    db
+      .prepare('SELECT 1 AS ok FROM pages_meta WHERE id = ?')
+      .bind(meta.parentId),
+    db.prepare('SELECT 1 AS ok FROM teams WHERE id = ?').bind(meta.teamId),
+  ];
+  const favoriteChunks = chunk(favoriteUserIds);
+  for (const ids of favoriteChunks) {
+    checks.push(
+      db.prepare(`SELECT id FROM users WHERE id IN (${placeholders(ids.length)})`).bind(...ids),
+    );
+  }
+
+  const results = await db.batch(checks);
+  const contentRow = ((results[0]?.results ?? []) as TrashContentRow[])[0];
+  const parentExists = ((results[1]?.results ?? []) as unknown[]).length > 0;
+  const teamExists = ((results[2]?.results ?? []) as unknown[]).length > 0;
+  const liveUserIds = new Set<string>();
+  for (let i = 0; i < favoriteChunks.length; i += 1) {
+    for (const row of (results[3 + i]?.results ?? []) as Array<{ id: string }>) {
+      liveUserIds.add(row.id);
+    }
+  }
+
+  const restored: Page = {
+    ...meta,
+    id: pageId,
+    parentId: meta.parentId && parentExists ? meta.parentId : null,
+    updatedAt: Date.now(),
+  };
+
+  // A team page outlives its team (deleting a team trashes its pages).
+  // Restoring it as-is would leave it scoped to a team that no longer exists,
+  // so it would render in nobody's sidebar. Hand it back to its owner instead.
+  if (restored.scope === 'team' && !teamExists && restored.ownerId) {
+    restored.scope = 'personal';
+    restored.teamId = null;
+    restored.parentId = null;
+  }
+
+  const statements: D1PreparedStatement[] = [
+    db.prepare(pageStatements.insertSql()).bind(...pageStatements.insertValues(restored)),
+  ];
+
+  if (contentRow) {
+    statements.push(
+      db
+        .prepare('INSERT INTO page_content(page_id, type, content, updated_at) VALUES (?, ?, ?, ?)')
+        .bind(
+          pageId,
+          contentRow.type === 'database' ? 'database' : 'doc',
+          contentRow.content ?? '',
+          restored.updatedAt,
+        ),
+    );
+  }
+
+  const comments = orderCommentsParentsFirst(item.comments);
+  const commentIds = new Set(comments.map((comment) => comment.id));
+  comments.forEach((comment, index) => {
+    statements.push(
+      db
+        .prepare(`
+          INSERT INTO comments(
+            page_id, comment_id, text, author_id, author_name, created_at,
+            parent_id, resolved, position
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .bind(
+          pageId,
+          comment.id,
+          comment.text ?? '',
+          comment.authorId || 'anonymous',
+          comment.authorName || 'anonymous',
+          toInt(comment.createdAt, Date.now()),
+          comment.parentId,
+          comment.resolved ? 1 : 0,
+          index,
+        ),
+    );
+  });
+
+  let reactionPosition = 0;
+  for (const reaction of item.reactions) {
+    if (!reaction || !reaction.commentId || !reaction.emoji || !reaction.userId) continue;
+    if (!commentIds.has(reaction.commentId)) continue;
+    statements.push(
+      db
+        .prepare(`
+          INSERT INTO comment_reactions(page_id, comment_id, emoji, user_id, user_name, position)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `)
+        .bind(
+          pageId,
+          reaction.commentId,
+          reaction.emoji,
+          reaction.userId,
+          reaction.userName || 'anonymous',
+          reactionPosition,
+        ),
+    );
+    reactionPosition += 1;
+  }
+
+  let favoritePosition = 0;
+  for (const favorite of item.favorites) {
+    if (!favorite || !favorite.userId || !liveUserIds.has(favorite.userId)) continue;
+    statements.push(
+      db
+        .prepare('INSERT INTO favorites(user_id, page_id, position, created_at) VALUES (?, ?, ?, ?)')
+        .bind(favorite.userId, pageId, favoritePosition, toInt(favorite.createdAt, Date.now())),
+    );
+    favoritePosition += 1;
+  }
+
+  for (const version of item.history) {
+    if (!version || !version.filename) continue;
+    statements.push(
+      db
+        .prepare('INSERT INTO page_history(page_id, filename, content, created_at) VALUES (?, ?, ?, ?)')
+        .bind(pageId, version.filename, version.content ?? '', toInt(version.createdAt, Date.now())),
+    );
+  }
+
+  // trash_content cascades from this delete.
+  statements.push(db.prepare('DELETE FROM trash_meta WHERE trash_id = ?').bind(id));
+
+  await db.batch(statements);
+  return restored;
+}
+
+/**
+ * Orders snapshotted comments so a parent is always inserted before its reply.
+ *
+ * The self-referencing foreign key on comments is deferrable, but relying on
+ * deferred checks inside a D1 batch is not something to bet a restore on.
+ * Replies whose parent did not survive (and any cycle in corrupted data) are
+ * re-parented to the thread root, which is what the Express restore did too.
+ *
+ * @param comments Snapshotted comments.
+ * @return Comments in insertion order with validated parent ids.
+ */
+function orderCommentsParentsFirst(comments: readonly Comment[]): Comment[] {
+  const valid = comments.filter((comment) => comment && typeof comment.id === 'string' && comment.id);
+  const ids = new Set(valid.map((comment) => comment.id));
+
+  const normalized = valid.map((comment) => ({
+    ...comment,
+    parentId:
+      comment.parentId && comment.parentId !== comment.id && ids.has(comment.parentId)
+        ? comment.parentId
+        : null,
+  }));
+
+  const childrenOf = new Map<string, Comment[]>();
+  for (const comment of normalized) {
+    if (!comment.parentId) continue;
+    const siblings = childrenOf.get(comment.parentId) ?? [];
+    siblings.push(comment);
+    childrenOf.set(comment.parentId, siblings);
+  }
+
+  const ordered: Comment[] = [];
+  const emitted = new Set<string>();
+  let level = normalized.filter((comment) => comment.parentId === null);
+  while (level.length > 0) {
+    const next: Comment[] = [];
+    for (const comment of level) {
+      if (emitted.has(comment.id)) continue;
+      emitted.add(comment.id);
+      ordered.push(comment);
+      next.push(...(childrenOf.get(comment.id) ?? []));
+    }
+    level = next;
+  }
+
+  for (const comment of normalized) {
+    if (emitted.has(comment.id)) continue;
+    emitted.add(comment.id);
+    ordered.push({ ...comment, parentId: null });
+  }
+
+  return ordered;
+}
+
+// ── Permanent deletion ──
+
+/**
+ * Permanently deletes one trash entry.
+ *
+ * trash_content cascades away with it. Nothing else references a trash row, so
+ * this is genuinely one statement.
+ *
+ * @param db D1 binding.
+ * @param id Trash id.
+ * @return True when an entry was removed.
+ */
+export async function permanentDelete(db: D1Database, id: string): Promise<boolean> {
+  const result = await db.prepare('DELETE FROM trash_meta WHERE trash_id = ?').bind(id).run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
+/**
+ * Permanently deletes every trash entry one user may see.
+ *
+ * Uses the same SQL access predicate as listTrashForUser, so "empty trash" can
+ * never remove an entry the user would not have been shown.
+ *
+ * @param db D1 binding.
+ * @param userId Caller's user id.
+ * @param teamIds Teams the caller belongs to.
+ * @return Number of entries removed.
+ */
+export async function emptyTrash(
+  db: D1Database,
+  userId: string,
+  teamIds: readonly string[] = [],
+): Promise<number> {
+  if (!userId) return 0;
+
+  const statements = accessPredicates(userId, teamIds).map((predicate) =>
+    db.prepare(`DELETE FROM trash_meta WHERE ${predicate.sql}`).bind(...predicate.values),
+  );
+
+  const results = await db.batch(statements);
+  return results.reduce((total, result) => total + toInt(result.meta?.changes, 0), 0);
+}

@@ -1,0 +1,183 @@
+/**
+ * Shared types for the Quilt Worker.
+ *
+ * These are the contract every other module codes against: the Cloudflare
+ * bindings on the left, the domain row shapes on the right. The row types
+ * describe the *camelCase application shape*, not the snake_case D1 columns —
+ * the mapping between the two lives in worker/src/db/ and nowhere else.
+ */
+
+// ── Cloudflare bindings ──
+
+export interface Bindings {
+  /** D1 database holding every table in worker/migrations. */
+  DB: D1Database;
+  /** R2 bucket holding uploaded images. Replaces the old on-disk uploads dir. */
+  BUCKET: R2Bucket;
+  /** Static asset binding serving the built SPA from client/dist. */
+  ASSETS: Fetcher;
+
+  /** Signs the session cookie. Required — the Worker rejects requests without it. */
+  SESSION_SECRET?: string;
+  /** Google OAuth client id. Absent means Google sign-in is disabled. */
+  GOOGLE_CLIENT_ID?: string;
+  /** Google OAuth client secret. Absent means Google sign-in is disabled. */
+  GOOGLE_CLIENT_SECRET?: string;
+  /**
+   * Comma-separated Google Workspace domains permitted to auto-provision a new
+   * account. Empty (the default) means SSO can sign in to existing accounts
+   * only — an internal tool must not let any Google account self-register.
+   */
+  SSO_ALLOWED_DOMAINS?: string;
+  NODE_ENV?: string;
+}
+
+/** Values middleware attaches to the Hono context. */
+export interface Variables {
+  /** Authenticated user id, set by requireAuth. */
+  userId: string;
+  /** Authenticated user row, set by requireAuth so routes need no second read. */
+  user: User;
+  /** Session id of the current request, used to spare it from bulk revocation. */
+  sessionId: string;
+  /** Resolved request locale, 'ko' or 'en'. */
+  locale: Locale;
+  /** Translator bound to the resolved locale. */
+  t: (key: string, params?: Record<string, string | number>) => string;
+}
+
+export type AppEnv = { Bindings: Bindings; Variables: Variables };
+
+// ── Domain rows ──
+
+export type Locale = 'ko' | 'en';
+export type PageScope = 'personal' | 'team';
+export type PageType = 'doc' | 'database';
+
+export interface User {
+  id: string;
+  username: string;
+  /** Null for an SSO-only account that has never had a password. */
+  passwordHash: string | null;
+  mustChangePassword: boolean;
+  name: string;
+  profileImage: string;
+  email: string | null;
+  /** Only a Google-verified email may be used to link to an existing account. */
+  emailVerified: boolean;
+  /** Stable Google account id; the primary match for a returning SSO user. */
+  googleSub: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** User shape safe to return to a client: never carries passwordHash. */
+export type SafeUser = Omit<User, 'passwordHash' | 'mustChangePassword'>;
+
+export interface Page {
+  id: string;
+  title: string;
+  parentId: string | null;
+  type: PageType;
+  icon: string;
+  cover: string;
+  /** Missing scope means the page belongs to nobody and access is denied. */
+  scope: PageScope | null;
+  ownerId: string | null;
+  teamId: string | null;
+  order: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PageContent {
+  pageId: string;
+  type: PageType;
+  content: string;
+  updatedAt: number;
+}
+
+export interface Comment {
+  pageId: string;
+  id: string;
+  text: string;
+  authorId: string;
+  authorName: string;
+  parentId: string | null;
+  resolved: boolean;
+  createdAt: number;
+  reactions: Reaction[];
+}
+
+export interface Reaction {
+  emoji: string;
+  userId: string;
+  userName: string;
+}
+
+export interface Team {
+  id: string;
+  name: string;
+  ownerId: string | null;
+  members: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface Invite {
+  id: string;
+  teamId: string | null;
+  username: string;
+  invitedBy: string | null;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAt: number;
+}
+
+export interface HistoryVersion {
+  pageId: string;
+  filename: string;
+  createdAt: number;
+}
+
+/**
+ * A trashed page plus everything the pages_meta delete cascade would otherwise
+ * destroy. Snapshotting these is what makes trash actually reversible.
+ */
+export interface TrashItem {
+  trashId: string;
+  pageId: string;
+  pageMeta: Page;
+  deletedAt: number;
+  comments: Comment[];
+  reactions: Array<Reaction & { pageId: string; commentId: string }>;
+  favorites: Array<{ userId: string; pageId: string; position: number; createdAt: number }>;
+  history: Array<{ filename: string; content: string; createdAt: number }>;
+}
+
+/** Session payload stored as JSON in sessions.sess. */
+export interface SessionData {
+  userId: string;
+  /** Mirrors users.must_change_password so the gate needs no extra read. */
+  mustChangePassword: boolean;
+  locale?: Locale;
+  createdAt: number;
+}
+
+// ── Config stored in app_config ──
+
+export interface LoginBranding {
+  logo: string;
+  title: string;
+  description: string;
+}
+
+export interface SsoConfig {
+  /** Google sign-in is offered only when this is true AND the secrets exist. */
+  enabled: boolean;
+  /**
+   * Domains allowed to auto-provision. Empty means existing accounts only.
+   * Checked against the Workspace `hd` claim when present, else the verified
+   * email's domain.
+   */
+  allowedDomains: string[];
+}
