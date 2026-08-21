@@ -15,8 +15,11 @@ const { nanoid } = require('nanoid');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
+const net = require('net');
+const dns = require('dns').promises;
 const pages = require('../lib/pages');
 const teams = require('../lib/teams');
+const { readNamespace } = require('../lib/db');
 const { readUsers } = require('./auth');
 
 // ── File Upload Configuration ──
@@ -25,21 +28,63 @@ const { readUsers } = require('./auth');
 const uploadsDir = path.join(__dirname, '..', 'data', 'uploads');
 if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
 
+/**
+ * Allowed upload types mapped to the extension the server assigns.
+ *
+ * The extension never comes from the client filename, and formats that can
+ * carry script (such as image/svg+xml) are intentionally absent.
+ */
+const ALLOWED_UPLOAD_TYPES = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+};
+
+/**
+ * Returns the server-chosen extension for an upload mimetype.
+ *
+ * @param {string} mimetype - Mimetype reported for the uploaded part
+ * @returns {string|null} Allowed extension, or null when not allowed
+ */
+function uploadExtension(mimetype) {
+  const type = String(mimetype || '').toLowerCase().split(';')[0].trim();
+  return Object.prototype.hasOwnProperty.call(ALLOWED_UPLOAD_TYPES, type)
+    ? ALLOWED_UPLOAD_TYPES[type]
+    : null;
+}
+
+/**
+ * Builds the rejection error for a disallowed upload type.
+ *
+ * Carries status 400 so the global error handler reports the reason instead
+ * of collapsing it into a generic 500.
+ *
+ * @param {import('express').Request} req - Express request
+ * @returns {Error} Error tagged with an HTTP status
+ */
+function uploadTypeError(req) {
+  const err = new Error(tr(req, 'api.imageOnly'));
+  err.status = 400;
+  return err;
+}
+
 /** Multer storage configuration for unique filenames. */
 const storage = multer.diskStorage({
   destination: uploadsDir,
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname);
+  filename: (req, file, cb) => {
+    const ext = uploadExtension(file.mimetype);
+    if (!ext) { cb(uploadTypeError(req)); return; }
     cb(null, nanoid(16) + ext);
   },
 });
-/** Multer upload middleware (10MB limit, images only). */
+/** Multer upload middleware (10MB limit, allowlisted image types only). */
 const upload = multer({
   storage,
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
-    if (file.mimetype.startsWith('image/')) cb(null, true);
-    else cb(new Error(tr(req, 'api.imageOnly')));
+    if (uploadExtension(file.mimetype)) cb(null, true);
+    else cb(uploadTypeError(req));
   },
 });
 
@@ -80,6 +125,62 @@ function checkAccess(req, res, pageOrId) {
   if (!page) { res.status(404).json({ error: tr(req, 'errors.notFound') }); return null; }
   if (!pages.canAccessPage(req.userId, page)) { res.status(403).json({ error: tr(req, 'errors.forbidden') }); return null; }
   return page;
+}
+
+/**
+ * Checks that the caller may moderate a comment.
+ *
+ * Only the comment author or the owner of the page may resolve or delete a
+ * comment. Sends the error response and returns null when not permitted.
+ *
+ * @param {import('express').Request} req - Express request
+ * @param {import('express').Response} res - Express response
+ * @param {Object} page - Page the comment belongs to (already access checked)
+ * @param {string} pageId - Page ID
+ * @param {string} commentId - Comment ID
+ * @returns {Object|null} Comment object or null if denied/not found
+ */
+function checkCommentPermission(req, res, page, pageId, commentId) {
+  const comment = pages.getComments(pageId).find(c => c.id === commentId);
+  if (!comment) { res.status(404).json({ error: tr(req, 'errors.notFound') }); return null; }
+  if (comment.authorId !== req.userId && page.ownerId !== req.userId) {
+    res.status(403).json({ error: tr(req, 'errors.forbidden') });
+    return null;
+  }
+  return comment;
+}
+
+/**
+ * Resolves the username of the calling user.
+ *
+ * @param {import('express').Request} req - Express request
+ * @returns {string} Username, or an empty string when unknown
+ */
+function getCallerUsername(req) {
+  const users = readUsers();
+  return users[req.userId]?.username || req.session?.user?.username || '';
+}
+
+/**
+ * Reads a raw invitation record by ID (read-only lookup).
+ *
+ * @param {string} inviteId - Invitation ID
+ * @returns {Object|null} Invitation record or null
+ */
+function findInvite(inviteId) {
+  const invites = readNamespace('invites', {});
+  return invites[inviteId] || null;
+}
+
+/**
+ * Returns true when a trash record exists (read-only lookup).
+ *
+ * @param {string} trashId - Trash record ID
+ * @returns {boolean} True when the record exists
+ */
+function trashItemExists(trashId) {
+  const meta = readNamespace('trash-meta', {});
+  return Object.prototype.hasOwnProperty.call(meta, trashId);
 }
 
 // ── Page Routes ──
@@ -179,12 +280,10 @@ router.delete('/pages/:id', (req, res) => {
 /** GET /api/users/search - Search users by username or name. */
 router.get('/users/search', (req, res) => {
   const query = (req.query.q || '').trim().toLowerCase();
+  if (!query) return res.json({ users: [] });
   const users = readUsers();
   const results = Object.values(users)
-    .filter(u => {
-      if (!query) return true;
-      return u.username.toLowerCase().includes(query) || (u.name && u.name.toLowerCase().includes(query));
-    })
+    .filter(u => u.username.toLowerCase().includes(query) || (u.name && u.name.toLowerCase().includes(query)))
     .map(u => ({ id: u.id, username: u.username, name: u.name || u.username }))
     .slice(0, 10);
   res.json({ users: results });
@@ -209,6 +308,8 @@ router.get('/favorites', (req, res) => {
 
 /** PUT /api/favorites/:pageId - Toggle favorite status. */
 router.put('/favorites/:pageId', (req, res) => {
+  const page = checkAccess(req, res, req.params.pageId);
+  if (!page) return;
   const favorites = pages.toggleFavorite(req.userId, req.params.pageId);
   res.json({ favorites });
 });
@@ -283,6 +384,11 @@ router.get('/trash', (req, res) => {
 
 /** POST /api/trash/:id/restore - Restore page from trash. */
 router.post('/trash/:id/restore', (req, res) => {
+  if (!trashItemExists(req.params.id)) return res.status(404).json({ error: tr(req, 'errors.notFound') });
+  const teamIds = getUserTeamIds(req.userId);
+  if (!pages.canAccessTrashItem(req.userId, teamIds, req.params.id)) {
+    return res.status(403).json({ error: tr(req, 'errors.forbidden') });
+  }
   const page = pages.restoreFromTrash(req.params.id);
   if (!page) return res.status(404).json({ error: tr(req, 'errors.notFound') });
   res.json({ success: true, page });
@@ -290,6 +396,11 @@ router.post('/trash/:id/restore', (req, res) => {
 
 /** DELETE /api/trash/:id - Permanently delete page. */
 router.delete('/trash/:id', (req, res) => {
+  if (!trashItemExists(req.params.id)) return res.status(404).json({ error: tr(req, 'errors.notFound') });
+  const teamIds = getUserTeamIds(req.userId);
+  if (!pages.canAccessTrashItem(req.userId, teamIds, req.params.id)) {
+    return res.status(403).json({ error: tr(req, 'errors.forbidden') });
+  }
   pages.permanentDelete(req.params.id);
   res.json({ success: true });
 });
@@ -323,11 +434,15 @@ router.get('/history/:id/version/:filename', (req, res) => {
 
 /** GET /api/comments/:id - Get comments for a page. */
 router.get('/comments/:id', (req, res) => {
+  const page = checkAccess(req, res, req.params.id);
+  if (!page) return;
   res.json({ comments: pages.getComments(req.params.id) });
 });
 
 /** POST /api/comments/:id - Add comment to page. */
 router.post('/comments/:id', (req, res) => {
+  const page = checkAccess(req, res, req.params.id);
+  if (!page) return;
   const { text, parentId } = req.body;
   if (!text) return res.status(400).json({ error: tr(req, 'api.textRequired') });
   const users = readUsers();
@@ -338,6 +453,9 @@ router.post('/comments/:id', (req, res) => {
 
 /** PUT /api/comments/:id/:commentId/resolve - Mark comment as resolved. */
 router.put('/comments/:id/:commentId/resolve', (req, res) => {
+  const page = checkAccess(req, res, req.params.id);
+  if (!page) return;
+  if (!checkCommentPermission(req, res, page, req.params.id, req.params.commentId)) return;
   const comment = pages.resolveComment(req.params.id, req.params.commentId);
   if (!comment) return res.status(404).json({ error: tr(req, 'errors.notFound') });
   res.json({ success: true, comment });
@@ -345,6 +463,8 @@ router.put('/comments/:id/:commentId/resolve', (req, res) => {
 
 /** PUT /api/comments/:id/:commentId/react - Toggle emoji reaction. */
 router.put('/comments/:id/:commentId/react', (req, res) => {
+  const page = checkAccess(req, res, req.params.id);
+  if (!page) return;
   const { emoji } = req.body;
   if (!emoji) return res.status(400).json({ error: tr(req, 'api.emojiRequired') });
   const users = readUsers();
@@ -356,6 +476,9 @@ router.put('/comments/:id/:commentId/react', (req, res) => {
 
 /** DELETE /api/comments/:id/:commentId - Delete comment. */
 router.delete('/comments/:id/:commentId', (req, res) => {
+  const page = checkAccess(req, res, req.params.id);
+  if (!page) return;
+  if (!checkCommentPermission(req, res, page, req.params.id, req.params.commentId)) return;
   pages.deleteComment(req.params.id, req.params.commentId);
   res.json({ success: true });
 });
@@ -439,14 +562,26 @@ router.get('/invites', (req, res) => {
 
 /** POST /api/invites/:inviteId/accept - Accept team invitation. */
 router.post('/invites/:inviteId/accept', (req, res) => {
-  const team = teams.acceptInvite(req.params.inviteId, req.userId);
+  const username = getCallerUsername(req);
+  const invite = findInvite(req.params.inviteId);
+  if (!invite || invite.status !== 'pending') return res.status(404).json({ error: tr(req, 'errors.notFound') });
+  if (!username || invite.username.toLowerCase() !== username.toLowerCase()) {
+    return res.status(403).json({ error: tr(req, 'errors.forbidden') });
+  }
+  const team = teams.acceptInvite(req.params.inviteId, req.userId, username);
   if (!team) return res.status(404).json({ error: tr(req, 'errors.notFound') });
   res.json({ success: true, team });
 });
 
 /** POST /api/invites/:inviteId/decline - Decline team invitation. */
 router.post('/invites/:inviteId/decline', (req, res) => {
-  const ok = teams.declineInvite(req.params.inviteId);
+  const username = getCallerUsername(req);
+  const invite = findInvite(req.params.inviteId);
+  if (!invite || invite.status !== 'pending') return res.status(404).json({ error: tr(req, 'errors.notFound') });
+  if (!username || invite.username.toLowerCase() !== username.toLowerCase()) {
+    return res.status(403).json({ error: tr(req, 'errors.forbidden') });
+  }
+  const ok = teams.declineInvite(req.params.inviteId, username);
   if (!ok) return res.status(404).json({ error: tr(req, 'errors.notFound') });
   res.json({ success: true });
 });
@@ -461,6 +596,107 @@ router.post('/upload', upload.single('file'), (req, res) => {
 
 // ── Open Graph Metadata Route ──
 
+/** Maximum number of redirects the link preview fetcher follows. */
+const OG_MAX_REDIRECTS = 3;
+
+/**
+ * Returns true when an IP literal points at a non-public destination.
+ *
+ * Covers loopback, private, link-local, multicast, reserved and unique-local
+ * ranges for both IPv4 and IPv6 (including IPv4-mapped IPv6 forms).
+ *
+ * @param {string} ip - IPv4 or IPv6 address literal
+ * @returns {boolean} True when the address must not be fetched
+ */
+function isPrivateAddress(ip) {
+  if (!ip) return true;
+  let addr = String(ip).trim().toLowerCase();
+  const zone = addr.indexOf('%');
+  if (zone !== -1) addr = addr.slice(0, zone);
+
+  // IPv4-mapped / IPv4-compatible IPv6 (::ffff:127.0.0.1) → judge the IPv4 part
+  const mapped = addr.match(/^::(?:ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (mapped) return isPrivateAddress(mapped[1]);
+
+  const v4 = addr.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    if (v4.slice(1).some(part => Number(part) > 255)) return true;
+    if (a === 0) return true;                        // 0.0.0.0/8 (incl. 0.0.0.0)
+    if (a === 10) return true;                       // 10.0.0.0/8
+    if (a === 127) return true;                      // 127.0.0.0/8 loopback
+    if (a === 169 && b === 254) return true;         // 169.254.0.0/16 link-local
+    if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+    if (a === 192 && b === 168) return true;         // 192.168.0.0/16
+    if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+    if (a >= 224) return true;                       // multicast + reserved + broadcast
+    return false;
+  }
+
+  if (!addr.includes(':')) return true;              // not a usable literal
+  if (addr === '::' || addr === '::1') return true;  // unspecified / loopback
+  const groups = addr.split(':');
+  if (groups[0] === '') return true;                 // remaining ::/x reserved space
+  const first = parseInt(groups[0], 16);
+  if (Number.isNaN(first)) return true;
+  if ((first & 0xfe00) === 0xfc00) return true;      // fc00::/7 unique local
+  if ((first & 0xffc0) === 0xfe80) return true;      // fe80::/10 link-local
+  if ((first & 0xff00) === 0xff00) return true;      // ff00::/8 multicast
+  return false;
+}
+
+/**
+ * Validates an outbound URL for the link preview fetcher.
+ *
+ * Only http(s) URLs whose hostname resolves exclusively to public addresses
+ * are allowed, which blocks SSRF against loopback and internal hosts.
+ *
+ * @param {string} target - URL to validate
+ * @returns {Promise<URL|null>} Parsed URL, or null when it must not be fetched
+ */
+async function validateFetchUrl(target) {
+  let parsed;
+  try {
+    parsed = new URL(target);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+
+  let hostname = parsed.hostname;
+  if (hostname.startsWith('[') && hostname.endsWith(']')) hostname = hostname.slice(1, -1);
+  if (!hostname) return null;
+
+  // Address literals never hit DNS, so judge them directly.
+  if (net.isIP(hostname)) return isPrivateAddress(hostname) ? null : parsed;
+
+  let addresses;
+  try {
+    addresses = await dns.lookup(hostname, { all: true });
+  } catch {
+    return null;
+  }
+  if (!addresses.length) return null;
+  if (addresses.some(entry => isPrivateAddress(entry.address))) return null;
+  return parsed;
+}
+
+/**
+ * Sends the single uniform failure response for the link preview endpoint.
+ *
+ * Every failure mode (bad scheme, blocked address, network error, non-ok
+ * status, timeout) shares one status and body so the endpoint cannot be used
+ * to enumerate internal hosts and ports.
+ *
+ * @param {import('express').Request} req - Express request
+ * @param {import('express').Response} res - Express response
+ * @returns {void}
+ */
+function sendOgFailure(req, res) {
+  return res.status(502).json({ error: tr(req, 'api.pageFetchFailed') });
+}
+
 /**
  * GET /api/og
  * Fetches Open Graph metadata from a URL for link previews.
@@ -472,18 +708,37 @@ router.get('/og', async (req, res) => {
     return res.status(400).json({ error: tr(req, 'api.urlRequired') });
   }
 
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
+    let nextUrl = url;
+    let response = null;
 
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; QuiltBot/1.0)' },
-    });
-    clearTimeout(timeout);
+    for (let hop = 0; hop <= OG_MAX_REDIRECTS; hop++) {
+      const target = await validateFetchUrl(nextUrl);
+      if (!target) return sendOgFailure(req, res);
 
-    if (!response.ok) {
-      return res.status(502).json({ error: tr(req, 'api.pageFetchFailed') });
+      response = await fetch(target.href, {
+        signal: controller.signal,
+        redirect: 'manual',
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; QuiltBot/1.0)' },
+      });
+
+      if (response.status < 300 || response.status >= 400) break;
+
+      const location = response.headers.get('location');
+      if (!location) return sendOgFailure(req, res);
+      try {
+        nextUrl = new URL(location, target).href;
+      } catch {
+        return sendOgFailure(req, res);
+      }
+      response = null;
+    }
+
+    if (!response || !response.ok) {
+      return sendOgFailure(req, res);
     }
 
     const html = await response.text();
@@ -513,11 +768,12 @@ router.get('/og', async (req, res) => {
     })();
 
     res.json({ title, description, image, siteName, favicon, url });
-  } catch (err) {
-    if (err.name === 'AbortError') {
-      return res.status(504).json({ error: tr(req, 'errors.timeout') });
-    }
-    res.status(500).json({ error: tr(req, 'errors.network') });
+  } catch {
+    // Timeouts and network errors share the blocked-request response so that
+    // the outcome never reveals anything about the requested destination.
+    sendOgFailure(req, res);
+  } finally {
+    clearTimeout(timeout);
   }
 });
 

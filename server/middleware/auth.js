@@ -11,6 +11,9 @@ const { readNamespace } = require('../lib/db');
  * Allows requests to /auth/* routes without authentication.
  * For all other routes, validates session and extracts user ID.
  *
+ * Accounts flagged with mustChangePassword are blocked with 403 until the
+ * password is actually changed, so non-browser clients cannot skip it.
+ *
  * @param {import('express').Request} req - Express request object
  * @param {import('express').Response} res - Express response object
  * @param {import('express').NextFunction} next - Next middleware function
@@ -32,6 +35,15 @@ function requireAuth(req, res, next) {
   }
 
   req.userId = userId;
+
+  if (users[userId].mustChangePassword) {
+    const t = req.t || ((key) => key);
+    return res.status(403).json({
+      error: t('auth.passwordChangeRequired'),
+      mustChangePassword: true,
+    });
+  }
+
   next();
 }
 

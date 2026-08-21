@@ -12,6 +12,24 @@ const { readNamespace } = require('./db');
 /** Directory containing system prompt templates. */
 const PROMPTS_DIR = path.join(__dirname, '..', 'prompts');
 
+/** Hard timeout applied to a single provider streaming request. */
+const PROVIDER_TIMEOUT_MS = 120000;
+
+/**
+ * Logs verbose AI diagnostics when AI_DEBUG is enabled.
+ *
+ * Tool arguments and tool results contain private note content, so they are
+ * never logged unless the operator explicitly opts in.
+ *
+ * @param {...*} args - Values to log
+ * @return {void}
+ */
+function aiDebug(...args) {
+  if (process.env.AI_DEBUG === '1' || process.env.AI_DEBUG === 'true') {
+    console.log(...args);
+  }
+}
+
 // ── Config ──
 
 /** Reads AI configuration from storage. */
@@ -40,17 +58,73 @@ function getApiKey(provider) {
  */
 function getPrompt(name) {
   const file = path.resolve(PROMPTS_DIR, `${name}.md`);
-  if (!file.startsWith(PROMPTS_DIR)) return '';
+  if (!file.startsWith(PROMPTS_DIR + path.sep)) {
+    console.warn('[AI] Prompt path outside prompts directory rejected:', name);
+    return '';
+  }
   try {
     return fs.readFileSync(file, 'utf-8');
   } catch {
+    console.warn('[AI] Prompt template not found:', name);
     return '';
   }
 }
 
+/**
+ * Allowlist of client supplied prompt types mapped to template names.
+ *
+ * Client input is never used to build a filesystem path directly; only the
+ * values of this map ever reach getPrompt.
+ */
+const PROMPT_ALLOWLIST = {
+  'chat': 'chat',
+  'inline-write': 'inline/write',
+  'inline-continue': 'inline/continue',
+  'inline-summarize': 'inline/summarize',
+  'inline-brainstorm': 'inline/brainstorm',
+  'inline-action-items': 'inline/action-items',
+  'inline-table': 'inline/table',
+  'inline-flowchart': 'inline/flowchart',
+  'toolbar-improve': 'toolbar/improve',
+  'toolbar-fix': 'toolbar/fix',
+  'toolbar-shorter': 'toolbar/shorter',
+  'toolbar-longer': 'toolbar/longer',
+  'toolbar-summarize': 'toolbar/summarize',
+  'toolbar-explain': 'toolbar/explain',
+  'toolbar-custom': 'toolbar/custom',
+  'toolbar-translate': 'toolbar/translate',
+  // The toolbar client turns the first hyphen of an action id into a slash,
+  // so these variants arrive for the translate and action-items actions.
+  'toolbar-translate/en': 'toolbar/translate',
+  'toolbar-translate/ko': 'toolbar/translate',
+  'toolbar-translate/ja': 'toolbar/translate',
+  'toolbar-action/items': 'inline/action-items',
+  'toolbar-action-items': 'inline/action-items',
+};
+
+/**
+ * Resolves a client supplied prompt type to an allowlisted template name.
+ *
+ * @param {string} promptType - Prompt type sent by the client
+ * @return {string|null} Template name, or null when not allowlisted
+ */
+function resolvePromptName(promptType) {
+  if (promptType === undefined || promptType === null || promptType === '') return 'chat';
+  if (typeof promptType !== 'string') return null;
+  return Object.prototype.hasOwnProperty.call(PROMPT_ALLOWLIST, promptType)
+    ? PROMPT_ALLOWLIST[promptType]
+    : null;
+}
+
 // ── Model Registry ──
 
-/** JSON schema for toolbar structured output (Gemini). */
+/**
+ * JSON schema for toolbar structured output.
+ *
+ * Strict compliant: every object declares additionalProperties:false and lists
+ * all of its properties in required. Gemini receives it through toGeminiSchema,
+ * the other providers receive it through buildJsonSchemaInstruction.
+ */
 const TOOLBAR_JSON_SCHEMA = {
   type: 'array',
   items: {
@@ -67,11 +141,49 @@ const TOOLBAR_JSON_SCHEMA = {
           code: { type: 'boolean' },
           underline: { type: 'boolean' },
         },
+        required: ['bold', 'italic', 'strikethrough', 'code', 'underline'],
+        additionalProperties: false,
       },
     },
     required: ['type', 'text', 'styles'],
+    additionalProperties: false,
   },
 };
+
+/**
+ * Strips keywords the Gemini Schema type does not define.
+ *
+ * Gemini rejects unknown schema fields, so additionalProperties has to be
+ * removed before the schema is used as a responseSchema.
+ *
+ * @param {*} schema - JSON schema fragment
+ * @return {*} Gemini compatible schema fragment
+ */
+function toGeminiSchema(schema) {
+  if (Array.isArray(schema)) return schema.map(toGeminiSchema);
+  if (!schema || typeof schema !== 'object') return schema;
+  const result = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === 'additionalProperties') continue;
+    result[key] = toGeminiSchema(value);
+  }
+  return result;
+}
+
+/**
+ * Builds a system prompt suffix that enforces JSON-only output.
+ *
+ * Used for providers where a schema cannot be attached to the request.
+ *
+ * @param {Object} schema - JSON schema the answer must satisfy
+ * @return {string} Prompt suffix
+ */
+function buildJsonSchemaInstruction(schema) {
+  return '\n\n## 출력 형식 (필수)\n'
+    + '아래 JSON 스키마를 만족하는 JSON 값 하나만 출력하세요.\n'
+    + '설명, 인사말, 코드 블록 표시(```) 없이 JSON만 응답합니다.\n'
+    + `${JSON.stringify(schema)}\n`;
+}
 
 /** Available AI models by provider. */
 const MODEL_REGISTRY = {
@@ -152,13 +264,21 @@ function getProviderForModel(modelId) {
  * @param {Array} tools - Tool definitions
  * @param {boolean} thinking - Enable extended thinking
  * @param {Object} jsonSchema - Optional JSON schema for structured output
+ * @param {AbortSignal} signal - Abort signal for the request
  * @return {Object} Stream result with provider info
  */
-async function streamAnthropic(apiKey, model, messages, systemPrompt, tools, thinking = false, jsonSchema = null) {
+async function streamAnthropic(apiKey, model, messages, systemPrompt, tools, thinking = false, jsonSchema = null, signal = undefined) {
+  // The Messages API on anthropic-version 2023-06-01 rejects unknown top level
+  // fields, so the schema is enforced through the system prompt instead of a
+  // structured output field.
+  const system = jsonSchema
+    ? `${systemPrompt}${buildJsonSchemaInstruction(jsonSchema)}`
+    : systemPrompt;
+
   const body = {
     model,
     max_tokens: thinking ? 16000 : 4096,
-    system: systemPrompt,
+    system,
     messages,
     stream: true,
   };
@@ -169,14 +289,6 @@ async function streamAnthropic(apiKey, model, messages, systemPrompt, tools, thi
     };
   }
   if (tools && tools.length > 0) body.tools = tools;
-  if (jsonSchema) {
-    body.output_config = {
-      format: {
-        type: 'json_schema',
-        schema: jsonSchema,
-      },
-    };
-  }
 
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
@@ -186,11 +298,13 @@ async function streamAnthropic(apiKey, model, messages, systemPrompt, tools, thi
       'anthropic-version': '2023-06-01',
     },
     body: JSON.stringify(body),
+    signal,
   });
 
   if (!res.ok) {
     const err = await res.text();
-    throw new Error(`Anthropic API error ${res.status}: ${err}`);
+    console.error(`[AI] Anthropic API error ${res.status}:`, err);
+    throw new Error(`Anthropic API error ${res.status}`);
   }
   return { stream: res.body, provider: 'anthropic' };
 }
@@ -205,12 +319,24 @@ async function streamAnthropic(apiKey, model, messages, systemPrompt, tools, thi
  * @param {Array} tools - Tool definitions
  * @param {string} baseUrl - API base URL
  * @param {Object} jsonSchema - Optional JSON schema for structured output
+ * @param {AbortSignal} signal - Abort signal for the request
  * @return {Object} Stream result with provider info
  */
-async function streamOpenAI(apiKey, model, messages, systemPrompt, tools, baseUrl = 'https://api.openai.com/v1', jsonSchema = null) {
-  const oaiMessages = [{ role: 'system', content: systemPrompt }];
+async function streamOpenAI(apiKey, model, messages, systemPrompt, tools, baseUrl = 'https://api.openai.com/v1', jsonSchema = null, signal = undefined) {
+  // Strict structured output requires an object at the schema root, but the
+  // editor expects a bare JSON array, so the schema goes into the prompt.
+  const system = jsonSchema
+    ? `${systemPrompt}${buildJsonSchemaInstruction(jsonSchema)}`
+    : systemPrompt;
+
+  const oaiMessages = [{ role: 'system', content: system }];
   for (const m of messages) {
-    if (typeof m.content === 'string') {
+    if (m.role === 'tool') {
+      oaiMessages.push({ role: 'tool', tool_call_id: m.tool_call_id, content: m.content });
+    } else if (Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+      // Assistant turn that requested tools: every tool message needs it
+      oaiMessages.push({ role: 'assistant', content: m.content ?? null, tool_calls: m.tool_calls });
+    } else if (typeof m.content === 'string') {
       oaiMessages.push({ role: m.role, content: m.content });
     } else if (Array.isArray(m.content)) {
       // Handle tool results for OpenAI
@@ -228,16 +354,6 @@ async function streamOpenAI(apiKey, model, messages, systemPrompt, tools, baseUr
     stream: true,
   };
   if (tools && tools.length > 0) body.tools = tools;
-  if (jsonSchema) {
-    body.response_format = {
-      type: 'json_schema',
-      json_schema: {
-        name: 'toolbar_response',
-        strict: true,
-        schema: jsonSchema,
-      },
-    };
-  }
 
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
@@ -246,11 +362,13 @@ async function streamOpenAI(apiKey, model, messages, systemPrompt, tools, baseUr
       'Authorization': `Bearer ${apiKey}`,
     },
     body: JSON.stringify(body),
+    signal,
   });
 
   if (!res.ok) {
     const err = await res.text();
-    throw new Error(`OpenAI API error ${res.status}: ${err}`);
+    console.error(`[AI] OpenAI API error ${res.status}:`, err);
+    throw new Error(`OpenAI API error ${res.status}`);
   }
   return { stream: res.body, provider: 'openai' };
 }
@@ -265,9 +383,10 @@ async function streamOpenAI(apiKey, model, messages, systemPrompt, tools, baseUr
  * @param {Array} tools - Tool definitions
  * @param {boolean} thinking - Enable thinking mode
  * @param {Object} jsonSchema - Optional JSON schema for structured output
+ * @param {AbortSignal} signal - Abort signal for the request
  * @return {AsyncGenerator} Yields parsed events
  */
-async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, thinking = false, jsonSchema = null) {
+async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, thinking = false, jsonSchema = null, signal = undefined) {
   const ai = new GoogleGenAI({ apiKey });
 
   const contents = [];
@@ -311,6 +430,7 @@ async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, th
   const config = {
     systemInstruction: systemPrompt,
   };
+  if (signal) config.abortSignal = signal;
   if (thinking) {
     config.thinkingConfig = {
       includeThoughts: true,
@@ -321,7 +441,7 @@ async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, th
   }
   if (jsonSchema) {
     config.responseMimeType = 'application/json';
-    config.responseSchema = jsonSchema;
+    config.responseSchema = toGeminiSchema(jsonSchema);
   }
 
   const response = await ai.models.generateContentStream({
@@ -331,6 +451,7 @@ async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, th
   });
 
   for await (const chunk of response) {
+    if (signal?.aborted) return;
     for (const candidate of chunk.candidates || []) {
       for (const part of candidate.content?.parts || []) {
         if (part.thought) {
@@ -353,6 +474,8 @@ async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, th
 async function* parseSSE(stream, provider) {
   const decoder = new TextDecoder();
   let buffer = '';
+  // OpenAI streams parallel tool calls interleaved, keyed by tc.index.
+  const openaiToolCalls = new Map();
 
   for await (const chunk of stream) {
     buffer += decoder.decode(chunk, { stream: true });
@@ -371,10 +494,16 @@ async function* parseSSE(stream, provider) {
           if (json.type === 'content_block_start') {
             if (json.content_block?.type === 'tool_use') {
               yield { type: 'tool_start', id: json.content_block.id, name: json.content_block.name };
+            } else if (json.content_block?.type === 'thinking') {
+              yield { type: 'thinking_start' };
+            } else if (json.content_block?.type === 'redacted_thinking') {
+              yield { type: 'redacted_thinking', data: json.content_block.data };
             }
           } else if (json.type === 'content_block_delta') {
             if (json.delta?.type === 'thinking_delta') {
               yield { type: 'thinking', text: json.delta.thinking };
+            } else if (json.delta?.type === 'signature_delta') {
+              yield { type: 'thinking_signature', signature: json.delta.signature };
             } else if (json.delta?.type === 'text_delta') {
               yield { type: 'token', text: json.delta.text };
             } else if (json.delta?.type === 'input_json_delta') {
@@ -394,16 +523,28 @@ async function* parseSSE(stream, provider) {
             yield { type: 'token', text: choice.delta.content };
           }
           if (choice.delta?.tool_calls) {
+            // Accumulate per index: parallel calls interleave in one stream.
             for (const tc of choice.delta.tool_calls) {
-              if (tc.function?.name) {
-                yield { type: 'tool_start', id: tc.id, name: tc.function.name };
+              const index = typeof tc.index === 'number' ? tc.index : 0;
+              let pending = openaiToolCalls.get(index);
+              if (!pending) {
+                pending = { id: '', name: '', args: '' };
+                openaiToolCalls.set(index, pending);
               }
-              if (tc.function?.arguments) {
-                yield { type: 'tool_delta', json: tc.function.arguments };
-              }
+              if (tc.id) pending.id = tc.id;
+              if (tc.function?.name) pending.name += tc.function.name;
+              if (tc.function?.arguments) pending.args += tc.function.arguments;
             }
           }
-          if (choice.finish_reason === 'tool_calls') {
+          if (choice.finish_reason && openaiToolCalls.size > 0) {
+            // Emit each accumulated call as its own delimited block.
+            for (const [index, pending] of openaiToolCalls) {
+              if (!pending.name) continue;
+              yield { type: 'tool_start', id: pending.id || `call_${index}`, name: pending.name };
+              if (pending.args) yield { type: 'tool_delta', json: pending.args };
+              yield { type: 'block_stop' };
+            }
+            openaiToolCalls.clear();
             yield { type: 'tool_use_stop' };
           }
         } else if (provider === 'gemini') {
@@ -445,38 +586,44 @@ async function* parseSSE(stream, provider) {
  * @param {Function} options.executeTool - Tool execution function
  * @param {string} options.userId - User ID for tool execution
  * @param {boolean} options.thinking - Enable extended thinking
- * @param {Object} options.jsonSchema - JSON schema for structured output (Gemini only)
+ * @param {Object} options.jsonSchema - JSON schema for structured output
+ * @param {AbortSignal} options.signal - Cancels the run when the client leaves
  */
-async function streamChat({ provider, model, messages, systemPrompt, tools, onEvent, executeTool, userId, thinking = false, jsonSchema = null }) {
+async function streamChat({ provider, model, messages, systemPrompt, tools, onEvent, executeTool, userId, thinking = false, jsonSchema = null, signal = null }) {
   const apiKey = getApiKey(provider);
   if (!apiKey) throw new Error(`${provider} API 키가 설정되지 않았습니다.`);
+
+  // A hung provider must not hold the request open forever.
+  const timeoutSignal = AbortSignal.timeout(PROVIDER_TIMEOUT_MS);
+  const runSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 
   let currentMessages = [...messages];
   let iterations = 0;
   const maxIterations = 5;
 
   while (iterations < maxIterations) {
+    if (runSignal.aborted) break;
     iterations++;
 
     let eventSource;
     switch (provider) {
       case 'anthropic': {
-        const streamResult = await streamAnthropic(apiKey, model, currentMessages, systemPrompt, tools?.anthropic, thinking, jsonSchema);
+        const streamResult = await streamAnthropic(apiKey, model, currentMessages, systemPrompt, tools?.anthropic, thinking, jsonSchema, runSignal);
         eventSource = parseSSE(streamResult.stream, streamResult.provider);
         break;
       }
       case 'openai': {
-        const streamResult = await streamOpenAI(apiKey, model, currentMessages, systemPrompt, tools?.openai, 'https://api.openai.com/v1', jsonSchema);
+        const streamResult = await streamOpenAI(apiKey, model, currentMessages, systemPrompt, tools?.openai, 'https://api.openai.com/v1', jsonSchema, runSignal);
         eventSource = parseSSE(streamResult.stream, streamResult.provider);
         break;
       }
       case 'xai': {
-        const streamResult = await streamOpenAI(apiKey, model, currentMessages, systemPrompt, tools?.openai, 'https://api.x.ai/v1', jsonSchema);
+        const streamResult = await streamOpenAI(apiKey, model, currentMessages, systemPrompt, tools?.openai, 'https://api.x.ai/v1', jsonSchema, runSignal);
         eventSource = parseSSE(streamResult.stream, streamResult.provider);
         break;
       }
       case 'gemini':
-        eventSource = streamGeminiSDK(apiKey, model, currentMessages, systemPrompt, tools?.gemini, thinking, jsonSchema);
+        eventSource = streamGeminiSDK(apiKey, model, currentMessages, systemPrompt, tools?.gemini, thinking, jsonSchema, runSignal);
         break;
       default:
         throw new Error(`지원하지 않는 프로바이더: ${provider}`);
@@ -487,6 +634,8 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
     let currentToolName = null;
     let currentToolRaw = null;
     let toolArgJson = '';
+    let currentThinking = null;
+    const thinkingBlocks = [];
     const toolCalls = [];
     let hasToolUse = false;
 
@@ -497,8 +646,21 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
           onEvent({ type: 'token', text: event.text });
           break;
 
+        case 'thinking_start':
+          currentThinking = { type: 'thinking', thinking: '', signature: '' };
+          break;
+
         case 'thinking':
+          if (currentThinking) currentThinking.thinking += event.text;
           onEvent({ type: 'thinking', text: event.text });
+          break;
+
+        case 'thinking_signature':
+          if (currentThinking) currentThinking.signature = event.signature;
+          break;
+
+        case 'redacted_thinking':
+          thinkingBlocks.push({ type: 'redacted_thinking', data: event.data });
           break;
 
         case 'tool_start':
@@ -514,6 +676,11 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
           break;
 
         case 'block_stop':
+          if (currentThinking) {
+            // Only signed blocks can be replayed to the Messages API.
+            if (currentThinking.signature) thinkingBlocks.push(currentThinking);
+            currentThinking = null;
+          }
           if (currentToolId && currentToolName) {
             let args = {};
             try { args = JSON.parse(toolArgJson); } catch {}
@@ -541,15 +708,17 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
       }
     }
 
+    if (runSignal.aborted) break;
+
     // If there were tool calls, execute them and continue the loop
-    console.log('[Tool Check]', { hasToolUse, toolCallsCount: toolCalls.length, hasExecuteTool: !!executeTool });
+    aiDebug('[Tool Check]', { hasToolUse, toolCallsCount: toolCalls.length, hasExecuteTool: !!executeTool });
     if (hasToolUse && toolCalls.length > 0 && executeTool) {
       const toolResults = [];
       for (const tc of toolCalls) {
-        console.log('[Executing Tool]', tc.name, tc.args);
+        // Tool arguments and results contain private note content: never log them.
+        aiDebug('[Executing Tool]', tc.name);
         onEvent({ type: 'tool_exec', name: tc.name, args: tc.args });
         const result = executeTool(tc.name, tc.args, userId);
-        console.log('[Tool Result]', tc.name, result);
         toolResults.push({ id: tc.id, name: tc.name, result });
         onEvent({ type: 'tool_result', name: tc.name, result });
       }
@@ -557,6 +726,8 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
       // Append assistant message + tool results based on provider
       if (provider === 'anthropic') {
         const assistantContent = [];
+        // Thinking blocks must precede tool_use when thinking is enabled.
+        if (thinking) assistantContent.push(...thinkingBlocks);
         if (fullText) assistantContent.push({ type: 'text', text: fullText });
         for (const tc of toolCalls) {
           assistantContent.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.args });
@@ -614,16 +785,18 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
     break;
   }
 
-  onEvent({ type: 'done' });
+  if (!runSignal.aborted) onEvent({ type: 'done' });
 }
 
 module.exports = {
   readConfig,
   getApiKey,
   getPrompt,
+  resolvePromptName,
   getAvailableModels,
   getProviderForModel,
   streamChat,
   MODEL_REGISTRY,
+  PROMPT_ALLOWLIST,
   TOOLBAR_JSON_SCHEMA,
 };

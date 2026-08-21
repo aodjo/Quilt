@@ -7,17 +7,30 @@ const { customAlphabet } = require('nanoid');
 const {
   readNamespace,
   writeNamespace,
+  runInTransaction,
+  isMigrationApplied,
+  markMigrationApplied,
   getPageContent: getStoredPageContent,
   setPageContent: setStoredPageContent,
   removePageContent: removeStoredPageContent,
   getTrashContent: getStoredTrashContent,
   setTrashContent: setStoredTrashContent,
   removeTrashContent: removeStoredTrashContent,
+  capturePageRelations,
+  restorePageRelations,
   addHistoryVersion,
   listHistoryVersions,
   getHistoryVersion: getStoredHistoryVersion,
   pruneHistoryVersions,
 } = require('./db');
+
+/**
+ * One-shot ledger marker for the pre-scope orphan page import.
+ *
+ * Claiming ownerless pages was only ever correct for the long-past filesystem
+ * import, so it is allowed to happen at most once per database.
+ */
+const ORPHAN_CLAIM_MIGRATION_NAME = 'orphan_personal_pages_claimed_v1';
 
 /**
  * Generates page and comment IDs.
@@ -26,7 +39,15 @@ const {
  */
 const nanoid = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 22);
 
-const DATA_DIR = path.join(__dirname, '..', 'data');
+/**
+ * Root directory holding the legacy filesystem import folders.
+ *
+ * Mirrors the QUILT_DATA_DIR override in lib/db.js so both halves of the
+ * storage layer always agree on where the data lives.
+ */
+const DATA_DIR = process.env.QUILT_DATA_DIR
+  ? path.resolve(process.env.QUILT_DATA_DIR)
+  : path.join(__dirname, '..', 'data');
 const DOCS_DIR = path.join(DATA_DIR, 'docs');
 
 /**
@@ -140,19 +161,21 @@ function buildInitialContent(page) {
 /**
  * Returns true when user can access a page.
  *
+ * Denies by default: a page with a missing or unknown scope belongs to nobody,
+ * so nobody may read or write it.
+ *
  * @param {string} userId
  * @param {Object} page
  * @return {boolean}
  */
 function canAccessPage(userId, page) {
-  if (!page) return false;
-  if (page.scope === 'personal') return page.ownerId === userId;
+  if (!page || !userId) return false;
+  if (page.scope === 'personal') return !!page.ownerId && page.ownerId === userId;
   if (page.scope === 'team') {
     const teams = readTeamsFile();
     const team = teams[page.teamId];
-    return !!team && team.members.includes(userId);
+    return !!team && Array.isArray(team.members) && team.members.includes(userId);
   }
-  if (!page.scope) return true;
   return false;
 }
 
@@ -315,28 +338,34 @@ function updatePage(id, fields) {
 }
 
 /**
- * Moves a page to trash.
+ * Moves one page and its descendants to trash.
+ *
+ * Must run inside a transaction. Removing the pages_meta row cascades into
+ * comments, reactions, favorites and history, so those records are snapshotted
+ * into the trash entry first and restored by restoreFromTrash.
  *
  * @param {string} id
  * @return {{ trashId: string }|null}
  */
-function deletePage(id) {
+function trashPageTree(id) {
   const pages = readPages();
   const page = pages[id];
   if (!page) return null;
 
+  const now = Date.now();
   const trashId = nanoid();
   const trashMeta = readTrashMeta();
   trashMeta[trashId] = {
     pageId: id,
     pageMeta: { ...page },
-    deletedAt: Date.now(),
+    relations: capturePageRelations(id),
+    deletedAt: now,
   };
   writeTrashMeta(trashMeta);
 
   const content = getStoredPageContent(id);
   if (content) {
-    setStoredTrashContent(trashId, content.type, content.content, Date.now());
+    setStoredTrashContent(trashId, content.type, content.content, now);
     removeStoredPageContent(id);
   }
 
@@ -345,10 +374,20 @@ function deletePage(id) {
   writePages(pages);
 
   for (const childId of childIds) {
-    deletePage(childId);
+    trashPageTree(childId);
   }
 
   return { trashId };
+}
+
+/**
+ * Moves a page to trash atomically.
+ *
+ * @param {string} id
+ * @return {{ trashId: string }|null}
+ */
+function deletePage(id) {
+  return runInTransaction(() => trashPageTree(id));
 }
 
 /**
@@ -495,6 +534,49 @@ function getHistoryVersion(pageId, filename) {
 }
 
 /**
+ * Returns true when a user may see and act on one trashed page.
+ *
+ * Single source of truth for listing, restoring, permanent deletion and
+ * emptying, so those four paths can never disagree.
+ *
+ * @param {string} userId
+ * @param {string[]} teamIds
+ * @param {Object} pageMeta
+ * @return {boolean}
+ */
+function canAccessTrashMeta(userId, teamIds, pageMeta) {
+  const pm = pageMeta && typeof pageMeta === 'object' ? pageMeta : {};
+  if (!userId) return false;
+  if (pm.scope === 'personal') return pm.ownerId === userId;
+  if (pm.scope === 'team') {
+    if (Array.isArray(teamIds) && teamIds.includes(pm.teamId)) return true;
+    // Deleting a team trashes its pages, which drops the team from every
+    // member's teamIds. Without this fallback those pages would stay in the
+    // trash table but be invisible and unrestorable forever, which is the
+    // same data loss the soft delete was meant to prevent.
+    const teams = readTeamsFile();
+    if (!teams[pm.teamId]) return pm.ownerId === userId;
+    return false;
+  }
+  return pm.ownerId === userId;
+}
+
+/**
+ * Returns true when a user may restore or permanently delete one trash item.
+ *
+ * @param {string} userId
+ * @param {string[]} teamIds
+ * @param {string} trashId
+ * @return {boolean}
+ */
+function canAccessTrashItem(userId, teamIds, trashId) {
+  const meta = readTrashMeta();
+  const item = meta[trashId];
+  if (!item) return false;
+  return canAccessTrashMeta(userId, teamIds, item.pageMeta);
+}
+
+/**
  * Gets trash items visible to a user.
  *
  * @param {string} userId
@@ -505,12 +587,7 @@ function getTrashList(userId, teamIds) {
   const meta = readTrashMeta();
 
   return Object.entries(meta)
-    .filter(([, info]) => {
-      const pm = info.pageMeta;
-      if (pm.scope === 'personal') return pm.ownerId === userId;
-      if (pm.scope === 'team') return teamIds.includes(pm.teamId);
-      return pm.ownerId === userId || !pm.ownerId;
-    })
+    .filter(([, info]) => canAccessTrashMeta(userId, teamIds, info.pageMeta))
     .map(([trashId, info]) => ({
       trashId,
       title: info.pageMeta.title,
@@ -521,37 +598,57 @@ function getTrashList(userId, teamIds) {
 }
 
 /**
- * Restores one trash item.
+ * Restores one trash item atomically.
+ *
+ * Restores the page metadata, its content, and the comments, reactions,
+ * favorites and history that were snapshotted when it was trashed.
  *
  * @param {string} trashId
  * @return {Object|null}
  */
 function restoreFromTrash(trashId) {
-  const meta = readTrashMeta();
-  const item = meta[trashId];
-  if (!item) return null;
+  return runInTransaction(() => {
+    const meta = readTrashMeta();
+    const item = meta[trashId];
+    if (!item) return null;
 
-  const pageId = item.pageId;
-  const pageMeta = item.pageMeta;
+    const pageId = item.pageId;
+    const pageMeta = item.pageMeta;
 
-  const pages = readPages();
-  const parentExists = pageMeta.parentId && pages[pageMeta.parentId];
-  pages[pageId] = {
-    ...pageMeta,
-    parentId: parentExists ? pageMeta.parentId : null,
-    updatedAt: Date.now(),
-  };
-  writePages(pages);
+    const pages = readPages();
+    const parentExists = pageMeta.parentId && pages[pageMeta.parentId];
+    const restored = {
+      ...pageMeta,
+      parentId: parentExists ? pageMeta.parentId : null,
+      updatedAt: Date.now(),
+    };
 
-  const trashContent = getStoredTrashContent(trashId);
-  if (trashContent) {
-    setStoredPageContent(pageId, trashContent.type, trashContent.content);
-    removeStoredTrashContent(trashId);
-  }
+    // A team page outlives its team (deleteTeam trashes its pages). Restoring
+    // it as-is would leave it scoped to a team that no longer exists, so it
+    // would render in nobody's sidebar. Hand it back to its owner instead.
+    if (restored.scope === 'team' && !readTeamsFile()[restored.teamId]) {
+      if (restored.ownerId) {
+        restored.scope = 'personal';
+        restored.teamId = null;
+        restored.parentId = null;
+      }
+    }
 
-  delete meta[trashId];
-  writeTrashMeta(meta);
-  return pages[pageId];
+    pages[pageId] = restored;
+    writePages(pages);
+
+    const trashContent = getStoredTrashContent(trashId);
+    if (trashContent) {
+      setStoredPageContent(pageId, trashContent.type, trashContent.content);
+      removeStoredTrashContent(trashId);
+    }
+
+    restorePageRelations(pageId, item.relations);
+
+    delete meta[trashId];
+    writeTrashMeta(meta);
+    return pages[pageId];
+  });
 }
 
 /**
@@ -561,14 +658,16 @@ function restoreFromTrash(trashId) {
  * @return {boolean}
  */
 function permanentDelete(trashId) {
-  const meta = readTrashMeta();
-  const item = meta[trashId];
-  if (!item) return false;
+  return runInTransaction(() => {
+    const meta = readTrashMeta();
+    const item = meta[trashId];
+    if (!item) return false;
 
-  removeStoredTrashContent(trashId);
-  delete meta[trashId];
-  writeTrashMeta(meta);
-  return true;
+    removeStoredTrashContent(trashId);
+    delete meta[trashId];
+    writeTrashMeta(meta);
+    return true;
+  });
 }
 
 /**
@@ -579,20 +678,15 @@ function permanentDelete(trashId) {
  * @return {void}
  */
 function emptyTrash(userId, teamIds) {
-  const meta = readTrashMeta();
-  for (const [trashId, item] of Object.entries(meta)) {
-    const pm = item.pageMeta;
-    const canDelete =
-      (pm.scope === 'personal' && pm.ownerId === userId) ||
-      (pm.scope === 'team' && teamIds.includes(pm.teamId)) ||
-      (!pm.scope && (pm.ownerId === userId || !pm.ownerId));
-
-    if (canDelete) {
+  runInTransaction(() => {
+    const meta = readTrashMeta();
+    for (const [trashId, item] of Object.entries(meta)) {
+      if (!canAccessTrashMeta(userId, teamIds, item.pageMeta)) continue;
       removeStoredTrashContent(trashId);
       delete meta[trashId];
     }
-  }
-  writeTrashMeta(meta);
+    writeTrashMeta(meta);
+  });
 }
 
 /**
@@ -833,21 +927,39 @@ function writeDatabase(pageId, data) {
 }
 
 /**
- * Migrates legacy page metadata fields.
+ * Backfills legacy page metadata fields.
+ *
+ * Scope-less rows that still have an owner become personal pages and scope-less
+ * rows that still have a team become team pages, so canAccessPage keeps letting
+ * their real owners in. Rows with neither an owner nor a team belong to nobody
+ * and are deliberately left unreachable - the count is logged so an operator
+ * can decide what to do with them.
+ *
+ * Idempotent: only rows that still need a field are touched.
  *
  * @return {void}
  */
 function migratePageScopes() {
   const pages = readPages();
+  const pageList = Object.values(pages);
   let changed = false;
+  let unownedCount = 0;
+  let orphanPersonalCount = 0;
 
-  for (const page of Object.values(pages)) {
+  for (const page of pageList) {
     if (!page.scope) {
-      page.scope = 'personal';
-      page.ownerId = null;
-      page.teamId = null;
-      changed = true;
+      if (page.ownerId) {
+        page.scope = 'personal';
+        changed = true;
+      } else if (page.teamId) {
+        page.scope = 'team';
+        changed = true;
+      } else {
+        unownedCount++;
+      }
     }
+
+    if (page.scope === 'personal' && !page.ownerId) orphanPersonalCount++;
 
     if ('favorite' in page) {
       delete page.favorite;
@@ -861,29 +973,52 @@ function migratePageScopes() {
   }
 
   if (changed) writePages(pages);
+
+  if (unownedCount > 0) {
+    console.log(`[pages] ${unownedCount} legacy page(s) have no scope, owner or team and stay hidden from every user.`);
+  }
+
+  // Nothing for the pre-scope orphan import to claim, so retire it permanently
+  // instead of leaving the one shot armed for whoever loads the sidebar next.
+  if (pageList.length > 0 && orphanPersonalCount === 0) {
+    markMigrationApplied(ORPHAN_CLAIM_MIGRATION_NAME);
+  }
 }
 
 /**
- * Claims orphan personal pages for first active user.
+ * Claims orphan personal pages for the first active user, at most once ever.
+ *
+ * This only ever made sense for the pre-scope filesystem import. Without the
+ * one-shot ledger marker it would hand every ownerless personal page - including
+ * pages orphaned by a deleted user - to whoever next loads the page tree.
  *
  * @param {string} userId
  * @return {void}
  */
 function claimOrphanPages(userId) {
+  if (isMigrationApplied(ORPHAN_CLAIM_MIGRATION_NAME)) return;
+
   const users = readNamespace('users', {});
   if (!users[userId]) return;
 
-  const pages = readPages();
-  let changed = false;
+  runInTransaction(() => {
+    const pages = readPages();
+    let claimed = 0;
 
-  for (const page of Object.values(pages)) {
-    if (page.scope === 'personal' && !page.ownerId) {
-      page.ownerId = userId;
-      changed = true;
+    for (const page of Object.values(pages)) {
+      if (page.scope === 'personal' && !page.ownerId) {
+        page.ownerId = userId;
+        claimed++;
+      }
     }
-  }
 
-  if (changed) writePages(pages);
+    if (claimed > 0) {
+      writePages(pages);
+      console.log(`[pages] Claimed ${claimed} ownerless legacy page(s) for user ${userId} (one-time import).`);
+    }
+
+    markMigrationApplied(ORPHAN_CLAIM_MIGRATION_NAME);
+  });
 }
 
 /**
@@ -1034,6 +1169,7 @@ module.exports = {
   deletePage,
   reorderPage,
   canAccessPage,
+  canAccessTrashItem,
   getPageTree,
   buildTree,
   getPageContent,

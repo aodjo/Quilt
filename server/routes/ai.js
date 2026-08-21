@@ -15,6 +15,54 @@ function tr(req, key, params) {
   return t(key, params);
 }
 
+/** Maximum characters of page body injected per page. */
+const MAX_INJECTED_CHARS = 20000;
+
+/** Note appended when an injected page body is cut short. */
+const TRUNCATION_NOTICE = '\n... (truncated)\n';
+
+/** Context boundary markers that injected content must not be able to forge. */
+const CONTEXT_MARKERS = [
+  '[시스템 컨텍스트]',
+  '[컨텍스트 끝]',
+  '[SYSTEM CONTEXT]',
+  '[END CONTEXT]',
+];
+
+/**
+ * Escapes a string for literal use inside a regular expression.
+ *
+ * @param {string} value - Raw string
+ * @returns {string} Escaped string
+ */
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Matches any context boundary marker, in any casing. */
+const MARKER_PATTERN = new RegExp(CONTEXT_MARKERS.map(escapeRegExp).join('|'), 'gi');
+
+/**
+ * Neutralizes page content before it is pasted between context markers.
+ *
+ * Page bodies are untrusted: another team member can author text that forges
+ * the boundary markers, so the brackets are defanged and the body is capped.
+ *
+ * @param {*} value - Raw page content
+ * @param {string} fallback - Text used when the content is empty
+ * @returns {string} Safe, length limited text
+ */
+function sanitizeInjected(value, fallback) {
+  const raw = typeof value === 'string' ? value : (value == null ? '' : String(value));
+  if (!raw.trim()) return fallback;
+
+  let text = raw.replace(MARKER_PATTERN, (marker) => `(${marker.slice(1, -1)})`);
+  if (text.length > MAX_INJECTED_CHARS) {
+    text = text.slice(0, MAX_INJECTED_CHARS) + TRUNCATION_NOTICE;
+  }
+  return text;
+}
+
 /**
  * Builds a context message from page context and mentioned pages.
  * Separates page data from system instructions for cleaner prompts.
@@ -33,17 +81,17 @@ function buildContextMessage(req, pageContext, mentionedPages) {
 
   if (pageContext) {
     context += tr(req, 'ai.contextCurrentPageTitle');
-    context += tr(req, 'ai.contextTitleLine', { title: pageContext.title || tr(req, 'ai.untitled') });
-    context += tr(req, 'ai.contextIdLine', { id: pageContext.id || tr(req, 'ai.unknown') });
-    context += tr(req, 'ai.contextContentHeader', { content: pageContext.content || tr(req, 'ai.noContent') });
+    context += tr(req, 'ai.contextTitleLine', { title: sanitizeInjected(pageContext.title, tr(req, 'ai.untitled')) });
+    context += tr(req, 'ai.contextIdLine', { id: sanitizeInjected(pageContext.id, tr(req, 'ai.unknown')) });
+    context += tr(req, 'ai.contextContentHeader', { content: sanitizeInjected(pageContext.content, tr(req, 'ai.noContent')) });
   }
 
   if (mentionedPages && mentionedPages.length > 0) {
     context += tr(req, 'ai.contextMentionHeader');
     for (const p of mentionedPages) {
-      context += tr(req, 'ai.contextMentionTitle', { title: p.title || tr(req, 'ai.untitled') });
-      context += tr(req, 'ai.contextIdLine', { id: p.id || tr(req, 'ai.unknown') });
-      context += `${p.content || tr(req, 'ai.noContent')}\n`;
+      context += tr(req, 'ai.contextMentionTitle', { title: sanitizeInjected(p.title, tr(req, 'ai.untitled')) });
+      context += tr(req, 'ai.contextIdLine', { id: sanitizeInjected(p.id, tr(req, 'ai.unknown')) });
+      context += `${sanitizeInjected(p.content, tr(req, 'ai.noContent'))}\n`;
     }
   }
 
@@ -91,18 +139,17 @@ router.post('/chat', async (req, res) => {
     return res.status(400).json({ error: tr(req, 'ai.apiKeyMissing', { provider }) });
   }
 
-  // Load appropriate prompt based on prompt type
-  let basePrompt;
-  if (promptType === 'chat') {
-    basePrompt = ai.getPrompt('chat');
-  } else if (promptType?.startsWith('inline-')) {
-    basePrompt = ai.getPrompt('inline/' + promptType.slice(7));
-  } else if (promptType?.startsWith('toolbar-')) {
-    basePrompt = ai.getPrompt('toolbar/' + promptType.slice(8));
-  } else {
-    basePrompt = ai.getPrompt('chat');
+  // Only registered models may be billed to the configured API key
+  if (typeof model !== 'string' || ai.getProviderForModel(model) !== provider) {
+    return res.status(400).json({ error: tr(req, 'errors.forbidden') });
   }
-  const systemPrompt = basePrompt;
+
+  // Load appropriate prompt from the server side allowlist
+  const promptName = ai.resolvePromptName(promptType);
+  if (!promptName) {
+    return res.status(400).json({ error: tr(req, 'errors.notFound') });
+  }
+  const systemPrompt = ai.getPrompt(promptName);
 
   // Build context message separately from system prompt
   const contextContent = buildContextMessage(req, pageContext, mentionedPages);
@@ -122,8 +169,22 @@ router.post('/chat', async (req, res) => {
     'X-Accel-Buffering': 'no',
   });
 
+  // Stop the agent loop as soon as the client goes away.
+  // req 'close' fires as soon as the parsed body is consumed, so the response
+  // side is what actually distinguishes a disconnect from normal completion.
+  const controller = new AbortController();
+  let clientGone = false;
+  const handleDisconnect = () => {
+    if (res.writableEnded) return;
+    clientGone = true;
+    controller.abort();
+  };
+  res.on('close', handleDisconnect);
+  req.on('aborted', handleDisconnect);
+
   /** Sends an SSE event to the client. */
   const sendSSE = (data) => {
+    if (clientGone || res.writableEnded) return;
     res.write(`data: ${JSON.stringify(data)}\n\n`);
   };
 
@@ -137,7 +198,8 @@ router.post('/chat', async (req, res) => {
     : baseMessages;
 
   // Use structured output for toolbar requests (all providers)
-  const isToolbar = promptType?.startsWith('toolbar');
+  const isToolbar = promptName.startsWith('toolbar/');
+  const isInline = promptName.startsWith('inline/');
   const jsonSchema = isToolbar ? ai.TOOLBAR_JSON_SCHEMA : null;
 
   try {
@@ -146,11 +208,12 @@ router.post('/chat', async (req, res) => {
       model,
       messages: chatMessages,
       systemPrompt,
-      tools: (promptType?.startsWith('inline') || isToolbar) ? null : tools,
+      tools: (isInline || isToolbar) ? null : tools,
       userId: req.userId,
       executeTool: aiTools.executeTool,
       thinking: !!thinking,
       jsonSchema,
+      signal: controller.signal,
       onEvent: (event) => {
         switch (event.type) {
           case 'token':
@@ -175,10 +238,14 @@ router.post('/chat', async (req, res) => {
       },
     });
   } catch (err) {
-    sendSSE({ type: 'error', message: err.message });
+    // Provider error bodies stay server side; the client gets a generic message.
+    if (!clientGone) {
+      console.error('[AI] Chat stream failed:', err);
+      sendSSE({ type: 'error', message: tr(req, 'errors.internal') });
+    }
   }
 
-  res.end();
+  if (!res.writableEnded) res.end();
 });
 
 module.exports = router;

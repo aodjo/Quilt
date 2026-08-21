@@ -9,9 +9,17 @@
  *
  * Can be run standalone or imported for interactive server CLI.
  */
+require('./lib/env').loadEnv();
+
 const bcrypt = require('bcryptjs');
 const { nanoid } = require('nanoid');
 const { readNamespace, writeNamespace } = require('./lib/db');
+
+/** Minimum password length. Must match MIN_PASSWORD_LENGTH in routes/auth.js. */
+const MIN_PASSWORD_LENGTH = 8;
+
+/** Username reserved for the single default admin account. */
+const RESERVED_ADMIN_USERNAME = 'admin';
 
 /**
  * Reads data from a DB namespace.
@@ -54,21 +62,26 @@ function findUserByUsername(users, username) {
  * Auto-accepts any pending team invitations for this username.
  *
  * @param {string} username - Username (will be lowercased)
- * @param {string} password - Password (min 4 characters)
+ * @param {string} password - Password (min MIN_PASSWORD_LENGTH characters)
  */
 async function createUser(username, password) {
   if (!username || !password) {
     console.error('사용법: create-user <아이디> <비밀번호>');
     return;
   }
-  if (password.length < 4) {
-    console.error('오류: 비밀번호는 4자 이상이어야 합니다.');
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    console.error(`오류: 비밀번호는 ${MIN_PASSWORD_LENGTH}자 이상이어야 합니다.`);
     return;
   }
 
   const users = readStore('users');
   if (findUserByUsername(users, username)) {
     console.error(`오류: 이미 존재하는 아이디입니다 (${username})`);
+    return;
+  }
+  // 'admin' 은 관리자 판정에 쓰이는 이름이므로 CLI 로도 새로 만들 수 없다.
+  if (String(username).toLowerCase() === RESERVED_ADMIN_USERNAME) {
+    console.error(`오류: '${RESERVED_ADMIN_USERNAME}' 은 예약된 아이디입니다.`);
     return;
   }
 
@@ -141,8 +154,8 @@ async function resetPassword(username, password) {
     console.error('사용법: reset-password <아이디> <새비밀번호>');
     return;
   }
-  if (password.length < 4) {
-    console.error('오류: 비밀번호는 4자 이상이어야 합니다.');
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    console.error(`오류: 비밀번호는 ${MIN_PASSWORD_LENGTH}자 이상이어야 합니다.`);
     return;
   }
 

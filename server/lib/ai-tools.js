@@ -90,6 +90,30 @@ function toGeminiTools() {
 }
 
 /**
+ * Validates AI supplied page content as a block array.
+ *
+ * @param {*} content - Raw content from the tool call
+ * @returns {string|null} Normalized JSON string, or null when malformed
+ */
+function normalizeBlockContent(content) {
+  let blocks = content;
+  if (typeof blocks === 'string') {
+    try { blocks = JSON.parse(blocks); } catch { return null; }
+  }
+  if (!Array.isArray(blocks) || blocks.length === 0) return null;
+
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object' || Array.isArray(block)) return null;
+    if (typeof block.type !== 'string' || !block.type.trim()) return null;
+    if (block.content !== undefined && !Array.isArray(block.content) && typeof block.content !== 'string') return null;
+    if (block.props !== undefined && (typeof block.props !== 'object' || block.props === null || Array.isArray(block.props))) return null;
+    if (block.children !== undefined && !Array.isArray(block.children)) return null;
+  }
+
+  return JSON.stringify(blocks);
+}
+
+/**
  * Executes a tool call and returns the result.
  *
  * Handles: search_pages, read_page, create_page, update_blocks.
@@ -117,9 +141,18 @@ function executeTool(name, args, userId) {
     }
 
     case 'create_page': {
+      const parentId = typeof args.parentId === 'string' ? args.parentId.trim() : '';
+      if (args.parentId != null && args.parentId !== '' && !parentId) {
+        return JSON.stringify({ error: '페이지를 찾을 수 없습니다.' });
+      }
+      if (parentId) {
+        const parent = pages.getPage(parentId);
+        if (!parent) return JSON.stringify({ error: '페이지를 찾을 수 없습니다.' });
+        if (!pages.canAccessPage(userId, parent)) return JSON.stringify({ error: '접근 권한이 없습니다.' });
+      }
       const page = pages.createPage({
         title: args.title,
-        parentId: args.parentId || null,
+        parentId: parentId || null,
         type: 'doc',
         scope: 'personal',
         ownerId: userId,
@@ -132,7 +165,11 @@ function executeTool(name, args, userId) {
       const page = pages.getPage(args.pageId);
       if (!page) return JSON.stringify({ error: '페이지를 찾을 수 없습니다.' });
       if (!pages.canAccessPage(userId, page)) return JSON.stringify({ error: '접근 권한이 없습니다.' });
-      pages.savePageContent(args.pageId, args.content);
+      const content = normalizeBlockContent(args.content);
+      if (!content) {
+        return JSON.stringify({ error: 'content는 블록 객체로 이루어진 JSON 배열이어야 합니다.' });
+      }
+      pages.savePageContent(args.pageId, content);
       return JSON.stringify({ success: true });
     }
 

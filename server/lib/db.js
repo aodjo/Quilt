@@ -8,7 +8,17 @@ const fs = require('fs');
 const path = require('path');
 const Database = require('better-sqlite3');
 
-const DATA_DIR = path.join(__dirname, '..', 'data');
+/**
+ * Root directory holding quilt.db and the legacy import folders.
+ *
+ * QUILT_DATA_DIR overrides the location so a test run (or a deployment with a
+ * mounted volume) can point the server at a throwaway database. Unset - the
+ * normal case - it resolves to the historical <server>/data path, so existing
+ * installs are unaffected.
+ */
+const DATA_DIR = process.env.QUILT_DATA_DIR
+  ? path.resolve(process.env.QUILT_DATA_DIR)
+  : path.join(__dirname, '..', 'data');
 const DOCS_DIR = path.join(DATA_DIR, 'docs');
 const TRASH_DIR = path.join(DATA_DIR, 'trash');
 const HISTORY_DIR = path.join(DATA_DIR, 'history');
@@ -17,6 +27,15 @@ const DB_FILE = path.join(DATA_DIR, 'quilt.db');
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
+
+/**
+ * True when quilt.db already existed before this process opened it.
+ *
+ * A brand-new file means the canonical schema block below is the only thing
+ * that ever created these tables, which lets the legacy rebuild migrations
+ * short-circuit instead of replacing that schema with an older copy.
+ */
+const DB_EXISTED_BEFORE_OPEN = fs.existsSync(DB_FILE);
 
 const db = new Database(DB_FILE);
 db.pragma('journal_mode = WAL');
@@ -27,6 +46,27 @@ const MIGRATION_NAME = 'json_files_to_sqlite_v1';
 const HISTORY_MIGRATION_NAME = 'history_files_to_sqlite_v1';
 const RELATIONAL_MIGRATION_NAME = 'namespace_tables_to_relational_v1';
 const RELATIONAL_FK_MIGRATION_NAME = 'relational_fk_constraints_v1';
+const USERNAME_UNIQUE_MIGRATION_NAME = 'users_username_unique_index_v1';
+
+/** Trash snapshot columns that hold the records an FK cascade would destroy. */
+const TRASH_SNAPSHOT_COLUMNS = ['comments_json', 'reactions_json', 'favorites_json', 'history_json'];
+
+/** Tables whose foreign keys the relational FK migration is responsible for. */
+const RELATIONAL_FK_TABLES = [
+  'teams',
+  'team_members',
+  'invites',
+  'pages_meta',
+  'favorites',
+  'comments',
+  'comment_reactions',
+  'trash_content',
+  'page_content',
+  'page_history',
+];
+
+/** Maximum number of bound parameters per generated DELETE statement. */
+const DELETE_CHUNK_SIZE = 500;
 
 const LEGACY_NAMESPACE_TABLES = {
   users: { table: 'users_data', keyColumn: 'user_id' },
@@ -169,6 +209,10 @@ CREATE TABLE IF NOT EXISTS trash_meta (
   trash_id TEXT PRIMARY KEY,
   page_id TEXT NOT NULL,
   page_meta_json TEXT NOT NULL,
+  comments_json TEXT NOT NULL DEFAULT '[]',
+  reactions_json TEXT NOT NULL DEFAULT '[]',
+  favorites_json TEXT NOT NULL DEFAULT '[]',
+  history_json TEXT NOT NULL DEFAULT '[]',
   deleted_at INTEGER NOT NULL
 );
 
@@ -204,6 +248,37 @@ CREATE TABLE IF NOT EXISTS migrations (
   applied_at INTEGER NOT NULL
 );
 `);
+
+// ── Eager Schema Upgrades ──
+
+/**
+ * Returns true when a table already has a column.
+ *
+ * @param {string} tableName
+ * @param {string} columnName
+ * @return {boolean}
+ */
+function hasColumn(tableName, columnName) {
+  const rows = db.pragma(`table_info(${tableName})`);
+  return Array.isArray(rows) && rows.some(row => row.name === columnName);
+}
+
+/**
+ * Adds the trash snapshot columns to databases created before they existed.
+ *
+ * The prepared statements below reference these columns, so this cannot live in
+ * the migration ledger at the bottom of the file - it has to run first.
+ *
+ * @return {void}
+ */
+function ensureTrashSnapshotColumns() {
+  for (const column of TRASH_SNAPSHOT_COLUMNS) {
+    if (hasColumn('trash_meta', column)) continue;
+    db.exec(`ALTER TABLE trash_meta ADD COLUMN ${column} TEXT NOT NULL DEFAULT '[]'`);
+  }
+}
+
+ensureTrashSnapshotColumns();
 
 const usersStatements = {
   selectAll: db.prepare(`
@@ -444,18 +519,73 @@ const trashMetaStatements = {
       trash_id AS trashId,
       page_id AS pageId,
       page_meta_json AS pageMetaJson,
+      comments_json AS commentsJson,
+      reactions_json AS reactionsJson,
+      favorites_json AS favoritesJson,
+      history_json AS historyJson,
       deleted_at AS deletedAt
     FROM trash_meta
     ORDER BY deleted_at ASC, trash_id ASC
   `),
   clear: db.prepare('DELETE FROM trash_meta'),
   insert: db.prepare(`
-    INSERT INTO trash_meta(trash_id, page_id, page_meta_json, deleted_at)
-    VALUES (?, ?, ?, ?)
+    INSERT INTO trash_meta(
+      trash_id, page_id, page_meta_json, comments_json, reactions_json, favorites_json, history_json, deleted_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(trash_id) DO UPDATE SET
       page_id = excluded.page_id,
       page_meta_json = excluded.page_meta_json,
+      comments_json = excluded.comments_json,
+      reactions_json = excluded.reactions_json,
+      favorites_json = excluded.favorites_json,
+      history_json = excluded.history_json,
       deleted_at = excluded.deleted_at
+  `),
+};
+
+const pageRelationStatements = {
+  selectComments: db.prepare(`
+    SELECT
+      comment_id AS commentId,
+      text,
+      author_id AS authorId,
+      author_name AS authorName,
+      created_at AS createdAt,
+      parent_id AS parentId,
+      resolved,
+      position
+    FROM comments
+    WHERE page_id = ?
+    ORDER BY position ASC, created_at ASC, comment_id ASC
+  `),
+  selectReactions: db.prepare(`
+    SELECT
+      comment_id AS commentId,
+      emoji,
+      user_id AS userId,
+      user_name AS userName,
+      position
+    FROM comment_reactions
+    WHERE page_id = ?
+    ORDER BY comment_id ASC, position ASC
+  `),
+  selectFavorites: db.prepare(`
+    SELECT
+      user_id AS userId,
+      position,
+      created_at AS createdAt
+    FROM favorites
+    WHERE page_id = ?
+    ORDER BY position ASC, created_at ASC
+  `),
+  selectHistory: db.prepare(`
+    SELECT
+      filename,
+      content,
+      created_at AS createdAt
+    FROM page_history
+    WHERE page_id = ?
+    ORDER BY filename ASC
   `),
 };
 
@@ -542,19 +672,32 @@ function readIdSet(tableName, idColumn = 'id') {
 /**
  * Deletes rows that are not included in keepIds.
  *
+ * The removal list is diffed in JS and deleted in fixed-size chunks so the
+ * generated statements never exceed SQLite's bound-parameter limit, which a
+ * single `NOT IN (...)` list would blow past on large workspaces.
+ *
  * @param {string} tableName
  * @param {string} idColumn
  * @param {Set<string>} keepIds
  * @return {void}
  */
 function deleteRowsNotInSet(tableName, idColumn, keepIds) {
-  const ids = Array.from(keepIds);
-  if (ids.length === 0) {
+  if (keepIds.size === 0) {
     db.prepare(`DELETE FROM ${tableName}`).run();
     return;
   }
-  const placeholders = ids.map(() => '?').join(', ');
-  db.prepare(`DELETE FROM ${tableName} WHERE ${idColumn} NOT IN (${placeholders})`).run(...ids);
+
+  const removeIds = [];
+  for (const id of readIdSet(tableName, idColumn)) {
+    if (!keepIds.has(id)) removeIds.push(id);
+  }
+  if (removeIds.length === 0) return;
+
+  for (let i = 0; i < removeIds.length; i += DELETE_CHUNK_SIZE) {
+    const chunk = removeIds.slice(i, i + DELETE_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
+    db.prepare(`DELETE FROM ${tableName} WHERE ${idColumn} IN (${placeholders})`).run(...chunk);
+  }
 }
 
 /**
@@ -1025,6 +1168,22 @@ function readCommentsNamespace() {
 }
 
 /**
+ * Normalizes a trashed page's related-record snapshot.
+ *
+ * @param {any} value
+ * @return {{ comments: Object[], reactions: Object[], favorites: Object[], history: Object[] }}
+ */
+function normalizeRelations(value) {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  return {
+    comments: Array.isArray(source.comments) ? source.comments : [],
+    reactions: Array.isArray(source.reactions) ? source.reactions : [],
+    favorites: Array.isArray(source.favorites) ? source.favorites : [],
+    history: Array.isArray(source.history) ? source.history : [],
+  };
+}
+
+/**
  * Replaces trash-meta namespace.
  *
  * @param {any} value
@@ -1039,6 +1198,7 @@ function replaceTrashMeta(value) {
     const pageMeta = row.pageMeta && typeof row.pageMeta === 'object' && !Array.isArray(row.pageMeta)
       ? row.pageMeta
       : {};
+    const relations = normalizeRelations(row.relations);
     const trashId = String(key);
     const pageId = row.pageId == null ? '' : String(row.pageId);
     keepTrashIds.add(trashId);
@@ -1046,6 +1206,10 @@ function replaceTrashMeta(value) {
       trashId,
       pageId,
       JSON.stringify(pageMeta),
+      JSON.stringify(relations.comments),
+      JSON.stringify(relations.reactions),
+      JSON.stringify(relations.favorites),
+      JSON.stringify(relations.history),
       toTimestamp(row.deletedAt, Date.now())
     );
   }
@@ -1064,10 +1228,106 @@ function readTrashMetaNamespace() {
     result[row.trashId] = {
       pageId: row.pageId,
       pageMeta: parseJsonSafe(row.pageMetaJson, {}),
+      relations: normalizeRelations({
+        comments: parseJsonSafe(row.commentsJson, []),
+        reactions: parseJsonSafe(row.reactionsJson, []),
+        favorites: parseJsonSafe(row.favoritesJson, []),
+        history: parseJsonSafe(row.historyJson, []),
+      }),
       deletedAt: row.deletedAt,
     };
   }
   return result;
+}
+
+/**
+ * Snapshots every record that a pages_meta delete would cascade away.
+ *
+ * @param {string} pageId
+ * @return {{ comments: Object[], reactions: Object[], favorites: Object[], history: Object[] }}
+ */
+function capturePageRelations(pageId) {
+  return {
+    comments: pageRelationStatements.selectComments.all(pageId),
+    reactions: pageRelationStatements.selectReactions.all(pageId),
+    favorites: pageRelationStatements.selectFavorites.all(pageId),
+    history: pageRelationStatements.selectHistory.all(pageId),
+  };
+}
+
+/**
+ * Restores a snapshot produced by capturePageRelations.
+ *
+ * The pages_meta row must already exist. Rows whose owning user or parent
+ * comment no longer exists are skipped so the restore cannot violate an FK.
+ *
+ * @param {string} pageId
+ * @param {any} relations
+ * @return {void}
+ */
+function restorePageRelations(pageId, relations) {
+  const snapshot = normalizeRelations(relations);
+
+  const commentIds = new Set();
+  for (const comment of snapshot.comments) {
+    const commentId = String((comment && comment.commentId) || '');
+    if (commentId) commentIds.add(commentId);
+  }
+
+  let commentPosition = 0;
+  for (const raw of snapshot.comments) {
+    const comment = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const commentId = String(comment.commentId || '');
+    if (!commentId) continue;
+    const rawParentId = comment.parentId == null ? null : String(comment.parentId);
+    commentsStatements.insertComment.run(
+      pageId,
+      commentId,
+      String(comment.text || ''),
+      String(comment.authorId || 'anonymous'),
+      String(comment.authorName || 'anonymous'),
+      toTimestamp(comment.createdAt),
+      rawParentId && rawParentId !== commentId && commentIds.has(rawParentId) ? rawParentId : null,
+      comment.resolved ? 1 : 0,
+      commentPosition
+    );
+    commentPosition++;
+  }
+
+  let reactionPosition = 0;
+  for (const raw of snapshot.reactions) {
+    const reaction = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const commentId = String(reaction.commentId || '');
+    const emoji = String(reaction.emoji || '');
+    const userId = String(reaction.userId || '');
+    if (!commentId || !emoji || !userId || !commentIds.has(commentId)) continue;
+    commentsStatements.insertReaction.run(
+      pageId,
+      commentId,
+      emoji,
+      userId,
+      String(reaction.userName || 'anonymous'),
+      reactionPosition
+    );
+    reactionPosition++;
+  }
+
+  const validUserIds = readIdSet('users');
+  let favoritePosition = 0;
+  for (const raw of snapshot.favorites) {
+    const favorite = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const userId = String(favorite.userId || '');
+    if (!userId || !validUserIds.has(userId)) continue;
+    favoritesStatements.insert.run(userId, pageId, favoritePosition, toTimestamp(favorite.createdAt));
+    favoritePosition++;
+  }
+
+  for (const raw of snapshot.history) {
+    const version = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const filename = String(version.filename || '');
+    if (!filename) continue;
+    addHistoryVersion(pageId, filename, String(version.content || ''), toTimestamp(version.createdAt));
+  }
 }
 
 const namespaceHandlers = {
@@ -1125,6 +1385,19 @@ function replaceNamespaceRows(namespace, value) {
 }
 
 /**
+ * Runs a callback inside a single database transaction.
+ *
+ * better-sqlite3 turns nested transaction functions into savepoints, so
+ * callers can compose transactional helpers without tracking depth.
+ *
+ * @param {Function} fn
+ * @return {any}
+ */
+function runInTransaction(fn) {
+  return db.transaction(fn)();
+}
+
+/**
  * Writes one namespace payload (object-map) into relational tables.
  *
  * @param {string} namespace
@@ -1136,6 +1409,26 @@ function writeNamespace(namespace, value) {
     replaceNamespaceRows(ns, v);
   });
   tx(namespace, value);
+}
+
+/**
+ * Returns true when a migration ledger entry already exists.
+ *
+ * @param {string} name
+ * @return {boolean}
+ */
+function isMigrationApplied(name) {
+  return !!db.prepare('SELECT 1 FROM migrations WHERE name = ?').get(name);
+}
+
+/**
+ * Records a migration ledger entry. Repeat calls are ignored.
+ *
+ * @param {string} name
+ * @return {void}
+ */
+function markMigrationApplied(name) {
+  db.prepare('INSERT OR IGNORE INTO migrations(name, applied_at) VALUES (?, ?)').run(name, Date.now());
 }
 
 /**
@@ -1263,10 +1556,30 @@ function migrateLegacyNamespacesToRelational() {
 }
 
 /**
+ * Returns true when every relational table already declares its foreign keys.
+ *
+ * @return {boolean}
+ */
+function hasRelationalForeignKeys() {
+  for (const tableName of RELATIONAL_FK_TABLES) {
+    if (!hasTable(tableName)) return false;
+    const constraints = db.pragma(`foreign_key_list(${tableName})`);
+    if (!Array.isArray(constraints) || constraints.length === 0) return false;
+  }
+  return true;
+}
+
+/**
  * Rebuilds relational tables with explicit FK constraints.
  *
  * SQLite cannot add FK constraints with ALTER TABLE, so this migration
  * recreates tables and copies valid rows.
+ *
+ * It only applies to databases created before the canonical schema block at
+ * the top of this file declared those constraints. On a fresh database - or on
+ * one whose tables already report the constraints - the rebuild would replace
+ * the canonical schema with the older duplicate copy below, so the migration is
+ * recorded without touching anything.
  *
  * @return {void}
  */
@@ -1274,7 +1587,19 @@ function migrateRelationalForeignKeys() {
   const applied = db.prepare('SELECT 1 FROM migrations WHERE name = ?').get(RELATIONAL_FK_MIGRATION_NAME);
   if (applied) return;
 
+  if (!DB_EXISTED_BEFORE_OPEN || hasRelationalForeignKeys()) {
+    markMigrationApplied(RELATIONAL_FK_MIGRATION_NAME);
+    return;
+  }
+
   const tx = db.transaction(() => {
+    // ─────────────────────────────────────────────────────────────────────
+    // WARNING: the DDL below is a SECOND copy of the canonical schema block
+    // at the top of this file. It only ever runs for pre-FK databases, but
+    // any column, table or index added to the canonical block MUST be
+    // mirrored here (and in the INSERT ... SELECT that follows), or upgrading
+    // an old database will silently drop it.
+    // ─────────────────────────────────────────────────────────────────────
     db.exec(`
 DROP TABLE IF EXISTS users_new;
 DROP TABLE IF EXISTS teams_new;
@@ -1395,6 +1720,10 @@ CREATE TABLE trash_meta_new (
   trash_id TEXT PRIMARY KEY,
   page_id TEXT NOT NULL,
   page_meta_json TEXT NOT NULL,
+  comments_json TEXT NOT NULL DEFAULT '[]',
+  reactions_json TEXT NOT NULL DEFAULT '[]',
+  favorites_json TEXT NOT NULL DEFAULT '[]',
+  history_json TEXT NOT NULL DEFAULT '[]',
   deleted_at INTEGER NOT NULL
 );
 
@@ -1524,8 +1853,11 @@ SELECT r.page_id, r.comment_id, r.emoji, r.user_id, r.user_name, r.position
 FROM comment_reactions r
 JOIN comments_new c ON c.page_id = r.page_id AND c.comment_id = r.comment_id;
 
-INSERT INTO trash_meta_new(trash_id, page_id, page_meta_json, deleted_at)
-SELECT trash_id, page_id, page_meta_json, deleted_at
+INSERT INTO trash_meta_new(
+  trash_id, page_id, page_meta_json, comments_json, reactions_json, favorites_json, history_json, deleted_at
+)
+SELECT
+  trash_id, page_id, page_meta_json, comments_json, reactions_json, favorites_json, history_json, deleted_at
 FROM trash_meta;
 
 INSERT INTO trash_content_new(trash_id, type, content, deleted_at)
@@ -1984,14 +2316,111 @@ function migrateHistoryFromFiles() {
   }
 }
 
+/**
+ * Builds a username that no other account currently uses.
+ *
+ * @param {string} username
+ * @param {string} userId
+ * @param {(candidate: string) => boolean} isTaken
+ * @return {string}
+ */
+function buildFreeUsername(username, userId, isTaken) {
+  let candidate = `${username}_dup_${userId}`;
+  let suffix = 2;
+  while (isTaken(candidate)) {
+    candidate = `${username}_dup_${userId}_${suffix}`;
+    suffix++;
+  }
+  return candidate;
+}
+
+/**
+ * Adds a case-insensitive UNIQUE index on users(username) once.
+ *
+ * Uniqueness used to be enforced only in JS, so two concurrent creates could
+ * both succeed. Pre-existing duplicates are renamed first: the oldest account
+ * keeps the name, later ones are suffixed and logged so an operator can fix
+ * them up, instead of the index failing and taking the boot down with it.
+ *
+ * @return {void}
+ */
+function migrateUsernameUniqueIndex() {
+  const applied = db.prepare('SELECT 1 FROM migrations WHERE name = ?').get(USERNAME_UNIQUE_MIGRATION_NAME);
+  if (applied) return;
+
+  const tx = db.transaction(() => {
+    const duplicateKeys = db.prepare(`
+      SELECT LOWER(username) AS lowered
+      FROM users
+      GROUP BY LOWER(username)
+      HAVING COUNT(*) > 1
+    `).all();
+
+    if (duplicateKeys.length > 0) {
+      const selectByLowered = db.prepare(`
+        SELECT id, username
+        FROM users
+        WHERE LOWER(username) = ?
+        ORDER BY created_at ASC, id ASC
+      `);
+      const existsLowered = db.prepare('SELECT 1 FROM users WHERE LOWER(username) = ?');
+      const renameUser = db.prepare('UPDATE users SET username = ?, updated_at = ? WHERE id = ?');
+      const isTaken = (candidate) => !!existsLowered.get(candidate.toLowerCase());
+
+      for (const key of duplicateKeys) {
+        const rows = selectByLowered.all(key.lowered);
+        for (let i = 1; i < rows.length; i++) {
+          const user = rows[i];
+          const renamed = buildFreeUsername(user.username, user.id, isTaken);
+          renameUser.run(renamed, Date.now(), user.id);
+          console.log(`[db] Duplicate username "${user.username}" renamed to "${renamed}" for user ${user.id}.`);
+        }
+      }
+    }
+
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique ON users(LOWER(username))');
+    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(USERNAME_UNIQUE_MIGRATION_NAME, Date.now());
+  });
+
+  tx();
+}
+
+/** True once closeDatabase has run, so repeat calls stay harmless. */
+let databaseClosed = false;
+
+/**
+ * Checkpoints the WAL and closes the SQLite handle.
+ *
+ * Safe to call more than once and safe to call on an already closed handle.
+ *
+ * @return {void}
+ */
+function closeDatabase() {
+  if (databaseClosed) return;
+  databaseClosed = true;
+  if (!db.open) return;
+
+  try {
+    db.pragma('wal_checkpoint(TRUNCATE)');
+  } catch (err) {
+    console.error('[db] WAL checkpoint failed before close:', err.message || err);
+  }
+  db.close();
+}
+
 migrateLegacyNamespacesToRelational();
 migrateFromLegacyJson();
 migrateHistoryFromFiles();
 migrateRelationalForeignKeys();
+migrateUsernameUniqueIndex();
 
 module.exports = {
   db,
   DB_FILE,
+  closeDatabase,
+  runInTransaction,
+  isMigrationApplied,
+  markMigrationApplied,
   readNamespace,
   writeNamespace,
   getPageContent,
@@ -2000,6 +2429,8 @@ module.exports = {
   getTrashContent,
   setTrashContent,
   removeTrashContent,
+  capturePageRelations,
+  restorePageRelations,
   addHistoryVersion,
   listHistoryVersions,
   getHistoryVersion,

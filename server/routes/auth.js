@@ -1,20 +1,34 @@
 /**
  * Authentication routes.
  */
+const crypto = require('crypto');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { nanoid } = require('nanoid');
-const { readNamespace, writeNamespace } = require('../lib/db');
+const { readNamespace, writeNamespace, db } = require('../lib/db');
+const { rateLimit } = require('../lib/rate-limit');
 
 const router = express.Router();
 const DEFAULT_ADMIN_USERNAME = 'admin';
-const DEFAULT_ADMIN_PASSWORD = '1234';
+/** Password shipped by old builds; only used to flag legacy accounts, never to seed. */
+const LEGACY_INSECURE_ADMIN_PASSWORD = '1234';
+const GENERATED_PASSWORD_BYTES = 18;
+const MIN_PASSWORD_LENGTH = 8;
+const LOGIN_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_RATE_LIMIT_MAX = 10;
 const VALID_PROVIDERS = ['anthropic', 'openai', 'xai', 'gemini'];
 const DEFAULT_LOGIN_BRANDING = Object.freeze({
   logo: '',
   title: 'Quilt',
   description: '',
 });
+const PASSWORD_CHANGE_EXEMPT_ROUTES = new Set([
+  'POST /login',
+  'GET /me',
+  'GET /login-branding',
+  'POST /change-password',
+  'POST /logout',
+]);
 
 /**
  * Returns true when value looks like a logo image URL.
@@ -46,7 +60,41 @@ function writeUsers(data) {
 }
 
 /**
+ * Generates a cryptographically random password.
+ *
+ * @param {number} [byteLength=GENERATED_PASSWORD_BYTES]
+ * @return {string}
+ */
+function generateRandomPassword(byteLength = GENERATED_PASSWORD_BYTES) {
+  return crypto.randomBytes(byteLength).toString('base64url');
+}
+
+/**
+ * Prints the freshly generated admin credentials once, for the operator only.
+ *
+ * @param {string} password
+ * @return {void}
+ */
+function printGeneratedAdminPasswordBanner(password) {
+  const divider = '='.repeat(68);
+  console.log('');
+  console.log(divider);
+  console.log('  Quilt: default admin account created (shown ONCE)');
+  console.log('');
+  console.log(`    username: ${DEFAULT_ADMIN_USERNAME}`);
+  console.log(`    password: ${password}`);
+  console.log('');
+  console.log('  This password is stored only as a hash and will never be');
+  console.log('  printed again. Log in now and change it immediately.');
+  console.log(divider);
+  console.log('');
+}
+
+/**
  * Ensures default admin account exists.
+ *
+ * On first seed a random password is generated and printed once. Existing
+ * accounts still using the legacy hardcoded password are forced to change it.
  *
  * @return {void}
  */
@@ -54,8 +102,8 @@ function ensureDefaultAdminUser() {
   const users = readUsers();
   const existing = Object.values(users).find((u) => u.username.toLowerCase() === DEFAULT_ADMIN_USERNAME);
   if (existing) {
-    const isDefaultPassword = bcrypt.compareSync(DEFAULT_ADMIN_PASSWORD, existing.passwordHash || '');
-    if (isDefaultPassword && !existing.mustChangePassword) {
+    const isLegacyPassword = bcrypt.compareSync(LEGACY_INSECURE_ADMIN_PASSWORD, existing.passwordHash || '');
+    if (isLegacyPassword && !existing.mustChangePassword) {
       existing.mustChangePassword = true;
       existing.updatedAt = Date.now();
       writeUsers(users);
@@ -69,10 +117,11 @@ function ensureDefaultAdminUser() {
     id = `u_admin_${Date.now()}`;
   }
 
+  const password = generateRandomPassword();
   users[id] = {
     id,
     username: DEFAULT_ADMIN_USERNAME,
-    passwordHash: bcrypt.hashSync(DEFAULT_ADMIN_PASSWORD, 10),
+    passwordHash: bcrypt.hashSync(password, 10),
     mustChangePassword: true,
     name: 'Admin',
     profileImage: '',
@@ -81,6 +130,7 @@ function ensureDefaultAdminUser() {
   };
 
   writeUsers(users);
+  printGeneratedAdminPasswordBanner(password);
 }
 
 /**
@@ -106,6 +156,88 @@ function sanitizeUser(user) {
   safe.name = safe.name || '';
   safe.profileImage = safe.profileImage || '';
   return safe;
+}
+
+/**
+ * Regenerates the session ID to prevent session fixation.
+ *
+ * The resolved locale is carried over to the new session so i18n keeps working.
+ *
+ * @param {import('express').Request} req
+ * @param {(err: any) => void} done
+ * @return {void}
+ */
+function regenerateSession(req, done) {
+  if (typeof req.session?.regenerate !== 'function') {
+    done(null);
+    return;
+  }
+  const locale = req.session.locale;
+  req.session.regenerate((error) => {
+    if (!error && locale && req.session) req.session.locale = locale;
+    done(error);
+  });
+}
+
+/**
+ * Deletes every stored session belonging to a user except the current one.
+ *
+ * @param {string} userId
+ * @param {string} [keepSid]
+ * @return {number} Number of revoked sessions
+ */
+function revokeOtherUserSessions(userId, keepSid) {
+  if (!userId) return 0;
+  try {
+    const result = db.prepare(`
+      DELETE FROM sessions
+      WHERE json_extract(sess, '$.user.id') = ?
+        AND sid IS NOT ?
+    `).run(String(userId), keepSid == null ? null : String(keepSid));
+    return result.changes || 0;
+  } catch (error) {
+    console.error('Session revoke error:', error);
+    return 0;
+  }
+}
+
+/**
+ * Normalizes a router-relative path for exemption lookups.
+ *
+ * @param {string} pathname
+ * @return {string}
+ */
+function normalizeRoutePath(pathname) {
+  const trimmed = String(pathname || '').replace(/\/+$/, '');
+  return trimmed || '/';
+}
+
+/**
+ * Blocks every authenticated non-exempt auth route while the signed-in user
+ * still has to change their password.
+ *
+ * requireAuth never sees /api/auth/*, so this guard mirrors it for this router.
+ *
+ * @param {import('express').Request} req
+ * @param {import('express').Response} res
+ * @param {import('express').NextFunction} next
+ * @return {void}
+ */
+function blockUntilPasswordChanged(req, res, next) {
+  const routeKey = `${String(req.method || '').toUpperCase()} ${normalizeRoutePath(req.path)}`;
+  if (PASSWORD_CHANGE_EXEMPT_ROUTES.has(routeKey)) return next();
+
+  const userId = req.session?.user?.id;
+  if (!userId) return next();
+
+  const user = readUsers()[userId];
+  if (!user || !user.mustChangePassword) return next();
+
+  const t = req.t || ((key) => key);
+  return res.status(403).json({
+    error: t('auth.passwordChangeRequired'),
+    mustChangePassword: true,
+  });
 }
 
 /**
@@ -309,7 +441,15 @@ function buildAdminTeams() {
 
 ensureDefaultAdminUser();
 
-router.post('/login', async (req, res) => {
+const loginRateLimit = rateLimit({
+  windowMs: LOGIN_RATE_LIMIT_WINDOW_MS,
+  max: LOGIN_RATE_LIMIT_MAX,
+  message: (req) => (req.t || ((key) => key))('auth.tooManyLoginAttempts'),
+});
+
+router.use(blockUntilPasswordChanged);
+
+router.post('/login', loginRateLimit, async (req, res) => {
   const t = req.t || ((key) => key);
   try {
     const { username, password } = req.body;
@@ -328,8 +468,23 @@ router.post('/login', async (req, res) => {
     }
 
     const safe = sanitizeUser(user);
-    req.session.user = safe;
-    return res.json({ user: safe, mustChangePassword: !!user.mustChangePassword });
+    const mustChangePassword = !!user.mustChangePassword;
+    return regenerateSession(req, (regenerateError) => {
+      if (regenerateError) {
+        console.error('Login session regenerate error:', regenerateError);
+        return res.status(500).json({ error: t('auth.loginFailed') });
+      }
+
+      req.session.user = safe;
+      req.session.mustChangePassword = mustChangePassword;
+      return req.session.save((saveError) => {
+        if (saveError) {
+          console.error('Login session save error:', saveError);
+          return res.status(500).json({ error: t('auth.loginFailed') });
+        }
+        return res.json({ user: safe, mustChangePassword });
+      });
+    });
   } catch (error) {
     console.error('Login error:', error);
     return res.status(500).json({ error: t('auth.loginFailed') });
@@ -365,7 +520,7 @@ router.post('/change-password', async (req, res) => {
     if (!currentPassword || !newPassword) {
       return res.status(400).json({ error: t('auth.changePasswordRequiredFields') });
     }
-    if (newPassword.length < 4) {
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
       return res.status(400).json({ error: t('auth.changePasswordTooShort') });
     }
 
@@ -385,8 +540,24 @@ router.post('/change-password', async (req, res) => {
     user.updatedAt = Date.now();
     writeUsers(users);
 
-    req.session.user = sanitizeUser(user);
-    return res.json({ success: true });
+    const safe = sanitizeUser(user);
+    return regenerateSession(req, (regenerateError) => {
+      if (regenerateError) {
+        console.error('Change password session regenerate error:', regenerateError);
+        return res.status(500).json({ error: t('auth.changePasswordFailed') });
+      }
+
+      revokeOtherUserSessions(user.id, req.sessionID);
+      req.session.user = safe;
+      req.session.mustChangePassword = false;
+      return req.session.save((saveError) => {
+        if (saveError) {
+          console.error('Change password session save error:', saveError);
+          return res.status(500).json({ error: t('auth.changePasswordFailed') });
+        }
+        return res.json({ success: true });
+      });
+    });
   } catch (error) {
     console.error('Change password error:', error);
     return res.status(500).json({ error: t('auth.changePasswordFailed') });
@@ -477,7 +648,10 @@ router.post('/admin/users', async (req, res) => {
     if (!username || !password) {
       return res.status(400).json({ error: t('auth.loginRequiredFields') });
     }
-    if (password.length < 4) {
+    if (username === DEFAULT_ADMIN_USERNAME) {
+      return res.status(409).json({ error: t('auth.usernameReserved') });
+    }
+    if (password.length < MIN_PASSWORD_LENGTH) {
       return res.status(400).json({ error: t('auth.changePasswordTooShort') });
     }
 
@@ -535,10 +709,11 @@ router.post('/admin/users/:userId/reset-password', async (req, res) => {
     if (!adminUser) return;
 
     const userId = String(req.params.userId || '');
-    const newPassword = String(req.body?.password || DEFAULT_ADMIN_PASSWORD);
-    if (!newPassword || newPassword.length < 4) {
+    const requestedPassword = String(req.body?.password || '');
+    if (requestedPassword && requestedPassword.length < MIN_PASSWORD_LENGTH) {
       return res.status(400).json({ error: t('auth.changePasswordTooShort') });
     }
+    const newPassword = requestedPassword || generateRandomPassword();
 
     const users = readUsers();
     const user = users[userId];
@@ -550,7 +725,8 @@ router.post('/admin/users/:userId/reset-password', async (req, res) => {
     user.mustChangePassword = true;
     user.updatedAt = Date.now();
     writeUsers(users);
-    return res.json({ success: true });
+    revokeOtherUserSessions(user.id, req.sessionID);
+    return res.json({ success: true, password: newPassword });
   } catch (error) {
     console.error('Admin reset password error:', error);
     return res.status(500).json({ error: t('errors.internal') });

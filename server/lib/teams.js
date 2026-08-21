@@ -5,7 +5,7 @@
  * and invitation workflow for collaborative workspaces.
  */
 const { nanoid } = require('nanoid');
-const { readNamespace, writeNamespace } = require('./db');
+const { readNamespace, writeNamespace, runInTransaction } = require('./db');
 
 /** Reads all teams from storage. */
 function readTeams() {
@@ -81,22 +81,48 @@ function updateTeam(teamId, fields) {
   return teams[teamId];
 }
 
+/**
+ * Deletes a team after moving all of its pages to trash.
+ *
+ * pages_meta.team_id cascades on team deletion, which would hard-delete every
+ * team page along with its content, comments and history. Routing the pages
+ * through the normal soft-delete path first leaves the cascade with nothing to
+ * destroy and keeps the pages recoverable from trash.
+ *
+ * @param {string} teamId - Team ID
+ * @return {boolean} True when the team existed and was deleted
+ */
 function deleteTeam(teamId) {
   const teams = readTeams();
   if (!teams[teamId]) return false;
-  delete teams[teamId];
-  writeTeams(teams);
-  // Clean up invites for this team
-  const invites = readInvites();
-  let changed = false;
-  for (const [id, inv] of Object.entries(invites)) {
-    if (inv.teamId === teamId) {
-      delete invites[id];
-      changed = true;
+
+  // Lazy require: pages and teams are mutual neighbours in the data layer and
+  // a top-level require here would risk a load-order cycle.
+  const pages = require('./pages');
+
+  return runInTransaction(() => {
+    const allPages = pages.readPages();
+    for (const page of Object.values(allPages)) {
+      if (page.teamId !== teamId) continue;
+      pages.deletePage(page.id);
     }
-  }
-  if (changed) writeInvites(invites);
-  return true;
+
+    const currentTeams = readTeams();
+    delete currentTeams[teamId];
+    writeTeams(currentTeams);
+
+    // Clean up invites for this team
+    const invites = readInvites();
+    let changed = false;
+    for (const [id, inv] of Object.entries(invites)) {
+      if (inv.teamId === teamId) {
+        delete invites[id];
+        changed = true;
+      }
+    }
+    if (changed) writeInvites(invites);
+    return true;
+  });
 }
 
 function removeMember(teamId, userId) {
@@ -153,33 +179,61 @@ function getUserInvites(username) {
 }
 
 /**
+ * Returns true when an invitation was addressed to the calling user.
+ *
+ * Knowing an invite ID must not be enough to join a team, so the invited
+ * username is compared case-insensitively against the caller's own username.
+ *
+ * @param {Object} invite - Invitation record
+ * @param {string} callerUsername - Username of the user making the request
+ * @return {boolean}
+ */
+function isInviteRecipient(invite, callerUsername) {
+  if (typeof callerUsername !== 'string' || !callerUsername) return false;
+  if (!invite || typeof invite.username !== 'string' || !invite.username) return false;
+  return invite.username.toLowerCase() === callerUsername.toLowerCase();
+}
+
+/**
  * Accepts an invitation and adds user to team.
  *
  * @param {string} inviteId - Invitation ID
  * @param {string} userId - User ID accepting the invite
+ * @param {string} callerUsername - Username of the user accepting the invite
  * @return {Object|null} Team metadata or null
  */
-function acceptInvite(inviteId, userId) {
+function acceptInvite(inviteId, userId, callerUsername) {
   const invites = readInvites();
   const inv = invites[inviteId];
   if (!inv || inv.status !== 'pending') return null;
+  if (!isInviteRecipient(inv, callerUsername)) return null;
 
-  inv.status = 'accepted';
-  writeInvites(invites);
+  return runInTransaction(() => {
+    inv.status = 'accepted';
+    writeInvites(invites);
 
-  const teams = readTeams();
-  if (teams[inv.teamId] && !teams[inv.teamId].members.includes(userId)) {
-    teams[inv.teamId].members.push(userId);
-    teams[inv.teamId].updatedAt = Date.now();
-    writeTeams(teams);
-  }
-  return teams[inv.teamId] || null;
+    const teams = readTeams();
+    if (teams[inv.teamId] && !teams[inv.teamId].members.includes(userId)) {
+      teams[inv.teamId].members.push(userId);
+      teams[inv.teamId].updatedAt = Date.now();
+      writeTeams(teams);
+    }
+    return teams[inv.teamId] || null;
+  });
 }
 
-function declineInvite(inviteId) {
+/**
+ * Declines an invitation.
+ *
+ * @param {string} inviteId - Invitation ID
+ * @param {string} callerUsername - Username of the user declining the invite
+ * @return {boolean} True when the invitation was declined
+ */
+function declineInvite(inviteId, callerUsername) {
   const invites = readInvites();
   const inv = invites[inviteId];
   if (!inv || inv.status !== 'pending') return false;
+  if (!isInviteRecipient(inv, callerUsername)) return false;
   inv.status = 'declined';
   writeInvites(invites);
   return true;
