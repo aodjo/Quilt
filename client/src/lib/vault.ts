@@ -17,6 +17,11 @@
  * injection into a permanent compromise instead of a session-long one. The cost
  * is that a page reload asks for the passkey again, which is the correct trade
  * and should not be "optimised" away.
+ *
+ * CURRENT STATE, so nobody reads this file and assumes more than is true: the
+ * settings screen uses setup, unlock, addMethod and removeMethod. The editor
+ * does NOT yet route saves and loads through `current()`, so notes are still
+ * stored as plaintext. tryAutoUnlock has no caller until sign-in does.
  */
 import * as api from './api';
 import type { NewVaultWrapper, VaultWrapper, WrapperMethod } from './api';

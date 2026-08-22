@@ -327,7 +327,6 @@
   "settings.unlockLastUsed": "last used",
   "settings.unlockRemove": "Remove",
   "settings.unlockToManage": "Unlock your notes to add or change a method.",
-  "settings.unlockNow": "Unlock",
   "settings.unlocking": "Unlocking…",
   "settings.unlockFailed": "Could not unlock on this device. Try another method.",
   "settings.methodPasskey": "Passkey",
@@ -342,5 +341,7 @@
   "settings.recoveryShownOnce": "Write this down now. It is shown once and cannot be shown again.",
   "settings.recoveryWrittenDown": "I've written it down",
   "login.ssoUnreachable": "Can't reach the server right now.",
-  "login.retry": "Try again"
+  "login.retry": "Try again",
+  "settings.unlockWith": "Unlock with",
+  "settings.recoveryPlaceholder": "XXXX-XXXX-XXXX-XXXX-XXXX"
 }

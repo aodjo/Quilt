@@ -327,7 +327,6 @@
   "settings.unlockLastUsed": "마지막 사용",
   "settings.unlockRemove": "삭제",
   "settings.unlockToManage": "방법을 추가하거나 바꾸려면 먼저 노트를 열어야 합니다.",
-  "settings.unlockNow": "잠금 해제",
   "settings.unlocking": "여는 중…",
   "settings.unlockFailed": "이 기기에서는 열 수 없었습니다. 다른 방법을 사용하세요.",
   "settings.methodPasskey": "패스키",
@@ -342,5 +341,7 @@
   "settings.recoveryShownOnce": "지금 적어 두세요. 한 번만 표시되며 다시 볼 수 없습니다.",
   "settings.recoveryWrittenDown": "적어 두었습니다",
   "login.ssoUnreachable": "지금은 서버에 연결할 수 없습니다.",
-  "login.retry": "다시 시도"
+  "login.retry": "다시 시도",
+  "settings.unlockWith": "잠금 해제:",
+  "settings.recoveryPlaceholder": "XXXX-XXXX-XXXX-XXXX-XXXX"
 }

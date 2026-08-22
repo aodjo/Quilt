@@ -39,6 +39,8 @@ export function UnlockMethods({ user }: Props) {
   // Held only long enough to show. Closing the panel loses it, which is the
   // whole nature of a recovery key and is said plainly in the copy.
   const [freshRecoveryKey, setFreshRecoveryKey] = useState('');
+  // What the user typed to unlock with a recovery key. Cleared on success.
+  const [typedRecoveryKey, setTypedRecoveryKey] = useState('');
 
   const refresh = useCallback(() => {
     api.fetchVaultWrappers()
@@ -82,12 +84,23 @@ export function UnlockMethods({ user }: Props) {
     }
   };
 
-  const handleUnlock = async () => {
+  /**
+   * Opens the vault with one registered method.
+   *
+   * Driven by an explicit click rather than tryAutoUnlock, which deliberately
+   * skips Drive because its consent popup needs a user gesture. A click is that
+   * gesture — routing this through the automatic path instead would leave
+   * anyone whose only method is Drive unable to unlock here at all.
+   */
+  const handleUnlock = async (wrapper: VaultWrapper) => {
     setError('');
     setBusy('unlock');
     try {
-      const opened = await vault.tryAutoUnlock(wrappers ?? [], clientId);
-      if (!opened) setError(t('settings.unlockFailed'));
+      await vault.unlock(wrapper, { clientId, recoveryKey: typedRecoveryKey });
+      setTypedRecoveryKey('');
+      refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('settings.unlockFailed'));
     } finally {
       setBusy(null);
     }
@@ -179,13 +192,38 @@ export function UnlockMethods({ user }: Props) {
       ) : (
         <div className="unlock-actions">
           <p className="settings-hint">{t('settings.unlockToManage')}</p>
-          <button
-            className="settings-save-btn"
-            onClick={handleUnlock}
-            disabled={busy !== null || !wrappers?.length}
-          >
-            {busy === 'unlock' ? t('settings.unlocking') : t('settings.unlockNow')}
-          </button>
+          {/* One button per registered method, not a single "unlock". The
+              methods are not interchangeable — one asks the authenticator, one
+              opens a Google popup, one needs something typed — so the choice
+              belongs to the user rather than to a heuristic. */}
+          {/* Above the buttons, because the recovery-key button is disabled
+              until this is filled in — a field below it would explain the
+              disabled state only after the user had already puzzled over it. */}
+          {(wrappers ?? []).some((w) => w.method === 'recovery-key') && (
+            <input
+              className="settings-input unlock-recovery-input"
+              value={typedRecoveryKey}
+              onChange={(e) => setTypedRecoveryKey(e.target.value)}
+              placeholder={t('settings.recoveryPlaceholder')}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          )}
+          {(wrappers ?? []).map((w) => {
+            const needsTyping = w.method === 'recovery-key';
+            return (
+              <button
+                key={w.id}
+                className="settings-save-btn"
+                onClick={() => handleUnlock(w)}
+                disabled={busy !== null || (needsTyping && !typedRecoveryKey.trim())}
+              >
+                {busy === 'unlock'
+                  ? t('settings.unlocking')
+                  : `${t('settings.unlockWith')} ${w.label || t(METHOD_COPY[w.method].name)}`}
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

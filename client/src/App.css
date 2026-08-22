@@ -4123,3 +4123,11 @@
 
 /* ── Dark Mode Overrides (only for properties not covered by CSS variables) ── */
 [data-theme="dark"] .modal-overlay { background: rgba(0, 0, 0, 0.6); }
+
+/* The recovery-key field sits under the unlock buttons, so it takes the full
+   row rather than squeezing in beside them. */
+.unlock-recovery-input {
+  flex: 1 1 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.06em;
+}
