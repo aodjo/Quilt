@@ -38,6 +38,14 @@ export interface Bindings {
    * everyone, which is the safe way to fail.
    */
   ADMIN_EMAIL?: string;
+  /**
+   * Absolute origin this deployment is reached at, e.g. http://localhost:8788.
+   *
+   * Only needed locally: `wrangler dev` rewrites the request URL to the first
+   * configured route, so without this the OAuth redirect_uri points at
+   * production. Unset in production, where the request URL is already right.
+   */
+  PUBLIC_ORIGIN?: string;
   NODE_ENV?: string;
 }
 
