@@ -9,7 +9,7 @@
   "app.homeEncrypted": "What you write is encrypted on this device before it is stored. The server cannot read it.",
   "app.newPage": "+ New Page",
   "login.errorGeneric": "An error occurred.",
-  "login.platformDesc": "Team documentation platform",
+  "login.platformDesc": "Secure document platform",
   "login.logoAlt": "Service logo",
   "login.ssoQuestion": "Do you have a Google Account?",
   "login.ssoHint": "Start straight away with your Google account.",

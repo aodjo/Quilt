@@ -241,11 +241,21 @@ apiRouter.put('/pages/:id', async (c) => {
   const got = await accessPage(c, c.req.param('id'));
   if ('response' in got) return got.response;
 
+  const t = c.get('t');
   const body = await readJson<Partial<Page>>(c);
   const patch: Partial<Page> = {};
   if (typeof body.title === 'string') patch.title = body.title;
   if (typeof body.icon === 'string') patch.icon = body.icon;
   if (typeof body.cover === 'string') patch.cover = body.cover;
+
+  // Write-once: overwriting a page key orphans the note.
+  if (typeof body.wrappedKey === 'string' && body.wrappedKey) {
+    if (got.page.wrappedKey && got.page.wrappedKey !== body.wrappedKey) {
+      return c.json({ error: t('api.pageKeyImmutable') }, 409);
+    }
+    patch.wrappedKey = body.wrappedKey;
+  }
+
   await updatePage(c.env.DB, got.page.id, patch);
 
   return c.json((await getPage(c.env.DB, got.page.id)) ?? got.page);

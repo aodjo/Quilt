@@ -19,6 +19,7 @@ import {
   serializeBlocks,
   isParseError,
 } from '../src/lib/editor/serialization.ts';
+import { sealText } from '../src/lib/crypto/envelope.ts';
 import type { Block } from '../src/lib/editor/types.ts';
 import { blk, txt, pageMention, userMention, roundTrip, stripIds } from './helpers.ts';
 
@@ -484,5 +485,47 @@ describe('serializeBlocks', () => {
     const blocks = parseContent(serializeBlocks([]));
     assert.equal(blocks.length, 1);
     assert.deepEqual(blocks[0].content, []);
+  });
+});
+
+// ── Encryption envelopes ──
+
+describe('ciphertext is never rendered as markdown', () => {
+  /** A real sealed envelope, produced the same way the app produces them. */
+  async function sealed(text: string): Promise<string> {
+    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, [
+      'encrypt',
+      'decrypt',
+    ]);
+    return sealText(key, text);
+  }
+
+  test('a sealed note parses to the read-only placeholder, not a paragraph', async () => {
+    // Left to the markdown branch, the editor mounts read-write on one paragraph
+    // of base64 and the first keystroke saves over the note.
+    const blocks = parseContent(await sealed('# 제목\n\n본문입니다'));
+    assert.equal(blocks.length, 1);
+    assert.ok(isParseError(blocks), 'ciphertext must be reported as unparseable');
+  });
+
+  test('every envelope shape is caught, not just the common one', async () => {
+    for (const text of ['', 'a', '한글', 'x'.repeat(5000), '[{"type":"paragraph"}]']) {
+      const blocks = parseContent(await sealed(text));
+      assert.ok(isParseError(blocks), `envelope of ${JSON.stringify(text.slice(0, 12))} slipped through`);
+    }
+  });
+
+  test('ordinary content is not mistaken for an envelope', () => {
+    // The sniff must not swallow real notes. Base64-looking prose is the risk.
+    for (const raw of [
+      'hello world',
+      '# heading',
+      '[{"type":"paragraph","content":[]}]',
+      '{"format":"markdown","content":"x"}',
+      'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY=', // valid base64, version byte 'A' = 65
+      'Zm9vYmFyYmF6cXV1eGNvcmdlZ3JhdWx0Z2FycGx5Zg==',
+    ]) {
+      assert.ok(!isParseError(parseContent(raw)), `${raw.slice(0, 24)} was misread as ciphertext`);
+    }
   });
 });

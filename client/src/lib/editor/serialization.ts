@@ -68,10 +68,42 @@ function createParseErrorBlock(raw: string): Block {
  * @param raw - Raw content string to parse
  * @returns Array of Block objects, or a single parse-error block
  */
+/** First envelope byte: the AES-GCM version tag from lib/crypto/envelope.ts. */
+const ENVELOPE_V1 = 1;
+
+/** Shortest envelope: version byte, 96-bit nonce, 128-bit tag. */
+const ENVELOPE_MIN_BYTES = 1 + 12 + 16;
+
+/**
+ * Whether a stored value is an encryption envelope the editor cannot render.
+ *
+ * Base64 of a v1 envelope always starts 'A', which is neither '[' nor '{', so
+ * without this check it takes the legacy-markdown branch below.
+ *
+ * @param trimmed - Trimmed raw content
+ * @returns True when the value decodes to a v1 envelope
+ */
+function looksLikeEnvelope(trimmed: string): boolean {
+  // Cheap reject first: base64 only, and long enough to hold a sealed message.
+  if (trimmed.length < 40 || !/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed)) return false;
+  try {
+    const head = atob(trimmed.slice(0, 4));
+    // 3 bytes from 4 base64 chars; the version is the first of them.
+    return head.charCodeAt(0) === ENVELOPE_V1 && (trimmed.length / 4) * 3 >= ENVELOPE_MIN_BYTES;
+  } catch {
+    return false;
+  }
+}
+
 export function parseContent(raw: string): Block[] {
   if (!raw) return [createBlock('paragraph')];
 
   const trimmed = raw.trim();
+
+  // Ciphertext must never reach the markdown branch: it would mount the editor
+  // read-write and the first keystroke would save over the note.
+  if (looksLikeEnvelope(trimmed)) return [createParseErrorBlock(raw)];
+
   const looksLikeJson = trimmed.startsWith('[') || trimmed.startsWith('{');
 
   let blocks: Block[];

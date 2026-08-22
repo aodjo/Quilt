@@ -40,7 +40,6 @@ export {
   updatePage,
   setPageOrders,
   deletePage,
-  searchPages,
   getPageContent,
   setPageContent,
   listHistory,
@@ -50,7 +49,7 @@ export {
   rowToPage,
   HISTORY_KEEP_DEFAULT,
 } from './pages';
-export type { PageSearchResult, SiblingQuery } from './pages';
+export type { SiblingQuery } from './pages';
 
 export {
   listComments,

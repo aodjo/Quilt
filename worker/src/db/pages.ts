@@ -8,7 +8,7 @@
  * per-invocation query budget on a medium workspace.
  */
 import type { HistoryVersion, Page, PageContent, PageType } from '../types';
-import { buildAssignments, chunk, likeContains, placeholders, toInt } from './util';
+import { buildAssignments, chunk, placeholders, toInt } from './util';
 
 export { canAccessPage, canAccessTrashMeta } from './access';
 
@@ -27,11 +27,6 @@ interface PageRow {
   wrapped_key: string | null;
   created_at: number;
   updated_at: number;
-}
-
-/** A page row joined with its content, used by search. */
-interface PageWithContentRow extends PageRow {
-  content: string | null;
 }
 
 /** Raw page_content row. */
@@ -61,25 +56,9 @@ const PAGE_COLUMNS = `
   owner_id,
   team_id,
   sort_order,
+  wrapped_key,
   created_at,
   updated_at
-`;
-
-/** Same list, table-qualified, for the statement that joins page_content. */
-const PAGE_COLUMNS_JOINED = `
-  p.id,
-  p.title,
-  p.parent_id,
-  p.type,
-  p.icon,
-  p.cover,
-  p.scope,
-  p.owner_id,
-  p.team_id,
-  p.sort_order,
-  p.wrapped_key,
-  p.created_at,
-  p.updated_at
 `;
 
 /** Patch key to column name, the single place the mapping is written down. */
@@ -101,14 +80,6 @@ const PAGE_COLUMNS_BY_FIELD: Record<keyof Page, string> = {
 
 /** Default number of history versions kept per page. */
 export const HISTORY_KEEP_DEFAULT = 20;
-
-/** Default and maximum result counts for a search. */
-const SEARCH_LIMIT_DEFAULT = 50;
-const SEARCH_LIMIT_MAX = 200;
-
-/** Snippet window around a content match, copied from the Express original. */
-const SNIPPET_LEAD = 30;
-const SNIPPET_TRAIL = 50;
 
 /**
  * Maps one pages_meta row to the application shape.
@@ -328,8 +299,8 @@ function insertPageSql(): string {
   return `
     INSERT INTO pages_meta(
       id, title, parent_id, type, icon, cover, scope, owner_id, team_id,
-      sort_order, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      sort_order, wrapped_key, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
 }
 
@@ -351,6 +322,7 @@ function insertPageValues(page: Page): unknown[] {
     page.ownerId ?? null,
     page.teamId ?? null,
     toInt(page.order, page.createdAt),
+    page.wrappedKey ?? null,
     page.createdAt,
     page.updatedAt,
   ];
@@ -426,164 +398,6 @@ export async function setPageOrders(
  */
 export async function deletePage(db: D1Database, id: string): Promise<void> {
   await db.prepare('DELETE FROM pages_meta WHERE id = ?').bind(id).run();
-}
-
-// ── Search ──
-
-/**
- * Converts raw stored page content to searchable plain text.
- *
- * Ported verbatim from server/lib/pages.js so snippets look identical.
- *
- * @param type Page type.
- * @param raw Stored content.
- * @return Plain text to search and slice snippets from.
- */
-function toSearchText(type: PageType, raw: string): string {
-  if (!raw) return '';
-  if (type === 'database') return raw;
-
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const record = parsed as Record<string, unknown>;
-      if (record.format === 'markdown' && typeof record.content === 'string') {
-        return record.content;
-      }
-    }
-  } catch {
-    // Not JSON: fall through to the structural strip below.
-  }
-
-  return raw
-    .replace(/"type":"[^"]*"/g, '')
-    .replace(/"text":"([^"]*)"/g, '$1')
-    .replace(/[{}[\]",:]/g, ' ');
-}
-
-/**
- * Builds the snippet for one candidate row, or null when it does not match.
- *
- * The predicate is the Express one, character for character: title match wins
- * and uses the title as the snippet, otherwise the normalised content is
- * searched and a window around the hit is returned.
- *
- * @param page Candidate page.
- * @param rawContent Stored content for that page.
- * @param query Raw user query.
- * @return Snippet, or null when the row does not really match.
- */
-function buildSnippet(page: Page, rawContent: string, query: string): string | null {
-  const q = query.toLowerCase();
-
-  if (page.title.toLowerCase().includes(q)) return page.title;
-
-  const searchText = toSearchText(page.type, rawContent);
-  const idx = searchText.toLowerCase().indexOf(q);
-  if (idx === -1) return null;
-
-  const start = Math.max(0, idx - SNIPPET_LEAD);
-  const end = Math.min(searchText.length, idx + query.length + SNIPPET_TRAIL);
-  return (
-    (start > 0 ? '...' : '') +
-    searchText.slice(start, end) +
-    (end < searchText.length ? '...' : '')
-  );
-}
-
-/** One search hit: the page plus the text fragment that matched. */
-export interface PageSearchResult {
-  page: Page;
-  snippet: string;
-}
-
-/**
- * Searches pages by title and content, scoped to what the user may see.
- *
- * Scoping and matching both happen in SQL — one statement joining page_content,
- * with the personal/team predicate inlined — so the Worker never reads a page
- * it is not allowed to return and never issues one query per page. Only the
- * rows that survive that filter are normalised in JS to produce the snippet.
- *
- * Two documented consequences of pushing the match into SQL:
- *  - D1 caps a LIKE pattern at 50 bytes, so a longer query is truncated to its
- *    first characters (see likeContains) and therefore matches more broadly
- *    than an exact substring test would; the JS pass drops the extra rows.
- *  - The SQL pass matches the *stored* content, while the snippet pass matches
- *    the *normalised* content. A query that only appears after normalisation
- *    (for example spanning a stripped `"type":"…"` attribute, or containing a
- *    character that is backslash-escaped inside the stored JSON) is missed.
- *    The Express version found those; the trade is not reading every page's
- *    content into the Worker on every keystroke.
- *
- * @param db D1 binding.
- * @param query Raw search text; empty returns no rows.
- * @param userId Caller's user id.
- * @param teamIds Teams the caller belongs to.
- * @param limit Maximum results.
- * @return Matching pages with their snippets, oldest first.
- */
-export async function searchPages(
-  db: D1Database,
-  query: string,
-  userId: string,
-  teamIds: readonly string[] = [],
-  limit = SEARCH_LIMIT_DEFAULT,
-): Promise<PageSearchResult[]> {
-  const trimmed = (query || '').trim();
-  if (!trimmed) return [];
-
-  const pattern = likeContains(trimmed);
-  const safeLimit = Math.max(1, Math.min(toInt(limit, SEARCH_LIMIT_DEFAULT), SEARCH_LIMIT_MAX));
-
-  // One statement is the normal case. A user in more than 50 teams needs the
-  // team list chunked to stay under D1's 100-parameter cap, which costs one
-  // extra statement per chunk; the results are merged and de-duplicated below.
-  const teamChunks = chunk(teamIds);
-  const scopeVariants: Array<{ sql: string; values: unknown[] }> =
-    teamChunks.length === 0
-      ? [{ sql: "(p.scope = 'personal' AND p.owner_id = ?)", values: [userId] }]
-      : teamChunks.map((ids) => ({
-          sql:
-            "((p.scope = 'personal' AND p.owner_id = ?) OR " +
-            `(p.scope = 'team' AND p.team_id IN (${placeholders(ids.length)})))`,
-          values: [userId, ...ids],
-        }));
-
-  const statements = scopeVariants.map((variant) =>
-    db
-      .prepare(`
-        SELECT ${PAGE_COLUMNS_JOINED}, c.content AS content
-        FROM pages_meta p
-        LEFT JOIN page_content c ON c.page_id = p.id
-        WHERE ${variant.sql}
-          AND (p.title LIKE ? ESCAPE '\\' OR c.content LIKE ? ESCAPE '\\')
-        ORDER BY p.created_at ASC, p.id ASC
-        LIMIT ?
-      `)
-      .bind(...variant.values, pattern, pattern, safeLimit),
-  );
-
-  const batches = await db.batch<PageWithContentRow>(statements);
-  const seen = new Set<string>();
-  const hits: PageSearchResult[] = [];
-
-  for (const result of batches) {
-    for (const row of result.results ?? []) {
-      if (seen.has(row.id)) continue;
-      seen.add(row.id);
-      const page = rowToPage(row);
-      const snippet = buildSnippet(page, row.content ?? '', trimmed);
-      if (snippet === null) continue;
-      hits.push({ page, snippet });
-    }
-  }
-
-  hits.sort((a, b) => byCreatedAt(a.page, b.page));
-  return hits.slice(0, safeLimit);
 }
 
 // ── Content ──
