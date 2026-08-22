@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p test --noEmit",
     "migrate:local": "wrangler d1 migrations apply quilt --local",
     "migrate:remote": "wrangler d1 migrations apply quilt --remote",
     "test": "node --test --experimental-strip-types \"test/**/*.test.ts\""
@@ -16,6 +16,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260820.1",
+    "@types/node": "^26.2.0",
     "typescript": "~5.9.3",
     "wrangler": "^4.124.0"
   }

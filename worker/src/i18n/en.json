@@ -36,6 +36,7 @@
     "teamOwnerOnlyDelete": "Only team owner can delete this team.",
     "teamOwnerOnlyUpdate": "Only team owner can update this team.",
     "textRequired": "text is required.",
+    "tooManyShares": "Too many keys in one request.",
     "urlRequired": "url parameter is required.",
     "usernameRequired": "Please enter a username.",
     "wrapperExists": "This unlock method is already set up.",

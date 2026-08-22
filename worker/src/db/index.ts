@@ -116,6 +116,14 @@ export {
   isWrapperMethod,
 } from './vault-wrappers';
 
+export {
+  getShare,
+  listSharesForPage,
+  listPagesMissingShare,
+  putShares,
+  revokeTeamShares,
+} from './page-shares';
+
 export { replacePageTokens, searchByTokens, clearPageTokens } from './search-index';
 export type { SearchHit } from './search-index';
 

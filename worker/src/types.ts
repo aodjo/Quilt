@@ -214,6 +214,20 @@ export interface StoredKeyMaterial {
   publicKey: string;
 }
 
+/**
+ * One person's copy of a page key.
+ *
+ * Wrapped under an ECDH secret between sharedBy and userId, so the Worker
+ * relays it without being able to open it.
+ */
+export interface PageShare {
+  pageId: string;
+  userId: string;
+  wrappedKey: string;
+  /** Whose public key the recipient needs to derive the secret. */
+  sharedBy: string | null;
+}
+
 /** How a wrapper's key-encrypting key is derived on the device. */
 export type WrapperMethod = 'passkey' | 'drive' | 'recovery-key';
 
