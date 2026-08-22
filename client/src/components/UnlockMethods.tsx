@@ -118,14 +118,23 @@ export function UnlockMethods({ user }: Props) {
         <p className="settings-hint">{t('settings.unlockNone')}</p>
       ) : (
         <ul className="unlock-list">
-          {wrappers.map((w) => (
+          {wrappers.map((w) => {
+            const method = t(METHOD_COPY[w.method].name);
+            const label = w.label || method;
+            // A Drive wrapper's label IS its method, so naming it twice would
+            // read as a rendering bug. A passkey's label is a device, which the
+            // method genuinely qualifies.
+            const meta = [
+              label === method ? '' : method,
+              `${t('settings.unlockAdded')} ${formatDate(w.createdAt)}`,
+              w.lastUsedAt ? `${t('settings.unlockLastUsed')} ${formatDate(w.lastUsedAt)}` : '',
+            ].filter(Boolean);
+
+            return (
             <li key={w.id} className="unlock-item">
               <div className="unlock-item-text">
-                <span className="unlock-item-label">{w.label || t(METHOD_COPY[w.method].name)}</span>
-                <span className="unlock-item-meta">
-                  {t(METHOD_COPY[w.method].name)} · {t('settings.unlockAdded')} {formatDate(w.createdAt)}
-                  {w.lastUsedAt ? ` · ${t('settings.unlockLastUsed')} ${formatDate(w.lastUsedAt)}` : ''}
-                </span>
+                <span className="unlock-item-label">{label}</span>
+                <span className="unlock-item-meta">{meta.join(' · ')}</span>
               </div>
               <button
                 className="unlock-remove"
@@ -137,7 +146,8 @@ export function UnlockMethods({ user }: Props) {
                 {t('settings.unlockRemove')}
               </button>
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
 

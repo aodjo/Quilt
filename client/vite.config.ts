@@ -9,9 +9,12 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // The Worker, not the retired Express server on 3001. `wrangler dev` also
+    // serves the built client, but proxying to it keeps hot reload while still
+    // hitting the real API — which is the only backend now.
     proxy: {
-      '/api': 'http://localhost:3001',
-      '/uploads': 'http://localhost:3001',
+      '/api': 'http://127.0.0.1:8788',
+      '/uploads': 'http://127.0.0.1:8788',
     },
   },
 })
