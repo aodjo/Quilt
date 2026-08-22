@@ -1,13 +1,26 @@
 name: CI
 
-# Runs on develop and on every pull request into main.
+# Runs on every git-flow branch except main, and on every pull request into
+# develop or main.
 #
-# develop is the integration line: work lands here and has to survive this
-# check before it is allowed to become a release. main only ever receives
-# what has already been through here.
+# develop is the integration line: work lands here and has to survive this check
+# before it is allowed to become a release. main only ever receives what has
+# already been through here.
+#
+# The topic branches are included so a feature is checked while it is still
+# cheap to fix — finding out at the merge, when the work is finished and the
+# author has moved on, is the expensive time to find out.
+#
+# main is deliberately absent: deploy.yml re-runs the same checks before it
+# ships, so a push to main is covered there rather than twice.
 on:
   push:
-    branches: [develop]
+    branches:
+      - develop
+      - 'feature/**'
+      - 'bugfix/**'
+      - 'release/**'
+      - 'hotfix/**'
   pull_request:
     branches: [main, develop]
 

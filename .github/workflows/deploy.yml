@@ -2,15 +2,21 @@ name: Deploy
 
 # main is the release line: anything that lands here goes live.
 #
-# Nothing should be pushed to main directly — open a pull request from develop,
-# let CI pass, then merge. The pull_request trigger in ci.yml is what makes that
-# check meaningful.
+# Under git-flow, main only ever receives a merge from a release/* or hotfix/*
+# branch. Nothing is pushed to it directly and nothing is merged from a feature
+# branch — open the pull request from the release branch, let CI pass, merge.
+# The pull_request trigger in ci.yml is what makes that check meaningful.
 on:
   push:
     branches: [main]
   # Manual re-run, for redeploying an unchanged commit after a config or secret
   # change on the Cloudflare side.
   workflow_dispatch:
+
+# Tagging the released commit needs write access to the repository. Everything
+# else here only reads.
+permissions:
+  contents: write
 
 # Never let two deploys race. A cancelled deploy is recoverable; two wrangler
 # uploads interleaving is not.
@@ -68,3 +74,23 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           workingDirectory: worker
           command: deploy
+
+      # Tagged AFTER the deploy succeeds, so a tag means "this shipped" rather
+      # than "someone intended to ship this". A failed deploy leaves no tag and
+      # the same version can be tried again.
+      #
+      # The version comes from client/package.json, which a release branch bumps
+      # as its first commit. Re-running the workflow on an unchanged commit finds
+      # the tag already present and does nothing.
+      - name: Tag the release
+        run: |
+          version="v$(node -p "require('./client/package.json').version")"
+          if git rev-parse "$version" >/dev/null 2>&1; then
+            echo "$version already tagged; nothing to do."
+            exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$version" -m "Release $version"
+          git push origin "$version"
+          echo "Tagged $version"

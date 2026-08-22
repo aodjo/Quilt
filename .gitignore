@@ -2,5 +2,13 @@ node_modules/
 dist/
 .env
 server/data/
-CLAUDE.md
 dumps
+
+# Agent and tooling artifacts. These are session scratch — screenshots, console
+# dumps, transcripts — that describe how a change was made rather than what the
+# change is. They are large, they churn on every run, and they never belong in a
+# diff someone has to read.
+CLAUDE.md
+.claude/
+.playwright-mcp/
+.mcp.json
