@@ -192,14 +192,32 @@ export interface LoginBranding {
  * in step, because they are the same JSON on either side of the wire.
  */
 export interface StoredKeyMaterial {
-  kdfSalt: string;
-  kdfIterations: number;
-  wrappedVaultKey: string;
   wrappedPrivateKey: string;
   /** Not secret: other users need it to share a page with this one. */
   publicKey: string;
-  /** Null when the user declined a recovery key — then nobody can recover. */
-  recoveryWrappedVaultKey: string | null;
+}
+
+/** How a wrapper's key-encrypting key is derived on the device. */
+export type WrapperMethod = 'passkey' | 'drive' | 'recovery-key';
+
+/**
+ * One way into a vault.
+ *
+ * A user has several: a passkey per device, a file in their Drive app folder,
+ * optionally a recovery key on paper. Each seals the same vault key under a
+ * different secret, none of which the Worker ever receives.
+ *
+ * Mirrors VaultWrapper in client/src/lib/crypto/wrappers.ts.
+ */
+export interface VaultWrapper {
+  id: string;
+  method: WrapperMethod;
+  wrappedKey: string;
+  /** Re-derivation hints — a credential id, a Drive file id, a salt. Opaque. */
+  metadata: Record<string, unknown>;
+  label: string;
+  createdAt: number;
+  lastUsedAt: number | null;
 }
 
 export interface SsoConfig {

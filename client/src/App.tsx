@@ -8,6 +8,7 @@ import { LoginPage } from './components/LoginPage';
 import { AdminDashboardPage } from './components/AdminDashboardPage';
 import { SearchDialog } from './components/SearchDialog';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { NoteGlyph } from './components/NoteGlyph';
 import { usePages } from './hooks/usePages';
 import { useTheme } from './hooks/useTheme';
 import type { Page, User, Team } from './lib/api';
@@ -46,6 +47,8 @@ function PageContent({ pages, pagesLoading, onRefresh }: { pages: Record<string,
   const { pageId } = useParams<{ pageId: string }>();
   const { t } = useI18n();
 
+  // Unreachable in practice: this component only mounts on /:pageId. Kept as a
+  // guard rather than an assertion, since the route could change.
   if (!pageId) return null;
 
   const page = pages[pageId];
@@ -80,8 +83,13 @@ function HomePage() {
   return (
     <div className="page">
       <div className="home-welcome">
+        {/* The note resolves out of cipher on arrival: the app's one promise,
+            stated in the same computed-artifact voice as the globe on the
+            sign-in screen rather than as another line of prose. */}
+        <NoteGlyph />
         <h1>{t('app.homeGreeting', { username: user?.username || '' })}</h1>
         <p>{t('app.homeDescription')}</p>
+        <p className="home-assurance">{t('app.homeEncrypted')}</p>
         <div className="home-actions">
           <button className="home-action-btn" onClick={async () => {
             try {

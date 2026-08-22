@@ -12,14 +12,24 @@
 
 export {
   createVault,
+  addUnlockMethod,
   unlockVault,
-  unlockWithRecoveryKey,
-  rewrapForNewPassword,
+  deriveRecoverySecret,
   generateRecoveryKey,
+  generateRecoverySalt,
   normalizeRecoveryKey,
   KDF_ITERATIONS,
 } from './keys';
 export type { StoredKeyMaterial, UnlockedVault } from './keys';
+
+export { deriveWrappingKey, wrapVaultKey, unwrapVaultKey, generateDriveSecret } from './wrappers';
+export type { WrapperMethod, VaultWrapper } from './wrappers';
+
+export { isPasskeySupported, registerPasskey, evaluatePrf } from './passkey';
+export type { PasskeyMetadata } from './passkey';
+
+export { provisionDriveSecret, fetchDriveSecret, requestDriveToken, findKeyFile } from './drive';
+export type { DriveMetadata } from './drive';
 
 export {
   encryptNewPage,

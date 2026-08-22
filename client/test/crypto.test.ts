@@ -5,21 +5,23 @@
  * cannot read your notes" is going to be printed on a signup page, then the
  * properties that make it true have to be checked, not assumed:
  *
- *   - a wrong password does not open a vault
+ *   - only a secret the server never receives opens a vault
  *   - a ciphertext moved to another page does not open
  *   - the search index reveals no plaintext
- *   - a password change does not orphan the notes or the index
+ *   - adding or losing an unlock method does not orphan the notes or the index
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createVault,
+  addUnlockMethod,
   unlockVault,
-  unlockWithRecoveryKey,
-  rewrapForNewPassword,
+  deriveRecoverySecret,
   generateRecoveryKey,
+  generateRecoverySalt,
   normalizeRecoveryKey,
 } from '../src/lib/crypto/keys.ts';
+import { deriveWrappingKey, generateDriveSecret } from '../src/lib/crypto/wrappers.ts';
 import {
   encryptNewPage,
   encryptExistingPage,
@@ -30,12 +32,15 @@ import {
 import { deriveSearchKey, tokenize, hashTerm, buildIndex, buildQuery } from '../src/lib/crypto/search.ts';
 import { seal, open, sealText, openText, toBase64, fromBase64, utf8 } from '../src/lib/crypto/envelope.ts';
 
-const PASSWORD = 'correct horse battery staple';
+/** Stands in for a passkey's PRF output: 32 bytes from the authenticator. */
+function fakePrfSecret() {
+  return crypto.getRandomValues(new Uint8Array(32)) as Uint8Array<ArrayBuffer>;
+}
 
-/** Creating a vault runs PBKDF2 at 600k iterations, so share one where we can. */
+/** Generating a P-256 pair is not free, so share one vault where we can. */
 let cached: Awaited<ReturnType<typeof createVault>> | null = null;
 async function vaultFixture() {
-  if (!cached) cached = await createVault(PASSWORD);
+  if (!cached) cached = await createVault();
   return cached;
 }
 
@@ -94,113 +99,220 @@ describe('envelope', () => {
 // ── Vault ──
 
 describe('vault', () => {
-  test('the password opens it', async () => {
-    const { stored } = await vaultFixture();
-    const vault = await unlockVault(PASSWORD, stored);
-    assert.ok(vault.vaultKey);
-    assert.ok(vault.privateKey);
+  test('a passkey secret opens it', async () => {
+    const { stored, vault } = await vaultFixture();
+    const secret = fakePrfSecret();
+    const wrapped = await addUnlockMethod(vault, secret, 'passkey');
+
+    const reopened = await unlockVault(secret, 'passkey', wrapped, stored);
+    assert.ok(reopened.vaultKey);
+    assert.ok(reopened.privateKey);
   });
 
-  test('a wrong password does not', async () => {
-    const { stored } = await vaultFixture();
-    await assert.rejects(() => unlockVault('wrong password', stored), /decryption failed/);
+  test('a different secret does not', async () => {
+    const { stored, vault } = await vaultFixture();
+    const wrapped = await addUnlockMethod(vault, fakePrfSecret(), 'passkey');
+    await assert.rejects(
+      () => unlockVault(fakePrfSecret(), 'passkey', wrapped, stored),
+      /decryption failed/,
+    );
   });
 
-  test('nothing stored server-side reveals the password or the keys', async () => {
-    const { stored } = await vaultFixture();
-    const blob = JSON.stringify(stored);
-    assert.ok(!blob.includes(PASSWORD));
-    // The stored shape is exactly these fields and nothing else.
-    assert.deepEqual(Object.keys(stored).sort(), [
-      'kdfIterations',
-      'kdfSalt',
-      'publicKey',
-      'recoveryWrappedVaultKey',
-      'wrappedPrivateKey',
-      'wrappedVaultKey',
-    ]);
+  test('nothing stored server-side reveals a secret', async () => {
+    const { stored, vault } = await vaultFixture();
+    const secret = fakePrfSecret();
+    const wrapped = await addUnlockMethod(vault, secret, 'passkey');
+
+    const blob = JSON.stringify(stored) + wrapped;
+    assert.ok(!blob.includes(toBase64(secret)));
+    // The stored shape is exactly these fields and nothing else. In particular
+    // there is no salt or iteration count, because nothing is derived from a
+    // secret the user chose.
+    assert.deepEqual(Object.keys(stored).sort(), ['publicKey', 'wrappedPrivateKey']);
   });
 
-  test('two vaults from the same password are not interchangeable', async () => {
-    // Different salts, so one password does not produce one master key.
-    const a = await createVault('same password');
-    const b = await createVault('same password');
-    assert.notEqual(a.stored.kdfSalt, b.stored.kdfSalt);
-    await assert.rejects(() => unlockVault('same password', {
-      ...a.stored,
-      wrappedVaultKey: b.stored.wrappedVaultKey,
-    }));
+  test('the same secret under a different method does not open it', async () => {
+    // Domain separation. A Drive file copied into a passkey wrapper row, or the
+    // reverse, must not produce a working key.
+    const { stored, vault } = await vaultFixture();
+    const secret = fakePrfSecret();
+    const wrapped = await addUnlockMethod(vault, secret, 'passkey');
+    await assert.rejects(
+      () => unlockVault(secret, 'drive', wrapped, stored),
+      /decryption failed/,
+    );
+  });
+
+  test('a wrapper from one vault does not open another', async () => {
+    const a = await createVault();
+    const b = await createVault();
+    const secret = fakePrfSecret();
+    const forB = await addUnlockMethod(b.vault, secret, 'passkey');
+
+    // The wrapper opens, because the secret is right — but it yields B's vault
+    // key, which cannot unwrap A's private key.
+    await assert.rejects(() => unlockVault(secret, 'passkey', forB, a.stored));
+  });
+
+  test('a fresh vault has no unlock method until one is added', async () => {
+    // Deliberate: the caller must add one and refuse to continue if it fails.
+    // A vault created with a door already fixed to it could not support the
+    // browsers where that door does not exist.
+    const created = await createVault();
+    assert.ok(!('wrappedVaultKey' in created.stored));
+  });
+});
+
+// ── Unlock methods ──
+
+describe('unlock methods', () => {
+  test('a passkey and a Drive file both open the same vault', async () => {
+    const { stored, vault } = await vaultFixture();
+    const prf = fakePrfSecret();
+    const drive = generateDriveSecret();
+
+    const viaPasskey = await addUnlockMethod(vault, prf, 'passkey');
+    const viaDrive = await addUnlockMethod(vault, drive, 'drive');
+    assert.notEqual(viaPasskey, viaDrive, 'two wrappers, not one shared blob');
+
+    const a = await unlockVault(prf, 'passkey', viaPasskey, stored);
+    const b = await unlockVault(drive, 'drive', viaDrive, stored);
+
+    // Same vault key behind both doors: a note written through one opens
+    // through the other.
+    const { encrypted } = await encryptNewPage(a, 'page-1', { title: '제목', content: '본문' });
+    assert.deepEqual(await decryptPage(b, encrypted, 'page-1'), {
+      title: '제목',
+      content: '본문',
+    });
+  });
+
+  test('several passkeys can be registered, one per device', async () => {
+    const { stored, vault } = await vaultFixture();
+    const laptop = fakePrfSecret();
+    const phone = fakePrfSecret();
+    const forLaptop = await addUnlockMethod(vault, laptop, 'passkey');
+    const forPhone = await addUnlockMethod(vault, phone, 'passkey');
+
+    assert.ok(await unlockVault(laptop, 'passkey', forLaptop, stored));
+    assert.ok(await unlockVault(phone, 'passkey', forPhone, stored));
+  });
+
+  test('losing one method leaves the others working', async () => {
+    // The point of more than one wrapper. Dropping a row is revocation; it
+    // touches no note and no other door.
+    const { stored, vault } = await vaultFixture();
+    const lost = fakePrfSecret();
+    const kept = generateDriveSecret();
+    const lostWrapper = await addUnlockMethod(vault, lost, 'passkey');
+    const keptWrapper = await addUnlockMethod(vault, kept, 'drive');
+
+    const { encrypted } = await encryptNewPage(vault, 'page-1', { title: 't', content: 'c' });
+
+    // The server deletes the passkey row; the secret itself is now useless.
+    void lostWrapper;
+    const survivor = await unlockVault(kept, 'drive', keptWrapper, stored);
+    assert.deepEqual(await decryptPage(survivor, encrypted, 'page-1'), { title: 't', content: 'c' });
+  });
+
+  test('adding a method does not change the search index', async () => {
+    // The property that makes adding a device cheap: the vault key is unchanged,
+    // so nothing is re-encrypted and no index is rebuilt.
+    const { stored, vault } = await vaultFixture();
+    const before = await hashTerm(await deriveSearchKey(vault.vaultKey), '검색');
+
+    const secret = generateDriveSecret();
+    const wrapped = await addUnlockMethod(vault, secret, 'drive');
+    const reopened = await unlockVault(secret, 'drive', wrapped, stored);
+    const after = await hashTerm(await deriveSearchKey(reopened.vaultKey), '검색');
+
+    assert.equal(before, after, 'a rebuilt index would be required if these differed');
+  });
+
+  test('the wrapping key is not the secret itself', async () => {
+    // HKDF stands between them, so a secret that leaks from one context is not
+    // directly an AES key here.
+    const secret = fakePrfSecret();
+    const kek = await deriveWrappingKey(secret, 'passkey');
+    assert.equal(kek.extractable, false, 'a wrapping key has no reason to be readable');
   });
 });
 
 // ── Recovery ──
 
 describe('recovery key', () => {
-  test('opens the vault without the password', async () => {
-    const { stored, recoveryKey } = await vaultFixture();
-    const vault = await unlockWithRecoveryKey(recoveryKey, stored);
-    assert.ok(vault.vaultKey);
+  test('opens the vault when no device is left', async () => {
+    const { stored, vault } = await vaultFixture();
+    const recoveryKey = generateRecoveryKey();
+    const salt = generateRecoverySalt();
+    const wrapped = await addUnlockMethod(
+      vault,
+      await deriveRecoverySecret(recoveryKey, salt),
+      'recovery-key',
+    );
+
+    const reopened = await unlockVault(
+      await deriveRecoverySecret(recoveryKey, salt),
+      'recovery-key',
+      wrapped,
+      stored,
+    );
+    assert.ok(reopened.vaultKey);
   });
 
   test('survives the transcription mistakes people actually make', async () => {
-    const { stored, recoveryKey } = await vaultFixture();
-    // Lowercased, spaces instead of dashes, and O/I written for 0/1.
+    const { stored, vault } = await vaultFixture();
+    const recoveryKey = generateRecoveryKey();
+    const salt = generateRecoverySalt();
+    const wrapped = await addUnlockMethod(
+      vault,
+      await deriveRecoverySecret(recoveryKey, salt),
+      'recovery-key',
+    );
+
+    // Lowercased, spaces instead of dashes, and O/l written for 0/1.
     const mangled = recoveryKey.toLowerCase().replace(/-/g, ' ').replace(/0/g, 'O').replace(/1/g, 'l');
-    const vault = await unlockWithRecoveryKey(mangled, stored);
-    assert.ok(vault.vaultKey);
+    const reopened = await unlockVault(
+      await deriveRecoverySecret(mangled, salt),
+      'recovery-key',
+      wrapped,
+      stored,
+    );
+    assert.ok(reopened.vaultKey);
   });
 
   test('a wrong recovery key does not open it', async () => {
-    const { stored } = await vaultFixture();
-    await assert.rejects(() => unlockWithRecoveryKey(generateRecoveryKey(), stored), /decryption failed/);
+    const { stored, vault } = await vaultFixture();
+    const salt = generateRecoverySalt();
+    const wrapped = await addUnlockMethod(
+      vault,
+      await deriveRecoverySecret(generateRecoveryKey(), salt),
+      'recovery-key',
+    );
+
+    await assert.rejects(
+      async () =>
+        unlockVault(
+          await deriveRecoverySecret(generateRecoveryKey(), salt),
+          'recovery-key',
+          wrapped,
+          stored,
+        ),
+      /decryption failed/,
+    );
+  });
+
+  test('the same recovery key under a different salt derives a different secret', async () => {
+    const key = generateRecoveryKey();
+    const first = await deriveRecoverySecret(key, generateRecoverySalt());
+    const second = await deriveRecoverySecret(key, generateRecoverySalt());
+    assert.notEqual(toBase64(first), toBase64(second));
   });
 
   test('is formatted to be copied by hand and avoids confusable glyphs', () => {
     const key = generateRecoveryKey();
     assert.match(key, /^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){4}$/);
     assert.equal(normalizeRecoveryKey(key).length, 20);
-  });
-});
-
-// ── Password change ──
-
-describe('password change', () => {
-  test('the new password opens the vault and the old one stops working', async () => {
-    const created = await createVault('first password');
-    const vault = await unlockVault('first password', created.stored);
-    const rewrapped = await rewrapForNewPassword('second password', vault, created.stored);
-
-    const reopened = await unlockVault('second password', rewrapped);
-    assert.ok(reopened.vaultKey);
-    await assert.rejects(() => unlockVault('first password', rewrapped), /decryption failed/);
-  });
-
-  test('notes encrypted before the change still open after it', async () => {
-    // This is the property that makes a password change cheap: the vault key is
-    // unchanged, so nothing has to be re-encrypted.
-    const created = await createVault('first password');
-    const vault = await unlockVault('first password', created.stored);
-    const { encrypted } = await encryptNewPage(vault, 'page-1', { title: '제목', content: '본문' });
-
-    const rewrapped = await rewrapForNewPassword('second password', vault, created.stored);
-    const afterChange = await unlockVault('second password', rewrapped);
-
-    assert.deepEqual(await decryptPage(afterChange, encrypted, 'page-1'), {
-      title: '제목',
-      content: '본문',
-    });
-  });
-
-  test('the search index survives the change', async () => {
-    const created = await createVault('first password');
-    const vault = await unlockVault('first password', created.stored);
-    const before = await hashTerm(await deriveSearchKey(vault.vaultKey), '검색');
-
-    const rewrapped = await rewrapForNewPassword('second password', vault, created.stored);
-    const after = await unlockVault('second password', rewrapped);
-    const afterHash = await hashTerm(await deriveSearchKey(after.vaultKey), '검색');
-
-    assert.equal(before, afterHash, 'a rebuilt index would be required if these differed');
   });
 });
 
@@ -245,14 +357,14 @@ describe('page encryption', () => {
 
   test('another vault cannot open the page', async () => {
     const { vault } = await vaultFixture();
-    const stranger = await createVault('stranger password');
+    const stranger = await createVault();
     const { encrypted } = await encryptNewPage(vault, 'page-1', { title: 't', content: 'c' });
     await assert.rejects(() => decryptPage(stranger.vault, encrypted, 'page-1'), /decryption failed/);
   });
 
   test('empty and unicode-heavy content round trips', async () => {
     const { vault } = await vaultFixture();
-    const plain = { title: '', content: '🔐 한글 ゑ 漢字   \n\t end' };
+    const plain = { title: '', content: '🔐 한글 ゑ 漢字   \n\t end' };
     const { encrypted } = await encryptNewPage(vault, 'page-x', plain);
     assert.deepEqual(await decryptPage(vault, encrypted, 'page-x'), plain);
   });
@@ -262,8 +374,8 @@ describe('page encryption', () => {
 
 describe('sharing', () => {
   test('a recipient can open a page shared with them', async () => {
-    const alice = await createVault('alice password');
-    const bob = await createVault('bob password');
+    const alice = await createVault();
+    const bob = await createVault();
 
     const { encrypted } = await encryptNewPage(alice.vault, 'page-1', {
       title: '공유 문서',
@@ -278,9 +390,9 @@ describe('sharing', () => {
   });
 
   test('a third party cannot open the shared key', async () => {
-    const alice = await createVault('alice password');
-    const bob = await createVault('bob password');
-    const eve = await createVault('eve password');
+    const alice = await createVault();
+    const bob = await createVault();
+    const eve = await createVault();
 
     const { encrypted } = await encryptNewPage(alice.vault, 'page-1', { title: 't', content: 'c' });
     const forBob = await sharePageKey(alice.vault, encrypted, bob.stored.publicKey);
@@ -289,8 +401,8 @@ describe('sharing', () => {
   });
 
   test('sharing one page does not expose the rest of the vault', async () => {
-    const alice = await createVault('alice password');
-    const bob = await createVault('bob password');
+    const alice = await createVault();
+    const bob = await createVault();
 
     const shared = await encryptNewPage(alice.vault, 'shared', { title: 's', content: 's' });
     const private_ = await encryptNewPage(alice.vault, 'private', { title: 'p', content: 'p' });
@@ -353,8 +465,8 @@ describe('search index', () => {
   test('different vaults produce different hashes for the same term', async () => {
     // This is what stops the server correlating one user's index against
     // another's, and against a precomputed dictionary keyed to a known salt.
-    const a = await createVault('a password');
-    const b = await createVault('b password');
+    const a = await createVault();
+    const b = await createVault();
     const ka = await deriveSearchKey(a.vault.vaultKey);
     const kb = await deriveSearchKey(b.vault.vaultKey);
     assert.notEqual(await hashTerm(ka, '회의'), await hashTerm(kb, '회의'));

@@ -1095,6 +1095,26 @@
   color: var(--text-secondary);
   margin: 0;
 }
+/* The note sits above the greeting at the weight of secondary text: it is the
+   room's one ornament, and it should not out-shout the action beneath it. */
+.note-glyph {
+  margin: 0 0 24px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.15;
+  white-space: pre;
+  color: var(--text-secondary);
+  opacity: 0.7;
+  user-select: none;
+}
+
+.home-assurance {
+  max-width: 46ch;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
 .home-actions {
   display: flex;
   gap: 10px;
@@ -1255,204 +1275,165 @@
 }
 
 /* ── Login Page ── */
+/* ── Auth shell ──
+   The auth screen commits to one visual world rather than following the app's
+   light/dark theme. It is the door, not the room: black ground, hairline
+   structure, and a single moss green reserved for the globe. Everything else
+   is neutral so the one computed object on the page carries all the weight. */
+
 .login-page {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100vh;
-  background: var(--bg-secondary);
-}
-.login-card {
-  background: var(--bg-primary);
-  border-radius: 12px;
-  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.08);
-  padding: 48px 40px;
-  text-align: center;
-  min-width: 340px;
-}
-.login-logo {
-  width: 48px;
-  height: 48px;
-  background: var(--text-primary);
-  color: var(--bg-primary);
-  border-radius: 10px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 24px;
-  font-weight: 700;
-  overflow: hidden;
-  flex-shrink: 0;
+  --auth-ground: #000;
+  --auth-line: #232323;
+  --auth-line-strong: #3a3a3a;
+  --auth-ink: #ececea;
+  --auth-ink-dim: #6f6f6d;
+  /* The globe reads white; the accent it used to carry now lives only in the
+     input focus ring, where it marks state rather than decorating. */
+  --auth-globe: #f2f2f0;
+  --auth-focus: #55803a;
+
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 32px;
+  background: var(--auth-ground);
+  color: var(--auth-ink);
+  overflow: auto;
 }
 
-.login-logo.has-image {
-  background: var(--bg-primary);
-  border: 1px solid var(--border-color);
-  color: transparent;
-}
-
-.login-logo img {
+.login-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(280px, 380px);
+  align-items: center;
+  gap: clamp(32px, 8vw, 112px);
   width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
+  max-width: 1120px;
 }
 
-.login-branding-head {
+.login-stage {
   display: flex;
-  align-items: center;
   justify-content: center;
-  gap: 12px;
-  margin-bottom: 8px;
+  color: var(--auth-globe);
 }
 
+.login-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  min-width: 0;
+}
+
+.login-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.login-mark {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  object-fit: cover;
+  margin-bottom: 6px;
+}
 .login-title {
-  font-size: 24px;
-  font-weight: 700;
-  color: var(--text-primary);
   margin: 0;
-  line-height: 1.2;
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  text-wrap: balance;
+  color: var(--auth-ink);
 }
 .login-desc {
-  font-size: 14px;
-  color: var(--text-secondary);
-  margin: 0 0 32px;
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--auth-ink-dim);
 }
+
 .login-form {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
+
+/* Hairline boxes, as drawn: no fill, no radius softening, structure only. */
 .login-input {
-  padding: 10px 14px;
-  border-radius: 8px;
-  border: 1px solid var(--input-border);
-  background: var(--bg-primary);
-  color: var(--text-primary);
+  padding: 13px 14px;
+  border: 1px solid var(--auth-line-strong);
+  border-radius: 2px;
+  background: transparent;
+  color: var(--auth-ink);
   font-size: 14px;
   font-family: inherit;
   outline: none;
   transition: border-color 0.15s;
 }
-.login-input:focus {
-  border-color: var(--text-primary);
-}
+.login-input::placeholder { color: var(--auth-ink-dim); }
+.login-input:hover { border-color: #4d4d4d; }
+.login-input:focus { border-color: var(--auth-focus); }
+
 .login-error {
-  color: #e53e3e;
   font-size: 13px;
-  text-align: left;
+  line-height: 1.45;
+  color: #e07a5f;
 }
+
 .login-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  padding: 10px 24px;
-  border-radius: 8px;
+  padding: 13px 20px;
+  border: 1px solid transparent;
+  border-radius: 2px;
   font-size: 14px;
   font-weight: 500;
   font-family: inherit;
+  /* The Google button is an <a>, so this is load-bearing, not tidiness. */
   text-decoration: none;
-  border: none;
   cursor: pointer;
-  transition: background 0.15s, box-shadow 0.15s;
+  transition: background 0.15s, border-color 0.15s, opacity 0.15s;
 }
 .login-btn.primary {
-  background: var(--text-primary);
-  color: var(--bg-primary);
+  background: var(--auth-ink);
+  color: #000;
 }
-.login-btn.primary:hover {
-  opacity: 0.9;
+.login-btn.primary:hover:not(:disabled) { background: #fff; }
+.login-btn.google {
+  background: transparent;
+  border-color: var(--auth-line-strong);
+  color: var(--auth-ink);
 }
-.login-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.login-btn.google:hover { border-color: #4d4d4d; }
+.login-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.login-btn:focus-visible,
+.login-input:focus-visible {
+  outline: 2px solid var(--auth-focus);
+  outline-offset: 2px;
 }
-
-
-/* ── Login: single sign-on ── */
 
 .login-sso {
-  margin-top: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
-
-/* Rule with the label sitting in a gap, rather than a label stacked over a
-   rule -- keeps the vertical rhythm of the card intact. */
 .login-divider {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-bottom: 22px;
-  color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--auth-ink-dim);
 }
 .login-divider::before,
 .login-divider::after {
   content: '';
   flex: 1;
   height: 1px;
-  background: var(--border-color);
-}
-
-.login-sso-pitch {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  margin-bottom: 18px;
-  text-align: left;
-}
-
-/* The globe is texture, not a headline: it sits at the weight of secondary
-   text so it reads as a quiet artifact rather than competing with the form. */
-.ascii-globe {
-  margin: 0;
-  flex-shrink: 0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 9px;
-  /* Monospace advance width is ~0.6em, not 0.5em, so a 2:1 column-to-row grid
-     only comes out circular if the line box is 1.2em tall. */
-  line-height: 1.2;
-  letter-spacing: 0;
-  white-space: pre;
-  color: var(--text-primary);
-  opacity: 0.72;
-  user-select: none;
-}
-
-.login-sso-copy {
-  min-width: 0;
-}
-.login-sso-question {
-  margin: 0 0 4px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
-  line-height: 1.35;
-}
-.login-sso-hint {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  line-height: 1.45;
-}
-
-/* Themed rather than Google's fixed white chip: a white button on the dark
-   theme's card would be the only pure-white surface on the page. The coloured
-   mark carries the brand recognition on its own. */
-.login-btn.google {
-  width: 100%;
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  border: 1px solid var(--border-color);
-  transition: border-color 0.15s, background 0.15s;
-}
-.login-btn.google:hover {
-  background: var(--bg-secondary);
-  border-color: var(--text-secondary);
-}
-.login-btn.google:focus-visible {
-  outline: 2px solid var(--text-primary);
-  outline-offset: 2px;
+  background: var(--auth-line);
 }
 
 .login-google-mark {
@@ -1461,12 +1442,30 @@
   flex-shrink: 0;
 }
 
-@media (max-width: 420px) {
-  .login-sso-pitch {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 12px;
+/* The globe scales with the column rather than sitting at a fixed size, so the
+   two halves stay in proportion instead of the type shrinking away from it. */
+.ascii-figure {
+  margin: 0;
+  /* Clickable: the figure morphs between the globe and a note. */
+  cursor: pointer;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* The grid carries a debris margin around the sphere, so it is wider than
+     the globe it shows; sized off the padded grid rather than the sphere. */
+  font-size: clamp(4px, 0.9vw, 10.5px);
+  line-height: 1.2;
+  letter-spacing: 0;
+  white-space: pre;
+  user-select: none;
+}
+
+@media (max-width: 820px) {
+  .login-shell {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    gap: 36px;
   }
+  .login-panel { width: 100%; max-width: 380px; }
+  .ascii-figure { font-size: clamp(4px, 1.6vw, 7px); }
 }
 
 /* ── Sidebar User ── */

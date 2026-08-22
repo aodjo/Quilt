@@ -6,6 +6,7 @@
   "app.pageNotFound": "페이지를 찾을 수 없습니다.",
   "app.homeGreeting": "👋 안녕하세요, {username}님",
   "app.homeDescription": "사이드바에서 페이지를 선택하거나 새로 만들어 보세요.",
+  "app.homeEncrypted": "작성한 내용은 이 기기에서 암호화된 뒤 저장됩니다. 서버는 읽을 수 없습니다.",
   "app.newPage": "+ 새 페이지",
   "login.errorGeneric": "오류가 발생했습니다.",
   "login.changeTitle": "비밀번호 변경",

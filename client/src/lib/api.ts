@@ -210,9 +210,13 @@ export function fetchLoginBranding() {
  *
  * Google is only true when the server has both OAuth secrets configured, so
  * the login page never offers a button that would dead-end.
+ *
+ * `clientId` is the same public OAuth client id the authorize URL carries. The
+ * browser needs it to request a Drive app-folder token directly, without the
+ * Worker in the middle — see lib/crypto/drive.ts for why that matters.
  */
 export function fetchSsoStatus() {
-  return request<{ google: boolean }>(`${BASE}/auth/sso-status`);
+  return request<{ google: boolean; clientId: string }>(`${BASE}/auth/sso-status`);
 }
 
 /**
@@ -332,6 +336,87 @@ export function setAdminLoginBranding(payload: LoginBranding) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
+}
+
+// ── Encryption keys ──
+
+/**
+ * A user's key material as the server holds it.
+ *
+ * Every field is produced and consumed in the browser. The server stores these
+ * and hands them back; it cannot use them for anything. Mirrors
+ * StoredKeyMaterial in lib/crypto/keys.ts.
+ */
+export interface StoredKeyMaterial {
+  wrappedPrivateKey: string;
+  publicKey: string;
+}
+
+/** How a wrapper's key-encrypting key is derived. Mirrors the crypto layer. */
+export type WrapperMethod = 'passkey' | 'drive' | 'recovery-key';
+
+/** One registered way to unlock this account's vault. */
+export interface VaultWrapper {
+  id: string;
+  method: WrapperMethod;
+  wrappedKey: string;
+  metadata: Record<string, unknown>;
+  label: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
+/** A wrapper as the client submits it. The server assigns the id. */
+export interface NewVaultWrapper {
+  method: WrapperMethod;
+  wrappedKey: string;
+  metadata: Record<string, unknown>;
+  label: string;
+}
+
+/** Reads this account's key material. Null means no vault has been set up yet. */
+export function fetchKeyMaterial() {
+  return request<{ keys: StoredKeyMaterial | null }>(`${BASE}/keys`);
+}
+
+/**
+ * Stores key material and its first unlock method.
+ *
+ * Both in one call, because a vault with no way to open it is unrecoverable.
+ * Create-only on the server: it answers 409 rather than overwriting, because
+ * replacing the sharing identity would orphan every page shared with this
+ * account.
+ */
+export function createKeyMaterial(payload: StoredKeyMaterial & { wrapper: NewVaultWrapper }) {
+  return request<{ success: boolean }>(`${BASE}/keys`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+/** Every way this account can unlock its vault. */
+export function fetchVaultWrappers() {
+  return request<{ wrappers: VaultWrapper[] }>(`${BASE}/keys/wrappers`);
+}
+
+/** Registers another way in. Notes are not re-encrypted; the vault key is unchanged. */
+export function addVaultWrapper(payload: NewVaultWrapper) {
+  return request<{ success: boolean }>(`${BASE}/keys/wrappers`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+/** Revokes one way in. The server refuses when it is the last one. */
+export function deleteVaultWrapper(id: string) {
+  return request<{ success: boolean }>(`${BASE}/keys/wrappers/${id}`, { method: 'DELETE' });
+}
+
+/** Notes that a wrapper was just used, for the device list. Advisory only. */
+export function markWrapperUsed(id: string) {
+  return request<{ success: boolean }>(`${BASE}/keys/wrappers/${id}/used`, { method: 'POST' });
 }
 
 /**

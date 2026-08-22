@@ -108,7 +108,14 @@ export {
 } from './config';
 export type { AiProviderKey } from './config';
 
-export { getKeyMaterial, getPublicKey, createKeyMaterial, updateVaultWrapper } from './keys';
+export { getKeyMaterial, getPublicKey, createKeyMaterial } from './keys';
+export {
+  listWrappers,
+  addWrapper,
+  deleteWrapper,
+  touchWrapper,
+  isWrapperMethod,
+} from './vault-wrappers';
 
 export { replacePageTokens, searchByTokens, clearPageTokens } from './search-index';
 export type { SearchHit } from './search-index';

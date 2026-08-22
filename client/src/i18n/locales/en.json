@@ -6,6 +6,7 @@
   "app.pageNotFound": "Page not found.",
   "app.homeGreeting": "👋 Hello, {username}",
   "app.homeDescription": "Select a page from the sidebar or create a new one.",
+  "app.homeEncrypted": "What you write is encrypted on this device before it is stored. The server cannot read it.",
   "app.newPage": "+ New Page",
   "login.errorGeneric": "An error occurred.",
   "login.changeTitle": "Change Password",

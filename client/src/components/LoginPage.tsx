@@ -145,64 +145,62 @@ export function LoginPage() {
 
   return (
     <div className="login-page">
-      <div className="login-card">
-        <div className="login-branding-head">
-          <div className={`login-logo${logoIsImage ? ' has-image' : ''}`}>
-            {logoIsImage ? (
-              <img src={branding.logo} alt={t('login.logoAlt')} />
-            ) : (
-              'Q'
-            )}
-          </div>
-          <h1 className="login-title">{branding.title}</h1>
+      <main className="login-shell">
+        {/* The globe is the page's thesis, not decoration beside a form: it is
+            the one thing on screen that is computed rather than drawn, which is
+            what this product is. */}
+        <div className="login-stage" aria-hidden="true">
+          <AsciiGlobe rows={30} />
         </div>
-        <p className="login-desc">{branding.description || t('login.platformDesc')}</p>
 
-        <form onSubmit={handleLogin} className="login-form">
-          <input
-            type="text"
-            className="login-input"
-            placeholder={t('login.usernamePlaceholder')}
-            value={username}
-            onChange={e => setUsername(e.target.value)}
-            required
-          />
-          <input
-            type="password"
-            className="login-input"
-            placeholder={t('login.passwordPlaceholder')}
-            value={password}
-            onChange={e => setPassword(e.target.value)}
-            required
-            minLength={api.MIN_PASSWORD_LENGTH}
-          />
-          {error && <div className="login-error">{error}</div>}
-          <button type="submit" className="login-btn primary" disabled={loading}>
-            {loading ? t('login.processing') : t('login.login')}
-          </button>
-        </form>
+        <div className="login-panel">
+          <header className="login-head">
+            {logoIsImage && (
+              <img className="login-mark" src={branding.logo} alt={t('login.logoAlt')} />
+            )}
+            <h1 className="login-title">{branding.title}</h1>
+            <p className="login-desc">{branding.description || t('login.platformDesc')}</p>
+          </header>
 
-        {googleEnabled && (
-          <section className="login-sso">
-            <div className="login-divider"><span>{t('login.ssoDivider')}</span></div>
+          <form onSubmit={handleLogin} className="login-form">
+            <input
+              type="text"
+              className="login-input"
+              placeholder={t('login.usernamePlaceholder')}
+              value={username}
+              onChange={e => setUsername(e.target.value)}
+              autoComplete="username"
+              required
+            />
+            <input
+              type="password"
+              className="login-input"
+              placeholder={t('login.passwordPlaceholder')}
+              value={password}
+              onChange={e => setPassword(e.target.value)}
+              autoComplete="current-password"
+              required
+              minLength={api.MIN_PASSWORD_LENGTH}
+            />
+            {error && <div className="login-error" role="alert">{error}</div>}
+            <button type="submit" className="login-btn primary" disabled={loading}>
+              {loading ? t('login.processing') : t('login.login')}
+            </button>
+          </form>
 
-            <div className="login-sso-pitch">
-              <AsciiGlobe />
-              <div className="login-sso-copy">
-                <p className="login-sso-question">{t('login.ssoQuestion')}</p>
-                <p className="login-sso-hint">{t('login.ssoHint')}</p>
-              </div>
-            </div>
-
-            {/* A real navigation, not a fetch: the OAuth handshake redirects
-                out to Google and back, which XHR cannot follow. */}
-            <a className="login-btn google" href={api.GOOGLE_SIGN_IN_URL}>
-              <GoogleMark />
-              {t('login.ssoContinueGoogle')}
-            </a>
-          </section>
-        )}
-      </div>
+          {googleEnabled && (
+            <section className="login-sso">
+              <div className="login-divider"><span>{t('login.ssoDivider')}</span></div>
+              {/* A real navigation, not a fetch: the OAuth handshake redirects
+                  out to Google and back, which XHR cannot follow. */}
+              <a className="login-btn google" href={api.GOOGLE_SIGN_IN_URL}>
+                <GoogleMark />
+                {t('login.ssoContinueGoogle')}
+              </a>
+            </section>
+          )}
+        </div>
+      </main>
     </div>
   );
 }

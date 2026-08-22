@@ -29,6 +29,8 @@
   },
   "api": {
     "imageOnly": "이미지 파일만 업로드할 수 있습니다.",
+    "wrapperExists": "이미 등록된 잠금 해제 방법입니다.",
+    "wrapperLastRemaining": "노트를 열 수 있는 유일한 방법입니다. 삭제하기 전에 다른 방법을 추가하세요.",
     "teamNotMember": "팀 멤버가 아닙니다.",
     "contentRequired": "content 필드는 필수입니다.",
     "orderRequired": "order 필드는 필수입니다.",

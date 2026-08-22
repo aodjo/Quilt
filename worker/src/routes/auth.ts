@@ -272,10 +272,18 @@ authRouter.get('/login-branding', async (c) => {
  *
  * True only when the secrets exist AND an admin enabled it, so the login page
  * never renders a button that leads nowhere.
+ *
+ * Returns the client id alongside it, which the browser needs to ask Google for
+ * a Drive app-folder token by itself. That request deliberately does not go
+ * through the Worker: the Drive scope is the one that could read a user's vault
+ * key, and a token carrying it must never pass through the server. A client id
+ * is not a secret — it is visible in every authorize URL — so publishing it here
+ * costs nothing and keeps the scope where it belongs.
  */
 authRouter.get('/sso-status', async (c) => {
   const config = await getSsoConfig(c.env.DB);
-  return c.json({ google: isGoogleConfigured(c.env) && config.enabled });
+  const enabled = isGoogleConfigured(c.env) && config.enabled;
+  return c.json({ google: enabled, clientId: enabled ? (c.env.GOOGLE_CLIENT_ID ?? '') : '' });
 });
 
 /** POST /api/auth/change-password — exempt from the mustChangePassword gate. */

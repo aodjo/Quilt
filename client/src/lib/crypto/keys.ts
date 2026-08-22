@@ -1,37 +1,44 @@
 /**
  * The key hierarchy.
  *
- *   password ──PBKDF2──▶ master key
- *                            │  wraps
- *              ┌─────────────┴─────────────┐
- *              ▼                           ▼
- *         vault key                  (recovery key)
- *              │  wraps                    │ also wraps
- *      ┌───────┴────────┐                  │
- *      ▼                ▼                  ▼
- *  page keys      private key         vault key
- *      │           (sharing)
- *      ▼
- *  title, content, comments
+ *   passkey PRF ─┐
+ *   Drive file ──┼──HKDF──▶ wrapping key ──wraps──▶ vault key
+ *   recovery key ┘                                      │  wraps
+ *                                              ┌────────┴────────┐
+ *                                              ▼                 ▼
+ *                                          page keys        private key
+ *                                              │             (sharing)
+ *                                              ▼
+ *                                    title, content, comments
  *
- * The master key never leaves the device and is never stored. The server only
- * ever holds wrapped blobs, which is the entire basis of the claim that it
- * cannot read anything.
+ * The vault key is generated once, on the device, and never changes. Every
+ * unlock method is a separate wrapper around that same key, so adding a passkey
+ * or losing a phone changes which doors exist without touching what is behind
+ * them. The server only ever holds wrapped blobs, which is the entire basis of
+ * the claim that it cannot read anything.
  *
- * Why the vault key sits in the middle rather than encrypting pages with the
- * master key directly: changing a password then means re-wrapping ONE key
- * instead of re-encrypting every page, and the search index — derived from the
- * vault key — survives a password change untouched.
+ * There is no password in this diagram and there is not meant to be. Sign-in is
+ * Google-only, so a password would be a second secret invented purely to hold a
+ * key — worse for the user than a passkey and worse for security than a random
+ * file, since people choose passwords a GPU can guess.
+ *
+ * Why the vault key sits in the middle rather than encrypting pages directly:
+ * revoking one unlock method then means deleting ONE row instead of
+ * re-encrypting every page, and the search index — derived from the vault key —
+ * survives it untouched.
  */
 import { seal, open, toBase64, fromBase64, utf8 } from './envelope';
 import type { Bytes } from './envelope';
+import { unwrapVaultKey, wrapVaultKey } from './wrappers';
+import type { WrapperMethod } from './wrappers';
 
 /**
- * PBKDF2 iterations.
+ * PBKDF2 iterations for the recovery-key path.
  *
- * 600,000 is the OWASP floor for PBKDF2-HMAC-SHA256 at the time of writing.
- * It is stored per-user alongside the salt so it can be raised later without
- * locking out accounts created under the old value.
+ * 600,000 is the OWASP floor for PBKDF2-HMAC-SHA256 at the time of writing. A
+ * 100-bit random key does not need stretching for its own sake — the cost is
+ * paid so a recovery key written down and later partially guessed is still not
+ * worth attacking.
  */
 export const KDF_ITERATIONS = 600_000;
 
@@ -41,25 +48,17 @@ const SALT_BYTES = 16;
 /** Everything symmetric here is AES-256. */
 const AES_BITS = 256;
 
-/** Key material the server stores for one account. All values are opaque to it. */
+/**
+ * Key material the server stores for one account, outside the wrappers.
+ *
+ * All of it is either sealed or public. Notably absent: anything derived from a
+ * secret the server could also derive.
+ */
 export interface StoredKeyMaterial {
-  /** Base64 PBKDF2 salt. */
-  kdfSalt: string;
-  /** Iteration count this account's wrapper was created with. */
-  kdfIterations: number;
-  /** Vault key, wrapped by the master key. */
-  wrappedVaultKey: string;
   /** ECDH private key (PKCS#8), wrapped by the vault key. */
   wrappedPrivateKey: string;
   /** ECDH public key (SPKI), base64. Not secret — others need it to share. */
   publicKey: string;
-  /**
-   * Vault key wrapped by the recovery key.
-   *
-   * Null when the user declined a recovery key, in which case forgetting the
-   * password destroys the notes. There is no third copy and no admin path.
-   */
-  recoveryWrappedVaultKey: string | null;
 }
 
 /** An unlocked session's keys. Held in memory only, never persisted. */
@@ -67,35 +66,6 @@ export interface UnlockedVault {
   vaultKey: CryptoKey;
   privateKey: CryptoKey;
   publicKey: CryptoKey;
-}
-
-// ── Derivation ──
-
-/**
- * Stretches a password into the master key.
- *
- * @param password The user's password.
- * @param salt Per-account salt.
- * @param iterations Iteration count for this account.
- * @return A non-extractable AES-GCM key used only to wrap and unwrap.
- */
-async function deriveMasterKey(
-  password: string,
-  salt: Bytes,
-  iterations: number,
-): Promise<CryptoKey> {
-  const material = await crypto.subtle.importKey('raw', utf8(password), 'PBKDF2', false, [
-    'deriveKey',
-  ]);
-  return crypto.subtle.deriveKey(
-    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
-    material,
-    { name: 'AES-GCM', length: AES_BITS },
-    // Not extractable: nothing in the app has any reason to read the master
-    // key's bytes, and marking it so means a bug cannot exfiltrate it.
-    false,
-    ['encrypt', 'decrypt'],
-  );
 }
 
 /** Generates a fresh random AES-256 key. Extractable, because it gets wrapped. */
@@ -106,41 +76,22 @@ async function generateAesKey(): Promise<CryptoKey> {
   ]);
 }
 
-/** Wraps a symmetric key under another. */
-async function wrapKey(wrappingKey: CryptoKey, key: CryptoKey): Promise<string> {
-  const raw = new Uint8Array(await crypto.subtle.exportKey('raw', key));
-  return toBase64(await seal(wrappingKey, raw));
-}
-
-/** Unwraps a symmetric key. Throws when the wrapping key is wrong. */
-async function unwrapKey(wrappingKey: CryptoKey, wrapped: string): Promise<CryptoKey> {
-  const raw = await open(wrappingKey, fromBase64(wrapped));
-  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM', length: AES_BITS }, true, [
-    'encrypt',
-    'decrypt',
-  ]);
-}
-
 // ── Account lifecycle ──
 
 /**
  * Creates the key material for a brand new account.
  *
- * Runs entirely on the device. The caller sends the returned StoredKeyMaterial
- * to the server and keeps the UnlockedVault in memory; the recovery key is
- * shown to the user once and never stored anywhere.
+ * Runs entirely on the device and produces no wrappers: a vault with no unlock
+ * method is useless, so the caller must immediately add at least one via
+ * addUnlockMethod and refuse to proceed if that fails. Splitting it this way
+ * keeps vault creation independent of which methods a given browser supports.
  *
- * @param password The user's chosen password.
- * @return Material to persist, the unlocked keys, and the recovery key to show.
+ * @return Material to persist and the unlocked keys.
  */
-export async function createVault(password: string): Promise<{
+export async function createVault(): Promise<{
   stored: StoredKeyMaterial;
   vault: UnlockedVault;
-  recoveryKey: string;
 }> {
-  const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
-  const masterKey = await deriveMasterKey(password, salt, KDF_ITERATIONS);
-
   const vaultKey = await generateAesKey();
 
   // P-256 rather than X25519: WebCrypto support for X25519 is still uneven
@@ -154,65 +105,56 @@ export async function createVault(password: string): Promise<{
   const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey));
   const spki = new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey));
 
-  const recoveryKey = generateRecoveryKey();
-  const recoveryWrapper = await deriveRecoveryWrapper(recoveryKey, salt);
-
   return {
     stored: {
-      kdfSalt: toBase64(salt),
-      kdfIterations: KDF_ITERATIONS,
-      wrappedVaultKey: await wrapKey(masterKey, vaultKey),
       wrappedPrivateKey: toBase64(await seal(vaultKey, pkcs8)),
       publicKey: toBase64(spki),
-      recoveryWrappedVaultKey: await wrapKey(recoveryWrapper, vaultKey),
     },
     vault: { vaultKey, privateKey: pair.privateKey, publicKey: pair.publicKey },
-    recoveryKey,
   };
 }
 
 /**
- * Unlocks a vault with the password.
+ * Seals the vault key under a new unlock method.
  *
- * A wrong password surfaces as a thrown error from the AES-GCM tag check, not
- * as a server response — which is why the server cannot tell a correct password
- * from an incorrect one, and cannot be asked to.
+ * @param vault The already-unlocked vault.
+ * @param secret Raw bytes from the method — a PRF output, a Drive file, or a
+ *   recovery key run through deriveRecoverySecret.
+ * @param method Which method produced them.
+ * @return The wrapped key to store against a new wrapper row.
+ */
+export async function addUnlockMethod(
+  vault: UnlockedVault,
+  secret: Bytes,
+  method: WrapperMethod,
+): Promise<string> {
+  return wrapVaultKey(vault.vaultKey, secret, method);
+}
+
+/**
+ * Unlocks a vault with one method's secret.
  *
- * @param password The user's password.
+ * A wrong secret surfaces as a thrown error from the AES-GCM tag check, not as
+ * a server response — which is why the server cannot tell a successful unlock
+ * from a failed one, and cannot be asked to.
+ *
+ * @param secret Raw bytes from the unlock method.
+ * @param method Which method produced them.
+ * @param wrappedKey The wrapper row's wrapped vault key.
  * @param stored Key material from the server.
  * @return The unlocked keys.
  */
 export async function unlockVault(
-  password: string,
+  secret: Bytes,
+  method: WrapperMethod,
+  wrappedKey: string,
   stored: StoredKeyMaterial,
 ): Promise<UnlockedVault> {
-  const salt = fromBase64(stored.kdfSalt);
-  const masterKey = await deriveMasterKey(password, salt, stored.kdfIterations);
-  const vaultKey = await unwrapKey(masterKey, stored.wrappedVaultKey);
+  const vaultKey = await unwrapVaultKey(wrappedKey, secret, method);
   return importPrivateKey(vaultKey, stored);
 }
 
-/**
- * Unlocks a vault with the recovery key instead of the password.
- *
- * @param recoveryKey The recovery key shown at signup.
- * @param stored Key material from the server.
- * @return The unlocked keys.
- */
-export async function unlockWithRecoveryKey(
-  recoveryKey: string,
-  stored: StoredKeyMaterial,
-): Promise<UnlockedVault> {
-  if (!stored.recoveryWrappedVaultKey) {
-    throw new Error('crypto: this account has no recovery key');
-  }
-  const salt = fromBase64(stored.kdfSalt);
-  const wrapper = await deriveRecoveryWrapper(recoveryKey, salt);
-  const vaultKey = await unwrapKey(wrapper, stored.recoveryWrappedVaultKey);
-  return importPrivateKey(vaultKey, stored);
-}
-
-/** Shared tail of both unlock paths. */
+/** Shared tail of every unlock path. */
 async function importPrivateKey(
   vaultKey: CryptoKey,
   stored: StoredKeyMaterial,
@@ -235,35 +177,6 @@ async function importPrivateKey(
   return { vaultKey, privateKey, publicKey };
 }
 
-/**
- * Re-wraps the vault key under a new password.
- *
- * Only the wrapper changes. Pages are not re-encrypted and the search index is
- * not rebuilt, because both hang off the vault key, which is unchanged.
- *
- * @param newPassword The new password.
- * @param vault The already-unlocked vault.
- * @param stored Existing key material.
- * @return Key material to persist, with a fresh salt.
- */
-export async function rewrapForNewPassword(
-  newPassword: string,
-  vault: UnlockedVault,
-  stored: StoredKeyMaterial,
-): Promise<StoredKeyMaterial> {
-  // A new salt on every password change, so the same password chosen twice
-  // never produces the same wrapper.
-  const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
-  const masterKey = await deriveMasterKey(newPassword, salt, KDF_ITERATIONS);
-
-  return {
-    ...stored,
-    kdfSalt: toBase64(salt),
-    kdfIterations: KDF_ITERATIONS,
-    wrappedVaultKey: await wrapKey(masterKey, vault.vaultKey),
-  };
-}
-
 // ── Recovery keys ──
 
 /**
@@ -281,10 +194,10 @@ const RECOVERY_GROUP_LEN = 4;
 /** Generates a recovery key, formatted for a human to write down. */
 export function generateRecoveryKey(): string {
   const total = RECOVERY_GROUPS * RECOVERY_GROUP_LEN;
-  const bytes = crypto.getRandomValues(new Uint32Array(total));
+  const values = crypto.getRandomValues(new Uint32Array(total));
   const chars: string[] = [];
   for (let i = 0; i < total; i++) {
-    chars.push(RECOVERY_ALPHABET[(bytes[i] as number) % RECOVERY_ALPHABET.length] as string);
+    chars.push(RECOVERY_ALPHABET[(values[i] as number) % RECOVERY_ALPHABET.length] as string);
   }
   const groups: string[] = [];
   for (let i = 0; i < RECOVERY_GROUPS; i++) {
@@ -310,32 +223,41 @@ export function normalizeRecoveryKey(input: string): string {
     .replace(/U/g, 'V');
 }
 
+/** Salt for a recovery wrapper. Stored in the wrapper's metadata, not secret. */
+export function generateRecoverySalt(): string {
+  return toBase64(crypto.getRandomValues(new Uint8Array(SALT_BYTES)));
+}
+
 /**
- * Derives the AES key a recovery key wraps the vault key with.
- *
- * Uses PBKDF2 like the password path. A 100-bit random key does not need
- * stretching for its own sake, but running both paths through the same KDF
- * means one code path to get right instead of two.
+ * Turns a typed recovery key into wrapper secret bytes.
  *
  * Normalisation happens HERE rather than at the call sites. It used to be
  * applied on unlock but not on create, so the wrapper was derived from the
  * dashed form and re-derived from the undashed one — a recovery key that could
  * never open the vault it was issued for. Owning the canonical form inside the
  * derivation makes those two paths incapable of disagreeing.
+ *
+ * @param recoveryKey The key as the user typed or was shown it.
+ * @param salt Base64 salt from generateRecoverySalt, kept in wrapper metadata.
+ * @return 32 secret bytes, to hand to addUnlockMethod or unlockVault.
  */
-async function deriveRecoveryWrapper(recoveryKey: string, salt: Bytes): Promise<CryptoKey> {
+export async function deriveRecoverySecret(recoveryKey: string, salt: string): Promise<Bytes> {
   const canonical = normalizeRecoveryKey(recoveryKey);
   const material = await crypto.subtle.importKey('raw', utf8(canonical), 'PBKDF2', false, [
-    'deriveKey',
+    'deriveBits',
   ]);
-  return crypto.subtle.deriveKey(
-    // Domain-separated from the password wrapper so the two can never collide.
-    { name: 'PBKDF2', salt: concat(utf8('quilt-recovery-v1'), salt), iterations: KDF_ITERATIONS, hash: 'SHA-256' },
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      // Domain-separated so the same salt reused elsewhere cannot collide.
+      salt: concat(utf8('quilt-recovery-v1'), fromBase64(salt)),
+      iterations: KDF_ITERATIONS,
+      hash: 'SHA-256',
+    },
     material,
-    { name: 'AES-GCM', length: AES_BITS },
-    false,
-    ['encrypt', 'decrypt'],
+    256,
   );
+  return new Uint8Array(bits) as Bytes;
 }
 
 /** Concatenates byte arrays. */

@@ -29,6 +29,8 @@
   },
   "api": {
     "imageOnly": "Only image files can be uploaded.",
+    "wrapperExists": "This unlock method is already set up.",
+    "wrapperLastRemaining": "This is your only way to unlock your notes. Add another before removing it.",
     "teamNotMember": "You are not a member of this team.",
     "contentRequired": "content is required.",
     "orderRequired": "order is required.",

@@ -15,24 +15,18 @@
 -- One row per user. Every value here is opaque to the server: it stores them,
 -- hands them back at unlock, and cannot use them for anything.
 --
--- kdf_iterations is stored per row rather than as a constant so the cost can be
--- raised later without locking out accounts created under the old value.
+-- The vault key itself is deliberately absent. It lives in vault_wrappers (see
+-- 0003), sealed once per unlock method, because sign-in is Google-only and
+-- there is no password to derive a single wrapper from.
 CREATE TABLE user_keys (
-  user_id                    TEXT PRIMARY KEY,
-  kdf_salt                   TEXT NOT NULL,
-  kdf_iterations             INTEGER NOT NULL,
-  -- Vault key wrapped by the password-derived master key.
-  wrapped_vault_key          TEXT NOT NULL,
+  user_id             TEXT PRIMARY KEY,
   -- ECDH private key (PKCS#8) wrapped by the vault key.
-  wrapped_private_key        TEXT NOT NULL,
+  wrapped_private_key TEXT NOT NULL,
   -- ECDH public key (SPKI). The only field here that is not a secret — other
   -- users need it to share a page with this one.
-  public_key                 TEXT NOT NULL,
-  -- Vault key wrapped by the recovery key. NULL when the user declined one, in
-  -- which case a forgotten password destroys the notes and no admin can help.
-  recovery_wrapped_vault_key TEXT,
-  created_at                 INTEGER NOT NULL,
-  updated_at                 INTEGER NOT NULL,
+  public_key          TEXT NOT NULL,
+  created_at          INTEGER NOT NULL,
+  updated_at          INTEGER NOT NULL,
   FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 

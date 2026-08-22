@@ -11,7 +11,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { customAlphabet } from 'nanoid';
-import type { AppEnv, Comment, Invite, Page, Team } from '../types';
+import type { AppEnv, Comment, Invite, Page, Team, WrapperMethod } from '../types';
 import { canAccessPage } from '../db/access';
 import {
   getPage,
@@ -43,7 +43,14 @@ import {
 } from '../db/teams';
 import { listFavorites, toggleFavorite } from '../db/favorites';
 import { replacePageTokens, searchByTokens, clearPageTokens } from '../db/search-index';
-import { getKeyMaterial, getPublicKey, createKeyMaterial, updateVaultWrapper } from '../db/keys';
+import { getKeyMaterial, getPublicKey, createKeyMaterial } from '../db/keys';
+import {
+  listWrappers,
+  addWrapper,
+  deleteWrapper,
+  touchWrapper,
+  isWrapperMethod,
+} from '../db/vault-wrappers';
 import { listTrashForUser, getTrashItem, trashPage, restoreFromTrash, permanentDelete, emptyTrash } from '../db/trash';
 import { searchUsers, getUserById } from '../db/users';
 import { uploadExtension, MAX_UPLOAD_BYTES } from '../lib/r2';
@@ -362,70 +369,131 @@ apiRouter.get('/keys', async (c) => {
   return c.json({ keys: material });
 });
 
-/** POST /api/keys — first-time vault setup. */
+/**
+ * POST /api/keys — first-time vault setup.
+ *
+ * Takes the key material and the first unlock method in one request, because a
+ * vault stored without a way to open it is unrecoverable and there is no point
+ * at which accepting one half is useful.
+ */
 apiRouter.post('/keys', async (c) => {
   const t = c.get('t');
   const body = await readJson<Record<string, unknown>>(c);
 
   const material = {
-    kdfSalt: String(body.kdfSalt ?? ''),
-    kdfIterations: Number(body.kdfIterations ?? 0),
-    wrappedVaultKey: String(body.wrappedVaultKey ?? ''),
     wrappedPrivateKey: String(body.wrappedPrivateKey ?? ''),
     publicKey: String(body.publicKey ?? ''),
-    recoveryWrappedVaultKey:
-      typeof body.recoveryWrappedVaultKey === 'string' ? body.recoveryWrappedVaultKey : null,
   };
+  const wrapper = parseWrapper(body.wrapper);
 
-  if (
-    !material.kdfSalt ||
-    !material.wrappedVaultKey ||
-    !material.wrappedPrivateKey ||
-    !material.publicKey ||
-    !Number.isFinite(material.kdfIterations) ||
-    material.kdfIterations <= 0
-  ) {
+  if (!material.wrappedPrivateKey || !material.publicKey || !wrapper) {
     return c.json({ error: t('api.contentRequired') }, 400);
   }
 
-  // Create-only. An overwrite would replace the one wrapper that leads back to
-  // this user's vault key, and every note they own would become unreadable — by
-  // them, permanently, with no error at the moment it happened.
-  const created = await createKeyMaterial(c.env.DB, c.get('userId'), material);
+  // Create-only. An overwrite would replace the identity every share this user
+  // has ever accepted is addressed to, and those pages would become unreadable
+  // — by them, permanently, with no error at the moment it happened.
+  const created = await createKeyMaterial(c.env.DB, c.get('userId'), material, {
+    id: crypto.randomUUID(),
+    ...wrapper,
+  });
   if (!created) return c.json({ error: t('errors.forbidden') }, 409);
 
   return c.json({ success: true });
 });
 
-/**
- * PUT /api/keys/wrapper — re-wrap after a password change.
- *
- * Only the password-derived wrapper and its salt move. The vault key itself is
- * unchanged, which is why no note is re-encrypted and no search token is
- * rebuilt.
- */
-apiRouter.put('/keys/wrapper', async (c) => {
-  const t = c.get('t');
-  const body = await readJson<Record<string, unknown>>(c);
+// ── Unlock methods ──
+//
+// A vault has several doors: a passkey per device, a file in the user's Drive
+// app folder, optionally a recovery key on paper. The Worker keeps the list.
+// It cannot open any of them, which is why it can hand the whole list — wrapped
+// keys included — to the account's owner without weakening anything.
 
-  const kdfSalt = String(body.kdfSalt ?? '');
-  const kdfIterations = Number(body.kdfIterations ?? 0);
-  const wrappedVaultKey = String(body.wrappedVaultKey ?? '');
-  if (!kdfSalt || !wrappedVaultKey || !Number.isFinite(kdfIterations) || kdfIterations <= 0) {
-    return c.json({ error: t('api.contentRequired') }, 400);
-  }
+/**
+ * Validates a wrapper submitted by a client.
+ *
+ * @param raw The `wrapper` field of a request body.
+ * @return The wrapper, or null when it is unusable.
+ */
+function parseWrapper(raw: unknown): {
+  method: WrapperMethod;
+  wrappedKey: string;
+  metadata: Record<string, unknown>;
+  label: string;
+} | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const value = raw as Record<string, unknown>;
+
+  const method = String(value.method ?? '');
+  const wrappedKey = String(value.wrappedKey ?? '');
+  if (!isWrapperMethod(method) || !wrappedKey) return null;
+
+  const metadata =
+    value.metadata && typeof value.metadata === 'object' && !Array.isArray(value.metadata)
+      ? (value.metadata as Record<string, unknown>)
+      : {};
+
+  // Trimmed and capped: the label is shown back to the user in a list, and a
+  // very long one is a layout problem rather than a security one.
+  return { method, wrappedKey, metadata, label: String(value.label ?? '').trim().slice(0, 100) };
+}
+
+/** GET /api/keys/wrappers — every way this account can unlock its vault. */
+apiRouter.get('/keys/wrappers', async (c) => {
+  return c.json({ wrappers: await listWrappers(c.env.DB, c.get('userId')) });
+});
+
+/**
+ * POST /api/keys/wrappers — register another way in.
+ *
+ * The vault key is unchanged, so nothing is re-encrypted and no search token is
+ * rebuilt. Only the caller's device could have produced the wrapped key, since
+ * only it holds both the vault key and the new secret.
+ */
+apiRouter.post('/keys/wrappers', async (c) => {
+  const t = c.get('t');
+  const wrapper = parseWrapper(await readJson<Record<string, unknown>>(c));
+  if (!wrapper) return c.json({ error: t('api.contentRequired') }, 400);
 
   if (!(await getKeyMaterial(c.env.DB, c.get('userId')))) {
     return c.json({ error: t('errors.notFound') }, 404);
   }
 
-  await updateVaultWrapper(c.env.DB, c.get('userId'), {
-    kdfSalt,
-    kdfIterations,
-    wrappedVaultKey,
-    recoveryWrappedVaultKey:
-      typeof body.recoveryWrappedVaultKey === 'string' ? body.recoveryWrappedVaultKey : null,
+  const added = await addWrapper(c.env.DB, c.get('userId'), {
+    id: crypto.randomUUID(),
+    ...wrapper,
   });
+  // A second Drive file or a second recovery key would be a door sealed under a
+  // secret the user no longer has a copy of.
+  if (!added) return c.json({ error: t('api.wrapperExists') }, 409);
+
+  return c.json({ success: true });
+});
+
+/**
+ * DELETE /api/keys/wrappers/:id — revoke one way in.
+ *
+ * Refused when it is the last one. Every other guard on this route is about
+ * correctness; this one is about the fact that the mistake is unrecoverable.
+ */
+apiRouter.delete('/keys/wrappers/:id', async (c) => {
+  const t = c.get('t');
+  const outcome = await deleteWrapper(c.env.DB, c.get('userId'), c.req.param('id'));
+
+  if (outcome === 'not-found') return c.json({ error: t('errors.notFound') }, 404);
+  if (outcome === 'last-remaining') return c.json({ error: t('api.wrapperLastRemaining') }, 409);
+  return c.json({ success: true });
+});
+
+/**
+ * POST /api/keys/wrappers/:id/used — record a successful unlock.
+ *
+ * Advisory only. The Worker cannot verify that an unlock happened — it never
+ * sees the secret or the result — so this is a convenience for the device list,
+ * not evidence of anything.
+ */
+apiRouter.post('/keys/wrappers/:id/used', async (c) => {
+  await touchWrapper(c.env.DB, c.get('userId'), c.req.param('id'));
   return c.json({ success: true });
 });
 
