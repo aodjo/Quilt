@@ -177,9 +177,9 @@ app.use('*', async (c, next) => {
 // ── API routes ──
 //
 // Ordering mirrors server/index.js and matters: /api/auth is mounted BEFORE the
-// authentication gate, because login, the login branding shown on the signed-out
-// screen and the forced password change all have to be reachable without a
-// session. Everything mounted after the gate is unreachable without one.
+// authentication gate, because the Google sign-in round trip and the branding
+// shown on the signed-out screen both have to be reachable without a session.
+// Everything mounted after the gate is unreachable without one.
 app.route('/api/auth', authRouter);
 
 app.use('/api/*', async (c, next) => {

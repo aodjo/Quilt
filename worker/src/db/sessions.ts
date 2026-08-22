@@ -94,10 +94,10 @@ export async function deleteSession(db: D1Database, sid: string): Promise<void> 
 /**
  * Revokes every session belonging to a user, optionally sparing one.
  *
- * This is the session-revocation half of the password-change fix: changing a
- * password must log out every other device, or a stolen session survives the
- * remediation. The caller passes its own sid so the user is not logged out of
- * the browser they just used to change it.
+ * Used when an admin deletes an account, and available to any future action
+ * that responds to a compromise: every other device must lose access at once,
+ * or a stolen session outlives the remediation. The caller passes its own sid
+ * so it is not logged out of the browser it is acting from.
  *
  * @param db D1 binding.
  * @param userId Owner of the sessions.

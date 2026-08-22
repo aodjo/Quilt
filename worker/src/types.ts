@@ -29,6 +29,15 @@ export interface Bindings {
    * only — an internal tool must not let any Google account self-register.
    */
   SSO_ALLOWED_DOMAINS?: string;
+  /**
+   * Google account that administers this deployment, by verified email.
+   *
+   * An email rather than a username because sign-in is Google-only: the address
+   * is the one identifier the operator controls before the account exists.
+   * Absent means the deployment has no admin — the admin screens 403 for
+   * everyone, which is the safe way to fail.
+   */
+  ADMIN_EMAIL?: string;
   NODE_ENV?: string;
 }
 
@@ -54,12 +63,16 @@ export type Locale = 'ko' | 'en';
 export type PageScope = 'personal' | 'team';
 export type PageType = 'doc' | 'database';
 
+/**
+ * An account.
+ *
+ * There is no password field. Sign-in is Google-only, so the credential lives
+ * with Google and this service holds nothing that could be stolen and replayed.
+ * The dead columns still in the users table are documented in migration 0003.
+ */
 export interface User {
   id: string;
   username: string;
-  /** Null for an SSO-only account that has never had a password. */
-  passwordHash: string | null;
-  mustChangePassword: boolean;
   name: string;
   profileImage: string;
   email: string | null;
@@ -71,8 +84,14 @@ export interface User {
   updatedAt: number;
 }
 
-/** User shape safe to return to a client: never carries passwordHash. */
-export type SafeUser = Omit<User, 'passwordHash' | 'mustChangePassword'>;
+/**
+ * User shape safe to return to a client.
+ *
+ * Identical to User now that no secret is stored on the row. Kept as a distinct
+ * name so the sanitising call sites still read as deliberate, and so adding a
+ * secret field later cannot silently start returning it.
+ */
+export type SafeUser = User;
 
 export interface Page {
   id: string;
@@ -164,8 +183,6 @@ export interface TrashItem {
 /** Session payload stored as JSON in sessions.sess. */
 export interface SessionData {
   userId: string;
-  /** Mirrors users.must_change_password so the gate needs no extra read. */
-  mustChangePassword: boolean;
   locale?: Locale;
   createdAt: number;
 }

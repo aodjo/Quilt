@@ -177,14 +177,18 @@ function AuthenticatedApp({ user, refreshUser, theme, toggleTheme }: { user: Use
 
 export default function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
-  const [mustChangePassword, setMustChangePassword] = useState(false);
+  // Reported by the server, which checks the signed-in email against the
+  // configured administrator. The client cannot derive this — it used to
+  // compare the username to 'admin', which put the routing decision on the side
+  // of the wire that does not get to make it.
+  const [isAdmin, setIsAdmin] = useState(false);
   const { theme, toggleTheme } = useTheme();
 
   const refreshUser = useCallback(() => {
     api.fetchMe()
       .then(data => {
         setUser(data.user);
-        setMustChangePassword(!!data.mustChangePassword);
+        setIsAdmin(!!data.isAdmin);
       })
       .catch(() => setUser(null));
   }, []);
@@ -201,20 +205,15 @@ export default function App() {
     );
   }
 
-  // If logged in but must change password, redirect to login page
-  // (LoginPage handles the password change flow after login)
-  const needsPasswordChange = user && mustChangePassword;
-  const isAdminUser = !!user && user.username.toLowerCase() === 'admin';
-
   return (
     <BrowserRouter>
       <ErrorBoundary>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/*" element={
-            user && !needsPasswordChange
+            user
               ? (
-                isAdminUser
+                isAdmin
                   ? <AdminDashboardPage />
                   : <AuthenticatedApp user={user} refreshUser={refreshUser} theme={theme} toggleTheme={toggleTheme} />
               )

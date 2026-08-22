@@ -113,12 +113,15 @@ async function provisionSecret(
 ): Promise<MethodSecret> {
   if (method === 'passkey') {
     const { metadata, secret } = await registerPasskey(options.userId, options.userName);
-    return { secret, metadata, label: deviceLabel() };
+    // Spread rather than passed through: an interface has no index signature,
+    // and the wrapper metadata is deliberately open-ended so a future method can
+    // record whatever it needs without changing this type.
+    return { secret, metadata: { ...metadata }, label: deviceLabel() };
   }
 
   if (method === 'drive') {
     const { secret, metadata } = await provisionDriveSecret(options.clientId);
-    return { secret, metadata, label: 'Google Drive' };
+    return { secret, metadata: { ...metadata }, label: 'Google Drive' };
   }
 
   const recoveryKey = generateRecoveryKey();

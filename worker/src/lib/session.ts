@@ -2,8 +2,8 @@
  * Sessions, replacing express-session.
  *
  * The cookie carries only an opaque id signed with HMAC-SHA256; the payload
- * lives in D1. That keeps revocation possible — changing a password can delete
- * a user's other session rows, which a self-contained signed-payload cookie
+ * lives in D1. That keeps revocation possible — deleting an account can drop
+ * every session row it holds, which a self-contained signed-payload cookie
  * could never support.
  */
 import type { Context } from 'hono';
@@ -130,8 +130,7 @@ export async function readSession(
  * Always mints a new id rather than reusing whatever the browser presented.
  * That is what closes session fixation: an attacker who plants a session id in
  * a victim's browser gains nothing, because the id the victim ends up
- * authenticated under is one the attacker never saw. Callers must use this on
- * login AND after a password change.
+ * authenticated under is one the attacker never saw.
  *
  * @param c Hono context.
  * @param data Session payload to store.

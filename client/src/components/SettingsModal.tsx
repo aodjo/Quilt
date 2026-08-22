@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { Modal } from './Modal';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
+import { UnlockMethods } from './UnlockMethods';
 import { useI18n } from '../i18n';
 
 interface Props {
@@ -14,9 +15,6 @@ export function SettingsModal({ open, onClose }: Props) {
   const { user, refreshUser } = useAppContext();
   const [name, setName] = useState('');
   const [profileImage, setProfileImage] = useState('');
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const messageTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -37,9 +35,6 @@ export function SettingsModal({ open, onClose }: Props) {
     if (open && user) {
       setName(user.name || '');
       setProfileImage(user.profileImage || '');
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
       setMessage(null);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -87,38 +82,9 @@ export function SettingsModal({ open, onClose }: Props) {
     }
   };
 
-  const handleChangePassword = async () => {
-    if (!currentPassword || !newPassword) {
-      showMessage({ type: 'error', text: t('settings.passwordRequired') });
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      showMessage({ type: 'error', text: t('settings.passwordMismatch') });
-      return;
-    }
-    if (newPassword.length < api.MIN_PASSWORD_LENGTH) {
-      showMessage({ type: 'error', text: t('settings.passwordTooShort') });
-      return;
-    }
-    setSaving(true);
-    setMessage(null);
-    try {
-      await api.changePassword(currentPassword, newPassword);
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      showMessage({ type: 'success', text: t('settings.passwordChanged') });
-    } catch (err: any) {
-      showMessage({ type: 'error', text: err.message || t('settings.passwordChangeFailed') });
-    } finally {
-      setSaving(false);
-    }
-  };
-
   if (!user) return null;
 
   const profileDirty = name !== (user.name || '') || profileImage !== (user.profileImage || '');
-  const passwordDirty = currentPassword.length > 0 && newPassword.length > 0 && confirmPassword.length > 0;
 
   return (
     <Modal open={open} onClose={onClose}>
@@ -201,51 +167,10 @@ export function SettingsModal({ open, onClose }: Props) {
           </button>
         </div>
 
-        {/* Password section */}
-        <div className="settings-section">
-          <div className="settings-section-title">{t('settings.passwordSection')}</div>
-
-          <div className="settings-field">
-            <label className="settings-label">{t('settings.currentPasswordLabel')}</label>
-            <input
-              className="settings-input"
-              type="password"
-              value={currentPassword}
-              onChange={e => setCurrentPassword(e.target.value)}
-              placeholder={t('settings.currentPasswordPlaceholder')}
-            />
-          </div>
-
-          <div className="settings-field">
-            <label className="settings-label">{t('settings.newPasswordLabel')}</label>
-            <input
-              className="settings-input"
-              type="password"
-              value={newPassword}
-              onChange={e => setNewPassword(e.target.value)}
-              placeholder={t('settings.newPasswordPlaceholder')}
-            />
-          </div>
-
-          <div className="settings-field">
-            <label className="settings-label">{t('settings.confirmPasswordLabel')}</label>
-            <input
-              className="settings-input"
-              type="password"
-              value={confirmPassword}
-              onChange={e => setConfirmPassword(e.target.value)}
-              placeholder={t('settings.confirmPasswordPlaceholder')}
-            />
-          </div>
-
-          <button
-            className="settings-save-btn"
-            onClick={handleChangePassword}
-            disabled={saving || !passwordDirty}
-          >
-            {saving ? t('settings.changing') : t('settings.changePassword')}
-          </button>
-        </div>
+        {/* How this account opens its notes. Replaces the password section: the
+            service holds no password, so the only thing worth managing here is
+            the set of secrets that can unwrap the vault key. */}
+        <UnlockMethods user={user} />
 
         <div className="settings-section">
           <div className="settings-field">

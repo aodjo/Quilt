@@ -358,7 +358,7 @@ apiRouter.delete('/pages/:id', async (c) => {
 //
 // The Worker is a filing cabinet for these values and nothing else. It stores
 // what the device produced and hands it back on request. There is deliberately
-// no endpoint that accepts a password, derives anything, or returns a key that
+// no endpoint that accepts a secret, derives anything, or returns a key that
 // is not already wrapped.
 
 /** GET /api/keys — the caller's own key material, for unlocking on this device. */

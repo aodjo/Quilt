@@ -13,7 +13,6 @@ import {
   fetchAdminUsers,
   fetchLoginBranding,
   logout,
-  resetAdminUserPassword,
   setAdminLoginBranding,
   fetchAdminSsoConfig,
   setAdminSsoConfig,
@@ -24,23 +23,6 @@ import { useI18n } from '../i18n';
 import { AiOutlineOpenAI } from 'react-icons/ai';
 import { RiClaudeFill, RiGeminiFill, RiTwitterXFill } from 'react-icons/ri';
 import { CustomDropdown } from './CustomDropdown';
-import { InputModal } from './Modal';
-
-/** Characters used for suggested passwords; visually ambiguous ones are omitted. */
-const PASSWORD_ALPHABET = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-
-/**
- * Suggests a random password that satisfies the server's minimum length.
- *
- * The admin sees it in the reset dialog and can copy it or type their own;
- * pre-filling a fixed well-known value would recreate the default-credential
- * problem the server-side random seed exists to prevent.
- */
-function suggestPassword(): string {
-  const bytes = new Uint32Array(16);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, n => PASSWORD_ALPHABET[n % PASSWORD_ALPHABET.length]).join('');
-}
 
 /** Safe default: sign-in off, and nobody may self-register. */
 const DEFAULT_SSO_CONFIG: SsoConfig = {
@@ -83,8 +65,7 @@ export function AdminDashboardPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const [newUsername, setNewUsername] = useState('');
-  const [newPassword, setNewPassword] = useState('');
+  const [newEmail, setNewEmail] = useState('');
   const [newName, setNewName] = useState('');
 
   const [teamName, setTeamName] = useState('');
@@ -92,8 +73,6 @@ export function AdminDashboardPage() {
   const [memberPickByTeam, setMemberPickByTeam] = useState<Record<string, string>>({});
   const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
   const [keyEditByProvider, setKeyEditByProvider] = useState<Record<string, boolean>>({});
-  const [resetPasswordTarget, setResetPasswordTarget] = useState<AdminUser | null>(null);
-  const [resetPasswordSuggestion, setResetPasswordSuggestion] = useState('');
   const [loginBranding, setLoginBranding] = useState<LoginBranding>(DEFAULT_LOGIN_BRANDING);
   const [ssoConfig, setSsoConfig] = useState<SsoConfig>(DEFAULT_SSO_CONFIG);
   // Kept as raw text while editing so a half-typed domain is not reformatted
@@ -157,30 +136,20 @@ export function AdminDashboardPage() {
     }
   };
 
+  /**
+   * Invites someone by email.
+   *
+   * No password field, because no password is created: the account stays
+   * dormant until that person signs in with Google and the verified address
+   * links them to it.
+   */
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newUsername.trim() || !newPassword.trim()) return;
+    if (!newEmail.trim()) return;
     await runTask(async () => {
-      await createAdminUser({
-        username: newUsername.trim(),
-        password: newPassword,
-        name: newName.trim(),
-      });
-      setNewUsername('');
-      setNewPassword('');
+      await createAdminUser({ email: newEmail.trim(), name: newName.trim() });
+      setNewEmail('');
       setNewName('');
-    });
-  };
-
-  const handleOpenResetPasswordModal = (user: AdminUser) => {
-    setResetPasswordSuggestion(suggestPassword());
-    setResetPasswordTarget(user);
-  };
-
-  const handleConfirmResetPassword = async (newPassword: string) => {
-    if (!resetPasswordTarget) return;
-    await runTask(async () => {
-      await resetAdminUserPassword(resetPasswordTarget.id, newPassword);
     });
   };
 
@@ -324,8 +293,7 @@ export function AdminDashboardPage() {
           <section className="admin-panel">
             <h2>{t('admin.sections.users')}</h2>
             <form className="admin-inline-form is-single-line" onSubmit={handleCreateUser}>
-              <input value={newUsername} onChange={e => setNewUsername(e.target.value)} placeholder={t('admin.placeholder.username')} />
-              <input value={newPassword} onChange={e => setNewPassword(e.target.value)} placeholder={t('admin.placeholder.password')} />
+              <input type="email" value={newEmail} onChange={e => setNewEmail(e.target.value)} placeholder={t('admin.placeholder.email')} />
               <input value={newName} onChange={e => setNewName(e.target.value)} placeholder={t('admin.placeholder.nameOptional')} />
               <button type="submit" disabled={busy}>{t('admin.actions.create')}</button>
             </form>
@@ -334,8 +302,9 @@ export function AdminDashboardPage() {
                 <thead>
                   <tr>
                     <th>{t('admin.table.username')}</th>
+                    <th>{t('admin.table.email')}</th>
                     <th>{t('admin.table.name')}</th>
-                    <th>{t('admin.table.passwordChange')}</th>
+                    <th>{t('admin.table.status')}</th>
                     <th>{t('admin.table.actions')}</th>
                   </tr>
                 </thead>
@@ -343,11 +312,11 @@ export function AdminDashboardPage() {
                   {users.map((user) => (
                     <tr key={user.id}>
                       <td>{user.username}{user.isDefaultAdmin ? ` ${t('admin.defaultAdminSuffix')}` : ''}</td>
+                      <td>{user.email || '-'}</td>
                       <td>{user.name || '-'}</td>
-                      <td>{user.mustChangePassword ? t('admin.yes') : t('admin.no')}</td>
+                      <td>{user.activated ? t('admin.status.active') : t('admin.status.invited')}</td>
                       <td>
                         <div className="admin-table-actions">
-                          <button onClick={() => handleOpenResetPasswordModal(user)} disabled={busy}>{t('admin.actions.resetPassword')}</button>
                           <button onClick={() => handleDeleteUser(user)} disabled={busy || user.isDefaultAdmin}>{t('admin.actions.delete')}</button>
                         </div>
                       </td>
@@ -536,20 +505,9 @@ export function AdminDashboardPage() {
 
         <section className="admin-panel">
           <h2>{t('admin.sections.opsGuide')}</h2>
-          <p className="admin-note">
-            {t('admin.note.passwordPolicy')}
-          </p>
+          <p className="admin-note">{t('admin.note.noPasswords')}</p>
           <p className="admin-note">{t('admin.note.defaultAdminProtected')}</p>
         </section>
-
-        <InputModal
-          open={Boolean(resetPasswordTarget)}
-          title={t('admin.prompt.newPassword')}
-          placeholder={t('admin.placeholder.password')}
-          defaultValue={resetPasswordSuggestion}
-          onConfirm={handleConfirmResetPassword}
-          onClose={() => setResetPasswordTarget(null)}
-        />
       </div>
     </div>
   );

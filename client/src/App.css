@@ -1352,28 +1352,6 @@
   color: var(--auth-ink-dim);
 }
 
-.login-form {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-/* Hairline boxes, as drawn: no fill, no radius softening, structure only. */
-.login-input {
-  padding: 13px 14px;
-  border: 1px solid var(--auth-line-strong);
-  border-radius: 2px;
-  background: transparent;
-  color: var(--auth-ink);
-  font-size: 14px;
-  font-family: inherit;
-  outline: none;
-  transition: border-color 0.15s;
-}
-.login-input::placeholder { color: var(--auth-ink-dim); }
-.login-input:hover { border-color: #4d4d4d; }
-.login-input:focus { border-color: var(--auth-focus); }
-
 .login-error {
   font-size: 13px;
   line-height: 1.45;
@@ -1408,32 +1386,30 @@
 }
 .login-btn.google:hover { border-color: #4d4d4d; }
 .login-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.login-btn:focus-visible,
-.login-input:focus-visible {
+.login-btn:focus-visible {
   outline: 2px solid var(--auth-focus);
   outline-offset: 2px;
 }
 
+/* One way in, so the sign-in block is the panel's only action and is spaced
+   as a statement rather than as one option among several. */
 .login-sso {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
-.login-divider {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+.login-sso-question {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.4;
+  color: var(--auth-ink);
+}
+.login-sso-hint,
+.login-unavailable {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
   color: var(--auth-ink-dim);
-}
-.login-divider::before,
-.login-divider::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: var(--auth-line);
 }
 
 .login-google-mark {
@@ -4029,6 +4005,120 @@
 .settings-save-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* ── Unlock methods ── */
+/* A list of who can open this vault. Each row states its method as well as its
+   name, because "Mac" and "Google Drive" have very different consequences and
+   the person deciding what to remove is reading exactly for that difference. */
+
+.settings-section-note,
+.settings-hint {
+  margin: 0 0 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.settings-hint {
+  margin-bottom: 8px;
+}
+
+.unlock-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: var(--border-color);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.unlock-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  background: var(--bg-primary);
+}
+.unlock-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.unlock-item-label {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.unlock-item-meta {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+.unlock-remove {
+  flex-shrink: 0;
+  padding: 5px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.unlock-remove:hover {
+  border-color: #d9534f;
+  color: #d9534f;
+}
+
+.unlock-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+/* The shared save button right-aligns itself; here the buttons are a row of
+   equals, so that margin has to be undone rather than fought with. */
+.unlock-actions .settings-save-btn {
+  margin: 0;
+}
+.unlock-actions .settings-hint {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
+/* Shown once, never again — so it is set apart from the list rather than
+   rendered as one more row the eye can skim past. */
+.unlock-recovery {
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+}
+.unlock-recovery-title {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+.unlock-recovery-key {
+  display: block;
+  margin-bottom: 10px;
+  padding: 10px;
+  border-radius: 4px;
+  background: var(--bg-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 15px;
+  letter-spacing: 0.08em;
+  color: var(--text-primary);
+  /* Twenty characters plus separators will not fit every panel width, and
+     wrapping a key mid-group invites a transcription error. */
+  overflow-x: auto;
+  white-space: nowrap;
 }
 
 /* ── Dark Mode Overrides (only for properties not covered by CSS variables) ── */

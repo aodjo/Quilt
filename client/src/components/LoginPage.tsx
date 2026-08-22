@@ -4,144 +4,87 @@ import type { LoginBranding } from '../lib/api';
 import { useI18n } from '../i18n';
 import { AsciiGlobe } from './AsciiGlobe';
 
+/**
+ * The sign-in screen.
+ *
+ * One way in, and no form. Sign-in is Google-only, so there is nothing here to
+ * type — which is the point rather than a limitation: a service that holds no
+ * credential has none to leak, and the key that opens a user's notes is settled
+ * after this screen, by a passkey or a file in their own Drive, never by a
+ * password this server could be made to accept.
+ */
+
 const DEFAULT_LOGIN_BRANDING: LoginBranding = {
   logo: '',
   title: 'Quilt',
   description: '',
 };
 
+/** Why a sign-in attempt was turned away, keyed to the server's redirect code. */
+const SSO_ERRORS: Record<string, string> = {
+  disabled: 'login.ssoErrorDisabled',
+  no_verified_email: 'login.ssoErrorNoVerifiedEmail',
+  domain_not_allowed: 'login.ssoErrorDomain',
+  not_provisioned: 'login.ssoErrorNotProvisioned',
+  failed: 'login.ssoErrorFailed',
+};
+
 function isLogoImage(value: string): boolean {
   return /^\/uploads\/|^https?:\/\//i.test(value.trim());
 }
 
+/**
+ * Whether sign-in can be offered.
+ *
+ * Three states, not a boolean: "the server says Google is off" and "the server
+ * did not answer" lead the visitor to different places — one is nothing they
+ * can act on, the other is worth retrying — and collapsing them would tell
+ * someone their workspace is unconfigured when the network simply dropped.
+ */
+type SsoState = 'checking' | 'ready' | 'off' | 'unreachable';
+
 export function LoginPage() {
   const { t } = useI18n();
-  // Login state
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-
-  // Password change state (after login with mustChangePassword)
-  const [needsChange, setNeedsChange] = useState(false);
-  const [loginPassword, setLoginPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [branding, setBranding] = useState<LoginBranding>(DEFAULT_LOGIN_BRANDING);
-  const [googleEnabled, setGoogleEnabled] = useState(false);
+  const [sso, setSso] = useState<SsoState>('checking');
+  const [error, setError] = useState('');
   const logoIsImage = isLogoImage(branding.logo);
+
+  // The callback redirects back here with ?sso_error=<code> when it turns an
+  // account away. Read once and cleared from the URL, so a refresh does not
+  // re-show a message about an attempt the user has already moved on from.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('sso_error');
+    if (!code) return;
+    setError(t(SSO_ERRORS[code] ?? 'login.ssoErrorFailed'));
+    params.delete('sso_error');
+    const query = params.toString();
+    window.history.replaceState({}, '', query ? `/login?${query}` : '/login');
+  }, [t]);
 
   useEffect(() => {
     let active = true;
     api.fetchLoginBranding()
       .then((res) => {
         if (!active) return;
-        if (res?.branding) {
-          setBranding(res.branding);
-        }
+        if (res?.branding) setBranding(res.branding);
       })
       .catch(() => {});
-    // Stays false when the server has no Google credentials, so the button is
-    // never shown pointing at a flow that cannot complete.
+    // 'off' only when the server actually said so, so the button is never shown
+    // pointing at a flow that cannot complete — and never hidden behind a claim
+    // the server never made.
     api.fetchSsoStatus()
       .then((res) => {
-        if (active) setGoogleEnabled(!!res?.google);
+        if (active) setSso(res?.google ? 'ready' : 'off');
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setSso('unreachable');
+      });
     return () => {
       active = false;
     };
   }, []);
-
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-    try {
-      const result = await api.login(username, password);
-      if (result.mustChangePassword) {
-        setLoginPassword(password);
-        setNeedsChange(true);
-        setPassword('');
-      } else {
-        window.location.href = '/';
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('login.errorGeneric'));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-
-    if (newPassword.length < api.MIN_PASSWORD_LENGTH) {
-      setError(t('login.passwordTooShort'));
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      setError(t('login.passwordMismatch'));
-      return;
-    }
-
-    setLoading(true);
-    try {
-      await api.changePassword(loginPassword, newPassword);
-      window.location.href = '/';
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('login.errorGeneric'));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  if (needsChange) {
-    return (
-      <div className="login-page">
-        <div className="login-card">
-          <div className="login-branding-head">
-            <div className={`login-logo${logoIsImage ? ' has-image' : ''}`}>
-              {logoIsImage ? (
-                <img src={branding.logo} alt={t('login.logoAlt')} />
-              ) : (
-                'Q'
-              )}
-            </div>
-            <h1 className="login-title">{t('login.changeTitle')}</h1>
-          </div>
-          <p className="login-desc">{t('login.changeDesc')}</p>
-
-          <form onSubmit={handleChangePassword} className="login-form">
-            <input
-              type="password"
-              className="login-input"
-              placeholder={t('login.newPassword')}
-              value={newPassword}
-              onChange={e => setNewPassword(e.target.value)}
-              required
-              minLength={api.MIN_PASSWORD_LENGTH}
-              autoFocus
-            />
-            <input
-              type="password"
-              className="login-input"
-              placeholder={t('login.newPasswordConfirm')}
-              value={confirmPassword}
-              onChange={e => setConfirmPassword(e.target.value)}
-              required
-              minLength={api.MIN_PASSWORD_LENGTH}
-            />
-            {error && <div className="login-error">{error}</div>}
-            <button type="submit" className="login-btn primary" disabled={loading}>
-              {loading ? t('login.processing') : t('login.changePassword')}
-            </button>
-          </form>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="login-page">
@@ -162,41 +105,32 @@ export function LoginPage() {
             <p className="login-desc">{branding.description || t('login.platformDesc')}</p>
           </header>
 
-          <form onSubmit={handleLogin} className="login-form">
-            <input
-              type="text"
-              className="login-input"
-              placeholder={t('login.usernamePlaceholder')}
-              value={username}
-              onChange={e => setUsername(e.target.value)}
-              autoComplete="username"
-              required
-            />
-            <input
-              type="password"
-              className="login-input"
-              placeholder={t('login.passwordPlaceholder')}
-              value={password}
-              onChange={e => setPassword(e.target.value)}
-              autoComplete="current-password"
-              required
-              minLength={api.MIN_PASSWORD_LENGTH}
-            />
-            {error && <div className="login-error" role="alert">{error}</div>}
-            <button type="submit" className="login-btn primary" disabled={loading}>
-              {loading ? t('login.processing') : t('login.login')}
-            </button>
-          </form>
+          {error && <div className="login-error" role="alert">{error}</div>}
 
-          {googleEnabled && (
+          {sso === 'ready' && (
             <section className="login-sso">
-              <div className="login-divider"><span>{t('login.ssoDivider')}</span></div>
+              <p className="login-sso-question">{t('login.ssoQuestion')}</p>
               {/* A real navigation, not a fetch: the OAuth handshake redirects
                   out to Google and back, which XHR cannot follow. */}
               <a className="login-btn google" href={api.GOOGLE_SIGN_IN_URL}>
                 <GoogleMark />
                 {t('login.ssoContinueGoogle')}
               </a>
+              <p className="login-sso-hint">{t('login.ssoHint')}</p>
+            </section>
+          )}
+
+          {/* Nothing the visitor caused and nothing they can fix: says what is
+              true and stops, rather than offering a button that would
+              dead-end. */}
+          {sso === 'off' && <p className="login-unavailable">{t('login.ssoUnavailable')}</p>}
+
+          {sso === 'unreachable' && (
+            <section className="login-sso">
+              <p className="login-unavailable">{t('login.ssoUnreachable')}</p>
+              <button className="login-btn primary" onClick={() => window.location.reload()}>
+                {t('login.retry')}
+              </button>
             </section>
           )}
         </div>

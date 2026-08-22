@@ -12,20 +12,13 @@
     "network": "Network error"
   },
   "auth": {
-    "loginRequiredFields": "Please enter username and password.",
-    "loginInvalidCredentials": "Invalid username or password.",
-    "loginFailed": "Failed to login.",
-    "tooManyLoginAttempts": "Too many login attempts. Please try again later.",
-    "passwordChangeRequired": "You must change your password before you can continue.",
-    "changePasswordRequiredFields": "Please enter current and new password.",
-    "changePasswordTooShort": "New password must be at least 8 characters.",
-    "userNotFound": "User not found.",
-    "currentPasswordInvalid": "Current password is incorrect.",
-    "changePasswordFailed": "Failed to change password.",
-    "usernameReserved": "\"admin\" is a reserved username and cannot be used.",
+    "emailRequired": "Enter a valid email address.",
+    "emailReserved": "That address administers this workspace.",
+    "emailTaken": "An account already exists for that address.",
     "profileUpdateFailed": "Failed to update profile.",
     "ssoDisabled": "Google sign-in is not available.",
-    "ssoFailed": "Google sign-in could not be completed."
+    "ssoFailed": "Google sign-in could not be completed.",
+    "userNotFound": "User not found."
   },
   "api": {
     "imageOnly": "Only image files can be uploaded.",

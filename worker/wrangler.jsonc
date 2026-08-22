@@ -3,9 +3,9 @@
   "name": "quilt",
   "main": "src/index.ts",
 
-  // node:crypto and node:buffer are needed by bcryptjs, which we keep so the
-  // password hashes from the SQLite deployment stay valid. bcrypt costs ~100ms
-  // of CPU, which fits the Workers Paid budget but would blow the free tier.
+  // nodejs_compat is kept for Hono, which reaches for a handful of Node globals
+  // on some code paths. It is no longer here for bcrypt: sign-in is Google-only,
+  // so nothing hashes a password and the ~100ms of CPU per login is gone with it.
   "compatibility_date": "2026-08-01",
   "compatibility_flags": ["nodejs_compat"],
 

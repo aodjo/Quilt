@@ -5,12 +5,13 @@
  *
  * This router is mounted BEFORE the global requireAuth gate, exactly as it was
  * in Express, so nothing here is authenticated for free — every handler that
- * needs a caller says so. Two rules that were hard-won in the Express version
- * are preserved and must not be relaxed:
+ * needs a caller says so. One rule that was hard-won in the Express version is
+ * preserved and must not be relaxed: every /admin/* handler calls
+ * requireDefaultAdmin as its first statement.
  *
- *   - mustChangePassword blocks everything except the handful of endpoints
- *     listed in PASSWORD_CHANGE_EXEMPT. Enforcement lives on the server.
- *   - Every /admin/* handler calls requireDefaultAdmin as its first statement.
+ * There is no password endpoint here, and adding one would undo the point.
+ * Sign-in is Google-only: this service stores no credential, so there is
+ * nothing here to steal, guess, throttle, reset, or leak.
  */
 import { Hono } from 'hono';
 import { nanoid } from 'nanoid';
@@ -21,7 +22,6 @@ import {
   getUserByGoogleSub,
   getUserByEmail,
   listUsers,
-  countUsers,
   insertUser,
   updateUser,
   deleteUser,
@@ -45,10 +45,8 @@ import {
 } from '../db/config';
 import { deleteUserSessions } from '../db/sessions';
 import { putOAuthState, consumeOAuthState } from '../db/oauth';
-import { recordLoginFailure, clearLoginFailures, isLoginLocked } from '../db/throttle';
-import { attachUser, requireDefaultAdmin, isDefaultAdmin, DEFAULT_ADMIN_USERNAME } from '../middleware/auth';
+import { attachUser, requireDefaultAdmin, isDefaultAdmin } from '../middleware/auth';
 import { startSession, endSession, readSession } from '../lib/session';
-import { hashPassword, verifyPassword, generatePassword, MIN_PASSWORD_LENGTH } from '../lib/password';
 import {
   isGoogleConfigured,
   createPkcePair,
@@ -61,10 +59,6 @@ import {
 
 /** AI providers whose keys the admin screen manages. */
 const VALID_PROVIDERS = ['anthropic', 'openai', 'xai', 'gemini'];
-
-/** Login throttle: matches the Express limiter's effective policy. */
-const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const LOGIN_MAX_ATTEMPTS = 10;
 
 /** Fallback branding, mirroring server/routes/auth.js. */
 const DEFAULT_LOGIN_BRANDING: LoginBranding = { logo: '', title: 'Quilt', description: '' };
@@ -94,11 +88,6 @@ async function readJson<T>(c: { req: { json<U>(): Promise<U> } }): Promise<Parti
   }
 }
 
-/** Client address used to key the login throttle. */
-function clientIp(c: { req: { header(name: string): string | undefined } }): string {
-  return c.req.header('CF-Connecting-IP') || c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() || 'unknown';
-}
-
 /** Strips secrets before a user object is sent to a client. */
 function sanitizeUser(user: User) {
   return {
@@ -113,16 +102,18 @@ function sanitizeUser(user: User) {
 }
 
 /** User shape for the admin table, which additionally shows account state. */
-function toAdminUser(user: User) {
+function toAdminUser(user: User, adminEmail: string | undefined) {
   return {
     id: user.id,
     username: user.username,
     name: user.name || '',
     profileImage: user.profileImage || '',
-    mustChangePassword: user.mustChangePassword,
+    email: user.email || '',
+    /** False until this person has actually signed in with Google. */
+    activated: Boolean(user.googleSub),
     createdAt: user.createdAt || 0,
     updatedAt: user.updatedAt || 0,
-    isDefaultAdmin: isDefaultAdmin(user),
+    isDefaultAdmin: isDefaultAdmin(user, adminEmail),
   };
 }
 
@@ -149,45 +140,28 @@ function sanitizeLoginBranding(value: unknown): LoginBranding {
 }
 
 /**
- * Creates the default admin the first time the database is used.
+ * Derives a free username from an email address.
  *
- * The password is random and printed exactly once, to the Worker log. The old
- * deployment shipped a fixed 'admin'/'1234', which meant every fresh install
- * was publicly logged-in-able until someone noticed.
+ * Only used when an admin invites someone: their real username is settled the
+ * same way as any Google sign-up, from the address they were invited at.
  *
  * @param db D1 binding.
- * @return Nothing.
+ * @param email The invited address.
+ * @return An unused username.
  */
-async function ensureDefaultAdmin(db: D1Database): Promise<void> {
-  const existing = await getUserByUsername(db, DEFAULT_ADMIN_USERNAME);
-  if (existing) return;
-  if ((await countUsers(db)) > 0) return;
+async function usernameFromEmail(db: D1Database, email: string): Promise<string> {
+  const base =
+    (email.split('@')[0] ?? '')
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, '')
+      .slice(0, 20) || 'user';
 
-  const password = generatePassword();
-  const now = Date.now();
-  await insertUser(db, {
-    id: 'u_admin',
-    username: DEFAULT_ADMIN_USERNAME,
-    passwordHash: await hashPassword(password),
-    mustChangePassword: true,
-    name: 'Admin',
-    profileImage: '',
-    email: null,
-    emailVerified: false,
-    googleSub: null,
-    createdAt: now,
-    updatedAt: now,
-  });
-
-  console.log(
-    '\n====================================================================\n' +
-    '  Quilt: default admin account created (shown ONCE)\n\n' +
-    `    username: ${DEFAULT_ADMIN_USERNAME}\n` +
-    `    password: ${password}\n\n` +
-    '  This password is stored only as a hash and will never be\n' +
-    '  printed again. Log in now and change it immediately.\n' +
-    '====================================================================\n',
-  );
+  if (!(await getUserByUsername(db, base))) return base;
+  for (let n = 2; n < 100; n++) {
+    const candidate = `${base}${n}`;
+    if (!(await getUserByUsername(db, candidate))) return candidate;
+  }
+  return `${base}_${nanoid(6)}`;
 }
 
 /** Merges the stored allow list with the environment's. */
@@ -202,63 +176,11 @@ function effectiveSsoConfig(stored: SsoConfig, envDomains: string | undefined): 
 
 // ── Session-bearing routes ──
 
-/**
- * POST /api/auth/login
- *
- * Throttled per IP and attempted username. The response reports
- * mustChangePassword, but the flag is ALSO enforced by requireAuth — a client
- * that ignores it gets nowhere.
- */
-authRouter.post('/login', async (c) => {
-  const t = c.get('t');
-  try {
-    await ensureDefaultAdmin(c.env.DB);
-
-    const body = await readJson<{ username?: string; password?: string }>(c);
-    const username = String(body.username ?? '');
-    const password = String(body.password ?? '');
-    if (!username || !password) {
-      return c.json({ error: t('auth.loginRequiredFields') }, 400);
-    }
-
-    const key = `${clientIp(c)}:${username.toLowerCase()}`;
-    const locked = await isLoginLocked(c.env.DB, key);
-    if (locked.locked) {
-      return c.json({ error: t('auth.tooManyLoginAttempts') }, 429);
-    }
-
-    const user = await getUserByUsername(c.env.DB, username);
-    const ok = user ? await verifyPassword(password, user.passwordHash) : false;
-    if (!user || !ok) {
-      // Record against the same key whether or not the account exists, so the
-      // throttle cannot be used to enumerate usernames by timing or by which
-      // attempts get locked.
-      const state = await recordLoginFailure(c.env.DB, key, LOGIN_WINDOW_MS, LOGIN_MAX_ATTEMPTS);
-      if (state.locked) return c.json({ error: t('auth.tooManyLoginAttempts') }, 429);
-      return c.json({ error: t('auth.loginInvalidCredentials') }, 401);
-    }
-
-    await clearLoginFailures(c.env.DB, key);
-    await startSession(c, {
-      userId: user.id,
-      mustChangePassword: user.mustChangePassword,
-      locale: c.get('locale'),
-      createdAt: Date.now(),
-    });
-
-    return c.json({ user: sanitizeUser(user), mustChangePassword: user.mustChangePassword });
-  } catch (error) {
-    console.error('Login error:', error);
-    return c.json({ error: t('auth.loginFailed') }, 500);
-  }
-});
-
 /** GET /api/auth/me — who the caller is, or null. Never 401s. */
 authRouter.get('/me', async (c) => {
-  await ensureDefaultAdmin(c.env.DB);
   const user = c.get('user');
   if (!user) return c.json({ user: null });
-  return c.json({ user: sanitizeUser(user), mustChangePassword: user.mustChangePassword });
+  return c.json({ user: sanitizeUser(user), isAdmin: isDefaultAdmin(user, c.env.ADMIN_EMAIL) });
 });
 
 /** GET /api/auth/login-branding — read by the login screen before sign-in. */
@@ -286,52 +208,6 @@ authRouter.get('/sso-status', async (c) => {
   return c.json({ google: enabled, clientId: enabled ? (c.env.GOOGLE_CLIENT_ID ?? '') : '' });
 });
 
-/** POST /api/auth/change-password — exempt from the mustChangePassword gate. */
-authRouter.post('/change-password', async (c) => {
-  const t = c.get('t');
-  try {
-    const session = await readSession(c);
-    const user = c.get('user');
-    if (!session || !user) return c.json({ error: t('errors.unauthorized') }, 401);
-
-    const body = await readJson<{ currentPassword?: string; newPassword?: string }>(c);
-    const currentPassword = String(body.currentPassword ?? '');
-    const newPassword = String(body.newPassword ?? '');
-    if (!currentPassword || !newPassword) {
-      return c.json({ error: t('auth.changePasswordRequiredFields') }, 400);
-    }
-    if (newPassword.length < MIN_PASSWORD_LENGTH) {
-      return c.json({ error: t('auth.changePasswordTooShort') }, 400);
-    }
-    if (!(await verifyPassword(currentPassword, user.passwordHash))) {
-      return c.json({ error: t('auth.currentPasswordInvalid') }, 401);
-    }
-
-    await updateUser(c.env.DB, user.id, {
-      passwordHash: await hashPassword(newPassword),
-      mustChangePassword: false,
-    });
-
-    // Rotate this session and drop the user's others. Without the rotation a
-    // fixed session id survives the password change; without the revocation an
-    // attacker who already holds a session keeps it after the victim reacts to
-    // the compromise by changing their password.
-    await endSession(c, session.sid);
-    const newSid = await startSession(c, {
-      userId: user.id,
-      mustChangePassword: false,
-      locale: c.get('locale'),
-      createdAt: Date.now(),
-    });
-    await deleteUserSessions(c.env.DB, user.id, newSid);
-
-    return c.json({ success: true });
-  } catch (error) {
-    console.error('Change password error:', error);
-    return c.json({ error: t('auth.changePasswordFailed') }, 500);
-  }
-});
-
 /** POST /api/auth/logout */
 authRouter.post('/logout', async (c) => {
   const session = await readSession(c);
@@ -345,10 +221,6 @@ authRouter.put('/profile', async (c) => {
   try {
     const user = c.get('user');
     if (!user) return c.json({ error: t('errors.unauthorized') }, 401);
-    if (user.mustChangePassword) {
-      return c.json({ error: t('auth.passwordChangeRequired'), mustChangePassword: true }, 403);
-    }
-
     const body = await readJson<{ name?: unknown; profileImage?: unknown }>(c);
     const patch: Partial<User> = {};
     if (typeof body.name === 'string') patch.name = body.name.trim();
@@ -445,11 +317,6 @@ authRouter.get('/google/callback', async (c) => {
       user = {
         id: `u_${nanoid(12)}`,
         username: resolution.username,
-        // No password at all: this account exists only through Google, and
-        // verifyPassword refuses a null hash so it cannot be logged into with
-        // an empty string.
-        passwordHash: null,
-        mustChangePassword: false,
         name: identity.name || resolution.username,
         profileImage: identity.picture || '',
         email: identity.email,
@@ -463,7 +330,6 @@ authRouter.get('/google/callback', async (c) => {
 
     await startSession(c, {
       userId: user.id,
-      mustChangePassword: user.mustChangePassword,
       locale: c.get('locale'),
       createdAt: Date.now(),
     });
@@ -495,7 +361,7 @@ authRouter.get('/admin/overview', async (c) => {
         pendingInvites: 0,
         configuredProviders: providers.filter((p) => Boolean(p.key)).length,
       },
-      admin: toAdminUser(c.get('user')),
+      admin: toAdminUser(c.get('user'), c.env.ADMIN_EMAIL),
     });
   } catch (error) {
     console.error('Admin overview error:', error);
@@ -508,74 +374,54 @@ authRouter.get('/admin/users', async (c) => {
   const gate = await requireDefaultAdmin(c);
   if (gate) return gate;
   const users = await listUsers(c.env.DB);
-  return c.json({ users: users.map(toAdminUser) });
+  return c.json({ users: users.map((u) => toAdminUser(u, c.env.ADMIN_EMAIL)) });
 });
 
-/** POST /api/auth/admin/users */
+/**
+ * POST /api/auth/admin/users — invite someone by email.
+ *
+ * Creates the account but not the credential: there is no password to set, and
+ * the row stays dormant until that person signs in with Google and the verified
+ * email links them to it. Inviting is therefore how a deployment admits someone
+ * whose domain is not on the auto-provision allow list.
+ */
 authRouter.post('/admin/users', async (c) => {
   const gate = await requireDefaultAdmin(c);
   if (gate) return gate;
   const t = c.get('t');
 
-  const body = await readJson<{ username?: string; password?: string; name?: string }>(c);
-  const username = String(body.username ?? '').trim();
-  const password = String(body.password ?? '');
-  if (!username || !password) return c.json({ error: t('auth.loginRequiredFields') }, 400);
-  if (password.length < MIN_PASSWORD_LENGTH) return c.json({ error: t('auth.changePasswordTooShort') }, 400);
-
-  // 'admin' decides who holds the control plane, so a second one must never be
-  // creatable through the very screen it protects.
-  if (username.toLowerCase() === DEFAULT_ADMIN_USERNAME) {
-    return c.json({ error: t('auth.usernameReserved') }, 400);
+  const body = await readJson<{ email?: string; name?: string }>(c);
+  const email = String(body.email ?? '').trim().toLowerCase();
+  if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+    return c.json({ error: t('auth.emailRequired') }, 400);
   }
-  if (await getUserByUsername(c.env.DB, username)) {
-    return c.json({ error: t('auth.usernameReserved') }, 400);
+
+  // The administrator is designated by ADMIN_EMAIL, so inviting that address
+  // would hand the control plane to whoever answers the invitation.
+  if (email === (c.env.ADMIN_EMAIL ?? '').trim().toLowerCase()) {
+    return c.json({ error: t('auth.emailReserved') }, 400);
+  }
+  if (await getUserByEmail(c.env.DB, email)) {
+    return c.json({ error: t('auth.emailTaken') }, 400);
   }
 
   const now = Date.now();
   const user: User = {
     id: `u_${nanoid(12)}`,
-    username,
-    passwordHash: await hashPassword(password),
-    mustChangePassword: true,
+    username: await usernameFromEmail(c.env.DB, email),
     name: String(body.name ?? '').trim(),
     profileImage: '',
-    email: null,
+    email,
+    // Not verified: an admin typing an address is a claim about it. Google
+    // verifying it at sign-in is what makes it a fact, and only then does the
+    // account become usable.
     emailVerified: false,
     googleSub: null,
     createdAt: now,
     updatedAt: now,
   };
   await insertUser(c.env.DB, user);
-  return c.json({ user: toAdminUser(user) });
-});
-
-/** POST /api/auth/admin/users/:userId/reset-password */
-authRouter.post('/admin/users/:userId/reset-password', async (c) => {
-  const gate = await requireDefaultAdmin(c);
-  if (gate) return gate;
-  const t = c.get('t');
-
-  const body = await readJson<{ password?: string }>(c);
-  const requested = String(body.password ?? '').trim();
-  if (requested && requested.length < MIN_PASSWORD_LENGTH) {
-    return c.json({ error: t('auth.changePasswordTooShort') }, 400);
-  }
-
-  const target = await getUserById(c.env.DB, c.req.param('userId'));
-  if (!target) return c.json({ error: t('auth.userNotFound') }, 404);
-
-  // Absent an explicit choice the new password is random, never a known
-  // default — the same reason the first-boot seed is random.
-  const newPassword = requested || generatePassword();
-  await updateUser(c.env.DB, target.id, {
-    passwordHash: await hashPassword(newPassword),
-    mustChangePassword: true,
-  });
-  // The victim's existing sessions must not survive an admin reset.
-  await deleteUserSessions(c.env.DB, target.id, c.get('sessionId') ?? null);
-
-  return c.json({ success: true, password: newPassword });
+  return c.json({ user: toAdminUser(user, c.env.ADMIN_EMAIL) });
 });
 
 /** DELETE /api/auth/admin/users/:userId */
@@ -586,7 +432,9 @@ authRouter.delete('/admin/users/:userId', async (c) => {
 
   const target = await getUserById(c.env.DB, c.req.param('userId'));
   if (!target) return c.json({ error: t('auth.userNotFound') }, 404);
-  if (isDefaultAdmin(target)) return c.json({ error: t('errors.forbidden') }, 400);
+  if (isDefaultAdmin(target, c.env.ADMIN_EMAIL)) {
+    return c.json({ error: t('errors.forbidden') }, 400);
+  }
 
   await deleteUserSessions(c.env.DB, target.id, null);
   await deleteUser(c.env.DB, target.id);

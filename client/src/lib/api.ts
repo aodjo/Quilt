@@ -2,13 +2,6 @@ import { getPreferredLocale } from '../i18n/locale';
 
 const BASE = '/api';
 
-/**
- * Minimum password length. Must stay in step with MIN_PASSWORD_LENGTH in
- * server/routes/auth.js — the server rejects anything shorter, so a smaller
- * value here only turns a clear local message into a server error.
- */
-export const MIN_PASSWORD_LENGTH = 8;
-
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const locale = getPreferredLocale();
   const headers = new Headers(options?.headers || undefined);
@@ -42,6 +35,7 @@ export interface User {
   username: string;
   name: string;
   profileImage: string;
+  email: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -51,7 +45,9 @@ export interface AdminUser {
   username: string;
   name: string;
   profileImage: string;
-  mustChangePassword: boolean;
+  email: string;
+  /** False until this person has actually signed in with Google. */
+  activated: boolean;
   createdAt: number;
   updatedAt: number;
   isDefaultAdmin: boolean;
@@ -189,16 +185,15 @@ export interface DbData {
 
 // ── Auth ──
 
-export function login(username: string, password: string) {
-  return request<{ user: User; mustChangePassword: boolean }>(`${BASE}/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password }),
-  });
-}
-
+/**
+ * Who the caller is.
+ *
+ * There is no login() beside this one. Signing in means a full page navigation
+ * to GOOGLE_SIGN_IN_URL and back — the service holds no credential of its own
+ * to post.
+ */
 export function fetchMe() {
-  return request<{ user: User | null; mustChangePassword?: boolean }>(`${BASE}/auth/me`);
+  return request<{ user: User | null; isAdmin?: boolean }>(`${BASE}/auth/me`);
 }
 
 export function fetchLoginBranding() {
@@ -226,14 +221,6 @@ export function fetchSsoStatus() {
  * to Google and back, which XHR cannot follow.
  */
 export const GOOGLE_SIGN_IN_URL = `${BASE}/auth/google`;
-
-export function changePassword(currentPassword: string, newPassword: string) {
-  return request<{ success: boolean }>(`${BASE}/auth/change-password`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ currentPassword, newPassword }),
-  });
-}
 
 export function updateProfile(fields: { name?: string; profileImage?: string }) {
   return request<{ user: User }>(`${BASE}/auth/profile`, {
@@ -264,19 +251,17 @@ export function fetchAdminUsers() {
   return request<{ users: AdminUser[] }>(`${BASE}/auth/admin/users`);
 }
 
-export function createAdminUser(payload: { username: string; password: string; name?: string }) {
+/**
+ * Invites someone by email.
+ *
+ * Creates the account but not a credential: the row stays dormant until that
+ * person signs in with Google and their verified email links them to it.
+ */
+export function createAdminUser(payload: { email: string; name?: string }) {
   return request<{ user: AdminUser }>(`${BASE}/auth/admin/users`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-  });
-}
-
-export function resetAdminUserPassword(userId: string, password: string) {
-  return request<{ success: boolean }>(`${BASE}/auth/admin/users/${userId}/reset-password`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password }),
   });
 }
 

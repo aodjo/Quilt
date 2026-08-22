@@ -123,5 +123,3 @@ export type { SearchHit } from './search-index';
 export { putOAuthState, consumeOAuthState, pruneOAuthStates } from './oauth';
 export type { OAuthStateRecord } from './oauth';
 
-export { recordLoginFailure, clearLoginFailures, isLoginLocked } from './throttle';
-export type { ThrottleState } from './throttle';

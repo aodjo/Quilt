@@ -13,8 +13,6 @@ import { buildAssignments, likeContains, toBool, toInt } from './util';
 interface UserRow {
   id: string;
   username: string;
-  password_hash: string | null;
-  must_change_password: number;
   name: string | null;
   profile_image: string | null;
   email: string | null;
@@ -28,8 +26,6 @@ interface UserRow {
 const USER_COLUMNS = `
   id,
   username,
-  password_hash,
-  must_change_password,
   name,
   profile_image,
   email,
@@ -43,8 +39,6 @@ const USER_COLUMNS = `
 const USER_COLUMNS_BY_FIELD: Record<keyof User, string> = {
   id: 'id',
   username: 'username',
-  passwordHash: 'password_hash',
-  mustChangePassword: 'must_change_password',
   name: 'name',
   profileImage: 'profile_image',
   email: 'email',
@@ -64,8 +58,6 @@ export function rowToUser(row: UserRow): User {
   return {
     id: row.id,
     username: row.username,
-    passwordHash: row.password_hash ?? null,
-    mustChangePassword: toBool(row.must_change_password),
     name: row.name ?? '',
     profileImage: row.profile_image ?? '',
     email: row.email ?? null,
@@ -228,15 +220,13 @@ export async function insertUser(db: D1Database, user: User): Promise<void> {
   await db
     .prepare(`
       INSERT INTO users(
-        id, username, password_hash, must_change_password, name, profile_image,
+        id, username, name, profile_image,
         email, email_verified, google_sub, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     .bind(
       user.id,
       user.username,
-      user.passwordHash,
-      user.mustChangePassword ? 1 : 0,
       user.name ?? '',
       user.profileImage ?? '',
       user.email ?? null,
