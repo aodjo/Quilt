@@ -1,6 +1,6 @@
 import { useEffect,useRef,useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CloudCheck,CloudOff,LoaderCircle,TriangleAlert,Users } from 'lucide-react';
+import { LoaderCircle,TriangleAlert,Users } from 'lucide-react';
 import type { CollaborationState } from '../lib/editor/collaboration';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
@@ -27,9 +27,9 @@ export function DocumentPresence({state}:{state:CollaborationState|null}) {
     return()=>{document.removeEventListener('mousedown',outside);document.removeEventListener('keydown',key);window.removeEventListener('resize',close);};
   },[open]);
   return <div className="document-presence" data-state={status} data-count={users.length}>
-    <span className="document-save-state" title={label} aria-hidden="true">
-      {status==='saved'?<CloudCheck/>:status==='error'?<TriangleAlert/>:status==='offline'?<CloudOff/>:<LoaderCircle className="document-saving-spinner"/>}
-    </span>
+    {status!=='saved'&&<span className="document-save-state" title={label} aria-hidden="true">
+      {status==='error'||status==='offline'?<TriangleAlert/>:<LoaderCircle className="document-saving-spinner"/>}
+    </span>}
     <span className="document-status-announcement" role="status">{label}</span>
     {users.length>0&&<button ref={buttonRef} className="document-presence-button" aria-label={t('collaboration.participantsCount',{count:users.length})} aria-haspopup="dialog" aria-expanded={open}
       title={users.map(person=>person.id===user?.id?(user.name||user.username):person.name).join(', ')} onClick={()=>{
