@@ -437,7 +437,9 @@
   "sharing.invited": "Invited. Send them the page link.",
   "sharing.sharedWithMe": "Shared with me",
   "sharing.link": "Anyone with the link",
-  "sharing.linkHelp": "Anyone with the link can view. Sign in to comment or edit.",
+  "sharing.linkHelp.view": "Anyone with the link can view this page.",
+  "sharing.linkHelp.comment": "Anyone with the link can view. Signed-in users can comment.",
+  "sharing.linkHelp.edit": "Anyone with the link can view. Signed-in users can edit.",
   "sharing.signIn": "Log in",
   "sharing.linkUnavailable": "This link is unavailable or sharing has been turned off.",
   "sharing.linkFailed": "Could not load the page. Check your connection."

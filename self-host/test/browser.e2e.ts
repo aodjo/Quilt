@@ -262,6 +262,7 @@ try {
   assert.equal(await pageSharing.getByRole('tab',{name:'공유',exact:true}).getAttribute('aria-selected'),'true');
   assert.equal(await pageSharing.getByRole('combobox',{name:'일반 액세스',exact:true}).inputValue(),'link');
   assert.equal(await pageSharing.getByRole('combobox',{name:'일반 액세스 권한',exact:true}).inputValue(),'view');
+  await pageSharing.getByText('링크가 있는 누구나 이 페이지를 볼 수 있습니다.',{exact:true}).waitFor();
   const accessLink=await pageSharing.getByRole('textbox',{name:'페이지 링크',exact:true}).inputValue();
   const linkMetadata=await(await contexts[0].request.get(`${origin}/api/pages${privateDocument}`)).json()as{workspaceId:string};
   const publicationBefore=await(await contexts[0].request.get(`${origin}/api/hosting/pages${privateDocument}/publication`)).json()as{publication:unknown};
@@ -275,11 +276,13 @@ try {
   await b.goto(accessLink);await b.locator('.document-readonly').waitFor();
   assert.equal(await b.locator('[contenteditable=true]').count(),0);
   await pageSharing.getByRole('combobox',{name:'일반 액세스 권한',exact:true}).selectOption('comment');
+  await pageSharing.getByText('링크가 있는 누구나 볼 수 있으며, 로그인한 사용자는 댓글을 달 수 있습니다.',{exact:true}).waitFor();
   await b.getByRole('button',{name:'댓글',exact:true}).click();
   await b.locator('.thread-input-field').waitFor();
   await b.locator('.thread-input-field').fill('링크 사용자의 댓글');await b.locator('.thread-input-field').press('Enter');
   await b.getByText('링크 사용자의 댓글',{exact:true}).waitFor();
   await pageSharing.getByRole('combobox',{name:'일반 액세스 권한',exact:true}).selectOption('edit');
+  await pageSharing.getByText('링크가 있는 누구나 볼 수 있으며, 로그인한 사용자는 편집할 수 있습니다.',{exact:true}).waitFor();
   const linkEditor=b.locator('.quilt-editable').first();await linkEditor.waitFor();
   await linkEditor.click();await b.keyboard.press('End');await b.keyboard.insertText(' 링크 편집');
   await a.waitForFunction(()=>document.querySelector('.quilt-editable')?.textContent?.includes('링크 편집'));

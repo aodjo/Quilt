@@ -43,7 +43,7 @@ export function PageSharingControls({pageId,onAccessChange}:{pageId:string;onAcc
             {workspace.active.role!=='guest'&&<option value="workspace">{t('sharing.workspace',{name:workspace.active.name})}</option>}
             {data.general.access==='team'&&<option value="team">{teams.find(team=>team.id===pages[pageId]?.teamId)?.name||t('sharing.team')}</option>}
             <option value="link">{t('sharing.link')}</option>
-          </select><ChevronDown aria-hidden="true"/></span><p>{t(data.general.access==='restricted'?'sharing.restrictedHelp':data.general.access==='link'?'sharing.linkHelp':'sharing.workspaceHelp')}</p></div>
+          </select><ChevronDown aria-hidden="true"/></span><p>{t(data.general.access==='restricted'?'sharing.restrictedHelp':data.general.access==='link'?`sharing.linkHelp.${data.general.permission}`:'sharing.workspaceHelp')}</p></div>
           {(data.general.access==='workspace'||data.general.access==='link')&&<select aria-label={t('sharing.generalPermission')} value={data.general.permission} disabled={!editable||busy} onChange={event=>void run(()=>api.changePageSharing(pageId,{access:data.general.access as 'workspace'|'link',permission:event.target.value as PagePermission}))}>{levels.filter(value=>data.general.access!=='link'||value!=='full').map(value=><option key={value} value={value}>{t(`sharing.${value}`)}</option>)}</select>}
         </div>
       </div>
