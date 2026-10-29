@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "target": "ES2022", "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "NodeNext", "moduleResolution": "NodeNext", "moduleDetection": "force",
+    "types": ["node", "express", "express-session"],
+    "allowImportingTsExtensions": true, "erasableSyntaxOnly": true,
+    "resolveJsonModule": true, "esModuleInterop": true,
+    "strict": false, "skipLibCheck": true, "noEmit": true
+  },
+  "include": ["**/*.ts"], "exclude": ["node_modules", "data"]
+}

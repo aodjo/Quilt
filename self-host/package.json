@@ -6,9 +6,9 @@
     "node": ">=24.18.0 <25"
   },
   "scripts": {
-    "configure": "node scripts/configure.mjs",
+    "configure": "node scripts/configure.ts",
     "dev": "tsx src/index.ts",
-    "build": "node build.mjs",
+    "build": "node build.ts",
     "start": "node --env-file-if-exists=.env dist/index.mjs",
     "test": "tsx --test test/*.test.ts",
     "test:browser": "tsx test/browser.e2e.ts",

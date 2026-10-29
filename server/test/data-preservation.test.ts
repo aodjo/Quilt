@@ -12,14 +12,14 @@
 const assert = require('node:assert/strict');
 const { test, before, after } = require('node:test');
 
-const { startServer } = require('./helpers/harness');
+const { startServer } = require('./helpers/harness.ts') as import('./helpers/harness.ts').Module;
 const {
   signInAdmin,
   createSignedInUser,
   createPage,
   writeContentWithHistory,
   findTrashItem,
-} = require('./helpers/fixtures');
+} = require('./helpers/fixtures.ts') as import('./helpers/fixtures.ts').Module;
 
 let server;
 let alice;
@@ -43,7 +43,7 @@ after(async () => {
  * @param {string} pageId
  * @return {Promise<{ content: string, comments: Object[], favorites: string[], history: Object[] }>}
  */
-async function snapshotPage(client, pageId) {
+async function snapshotPage(client: any, pageId: string) {
   const page = await client.get(`/api/pages/${pageId}`);
   assert.equal(page.status, 200, page.text);
 

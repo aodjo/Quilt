@@ -1,3 +1,4 @@
+import type { Namespace, UserRecord } from '../domain';
 /**
  * API Routes - Core REST API for notes application.
  *
@@ -17,10 +18,10 @@ const path = require('path');
 const fs = require('fs');
 const net = require('net');
 const dns = require('dns').promises;
-const pages = require('../lib/pages');
-const teams = require('../lib/teams');
-const { readNamespace } = require('../lib/db');
-const { readUsers } = require('./auth');
+const pages = require('../lib/pages.ts') as import('../lib/pages.ts').Module;
+const teams = require('../lib/teams.ts') as import('../lib/teams.ts').Module;
+const { readNamespace } = require('../lib/db.ts') as import('../lib/db.ts').Module;
+const { readUsers } = require('./auth.ts') as import('./auth.ts').Module;
 
 // ── File Upload Configuration ──
 
@@ -47,7 +48,7 @@ const ALLOWED_UPLOAD_TYPES = {
  * @param {string} mimetype - Mimetype reported for the uploaded part
  * @returns {string|null} Allowed extension, or null when not allowed
  */
-function uploadExtension(mimetype) {
+function uploadExtension(mimetype: string) {
   const type = String(mimetype || '').toLowerCase().split(';')[0].trim();
   return Object.prototype.hasOwnProperty.call(ALLOWED_UPLOAD_TYPES, type)
     ? ALLOWED_UPLOAD_TYPES[type]
@@ -63,8 +64,8 @@ function uploadExtension(mimetype) {
  * @param {import('express').Request} req - Express request
  * @returns {Error} Error tagged with an HTTP status
  */
-function uploadTypeError(req) {
-  const err = new Error(tr(req, 'api.imageOnly'));
+function uploadTypeError(req: import("express").Request) {
+  const err: Error & { status?: number } = new Error(tr(req, 'api.imageOnly'));
   err.status = 400;
   return err;
 }
@@ -93,7 +94,7 @@ const router = express.Router();
 // Run migration on first load
 pages.migrateFromFilesystem();
 
-function tr(req, key, params) {
+function tr(req: import("express").Request, key: string, params?: Record<string, string | number>) {
   const t = req.t || ((k) => k);
   return t(key, params);
 }
@@ -106,7 +107,7 @@ function tr(req, key, params) {
  * @param {string} userId - User ID
  * @returns {Array<string>} Array of team IDs
  */
-function getUserTeamIds(userId) {
+function getUserTeamIds(userId: string) {
   return teams.getUserTeams(userId).map(t => t.id);
 }
 
@@ -120,7 +121,7 @@ function getUserTeamIds(userId) {
  * @param {string|Object} pageOrId - Page ID or page object
  * @returns {Object|null} Page object or null if access denied
  */
-function checkAccess(req, res, pageOrId) {
+function checkAccess(req: import("express").Request, res: import("express").Response, pageOrId: any): Record<string, any> {
   const page = typeof pageOrId === 'string' ? pages.getPage(pageOrId) : pageOrId;
   if (!page) { res.status(404).json({ error: tr(req, 'errors.notFound') }); return null; }
   if (!pages.canAccessPage(req.userId, page)) { res.status(403).json({ error: tr(req, 'errors.forbidden') }); return null; }
@@ -140,7 +141,7 @@ function checkAccess(req, res, pageOrId) {
  * @param {string} commentId - Comment ID
  * @returns {Object|null} Comment object or null if denied/not found
  */
-function checkCommentPermission(req, res, page, pageId, commentId) {
+function checkCommentPermission(req: import("express").Request, res: import("express").Response, page: any, pageId: string, commentId: string): Record<string, any> {
   const comment = pages.getComments(pageId).find(c => c.id === commentId);
   if (!comment) { res.status(404).json({ error: tr(req, 'errors.notFound') }); return null; }
   if (comment.authorId !== req.userId && page.ownerId !== req.userId) {
@@ -156,8 +157,8 @@ function checkCommentPermission(req, res, page, pageId, commentId) {
  * @param {import('express').Request} req - Express request
  * @returns {string} Username, or an empty string when unknown
  */
-function getCallerUsername(req) {
-  const users = readUsers();
+function getCallerUsername(req: import("express").Request) {
+  const users: Namespace<UserRecord> = readUsers();
   return users[req.userId]?.username || req.session?.user?.username || '';
 }
 
@@ -167,7 +168,7 @@ function getCallerUsername(req) {
  * @param {string} inviteId - Invitation ID
  * @returns {Object|null} Invitation record or null
  */
-function findInvite(inviteId) {
+function findInvite(inviteId: string): Record<string, any> {
   const invites = readNamespace('invites', {});
   return invites[inviteId] || null;
 }
@@ -178,7 +179,7 @@ function findInvite(inviteId) {
  * @param {string} trashId - Trash record ID
  * @returns {boolean} True when the record exists
  */
-function trashItemExists(trashId) {
+function trashItemExists(trashId: string) {
   const meta = readNamespace('trash-meta', {});
   return Object.prototype.hasOwnProperty.call(meta, trashId);
 }
@@ -281,7 +282,7 @@ router.delete('/pages/:id', (req, res) => {
 router.get('/users/search', (req, res) => {
   const query = (req.query.q || '').trim().toLowerCase();
   if (!query) return res.json({ users: [] });
-  const users = readUsers();
+  const users: Namespace<UserRecord> = readUsers();
   const results = Object.values(users)
     .filter(u => u.username.toLowerCase().includes(query) || (u.name && u.name.toLowerCase().includes(query)))
     .map(u => ({ id: u.id, username: u.username, name: u.name || u.username }))
@@ -445,7 +446,7 @@ router.post('/comments/:id', (req, res) => {
   if (!page) return;
   const { text, parentId } = req.body;
   if (!text) return res.status(400).json({ error: tr(req, 'api.textRequired') });
-  const users = readUsers();
+  const users: Namespace<UserRecord> = readUsers();
   const user = users[req.userId];
   const comment = pages.addComment(req.params.id, text, req.userId, user?.username || tr(req, 'common.anonymous'), parentId || null);
   res.json({ success: true, comment });
@@ -467,7 +468,7 @@ router.put('/comments/:id/:commentId/react', (req, res) => {
   if (!page) return;
   const { emoji } = req.body;
   if (!emoji) return res.status(400).json({ error: tr(req, 'api.emojiRequired') });
-  const users = readUsers();
+  const users: Namespace<UserRecord> = readUsers();
   const user = users[req.userId];
   const comment = pages.toggleReaction(req.params.id, req.params.commentId, emoji, req.userId, user?.username || tr(req, 'common.anonymous'));
   if (!comment) return res.status(404).json({ error: tr(req, 'errors.notFound') });
@@ -505,7 +506,7 @@ router.get('/teams/:teamId', (req, res) => {
   if (!team.members.includes(req.userId)) return res.status(403).json({ error: tr(req, 'errors.forbidden') });
 
   // Include member info
-  const users = readUsers();
+  const users: Namespace<UserRecord> = readUsers();
   const members = team.members.map(uid => {
     const u = users[uid];
     return { id: uid, username: u?.username || tr(req, 'common.unknown') };
@@ -608,7 +609,7 @@ const OG_MAX_REDIRECTS = 3;
  * @param {string} ip - IPv4 or IPv6 address literal
  * @returns {boolean} True when the address must not be fetched
  */
-function isPrivateAddress(ip) {
+function isPrivateAddress(ip: string) {
   if (!ip) return true;
   let addr = String(ip).trim().toLowerCase();
   const zone = addr.indexOf('%');
@@ -655,7 +656,7 @@ function isPrivateAddress(ip) {
  * @param {string} target - URL to validate
  * @returns {Promise<URL|null>} Parsed URL, or null when it must not be fetched
  */
-async function validateFetchUrl(target) {
+async function validateFetchUrl(target: string) {
   let parsed;
   try {
     parsed = new URL(target);
@@ -693,7 +694,7 @@ async function validateFetchUrl(target) {
  * @param {import('express').Response} res - Express response
  * @returns {void}
  */
-function sendOgFailure(req, res) {
+function sendOgFailure(req: import("express").Request, res: import("express").Response) {
   return res.status(502).json({ error: tr(req, 'api.pageFetchFailed') });
 }
 
@@ -777,4 +778,6 @@ router.get('/og', async (req, res) => {
   }
 });
 
-module.exports = router;
+const publicApi = router;
+module.exports = publicApi;
+export type Module = typeof publicApi;

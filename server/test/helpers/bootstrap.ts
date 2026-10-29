@@ -2,16 +2,16 @@
  * Child-process entry point for the integration harness.
  *
  * Why a child process instead of require() with a busted cache: the server
- * does all of its work at require time. lib/db.js opens SQLite, routes/auth.js
- * seeds the admin account and prints its one-time password, routes/api.js runs
- * a migration, lib/rate-limit.js keeps its buckets in module state, and
- * index.js calls app.listen() without ever exporting the server. Re-requiring
+ * does all of its work at require time. lib/db.ts opens SQLite, routes/auth.ts
+ * seeds the admin account and prints its one-time password, routes/api.ts runs
+ * a migration, lib/rate-limit.ts keeps its buckets in module state, and
+ * index.ts calls app.listen() without ever exporting the server. Re-requiring
  * that per suite would mean unwinding better-sqlite3 handles and every piece of
  * module state by hand, and any leak between suites would surface as a flake in
  * exactly the security tests this suite exists to protect. One real server per
  * suite, in its own process, has none of that ambiguity.
  *
- * PORT=0 lets the OS choose a free port, but index.js logs the literal "0", so
+ * PORT=0 lets the OS choose a free port, but index.ts logs the literal "0", so
  * the assigned port is read off the listening socket and sent back over the IPC
  * channel rather than scraped from the startup banner.
  */
@@ -27,7 +27,7 @@ const BOOTSTRAP_MARKER = '1';
 const PRODUCTION_DATA_DIR = path.join(__dirname, '..', '..', 'data');
 
 /**
- * Legacy session directory that lib/sqlite-session-store.js still hardcodes.
+ * Legacy session directory that lib/sqlite-session-store.ts still hardcodes.
  *
  * That module runs its one-time import out of <server>/data/sessions and then
  * deletes the directory, and it does not honour QUILT_DATA_DIR - so booting a
@@ -49,7 +49,7 @@ const LEGACY_SESSIONS_DIR = path.join(PRODUCTION_DATA_DIR, 'sessions');
  * @param {string} target
  * @return {string}
  */
-function realpath(target) {
+function realpath(target: string) {
   try {
     return fs.realpathSync.native(target);
   } catch {
@@ -81,7 +81,7 @@ function assertScratchDataDir() {
   }
   if (fs.existsSync(LEGACY_SESSIONS_DIR)) {
     throw new Error(
-      `${LEGACY_SESSIONS_DIR} still exists. lib/sqlite-session-store.js imports and then deletes `
+      `${LEGACY_SESSIONS_DIR} still exists. lib/sqlite-session-store.ts imports and then deletes `
       + 'that directory regardless of QUILT_DATA_DIR, so a test run would destroy it. '
       + 'Start the real server once (or back the directory up and remove it) before running the tests.'
     );
@@ -113,7 +113,9 @@ function reportListeningPorts() {
 if (process.env.QUILT_TEST_BOOTSTRAP === BOOTSTRAP_MARKER && typeof process.send === 'function') {
   assertScratchDataDir();
   reportListeningPorts();
-  require('../../index.js');
+  require('../../index.ts');
 }
 
-module.exports = { assertScratchDataDir, PRODUCTION_DATA_DIR };
+const publicApi = { assertScratchDataDir, PRODUCTION_DATA_DIR };
+module.exports = publicApi;
+export type Module = typeof publicApi;

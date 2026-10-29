@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import type { Namespace, UserRecord } from './domain';
 /**
  * Quilt CLI - Command-line administration tool.
  *
@@ -9,13 +10,13 @@
  *
  * Can be run standalone or imported for interactive server CLI.
  */
-require('./lib/env').loadEnv();
+(require('./lib/env.ts') as import('./lib/env.ts').Module).loadEnv();
 
 const bcrypt = require('bcryptjs');
 const { nanoid } = require('nanoid');
-const { readNamespace, writeNamespace } = require('./lib/db');
+const { readNamespace, writeNamespace } = require('./lib/db.ts') as import('./lib/db.ts').Module;
 
-/** Minimum password length. Must match MIN_PASSWORD_LENGTH in routes/auth.js. */
+/** Minimum password length. Must match MIN_PASSWORD_LENGTH in routes/auth.ts. */
 const MIN_PASSWORD_LENGTH = 8;
 
 /** Username reserved for the single default admin account. */
@@ -27,7 +28,7 @@ const RESERVED_ADMIN_USERNAME = 'admin';
  * @param {string} namespace - Namespace name
  * @return {Object} Parsed object or empty object on error
  */
-function readStore(namespace) {
+function readStore(namespace: string): Record<string, any> {
   return readNamespace(namespace, {});
 }
 
@@ -38,7 +39,7 @@ function readStore(namespace) {
  * @param {Object} data - Data to write
  * @return {void}
  */
-function writeStore(namespace, data) {
+function writeStore(namespace: string, data: any) {
   writeNamespace(namespace, data);
 }
 
@@ -49,7 +50,7 @@ function writeStore(namespace, data) {
  * @param {string} username - Username to search
  * @return {Object|null} User data or null
  */
-function findUserByUsername(users, username) {
+function findUserByUsername(users: Namespace<UserRecord>, username: string): Record<string, any> {
   const lower = username.toLowerCase();
   return Object.values(users).find(u => u.username.toLowerCase() === lower) || null;
 }
@@ -64,7 +65,7 @@ function findUserByUsername(users, username) {
  * @param {string} username - Username (will be lowercased)
  * @param {string} password - Password (min MIN_PASSWORD_LENGTH characters)
  */
-async function createUser(username, password) {
+async function createUser(username: string, password: string) {
   if (!username || !password) {
     console.error('사용법: create-user <아이디> <비밀번호>');
     return;
@@ -149,7 +150,7 @@ function listUsers() {
  * @param {string} username - Username
  * @param {string} password - New password
  */
-async function resetPassword(username, password) {
+async function resetPassword(username: string, password: string) {
   if (!username || !password) {
     console.error('사용법: reset-password <아이디> <새비밀번호>');
     return;
@@ -180,7 +181,7 @@ async function resetPassword(username, password) {
  *
  * @param {string} username - Username to delete
  */
-function deleteUser(username) {
+function deleteUser(username: string) {
   if (!username) {
     console.error('사용법: delete-user <아이디>');
     return;
@@ -207,7 +208,7 @@ function deleteUser(username) {
  * @param {string} teamName - Team name
  * @param {string} ownerUsername - Username of team owner
  */
-function createTeam(teamName, ownerUsername) {
+function createTeam(teamName: string, ownerUsername: string) {
   if (!teamName || !ownerUsername) {
     console.error('사용법: create-team <팀이름> <소유자아이디>');
     return;
@@ -248,7 +249,7 @@ function listTeams() {
  *
  * @param {string} teamName - Team name to delete
  */
-function deleteTeam(teamName) {
+function deleteTeam(teamName: string) {
   if (!teamName) {
     console.error('사용법: delete-team <팀이름>');
     return;
@@ -277,7 +278,7 @@ function deleteTeam(teamName) {
  * @param {string} teamName - Team name
  * @param {string} username - Username to add
  */
-function addMember(teamName, username) {
+function addMember(teamName: string, username: string) {
   if (!teamName || !username) {
     console.error('사용법: add-member <팀이름> <아이디>');
     return;
@@ -315,7 +316,7 @@ const VALID_PROVIDERS = ['anthropic', 'openai', 'xai', 'gemini'];
  * @param {string} provider - Provider name (anthropic, openai, xai, gemini)
  * @param {string} key - API key
  */
-function setKey(provider, key) {
+function setKey(provider: string, key: string) {
   if (!provider || !key) {
     console.error('사용법: set-key <provider> <key>');
     console.error('  지원 프로바이더: ' + VALID_PROVIDERS.join(', '));
@@ -354,7 +355,7 @@ function listKeys() {
  *
  * @param {string} provider - Provider name
  */
-function removeKey(provider) {
+function removeKey(provider: string) {
   if (!provider) {
     console.error('사용법: remove-key <provider>');
     return;
@@ -402,7 +403,7 @@ function showHelp() {
  *
  * @param {string} line - Command line input
  */
-async function runCommand(line) {
+async function runCommand(line: string) {
   const args = line.trim().split(/\s+/);
   const cmd = args[0];
   switch (cmd) {
@@ -434,4 +435,6 @@ if (require.main === module) {
   }
 }
 
-module.exports = { createUser, listUsers, resetPassword, deleteUser, createTeam, listTeams, addMember, deleteTeam, setKey, listKeys, removeKey, showHelp, runCommand };
+const publicApi = { createUser, listUsers, resetPassword, deleteUser, createTeam, listTeams, addMember, deleteTeam, setKey, listKeys, removeKey, showHelp, runCommand };
+module.exports = publicApi;
+export type Module = typeof publicApi;

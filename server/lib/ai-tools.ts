@@ -4,8 +4,8 @@
  * Defines tools that AI can call (search, read, create, update pages)
  * and provides format converters for different AI providers.
  */
-const pages = require('./pages');
-const teams = require('./teams');
+const pages = require('./pages.ts') as import('./pages.ts').Module;
+const teams = require('./teams.ts') as import('./teams.ts').Module;
 
 /** Tool definitions for AI function calling. */
 const TOOL_DEFINITIONS = [
@@ -95,7 +95,7 @@ function toGeminiTools() {
  * @param {*} content - Raw content from the tool call
  * @returns {string|null} Normalized JSON string, or null when malformed
  */
-function normalizeBlockContent(content) {
+function normalizeBlockContent(content: any) {
   let blocks = content;
   if (typeof blocks === 'string') {
     try { blocks = JSON.parse(blocks); } catch { return null; }
@@ -123,7 +123,7 @@ function normalizeBlockContent(content) {
  * @param {string} userId - User ID for access control
  * @returns {string} JSON stringified result
  */
-function executeTool(name, args, userId) {
+function executeTool(name: string, args: any, userId: string) {
   const teamIds = teams.getUserTeams(userId).map(t => t.id);
 
   switch (name) {
@@ -178,10 +178,12 @@ function executeTool(name, args, userId) {
   }
 }
 
-module.exports = {
+const publicApi = {
   TOOL_DEFINITIONS,
   toAnthropicTools,
   toOpenAITools,
   toGeminiTools,
   executeTool,
 };
+module.exports = publicApi;
+export type Module = typeof publicApi;

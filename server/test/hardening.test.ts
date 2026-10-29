@@ -11,8 +11,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test, before, after } = require('node:test');
 
-const { startServer, UPLOADS_DIR } = require('./helpers/harness');
-const { signInAdmin, createSignedInUser } = require('./helpers/fixtures');
+const { startServer, UPLOADS_DIR } = require('./helpers/harness.ts') as import('./helpers/harness.ts').Module;
+const { signInAdmin, createSignedInUser } = require('./helpers/fixtures.ts') as import('./helpers/fixtures.ts').Module;
 
 /**
  * Destinations /api/og must refuse, one per failure mode.
@@ -58,8 +58,8 @@ before(async () => {
 });
 
 after(async () => {
-  // Uploads are the one thing QUILT_DATA_DIR does not redirect (index.js and
-  // routes/api.js hardcode <server>/data/uploads), so this suite cleans up the
+  // Uploads are the one thing QUILT_DATA_DIR does not redirect (index.ts and
+  // routes/api.ts hardcode <server>/data/uploads), so this suite cleans up the
   // exact files it created rather than leaving artifacts behind.
   for (const filename of uploadedFiles) {
     fs.rmSync(path.join(UPLOADS_DIR, filename), { force: true });

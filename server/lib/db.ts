@@ -258,7 +258,7 @@ CREATE TABLE IF NOT EXISTS migrations (
  * @param {string} columnName
  * @return {boolean}
  */
-function hasColumn(tableName, columnName) {
+function hasColumn(tableName: string, columnName: string) {
   const rows = db.pragma(`table_info(${tableName})`);
   return Array.isArray(rows) && rows.some(row => row.name === columnName);
 }
@@ -596,7 +596,7 @@ const pageRelationStatements = {
  * @param {any} fallback
  * @return {any}
  */
-function readJson(file, fallback) {
+function readJson(file: string, fallback: any) {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf-8'));
   } catch {
@@ -610,7 +610,7 @@ function readJson(file, fallback) {
  * @param {string} tableName
  * @return {boolean}
  */
-function hasTable(tableName) {
+function hasTable(tableName: string) {
   const row = db.prepare(`
     SELECT name
     FROM sqlite_master
@@ -625,7 +625,7 @@ function hasTable(tableName) {
  * @param {any} value
  * @return {Object<string, any>}
  */
-function normalizeNamespaceValue(value) {
+function normalizeNamespaceValue(value: any): Record<string, any> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   return value;
 }
@@ -637,7 +637,7 @@ function normalizeNamespaceValue(value) {
  * @param {any} fallback
  * @return {any}
  */
-function parseJsonSafe(raw, fallback) {
+function parseJsonSafe(raw: string, fallback: any) {
   try {
     return JSON.parse(raw);
   } catch {
@@ -652,7 +652,7 @@ function parseJsonSafe(raw, fallback) {
  * @param {number} [fallback=Date.now()]
  * @return {number}
  */
-function toTimestamp(value, fallback = Date.now()) {
+function toTimestamp(value: any, fallback: number = Date.now()) {
   const n = Number(value);
   return Number.isFinite(n) ? Math.trunc(n) : fallback;
 }
@@ -664,9 +664,9 @@ function toTimestamp(value, fallback = Date.now()) {
  * @param {string} [idColumn='id']
  * @return {Set<string>}
  */
-function readIdSet(tableName, idColumn = 'id') {
+function readIdSet(tableName: string, idColumn: string = 'id') {
   const rows = db.prepare(`SELECT ${idColumn} AS id FROM ${tableName}`).all();
-  return new Set(rows.map((row) => String(row.id)));
+  return new Set<string>(rows.map((row) => String(row.id)));
 }
 
 /**
@@ -681,7 +681,7 @@ function readIdSet(tableName, idColumn = 'id') {
  * @param {Set<string>} keepIds
  * @return {void}
  */
-function deleteRowsNotInSet(tableName, idColumn, keepIds) {
+function deleteRowsNotInSet(tableName: string, idColumn: string, keepIds: Set<string>) {
   if (keepIds.size === 0) {
     db.prepare(`DELETE FROM ${tableName}`).run();
     return;
@@ -706,9 +706,9 @@ function deleteRowsNotInSet(tableName, idColumn, keepIds) {
  * @param {any} value
  * @return {void}
  */
-function replaceUsers(value) {
+function replaceUsers(value: any) {
   const normalized = normalizeNamespaceValue(value);
-  const keepUserIds = new Set();
+  const keepUserIds = new Set<string>();
 
   for (const [key, raw] of Object.entries(normalized)) {
     const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -735,7 +735,7 @@ function replaceUsers(value) {
  *
  * @return {Object<string, Object>}
  */
-function readUsersNamespace() {
+function readUsersNamespace(): Record<string, any> {
   const rows = usersStatements.selectAll.all();
   const result = {};
   for (const row of rows) {
@@ -759,10 +759,10 @@ function readUsersNamespace() {
  * @param {any} value
  * @return {void}
  */
-function replaceTeams(value) {
+function replaceTeams(value: any) {
   const normalized = normalizeNamespaceValue(value);
   const validUserIds = readIdSet('users');
-  const keepTeamIds = new Set();
+  const keepTeamIds = new Set<string>();
   const nextMembers = [];
 
   for (const [key, raw] of Object.entries(normalized)) {
@@ -785,7 +785,7 @@ function replaceTeams(value) {
       members.unshift(ownerId);
     }
     const uniqueMembers = [];
-    const seen = new Set();
+    const seen = new Set<string>();
     for (const memberId of members) {
       if (!memberId || seen.has(memberId)) continue;
       if (!validUserIds.has(memberId)) continue;
@@ -810,7 +810,7 @@ function replaceTeams(value) {
  *
  * @return {Object<string, Object>}
  */
-function readTeamsNamespace() {
+function readTeamsNamespace(): Record<string, any> {
   const teams = {};
   for (const row of teamsStatements.selectTeams.all()) {
     teams[row.id] = {
@@ -837,7 +837,7 @@ function readTeamsNamespace() {
  * @param {any} value
  * @return {void}
  */
-function replaceInvites(value) {
+function replaceInvites(value: any) {
   const normalized = normalizeNamespaceValue(value);
   const validTeamIds = readIdSet('teams');
   const validUserIds = readIdSet('users');
@@ -865,7 +865,7 @@ function replaceInvites(value) {
  *
  * @return {Object<string, Object>}
  */
-function readInvitesNamespace() {
+function readInvitesNamespace(): Record<string, any> {
   const rows = invitesStatements.selectAll.all();
   const result = {};
   for (const row of rows) {
@@ -887,7 +887,7 @@ function readInvitesNamespace() {
  * @param {any} value
  * @return {void}
  */
-function replaceAiConfig(value) {
+function replaceAiConfig(value: any) {
   const normalized = normalizeNamespaceValue(value);
   aiConfigStatements.clear.run();
   const now = Date.now();
@@ -904,7 +904,7 @@ function replaceAiConfig(value) {
  *
  * @return {Object<string, Object>}
  */
-function readAiConfigNamespace() {
+function readAiConfigNamespace(): Record<string, any> {
   const rows = aiConfigStatements.selectAll.all();
   const result = {};
   for (const row of rows) {
@@ -919,7 +919,7 @@ function readAiConfigNamespace() {
  * @param {any} value
  * @return {void}
  */
-function replaceAppConfig(value) {
+function replaceAppConfig(value: any) {
   const normalized = normalizeNamespaceValue(value);
   appConfigStatements.clear.run();
   const now = Date.now();
@@ -935,7 +935,7 @@ function replaceAppConfig(value) {
  *
  * @return {Object<string, Object>}
  */
-function readAppConfigNamespace() {
+function readAppConfigNamespace(): Record<string, any> {
   const rows = appConfigStatements.selectAll.all();
   const result = {};
   for (const row of rows) {
@@ -951,11 +951,11 @@ function readAppConfigNamespace() {
  * @param {any} value
  * @return {void}
  */
-function replacePages(value) {
+function replacePages(value: any) {
   const normalized = normalizeNamespaceValue(value);
   const validUserIds = readIdSet('users');
   const validTeamIds = readIdSet('teams');
-  const keepPageIds = new Set();
+  const keepPageIds = new Set<string>();
   const rows = [];
   for (const [key, raw] of Object.entries(normalized)) {
     const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -995,7 +995,7 @@ function replacePages(value) {
  *
  * @return {Object<string, Object>}
  */
-function readPagesNamespace() {
+function readPagesNamespace(): Record<string, any> {
   const rows = pagesStatements.selectAll.all();
   const result = {};
   for (const row of rows) {
@@ -1023,7 +1023,7 @@ function readPagesNamespace() {
  * @param {any} value
  * @return {void}
  */
-function replaceFavorites(value) {
+function replaceFavorites(value: any) {
   const normalized = normalizeNamespaceValue(value);
   const validUserIds = readIdSet('users');
   const validPageIds = readIdSet('pages_meta');
@@ -1034,7 +1034,7 @@ function replaceFavorites(value) {
     const normalizedUserId = String(userId || '');
     if (!normalizedUserId || !validUserIds.has(normalizedUserId)) continue;
     if (!Array.isArray(raw)) continue;
-    const seen = new Set();
+    const seen = new Set<string>();
     let position = 0;
     for (const pageId of raw) {
       const normalizedPageId = String(pageId || '');
@@ -1052,7 +1052,7 @@ function replaceFavorites(value) {
  *
  * @return {Object<string, string[]>}
  */
-function readFavoritesNamespace() {
+function readFavoritesNamespace(): Record<string, string[]> {
   const result = {};
   for (const row of favoritesStatements.selectAll.all()) {
     if (!result[row.userId]) result[row.userId] = [];
@@ -1067,7 +1067,7 @@ function readFavoritesNamespace() {
  * @param {any} value
  * @return {void}
  */
-function replaceComments(value) {
+function replaceComments(value: any) {
   const normalized = normalizeNamespaceValue(value);
   const validPageIds = readIdSet('pages_meta');
   commentsStatements.clearReactions.run();
@@ -1079,7 +1079,7 @@ function replaceComments(value) {
     if (!Array.isArray(raw)) continue;
 
     const normalizedComments = [];
-    const commentIds = new Set();
+    const commentIds = new Set<string>();
     for (let i = 0; i < raw.length; i++) {
       const comment = raw[i] && typeof raw[i] === 'object' && !Array.isArray(raw[i]) ? raw[i] : {};
       const commentId = String(comment.id || `comment_${i}`);
@@ -1133,7 +1133,7 @@ function replaceComments(value) {
  *
  * @return {Object<string, Object[]>}
  */
-function readCommentsNamespace() {
+function readCommentsNamespace(): Record<string, any> {
   const result = {};
   const commentMap = new Map();
 
@@ -1173,7 +1173,7 @@ function readCommentsNamespace() {
  * @param {any} value
  * @return {{ comments: Object[], reactions: Object[], favorites: Object[], history: Object[] }}
  */
-function normalizeRelations(value) {
+function normalizeRelations(value: any) {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   return {
     comments: Array.isArray(source.comments) ? source.comments : [],
@@ -1189,9 +1189,9 @@ function normalizeRelations(value) {
  * @param {any} value
  * @return {void}
  */
-function replaceTrashMeta(value) {
+function replaceTrashMeta(value: any) {
   const normalized = normalizeNamespaceValue(value);
-  const keepTrashIds = new Set();
+  const keepTrashIds = new Set<string>();
 
   for (const [key, raw] of Object.entries(normalized)) {
     const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -1222,7 +1222,7 @@ function replaceTrashMeta(value) {
  *
  * @return {Object<string, Object>}
  */
-function readTrashMetaNamespace() {
+function readTrashMetaNamespace(): Record<string, any> {
   const result = {};
   for (const row of trashMetaStatements.selectAll.all()) {
     result[row.trashId] = {
@@ -1246,7 +1246,7 @@ function readTrashMetaNamespace() {
  * @param {string} pageId
  * @return {{ comments: Object[], reactions: Object[], favorites: Object[], history: Object[] }}
  */
-function capturePageRelations(pageId) {
+function capturePageRelations(pageId: string) {
   return {
     comments: pageRelationStatements.selectComments.all(pageId),
     reactions: pageRelationStatements.selectReactions.all(pageId),
@@ -1265,10 +1265,10 @@ function capturePageRelations(pageId) {
  * @param {any} relations
  * @return {void}
  */
-function restorePageRelations(pageId, relations) {
+function restorePageRelations(pageId: string, relations: any) {
   const snapshot = normalizeRelations(relations);
 
-  const commentIds = new Set();
+  const commentIds = new Set<string>();
   for (const comment of snapshot.comments) {
     const commentId = String((comment && comment.commentId) || '');
     if (commentId) commentIds.add(commentId);
@@ -1376,7 +1376,7 @@ const namespaceHandlers = {
  * @param {any} value
  * @return {void}
  */
-function replaceNamespaceRows(namespace, value) {
+function replaceNamespaceRows(namespace: string, value: any) {
   const handler = namespaceHandlers[namespace];
   if (!handler) {
     throw new Error(`Unsupported namespace: ${namespace}`);
@@ -1393,7 +1393,7 @@ function replaceNamespaceRows(namespace, value) {
  * @param {Function} fn
  * @return {any}
  */
-function runInTransaction(fn) {
+function runInTransaction(fn: Function) {
   return db.transaction(fn)();
 }
 
@@ -1404,7 +1404,7 @@ function runInTransaction(fn) {
  * @param {any} value
  * @return {void}
  */
-function writeNamespace(namespace, value) {
+function writeNamespace(namespace: string, value: any) {
   const tx = db.transaction((ns, v) => {
     replaceNamespaceRows(ns, v);
   });
@@ -1417,7 +1417,7 @@ function writeNamespace(namespace, value) {
  * @param {string} name
  * @return {boolean}
  */
-function isMigrationApplied(name) {
+function isMigrationApplied(name: string) {
   return !!db.prepare('SELECT 1 FROM migrations WHERE name = ?').get(name);
 }
 
@@ -1427,7 +1427,7 @@ function isMigrationApplied(name) {
  * @param {string} name
  * @return {void}
  */
-function markMigrationApplied(name) {
+function markMigrationApplied(name: string) {
   db.prepare('INSERT OR IGNORE INTO migrations(name, applied_at) VALUES (?, ?)').run(name, Date.now());
 }
 
@@ -1438,7 +1438,7 @@ function markMigrationApplied(name) {
  * @param {Object} [fallback={}]
  * @return {Object}
  */
-function readNamespace(namespace, fallback = {}) {
+function readNamespace(namespace: string, fallback: Record<string, any> = {}): Record<string, any> {
   const handler = namespaceHandlers[namespace];
   if (!handler) return fallback;
   const result = handler.readAll();
@@ -1489,7 +1489,7 @@ function hasLegacyNamespaceSources() {
  *
  * @return {Object<string, Object>}
  */
-function collectLegacyNamespacePayload() {
+function collectLegacyNamespacePayload(): Record<string, any> {
   const payload = {};
   for (const namespace of Object.keys(namespaceHandlers)) {
     payload[namespace] = {};
@@ -1939,7 +1939,7 @@ CREATE INDEX IF NOT EXISTS idx_trash_meta_page_id ON trash_meta(page_id);
  * @param {string} content
  * @return {void}
  */
-function setPageContent(pageId, type, content) {
+function setPageContent(pageId: string, type: string, content: string) {
   const now = Date.now();
   db.prepare(`
     INSERT INTO page_content(page_id, type, content, updated_at)
@@ -1957,7 +1957,7 @@ function setPageContent(pageId, type, content) {
  * @param {string} pageId
  * @return {{ pageId: string, type: string, content: string, updatedAt: number }|null}
  */
-function getPageContent(pageId) {
+function getPageContent(pageId: string) {
   const row = db.prepare(`
     SELECT page_id AS pageId, type, content, updated_at AS updatedAt
     FROM page_content
@@ -1972,7 +1972,7 @@ function getPageContent(pageId) {
  * @param {string} pageId
  * @return {void}
  */
-function removePageContent(pageId) {
+function removePageContent(pageId: string) {
   db.prepare('DELETE FROM page_content WHERE page_id = ?').run(pageId);
 }
 
@@ -1985,7 +1985,7 @@ function removePageContent(pageId) {
  * @param {number} [deletedAt=Date.now()]
  * @return {void}
  */
-function setTrashContent(trashId, type, content, deletedAt = Date.now()) {
+function setTrashContent(trashId: string, type: string, content: string, deletedAt: number = Date.now()) {
   db.prepare(`
     INSERT INTO trash_content(trash_id, type, content, deleted_at)
     VALUES (?, ?, ?, ?)
@@ -2002,7 +2002,7 @@ function setTrashContent(trashId, type, content, deletedAt = Date.now()) {
  * @param {string} trashId
  * @return {{ trashId: string, type: string, content: string, deletedAt: number }|null}
  */
-function getTrashContent(trashId) {
+function getTrashContent(trashId: string) {
   const row = db.prepare(`
     SELECT trash_id AS trashId, type, content, deleted_at AS deletedAt
     FROM trash_content
@@ -2017,7 +2017,7 @@ function getTrashContent(trashId) {
  * @param {string} trashId
  * @return {void}
  */
-function removeTrashContent(trashId) {
+function removeTrashContent(trashId: string) {
   db.prepare('DELETE FROM trash_content WHERE trash_id = ?').run(trashId);
 }
 
@@ -2030,7 +2030,7 @@ function removeTrashContent(trashId) {
  * @param {number} [createdAt=Date.now()]
  * @return {void}
  */
-function addHistoryVersion(pageId, filename, content, createdAt = Date.now()) {
+function addHistoryVersion(pageId: string, filename: string, content: string, createdAt: number = Date.now()) {
   db.prepare(`
     INSERT INTO page_history(page_id, filename, content, created_at)
     VALUES (?, ?, ?, ?)
@@ -2046,7 +2046,7 @@ function addHistoryVersion(pageId, filename, content, createdAt = Date.now()) {
  * @param {string} pageId
  * @return {{ filename: string, createdAt: number }[]}
  */
-function listHistoryVersions(pageId) {
+function listHistoryVersions(pageId: string) {
   return db.prepare(`
     SELECT filename, created_at AS createdAt
     FROM page_history
@@ -2062,7 +2062,7 @@ function listHistoryVersions(pageId) {
  * @param {string} filename
  * @return {{ filename: string, content: string, createdAt: number }|null}
  */
-function getHistoryVersion(pageId, filename) {
+function getHistoryVersion(pageId: string, filename: string) {
   const row = db.prepare(`
     SELECT filename, content, created_at AS createdAt
     FROM page_history
@@ -2078,7 +2078,7 @@ function getHistoryVersion(pageId, filename) {
  * @param {number} [keepCount=20]
  * @return {void}
  */
-function pruneHistoryVersions(pageId, keepCount = 20) {
+function pruneHistoryVersions(pageId: string, keepCount: number = 20) {
   const rows = listHistoryVersions(pageId);
   const toDelete = rows.slice(keepCount);
   if (toDelete.length === 0) return;
@@ -2098,8 +2098,8 @@ function pruneHistoryVersions(pageId, keepCount = 20) {
  * @param {string} pageId
  * @return {{ type: string, content: string }|null}
  */
-function readDocFileForMigration(pageId) {
-  const dbFile = path.join(DOCS_DIR, `${pageId}.db.json`);
+function readDocFileForMigration(pageId: string) {
+  const dbFile = path.join(DOCS_DIR, `${pageId}.db.tson`);
   const jsonFile = path.join(DOCS_DIR, `${pageId}.json`);
   const mdFile = path.join(DOCS_DIR, `${pageId}.md`);
 
@@ -2138,8 +2138,8 @@ function readDocFileForMigration(pageId) {
  * @param {string} trashId
  * @return {{ type: string, content: string }|null}
  */
-function readTrashFileForMigration(trashId) {
-  const dbFile = path.join(TRASH_DIR, `${trashId}.db.json`);
+function readTrashFileForMigration(trashId: string) {
+  const dbFile = path.join(TRASH_DIR, `${trashId}.db.tson`);
   const jsonFile = path.join(TRASH_DIR, `${trashId}.json`);
   const mdFile = path.join(TRASH_DIR, `${trashId}.md`);
 
@@ -2186,10 +2186,10 @@ function removeMigratedFiles() {
 
   const jsonFiles = [
     'users.json',
-    'teams.json',
+    'teams.tson',
     'invites.json',
     'ai-config.json',
-    'pages.json',
+    'pages.tson',
     'favorites.json',
     'comments.json',
     'trash-meta.json',
@@ -2211,8 +2211,8 @@ function removeMigratedFiles() {
     }
   };
 
-  cleanDir(DOCS_DIR, ['.json', '.md', '.db.json']);
-  cleanDir(TRASH_DIR, ['.json', '.md', '.db.json']);
+  cleanDir(DOCS_DIR, ['.json', '.md', '.db.tson']);
+  cleanDir(TRASH_DIR, ['.json', '.md', '.db.tson']);
 }
 
 /**
@@ -2226,10 +2226,10 @@ function migrateFromLegacyJson() {
 
   const legacyData = {
     users: readJson(path.join(DATA_DIR, 'users.json'), {}),
-    teams: readJson(path.join(DATA_DIR, 'teams.json'), {}),
+    teams: readJson(path.join(DATA_DIR, 'teams.tson'), {}),
     invites: readJson(path.join(DATA_DIR, 'invites.json'), {}),
     'ai-config': readJson(path.join(DATA_DIR, 'ai-config.json'), {}),
-    pages: readJson(path.join(DATA_DIR, 'pages.json'), {}),
+    pages: readJson(path.join(DATA_DIR, 'pages.tson'), {}),
     favorites: readJson(path.join(DATA_DIR, 'favorites.json'), {}),
     comments: readJson(path.join(DATA_DIR, 'comments.json'), {}),
     'trash-meta': readJson(path.join(DATA_DIR, 'trash-meta.json'), {}),
@@ -2268,7 +2268,7 @@ function migrateFromLegacyJson() {
  * @param {string} filename
  * @return {number}
  */
-function historyFilenameToTimestamp(filename) {
+function historyFilenameToTimestamp(filename: string) {
   const value = filename.replace(/\.md$/i, '');
   const iso = value.replace(
     /^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/,
@@ -2324,7 +2324,7 @@ function migrateHistoryFromFiles() {
  * @param {(candidate: string) => boolean} isTaken
  * @return {string}
  */
-function buildFreeUsername(username, userId, isTaken) {
+function buildFreeUsername(username: string, userId: string, isTaken: (candidate: string) => boolean) {
   let candidate = `${username}_dup_${userId}`;
   let suffix = 2;
   while (isTaken(candidate)) {
@@ -2414,7 +2414,7 @@ migrateHistoryFromFiles();
 migrateRelationalForeignKeys();
 migrateUsernameUniqueIndex();
 
-module.exports = {
+const publicApi = {
   db,
   DB_FILE,
   closeDatabase,
@@ -2436,3 +2436,5 @@ module.exports = {
   getHistoryVersion,
   pruneHistoryVersions,
 };
+module.exports = publicApi;
+export type Module = typeof publicApi;

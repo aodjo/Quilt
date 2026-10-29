@@ -1,3 +1,4 @@
+import type { Namespace, PageRecord, TeamRecord, InviteRecord } from '../domain';
 /**
  * Teams Library - Team and invitation management.
  *
@@ -5,10 +6,10 @@
  * and invitation workflow for collaborative workspaces.
  */
 const { nanoid } = require('nanoid');
-const { readNamespace, writeNamespace, runInTransaction } = require('./db');
+const { readNamespace, writeNamespace, runInTransaction } = require('./db.ts') as import('./db.ts').Module;
 
 /** Reads all teams from storage. */
-function readTeams() {
+function readTeams(): Namespace<TeamRecord> {
   return readNamespace('teams', {});
 }
 
@@ -18,7 +19,7 @@ function writeTeams(data) {
 }
 
 /** Reads all invitations from storage. */
-function readInvites() {
+function readInvites(): Namespace<InviteRecord> {
   return readNamespace('invites', {});
 }
 
@@ -34,7 +35,7 @@ function writeInvites(data) {
  * @param {string} ownerId - User ID of team owner
  * @return {Object} Created team metadata
  */
-function createTeam(name, ownerId) {
+function createTeam(name: string, ownerId: string): Record<string, any> {
   const teams = readTeams();
   const id = `t_${nanoid(12)}`;
   const now = Date.now();
@@ -49,7 +50,7 @@ function createTeam(name, ownerId) {
  * @param {string} teamId - Team ID
  * @return {Object|null} Team metadata or null
  */
-function getTeam(teamId) {
+function getTeam(teamId: string): Record<string, any> {
   const teams = readTeams();
   return teams[teamId] || null;
 }
@@ -60,7 +61,7 @@ function getTeam(teamId) {
  * @param {string} userId - User ID
  * @return {Array} Array of team metadata
  */
-function getUserTeams(userId) {
+function getUserTeams(userId: string): any[] {
   const teams = readTeams();
   return Object.values(teams).filter(t => t.members.includes(userId));
 }
@@ -72,7 +73,7 @@ function getUserTeams(userId) {
  * @param {Object} fields - Fields to update
  * @return {Object|null} Updated team or null
  */
-function updateTeam(teamId, fields) {
+function updateTeam(teamId: string, fields: any): Record<string, any> {
   const teams = readTeams();
   if (!teams[teamId]) return null;
   if (fields.name !== undefined) teams[teamId].name = fields.name;
@@ -92,16 +93,16 @@ function updateTeam(teamId, fields) {
  * @param {string} teamId - Team ID
  * @return {boolean} True when the team existed and was deleted
  */
-function deleteTeam(teamId) {
+function deleteTeam(teamId: string) {
   const teams = readTeams();
   if (!teams[teamId]) return false;
 
   // Lazy require: pages and teams are mutual neighbours in the data layer and
   // a top-level require here would risk a load-order cycle.
-  const pages = require('./pages');
+  const pages = require('./pages.ts') as import('./pages.ts').Module;
 
   return runInTransaction(() => {
-    const allPages = pages.readPages();
+    const allPages: Namespace<PageRecord> = pages.readPages();
     for (const page of Object.values(allPages)) {
       if (page.teamId !== teamId) continue;
       pages.deletePage(page.id);
@@ -147,7 +148,7 @@ function removeMember(teamId, userId) {
  * @param {string} invitedBy - User ID of inviter
  * @return {Object} Created or existing invitation
  */
-function createInvite(teamId, username, invitedBy) {
+function createInvite(teamId: string, username: string, invitedBy: string): Record<string, any> {
   const invites = readInvites();
   // Check for existing pending invite
   const existing = Object.values(invites).find(
@@ -167,7 +168,7 @@ function createInvite(teamId, username, invitedBy) {
  * @param {string} username - Username to check
  * @return {Array} Pending invitations with team names
  */
-function getUserInvites(username) {
+function getUserInvites(username: string): any[] {
   const invites = readInvites();
   const teams = readTeams();
   return Object.values(invites)
@@ -188,7 +189,7 @@ function getUserInvites(username) {
  * @param {string} callerUsername - Username of the user making the request
  * @return {boolean}
  */
-function isInviteRecipient(invite, callerUsername) {
+function isInviteRecipient(invite: any, callerUsername: string) {
   if (typeof callerUsername !== 'string' || !callerUsername) return false;
   if (!invite || typeof invite.username !== 'string' || !invite.username) return false;
   return invite.username.toLowerCase() === callerUsername.toLowerCase();
@@ -202,7 +203,7 @@ function isInviteRecipient(invite, callerUsername) {
  * @param {string} callerUsername - Username of the user accepting the invite
  * @return {Object|null} Team metadata or null
  */
-function acceptInvite(inviteId, userId, callerUsername) {
+function acceptInvite(inviteId: string, userId: string, callerUsername: string): Record<string, any> {
   const invites = readInvites();
   const inv = invites[inviteId];
   if (!inv || inv.status !== 'pending') return null;
@@ -229,7 +230,7 @@ function acceptInvite(inviteId, userId, callerUsername) {
  * @param {string} callerUsername - Username of the user declining the invite
  * @return {boolean} True when the invitation was declined
  */
-function declineInvite(inviteId, callerUsername) {
+function declineInvite(inviteId: string, callerUsername: string) {
   const invites = readInvites();
   const inv = invites[inviteId];
   if (!inv || inv.status !== 'pending') return false;
@@ -239,8 +240,10 @@ function declineInvite(inviteId, callerUsername) {
   return true;
 }
 
-module.exports = {
+const publicApi = {
   readTeams, writeTeams,
   createTeam, getTeam, getUserTeams, updateTeam, deleteTeam, removeMember,
   createInvite, getUserInvites, acceptInvite, declineInvite,
 };
+module.exports = publicApi;
+export type Module = typeof publicApi;
