@@ -13,7 +13,7 @@ export default defineConfig({
     // serves the built client, but proxying to it keeps hot reload while still
     // hitting the real API — which is the only backend now.
     proxy: {
-      '/api': 'http://127.0.0.1:8788',
+      '/api': { target: 'http://127.0.0.1:8788', ws: true },
       '/uploads': 'http://127.0.0.1:8788',
     },
   },

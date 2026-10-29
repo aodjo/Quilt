@@ -38,6 +38,14 @@ export interface Bindings {
    * everyone, which is the safe way to fail.
    */
   ADMIN_EMAIL?: string;
+  /**
+   * Absolute origin this deployment is reached at, e.g. http://localhost:8788.
+   *
+   * Only needed locally: `wrangler dev` rewrites the request URL to the first
+   * configured route, so without this the OAuth redirect_uri points at
+   * production. Unset in production, where the request URL is already right.
+   */
+  PUBLIC_ORIGIN?: string;
   NODE_ENV?: string;
 }
 
@@ -212,6 +220,20 @@ export interface StoredKeyMaterial {
   wrappedPrivateKey: string;
   /** Not secret: other users need it to share a page with this one. */
   publicKey: string;
+}
+
+/**
+ * One person's copy of a page key.
+ *
+ * Wrapped under an ECDH secret between sharedBy and userId, so the Worker
+ * relays it without being able to open it.
+ */
+export interface PageShare {
+  pageId: string;
+  userId: string;
+  wrappedKey: string;
+  /** Whose public key the recipient needs to derive the secret. */
+  sharedBy: string | null;
 }
 
 /** How a wrapper's key-encrypting key is derived on the device. */

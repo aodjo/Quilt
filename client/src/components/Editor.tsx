@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { useDocument } from '../hooks/useDocument';
+import { useCollaboration } from '../hooks/useCollaboration';
 import { useAppContext } from '../App';
 import { Breadcrumb } from './Breadcrumb';
 import { PageHeader } from './PageHeader';
@@ -12,6 +13,7 @@ import { QuiltEditor, parseContent, serializeBlocks, isParseError } from '../lib
 import type { Block } from '../lib/editor';
 import { useNavigate } from 'react-router-dom';
 import { useI18n } from '../i18n';
+import { PublishDialog } from './PublishDialog';
 
 /** Parse cover string into structured data */
 function parseCover(cover?: string) {
@@ -40,6 +42,8 @@ export function Editor({ pageId, onRefresh }: Props) {
   const [showCoverPicker, setShowCoverPicker] = useState(false);
   const [showComments, setShowComments] = useState(false);
   const [showAiChat, setShowAiChat] = useState(false);
+  const [showPublish, setShowPublish] = useState(false);
+  const currentBlocksRef = useRef<Block[]>([]);
   const [aiChatMode, setAiChatMode] = useState<'popup' | 'sidebar'>('popup');
   const [isRepositioning, setIsRepositioning] = useState(false);
   const [coverPosition, setCoverPosition] = useState(50);
@@ -64,6 +68,7 @@ export function Editor({ pageId, onRefresh }: Props) {
   }, [showComments, showAiChat, aiChatMode]);
 
   const page = pages[pageId];
+  const collaboration = useCollaboration(pageId, !!page && page.type === 'doc' && !page.wrappedKey);
   const icon = page?.icon;
   const cover = page?.cover;
   const coverData = parseCover(cover);
@@ -131,9 +136,11 @@ export function Editor({ pageId, onRefresh }: Props) {
   }, [content, loading]);
 
   const handleChange = useCallback((blocks: Block[]) => {
+    currentBlocksRef.current = blocks;
     if (!ready || parseFailed) return;
+    if (collaboration.mode !== 'legacy') return;
     save(serializeBlocks(blocks));
-  }, [ready, parseFailed, save]);
+  }, [ready, parseFailed, save, collaboration.mode]);
 
 
   // Close pickers on outside click
@@ -246,6 +253,10 @@ export function Editor({ pageId, onRefresh }: Props) {
       <div className={`page${cover ? ' has-cover' : ''}`}>
         {/* Page toolbar: icon/cover/favorite/comment controls */}
         <div className="page-toolbar">
+          {collaboration.hosting && <button className="page-toolbar-btn" onClick={() => setShowPublish(true)}>{t('publish.share')}</button>}
+          {collaboration.mode === 'live' && <span className="collaboration-status" role="status">
+            {collaboration.state?.error ? t('collaboration.error') : !collaboration.state?.connected ? t('collaboration.offline') : collaboration.state.pending ? t('collaboration.saving') : t('collaboration.connected', { count: collaboration.state.users.length })}
+          </span>}
           {!icon && (
             <button className="page-toolbar-btn" onClick={() => setShowIconPicker(true)}>
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
@@ -336,10 +347,12 @@ export function Editor({ pageId, onRefresh }: Props) {
               <pre className="editor-parse-error">{content}</pre>
             </>
           )}
-          {initialBlocks && !parseFailed && (
+          {initialBlocks && !parseFailed && (collaboration.mode === 'checking' || collaboration.mode === 'live' && !collaboration.state?.synced) && <p role="status">{collaboration.state?.error ? t('collaboration.error') : t('collaboration.connecting')}</p>}
+          {initialBlocks && !parseFailed && (collaboration.mode === 'legacy' || collaboration.state?.synced) && (
             <QuiltEditor
-              key={`${pageId}-${editorKey}`}
+              key={`${pageId}-${editorKey}-${collaboration.mode}`}
               initialBlocks={initialBlocks}
+              collaboration={collaboration.client ?? undefined}
               onChange={handleChange}
               theme={theme}
               mentionPages={Object.values(pages).map(p => ({ id: p.id, title: p.title, icon: p.icon }))}
@@ -355,6 +368,7 @@ export function Editor({ pageId, onRefresh }: Props) {
         {saving && !saveError && <div className="save-indicator">{t('editor.saving')}</div>}
       </div>
     </div>
+    {showPublish && <PublishDialog pageId={pageId} title={page?.title ?? ''} getContent={() => serializeBlocks(currentBlocksRef.current.length ? currentBlocksRef.current : initialBlocks ?? [])} onClose={() => setShowPublish(false)} />}
     {!showAiChat && <AiButton open={false} onClick={() => setShowAiChat(true)} />}
     {showAiChat && (
       <AiChat

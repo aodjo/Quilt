@@ -1,6 +1,7 @@
 import { getPreferredLocale } from '../i18n/locale';
 
 const BASE = '/api';
+const contentRevisions = new Map<string, string>();
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const locale = getPreferredLocale();
@@ -25,6 +26,8 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error || `HTTP ${res.status}`);
   }
+  const pageMatch = /^\/api\/pages\/([^/]+)(?:\/content)?$/.exec(url);
+  if (pageMatch && res.headers.get('ETag')) contentRevisions.set(pageMatch[1], res.headers.get('ETag')!);
   return res.json();
 }
 
@@ -93,6 +96,7 @@ export interface LoginBranding {
 }
 
 export interface Page {
+  wrappedKey?: string | null;
   id: string;
   title: string;
   parentId: string | null;
@@ -471,7 +475,7 @@ export function updatePage(id: string, fields: Partial<Pick<Page, 'title' | 'ico
 export function saveContent(id: string, content: string) {
   return request<{ success: boolean }>(`${BASE}/pages/${id}/content`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(contentRevisions.has(id) ? { 'If-Match': contentRevisions.get(id)! } : {}) },
     body: JSON.stringify({ content }),
   });
 }

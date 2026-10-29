@@ -1,0 +1,11 @@
+**/node_modules
+**/dist
+**/.env
+**/.dev.vars
+**/data
+**/.wrangler
+.git
+.playwright-mcp
+dumps
+server
+*.sqlite*

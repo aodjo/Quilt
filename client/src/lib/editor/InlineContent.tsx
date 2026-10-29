@@ -61,10 +61,11 @@ export function InlineContentRenderer({ content }: Props) {
 
         // Inline LaTeX
         if (item.styles.latex) {
-          let html = item.text;
+          let html: string | null = null;
           try {
             html = katex.renderToString(item.text, { throwOnError: false });
-          } catch { /* use raw text */ }
+          } catch { /* Render fallback as text, never as markup. */ }
+          if (html === null) return <span key={i} className="quilt-inline-latex">{item.text}</span>;
           return (
             <span
               key={i}

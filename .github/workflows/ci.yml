@@ -41,6 +41,9 @@ jobs:
           cache-dependency-path: client/package-lock.json
 
       - run: npm ci
+        working-directory: self-host
+
+      - run: npm ci
         working-directory: client
 
       # 242 editor-model tests. They run on node:test with Node 24's native
@@ -61,7 +64,7 @@ jobs:
           retention-days: 1
 
   worker:
-    name: Worker — types
+    name: Worker — tests, types
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -76,6 +79,34 @@ jobs:
 
       - run: npm run typecheck
         working-directory: worker
+
+      # Runs the real SQL from src/db against Node's built-in SQLite, so a
+      # column list that drifts fails here rather than in production.
+      - run: npm test
+        working-directory: worker
+
+  self-host:
+    name: Self-host — API, collaboration, browser
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+        working-directory: worker
+      - run: npm ci
+        working-directory: self-host
+      - run: npm ci
+        working-directory: client
+      - run: npm run typecheck && npm test && npm run build
+        working-directory: self-host
+      - run: npm run build
+        working-directory: client
+      - run: npx playwright install --with-deps chromium
+        working-directory: self-host
+      - run: npm run test:browser
+        working-directory: self-host
 
   server:
     name: Legacy server — integration tests

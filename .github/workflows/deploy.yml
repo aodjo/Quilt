@@ -43,6 +43,10 @@ jobs:
         run: npm ci
         working-directory: client
 
+      - name: Install collaboration model dependencies
+        run: npm ci
+        working-directory: self-host
+
       - name: Client tests
         run: npm test
         working-directory: client

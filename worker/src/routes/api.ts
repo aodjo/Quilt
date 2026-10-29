@@ -44,6 +44,7 @@ import {
 import { listFavorites, toggleFavorite } from '../db/favorites';
 import { replacePageTokens, searchByTokens, clearPageTokens } from '../db/search-index';
 import { getKeyMaterial, getPublicKey, createKeyMaterial } from '../db/keys';
+import { getShare, listPagesMissingShare, putShares, revokeTeamShares } from '../db/page-shares';
 import {
   listWrappers,
   addWrapper,
@@ -166,8 +167,14 @@ apiRouter.get('/pages', async (c) => {
 apiRouter.get('/pages/:id', async (c) => {
   const got = await accessPage(c, c.req.param('id'));
   if ('response' in got) return got.response;
+  const userId = c.get('userId');
   const content = await getPageContent(c.env.DB, got.page.id);
-  return c.json({ ...got.page, content: content?.content ?? '' });
+
+  // page.wrappedKey opens only for the owner. Everyone else reads their own
+  // copy, wrapped for them by whoever shared it.
+  const share = got.page.ownerId === userId ? null : await getShare(c.env.DB, got.page.id, userId);
+
+  return c.json({ ...got.page, content: content?.content ?? '', share });
 });
 
 /** POST /api/pages */
@@ -241,11 +248,21 @@ apiRouter.put('/pages/:id', async (c) => {
   const got = await accessPage(c, c.req.param('id'));
   if ('response' in got) return got.response;
 
+  const t = c.get('t');
   const body = await readJson<Partial<Page>>(c);
   const patch: Partial<Page> = {};
   if (typeof body.title === 'string') patch.title = body.title;
   if (typeof body.icon === 'string') patch.icon = body.icon;
   if (typeof body.cover === 'string') patch.cover = body.cover;
+
+  // Write-once: overwriting a page key orphans the note.
+  if (typeof body.wrappedKey === 'string' && body.wrappedKey) {
+    if (got.page.wrappedKey && got.page.wrappedKey !== body.wrappedKey) {
+      return c.json({ error: t('api.pageKeyImmutable') }, 409);
+    }
+    patch.wrappedKey = body.wrappedKey;
+  }
+
   await updatePage(c.env.DB, got.page.id, patch);
 
   return c.json((await getPage(c.env.DB, got.page.id)) ?? got.page);
@@ -910,7 +927,88 @@ apiRouter.post('/teams/:teamId/leave', async (c) => {
   if (team.ownerId === c.get('userId')) return c.json({ error: t('api.teamOwnerCannotLeave') }, 400);
 
   await removeMember(c.env.DB, team.id, c.get('userId'));
+  // Forward-only: this does not reach pages they already read.
+  await revokeTeamShares(c.env.DB, team.id, c.get('userId'));
   return c.json({ success: true });
+});
+
+// ── Team page keys ──
+//
+// A team page is encrypted under one key. Every member needs their own copy of
+// it, wrapped so only they can open it — and only a member who already holds the
+// key can produce one, because the Worker cannot. So a new member sees the pages
+// before they can read them, and some existing member's device fills the gap on
+// its next visit. That window is inherent to group encryption without a
+// server-held key; the UI has to show it rather than let it look like breakage.
+
+/**
+ * GET /api/teams/:teamId/key-requests
+ *
+ * Which members are missing which page keys, with the public keys needed to
+ * wrap for them. Answered for any member, since the reply reveals only who
+ * belongs to the team and which pages exist — both already visible to them.
+ */
+apiRouter.get('/teams/:teamId/key-requests', async (c) => {
+  const t = c.get('t');
+  const team = await getTeam(c.env.DB, c.req.param('teamId'));
+  if (!team) return c.json({ error: t('errors.notFound') }, 404);
+  if (!team.members.includes(c.get('userId'))) {
+    return c.json({ error: t('api.teamNotMember') }, 403);
+  }
+
+  const requests = [];
+  for (const memberId of team.members) {
+    if (memberId === c.get('userId')) continue;
+    const missing = await listPagesMissingShare(c.env.DB, team.id, memberId);
+    if (missing.length === 0) continue;
+
+    // No public key means that member has never set up a vault. Nothing can be
+    // wrapped for them yet, so they are reported rather than silently skipped.
+    const publicKey = await getPublicKey(c.env.DB, memberId);
+    requests.push({ userId: memberId, publicKey, pageIds: missing });
+  }
+
+  return c.json({ requests });
+});
+
+/**
+ * PUT /api/pages/shares
+ *
+ * Writes page keys wrapped for other people. The caller must be able to reach
+ * every page named, which is what stops one member handing out keys to pages
+ * they cannot see themselves.
+ */
+apiRouter.put('/pages/shares', async (c) => {
+  const t = c.get('t');
+  const body = await readJson<{ shares?: unknown }>(c);
+  const raw = Array.isArray(body.shares) ? body.shares : [];
+
+  const shares: Array<{ pageId: string; userId: string; wrappedKey: string }> = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const e = entry as Record<string, unknown>;
+    const pageId = String(e.pageId ?? '');
+    const userId = String(e.userId ?? '');
+    const wrappedKey = String(e.wrappedKey ?? '');
+    if (pageId && userId && wrappedKey) shares.push({ pageId, userId, wrappedKey });
+  }
+  if (shares.length === 0) return c.json({ error: t('api.contentRequired') }, 400);
+
+  // Capped so one request cannot fan out into an unbounded batch.
+  if (shares.length > 200) return c.json({ error: t('api.tooManyShares') }, 400);
+
+  const checked = new Set<string>();
+  for (const share of shares) {
+    if (checked.has(share.pageId)) continue;
+    const page = await getPage(c.env.DB, share.pageId);
+    if (!page || !(await canAccessPage(c.env.DB, c.get('userId'), page))) {
+      return c.json({ error: t('errors.forbidden') }, 403);
+    }
+    checked.add(share.pageId);
+  }
+
+  await putShares(c.env.DB, c.get('userId'), shares);
+  return c.json({ success: true, written: shares.length });
 });
 
 // ── Invites ──

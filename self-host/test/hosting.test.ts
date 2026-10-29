@@ -1,0 +1,186 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve, join } from 'node:path';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { getRequestListener } from '@hono/node-server';
+import { Hono } from 'hono';
+import { WebSocket } from 'ws';
+import type { AppEnv, Bindings } from '../../worker/src/types';
+import { startSession } from '../../worker/src/lib/session';
+import { createHost } from '../src/app';
+import { SqliteDatabase, FileBucket } from '../src/storage';
+import { Y, applyBlocks, captureDocument, readBlocks } from '../shared/document';
+
+const SECRET = 'integration-test-secret-32-characters-long';
+const blocks = [{ id: 'one', type: 'paragraph', props: {}, content: [{ type: 'text', text: 'hello', styles: {} }], children: [] }];
+async function cookie(env: Bindings, userId: string) {
+  const auth = new Hono<AppEnv>();
+  auth.get('/', async c => { await startSession(c, { userId, createdAt: Date.now() }); return c.json({ ok: true }); });
+  const res = await auth.request('http://localhost/', undefined, env);
+  return res.headers.get('set-cookie')!.split(';')[0];
+}
+function fixture() {
+  const directory = mkdtempSync(join(tmpdir(), 'quilt-host-test-'));
+  const db = new SqliteDatabase(join(directory, 'quilt.sqlite'), resolve('../worker/migrations'));
+  db.sqlite.exec(`
+    INSERT INTO users(id,username,name,email,email_verified,created_at,updated_at) VALUES
+      ('owner','owner','Owner','owner@example.test',1,1,1), ('member','member','Member','member@example.test',1,1,1), ('other','other','Other','other@example.test',1,1,1);
+    INSERT INTO teams(id,name,owner_id,created_at,updated_at) VALUES ('team','Team','owner',1,1);
+    INSERT INTO team_members(team_id,user_id,joined_at) VALUES ('team','owner',1),('team','member',1);
+    INSERT INTO pages_meta(id,title,type,scope,owner_id,team_id,created_at,updated_at) VALUES
+      ('doc','Shared doc','doc','team','owner','team',1,1), ('private','Private doc','doc','personal','owner',NULL,1,1);
+  `);
+  db.sqlite.prepare("INSERT INTO page_content VALUES (?,'doc',?,1)").run('doc', JSON.stringify(blocks));
+  const bucket = new FileBucket(join(directory, 'uploads'));
+  return { db, bucket, directory, clean() { db.close(); rmSync(directory, { recursive: true, force: true }); } };
+}
+test('self-hosted API preserves sessions, pages and uploaded bytes across restart', async () => {
+  const f = fixture();
+  let host = createHost(f.db, f.bucket, { SESSION_SECRET: SECRET }, '/nonexistent');
+  try {
+    const session = await cookie(host.bindings, 'owner');
+    const req = (path: string, init: RequestInit = {}) => host.fetch(new Request(`http://localhost${path}`, { ...init, headers: { cookie: session, ...init.headers } }));
+    assert.equal((await req('/api/auth/me')).status, 200);
+    assert.equal(((await (await req('/api/pages/doc')).json()) as { title: string }).title, 'Shared doc');
+    const created = await req('/api/pages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'doc', scope: 'personal' }) });
+    assert.equal(created.status, 200);
+    const page = await created.json() as { id: string };
+    assert.equal((await req(`/api/pages/${page.id}/content`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: JSON.stringify(blocks) }) })).status, 200);
+    await f.bucket.put('test.png', new Blob([new Uint8Array([137,80,78,71])]).stream(), { httpMetadata: { contentType: 'image/png' } });
+    host.rooms.close(); f.db.close();
+    const reopened = new SqliteDatabase(join(f.directory, 'quilt.sqlite'), resolve('../worker/migrations'));
+    host = createHost(reopened, f.bucket, { SESSION_SECRET: SECRET }, '/nonexistent');
+    assert.equal(((await (await req(`/api/pages/${page.id}`)).json()) as { content: string }).content, JSON.stringify(blocks));
+    const upload = await req('/uploads/test.png');
+    assert.deepEqual([...new Uint8Array(await upload.arrayBuffer())], [137,80,78,71]);
+    assert.equal(upload.headers.get('content-type'), 'image/png');
+    host.rooms.close(); reopened.close();
+  } finally { rmSync(f.directory, { recursive: true, force: true }); }
+});
+test('web publication is anonymous, explicit, owner-controlled and immediately revocable', async () => {
+  const f = fixture(), host = createHost(f.db, f.bucket, { SESSION_SECRET: SECRET }, '/nonexistent');
+  try {
+    const owner = await cookie(host.bindings, 'owner'), member = await cookie(host.bindings, 'member');
+    const endpoint = 'http://localhost/api/hosting/pages/doc/publication';
+    const publish = (session: string) => host.fetch(new Request(endpoint, { method: 'PUT', headers: { cookie: session, 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Public title', content: JSON.stringify(blocks) }) }));
+    assert.equal((await publish(member)).status, 404);
+    assert.equal((await publish('')).status, 401);
+    const result = await publish(owner); assert.equal(result.status, 200);
+    const publication = ((await result.json()) as { publication: { slug: string } }).publication;
+    const publicURL = `http://localhost/api/public/${publication.slug}`;
+    const read = await host.fetch(new Request(publicURL));
+    assert.equal(read.status, 200); assert.equal(((await read.json()) as { title: string }).title, 'Public title');
+    assert.equal(read.headers.get('cache-control'), 'no-store');
+    assert.equal((await host.fetch(new Request('http://localhost/api/pages/private'))).status, 401);
+    assert.equal((await host.fetch(new Request(endpoint, { method: 'DELETE', headers: { cookie: member } }))).status, 404);
+    assert.equal((await host.fetch(new Request(endpoint, { method: 'DELETE', headers: { cookie: owner } }))).status, 200);
+    assert.equal((await host.fetch(new Request(publicURL))).status, 404);
+  } finally { host.rooms.close(); f.clean(); }
+});
+test('SQLite batch rolls back every write when a later statement fails', async () => {
+  const f = fixture();
+  try {
+    await assert.rejects(f.db.batch([f.db.prepare("UPDATE pages_meta SET title='Changed' WHERE id='doc'"), f.db.prepare('INSERT INTO no_such_table VALUES (1)')]));
+    assert.equal(f.db.sqlite.prepare("SELECT title FROM pages_meta WHERE id='doc'").get()!.title, 'Shared doc');
+  } finally { f.clean(); }
+});
+test('first-run OAuth configuration invites only the configured administrator', async () => {
+  const f = fixture();
+  const config = { SESSION_SECRET: SECRET, GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret', ADMIN_EMAIL: 'admin@example.test' };
+  const host = createHost(f.db, f.bucket, config, '/nonexistent');
+  try {
+    const admin = f.db.sqlite.prepare("SELECT email_verified,google_sub FROM users WHERE email='admin@example.test'").get()!;
+    assert.equal(admin.email_verified, 0); assert.equal(admin.google_sub, null);
+    const status = await host.fetch(new Request('http://localhost/api/auth/sso-status'));
+    assert.equal(((await status.json()) as { google: boolean }).google, true);
+    f.db.sqlite.prepare("UPDATE app_config SET value_json='{}' WHERE config_key='sso'").run();
+    const second = createHost(f.db, f.bucket, config, '/nonexistent');
+    const disabled = await second.fetch(new Request('http://localhost/api/auth/sso-status'));
+    assert.equal(((await disabled.json()) as { google: boolean }).google, false);
+    second.rooms.close();
+  } finally { host.rooms.close(); f.clean(); }
+});
+test('plaintext search filters ownership and team membership before returning snippets', async () => {
+  const f = fixture(), host = createHost(f.db, f.bucket, { SESSION_SECRET: SECRET }, '/nonexistent');
+  try {
+    const owner = await cookie(host.bindings, 'owner'), outsider = await cookie(host.bindings, 'other');
+    const search = async (session: string) => (await (await host.fetch(new Request('http://localhost/api/search?q=Private', { headers: { cookie: session } }))).json()) as { results: Array<{ id: string }> };
+    assert.equal((await search(owner)).results[0].id, 'private');
+    assert.deepEqual((await search(outsider)).results, []);
+  } finally { host.rooms.close(); f.clean(); }
+});
+
+class Client {
+  socket: WebSocket;
+  doc = new Y.Doc();
+  synced: Promise<void>;
+  messages: Array<Record<string, unknown>> = [];
+  constructor(url: string, origin: string, session: string) {
+    this.socket = new WebSocket(url, { headers: { origin, cookie: session } });
+    this.synced = new Promise((resolve, reject) => {
+      this.socket.once('error', reject);
+      this.socket.on('message', raw => {
+        const message = JSON.parse(raw.toString()); this.messages.push(message);
+        if (message.type === 'sync' || message.type === 'update') Y.applyUpdate(this.doc, Buffer.from(message.update, 'base64'));
+        if (message.type === 'sync') resolve();
+      });
+    });
+  }
+  send(sequence: number) { this.socket.send(JSON.stringify({ type: 'update', update: Buffer.from(Y.encodeStateAsUpdate(this.doc)).toString('base64'), sequence })); }
+  async ack(sequence: number) {
+    const deadline = Date.now() + 5000;
+    while (!this.messages.some(m => m.type === 'ack' && m.sequence === sequence)) {
+      if (Date.now() > deadline) throw new Error('No durable save acknowledgement');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  }
+}
+test('authenticated WebSocket peers merge concurrent text, save, reconnect, and reject outsiders', async () => {
+  const f = fixture(), server = createServer(); server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const host = createHost(f.db, f.bucket, { SESSION_SECRET: SECRET, PUBLIC_ORIGIN: origin }, '/nonexistent');
+  server.on('request', getRequestListener(host.fetch)); host.rooms.attach(server, origin);
+  const clients: Client[] = [];
+  try {
+    const owner = await cookie(host.bindings, 'owner'), member = await cookie(host.bindings, 'member'), outsider = await cookie(host.bindings, 'other');
+    const url = origin.replace('http:', 'ws:') + '/api/collaboration/doc';
+    const a = new Client(url, origin, owner), b = new Client(url, origin, member); clients.push(a, b);
+    await Promise.all([a.synced, b.synced]);
+    const sa = captureDocument(a.doc), sb = captureDocument(b.doc);
+    sa.blocks[0].content = [{ type: 'text', text: 'hello A', styles: {} }];
+    // Capture anew: mutation snapshots are immutable inputs to the binding.
+    applyBlocks(a.doc, captureDocument(a.doc), sa.blocks);
+    sb.blocks[0].content = [{ type: 'text', text: 'hello B', styles: {} }];
+    applyBlocks(b.doc, captureDocument(b.doc), sb.blocks);
+    a.send(1); b.send(1); await Promise.all([a.ack(1), b.ack(1)]);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.deepEqual(readBlocks(a.doc), readBlocks(b.doc));
+    const saved = JSON.parse(f.db.sqlite.prepare("SELECT content FROM page_content WHERE page_id='doc'").get()!.content as string);
+    assert.match(saved[0].content[0].text, /A/); assert.match(saved[0].content[0].text, /B/);
+    const c = new Client(url, origin, owner); clients.push(c); await c.synced; assert.deepEqual(readBlocks(c.doc), saved);
+    const contentURL = `${origin}/api/pages/doc/content`;
+    const original = await host.fetch(new Request(`${origin}/api/pages/doc`, { headers: { cookie: owner } }));
+    const etag = original.headers.get('etag')!;
+    const replacement = JSON.stringify([{ ...blocks[0], content: [{ type: 'text', text: 'Rest replacement', styles: {} }] }]);
+    const replace = (revision?: string, method = 'PUT') => host.fetch(new Request(contentURL, { method, headers: { cookie: owner, 'Content-Type': 'application/json', ...(revision ? { 'If-Match': revision } : {}) }, body: JSON.stringify({ content: replacement }) }));
+    assert.equal((await replace()).status, 409);
+    assert.equal((await replace(undefined, 'POST')).status, 409);
+    assert.equal((await replace(etag)).status, 200);
+    assert.equal((await replace(etag)).status, 409);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal((readBlocks(a.doc)[0].content[0] as { text: string }).text, 'Rest replacement');
+    applyBlocks(a.doc, captureDocument(a.doc), []); a.send(3); await a.ack(3);
+    assert.equal(readBlocks(a.doc).length, 1);
+    assert.deepEqual(readBlocks(a.doc)[0].content, []);
+    const rejected = new Client(url, origin, outsider); clients.push(rejected); await assert.rejects(rejected.synced);
+    f.db.sqlite.prepare("DELETE FROM team_members WHERE user_id='member'").run();
+    const closed = once(b.socket, 'close'); b.send(2); await closed;
+    assert.equal(b.messages.some(m => m.type === 'ack' && m.sequence === 2), false);
+  } finally {
+    for (const client of clients) client.socket.terminate();
+    host.rooms.close(); await new Promise<void>(resolve => server.close(() => resolve())); f.clean();
+  }
+});

@@ -58,9 +58,26 @@ export function createState(): string {
   return randomToken(32);
 }
 
-/** The callback URL registered with Google, derived from the live request. */
-export function callbackUrl(requestUrl: string): string {
-  return new URL('/api/auth/google/callback', requestUrl).toString();
+/**
+ * The origin Google should send the browser back to.
+ *
+ * PUBLIC_ORIGIN wins when set. `wrangler dev` rewrites the request URL to the
+ * first configured route, so locally the request claims to be quilt.md and every
+ * derived URL points at production.
+ *
+ * @param env Worker bindings.
+ * @param requestUrl Current request URL, the fallback.
+ * @return An absolute origin with no trailing slash.
+ */
+export function publicOrigin(env: Bindings, requestUrl: string): string {
+  const configured = (env.PUBLIC_ORIGIN ?? '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+  return new URL(requestUrl).origin;
+}
+
+/** The callback URL registered with Google. */
+export function callbackUrl(env: Bindings, requestUrl: string): string {
+  return new URL('/api/auth/google/callback', publicOrigin(env, requestUrl)).toString();
 }
 
 /**
@@ -80,7 +97,7 @@ export function buildAuthorizeUrl(
 ): string {
   const url = new URL(AUTH_ENDPOINT);
   url.searchParams.set('client_id', env.GOOGLE_CLIENT_ID ?? '');
-  url.searchParams.set('redirect_uri', callbackUrl(requestUrl));
+  url.searchParams.set('redirect_uri', callbackUrl(env, requestUrl));
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('scope', 'openid email profile');
   url.searchParams.set('state', state);
@@ -124,7 +141,7 @@ export async function exchangeCode(
         code,
         client_id: env.GOOGLE_CLIENT_ID ?? '',
         client_secret: env.GOOGLE_CLIENT_SECRET ?? '',
-        redirect_uri: callbackUrl(requestUrl),
+        redirect_uri: callbackUrl(env, requestUrl),
         grant_type: 'authorization_code',
         code_verifier: verifier,
       }),

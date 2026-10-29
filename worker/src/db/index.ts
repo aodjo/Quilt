@@ -40,7 +40,6 @@ export {
   updatePage,
   setPageOrders,
   deletePage,
-  searchPages,
   getPageContent,
   setPageContent,
   listHistory,
@@ -50,7 +49,7 @@ export {
   rowToPage,
   HISTORY_KEEP_DEFAULT,
 } from './pages';
-export type { PageSearchResult, SiblingQuery } from './pages';
+export type { SiblingQuery } from './pages';
 
 export {
   listComments,
@@ -116,6 +115,14 @@ export {
   touchWrapper,
   isWrapperMethod,
 } from './vault-wrappers';
+
+export {
+  getShare,
+  listSharesForPage,
+  listPagesMissingShare,
+  putShares,
+  revokeTeamShares,
+} from './page-shares';
 
 export { replacePageTokens, searchByTokens, clearPageTokens } from './search-index';
 export type { SearchHit } from './search-index';

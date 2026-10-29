@@ -54,7 +54,7 @@ const DEFAULT_SESSION_SECRET = 'notes-app-secret-change-me';
  * see "Remaining work" in quilt.md. This policy is nonetheless kept accurate,
  * so that adding the document rule does not silently break Drive unlock.
  */
-const CONTENT_SECURITY_POLICY = [
+export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   // accounts.google.com: Google Identity Services, loaded on demand so the
   // browser can obtain its own Drive app-folder token. That token must never

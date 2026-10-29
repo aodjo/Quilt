@@ -8,6 +8,7 @@
 import { createContext, useContext, useReducer, useRef, useEffect, useState, useCallback } from 'react';
 import type { Block, BlockType, BlockProps, InlineContent, CustomBlockRenderer, MentionPageItem } from './types';
 import { deepClone, findBlockIndex } from './utils';
+import type { CollaborationClient } from './collaboration';
 
 /** Maximum number of undo history snapshots to retain. */
 const MAX_HISTORY = 100;
@@ -305,6 +306,7 @@ export function useEditorContext() {
  * @property children - Child components that will have access to context
  */
 interface EditorProviderProps {
+  collaboration?: CollaborationClient;
   initialBlocks: Block[];
   onChange?: (blocks: Block[]) => void;
   customBlockRenderers?: Record<string, CustomBlockRenderer>;
@@ -322,8 +324,9 @@ interface EditorProviderProps {
  * @param props - EditorProviderProps
  * @returns React element wrapping children with editor context
  */
-export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, mentionPages, children }: EditorProviderProps) {
-  const [state, rawDispatch] = useReducer(editorReducer, { blocks: initialBlocks });
+export function EditorProvider({ initialBlocks, collaboration, onChange, customBlockRenderers, mentionPages, children }: EditorProviderProps) {
+  const [startingBlocks] = useState(() => collaboration ? collaboration.getBlocks() : initialBlocks);
+  const [state, rawDispatch] = useReducer(editorReducer, { blocks: startingBlocks });
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const renderers = customBlockRenderers || {};
@@ -331,6 +334,26 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
   // --- Undo/Redo history ---
   const stateRef = useRef(state);
   stateRef.current = state;
+
+  useEffect(() => {
+    if (!collaboration) return;
+    let composing = false, deferred = false;
+    const apply = () => {
+      if (composing) { deferred = true; return; }
+      const blocks = collaboration.getBlocks();
+      stateRef.current = { blocks };
+      rawDispatch({ type: 'SET_BLOCKS', blocks });
+    };
+    const start = () => { composing = true; };
+    const end = () => { composing = false; if (deferred) { deferred = false; queueMicrotask(apply); } };
+    const unsubscribe = collaboration.subscribe(apply);
+    document.addEventListener('compositionstart', start, true);
+    document.addEventListener('compositionend', end, true);
+    apply();
+    return () => {
+      unsubscribe(); document.removeEventListener('compositionstart', start, true); document.removeEventListener('compositionend', end, true);
+    };
+  }, [collaboration]);
 
   /** History stacks for undo/redo functionality */
   const historyRef = useRef<{
@@ -369,6 +392,11 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
    * @param action - The editor action to dispatch
    */
   const dispatch: React.Dispatch<EditorAction> = useCallback((action: EditorAction) => {
+    if (collaboration) {
+      const next = editorReducer(stateRef.current, action);
+      collaboration.edit(next.blocks);
+      return;
+    }
     const now = Date.now();
     const cd = contentDebounceRef.current;
 
@@ -395,7 +423,7 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
     }
 
     rawDispatch(action);
-  }, [pushSnapshot]);
+  }, [pushSnapshot, collaboration]);
 
   /**
    * Reverts to the previous state in history.
@@ -405,13 +433,14 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
    * Resets content debounce state to ensure clean history.
    */
   const undo = useCallback(() => {
+    if (collaboration) { collaboration.undo(); return; }
     const h = historyRef.current;
     if (h.past.length === 0) return;
     h.future.push(deepClone(stateRef.current.blocks));
     const prevBlocks = h.past.pop()!;
     rawDispatch({ type: 'SET_BLOCKS', blocks: prevBlocks });
     contentDebounceRef.current = { time: 0, blockId: '' };
-  }, []);
+  }, [collaboration]);
 
   /**
    * Reapplies a previously undone state.
@@ -421,13 +450,14 @@ export function EditorProvider({ initialBlocks, onChange, customBlockRenderers, 
    * Resets content debounce state to ensure clean history.
    */
   const redo = useCallback(() => {
+    if (collaboration) { collaboration.redo(); return; }
     const h = historyRef.current;
     if (h.future.length === 0) return;
     h.past.push(deepClone(stateRef.current.blocks));
     const nextBlocks = h.future.pop()!;
     rawDispatch({ type: 'SET_BLOCKS', blocks: nextBlocks });
     contentDebounceRef.current = { time: 0, blockId: '' };
-  }, []);
+  }, [collaboration]);
 
   // --- Context Menu State ---
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);

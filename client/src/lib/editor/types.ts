@@ -1,3 +1,6 @@
+import type { ReactNode } from 'react';
+import type { CollaborationClient } from './collaboration';
+
 /**
  * Type definitions for the block editor.
  *
@@ -135,7 +138,7 @@ export interface Block {
  * @property render - Function that renders the block to React nodes
  */
 export interface CustomBlockRenderer {
-  render: (block: Block) => React.ReactNode;
+  render: (block: Block) => ReactNode;
 }
 
 /**
@@ -163,6 +166,7 @@ export interface MentionPageItem {
  */
 export interface QuiltEditorProps {
   initialBlocks: Block[];
+  collaboration?: CollaborationClient;
   onChange?: (blocks: Block[]) => void;
   theme?: 'light' | 'dark';
   customBlockRenderers?: Record<string, CustomBlockRenderer>;

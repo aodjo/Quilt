@@ -1,0 +1,7 @@
+import { build } from 'esbuild';
+await build({
+  entryPoints: ['src/index.ts'], outfile: 'dist/index.mjs',
+  bundle: true, platform: 'node', target: 'node24', format: 'esm',
+  external: ['ws', '@hono/node-server', '@hono/node-server/*'],
+  sourcemap: true,
+});

@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "target": "ES2023", "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext", "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true, "verbatimModuleSyntax": true,
+    "types": ["node", "@cloudflare/workers-types"],
+    "strict": true, "skipLibCheck": true, "noEmit": true,
+    "noUnusedLocals": true, "noUnusedParameters": true
+  },
+  "include": ["src/**/*.ts", "shared/**/*.ts", "test/**/*.ts"]
+}

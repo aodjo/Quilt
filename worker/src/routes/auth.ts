@@ -49,6 +49,7 @@ import { attachUser, requireDefaultAdmin, isDefaultAdmin } from '../middleware/a
 import { startSession, endSession, readSession } from '../lib/session';
 import {
   isGoogleConfigured,
+  publicOrigin,
   createPkcePair,
   createState,
   buildAuthorizeUrl,
@@ -266,7 +267,7 @@ authRouter.get('/google', async (c) => {
 
 /** GET /api/auth/google/callback — completes the flow and issues a session. */
 authRouter.get('/google/callback', async (c) => {
-  const origin = new URL(c.req.url).origin;
+  const origin = publicOrigin(c.env, c.req.url);
   try {
     const config = await getSsoConfig(c.env.DB);
     if (!isGoogleConfigured(c.env) || !config.enabled) {
