@@ -138,6 +138,49 @@ class Client {
     }
   }
 }
+test('history uses stored timestamps across legacy and collaborative filenames and returns readable content only to authorized editors', async () => {
+  const f = fixture(), host = createHost(f.db, f.bucket, { SESSION_SECRET: SECRET }, '/nonexistent');
+  try {
+    const old = Date.UTC(2020, 0, 1), recent = Date.UTC(2026, 9, 29);
+    const insert = f.db.sqlite.prepare('INSERT INTO page_history VALUES (?,?,?,?)');
+    insert.run('doc', '2020-01-01T00-00-00-000Z.md', 'old document', old);
+    insert.run('doc', `${recent}.json`, JSON.stringify(blocks), recent);
+    const session = await cookie(host.bindings, 'owner');
+    const req = (path: string, auth = session) => host.fetch(new Request(`http://localhost/api/history/${path}`, { headers: { cookie: auth } }));
+    const result = await (await req('doc')).json() as { updatedAt: number; versions: Array<{ filename: string; createdAt: number; date: string }> };
+    assert.equal(result.updatedAt, 1);
+    assert.deepEqual(result.versions.map(version => version.createdAt), [recent, old]);
+    assert.equal(result.versions[0].date, new Date(recent).toISOString());
+    const version = await (await req(`doc/version/${recent}.json`)).json() as { content: string; createdAt: number };
+    assert.equal(version.content, JSON.stringify(blocks)); assert.equal(version.createdAt, recent);
+    assert.equal((await req('doc', '')).status, 401);
+    assert.equal((await req('doc', await cookie(host.bindings, 'other'))).status, 403);
+    assert.equal((await req('doc/version/missing.json')).status, 404);
+  } finally { await host.rooms.close(); f.clean(); }
+});
+
+test('opening a collaborative document or acknowledging an unchanged state does not reset its edit time', async () => {
+  const f = fixture(), server = createServer(); server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const host = createHost(f.db, f.bucket, { SESSION_SECRET: SECRET, PUBLIC_ORIGIN: origin }, '/nonexistent');
+  server.on('request', getRequestListener(host.fetch)); host.rooms.attach(server, origin);
+  let client: Client | undefined;
+  try {
+    client = new Client(`${origin.replace('http', 'ws')}/api/collaboration/doc`, origin, await cookie(host.bindings, 'owner'));
+    await client.synced; client.send(1); await client.ack(1);
+    assert.equal(client.messages.find(message => message.type === 'sync')?.updatedAt, 1);
+    const editedAt = () => f.db.sqlite.prepare("SELECT updated_at FROM pages_meta WHERE id='doc'").get()!.updated_at;
+    assert.equal(editedAt(), 1);
+    const snapshot = captureDocument(client.doc);
+    applyBlocks(client.doc, snapshot, [{ ...snapshot.blocks[0], content: [{ type: 'text', text: 'actual edit', styles: {} }] }]);
+    client.send(2); await client.ack(2); assert.ok(Number(editedAt()) > 1);
+    assert.equal(client.messages.find(message => message.type === 'ack' && message.sequence === 2)?.updatedAt, editedAt());
+    const saved = editedAt(); client.send(3); await client.ack(3); assert.equal(editedAt(), saved);
+  } finally {
+    client?.socket.terminate(); client?.doc.destroy(); await host.rooms.close();
+    await new Promise<void>(resolve => server.close(() => resolve())); f.clean();
+  }
+});
 test('viewers receive live revisions; downgrades and revocation reject forged WebSocket edits',async()=>{
   const f=fixture(),server=createServer();server.listen(0,'127.0.0.1');await once(server,'listening');
   const origin=`http://127.0.0.1:${(server.address()as{port:number}).port}`;

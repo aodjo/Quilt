@@ -15,6 +15,7 @@ import { useNavigate } from 'react-router-dom';
 import { useI18n } from '../i18n';
 import { PublishDialog } from './PublishDialog';
 import { DocumentPresence } from './DocumentPresence';
+import { DocumentHistory } from './DocumentHistory';
 import { ReadOnlyBlocks } from './PublishedPage';
 import './document-chrome.css';
 
@@ -217,6 +218,7 @@ export function Editor({ pageId }: Props) {
     <header className="document-topbar">
       <div className="document-topbar-breadcrumb"><Breadcrumb pageId={pageId} inline /></div>
       <div className="document-topbar-actions">
+        <DocumentHistory pageId={pageId} updatedAt={Math.max(page?.updatedAt ?? 0, collaboration.state?.updatedAt ?? 0)} client={collaboration.client} pending={!!collaboration.state?.pending} saving={saving} readOnly={readOnly} />
         {collaboration.mode==='live'&&<DocumentPresence state={collaboration.state}/>}
         {collaboration.hosting&&<button ref={shareButtonRef} className="document-share-trigger" aria-haspopup="dialog" aria-expanded={showPublish} onClick={()=>setShowPublish(value=>!value)}>{t('publish.share')}</button>}
       </div>

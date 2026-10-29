@@ -162,6 +162,7 @@ export interface TrashItem {
 export interface HistoryVersion {
   filename: string;
   date: string;
+  createdAt: number;
 }
 
 export interface Reaction {
@@ -614,7 +615,7 @@ export function emptyTrash() {
 // ── History ──
 
 export function fetchHistory(pageId: string) {
-  return request<{ versions: HistoryVersion[] }>(`${BASE}/history/${pageId}`);
+  return request<{ versions: HistoryVersion[]; updatedAt: number }>(`${BASE}/history/${pageId}`);
 }
 
 export function fetchHistoryVersion(pageId: string, filename: string) {

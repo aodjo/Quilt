@@ -764,10 +764,13 @@ apiRouter.get('/history/:id', async (c) => {
   const got = await accessPage(c, c.req.param('id'));
   if ('response' in got) return got.response;
   const versions = await listHistory(c.env.DB, got.page.id);
+  const content = await c.env.DB.prepare('SELECT updated_at AS updatedAt FROM page_content WHERE page_id=?').bind(got.page.id).first<{ updatedAt: number }>();
   return c.json({
+    updatedAt: Math.max(got.page.updatedAt, content?.updatedAt ?? 0),
     versions: versions.map((v) => ({
       filename: v.filename,
-      date: v.filename.replace('.md', '').replace(/-/g, (_m, i: number) => (i > 18 ? '.' : i === 10 ? 'T' : i > 12 ? ':' : '-')),
+      createdAt: v.createdAt,
+      date: new Date(v.createdAt).toISOString(),
     })),
   });
 });
@@ -779,7 +782,7 @@ apiRouter.get('/history/:id/version/:filename', async (c) => {
   const filename = c.req.param('filename');
   const version = await getHistoryVersion(c.env.DB, got.page.id, filename);
   if (!version) return c.json({ error: t('errors.notFound') }, 404);
-  return c.json({ content: version, filename });
+  return c.json({ content: version.content, filename, createdAt: version.createdAt });
 });
 
 // ── Comments ──

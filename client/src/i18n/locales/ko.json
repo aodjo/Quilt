@@ -450,5 +450,13 @@
   "slash.results": "검색 결과",
   "slash.aiTitle": "AI",
   "slash.noResults": "검색 결과가 없습니다.",
-  "slash.close": "메뉴 닫기"
+  "slash.close": "메뉴 닫기",
+  "history.title": "파일 히스토리",
+  "history.edited": "{time} 편집",
+  "history.current": "현재 버전",
+  "history.versions": "저장된 버전",
+  "history.preview": "버전 미리보기",
+  "history.empty": "아직 저장된 이전 버전이 없습니다.",
+  "history.failed": "히스토리를 불러오지 못했습니다. 다시 열어 주세요.",
+  "history.close": "닫기"
 }

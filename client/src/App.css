@@ -1009,10 +1009,15 @@
   background: none;
   width: 100%;
   font-family: inherit;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 .page-title-input {
   display: block;
   cursor: text;
+  padding: 0;
+  resize: none;
+  overflow: hidden;
 }
 
 .page-divider {

@@ -31,6 +31,7 @@ test('page guests get only invited pages and inherited children; view/comment/ed
     assert.equal((await f.req('guest',f.endpoint)).status,403);
     assert.equal((await f.req('guest',f.endpoint+'/people','POST',{email:'other@example.test',permission:'full'})).status,403);
     assert.equal((await f.grant('view')).status,200);
+    assert.equal((await f.req('guest',`/api/history/${f.root.id}`)).status,403);
     const doc=await(await f.req('guest',`/api/pages/${f.root.id}`)).json()as Page&{permission:string};assert.equal(doc.permission,'view');
     assert.equal((await f.req('guest',`/api/pages/${f.child.id}`)).status,200);
     assert.equal((await f.req('guest',`/api/pages/${f.privatePage.id}`)).status,403);
@@ -47,7 +48,7 @@ test('page guests get only invited pages and inherited children; view/comment/ed
     assert.equal((await f.req('guest',`/api/favorites/${f.root.id}`,'PUT')).status,200);
     await f.grant('comment');assert.equal((await f.req('guest',`/api/comments/${f.root.id}`,'POST',{text:'A comment'})).status,200);
     assert.equal((await f.req('guest',`/api/pages/${f.root.id}`,'PUT',{title:'no'})).status,403);
-    await f.grant('edit');assert.equal((await f.req('guest',`/api/pages/${f.root.id}`,'PUT',{title:'Edited'})).status,200);
+    await f.grant('edit');assert.equal((await f.req('guest',`/api/history/${f.root.id}`)).status,200);assert.equal((await f.req('guest',`/api/pages/${f.root.id}`,'PUT',{title:'Edited'})).status,200);
     assert.equal((await f.req('guest',f.endpoint+'/people','POST',{email:'other@example.test',permission:'view'})).status,403);
     await f.grant('full');assert.equal((await f.req('guest',f.endpoint+'/people','POST',{email:'other@example.test',permission:'view'})).status,200);
     assert.equal((await f.req('guest',f.endpoint+'/people/owner','DELETE')).status,400);
