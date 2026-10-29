@@ -24,7 +24,8 @@ import { requireAuth } from './middleware/auth';
 import { authRouter } from './routes/auth';
 import { apiRouter } from './routes/api';
 import { aiRouter } from './routes/ai';
-import { serveUpload } from './lib/r2';
+import { serveAuthorizedUpload } from './lib/upload-access';
+import { linkPagesRouter } from './routes/link-pages';
 
 /**
  * Placeholder secret that used to ship as the Express fallback.
@@ -191,6 +192,7 @@ app.use('*', async (c, next) => {
 // shown on the signed-out screen both have to be reachable without a session.
 // Everything mounted after the gate is unreachable without one.
 app.route('/api/auth', authRouter);
+app.route('/api/link-pages',linkPagesRouter);
 
 app.use('/api/*', async (c, next) => {
   // Unmatched /api/auth/* paths fall through to here; they must reach the 404
@@ -213,7 +215,7 @@ app.all('/api/*', (c) => jsonError(404, translatorOf(c)('errors.notFound')));
 // headers serveUpload sets, plus the server-chosen file extension.
 // wrangler.jsonc must list /uploads/* in run_worker_first, or the static asset
 // handler answers first and this never runs.
-app.get('/uploads/:key', (c) => serveUpload(c.env.BUCKET, c.req.param('key')));
+app.get('/uploads/:key', (c) => serveAuthorizedUpload(c,c.req.param('key')));
 
 app.notFound((c) => jsonError(404, translatorOf(c)('errors.notFound')));
 

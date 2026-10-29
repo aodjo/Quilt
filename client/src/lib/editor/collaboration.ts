@@ -3,10 +3,11 @@ import { Y, LOCAL_EDIT, applyBlocks, captureDocument, type DocumentSnapshot } fr
 
 const REMOTE = Symbol('remote');
 export interface CollaborationState {
+  permission?:'full'|'edit'|'comment'|'view';
   connected: boolean;
   synced: boolean;
   pending: boolean;
-  users: Array<{ id: string; name: string }>;
+  users: Array<{ id: string; name: string;profileImage?:string }>;
   error: string | null;
 }
 /** A room owns saving; ordinary whole-page PUTs are disabled while it is active. */
@@ -25,8 +26,10 @@ export class CollaborationClient {
   private destroyed = false;
   private readyForUpdates = false;
   private pageId: string;
+  private publicLink:boolean;
   state: CollaborationState = { connected: false, synced: false, pending: false, users: [], error: null };
-  constructor(pageId: string) {
+  constructor(pageId: string,publicLink=false) {
+    this.publicLink=publicLink;
     this.pageId = pageId;
     this.doc.on('update', (update: Uint8Array, origin: unknown) => {
       if (origin !== REMOTE) this.sendState(update);
@@ -52,6 +55,7 @@ export class CollaborationClient {
     for (const listener of this.stateListeners) listener(this.state);
   }
   private sendState(update: Uint8Array) {
+    if(this.state.permission==='view'||this.state.permission==='comment'){this.update({pending:false});return;}
     this.update({ pending: true });
     if (this.socket?.readyState !== WebSocket.OPEN || !this.readyForUpdates) return;
     const bytes = update;
@@ -63,6 +67,7 @@ export class CollaborationClient {
     if (this.destroyed) return;
     this.readyForUpdates = false;
     const url = new URL(`/api/collaboration/${encodeURIComponent(this.pageId)}`, location.origin);
+    if(this.publicLink)url.searchParams.set('link','1');
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(url); this.socket = socket;
     let handshake = false;
@@ -77,10 +82,12 @@ export class CollaborationClient {
           const bytes = Uint8Array.from(atob(message.update), ch => ch.charCodeAt(0));
           Y.applyUpdate(this.doc, bytes, REMOTE);
           if (message.type === 'sync') {
-            handshake = true; this.readyForUpdates = true; this.update({ synced: true });
+            handshake = true; this.readyForUpdates = true; this.update({ synced: true,permission:message.permission });
             const vector = Uint8Array.from(atob(message.vector), ch => ch.charCodeAt(0));
             this.sendState(Y.encodeStateAsUpdate(this.doc, vector));
           }
+        } else if (message.type === 'permission') {
+          if(message.permission!==this.state.permission){this.update({permission:message.permission,pending:false});window.dispatchEvent(new Event('quilt:page-permissions'));}
         } else if (message.type === 'presence') this.update({ users: message.users });
         else if (message.type === 'ack' && message.sequence === this.sequence) {
           this.update({ pending: false });
@@ -93,6 +100,7 @@ export class CollaborationClient {
       this.update({ connected: false, users: [] });
       if (this.destroyed) return;
       if (event.code === 1008 || (!handshake && ++this.attempts >= 5)) {
+        if(event.code===1008){window.dispatchEvent(new Event('quilt:workspace-revoked'));window.dispatchEvent(new Event('quilt:page-permissions'));}
         this.update({ error: 'Collaboration access was rejected. Reload the page after checking your access.' }); return;
       }
       this.retry = setTimeout(() => this.connect(), Math.min(10000, 500 * 2 ** this.attempts++));

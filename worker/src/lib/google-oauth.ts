@@ -5,6 +5,7 @@
  * this file. Read them before changing anything here.
  */
 import type { Bindings, SsoConfig, User } from '../types';
+import { isBlockedIdentity } from './access-policy';
 
 const AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
@@ -206,7 +207,7 @@ function decodeIdTokenClaims(idToken: string): IdTokenClaims | null {
 export type AccountResolution =
   | { kind: 'existing'; user: User; link: boolean }
   | { kind: 'provision'; username: string }
-  | { kind: 'rejected'; reason: 'not_provisioned' | 'domain_not_allowed' | 'no_verified_email' };
+  | { kind: 'rejected'; reason: 'not_provisioned' | 'domain_not_allowed' | 'no_verified_email' | 'blocked' };
 
 /** Lookups resolveGoogleAccount needs, injected so it stays pure and testable. */
 export interface AccountLookups {
@@ -220,17 +221,19 @@ export interface AccountLookups {
  *
  * The order is deliberate and is the security core of Google sign-in:
  *
- *   1. A stored google_sub match signs in as that user. sub is Google's stable
+ *   1. Blocked addresses and domains are refused, including existing users.
+ *      The verified deployment administrator remains able to manage policy.
+ *   2. A stored google_sub match signs in as that user. sub is Google's stable
  *      account id and is the only identifier safe to match on unconditionally.
- *   2. Otherwise a VERIFIED email matching an existing account links to it.
+ *   3. Otherwise a VERIFIED email matching an existing account links to it.
  *      Matching an UNVERIFIED email would be an account takeover: anyone can
  *      put any address on a Google account, so an attacker could claim a
  *      colleague's account simply by naming their address.
- *   3. Otherwise a new account is created only if the identity's domain is on
- *      the allow list. An empty allow list means no auto-provisioning at all,
+ *   4. Otherwise a new account is created only if its verified email or domain
+ *      is on the allow list. An empty list means no auto-provisioning at all,
  *      which is the shipped default — an internal workspace must not let an
  *      arbitrary Google account self-register.
- *   4. Otherwise sign-in is refused.
+ *   5. Otherwise sign-in is refused.
  *
  * @param identity Verified claims from Google.
  * @param config SSO configuration from storage.
@@ -243,9 +246,13 @@ export async function resolveGoogleAccount(
   config: SsoConfig,
   envDomains: string,
   lookups: AccountLookups,
+  adminEmail?: string,
 ): Promise<AccountResolution> {
+  if (identity.emailVerified && isBlockedIdentity(identity, config, adminEmail)) return { kind: 'rejected', reason: 'blocked' };
   const existingBySub = await lookups.byGoogleSub(identity.sub);
-  if (existingBySub) return { kind: 'existing', user: existingBySub, link: false };
+  if (existingBySub) return isBlockedIdentity(existingBySub, config, adminEmail)
+    ? { kind: 'rejected', reason: 'blocked' }
+    : { kind: 'existing', user: existingBySub, link: false };
 
   if (!identity.email || !identity.emailVerified) {
     return { kind: 'rejected', reason: 'no_verified_email' };
@@ -255,13 +262,14 @@ export async function resolveGoogleAccount(
   if (existingByEmail) return { kind: 'existing', user: existingByEmail, link: true };
 
   const allowed = allowedDomains(config, envDomains);
-  if (allowed.length === 0) return { kind: 'rejected', reason: 'not_provisioned' };
+  const emailAllowed = config.allowedEmails.includes(identity.email.trim().toLowerCase());
+  if (allowed.length === 0 && config.allowedEmails.length === 0) return { kind: 'rejected', reason: 'not_provisioned' };
 
   // Prefer the Workspace domain claim when Google supplies one: it is asserted
   // by Google about the account, whereas the email domain is merely the text
   // after the '@'.
   const domain = identity.hd ?? identity.email.split('@')[1]?.toLowerCase() ?? '';
-  if (!domain || !allowed.includes(domain)) {
+  if (!emailAllowed && (!domain || !allowed.includes(domain))) {
     return { kind: 'rejected', reason: 'domain_not_allowed' };
   }
 
@@ -288,10 +296,9 @@ const RESERVED_USERNAME = 'admin';
 /**
  * Picks a free username for a newly provisioned account.
  *
- * Derived from the email local part, then suffixed until it is free. 'admin' is
- * never handed out: the admin check is a username comparison, so allowing it
- * would grant the whole control plane to whoever owns admin@ on an allowed
- * domain.
+ * Derived from the email local part, then suffixed until it is free. Keep
+ * 'admin' reserved for the deployment administrator. Actual privileges are
+ * checked against the verified email, independently of the editable username.
  *
  * @param identity Verified claims from Google.
  * @param lookups Account lookups.

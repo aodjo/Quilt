@@ -2,10 +2,17 @@ import { getPreferredLocale } from '../i18n/locale';
 
 const BASE = '/api';
 const contentRevisions = new Map<string, string>();
+let selectedWorkspaceId: string | null = null;
+let selectedLinkPageId:string|null=null;
+export function setLinkPageId(id:string|null){selectedLinkPageId=id;}
+export function setWorkspaceId(id: string | null) { selectedWorkspaceId=id; }
+export function getWorkspaceId() { return selectedWorkspaceId; }
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const locale = getPreferredLocale();
   const headers = new Headers(options?.headers || undefined);
+  if (selectedWorkspaceId) headers.set('X-Workspace-Id',selectedWorkspaceId);
+  if(selectedLinkPageId)headers.set('X-Link-Page-Id',selectedLinkPageId);
   headers.set('x-app-locale', locale);
   if (!headers.has('accept-language')) {
     headers.set('accept-language', locale);
@@ -17,13 +24,14 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     const message = body.error || 'Unauthorized';
     const isLoginRequest = url.includes('/auth/login');
     const isOnLoginPage = typeof window !== 'undefined' && window.location.pathname === '/login';
-    if (!isLoginRequest && !isOnLoginPage) {
+    if (!isLoginRequest && !isOnLoginPage&&!selectedLinkPageId) {
       window.location.href = '/login';
     }
     throw new Error(message);
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
+    if (res.status===403&&body.code==='workspace_access_revoked'&&typeof window!=='undefined') window.dispatchEvent(new Event('quilt:workspace-revoked'));
     throw new Error(body.error || `HTTP ${res.status}`);
   }
   const pageMatch = /^\/api\/pages\/([^/]+)(?:\/content)?$/.exec(url);
@@ -73,6 +81,7 @@ export interface AdminTeamMember {
 }
 
 export interface AdminTeam {
+  isDefault?: boolean;
   id: string;
   name: string;
   ownerId: string | null;
@@ -96,6 +105,7 @@ export interface LoginBranding {
 }
 
 export interface Page {
+  workspaceId?: string | null;
   wrappedKey?: string | null;
   id: string;
   title: string;
@@ -103,6 +113,7 @@ export interface Page {
   type: 'doc' | 'database';
   icon: string;
   cover: string;
+  permission?: PagePermission;
   scope: 'personal' | 'team';
   ownerId: string | null;
   teamId: string | null;
@@ -116,6 +127,8 @@ export interface TreeNode extends Page {
 }
 
 export interface Team {
+  workspaceId?: string | null;
+  isDefault?: boolean;
   id: string;
   name: string;
   ownerId: string;
@@ -197,8 +210,18 @@ export interface DbData {
  * to post.
  */
 export function fetchMe() {
-  return request<{ user: User | null; isAdmin?: boolean }>(`${BASE}/auth/me`);
+  return request<{ user: User | null; isAdmin?: boolean }>(`${BASE}/auth/me`).then(data=>{
+    // Only an account identifier is shared between tabs, never credentials.
+    if(typeof window!=='undefined')try{localStorage.setItem('quilt.active-account',data.user?.id??'');}catch{/* Storage may be unavailable. */}
+    return data;
+  });
 }
+
+export interface BrowserAccount { user:User;active:boolean;workspaces:Workspace[] }
+export function fetchBrowserAccounts(){return request<{accounts:BrowserAccount[];canAddAccount:boolean}>(`${BASE}/auth/accounts`);}
+export function switchBrowserAccount(userId:string,workspaceId?:string){return request(`${BASE}/auth/accounts/switch`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId,workspaceId})});}
+export function logoutBrowserAccount(userId:string){return request(`${BASE}/auth/accounts/logout`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId})});}
+export function logoutAllBrowserAccounts(){return request(`${BASE}/auth/logout-all`,{method:'POST'});}
 
 export function fetchLoginBranding() {
   return request<{ branding: LoginBranding }>(`${BASE}/auth/login-branding`);
@@ -226,7 +249,7 @@ export function fetchSsoStatus() {
  */
 export const GOOGLE_SIGN_IN_URL = `${BASE}/auth/google`;
 
-export function updateProfile(fields: { name?: string; profileImage?: string }) {
+export function updateProfile(fields: { username?: string; name?: string; profileImage?: string }) {
   return request<{ user: User }>(`${BASE}/auth/profile`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -234,9 +257,10 @@ export function updateProfile(fields: { name?: string; profileImage?: string }) 
   });
 }
 
-export function uploadFile(file: File) {
+export function uploadFile(file: File,purpose?:'profile'|'branding') {
   const form = new FormData();
   form.append('file', file);
+  if(purpose)form.append('purpose',purpose);
   return request<{ url: string }>(`${BASE}/upload`, {
     method: 'POST',
     body: form,
@@ -411,13 +435,16 @@ export function markWrapperUsed(id: string) {
 /**
  * Google sign-in policy.
  *
- * `allowedDomains` governs who may get an account created for them on first
- * sign-in. An empty list means nobody: SSO can then only sign in to accounts
- * that already exist, which is the safe default for an internal workspace.
+ * Allowed emails and domains permit account creation without an invitation.
+ * Blocked entries deny existing accounts too and take precedence, except for
+ * the verified deployment administrator.
  */
 export interface SsoConfig {
   enabled: boolean;
   allowedDomains: string[];
+  allowedEmails: string[];
+  blockedDomains: string[];
+  blockedEmails: string[];
 }
 
 export function fetchAdminSsoConfig() {
@@ -437,11 +464,25 @@ export function setAdminSsoConfig(payload: SsoConfig) {
 export interface FetchPagesResult {
   tree: {
     personal: TreeNode[];
+    shared?: TreeNode[];
     teams: Record<string, TreeNode[]>;
   };
   favorites: string[];
   teams: Team[];
 }
+
+export interface Workspace { id:string;name:string;ownerId:string|null;role:'owner'|'member'|'guest';defaultTeamId:string|null;memberCount?:number;createdAt:number;updatedAt:number }
+export interface WorkspaceInvitation { id:string;workspaceId:string;workspaceName:string }
+export interface WorkspaceMember { id:string;username:string;name:string;email:string;role:'owner'|'member' }
+export function fetchWorkspaces() { return request<{workspaces:Workspace[];invitations:WorkspaceInvitation[]}>(`${BASE}/workspaces`); }
+export function createWorkspace(name:string) { return request<{workspace:Workspace}>(`${BASE}/workspaces`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})}); }
+export function fetchWorkspace(id:string) { return request<{members:WorkspaceMember[];invitations:Array<{id:string;email:string;username:string}>}>(`${BASE}/workspaces/${id}`); }
+export function renameWorkspace(id:string,name:string) { return request(`${BASE}/workspaces/${id}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})}); }
+export function inviteToWorkspace(id:string,email:string) { return request(`${BASE}/workspaces/${id}/invitations`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email})}); }
+export function removeWorkspaceMember(id:string,userId:string) { return request(`${BASE}/workspaces/${id}/members/${userId}`,{method:'DELETE'}); }
+export function cancelWorkspaceInvitation(id:string,inviteId:string) { return request(`${BASE}/workspaces/${id}/invitations/${inviteId}`,{method:'DELETE'}); }
+export function leaveWorkspace(id:string) { return request(`${BASE}/workspaces/${id}/leave`,{method:'POST'}); }
+export function answerWorkspaceInvitation(id:string,accept:boolean) { return request<{workspaceId:string}>(`${BASE}/workspace-invitations/${id}/${accept?'accept':'decline'}`,{method:'POST'}); }
 
 export function fetchPages() {
   return request<FetchPagesResult>(`${BASE}/pages`);
@@ -667,3 +708,17 @@ export function acceptInvite(inviteId: string) {
 export function declineInvite(inviteId: string) {
   return request<{ success: boolean }>(`${BASE}/invites/${inviteId}/decline`, { method: 'POST' });
 }
+
+export type PagePermission='full'|'edit'|'comment'|'view';
+export interface PageSharing {
+  general:{access:'restricted'|'workspace'|'team'|'link';permission:PagePermission};
+  linkAccess:boolean;
+  owner:{id:string;name:string;username:string;email:string;profileImage?:string}|null;
+  people:Array<{id:string;name:string;username:string;email:string;profileImage?:string;permission:PagePermission}>;
+  permission:PagePermission;
+  inherited:{id:string;title:string}|null;
+}
+export const fetchPageSharing=(id:string)=>request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing`);
+export const changePageSharing=(id:string,body:{access:'restricted'|'workspace'|'link';permission:PagePermission})=>request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+export const invitePagePerson=(id:string,email:string,permission:PagePermission)=>request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing/people`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,permission})});
+export const changePagePerson=(id:string,userId:string,permission:PagePermission|'remove')=>request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing/people/${encodeURIComponent(userId)}`,{method:permission==='remove'?'DELETE':'PUT',headers:{'Content-Type':'application/json'},...(permission==='remove'?{}:{body:JSON.stringify({permission})})});

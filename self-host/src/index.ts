@@ -20,7 +20,7 @@ const host = createHost(db, new FileBucket(resolve(data, 'uploads')), {
 const server = serve({ fetch: host.fetch, hostname: process.env.HOST || '0.0.0.0', port: Number(process.env.PORT || 8788) }, info => console.log(`Quilt listening on ${info.address}:${info.port}`));
 host.rooms.attach(server as Server, host.bindings.PUBLIC_ORIGIN!);
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
-  host.rooms.close();
-  server.close(() => { db.close(); process.exit(0); });
+  const roomsClosed=host.rooms.close();
+  server.close(() => { void roomsClosed.then(()=>{db.close();process.exit(0);}); });
   setTimeout(() => process.exit(1), 10000).unref();
 });

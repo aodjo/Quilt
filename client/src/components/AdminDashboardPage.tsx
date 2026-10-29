@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import type { AdminAiProvider, AdminOverview, AdminTeam, AdminUser, LoginBranding, SsoConfig } from '../lib/api';
 import {
   addAdminTeamMember,
@@ -28,21 +29,21 @@ import { CustomDropdown } from './CustomDropdown';
 const DEFAULT_SSO_CONFIG: SsoConfig = {
   enabled: false,
   allowedDomains: [],
+  allowedEmails: [],
+  blockedDomains: [],
+  blockedEmails: [],
 };
 
-/**
- * Turns the comma-separated domain field into a clean list.
- *
- * Lowercased and de-duplicated, with a leading '@' or protocol tolerated
- * because operators paste both.
- */
-function parseDomains(text: string): string[] {
-  const seen = new Set<string>();
-  for (const raw of text.split(/[,\s]+/)) {
-    const d = raw.trim().toLowerCase().replace(/^@/, '').replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-    if (d) seen.add(d);
-  }
-  return [...seen];
+function parseAccessList(text: string) {
+  const entries = [...new Set(text.split(/[,\s]+/).map(entry => entry.trim().toLowerCase()).filter(Boolean))];
+  return {
+    emails: entries.filter(entry => entry.includes('@') && !entry.startsWith('@')),
+    domains: entries.filter(entry => !entry.includes('@') || entry.startsWith('@')).map(entry => entry.replace(/^@/, '')),
+  };
+}
+
+function accessListText(emails: string[], domains: string[]): string {
+  return [...emails, ...domains.map(domain => `@${domain}`)].join('\n');
 }
 
 const DEFAULT_LOGIN_BRANDING: LoginBranding = {
@@ -57,6 +58,7 @@ function isLogoImage(value: string): boolean {
 
 export function AdminDashboardPage() {
   const { t } = useI18n();
+  const navigate = useNavigate();
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [teams, setTeams] = useState<AdminTeam[]>([]);
@@ -75,9 +77,8 @@ export function AdminDashboardPage() {
   const [keyEditByProvider, setKeyEditByProvider] = useState<Record<string, boolean>>({});
   const [loginBranding, setLoginBranding] = useState<LoginBranding>(DEFAULT_LOGIN_BRANDING);
   const [ssoConfig, setSsoConfig] = useState<SsoConfig>(DEFAULT_SSO_CONFIG);
-  // Kept as raw text while editing so a half-typed domain is not reformatted
-  // out from under the cursor; parsed into the list only on save.
-  const [ssoDomainsText, setSsoDomainsText] = useState('');
+  const [whitelistText, setWhitelistText] = useState('');
+  const [blacklistText, setBlacklistText] = useState('');
   const logoFileRef = useRef<HTMLInputElement>(null);
 
   const getProviderIcon = (provider: string) => {
@@ -107,7 +108,8 @@ export function AdminDashboardPage() {
       setProviders(providersRes.providers);
       setLoginBranding(brandingRes.branding);
       setSsoConfig(ssoRes.config);
-      setSsoDomainsText(ssoRes.config.allowedDomains.join(', '));
+      setWhitelistText(accessListText(ssoRes.config.allowedEmails, ssoRes.config.allowedDomains));
+      setBlacklistText(accessListText(ssoRes.config.blockedEmails, ssoRes.config.blockedDomains));
       if (!teamOwnerId && usersRes.users.length > 0) {
         setTeamOwnerId(usersRes.users[0].id);
       }
@@ -213,15 +215,20 @@ export function AdminDashboardPage() {
   const handleSaveSsoConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     await runTask(async () => {
+      const allowed = parseAccessList(whitelistText), blocked = parseAccessList(blacklistText);
       const payload: SsoConfig = {
         enabled: ssoConfig.enabled,
-        allowedDomains: parseDomains(ssoDomainsText),
+        allowedDomains: allowed.domains,
+        allowedEmails: allowed.emails,
+        blockedDomains: blocked.domains,
+        blockedEmails: blocked.emails,
       };
       const result = await setAdminSsoConfig(payload);
       setSsoConfig(result.config);
       // Reflect the server's normalized list back into the field so the
       // operator sees exactly what was stored.
-      setSsoDomainsText(result.config.allowedDomains.join(', '));
+      setWhitelistText(accessListText(result.config.allowedEmails, result.config.allowedDomains));
+      setBlacklistText(accessListText(result.config.blockedEmails, result.config.blockedDomains));
     });
   };
 
@@ -240,7 +247,7 @@ export function AdminDashboardPage() {
     }
     const payload = { ...loginBranding };
     await runTask(async () => {
-      const uploaded = await uploadFile(file);
+      const uploaded = await uploadFile(file,'branding');
       payload.logo = uploaded.url;
       const result = await setAdminLoginBranding(payload);
       setLoginBranding(result.branding);
@@ -274,6 +281,7 @@ export function AdminDashboardPage() {
             <p>{t('admin.subtitle', { username: overview?.admin?.username || 'admin' })}</p>
           </div>
           <div className="admin-dashboard-actions">
+            <button onClick={() => navigate('/')}>{t('admin.backToSite')}</button>
             <button onClick={load} disabled={busy}>{t('admin.refresh')}</button>
             <button onClick={handleLogout}>{t('admin.logout')}</button>
           </div>
@@ -351,7 +359,7 @@ export function AdminDashboardPage() {
                     <strong>{team.name}</strong>
                     <span>{t('admin.ownerLabel', { owner: team.ownerUsername || team.ownerId || '-' })}</span>
                   </div>
-                  <button onClick={() => handleDeleteTeam(team)} disabled={busy}>{t('admin.actions.deleteTeam')}</button>
+                  <button onClick={() => handleDeleteTeam(team)} disabled={busy||team.isDefault}>{t('admin.actions.deleteTeam')}</button>
                 </div>
                 <div className="admin-team-members">
                   {team.memberDetails.length === 0 ? t('admin.team.noMembers') : team.memberDetails.map(m => m.username).join(', ')}
@@ -480,24 +488,20 @@ export function AdminDashboardPage() {
               <span>{t('admin.sso.enable')}</span>
             </label>
 
-            <label className="admin-sso-field">
-              <span className="admin-sso-label">{t('admin.sso.allowedDomains')}</span>
-              <input
-                value={ssoDomainsText}
-                onChange={(e) => setSsoDomainsText(e.target.value)}
-                placeholder={t('admin.placeholder.ssoDomains')}
-                disabled={busy || !ssoConfig.enabled}
-              />
-            </label>
-
-            {/* The empty case is the one an operator can get wrong, so it is
-                stated rather than left to be inferred from a blank field. */}
-            <p className="admin-note">
-              {parseDomains(ssoDomainsText).length === 0
-                ? t('admin.note.ssoDomainsEmpty')
-                : t('admin.note.ssoDomainsSet')}
-            </p>
-            <p className="admin-note">{t('admin.note.ssoLinking')}</p>
+            <div className="admin-access-lists">
+              <label className="admin-sso-field">
+                <span className="admin-sso-label">{t('admin.sso.whitelist')}</span>
+                <textarea aria-label={t('admin.sso.whitelist')} value={whitelistText} onChange={e => setWhitelistText(e.target.value)}
+                  placeholder={t('admin.placeholder.accessList')} rows={5} disabled={busy} />
+                <span className="admin-note">{t('admin.note.whitelist')}</span>
+              </label>
+              <label className="admin-sso-field">
+                <span className="admin-sso-label">{t('admin.sso.blacklist')}</span>
+                <textarea aria-label={t('admin.sso.blacklist')} value={blacklistText} onChange={e => setBlacklistText(e.target.value)}
+                  placeholder={t('admin.placeholder.accessList')} rows={5} disabled={busy} />
+                <span className="admin-note">{t('admin.note.blacklist')}</span>
+              </label>
+            </div>
 
             <button className="admin-login-branding-save" type="submit" disabled={busy}>{t('admin.actions.save')}</button>
           </form>

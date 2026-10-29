@@ -2,17 +2,26 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { User } from '../../worker/src/types';
+import type { PagePermission } from '../../worker/src/db/permissions';
 import { parseContent, isParseError } from '../../client/src/lib/editor/serialization';
 import { Y, initializeDocument, readBlocks, applyBlocks, captureDocument } from '../shared/document';
 import type { SqliteDatabase } from './storage';
 
 const MAX_UPDATE = 1024 * 1024;
-interface Peer { socket: WebSocket; user: User; request: Request }
-interface Room { doc: Y.Doc; peers: Set<Peer>; idle?: ReturnType<typeof setTimeout> }
+type AuthorizedUser=User&{pagePermission?:PagePermission};
+interface Peer { socket: WebSocket; user: AuthorizedUser; request: Request }
+interface Room { pageId: string; doc: Y.Doc; peers: Set<Peer>; idle?: ReturnType<typeof setTimeout> }
 export class Rooms {
+  private closed=false;
+  private pendingAuthorization=new Set<Promise<AuthorizedUser|null>>();
   private rooms = new Map<string, Room>();
   private server = new WebSocketServer({ noServer: true, maxPayload: Math.ceil(MAX_UPDATE * 1.4), perMessageDeflate: false });
-  constructor(private db: SqliteDatabase, private authorize: (request: Request, pageId: string) => Promise<User | null>) {}
+  constructor(private db: SqliteDatabase, private checkAuthorization: (request: Request, pageId: string) => Promise<AuthorizedUser | null>) {}
+  private async authorize(request:Request,pageId:string) {
+    if(this.closed)return null;
+    const pending=this.checkAuthorization(request,pageId);this.pendingAuthorization.add(pending);
+    try{return await pending;}finally{this.pendingAuthorization.delete(pending);}
+  }
   has(pageId: string) { return this.rooms.has(pageId) || !!this.db.sqlite.prepare('SELECT 1 FROM collaborative_documents WHERE page_id=?').get(pageId); }
   private open(pageId: string): Room {
     let room = this.rooms.get(pageId);
@@ -29,7 +38,7 @@ export class Rooms {
       initializeDocument(doc, blocks);
       this.persist(pageId, doc);
     }
-    room = { doc, peers: new Set() }; this.rooms.set(pageId, room);
+    room = { pageId, doc, peers: new Set() }; this.rooms.set(pageId, room);
     return room;
   }
   private persist(pageId: string, doc: Y.Doc) {
@@ -86,14 +95,16 @@ export class Rooms {
       this.server.handleUpgrade(request, socket, head, ws => {
         const peer = { socket: ws, user, request: req };
         room.peers.add(peer);
-        ws.send(JSON.stringify({ type: 'sync', update: Buffer.from(Y.encodeStateAsUpdate(room.doc)).toString('base64'), vector: Buffer.from(Y.encodeStateVector(room.doc)).toString('base64') }));
+        ws.send(JSON.stringify({ type: 'sync',permission:user.pagePermission, update: Buffer.from(Y.encodeStateAsUpdate(room.doc)).toString('base64'), vector: Buffer.from(Y.encodeStateVector(room.doc)).toString('base64') }));
         this.presence(room);
         let chain = Promise.resolve();
         ws.on('message', data => {
           chain = chain.then(async () => {
-            if (!await this.authorize(req, pageId)) { ws.close(1008, 'Access revoked'); return; }
+            const currentUser=await this.authorize(req,pageId);
+            if (!currentUser) { ws.close(1008, 'Access revoked'); return; }
             const message = JSON.parse(data.toString());
             if (message.type === 'ping') { ws.send('{"type":"pong"}'); return; }
+            if(currentUser.pagePermission==='view'||currentUser.pagePermission==='comment'){ws.close(1008,'Read-only document');return;}
             if (message.type !== 'update' || typeof message.update !== 'string' || message.update.length > MAX_UPDATE * 1.4) throw new Error('Invalid collaboration message');
             const update = Buffer.from(message.update, 'base64');
             if (update.byteLength > MAX_UPDATE) throw new Error('Update too large');
@@ -129,16 +140,36 @@ export class Rooms {
       });
     } catch { reject(400); }
   }
-  private presence(room: Room) {
-    const users = [...new Map([...room.peers].map(p => [p.user.id, { id: p.user.id, name: p.user.name || p.user.username }])).values()];
-    for (const peer of room.peers) if (peer.socket.readyState === WebSocket.OPEN) peer.socket.send(JSON.stringify({ type: 'presence', users }));
+  private async permittedPeers(room: Room): Promise<Peer[]> {
+    const peers = await Promise.all([...room.peers].map(async peer => {
+      if (peer.socket.readyState !== WebSocket.OPEN) return null;
+      try {
+        const user=await this.authorize(peer.request,room.pageId);
+        if(user){peer.user=user;peer.socket.send(JSON.stringify({type:'permission',permission:user.pagePermission}));return peer;}
+      } catch { /* An authorization failure must not leave a connection open. */ }
+      peer.socket.close(1008, 'Access revoked');
+      return null;
+    }));
+    return peers.filter((peer): peer is Peer => peer !== null);
   }
-  close() {
+  async revalidate() {
+    for (const room of this.rooms.values()) await this.permittedPeers(room);
+  }
+  private presence(room: Room) {
+    if(this.closed)return;
+    void this.permittedPeers(room).then(peers => {
+      const users = [...new Map(peers.map(p => [p.user.id, { id: p.user.id, name: p.user.name || p.user.username,profileImage:p.user.profileImage }])).values()];
+      for (const peer of peers) if (peer.socket.readyState === WebSocket.OPEN) peer.socket.send(JSON.stringify({ type: 'presence', users }));
+    });
+  }
+  async close() {
+    this.closed=true;
     for (const room of this.rooms.values()) {
       clearTimeout(room.idle);
       for (const peer of room.peers) peer.socket.close(1001, 'Server shutting down');
       room.doc.destroy();
     }
     this.rooms.clear(); this.server.close();
+    await Promise.allSettled([...this.pendingAuthorization]);
   }
 }

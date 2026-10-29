@@ -173,7 +173,7 @@ export async function listUsers(db: D1Database): Promise<User[]> {
  * @param limit Maximum rows to return.
  * @return Matching users, oldest first.
  */
-export async function searchUsers(db: D1Database, query: string, limit = 10): Promise<User[]> {
+export async function searchUsers(db: D1Database, query: string, limit = 10,workspaceId?:string): Promise<User[]> {
   const trimmed = (query || '').trim();
   if (!trimmed) return [];
 
@@ -183,12 +183,13 @@ export async function searchUsers(db: D1Database, query: string, limit = 10): Pr
     .prepare(`
       SELECT ${USER_COLUMNS}
       FROM users
-      WHERE username LIKE ? ESCAPE '\\'
-         OR (name IS NOT NULL AND name LIKE ? ESCAPE '\\')
+      WHERE (username LIKE ? ESCAPE '\\'
+         OR (name IS NOT NULL AND name LIKE ? ESCAPE '\\'))
+        AND (? IS NULL OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.user_id=users.id AND wm.workspace_id=?))
       ORDER BY created_at ASC, id ASC
       LIMIT ?
     `)
-    .bind(pattern, pattern, safeLimit)
+    .bind(pattern, pattern,workspaceId??null,workspaceId??null, safeLimit)
     .all<UserRow>();
   return results.map(rowToUser);
 }

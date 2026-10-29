@@ -57,16 +57,6 @@ a { text-decoration: none; color: inherit; }
   background: transparent;
 }
 
-.collaboration-status { font-size: 12px; opacity: .7; margin-left: auto; }
-.page-toolbar:has(.collaboration-status) { opacity: 1; }
-.publish-dialog { display: grid; gap: 16px; padding: 12px; }
-.publish-dialog h2, .publish-dialog p { margin: 0; }
-.publish-dialog p { line-height: 1.6; }
-.publish-dialog label { display: grid; gap: 8px; }
-.publish-dialog input { width: 100%; padding: 10px; border: 1px solid var(--border-color, #ddd); border-radius: 6px; color: inherit; background: transparent; }
-.publish-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-.publish-actions button { padding: 8px 12px; border: 1px solid var(--border-color, #ddd); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
-.publish-actions button:disabled { opacity: .5; cursor: wait; }
 .published-page { max-width: 850px; padding: 32px 24px 120px; margin: auto; overflow-wrap: anywhere; }
 .published-page header { display: flex; justify-content: space-between; opacity: .65; font-size: 14px; margin-bottom: 64px; }
 .published-page h1 { font-size: 40px; margin-bottom: 32px; }

@@ -4,6 +4,7 @@ import { useAppContext } from '../App';
 import * as api from '../lib/api';
 import { UnlockMethods } from './UnlockMethods';
 import { useI18n } from '../i18n';
+import { useWorkspaces } from '../workspaces';
 
 interface Props {
   open: boolean;
@@ -13,6 +14,8 @@ interface Props {
 export function SettingsModal({ open, onClose }: Props) {
   const { locale, setLocale, t } = useI18n();
   const { user, refreshUser } = useAppContext();
+  const workspace=useWorkspaces();
+  const [username, setUsername] = useState('');
   const [name, setName] = useState('');
   const [profileImage, setProfileImage] = useState('');
   const [saving, setSaving] = useState(false);
@@ -33,6 +36,7 @@ export function SettingsModal({ open, onClose }: Props) {
   // Reset form when modal opens
   useEffect(() => {
     if (open && user) {
+      setUsername(user.username);
       setName(user.name || '');
       setProfileImage(user.profileImage || '');
       setMessage(null);
@@ -46,7 +50,7 @@ export function SettingsModal({ open, onClose }: Props) {
 
   const uploadImage = async (file: File) => {
     try {
-      const { url } = await api.uploadFile(file);
+      const { url } = await api.uploadFile(file,'profile');
       setProfileImage(url);
     } catch (err: any) {
       showMessage({ type: 'error', text: err.message || t('settings.imageUploadFailed') });
@@ -72,7 +76,8 @@ export function SettingsModal({ open, onClose }: Props) {
     setSaving(true);
     setMessage(null);
     try {
-      await api.updateProfile({ name, profileImage });
+      const result = await api.updateProfile({ username, name, profileImage });
+      setUsername(result.user.username);
       refreshUser();
       showMessage({ type: 'success', text: t('settings.profileSaved') });
     } catch (err: any) {
@@ -84,7 +89,7 @@ export function SettingsModal({ open, onClose }: Props) {
 
   if (!user) return null;
 
-  const profileDirty = name !== (user.name || '') || profileImage !== (user.profileImage || '');
+  const profileDirty = username !== user.username || name !== (user.name || '') || profileImage !== (user.profileImage || '');
 
   return (
     <Modal open={open} onClose={onClose}>
@@ -99,7 +104,7 @@ export function SettingsModal({ open, onClose }: Props) {
         </div>
 
         {message && (
-          <div className={`settings-message ${message.type}`}>{message.text}</div>
+          <div className={`settings-message ${message.type}`} role={message.type === 'error' ? 'alert' : 'status'}>{message.text}</div>
         )}
 
         {/* Profile section */}
@@ -143,8 +148,12 @@ export function SettingsModal({ open, onClose }: Props) {
             />
             <div className="settings-profile-fields">
               <div className="settings-field">
-                <label className="settings-label">{t('settings.idLabel')}</label>
-                <input className="settings-input" value={user.username} disabled />
+                <label className="settings-label" htmlFor="profile-username">{t('settings.idLabel')}</label>
+                <input id="profile-username" name="username" className="settings-input"
+                  value={username} onChange={e => setUsername(e.target.value)} disabled={saving}
+                  maxLength={32} autoComplete="username" autoCapitalize="none" spellCheck={false}
+                  aria-describedby="profile-username-hint" />
+                <span id="profile-username-hint" className="settings-hint">{t('settings.usernameHint')}</span>
               </div>
               <div className="settings-field">
                 <label className="settings-label">{t('settings.displayNameLabel')}</label>
@@ -171,6 +180,10 @@ export function SettingsModal({ open, onClose }: Props) {
             service holds no password, so the only thing worth managing here is
             the set of secrets that can unwrap the vault key. */}
         <UnlockMethods user={user} />
+
+        <div className="settings-section"><div className="settings-section-title">{workspace.active.name}</div>
+          {workspace.active.role!=='guest'&&<button className="settings-save-btn" onClick={()=>{onClose();workspace.openManage();}}>{t('workspace.manage')}</button>}
+        </div>
 
         <div className="settings-section">
           <div className="settings-field">

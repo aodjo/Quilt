@@ -1,4 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react';
+import type { CollaborationClient } from '../lib/editor/collaboration';
 import { useParams } from 'react-router-dom';
 import type { Block, InlineContent } from '../lib/editor/types';
 import { InlineContentRenderer } from '../lib/editor/InlineContent';
@@ -38,6 +39,14 @@ function PublishedBlock({ block, ordinal }: { block: Block; ordinal: number }) {
 function renderBlocks(blocks: Block[]) {
   let ordinal = 0;
   return blocks.map(block => { ordinal = block.type === 'numberedListItem' ? ordinal + 1 : 0; return <PublishedBlock key={block.id} block={block} ordinal={ordinal} />; });
+}
+export function ReadOnlyBlocks({blocks,collaboration}:{blocks:Block[];collaboration?:CollaborationClient|null}) {
+  const [live,setLive]=useState<Block[]>(()=>collaboration?.getBlocks()??blocks);
+  useEffect(()=>{
+    if(!collaboration){setLive(blocks);return;}
+    const update=()=>setLive(collaboration.getBlocks());update();return collaboration.subscribe(update);
+  },[blocks,collaboration]);
+  return <div className="document-readonly">{renderBlocks(live)}</div>;
 }
 export function PublishedPage() {
   const { slug } = useParams();

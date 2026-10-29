@@ -49,7 +49,7 @@ interface Props {
  * @returns Block wrapped in BlockWrapper with appropriate renderer
  */
 export const BlockComponent = memo(function BlockComponent({ block, index, numberedIndex }: Props) {
-  const { state, dispatch, customBlockRenderers, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu } = useEditorContext();
+  const { state, dispatch, customBlockRenderers, slashMenu, openSlashMenu, closeSlashMenu, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu } = useEditorContext();
 
   /**
    * Handles content changes from the editable area.
@@ -60,22 +60,23 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
    * @param content - New inline content array
    */
   const handleContentChange = useCallback((content: InlineContent[]) => {
-    dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content });
-
-    // Slash menu: filter update or fallback trigger detection
+    // The query lives in the menu, not in persisted document content.
     const text = contentToText(content);
-    if (slashMenu && slashMenu.blockId === block.id) {
-      updateSlashFilter(text);
-    } else if (!slashMenu && (text === '/' || text === ' ')) {
+    if (!slashMenu && !contentToText(block.content) && (text === '/' || text === ' ')) {
       // Fallback: keydown didn't catch the trigger — clear it and open menu
       const el = document.querySelector(`[data-block-id="${block.id}"] [contenteditable]`) as HTMLElement;
       if (el) {
         const rect = el.getBoundingClientRect();
         const mode = text === '/' ? 'blocks' : 'ai';
+        // Native input has already inserted the trigger. The logical block is
+        // empty, so React may skip a DOM refresh for the identical empty value.
+        el.replaceChildren();
         dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content: [] });
         openSlashMenu(block.id, rect.left, rect.bottom + 4, mode);
+        return;
       }
     }
+    dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content });
 
     // Mention menu detection: find @ before cursor
     const el = document.querySelector(`[data-block-id="${block.id}"] [contenteditable]`) as HTMLElement;
@@ -111,7 +112,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         closeMentionMenu();
       }
     }
-  }, [dispatch, block.id, slashMenu, openSlashMenu, updateSlashFilter, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu]);
+  }, [dispatch, block.id, block.content,slashMenu, openSlashMenu, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu]);
 
   /**
    * Handles keyboard events for block-level navigation and editing.
@@ -130,7 +131,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
     const el = e.currentTarget as HTMLElement;
 
     // Switch from blocks menu to AI menu on Space
-    if (e.key === ' ' && slashMenu && slashMenu.blockId === block.id && slashMenu.mode === 'blocks') {
+    if (e.key === ' ' && slashMenu && !slashMenu.filter && slashMenu.blockId === block.id && slashMenu.mode === 'blocks') {
       e.preventDefault();
       dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content: [] });
       openSlashMenu(block.id, slashMenu.x, slashMenu.y, 'ai');
@@ -396,7 +397,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
   const level = block.type === 'heading' ? block.props.level : undefined;
 
   return (
-    <BlockWrapper blockId={block.id} blockType={block.type} level={level}>
+    <BlockWrapper blockId={block.id} blockType={block.type} level={level} slashActive={slashMenu?.blockId===block.id}>
       {blockContent}
     </BlockWrapper>
   );

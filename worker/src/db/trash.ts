@@ -82,6 +82,7 @@ function normalizePageMeta(raw: unknown, pageId: string): Page {
     scope,
     ownerId: typeof meta.ownerId === 'string' && meta.ownerId ? meta.ownerId : null,
     teamId: typeof meta.teamId === 'string' && meta.teamId ? meta.teamId : null,
+    workspaceId: typeof meta.workspaceId === 'string' ? meta.workspaceId : null,
     wrappedKey: typeof meta.wrappedKey === 'string' ? meta.wrappedKey : null,
     order: toInt(meta.order, createdAt),
     createdAt,
@@ -108,10 +109,11 @@ export async function listTrashForUser(
   db: D1Database,
   userId: string,
   teamIds: readonly string[] = [],
+  workspaceId?: string,
 ): Promise<TrashListEntry[]> {
   if (!userId) return [];
 
-  const statements = accessPredicates(userId, teamIds).map((predicate) =>
+  const statements = accessPredicates(userId, teamIds,workspaceId).map((predicate) =>
     db
       .prepare(`
         SELECT trash_id, page_id, page_meta_json, deleted_at
@@ -154,6 +156,7 @@ export async function listTrashForUser(
 function accessPredicates(
   userId: string,
   teamIds: readonly string[],
+  workspaceId?: string,
 ): Array<{ sql: string; values: unknown[] }> {
   const ownerFallback = `(
     NOT EXISTS (SELECT 1 FROM teams WHERE id = json_extract(page_meta_json, '$.teamId'))
@@ -166,12 +169,17 @@ function accessPredicates(
       : '';
     return {
       sql: `
-        CASE json_extract(page_meta_json, '$.scope')
+        (CASE json_extract(page_meta_json, '$.scope')
           WHEN 'team' THEN (${teamMatch}${ownerFallback})
           ELSE json_extract(page_meta_json, '$.ownerId') = ?
-        END
+        END)
+        AND (json_extract(page_meta_json,'$.workspaceId') IS NULL OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=json_extract(page_meta_json,'$.workspaceId') AND wm.user_id=?))
+        AND (? IS NULL OR json_extract(page_meta_json,'$.workspaceId')=?)
+        AND (json_extract(page_meta_json,'$.ownerId')=? OR
+          (NOT EXISTS(SELECT 1 FROM page_access_settings s WHERE s.page_id=trash_meta.page_id)
+           AND NOT EXISTS(SELECT 1 FROM page_permissions g WHERE g.page_id=trash_meta.page_id)))
       `,
-      values: [...ids, userId, userId],
+      values: [...ids, userId, userId,userId,workspaceId ?? null,workspaceId ?? null,userId],
     };
   };
 
@@ -243,6 +251,12 @@ export async function trashPage(db: D1Database, pageId: string): Promise<string 
   const tree = await listPageTree(db, pageId);
   const root = tree.find((page) => page.id === pageId);
   if (!root) return null;
+  const managedRows=await db.prepare(`WITH RECURSIVE managed(id,workspace_id) AS (
+    SELECT p.id,p.workspace_id FROM page_access_settings s JOIN pages_meta p ON p.id=s.page_id WHERE p.workspace_id IS ?
+    UNION SELECT p.id,p.workspace_id FROM page_permissions g JOIN pages_meta p ON p.id=g.page_id WHERE p.workspace_id IS ?
+    UNION SELECT p.id,p.workspace_id FROM pages_meta p JOIN managed m ON p.parent_id=m.id AND p.workspace_id IS m.workspace_id
+  ) SELECT id FROM managed`).bind(root.workspaceId??null,root.workspaceId??null).all<{id:string}>();
+  const managed=new Set(managedRows.results.map(row=>row.id));
 
   const ids = tree.map((page) => page.id);
   const snapshots = await readPageSnapshots(db, ids);
@@ -261,6 +275,9 @@ export async function trashPage(db: D1Database, pageId: string): Promise<string 
     const id = trashId();
     trashIds.set(page.id, id);
     const snapshot = snapshots.get(page.id) ?? emptySnapshot();
+    // Retain a restricted marker on inherited descendants too: a missing
+    // parent in the trash must never reactivate a legacy team-wide default.
+    if(managed.has(page.id))statements.push(db.prepare("INSERT OR IGNORE INTO page_access_settings VALUES (?,'restricted','view')").bind(page.id));
 
     statements.push(
       db
@@ -724,10 +741,11 @@ export async function emptyTrash(
   db: D1Database,
   userId: string,
   teamIds: readonly string[] = [],
+  workspaceId?: string,
 ): Promise<number> {
   if (!userId) return 0;
 
-  const statements = accessPredicates(userId, teamIds).map((predicate) =>
+  const statements = accessPredicates(userId, teamIds,workspaceId).map((predicate) =>
     db.prepare(`DELETE FROM trash_meta WHERE ${predicate.sql}`).bind(...predicate.values),
   );
 

@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
-import type { Comment, Reaction } from '../lib/api';
+import type { Comment, Reaction,User } from '../lib/api';
 import { EmojiPicker } from './EmojiPicker';
 import { useI18n } from '../i18n';
 
@@ -150,7 +150,7 @@ const SendIcon = () => (
 
 // ── Single Comment Row ──
 
-function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onReactPill, menuOpenId, setMenuOpenId, menuRef, userId, knownAuthors, locale, t }: {
+function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onReactPill, menuOpenId, setMenuOpenId, menuRef, userId, knownAuthors, locale, t,readOnly=false }: {
   c: Comment;
   isReply?: boolean;
   onResolve?: () => void;
@@ -162,6 +162,7 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onR
   setMenuOpenId: (id: string | null) => void;
   menuRef: React.RefObject<HTMLDivElement | null>;
   userId?: string;
+  readOnly?:boolean;
   knownAuthors?: Set<string>;
   locale: 'ko' | 'en';
   t: (key: string, params?: Record<string, string | number>) => string;
@@ -194,13 +195,14 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onR
               <button
                 key={r.emoji}
                 className={`thread-reaction ${r.hasOwn ? 'active' : ''}`}
+                disabled={readOnly}
                 onClick={() => onReactPill(c.id, r.emoji)}
                 title={r.users.join(', ')}
               >
                 {r.emoji} {r.count}
               </button>
             ))}
-            <button
+            {!readOnly&&<button
               className="thread-reaction thread-reaction-add"
               onClick={(e) => {
                 const rect = e.currentTarget.getBoundingClientRect();
@@ -211,11 +213,11 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onR
                 <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.25"/>
                 <path d="M8 5v6M5 8h6" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
               </svg>
-            </button>
+            </button>}
           </div>
         )}
       </div>
-      <div className="thread-msg-actions">
+      {!readOnly&&<div className="thread-msg-actions">
         <ActionBtn tooltip={t('comments.tooltip.addEmoji')} onClick={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
           onEmojiOpen(c.id, rect);
@@ -240,14 +242,15 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onR
             </div>
           )}
         </div>
-      </div>
+      </div>}
     </div>
   );
 }
 
 // ── Thread Group ──
 
-function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menuRef, userId, onEmojiOpen, onReactPill, locale, t }: {
+function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menuRef, userId, onEmojiOpen, onReactPill, locale, t,readOnly=false }: {
+  readOnly?:boolean;
   thread: Thread;
   pageId: string;
   onUpdate: () => void;
@@ -309,6 +312,7 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
   return (
     <div className={`thread-group ${thread.root.resolved ? 'thread-group-resolved' : ''}`}>
       <CommentRow
+        readOnly={readOnly}
         c={thread.root}
         onResolve={resolve}
         onReply={() => openReply()}
@@ -336,6 +340,7 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
         <div className="thread-replies">
           {thread.replies.map(r => (
             <CommentRow
+              readOnly={readOnly}
               key={r.id}
               c={r}
               isReply
@@ -356,7 +361,7 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
       )}
 
       {/* Reply input — only when triggered */}
-      {showReplyInput && (
+      {!readOnly&&showReplyInput && (
         <div className="thread-reply-input">
           <textarea
             ref={replyRef}
@@ -393,11 +398,14 @@ interface Props {
   pageId: string;
   open: boolean;
   onClose: () => void;
+  readOnly?:boolean;
+  currentUser?:User;
 }
 
-export function Comments({ pageId, open, onClose }: Props) {
+export function Comments({ pageId, open, onClose,readOnly=false,currentUser }: Props) {
   const { locale, t } = useI18n();
-  const { user } = useAppContext();
+  const { user:contextUser } = useAppContext();
+  const user=currentUser??contextUser;
   const [comments, setComments] = useState<Comment[]>([]);
   const [text, setText] = useState('');
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
@@ -501,6 +509,7 @@ export function Comments({ pageId, open, onClose }: Props) {
         {threads.map(threadItem => (
           <ThreadGroup
             key={threadItem.root.id}
+            readOnly={readOnly}
             thread={threadItem}
             pageId={pageId}
             onUpdate={load}
@@ -515,7 +524,7 @@ export function Comments({ pageId, open, onClose }: Props) {
           />
         ))}
       </div>
-      <div className="thread-input">
+      {!readOnly&&<div className="thread-input">
         <textarea
           ref={inputRef}
           className="thread-input-field"
@@ -529,8 +538,8 @@ export function Comments({ pageId, open, onClose }: Props) {
         <button className="thread-input-send" onClick={submit} disabled={!text.trim()}>
           <SendIcon />
         </button>
-      </div>
-      {emojiPickerFor && emojiPickerPos && createPortal(
+      </div>}
+      {!readOnly&&emojiPickerFor && emojiPickerPos && createPortal(
         <div
           ref={emojiPickerRef}
           style={{ position: 'fixed', top: emojiPickerPos.top, left: emojiPickerPos.left, zIndex: 10000 }}

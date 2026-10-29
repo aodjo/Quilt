@@ -5,12 +5,17 @@ import { SettingsModal } from './SettingsModal';
 import type { TreeNode, User } from '../lib/api';
 
 import { useState, useCallback, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
+import { ChevronsUpDown } from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
 import { useI18n } from '../i18n';
+import { useWorkspaces } from '../workspaces';
+import { WorkspaceMenu } from './WorkspaceMenu';
 
 interface Props {
+  sharedTree: TreeNode[];
   personalTree: TreeNode[];
   teamTrees: Record<string, TreeNode[]>;
   onRefresh: () => void;
@@ -34,16 +39,19 @@ type ModalState =
   | { type: 'inviteTeam'; teamId: string }
   | null;
 
-export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen, theme, onToggleTheme }: Props) {
-  const { locale, setLocale, t } = useI18n();
+export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, onSearchOpen, theme, onToggleTheme }: Props) {
+  const { t } = useI18n();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [userMenu, setUserMenu] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [sectionOpen, setSectionOpen] = useState<Record<string, boolean>>({ personal: true });
-  const userMenuRef = useRef<HTMLDivElement>(null);
+  const userMenuRef = useRef<HTMLButtonElement>(null);
+  const menuRef=useRef<HTMLDivElement>(null);
+  const [menuAnchor,setMenuAnchor]=useState({top:52,left:10});
   const navigate = useNavigate();
   const { pages, favorites, teams } = useAppContext();
+  const workspace=useWorkspaces();
 
   const toggleSection = (key: string) => {
     setSectionOpen(prev => ({ ...prev, [key]: !prev[key] }));
@@ -52,12 +60,15 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
   useEffect(() => {
     if (!userMenu) return;
     const handler = (e: MouseEvent) => {
-      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)&&!menuRef.current?.contains(e.target as Node)) {
         setUserMenu(false);
       }
     };
     document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
+    const close=()=>setUserMenu(false);
+    const escape=(event:KeyboardEvent)=>{if(event.key==='Escape'){setUserMenu(false);userMenuRef.current?.focus();}};
+    document.addEventListener('keydown',escape);window.addEventListener('resize',close);
+    return () => {document.removeEventListener('mousedown',handler);document.removeEventListener('keydown',escape);window.removeEventListener('resize',close);};
   }, [userMenu]);
 
   const handleContextMenu = (e: React.MouseEvent, item: TreeNode) => {
@@ -72,7 +83,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
     try {
       const page = await api.createPage({ parentId, type: 'doc', scope: scope || 'personal', teamId });
       await onRefresh();
-      navigate(`/${page.id}`);
+      if(page.workspaceId===api.getWorkspaceId())navigate(`/${page.id}`);
     } catch (e) {
       console.error('Failed to create page', e);
     }
@@ -83,7 +94,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
       const page = await api.createPage({ parentId, type: 'database', scope: scope || 'personal', teamId });
       if (name) await api.updatePage(page.id, { title: name });
       await onRefresh();
-      navigate(`/${page.id}`);
+      if(page.workspaceId===api.getWorkspaceId())navigate(`/${page.id}`);
     } catch (e) {
       console.error('Failed to create database', e);
     }
@@ -205,34 +216,13 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
 
   return (
     <nav className="sidebar">
-      <div className="sidebar-header-btn" onClick={() => setUserMenu(v => !v)} ref={userMenuRef}>
-        <div className="sidebar-icon">Q</div>
-        <div className="sidebar-title">{user?.username || 'Quilt'}</div>
-        {userMenu && user && (
-          <div className="sidebar-user-menu">
-            <div className="sidebar-user-menu-info">{user.username}</div>
-            <button className="sidebar-user-menu-item" onClick={(e) => {
-              e.stopPropagation();
-              setUserMenu(false);
-              setShowSettings(true);
-            }}>{t('sidebar.settings')}</button>
-            <button
-              className="sidebar-user-menu-item"
-              onClick={(e) => {
-                e.stopPropagation();
-                setLocale(locale === 'ko' ? 'en' : 'ko');
-              }}
-            >
-              {t('sidebar.language')}: {locale === 'ko' ? t('sidebar.languageKo') : t('sidebar.languageEn')}
-            </button>
-            <button className="sidebar-user-menu-item" onClick={async (e) => {
-              e.stopPropagation();
-              await api.logout();
-              window.location.href = '/login';
-            }}>{t('sidebar.logout')}</button>
-          </div>
-        )}
-      </div>
+      <button type="button" className="sidebar-header-btn" aria-label={t('workspace.switcher')} aria-haspopup="dialog" aria-expanded={userMenu} onClick={event => {
+        const rect=event.currentTarget.getBoundingClientRect();setMenuAnchor({top:rect.bottom+6,left:rect.left});setUserMenu(v=>!v);void workspace.refresh().catch(()=>{});
+      }} ref={userMenuRef}>
+        <span className="sidebar-icon" aria-hidden="true">{Array.from(workspace.active.name)[0]}</span>
+        <span className="sidebar-title">{workspace.active.name}</span><ChevronsUpDown size={14} aria-hidden="true"/>
+      </button>
+      {userMenu&&user&&createPortal(<WorkspaceMenu user={user} anchor={menuAnchor} menuRef={menuRef} onClose={restore=>{setUserMenu(false);if(restore)userMenuRef.current?.focus();}} onOpenSettings={()=>setShowSettings(true)}/>,document.body)}
 
       {/* Search, Trash, Theme */}
       <div className="sidebar-actions">
@@ -289,8 +279,9 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
 
       {favPages.length > 0 && <div className="sidebar-divider" />}
 
+      {sharedTree.length>0&&<div className="sidebar-section"><div className="sidebar-section-title">{t('sharing.sharedWithMe')}</div><ul>{sharedTree.map(item=><li key={item.id}><Link to={`/${item.id}`} className="sidebar-item-link"><span className="sidebar-item-icon">{item.icon||<PageIcon/>}</span><span className="sidebar-item-label">{item.title||t('common.untitled')}</span></Link></li>)}</ul></div>}
       {/* Personal pages */}
-      <div className="sidebar-section">
+      {workspace.active.role!=='guest'&&<div className="sidebar-section">
         <div className="sidebar-section-title" onClick={() => toggleSection('personal')}>
           <span className="sidebar-section-left">
             {t('sidebar.personalPages')}
@@ -315,12 +306,13 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
         )}
       </div>
 
+      }
       {/* Team pages */}
       {teams.map(team => (
         <div className="sidebar-section" key={team.id}>
           <div className="sidebar-section-title" onClick={() => toggleSection(team.id)}>
             <span className="sidebar-section-left">
-              {team.name}
+              {team.isDefault?t('workspace.sharedPages'):team.name}
               <svg className={`sidebar-section-chevron-right ${sectionOpen[team.id] !== false ? 'open' : ''}`} width="10" height="10" viewBox="0 0 10 10" fill="none">
                 <path d="M3.5 2L6.5 5L3.5 8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
               </svg>

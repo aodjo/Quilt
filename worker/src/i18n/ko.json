@@ -1,4 +1,11 @@
 {
+  "workspace": {
+    "nameInvalid": "워크스페이스 이름을 1~80자로 입력하세요.",
+    "alreadyMember": "이미 참여 중인 멤버입니다.",
+    "ownerCannotLeave": "소유자는 워크스페이스에서 나가거나 제외될 수 없습니다.",
+    "defaultTeamProtected": "기본 공유 공간은 삭제하거나 나갈 수 없습니다. 워크스페이스 설정을 이용하세요.",
+    "inviteFirst": "먼저 해당 사용자를 워크스페이스에 초대하세요."
+  },
   "common": {
     "anonymous": "익명",
     "unknown": "(알 수 없음)"
@@ -12,6 +19,10 @@
     "network": "네트워크 오류"
   },
   "auth": {
+    "usernameInvalid": "아이디는 영문·숫자·마침표·밑줄·하이픈으로 3~32자로 입력하세요.",
+    "usernameTaken": "이미 사용 중인 아이디입니다.",
+    "usernameReserved": "관리자 계정에 예약된 아이디입니다.",
+    "invalidAccessList": "이메일 또는 도메인 형식을 확인하세요. 각 목록은 500개까지 등록할 수 있습니다.",
     "emailRequired": "올바른 이메일 주소를 입력하세요.",
     "emailReserved": "이 워크스페이스를 관리하는 주소입니다.",
     "emailTaken": "이미 해당 주소로 만들어진 계정이 있습니다.",
@@ -58,5 +69,8 @@
     "untitled": "(제목 없음)",
     "noContent": "(내용 없음)",
     "unknown": "(알 수 없음)"
-  }
+  },
+  "sharing.invalid": "공유 설정을 확인해 주세요.",
+  "sharing.ownerImmutable": "소유자의 권한과 현재 사용자의 직접 권한은 변경할 수 없습니다.",
+  "sharing.encrypted": "암호화된 페이지는 이 공유 방식을 사용할 수 없습니다."
 }

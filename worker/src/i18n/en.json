@@ -1,4 +1,11 @@
 {
+  "workspace": {
+    "nameInvalid": "Enter a workspace name of 1–80 characters.",
+    "alreadyMember": "This person is already a member.",
+    "ownerCannotLeave": "The owner cannot leave or be removed from the workspace.",
+    "defaultTeamProtected": "The default shared space cannot be deleted or left separately. Use workspace settings.",
+    "inviteFirst": "Invite this user to the workspace first."
+  },
   "common": {
     "anonymous": "Anonymous",
     "unknown": "(Unknown)"
@@ -12,6 +19,10 @@
     "network": "Network error"
   },
   "auth": {
+    "usernameInvalid": "Use 3–32 letters, numbers, dots, underscores or hyphens for your ID.",
+    "usernameTaken": "This ID is already in use.",
+    "usernameReserved": "This ID is reserved for the administrator.",
+    "invalidAccessList": "Enter valid emails or domains, with at most 500 entries per list.",
     "emailRequired": "Enter a valid email address.",
     "emailReserved": "That address administers this workspace.",
     "emailTaken": "An account already exists for that address.",
@@ -58,5 +69,8 @@
     "untitled": "(Untitled)",
     "noContent": "(No content)",
     "unknown": "(Unknown)"
-  }
+  },
+  "sharing.invalid": "Check the sharing settings.",
+  "sharing.ownerImmutable": "The owner and your own direct permissions cannot be changed.",
+  "sharing.encrypted": "This sharing method is unavailable for encrypted pages."
 }

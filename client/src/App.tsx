@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback, createContext, useContext } from 'react';
-import { BrowserRouter, Routes, Route, useParams, useNavigate, useLocation } from 'react-router-dom';
+import { useState, useEffect, useCallback, useRef, createContext, useContext } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { Sidebar } from './components/Sidebar';
 import { Editor } from './components/Editor';
 import { DatabaseView } from './components/DatabaseView';
@@ -8,13 +8,14 @@ import { LoginPage } from './components/LoginPage';
 import { AdminDashboardPage } from './components/AdminDashboardPage';
 import { SearchDialog } from './components/SearchDialog';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { NoteGlyph } from './components/NoteGlyph';
 import { usePages } from './hooks/usePages';
 import { useTheme } from './hooks/useTheme';
 import type { Page, User, Team } from './lib/api';
 import * as api from './lib/api';
 import { useI18n } from './i18n';
 import { PublishedPage } from './components/PublishedPage';
+import { LinkPage } from './components/LinkPage';
+import { WorkspaceProvider,useWorkspaces } from './workspaces';
 import './App.css';
 
 // Context
@@ -44,9 +45,18 @@ const AppContext = createContext<AppContextValue>({
 
 export const useAppContext = () => useContext(AppContext);
 
-function PageContent({ pages, pagesLoading, onRefresh }: { pages: Record<string, Page>; pagesLoading: boolean; onRefresh: () => void }) {
+function PageContent({ pages, pagesLoading }: { pages: Record<string, Page>; pagesLoading: boolean }) {
   const { pageId } = useParams<{ pageId: string }>();
   const { t } = useI18n();
+  const workspace=useWorkspaces();
+  useEffect(()=>{
+    if(!pageId||pagesLoading||pages[pageId])return;
+    let cancelled=false;
+    void api.fetchPage(pageId).then(page=>{
+      if(!cancelled&&page.workspaceId&&page.workspaceId!==workspace.active.id)workspace.select(page.workspaceId,true);
+    }).catch(()=>{});
+    return()=>{cancelled=true;};
+  },[pageId,pagesLoading,pages,workspace]);
 
   // Unreachable in practice: this component only mounts on /:pageId. Kept as a
   // guard rather than an assertion, since the route could change.
@@ -70,33 +80,32 @@ function PageContent({ pages, pagesLoading, onRefresh }: { pages: Record<string,
   }
 
   if (page.type === 'database') {
-    return <DatabaseView pageId={pageId} />;
+    return <DatabaseView pageId={pageId} readOnly={page.permission==='view'||page.permission==='comment'}/>;
   }
 
-  return <Editor key={pageId} pageId={pageId} onRefresh={onRefresh} />;
+  return <Editor key={pageId} pageId={pageId} />;
 }
 
 function HomePage() {
   const { user, refreshPages } = useAppContext();
   const { t } = useI18n();
   const navigate = useNavigate();
+  const workspace=useWorkspaces();
 
   return (
     <div className="page">
       <div className="home-welcome">
-        <NoteGlyph />
         <h1>{t('app.homeGreeting', { username: user?.username || '' })}</h1>
         <p>{t('app.homeDescription')}</p>
-        <p className="home-assurance">{t('app.homeStorage')}</p>
-        <div className="home-actions">
+        {workspace.active.role!=='guest'&&<div className="home-actions">
           <button className="home-action-btn" onClick={async () => {
             try {
               const page = await api.createPage({ type: 'doc' });
               await refreshPages();
-              navigate(`/${page.id}`);
+              if(page.workspaceId===api.getWorkspaceId())navigate(`/${page.id}`);
             } catch {}
           }}>{t('app.newPage')}</button>
-        </div>
+        </div>}
       </div>
     </div>
   );
@@ -110,17 +119,39 @@ function LoginRedirect() {
 
 function AuthenticatedApp({ user, refreshUser, theme, toggleTheme }: { user: User; refreshUser: () => void; theme: 'light' | 'dark'; toggleTheme: () => void }) {
   const [searchOpen, setSearchOpen] = useState(false);
-  const { personalTree, teamTrees, pages, favorites, teams, loading: pagesLoading, refresh } = usePages();
+  const { sharedTree,personalTree, teamTrees, pages, favorites, teams, loading: pagesLoading, refresh, previewPage, finishPageUpdate } = usePages();
   const location = useLocation();
+  const pageUpdates = useRef(new Map<string, { pending: Partial<Page>; done: Promise<void> }>());
 
-  const updatePage = useCallback(async (id: string, fields: Partial<Page>) => {
-    try {
-      await api.updatePage(id, fields);
-      refresh();
-    } catch (e) {
-      console.error('Failed to update page', e);
+  const updatePage = useCallback((id: string, fields: Partial<Page>): Promise<void> => {
+    previewPage(id, fields);
+    const current = pageUpdates.current.get(id);
+    if (current) {
+      current.pending = { ...current.pending, ...fields };
+      return current.done;
     }
-  }, [refresh]);
+    const entry = { pending: fields, done: Promise.resolve() };
+    pageUpdates.current.set(id, entry);
+    entry.done = Promise.resolve().then(async () => {
+      let failed = false;
+      let moved = false;
+      while (Object.keys(entry.pending).length) {
+        const next = entry.pending;
+        entry.pending = {};
+        moved ||= 'parentId' in next;
+        try {
+          await api.updatePage(id, next);
+        } catch (e) {
+          failed = true;
+          console.error('Failed to update page', e);
+        }
+      }
+      pageUpdates.current.delete(id);
+      finishPageUpdate(id);
+      if (failed || moved) await refresh();
+    });
+    return entry.done;
+  }, [previewPage, finishPageUpdate, refresh]);
 
   const handleToggleFavorite = useCallback(async (pageId: string) => {
     try {
@@ -149,6 +180,7 @@ function AuthenticatedApp({ user, refreshUser, theme, toggleTheme }: { user: Use
     <AppContext.Provider value={{ user, refreshUser, pages, favorites, teams, updatePage, toggleFavorite: handleToggleFavorite, theme, refreshPages: refresh }}>
       <div className="app-layout">
         <Sidebar
+          sharedTree={sharedTree}
           personalTree={personalTree}
           teamTrees={teamTrees}
           onRefresh={refresh}
@@ -162,7 +194,7 @@ function AuthenticatedApp({ user, refreshUser, theme, toggleTheme }: { user: Use
           <ErrorBoundary key={location.pathname}>
             <Routes>
               <Route path="/trash" element={<TrashView onRestored={refresh} />} />
-              <Route path="/:pageId" element={<PageContent pages={pages} pagesLoading={pagesLoading} onRefresh={refresh} />} />
+              <Route path="/:pageId" element={<PageContent pages={pages} pagesLoading={pagesLoading} />} />
               <Route path="/" element={<HomePage />} />
             </Routes>
           </ErrorBoundary>
@@ -194,8 +226,12 @@ export default function App() {
   useEffect(() => {
     refreshUser();
   }, [refreshUser]);
+  useEffect(()=>{
+    const changed=(event:StorageEvent)=>{if(event.key==='quilt.active-account')window.location.reload();};
+    window.addEventListener('storage',changed);return()=>window.removeEventListener('storage',changed);
+  },[]);
 
-  if (user === undefined && !window.location.pathname.startsWith('/s/')) {
+  if (user === undefined && !window.location.pathname.startsWith('/s/')&&!window.location.pathname.startsWith('/l/')) {
     return (
       <div className="app-loading">
         <div className="app-loading-spinner" />
@@ -208,14 +244,16 @@ export default function App() {
       <ErrorBoundary>
         <Routes>
           <Route path="/s/:slug" element={<PublishedPage />} />
+          <Route path="/l/:pageId" element={<LinkPage user={user??null} theme={theme}/>} />
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/admin" element={
+            user
+              ? (isAdmin ? <AdminDashboardPage /> : <Navigate to="/" replace />)
+              : <LoginRedirect />
+          } />
           <Route path="/*" element={
             user
-              ? (
-                isAdmin
-                  ? <AdminDashboardPage />
-                  : <AuthenticatedApp user={user} refreshUser={refreshUser} theme={theme} toggleTheme={toggleTheme} />
-              )
+              ? <WorkspaceProvider user={user}><AuthenticatedApp user={user} refreshUser={refreshUser} theme={theme} toggleTheme={toggleTheme} /></WorkspaceProvider>
               : <LoginRedirect />
           } />
         </Routes>

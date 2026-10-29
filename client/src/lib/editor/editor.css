@@ -401,66 +401,27 @@ body.quilt-grabbing * {
 }
 
 /* ── Slash Menu ── */
-.quilt-slash-menu {
-  position: fixed;
-  z-index: 1000;
-  min-width: 220px;
-  max-height: 320px;
-  overflow-y: auto;
-  background: var(--bg-primary, #fff);
-  border: 1px solid var(--border-color, #e0e0e0);
-  border-radius: 8px;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.12), 0 0 0 1px rgba(0,0,0,0.04);
-  padding: 4px 0;
-  font-size: 14px;
-  color: var(--text-primary);
-  user-select: none;
-}
-[data-theme="dark"] .quilt-slash-menu {
-  background: var(--bg-secondary, #2f2f2f);
-  border-color: var(--border-color, #444);
-  box-shadow: 0 4px 16px rgba(0,0,0,0.3);
-}
-
-.quilt-slash-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  cursor: pointer;
-  transition: background 0.08s;
-  border-radius: 4px;
-  margin: 0 4px;
-}
-.quilt-slash-item:hover,
-.quilt-slash-item.selected {
-  background: var(--bg-hover, #f0f0f0);
-}
-[data-theme="dark"] .quilt-slash-item:hover,
-[data-theme="dark"] .quilt-slash-item.selected {
-  background: var(--bg-hover, #383838);
-}
-
-.quilt-slash-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 4px;
-  background: var(--bg-secondary, #f7f6f3);
-  flex-shrink: 0;
-}
-[data-theme="dark"] .quilt-slash-icon {
-  background: var(--bg-hover, #383838);
-}
-
-/* ── Slash Menu Separator ── */
-.quilt-slash-separator {
-  height: 1px;
-  background: var(--border-color, #ebebea);
-  margin: 4px 8px;
-}
+.quilt-slash-query { position:fixed; z-index:1001; display:flex; align-items:center; gap:2px; min-height:28px; padding:2px 5px; border-radius:6px; background:var(--bg-primary,#fff); box-shadow:inset 0 0 0 100px var(--bg-hover); color:var(--text-primary); font-size:16px; line-height:24px; }
+.quilt-slash-query>span { display:flex; align-items:center; flex:none; }
+.quilt-slash-query input { width:180px; min-width:0; max-width:100%; padding:0; border:0; outline:none; background:transparent; color:inherit; font:inherit; }
+.quilt-slash-query input::placeholder { color:var(--text-secondary); opacity:1; }
+@supports (field-sizing:content) { .quilt-slash-query input { field-sizing:content; width:auto; min-width:1ch; max-width:300px; } }
+[data-slash-active="true"] [contenteditable]:empty::before { visibility:hidden; }
+.quilt-slash-menu { position:fixed; z-index:1000; display:flex; flex-direction:column; overflow:hidden; background:var(--bg-primary,#fff); border:1px solid var(--border-color,#e0e0e0); border-radius:10px; box-shadow:0 8px 24px var(--shadow-color,rgba(0,0,0,.16)); padding:0; font-size:14px; line-height:20px; color:var(--text-primary); user-select:none; }
+[data-theme="dark"] .quilt-slash-menu { background:#252525; }
+.quilt-slash-list { min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:4px; }
+.quilt-slash-group+.quilt-slash-group { border-top:1px solid var(--border-color); margin-top:4px; padding-top:4px; }
+.quilt-slash-section { display:flex; align-items:center; height:28px; padding:0 8px; color:var(--text-secondary); font-size:12px; font-weight:500; }
+.quilt-slash-item { display:flex; align-items:center; gap:10px; width:100%; height:32px; padding:4px 8px; margin:0; border:0; border-radius:5px; background:transparent; color:inherit; text-align:left; font:inherit; cursor:pointer; }
+.quilt-slash-item:hover,.quilt-slash-item.selected { background:var(--bg-hover,rgba(55,53,47,.06)); }
+.quilt-slash-icon { display:flex; align-items:center; justify-content:center; width:20px; height:20px; flex:none; }
+.quilt-slash-icon svg { width:20px; height:20px; stroke-width:1.6; }
+.quilt-slash-shortcut { margin-left:auto; color:var(--text-secondary); font-size:12px; }
+.quilt-slash-empty { padding:16px 8px; color:var(--text-secondary); font-size:13px; }
+.quilt-slash-footer { flex:none; display:flex; align-items:center; justify-content:space-between; width:100%; min-height:36px; padding:8px 12px; border:0; border-top:1px solid var(--border-color); background:transparent; color:inherit; font:inherit; cursor:pointer; text-align:left; }
+.quilt-slash-footer span { color:var(--text-secondary); font-size:12px; }
+.quilt-slash-footer:hover { background:var(--bg-hover); }
+.quilt-slash-footer:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
 
 /* ── Mention Inline ── */
 .quilt-mention {

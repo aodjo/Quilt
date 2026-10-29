@@ -140,7 +140,7 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
       <div
         className={`nav-row ${isActive ? 'active' : ''} ${dropClass}`}
         style={{ paddingLeft: indent }}
-        draggable
+        draggable={item.permission!=='view'&&item.permission!=='comment'}
         onDragStart={handleDragStart}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
@@ -150,7 +150,7 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
           to={`/${item.id}`}
           className="nav-row-link"
           draggable={false}
-          onContextMenu={(e) => onContextMenu(e, item)}
+          onContextMenu={(e) => {e.preventDefault();if(item.permission!=='view'&&item.permission!=='comment')onContextMenu(e,item);}}
         >
         <div className={iconAreaClasses} onClick={toggle}>
           <span className="nav-chevron-icon">
@@ -167,7 +167,7 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
           {item.title || t('common.untitled')}
         </span>
         </Link>
-        {onNewSubPage && (
+        {onNewSubPage&&item.permission!=='view'&&item.permission!=='comment' && (
           <button className="nav-row-add" onClick={(e) => { e.stopPropagation(); onNewSubPage(item.id); }}>+</button>
         )}
       </div>
@@ -176,7 +176,7 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
           {hasChildren && item.children!.map(child => (
             <SidebarItem key={child.id} item={child} depth={depth + 1} onContextMenu={onContextMenu} onDragStart={onDragStart} onDropItem={onDropItem} onNewSubPage={onNewSubPage} />
           ))}
-          {onNewSubPage && (
+          {onNewSubPage&&item.permission!=='view'&&item.permission!=='comment' && (
             <li>
               <button
                 className="sidebar-empty-add"
