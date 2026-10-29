@@ -37,10 +37,11 @@ interface Props {
   blockId: string;
   blockType: string;
   level?: number;
+  slashActive?:boolean;
   children: React.ReactNode;
 }
 
-export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, level, children }: Props) {
+export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, level, children,slashActive }: Props) {
   const { dispatch, openContextMenu, selectedBlockIds } = useEditorContext();
   const isSelected = selectedBlockIds.has(blockId);
   const [hovered, setHovered] = useState(false);
@@ -215,6 +216,7 @@ export const BlockWrapper = memo(function BlockWrapper({ blockId, blockType, lev
     <div
       ref={wrapperRef}
       className={`quilt-block${isSelected ? ' quilt-block-selected' : ''}`}
+      data-slash-active={slashActive||undefined}
       data-block-id={blockId}
       data-type={blockType}
       data-level={level}

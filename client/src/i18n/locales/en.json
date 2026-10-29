@@ -442,5 +442,13 @@
   "sharing.linkHelp.edit": "Anyone with the link can edit this page.",
   "sharing.signIn": "Log in",
   "sharing.linkUnavailable": "This link is unavailable or sharing has been turned off.",
-  "sharing.linkFailed": "Could not load the page. Check your connection."
+  "sharing.linkFailed": "Could not load the page. Check your connection.",
+  "slash.search": "Type to search",
+  "slash.commands": "Block commands",
+  "slash.suggested": "Suggested",
+  "slash.basic": "Basic blocks",
+  "slash.results": "Filtered results",
+  "slash.aiTitle": "AI",
+  "slash.noResults": "No matching commands.",
+  "slash.close": "Close menu"
 }

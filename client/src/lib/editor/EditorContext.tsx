@@ -344,8 +344,9 @@ export function EditorProvider({ initialBlocks, collaboration, onChange, customB
       stateRef.current = { blocks };
       rawDispatch({ type: 'SET_BLOCKS', blocks });
     };
-    const start = () => { composing = true; };
-    const end = () => { composing = false; if (deferred) { deferred = false; queueMicrotask(apply); } };
+    const isDocumentInput=(event:Event)=>event.target instanceof Element&&!!event.target.closest('.quilt-editor [contenteditable="true"]');
+    const start = (event:Event) => { if(isDocumentInput(event))composing = true; };
+    const end = (event:Event) => { if(!isDocumentInput(event))return;composing = false; if (deferred) { deferred = false; queueMicrotask(apply); } };
     const unsubscribe = collaboration.subscribe(apply);
     document.addEventListener('compositionstart', start, true);
     document.addEventListener('compositionend', end, true);

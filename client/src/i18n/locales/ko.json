@@ -442,5 +442,13 @@
   "sharing.linkHelp.edit": "링크가 있는 누구나 이 페이지를 편집할 수 있습니다.",
   "sharing.signIn": "로그인",
   "sharing.linkUnavailable": "이 링크로 접근할 수 없거나 공유가 중단된 페이지입니다.",
-  "sharing.linkFailed": "페이지를 불러오지 못했습니다. 연결을 확인해 주세요."
+  "sharing.linkFailed": "페이지를 불러오지 못했습니다. 연결을 확인해 주세요.",
+  "slash.search": "검색어를 입력하세요",
+  "slash.commands": "블록 명령",
+  "slash.suggested": "추천",
+  "slash.basic": "기본 블록",
+  "slash.results": "검색 결과",
+  "slash.aiTitle": "AI",
+  "slash.noResults": "검색 결과가 없습니다.",
+  "slash.close": "메뉴 닫기"
 }
