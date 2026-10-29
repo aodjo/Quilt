@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, X } from 'lucide-react';
-import type { DbData, DbProperty, DbRow, DbValue } from '../../../../worker/src/lib/database-types';
+import type { DbData, DbOption, DbProperty, DbRow, DbValue } from '../../../../worker/src/lib/database-types';
 import * as api from '../../lib/api';
 import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
@@ -19,10 +19,11 @@ export interface RowDetailProps {
   theme: 'light' | 'dark'; choices?: Record<string, CellChoice[]>;
   onChange: (propertyId: string, value: DbValue) => void;
   onUpload?: (files: File[]) => Promise<string[]>;
+  onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
   onClose: () => void; onOpenPage?: (pageId: string) => void;
 }
 const DERIVED = new Set(['formula', 'rollup', 'created_time', 'last_edited_time', 'created_by', 'last_edited_by']);
-const EDITOR_POPUPS = '.quilt-slash-menu,.quilt-context-menu,.quilt-mention-menu,.quilt-format-toolbar,.quilt-ai-prompt,dialog[open]';
+const EDITOR_POPUPS = '.quilt-slash-menu,.quilt-context-menu,.quilt-mention-menu,.quilt-format-toolbar,.quilt-ai-prompt,dialog[open],.qdb-cell-popover:popover-open';
 const noopFlush = () => Promise.resolve(true);
 
 function RowTitle({ property, value, readOnly, onChange }: { property: DbProperty; value: string; readOnly: boolean; onChange: (value: string) => void }) {
@@ -171,7 +172,7 @@ function RowBody({ pageId, publicLink, readOnly, theme, registerFlush }: { pageI
   </section>;
 }
 
-function RowPanel({ databaseId, row, data, readOnly, publicLink = false, theme, choices = {}, onChange, onUpload, onClose, onOpenPage }: RowDetailProps) {
+function RowPanel({ databaseId, row, data, readOnly, publicLink = false, theme, choices = {}, onChange, onUpload, onCreateOption, onClose, onOpenPage }: RowDetailProps) {
   const { t } = useI18n();
   const panel = useRef<HTMLElement>(null), closeButton = useRef<HTMLButtonElement>(null), origin = useRef(document.activeElement as HTMLElement | null), active = useRef(true), closingRef = useRef(false);
   const flush = useRef<() => Promise<boolean>>(noopFlush);
@@ -219,7 +220,7 @@ function RowPanel({ databaseId, row, data, readOnly, publicLink = false, theme, 
       <div className="qdb-row-scroll">
         {titleProperty ? <RowTitle property={titleProperty} value={title} readOnly={readOnly} onChange={value => onChange(titleProperty.id, value)} /> : <h1 className="qdb-row-title">{t('common.untitled')}</h1>}
         <div className="qdb-row-properties" aria-label={t('dbx.row.properties')}>{data.schema.properties.filter(property => property.type !== 'title').map(property => <div key={property.id} className="qdb-row-property">
-          <span className="qdb-row-property-name">{property.name}</span><div className="qdb-row-property-value"><CellEditor property={property} value={DERIVED.has(property.type) ? data.computed?.[row.id]?.[property.id] ?? null : row.cells[property.id]} error={data.errors?.[row.id]?.[property.id]} choices={choices[property.id]} readOnly={readOnly} onChange={value => onChange(property.id, value)} onUpload={onUpload} /></div>
+          <span className="qdb-row-property-name">{property.name}</span><div className="qdb-row-property-value"><CellEditor property={property} value={DERIVED.has(property.type) ? data.computed?.[row.id]?.[property.id] ?? null : row.cells[property.id]} error={data.errors?.[row.id]?.[property.id]} choices={choices[property.id]} readOnly={readOnly} onChange={value => onChange(property.id, value)} onUpload={onUpload} onCreateOption={onCreateOption ? name => onCreateOption(property, name) : undefined} /></div>
         </div>)}</div>
         {current?.error ? <div className="qdb-row-error" role="alert">{current.error}<button type="button" onClick={() => setRetry(value => value + 1)}>{t('dbx.row.retry')}</button></div> : current?.pageId ? <RowBody key={current.pageId} pageId={current.pageId} publicLink={publicLink} readOnly={readOnly} theme={theme} registerFlush={registerFlush} /> : <p className="qdb-row-loading" role="status">{t('common.loading')}</p>}
       </div>

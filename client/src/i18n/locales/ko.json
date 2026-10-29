@@ -712,5 +712,19 @@
   "pageStarter.waitForSave": "저장이 끝나면 다시 시도해 주세요.",
   "creation.row": "새 항목",
   "creation.rowDescription": "데이터베이스에 페이지를 추가하세요.",
-  "creation.databaseRowOnly": "데이터베이스에는 먼저 항목 페이지를 추가해 주세요."
+  "creation.databaseRowOnly": "데이터베이스에는 먼저 항목 페이지를 추가해 주세요.",
+  "dbx.noCalculation": "계산 안 함",
+  "dbx.discardChanges": "변경 사항 버리기",
+  "dbx.cell.createOption": "‘{name}’ 만들기",
+  "dbx.cell.createFailed": "옵션을 만들지 못했습니다. 다시 시도해 주세요.",
+  "dbx.cell.pickMultiple": "여러 항목 선택 · Esc로 닫기",
+  "dbx.cell.pickOne": "항목 선택 · Esc로 닫기",
+  "dbx.cell.noUpload": "첨부된 파일이 없습니다.",
+  "dbx.cell.dropFiles": "파일을 여기에 놓거나 첨부 버튼을 누르세요.",
+  "dbx.unsaved": "저장되지 않은 변경 사항",
+  "dbx.cell.includeTime": "시간 포함",
+  "dbx.cell.time": "시간",
+  "dbx.cell.timezone": "시간대: {zone}",
+  "dbx.cell.localTimezone": "현지 시간",
+  "dbx.cell.invalidTime": "유효한 시간을 입력하세요."
 }

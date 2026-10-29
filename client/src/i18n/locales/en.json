@@ -712,5 +712,19 @@
   "pageStarter.waitForSave": "Try again after your changes finish saving.",
   "creation.row": "New item",
   "creation.rowDescription": "Add a page to this database.",
-  "creation.databaseRowOnly": "Add an item page to this database first."
+  "creation.databaseRowOnly": "Add an item page to this database first.",
+  "dbx.noCalculation": "No calculation",
+  "dbx.discardChanges": "Discard changes",
+  "dbx.cell.createOption": "Create ‘{name}’",
+  "dbx.cell.createFailed": "Could not create the option. Try again.",
+  "dbx.cell.pickMultiple": "Select multiple · Esc to close",
+  "dbx.cell.pickOne": "Select an option · Esc to close",
+  "dbx.cell.noUpload": "No files attached.",
+  "dbx.cell.dropFiles": "Drop files here or click Attach.",
+  "dbx.unsaved": "Unsaved changes",
+  "dbx.cell.includeTime": "Include time",
+  "dbx.cell.time": "Time",
+  "dbx.cell.timezone": "Time zone: {zone}",
+  "dbx.cell.localTimezone": "Local time",
+  "dbx.cell.invalidTime": "Enter a valid time."
 }

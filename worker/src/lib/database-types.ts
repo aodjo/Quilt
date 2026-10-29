@@ -43,8 +43,10 @@ export type DbMutation =
   | { type: 'row.move'; id: string; beforeId: string | null }
   | { type: 'property.add'; property: DbProperty }
   | { type: 'property.update'; id: string; patch: Partial<DbProperty> }
+  | { type: 'property.option.add'; id: string; option: DbOption }
   | { type: 'property.delete'; id: string }
   | { type: 'property.reorder'; ids: string[] }
   | { type: 'view.add'; view: DbView }
   | { type: 'view.update'; id: string; patch: Partial<DbView> }
+  | { type: 'view.column.resize'; id: string; propertyId: string; width: number }
   | { type: 'view.delete'; id: string };

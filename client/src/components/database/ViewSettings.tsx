@@ -56,7 +56,7 @@ export function ViewSettings({ data, view, creating = false, initialTab = 'layou
         const move = (offset: number) => { const order = [...draft.propertyOrder]; [order[index], order[index + offset]] = [order[index + offset], order[index]]; patch({ propertyOrder: order }); };
         return <div className="qdb-property-rule" key={id}>
           <label><input type="checkbox" checked={!draft.hiddenProperties.includes(id)} disabled={property.type === 'title'} onChange={event => patch({ hiddenProperties: event.target.checked ? draft.hiddenProperties.filter(key => key !== id) : [...draft.hiddenProperties, id] })} />{property.name}</label>
-          <input aria-label={t('dbx.columnWidth', { name: property.name })} type="number" min={60} max={1600} value={draft.widths[id] ?? 180} onChange={event => patch({ widths: { ...draft.widths, [id]: Math.max(60, Math.min(1600, Number(event.target.value) || 180)) } })} />
+          <input aria-label={t('dbx.columnWidth', { name: property.name })} type="number" min={60} max={1600} value={draft.widths[id] ?? (property.type === 'title' ? 280 : 180)} onChange={event => patch({ widths: { ...draft.widths, [id]: Math.max(60, Math.min(1600, Number(event.target.value) || (property.type === 'title' ? 280 : 180))) } })} />
           <button type="button" aria-label={t('dbx.moveUp')} disabled={!index} onClick={() => move(-1)}><ArrowUp size={14} /></button><button type="button" aria-label={t('dbx.moveDown')} disabled={index === draft.propertyOrder.length - 1} onClick={() => move(1)}><ArrowDown size={14} /></button>
         </div>;
       })}

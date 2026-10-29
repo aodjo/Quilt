@@ -1,18 +1,20 @@
 import { useState, useRef, useId } from 'react';
-import { ArrowUpRight, ChevronLeft, ChevronRight, MoreHorizontal, Plus, Trash2, Copy } from 'lucide-react';
-import type { DbAggregation, DbData, DbProperty, DbRow, DbValue, DbView } from '../../lib/api';
-import { rowValue, visibleRows, viewProperties, aggregate } from '../../lib/databaseView';
+import { ChevronLeft, ChevronRight, MoreHorizontal, Plus, Trash2, Copy } from 'lucide-react';
+import type { DbAggregation, DbData, DbOption, DbProperty, DbRow, DbValue, DbView } from '../../lib/api';
+import { rowValue, visibleRows, viewProperties } from '../../lib/databaseView';
 import { normalizeDatabase } from '../../../../worker/src/lib/database';
 import { CellDisplay, CellEditor, type CellChoice } from './CellValue';
 import { useI18n } from '../../i18n';
 import './database.css';
+import { TableGrid } from './TableGrid';
 
 interface Props {
   data: DbData; view: DbView; query?: string; readOnly: boolean; choices?: Record<string, CellChoice[]>;
   onOpenRow?: (row: DbRow) => void; onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
-  onAdd?: (cells?: Record<string, DbValue>) => void; onProperty?: (property: DbProperty) => void;
+  onAdd?: (cells?: Record<string, DbValue>, mode?: 'inline' | 'page') => Promise<DbRow | undefined>; onProperty?: (property: DbProperty | 'new') => void;
   onDelete?: (row: DbRow) => void; onDuplicate?: (row: DbRow) => void;
-  onAggregate?: (property: DbProperty, operation: DbAggregation | '') => void; onUpload?: (files: File[]) => Promise<string[]>;
+  onAggregate?: (property: DbProperty, operation: DbAggregation | '') => void;
+  onResize?: (property: DbProperty, width: number) => Promise<unknown>; onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>; onUpload?: (files: File[]) => Promise<string[]>;
 }
 const propertyIcon = (type: string) => ({ title: 'Aa', text: 'Aa', number: '#', select: '⌄', multi_select: '☷', status: '◉', date: '▦', checkbox: '☑', formula: '∑', relation: '↗', rollup: '∑', url: '↗', person: '♙', file: '↗' } as Record<string, string>)[type] ?? '◷';
 const dayKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -25,7 +27,7 @@ function RowActions({ onDuplicate, onDelete }: { onDuplicate: () => void; onDele
     </div></>;
 }
 
-export function DatabaseSurface({ data, view, query = '', readOnly, choices = {}, onOpenRow, onUpdate, onAdd, onProperty, onDelete, onDuplicate, onAggregate, onUpload }: Props) {
+export function DatabaseSurface({ data, view, query = '', readOnly, choices = {}, onOpenRow, onUpdate, onAdd, onProperty, onDelete, onDuplicate, onAggregate, onResize, onCreateOption, onUpload }: Props) {
   const { t, locale } = useI18n();
   const [limit, setLimit] = useState(100), [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const rows = visibleRows({ ...data, relationOptions: { ...choices, ...data.relationOptions } }, view, query), properties = viewProperties(data, view), title = data.schema.properties.find(property => property.type === 'title')!;
@@ -33,8 +35,7 @@ export function DatabaseSurface({ data, view, query = '', readOnly, choices = {}
   const propertyChoices = (property: DbProperty) => data.relationOptions?.[property.id] ?? choices[property.id] ?? [];
   const cell = (row: DbRow, property: DbProperty, editable = true) => <CellEditor property={property} value={rowValue(data, row, property)}
     error={data.errors?.[row.id]?.[property.id]} choices={propertyChoices(property)} readOnly={readOnly || !editable} onUpload={onUpload}
-    onChange={value => onUpdate?.(row, property, value)} />;
-  const open = (row: DbRow) => <button type="button" className="qdb-open-row" aria-label={t('dbx.openRow', { name: rowTitle(row) })} onClick={() => onOpenRow?.(row)}><ArrowUpRight size={14} /></button>;
+    onChange={value => onUpdate?.(row, property, value)} onCreateOption={onCreateOption ? name => onCreateOption(property, name) : undefined} />;
   const actions = (row: DbRow) => !readOnly && <RowActions onDuplicate={() => onDuplicate?.(row)} onDelete={() => onDelete?.(row)} />;
   const card = (row: DbRow, draggable = false) => <article className="qdb-card" key={row.id} draggable={draggable && !readOnly}
     onDragStart={event => { event.dataTransfer.setData('application/x-quilt-row', row.id); event.dataTransfer.effectAllowed = 'move'; }}>
@@ -50,7 +51,7 @@ export function DatabaseSurface({ data, view, query = '', readOnly, choices = {}
       const value = option.id === '__empty' ? null : group?.type === 'checkbox' ? option.id === 'true' : option.id;
       return <section className="qdb-board-column" key={option.id} aria-label={option.name} onDragOver={event => { if (!readOnly && group) event.preventDefault(); }}
         onDrop={event => { event.preventDefault(); const row = data.rows.find(row => row.id === event.dataTransfer.getData('application/x-quilt-row')); if (row && group && !readOnly) onUpdate?.(row, group, value); }}>
-        <header><span>{option.name}</span><small>{grouped.length}</small>{!readOnly && <button type="button" aria-label={t('dbx.addInGroup', { name: option.name })} onClick={() => onAdd?.(group ? { [group.id]: value } : {})}><Plus size={15} /></button>}</header>
+        <header><span>{option.name}</span><small>{grouped.length}</small>{!readOnly && <button type="button" aria-label={t('dbx.addInGroup', { name: option.name })} onClick={() => onAdd?.(group ? { [group.id]: value } : {}, 'page')}><Plus size={15} /></button>}</header>
         {grouped.slice(0, limit).map(row => card(row, !!group))}
       </section>;
     })}</div>{more}</>;
@@ -65,22 +66,15 @@ export function DatabaseSurface({ data, view, query = '', readOnly, choices = {}
     const rowDate = (row: DbRow) => date ? String(rowValue(data, row, date) ?? '').slice(0, 10) : '';
     return <div className="qdb-calendar"><header><strong>{new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' }).format(month)}</strong><button type="button" onClick={() => setMonth(new Date(new Date().getFullYear(), new Date().getMonth(), 1))}>{t('dbx.today')}</button><button type="button" aria-label={t('dbx.previousMonth')} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}><ChevronLeft size={16} /></button><button type="button" aria-label={t('dbx.nextMonth')} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}><ChevronRight size={16} /></button></header>
       {!date ? <p className="qdb-empty">{t('dbx.chooseDateProperty')}</p> : <><div className="qdb-calendar-week">{days.slice(0, 7).map(day => <span key={dayKey(day)}>{new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(day)}</span>)}</div><div className="qdb-calendar-grid">{days.map(day => <div key={dayKey(day)} className={`qdb-day${day.getMonth() !== month.getMonth() ? ' muted' : ''}${dayKey(day) === dayKey(new Date()) ? ' today' : ''}`}>
-        <header><span>{day.getDate()}</span>{!readOnly && date.type === 'date' && <button type="button" aria-label={t('dbx.addOnDate', { date: dayKey(day) })} onClick={() => onAdd?.({ [date.id]: dayKey(day) })}><Plus size={12} /></button>}</header>
+        <header><span>{day.getDate()}</span>{!readOnly && date.type === 'date' && <button type="button" aria-label={t('dbx.addOnDate', { date: dayKey(day) })} onClick={() => onAdd?.({ [date.id]: dayKey(day) }, 'page')}><Plus size={12} /></button>}</header>
         {rows.filter(row => rowDate(row) === dayKey(day)).map(row => <button type="button" className="qdb-calendar-row" disabled={!onOpenRow} key={row.id} onClick={() => onOpenRow?.(row)}>{rowTitle(row)}</button>)}
       </div>)}</div></>}
       {!!rows.filter(row => !rowDate(row)).length && <details className="qdb-unscheduled"><summary>{t('dbx.noDate')} ({rows.filter(row => !rowDate(row)).length})</summary>{rows.filter(row => !rowDate(row)).map(row => <button type="button" key={row.id} onClick={() => onOpenRow?.(row)}>{rowTitle(row)}</button>)}</details>}
     </div>;
   }
-  return <><div className="qdb-table-scroll"><table className="qdb-table" style={{ width: properties.reduce((width, property) => width + (view.widths[property.id] ?? (property.type === 'title' ? 280 : 180)), readOnly ? 0 : 44) }}><colgroup>{properties.map(property => <col key={property.id} style={{ width: view.widths[property.id] ?? (property.type === 'title' ? 280 : 180) }} />)}{!readOnly && <col style={{ width: 44 }} />}</colgroup><thead><tr>{properties.map(property => <th key={property.id}><button type="button" disabled={readOnly} onClick={() => onProperty?.(property)} aria-label={t('dbx.editProperty', { name: property.name })}><span className="qdb-property-icon">{propertyIcon(property.type)}</span>{property.name}</button></th>)}{!readOnly && <th />}</tr></thead>
-    <tbody>{rows.slice(0, limit).map(row => <tr key={row.id} data-row-id={row.id}>{properties.map(property => <td key={property.id}>
-      {property.type === 'title' ? <div className="qdb-title-cell">{onOpenRow && open(row)}{cell(row, property)}</div> : cell(row, property)}
-    </td>)}{!readOnly && <td>{actions(row)}</td>}</tr>)}</tbody>
-    <tfoot><tr>{properties.map(property => <td key={property.id}>
-      <div className="qdb-summary">{!readOnly && onAggregate ? <select aria-label={t('dbx.calculateProperty', { name: property.name })} value={view.aggregations?.[property.id] ?? ''} onChange={event => onAggregate(property, event.target.value as DbAggregation | '')}><option value="">{t('dbx.calculate')}</option>{['count', 'count_values', 'sum', 'average', 'min', 'max', 'percent_checked'].map(operation => <option key={operation} value={operation}>{t(`dbx.property.aggregate.${operation}`)}</option>)}</select> : null}
-        {view.aggregations?.[property.id] && <span>{String(aggregate(rows.map(row => rowValue(data, row, property)), view.aggregations[property.id]))}</span>}
-      </div>
-    </td>)}{!readOnly && <td />}</tr></tfoot>
-  </table></div>{!rows.length && <p className="qdb-empty">{t('dbx.noRows')}</p>}{more}</>;
+  return <><TableGrid data={data} view={view} rows={rows.slice(0, limit)} summaryRows={rows} properties={properties} readOnly={readOnly} choices={propertyChoices} propertyIcon={propertyIcon} actions={actions}
+    onOpenRow={onOpenRow} onUpdate={onUpdate} onProperty={onProperty} onAggregate={onAggregate} onResize={onResize} onCreateOption={onCreateOption} onUpload={onUpload}
+    onAdd={onAdd ? async () => { setLimit(value => Math.max(value, rows.length + 1)); return onAdd({}, 'inline'); } : undefined} />{more}</>;
 }
 
 export function DatabaseSnapshot({ content }: { content: string }) {

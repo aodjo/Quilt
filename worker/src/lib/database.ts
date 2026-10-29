@@ -177,6 +177,25 @@ export function applyDatabaseMutation(raw: DbData, rawAction: DbMutation, actorI
     case 'row.duplicate': { const row = findRow(action.id), newId = id(action.newId); const existing = data.rows.find(entry => entry.id === newId); if (existing) { if (JSON.stringify(existing.cells) === JSON.stringify(row.cells)) return data; fail('Row already exists'); } const duplicate: DbRow = { id: newId, cells: JSON.parse(JSON.stringify(row.cells)), createdAt: stamp, updatedAt: stamp }; if (actorId) duplicate.createdBy = duplicate.updatedBy = actorId; data.rows.splice(data.rows.indexOf(row) + 1, 0, duplicate); break; }
     case 'row.move': { const row = findRow(action.id); if (action.beforeId === row.id) break; if (action.beforeId !== null) findRow(action.beforeId); data.rows = data.rows.filter(entry => entry.id !== row.id); const position = action.beforeId === null ? data.rows.length : data.rows.findIndex(entry => entry.id === action.beforeId); data.rows.splice(position, 0, row); break; }
     case 'property.add': { const prop = property(action.property), existing = data.schema.properties.find(entry => entry.id === prop.id); if (existing) { if (JSON.stringify(existing) === JSON.stringify(prop)) return data; fail('Property already exists with a different definition'); } if (prop.type === 'title') fail('Title is immutable'); data.schema.properties.push(prop); break; }
+    case 'property.option.add': {
+      const prop = findProperty(action.id);
+      if (!OPTION_TYPES.has(prop.type)) fail('This property does not support options');
+      const value = object(action.option, 'option');
+      if (!COLORS.includes(value.color as DbColor)) fail('Invalid option color');
+      const added = option(value, prop.id);
+      if (!added.name.trim()) fail('Option names cannot be empty');
+      const existing = prop.options!.find(entry => entry.id === added.id);
+      if (existing) {
+        if (existing.name === added.name && existing.color === added.color) return data;
+        fail('Option already exists with a different definition');
+      }
+      // Two editors can create the same label with independently generated IDs.
+      // Keep the durable identity so the caller can select it from this response.
+      if (prop.options!.some(entry => entry.name === added.name)) return data;
+      if (prop.options!.length >= 200) fail('Too many options');
+      prop.options!.push(added);
+      break;
+    }
     case 'property.update': {
       const old = findProperty(action.id), patch = object(action.patch, 'property patch'); if (patch.id !== undefined && patch.id !== old.id) fail('Property identifiers are immutable');
       const next = property({ ...old, ...patch, id: old.id }); if (old.type === 'title' && next.type !== 'title' || old.type !== 'title' && next.type === 'title') fail('Title type is immutable');
@@ -187,6 +206,14 @@ export function applyDatabaseMutation(raw: DbData, rawAction: DbMutation, actorI
     case 'property.reorder': { const ids = unique(array(action.ids, 'property order').map(id), 'property order'); if (ids.length !== data.schema.properties.length) fail('Property order must include every property'); data.schema.properties = ids.map(findProperty); break; }
     case 'view.add': { const entry = view(action.view, data.schema.properties), existing = data.views.find(view => view.id === entry.id); if (existing) { if (JSON.stringify(existing) === JSON.stringify(entry)) return data; fail('View already exists with a different definition'); } data.views.push(entry); break; }
     case 'view.update': { const old = data.views.find(view => view.id === id(action.id)) ?? fail('View not found'), patch = object(action.patch, 'view patch'); if (patch.id !== undefined && patch.id !== old.id) fail('View identifiers are immutable'); data.views[data.views.indexOf(old)] = view({ ...old, ...patch, id: old.id }, data.schema.properties); break; }
+    case 'view.column.resize': {
+      const target = data.views.find(view => view.id === id(action.id)) ?? fail('View not found');
+      const prop = findProperty(action.propertyId);
+      if (typeof action.width !== 'number' || !Number.isFinite(action.width) || action.width < 60 || action.width > 1600) fail('Invalid column width');
+      if (target.widths[prop.id] === action.width) return data;
+      target.widths[prop.id] = action.width;
+      break;
+    }
     case 'view.delete': { id(action.id); if (!data.views.some(view => view.id === action.id)) return data; if (data.views.length === 1) fail('At least one view is required'); data.views = data.views.filter(view => view.id !== action.id); if (data.defaultViewId === action.id) data.defaultViewId = data.views[0]!.id; break; }
     default: fail('Unsupported database mutation');
   }
