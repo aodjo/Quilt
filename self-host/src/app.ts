@@ -14,6 +14,7 @@ import type { AppEnv, Bindings, User } from '../../worker/src/types';
 import { parseContent, isParseError } from '../../client/src/lib/editor/serialization';
 import { SqliteDatabase, FileBucket } from './storage';
 import { Rooms } from './rooms';
+import { searchPages } from './search';
 import { validateBlocks } from '../shared/document';
 
 const contentTag = (content: string) => `"${createHash('sha256').update(content).digest('hex')}"`;
@@ -58,26 +59,8 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
     return c.json({ user: {...c.get('user'),pagePermission:await pagePermission(c.env.DB,c.get('userId'),page)} });
   });
   app.get('/api/search', requireAuth,selectWorkspace, async c => {
-    const query = (c.req.query('q') ?? '').trim().slice(0, 100);
-    if (!query) return c.json({ results: [] });
-    const pattern = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
-    const accessible=(await visiblePages(c.env.DB,c.get('userId'),c.get('workspaceId'))).map(p=>p.id);
-    const rows=db.sqlite.prepare(`SELECT p.id,p.title,p.type,p.icon,c.content FROM pages_meta p LEFT JOIN page_content c ON c.page_id=p.id
-      WHERE p.wrapped_key IS NULL AND p.id IN (SELECT value FROM json_each(?)) AND (p.title LIKE ? ESCAPE '\\' OR c.content LIKE ? ESCAPE '\\')
-      ORDER BY p.updated_at DESC LIMIT 50`).all(JSON.stringify(accessible),pattern,pattern);
-    const results = rows.map(row => {
-      let plain = '';
-      if (row.type === 'doc' && typeof row.content === 'string') {
-        const blocks = parseContent(row.content);
-        if (!isParseError(blocks)) {
-          const visit = (list: typeof blocks): string => list.map(block => block.content.map(item => item.type === 'text' ? item.text : item.name).join('') + '\n' + visit(block.children)).join('\n');
-          plain = visit(blocks);
-        }
-      }
-      const at = plain.toLocaleLowerCase().indexOf(query.toLocaleLowerCase());
-      return { id: row.id, title: row.title, type: row.type, icon: row.icon, snippet: plain.slice(Math.max(0, at - 40), Math.max(0, at - 40) + 160) };
-    });
-    return c.json({ results });
+    const pages = await visiblePages(c.env.DB, c.get('userId'), c.get('workspaceId'));
+    return c.json(searchPages(db, pages, new URL(c.req.url).searchParams));
   });
   const authorize = async (request: Request, pageId: string): Promise<User | null> => {
     const path=new URL(request.url).searchParams.get('link')==='1'?`/api/link-pages/${encodeURIComponent(pageId)}/collaboration-access`:`/api/hosting/access/${encodeURIComponent(pageId)}`;
