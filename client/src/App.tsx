@@ -14,6 +14,7 @@ import { useTheme } from './hooks/useTheme';
 import type { Page, User, Team } from './lib/api';
 import * as api from './lib/api';
 import { useI18n } from './i18n';
+import { PublishedPage } from './components/PublishedPage';
 import './App.css';
 
 // Context
@@ -83,13 +84,10 @@ function HomePage() {
   return (
     <div className="page">
       <div className="home-welcome">
-        {/* The note resolves out of cipher on arrival: the app's one promise,
-            stated in the same computed-artifact voice as the globe on the
-            sign-in screen rather than as another line of prose. */}
         <NoteGlyph />
         <h1>{t('app.homeGreeting', { username: user?.username || '' })}</h1>
         <p>{t('app.homeDescription')}</p>
-        <p className="home-assurance">{t('app.homeEncrypted')}</p>
+        <p className="home-assurance">{t('app.homeStorage')}</p>
         <div className="home-actions">
           <button className="home-action-btn" onClick={async () => {
             try {
@@ -197,7 +195,7 @@ export default function App() {
     refreshUser();
   }, [refreshUser]);
 
-  if (user === undefined) {
+  if (user === undefined && !window.location.pathname.startsWith('/s/')) {
     return (
       <div className="app-loading">
         <div className="app-loading-spinner" />
@@ -209,6 +207,7 @@ export default function App() {
     <BrowserRouter>
       <ErrorBoundary>
         <Routes>
+          <Route path="/s/:slug" element={<PublishedPage />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/*" element={
             user

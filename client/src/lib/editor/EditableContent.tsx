@@ -10,7 +10,7 @@
  * 2. DOM → State: When user edits, parseContentFromDOM() extracts structured
  *    InlineContent from the browser's DOM (handles execCommand results, paste, etc.)
  *
- * The suppressSyncRef prevents infinite loops during the sync cycle.
+ * Comparing the structured content avoids redundant DOM writes after local edits.
  */
 import { useRef, useEffect, useCallback } from 'react';
 import type { InlineContent, TextStyle } from './types';
@@ -43,14 +43,10 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
   const isComposingRef = useRef(false);
   const contentRef = useRef(content);
   contentRef.current = content;
-  const suppressSyncRef = useRef(false);
 
   // Render content to DOM when content changes from outside
   useEffect(() => {
-    if (!ref.current || suppressSyncRef.current) {
-      suppressSyncRef.current = false;
-      return;
-    }
+    if (!ref.current || isComposingRef.current) return;
     const el = ref.current;
     const currentContent = parseContentFromDOM(el);
     if (!contentEqual(currentContent, content)) {
@@ -60,12 +56,11 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
 
   /**
    * Extracts content from DOM and updates React state.
-   * Sets suppressSyncRef to prevent re-render from triggering another DOM update.
+   * A matching state echo leaves the browser's DOM intact.
    */
   const syncFromDOM = useCallback(() => {
     if (!ref.current) return;
     const parsed = parseContentFromDOM(ref.current);
-    suppressSyncRef.current = true;
     onChange(parsed);
   }, [onChange]);
 
@@ -108,7 +103,7 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
    * @param e - React keyboard event
    */
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
-    if (isComposingRef.current) return;
+    if (isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
 
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey) {
       if (e.key === 'b') {
@@ -320,9 +315,17 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
 function renderContentToDOM(el: HTMLElement, content: InlineContent[]) {
   const sel = window.getSelection();
   const hadFocus = document.activeElement === el;
+  const before = el.textContent ?? '';
+  const offset = (node: Node | null, at: number) => {
+    if (!node || !el.contains(node)) return null;
+    const range = document.createRange();
+    range.selectNodeContents(el); range.setEnd(node, at);
+    return range.toString().length;
+  };
+  const anchor = sel ? offset(sel.anchorNode, sel.anchorOffset) : null;
+  const focus = sel ? offset(sel.focusNode, sel.focusOffset) : null;
 
   el.innerHTML = '';
-  if (content.length === 0) return;
 
   for (const item of content) {
     if (item.type === 'mention') {
@@ -388,13 +391,25 @@ function renderContentToDOM(el: HTMLElement, content: InlineContent[]) {
     el.appendChild(node);
   }
 
-  // Restore cursor to end if was focused
-  if (hadFocus && sel) {
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    range.collapse(false);
-    sel.removeAllRanges();
-    sel.addRange(range);
+  // Keep both endpoints and selection direction through an external text edit.
+  if (hadFocus && sel && anchor !== null && focus !== null) {
+    const after = el.textContent ?? '';
+    let prefix = 0, suffix = 0;
+    while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix++;
+    while (suffix < before.length - prefix && suffix < after.length - prefix && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix++;
+    const rebase = (at: number) => at < prefix ? at : at >= before.length - suffix ? Math.max(0, at + after.length - before.length) : after.length - suffix;
+    const point = (at: number): [Node, number] => {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let node: Node | null;
+      while ((node = walker.nextNode())) {
+        const length = node.textContent?.length ?? 0;
+        if (at <= length) return [node, at];
+        at -= length;
+      }
+      return [el, el.childNodes.length];
+    };
+    const [anchorNode, anchorAt] = point(rebase(anchor)), [focusNode, focusAt] = point(rebase(focus));
+    sel.setBaseAndExtent(anchorNode, anchorAt, focusNode, focusAt);
   }
 }
 

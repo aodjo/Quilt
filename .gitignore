@@ -2,6 +2,7 @@ node_modules/
 dist/
 .env
 server/data/
+self-host/data/
 dumps
 
 # Agent and tooling artifacts. These are session scratch — screenshots, console

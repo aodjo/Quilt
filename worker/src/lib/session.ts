@@ -81,7 +81,7 @@ async function unsign(value: string, secret: string): Promise<string | null> {
   // Re-derive the raw signature bytes from the presented base64url so verify()
   // does the comparison, instead of an early-exit string compare.
   const normalized = provided.replace(/-/g, '+').replace(/_/g, '/');
-  let raw: Uint8Array;
+  let raw: Uint8Array<ArrayBuffer>;
   try {
     const binary = atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '='));
     raw = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));

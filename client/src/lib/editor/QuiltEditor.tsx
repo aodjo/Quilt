@@ -183,6 +183,7 @@ function EditorInner({ theme }: { theme: string }) {
  */
 export function QuiltEditor({
   initialBlocks,
+  collaboration,
   onChange,
   theme = 'light',
   customBlockRenderers,
@@ -191,6 +192,7 @@ export function QuiltEditor({
   return (
     <EditorProvider
       initialBlocks={initialBlocks}
+      collaboration={collaboration}
       onChange={onChange}
       customBlockRenderers={customBlockRenderers}
       mentionPages={mentionPages}
