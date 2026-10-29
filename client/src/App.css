@@ -996,6 +996,17 @@
 }
 
 /* ── Page Header ── */
+.page-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.page-heading .page-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .page-title {
   font-size: 40px;
   font-weight: 700;
@@ -1870,15 +1881,20 @@
 /* ── Page Icon ── */
 .page-icon-area {
   position: relative;
+  flex: none;
 }
 .page-icon-lg {
-  font-size: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 48px;
+  font-size: 32px;
   background: none;
   border: none;
   cursor: pointer;
   padding: 0;
   line-height: 1;
-  margin-bottom: 16px;
   transition: transform 0.1s;
 }
 .page-icon-lg:hover {

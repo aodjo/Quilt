@@ -317,23 +317,23 @@ export function Editor({ pageId }: Props) {
           </button>
         </div>
 
-        {/* Icon */}
-        <div className="page-icon-area" ref={iconPickerRef}>
-          {icon && (
-            <button className="page-icon-lg" disabled={readOnly} onClick={() => setShowIconPicker(!showIconPicker)}>
-              {icon}
-            </button>
-          )}
-          {showIconPicker && (
-            <EmojiPicker
-              onSelect={(emoji) => updatePage(pageId, { icon: emoji })}
-              onRemove={icon ? () => updatePage(pageId, { icon: '' }) : undefined}
-              onClose={() => setShowIconPicker(false)}
-            />
-          )}
+        <div className="page-heading">
+          {(icon || showIconPicker) && <div className="page-icon-area" ref={iconPickerRef}>
+            {icon && (
+              <button className="page-icon-lg" disabled={readOnly} onClick={() => setShowIconPicker(!showIconPicker)}>
+                {icon}
+              </button>
+            )}
+            {showIconPicker && (
+              <EmojiPicker
+                onSelect={(emoji) => updatePage(pageId, { icon: emoji })}
+                onRemove={icon ? () => updatePage(pageId, { icon: '' }) : undefined}
+                onClose={() => setShowIconPicker(false)}
+              />
+            )}
+          </div>}
+          <PageHeader pageId={pageId} readOnly={readOnly}/>
         </div>
-
-        <PageHeader pageId={pageId} readOnly={readOnly}/>
         <hr className="page-divider" />
 
         <div
