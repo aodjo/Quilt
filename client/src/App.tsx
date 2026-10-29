@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, createContext, useContext } from 'react';
-import { BrowserRouter, Routes, Route, useParams, useNavigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { Sidebar } from './components/Sidebar';
 import { Editor } from './components/Editor';
 import { DatabaseView } from './components/DatabaseView';
@@ -209,13 +209,14 @@ export default function App() {
         <Routes>
           <Route path="/s/:slug" element={<PublishedPage />} />
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/admin" element={
+            user
+              ? (isAdmin ? <AdminDashboardPage /> : <Navigate to="/" replace />)
+              : <LoginRedirect />
+          } />
           <Route path="/*" element={
             user
-              ? (
-                isAdmin
-                  ? <AdminDashboardPage />
-                  : <AuthenticatedApp user={user} refreshUser={refreshUser} theme={theme} toggleTheme={toggleTheme} />
-              )
+              ? <AuthenticatedApp user={user} refreshUser={refreshUser} theme={theme} toggleTheme={toggleTheme} />
               : <LoginRedirect />
           } />
         </Routes>

@@ -269,6 +269,7 @@
   "admin.title": "Admin Dashboard",
   "admin.subtitle": "Admin-only panel for {username}",
   "admin.refresh": "Refresh",
+  "admin.backToSite": "Back to site",
   "admin.logout": "Log out",
   "admin.busy": "Processing request...",
   "admin.cards.users": "Users",

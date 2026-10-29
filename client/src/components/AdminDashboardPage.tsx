@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import type { AdminAiProvider, AdminOverview, AdminTeam, AdminUser, LoginBranding, SsoConfig } from '../lib/api';
 import {
   addAdminTeamMember,
@@ -57,6 +58,7 @@ function isLogoImage(value: string): boolean {
 
 export function AdminDashboardPage() {
   const { t } = useI18n();
+  const navigate = useNavigate();
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [teams, setTeams] = useState<AdminTeam[]>([]);
@@ -274,6 +276,7 @@ export function AdminDashboardPage() {
             <p>{t('admin.subtitle', { username: overview?.admin?.username || 'admin' })}</p>
           </div>
           <div className="admin-dashboard-actions">
+            <button onClick={() => navigate('/')}>{t('admin.backToSite')}</button>
             <button onClick={load} disabled={busy}>{t('admin.refresh')}</button>
             <button onClick={handleLogout}>{t('admin.logout')}</button>
           </div>

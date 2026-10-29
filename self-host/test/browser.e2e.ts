@@ -18,7 +18,8 @@ const directory = mkdtempSync(join(tmpdir(), 'quilt-browser-'));
 const db = new SqliteDatabase(join(directory, 'quilt.sqlite'), join(root, 'worker/migrations'));
 db.sqlite.exec(`
   INSERT INTO users(id,username,name,email,email_verified,created_at,updated_at) VALUES
-    ('owner','owner','Owner','owner@example.test',1,1,1), ('member','member','Member','member@example.test',1,1,1);
+    ('owner','owner','Owner','owner@example.test',1,1,1), ('member','member','Member','member@example.test',1,1,1),
+    ('admin','admin','Administrator','admin@example.test',1,1,1);
   INSERT INTO teams(id,name,owner_id,created_at,updated_at) VALUES ('team','Team','owner',1,1);
   INSERT INTO team_members(team_id,user_id,joined_at) VALUES ('team','owner',1),('team','member',1);
   INSERT INTO pages_meta(id,title,type,scope,owner_id,team_id,created_at,updated_at) VALUES ('doc','공동 편집 검증','doc','team','owner','team',1,1);
@@ -26,7 +27,7 @@ db.sqlite.exec(`
 db.sqlite.prepare("INSERT INTO page_content VALUES ('doc','doc',?,1)").run(JSON.stringify([{ id: 'first', type: 'paragraph', props: {}, content: [{ type: 'text', text: '시작', styles: {} }], children: [] }]));
 const server = createServer(); server.listen(0, '127.0.0.1'); await once(server, 'listening');
 const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-const host = createHost(db, new FileBucket(join(directory, 'uploads')), { SESSION_SECRET: 'browser-test-secret-with-at-least-32-characters', PUBLIC_ORIGIN: origin }, join(root, 'client/dist'));
+const host = createHost(db, new FileBucket(join(directory, 'uploads')), { SESSION_SECRET: 'browser-test-secret-with-at-least-32-characters', PUBLIC_ORIGIN: origin, ADMIN_EMAIL: 'admin@example.test' }, join(root, 'client/dist'));
 server.on('request', getRequestListener(host.fetch)); host.rooms.attach(server, origin);
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || undefined, headless: true });
 const errors: string[] = [];
@@ -34,13 +35,54 @@ const responses: Array<{ url: string; status: number; body: string }> = [];
 try {
   const auth = new Hono<AppEnv>();
   auth.get('/:id', async c => { await startSession(c, { userId: c.req.param('id'), createdAt: Date.now() }); return c.text('ok'); });
-  const contexts = await Promise.all(['owner', 'member'].map(async id => {
+  const contexts = await Promise.all(['owner', 'member', 'admin'].map(async id => {
     const response = await auth.request(`http://localhost/${id}`, undefined, host.bindings);
     const pair = response.headers.get('set-cookie')!.split(';')[0], at = pair.indexOf('=');
     const context = await browser.newContext({ locale: 'ko-KR', viewport: { width: 1280, height: 900 } });
     await context.addCookies([{ name: pair.slice(0, at), value: decodeURIComponent(pair.slice(at + 1)), url: origin }]);
     return context;
   }));
+  const admin = await contexts[2].newPage();
+  admin.on('pageerror', error => errors.push(error.message));
+  await admin.goto(origin);
+  await admin.locator('.home-welcome').waitFor();
+  assert.equal(await admin.locator('.admin-dashboard-page').count(), 0);
+  await admin.getByRole('button', { name: '+ 새 페이지', exact: true }).click();
+  const adminEditor = admin.locator('.quilt-editable').first();
+  await adminEditor.waitFor();
+  const adminDocument = new URL(admin.url()).pathname;
+  await adminEditor.click(); await admin.keyboard.insertText('관리자도 문서를 작성합니다');
+  await admin.waitForFunction(() => document.querySelector('.collaboration-status')?.textContent?.includes('1명'));
+  await admin.reload();
+  await admin.getByText('관리자도 문서를 작성합니다', { exact: true }).waitFor();
+  await admin.goto(`${origin}/admin`);
+  await admin.getByRole('heading', { name: 'Admin Dashboard', exact: true }).waitFor();
+  await admin.reload();
+  await admin.getByRole('button', { name: '사이트로 돌아가기', exact: true }).click();
+  await admin.waitForURL(`${origin}/`);
+  await admin.locator('.home-welcome').waitFor();
+  await admin.goto(`${origin}${adminDocument}`);
+  await admin.getByText('관리자도 문서를 작성합니다', { exact: true }).waitFor();
+  console.log('Verified: administrator can create, edit and reload documents; only /admin opens the dashboard and its return button opens the workspace');
+
+  const visitor = await contexts[1].newPage();
+  visitor.on('pageerror', error => errors.push(error.message));
+  const adminRequests: string[] = [];
+  visitor.on('request', request => { if (request.url().includes('/api/auth/admin/')) adminRequests.push(request.url()); });
+  await visitor.goto(`${origin}/admin`);
+  await visitor.waitForURL(`${origin}/`);
+  await visitor.locator('.home-welcome').waitFor();
+  assert.equal(await visitor.locator('.admin-dashboard-page').count(), 0);
+  assert.deepEqual(adminRequests, []);
+  assert.equal((await contexts[1].request.get(`${origin}/api/auth/admin/overview`)).status(), 403);
+  await visitor.close();
+  const anonymousContext = await browser.newContext(), anonymous = await anonymousContext.newPage();
+  await anonymous.goto(`${origin}/admin`);
+  await anonymous.waitForURL(`${origin}/login`);
+  assert.equal((await anonymousContext.request.get(`${origin}/api/auth/admin/overview`)).status(), 401);
+  await anonymousContext.close();
+  console.log('Verified: ordinary users cannot open the dashboard; signed-out visitors go to login; admin API still rejects both');
+
   const a = await contexts[0].newPage(), b = await contexts[1].newPage();
   a.on('response', async response => {
     if (response.url().includes('/publication')) responses.push({ url: response.url(), status: response.status(), body: await response.text() });

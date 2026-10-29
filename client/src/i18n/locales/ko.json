@@ -269,6 +269,7 @@
   "admin.title": "Admin Dashboard",
   "admin.subtitle": "{username} 계정 전용 관리 화면",
   "admin.refresh": "새로고침",
+  "admin.backToSite": "사이트로 돌아가기",
   "admin.logout": "로그아웃",
   "admin.busy": "작업을 처리 중입니다...",
   "admin.cards.users": "사용자",
