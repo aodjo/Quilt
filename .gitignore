@@ -12,3 +12,7 @@ CLAUDE.md
 .claude/
 .playwright-mcp/
 .mcp.json
+
+# Local project documentation.
+/docs/
+/quilt.md
