@@ -3,6 +3,8 @@ import { getPreferredLocale } from '../i18n/locale';
 const BASE = '/api';
 const contentRevisions = new Map<string, string>();
 let selectedWorkspaceId: string | null = null;
+let selectedLinkPageId:string|null=null;
+export function setLinkPageId(id:string|null){selectedLinkPageId=id;}
 export function setWorkspaceId(id: string | null) { selectedWorkspaceId=id; }
 export function getWorkspaceId() { return selectedWorkspaceId; }
 
@@ -10,6 +12,7 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const locale = getPreferredLocale();
   const headers = new Headers(options?.headers || undefined);
   if (selectedWorkspaceId) headers.set('X-Workspace-Id',selectedWorkspaceId);
+  if(selectedLinkPageId)headers.set('X-Link-Page-Id',selectedLinkPageId);
   headers.set('x-app-locale', locale);
   if (!headers.has('accept-language')) {
     headers.set('accept-language', locale);
@@ -21,7 +24,7 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     const message = body.error || 'Unauthorized';
     const isLoginRequest = url.includes('/auth/login');
     const isOnLoginPage = typeof window !== 'undefined' && window.location.pathname === '/login';
-    if (!isLoginRequest && !isOnLoginPage) {
+    if (!isLoginRequest && !isOnLoginPage&&!selectedLinkPageId) {
       window.location.href = '/login';
     }
     throw new Error(message);

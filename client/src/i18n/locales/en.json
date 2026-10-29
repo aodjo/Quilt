@@ -438,8 +438,8 @@
   "sharing.sharedWithMe": "Shared with me",
   "sharing.link": "Anyone with the link",
   "sharing.linkHelp.view": "Anyone with the link can view this page.",
-  "sharing.linkHelp.comment": "Anyone with the link can view. Signed-in users can comment.",
-  "sharing.linkHelp.edit": "Anyone with the link can view. Signed-in users can edit.",
+  "sharing.linkHelp.comment": "Anyone with the link can comment on this page.",
+  "sharing.linkHelp.edit": "Anyone with the link can edit this page.",
   "sharing.signIn": "Log in",
   "sharing.linkUnavailable": "This link is unavailable or sharing has been turned off.",
   "sharing.linkFailed": "Could not load the page. Check your connection."

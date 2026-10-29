@@ -165,6 +165,33 @@ test('viewers receive live revisions; downgrades and revocation reject forged We
     const denied=new Client(url,origin,member);clients.push(denied);await assert.rejects(denied.synced);
   }finally{for(const client of clients)client.socket.terminate();await host.rooms.close();await new Promise<void>(resolve=>server.close(()=>resolve()));f.clean();}
 });
+test('anonymous link WebSockets persist edits and reject forged edits after downgrade or revocation',async()=>{
+  const f=fixture(),server=createServer();server.listen(0,'127.0.0.1');await once(server,'listening');
+  const origin=`http://127.0.0.1:${(server.address()as{port:number}).port}`;
+  const host=createHost(f.db,f.bucket,{SESSION_SECRET:SECRET,PUBLIC_ORIGIN:origin},'/nonexistent');
+  server.on('request',getRequestListener(host.fetch));host.rooms.attach(server,origin);const clients:Client[]=[];
+  try{
+    const owner=await cookie(host.bindings,'owner');
+    const change=async(access:string,permission:string)=>{
+      const response=await host.fetch(new Request(origin+'/api/pages/doc/sharing',{method:'PUT',headers:{cookie:owner,'Content-Type':'application/json'},body:JSON.stringify({access,permission})}));assert.equal(response.status,200);
+    };
+    await change('link','edit');
+    const link=await host.fetch(new Request(origin+'/api/link-pages/doc'));
+    const visitor=link.headers.get('set-cookie')!.split(';')[0];
+    const url=origin.replace('http:','ws:')+'/api/collaboration/doc';
+    const ordinary=new Client(url,origin,visitor);clients.push(ordinary);await assert.rejects(ordinary.synced);
+    const anonymous=new Client(url+'?link=1',origin,visitor);clients.push(anonymous);await anonymous.synced;
+    assert.equal(anonymous.messages.find(m=>m.type==='sync')?.permission,'edit');
+    const updated=captureDocument(anonymous.doc).blocks;updated[0].content=[{type:'text',text:'Persisted anonymous edit',styles:{}}];applyBlocks(anonymous.doc,captureDocument(anonymous.doc),updated);anonymous.send(1);await anonymous.ack(1);
+    assert.match(f.db.sqlite.prepare("SELECT content FROM page_content WHERE page_id='doc'").get()!.content as string,/Persisted anonymous edit/);
+    await change('link','view');
+    const closed=once(anonymous.socket,'close');anonymous.send(2);assert.equal((await closed)[0],1008);assert.equal(anonymous.messages.some(m=>m.type==='ack'&&m.sequence===2),false);
+    const reader=new Client(url+'?link=1',origin,visitor);clients.push(reader);await reader.synced;
+    const revoked=once(reader.socket,'close');await change('restricted','view');assert.equal((await revoked)[0],1008);
+    const denied=new Client(url+'?link=1',origin,visitor);clients.push(denied);await assert.rejects(denied.synced);
+    assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) AS n FROM users').get()?.n,3);
+  }finally{for(const client of clients)client.socket.terminate();await host.rooms.close();await new Promise<void>(resolve=>server.close(()=>resolve()));f.clean();}
+});
 test('blacklisting an active collaborator revokes its sessions and prevents new revisions and reconnects', async () => {
   const f = fixture(), server = createServer(); server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;

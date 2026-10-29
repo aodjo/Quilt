@@ -12,7 +12,7 @@ import { Comments } from './Comments';
 import { DatabaseView } from './DatabaseView';
 import './document-chrome.css';
 
-interface LinkDocument {id:string;title:string;icon:string;type:'doc'|'database';content:string;permission:PagePermission}
+interface LinkDocument {id:string;title:string;icon:string;type:'doc'|'database';content:string;permission:PagePermission;visitor:User|null}
 function LinkDatabase({content}:{content:string}) {
   const {t}=useI18n();
   let data:DbData;
@@ -30,6 +30,7 @@ export function LinkPage({user,theme}:{user:User|null;theme:'light'|'dark'}) {
   useEffect(()=>{
     let active=true,inFlight=false;const controller=new AbortController();
     api.setWorkspaceId(null);
+    api.setLinkPageId(pageId);
     const refresh=async()=>{
       if(inFlight)return;inFlight=true;
       try{
@@ -43,11 +44,12 @@ export function LinkPage({user,theme}:{user:User|null;theme:'light'|'dark'}) {
     };
     void refresh();const interval=setInterval(()=>void refresh(),2000);
     window.addEventListener('quilt:page-permissions',refresh);
-    return()=>{active=false;controller.abort();clearInterval(interval);clearTimeout(saveTimer.current);window.removeEventListener('quilt:page-permissions',refresh);};
+    return()=>{active=false;controller.abort();clearInterval(interval);clearTimeout(saveTimer.current);api.setLinkPageId(null);window.removeEventListener('quilt:page-permissions',refresh);};
   },[pageId,user?.id,t]);
-  const collaboration=useCollaboration(pageId,!!user&&page?.type==='doc');
+  const actor=user??page?.visitor;
+  const collaboration=useCollaboration(pageId,!!actor&&page?.type==='doc',true);
   const permission=collaboration.state?.permission??page?.permission;
-  const canEdit=!!user&&(permission==='edit'||permission==='full');
+  const canEdit=!!actor&&(permission==='edit'||permission==='full');
   const blocks=useMemo(()=>page?.type==='doc'?parseContent(page.content):null,[page?.content,page?.type]);
   const parseFailed=!!blocks&&isParseError(blocks);
   const title=page?.title;
@@ -59,17 +61,17 @@ export function LinkPage({user,theme}:{user:User|null;theme:'light'|'dark'}) {
   };
   return <main className={`link-page${comments?' link-page-comments':''}`}>
     <header className="link-page-header"><a href="/">Quilt</a><span>{page?.title}</span><div>
-      {user&&collaboration.mode==='live'&&<DocumentPresence state={collaboration.state}/>}
-      {user&&page&&<button onClick={()=>setComments(value=>!value)}>{t('editor.comments')}</button>}
+      {actor&&collaboration.mode==='live'&&<DocumentPresence state={collaboration.state}/>}
+      {actor&&page&&<button onClick={()=>setComments(value=>!value)}>{t('editor.comments')}</button>}
       {!user&&<a href={google?`${api.GOOGLE_SIGN_IN_URL}?redirect=${encodeURIComponent(`/l/${pageId}`)}`:'/login'}>{t('sharing.signIn')}</a>}
     </div></header>
     {missing?<h1 className="link-page-message">{t('sharing.linkUnavailable')}</h1>:!page?<p className="link-page-message">{error||t('common.loading')}</p>:<article className="link-page-document">
       <h1>{page.icon&&<span>{page.icon} </span>}{page.title||t('common.untitled')}</h1>
       {blocks&&(parseFailed?<pre>{page.content}</pre>:canEdit?(collaboration.mode==='checking'||collaboration.mode==='live'&&!collaboration.state?.synced?<p>{t('collaboration.connecting')}</p>:<QuiltEditor key={`${pageId}-${collaboration.mode}`} initialBlocks={blocks} collaboration={collaboration.client??undefined} onChange={changed} theme={theme}/>):<ReadOnlyBlocks blocks={blocks} collaboration={collaboration.client}/>)}
-      {page.type==='database'&&(user?<DatabaseView pageId={pageId} readOnly={!canEdit}/>:<LinkDatabase content={page.content}/>)}
+      {page.type==='database'&&(actor?<DatabaseView pageId={pageId} readOnly={!canEdit}/>:<LinkDatabase content={page.content}/>)}
       {error&&<p role="alert">{error}</p>}
       {collaboration.state?.error&&<p role="alert">{t('collaboration.error')}</p>}
     </article>}
-    {user&&page&&<Comments pageId={pageId} open={comments} onClose={()=>setComments(false)} readOnly={permission==='view'} currentUser={user}/>}
+    {actor&&page&&<Comments pageId={pageId} open={comments} onClose={()=>setComments(false)} readOnly={permission==='view'} currentUser={actor}/>}
   </main>;
 }

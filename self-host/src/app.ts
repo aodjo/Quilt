@@ -80,7 +80,8 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
     return c.json({ results });
   });
   const authorize = async (request: Request, pageId: string): Promise<User | null> => {
-    const response = await app.fetch(new Request(new URL(`/api/hosting/access/${encodeURIComponent(pageId)}`, origin), { headers: request.headers }), bindings);
+    const path=new URL(request.url).searchParams.get('link')==='1'?`/api/link-pages/${encodeURIComponent(pageId)}/collaboration-access`:`/api/hosting/access/${encodeURIComponent(pageId)}`;
+    const response = await app.fetch(new Request(new URL(path, origin), { headers: request.headers }), bindings);
     return response.ok ? ((await response.json()) as { user: User }).user : null;
   };
   const rooms = new Rooms(db, authorize);

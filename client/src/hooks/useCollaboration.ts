@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CollaborationClient, type CollaborationState } from '../lib/editor/collaboration';
 
-export function useCollaboration(pageId: string, eligible: boolean) {
+export function useCollaboration(pageId: string, eligible: boolean,publicLink=false) {
   const [mode, setMode] = useState<'checking' | 'legacy' | 'live'>('checking');
   const [client, setClient] = useState<CollaborationClient | null>(null);
   const [state, setState] = useState<CollaborationState | null>(null);
@@ -14,11 +14,11 @@ export function useCollaboration(pageId: string, eligible: boolean) {
       if (cancelled) return;
       setHosting(!!capabilities?.selfHosted);
       if (!capabilities?.collaboration || !eligible) { setMode('legacy'); return; }
-      connection = new CollaborationClient(pageId);
+      connection = new CollaborationClient(pageId,publicLink);
       unsubscribe = connection.onState(setState);
       setClient(connection); setMode('live');
     }).catch(() => { if (!cancelled) setMode('legacy'); });
     return () => { cancelled = true; unsubscribe?.(); connection?.release(); };
-  }, [pageId, eligible]);
+  }, [pageId, eligible,publicLink]);
   return { mode, client, state, hosting };
 }

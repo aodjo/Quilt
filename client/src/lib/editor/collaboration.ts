@@ -26,8 +26,10 @@ export class CollaborationClient {
   private destroyed = false;
   private readyForUpdates = false;
   private pageId: string;
+  private publicLink:boolean;
   state: CollaborationState = { connected: false, synced: false, pending: false, users: [], error: null };
-  constructor(pageId: string) {
+  constructor(pageId: string,publicLink=false) {
+    this.publicLink=publicLink;
     this.pageId = pageId;
     this.doc.on('update', (update: Uint8Array, origin: unknown) => {
       if (origin !== REMOTE) this.sendState(update);
@@ -65,6 +67,7 @@ export class CollaborationClient {
     if (this.destroyed) return;
     this.readyForUpdates = false;
     const url = new URL(`/api/collaboration/${encodeURIComponent(this.pageId)}`, location.origin);
+    if(this.publicLink)url.searchParams.set('link','1');
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(url); this.socket = socket;
     let handshake = false;

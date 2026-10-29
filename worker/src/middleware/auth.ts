@@ -16,6 +16,7 @@ import { getUserById } from '../db/users';
 import { readSession, endSession } from '../lib/session';
 import { getSsoConfig } from '../db/config';
 import { isBlockedIdentity } from '../lib/access-policy';
+import { authorizeLinkVisitor } from '../lib/link-visitor';
 
 /**
  * Whether a user is the administrator.
@@ -55,6 +56,8 @@ export async function requireAuth(c: Context<AppEnv>, next: Next) {
   const t = c.get('t');
   const session = await readSession(c);
   if (!session) {
+    const visitor=await authorizeLinkVisitor(c);
+    if(visitor){c.set('userId',visitor.id);c.set('user',visitor);return next();}
     return c.json({ error: t('errors.unauthorized') }, 401);
   }
 

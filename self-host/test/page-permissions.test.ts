@@ -139,3 +139,36 @@ test('link access reads the live page without publication; anonymous reads and s
     assert.equal((await f.req('',`/api/public/${publication.publication.slug}`)).status,404);
   }finally{f.close();}
 });
+
+test('signed anonymous link visitors can comment or edit only the shared page and cannot impersonate another visitor or access accounts',async()=>{
+  const f=await fixture();try{
+    await f.req('owner',f.endpoint,'PUT',{access:'link',permission:'view'});
+    const response=await f.req('',`/api/link-pages/${f.root.id}`),cookie=response.headers.get('set-cookie')!.split(';')[0];
+    assert.match(response.headers.get('set-cookie')!,/HttpOnly/);
+    const first=await response.json()as{visitor:{id:string}};
+    const visit=(path:string,method='GET',body?:unknown,credential=cookie,scope=f.root.id)=>f.host.fetch(new Request(`http://localhost${path}`,{method,headers:{cookie:credential,'X-Link-Page-Id':scope,...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})}));
+    assert.equal((await visit(`/api/comments/${f.root.id}`,'POST',{text:'Denied viewer comment'})).status,403);
+    assert.equal((await visit(`/api/pages/${f.root.id}/content`,'PUT',{content:'Denied viewer edit'})).status,403);
+    for(const path of ['/api/pages','/api/workspaces','/api/auth/admin/overview',`/api/pages/${f.root.id}`,f.endpoint])assert.equal((await visit(path)).status,401,path);
+    assert.equal((await(await visit('/api/auth/me')).json()as{user:unknown}).user,null);
+    await f.req('owner',f.endpoint,'PUT',{access:'link',permission:'comment'});
+    const commentResponse=await visit(`/api/comments/${f.root.id}`,'POST',{text:'Anonymous comment'});assert.equal(commentResponse.status,200);
+    const comment=(await commentResponse.json()as{comment:{id:string;authorId:string}}).comment;assert.equal(comment.authorId,first.visitor.id);
+    const another=await f.req('',`/api/link-pages/${f.root.id}`),otherCookie=another.headers.get('set-cookie')!.split(';')[0];
+    const other=await another.json()as{visitor:{id:string}};assert.notEqual(first.visitor.id,other.visitor.id);
+    assert.equal((await visit(`/api/comments/${f.root.id}/${comment.id}`,'DELETE',undefined,otherCookie)).status,403);
+    const forged=cookie.replace(first.visitor.id,other.visitor.id);
+    assert.equal((await visit(`/api/comments/${f.root.id}`,'POST',{text:'Forged identity'},forged)).status,401);
+    assert.equal((await visit(`/api/pages/${f.root.id}/content`,'PUT',{content:'Denied commenter edit'})).status,403);
+    await f.req('owner',f.endpoint,'PUT',{access:'link',permission:'edit'});
+    assert.equal((await visit(`/api/pages/${f.root.id}/content`,'PUT',{content:'Anonymous document edit'})).status,200);
+    assert.equal((await visit(`/api/pages/${f.privatePage.id}/content`,'PUT',{content:'Not shared'},cookie,f.privatePage.id)).status,401);
+    assert.equal((await visit(`/api/pages/${f.root.id}/content`,'PUT',{content:'Wrong header'},cookie,f.privatePage.id)).status,401);
+    assert.equal((await visit(`/api/comments/${f.root.id}/${comment.id}`,'DELETE')).status,200);
+    assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) AS n FROM users').get()?.n,3);
+    assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) AS n FROM sessions').get()?.n,3);
+    await f.req('owner',f.endpoint,'PUT',{access:'restricted',permission:'view'});
+    assert.equal((await visit(`/api/pages/${f.root.id}/content`,'PUT',{content:'Revoked edit'})).status,401);
+    assert.equal((await visit(`/api/comments/${f.root.id}`)).status,401);
+  }finally{f.close();}
+});
