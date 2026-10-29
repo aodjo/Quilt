@@ -1,3 +1,4 @@
+import type { Namespace, UserRecord, TeamRecord, InviteRecord } from '../domain';
 /**
  * Authentication routes.
  */
@@ -5,8 +6,8 @@ const crypto = require('crypto');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { nanoid } = require('nanoid');
-const { readNamespace, writeNamespace, db } = require('../lib/db');
-const { rateLimit } = require('../lib/rate-limit');
+const { readNamespace, writeNamespace, db } = require('../lib/db.ts') as import('../lib/db.ts').Module;
+const { rateLimit } = require('../lib/rate-limit.ts') as import('../lib/rate-limit.ts').Module;
 
 const router = express.Router();
 const DEFAULT_ADMIN_USERNAME = 'admin';
@@ -36,7 +37,7 @@ const PASSWORD_CHANGE_EXEMPT_ROUTES = new Set([
  * @param {string} value
  * @return {boolean}
  */
-function isLogoImageUrl(value) {
+function isLogoImageUrl(value: string) {
   return /^\/uploads\/|^https?:\/\//i.test(value);
 }
 
@@ -45,7 +46,7 @@ function isLogoImageUrl(value) {
  *
  * @return {Object<string, any>}
  */
-function readUsers() {
+function readUsers(): Namespace<UserRecord> {
   return readNamespace('users', {});
 }
 
@@ -55,7 +56,7 @@ function readUsers() {
  * @param {Object<string, any>} data
  * @return {void}
  */
-function writeUsers(data) {
+function writeUsers(data: { [x: string]: any; }) {
   writeNamespace('users', data);
 }
 
@@ -65,7 +66,7 @@ function writeUsers(data) {
  * @param {number} [byteLength=GENERATED_PASSWORD_BYTES]
  * @return {string}
  */
-function generateRandomPassword(byteLength = GENERATED_PASSWORD_BYTES) {
+function generateRandomPassword(byteLength: number = GENERATED_PASSWORD_BYTES) {
   return crypto.randomBytes(byteLength).toString('base64url');
 }
 
@@ -75,7 +76,7 @@ function generateRandomPassword(byteLength = GENERATED_PASSWORD_BYTES) {
  * @param {string} password
  * @return {void}
  */
-function printGeneratedAdminPasswordBanner(password) {
+function printGeneratedAdminPasswordBanner(password: string) {
   const divider = '='.repeat(68);
   console.log('');
   console.log(divider);
@@ -139,7 +140,7 @@ function ensureDefaultAdminUser() {
  * @param {string} username
  * @return {Object|null}
  */
-function findUserByUsername(username) {
+function findUserByUsername(username: string): Record<string, any> {
   const users = readUsers();
   const lower = String(username || '').toLowerCase();
   return Object.values(users).find((u) => u.username.toLowerCase() === lower) || null;
@@ -151,7 +152,7 @@ function findUserByUsername(username) {
  * @param {Object} user
  * @return {Object}
  */
-function sanitizeUser(user) {
+function sanitizeUser(user: any): Record<string, any> {
   const { passwordHash, mustChangePassword, ...safe } = user;
   safe.name = safe.name || '';
   safe.profileImage = safe.profileImage || '';
@@ -167,7 +168,7 @@ function sanitizeUser(user) {
  * @param {(err: any) => void} done
  * @return {void}
  */
-function regenerateSession(req, done) {
+function regenerateSession(req: import("express").Request, done: (err: any) => void) {
   if (typeof req.session?.regenerate !== 'function') {
     done(null);
     return;
@@ -186,7 +187,7 @@ function regenerateSession(req, done) {
  * @param {string} [keepSid]
  * @return {number} Number of revoked sessions
  */
-function revokeOtherUserSessions(userId, keepSid) {
+function revokeOtherUserSessions(userId: string, keepSid?: string) {
   if (!userId) return 0;
   try {
     const result = db.prepare(`
@@ -207,7 +208,7 @@ function revokeOtherUserSessions(userId, keepSid) {
  * @param {string} pathname
  * @return {string}
  */
-function normalizeRoutePath(pathname) {
+function normalizeRoutePath(pathname: string) {
   const trimmed = String(pathname || '').replace(/\/+$/, '');
   return trimmed || '/';
 }
@@ -223,7 +224,7 @@ function normalizeRoutePath(pathname) {
  * @param {import('express').NextFunction} next
  * @return {void}
  */
-function blockUntilPasswordChanged(req, res, next) {
+function blockUntilPasswordChanged(req: import("express").Request, res: import("express").Response, next: import("express").NextFunction) {
   const routeKey = `${String(req.method || '').toUpperCase()} ${normalizeRoutePath(req.path)}`;
   if (PASSWORD_CHANGE_EXEMPT_ROUTES.has(routeKey)) return next();
 
@@ -246,7 +247,7 @@ function blockUntilPasswordChanged(req, res, next) {
  * @param {Object} user
  * @return {boolean}
  */
-function isDefaultAdmin(user) {
+function isDefaultAdmin(user: any) {
   return String(user?.username || '').toLowerCase() === DEFAULT_ADMIN_USERNAME;
 }
 
@@ -258,7 +259,7 @@ function isDefaultAdmin(user) {
  * @param {(key: string) => string} t
  * @return {Object|null}
  */
-function requireDefaultAdmin(req, res, t) {
+function requireDefaultAdmin(req: import("express").Request, res: import("express").Response, t: (key: string) => string): Record<string, any> {
   if (!req.session?.user) {
     res.status(401).json({ error: t('errors.unauthorized') });
     return null;
@@ -282,7 +283,7 @@ function requireDefaultAdmin(req, res, t) {
  * @param {Object} user
  * @return {Object}
  */
-function toAdminUser(user) {
+function toAdminUser(user: any): Record<string, any> {
   return {
     id: user.id,
     username: user.username,
@@ -300,7 +301,7 @@ function toAdminUser(user) {
  *
  * @return {Object<string, any>}
  */
-function readTeams() {
+function readTeams(): Namespace<TeamRecord> {
   return readNamespace('teams', {});
 }
 
@@ -310,7 +311,7 @@ function readTeams() {
  * @param {Object<string, any>} teams
  * @return {void}
  */
-function writeTeams(teams) {
+function writeTeams(teams: { [x: string]: any; }) {
   writeNamespace('teams', teams);
 }
 
@@ -319,7 +320,7 @@ function writeTeams(teams) {
  *
  * @return {Object<string, any>}
  */
-function readInvites() {
+function readInvites(): Namespace<InviteRecord> {
   return readNamespace('invites', {});
 }
 
@@ -329,7 +330,7 @@ function readInvites() {
  * @param {Object<string, any>} invites
  * @return {void}
  */
-function writeInvites(invites) {
+function writeInvites(invites: { [x: string]: any; }) {
   writeNamespace('invites', invites);
 }
 
@@ -338,7 +339,7 @@ function writeInvites(invites) {
  *
  * @return {Object<string, any>}
  */
-function readAiConfig() {
+function readAiConfig(): Record<string, any> {
   return readNamespace('ai-config', {});
 }
 
@@ -348,7 +349,7 @@ function readAiConfig() {
  * @param {Object<string, any>} config
  * @return {void}
  */
-function writeAiConfig(config) {
+function writeAiConfig(config: { [x: string]: any; }) {
   writeNamespace('ai-config', config);
 }
 
@@ -358,7 +359,7 @@ function writeAiConfig(config) {
  * @param {any} value
  * @return {{ logo: string, title: string, description: string }}
  */
-function sanitizeLoginBranding(value) {
+function sanitizeLoginBranding(value: any) {
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   const rawLogo = String(raw.logo || '').trim();
   const logo = isLogoImageUrl(rawLogo) ? rawLogo.slice(0, 512) : DEFAULT_LOGIN_BRANDING.logo;
@@ -395,7 +396,7 @@ function readLoginBranding() {
  * @param {any} value
  * @return {{ logo: string, title: string, description: string }}
  */
-function writeLoginBranding(value) {
+function writeLoginBranding(value: any) {
   const appConfig = readNamespace('app-config', {});
   const branding = sanitizeLoginBranding(value);
   appConfig.loginBranding = branding;
@@ -409,7 +410,7 @@ function writeLoginBranding(value) {
  * @param {string} key
  * @return {string}
  */
-function maskKey(key) {
+function maskKey(key: string) {
   if (!key || key.length < 8) return key ? '***' : '';
   return `${key.slice(0, 6)}...${key.slice(-4)}`;
 }
@@ -419,7 +420,7 @@ function maskKey(key) {
  *
  * @return {Object[]}
  */
-function buildAdminTeams() {
+function buildAdminTeams(): any[] {
   const users = readUsers();
   const teams = readTeams();
   return Object.values(teams)
@@ -1003,4 +1004,6 @@ router.post('/logout', (req, res) => {
   });
 });
 
-module.exports = { authRouter: router, readUsers, findUserByUsername };
+const publicApi = { authRouter: router, readUsers, findUserByUsername };
+module.exports = publicApi;
+export type Module = typeof publicApi;

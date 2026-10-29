@@ -16,7 +16,7 @@ const DEFAULT_MESSAGE = 'Too many requests.';
  * @param {((req: import('express').Request) => string)} [keyFn]
  * @return {string}
  */
-function resolveKey(req, keyFn) {
+function resolveKey(req: import("express").Request, keyFn?: (req: import("express").Request) => string) {
   if (typeof keyFn === 'function') {
     const key = keyFn(req);
     if (key) return String(key);
@@ -34,7 +34,7 @@ function resolveKey(req, keyFn) {
  * @param {string|((req: import('express').Request) => string)} [message]
  * @return {string}
  */
-function resolveMessage(req, message) {
+function resolveMessage(req: import("express").Request, message?: string | ((req: import("express").Request) => string)) {
   const value = typeof message === 'function' ? message(req) : message;
   return value ? String(value) : DEFAULT_MESSAGE;
 }
@@ -49,7 +49,7 @@ function resolveMessage(req, message) {
  * @param {string|((req: import('express').Request) => string)} [options.message] - 429 error message
  * @return {(req: import('express').Request, res: import('express').Response, next: import('express').NextFunction) => void}
  */
-function rateLimit(options = {}) {
+function rateLimit(options: Record<string, any> = {}) {
   const windowMs = Number(options.windowMs) > 0 ? Number(options.windowMs) : DEFAULT_WINDOW_MS;
   const max = Number(options.max) > 0 ? Number(options.max) : DEFAULT_MAX;
   const keyFn = options.keyFn;
@@ -62,7 +62,7 @@ function rateLimit(options = {}) {
    * @param {number} now
    * @return {void}
    */
-  function prune(now) {
+  function prune(now: number) {
     for (const [key, bucket] of buckets) {
       if (bucket.resetAt <= now) buckets.delete(key);
     }
@@ -90,4 +90,6 @@ function rateLimit(options = {}) {
   };
 }
 
-module.exports = { rateLimit };
+const publicApi = { rateLimit };
+module.exports = publicApi;
+export type Module = typeof publicApi;

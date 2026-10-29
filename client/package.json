@@ -6,10 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "lint": "eslint .",
+    "lint": "eslint --flag unstable_native_nodejs_ts_config .",
     "preview": "vite preview",
-    "pretest": "node ./test/check-discovery.mjs",
-    "test": "node --import ./test/ts-resolve.mjs --test \"test/**/*.test.ts\"",
+    "pretest": "node ./test/check-discovery.ts",
+    "test": "node --import ./test/ts-resolve.ts --test \"test/**/*.test.ts\"",
     "test:types": "tsc --noEmit -p test/tsconfig.json"
   },
   "dependencies": {

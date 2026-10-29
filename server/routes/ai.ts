@@ -5,12 +5,12 @@
  * and dynamic prompt loading based on context type.
  */
 const express = require('express');
-const ai = require('../lib/ai');
-const aiTools = require('../lib/ai-tools');
+const ai = require('../lib/ai.ts') as import('../lib/ai.ts').Module;
+const aiTools = require('../lib/ai-tools.ts') as import('../lib/ai-tools.ts').Module;
 
 const router = express.Router();
 
-function tr(req, key, params) {
+function tr(req: import("express").Request, key: string, params?: Record<string, string | number>) {
   const t = req.t || ((k) => k);
   return t(key, params);
 }
@@ -35,7 +35,7 @@ const CONTEXT_MARKERS = [
  * @param {string} value - Raw string
  * @returns {string} Escaped string
  */
-function escapeRegExp(value) {
+function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
@@ -52,7 +52,7 @@ const MARKER_PATTERN = new RegExp(CONTEXT_MARKERS.map(escapeRegExp).join('|'), '
  * @param {string} fallback - Text used when the content is empty
  * @returns {string} Safe, length limited text
  */
-function sanitizeInjected(value, fallback) {
+function sanitizeInjected(value: any, fallback: string) {
   const raw = typeof value === 'string' ? value : (value == null ? '' : String(value));
   if (!raw.trim()) return fallback;
 
@@ -72,7 +72,7 @@ function sanitizeInjected(value, fallback) {
  * @param {Array} mentionedPages - Array of mentioned pages
  * @returns {string|null} Formatted context message or null if no context
  */
-function buildContextMessage(req, pageContext, mentionedPages) {
+function buildContextMessage(req: import("express").Request, pageContext: any, mentionedPages: any[]) {
   if (!pageContext && (!mentionedPages || mentionedPages.length === 0)) {
     return null;
   }
@@ -248,4 +248,6 @@ router.post('/chat', async (req, res) => {
   if (!res.writableEnded) res.end();
 });
 
-module.exports = router;
+const publicApi = router;
+module.exports = publicApi;
+export type Module = typeof publicApi;

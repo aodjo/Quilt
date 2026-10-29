@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const session = require('express-session');
-const { db } = require('./db');
+const { db } = require('./db.ts') as import('./db.ts').Module;
 
 const DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSIONS_DIR = path.join(__dirname, '..', 'data', 'sessions');
@@ -27,7 +27,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
  * @param {number} ttlMs
  * @return {number}
  */
-function getExpiresAt(sess, ttlMs) {
+function getExpiresAt(sess: any, ttlMs: number) {
   const expires = sess?.cookie?.expires;
   if (expires) {
     const ts = new Date(expires).getTime();
@@ -80,13 +80,19 @@ function migrateLegacySessionFiles() {
 }
 
 class SQLiteSessionStore extends session.Store {
+  declare ttlMs: any;
+  declare getStmt: any;
+  declare setStmt: any;
+  declare destroyStmt: any;
+  declare pruneStmt: any;
+
   /**
    * Creates a SQLite session store.
    *
    * @param {Object} [options]
    * @param {number} [options.ttlMs]
    */
-  constructor(options = {}) {
+  constructor(options: Record<string, any> = {}) {
     super();
     this.ttlMs = options.ttlMs || DEFAULT_TTL_MS;
     this.getStmt = db.prepare('SELECT sess, expires_at AS expiresAt FROM sessions WHERE sid = ?');
@@ -111,7 +117,7 @@ class SQLiteSessionStore extends session.Store {
    * @param {(err: Error|null, session?: Object|null) => void} callback
    * @return {void}
    */
-  get(sid, callback) {
+  get(sid: string, callback: (err: Error | null, session?: any | null) => void) {
     try {
       const row = this.getStmt.get(sid);
       if (!row) return callback(null, null);
@@ -133,7 +139,7 @@ class SQLiteSessionStore extends session.Store {
    * @param {(err?: Error|null) => void} callback
    * @return {void}
    */
-  set(sid, sess, callback) {
+  set(sid: string, sess: any, callback: (err?: Error | null) => void) {
     try {
       const now = Date.now();
       this.setStmt.run(sid, JSON.stringify(sess), getExpiresAt(sess, this.ttlMs), now);
@@ -151,7 +157,7 @@ class SQLiteSessionStore extends session.Store {
    * @param {(err?: Error|null) => void} callback
    * @return {void}
    */
-  destroy(sid, callback) {
+  destroy(sid: string, callback: (err?: Error | null) => void) {
     try {
       this.destroyStmt.run(sid);
       return callback?.(null);
@@ -168,9 +174,11 @@ class SQLiteSessionStore extends session.Store {
    * @param {(err?: Error|null) => void} callback
    * @return {void}
    */
-  touch(sid, sess, callback) {
+  touch(sid: string, sess: any, callback: (err?: Error | null) => void) {
     return this.set(sid, sess, callback);
   }
 }
 
-module.exports = { SQLiteSessionStore };
+const publicApi = { SQLiteSessionStore };
+module.exports = publicApi;
+export type Module = typeof publicApi;

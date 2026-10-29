@@ -15,12 +15,12 @@ const DICT = { ko, en };
  * @param {string|undefined|null} locale
  * @return {'ko'|'en'}
  */
-function normalizeLocale(locale) {
+function normalizeLocale(locale: string | null | undefined): 'ko' | 'en' {
   if (!locale) return DEFAULT_LOCALE;
   const lower = String(locale).toLowerCase();
-  if (SUPPORTED_LOCALES.has(lower)) return lower;
+  if (lower === 'ko' || lower === 'en') return lower;
   const base = lower.split('-')[0];
-  if (SUPPORTED_LOCALES.has(base)) return base;
+  if (base === 'ko' || base === 'en') return base;
   return DEFAULT_LOCALE;
 }
 
@@ -32,7 +32,7 @@ function normalizeLocale(locale) {
  * @param {import('express').Request} req
  * @return {'ko'|'en'}
  */
-function resolveLocale(req) {
+function resolveLocale(req: import("express").Request) {
   const fromQuery = typeof req.query?.lang === 'string' ? req.query.lang : null;
   const fromHeader = req.headers['x-app-locale'] || req.headers['accept-language'];
   const fromSession = req.session?.locale;
@@ -48,7 +48,7 @@ function resolveLocale(req) {
  * @param {Record<string,string|number>} [params]
  * @return {string}
  */
-function t(locale, key, params = {}) {
+function t(locale: "ko" | "en", key: string, params: Record<string, any> = {}) {
   const dict = DICT[locale] || DICT[DEFAULT_LOCALE];
   const fallbackDict = DICT[DEFAULT_LOCALE];
 
@@ -71,7 +71,7 @@ function t(locale, key, params = {}) {
  * @param {import('express').NextFunction} next
  * @return {void}
  */
-function i18nMiddleware(req, _res, next) {
+function i18nMiddleware(req: import("express").Request, _res: import("express").Response, next: import("express").NextFunction) {
   const locale = resolveLocale(req);
   req.locale = locale;
   if (req.session) req.session.locale = locale;
@@ -79,9 +79,11 @@ function i18nMiddleware(req, _res, next) {
   next();
 }
 
-module.exports = {
+const publicApi = {
   normalizeLocale,
   resolveLocale,
   t,
   i18nMiddleware,
 };
+module.exports = publicApi;
+export type Module = typeof publicApi;

@@ -9,11 +9,11 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { startServer } = require('./helpers/harness');
+const { startServer } = require('./helpers/harness.ts') as import('./helpers/harness.ts').Module;
 const {
   ADMIN_USERNAME,
   readSeededAdminPassword,
-} = require('./helpers/fixtures');
+} = require('./helpers/fixtures.ts') as import('./helpers/fixtures.ts').Module;
 
 /**
  * Every /api surface that must stay shut while mustChangePassword is set.

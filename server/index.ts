@@ -11,7 +11,7 @@
  * - Static file serving for uploads and client build
  * - Graceful shutdown that checkpoints and closes the database
  */
-const { loadEnv } = require('./lib/env');
+const { loadEnv } = require('./lib/env.ts') as import('./lib/env.ts').Module;
 
 loadEnv();
 
@@ -21,14 +21,14 @@ const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const session = require('express-session');
-const { SQLiteSessionStore } = require('./lib/sqlite-session-store');
+const { SQLiteSessionStore } = require('./lib/sqlite-session-store.ts') as import('./lib/sqlite-session-store.ts').Module;
 
-const apiRouter = require('./routes/api');
-const aiRouter = require('./routes/ai');
-const { authRouter } = require('./routes/auth');
-const { requireAuth } = require('./middleware/auth');
-const { i18nMiddleware } = require('./lib/i18n');
-const { closeDatabase } = require('./lib/db');
+const apiRouter = require('./routes/api.ts') as import('./routes/api.ts').Module;
+const aiRouter = require('./routes/ai.ts') as import('./routes/ai.ts').Module;
+const { authRouter } = require('./routes/auth.ts') as import('./routes/auth.ts').Module;
+const { requireAuth } = require('./middleware/auth.ts') as import('./middleware/auth.ts').Module;
+const { i18nMiddleware } = require('./lib/i18n.ts') as import('./lib/i18n.ts').Module;
+const { closeDatabase } = require('./lib/db.ts') as import('./lib/db.ts').Module;
 
 const app = express();
 
@@ -53,7 +53,7 @@ const SHUTDOWN_TIMEOUT_MS = 10000;
  * @param {boolean} fallback Value used when the variable is unset or empty.
  * @return {boolean}
  */
-function envFlag(name, fallback) {
+function envFlag(name: string, fallback: boolean) {
   const raw = process.env[name];
   if (raw === undefined || String(raw).trim() === '') return fallback;
   return ['1', 'true', 'yes', 'on'].includes(String(raw).trim().toLowerCase());
@@ -239,7 +239,7 @@ let shuttingDown = false;
  * @param {number} code Process exit code.
  * @return {void}
  */
-function shutdown(reason, code) {
+function shutdown(reason: string, code: number) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log('');
@@ -274,6 +274,6 @@ process.on('uncaughtException', (err) => {
   shutdown('uncaughtException', 1);
 });
 process.on('unhandledRejection', (reason) => {
-  console.error('[FATAL] Unhandled rejection:', reason && reason.stack ? reason.stack : reason);
+  console.error('[FATAL] Unhandled rejection:', reason instanceof Error ? reason.stack : reason);
   shutdown('unhandledRejection', 1);
 });

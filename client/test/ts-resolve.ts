@@ -13,7 +13,7 @@
  * relative specifier with the extensions Vite would have tried. Resolution is
  * the only thing patched; module evaluation and type stripping are untouched.
  *
- * Wired up via `--import ./test/ts-resolve.mjs` in the `test` script.
+ * Wired up via `--import ./test/ts-resolve.ts` in the `test` script.
  */
 import { registerHooks } from 'node:module';
 
@@ -40,7 +40,7 @@ registerHooks({
     try {
       return nextResolve(specifier, context);
     } catch (err) {
-      if (err?.code !== 'ERR_MODULE_NOT_FOUND' || !RELATIVE.test(specifier)) throw err;
+      if (!(err instanceof Error) || !('code' in err) || err.code !== 'ERR_MODULE_NOT_FOUND' || !RELATIVE.test(specifier)) throw err;
       for (const suffix of CANDIDATE_SUFFIXES) {
         try {
           return nextResolve(specifier + suffix, context);

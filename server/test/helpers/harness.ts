@@ -2,7 +2,7 @@
  * Integration harness for the Quilt server.
  *
  * Per suite it creates a throwaway data directory, boots a real server on an
- * ephemeral port in its own process (see helpers/bootstrap.js for why), hands
+ * ephemeral port in its own process (see helpers/bootstrap.ts for why), hands
  * back a fetch client that persists cookies, and tears everything down again.
  *
  * Nothing here touches the operator's database: every instance runs with
@@ -14,17 +14,17 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const BOOTSTRAP_PATH = path.join(__dirname, 'bootstrap.js');
+const BOOTSTRAP_PATH = path.join(__dirname, 'bootstrap.ts');
 const SERVER_ROOT = path.join(__dirname, '..', '..');
 
-/** Where routes/api.js writes uploads; it is not covered by QUILT_DATA_DIR. */
+/** Where routes/api.ts writes uploads; it is not covered by QUILT_DATA_DIR. */
 const UPLOADS_DIR = path.join(SERVER_ROOT, 'data', 'uploads');
 
 /** The real, non-disposable data directory that tests must never touch. */
 const PRODUCTION_DATA_DIR = path.join(SERVER_ROOT, 'data');
 
 /**
- * Legacy session directory that lib/sqlite-session-store.js still hardcodes.
+ * Legacy session directory that lib/sqlite-session-store.ts still hardcodes.
  *
  * That module imports <server>/data/sessions into whatever database is open and
  * then deletes the directory, ignoring QUILT_DATA_DIR, so a test run against a
@@ -32,7 +32,7 @@ const PRODUCTION_DATA_DIR = path.join(SERVER_ROOT, 'data');
  */
 const LEGACY_SESSIONS_DIR = path.join(PRODUCTION_DATA_DIR, 'sessions');
 
-/** Line index.js prints once every module-level side effect has finished. */
+/** Line index.ts prints once every module-level side effect has finished. */
 const READY_PATTERN = /Quilt server running/;
 
 const START_TIMEOUT_MS = 30000;
@@ -46,7 +46,7 @@ const STOP_TIMEOUT_MS = 10000;
  * @param {string} target
  * @return {string}
  */
-function realpath(target) {
+function realpath(target: string) {
   try {
     return fs.realpathSync.native(target);
   } catch {
@@ -60,7 +60,7 @@ function realpath(target) {
  * @param {string} dir
  * @return {string} The resolved directory.
  */
-function assertScratchDataDir(dir) {
+function assertScratchDataDir(dir: string) {
   if (!dir) throw new Error('QUILT_DATA_DIR must be set before the test server starts.');
 
   const resolved = realpath(dir);
@@ -73,7 +73,7 @@ function assertScratchDataDir(dir) {
   }
   if (fs.existsSync(LEGACY_SESSIONS_DIR)) {
     throw new Error(
-      `${LEGACY_SESSIONS_DIR} still exists. lib/sqlite-session-store.js imports and then deletes `
+      `${LEGACY_SESSIONS_DIR} still exists. lib/sqlite-session-store.ts imports and then deletes `
       + 'that directory regardless of QUILT_DATA_DIR, so a test run would destroy it. '
       + 'Start the real server once (or back the directory up and remove it) before running the tests.'
     );
@@ -109,7 +109,7 @@ function createCookieJar() {
    * @param {string[]} attributes
    * @return {boolean}
    */
-  function isExpired(attributes) {
+  function isExpired(attributes: string[]) {
     return attributes.some((attribute) => {
       const separator = attribute.indexOf('=');
       const name = (separator === -1 ? attribute : attribute.slice(0, separator)).trim().toLowerCase();
@@ -127,7 +127,7 @@ function createCookieJar() {
      * @param {Response} response
      * @return {void}
      */
-    apply(response) {
+    apply(response: Response) {
       for (const raw of response.headers.getSetCookie()) {
         const [pair, ...attributes] = raw.split(';');
         const separator = pair.indexOf('=');
@@ -154,7 +154,7 @@ function createCookieJar() {
      * @param {string} name
      * @return {string|undefined}
      */
-    get(name) {
+    get(name: string) {
       return cookies.get(name);
     },
 
@@ -181,7 +181,7 @@ function createCookieJar() {
  * @param {string} baseUrl
  * @return {Object}
  */
-function createClient(baseUrl) {
+function createClient(baseUrl: string): Record<string, any> {
   const jar = createCookieJar();
 
   /**
@@ -192,11 +192,11 @@ function createClient(baseUrl) {
    * @param {{ body?: any, form?: FormData, headers?: Object<string, string> }} [options]
    * @return {Promise<{ status: number, headers: Headers, text: string, body: any, contentType: string }>}
    */
-  async function request(method, target, options = {}) {
-    const headers = { 'x-app-locale': 'en', ...(options.headers || {}) };
+  async function request(method: string, target: string, options: Record<string, any> = {}) {
+    const headers: Record<string, string> = { 'x-app-locale': 'en', ...(options.headers || {}) };
     if (jar.size()) headers.cookie = jar.header();
 
-    const init = { method, headers, redirect: 'manual' };
+    const init: RequestInit = { method, headers, redirect: 'manual' };
     if (options.form) {
       init.body = options.form;
     } else if (options.body !== undefined) {
@@ -233,7 +233,7 @@ function createClient(baseUrl) {
      * @param {Object} [options]
      * @return {Promise<Object>}
      */
-    get: (target, options) => request('GET', target, options),
+    get: (target: string, options?: any) => request('GET', target, options),
     /**
      * POST request with an optional JSON body.
      *
@@ -242,7 +242,7 @@ function createClient(baseUrl) {
      * @param {Object} [options]
      * @return {Promise<Object>}
      */
-    post: (target, body, options = {}) => request('POST', target, { ...options, body }),
+    post: (target: string, body?: any, options: Record<string, any> = {}) => request('POST', target, { ...options, body }),
     /**
      * PUT request with an optional JSON body.
      *
@@ -251,7 +251,7 @@ function createClient(baseUrl) {
      * @param {Object} [options]
      * @return {Promise<Object>}
      */
-    put: (target, body, options = {}) => request('PUT', target, { ...options, body }),
+    put: (target: string, body?: any, options: Record<string, any> = {}) => request('PUT', target, { ...options, body }),
     /**
      * DELETE request with an optional JSON body.
      *
@@ -260,7 +260,7 @@ function createClient(baseUrl) {
      * @param {Object} [options]
      * @return {Promise<Object>}
      */
-    del: (target, body, options = {}) => request('DELETE', target, { ...options, body }),
+    del: (target: string, body?: any, options: Record<string, any> = {}) => request('DELETE', target, { ...options, body }),
     /**
      * POST a multipart/form-data body.
      *
@@ -268,7 +268,7 @@ function createClient(baseUrl) {
      * @param {FormData} form
      * @return {Promise<Object>}
      */
-    postForm: (target, form) => request('POST', target, { form }),
+    postForm: (target: string, form: FormData) => request('POST', target, { form }),
     /**
      * Current express-session cookie value, used by the fixation assertions.
      *
@@ -292,7 +292,7 @@ function createClient(baseUrl) {
  *   behaviour is tested; omit it for a fresh install.
  * @return {Promise<Object>} Server handle.
  */
-async function startServer(options = {}) {
+async function startServer(options: Record<string, any> = {}) {
   const dataDir = options.dataDir || createDataDir();
   const ownsDataDir = !options.dataDir;
 
@@ -419,7 +419,7 @@ async function startServer(options = {}) {
      * @param {{ removeDataDir?: boolean }} [stopOptions]
      * @return {Promise<void>}
      */
-    async stop(stopOptions = {}) {
+    async stop(stopOptions: Record<string, any> = {}) {
       const removeDataDir = stopOptions.removeDataDir !== undefined
         ? stopOptions.removeDataDir
         : ownsDataDir;
@@ -441,7 +441,7 @@ async function startServer(options = {}) {
   };
 }
 
-module.exports = {
+const publicApi = {
   startServer,
   createClient,
   createCookieJar,
@@ -449,3 +449,5 @@ module.exports = {
   UPLOADS_DIR,
   PRODUCTION_DATA_DIR,
 };
+module.exports = publicApi;
+export type Module = typeof publicApi;

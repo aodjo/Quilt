@@ -3,7 +3,7 @@
  *
  * Checks for valid session and attaches userId to request.
  */
-const { readNamespace } = require('../lib/db');
+const { readNamespace } = require('../lib/db.ts') as import('../lib/db.ts').Module;
 
 /**
  * Express middleware that requires authenticated session.
@@ -19,7 +19,7 @@ const { readNamespace } = require('../lib/db');
  * @param {import('express').NextFunction} next - Next middleware function
  * @returns {void}
  */
-function requireAuth(req, res, next) {
+function requireAuth(req: import("express").Request, res: import("express").Response, next: import("express").NextFunction) {
   if (req.path.startsWith('/auth/')) return next();
   if (!req.session || !req.session.user) {
     const t = req.t || ((key) => key);
@@ -47,4 +47,6 @@ function requireAuth(req, res, next) {
   next();
 }
 
-module.exports = { requireAuth };
+const publicApi = { requireAuth };
+module.exports = publicApi;
+export type Module = typeof publicApi;

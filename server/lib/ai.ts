@@ -1,3 +1,4 @@
+import type { ProviderMessage } from '../domain';
 /**
  * AI Library - Multi-provider AI streaming and configuration.
  *
@@ -7,7 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const { GoogleGenAI } = require('@google/genai');
-const { readNamespace } = require('./db');
+const { readNamespace } = require('./db.ts') as import('./db.ts').Module;
 
 /** Directory containing system prompt templates. */
 const PROMPTS_DIR = path.join(__dirname, '..', 'prompts');
@@ -24,7 +25,7 @@ const PROVIDER_TIMEOUT_MS = 120000;
  * @param {...*} args - Values to log
  * @return {void}
  */
-function aiDebug(...args) {
+function aiDebug(...args: any[]) {
   if (process.env.AI_DEBUG === '1' || process.env.AI_DEBUG === 'true') {
     console.log(...args);
   }
@@ -43,7 +44,7 @@ function readConfig() {
  * @param {string} provider - Provider name
  * @return {string|null} API key or null
  */
-function getApiKey(provider) {
+function getApiKey(provider: string) {
   const config = readConfig();
   return config[provider]?.key || null;
 }
@@ -56,7 +57,7 @@ function getApiKey(provider) {
  * @param {string} name - Prompt template name (without .md extension)
  * @return {string} Prompt content or empty string
  */
-function getPrompt(name) {
+function getPrompt(name: string) {
   const file = path.resolve(PROMPTS_DIR, `${name}.md`);
   if (!file.startsWith(PROMPTS_DIR + path.sep)) {
     console.warn('[AI] Prompt path outside prompts directory rejected:', name);
@@ -108,7 +109,7 @@ const PROMPT_ALLOWLIST = {
  * @param {string} promptType - Prompt type sent by the client
  * @return {string|null} Template name, or null when not allowlisted
  */
-function resolvePromptName(promptType) {
+function resolvePromptName(promptType: string) {
   if (promptType === undefined || promptType === null || promptType === '') return 'chat';
   if (typeof promptType !== 'string') return null;
   return Object.prototype.hasOwnProperty.call(PROMPT_ALLOWLIST, promptType)
@@ -159,7 +160,7 @@ const TOOLBAR_JSON_SCHEMA = {
  * @param {*} schema - JSON schema fragment
  * @return {*} Gemini compatible schema fragment
  */
-function toGeminiSchema(schema) {
+function toGeminiSchema(schema: any) {
   if (Array.isArray(schema)) return schema.map(toGeminiSchema);
   if (!schema || typeof schema !== 'object') return schema;
   const result = {};
@@ -178,7 +179,7 @@ function toGeminiSchema(schema) {
  * @param {Object} schema - JSON schema the answer must satisfy
  * @return {string} Prompt suffix
  */
-function buildJsonSchemaInstruction(schema) {
+function buildJsonSchemaInstruction(schema: any) {
   return '\n\n## 출력 형식 (필수)\n'
     + '아래 JSON 스키마를 만족하는 JSON 값 하나만 출력하세요.\n'
     + '설명, 인사말, 코드 블록 표시(```) 없이 JSON만 응답합니다.\n'
@@ -230,7 +231,7 @@ const MODEL_REGISTRY = {
  *
  * @return {Array} Providers with their available models
  */
-function getAvailableModels() {
+function getAvailableModels(): any[] {
   const config = readConfig();
   const result = [];
   for (const [provider, info] of Object.entries(MODEL_REGISTRY)) {
@@ -267,7 +268,7 @@ function getProviderForModel(modelId) {
  * @param {AbortSignal} signal - Abort signal for the request
  * @return {Object} Stream result with provider info
  */
-async function streamAnthropic(apiKey, model, messages, systemPrompt, tools, thinking = false, jsonSchema = null, signal = undefined) {
+async function streamAnthropic(apiKey: string, model: string, messages: any[], systemPrompt: string, tools: any[], thinking: boolean = false, jsonSchema: any = null, signal: AbortSignal = undefined): Promise<Record<string, any>> {
   // The Messages API on anthropic-version 2023-06-01 rejects unknown top level
   // fields, so the schema is enforced through the system prompt instead of a
   // structured output field.
@@ -275,7 +276,7 @@ async function streamAnthropic(apiKey, model, messages, systemPrompt, tools, thi
     ? `${systemPrompt}${buildJsonSchemaInstruction(jsonSchema)}`
     : systemPrompt;
 
-  const body = {
+  const body: Record<string, unknown> = {
     model,
     max_tokens: thinking ? 16000 : 4096,
     system,
@@ -322,14 +323,14 @@ async function streamAnthropic(apiKey, model, messages, systemPrompt, tools, thi
  * @param {AbortSignal} signal - Abort signal for the request
  * @return {Object} Stream result with provider info
  */
-async function streamOpenAI(apiKey, model, messages, systemPrompt, tools, baseUrl = 'https://api.openai.com/v1', jsonSchema = null, signal = undefined) {
+async function streamOpenAI(apiKey: string, model: string, messages: any[], systemPrompt: string, tools: any[], baseUrl: string = 'https://api.openai.com/v1', jsonSchema: any = null, signal: AbortSignal = undefined): Promise<Record<string, any>> {
   // Strict structured output requires an object at the schema root, but the
   // editor expects a bare JSON array, so the schema goes into the prompt.
   const system = jsonSchema
     ? `${systemPrompt}${buildJsonSchemaInstruction(jsonSchema)}`
     : systemPrompt;
 
-  const oaiMessages = [{ role: 'system', content: system }];
+  const oaiMessages: ProviderMessage[] = [{ role: 'system', content: system }];
   for (const m of messages) {
     if (m.role === 'tool') {
       oaiMessages.push({ role: 'tool', tool_call_id: m.tool_call_id, content: m.content });
@@ -348,7 +349,7 @@ async function streamOpenAI(apiKey, model, messages, systemPrompt, tools, baseUr
     }
   }
 
-  const body = {
+  const body: Record<string, unknown> = {
     model,
     messages: oaiMessages,
     stream: true,
@@ -386,7 +387,7 @@ async function streamOpenAI(apiKey, model, messages, systemPrompt, tools, baseUr
  * @param {AbortSignal} signal - Abort signal for the request
  * @return {AsyncGenerator} Yields parsed events
  */
-async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, thinking = false, jsonSchema = null, signal = undefined) {
+async function* streamGeminiSDK(apiKey: string, model: string, messages: any[], systemPrompt: string, tools: any[], thinking: boolean = false, jsonSchema: any = null, signal: AbortSignal = undefined) {
   const ai = new GoogleGenAI({ apiKey });
 
   const contents = [];
@@ -427,7 +428,7 @@ async function* streamGeminiSDK(apiKey, model, messages, systemPrompt, tools, th
     throw new Error('메시지 내용이 비어있습니다.');
   }
 
-  const config = {
+  const config: Record<string, unknown> = {
     systemInstruction: systemPrompt,
   };
   if (signal) config.abortSignal = signal;
@@ -788,7 +789,7 @@ async function streamChat({ provider, model, messages, systemPrompt, tools, onEv
   if (!runSignal.aborted) onEvent({ type: 'done' });
 }
 
-module.exports = {
+const publicApi = {
   readConfig,
   getApiKey,
   getPrompt,
@@ -800,3 +801,5 @@ module.exports = {
   PROMPT_ALLOWLIST,
   TOOLBAR_JSON_SCHEMA,
 };
+module.exports = publicApi;
+export type Module = typeof publicApi;

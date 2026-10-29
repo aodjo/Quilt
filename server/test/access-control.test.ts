@@ -9,14 +9,14 @@
 const assert = require('node:assert/strict');
 const { test, before, after } = require('node:test');
 
-const { startServer } = require('./helpers/harness');
+const { startServer } = require('./helpers/harness.ts') as import('./helpers/harness.ts').Module;
 const {
   signInAdmin,
   createSignedInUser,
   createPage,
   writeContentWithHistory,
   findTrashItem,
-} = require('./helpers/fixtures');
+} = require('./helpers/fixtures.ts') as import('./helpers/fixtures.ts').Module;
 
 let server;
 let alice;
@@ -43,7 +43,7 @@ after(async () => {
  * @param {string} title
  * @return {Promise<{ page: Object, commentId: string, historyFilename: string }>}
  */
-async function createFullPage(client, title) {
+async function createFullPage(client: any, title: string) {
   const page = await createPage(client, title);
   await writeContentWithHistory(client, page.id, '# first revision', '# second revision');
 
@@ -67,7 +67,7 @@ async function createFullPage(client, title) {
  * @param {Object} page
  * @return {Promise<Object>} Trash item.
  */
-async function trashPage(client, page) {
+async function trashPage(client: any, page: any) {
   const deleted = await client.del(`/api/pages/${page.id}`);
   assert.equal(deleted.status, 200, deleted.text);
 

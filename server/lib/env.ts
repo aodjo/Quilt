@@ -38,4 +38,6 @@ function loadEnv() {
   }
 }
 
-module.exports = { loadEnv, ENV_FILE };
+const publicApi = { loadEnv, ENV_FILE };
+module.exports = publicApi;
+export type Module = typeof publicApi;
