@@ -16,6 +16,7 @@ import { useI18n } from './i18n';
 import { PublishedPage } from './components/PublishedPage';
 import { LinkPage } from './components/LinkPage';
 import { WorkspaceProvider,useWorkspaces } from './workspaces';
+import { visitPage } from './lib/recentPages';
 import './App.css';
 
 // Context
@@ -49,6 +50,11 @@ function PageContent({ pages, pagesLoading }: { pages: Record<string, Page>; pag
   const { pageId } = useParams<{ pageId: string }>();
   const { t } = useI18n();
   const workspace=useWorkspaces();
+  const userId = useAppContext().user?.id;
+  const pageExists = !!(pageId && pages[pageId]);
+  useEffect(() => {
+    if (userId && pageId && pageExists) visitPage(userId, workspace.active.id, pageId);
+  }, [userId, pageId, pageExists, workspace.active.id]);
   useEffect(()=>{
     if(!pageId||pagesLoading||pages[pageId])return;
     let cancelled=false;

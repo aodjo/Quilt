@@ -536,10 +536,23 @@ export function reorderPage(id: string, parentId: string | null, order: number) 
 
 // ── Search ──
 
-export function search(query: string) {
-  return request<{ results: { id: string; title: string; type: string; icon: string; snippet: string }[] }>(
-    `${BASE}/search?q=${encodeURIComponent(query)}`
-  );
+export interface SearchResult {
+  id: string; title: string; type: string; icon: string; snippet: string;
+  path: string; updatedAt: number; createdAt: number;
+}
+export interface SearchOptions {
+  type?: 'all' | 'doc' | 'database'; titleOnly?: boolean; days?: string;
+  sort?: string; recentIds?: string[];
+}
+export interface SearchResponse { results: SearchResult[]; recent: SearchResult[]; hasMore: boolean }
+export function search(query: string, options: SearchOptions = {}, signal?: AbortSignal) {
+  const params = new URLSearchParams({ q: query });
+  if (options.type && options.type !== 'all') params.set('type', options.type);
+  if (options.titleOnly) params.set('titleOnly', '1');
+  if (options.days) params.set('days', options.days);
+  if (options.sort && options.sort !== 'relevance') params.set('sort', options.sort);
+  if (options.recentIds?.length) params.set('recent', options.recentIds.join(','));
+  return request<SearchResponse>(`${BASE}/search?${params}`, { signal });
 }
 
 export function searchUsers(query: string) {

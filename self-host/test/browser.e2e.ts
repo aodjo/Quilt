@@ -33,6 +33,14 @@ await createWorkspace(db.binding(),'admin','관리자 워크스페이스');
 db.sqlite.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at) VALUES (?,'member','member',1)").run(sharedWorkspace.id);
 db.sqlite.prepare("UPDATE teams SET workspace_id=? WHERE id='team'").run(sharedWorkspace.id);
 db.sqlite.prepare("UPDATE pages_meta SET workspace_id=? WHERE id='doc'").run(sharedWorkspace.id);
+for (const [id, title, content, type, updated] of [
+  ['search-alpha', '스타일검색어 Alpha', JSON.stringify([{ id: 'search-run', type: 'paragraph', props: {}, content: [{ type: 'text', text: '스타일', styles: {} }, { type: 'text', text: '검색어 본문', styles: { bold: true } }], children: [] }]), 'doc', 1],
+  ['search-beta', '다른 문서 Beta', JSON.stringify([{ id: 'search-other', type: 'paragraph', props: {}, content: [{ type: 'text', text: '스타일검색어 공통 기록', styles: {} }], children: [] }]), 'doc', Date.now()],
+  ['search-db', '검색 데이터베이스', JSON.stringify({ title: '검색 데이터베이스', schema: { properties: [{ id: 'title', name: '이름', type: 'title' }] }, rows: [{ id: 'row', cells: { title: '스타일검색어 데이터' } }] }), 'database', Date.now()],
+] as const) {
+  db.sqlite.prepare("INSERT INTO pages_meta(id,title,type,scope,owner_id,workspace_id,created_at,updated_at) VALUES (?,?,?,'personal','owner',?,?,?)").run(id, title, type, sharedWorkspace.id, updated, updated);
+  db.sqlite.prepare('INSERT INTO page_content VALUES (?,?,?,?)').run(id, type, content, updated);
+}
 db.sqlite.prepare("INSERT INTO team_members(team_id,user_id,joined_at) VALUES (?,'member',1)").run(sharedWorkspace.defaultTeamId);
 const server = createServer(); server.listen(0, '127.0.0.1'); await once(server, 'listening');
 const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -216,6 +224,71 @@ try {
   const second = a.locator('.quilt-editable').nth(1); await second.waitFor(); await second.click();
   await a.keyboard.insertText('두 번째 블록');
   await b.waitForFunction(() => [...document.querySelectorAll('.quilt-editable')].some(el => el.textContent?.includes('두 번째 블록')));
+  await a.waitForFunction(() => document.querySelector('.document-presence[data-state="saved"][data-count="2"]') !== null);
+  await a.keyboard.press('Control+k');
+  const search = a.getByRole('dialog', { name: '워크스페이스 검색', exact: true });
+  const searchInput = search.getByRole('combobox', { name: '워크스페이스 검색', exact: true });
+  const searchOptions = search.getByRole('listbox', { name: '검색 결과', exact: true }).getByRole('option');
+  await search.getByRole('group', { name: '최근 방문한 페이지', exact: true }).waitFor();
+  await searchInput.fill('스타일검색어');
+  await searchOptions.nth(2).waitFor();
+  assert.ok((await searchOptions.first().innerText()).includes('스타일검색어 Alpha'));
+  assert.ok(await search.locator('mark').count() > 0);
+  await search.getByRole('checkbox', { name: '제목만', exact: true }).check();
+  await a.waitForFunction(() => document.querySelectorAll('.search-result-item').length === 1);
+  await search.getByRole('checkbox', { name: '제목만', exact: true }).uncheck();
+  await search.getByRole('combobox', { name: '콘텐츠 유형', exact: true }).selectOption('database');
+  await searchOptions.filter({ hasText: '검색 데이터베이스' }).waitFor();
+  assert.equal(await searchOptions.count(), 1);
+  await search.getByRole('combobox', { name: '콘텐츠 유형', exact: true }).selectOption('all');
+  await search.getByRole('combobox', { name: '최종 편집일', exact: true }).selectOption('7');
+  await a.waitForFunction(() => document.querySelectorAll('.search-result-item').length === 2);
+  assert.equal(await searchOptions.filter({ hasText: '스타일검색어 Alpha' }).count(), 0);
+  await search.getByRole('button', { name: '초기화', exact: true }).click();
+  await searchOptions.nth(2).waitFor();
+  await searchInput.focus();
+  await searchInput.dispatchEvent('compositionstart', { data: '' });
+  await searchInput.press('Enter');assert.equal(await search.count(), 1);assert.equal(new URL(a.url()).pathname, '/doc');
+  await searchInput.dispatchEvent('compositionend', { data: '스타일검색어' });
+  await searchOptions.nth(2).waitFor();
+  await searchInput.press('ArrowDown');
+  assert.equal(await searchOptions.nth(1).getAttribute('aria-selected'), 'true');
+  await search.screenshot({ path: join(root, '.playwright-mcp/workspace-search-light.png') });
+  await a.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await search.screenshot({ path: join(root, '.playwright-mcp/workspace-search-dark.png') });
+  await a.setViewportSize({ width: 390, height: 700 });
+  const searchBounds = await search.boundingBox();assert.ok(searchBounds && searchBounds.x >= 0 && searchBounds.y >= 0 && searchBounds.x + searchBounds.width <= 390 && searchBounds.y + searchBounds.height <= 700);
+  await search.screenshot({ path: join(root, '.playwright-mcp/workspace-search-narrow.png') });
+  await a.setViewportSize({ width: 1280, height: 900 });await a.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+  let releaseOldSearch!: () => void, oldSearchStarted!: () => void;
+  const oldGate = new Promise<void>(resolve => { releaseOldSearch = resolve; });
+  const oldStarted = new Promise<void>(resolve => { oldSearchStarted = resolve; });
+  await a.route('**/api/search?**', async route => {
+    if (new URL(route.request().url()).searchParams.get('q') === 'Alpha') {
+      const response = await route.fetch();oldSearchStarted();await oldGate;
+      try { await route.fulfill({ response }); } catch { /* The superseded browser request was aborted. */ }
+    } else await route.continue();
+  });
+  await searchInput.fill('Alpha');await oldStarted;
+  await searchInput.fill('Beta');await searchInput.press('Enter');assert.equal(new URL(a.url()).pathname, '/doc');
+  await searchOptions.filter({ hasText: '다른 문서 Beta' }).waitFor();releaseOldSearch();
+  await a.waitForFunction(() => document.querySelector('.search-result-name')?.textContent === '다른 문서 Beta');
+  assert.equal(await searchOptions.count(), 1);
+  await a.unroute('**/api/search?**');
+  let failSearch = true;
+  await a.route('**/api/search?**', async route => { if (failSearch) { failSearch = false;await route.abort('failed'); } else await route.continue(); });
+  await searchInput.fill('Alpha');await search.getByRole('alert').waitFor();
+  await search.getByRole('button', { name: '다시 시도', exact: true }).click();await searchOptions.filter({ hasText: '스타일검색어 Alpha' }).waitFor();
+  await a.unroute('**/api/search?**');
+  await searchInput.fill('결과없는검색어xyz');await search.getByText('결과 없음', { exact: true }).waitFor();
+  await searchInput.press('ArrowDown');await searchInput.press('ArrowUp');await searchInput.press('Enter');assert.equal(new URL(a.url()).pathname, '/doc');
+  await searchInput.fill('Alpha');await searchOptions.filter({ hasText: '스타일검색어 Alpha' }).waitFor();await searchInput.press('Enter');
+  await a.waitForURL(`${origin}/search-alpha`);await a.locator('.quilt-editable').first().waitFor();
+  await a.goto(`${origin}/doc`);await ea.waitFor();await ea.click();await a.keyboard.press('Control+k');
+  await search.getByRole('group', { name: '최근 방문한 페이지', exact: true }).getByRole('option').filter({ hasText: '스타일검색어 Alpha' }).waitFor();
+  await a.keyboard.press('Escape');await a.waitForFunction(() => document.activeElement?.getAttribute('contenteditable') === 'true');
+  assert.equal(await search.count(), 0);
+  console.log('Verified: real workspace search matches styled content, title/type/date filters, recent visits, keyboard/IME, cancellation/stale responses, retry, empty states, focus and compact layouts');
   await a.waitForFunction(() => document.querySelector('.document-presence[data-state="saved"][data-count="2"]') !== null);
   const historyTrigger = a.getByRole('button', { name: '파일 히스토리', exact: true });
   await a.waitForFunction(() => /\d+초 전 편집/.test(document.querySelector('.document-edited-time')?.textContent ?? ''));
