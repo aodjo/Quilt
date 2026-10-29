@@ -296,10 +296,9 @@ const RESERVED_USERNAME = 'admin';
 /**
  * Picks a free username for a newly provisioned account.
  *
- * Derived from the email local part, then suffixed until it is free. 'admin' is
- * never handed out: the admin check is a username comparison, so allowing it
- * would grant the whole control plane to whoever owns admin@ on an allowed
- * domain.
+ * Derived from the email local part, then suffixed until it is free. Keep
+ * 'admin' reserved for the deployment administrator. Actual privileges are
+ * checked against the verified email, independently of the editable username.
  *
  * @param identity Verified claims from Google.
  * @param lookups Account lookups.

@@ -207,17 +207,37 @@ authRouter.post('/logout', async (c) => {
   return c.json({ success: true });
 });
 
-/** PUT /api/auth/profile — name and avatar only; username is not editable. */
+/** PUT /api/auth/profile — editable username, display name and avatar. */
 authRouter.put('/profile', async (c) => {
   const t = c.get('t');
   try {
     const user = c.get('user');
     if (!user) return c.json({ error: t('errors.unauthorized') }, 401);
-    const body = await readJson<{ name?: unknown; profileImage?: unknown }>(c);
+    const body = await readJson<{ username?: unknown; name?: unknown; profileImage?: unknown }>(c);
     const patch: Partial<User> = {};
+    if (body.username !== undefined) {
+      if (typeof body.username !== 'string') return c.json({ error: t('auth.usernameInvalid') }, 400);
+      const username = body.username.trim().toLowerCase();
+      if (username !== user.username) {
+        if (!/^[a-z0-9._-]{3,32}$/.test(username)) return c.json({ error: t('auth.usernameInvalid') }, 400);
+        if (username === 'admin' && !isDefaultAdmin(user, c.env.ADMIN_EMAIL)) return c.json({ error: t('auth.usernameReserved') }, 409);
+        const existing = await getUserByUsername(c.env.DB, username);
+        if (existing && existing.id !== user.id) return c.json({ error: t('auth.usernameTaken') }, 409);
+        patch.username = username;
+      }
+    }
     if (typeof body.name === 'string') patch.name = body.name.trim();
     if (typeof body.profileImage === 'string') patch.profileImage = body.profileImage;
-    await updateUser(c.env.DB, user.id, patch);
+    try {
+      await updateUser(c.env.DB, user.id, patch);
+    } catch (error) {
+      // The unique index also guards two concurrent requests claiming one ID.
+      if (patch.username) {
+        const existing = await getUserByUsername(c.env.DB, patch.username);
+        if (existing && existing.id !== user.id) return c.json({ error: t('auth.usernameTaken') }, 409);
+      }
+      throw error;
+    }
 
     const updated = await getUserById(c.env.DB, user.id);
     return c.json({ user: sanitizeUser(updated ?? user) });

@@ -13,6 +13,7 @@ interface Props {
 export function SettingsModal({ open, onClose }: Props) {
   const { locale, setLocale, t } = useI18n();
   const { user, refreshUser } = useAppContext();
+  const [username, setUsername] = useState('');
   const [name, setName] = useState('');
   const [profileImage, setProfileImage] = useState('');
   const [saving, setSaving] = useState(false);
@@ -33,6 +34,7 @@ export function SettingsModal({ open, onClose }: Props) {
   // Reset form when modal opens
   useEffect(() => {
     if (open && user) {
+      setUsername(user.username);
       setName(user.name || '');
       setProfileImage(user.profileImage || '');
       setMessage(null);
@@ -72,7 +74,8 @@ export function SettingsModal({ open, onClose }: Props) {
     setSaving(true);
     setMessage(null);
     try {
-      await api.updateProfile({ name, profileImage });
+      const result = await api.updateProfile({ username, name, profileImage });
+      setUsername(result.user.username);
       refreshUser();
       showMessage({ type: 'success', text: t('settings.profileSaved') });
     } catch (err: any) {
@@ -84,7 +87,7 @@ export function SettingsModal({ open, onClose }: Props) {
 
   if (!user) return null;
 
-  const profileDirty = name !== (user.name || '') || profileImage !== (user.profileImage || '');
+  const profileDirty = username !== user.username || name !== (user.name || '') || profileImage !== (user.profileImage || '');
 
   return (
     <Modal open={open} onClose={onClose}>
@@ -99,7 +102,7 @@ export function SettingsModal({ open, onClose }: Props) {
         </div>
 
         {message && (
-          <div className={`settings-message ${message.type}`}>{message.text}</div>
+          <div className={`settings-message ${message.type}`} role={message.type === 'error' ? 'alert' : 'status'}>{message.text}</div>
         )}
 
         {/* Profile section */}
@@ -143,8 +146,12 @@ export function SettingsModal({ open, onClose }: Props) {
             />
             <div className="settings-profile-fields">
               <div className="settings-field">
-                <label className="settings-label">{t('settings.idLabel')}</label>
-                <input className="settings-input" value={user.username} disabled />
+                <label className="settings-label" htmlFor="profile-username">{t('settings.idLabel')}</label>
+                <input id="profile-username" name="username" className="settings-input"
+                  value={username} onChange={e => setUsername(e.target.value)} disabled={saving}
+                  maxLength={32} autoComplete="username" autoCapitalize="none" spellCheck={false}
+                  aria-describedby="profile-username-hint" />
+                <span id="profile-username-hint" className="settings-hint">{t('settings.usernameHint')}</span>
               </div>
               <div className="settings-field">
                 <label className="settings-label">{t('settings.displayNameLabel')}</label>

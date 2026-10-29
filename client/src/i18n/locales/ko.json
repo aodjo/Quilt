@@ -58,6 +58,7 @@
   "settings.profileAlt": "프로필",
   "settings.removeImage": "이미지 제거",
   "settings.idLabel": "아이디",
+  "settings.usernameHint": "영문·숫자·마침표·밑줄·하이픈으로 3~32자. 저장 시 소문자로 적용됩니다.",
   "settings.displayNameLabel": "사용자명",
   "settings.displayNamePlaceholder": "사용자명을 입력하세요",
   "settings.saving": "저장 중...",

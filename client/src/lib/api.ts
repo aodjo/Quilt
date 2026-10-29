@@ -226,7 +226,7 @@ export function fetchSsoStatus() {
  */
 export const GOOGLE_SIGN_IN_URL = `${BASE}/auth/google`;
 
-export function updateProfile(fields: { name?: string; profileImage?: string }) {
+export function updateProfile(fields: { username?: string; name?: string; profileImage?: string }) {
   return request<{ user: User }>(`${BASE}/auth/profile`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },

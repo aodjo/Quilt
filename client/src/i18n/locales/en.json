@@ -58,6 +58,7 @@
   "settings.profileAlt": "Profile",
   "settings.removeImage": "Remove image",
   "settings.idLabel": "ID",
+  "settings.usernameHint": "3–32 letters, numbers, dots, underscores or hyphens. Saved in lowercase.",
   "settings.displayNameLabel": "Display name",
   "settings.displayNamePlaceholder": "Enter display name",
   "settings.saving": "Saving...",

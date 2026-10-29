@@ -12,6 +12,9 @@
     "network": "Network error"
   },
   "auth": {
+    "usernameInvalid": "Use 3–32 letters, numbers, dots, underscores or hyphens for your ID.",
+    "usernameTaken": "This ID is already in use.",
+    "usernameReserved": "This ID is reserved for the administrator.",
     "invalidAccessList": "Enter valid emails or domains, with at most 500 entries per list.",
     "emailRequired": "Enter a valid email address.",
     "emailReserved": "That address administers this workspace.",
