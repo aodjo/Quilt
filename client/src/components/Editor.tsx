@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
+import { useEffect, useState, useRef, useMemo, useCallback, useSyncExternalStore } from 'react';
 import { useDocument } from '../hooks/useDocument';
 import { useCollaboration } from '../hooks/useCollaboration';
 import { useAppContext } from '../App';
@@ -18,6 +18,9 @@ import { DocumentPresence } from './DocumentPresence';
 import { DocumentHistory } from './DocumentHistory';
 import { ReadOnlyBlocks } from './PublishedPage';
 import './document-chrome.css';
+import { PageStarter, type PageStarterView } from './PageStarter';
+import { isEmptyDocumentBlocks } from '../../../worker/src/lib/page-creation';
+import * as api from '../lib/api';
 
 /** Parse cover string into structured data */
 function parseCover(cover?: string) {
@@ -41,6 +44,12 @@ export function Editor({ pageId }: Props) {
   const { content, loading, saving, save, reload, saveError } = useDocument(pageId);
   const { pages, updatePage, favorites, toggleFavorite, theme, refreshPages } = useAppContext();
   const [ready, setReady] = useState(false);
+  const [converting, setConverting] = useState(false), [conversionError, setConversionError] = useState('');
+  const [starterDismissed, setStarterDismissed] = useState(false);
+  const [draftEmpty, setDraftEmpty] = useState<{ source: string | null; empty: boolean } | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const convertingRef = useRef(false);
+  const [workspaceId] = useState(api.getWorkspaceId);
   const [showIconPicker, setShowIconPicker] = useState(false);
   const [showCoverPicker, setShowCoverPicker] = useState(false);
   const [showComments, setShowComments] = useState(false);
@@ -72,7 +81,7 @@ export function Editor({ pageId }: Props) {
   }, [showComments, showAiChat, aiChatMode]);
 
   const page = pages[pageId];
-  const collaboration = useCollaboration(pageId, !!page && page.type === 'doc' && !page.wrappedKey);
+  const collaboration = useCollaboration(pageId, !!page && page.type === 'doc' && !page.wrappedKey && !converting);
   const permission=collaboration.state?.permission??page?.permission;
   const readOnly=permission==='view'||permission==='comment';
   const icon = page?.icon;
@@ -134,6 +143,23 @@ export function Editor({ pageId }: Props) {
   // editor on the placeholder would let an edit serialize back over the real
   // content, turning a recoverable load failure into permanent data loss.
   const parseFailed = !!initialBlocks && isParseError(initialBlocks);
+  const subscribeBlank = useCallback((notify: () => void) => collaboration.client?.subscribe(notify) ?? (() => {}), [collaboration.client]);
+  const readBlank = useCallback(() => !parseFailed && isEmptyDocumentBlocks(collaboration.client?.peekBlocks() ?? initialBlocks), [collaboration.client, initialBlocks, parseFailed]);
+  const liveBlank = useSyncExternalStore(subscribeBlank, readBlank);
+  const blank = collaboration.mode === 'live' ? liveBlank : draftEmpty?.source === content ? draftEmpty.empty : liveBlank;
+  const canStart = !starterDismissed && !readOnly && !page?.wrappedKey && !(page?.parentId && pages[page.parentId]?.type === 'database') && !Object.values(pages).some(child => child.parentId === pageId) && blank && !parseFailed && !!initialBlocks && ready;
+  const convert = async (view: PageStarterView) => {
+    if (convertingRef.current || saving || collaboration.state?.pending) throw new Error(t('pageStarter.waitForSave'));
+    convertingRef.current = true; setConverting(true); setConversionError('');
+    collaboration.client?.release();
+    try {
+      await api.convertPageToDatabase(pageId, view, workspaceId);
+      if (workspaceId === api.getWorkspaceId()) await refreshPages();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : t('pageStarter.failed'); setConversionError(message); throw error;
+    } finally { convertingRef.current = false; setConverting(false); }
+  };
+
 
   useEffect(() => {
     if (!loading && content !== null) {
@@ -143,10 +169,12 @@ export function Editor({ pageId }: Props) {
 
   const handleChange = useCallback((blocks: Block[]) => {
     currentBlocksRef.current = blocks;
-    if (!ready || parseFailed || readOnly) return;
+    if (!ready || parseFailed || readOnly || converting) return;
     if (collaboration.mode !== 'legacy') return;
+    const empty = isEmptyDocumentBlocks(blocks);
+    setDraftEmpty(current => current?.source === content && current.empty === empty ? current : { source: content, empty });
     save(serializeBlocks(blocks));
-  }, [ready, parseFailed, readOnly,save, collaboration.mode]);
+  }, [ready, parseFailed, readOnly, converting, content, save, collaboration.mode]);
 
 
   // Close pickers on outside click
@@ -337,8 +365,12 @@ export function Editor({ pageId }: Props) {
 
         <PageHeader pageId={pageId} readOnly={readOnly}/>
         <hr className="page-divider" />
+        {canStart && <PageStarter disabled={saving || !!collaboration.state?.pending || (collaboration.mode !== 'legacy' && !(collaboration.state?.synced && collaboration.state?.connected))}
+          onStartWriting={() => { setStarterDismissed(true); bodyRef.current?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus(); }} onConvert={convert} />}
+        {conversionError && <p className="page-creation-error" role="alert">{conversionError}</p>}
 
-        <div
+
+        <div ref={bodyRef} inert={converting}
           style={{ opacity: ready ? 1 : 0.3, transition: 'opacity 0.2s' }}
           onClick={(e) => {
             const target = e.target as HTMLElement;

@@ -85,7 +85,7 @@ try {
   await settings.locator('.settings-profile-row').screenshot({ path: join(root, '.playwright-mcp/editable-username.png') });
   await admin.keyboard.press('Escape');
   console.log('Verified: settings allows username edits, shows duplicate errors, and preserves the new username after reload');
-  await admin.getByRole('button', { name: '+ 새 페이지', exact: true }).click();
+  await admin.locator('.home-actions').getByRole('button', { name: '+ 새 페이지', exact: true }).click();
   const adminEditor = admin.locator('.quilt-editable').first();
   await adminEditor.waitFor();
   const adminDocument = new URL(admin.url()).pathname;
@@ -429,7 +429,7 @@ try {
   await creation.getByRole('textbox',{name:'워크스페이스 이름',exact:true}).fill('개인 프로젝트');
   await creation.getByRole('button',{name:'새 워크스페이스 만들기',exact:true}).click();
   await a.waitForFunction(()=>document.querySelector('.sidebar-title')?.textContent==='개인 프로젝트');
-  await a.getByRole('button',{name:'+ 새 페이지',exact:true}).click();
+  await a.locator('.home-actions').getByRole('button',{name:'+ 새 페이지',exact:true}).click();
   await a.locator('h1.page-title').waitFor();
   const privateDocument=new URL(a.url()).pathname;
   await a.locator('h1.page-title').click();await a.locator('textarea.page-title').fill('프로젝트 개인 문서');await a.keyboard.press('Enter');
@@ -535,6 +535,7 @@ try {
   await b.waitForFunction(()=>document.querySelector('.sidebar-title')?.textContent==='개인 프로젝트');
   assert.equal(await b.locator('.sidebar').getByText('프로젝트 개인 문서',{exact:true}).count(),0);
   await a.goto(origin);await a.locator('.sidebar-section').filter({has:a.getByText('공유 페이지',{exact:true})}).locator('.sidebar-section-add').click();
+  await a.locator('dialog.page-creation-menu').getByRole('button',{name:'빈 페이지',exact:false}).click();
   await a.locator('h1.page-title').click();await a.locator('textarea.page-title').fill('프로젝트 공유 문서');await a.keyboard.press('Enter');
   const sharedDocument=new URL(a.url()).pathname;
   await a.locator('.quilt-editable').first().click();await a.keyboard.insertText('워크스페이스 멤버와 공동 편집');
