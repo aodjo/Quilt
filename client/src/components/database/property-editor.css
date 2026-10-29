@@ -1,0 +1,75 @@
+.qdb-property-dialog,.qdb-cell-picker { position:fixed; margin:auto; padding:0; max-width:calc(100vw - 24px); max-height:calc(100dvh - 40px); border:1px solid var(--border-color); border-radius:10px; color:var(--text-primary); background:var(--bg-primary); box-shadow:0 16px 60px var(--shadow-color); }
+.qdb-property-dialog { width:440px; }
+.qdb-property-dialog::backdrop,.qdb-cell-picker::backdrop { background:rgba(0,0,0,.35); }
+.qdb-property-dialog form { display:flex; flex-direction:column; max-height:calc(100dvh - 42px); }
+.qdb-property-dialog header,.qdb-cell-picker header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 16px; border-bottom:1px solid var(--border-color); }
+.qdb-property-dialog h2,.qdb-cell-picker strong { margin:0; font-size:14px; font-weight:600; }
+.qdb-property-fields { display:flex; flex-direction:column; gap:14px; padding:16px; overflow:auto; min-height:0; font-size:13px; }
+.qdb-property-fields>label { display:flex; flex-direction:column; gap:6px; color:var(--text-secondary); }
+.qdb-property-fields input,.qdb-property-fields select,.qdb-property-fields textarea { box-sizing:border-box; min-width:0; width:100%; border:1px solid var(--input-border); border-radius:5px; padding:7px 8px; background:var(--bg-primary); color:var(--text-primary); font:inherit; }
+.qdb-property-fields input:focus,.qdb-property-fields select:focus,.qdb-property-fields textarea:focus,.qdb-cell-choice-search:focus { outline:2px solid var(--accent); outline-offset:-1px; }
+.qdb-property-fields textarea { resize:vertical; min-height:88px; line-height:1.5; }
+.qdb-property-formula { font-family:ui-monospace,SFMono-Regular,monospace!important; font-size:12px!important; }
+.qdb-property-options { margin:0; padding:0; border:0; min-width:0; }
+.qdb-property-options legend { padding:0 0 6px; color:var(--text-secondary); }
+.qdb-property-option-row { display:grid; grid-template-columns:minmax(0,1fr) 86px 24px; align-items:center; gap:6px; margin-bottom:6px; }
+.qdb-property-icon-button { display:inline-flex; align-items:center; justify-content:center; flex:none; width:24px; height:24px; padding:0; border:0; border-radius:4px; background:transparent; color:var(--text-secondary); cursor:pointer; }
+.qdb-property-icon-button:hover { background:var(--bg-hover); }
+.qdb-property-text-button { display:flex; align-items:center; gap:4px; border:0; border-radius:4px; padding:5px 0; background:transparent; color:var(--text-secondary); font:inherit; cursor:pointer; }
+.qdb-property-help { margin:0; color:var(--text-secondary); font-size:12px; line-height:1.5; }
+.qdb-property-error,.qdb-cell-error { color:var(--danger); font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
+.qdb-property-dialog footer,.qdb-cell-picker footer { display:flex; align-items:center; justify-content:flex-end; gap:8px; padding:12px 16px; border-top:1px solid var(--border-color); }
+.qdb-property-dialog footer button,.qdb-property-delete-confirm button,.qdb-cell-picker footer button { display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:6px 10px; border:1px solid var(--border-color); border-radius:5px; background:transparent; color:var(--text-primary); font:inherit; font-size:12px; cursor:pointer; }
+.qdb-property-dialog footer>.qdb-property-danger { margin-right:auto; }
+button.qdb-property-primary { border-color:var(--accent)!important; background:var(--accent)!important; color:white!important; }
+button.qdb-property-danger { color:var(--danger)!important; }
+.qdb-property-dialog button:disabled,.qdb-property-dialog input:disabled,.qdb-property-dialog select:disabled { opacity:.5; cursor:default; }
+.qdb-property-delete-confirm { border:1px solid var(--danger); border-radius:6px; padding:10px; color:var(--danger); }
+.qdb-property-delete-confirm p { margin:0 0 10px; font-size:12px; line-height:1.5; }
+.qdb-property-delete-confirm button+button { margin-left:6px; }
+.qdb-cell-empty { min-width:1px; }
+.qdb-cell-text { white-space:pre-wrap; overflow-wrap:anywhere; }
+.qdb-cell-chips { display:inline-flex; align-items:center; flex-wrap:wrap; gap:4px; min-width:0; }
+.qdb-cell-chip { display:inline-block; padding:1px 6px; border-radius:4px; font-size:12px; line-height:18px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.qdb-color-gray { color:var(--text-primary); background:rgba(145,145,142,.18); }
+.qdb-color-brown { color:#a87855; background:rgba(159,107,75,.18); }
+.qdb-color-orange { color:#ca8040; background:rgba(217,126,54,.18); }
+.qdb-color-yellow { color:#aa8a2f; background:rgba(210,168,48,.18); }
+.qdb-color-green { color:#4f8b69; background:rgba(68,131,97,.18); }
+.qdb-color-blue { color:#4b8ec8; background:rgba(62,137,204,.18); }
+.qdb-color-purple { color:#9971c4; background:rgba(145,98,190,.18); }
+.qdb-color-pink { color:#bb6b98; background:rgba(190,94,151,.18); }
+.qdb-color-red { color:#cb6464; background:rgba(204,80,80,.18); }
+.qdb-cell-number { font-variant-numeric:tabular-nums; }
+.qdb-cell-link { text-decoration:underline; text-underline-offset:2px; overflow-wrap:anywhere; }
+.qdb-cell-checkbox { display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box; width:15px; height:15px; border:1px solid var(--text-secondary); border-radius:3px; vertical-align:middle; }
+.qdb-cell-checkbox.checked { border-color:var(--accent); background:var(--accent); color:white; }
+.qdb-cell-checkbox-input { accent-color:var(--accent); width:15px; height:15px; cursor:pointer; vertical-align:middle; }
+.qdb-cell-edit-wrap { display:flex; align-items:center; flex-wrap:wrap; gap:2px; min-width:0; width:100%; }
+.qdb-cell-input { box-sizing:border-box; flex:1; min-width:0; width:100%; border:0; padding:0; margin:0; background:transparent; color:inherit; font:inherit; line-height:22px; outline:none; }
+.qdb-cell-input.invalid { color:var(--danger); }
+.qdb-cell-unit { color:var(--text-secondary); }
+.qdb-cell-date { color-scheme:light dark; }
+.qdb-cell-select { width:100%; max-width:100%; padding:0 14px 0 0; border:0; outline:none; background:transparent; color:inherit; font:inherit; cursor:pointer; }
+.qdb-cell-select option { background:var(--bg-primary); color:var(--text-primary); }
+.qdb-cell-choice-trigger { display:flex; align-items:center; gap:4px; min-width:0; width:100%; padding:0; border:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.qdb-cell-choice-trigger>svg { margin-left:auto; flex:none; color:var(--text-secondary); opacity:.5; }
+.qdb-cell-placeholder { color:var(--text-muted); }
+.qdb-cell-picker { width:340px; }
+.qdb-cell-choice-search { display:block; box-sizing:border-box; width:calc(100% - 24px); margin:12px; padding:7px 8px; border:1px solid var(--input-border); border-radius:5px; background:transparent; color:var(--text-primary); font:inherit; font-size:13px; }
+.qdb-cell-choice-list { max-height:320px; overflow:auto; padding:0 8px 8px; }
+.qdb-cell-choice-list label { display:flex; align-items:center; gap:8px; padding:7px 8px; border-radius:4px; font-size:13px; cursor:pointer; }
+.qdb-cell-choice-list label:hover { background:var(--bg-hover); }
+.qdb-cell-choice-list input { accent-color:var(--accent); }
+.qdb-cell-choice-list p { margin:8px; font-size:12px; color:var(--text-secondary); }
+.qdb-cell-picker footer>button:first-child { margin-right:auto; }
+.qdb-cell-files,.qdb-cell-file-editor { display:flex; align-items:center; gap:4px; flex-wrap:wrap; min-width:0; }
+.qdb-cell-files a,.qdb-cell-file-item { display:inline-flex; align-items:center; gap:4px; max-width:100%; font-size:12px; }
+.qdb-cell-files a,.qdb-cell-file-item a { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-decoration:underline; }
+.qdb-cell-file-item { padding:1px 4px; border-radius:4px; background:var(--bg-hover); }
+.qdb-cell-file-item button { display:flex; flex:none; align-items:center; border:0; background:transparent; padding:1px; color:var(--text-secondary); cursor:pointer; }
+.qdb-cell-upload { position:relative; display:inline-flex; align-items:center; gap:3px; padding:2px 4px; border-radius:4px; color:var(--text-secondary); font-size:12px; cursor:pointer; }
+.qdb-cell-upload:hover { background:var(--bg-hover); }
+.qdb-cell-upload input { position:absolute; inset:0; opacity:0; width:100%; cursor:pointer; }
+.qdb-cell-upload.busy { opacity:.6; cursor:wait; }
+@media(max-width:500px) { .qdb-property-dialog { width:calc(100vw - 24px); } .qdb-property-fields { padding:12px; } }

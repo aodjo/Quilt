@@ -16,6 +16,8 @@ import { SqliteDatabase, FileBucket } from './storage';
 import { Rooms } from './rooms';
 import { searchPages } from './search';
 import { validateBlocks } from '../shared/document';
+import { databasePublication } from './database-publication';
+import type { DbData } from '../../worker/src/lib/database-types';
 
 const contentTag = (content: string) => `"${createHash('sha256').update(content).digest('hex')}"`;
 
@@ -48,7 +50,7 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
   app.get('/healthz', c => { db.sqlite.prepare('SELECT 1').get(); return c.json({ status: 'ok' }); });
   app.get('/api/auth/host-capabilities', c => c.json({ selfHosted: true, collaboration: true, publishing: true }));
   app.get('/api/public/:slug', c => {
-    const row = db.sqlite.prepare('SELECT title, content, updated_at AS updatedAt FROM published_pages WHERE slug=?').get(c.req.param('slug'));
+    const row = db.sqlite.prepare('SELECT published.title, published.content, published.updated_at AS updatedAt, p.type FROM published_pages published JOIN pages_meta p ON p.id=published.page_id WHERE published.slug=?').get(c.req.param('slug'));
     c.header('Cache-Control', 'no-store'); c.header('X-Robots-Tag', 'noindex, nofollow');
     return row ? c.json(row) : c.json({ error: 'Page not found' }, 404);
   });
@@ -84,10 +86,25 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
     if (!page || page.ownerId !== c.get('userId') || !await canAccessPage(c.env.DB, c.get('userId'), page)) return c.json({ error: 'Page not found' }, 404);
     const body = await c.req.json<{ title?: string; content?: string }>();
     if (typeof body.title !== 'string' || typeof body.content !== 'string' || body.title.length > 1000 || body.content.length > 4 * 1024 * 1024) return c.json({ error: 'Invalid publication' }, 400);
-    const blocks = parseContent(body.content);
-    if (isParseError(blocks) || page.type !== 'doc') return c.json({ error: 'Only readable documents can be published' }, 400);
-    try { validateBlocks(blocks); } catch { return c.json({ error: 'Invalid publication document' }, 400); }
-    const assets=[...new Set([...body.content.matchAll(/\/uploads\/([a-zA-Z0-9_-]+\.[a-zA-Z0-9]+)/g)].map(match=>match[1]))];
+    let serialized: string;
+    if (page.type === 'database') {
+      if (page.wrappedKey) return c.json({ error: 'Encrypted databases cannot be published' }, 400);
+      try {
+        const snapshot = await databasePublication(c.env.DB, page, async id => {
+          const response = await worker.fetch(new Request(new URL(`/api/database/${encodeURIComponent(id)}`, origin), { headers: c.req.raw.headers }), bindings);
+          if (!response.ok) throw new Error('Database is not available');
+          return await response.json() as DbData;
+        });
+        serialized = JSON.stringify(snapshot);
+      } catch { return c.json({ error: 'Invalid database publication' }, 400); }
+    } else {
+      const blocks = parseContent(body.content);
+      if (isParseError(blocks)) return c.json({ error: 'Only readable documents can be published' }, 400);
+      try { validateBlocks(blocks); } catch { return c.json({ error: 'Invalid publication document' }, 400); }
+      serialized = JSON.stringify(blocks);
+    }
+    if (serialized.length > 4 * 1024 * 1024) return c.json({ error: 'Publication is too large' }, 400);
+    const assets=[...new Set([...serialized.matchAll(/\/uploads\/([a-zA-Z0-9_-]+\.[a-zA-Z0-9]+)/g)].map(match=>match[1]))];
     const privateAssets:string[]=[];
     for(const key of assets){
       const asset=db.sqlite.prepare('SELECT workspace_id FROM uploaded_assets WHERE asset_key=?').get(key);
@@ -101,7 +118,7 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
     const slug = existing?.slug ?? randomBytes(24).toString('base64url'), now = Date.now();
     const title=body.title;
     db.atomic(()=>{
-      db.sqlite.prepare('INSERT INTO published_pages VALUES (?,?,?,?,?,?) ON CONFLICT(page_id) DO UPDATE SET title=excluded.title, content=excluded.content, updated_at=excluded.updated_at').run(page.id, slug, c.get('userId'), title, JSON.stringify(blocks), now);
+      db.sqlite.prepare('INSERT INTO published_pages VALUES (?,?,?,?,?,?) ON CONFLICT(page_id) DO UPDATE SET title=excluded.title, content=excluded.content, updated_at=excluded.updated_at').run(page.id, slug, c.get('userId'), title, serialized, now);
       db.sqlite.prepare('DELETE FROM public_asset_grants WHERE page_id=?').run(page.id);
       for(const key of privateAssets)db.sqlite.prepare('INSERT INTO public_asset_grants(page_id,asset_key) VALUES (?,?)').run(page.id,key);
     });

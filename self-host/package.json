@@ -12,6 +12,7 @@
     "start": "node --env-file-if-exists=.env dist/index.mjs",
     "test": "tsx --test test/*.test.ts",
     "test:browser": "tsx test/browser.e2e.ts",
+    "test:database:browser": "tsx test/database.browser.e2e.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -59,7 +59,7 @@ test('database visible values, title-only/type/date filters and currently visibl
     f.page('hidden', 'secret-parent-name', document('secret'), 'doc', Date.now(), 'other');
     f.page('body', '일반 문서', document('공통 검색어'), 'doc', Date.now(), 'owner', 'hidden');
     f.page('title', '공통 검색어', document('제목 일치'), 'doc', 1);
-    f.page('db', '데이터', JSON.stringify({ schema: { properties: [{ id: 'internal-property-id', name: '업무' }] }, rows: [{ id: 'internal-row-id', cells: { title: '공통 검색어' } }] }), 'database');
+    f.page('db', '데이터', JSON.stringify({ schema: { properties: [{ id: 'title', name: '업무', type: 'title' }, { id: 'internal-property-id', name: '속성', type: 'text' }] }, rows: [{ id: 'internal-row-id', cells: { title: '공통 검색어' } }] }), 'database');
     const matches = await f.search('공통 검색어'); assert.equal(matches.results[0].id, 'title'); assert.deepEqual(matches.results.slice(1).map(row => row.id).sort(), ['body', 'db']);
     assert.equal(matches.results.find(row => row.id === 'body')!.path, '');
     assert.deepEqual((await f.search('공통', { titleOnly: '1' })).results.map(row => row.id), ['title']);
@@ -101,4 +101,27 @@ test('search migration backfills existing content without a rewrite', async () =
     const result = searchPages(db, [(await getPage(db.binding(), 'old'))!], new URLSearchParams({ q: '기존' }));
     assert.equal(result.results[0].id, 'old'); assert.equal(db.sqlite.prepare("SELECT dirty FROM page_search_text WHERE page_id='old'").get()!.dirty, 0);
   } finally { db.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('database search follows authoritative row-page titles and displayed option/formula values', async () => {
+  const f = await fixture();
+  try {
+    f.page('db', '업무 데이터', JSON.stringify({ schema: { properties: [
+      { id: 'name', name: '이름', type: 'title' },
+      { id: 'status', name: '상태', type: 'select', options: [{ id: 'opaque-option-id', name: '완료 표시', color: 'green' }] },
+      { id: 'calc', name: '수식', type: 'formula', formula: '"계산된 검색어"' },
+      { id: 'relation', name: '연결', type: 'relation', relation: { databaseId: 'hidden' } },
+    ] }, rows: [{ id: 'r1', pageId: 'child', cells: { name: '오래된 이름', status: 'opaque-option-id', relation: ['private-row-id'] } }] }), 'database');
+    assert.ok((await f.search('오래된 이름')).results.some(row => row.id === 'db'));
+    assert.equal(f.db.sqlite.prepare("SELECT dirty FROM page_search_text WHERE page_id='db'").get()!.dirty, 0);
+    f.page('child', '실제 행 제목', document('행 본문'), 'doc', Date.now(), 'owner', 'db');
+    assert.equal(f.db.sqlite.prepare("SELECT dirty FROM page_search_text WHERE page_id='db'").get()!.dirty, 1);
+
+    for (const query of ['실제 행 제목', '완료 표시', '계산된 검색어']) assert.ok((await f.search(query)).results.some(row => row.id === 'db'), query);
+    for (const query of ['오래된 이름', 'opaque-option-id', 'private-row-id']) assert.deepEqual((await f.search(query)).results, [], query);
+    f.db.sqlite.prepare("UPDATE pages_meta SET title='수정된 행 제목' WHERE id='child'").run();
+    assert.equal(f.db.sqlite.prepare("SELECT dirty FROM page_search_text WHERE page_id='db'").get()!.dirty, 1);
+    assert.ok((await f.search('수정된 행 제목')).results.some(row => row.id === 'db'));
+    assert.deepEqual((await f.search('실제 행 제목')).results, []);
+  } finally { await f.close(); }
 });
