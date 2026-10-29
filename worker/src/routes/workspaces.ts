@@ -79,6 +79,7 @@ workspaceRouter.delete('/workspaces/:id/invitations/:inviteId',async c=>{
 
 async function removeMembership(db:D1Database,id:string,userId:string) {
   await db.batch([
+    db.prepare('DELETE FROM page_permissions WHERE user_id=? AND page_id IN (SELECT id FROM pages_meta WHERE workspace_id=?)').bind(userId,id),
     db.prepare('DELETE FROM page_shares WHERE user_id=? AND page_id IN (SELECT id FROM pages_meta WHERE workspace_id=?)').bind(userId,id),
     db.prepare('DELETE FROM team_members WHERE user_id=? AND team_id IN (SELECT id FROM teams WHERE workspace_id=?)').bind(userId,id),
     db.prepare('DELETE FROM workspace_members WHERE workspace_id=? AND user_id=?').bind(id,userId),

@@ -79,7 +79,7 @@ function PageContent({ pages, pagesLoading, onRefresh }: { pages: Record<string,
   }
 
   if (page.type === 'database') {
-    return <DatabaseView pageId={pageId} />;
+    return <DatabaseView pageId={pageId} readOnly={page.permission==='view'||page.permission==='comment'}/>;
   }
 
   return <Editor key={pageId} pageId={pageId} onRefresh={onRefresh} />;
@@ -89,13 +89,14 @@ function HomePage() {
   const { user, refreshPages } = useAppContext();
   const { t } = useI18n();
   const navigate = useNavigate();
+  const workspace=useWorkspaces();
 
   return (
     <div className="page">
       <div className="home-welcome">
         <h1>{t('app.homeGreeting', { username: user?.username || '' })}</h1>
         <p>{t('app.homeDescription')}</p>
-        <div className="home-actions">
+        {workspace.active.role!=='guest'&&<div className="home-actions">
           <button className="home-action-btn" onClick={async () => {
             try {
               const page = await api.createPage({ type: 'doc' });
@@ -103,7 +104,7 @@ function HomePage() {
               if(page.workspaceId===api.getWorkspaceId())navigate(`/${page.id}`);
             } catch {}
           }}>{t('app.newPage')}</button>
-        </div>
+        </div>}
       </div>
     </div>
   );
@@ -117,7 +118,7 @@ function LoginRedirect() {
 
 function AuthenticatedApp({ user, refreshUser, theme, toggleTheme }: { user: User; refreshUser: () => void; theme: 'light' | 'dark'; toggleTheme: () => void }) {
   const [searchOpen, setSearchOpen] = useState(false);
-  const { personalTree, teamTrees, pages, favorites, teams, loading: pagesLoading, refresh } = usePages();
+  const { sharedTree,personalTree, teamTrees, pages, favorites, teams, loading: pagesLoading, refresh } = usePages();
   const location = useLocation();
 
   const updatePage = useCallback(async (id: string, fields: Partial<Page>) => {
@@ -156,6 +157,7 @@ function AuthenticatedApp({ user, refreshUser, theme, toggleTheme }: { user: Use
     <AppContext.Provider value={{ user, refreshUser, pages, favorites, teams, updatePage, toggleFavorite: handleToggleFavorite, theme, refreshPages: refresh }}>
       <div className="app-layout">
         <Sidebar
+          sharedTree={sharedTree}
           personalTree={personalTree}
           teamTrees={teamTrees}
           onRefresh={refresh}

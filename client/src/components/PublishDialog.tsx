@@ -1,16 +1,15 @@
 import { useEffect,useRef,useState } from 'react';
 import type { RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Check,Copy,ExternalLink,Globe,Lock,Users,X } from 'lucide-react';
+import { Check,Copy,ExternalLink,Globe,X } from 'lucide-react';
 import { useI18n } from '../i18n';
-import { useAppContext } from '../App';
-import { useWorkspaces } from '../workspaces';
+import { PageSharingControls } from './PageSharingControls';
 
 interface Publication {url:string;updatedAt:number}
 interface Props {pageId:string;title:string;getContent:()=>string;onClose:()=>void;anchorRef:RefObject<HTMLButtonElement|null>}
 
 export function PublishDialog({pageId,title,getContent,onClose,anchorRef}:Props) {
-  const {t}=useI18n(),{pages,teams,user}=useAppContext(),workspace=useWorkspaces();
+  const {t}=useI18n();
   const [tab,setTab]=useState<'share'|'publish'>('share');
   const [publication,setPublication]=useState<Publication|null>(null),[canPublish,setCanPublish]=useState(false);
   const [busy,setBusy]=useState(true),[error,setError]=useState(''),[copied,setCopied]=useState(false);
@@ -18,8 +17,6 @@ export function PublishDialog({pageId,title,getContent,onClose,anchorRef}:Props)
   const closeRef=useRef(onClose);
   useEffect(()=>{closeRef.current=onClose;},[onClose]);
   const endpoint=`/api/hosting/pages/${encodeURIComponent(pageId)}/publication`;
-  const page=pages[pageId],team=teams.find(item=>item.id===page?.teamId);
-  const privatePage=page?.scope==='personal';
   const internalLink=new URL(`/${encodeURIComponent(pageId)}`,window.location.origin).toString();
   const rect=anchorRef.current?.getBoundingClientRect(),width=Math.min(360,window.innerWidth-16);
   const top=(rect?.bottom??36)+8,left=Math.max(8,Math.min((rect?.right??window.innerWidth)-width,window.innerWidth-width-8));
@@ -61,14 +58,9 @@ export function PublishDialog({pageId,title,getContent,onClose,anchorRef}:Props)
       <button className="document-share-close" onClick={onClose} aria-label={t('publish.close')}><X aria-hidden="true"/></button>
     </div>
     {tab==='share'?<section className="document-share-panel" role="tabpanel" id="document-share-panel" aria-labelledby="document-share-tab">
-      <div className="document-access-row"><span className="document-access-icon">{privatePage?<Lock aria-hidden="true"/>:<Users aria-hidden="true"/>}</span>
-        <div><strong>{privatePage?t('publish.onlyYou'):(team?.isDefault?workspace.active.name:team?.name)||t('workspace.sharedPages')}</strong>
-          <span>{privatePage?(user?.email||user?.username):t('publish.teamAccess')}</span>
-        </div><span className="document-access-level">{t(privatePage?'publish.owner':'publish.canEdit')}</span>
-      </div>
+      <PageSharingControls pageId={pageId} onPublish={()=>setTab('publish')}/>
       <label className="document-share-label">{t('publish.pageLink')}<input readOnly value={internalLink} onFocus={event=>event.target.select()}/></label>
       <div className="document-share-footer">
-        {!privatePage&&team?.isDefault&&workspace.active.role==='owner'&&<button className="document-text-button" onClick={()=>{onClose();workspace.openManage(true);}}>{t('workspace.invite')}</button>}
         <button className="document-primary-button" onClick={()=>void copy(internalLink)}>{copied?<Check aria-hidden="true"/>:<Copy aria-hidden="true"/>}{t(copied?'publish.copied':'publish.copy')}</button>
       </div>
     </section>:<section className="document-share-panel" role="tabpanel" id="document-publish-panel" aria-labelledby="document-publish-tab">

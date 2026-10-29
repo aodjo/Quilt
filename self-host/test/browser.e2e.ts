@@ -227,6 +227,38 @@ try {
   await a.locator('h1.page-title').click();await a.locator('input.page-title').fill('프로젝트 개인 문서');await a.keyboard.press('Enter');
   await a.locator('.quilt-editable').first().click();await a.keyboard.insertText('이 공간의 개인 문서');
   await a.waitForFunction(()=>document.querySelector('.document-presence[data-state="saved"][data-count="1"]') !== null);
+  await a.getByRole('button',{name:'공유',exact:true}).click();
+  const pageSharing=a.getByRole('dialog',{name:'공유',exact:true});
+  await pageSharing.getByRole('textbox',{name:'초대할 이메일',exact:true}).fill('member@example.test');
+  await pageSharing.getByRole('combobox',{name:'초대 권한',exact:true}).selectOption('view');
+  await pageSharing.getByRole('button',{name:'초대',exact:true}).click();
+  const memberPermission=pageSharing.getByRole('combobox',{name:'member@example.test의 권한',exact:true});
+  await memberPermission.waitFor();assert.equal(await memberPermission.inputValue(),'view');
+  await pageSharing.screenshot({path:join(root,'.playwright-mcp/page-sharing-permissions.png')});
+  await b.goto(`${origin}${privateDocument}`);await b.reload();
+  await b.locator('.document-readonly').getByText('이 공간의 개인 문서',{exact:true}).waitFor();
+  assert.equal(await b.locator('[contenteditable=true]').count(),0);
+  assert.equal(await b.locator('.sidebar').getByText('공유받은 페이지',{exact:true}).count(),1);
+  await memberPermission.selectOption('comment');
+  await b.getByRole('button',{name:'댓글',exact:true}).click();
+  const commentBox=b.locator('.thread-input-field');await commentBox.waitFor();
+  await commentBox.fill('페이지 게스트의 댓글');await commentBox.press('Enter');
+  await b.getByText('페이지 게스트의 댓글',{exact:true}).waitFor();
+  assert.equal(await b.locator('[contenteditable=true]').count(),0);
+  await memberPermission.selectOption('edit');
+  const guestEditor=b.locator('.quilt-editable').first();await guestEditor.waitFor();
+  await guestEditor.click();await b.keyboard.press('End');await b.keyboard.insertText(' 게스트 편집');
+  await a.waitForFunction(()=>document.querySelector('.quilt-editable')?.textContent?.includes('게스트 편집'));
+  await memberPermission.selectOption('remove');
+  await b.waitForURL(`${origin}/`);
+  assert.equal((await contexts[1].request.get(`${origin}/api/pages${privateDocument}`)).status(),403);
+  await pageSharing.getByRole('combobox',{name:'일반 액세스',exact:true}).selectOption('workspace');
+  await pageSharing.getByRole('combobox',{name:'일반 액세스 권한',exact:true}).selectOption('view');
+  await a.waitForFunction(()=>(document.querySelector('[aria-label="일반 액세스 권한"]') as unknown as {value:string}|null)?.value==='view');
+  assert.equal(await pageSharing.getByRole('combobox',{name:'일반 액세스 권한',exact:true}).inputValue(),'view');
+  await pageSharing.getByRole('combobox',{name:'일반 액세스',exact:true}).selectOption('restricted');
+  await a.keyboard.press('Escape');
+  console.log('Verified: page guest invitation, view/comment/edit levels, live permission changes, revocation and general access controls');
   await a.goto(`${origin}/doc`);await a.getByText('두 번째 블록',{exact:true}).waitFor();
   assert.equal(await a.locator('.sidebar-title').innerText(),'협업 워크스페이스');
   assert.equal(await a.locator('.sidebar').getByText('프로젝트 개인 문서',{exact:true}).count(),0);
@@ -339,6 +371,6 @@ try {
   }
   throw error;
 } finally {
-  await browser.close(); host.rooms.close();
+  await browser.close(); await host.rooms.close();
   await new Promise<void>(resolve => server.close(() => resolve())); db.close(); rmSync(directory, { recursive: true, force: true });
 }

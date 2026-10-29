@@ -15,7 +15,6 @@ import type { AppEnv, Comment, Invite, Page, Team, WrapperMethod } from '../type
 import { canAccessPage } from '../db/access';
 import {
   getPage,
-  listPagesForUser,
   listSiblingPages,
   insertPage,
   updatePage,
@@ -60,6 +59,8 @@ import { defaultWorkspace, workspaceRole } from '../db/workspaces';
 import { selectWorkspace } from '../middleware/workspace';
 import { workspaceRouter } from './workspaces';
 import { isDefaultAdmin } from '../middleware/auth';
+import { pagePermission,permissionRank,visiblePages } from '../db/permissions';
+import { pagePermissionsRouter } from './page-permissions';
 
 /** Page and comment ids, matching the Express alphabet and length. */
 const pageId = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 22);
@@ -72,6 +73,7 @@ const HISTORY_KEEP = 20;
 export const apiRouter = new Hono<AppEnv>();
 apiRouter.use('*',selectWorkspace);
 apiRouter.route('/',workspaceRouter);
+apiRouter.route('/',pagePermissionsRouter);
 
 // ── Helpers ──
 
@@ -142,7 +144,8 @@ async function accessPage(
   const t = c.get('t');
   const page = await getPage(c.env.DB, id);
   if (!page) return { response: c.json({ error: t('errors.notFound') }, 404) };
-  if (!(await canAccessPage(c.env.DB, c.get('userId'), page))) {
+  const needed=c.req.path.startsWith('/api/favorites/')?'view':c.req.path.startsWith('/api/history/')?'edit':c.req.method==='GET'?'view':c.req.path.startsWith('/api/comments/')?'comment':'edit';
+  if (permissionRank(await pagePermission(c.env.DB,c.get('userId'),page))<permissionRank(needed)) {
     return { response: c.json({ error: t('errors.forbidden') }, 403) };
   }
   return { page };
@@ -157,7 +160,7 @@ apiRouter.get('/pages', async (c) => {
   const teams = await listTeamsForUser(c.env.DB, userId,workspaceId);
   const teamIds = teams.map((t) => t.id);
   const [pages, favorites] = await Promise.all([
-    listPagesForUser(c.env.DB, userId, teamIds,workspaceId),
+    visiblePages(c.env.DB,userId,workspaceId),
     listFavorites(c.env.DB, userId),
   ]);
 
@@ -168,7 +171,8 @@ apiRouter.get('/pages', async (c) => {
   }
 
   const visible=new Set(pages.map(p=>p.id));
-  return c.json({ tree: { personal: buildTree(personal), teams: byTeam }, favorites:favorites.filter(id=>visible.has(id)), teams });
+  const grouped=new Set([...personal.map(p=>p.id),...pages.filter(p=>p.scope==='team'&&teamIds.includes(p.teamId??'')).map(p=>p.id)]);
+  return c.json({ tree: { personal: buildTree(personal), teams: byTeam,shared:buildTree(pages.filter(p=>!grouped.has(p.id))) }, favorites:favorites.filter(id=>visible.has(id)), teams });
 });
 
 /** GET /api/pages/:id */
@@ -182,7 +186,7 @@ apiRouter.get('/pages/:id', async (c) => {
   // copy, wrapped for them by whoever shared it.
   const share = got.page.ownerId === userId ? null : await getShare(c.env.DB, got.page.id, userId);
 
-  return c.json({ ...got.page, content: content?.content ?? '', share });
+  return c.json({ ...got.page,permission:await pagePermission(c.env.DB,userId,got.page), content: content?.content ?? '', share });
 });
 
 /** POST /api/pages */
@@ -219,7 +223,7 @@ apiRouter.post('/pages', async (c) => {
   const parentId = body.parentId ? String(body.parentId) : null;
   if (parentId) {
     const parent=await getPage(c.env.DB,parentId);
-    if (!parent || !await canAccessPage(c.env.DB,userId,parent) || parent.scope!==scope || (parent.workspaceId ?? null)!==(workspaceId ?? null) || (scope==='team' ? parent.teamId!==teamId : parent.ownerId!==userId)) return c.json({error:t('api.invalidParentMove')},400);
+    if (!parent || permissionRank(await pagePermission(c.env.DB,userId,parent))<3 || parent.scope!==scope || (parent.workspaceId ?? null)!==(workspaceId ?? null) || (scope==='team' ? parent.teamId!==teamId : parent.ownerId!==userId)) return c.json({error:t('api.invalidParentMove')},400);
   }
   const siblings = await listSiblingPages(c.env.DB, {
     parentId,
@@ -279,6 +283,7 @@ apiRouter.put('/pages/:id', async (c) => {
 
   // Write-once: overwriting a page key orphans the note.
   if (typeof body.wrappedKey === 'string' && body.wrappedKey) {
+    if(got.page.ownerId!==c.get('userId'))return c.json({error:t('errors.forbidden')},403);
     if (got.page.wrappedKey && got.page.wrappedKey !== body.wrappedKey) {
       return c.json({ error: t('api.pageKeyImmutable') }, 409);
     }
@@ -1035,7 +1040,7 @@ apiRouter.put('/pages/shares', async (c) => {
   for (const share of shares) {
     if (checked.has(share.pageId)) continue;
     const page = await getPage(c.env.DB, share.pageId);
-    if (!page || !(await canAccessPage(c.env.DB, c.get('userId'), page))) {
+    if (!page || permissionRank(await pagePermission(c.env.DB,c.get('userId'),page))<3) {
       return c.json({ error: t('errors.forbidden') }, 403);
     }
     checked.add(share.pageId);

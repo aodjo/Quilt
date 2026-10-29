@@ -50,14 +50,14 @@ test('self-hosted API preserves sessions, pages and uploaded bytes across restar
     const page = await created.json() as { id: string };
     assert.equal((await req(`/api/pages/${page.id}/content`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: JSON.stringify(blocks) }) })).status, 200);
     await f.bucket.put('test.png', new Blob([new Uint8Array([137,80,78,71])]).stream(), { httpMetadata: { contentType: 'image/png' } });
-    host.rooms.close(); f.db.close();
+    await host.rooms.close(); f.db.close();
     const reopened = new SqliteDatabase(join(f.directory, 'quilt.sqlite'), resolve('../worker/migrations'));
     host = createHost(reopened, f.bucket, { SESSION_SECRET: SECRET }, '/nonexistent');
     assert.equal(((await (await req(`/api/pages/${page.id}`)).json()) as { content: string }).content, JSON.stringify(blocks));
     const upload = await req('/uploads/test.png');
     assert.deepEqual([...new Uint8Array(await upload.arrayBuffer())], [137,80,78,71]);
     assert.equal(upload.headers.get('content-type'), 'image/png');
-    host.rooms.close(); reopened.close();
+    await host.rooms.close(); reopened.close();
   } finally { rmSync(f.directory, { recursive: true, force: true }); }
 });
 test('web publication is anonymous, explicit, owner-controlled and immediately revocable', async () => {
@@ -78,7 +78,7 @@ test('web publication is anonymous, explicit, owner-controlled and immediately r
     assert.equal((await host.fetch(new Request(endpoint, { method: 'DELETE', headers: { cookie: member } }))).status, 404);
     assert.equal((await host.fetch(new Request(endpoint, { method: 'DELETE', headers: { cookie: owner } }))).status, 200);
     assert.equal((await host.fetch(new Request(publicURL))).status, 404);
-  } finally { host.rooms.close(); f.clean(); }
+  } finally { await host.rooms.close(); f.clean(); }
 });
 test('SQLite batch rolls back every write when a later statement fails', async () => {
   const f = fixture();
@@ -100,8 +100,8 @@ test('first-run OAuth configuration invites only the configured administrator', 
     const second = createHost(f.db, f.bucket, config, '/nonexistent');
     const disabled = await second.fetch(new Request('http://localhost/api/auth/sso-status'));
     assert.equal(((await disabled.json()) as { google: boolean }).google, false);
-    second.rooms.close();
-  } finally { host.rooms.close(); f.clean(); }
+    await second.rooms.close();
+  } finally { await host.rooms.close(); f.clean(); }
 });
 test('plaintext search filters ownership and team membership before returning snippets', async () => {
   const f = fixture(), host = createHost(f.db, f.bucket, { SESSION_SECRET: SECRET }, '/nonexistent');
@@ -110,7 +110,7 @@ test('plaintext search filters ownership and team membership before returning sn
     const search = async (session: string) => (await (await host.fetch(new Request('http://localhost/api/search?q=Private', { headers: { cookie: session } }))).json()) as { results: Array<{ id: string }> };
     assert.equal((await search(owner)).results[0].id, 'private');
     assert.deepEqual((await search(outsider)).results, []);
-  } finally { host.rooms.close(); f.clean(); }
+  } finally { await host.rooms.close(); f.clean(); }
 });
 
 class Client {
@@ -138,6 +138,33 @@ class Client {
     }
   }
 }
+test('viewers receive live revisions; downgrades and revocation reject forged WebSocket edits',async()=>{
+  const f=fixture(),server=createServer();server.listen(0,'127.0.0.1');await once(server,'listening');
+  const origin=`http://127.0.0.1:${(server.address()as{port:number}).port}`;
+  const host=createHost(f.db,f.bucket,{SESSION_SECRET:SECRET,PUBLIC_ORIGIN:origin},'/nonexistent');
+  server.on('request',getRequestListener(host.fetch));host.rooms.attach(server,origin);
+  const clients:Client[]=[];
+  try{
+    const owner=await cookie(host.bindings,'owner'),member=await cookie(host.bindings,'member');
+    const change=async(path:string,body?:unknown,method='PUT')=>{
+      const response=await host.fetch(new Request(origin+'/api/pages/doc/sharing'+path,{method,headers:{cookie:owner,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})}));
+      assert.equal(response.status,200);return response;
+    };
+    await change('/people',{email:'member@example.test',permission:'view'},'POST');await change('',{access:'restricted',permission:'view'});
+    const url=origin.replace('http:','ws:')+'/api/collaboration/doc';
+    const a=new Client(url,origin,owner),b=new Client(url,origin,member);clients.push(a,b);await Promise.all([a.synced,b.synced]);
+    assert.equal(b.messages.find(m=>m.type==='sync')?.permission,'view');
+    const updated=captureDocument(a.doc).blocks;updated[0].content=[{type:'text',text:'Live read-only text',styles:{}}];applyBlocks(a.doc,captureDocument(a.doc),updated);a.send(1);await a.ack(1);
+    const waitForText=async()=>{const until=Date.now()+3000;while((readBlocks(b.doc)[0].content[0]as{text:string}).text!=='Live read-only text'){if(Date.now()>until)throw new Error('Viewer did not receive revision');await new Promise(r=>setTimeout(r,10));}};await waitForText();
+    await change('/people/member',{permission:'edit'});b.send(2);await b.ack(2);
+    await change('/people/member',{permission:'view'});
+    const closed=once(b.socket,'close');b.send(3);assert.equal((await closed)[0],1008);assert.equal(b.messages.some(m=>m.type==='ack'&&m.sequence===3),false);
+    assert.equal((JSON.parse(f.db.sqlite.prepare("SELECT content FROM page_content WHERE page_id='doc'").get()!.content as string)[0].content[0]as{text:string}).text,'Live read-only text');
+    const reader=new Client(url,origin,member);clients.push(reader);await reader.synced;
+    const revoked=once(reader.socket,'close');await change('/people/member',undefined,'DELETE');assert.equal((await revoked)[0],1008);
+    const denied=new Client(url,origin,member);clients.push(denied);await assert.rejects(denied.synced);
+  }finally{for(const client of clients)client.socket.terminate();await host.rooms.close();await new Promise<void>(resolve=>server.close(()=>resolve()));f.clean();}
+});
 test('blacklisting an active collaborator revokes its sessions and prevents new revisions and reconnects', async () => {
   const f = fixture(), server = createServer(); server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -172,7 +199,7 @@ test('blacklisting an active collaborator revokes its sessions and prevents new 
     await assert.rejects(reconnect.synced);
   } finally {
     for (const client of clients) client.socket.terminate();
-    host.rooms.close(); await new Promise<void>(resolve => server.close(() => resolve())); f.clean();
+    await host.rooms.close(); await new Promise<void>(resolve => server.close(() => resolve())); f.clean();
   }
 });
 test('authenticated WebSocket peers merge concurrent text, save, reconnect, and reject outsiders', async () => {
@@ -218,6 +245,6 @@ test('authenticated WebSocket peers merge concurrent text, save, reconnect, and 
     assert.equal(b.messages.some(m => m.type === 'ack' && m.sequence === 2), false);
   } finally {
     for (const client of clients) client.socket.terminate();
-    host.rooms.close(); await new Promise<void>(resolve => server.close(() => resolve())); f.clean();
+    await host.rooms.close(); await new Promise<void>(resolve => server.close(() => resolve())); f.clean();
   }
 });

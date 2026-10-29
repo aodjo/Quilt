@@ -15,6 +15,7 @@ import { useWorkspaces } from '../workspaces';
 import { WorkspaceMenu } from './WorkspaceMenu';
 
 interface Props {
+  sharedTree: TreeNode[];
   personalTree: TreeNode[];
   teamTrees: Record<string, TreeNode[]>;
   onRefresh: () => void;
@@ -38,7 +39,7 @@ type ModalState =
   | { type: 'inviteTeam'; teamId: string }
   | null;
 
-export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen, theme, onToggleTheme }: Props) {
+export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, onSearchOpen, theme, onToggleTheme }: Props) {
   const { t } = useI18n();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
@@ -278,8 +279,9 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
 
       {favPages.length > 0 && <div className="sidebar-divider" />}
 
+      {sharedTree.length>0&&<div className="sidebar-section"><div className="sidebar-section-title">{t('sharing.sharedWithMe')}</div><ul>{sharedTree.map(item=><li key={item.id}><Link to={`/${item.id}`} className="sidebar-item-link"><span className="sidebar-item-icon">{item.icon||<PageIcon/>}</span><span className="sidebar-item-label">{item.title||t('common.untitled')}</span></Link></li>)}</ul></div>}
       {/* Personal pages */}
-      <div className="sidebar-section">
+      {workspace.active.role!=='guest'&&<div className="sidebar-section">
         <div className="sidebar-section-title" onClick={() => toggleSection('personal')}>
           <span className="sidebar-section-left">
             {t('sidebar.personalPages')}
@@ -304,6 +306,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
         )}
       </div>
 
+      }
       {/* Team pages */}
       {teams.map(team => (
         <div className="sidebar-section" key={team.id}>

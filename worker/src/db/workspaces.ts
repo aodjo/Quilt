@@ -11,6 +11,10 @@ export async function listWorkspaces(db: D1Database, userId: string): Promise<Wo
     (SELECT COUNT(*) FROM workspace_members all_members WHERE all_members.workspace_id=w.id) AS memberCount,
     (SELECT id FROM teams WHERE workspace_id=w.id AND is_default=1) AS defaultTeamId
     FROM workspaces w JOIN workspace_members m ON m.workspace_id=w.id WHERE m.user_id=? ORDER BY (w.id='w_user_'||?) DESC,w.created_at,w.id`).bind(userId,userId).all<Workspace>();
+  const guests=await db.prepare(`SELECT w.id,w.name,w.owner_id AS ownerId,w.created_at AS createdAt,w.updated_at AS updatedAt,'guest' AS role,NULL AS defaultTeamId
+    FROM workspaces w WHERE EXISTS(SELECT 1 FROM page_permissions g JOIN pages_meta p ON p.id=g.page_id WHERE g.user_id=? AND p.workspace_id=w.id)
+    AND NOT EXISTS(SELECT 1 FROM workspace_members m WHERE m.workspace_id=w.id AND m.user_id=?) ORDER BY w.created_at,w.id`).bind(userId,userId).all<Workspace>();
+  results.push(...guests.results);
   return results;
 }
 

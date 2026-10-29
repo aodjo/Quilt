@@ -110,6 +110,7 @@ export interface Page {
   type: 'doc' | 'database';
   icon: string;
   cover: string;
+  permission?: PagePermission;
   scope: 'personal' | 'team';
   ownerId: string | null;
   teamId: string | null;
@@ -460,13 +461,14 @@ export function setAdminSsoConfig(payload: SsoConfig) {
 export interface FetchPagesResult {
   tree: {
     personal: TreeNode[];
+    shared?: TreeNode[];
     teams: Record<string, TreeNode[]>;
   };
   favorites: string[];
   teams: Team[];
 }
 
-export interface Workspace { id:string;name:string;ownerId:string|null;role:'owner'|'member';defaultTeamId:string|null;memberCount?:number;createdAt:number;updatedAt:number }
+export interface Workspace { id:string;name:string;ownerId:string|null;role:'owner'|'member'|'guest';defaultTeamId:string|null;memberCount?:number;createdAt:number;updatedAt:number }
 export interface WorkspaceInvitation { id:string;workspaceId:string;workspaceName:string }
 export interface WorkspaceMember { id:string;username:string;name:string;email:string;role:'owner'|'member' }
 export function fetchWorkspaces() { return request<{workspaces:Workspace[];invitations:WorkspaceInvitation[]}>(`${BASE}/workspaces`); }
@@ -703,3 +705,16 @@ export function acceptInvite(inviteId: string) {
 export function declineInvite(inviteId: string) {
   return request<{ success: boolean }>(`${BASE}/invites/${inviteId}/decline`, { method: 'POST' });
 }
+
+export type PagePermission='full'|'edit'|'comment'|'view';
+export interface PageSharing {
+  general:{access:'restricted'|'workspace'|'team';permission:PagePermission};
+  owner:{id:string;name:string;username:string;email:string;profileImage?:string}|null;
+  people:Array<{id:string;name:string;username:string;email:string;profileImage?:string;permission:PagePermission}>;
+  permission:PagePermission;
+  inherited:{id:string;title:string}|null;
+}
+export const fetchPageSharing=(id:string)=>request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing`);
+export const changePageSharing=(id:string,body:{access:'restricted'|'workspace';permission:PagePermission})=>request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+export const invitePagePerson=(id:string,email:string,permission:PagePermission)=>request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing/people`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,permission})});
+export const changePagePerson=(id:string,userId:string,permission:PagePermission|'remove')=>request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing/people/${encodeURIComponent(userId)}`,{method:permission==='remove'?'DELETE':'PUT',headers:{'Content-Type':'application/json'},...(permission==='remove'?{}:{body:JSON.stringify({permission})})});

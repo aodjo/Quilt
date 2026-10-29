@@ -5,9 +5,10 @@ import { useI18n } from '../i18n';
 interface Props {
   pageId: string;
   onRefresh: () => void;
+  readOnly?:boolean;
 }
 
-export function PageHeader({ pageId, onRefresh }: Props) {
+export function PageHeader({ pageId, onRefresh,readOnly=false }: Props) {
   const { t } = useI18n();
   const { pages, updatePage } = useAppContext();
   const page = pages[pageId];
@@ -26,7 +27,7 @@ export function PageHeader({ pageId, onRefresh }: Props) {
     onRefresh();
   };
 
-  if (editing) {
+  if (editing&&!readOnly) {
     return (
       <input
         ref={inputRef}
@@ -40,7 +41,7 @@ export function PageHeader({ pageId, onRefresh }: Props) {
   }
 
   return (
-    <h1 className="page-title" onClick={() => setEditing(true)} title={t('page.renameTitle')}>
+    <h1 className="page-title" onClick={readOnly?undefined:() => setEditing(true)} title={readOnly?undefined:t('page.renameTitle')}>
       {title}
     </h1>
   );

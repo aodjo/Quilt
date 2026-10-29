@@ -86,6 +86,36 @@
 .document-public-link a:hover { background: var(--bg-hover); }
 .document-public-link svg { width: 16px; height: 16px; }
 .document-share-error { margin: 0; padding: 0 16px 12px; color: var(--danger); font-size: 12px; }
+.page-sharing-controls { display: flex; flex-direction: column; gap: 14px; }
+.page-sharing-controls select { max-width: 100%; border: 0; border-radius: 4px; padding: 3px; background: var(--bg-primary); color: var(--text-secondary); font: inherit; font-size: 12px; cursor: pointer; }
+.page-sharing-controls select:disabled { appearance: none; opacity: 1; cursor: default; }
+.page-sharing-controls select:hover:not(:disabled) { background: var(--bg-hover); }
+.page-share-invite { display: flex; align-items: center; gap: 6px; }
+.page-share-invite-entry { display: flex; align-items: center; min-width: 0; flex: 1; height: 32px; border: 1px solid var(--input-border); border-radius: 6px; }
+.page-share-invite-entry input { width: 100%; min-width: 0; padding: 6px 8px; border: 0; background: transparent; color: var(--text-primary); font: inherit; font-size: 13px; }
+.page-share-invite-entry select { flex-shrink: 0; max-width: 92px; }
+.page-share-invite .document-primary-button { height: 32px; flex-shrink: 0; }
+.page-share-people { list-style: none; margin: 0; padding: 0; }
+.page-share-people li { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 3px 0; }
+.page-share-avatar { width: 28px; height: 28px; flex-shrink: 0; position: relative; display: flex; justify-content: center; align-items: center; background: var(--bg-active); border-radius: 50%; overflow: hidden; }
+.page-share-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.page-share-person { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.page-share-person strong { font-weight: 500; font-size: 13px; overflow-wrap: anywhere; }
+.page-share-person small { margin-left: 5px; color: var(--text-secondary); font-size: 12px; }
+.page-share-person > span { color: var(--text-secondary); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+.page-share-owner { color: var(--text-secondary); font-size: 12px; flex-shrink: 0; }
+.page-share-people select { max-width: 110px; }
+.page-share-general { border-top: 1px solid var(--border-color); padding-top: 12px; }
+.page-share-general h3 { font-weight: 500; font-size: 12px; margin: 0 0 8px; color: var(--text-secondary); }
+.page-share-general-row { display: flex; gap: 8px; align-items: center; }
+.page-share-general-choice { flex: 1; min-width: 0; }
+.page-share-general-choice > span { display: flex; align-items: center; position: relative; }
+.page-share-general-choice select { appearance: none; width: 100%; color: var(--text-primary); padding-right: 16px; font-size: 13px; text-overflow: ellipsis; }
+.page-share-general-choice svg { pointer-events: none; position: absolute; right: 0; width: 12px; height: 12px; color: var(--text-secondary); }
+.page-share-general-choice p, .page-share-inherited, .page-share-notice { color: var(--text-secondary); font-size: 12px; line-height: 17px; margin: 0; }
+.document-readonly .published-block { margin: 6px 0; line-height: 1.6; }
+.document-readonly .published-block p { min-height: 1.6em; }
+.document-page[data-readonly="true"] .page-cover-overlay { display: none; }
 @media (max-width: 700px) {
   .document-topbar-breadcrumb { display: none; }
   .document-topbar { justify-content: flex-end; gap: 0; }

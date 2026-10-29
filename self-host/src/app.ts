@@ -9,6 +9,7 @@ import { requireAuth } from '../../worker/src/middleware/auth';
 import { selectWorkspace } from '../../worker/src/middleware/workspace';
 import { getPage } from '../../worker/src/db/pages';
 import { canAccessPage } from '../../worker/src/db/access';
+import { pagePermission,permissionRank,visiblePages } from '../../worker/src/db/permissions';
 import type { AppEnv, Bindings, User } from '../../worker/src/types';
 import { parseContent, isParseError } from '../../client/src/lib/editor/serialization';
 import { SqliteDatabase, FileBucket } from './storage';
@@ -54,23 +55,16 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
   app.get('/api/hosting/access/:pageId', async c => {
     const page = await getPage(c.env.DB, c.req.param('pageId'));
     if (!page || page.type !== 'doc' || page.wrappedKey || !await canAccessPage(c.env.DB, c.get('userId'), page)) return c.json({ error: 'Page not found' }, 404);
-    return c.json({ user: c.get('user') });
+    return c.json({ user: {...c.get('user'),pagePermission:await pagePermission(c.env.DB,c.get('userId'),page)} });
   });
-  app.get('/api/search', requireAuth,selectWorkspace, c => {
+  app.get('/api/search', requireAuth,selectWorkspace, async c => {
     const query = (c.req.query('q') ?? '').trim().slice(0, 100);
     if (!query) return c.json({ results: [] });
     const pattern = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
-    const rows = db.sqlite.prepare(`
-      SELECT p.id,p.title,p.type,p.icon,c.content FROM pages_meta p
-      LEFT JOIN page_content c ON c.page_id=p.id
-      WHERE p.wrapped_key IS NULL AND
-        ((p.scope='personal' AND p.owner_id=?) OR
-         (p.scope='team' AND EXISTS(SELECT 1 FROM team_members m WHERE m.team_id=p.team_id AND m.user_id=?)))
-        AND (p.workspace_id IS NULL OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=p.workspace_id AND wm.user_id=?))
-        AND (? IS NULL OR p.workspace_id=?)
-        AND (p.title LIKE ? ESCAPE '\\' OR c.content LIKE ? ESCAPE '\\')
-      ORDER BY p.updated_at DESC LIMIT 50
-    `).all(c.get('userId'), c.get('userId'),c.get('userId'),c.get('workspaceId') ?? null,c.get('workspaceId') ?? null, pattern, pattern);
+    const accessible=(await visiblePages(c.env.DB,c.get('userId'),c.get('workspaceId'))).map(p=>p.id);
+    const rows=db.sqlite.prepare(`SELECT p.id,p.title,p.type,p.icon,c.content FROM pages_meta p LEFT JOIN page_content c ON c.page_id=p.id
+      WHERE p.wrapped_key IS NULL AND p.id IN (SELECT value FROM json_each(?)) AND (p.title LIKE ? ESCAPE '\\' OR c.content LIKE ? ESCAPE '\\')
+      ORDER BY p.updated_at DESC LIMIT 50`).all(JSON.stringify(accessible),pattern,pattern);
     const results = rows.map(row => {
       let plain = '';
       if (row.type === 'doc' && typeof row.content === 'string') {
@@ -149,7 +143,7 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
     if (!rooms.has(id)) return next();
     const user = c.get('user');
     const page = await getPage(c.env.DB, id);
-    if (!user || !page || !await canAccessPage(c.env.DB, user.id, page)) return c.json({ error: 'Page not found' }, 404);
+    if (!user || !page || permissionRank(await pagePermission(c.env.DB,user.id,page))<3) return c.json({ error: 'Page not found' }, 404);
     const body = await c.req.json<{ content?: string }>();
     if (typeof body.content !== 'string') return c.json({ error: 'Invalid content' }, 400);
     const current = db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(id)?.content;
@@ -161,7 +155,7 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
   });
   app.all('/api/*', async c => {
     const response=await worker.fetch(c.req.raw, bindings);
-    if (response.ok && c.req.method!=='GET' && (c.req.path.startsWith('/api/workspaces/')||c.req.path.startsWith('/api/auth/accounts/')||c.req.path==='/api/auth/logout-all'||c.req.path==='/api/auth/logout')) await rooms.revalidate();
+    if (response.ok && c.req.method!=='GET' && (c.req.path.includes('/sharing')||c.req.path.startsWith('/api/workspaces/')||c.req.path.startsWith('/api/auth/accounts/')||c.req.path==='/api/auth/logout-all'||c.req.path==='/api/auth/logout')) await rooms.revalidate();
     return response;
   });
   app.get('/uploads/*', c => worker.fetch(c.req.raw, bindings));

@@ -3,6 +3,7 @@ import * as api from '../lib/api';
 import type { TreeNode, Page, Team } from '../lib/api';
 
 export function usePages() {
+  const [sharedTree,setSharedTree]=useState<TreeNode[]>([]);
   const [personalTree, setPersonalTree] = useState<TreeNode[]>([]);
   const [teamTrees, setTeamTrees] = useState<Record<string, TreeNode[]>>({});
   const [pages, setPages] = useState<Record<string, Page>>({});
@@ -16,6 +17,7 @@ export function usePages() {
     try {
       const data = await api.fetchPages();
       if(generation!==version.current)return;
+      setSharedTree(data.tree.shared||[]);
       setPersonalTree(data.tree.personal || []);
       setTeamTrees(data.tree.teams || {});
       setFavorites(data.favorites || []);
@@ -31,6 +33,7 @@ export function usePages() {
         }
       }
       walk(data.tree.personal || []);
+      walk(data.tree.shared || []);
       for (const nodes of Object.values(data.tree.teams || {})) {
         walk(nodes);
       }
@@ -45,5 +48,7 @@ export function usePages() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { refresh();return()=>{version.current++;}; }, []);
 
-  return { personalTree, teamTrees, pages, favorites, teams, loading, refresh };
+  useEffect(()=>{const changed=()=>{void refresh();};window.addEventListener('quilt:page-permissions',changed);window.addEventListener('focus',changed);return()=>{window.removeEventListener('quilt:page-permissions',changed);window.removeEventListener('focus',changed);};},[refresh]);
+
+  return { sharedTree,personalTree, teamTrees, pages, favorites, teams, loading, refresh };
 }

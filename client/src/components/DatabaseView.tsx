@@ -5,9 +5,10 @@ import { useI18n } from '../i18n';
 
 interface Props {
   pageId: string;
+  readOnly?:boolean;
 }
 
-export function DatabaseView({ pageId }: Props) {
+export function DatabaseView({ pageId,readOnly=false }: Props) {
   const { t } = useI18n();
   const [data, setData] = useState<DbData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -132,7 +133,7 @@ export function DatabaseView({ pageId }: Props) {
                   {sortBy === p.id && <span className="db-th-sort">{sortDir === 'asc' ? ' \u25b2' : ' \u25bc'}</span>}
                 </th>
               ))}
-              <th className="db-th db-th-add" onClick={addProperty}>+</th>
+              {!readOnly&&<th className="db-th db-th-add" onClick={addProperty}>+</th>}
             </tr>
           </thead>
           <tbody>
@@ -140,15 +141,15 @@ export function DatabaseView({ pageId }: Props) {
               <tr key={row.id} className="db-row">
                 {props.map(p => (
                   <td key={p.id} className="db-cell">
-                    <CellEditor
+                    {readOnly?String(row.cells[p.id]??''):<CellEditor
                       property={p}
                       value={row.cells[p.id] ?? ''}
                       onChange={(val) => updateCell(row.id, p.id, val)}
-                    />
+                    />}
                   </td>
                 ))}
                 <td className="db-cell db-cell-actions">
-                  <button className="db-row-delete" onClick={() => deleteRow(row.id)} title={t('db.delete')}>&times;</button>
+                  {!readOnly&&<button className="db-row-delete" onClick={() => deleteRow(row.id)} title={t('db.delete')}>&times;</button>}
                 </td>
               </tr>
             ))}
@@ -156,7 +157,7 @@ export function DatabaseView({ pageId }: Props) {
         </table>
       </div>
 
-      <button className="db-add-row" onClick={addRow}>{t('db.addRow')}</button>
+      {!readOnly&&<button className="db-add-row" onClick={addRow}>{t('db.addRow')}</button>}
     </div>
   );
 }

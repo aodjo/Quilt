@@ -16,8 +16,8 @@ export async function serveAuthorizedUpload(c:Context<AppEnv>,key:string):Promis
   let allowed=Boolean(await c.env.DB.prepare('SELECT 1 FROM public_asset_grants WHERE asset_key=? LIMIT 1').bind(key).first());
   if(!allowed){
     const session=await readSession(c),user=session?await getUserById(c.env.DB,session.data.userId):null;
-    if(user&&!isBlockedIdentity(user,await getSsoConfig(c.env.DB),c.env.ADMIN_EMAIL)&&await workspaceRole(c.env.DB,asset.workspace_id,user.id)) {
-      allowed=asset.created_by===user.id;
+    if(user&&!isBlockedIdentity(user,await getSsoConfig(c.env.DB),c.env.ADMIN_EMAIL)) {
+      allowed=asset.created_by===user.id&&!!await workspaceRole(c.env.DB,asset.workspace_id,user.id);
       if(!allowed){
         const pages=await c.env.DB.prepare(`SELECT p.id FROM pages_meta p LEFT JOIN page_content content ON content.page_id=p.id
           WHERE p.workspace_id=? AND (instr(p.cover,?)>0 OR instr(content.content,?)>0)`).bind(asset.workspace_id,`/uploads/${key}`,`/uploads/${key}`).all<{id:string}>();

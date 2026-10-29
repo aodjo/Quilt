@@ -182,7 +182,7 @@ export function SettingsModal({ open, onClose }: Props) {
         <UnlockMethods user={user} />
 
         <div className="settings-section"><div className="settings-section-title">{workspace.active.name}</div>
-          <button className="settings-save-btn" onClick={()=>{onClose();workspace.openManage();}}>{t('workspace.manage')}</button>
+          {workspace.active.role!=='guest'&&<button className="settings-save-btn" onClick={()=>{onClose();workspace.openManage();}}>{t('workspace.manage')}</button>}
         </div>
 
         <div className="settings-section">

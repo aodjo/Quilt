@@ -69,5 +69,8 @@
     "untitled": "(Untitled)",
     "noContent": "(No content)",
     "unknown": "(Unknown)"
-  }
+  },
+  "sharing.invalid": "Check the sharing settings.",
+  "sharing.ownerImmutable": "The owner and your own direct permissions cannot be changed.",
+  "sharing.encrypted": "This sharing method is unavailable for encrypted pages."
 }

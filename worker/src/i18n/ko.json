@@ -69,5 +69,8 @@
     "untitled": "(제목 없음)",
     "noContent": "(내용 없음)",
     "unknown": "(알 수 없음)"
-  }
+  },
+  "sharing.invalid": "공유 설정을 확인해 주세요.",
+  "sharing.ownerImmutable": "소유자의 권한과 현재 사용자의 직접 권한은 변경할 수 없습니다.",
+  "sharing.encrypted": "암호화된 페이지는 이 공유 방식을 사용할 수 없습니다."
 }
