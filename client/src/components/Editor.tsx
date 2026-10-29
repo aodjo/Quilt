@@ -33,10 +33,9 @@ function parseCover(cover?: string) {
 
 interface Props {
   pageId: string;
-  onRefresh: () => void;
 }
 
-export function Editor({ pageId, onRefresh }: Props) {
+export function Editor({ pageId }: Props) {
   const { t } = useI18n();
   const { content, loading, saving, save, reload, saveError } = useDocument(pageId);
   const { pages, updatePage, favorites, toggleFavorite, theme, refreshPages } = useAppContext();
@@ -334,7 +333,7 @@ export function Editor({ pageId, onRefresh }: Props) {
           )}
         </div>
 
-        <PageHeader pageId={pageId} onRefresh={onRefresh} readOnly={readOnly}/>
+        <PageHeader pageId={pageId} readOnly={readOnly}/>
         <hr className="page-divider" />
 
         <div

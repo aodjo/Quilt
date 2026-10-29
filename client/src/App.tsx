@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, createContext, useContext } from 'react';
+import { useState, useEffect, useCallback, useRef, createContext, useContext } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { Sidebar } from './components/Sidebar';
 import { Editor } from './components/Editor';
@@ -45,7 +45,7 @@ const AppContext = createContext<AppContextValue>({
 
 export const useAppContext = () => useContext(AppContext);
 
-function PageContent({ pages, pagesLoading, onRefresh }: { pages: Record<string, Page>; pagesLoading: boolean; onRefresh: () => void }) {
+function PageContent({ pages, pagesLoading }: { pages: Record<string, Page>; pagesLoading: boolean }) {
   const { pageId } = useParams<{ pageId: string }>();
   const { t } = useI18n();
   const workspace=useWorkspaces();
@@ -83,7 +83,7 @@ function PageContent({ pages, pagesLoading, onRefresh }: { pages: Record<string,
     return <DatabaseView pageId={pageId} readOnly={page.permission==='view'||page.permission==='comment'}/>;
   }
 
-  return <Editor key={pageId} pageId={pageId} onRefresh={onRefresh} />;
+  return <Editor key={pageId} pageId={pageId} />;
 }
 
 function HomePage() {
@@ -119,17 +119,39 @@ function LoginRedirect() {
 
 function AuthenticatedApp({ user, refreshUser, theme, toggleTheme }: { user: User; refreshUser: () => void; theme: 'light' | 'dark'; toggleTheme: () => void }) {
   const [searchOpen, setSearchOpen] = useState(false);
-  const { sharedTree,personalTree, teamTrees, pages, favorites, teams, loading: pagesLoading, refresh } = usePages();
+  const { sharedTree,personalTree, teamTrees, pages, favorites, teams, loading: pagesLoading, refresh, previewPage, finishPageUpdate } = usePages();
   const location = useLocation();
+  const pageUpdates = useRef(new Map<string, { pending: Partial<Page>; done: Promise<void> }>());
 
-  const updatePage = useCallback(async (id: string, fields: Partial<Page>) => {
-    try {
-      await api.updatePage(id, fields);
-      refresh();
-    } catch (e) {
-      console.error('Failed to update page', e);
+  const updatePage = useCallback((id: string, fields: Partial<Page>): Promise<void> => {
+    previewPage(id, fields);
+    const current = pageUpdates.current.get(id);
+    if (current) {
+      current.pending = { ...current.pending, ...fields };
+      return current.done;
     }
-  }, [refresh]);
+    const entry = { pending: fields, done: Promise.resolve() };
+    pageUpdates.current.set(id, entry);
+    entry.done = Promise.resolve().then(async () => {
+      let failed = false;
+      let moved = false;
+      while (Object.keys(entry.pending).length) {
+        const next = entry.pending;
+        entry.pending = {};
+        moved ||= 'parentId' in next;
+        try {
+          await api.updatePage(id, next);
+        } catch (e) {
+          failed = true;
+          console.error('Failed to update page', e);
+        }
+      }
+      pageUpdates.current.delete(id);
+      finishPageUpdate(id);
+      if (failed || moved) await refresh();
+    });
+    return entry.done;
+  }, [previewPage, finishPageUpdate, refresh]);
 
   const handleToggleFavorite = useCallback(async (pageId: string) => {
     try {
@@ -172,7 +194,7 @@ function AuthenticatedApp({ user, refreshUser, theme, toggleTheme }: { user: Use
           <ErrorBoundary key={location.pathname}>
             <Routes>
               <Route path="/trash" element={<TrashView onRestored={refresh} />} />
-              <Route path="/:pageId" element={<PageContent pages={pages} pagesLoading={pagesLoading} onRefresh={refresh} />} />
+              <Route path="/:pageId" element={<PageContent pages={pages} pagesLoading={pagesLoading} />} />
               <Route path="/" element={<HomePage />} />
             </Routes>
           </ErrorBoundary>
