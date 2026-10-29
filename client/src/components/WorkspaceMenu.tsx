@@ -43,8 +43,9 @@ export function WorkspaceMenu({user,onClose,onOpenSettings,anchor,menuRef}:Props
     window.location.href='/';
   };
   const initial=(name:string)=>Array.from(name.trim())[0]?.toUpperCase()??'Q';
+  const menuWidth=Math.min(300,window.innerWidth-16);
   return <div className="workspace-account-menu" ref={menuRef} role="dialog" aria-label={t('workspace.switcher')}
-    style={{top:anchor.top,left:Math.max(8,Math.min(anchor.left,window.innerWidth-348)),maxHeight:Math.max(120,window.innerHeight-anchor.top-12)}}
+    style={{width:menuWidth,top:anchor.top,left:Math.max(8,Math.min(anchor.left,window.innerWidth-menuWidth-8)),maxHeight:Math.min(560,Math.max(120,window.innerHeight-anchor.top-12))}}
     onClick={e=>e.stopPropagation()} onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();if(more){menuRef.current?.querySelector<HTMLButtonElement>('.workspace-account-more[aria-expanded="true"]')?.focus();setMore(null);}else onClose(true);}}}>
     <header className="workspace-menu-current">
       <span className="workspace-menu-current-icon" aria-hidden="true">{initial(workspace.active.name)}</span>

@@ -145,7 +145,7 @@ export class Rooms {
   }
   private presence(room: Room) {
     void this.permittedPeers(room).then(peers => {
-      const users = [...new Map(peers.map(p => [p.user.id, { id: p.user.id, name: p.user.name || p.user.username }])).values()];
+      const users = [...new Map(peers.map(p => [p.user.id, { id: p.user.id, name: p.user.name || p.user.username,profileImage:p.user.profileImage }])).values()];
       for (const peer of peers) if (peer.socket.readyState === WebSocket.OPEN) peer.socket.send(JSON.stringify({ type: 'presence', users }));
     });
   }

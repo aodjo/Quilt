@@ -6,7 +6,7 @@ export interface CollaborationState {
   connected: boolean;
   synced: boolean;
   pending: boolean;
-  users: Array<{ id: string; name: string }>;
+  users: Array<{ id: string; name: string;profileImage?:string }>;
   error: string | null;
 }
 /** A room owns saving; ordinary whole-page PUTs are disabled while it is active. */

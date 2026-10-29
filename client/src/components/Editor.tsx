@@ -14,6 +14,8 @@ import type { Block } from '../lib/editor';
 import { useNavigate } from 'react-router-dom';
 import { useI18n } from '../i18n';
 import { PublishDialog } from './PublishDialog';
+import { DocumentPresence } from './DocumentPresence';
+import './document-chrome.css';
 
 /** Parse cover string into structured data */
 function parseCover(cover?: string) {
@@ -43,6 +45,7 @@ export function Editor({ pageId, onRefresh }: Props) {
   const [showComments, setShowComments] = useState(false);
   const [showAiChat, setShowAiChat] = useState(false);
   const [showPublish, setShowPublish] = useState(false);
+  const shareButtonRef=useRef<HTMLButtonElement>(null);
   const currentBlocksRef = useRef<Block[]>([]);
   const [aiChatMode, setAiChatMode] = useState<'popup' | 'sidebar'>('popup');
   const [isRepositioning, setIsRepositioning] = useState(false);
@@ -209,8 +212,14 @@ export function Editor({ pageId, onRefresh }: Props) {
 
   return (
     <>
-    <Breadcrumb pageId={pageId} />
-    <div className="page-wrapper">
+    <header className="document-topbar">
+      <div className="document-topbar-breadcrumb"><Breadcrumb pageId={pageId} inline /></div>
+      <div className="document-topbar-actions">
+        {collaboration.mode==='live'&&<DocumentPresence state={collaboration.state}/>}
+        {collaboration.hosting&&<button ref={shareButtonRef} className="document-share-trigger" aria-haspopup="dialog" aria-expanded={showPublish} onClick={()=>setShowPublish(value=>!value)}>{t('publish.share')}</button>}
+      </div>
+    </header>
+    <div className="page-wrapper document-page">
       {/* Cover — full width */}
       {cover && coverStyle && (
         <div
@@ -253,10 +262,6 @@ export function Editor({ pageId, onRefresh }: Props) {
       <div className={`page${cover ? ' has-cover' : ''}`}>
         {/* Page toolbar: icon/cover/favorite/comment controls */}
         <div className="page-toolbar">
-          {collaboration.hosting && <button className="page-toolbar-btn" onClick={() => setShowPublish(true)}>{t('publish.share')}</button>}
-          {collaboration.mode === 'live' && <span className="collaboration-status" role="status">
-            {collaboration.state?.error ? t('collaboration.error') : !collaboration.state?.connected ? t('collaboration.offline') : collaboration.state.pending ? t('collaboration.saving') : t('collaboration.connected', { count: collaboration.state.users.length })}
-          </span>}
           {!icon && (
             <button className="page-toolbar-btn" onClick={() => setShowIconPicker(true)}>
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
@@ -368,7 +373,7 @@ export function Editor({ pageId, onRefresh }: Props) {
         {saving && !saveError && <div className="save-indicator">{t('editor.saving')}</div>}
       </div>
     </div>
-    {showPublish && <PublishDialog pageId={pageId} title={page?.title ?? ''} getContent={() => serializeBlocks(currentBlocksRef.current.length ? currentBlocksRef.current : initialBlocks ?? [])} onClose={() => setShowPublish(false)} />}
+    {showPublish && <PublishDialog key={pageId} anchorRef={shareButtonRef} pageId={pageId} title={page?.title ?? ''} getContent={() => serializeBlocks(currentBlocksRef.current.length ? currentBlocksRef.current : initialBlocks ?? [])} onClose={() => setShowPublish(false)} />}
     {!showAiChat && <AiButton open={false} onClick={() => setShowAiChat(true)} />}
     {showAiChat && (
       <AiChat
