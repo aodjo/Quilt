@@ -124,7 +124,7 @@ export function LoginPage() {
                 <GoogleMark />
                 {t('login.ssoContinueGoogle')}
               </a>
-              <p className="login-sso-hint">{t('login.ssoHint')}</p>
+              <p className="login-sso-hint">Powered by <a href="https://github.com/aodjo/quilt" target="_blank" rel="noopener noreferrer">Quilt</a> v{__APP_VERSION__}</p>
             </section>
           )}
 
