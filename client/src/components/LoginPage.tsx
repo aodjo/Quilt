@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import * as api from '../lib/api';
-import type { LoginBranding } from '../lib/api';
+import type { LoginBranding,BrowserAccount } from '../lib/api';
 import { useI18n } from '../i18n';
 import { AsciiGlobe } from './AsciiGlobe';
 
@@ -49,6 +49,7 @@ export function LoginPage() {
   const [branding, setBranding] = useState<LoginBranding>(DEFAULT_LOGIN_BRANDING);
   const [sso, setSso] = useState<SsoState>('checking');
   const [error, setError] = useState('');
+  const [accounts,setAccounts]=useState<BrowserAccount[]>([]);
   const logoIsImage = isLogoImage(branding.logo);
 
   // The callback redirects back here with ?sso_error=<code> when it turns an
@@ -72,6 +73,7 @@ export function LoginPage() {
         if (res?.branding) setBranding(res.branding);
       })
       .catch(() => {});
+    void api.fetchBrowserAccounts().then(data=>{if(active)setAccounts(data.accounts);}).catch(()=>{});
     // 'off' only when the server actually said so, so the button is never shown
     // pointing at a flow that cannot complete — and never hidden behind a claim
     // the server never made.
@@ -107,6 +109,11 @@ export function LoginPage() {
           </header>
 
           {error && <div className="login-error" role="alert">{error}</div>}
+          {accounts.length>0&&<div className="workspace-login-accounts" aria-label={t('workspace.signedInAccounts')}>
+            {accounts.map(account=><button key={account.user.id} onClick={()=>{void api.switchBrowserAccount(account.user.id).then(()=>{window.location.href='/';}).catch(e=>setError(e.message));}}>
+              <span><strong>{account.user.name||account.user.username}</strong><small>{account.user.email}</small></span>
+            </button>)}
+          </div>}
 
           {sso === 'ready' && (
             <section className="login-sso">

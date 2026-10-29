@@ -14,7 +14,7 @@ interface WorkspaceContextValue {
   select: (id:string,keepPath?:boolean)=>void;
   refresh: (preferredId?:string)=>Promise<void>;
   openCreate: ()=>void;
-  openManage: ()=>void;
+  openManage: (invite?:boolean)=>void;
 }
 const WorkspaceContext=createContext<WorkspaceContextValue|null>(null);
 export function useWorkspaces() {
@@ -54,11 +54,13 @@ function Invitations({ invitations,onAnswer }: {invitations:WorkspaceInvitation[
   </div>)}{error&&<p role="alert">{error}</p>}</section>;
 }
 
-function ManageWorkspace({workspace,onClose,onChanged,onLeft}:{workspace:Workspace;onClose:()=>void;onChanged:()=>Promise<void>;onLeft:()=>Promise<void>}) {
+function ManageWorkspace({workspace,onClose,onChanged,onLeft,focusInvite}:{workspace:Workspace;onClose:()=>void;onChanged:()=>Promise<void>;onLeft:()=>Promise<void>;focusInvite?:boolean}) {
   const {t}=useI18n();
   const [name,setName]=useState(workspace.name),[email,setEmail]=useState(''),[members,setMembers]=useState<WorkspaceMember[]>([]);
   const [invitations,setInvitations]=useState<Array<{id:string;email:string;username:string}>>([]);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  const inviteRef=useRef<HTMLInputElement>(null);
+  useEffect(()=>{if(focusInvite){inviteRef.current?.scrollIntoView({block:'center'});inviteRef.current?.focus();}},[focusInvite]);
   const load=useCallback(async()=>{const data=await api.fetchWorkspace(workspace.id);setMembers(data.members);setInvitations(data.invitations);},[workspace.id]);
   useEffect(()=>{void load().catch(e=>setError(e.message));},[load]);
   const run=async(action:()=>Promise<unknown>)=>{
@@ -79,7 +81,7 @@ function ManageWorkspace({workspace,onClose,onChanged,onLeft}:{workspace:Workspa
     </li>)}</ul>
     {workspace.role==='owner'&&<>
       <form className="workspace-invite-form" onSubmit={e=>{e.preventDefault();void run(async()=>{await api.inviteToWorkspace(workspace.id,email);setEmail('');setNotice(t('workspace.invited'));});}}>
-        <label>{t('workspace.inviteEmail')}<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} disabled={busy} /></label><button disabled={busy||!email.trim()}>{t('workspace.invite')}</button>
+        <label>{t('workspace.inviteEmail')}<input ref={inviteRef} type="email" required value={email} onChange={e=>setEmail(e.target.value)} disabled={busy} /></label><button disabled={busy||!email.trim()}>{t('workspace.invite')}</button>
       </form>
       {invitations.length>0&&<><h2>{t('workspace.pending')}</h2><ul className="workspace-members">{invitations.map(invite=><li key={invite.id}><span>{invite.email}</span><button disabled={busy} onClick={()=>void run(()=>api.cancelWorkspaceInvitation(workspace.id,invite.id))}>{t('workspace.cancelInvite')}</button></li>)}</ul></>}
     </>}
@@ -93,6 +95,7 @@ export function WorkspaceProvider({user,children}:{user:User;children:ReactNode}
   const [workspaces,setWorkspaces]=useState<Workspace[]>([]),[invitations,setInvitations]=useState<WorkspaceInvitation[]>([]);
   const [activeId,setActiveId]=useState<string|null>(null),[loading,setLoading]=useState(true),[error,setError]=useState('');
   const [creating,setCreating]=useState(false),[managing,setManaging]=useState(false);
+  const [focusInvite,setFocusInvite]=useState(false);
   const selection=useRef<string|null>(null),version=useRef(0);
   const applySelection=useCallback((id:string|null)=>{
     selection.current=id;api.setWorkspaceId(id);setActiveId(id);
@@ -107,7 +110,9 @@ export function WorkspaceProvider({user,children}:{user:User;children:ReactNode}
     setWorkspaces(data.workspaces);setInvitations(data.invitations);applySelection(next);setError('');setLoading(false);
   },[user.id,applySelection]);
   useEffect(()=>{
-    void refresh().catch(e=>{setError(e.message);setLoading(false);});
+    void refresh().then(()=>{
+      try{if(sessionStorage.getItem('quilt.create-workspace')===user.id){sessionStorage.removeItem('quilt.create-workspace');setCreating(true);}}catch{/* Ignore unavailable storage. */}
+    }).catch(e=>{setError(e.message);setLoading(false);});
     const update=()=>{void refresh().catch(()=>{});};
     const revoked=()=>{const previous=api.getWorkspaceId();void refresh().then(()=>{if(api.getWorkspaceId()!==previous)navigateRef.current('/');}).catch(()=>{});};
     window.addEventListener('focus',update);window.addEventListener('quilt:workspace-revoked',revoked);
@@ -123,20 +128,14 @@ export function WorkspaceProvider({user,children}:{user:User;children:ReactNode}
   return <WorkspaceContext.Provider value={{active,workspaces,invitations,refresh,select:(id,keepPath)=>{
     if(!workspaces.some(w=>w.id===id))return;
     applySelection(id);setCreating(false);setManaging(false);if(!keepPath)navigate('/');
-  },openCreate:()=>setCreating(true),openManage:()=>setManaging(true)}}>
+  },openCreate:()=>setCreating(true),openManage:(invite=false)=>{setFocusInvite(invite);setManaging(true);}}}>
     <Fragment key={active.id}>{children}</Fragment>
     {creating&&<Modal open onClose={()=>setCreating(false)}><CreateForm onCreated={created} onCancel={()=>setCreating(false)}/></Modal>}
-    {managing&&<ManageWorkspace workspace={active} onClose={()=>setManaging(false)} onChanged={()=>refresh()} onLeft={async()=>{setManaging(false);await refresh();navigate('/');}}/>}
+    {managing&&<ManageWorkspace workspace={active} focusInvite={focusInvite} onClose={()=>setManaging(false)} onChanged={()=>refresh()} onLeft={async()=>{setManaging(false);await refresh();navigate('/');}}/>}
   </WorkspaceContext.Provider>;
 }
 
-export function WorkspaceMenu() {
-  const {t}=useI18n();const workspace=useWorkspaces();const navigate=useNavigate();
-  return <div className="workspace-menu" onClick={e=>e.stopPropagation()}>
-    <div className="workspace-menu-heading">{t('workspace.yours')}</div>
-    {workspace.workspaces.map(w=><button key={w.id} className="sidebar-user-menu-item" aria-label={w.name} aria-pressed={w.id===workspace.active.id} onClick={()=>workspace.select(w.id)}><span className="workspace-menu-icon" aria-hidden="true">{w.name[0]}</span><span>{w.name}</span>{w.id===workspace.active.id&&<span aria-hidden="true">✓</span>}</button>)}
-    <button className="sidebar-user-menu-item" onClick={workspace.openCreate}>{t('workspace.create')}</button>
-    <button className="sidebar-user-menu-item" onClick={workspace.openManage}>{t('workspace.manage')}</button>
-    <Invitations invitations={workspace.invitations} onAnswer={async(id,accept)=>{const result=await api.answerWorkspaceInvitation(id,accept);if(accept)navigate('/');await workspace.refresh(accept?result.workspaceId:undefined);}}/>
-  </div>;
+export function WorkspaceInvitations(){
+  const workspace=useWorkspaces(),navigate=useNavigate();
+  return <Invitations invitations={workspace.invitations} onAnswer={async(id,accept)=>{const result=await api.answerWorkspaceInvitation(id,accept);if(accept)navigate('/');await workspace.refresh(accept?result.workspaceId:undefined);}}/>;
 }

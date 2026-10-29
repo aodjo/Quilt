@@ -5,11 +5,14 @@ import { SettingsModal } from './SettingsModal';
 import type { TreeNode, User } from '../lib/api';
 
 import { useState, useCallback, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
+import { ChevronsUpDown } from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
 import { useI18n } from '../i18n';
-import { useWorkspaces,WorkspaceMenu } from '../workspaces';
+import { useWorkspaces } from '../workspaces';
+import { WorkspaceMenu } from './WorkspaceMenu';
 
 interface Props {
   personalTree: TreeNode[];
@@ -36,13 +39,15 @@ type ModalState =
   | null;
 
 export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen, theme, onToggleTheme }: Props) {
-  const { locale, setLocale, t } = useI18n();
+  const { t } = useI18n();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [userMenu, setUserMenu] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [sectionOpen, setSectionOpen] = useState<Record<string, boolean>>({ personal: true });
-  const userMenuRef = useRef<HTMLDivElement>(null);
+  const userMenuRef = useRef<HTMLButtonElement>(null);
+  const menuRef=useRef<HTMLDivElement>(null);
+  const [menuAnchor,setMenuAnchor]=useState({top:52,left:10});
   const navigate = useNavigate();
   const { pages, favorites, teams } = useAppContext();
   const workspace=useWorkspaces();
@@ -54,12 +59,15 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
   useEffect(() => {
     if (!userMenu) return;
     const handler = (e: MouseEvent) => {
-      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)&&!menuRef.current?.contains(e.target as Node)) {
         setUserMenu(false);
       }
     };
     document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
+    const close=()=>setUserMenu(false);
+    const escape=(event:KeyboardEvent)=>{if(event.key==='Escape'){setUserMenu(false);userMenuRef.current?.focus();}};
+    document.addEventListener('keydown',escape);window.addEventListener('resize',close);
+    return () => {document.removeEventListener('mousedown',handler);document.removeEventListener('keydown',escape);window.removeEventListener('resize',close);};
   }, [userMenu]);
 
   const handleContextMenu = (e: React.MouseEvent, item: TreeNode) => {
@@ -207,35 +215,13 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
 
   return (
     <nav className="sidebar">
-      <div className="sidebar-header-btn" onClick={() => {setUserMenu(v => !v);void workspace.refresh().catch(()=>{});}} ref={userMenuRef}>
-        <div className="sidebar-icon">{workspace.active.name[0]}</div>
-        <div className="sidebar-title">{workspace.active.name}</div>
-        {userMenu && user && (
-          <div className="sidebar-user-menu">
-            <WorkspaceMenu />
-            <div className="sidebar-user-menu-info">{user.username}</div>
-            <button className="sidebar-user-menu-item" onClick={(e) => {
-              e.stopPropagation();
-              setUserMenu(false);
-              setShowSettings(true);
-            }}>{t('sidebar.settings')}</button>
-            <button
-              className="sidebar-user-menu-item"
-              onClick={(e) => {
-                e.stopPropagation();
-                setLocale(locale === 'ko' ? 'en' : 'ko');
-              }}
-            >
-              {t('sidebar.language')}: {locale === 'ko' ? t('sidebar.languageKo') : t('sidebar.languageEn')}
-            </button>
-            <button className="sidebar-user-menu-item" onClick={async (e) => {
-              e.stopPropagation();
-              await api.logout();
-              window.location.href = '/login';
-            }}>{t('sidebar.logout')}</button>
-          </div>
-        )}
-      </div>
+      <button type="button" className="sidebar-header-btn" aria-label={t('workspace.switcher')} aria-haspopup="dialog" aria-expanded={userMenu} onClick={event => {
+        const rect=event.currentTarget.getBoundingClientRect();setMenuAnchor({top:rect.bottom+6,left:rect.left});setUserMenu(v=>!v);void workspace.refresh().catch(()=>{});
+      }} ref={userMenuRef}>
+        <span className="sidebar-icon" aria-hidden="true">{Array.from(workspace.active.name)[0]}</span>
+        <span className="sidebar-title">{workspace.active.name}</span><ChevronsUpDown size={14} aria-hidden="true"/>
+      </button>
+      {userMenu&&user&&createPortal(<WorkspaceMenu user={user} anchor={menuAnchor} menuRef={menuRef} onClose={restore=>{setUserMenu(false);if(restore)userMenuRef.current?.focus();}} onOpenSettings={()=>setShowSettings(true)}/>,document.body)}
 
       {/* Search, Trash, Theme */}
       <div className="sidebar-actions">

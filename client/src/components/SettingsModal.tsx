@@ -4,6 +4,7 @@ import { useAppContext } from '../App';
 import * as api from '../lib/api';
 import { UnlockMethods } from './UnlockMethods';
 import { useI18n } from '../i18n';
+import { useWorkspaces } from '../workspaces';
 
 interface Props {
   open: boolean;
@@ -13,6 +14,7 @@ interface Props {
 export function SettingsModal({ open, onClose }: Props) {
   const { locale, setLocale, t } = useI18n();
   const { user, refreshUser } = useAppContext();
+  const workspace=useWorkspaces();
   const [username, setUsername] = useState('');
   const [name, setName] = useState('');
   const [profileImage, setProfileImage] = useState('');
@@ -178,6 +180,10 @@ export function SettingsModal({ open, onClose }: Props) {
             service holds no password, so the only thing worth managing here is
             the set of secrets that can unwrap the vault key. */}
         <UnlockMethods user={user} />
+
+        <div className="settings-section"><div className="settings-section-title">{workspace.active.name}</div>
+          <button className="settings-save-btn" onClick={()=>{onClose();workspace.openManage();}}>{t('workspace.manage')}</button>
+        </div>
 
         <div className="settings-section">
           <div className="settings-field">

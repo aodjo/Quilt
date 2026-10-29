@@ -13,6 +13,7 @@ import { startSession } from '../../worker/src/lib/session';
 import { createHost } from '../src/app';
 import { SqliteDatabase, FileBucket } from '../src/storage';
 import { createWorkspace } from '../../worker/src/db/workspaces';
+import { getSsoConfig,setSsoConfig } from '../../worker/src/db/config';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const directory = mkdtempSync(join(tmpdir(), 'quilt-browser-'));
@@ -188,7 +189,7 @@ try {
   await a.goto(origin);await a.locator('.home-welcome').waitFor();
   assert.equal(await a.locator('.note-glyph').count(),0);
   await a.locator('.sidebar-header-btn').click();
-  await a.locator('.sidebar-user-menu').getByRole('button',{name:'새 워크스페이스 만들기',exact:true}).click();
+  await a.locator('.workspace-account-menu').getByRole('button',{name:'새 워크스페이스 만들기',exact:true}).click();
   const creation=a.locator('form.workspace-form');
   await creation.getByRole('textbox',{name:'워크스페이스 이름',exact:true}).fill('개인 프로젝트');
   await creation.getByRole('button',{name:'새 워크스페이스 만들기',exact:true}).click();
@@ -205,7 +206,7 @@ try {
   await a.locator('.sidebar-header-btn').click();await a.getByRole('button',{name:'개인 프로젝트',exact:true}).click();
   await a.reload();await a.locator('.home-welcome').waitFor();
   assert.equal(await a.locator('.sidebar-title').innerText(),'개인 프로젝트');
-  await a.locator('.sidebar-header-btn').click();await a.getByRole('button',{name:'워크스페이스 설정',exact:true}).click();
+  await a.locator('.sidebar-header-btn').click();await a.locator('.workspace-account-menu').getByRole('button',{name:'멤버 초대',exact:true}).click();
   const management=a.locator('.workspace-settings');
   await management.getByRole('textbox',{name:'초대할 이메일',exact:true}).fill('member@example.test');
   await management.getByRole('button',{name:'멤버 초대',exact:true}).click();
@@ -222,7 +223,8 @@ try {
   await a.waitForFunction(()=>document.querySelector('.collaboration-status')?.textContent?.includes('1명'));
   await b.reload();await b.locator('.sidebar').getByText('프로젝트 공유 문서',{exact:true}).click();
   await b.getByText('워크스페이스 멤버와 공동 편집',{exact:true}).waitFor();
-  await a.goto(origin);await a.locator('.sidebar-header-btn').click();await a.getByRole('button',{name:'워크스페이스 설정',exact:true}).click();
+  await a.goto(origin);await a.locator('.sidebar-header-btn').click();await a.getByRole('button',{name:'설정',exact:true}).click();
+  await a.locator('.settings-modal').getByRole('button',{name:'워크스페이스 설정',exact:true}).click();
   a.once('dialog',dialog=>void dialog.accept());
   await management.locator('.workspace-members li').filter({hasText:'member@example.test'}).getByRole('button',{name:'제외',exact:true}).click();
   await a.waitForFunction(()=>![...document.querySelectorAll('.workspace-members li')].some(row=>row.textContent?.includes('member@example.test')));
@@ -243,6 +245,51 @@ try {
   await newbie.reload();await newbie.locator('.home-welcome').waitFor();
   assert.equal(await newbie.locator('.sidebar-title').innerText(),'새 사용자의 워크스페이스');
   console.log('Verified: first-time user creates a workspace without admin privileges; homepage illustration is removed');
+
+  // These sessions are separate from the existing browsers, like two Google
+  // callbacks in one browser; other devices must survive browser-wide logout.
+  const accountCookies=new Map<string,string>();
+  for(const id of ['owner','newbie']){
+    const cookie=[...accountCookies].map(([name,value])=>`${name}=${value}`).join('; ');
+    const signed=await auth.request(`http://localhost/${id}`,{headers:{cookie}},host.bindings);
+    for(const set of signed.headers.getSetCookie()){
+      const pair=set.split(';')[0],at=pair.indexOf('=');accountCookies.set(pair.slice(0,at),pair.slice(at+1));
+    }
+  }
+  host.bindings.GOOGLE_CLIENT_ID='ui-test-client';host.bindings.GOOGLE_CLIENT_SECRET='ui-test-secret';
+  await setSsoConfig(db.binding(),{...await getSsoConfig(db.binding()),enabled:true});
+  const multi=await browser.newContext({locale:'ko-KR',colorScheme:'dark',viewport:{width:1280,height:900}});
+  await multi.addCookies([...accountCookies].map(([name,value])=>({name,value,url:origin,httpOnly:true,sameSite:'Lax' as const})));
+  const accountPage=await multi.newPage(),otherTab=await multi.newPage();
+  for(const page of [accountPage,otherTab])page.on('pageerror',error=>errors.push(error.message));
+  await Promise.all([accountPage.goto(origin),otherTab.goto(origin)]);
+  await accountPage.locator('.home-welcome').waitFor();await otherTab.locator('.home-welcome').waitFor();
+  await accountPage.locator('.sidebar-header-btn').click();
+  const accountMenu=accountPage.getByRole('dialog',{name:'워크스페이스 전환',exact:true});
+  await accountMenu.getByRole('region',{name:'owner@example.test',exact:true}).waitFor();
+  await accountMenu.getByRole('region',{name:'newbie@example.test',exact:true}).waitFor();
+  assert.equal(await accountMenu.locator('.workspace-account-row[aria-pressed="true"]').count(),1);
+  assert.equal(await accountMenu.getByRole('link',{name:'계정 추가하기',exact:true}).getAttribute('href'),'/api/auth/google');
+  const rect=await accountMenu.boundingBox();assert.ok(rect&&rect.x+rect.width>260&&rect.width>=320);
+  assert.equal(await accountPage.evaluate(()=>document.cookie.includes('quilt.accounts')),false);
+  await accountMenu.screenshot({path:join(root,'.playwright-mcp/workspace-account-menu-dark.png')});
+  await accountMenu.getByRole('button',{name:'개인 프로젝트',exact:true}).click();
+  await accountPage.waitForFunction(()=>document.querySelector('.sidebar-title')?.textContent==='개인 프로젝트');
+  await otherTab.waitForFunction(()=>document.querySelector('.sidebar-title')?.textContent==='개인 프로젝트');
+  const active=await(await multi.request.get(`${origin}/api/auth/me`)).json()as{user:{id:string}};assert.equal(active.user.id,'owner');
+  await accountPage.locator('.sidebar-header-btn').click();
+  await accountMenu.getByRole('button',{name:'newbie@example.test 계정 옵션',exact:true}).click();
+  await accountMenu.getByRole('button',{name:'이 계정에서 로그아웃',exact:true}).click();
+  await accountPage.locator('.home-welcome').waitFor();
+  await accountPage.locator('.sidebar-header-btn').click();
+  await accountMenu.getByRole('region',{name:'owner@example.test',exact:true}).waitFor();
+  assert.equal(await accountMenu.getByRole('region',{name:'newbie@example.test',exact:true}).count(),0);
+  await accountMenu.getByRole('button',{name:'모든 계정에서 로그아웃',exact:true}).click();
+  await accountPage.waitForURL(`${origin}/login`);await otherTab.waitForURL(`${origin}/login`);
+  const loggedOut=await(await multi.request.get(`${origin}/api/auth/accounts`)).json()as{accounts:unknown[]};assert.deepEqual(loggedOut.accounts,[]);
+  assert.equal((await contexts[0].request.get(`${origin}/api/pages/doc`)).status(),200);
+  await multi.close();
+  console.log('Verified: reference-style menu groups real accounts, switches to the chosen account/workspace across tabs, logs out one account or all browser accounts, and keeps other devices signed in');
   assert.deepEqual(errors, []);
   console.log('Verified: reload restores persisted collaboration state; no browser runtime errors');
 } catch (error) {

@@ -201,6 +201,10 @@ export default function App() {
   useEffect(() => {
     refreshUser();
   }, [refreshUser]);
+  useEffect(()=>{
+    const changed=(event:StorageEvent)=>{if(event.key==='quilt.active-account')window.location.reload();};
+    window.addEventListener('storage',changed);return()=>window.removeEventListener('storage',changed);
+  },[]);
 
   if (user === undefined && !window.location.pathname.startsWith('/s/')) {
     return (

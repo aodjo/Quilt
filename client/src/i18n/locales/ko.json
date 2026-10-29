@@ -388,5 +388,14 @@
   "workspace.leave": "워크스페이스 나가기",
   "workspace.leaveConfirm": "이 워크스페이스에서 나갈까요?",
   "workspace.sharedPages": "공유 페이지",
-  "workspace.failed": "워크스페이스 작업을 완료하지 못했습니다."
+  "workspace.failed": "워크스페이스 작업을 완료하지 못했습니다.",
+  "workspace.switcher": "워크스페이스 전환",
+  "workspace.memberCount": "{count}명의 멤버",
+  "workspace.addAccount": "계정 추가하기",
+  "workspace.accountOptions": "{email} 계정 옵션",
+  "workspace.logoutAccount": "이 계정에서 로그아웃",
+  "workspace.logoutAll": "모든 계정에서 로그아웃",
+  "workspace.signedInAccounts": "로그인한 계정",
+  "workspace.inviteOwnerOnly": "워크스페이스 소유자가 멤버를 초대할 수 있습니다.",
+  "workspace.accountSignInUnavailable": "Google 로그인이 활성화되면 계정을 추가할 수 있습니다."
 }

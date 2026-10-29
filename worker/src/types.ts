@@ -163,6 +163,7 @@ export interface Team {
 }
 
 export interface Workspace {
+  memberCount?: number;
   id: string;
   name: string;
   ownerId: string | null;

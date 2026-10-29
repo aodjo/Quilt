@@ -14,6 +14,7 @@
  * nothing here to steal, guess, throttle, reset, or leak.
  */
 import { Hono } from 'hono';
+import { getCookie,setCookie,deleteCookie } from 'hono/cookie';
 import { nanoid } from 'nanoid';
 import type { AppEnv, LoginBranding, SsoConfig, User } from '../types';
 import {
@@ -46,9 +47,9 @@ import {
 import { deleteUserSessions } from '../db/sessions';
 import { putOAuthState, consumeOAuthState } from '../db/oauth';
 import { attachUser, requireDefaultAdmin, isDefaultAdmin } from '../middleware/auth';
-import { startSession, endSession, readSession } from '../lib/session';
+import { startSession, readSession,readBrowserAccountSessions,switchBrowserAccount,logoutBrowserAccount,logoutAllBrowserAccounts } from '../lib/session';
 import { isBlockedIdentity, normalizeAccessEntries } from '../lib/access-policy';
-import { defaultWorkspace } from '../db/workspaces';
+import { defaultWorkspace,listWorkspaces,workspaceRole } from '../db/workspaces';
 import {
   isGoogleConfigured,
   publicOrigin,
@@ -204,8 +205,51 @@ authRouter.get('/sso-status', async (c) => {
 /** POST /api/auth/logout */
 authRouter.post('/logout', async (c) => {
   const session = await readSession(c);
-  if (session) await endSession(c, session.sid);
+  if (session) await logoutBrowserAccount(c,session.data.userId);
   return c.json({ success: true });
+});
+
+/** Browser account tokens are never returned to JavaScript. */
+authRouter.get('/accounts',async c=>{
+  c.header('Cache-Control','no-store');
+  const current=await readSession(c),accounts=[];
+  for(const account of await readBrowserAccountSessions(c)) accounts.push({
+    user:sanitizeUser(account.user),active:account.user.id===current?.data.userId,
+    workspaces:await listWorkspaces(c.env.DB,account.user.id),
+  });
+  const config=await getSsoConfig(c.env.DB);
+  return c.json({accounts,canAddAccount:config.enabled&&isGoogleConfigured(c.env)});
+});
+
+function foreignAccountAction(c:{req:{header(name:string):string|undefined;url:string};env:AppEnv['Bindings']}) {
+  const origin=c.req.header('Origin');
+  return Boolean(origin&&origin!==publicOrigin(c.env,c.req.url));
+}
+
+authRouter.post('/accounts/switch',async c=>{
+  if(foreignAccountAction(c))return c.json({error:c.get('t')('errors.forbidden')},403);
+  const body=await readJson<{userId?:unknown;workspaceId?:unknown}>(c);
+  if(typeof body.userId!=='string')return c.json({error:c.get('t')('errors.forbidden')},403);
+  if(!(await readBrowserAccountSessions(c)).some(a=>a.user.id===body.userId))return c.json({error:c.get('t')('errors.forbidden')},403);
+  if(body.workspaceId!==undefined&&(typeof body.workspaceId!=='string'||!await workspaceRole(c.env.DB,body.workspaceId,body.userId)))return c.json({error:c.get('t')('errors.forbidden')},403);
+  if(!await switchBrowserAccount(c,body.userId))return c.json({error:c.get('t')('errors.forbidden')},403);
+  c.header('Cache-Control','no-store');
+  return c.json({success:true});
+});
+
+authRouter.post('/accounts/logout',async c=>{
+  if(foreignAccountAction(c))return c.json({error:c.get('t')('errors.forbidden')},403);
+  const body=await readJson<{userId?:unknown}>(c);
+  if(typeof body.userId!=='string'||!(await readBrowserAccountSessions(c)).some(a=>a.user.id===body.userId))return c.json({error:c.get('t')('errors.forbidden')},403);
+  await logoutBrowserAccount(c,body.userId);
+  return c.json({success:true});
+});
+
+authRouter.post('/logout-all',async c=>{
+  if(foreignAccountAction(c))return c.json({error:c.get('t')('errors.forbidden')},403);
+  await logoutAllBrowserAccounts(c);
+  deleteCookie(c,'quilt.oauth-state',{path:'/api/auth/google',secure:publicOrigin(c.env,c.req.url).startsWith('https://')});
+  return c.json({success:true});
 });
 
 /** PUT /api/auth/profile — editable username, display name and avatar. */
@@ -271,6 +315,7 @@ authRouter.get('/google', async (c) => {
   const redirectPath = requested.startsWith('/') && !requested.startsWith('//') ? requested : '/';
 
   const state = createState();
+  setCookie(c,'quilt.oauth-state',state,{httpOnly:true,sameSite:'Lax',secure:publicOrigin(c.env,c.req.url).startsWith('https://'),path:'/api/auth/google',maxAge:Math.floor(OAUTH_STATE_TTL_MS/1000)});
   const { verifier, challenge } = await createPkcePair();
   await putOAuthState(c.env.DB, state, verifier, redirectPath, OAUTH_STATE_TTL_MS);
 
@@ -280,6 +325,8 @@ authRouter.get('/google', async (c) => {
 /** GET /api/auth/google/callback — completes the flow and issues a session. */
 authRouter.get('/google/callback', async (c) => {
   const origin = publicOrigin(c.env, c.req.url);
+  const expectedState=getCookie(c,'quilt.oauth-state');
+  deleteCookie(c,'quilt.oauth-state',{path:'/api/auth/google',secure:origin.startsWith('https://')});
   try {
     const config = await getSsoConfig(c.env.DB, c.env.SSO_ALLOWED_DOMAINS);
     if (!isGoogleConfigured(c.env) || !config.enabled) {
@@ -290,7 +337,7 @@ authRouter.get('/google/callback', async (c) => {
 
     const code = c.req.query('code');
     const state = c.req.query('state');
-    if (!code || !state) return ssoFailureRedirect(origin, 'failed');
+    if (!code || !state || state!==expectedState) return ssoFailureRedirect(origin, 'failed');
 
     // Single use: a replayed callback URL finds nothing here.
     const pending = await consumeOAuthState(c.env.DB, state);

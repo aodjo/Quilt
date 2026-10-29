@@ -8,6 +8,7 @@ export async function workspaceRole(db: D1Database, workspaceId: string, userId:
 
 export async function listWorkspaces(db: D1Database, userId: string): Promise<Workspace[]> {
   const { results } = await db.prepare(`SELECT w.id,w.name,w.owner_id AS ownerId,w.created_at AS createdAt,w.updated_at AS updatedAt,m.role,
+    (SELECT COUNT(*) FROM workspace_members all_members WHERE all_members.workspace_id=w.id) AS memberCount,
     (SELECT id FROM teams WHERE workspace_id=w.id AND is_default=1) AS defaultTeamId
     FROM workspaces w JOIN workspace_members m ON m.workspace_id=w.id WHERE m.user_id=? ORDER BY (w.id='w_user_'||?) DESC,w.created_at,w.id`).bind(userId,userId).all<Workspace>();
   return results;
@@ -21,7 +22,7 @@ export async function createWorkspace(db: D1Database, userId: string, name: stri
     db.prepare("INSERT INTO teams(id,name,owner_id,created_at,updated_at,workspace_id,is_default) VALUES (?,'General',?,?,?,?,1)").bind(teamId,userId,now,now,id),
     db.prepare('INSERT INTO team_members(team_id,user_id,joined_at) VALUES (?,?,?)').bind(teamId,userId,now),
   ]);
-  return { id,name,ownerId:userId,role:'owner',defaultTeamId:teamId,createdAt:now,updatedAt:now };
+  return { id,name,ownerId:userId,role:'owner',defaultTeamId:teamId,memberCount:1,createdAt:now,updatedAt:now };
 }
 
 /** Compatibility for API callers that predate explicit workspace selection. */

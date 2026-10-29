@@ -388,5 +388,14 @@
   "workspace.leave": "Leave workspace",
   "workspace.leaveConfirm": "Leave this workspace?",
   "workspace.sharedPages": "Shared pages",
-  "workspace.failed": "Could not complete the workspace action."
+  "workspace.failed": "Could not complete the workspace action.",
+  "workspace.switcher": "Switch workspace",
+  "workspace.memberCount": "{count} members",
+  "workspace.addAccount": "Add another account",
+  "workspace.accountOptions": "Options for {email}",
+  "workspace.logoutAccount": "Log out of this account",
+  "workspace.logoutAll": "Log out of all accounts",
+  "workspace.signedInAccounts": "Signed-in accounts",
+  "workspace.inviteOwnerOnly": "Workspace owners can invite members.",
+  "workspace.accountSignInUnavailable": "Enable Google sign-in to add another account."
 }

@@ -206,8 +206,18 @@ export interface DbData {
  * to post.
  */
 export function fetchMe() {
-  return request<{ user: User | null; isAdmin?: boolean }>(`${BASE}/auth/me`);
+  return request<{ user: User | null; isAdmin?: boolean }>(`${BASE}/auth/me`).then(data=>{
+    // Only an account identifier is shared between tabs, never credentials.
+    if(typeof window!=='undefined')try{localStorage.setItem('quilt.active-account',data.user?.id??'');}catch{/* Storage may be unavailable. */}
+    return data;
+  });
 }
+
+export interface BrowserAccount { user:User;active:boolean;workspaces:Workspace[] }
+export function fetchBrowserAccounts(){return request<{accounts:BrowserAccount[];canAddAccount:boolean}>(`${BASE}/auth/accounts`);}
+export function switchBrowserAccount(userId:string,workspaceId?:string){return request(`${BASE}/auth/accounts/switch`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId,workspaceId})});}
+export function logoutBrowserAccount(userId:string){return request(`${BASE}/auth/accounts/logout`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId})});}
+export function logoutAllBrowserAccounts(){return request(`${BASE}/auth/logout-all`,{method:'POST'});}
 
 export function fetchLoginBranding() {
   return request<{ branding: LoginBranding }>(`${BASE}/auth/login-branding`);
@@ -456,7 +466,7 @@ export interface FetchPagesResult {
   teams: Team[];
 }
 
-export interface Workspace { id:string;name:string;ownerId:string|null;role:'owner'|'member';defaultTeamId:string|null;createdAt:number;updatedAt:number }
+export interface Workspace { id:string;name:string;ownerId:string|null;role:'owner'|'member';defaultTeamId:string|null;memberCount?:number;createdAt:number;updatedAt:number }
 export interface WorkspaceInvitation { id:string;workspaceId:string;workspaceName:string }
 export interface WorkspaceMember { id:string;username:string;name:string;email:string;role:'owner'|'member' }
 export function fetchWorkspaces() { return request<{workspaces:Workspace[];invitations:WorkspaceInvitation[]}>(`${BASE}/workspaces`); }

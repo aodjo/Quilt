@@ -161,7 +161,7 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
   });
   app.all('/api/*', async c => {
     const response=await worker.fetch(c.req.raw, bindings);
-    if (response.ok && c.req.method!=='GET' && c.req.path.startsWith('/api/workspaces/')) await rooms.revalidate();
+    if (response.ok && c.req.method!=='GET' && (c.req.path.startsWith('/api/workspaces/')||c.req.path.startsWith('/api/auth/accounts/')||c.req.path==='/api/auth/logout-all'||c.req.path==='/api/auth/logout')) await rooms.revalidate();
     return response;
   });
   app.get('/uploads/*', c => worker.fetch(c.req.raw, bindings));
