@@ -75,7 +75,7 @@ function EditorInner({ theme }: { theme: string }) {
       // Only handle when focus is within the editor or on body (after menu interactions)
       if (!el.contains(target) && target !== document.body) return;
       // Skip if inside a modal input
-      if (target.closest('input, textarea, [role="dialog"]')) return;
+      if (target.closest('input, textarea, select, dialog') || (target.closest('[role="dialog"]') && !target.closest('.qdb-row-detail .quilt-editor'))) return;
 
       // If editing starts after selection, hide floating format toolbar immediately.
       const isEditingKey = !e.ctrlKey && !e.metaKey && !e.altKey && (
@@ -147,7 +147,7 @@ function EditorInner({ theme }: { theme: string }) {
       const target = evt.target as HTMLElement | null;
       if (!target) return;
       if (!el.contains(target)) return;
-      if (target.closest('input, textarea, [role="dialog"]')) return;
+      if (target.closest('input, textarea, select, dialog') || (target.closest('[role="dialog"]') && !target.closest('.qdb-row-detail .quilt-editor'))) return;
       if (formatToolbar) {
         closeFormatToolbar();
       }

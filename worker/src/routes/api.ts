@@ -8,6 +8,7 @@
  * missing once: comments, favourites, trash restore/delete and invite
  * accept/decline were all reachable with nothing but a guessed id.
  */
+import { databaseRouter, deleteDatabaseRowPage, rejectDatabaseRowPageMove } from './databases';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { customAlphabet } from 'nanoid';
@@ -51,7 +52,7 @@ import {
   touchWrapper,
   isWrapperMethod,
 } from '../db/vault-wrappers';
-import { listTrashForUser, getTrashItem, trashPage, restoreFromTrash, permanentDelete, emptyTrash } from '../db/trash';
+import { listTrashForUser, getTrashItem, trashPage, restoreFromTrash, permanentDelete, emptyTrash, DatabaseRowRestoreConflict } from '../db/trash';
 import { searchUsers, getUserById,getUserByUsername } from '../db/users';
 import { uploadExtension, MAX_UPLOAD_BYTES } from '../lib/r2';
 import { fetchOgPreview } from '../lib/og';
@@ -276,6 +277,7 @@ apiRouter.put('/pages/:id', async (c) => {
 
   const t = c.get('t');
   const body = await readJson<Partial<Page>>(c);
+  if (typeof body.title === 'string' && body.title.length > 1000 && (got.page.type === 'database' || (got.page.parentId && (await getPage(c.env.DB, got.page.parentId))?.type === 'database'))) return c.json({ error: 'Database titles must be at most 1000 characters' }, 400);
   const patch: Partial<Page> = {};
   if (typeof body.title === 'string') patch.title = body.title;
   if (typeof body.icon === 'string') patch.icon = body.icon;
@@ -350,6 +352,8 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
 
   const page = got.page;
   const nextParentId = body.parentId ?? null;
+  const rowMove = await rejectDatabaseRowPageMove(c, page, nextParentId);
+  if (rowMove) return rowMove;
 
   if (nextParentId) {
     const parent = await getPage(c.env.DB, nextParentId);
@@ -392,6 +396,8 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
 apiRouter.delete('/pages/:id', async (c) => {
   const got = await accessPage(c, c.req.param('id'));
   if ('response' in got) return got.response;
+  const rowDeletion = await deleteDatabaseRowPage(c, got.page);
+  if (rowDeletion) return rowDeletion;
   await trashPage(c.env.DB, got.page.id);
   // A trashed page must stop being findable. The foreign key only cascades on a
   // hard delete, and this is a soft one.
@@ -618,79 +624,7 @@ apiRouter.put('/favorites/:pageId', async (c) => {
 });
 
 // ── Database pages ──
-
-/** Reads a database page's JSON payload. */
-async function readDatabase(db: D1Database, id: string): Promise<{ rows: Array<Record<string, unknown>> } | null> {
-  const row = await getPageContent(db, id);
-  if (!row) return null;
-  try {
-    return JSON.parse(row.content) as { rows: Array<Record<string, unknown>> };
-  } catch {
-    return null;
-  }
-}
-
-apiRouter.get('/database/:id', async (c) => {
-  const t = c.get('t');
-  const got = await accessPage(c, c.req.param('id'));
-  if ('response' in got) return got.response;
-  const data = await readDatabase(c.env.DB, got.page.id);
-  if (!data) return c.json({ error: t('errors.notFound') }, 404);
-  return c.json(data);
-});
-
-apiRouter.put('/database/:id', async (c) => {
-  const got = await accessPage(c, c.req.param('id'));
-  if ('response' in got) return got.response;
-  const body = await readJson<Record<string, unknown>>(c);
-  await setPageContent(c.env.DB, got.page.id, 'database', JSON.stringify(body, null, 2));
-  return c.json({ success: true });
-});
-
-apiRouter.post('/database/:id/row', async (c) => {
-  const t = c.get('t');
-  const got = await accessPage(c, c.req.param('id'));
-  if ('response' in got) return got.response;
-  const data = await readDatabase(c.env.DB, got.page.id);
-  if (!data) return c.json({ error: t('errors.notFound') }, 404);
-
-  const body = await readJson<{ cells?: Record<string, unknown> }>(c);
-  const row = { id: commentId(), cells: body.cells ?? {}, createdAt: new Date().toISOString() };
-  data.rows = Array.isArray(data.rows) ? data.rows : [];
-  data.rows.push(row);
-  await setPageContent(c.env.DB, got.page.id, 'database', JSON.stringify(data, null, 2));
-  return c.json({ success: true, row });
-});
-
-apiRouter.put('/database/:id/row/:rowId', async (c) => {
-  const t = c.get('t');
-  const got = await accessPage(c, c.req.param('id'));
-  if ('response' in got) return got.response;
-  const data = await readDatabase(c.env.DB, got.page.id);
-  if (!data) return c.json({ error: t('errors.notFound') }, 404);
-
-  const row = (data.rows ?? []).find((r) => r.id === c.req.param('rowId')) as
-    | { cells?: Record<string, unknown> }
-    | undefined;
-  if (!row) return c.json({ error: t('api.rowNotFound') }, 404);
-
-  const body = await readJson<{ cells?: Record<string, unknown> }>(c);
-  row.cells = { ...(row.cells ?? {}), ...(body.cells ?? {}) };
-  await setPageContent(c.env.DB, got.page.id, 'database', JSON.stringify(data, null, 2));
-  return c.json({ success: true, row });
-});
-
-apiRouter.delete('/database/:id/row/:rowId', async (c) => {
-  const t = c.get('t');
-  const got = await accessPage(c, c.req.param('id'));
-  if ('response' in got) return got.response;
-  const data = await readDatabase(c.env.DB, got.page.id);
-  if (!data) return c.json({ error: t('errors.notFound') }, 404);
-
-  data.rows = (data.rows ?? []).filter((r) => r.id !== c.req.param('rowId'));
-  await setPageContent(c.env.DB, got.page.id, 'database', JSON.stringify(data, null, 2));
-  return c.json({ success: true });
-});
+apiRouter.route('/database', databaseRouter);
 
 // ── Trash ──
 
@@ -740,7 +674,9 @@ apiRouter.post('/trash/:id/restore', async (c) => {
   const t = c.get('t');
   const denied = await accessTrash(c, c.req.param('id'));
   if (denied) return denied;
-  const page = await restoreFromTrash(c.env.DB, c.req.param('id'));
+  let page;
+  try { page = await restoreFromTrash(c.env.DB, c.req.param('id')); }
+  catch (error) { if (error instanceof DatabaseRowRestoreConflict) return c.json({ error: error.message }, 409); throw error; }
   if (!page) return c.json({ error: t('errors.notFound') }, 404);
   return c.json({ success: true, page });
 });

@@ -35,6 +35,7 @@ export function PageHeader({ pageId,readOnly=false }: Props) {
       <textarea
         ref={inputRef}
         rows={1}
+        maxLength={page?.type === 'database' || (page?.parentId && pages[page.parentId]?.type === 'database') ? 1000 : undefined}
         className="page-title page-title-input"
         value={page?.title ?? ''}
         placeholder={t('common.untitled')}

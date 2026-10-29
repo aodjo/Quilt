@@ -7,6 +7,7 @@ import { editedTime } from '../lib/editedTime';
 import { parseContent, isParseError } from '../lib/editor/serialization';
 import { ReadOnlyBlocks } from './PublishedPage';
 import { useI18n } from '../i18n';
+import { DatabaseSnapshot } from './database/DatabaseSurface';
 
 function HistoryPreview({ pageId, filename }: { pageId: string; filename: string | null }) {
   const { t } = useI18n();
@@ -21,6 +22,7 @@ function HistoryPreview({ pageId, filename }: { pageId: string; filename: string
   }, [pageId, filename]);
   if (failed) return <p role="alert">{t('history.failed')}</p>;
   if (content === null) return <p role="status">{t('common.loading')}</p>;
+  try { const candidate = JSON.parse(content); if (candidate?.schema && Array.isArray(candidate.rows)) return <DatabaseSnapshot content={content} />; } catch { /* Normal document content. */ }
   const blocks = parseContent(content);
   return isParseError(blocks) ? <pre>{content}</pre> : <ReadOnlyBlocks blocks={blocks} />;
 }

@@ -2,6 +2,10 @@ import { getPreferredLocale } from '../i18n/locale';
 
 const BASE = '/api';
 const contentRevisions = new Map<string, string>();
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) { super(message); this.status = status; }
+}
 let selectedWorkspaceId: string | null = null;
 let selectedLinkPageId:string|null=null;
 export function setLinkPageId(id:string|null){selectedLinkPageId=id;}
@@ -11,7 +15,7 @@ export function getWorkspaceId() { return selectedWorkspaceId; }
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const locale = getPreferredLocale();
   const headers = new Headers(options?.headers || undefined);
-  if (selectedWorkspaceId) headers.set('X-Workspace-Id',selectedWorkspaceId);
+  if (selectedWorkspaceId && !headers.has('X-Workspace-Id')) headers.set('X-Workspace-Id',selectedWorkspaceId);
   if(selectedLinkPageId)headers.set('X-Link-Page-Id',selectedLinkPageId);
   headers.set('x-app-locale', locale);
   if (!headers.has('accept-language')) {
@@ -27,12 +31,12 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     if (!isLoginRequest && !isOnLoginPage&&!selectedLinkPageId) {
       window.location.href = '/login';
     }
-    throw new Error(message);
+    throw new ApiError(message, res.status);
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     if (res.status===403&&body.code==='workspace_access_revoked'&&typeof window!=='undefined') window.dispatchEvent(new Event('quilt:workspace-revoked'));
-    throw new Error(body.error || `HTTP ${res.status}`);
+    throw new ApiError(body.error || `HTTP ${res.status}`, res.status);
   }
   const pageMatch = /^\/api\/pages\/([^/]+)(?:\/content)?$/.exec(url);
   if (pageMatch && res.headers.get('ETag')) contentRevisions.set(pageMatch[1], res.headers.get('ETag')!);
@@ -182,24 +186,8 @@ export interface Comment {
   reactions: Reaction[];
 }
 
-export interface DbProperty {
-  id: string;
-  name: string;
-  type: 'title' | 'text' | 'number' | 'select' | 'date';
-  options?: string[];
-}
-
-export interface DbRow {
-  id: string;
-  cells: Record<string, any>;
-  createdAt: string;
-}
-
-export interface DbData {
-  title: string;
-  schema: { properties: DbProperty[] };
-  rows: DbRow[];
-}
+import type { DbData, DbRow, DbValue, DbMutation } from '../../../worker/src/lib/database-types';
+export type { DbData, DbRow, DbProperty, DbValue, DbMutation, DbView, DbFilter, DbSort, DbOption, DbAggregation, DbPropertyType } from '../../../worker/src/lib/database-types';
 
 // ── Auth ──
 
@@ -573,8 +561,8 @@ export function toggleFavorite(pageId: string) {
 
 // ── Database ──
 
-export function fetchDatabase(id: string) {
-  return request<DbData>(`${BASE}/database/${id}`);
+export function fetchDatabase(id: string, signal?: AbortSignal) {
+  return request<DbData>(`${BASE}/database/${id}`, { signal });
 }
 
 export function saveDatabase(id: string, data: DbData) {
@@ -585,7 +573,7 @@ export function saveDatabase(id: string, data: DbData) {
   });
 }
 
-export function addDatabaseRow(id: string, cells: Record<string, any> = {}) {
+export function addDatabaseRow(id: string, cells: Record<string, DbValue> = {}) {
   return request<{ success: boolean; row: DbRow }>(`${BASE}/database/${id}/row`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -593,7 +581,7 @@ export function addDatabaseRow(id: string, cells: Record<string, any> = {}) {
   });
 }
 
-export function updateDatabaseRow(id: string, rowId: string, cells: Record<string, any>) {
+export function updateDatabaseRow(id: string, rowId: string, cells: Record<string, DbValue>) {
   return request<{ success: boolean; row: DbRow }>(`${BASE}/database/${id}/row/${rowId}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -605,6 +593,15 @@ export function deleteDatabaseRow(id: string, rowId: string) {
   return request<{ success: boolean }>(`${BASE}/database/${id}/row/${rowId}`, {
     method: 'DELETE',
   });
+}
+
+export function mutateDatabase(id: string, action: DbMutation, workspaceId?: string | null) {
+  return request<DbData>(`${BASE}/database/${id}/mutate`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(workspaceId ? { 'X-Workspace-Id': workspaceId } : {}) }, body: JSON.stringify(action),
+  });
+}
+export function databaseRowPage(id: string, rowId: string) {
+  return request<{ pageId: string }>(`${BASE}/database/${id}/row/${rowId}/page`);
 }
 
 // ── Trash ──

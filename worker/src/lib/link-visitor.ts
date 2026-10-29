@@ -20,7 +20,7 @@ export async function linkVisitor(c:Context<AppEnv>,create=false):Promise<User|n
 
 /** Only page content, database content and comments accept a link visitor. */
 export async function authorizeLinkVisitor(c:Context<AppEnv>):Promise<User|null> {
-  const match=/^\/api\/(?:pages\/([^/]+)\/content|comments\/([^/]+)(?:\/[^/]+(?:\/(?:resolve|react))?)?|database\/([^/]+)(?:\/row(?:\/[^/]+)?)?)$/.exec(c.req.path);
+  const match=/^\/api\/(?:pages\/([^/]+)\/content|comments\/([^/]+)(?:\/[^/]+(?:\/(?:resolve|react))?)?|database\/([^/]+)(?:\/mutate|\/row(?:\/[^/]+(?:\/page)?)?)?)$/.exec(c.req.path);
   const id=match?.[1]||match?.[2]||match?.[3];
   if(!id||c.req.header('X-Link-Page-Id')!==id)return null;
   const page=await getPage(c.env.DB,id);

@@ -17,7 +17,9 @@
 import { customAlphabet } from 'nanoid';
 import type { Comment, Page, Reaction, TrashItem } from '../types';
 import { chunk, parseJsonArray, parseJsonSafe, placeholders, toBool, toInt } from './util';
-import { listPageTree, pageStatements } from './pages';
+import { getPage, getPageContent, listPageTree, pageStatements } from './pages';
+import { normalizeDatabase } from '../lib/database';
+import type { DbData } from '../lib/database-types';
 
 export { canAccessTrashMeta } from './access';
 
@@ -513,12 +515,39 @@ async function readPageSnapshots(
  * @param id Trash id.
  * @return The restored page, or null when the trash entry is gone.
  */
-export async function restoreFromTrash(db: D1Database, id: string): Promise<Page | null> {
+export class DatabaseRowRestoreConflict extends Error {}
+
+export async function restoreFromTrash(db: D1Database, id: string, databaseAttempt = 0): Promise<Page | null> {
   const item = await getTrashItem(db, id);
   if (!item) return null;
 
   const pageId = item.pageId;
   const meta = item.pageMeta;
+  const metadataRow = await db.prepare('SELECT page_meta_json FROM trash_meta WHERE trash_id=?').bind(id).first<{ page_meta_json: string }>();
+  const metadata = parseJsonSafe<Record<string, unknown>>(metadataRow?.page_meta_json ?? '{}', {});
+  let databaseRestore: { id: string; before: string; after: string } | undefined;
+  if (metadata._databaseRow != null) {
+    try {
+      if (typeof metadata._databaseId !== 'string' || metadata._databaseId !== meta.parentId) throw new Error('The original database is not available');
+      const parent = await getPage(db, metadata._databaseId), content = await getPageContent(db, metadata._databaseId);
+      if (!parent || parent.type !== 'database' || parent.wrappedKey || parent.workspaceId !== meta.workspaceId || !content || content.type !== 'database') throw new Error('Restore the original database before restoring its row');
+      const data = normalizeDatabase(JSON.parse(content.content));
+      const saved = metadata._databaseRow as Record<string, unknown>;
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved) || typeof saved.id !== 'string' || saved.pageId !== pageId || !saved.cells || typeof saved.cells !== 'object' || Array.isArray(saved.cells)) throw new Error('Invalid row snapshot');
+      if (Array.isArray(metadata._databaseProperties)) {
+        const oldSchema = normalizeDatabase({ title: '', schema: { properties: metadata._databaseProperties }, rows: [] }).schema;
+        for (const propertyId of Object.keys(saved.cells)) {
+          const oldProperty = oldSchema.properties.find(property => property.id === propertyId), currentProperty = data.schema.properties.find(property => property.id === propertyId);
+          if (!oldProperty || !currentProperty || oldProperty.type !== currentProperty.type || JSON.stringify(oldProperty.relation) !== JSON.stringify(currentProperty.relation)) throw new Error('The database schema changed. Restore the property before restoring this row.');
+        }
+      }
+      if (data.rows.some(row => row.id === saved.id || row.pageId === pageId)) throw new Error('A row with this identifier already exists');
+      const title = data.schema.properties.find(property => property.type === 'title')!;
+      const row = { ...saved, cells: { ...(saved.cells as Record<string, unknown>), [title.id]: meta.title }, pageId };
+      const next: DbData = normalizeDatabase({ ...data, title: parent.title, revision: data.revision + 1, rows: [...data.rows, row] });
+      databaseRestore = { id: parent.id, before: content.content, after: JSON.stringify({ ...next, _commit: crypto.randomUUID() }) };
+    } catch (error) { throw new DatabaseRowRestoreConflict(error instanceof Error ? error.message : 'The row no longer matches the current database schema'); }
+  }
   const favoriteUserIds = [...new Set(item.favorites.map((f) => f.userId).filter(Boolean))];
 
   const checks: D1PreparedStatement[] = [
@@ -564,9 +593,17 @@ export async function restoreFromTrash(db: D1Database, id: string): Promise<Page
     restored.parentId = null;
   }
 
-  const statements: D1PreparedStatement[] = [
-    db.prepare(pageStatements.insertSql()).bind(...pageStatements.insertValues(restored)),
-  ];
+  const statements: D1PreparedStatement[] = [];
+  if (databaseRestore) {
+    const now = Date.now(), token = crypto.randomUUID();
+    statements.push(db.prepare('UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type=\'database\' AND content=?').bind(databaseRestore.after, now, databaseRestore.id, databaseRestore.before));
+    // A failed CAS must abort the entire batch, including the ordinary page restore.
+    statements.push(db.prepare("SELECT CASE WHEN changes()=1 THEN 1 ELSE json('database_row_restore_conflict') END AS database_restore_guard"));
+    statements.push(db.prepare('UPDATE pages_meta SET updated_at=? WHERE id=?').bind(now, databaseRestore.id));
+    statements.push(db.prepare('INSERT INTO page_history(page_id,filename,content,created_at) VALUES (?,?,?,?)').bind(databaseRestore.id, `${now}-restore-${token}.json`, databaseRestore.before, now));
+    statements.push(db.prepare('DELETE FROM page_history WHERE page_id=? AND filename NOT IN(SELECT filename FROM page_history WHERE page_id=? ORDER BY created_at DESC,filename DESC LIMIT 20)').bind(databaseRestore.id, databaseRestore.id));
+  }
+  statements.push(db.prepare(pageStatements.insertSql()).bind(...pageStatements.insertValues(restored)));
 
   if (contentRow) {
     statements.push(
@@ -651,7 +688,17 @@ export async function restoreFromTrash(db: D1Database, id: string): Promise<Page
   // trash_content cascades from this delete.
   statements.push(db.prepare('DELETE FROM trash_meta WHERE trash_id = ?').bind(id));
 
-  await db.batch(statements);
+  try { await db.batch(statements); }
+  catch (error) {
+    if (databaseRestore) {
+      const current = await getPageContent(db, databaseRestore.id);
+      if (current?.content !== databaseRestore.before) {
+        if (databaseAttempt < 7) return restoreFromTrash(db, id, databaseAttempt + 1);
+        throw new DatabaseRowRestoreConflict('The database changed repeatedly. Retry restoring the row.');
+      }
+    }
+    throw error;
+  }
   return restored;
 }
 
