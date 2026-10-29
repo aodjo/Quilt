@@ -485,7 +485,7 @@ export async function listHistory(db: D1Database, pageId: string): Promise<Histo
       SELECT page_id, filename, created_at
       FROM page_history
       WHERE page_id = ?
-      ORDER BY filename DESC
+      ORDER BY created_at DESC, filename DESC
     `)
     .bind(pageId)
     .all<PageHistoryRow>();
@@ -581,7 +581,7 @@ export async function pruneHistory(
         AND filename NOT IN (
           SELECT filename FROM page_history
           WHERE page_id = ?
-          ORDER BY filename DESC
+          ORDER BY created_at DESC, filename DESC
           LIMIT ?
         )
     `)

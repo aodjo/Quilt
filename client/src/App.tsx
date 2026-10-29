@@ -140,7 +140,8 @@ function AuthenticatedApp({ user, refreshUser, theme, toggleTheme }: { user: Use
         entry.pending = {};
         moved ||= 'parentId' in next;
         try {
-          await api.updatePage(id, next);
+          const saved = await api.updatePage(id, next);
+          previewPage(id, { updatedAt: saved.updatedAt });
         } catch (e) {
           failed = true;
           console.error('Failed to update page', e);

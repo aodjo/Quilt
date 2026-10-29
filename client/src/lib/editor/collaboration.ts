@@ -3,6 +3,7 @@ import { Y, LOCAL_EDIT, applyBlocks, captureDocument, type DocumentSnapshot } fr
 
 const REMOTE = Symbol('remote');
 export interface CollaborationState {
+  updatedAt?: number;
   permission?:'full'|'edit'|'comment'|'view';
   connected: boolean;
   synced: boolean;
@@ -78,6 +79,7 @@ export class CollaborationClient {
     socket.onmessage = event => {
       try {
         const message = JSON.parse(event.data);
+        if (['sync', 'update', 'ack'].includes(message.type) && typeof message.updatedAt === 'number' && Number.isFinite(message.updatedAt)) this.update({ updatedAt: message.updatedAt });
         if (message.type === 'sync' || message.type === 'update') {
           const bytes = Uint8Array.from(atob(message.update), ch => ch.charCodeAt(0));
           Y.applyUpdate(this.doc, bytes, REMOTE);

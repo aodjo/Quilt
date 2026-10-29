@@ -23,6 +23,7 @@ export class Rooms {
     try{return await pending;}finally{this.pendingAuthorization.delete(pending);}
   }
   has(pageId: string) { return this.rooms.has(pageId) || !!this.db.sqlite.prepare('SELECT 1 FROM collaborative_documents WHERE page_id=?').get(pageId); }
+  private editedAt(pageId: string) { return Number(this.db.sqlite.prepare('SELECT updated_at FROM pages_meta WHERE id=?').get(pageId)?.updated_at ?? 0); }
   private open(pageId: string): Room {
     let room = this.rooms.get(pageId);
     if (room) { clearTimeout(room.idle); return room; }
@@ -36,23 +37,27 @@ export class Rooms {
       const blocks = parseContent(typeof content === 'string' ? content : '');
       if (isParseError(blocks)) throw new Error('Stored document cannot be parsed');
       initializeDocument(doc, blocks);
-      this.persist(pageId, doc);
+      this.persist(pageId, doc, false);
     }
     room = { pageId, doc, peers: new Set() }; this.rooms.set(pageId, room);
     return room;
   }
-  private persist(pageId: string, doc: Y.Doc) {
+  private persist(pageId: string, doc: Y.Doc, recordEdit = true) {
     // Two users can each delete a different last block from the same baseline.
     // Keep the merged document editable even when their deletions remove all roots.
     if (!readBlocks(doc).length) initializeDocument(doc, parseContent(''));
     const content = JSON.stringify(readBlocks(doc)), state = Y.encodeStateAsUpdate(doc), now = Date.now();
+    const previous = this.db.sqlite.prepare('SELECT content, updated_at FROM page_content WHERE page_id=?').get(pageId);
+    const changed = previous?.content !== content;
     if (state.byteLength > 8 * 1024 * 1024 || content.length > 4 * 1024 * 1024) throw new Error('Collaborative document size limit exceeded');
     this.db.atomic(() => {
       this.db.sqlite.prepare('INSERT INTO collaborative_documents VALUES (?,?,?) ON CONFLICT(page_id) DO UPDATE SET state=excluded.state, updated_at=excluded.updated_at').run(pageId, state, now);
-      this.db.sqlite.prepare("INSERT INTO page_content VALUES (?,'doc',?,?) ON CONFLICT(page_id) DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at").run(pageId, content, now);
-      this.db.sqlite.prepare('UPDATE pages_meta SET updated_at=? WHERE id=?').run(now, pageId);
+      if (changed) {
+        this.db.sqlite.prepare("INSERT INTO page_content VALUES (?,'doc',?,?) ON CONFLICT(page_id) DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at").run(pageId, content, recordEdit ? now : previous?.updated_at ?? now);
+        if (recordEdit) this.db.sqlite.prepare('UPDATE pages_meta SET updated_at=? WHERE id=?').run(now, pageId);
+      }
       const last = this.db.sqlite.prepare('SELECT MAX(created_at) AS created FROM page_history WHERE page_id=?').get(pageId);
-      if (!last?.created || now - Number(last.created) >= 30000) {
+      if (!last?.created || changed && now - Number(last.created) >= 30000) {
         this.db.sqlite.prepare('INSERT INTO page_history VALUES (?,?,?,?)').run(pageId, `${now}.json`, content, now);
         this.db.sqlite.prepare('DELETE FROM page_history WHERE page_id=? AND filename NOT IN (SELECT filename FROM page_history WHERE page_id=? ORDER BY created_at DESC LIMIT 20)').run(pageId, pageId);
       }
@@ -67,13 +72,14 @@ export class Rooms {
       Y.applyUpdate(candidate, Y.encodeStateAsUpdate(room.doc));
       applyBlocks(candidate, captureDocument(candidate), blocks, 'rest');
       this.persist(pageId, candidate);
+      const updatedAt = this.editedAt(pageId);
       const update = Y.encodeStateAsUpdate(candidate, Y.encodeStateVector(room.doc));
       Y.applyUpdate(room.doc, update, 'rest');
       for (const peer of room.peers) if (peer.socket.readyState === WebSocket.OPEN) {
         // Authorize before transmitting each new revision, including REST edits.
         void this.authorize(peer.request, pageId).then(user => {
           if (!user) peer.socket.close(1008, 'Access revoked');
-          else if (peer.socket.readyState === WebSocket.OPEN) peer.socket.send(JSON.stringify({ type: 'update', update: Buffer.from(update).toString('base64') }));
+          else if (peer.socket.readyState === WebSocket.OPEN) peer.socket.send(JSON.stringify({ type: 'update', updatedAt, update: Buffer.from(update).toString('base64') }));
         });
       }
     } finally { candidate.destroy(); }
@@ -95,7 +101,7 @@ export class Rooms {
       this.server.handleUpgrade(request, socket, head, ws => {
         const peer = { socket: ws, user, request: req };
         room.peers.add(peer);
-        ws.send(JSON.stringify({ type: 'sync',permission:user.pagePermission, update: Buffer.from(Y.encodeStateAsUpdate(room.doc)).toString('base64'), vector: Buffer.from(Y.encodeStateVector(room.doc)).toString('base64') }));
+        ws.send(JSON.stringify({ type: 'sync', updatedAt: this.editedAt(pageId), permission:user.pagePermission, update: Buffer.from(Y.encodeStateAsUpdate(room.doc)).toString('base64'), vector: Buffer.from(Y.encodeStateVector(room.doc)).toString('base64') }));
         this.presence(room);
         let chain = Promise.resolve();
         ws.on('message', data => {
@@ -118,12 +124,13 @@ export class Rooms {
               accepted = Y.encodeStateAsUpdate(candidate, Y.encodeStateVector(room.doc));
               Y.applyUpdate(room.doc, accepted, ws);
             } finally { candidate.destroy(); }
+            const updatedAt = this.editedAt(pageId);
             for (const other of room.peers) {
               if (other.socket.readyState !== WebSocket.OPEN) continue;
               if (!await this.authorize(other.request, pageId)) { other.socket.close(1008, 'Access revoked'); continue; }
-              other.socket.send(JSON.stringify({ type: 'update', update: Buffer.from(accepted).toString('base64') }));
+              other.socket.send(JSON.stringify({ type: 'update', updatedAt, update: Buffer.from(accepted).toString('base64') }));
             }
-            if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'ack', sequence: message.sequence }));
+            if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'ack', updatedAt, sequence: message.sequence }));
           }).catch(error => {
             console.error('[collaboration]', error instanceof Error ? error.message : 'Invalid update');
             ws.close(1008, 'Document update rejected');

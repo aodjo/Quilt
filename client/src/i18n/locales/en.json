@@ -450,5 +450,13 @@
   "slash.results": "Filtered results",
   "slash.aiTitle": "AI",
   "slash.noResults": "No matching commands.",
-  "slash.close": "Close menu"
+  "slash.close": "Close menu",
+  "history.title": "Page history",
+  "history.edited": "Edited {time}",
+  "history.current": "Current version",
+  "history.versions": "Saved versions",
+  "history.preview": "Version preview",
+  "history.empty": "No earlier versions have been saved yet.",
+  "history.failed": "Could not load history. Please open it again.",
+  "history.close": "Close"
 }

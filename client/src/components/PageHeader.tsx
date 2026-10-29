@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
 
@@ -13,14 +13,28 @@ export function PageHeader({ pageId,readOnly=false }: Props) {
   const page = pages[pageId];
   const title = page?.title || t('common.untitled');
   const [editing, setEditing] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!editing || !input) return;
+    const fit = () => { input.style.height = 'auto'; input.style.height = `${input.scrollHeight}px`; };
+    fit();
+    let width = input.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (input.clientWidth !== width) { width = input.clientWidth; fit(); }
+    });
+    observer.observe(input);
+    return () => observer.disconnect();
+  }, [editing, page?.title]);
 
   useEffect(() => { if (editing) inputRef.current?.select(); }, [editing]);
 
   if (editing&&!readOnly) {
     return (
-      <input
+      <textarea
         ref={inputRef}
+        rows={1}
         className="page-title page-title-input"
         value={page?.title ?? ''}
         placeholder={t('common.untitled')}
@@ -29,7 +43,7 @@ export function PageHeader({ pageId,readOnly=false }: Props) {
         onBlur={() => setEditing(false)}
         onKeyDown={e => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-          if (e.key === 'Enter' || e.key === 'Escape') setEditing(false);
+          if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); setEditing(false); }
         }}
       />
     );

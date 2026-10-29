@@ -16,6 +16,28 @@
 .breadcrumb.breadcrumb-inline { position: static; padding: 0; white-space: nowrap; overflow: hidden; }
 .breadcrumb-inline .bc-current, .breadcrumb-inline .bc-link { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .document-topbar-actions, .document-presence { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.document-topbar-actions { min-width: 0; max-width: 100%; }
+.document-edited-time { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 4px 6px; border: 0; border-radius: 4px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 12px; white-space: nowrap; }
+button.document-edited-time { cursor: pointer; }
+button.document-edited-time:hover { background: var(--bg-hover); color: var(--text-primary); }
+.document-history-dialog { width: min(920px, calc(100vw - 32px)); height: min(640px, calc(100vh - 64px)); max-width: none; max-height: none; margin: auto; padding: 0; border: 1px solid var(--border-color); border-radius: 10px; color: var(--text-primary); background: var(--bg-primary); box-shadow: 0 16px 64px var(--shadow-color); }
+.document-history-dialog::backdrop { background: rgba(0,0,0,.4); }
+.document-history-dialog > header { display: flex; align-items: center; justify-content: space-between; height: 48px; padding: 0 16px; border-bottom: 1px solid var(--border-color); }
+.document-history-dialog h2 { font-size: 14px; font-weight: 600; }
+.document-history-dialog > header button { display: flex; padding: 4px; border: 0; border-radius: 4px; color: var(--text-secondary); background: transparent; cursor: pointer; }
+.document-history-body { display: grid; grid-template-columns: 220px minmax(0, 1fr); height: calc(100% - 49px); }
+.document-history-body nav { overflow-y: auto; padding: 8px; border-right: 1px solid var(--border-color); }
+.document-history-body nav button { display: block; width: 100%; padding: 8px; border: 0; border-radius: 4px; font: inherit; font-size: 12px; text-align: left; color: var(--text-primary); background: transparent; cursor: pointer; }
+.document-history-body nav button:hover, .document-history-body nav button[aria-pressed="true"] { background: var(--bg-hover); }
+.document-history-body nav p { padding: 8px; font-size: 12px; color: var(--text-secondary); }
+.document-history-preview { padding: 24px; overflow: auto; font-size: 15px; line-height: 1.6; }
+.document-history-preview h3 { margin: 0 0 24px; font-size: 14px; color: var(--text-secondary); }
+.document-history-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .document-history-body { display: flex; flex-direction: column; }
+  .document-history-body nav { flex: none; max-height: 150px; border-right: 0; border-bottom: 1px solid var(--border-color); }
+  .document-history-preview { flex: 1; min-height: 0; padding: 16px; }
+}
 .document-share-trigger, .document-primary-button {
   height: 28px;
   border: 0;
