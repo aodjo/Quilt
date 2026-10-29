@@ -92,3 +92,50 @@ test('general workspace access, strongest inherited grants, restricted team page
     assert.equal((await f.grant('view','owner@example.test')).status,400);
   }finally{f.close();}
 });
+
+test('link access reads the live page without publication; anonymous reads and signed-in role checks stay separate and unlisted',async()=>{
+  const f=await fixture();try{
+    const link=`/api/link-pages/${f.root.id}`;
+    assert.equal((await f.req('',link)).status,404);
+    assert.equal((await f.req('owner',f.endpoint,'PUT',{access:'link',permission:'full'})).status,400);
+    assert.equal((await f.req('owner',f.endpoint,'PUT',{access:'link',permission:'view'})).status,200);
+    const publicResult=await f.req('',link);assert.equal(publicResult.status,200);assert.equal(publicResult.headers.get('cache-control'),'no-store');
+    const value=await publicResult.json()as Record<string,unknown>;
+    assert.equal(value.permission,'view');assert.equal(value.title,f.root.title);assert.equal('ownerId'in value,false);assert.equal('people'in value,false);
+    assert.equal((await f.req('',`/api/link-pages/${f.child.id}`)).status,200);
+    assert.equal((await f.req('',`/api/link-pages/${f.privatePage.id}`)).status,404);
+    assert.equal((await f.req('',`/api/pages/${f.root.id}`)).status,401);
+    assert.equal((await f.req('guest',`/api/pages/${f.root.id}`,'PUT',{title:'forbidden'})).status,403);
+    const tree=await(await f.req('guest','/api/pages')).json()as{tree:{shared:unknown[]}};assert.deepEqual(tree.tree.shared,[]);
+    const workspaces=await(await f.req('guest','/api/workspaces')).json()as{workspaces:unknown[]};assert.deepEqual(workspaces.workspaces,[]);
+    const search=await(await f.req('guest','/api/search?q=needle')).json()as{results:unknown[]};assert.deepEqual(search.results,[]);
+    await f.req('owner',f.endpoint,'PUT',{access:'link',permission:'comment'});
+    assert.equal((await f.req('guest',`/api/comments/${f.root.id}`,'POST',{text:'A link comment'})).status,200);
+    assert.equal((await f.req('guest',`/api/pages/${f.root.id}`,'PUT',{title:'still forbidden'})).status,403);
+    await f.req('owner',f.endpoint,'PUT',{access:'link',permission:'edit'});
+    assert.equal((await f.req('guest',`/api/pages/${f.root.id}`,'PUT',{title:'Edited through link'})).status,200);
+    assert.equal((await f.req('owner',`/api/pages/${f.child.id}`,'PUT',{wrappedKey:'encrypted-page-key'})).status,200);
+    assert.equal((await f.req('',`/api/link-pages/${f.child.id}`)).status,404);
+    assert.equal((await f.req('guest',`/api/pages/${f.child.id}`)).status,403);
+    assert.equal((await f.req('guest',f.endpoint,'PUT',{access:'workspace',permission:'full'})).status,403);
+    assert.equal((await f.req('',`/api/comments/${f.root.id}`,'POST',{text:'anonymous write'})).status,401);
+    const content=(text:string)=>JSON.stringify([{id:'one',type:'paragraph',props:{},content:[{type:'text',text,styles:{}}],children:[]}]);
+    assert.equal((await f.req('guest',`/api/pages/${f.root.id}/content`,'PUT',{content:content('Current live content')})).status,200);
+    assert.equal((await f.req('owner',`/api/hosting/pages/${f.root.id}/publication`,'PUT',{title:'Published snapshot',content:content('Snapshot content')})).status,200);
+    const publication=await(await f.req('owner',`/api/hosting/pages/${f.root.id}/publication`)).json()as{publication:{slug:string}};
+    assert.match((await(await f.req('',link)).json()as{content:string}).content,/Current live content/);
+    assert.match((await(await f.req('',`/api/public/${publication.publication.slug}`)).json()as{content:string}).content,/Snapshot content/);
+    await f.host.bindings.BUCKET.put('link.png',new Uint8Array([137,80,78,71]));
+    f.db.sqlite.prepare('INSERT INTO uploaded_assets VALUES (?,?,?)').run('link.png',f.w.id,'owner');
+    await f.req('owner',`/api/pages/${f.root.id}`,'PUT',{cover:'/uploads/link.png'});
+    assert.equal((await f.req('','/uploads/link.png')).status,200);
+    await f.req('owner',f.endpoint,'PUT',{access:'restricted',permission:'view'});
+    assert.equal((await f.req('',link)).status,404);assert.equal((await f.req('guest',`/api/pages/${f.root.id}`)).status,403);
+    assert.equal((await f.req('','/uploads/link.png')).status,404);
+    assert.equal((await f.req('',`/api/public/${publication.publication.slug}`)).status,200);
+    await f.req('owner',f.endpoint,'PUT',{access:'link',permission:'view'});
+    await f.req('owner',`/api/hosting/pages/${f.root.id}/publication`,'DELETE');
+    assert.equal((await f.req('',link)).status,200);
+    assert.equal((await f.req('',`/api/public/${publication.publication.slug}`)).status,404);
+  }finally{f.close();}
+});

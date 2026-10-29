@@ -25,6 +25,7 @@ import { authRouter } from './routes/auth';
 import { apiRouter } from './routes/api';
 import { aiRouter } from './routes/ai';
 import { serveAuthorizedUpload } from './lib/upload-access';
+import { linkPagesRouter } from './routes/link-pages';
 
 /**
  * Placeholder secret that used to ship as the Express fallback.
@@ -191,6 +192,7 @@ app.use('*', async (c, next) => {
 // shown on the signed-out screen both have to be reachable without a session.
 // Everything mounted after the gate is unreachable without one.
 app.route('/api/auth', authRouter);
+app.route('/api/link-pages',linkPagesRouter);
 
 app.use('/api/*', async (c, next) => {
   // Unmatched /api/auth/* paths fall through to here; they must reach the 404

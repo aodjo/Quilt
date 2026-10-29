@@ -1,5 +1,5 @@
 import { useEffect,useState } from 'react';
-import { ChevronDown,Lock,Users } from 'lucide-react';
+import { ChevronDown,Globe,Lock,Users } from 'lucide-react';
 import * as api from '../lib/api';
 import type { PagePermission,PageSharing } from '../lib/api';
 import { useAppContext } from '../App';
@@ -7,15 +7,15 @@ import { useWorkspaces } from '../workspaces';
 import { useI18n } from '../i18n';
 
 const levels:PagePermission[]=['full','edit','comment','view'];
-export function PageSharingControls({pageId,onPublish}:{pageId:string;onPublish:()=>void}) {
+export function PageSharingControls({pageId,onAccessChange}:{pageId:string;onAccessChange:(linkAccess:boolean)=>void}) {
   const {t}=useI18n(),{user,pages,teams,refreshPages}=useAppContext(),workspace=useWorkspaces();
   const [data,setData]=useState<PageSharing|null>(null),[email,setEmail]=useState(''),[level,setLevel]=useState<PagePermission>('edit');
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
-  useEffect(()=>{let active=true;void api.fetchPageSharing(pageId).then(value=>{if(active)setData(value);}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[pageId]);
+  useEffect(()=>{let active=true;void api.fetchPageSharing(pageId).then(value=>{if(active){setData(value);onAccessChange(value.linkAccess);}}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[pageId,onAccessChange]);
   const editable=data?.permission==='full'&&!pages[pageId]?.wrappedKey;
   const run=async(action:()=>Promise<PageSharing>,inviting=false)=>{
     if(busy)return;setBusy(true);setError('');setNotice('');
-    try{setData(await action());await refreshPages();if(inviting){setEmail('');setNotice(t('sharing.invited'));}}
+    try{const value=await action();setData(value);onAccessChange(value.linkAccess);await refreshPages();if(inviting){setEmail('');setNotice(t('sharing.invited'));}}
     catch(e){setError(e instanceof Error?e.message:t('publish.failed'));}finally{setBusy(false);}
   };
   const options=levels.map(value=><option key={value} value={value}>{t(`sharing.${value}`)}</option>);
@@ -35,17 +35,16 @@ export function PageSharingControls({pageId,onPublish}:{pageId:string;onPublish:
       </li>)}</ul>
       {data.inherited&&<p className="page-share-inherited">{t('sharing.inherited',{title:data.inherited.title||t('common.untitled')})}</p>}
       <div className="page-share-general"><h3>{t('sharing.general')}</h3>
-        <div className="page-share-general-row"><span className="document-access-icon">{data.general.access==='restricted'?<Lock aria-hidden="true"/>:<Users aria-hidden="true"/>}</span>
+        <div className="page-share-general-row"><span className="document-access-icon">{data.general.access==='restricted'?<Lock aria-hidden="true"/>:data.general.access==='link'?<Globe aria-hidden="true"/>:<Users aria-hidden="true"/>}</span>
           <div className="page-share-general-choice"><span><select aria-label={t('sharing.general')} value={data.general.access} disabled={!editable||busy} onChange={event=>{
-            if(event.target.value==='web'){onPublish();return;}
-            void run(()=>api.changePageSharing(pageId,{access:event.target.value as 'restricted'|'workspace',permission:data.general.permission}));
+            void run(()=>api.changePageSharing(pageId,{access:event.target.value as 'restricted'|'workspace'|'link',permission:event.target.value==='link'?'view':data.general.permission}));
           }}>
             <option value="restricted">{t('sharing.restricted')}</option>
             {workspace.active.role!=='guest'&&<option value="workspace">{t('sharing.workspace',{name:workspace.active.name})}</option>}
             {data.general.access==='team'&&<option value="team">{teams.find(team=>team.id===pages[pageId]?.teamId)?.name||t('sharing.team')}</option>}
-            <option value="web">{t('sharing.publishWeb')}</option>
-          </select><ChevronDown aria-hidden="true"/></span><p>{t(data.general.access==='restricted'?'sharing.restrictedHelp':'sharing.workspaceHelp')}</p></div>
-          {data.general.access==='workspace'&&<select aria-label={t('sharing.generalPermission')} value={data.general.permission} disabled={!editable||busy} onChange={event=>void run(()=>api.changePageSharing(pageId,{access:'workspace',permission:event.target.value as PagePermission}))}>{options}</select>}
+            <option value="link">{t('sharing.link')}</option>
+          </select><ChevronDown aria-hidden="true"/></span><p>{t(data.general.access==='restricted'?'sharing.restrictedHelp':data.general.access==='link'?'sharing.linkHelp':'sharing.workspaceHelp')}</p></div>
+          {(data.general.access==='workspace'||data.general.access==='link')&&<select aria-label={t('sharing.generalPermission')} value={data.general.permission} disabled={!editable||busy} onChange={event=>void run(()=>api.changePageSharing(pageId,{access:data.general.access as 'workspace'|'link',permission:event.target.value as PagePermission}))}>{levels.filter(value=>data.general.access!=='link'||value!=='full').map(value=><option key={value} value={value}>{t(`sharing.${value}`)}</option>)}</select>}
         </div>
       </div>
     </>}

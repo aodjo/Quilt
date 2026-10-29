@@ -431,10 +431,14 @@
   "sharing.team": "팀 멤버",
   "sharing.restrictedHelp": "초대받은 사람만 이 페이지에 액세스할 수 있습니다.",
   "sharing.workspaceHelp": "이 공간의 멤버가 페이지에 액세스할 수 있습니다.",
-  "sharing.publishWeb": "웹에 게시…",
   "sharing.you": "나",
   "sharing.ownerHint": "페이지 소유자는 항상 전체 권한을 가집니다.",
   "sharing.inherited": "상위 페이지 “{title}”의 권한도 적용됩니다.",
   "sharing.invited": "초대했습니다. 페이지 링크를 전달해 주세요.",
-  "sharing.sharedWithMe": "공유받은 페이지"
+  "sharing.sharedWithMe": "공유받은 페이지",
+  "sharing.link": "링크를 가진 사용자",
+  "sharing.linkHelp": "링크가 있는 누구나 볼 수 있습니다. 댓글과 편집은 로그인해야 합니다.",
+  "sharing.signIn": "로그인",
+  "sharing.linkUnavailable": "이 링크로 접근할 수 없거나 공유가 중단된 페이지입니다.",
+  "sharing.linkFailed": "페이지를 불러오지 못했습니다. 연결을 확인해 주세요."
 }

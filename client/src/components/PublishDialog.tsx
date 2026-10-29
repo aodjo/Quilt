@@ -1,4 +1,4 @@
-import { useEffect,useRef,useState } from 'react';
+import { useCallback,useEffect,useRef,useState } from 'react';
 import type { RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Check,Copy,ExternalLink,Globe,X } from 'lucide-react';
@@ -13,11 +13,13 @@ export function PublishDialog({pageId,title,getContent,onClose,anchorRef}:Props)
   const [tab,setTab]=useState<'share'|'publish'>('share');
   const [publication,setPublication]=useState<Publication|null>(null),[canPublish,setCanPublish]=useState(false);
   const [busy,setBusy]=useState(true),[error,setError]=useState(''),[copied,setCopied]=useState(false);
+  const [linkAccess,setLinkAccess]=useState<boolean|null>(null);
+  const handleAccessChange=useCallback((value:boolean)=>{setLinkAccess(value);setCopied(false);},[]);
   const panelRef=useRef<HTMLDivElement>(null);
   const closeRef=useRef(onClose);
   useEffect(()=>{closeRef.current=onClose;},[onClose]);
   const endpoint=`/api/hosting/pages/${encodeURIComponent(pageId)}/publication`;
-  const internalLink=new URL(`/${encodeURIComponent(pageId)}`,window.location.origin).toString();
+  const internalLink=new URL(`${linkAccess?'/l/':'/'}${encodeURIComponent(pageId)}`,window.location.origin).toString();
   const rect=anchorRef.current?.getBoundingClientRect(),width=Math.min(360,window.innerWidth-16);
   const top=(rect?.bottom??36)+8,left=Math.max(8,Math.min((rect?.right??window.innerWidth)-width,window.innerWidth-width-8));
   useEffect(()=>{
@@ -58,10 +60,10 @@ export function PublishDialog({pageId,title,getContent,onClose,anchorRef}:Props)
       <button className="document-share-close" onClick={onClose} aria-label={t('publish.close')}><X aria-hidden="true"/></button>
     </div>
     {tab==='share'?<section className="document-share-panel" role="tabpanel" id="document-share-panel" aria-labelledby="document-share-tab">
-      <PageSharingControls pageId={pageId} onPublish={()=>setTab('publish')}/>
+      <PageSharingControls pageId={pageId} onAccessChange={handleAccessChange}/>
       <label className="document-share-label">{t('publish.pageLink')}<input readOnly value={internalLink} onFocus={event=>event.target.select()}/></label>
       <div className="document-share-footer">
-        <button className="document-primary-button" onClick={()=>void copy(internalLink)}>{copied?<Check aria-hidden="true"/>:<Copy aria-hidden="true"/>}{t(copied?'publish.copied':'publish.copy')}</button>
+        <button className="document-primary-button" disabled={linkAccess===null} onClick={()=>void copy(internalLink)}>{copied?<Check aria-hidden="true"/>:<Copy aria-hidden="true"/>}{t(copied?'publish.copied':'publish.copy')}</button>
       </div>
     </section>:<section className="document-share-panel" role="tabpanel" id="document-publish-panel" aria-labelledby="document-publish-tab">
       <div className="document-publish-summary"><span className="document-access-icon"><Globe aria-hidden="true"/></span><div><strong>{t(publication?'publish.published':'publish.webTitle')}</strong><span>{t(publication?'publish.linkAccess':'publish.privateUntilPublished')}</span></div></div>

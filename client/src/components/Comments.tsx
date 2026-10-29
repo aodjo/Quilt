@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
-import type { Comment, Reaction } from '../lib/api';
+import type { Comment, Reaction,User } from '../lib/api';
 import { EmojiPicker } from './EmojiPicker';
 import { useI18n } from '../i18n';
 
@@ -399,11 +399,13 @@ interface Props {
   open: boolean;
   onClose: () => void;
   readOnly?:boolean;
+  currentUser?:User;
 }
 
-export function Comments({ pageId, open, onClose,readOnly=false }: Props) {
+export function Comments({ pageId, open, onClose,readOnly=false,currentUser }: Props) {
   const { locale, t } = useI18n();
-  const { user } = useAppContext();
+  const { user:contextUser } = useAppContext();
+  const user=currentUser??contextUser;
   const [comments, setComments] = useState<Comment[]>([]);
   const [text, setText] = useState('');
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);

@@ -431,10 +431,14 @@
   "sharing.team": "Team members",
   "sharing.restrictedHelp": "Only people invited can access this page.",
   "sharing.workspaceHelp": "Members of this space can access this page.",
-  "sharing.publishWeb": "Publish to web…",
   "sharing.you": "You",
   "sharing.ownerHint": "The page owner always has full access.",
   "sharing.inherited": "Permissions from parent page “{title}” also apply.",
   "sharing.invited": "Invited. Send them the page link.",
-  "sharing.sharedWithMe": "Shared with me"
+  "sharing.sharedWithMe": "Shared with me",
+  "sharing.link": "Anyone with the link",
+  "sharing.linkHelp": "Anyone with the link can view. Sign in to comment or edit.",
+  "sharing.signIn": "Log in",
+  "sharing.linkUnavailable": "This link is unavailable or sharing has been turned off.",
+  "sharing.linkFailed": "Could not load the page. Check your connection."
 }

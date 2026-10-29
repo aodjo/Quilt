@@ -116,6 +116,18 @@
 .document-readonly .published-block { margin: 6px 0; line-height: 1.6; }
 .document-readonly .published-block p { min-height: 1.6em; }
 .document-page[data-readonly="true"] .page-cover-overlay { display: none; }
+.link-page { min-height: 100vh; }
+.link-page-header { height: 44px; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--border-color); font-size: 14px; }
+.link-page-header > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.link-page-header > div { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+.link-page-header button { font: inherit; padding: 4px 8px; background: transparent; color: var(--text-primary); border: 0; border-radius: 4px; cursor: pointer; }
+.link-page-header button:hover { background: var(--bg-hover); }
+.link-page-document { max-width: 760px; padding: 64px 24px; margin: 0 auto; }
+.link-page-document > h1 { font-size: 40px; line-height: 1.3; margin-bottom: 32px; overflow-wrap: anywhere; }
+.link-page-document > pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.link-page-message { padding: 48px 24px; text-align: center; font-size: 18px; }
+.link-page-comments { padding-right: 360px; }
+@media (max-width: 700px) { .link-page-comments { padding-right: 0; } }
 @media (max-width: 700px) {
   .document-topbar-breadcrumb { display: none; }
   .document-topbar { justify-content: flex-end; gap: 0; }

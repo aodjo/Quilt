@@ -21,7 +21,7 @@ pagePermissionsRouter.get('/pages/:id/sharing',async c=>c.json(await sharingDeta
 pagePermissionsRouter.put('/pages/:id/sharing',async c=>{
   const page=(await getPage(c.env.DB,c.req.param('id')))!;
   const body=await c.req.json<{access?:unknown;permission?:unknown}>().catch(()=>({}as{access?:unknown;permission?:unknown}));
-  if(!['restricted','workspace'].includes(String(body.access))||!isPermission(body.permission))return c.json({error:c.get('t')('sharing.invalid')},400);
+  if(!body||!['restricted','workspace','link'].includes(String(body.access))||!isPermission(body.permission)||body.access==='link'&&body.permission==='full')return c.json({error:c.get('t')('sharing.invalid')},400);
   if(body.access==='workspace'&&(!page.workspaceId||!await workspaceRole(c.env.DB,page.workspaceId,c.get('userId'))))return c.json({error:c.get('t')('errors.forbidden')},403);
   await c.env.DB.prepare(`INSERT INTO page_access_settings(page_id,general_access,permission) VALUES (?,?,?) ON CONFLICT(page_id) DO UPDATE SET general_access=excluded.general_access,permission=excluded.permission`).bind(page.id,body.access,body.permission).run();
   return c.json(await sharingDetails(c.env.DB,page,c.get('userId')));

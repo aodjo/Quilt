@@ -708,13 +708,14 @@ export function declineInvite(inviteId: string) {
 
 export type PagePermission='full'|'edit'|'comment'|'view';
 export interface PageSharing {
-  general:{access:'restricted'|'workspace'|'team';permission:PagePermission};
+  general:{access:'restricted'|'workspace'|'team'|'link';permission:PagePermission};
+  linkAccess:boolean;
   owner:{id:string;name:string;username:string;email:string;profileImage?:string}|null;
   people:Array<{id:string;name:string;username:string;email:string;profileImage?:string;permission:PagePermission}>;
   permission:PagePermission;
   inherited:{id:string;title:string}|null;
 }
 export const fetchPageSharing=(id:string)=>request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing`);
-export const changePageSharing=(id:string,body:{access:'restricted'|'workspace';permission:PagePermission})=>request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+export const changePageSharing=(id:string,body:{access:'restricted'|'workspace'|'link';permission:PagePermission})=>request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 export const invitePagePerson=(id:string,email:string,permission:PagePermission)=>request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing/people`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,permission})});
 export const changePagePerson=(id:string,userId:string,permission:PagePermission|'remove')=>request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing/people/${encodeURIComponent(userId)}`,{method:permission==='remove'?'DELETE':'PUT',headers:{'Content-Type':'application/json'},...(permission==='remove'?{}:{body:JSON.stringify({permission})})});

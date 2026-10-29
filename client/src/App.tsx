@@ -14,6 +14,7 @@ import type { Page, User, Team } from './lib/api';
 import * as api from './lib/api';
 import { useI18n } from './i18n';
 import { PublishedPage } from './components/PublishedPage';
+import { LinkPage } from './components/LinkPage';
 import { WorkspaceProvider,useWorkspaces } from './workspaces';
 import './App.css';
 
@@ -208,7 +209,7 @@ export default function App() {
     window.addEventListener('storage',changed);return()=>window.removeEventListener('storage',changed);
   },[]);
 
-  if (user === undefined && !window.location.pathname.startsWith('/s/')) {
+  if (user === undefined && !window.location.pathname.startsWith('/s/')&&!window.location.pathname.startsWith('/l/')) {
     return (
       <div className="app-loading">
         <div className="app-loading-spinner" />
@@ -221,6 +222,7 @@ export default function App() {
       <ErrorBoundary>
         <Routes>
           <Route path="/s/:slug" element={<PublishedPage />} />
+          <Route path="/l/:pageId" element={<LinkPage user={user??null} theme={theme}/>} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/admin" element={
             user
