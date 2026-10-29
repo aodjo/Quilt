@@ -53,9 +53,13 @@ import {
   isWrapperMethod,
 } from '../db/vault-wrappers';
 import { listTrashForUser, getTrashItem, trashPage, restoreFromTrash, permanentDelete, emptyTrash } from '../db/trash';
-import { searchUsers, getUserById } from '../db/users';
+import { searchUsers, getUserById,getUserByUsername } from '../db/users';
 import { uploadExtension, MAX_UPLOAD_BYTES } from '../lib/r2';
 import { fetchOgPreview } from '../lib/og';
+import { defaultWorkspace, workspaceRole } from '../db/workspaces';
+import { selectWorkspace } from '../middleware/workspace';
+import { workspaceRouter } from './workspaces';
+import { isDefaultAdmin } from '../middleware/auth';
 
 /** Page and comment ids, matching the Express alphabet and length. */
 const pageId = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 22);
@@ -66,6 +70,8 @@ const uploadKey = customAlphabet('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRST
 const HISTORY_KEEP = 20;
 
 export const apiRouter = new Hono<AppEnv>();
+apiRouter.use('*',selectWorkspace);
+apiRouter.route('/',workspaceRouter);
 
 // ── Helpers ──
 
@@ -147,10 +153,11 @@ async function accessPage(
 /** GET /api/pages — sidebar tree, favourites and teams in one call. */
 apiRouter.get('/pages', async (c) => {
   const userId = c.get('userId');
-  const teams = await listTeamsForUser(c.env.DB, userId);
+  const workspaceId=c.get('workspaceId');
+  const teams = await listTeamsForUser(c.env.DB, userId,workspaceId);
   const teamIds = teams.map((t) => t.id);
   const [pages, favorites] = await Promise.all([
-    listPagesForUser(c.env.DB, userId, teamIds),
+    listPagesForUser(c.env.DB, userId, teamIds,workspaceId),
     listFavorites(c.env.DB, userId),
   ]);
 
@@ -160,7 +167,8 @@ apiRouter.get('/pages', async (c) => {
     byTeam[id] = buildTree(pages.filter((p) => p.scope === 'team' && p.teamId === id));
   }
 
-  return c.json({ tree: { personal: buildTree(personal), teams: byTeam }, favorites, teams });
+  const visible=new Set(pages.map(p=>p.id));
+  return c.json({ tree: { personal: buildTree(personal), teams: byTeam }, favorites:favorites.filter(id=>visible.has(id)), teams });
 });
 
 /** GET /api/pages/:id */
@@ -188,24 +196,37 @@ apiRouter.post('/pages', async (c) => {
     scope?: string;
     teamId?: string;
     wrappedKey?: string;
+    workspaceId?: string;
   }>(c);
 
   const scope = body.scope === 'team' ? 'team' : 'personal';
   const teamId = scope === 'team' ? String(body.teamId ?? '') : null;
+  let workspaceId=c.get('workspaceId') || (typeof body.workspaceId==='string' ? body.workspaceId : undefined);
 
   if (scope === 'team') {
     const team = teamId ? await getTeam(c.env.DB, teamId) : null;
     if (!team || !team.members.includes(userId)) {
       return c.json({ error: t('api.teamNotMember') }, 403);
     }
+    if (team.workspaceId) {
+      if (workspaceId && workspaceId!==team.workspaceId) return c.json({error:t('errors.forbidden')},403);
+      workspaceId=team.workspaceId;
+    }
   }
+  if (!workspaceId && scope==='personal') workspaceId=(await defaultWorkspace(c.env.DB,userId)).id;
+  if (workspaceId && !await workspaceRole(c.env.DB,workspaceId,userId)) return c.json({error:t('errors.forbidden')},403);
 
   const parentId = body.parentId ? String(body.parentId) : null;
+  if (parentId) {
+    const parent=await getPage(c.env.DB,parentId);
+    if (!parent || !await canAccessPage(c.env.DB,userId,parent) || parent.scope!==scope || (parent.workspaceId ?? null)!==(workspaceId ?? null) || (scope==='team' ? parent.teamId!==teamId : parent.ownerId!==userId)) return c.json({error:t('api.invalidParentMove')},400);
+  }
   const siblings = await listSiblingPages(c.env.DB, {
     parentId,
     scope,
     ownerId: scope === 'team' ? null : userId,
     teamId,
+    workspaceId,
   });
 
   const now = Date.now();
@@ -223,6 +244,7 @@ apiRouter.post('/pages', async (c) => {
     // a null owner here, that page would be preserved and yet unreachable.
     ownerId: userId,
     teamId,
+    workspaceId:workspaceId ?? null,
     order: siblings.length,
     // Generated on the device and already wrapped by the user's vault key.
     // The Worker stores it verbatim; it cannot unwrap it.
@@ -328,7 +350,7 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
     const parent = await getPage(c.env.DB, nextParentId);
     // A page may only move under a parent in the same space, and never under
     // itself or its own descendant.
-    if (!parent || parent.scope !== page.scope || parent.id === page.id) {
+    if (!parent || parent.scope !== page.scope || parent.id === page.id || (parent.workspaceId ?? null)!==(page.workspaceId ?? null)) {
       return c.json({ error: t('api.invalidParentMove') }, 400);
     }
     if (page.scope === 'team' ? parent.teamId !== page.teamId : parent.ownerId !== page.ownerId) {
@@ -354,6 +376,7 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
     scope: page.scope,
     ownerId: page.scope === 'team' ? null : page.ownerId,
     teamId: page.scope === 'team' ? page.teamId : null,
+    workspaceId:page.workspaceId,
   });
   await setPageOrders(c.env.DB, siblings.map((s, i) => ({ id: s.id, order: i })));
 
@@ -533,7 +556,7 @@ apiRouter.get('/keys/public/:userId', async (c) => {
 apiRouter.get('/users/search', async (c) => {
   const query = (c.req.query('q') ?? '').trim();
   if (!query) return c.json({ users: [] });
-  const users = await searchUsers(c.env.DB, query, 10);
+  const users = await searchUsers(c.env.DB, query, 10,c.get('workspaceId'));
   return c.json({ users: users.map((u) => ({ id: u.id, username: u.username, name: u.name || u.username })) });
 });
 
@@ -563,7 +586,7 @@ apiRouter.post('/search', async (c) => {
   const results = [];
   for (const hit of hits) {
     const page = await getPage(c.env.DB, hit.pageId);
-    if (!page) continue;
+    if (!page || !await canAccessPage(c.env.DB,userId,page) || (c.get('workspaceId') && page.workspaceId!==c.get('workspaceId'))) continue;
     results.push({
       id: page.id,
       title: page.title,
@@ -577,7 +600,11 @@ apiRouter.post('/search', async (c) => {
 
 // ── Favourites ──
 
-apiRouter.get('/favorites', async (c) => c.json({ favorites: await listFavorites(c.env.DB, c.get('userId')) }));
+apiRouter.get('/favorites', async c => {
+  const favorites=await listFavorites(c.env.DB,c.get('userId')),visible=[];
+  for(const id of favorites){const page=await getPage(c.env.DB,id);if(page&&await canAccessPage(c.env.DB,c.get('userId'),page)&&(!c.get('workspaceId')||page.workspaceId===c.get('workspaceId')))visible.push(id);}
+  return c.json({favorites:visible});
+});
 
 apiRouter.put('/favorites/:pageId', async (c) => {
   const got = await accessPage(c, c.req.param('pageId'));
@@ -664,7 +691,7 @@ apiRouter.delete('/database/:id/row/:rowId', async (c) => {
 
 apiRouter.get('/trash', async (c) => {
   const userId = c.get('userId');
-  const entries = await listTrashForUser(c.env.DB, userId, await userTeamIds(c.env.DB, userId));
+  const entries = await listTrashForUser(c.env.DB, userId, await userTeamIds(c.env.DB, userId),c.get('workspaceId'));
   entries.sort((a, b) => b.deletedAt - a.deletedAt);
   // Flattened to the shape TrashView renders. The storage layer returns the
   // whole page snapshot; handing that to the client verbatim would leave the
@@ -722,7 +749,7 @@ apiRouter.delete('/trash/:id', async (c) => {
 
 apiRouter.delete('/trash', async (c) => {
   const userId = c.get('userId');
-  await emptyTrash(c.env.DB, userId, await userTeamIds(c.env.DB, userId));
+  await emptyTrash(c.env.DB, userId, await userTeamIds(c.env.DB, userId),c.get('workspaceId'));
   return c.json({ success: true });
 });
 
@@ -843,7 +870,7 @@ apiRouter.delete('/comments/:id/:commentId', async (c) => {
 
 // ── Teams ──
 
-apiRouter.get('/teams', async (c) => c.json({ teams: await listTeamsForUser(c.env.DB, c.get('userId')) }));
+apiRouter.get('/teams', async (c) => c.json({ teams: await listTeamsForUser(c.env.DB, c.get('userId'),c.get('workspaceId')) }));
 
 apiRouter.post('/teams', async (c) => {
   const t = c.get('t');
@@ -853,7 +880,8 @@ apiRouter.post('/teams', async (c) => {
 
   const userId = c.get('userId');
   const now = Date.now();
-  const team: Team = { id: `t_${commentId()}`, name, ownerId: userId, members: [userId], createdAt: now, updatedAt: now };
+  const workspaceId=c.get('workspaceId') ?? (await defaultWorkspace(c.env.DB,userId)).id;
+  const team: Team = { id: `t_${commentId()}`, name, ownerId: userId, members: [userId],workspaceId, createdAt: now, updatedAt: now };
   await insertTeam(c.env.DB, team);
   return c.json(team);
 });
@@ -886,6 +914,7 @@ apiRouter.delete('/teams/:teamId', async (c) => {
   const t = c.get('t');
   const team = await getTeam(c.env.DB, c.req.param('teamId'));
   if (!team) return c.json({ error: t('errors.notFound') }, 404);
+  if (team.isDefault) return c.json({error:t('workspace.defaultTeamProtected')},400);
   if (team.ownerId !== c.get('userId')) return c.json({ error: t('api.teamOwnerOnlyDelete') }, 403);
 
   // pages_meta.team_id cascades, so the team's pages must reach trash BEFORE
@@ -907,6 +936,10 @@ apiRouter.post('/teams/:teamId/invite', async (c) => {
   const body = await readJson<{ username?: string }>(c);
   const username = String(body.username ?? '').trim();
   if (!username) return c.json({ error: t('api.usernameRequired') }, 400);
+  if (team.workspaceId) {
+    const target=await getUserByUsername(c.env.DB,username);
+    if (!target || !await workspaceRole(c.env.DB,team.workspaceId,target.id)) return c.json({error:t('workspace.inviteFirst')},400);
+  }
 
   const invite: Invite = {
     id: `inv_${commentId()}`,
@@ -924,6 +957,7 @@ apiRouter.post('/teams/:teamId/leave', async (c) => {
   const t = c.get('t');
   const team = await getTeam(c.env.DB, c.req.param('teamId'));
   if (!team) return c.json({ error: t('errors.notFound') }, 404);
+  if (team.isDefault) return c.json({error:t('workspace.defaultTeamProtected')},400);
   if (team.ownerId === c.get('userId')) return c.json({ error: t('api.teamOwnerCannotLeave') }, 400);
 
   await removeMember(c.env.DB, team.id, c.get('userId'));
@@ -1041,6 +1075,8 @@ apiRouter.post('/invites/:inviteId/accept', async (c) => {
   const got = await accessInvite(c, c.req.param('inviteId'));
   if ('response' in got) return got.response;
   if (!got.invite.teamId) return c.json({ error: t('errors.notFound') }, 404);
+  const invitedTeam=await getTeam(c.env.DB,got.invite.teamId);
+  if (invitedTeam?.workspaceId && !await workspaceRole(c.env.DB,invitedTeam.workspaceId,c.get('userId'))) return c.json({error:t('errors.forbidden')},403);
 
   await addMember(c.env.DB, got.invite.teamId, c.get('userId'));
   await setInviteStatus(c.env.DB, got.invite.id, 'accepted');
@@ -1076,9 +1112,12 @@ apiRouter.post('/upload', async (c) => {
   // served from this origin.
   const ext = uploadExtension(file.type);
   if (!ext) return c.json({ error: t('api.imageOnly') }, 400);
+  const purpose=form.get('purpose');
+  if(purpose==='branding'&&!isDefaultAdmin(c.get('user'),c.env.ADMIN_EMAIL))return c.json({error:t('errors.forbidden')},403);
 
   const key = `${uploadKey()}${ext}`;
   await c.env.BUCKET.put(key, file.stream(), { httpMetadata: { contentType: file.type } });
+  await c.env.DB.prepare('INSERT INTO uploaded_assets(asset_key,workspace_id,created_by) VALUES (?,?,?)').bind(key,purpose==='profile'||purpose==='branding'?null:c.get('workspaceId')??null,c.get('userId')).run();
   return c.json({ url: `/uploads/${key}` });
 });
 

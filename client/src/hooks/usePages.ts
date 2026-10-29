@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback,useRef } from 'react';
 import * as api from '../lib/api';
 import type { TreeNode, Page, Team } from '../lib/api';
 
@@ -9,10 +9,13 @@ export function usePages() {
   const [favorites, setFavorites] = useState<string[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [loading, setLoading] = useState(true);
+  const version=useRef(0);
 
   const refresh = useCallback(async () => {
+    const generation=++version.current;
     try {
       const data = await api.fetchPages();
+      if(generation!==version.current)return;
       setPersonalTree(data.tree.personal || []);
       setTeamTrees(data.tree.teams || {});
       setFavorites(data.favorites || []);
@@ -35,12 +38,12 @@ export function usePages() {
     } catch (e) {
       console.error('Failed to fetch pages', e);
     } finally {
-      setLoading(false);
+      if(generation===version.current)setLoading(false);
     }
   }, []);
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { refresh(); }, []);
+  useEffect(() => { refresh();return()=>{version.current++;}; }, []);
 
   return { personalTree, teamTrees, pages, favorites, teams, loading, refresh };
 }

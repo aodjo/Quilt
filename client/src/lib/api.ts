@@ -2,10 +2,14 @@ import { getPreferredLocale } from '../i18n/locale';
 
 const BASE = '/api';
 const contentRevisions = new Map<string, string>();
+let selectedWorkspaceId: string | null = null;
+export function setWorkspaceId(id: string | null) { selectedWorkspaceId=id; }
+export function getWorkspaceId() { return selectedWorkspaceId; }
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const locale = getPreferredLocale();
   const headers = new Headers(options?.headers || undefined);
+  if (selectedWorkspaceId) headers.set('X-Workspace-Id',selectedWorkspaceId);
   headers.set('x-app-locale', locale);
   if (!headers.has('accept-language')) {
     headers.set('accept-language', locale);
@@ -24,6 +28,7 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
+    if (res.status===403&&body.code==='workspace_access_revoked'&&typeof window!=='undefined') window.dispatchEvent(new Event('quilt:workspace-revoked'));
     throw new Error(body.error || `HTTP ${res.status}`);
   }
   const pageMatch = /^\/api\/pages\/([^/]+)(?:\/content)?$/.exec(url);
@@ -73,6 +78,7 @@ export interface AdminTeamMember {
 }
 
 export interface AdminTeam {
+  isDefault?: boolean;
   id: string;
   name: string;
   ownerId: string | null;
@@ -96,6 +102,7 @@ export interface LoginBranding {
 }
 
 export interface Page {
+  workspaceId?: string | null;
   wrappedKey?: string | null;
   id: string;
   title: string;
@@ -116,6 +123,8 @@ export interface TreeNode extends Page {
 }
 
 export interface Team {
+  workspaceId?: string | null;
+  isDefault?: boolean;
   id: string;
   name: string;
   ownerId: string;
@@ -234,9 +243,10 @@ export function updateProfile(fields: { username?: string; name?: string; profil
   });
 }
 
-export function uploadFile(file: File) {
+export function uploadFile(file: File,purpose?:'profile'|'branding') {
   const form = new FormData();
   form.append('file', file);
+  if(purpose)form.append('purpose',purpose);
   return request<{ url: string }>(`${BASE}/upload`, {
     method: 'POST',
     body: form,
@@ -445,6 +455,19 @@ export interface FetchPagesResult {
   favorites: string[];
   teams: Team[];
 }
+
+export interface Workspace { id:string;name:string;ownerId:string|null;role:'owner'|'member';defaultTeamId:string|null;createdAt:number;updatedAt:number }
+export interface WorkspaceInvitation { id:string;workspaceId:string;workspaceName:string }
+export interface WorkspaceMember { id:string;username:string;name:string;email:string;role:'owner'|'member' }
+export function fetchWorkspaces() { return request<{workspaces:Workspace[];invitations:WorkspaceInvitation[]}>(`${BASE}/workspaces`); }
+export function createWorkspace(name:string) { return request<{workspace:Workspace}>(`${BASE}/workspaces`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})}); }
+export function fetchWorkspace(id:string) { return request<{members:WorkspaceMember[];invitations:Array<{id:string;email:string;username:string}>}>(`${BASE}/workspaces/${id}`); }
+export function renameWorkspace(id:string,name:string) { return request(`${BASE}/workspaces/${id}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})}); }
+export function inviteToWorkspace(id:string,email:string) { return request(`${BASE}/workspaces/${id}/invitations`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email})}); }
+export function removeWorkspaceMember(id:string,userId:string) { return request(`${BASE}/workspaces/${id}/members/${userId}`,{method:'DELETE'}); }
+export function cancelWorkspaceInvitation(id:string,inviteId:string) { return request(`${BASE}/workspaces/${id}/invitations/${inviteId}`,{method:'DELETE'}); }
+export function leaveWorkspace(id:string) { return request(`${BASE}/workspaces/${id}/leave`,{method:'POST'}); }
+export function answerWorkspaceInvitation(id:string,accept:boolean) { return request<{workspaceId:string}>(`${BASE}/workspace-invitations/${id}/${accept?'accept':'decline'}`,{method:'POST'}); }
 
 export function fetchPages() {
   return request<FetchPagesResult>(`${BASE}/pages`);

@@ -9,6 +9,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
 import { useI18n } from '../i18n';
+import { useWorkspaces,WorkspaceMenu } from '../workspaces';
 
 interface Props {
   personalTree: TreeNode[];
@@ -44,6 +45,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
   const userMenuRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const { pages, favorites, teams } = useAppContext();
+  const workspace=useWorkspaces();
 
   const toggleSection = (key: string) => {
     setSectionOpen(prev => ({ ...prev, [key]: !prev[key] }));
@@ -72,7 +74,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
     try {
       const page = await api.createPage({ parentId, type: 'doc', scope: scope || 'personal', teamId });
       await onRefresh();
-      navigate(`/${page.id}`);
+      if(page.workspaceId===api.getWorkspaceId())navigate(`/${page.id}`);
     } catch (e) {
       console.error('Failed to create page', e);
     }
@@ -83,7 +85,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
       const page = await api.createPage({ parentId, type: 'database', scope: scope || 'personal', teamId });
       if (name) await api.updatePage(page.id, { title: name });
       await onRefresh();
-      navigate(`/${page.id}`);
+      if(page.workspaceId===api.getWorkspaceId())navigate(`/${page.id}`);
     } catch (e) {
       console.error('Failed to create database', e);
     }
@@ -205,11 +207,12 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
 
   return (
     <nav className="sidebar">
-      <div className="sidebar-header-btn" onClick={() => setUserMenu(v => !v)} ref={userMenuRef}>
-        <div className="sidebar-icon">Q</div>
-        <div className="sidebar-title">{user?.username || 'Quilt'}</div>
+      <div className="sidebar-header-btn" onClick={() => {setUserMenu(v => !v);void workspace.refresh().catch(()=>{});}} ref={userMenuRef}>
+        <div className="sidebar-icon">{workspace.active.name[0]}</div>
+        <div className="sidebar-title">{workspace.active.name}</div>
         {userMenu && user && (
           <div className="sidebar-user-menu">
+            <WorkspaceMenu />
             <div className="sidebar-user-menu-info">{user.username}</div>
             <button className="sidebar-user-menu-item" onClick={(e) => {
               e.stopPropagation();
@@ -320,7 +323,7 @@ export function Sidebar({ personalTree, teamTrees, onRefresh, user, onSearchOpen
         <div className="sidebar-section" key={team.id}>
           <div className="sidebar-section-title" onClick={() => toggleSection(team.id)}>
             <span className="sidebar-section-left">
-              {team.name}
+              {team.isDefault?t('workspace.sharedPages'):team.name}
               <svg className={`sidebar-section-chevron-right ${sectionOpen[team.id] !== false ? 'open' : ''}`} width="10" height="10" viewBox="0 0 10 10" fill="none">
                 <path d="M3.5 2L6.5 5L3.5 8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
               </svg>

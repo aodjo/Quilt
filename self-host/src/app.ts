@@ -6,6 +6,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import worker, { CONTENT_SECURITY_POLICY } from '../../worker/src/index';
 import { i18nMiddleware } from '../../worker/src/middleware/i18n';
 import { requireAuth } from '../../worker/src/middleware/auth';
+import { selectWorkspace } from '../../worker/src/middleware/workspace';
 import { getPage } from '../../worker/src/db/pages';
 import { canAccessPage } from '../../worker/src/db/access';
 import type { AppEnv, Bindings, User } from '../../worker/src/types';
@@ -55,7 +56,7 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
     if (!page || page.type !== 'doc' || page.wrappedKey || !await canAccessPage(c.env.DB, c.get('userId'), page)) return c.json({ error: 'Page not found' }, 404);
     return c.json({ user: c.get('user') });
   });
-  app.get('/api/search', requireAuth, c => {
+  app.get('/api/search', requireAuth,selectWorkspace, c => {
     const query = (c.req.query('q') ?? '').trim().slice(0, 100);
     if (!query) return c.json({ results: [] });
     const pattern = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
@@ -65,9 +66,11 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
       WHERE p.wrapped_key IS NULL AND
         ((p.scope='personal' AND p.owner_id=?) OR
          (p.scope='team' AND EXISTS(SELECT 1 FROM team_members m WHERE m.team_id=p.team_id AND m.user_id=?)))
+        AND (p.workspace_id IS NULL OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=p.workspace_id AND wm.user_id=?))
+        AND (? IS NULL OR p.workspace_id=?)
         AND (p.title LIKE ? ESCAPE '\\' OR c.content LIKE ? ESCAPE '\\')
       ORDER BY p.updated_at DESC LIMIT 50
-    `).all(c.get('userId'), c.get('userId'), pattern, pattern);
+    `).all(c.get('userId'), c.get('userId'),c.get('userId'),c.get('workspaceId') ?? null,c.get('workspaceId') ?? null, pattern, pattern);
     const results = rows.map(row => {
       let plain = '';
       if (row.type === 'doc' && typeof row.content === 'string') {
@@ -106,15 +109,30 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
     const blocks = parseContent(body.content);
     if (isParseError(blocks) || page.type !== 'doc') return c.json({ error: 'Only readable documents can be published' }, 400);
     try { validateBlocks(blocks); } catch { return c.json({ error: 'Invalid publication document' }, 400); }
+    const assets=[...new Set([...body.content.matchAll(/\/uploads\/([a-zA-Z0-9_-]+\.[a-zA-Z0-9]+)/g)].map(match=>match[1]))];
+    const privateAssets:string[]=[];
+    for(const key of assets){
+      const asset=db.sqlite.prepare('SELECT workspace_id FROM uploaded_assets WHERE asset_key=?').get(key);
+      if(asset?.workspace_id){
+        const permitted=await worker.fetch(new Request(new URL(`/uploads/${key}`,origin),{headers:c.req.raw.headers}),bindings);
+        if(asset.workspace_id!==page.workspaceId||!permitted.ok)return c.json({error:'This attachment cannot be published'},403);
+        privateAssets.push(key);
+      }
+    }
     const existing = db.sqlite.prepare('SELECT slug FROM published_pages WHERE page_id=?').get(page.id);
     const slug = existing?.slug ?? randomBytes(24).toString('base64url'), now = Date.now();
-    db.sqlite.prepare('INSERT INTO published_pages VALUES (?,?,?,?,?,?) ON CONFLICT(page_id) DO UPDATE SET title=excluded.title, content=excluded.content, updated_at=excluded.updated_at').run(page.id, slug, c.get('userId'), body.title, JSON.stringify(blocks), now);
+    const title=body.title;
+    db.atomic(()=>{
+      db.sqlite.prepare('INSERT INTO published_pages VALUES (?,?,?,?,?,?) ON CONFLICT(page_id) DO UPDATE SET title=excluded.title, content=excluded.content, updated_at=excluded.updated_at').run(page.id, slug, c.get('userId'), title, JSON.stringify(blocks), now);
+      db.sqlite.prepare('DELETE FROM public_asset_grants WHERE page_id=?').run(page.id);
+      for(const key of privateAssets)db.sqlite.prepare('INSERT INTO public_asset_grants(page_id,asset_key) VALUES (?,?)').run(page.id,key);
+    });
     return c.json({ publication: { slug, url: `${origin}/s/${slug}`, updatedAt: now } });
   });
   app.delete('/api/hosting/pages/:pageId/publication', async c => {
     const page = await getPage(c.env.DB, c.req.param('pageId'));
     if (!page || page.ownerId !== c.get('userId') || !await canAccessPage(c.env.DB, c.get('userId'), page)) return c.json({ error: 'Page not found' }, 404);
-    db.sqlite.prepare('DELETE FROM published_pages WHERE page_id=?').run(page.id);
+    db.atomic(()=>{db.sqlite.prepare('DELETE FROM published_pages WHERE page_id=?').run(page.id);db.sqlite.prepare('DELETE FROM public_asset_grants WHERE page_id=?').run(page.id);});
     return c.json({ success: true });
   });
   // Regular REST writes must not overwrite the persisted CRDT behind connected editors.
@@ -141,7 +159,11 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
     c.header('ETag', contentTag(db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(id)!.content as string));
     return c.json({ success: true });
   });
-  app.all('/api/*', c => worker.fetch(c.req.raw, bindings));
+  app.all('/api/*', async c => {
+    const response=await worker.fetch(c.req.raw, bindings);
+    if (response.ok && c.req.method!=='GET' && c.req.path.startsWith('/api/workspaces/')) await rooms.revalidate();
+    return response;
+  });
   app.get('/uploads/*', c => worker.fetch(c.req.raw, bindings));
   app.use('*', serveStatic({ root: clientDirectory }));
   app.get('*', serveStatic({ path: `${clientDirectory}/index.html` }));

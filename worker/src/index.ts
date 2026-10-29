@@ -24,7 +24,7 @@ import { requireAuth } from './middleware/auth';
 import { authRouter } from './routes/auth';
 import { apiRouter } from './routes/api';
 import { aiRouter } from './routes/ai';
-import { serveUpload } from './lib/r2';
+import { serveAuthorizedUpload } from './lib/upload-access';
 
 /**
  * Placeholder secret that used to ship as the Express fallback.
@@ -213,7 +213,7 @@ app.all('/api/*', (c) => jsonError(404, translatorOf(c)('errors.notFound')));
 // headers serveUpload sets, plus the server-chosen file extension.
 // wrangler.jsonc must list /uploads/* in run_worker_first, or the static asset
 // handler answers first and this never runs.
-app.get('/uploads/:key', (c) => serveUpload(c.env.BUCKET, c.req.param('key')));
+app.get('/uploads/:key', (c) => serveAuthorizedUpload(c,c.req.param('key')));
 
 app.notFound((c) => jsonError(404, translatorOf(c)('errors.notFound')));
 

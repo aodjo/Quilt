@@ -48,6 +48,7 @@ import { putOAuthState, consumeOAuthState } from '../db/oauth';
 import { attachUser, requireDefaultAdmin, isDefaultAdmin } from '../middleware/auth';
 import { startSession, endSession, readSession } from '../lib/session';
 import { isBlockedIdentity, normalizeAccessEntries } from '../lib/access-policy';
+import { defaultWorkspace } from '../db/workspaces';
 import {
   isGoogleConfigured,
   publicOrigin,
@@ -465,6 +466,7 @@ async function toAdminTeam(db: D1Database, teamId: string) {
     name: team.name,
     ownerId: team.ownerId,
     ownerUsername: owner?.username ?? '',
+    isDefault:team.isDefault,
     members: team.members,
     memberDetails: members
       .filter((m): m is User => Boolean(m))
@@ -502,7 +504,7 @@ authRouter.post('/admin/teams', async (c) => {
 
   const now = Date.now();
   const id = `t_${nanoid(12)}`;
-  await insertTeam(c.env.DB, { id, name, ownerId, members: [ownerId], createdAt: now, updatedAt: now });
+  await insertTeam(c.env.DB, { id, name, ownerId,workspaceId:(await defaultWorkspace(c.env.DB,ownerId)).id, members: [ownerId], createdAt: now, updatedAt: now });
   return c.json({ team: await toAdminTeam(c.env.DB, id) });
 });
 
@@ -515,8 +517,10 @@ authRouter.post('/admin/teams/:teamId/members', async (c) => {
   const teamId = c.req.param('teamId');
   const body = await readJson<{ userId?: string }>(c);
   const userId = String(body.userId ?? '');
-  if (!(await getTeam(c.env.DB, teamId))) return c.json({ error: t('errors.notFound') }, 404);
+  const team=await getTeam(c.env.DB,teamId);
+  if (!team) return c.json({ error: t('errors.notFound') }, 404);
   if (!(await getUserById(c.env.DB, userId))) return c.json({ error: t('auth.userNotFound') }, 404);
+  if (team.workspaceId) await c.env.DB.prepare("INSERT OR IGNORE INTO workspace_members(workspace_id,user_id,role,joined_at) VALUES (?,?,'member',?)").bind(team.workspaceId,userId,Date.now()).run();
 
   await addMember(c.env.DB, teamId, userId);
   return c.json({ team: await toAdminTeam(c.env.DB, teamId) });
@@ -529,7 +533,9 @@ authRouter.delete('/admin/teams/:teamId', async (c) => {
   const t = c.get('t');
 
   const teamId = c.req.param('teamId');
-  if (!(await getTeam(c.env.DB, teamId))) return c.json({ error: t('errors.notFound') }, 404);
+  const team=await getTeam(c.env.DB,teamId);
+  if (!team) return c.json({ error: t('errors.notFound') }, 404);
+  if (team.isDefault) return c.json({error:t('workspace.defaultTeamProtected')},400);
 
   // deleteTeam relies on the caller having trashed the team's pages first:
   // pages_meta.team_id is ON DELETE CASCADE, so deleting the row here would

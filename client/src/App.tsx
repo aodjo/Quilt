@@ -8,13 +8,13 @@ import { LoginPage } from './components/LoginPage';
 import { AdminDashboardPage } from './components/AdminDashboardPage';
 import { SearchDialog } from './components/SearchDialog';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { NoteGlyph } from './components/NoteGlyph';
 import { usePages } from './hooks/usePages';
 import { useTheme } from './hooks/useTheme';
 import type { Page, User, Team } from './lib/api';
 import * as api from './lib/api';
 import { useI18n } from './i18n';
 import { PublishedPage } from './components/PublishedPage';
+import { WorkspaceProvider,useWorkspaces } from './workspaces';
 import './App.css';
 
 // Context
@@ -47,6 +47,15 @@ export const useAppContext = () => useContext(AppContext);
 function PageContent({ pages, pagesLoading, onRefresh }: { pages: Record<string, Page>; pagesLoading: boolean; onRefresh: () => void }) {
   const { pageId } = useParams<{ pageId: string }>();
   const { t } = useI18n();
+  const workspace=useWorkspaces();
+  useEffect(()=>{
+    if(!pageId||pagesLoading||pages[pageId])return;
+    let cancelled=false;
+    void api.fetchPage(pageId).then(page=>{
+      if(!cancelled&&page.workspaceId&&page.workspaceId!==workspace.active.id)workspace.select(page.workspaceId,true);
+    }).catch(()=>{});
+    return()=>{cancelled=true;};
+  },[pageId,pagesLoading,pages,workspace]);
 
   // Unreachable in practice: this component only mounts on /:pageId. Kept as a
   // guard rather than an assertion, since the route could change.
@@ -84,7 +93,6 @@ function HomePage() {
   return (
     <div className="page">
       <div className="home-welcome">
-        <NoteGlyph />
         <h1>{t('app.homeGreeting', { username: user?.username || '' })}</h1>
         <p>{t('app.homeDescription')}</p>
         <div className="home-actions">
@@ -92,7 +100,7 @@ function HomePage() {
             try {
               const page = await api.createPage({ type: 'doc' });
               await refreshPages();
-              navigate(`/${page.id}`);
+              if(page.workspaceId===api.getWorkspaceId())navigate(`/${page.id}`);
             } catch {}
           }}>{t('app.newPage')}</button>
         </div>
@@ -215,7 +223,7 @@ export default function App() {
           } />
           <Route path="/*" element={
             user
-              ? <AuthenticatedApp user={user} refreshUser={refreshUser} theme={theme} toggleTheme={toggleTheme} />
+              ? <WorkspaceProvider user={user}><AuthenticatedApp user={user} refreshUser={refreshUser} theme={theme} toggleTheme={toggleTheme} /></WorkspaceProvider>
               : <LoginRedirect />
           } />
         </Routes>

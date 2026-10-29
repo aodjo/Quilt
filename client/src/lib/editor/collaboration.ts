@@ -93,6 +93,7 @@ export class CollaborationClient {
       this.update({ connected: false, users: [] });
       if (this.destroyed) return;
       if (event.code === 1008 || (!handshake && ++this.attempts >= 5)) {
+        if(event.code===1008)window.dispatchEvent(new Event('quilt:workspace-revoked'));
         this.update({ error: 'Collaboration access was rejected. Reload the page after checking your access.' }); return;
       }
       this.retry = setTimeout(() => this.connect(), Math.min(10000, 500 * 2 ** this.attempts++));

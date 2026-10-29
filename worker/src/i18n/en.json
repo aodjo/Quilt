@@ -1,4 +1,11 @@
 {
+  "workspace": {
+    "nameInvalid": "Enter a workspace name of 1–80 characters.",
+    "alreadyMember": "This person is already a member.",
+    "ownerCannotLeave": "The owner cannot leave or be removed from the workspace.",
+    "defaultTeamProtected": "The default shared space cannot be deleted or left separately. Use workspace settings.",
+    "inviteFirst": "Invite this user to the workspace first."
+  },
   "common": {
     "anonymous": "Anonymous",
     "unknown": "(Unknown)"

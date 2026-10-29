@@ -247,7 +247,7 @@ export function AdminDashboardPage() {
     }
     const payload = { ...loginBranding };
     await runTask(async () => {
-      const uploaded = await uploadFile(file);
+      const uploaded = await uploadFile(file,'branding');
       payload.logo = uploaded.url;
       const result = await setAdminLoginBranding(payload);
       setLoginBranding(result.branding);
@@ -359,7 +359,7 @@ export function AdminDashboardPage() {
                     <strong>{team.name}</strong>
                     <span>{t('admin.ownerLabel', { owner: team.ownerUsername || team.ownerId || '-' })}</span>
                   </div>
-                  <button onClick={() => handleDeleteTeam(team)} disabled={busy}>{t('admin.actions.deleteTeam')}</button>
+                  <button onClick={() => handleDeleteTeam(team)} disabled={busy||team.isDefault}>{t('admin.actions.deleteTeam')}</button>
                 </div>
                 <div className="admin-team-members">
                   {team.memberDetails.length === 0 ? t('admin.team.noMembers') : team.memberDetails.map(m => m.username).join(', ')}

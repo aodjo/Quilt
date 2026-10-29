@@ -16,6 +16,8 @@ interface TeamRow {
   owner_id: string | null;
   created_at: number;
   updated_at: number;
+  workspace_id: string | null;
+  is_default: number;
 }
 
 /** A teams row joined with one membership row. */
@@ -39,7 +41,9 @@ const TEAM_COLUMNS = `
   name,
   owner_id,
   created_at,
-  updated_at
+  updated_at,
+  workspace_id,
+  is_default
 `;
 
 /** SELECT list shared by every invites read. */
@@ -74,6 +78,8 @@ export function rowToTeam(row: TeamRow, members: string[] = []): Team {
     members,
     createdAt: toInt(row.created_at, 0),
     updatedAt: toInt(row.updated_at, 0),
+    workspaceId: row.workspace_id ?? null,
+    isDefault: row.is_default === 1,
   };
 }
 
@@ -133,18 +139,20 @@ export async function getTeam(db: D1Database, teamId: string): Promise<Team | nu
  * @param userId User id.
  * @return Teams ordered oldest first.
  */
-export async function listTeamsForUser(db: D1Database, userId: string): Promise<Team[]> {
+export async function listTeamsForUser(db: D1Database, userId: string, workspaceId?: string): Promise<Team[]> {
   const { results } = await db
     .prepare(`
       SELECT
-        t.id, t.name, t.owner_id, t.created_at, t.updated_at,
+        t.id, t.name, t.owner_id, t.created_at, t.updated_at,t.workspace_id,t.is_default,
         m.user_id AS member_id
       FROM teams t
       JOIN team_members m ON m.team_id = t.id
       WHERE t.id IN (SELECT team_id FROM team_members WHERE user_id = ?)
+        AND (t.workspace_id IS NULL OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=t.workspace_id AND wm.user_id=?))
+        AND (? IS NULL OR t.workspace_id=?)
       ORDER BY t.created_at ASC, t.id ASC, m.position ASC, m.joined_at ASC
     `)
-    .bind(userId)
+    .bind(userId,userId,workspaceId ?? null,workspaceId ?? null)
     .all<TeamMemberJoinRow>();
 
   const byId = new Map<string, Team>();
@@ -186,8 +194,8 @@ export async function insertTeam(db: D1Database, team: Team): Promise<void> {
 
   const statements: D1PreparedStatement[] = [
     db
-      .prepare('INSERT INTO teams(id, name, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
-      .bind(team.id, team.name, team.ownerId ?? null, team.createdAt, team.updatedAt),
+      .prepare('INSERT INTO teams(id, name, owner_id, created_at, updated_at,workspace_id,is_default) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(team.id, team.name, team.ownerId ?? null, team.createdAt, team.updatedAt,team.workspaceId ?? null,team.isDefault ? 1 : 0),
   ];
 
   members.forEach((userId, index) => {

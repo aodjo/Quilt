@@ -23,6 +23,7 @@ interface PageRow {
   scope: string | null;
   owner_id: string | null;
   team_id: string | null;
+  workspace_id: string | null;
   sort_order: number | null;
   wrapped_key: string | null;
   created_at: number;
@@ -55,6 +56,7 @@ const PAGE_COLUMNS = `
   scope,
   owner_id,
   team_id,
+  workspace_id,
   sort_order,
   wrapped_key,
   created_at,
@@ -72,6 +74,7 @@ const PAGE_COLUMNS_BY_FIELD: Record<keyof Page, string> = {
   scope: 'scope',
   ownerId: 'owner_id',
   teamId: 'team_id',
+  workspaceId: 'workspace_id',
   order: 'sort_order',
   wrappedKey: 'wrapped_key',
   createdAt: 'created_at',
@@ -100,6 +103,7 @@ export function rowToPage(row: PageRow): Page {
     scope: row.scope === 'personal' || row.scope === 'team' ? row.scope : null,
     ownerId: row.owner_id ?? null,
     teamId: row.team_id ?? null,
+    workspaceId: row.workspace_id ?? null,
     order: toInt(row.sort_order, 0),
     wrappedKey: row.wrapped_key ?? null,
     createdAt: toInt(row.created_at, 0),
@@ -152,6 +156,7 @@ export async function listPagesForUser(
   db: D1Database,
   userId: string,
   teamIds: readonly string[] = [],
+  workspaceId?: string,
 ): Promise<Page[]> {
   const statements: D1PreparedStatement[] = [
     db
@@ -159,9 +164,11 @@ export async function listPagesForUser(
         SELECT ${PAGE_COLUMNS}
         FROM pages_meta
         WHERE scope = 'personal' AND owner_id = ?
+          AND (workspace_id IS NULL OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=pages_meta.workspace_id AND wm.user_id=?))
+          AND (? IS NULL OR workspace_id=?)
         ORDER BY created_at ASC, id ASC
       `)
-      .bind(userId),
+      .bind(userId,userId,workspaceId ?? null,workspaceId ?? null),
   ];
 
   for (const ids of chunk(teamIds)) {
@@ -171,9 +178,11 @@ export async function listPagesForUser(
           SELECT ${PAGE_COLUMNS}
           FROM pages_meta
           WHERE scope = 'team' AND team_id IN (${placeholders(ids.length)})
+            AND (workspace_id IS NULL OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=pages_meta.workspace_id AND wm.user_id=?))
+            AND (? IS NULL OR workspace_id=?)
           ORDER BY created_at ASC, id ASC
         `)
-        .bind(...ids),
+        .bind(...ids,userId,workspaceId ?? null,workspaceId ?? null),
     );
   }
 
@@ -242,6 +251,7 @@ export async function listPageTree(db: D1Database, rootId: string): Promise<Page
 
 /** Sibling selector for ordering a new or moved page. */
 export interface SiblingQuery {
+  workspaceId?: string | null;
   parentId: string | null;
   scope: string | null;
   ownerId: string | null;
@@ -268,12 +278,14 @@ export async function listSiblingPages(db: D1Database, query: SiblingQuery): Pro
       WHERE parent_id IS ?
         AND scope IS ?
         AND ${isTeam ? 'team_id IS ?' : 'owner_id IS ?'}
+        AND (? IS NULL OR workspace_id=?)
       ORDER BY sort_order ASC, created_at ASC, id ASC
     `)
     .bind(
       query.parentId ?? null,
       query.scope ?? null,
       (isTeam ? query.teamId : query.ownerId) ?? null,
+      query.workspaceId ?? null,query.workspaceId ?? null,
     )
     .all<PageRow>();
   return results.map(rowToPage);
@@ -299,8 +311,8 @@ function insertPageSql(): string {
   return `
     INSERT INTO pages_meta(
       id, title, parent_id, type, icon, cover, scope, owner_id, team_id,
-      sort_order, wrapped_key, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      sort_order, wrapped_key, created_at, updated_at, workspace_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
 }
 
@@ -325,6 +337,7 @@ function insertPageValues(page: Page): unknown[] {
     page.wrappedKey ?? null,
     page.createdAt,
     page.updatedAt,
+    page.workspaceId ?? null,
   ];
 }
 

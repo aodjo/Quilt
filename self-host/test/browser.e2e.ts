@@ -12,6 +12,7 @@ import type { AppEnv } from '../../worker/src/types';
 import { startSession } from '../../worker/src/lib/session';
 import { createHost } from '../src/app';
 import { SqliteDatabase, FileBucket } from '../src/storage';
+import { createWorkspace } from '../../worker/src/db/workspaces';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const directory = mkdtempSync(join(tmpdir(), 'quilt-browser-'));
@@ -19,12 +20,18 @@ const db = new SqliteDatabase(join(directory, 'quilt.sqlite'), join(root, 'worke
 db.sqlite.exec(`
   INSERT INTO users(id,username,name,email,email_verified,created_at,updated_at) VALUES
     ('owner','owner','Owner','owner@example.test',1,1,1), ('member','member','Member','member@example.test',1,1,1),
-    ('admin','admin','Administrator','admin@example.test',1,1,1);
+    ('admin','admin','Administrator','admin@example.test',1,1,1),('newbie','newbie','New User','newbie@example.test',1,1,1);
   INSERT INTO teams(id,name,owner_id,created_at,updated_at) VALUES ('team','Team','owner',1,1);
   INSERT INTO team_members(team_id,user_id,joined_at) VALUES ('team','owner',1),('team','member',1);
   INSERT INTO pages_meta(id,title,type,scope,owner_id,team_id,created_at,updated_at) VALUES ('doc','공동 편집 검증','doc','team','owner','team',1,1);
 `);
 db.sqlite.prepare("INSERT INTO page_content VALUES ('doc','doc',?,1)").run(JSON.stringify([{ id: 'first', type: 'paragraph', props: {}, content: [{ type: 'text', text: '시작', styles: {} }], children: [] }]));
+const sharedWorkspace=await createWorkspace(db.binding(),'owner','협업 워크스페이스');
+await createWorkspace(db.binding(),'admin','관리자 워크스페이스');
+db.sqlite.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at) VALUES (?,'member','member',1)").run(sharedWorkspace.id);
+db.sqlite.prepare("UPDATE teams SET workspace_id=? WHERE id='team'").run(sharedWorkspace.id);
+db.sqlite.prepare("UPDATE pages_meta SET workspace_id=? WHERE id='doc'").run(sharedWorkspace.id);
+db.sqlite.prepare("INSERT INTO team_members(team_id,user_id,joined_at) VALUES (?,'member',1)").run(sharedWorkspace.defaultTeamId);
 const server = createServer(); server.listen(0, '127.0.0.1'); await once(server, 'listening');
 const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 const host = createHost(db, new FileBucket(join(directory, 'uploads')), { SESSION_SECRET: 'browser-test-secret-with-at-least-32-characters', PUBLIC_ORIGIN: origin, ADMIN_EMAIL: 'admin@example.test' }, join(root, 'client/dist'));
@@ -35,7 +42,7 @@ const responses: Array<{ url: string; status: number; body: string }> = [];
 try {
   const auth = new Hono<AppEnv>();
   auth.get('/:id', async c => { await startSession(c, { userId: c.req.param('id'), createdAt: Date.now() }); return c.text('ok'); });
-  const contexts = await Promise.all(['owner', 'member', 'admin'].map(async id => {
+  const contexts = await Promise.all(['owner', 'member', 'admin','newbie'].map(async id => {
     const response = await auth.request(`http://localhost/${id}`, undefined, host.bindings);
     const pair = response.headers.get('set-cookie')!.split(';')[0], at = pair.indexOf('=');
     const context = await browser.newContext({ locale: 'ko-KR', viewport: { width: 1280, height: 900 } });
@@ -178,6 +185,64 @@ try {
   await a.getByRole('button', { name: '취소', exact: true }).click();
   await a.screenshot({ path: join(root, '.playwright-mcp/self-host-editor.png'), fullPage: true });
   await b.reload(); await b.getByText('두 번째 블록', { exact: true }).waitFor();
+  await a.goto(origin);await a.locator('.home-welcome').waitFor();
+  assert.equal(await a.locator('.note-glyph').count(),0);
+  await a.locator('.sidebar-header-btn').click();
+  await a.locator('.sidebar-user-menu').getByRole('button',{name:'새 워크스페이스 만들기',exact:true}).click();
+  const creation=a.locator('form.workspace-form');
+  await creation.getByRole('textbox',{name:'워크스페이스 이름',exact:true}).fill('개인 프로젝트');
+  await creation.getByRole('button',{name:'새 워크스페이스 만들기',exact:true}).click();
+  await a.waitForFunction(()=>document.querySelector('.sidebar-title')?.textContent==='개인 프로젝트');
+  await a.getByRole('button',{name:'+ 새 페이지',exact:true}).click();
+  await a.locator('h1.page-title').waitFor();
+  const privateDocument=new URL(a.url()).pathname;
+  await a.locator('h1.page-title').click();await a.locator('input.page-title').fill('프로젝트 개인 문서');await a.keyboard.press('Enter');
+  await a.locator('.quilt-editable').first().click();await a.keyboard.insertText('이 공간의 개인 문서');
+  await a.waitForFunction(()=>document.querySelector('.collaboration-status')?.textContent?.includes('1명'));
+  await a.goto(`${origin}/doc`);await a.getByText('두 번째 블록',{exact:true}).waitFor();
+  assert.equal(await a.locator('.sidebar-title').innerText(),'협업 워크스페이스');
+  assert.equal(await a.locator('.sidebar').getByText('프로젝트 개인 문서',{exact:true}).count(),0);
+  await a.locator('.sidebar-header-btn').click();await a.getByRole('button',{name:'개인 프로젝트',exact:true}).click();
+  await a.reload();await a.locator('.home-welcome').waitFor();
+  assert.equal(await a.locator('.sidebar-title').innerText(),'개인 프로젝트');
+  await a.locator('.sidebar-header-btn').click();await a.getByRole('button',{name:'워크스페이스 설정',exact:true}).click();
+  const management=a.locator('.workspace-settings');
+  await management.getByRole('textbox',{name:'초대할 이메일',exact:true}).fill('member@example.test');
+  await management.getByRole('button',{name:'멤버 초대',exact:true}).click();
+  await management.getByRole('status').waitFor();
+  await management.getByRole('button',{name:'취소',exact:true}).click();
+  await b.goto(origin);await b.locator('.sidebar-header-btn').click();
+  await b.getByRole('button',{name:'참여',exact:true}).click();
+  await b.waitForFunction(()=>document.querySelector('.sidebar-title')?.textContent==='개인 프로젝트');
+  assert.equal(await b.locator('.sidebar').getByText('프로젝트 개인 문서',{exact:true}).count(),0);
+  await a.goto(origin);await a.locator('.sidebar-section').filter({has:a.getByText('공유 페이지',{exact:true})}).locator('.sidebar-section-add').click();
+  await a.locator('h1.page-title').click();await a.locator('input.page-title').fill('프로젝트 공유 문서');await a.keyboard.press('Enter');
+  const sharedDocument=new URL(a.url()).pathname;
+  await a.locator('.quilt-editable').first().click();await a.keyboard.insertText('워크스페이스 멤버와 공동 편집');
+  await a.waitForFunction(()=>document.querySelector('.collaboration-status')?.textContent?.includes('1명'));
+  await b.reload();await b.locator('.sidebar').getByText('프로젝트 공유 문서',{exact:true}).click();
+  await b.getByText('워크스페이스 멤버와 공동 편집',{exact:true}).waitFor();
+  await a.goto(origin);await a.locator('.sidebar-header-btn').click();await a.getByRole('button',{name:'워크스페이스 설정',exact:true}).click();
+  a.once('dialog',dialog=>void dialog.accept());
+  await management.locator('.workspace-members li').filter({hasText:'member@example.test'}).getByRole('button',{name:'제외',exact:true}).click();
+  await a.waitForFunction(()=>![...document.querySelectorAll('.workspace-members li')].some(row=>row.textContent?.includes('member@example.test')));
+  assert.equal((await contexts[1].request.get(`${origin}${sharedDocument.replace(/^\//,'/api/pages/')}`)).status(),403);
+  await b.reload();await b.waitForFunction(()=>document.querySelector('.sidebar-title')?.textContent==='협업 워크스페이스');
+  await management.getByRole('button',{name:'취소',exact:true}).click();
+  console.log('Verified: ordinary user creates and switches workspaces, selections persist, document links switch to their workspace, invitations join shared pages and removal revokes access');
+
+  const newbie=await contexts[3].newPage();newbie.on('pageerror',error=>errors.push(error.message));
+  await newbie.goto(origin);
+  await newbie.getByRole('textbox',{name:'워크스페이스 이름',exact:true}).fill('새 사용자의 워크스페이스');
+  await newbie.getByRole('button',{name:'새 워크스페이스 만들기',exact:true}).click();
+  await newbie.locator('.home-welcome').waitFor();
+  assert.equal(await newbie.locator('.sidebar-title').innerText(),'새 사용자의 워크스페이스');
+  assert.equal((await contexts[3].request.get(`${origin}${privateDocument.replace(/^\//,'/api/pages/')}`)).status(),403);
+  assert.equal(await newbie.locator('.note-glyph').count(),0);
+  await newbie.screenshot({path:join(root,'.playwright-mcp/workspace-home.png'),fullPage:true});
+  await newbie.reload();await newbie.locator('.home-welcome').waitFor();
+  assert.equal(await newbie.locator('.sidebar-title').innerText(),'새 사용자의 워크스페이스');
+  console.log('Verified: first-time user creates a workspace without admin privileges; homepage illustration is removed');
   assert.deepEqual(errors, []);
   console.log('Verified: reload restores persisted collaboration state; no browser runtime errors');
 } catch (error) {

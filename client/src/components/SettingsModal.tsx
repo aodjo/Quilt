@@ -48,7 +48,7 @@ export function SettingsModal({ open, onClose }: Props) {
 
   const uploadImage = async (file: File) => {
     try {
-      const { url } = await api.uploadFile(file);
+      const { url } = await api.uploadFile(file,'profile');
       setProfileImage(url);
     } catch (err: any) {
       showMessage({ type: 'error', text: err.message || t('settings.imageUploadFailed') });

@@ -61,6 +61,7 @@ export interface Variables {
   locale: Locale;
   /** Translator bound to the resolved locale. */
   t: (key: string, params?: Record<string, string | number>) => string;
+  workspaceId?: string;
 }
 
 export type AppEnv = { Bindings: Bindings; Variables: Variables };
@@ -102,6 +103,7 @@ export interface User {
 export type SafeUser = User;
 
 export interface Page {
+  workspaceId?: string | null;
   id: string;
   title: string;
   parentId: string | null;
@@ -150,10 +152,22 @@ export interface Reaction {
 }
 
 export interface Team {
+  workspaceId?: string | null;
+  isDefault?: boolean;
   id: string;
   name: string;
   ownerId: string | null;
   members: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  ownerId: string | null;
+  role: 'owner' | 'member';
+  defaultTeamId: string | null;
   createdAt: number;
   updatedAt: number;
 }

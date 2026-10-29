@@ -16,6 +16,7 @@ export interface AccessiblePageMeta {
   scope?: string | null;
   ownerId?: string | null;
   teamId?: string | null;
+  workspaceId?: string | null;
 }
 
 /**
@@ -40,6 +41,7 @@ export async function canAccessPage(
   page: Page | AccessiblePageMeta | null | undefined,
 ): Promise<boolean> {
   if (!page || !userId) return false;
+  if (page.workspaceId && !await db.prepare('SELECT 1 AS ok FROM workspace_members WHERE workspace_id=? AND user_id=?').bind(page.workspaceId,userId).first()) return false;
 
   if (page.scope === 'personal') {
     return !!page.ownerId && page.ownerId === userId;
@@ -86,6 +88,7 @@ export async function canAccessTrashMeta(
 ): Promise<boolean> {
   const meta: AccessiblePageMeta = pageMeta && typeof pageMeta === 'object' ? pageMeta : {};
   if (!userId) return false;
+  if (meta.workspaceId && !await db.prepare('SELECT 1 AS ok FROM workspace_members WHERE workspace_id=? AND user_id=?').bind(meta.workspaceId,userId).first()) return false;
 
   if (meta.scope === 'personal') return meta.ownerId === userId;
 

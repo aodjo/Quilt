@@ -1,4 +1,11 @@
 {
+  "workspace": {
+    "nameInvalid": "워크스페이스 이름을 1~80자로 입력하세요.",
+    "alreadyMember": "이미 참여 중인 멤버입니다.",
+    "ownerCannotLeave": "소유자는 워크스페이스에서 나가거나 제외될 수 없습니다.",
+    "defaultTeamProtected": "기본 공유 공간은 삭제하거나 나갈 수 없습니다. 워크스페이스 설정을 이용하세요.",
+    "inviteFirst": "먼저 해당 사용자를 워크스페이스에 초대하세요."
+  },
   "common": {
     "anonymous": "익명",
     "unknown": "(알 수 없음)"
