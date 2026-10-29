@@ -9,7 +9,7 @@ interface Props {
   onContextMenu: (e: React.MouseEvent, item: TreeNode) => void;
   onDragStart?: (e: React.DragEvent, item: TreeNode) => void;
   onDropItem?: (draggedId: string, targetId: string, position: 'before' | 'after' | 'inside') => void;
-  onNewSubPage?: (parentId: string) => void;
+  onNewSubPage?: (parentId: string, anchor?: HTMLElement) => void;
 }
 
 const STORAGE_KEY = 'sidebar-open-pages';
@@ -168,7 +168,7 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
         </span>
         </Link>
         {onNewSubPage&&item.permission!=='view'&&item.permission!=='comment' && (
-          <button className="nav-row-add" onClick={(e) => { e.stopPropagation(); onNewSubPage(item.id); }}>+</button>
+          <button type="button" className="nav-row-add" aria-label={t('creation.addTo', { location: item.title || t('common.untitled') })} onClick={(e) => { e.stopPropagation(); onNewSubPage(item.id, e.currentTarget); }}>+</button>
         )}
       </div>
       {open && (
@@ -181,7 +181,7 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
               <button
                 className="sidebar-empty-add"
                 style={{ paddingLeft: 12 + (depth + 1) * 12 }}
-                onClick={() => onNewSubPage(item.id)}
+                onClick={event => onNewSubPage(item.id, event.currentTarget)}
               >
                 {t('app.newPage')}
               </button>

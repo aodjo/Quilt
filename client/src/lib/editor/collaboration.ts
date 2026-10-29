@@ -1,5 +1,5 @@
 import type { Block } from './types';
-import { Y, LOCAL_EDIT, applyBlocks, captureDocument, type DocumentSnapshot } from '../../../../self-host/shared/document';
+import { Y, LOCAL_EDIT, applyBlocks, captureDocument, readBlocks, type DocumentSnapshot } from '../../../../self-host/shared/document';
 
 const REMOTE = Symbol('remote');
 export interface CollaborationState {
@@ -43,6 +43,8 @@ export class CollaborationClient {
     if (this.state.pending) { event.preventDefault(); event.returnValue = ''; }
   };
   getBlocks(): Block[] { this.snapshot = captureDocument(this.doc); return this.snapshot.blocks; }
+  /** Read chrome state without replacing the editor's composition/relative-position baseline. */
+  peekBlocks(): Block[] { return readBlocks(this.doc); }
   edit(blocks: Block[]) { applyBlocks(this.doc, this.snapshot, blocks); }
   undo() { this.undoManager.undo(); }
   redo() { this.undoManager.redo(); }
@@ -114,6 +116,7 @@ export class CollaborationClient {
     if (!this.state.pending) this.destroy();
   }
   private destroy() {
+    if (this.destroyed) return;
     this.destroyed = true; clearTimeout(this.retry); clearInterval(this.heartbeat);
     window.removeEventListener('beforeunload', this.beforeUnload);
     this.socket?.close(); this.undoManager.destroy(); this.doc.destroy();

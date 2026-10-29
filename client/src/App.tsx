@@ -17,6 +17,7 @@ import { PublishedPage } from './components/PublishedPage';
 import { LinkPage } from './components/LinkPage';
 import { WorkspaceProvider,useWorkspaces } from './workspaces';
 import { visitPage } from './lib/recentPages';
+import { usePageCreation } from './hooks/usePageCreation';
 import './App.css';
 
 // Context
@@ -93,10 +94,10 @@ function PageContent({ pages, pagesLoading }: { pages: Record<string, Page>; pag
 }
 
 function HomePage() {
-  const { user, refreshPages } = useAppContext();
+  const { user } = useAppContext();
   const { t } = useI18n();
-  const navigate = useNavigate();
   const workspace=useWorkspaces();
+  const creation = usePageCreation();
 
   return (
     <div className="page">
@@ -104,13 +105,9 @@ function HomePage() {
         <h1>{t('app.homeGreeting', { username: user?.username || '' })}</h1>
         <p>{t('app.homeDescription')}</p>
         {workspace.active.role!=='guest'&&<div className="home-actions">
-          <button className="home-action-btn" onClick={async () => {
-            try {
-              const page = await api.createPage({ type: 'doc' });
-              await refreshPages();
-              if(page.workspaceId===api.getWorkspaceId())navigate(`/${page.id}`);
-            } catch {}
-          }}>{t('app.newPage')}</button>
+          <button type="button" className="home-action-btn" disabled={creation.creating} onClick={() => void creation.create('doc', { workspaceId: workspace.active.id }).catch(() => {})}>{t('app.newPage')}</button>
+          <button type="button" className="home-action-btn" disabled={creation.creating} onClick={() => void creation.create('database', { workspaceId: workspace.active.id }).catch(() => {})}>{t('creation.newDatabase')}</button>
+          {creation.error && <p className="page-creation-error" role="alert">{creation.error}<button type="button" disabled={creation.creating} onClick={() => void creation.retry().catch(() => {})}>{t('creation.retry')}</button></p>}
         </div>}
       </div>
     </div>

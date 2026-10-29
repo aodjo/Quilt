@@ -18,6 +18,8 @@ import { searchPages } from './search';
 import { validateBlocks } from '../shared/document';
 import { databasePublication } from './database-publication';
 import type { DbData } from '../../worker/src/lib/database-types';
+import { isDatabaseView } from '../../worker/src/lib/page-creation';
+import { convertPageToDatabase } from '../../worker/src/lib/page-conversion';
 
 const contentTag = (content: string) => `"${createHash('sha256').update(content).digest('hex')}"`;
 
@@ -52,7 +54,12 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
   app.get('/api/public/:slug', c => {
     const row = db.sqlite.prepare('SELECT published.title, published.content, published.updated_at AS updatedAt, p.type FROM published_pages published JOIN pages_meta p ON p.id=published.page_id WHERE published.slug=?').get(c.req.param('slug'));
     c.header('Cache-Control', 'no-store'); c.header('X-Robots-Tag', 'noindex, nofollow');
-    return row ? c.json(row) : c.json({ error: 'Page not found' }, 404);
+    if (!row) return c.json({ error: 'Page not found' }, 404);
+    try {
+      const snapshot: unknown = JSON.parse(String(row.content));
+      const type = Array.isArray(snapshot) ? 'doc' : snapshot && typeof snapshot === 'object' && Array.isArray((snapshot as { rows?: unknown }).rows) ? 'database' : null;
+      return type ? c.json({ ...row, type }) : c.json({ error: 'Page not found' }, 404);
+    } catch { return c.json({ error: 'Page not found' }, 404); }
   });
   app.use('/api/hosting/*', requireAuth);
   app.get('/api/hosting/access/:pageId', async c => {
@@ -129,6 +136,19 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
     if (!page || page.ownerId !== c.get('userId') || !await canAccessPage(c.env.DB, c.get('userId'), page)) return c.json({ error: 'Page not found' }, 404);
     db.atomic(()=>{db.sqlite.prepare('DELETE FROM published_pages WHERE page_id=?').run(page.id);db.sqlite.prepare('DELETE FROM public_asset_grants WHERE page_id=?').run(page.id);});
     return c.json({ success: true });
+  });
+  app.post('/api/pages/:pageId/database', requireAuth, selectWorkspace, async c => {
+    const body = await c.req.json<{ view?: unknown }>().catch(() => null), view = body?.view === undefined ? 'table' : body.view;
+    if (!body || typeof body !== 'object' || Array.isArray(body) || !isDatabaseView(view)) return c.json({ error: 'Invalid database layout' }, 400);
+    const id = c.req.param('pageId'), page = await getPage(c.env.DB, id);
+    if (!page || permissionRank(await pagePermission(c.env.DB, c.get('userId'), page)) < 3) return convertPageToDatabase(c, id, view, true);
+    if (page.type === 'database') { const response = await convertPageToDatabase(c, id, view, true); if (response.ok) rooms.retire(id); return response; }
+    if (!await rooms.beginDatabaseConversion(id)) return c.json({ error: 'Other editors are still connected. Close their document before converting.' }, 409);
+    try {
+      const response = await convertPageToDatabase(c, id, view, true);
+      if (response.ok) rooms.retire(id);
+      return response;
+    } finally { rooms.endDatabaseConversion(id); }
   });
   // Regular REST writes must not overwrite the persisted CRDT behind connected editors.
   app.get('/api/pages/:pageId', async c => {

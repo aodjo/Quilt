@@ -1,18 +1,20 @@
-import { SidebarItem, PageIcon, DatabaseIcon } from './SidebarItem';
+import { SidebarItem, PageIcon } from './SidebarItem';
 import { ContextMenu } from './ContextMenu';
-import { Modal, InputModal, ConfirmModal } from './Modal';
+import { InputModal, ConfirmModal } from './Modal';
 import { SettingsModal } from './SettingsModal';
 import type { TreeNode, User } from '../lib/api';
 
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronsUpDown } from 'lucide-react';
+import { ChevronsUpDown, ChevronDown, SquarePen } from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
 import { useI18n } from '../i18n';
 import { useWorkspaces } from '../workspaces';
 import { WorkspaceMenu } from './WorkspaceMenu';
+import { PageCreationMenu, type CreationAnchor } from './PageCreationMenu';
+import { usePageCreation, type PageDestination } from '../hooks/usePageCreation';
 
 interface Props {
   sharedTree: TreeNode[];
@@ -32,8 +34,6 @@ interface MenuState {
 }
 
 type ModalState =
-  | { type: 'newItem' }
-  | { type: 'newDatabase'; parentId?: string | null; scope?: string; teamId?: string | null }
   | { type: 'rename'; item: TreeNode }
   | { type: 'delete'; item: TreeNode }
   | { type: 'inviteTeam'; teamId: string }
@@ -52,6 +52,17 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
   const navigate = useNavigate();
   const { pages, favorites, teams } = useAppContext();
   const workspace=useWorkspaces();
+  const creation = usePageCreation();
+  const [creationMenu, setCreationMenu] = useState<(PageDestination & { anchor?: CreationAnchor }) | null>(null);
+  const openCreation = (destination: PageDestination, element?: HTMLElement) => {
+    if (creation.creating) return;
+    const rect = element?.getBoundingClientRect(); creation.clearError();
+    setCreationMenu({ ...destination, workspaceId: workspace.active.id, anchor: rect ? { left: rect.left, bottom: rect.bottom } : undefined });
+  };
+  const openChildCreation = (parentId: string, element?: HTMLElement) => {
+    const parent = pages[parentId]; if (parent) openCreation({ parentId, scope: parent.scope ?? 'personal', teamId: parent.teamId }, element);
+  };
+  const creationLocation = creationMenu?.parentId ? pages[creationMenu.parentId]?.title || t('common.untitled') : creationMenu?.teamId ? teams.find(team => team.id === creationMenu.teamId)?.name || workspace.active.name : t('sidebar.personalPages');
 
   const toggleSection = (key: string) => {
     setSectionOpen(prev => ({ ...prev, [key]: !prev[key] }));
@@ -78,27 +89,6 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
 
   const closeMenu = () => setMenu(null);
   const closeModal = useCallback(() => setModal(null), []);
-
-  const handleNewPage = async (parentId?: string | null, scope?: string, teamId?: string | null) => {
-    try {
-      const page = await api.createPage({ parentId, type: 'doc', scope: scope || 'personal', teamId });
-      await onRefresh();
-      if(page.workspaceId===api.getWorkspaceId())navigate(`/${page.id}`);
-    } catch (e) {
-      console.error('Failed to create page', e);
-    }
-  };
-
-  const handleNewDatabase = async (name: string, parentId?: string | null, scope?: string, teamId?: string | null) => {
-    try {
-      const page = await api.createPage({ parentId, type: 'database', scope: scope || 'personal', teamId });
-      if (name) await api.updatePage(page.id, { title: name });
-      await onRefresh();
-      if(page.workspaceId===api.getWorkspaceId())navigate(`/${page.id}`);
-    } catch (e) {
-      console.error('Failed to create database', e);
-    }
-  };
 
   const handleRename = async (newName: string, item: TreeNode) => {
     if (newName === item.title) return;
@@ -196,8 +186,8 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
     try {
       await api.reorderPage(draggedId, parentId, order);
       onRefresh();
-    } catch (e: any) {
-      alert(e?.message || t('sidebar.reorderFailed'));
+    } catch (e) {
+      alert(e instanceof Error ? e.message : t('sidebar.reorderFailed'));
       console.error('Failed to reorder', e);
     }
   };
@@ -206,8 +196,8 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
     try {
       await api.inviteToTeam(teamId, username);
       alert(t('sidebar.inviteSent'));
-    } catch (e: any) {
-      alert(e.message || t('sidebar.inviteFailed'));
+    } catch (e) {
+      alert(e instanceof Error ? e.message : t('sidebar.inviteFailed'));
     }
   };
 
@@ -225,6 +215,11 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
       {userMenu&&user&&createPortal(<WorkspaceMenu user={user} anchor={menuAnchor} menuRef={menuRef} onClose={restore=>{setUserMenu(false);if(restore)userMenuRef.current?.focus();}} onOpenSettings={()=>setShowSettings(true)}/>,document.body)}
 
       {/* Search, Trash, Theme */}
+      {workspace.active.role !== 'guest' && <div className="sidebar-new-page">
+        <button type="button" disabled={creation.creating} onClick={() => void creation.create('doc', { workspaceId: workspace.active.id }).catch(() => {})}><SquarePen size={16} />{t('app.newPage')}</button>
+        <button type="button" disabled={creation.creating} aria-label={t('creation.options')} aria-haspopup="dialog" aria-expanded={!!creationMenu} onClick={event => openCreation({ scope: 'personal' }, event.currentTarget)}><ChevronDown size={14} /></button>
+      </div>}
+      {!creationMenu && creation.error && <div className="sidebar-creation-error" role="alert">{creation.error}<br /><button type="button" disabled={creation.creating} onClick={() => void creation.retry().catch(() => {})}>{t('creation.retry')}</button></div>}
       <div className="sidebar-actions">
         <button className="sidebar-action-btn" onClick={onSearchOpen}>
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
@@ -289,17 +284,17 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
               <path d="M3.5 2L6.5 5L3.5 8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
             </svg>
           </span>
-          <button className="sidebar-section-add" onClick={(e) => { e.stopPropagation(); handleNewPage(null, 'personal'); }}>+</button>
+          <button type="button" className="sidebar-section-add" aria-label={t('creation.addTo', { location: t('sidebar.personalPages') })} onClick={(e) => { e.stopPropagation(); openCreation({ scope: 'personal' }, e.currentTarget); }}>+</button>
         </div>
         {sectionOpen.personal !== false && (
           personalTree.length > 0 ? (
             <ul>
               {personalTree.map(item => (
-                <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} onNewSubPage={(parentId) => handleNewPage(parentId, 'personal')} />
+                <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} onNewSubPage={openChildCreation} />
               ))}
             </ul>
           ) : (
-            <button className="sidebar-empty-add" onClick={() => handleNewPage(null, 'personal')}>
+            <button className="sidebar-empty-add" onClick={event => openCreation({ scope: 'personal' }, event.currentTarget)}>
               {t('sidebar.createNewPage')}
             </button>
           )
@@ -317,13 +312,13 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
                 <path d="M3.5 2L6.5 5L3.5 8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
               </svg>
             </span>
-            <button className="sidebar-section-add" onClick={(e) => { e.stopPropagation(); handleNewPage(null, 'team', team.id); }}>+</button>
+            <button type="button" className="sidebar-section-add" aria-label={t('creation.addTo', { location: team.name })} onClick={(e) => { e.stopPropagation(); openCreation({ scope: 'team', teamId: team.id }, e.currentTarget); }}>+</button>
           </div>
           {sectionOpen[team.id] !== false && (
             <>
               <ul>
                 {(teamTrees[team.id] || []).map(item => (
-                  <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} onNewSubPage={(parentId) => handleNewPage(parentId, 'team', team.id)} />
+                  <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} onNewSubPage={openChildCreation} />
                 ))}
               </ul>
               <button className="sidebar-team-action" onClick={() => setModal({ type: 'inviteTeam', teamId: team.id })}>
@@ -341,33 +336,14 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
           y={menu.y}
           item={menu.item}
           onClose={closeMenu}
-          onNewPage={() => { handleNewPage(menu.item.id, menu.item.scope, menu.item.teamId); closeMenu(); }}
+          onNewPage={() => { openChildCreation(menu.item.id); closeMenu(); }}
           onRename={() => { setModal({ type: 'rename', item: menu.item }); closeMenu(); }}
           onDelete={() => { setModal({ type: 'delete', item: menu.item }); closeMenu(); }}
         />
       )}
 
-      <Modal open={modal?.type === 'newItem'} onClose={closeModal}>
-        <div className="modal-title">{t('sidebar.createNew')}</div>
-        <div className="new-item-options">
-          <button className="new-item-option" onClick={() => { handleNewPage(null, 'personal'); closeModal(); }}>
-            <PageIcon />
-            <span>{t('sidebar.emptyPage')}</span>
-          </button>
-          <button className="new-item-option" onClick={() => { closeModal(); setModal({ type: 'newDatabase' }); }}>
-            <DatabaseIcon />
-            <span>{t('sidebar.emptyDatabase')}</span>
-          </button>
-        </div>
-      </Modal>
-
-      <InputModal
-        open={modal?.type === 'newDatabase'}
-        title={t('sidebar.newDatabaseTitle')}
-        placeholder={t('sidebar.databaseNamePlaceholder')}
-        onConfirm={(name) => { if (modal?.type === 'newDatabase') handleNewDatabase(name, modal.parentId, modal.scope, modal.teamId); }}
-        onClose={closeModal}
-      />
+      {creationMenu && <PageCreationMenu location={creationLocation} row={!!creationMenu.parentId && pages[creationMenu.parentId]?.type === 'database'} anchor={creationMenu.anchor} creating={creation.creating} error={creation.error}
+        onCreate={type => creation.create(type, creationMenu)} onClose={() => setCreationMenu(null)} />}
       <InputModal
         open={modal?.type === 'rename'}
         title={t('sidebar.renameTitle')}

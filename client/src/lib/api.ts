@@ -186,7 +186,7 @@ export interface Comment {
   reactions: Reaction[];
 }
 
-import type { DbData, DbRow, DbValue, DbMutation } from '../../../worker/src/lib/database-types';
+import type { DbData, DbRow, DbValue, DbMutation, DbView } from '../../../worker/src/lib/database-types';
 export type { DbData, DbRow, DbProperty, DbValue, DbMutation, DbView, DbFilter, DbSort, DbOption, DbAggregation, DbPropertyType } from '../../../worker/src/lib/database-types';
 
 // ── Auth ──
@@ -477,15 +477,18 @@ export function fetchPages() {
   return request<FetchPagesResult>(`${BASE}/pages`);
 }
 
-export function fetchPage(id: string) {
-  return request<Page & { content: string }>(`${BASE}/pages/${id}`);
+export function fetchPage(id: string, workspaceId?: string | null) {
+  return request<Page & { content: string }>(`${BASE}/pages/${id}`, workspaceId ? { headers: { 'X-Workspace-Id': workspaceId } } : undefined);
 }
 
-export function createPage(opts: { parentId?: string | null; type?: string; scope?: string; teamId?: string | null }) {
+export function createPage(opts: { parentId?: string | null; type?: string; scope?: string; teamId?: string | null; title?: string; databaseView?: DbView['type']; creationId?: string; workspaceId?: string | null }) {
   return request<Page>(`${BASE}/pages`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(opts.workspaceId ? { 'X-Workspace-Id': opts.workspaceId } : {}) },
     body: JSON.stringify({
+      ...(opts.title !== undefined ? { title: opts.title } : {}),
+      ...(opts.creationId ? { creationId: opts.creationId } : {}),
+      ...(opts.databaseView ? { databaseView: opts.databaseView } : {}),
       parentId: opts.parentId || null,
       type: opts.type || 'doc',
       scope: opts.scope || 'personal',
@@ -600,8 +603,8 @@ export function mutateDatabase(id: string, action: DbMutation, workspaceId?: str
     method: 'POST', headers: { 'Content-Type': 'application/json', ...(workspaceId ? { 'X-Workspace-Id': workspaceId } : {}) }, body: JSON.stringify(action),
   });
 }
-export function databaseRowPage(id: string, rowId: string) {
-  return request<{ pageId: string }>(`${BASE}/database/${id}/row/${rowId}/page`);
+export function databaseRowPage(id: string, rowId: string, workspaceId?: string | null) {
+  return request<{ pageId: string }>(`${BASE}/database/${id}/row/${rowId}/page`, workspaceId ? { headers: { 'X-Workspace-Id': workspaceId } } : undefined);
 }
 
 // ── Trash ──
@@ -733,3 +736,9 @@ export const fetchPageSharing=(id:string)=>request<PageSharing>(`${BASE}/pages/$
 export const changePageSharing=(id:string,body:{access:'restricted'|'workspace'|'link';permission:PagePermission})=>request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 export const invitePagePerson=(id:string,email:string,permission:PagePermission)=>request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing/people`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,permission})});
 export const changePagePerson=(id:string,userId:string,permission:PagePermission|'remove')=>request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing/people/${encodeURIComponent(userId)}`,{method:permission==='remove'?'DELETE':'PUT',headers:{'Content-Type':'application/json'},...(permission==='remove'?{}:{body:JSON.stringify({permission})})});
+
+export function convertPageToDatabase(id: string, view: DbView['type'], workspaceId?: string | null) {
+  return request<Page>(`${BASE}/pages/${encodeURIComponent(id)}/database`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(workspaceId ? { 'X-Workspace-Id': workspaceId } : {}) }, body: JSON.stringify({ view }),
+  });
+}

@@ -10,11 +10,12 @@ import type { SqliteDatabase } from './storage';
 const MAX_UPDATE = 1024 * 1024;
 type AuthorizedUser=User&{pagePermission?:PagePermission};
 interface Peer { socket: WebSocket; user: AuthorizedUser; request: Request }
-interface Room { pageId: string; doc: Y.Doc; peers: Set<Peer>; idle?: ReturnType<typeof setTimeout> }
+interface Room { pageId: string; doc: Y.Doc; peers: Set<Peer>; pending: number; idle?: ReturnType<typeof setTimeout> }
 export class Rooms {
   private closed=false;
   private pendingAuthorization=new Set<Promise<AuthorizedUser|null>>();
   private rooms = new Map<string, Room>();
+  private conversions = new Set<string>();
   private server = new WebSocketServer({ noServer: true, maxPayload: Math.ceil(MAX_UPDATE * 1.4), perMessageDeflate: false });
   constructor(private db: SqliteDatabase, private checkAuthorization: (request: Request, pageId: string) => Promise<AuthorizedUser | null>) {}
   private async authorize(request:Request,pageId:string) {
@@ -23,6 +24,25 @@ export class Rooms {
     try{return await pending;}finally{this.pendingAuthorization.delete(pending);}
   }
   has(pageId: string) { return this.rooms.has(pageId) || !!this.db.sqlite.prepare('SELECT 1 FROM collaborative_documents WHERE page_id=?').get(pageId); }
+  async beginDatabaseConversion(pageId: string): Promise<boolean> {
+    if (this.conversions.has(pageId)) return false;
+    this.conversions.add(pageId);
+    const deadline = Date.now() + 300;
+    while (true) {
+      const room = this.rooms.get(pageId);
+      const active = room && ([...room.peers].some(peer => peer.socket.readyState === WebSocket.OPEN) || room.pending > 0);
+      if (!active) return true;
+      if (Date.now() >= deadline) { this.conversions.delete(pageId); return false; }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  }
+  endDatabaseConversion(pageId: string) { this.conversions.delete(pageId); }
+  retire(pageId: string) {
+    const room = this.rooms.get(pageId); if (!room) return;
+    clearTimeout(room.idle); this.rooms.delete(pageId);
+    for (const peer of room.peers) peer.socket.close(1008, 'Page became a database');
+    room.doc.destroy();
+  }
   private editedAt(pageId: string) { return Number(this.db.sqlite.prepare('SELECT updated_at FROM pages_meta WHERE id=?').get(pageId)?.updated_at ?? 0); }
   private open(pageId: string): Room {
     let room = this.rooms.get(pageId);
@@ -39,7 +59,7 @@ export class Rooms {
       initializeDocument(doc, blocks);
       this.persist(pageId, doc, false);
     }
-    room = { pageId, doc, peers: new Set() }; this.rooms.set(pageId, room);
+    room = { pageId, doc, peers: new Set(), pending: 0 }; this.rooms.set(pageId, room);
     return room;
   }
   private persist(pageId: string, doc: Y.Doc, recordEdit = true) {
@@ -51,6 +71,8 @@ export class Rooms {
     const changed = previous?.content !== content;
     if (state.byteLength > 8 * 1024 * 1024 || content.length > 4 * 1024 * 1024) throw new Error('Collaborative document size limit exceeded');
     this.db.atomic(() => {
+      const page = this.db.sqlite.prepare('SELECT type,wrapped_key FROM pages_meta WHERE id=?').get(pageId);
+      if (!page || page.type !== 'doc' || page.wrapped_key) throw new Error('The page is no longer an editable document');
       this.db.sqlite.prepare('INSERT INTO collaborative_documents VALUES (?,?,?) ON CONFLICT(page_id) DO UPDATE SET state=excluded.state, updated_at=excluded.updated_at').run(pageId, state, now);
       if (changed) {
         this.db.sqlite.prepare("INSERT INTO page_content VALUES (?,'doc',?,?) ON CONFLICT(page_id) DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at").run(pageId, content, recordEdit ? now : previous?.updated_at ?? now);
@@ -97,6 +119,7 @@ export class Rooms {
       const req = new Request(url, { headers }), pageId = decodeURIComponent(match[1]);
       const user = await this.authorize(req, pageId);
       if (!user) return reject(403);
+      if (this.conversions.has(pageId)) return reject(409);
       const room = this.open(pageId);
       this.server.handleUpgrade(request, socket, head, ws => {
         const peer = { socket: ws, user, request: req };
@@ -105,6 +128,7 @@ export class Rooms {
         this.presence(room);
         let chain = Promise.resolve();
         ws.on('message', data => {
+          room.pending++;
           chain = chain.then(async () => {
             const currentUser=await this.authorize(req,pageId);
             if (!currentUser) { ws.close(1008, 'Access revoked'); return; }
@@ -134,7 +158,7 @@ export class Rooms {
           }).catch(error => {
             console.error('[collaboration]', error instanceof Error ? error.message : 'Invalid update');
             ws.close(1008, 'Document update rejected');
-          });
+          }).finally(() => { room.pending--; });
         });
         ws.on('error', () => ws.close());
         ws.on('close', () => {

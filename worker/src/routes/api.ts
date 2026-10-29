@@ -9,6 +9,9 @@
  * accept/decline were all reachable with nothing but a guessed id.
  */
 import { databaseRouter, deleteDatabaseRowPage, rejectDatabaseRowPageMove } from './databases';
+import { initialDatabaseData, isDatabaseView } from '../lib/page-creation';
+import { convertPageToDatabase } from '../lib/page-conversion';
+import { normalizeDatabase } from '../lib/database';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { customAlphabet } from 'nanoid';
@@ -17,15 +20,12 @@ import { canAccessPage } from '../db/access';
 import {
   getPage,
   listSiblingPages,
-  insertPage,
+  pageStatements,
   updatePage,
   setPageOrders,
   getPageContent,
-  setPageContent,
   listHistory,
   getHistoryVersion,
-  addHistoryVersion,
-  pruneHistory,
 } from '../db/pages';
 import { listComments, getComment, insertComment, deleteComment, setResolved, toggleReaction } from '../db/comments';
 import {
@@ -194,7 +194,7 @@ apiRouter.get('/pages/:id', async (c) => {
 apiRouter.post('/pages', async (c) => {
   const t = c.get('t');
   const userId = c.get('userId');
-  const body = await readJson<{
+  const body = await c.req.json<{
     title?: string;
     parentId?: string;
     type?: string;
@@ -202,8 +202,18 @@ apiRouter.post('/pages', async (c) => {
     teamId?: string;
     wrappedKey?: string;
     workspaceId?: string;
-  }>(c);
+    databaseView?: string;
+    creationId?: string;
+  }>().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Invalid page request' }, 400);
+  if (body.type !== undefined && body.type !== 'doc' && body.type !== 'database' || body.scope !== undefined && body.scope !== 'personal' && body.scope !== 'team') return c.json({ error: 'Invalid page type or scope' }, 400);
 
+  const databaseView = body.databaseView === undefined ? 'table' : body.databaseView;
+  if (!isDatabaseView(databaseView) || body.databaseView !== undefined && body.type !== 'database') return c.json({ error: 'Invalid database layout' }, 400);
+  if (body.title !== undefined && (typeof body.title !== 'string' || body.title.length > (body.type === 'database' ? 1000 : 20000))) return c.json({ error: 'Invalid page title' }, 400);
+  if (body.creationId !== undefined && (typeof body.creationId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.creationId))) return c.json({ error: 'Invalid creation identifier' }, 400);
+  if (body.type === 'database' && body.wrappedKey) return c.json({ error: 'Encrypted databases cannot be initialized by the server' }, 400);
+  const creationId = body.creationId?.toLowerCase();
   const scope = body.scope === 'team' ? 'team' : 'personal';
   const teamId = scope === 'team' ? String(body.teamId ?? '') : null;
   let workspaceId=c.get('workspaceId') || (typeof body.workspaceId==='string' ? body.workspaceId : undefined);
@@ -224,6 +234,7 @@ apiRouter.post('/pages', async (c) => {
   const parentId = body.parentId ? String(body.parentId) : null;
   if (parentId) {
     const parent=await getPage(c.env.DB,parentId);
+    if (parent?.type === 'database') return c.json({ error: 'Create a database row through the database API' }, 409);
     if (!parent || permissionRank(await pagePermission(c.env.DB,userId,parent))<3 || parent.scope!==scope || (parent.workspaceId ?? null)!==(workspaceId ?? null) || (scope==='team' ? parent.teamId!==teamId : parent.ownerId!==userId)) return c.json({error:t('api.invalidParentMove')},400);
   }
   const siblings = await listSiblingPages(c.env.DB, {
@@ -236,7 +247,7 @@ apiRouter.post('/pages', async (c) => {
 
   const now = Date.now();
   const page: Page = {
-    id: pageId(),
+    id: creationId ?? pageId(),
     title: String(body.title ?? ''),
     parentId,
     type: body.type === 'database' ? 'database' : 'doc',
@@ -257,17 +268,42 @@ apiRouter.post('/pages', async (c) => {
     createdAt: now,
     updatedAt: now,
   };
-  await insertPage(c.env.DB, page);
-
-  // A database page is useless without its schema, so it is seeded here rather
-  // than left for the first save to invent.
-  const initial =
-    page.type === 'database'
-      ? JSON.stringify({ title: page.title, schema: { properties: [{ id: 'title', name: '제목', type: 'title' }] }, rows: [] }, null, 2)
-      : '';
-  await setPageContent(c.env.DB, page.id, page.type, initial);
+  const initial = page.type === 'database' ? JSON.stringify(initialDatabaseData(page.title, databaseView, c.get('locale'))) : '';
+  const matchesExisting = async () => {
+    if (!creationId) return null;
+    const existing = await getPage(c.env.DB, creationId);
+    if (!existing) return null;
+    if (existing.ownerId !== page.ownerId || existing.workspaceId !== page.workspaceId || existing.scope !== page.scope || existing.teamId !== page.teamId || existing.parentId !== page.parentId || existing.type !== page.type || existing.title !== page.title || existing.wrappedKey !== page.wrappedKey) return c.json({ error: 'This creation identifier belongs to a different page request' }, 409);
+    if (existing.type === 'database') {
+      try {
+        const stored = await getPageContent(c.env.DB, existing.id), data = normalizeDatabase(JSON.parse(stored?.content ?? ''));
+        if (data.views.find(view => view.id === data.defaultViewId)?.type !== databaseView) return c.json({ error: 'This creation identifier belongs to a different layout' }, 409);
+      } catch { return c.json({ error: 'The previously created database is not readable' }, 409); }
+    }
+    return c.json(existing);
+  };
+  const existing = await matchesExisting(); if (existing) return existing;
+  try {
+    await c.env.DB.batch([
+      ...(parentId ? [c.env.DB.prepare("SELECT CASE WHEN EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type='doc') THEN 1 ELSE json('page_parent_changed') END AS parent_guard").bind(parentId)] : []),
+      c.env.DB.prepare(pageStatements.insertSql()).bind(...pageStatements.insertValues(page)),
+      c.env.DB.prepare('INSERT INTO page_content(page_id,type,content,updated_at) VALUES (?,?,?,?)').bind(page.id, page.type, initial, now),
+    ]);
+  } catch (error) {
+    const retried = await matchesExisting(); if (retried) return retried;
+    if (parentId && (await getPage(c.env.DB, parentId))?.type !== 'doc') return c.json({ error: 'The parent page changed. Reload before creating a child.' }, 409);
+    throw error;
+  }
 
   return c.json(page);
+});
+
+/** Convert only a currently empty ordinary document, retaining its identity/ACL. */
+apiRouter.post('/pages/:id/database', async c => {
+  const body = await c.req.json<{ view?: unknown }>().catch(() => null);
+  const view = body?.view === undefined ? 'table' : body.view;
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !isDatabaseView(view)) return c.json({ error: 'Invalid database layout' }, 400);
+  return convertPageToDatabase(c, c.req.param('id'), view);
 });
 
 /** PUT /api/pages/:id — metadata only. */
@@ -312,14 +348,25 @@ async function savePageContent(
   const body = await readJson<{ content?: string; tokens?: unknown }>(c);
   if (body.content === undefined) return c.json({ error: t('api.contentRequired') }, 400);
 
-  const previous = await getPageContent(c.env.DB, got.page.id);
+  if (got.page.type !== 'doc') return c.json({ error: 'Use the database mutation API for database content' }, 409);
+  const previous = await getPageContent(c.env.DB, got.page.id), now = Date.now();
+  const content = String(body.content), stamp = `${now}-${crypto.randomUUID()}.md`;
+  const write = previous
+    ? c.env.DB.prepare("UPDATE page_content SET type='doc',content=?,updated_at=? WHERE page_id=? AND type='doc' AND content=? AND EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type='doc')").bind(content, now, got.page.id, previous.content, got.page.id)
+    : c.env.DB.prepare("INSERT INTO page_content(page_id,type,content,updated_at) SELECT id,'doc',?,? FROM pages_meta WHERE id=? AND type='doc'").bind(content, now, got.page.id);
+  const statements: D1PreparedStatement[] = [write,
+    c.env.DB.prepare("SELECT CASE WHEN changes()=1 THEN 1 ELSE json('page_content_revision_conflict') END AS content_revision_guard"),
+  ];
   if (previous?.content) {
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    await addHistoryVersion(c.env.DB, got.page.id, `${stamp}.md`, previous.content);
-    await pruneHistory(c.env.DB, got.page.id, HISTORY_KEEP);
+    statements.push(c.env.DB.prepare('INSERT INTO page_history(page_id,filename,content,created_at) VALUES (?,?,?,?)').bind(got.page.id, stamp, previous.content, now));
+    statements.push(c.env.DB.prepare('DELETE FROM page_history WHERE page_id=? AND filename NOT IN(SELECT filename FROM page_history WHERE page_id=? ORDER BY created_at DESC,filename DESC LIMIT ?)').bind(got.page.id, got.page.id, HISTORY_KEEP));
   }
-
-  await setPageContent(c.env.DB, got.page.id, got.page.type, String(body.content));
+  try { await c.env.DB.batch(statements); }
+  catch (error) {
+    const current = await getPageContent(c.env.DB, got.page.id), page = await getPage(c.env.DB, got.page.id);
+    if (!page || page.type !== 'doc' || current?.content !== previous?.content || current?.type !== 'doc') return c.json({ error: 'The page changed. Reload before saving this content.' }, 409);
+    throw error;
+  }
 
   // Absent tokens leave the index alone rather than clearing it: a client that
   // has not unlocked its vault cannot compute them, and silently dropping the
@@ -355,8 +402,16 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
   const rowMove = await rejectDatabaseRowPageMove(c, page, nextParentId);
   if (rowMove) return rowMove;
 
+  let destinationType: Page['type'] | null = null;
   if (nextParentId) {
     const parent = await getPage(c.env.DB, nextParentId);
+    if (parent?.type === 'database') {
+      const stored = await getPageContent(c.env.DB, parent.id);
+      try {
+        if (nextParentId !== page.parentId || !stored || !normalizeDatabase(JSON.parse(stored.content)).rows.some(row => row.pageId === page.id)) return c.json({ error: 'Move database rows through the database API' }, 409);
+      } catch { return c.json({ error: 'The parent database is not readable' }, 409); }
+    }
+    destinationType = parent?.type ?? null;
     // A page may only move under a parent in the same space, and never under
     // itself or its own descendant.
     if (!parent || parent.scope !== page.scope || parent.id === page.id || (parent.workspaceId ?? null)!==(page.workspaceId ?? null)) {
@@ -376,7 +431,10 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
     }
   }
 
-  await updatePage(c.env.DB, page.id, { parentId: nextParentId, order: Number(body.order) });
+  const moved = await c.env.DB.prepare(`UPDATE pages_meta SET parent_id=?,sort_order=?,updated_at=? WHERE id=?
+    AND (? IS NULL OR EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type=?))`)
+    .bind(nextParentId, Number(body.order), Date.now(), page.id, nextParentId, nextParentId, destinationType).run();
+  if (Number(moved.meta.changes) !== 1) return c.json({ error: 'The parent page changed. Reload before moving this page.' }, 409);
 
   // Renumber the destination so the requested position is stable rather than
   // depending on ties in sort_order.
