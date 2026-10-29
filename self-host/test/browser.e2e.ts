@@ -47,6 +47,7 @@ try {
   await admin.goto(origin);
   await admin.locator('.home-welcome').waitFor();
   assert.equal(await admin.locator('.admin-dashboard-page').count(), 0);
+  assert.equal((await admin.locator('.home-welcome').innerText()).includes('접근 권한은'), false);
   await admin.getByRole('button', { name: '+ 새 페이지', exact: true }).click();
   const adminEditor = admin.locator('.quilt-editable').first();
   await adminEditor.waitFor();
@@ -58,6 +59,19 @@ try {
   await admin.goto(`${origin}/admin`);
   await admin.getByRole('heading', { name: 'Admin Dashboard', exact: true }).waitFor();
   await admin.reload();
+  const ssoPanel = admin.locator('section').filter({ has: admin.getByRole('heading', { name: 'Google 로그인', exact: true }) });
+  await admin.getByRole('textbox', { name: '화이트리스트', exact: true }).fill('New@EXAMPLE.TEST\n@company.test');
+  await admin.getByRole('textbox', { name: '블랙리스트', exact: true }).fill('blocked@other.test\n@denied.test');
+  const savedPolicy = admin.waitForResponse(response => response.url().endsWith('/api/auth/admin/sso-config') && response.request().method() === 'PUT');
+  await ssoPanel.getByRole('button', { name: '저장', exact: true }).click();
+  assert.equal((await savedPolicy).status(), 200);
+  await admin.reload();
+  await admin.getByRole('textbox', { name: '화이트리스트', exact: true }).waitFor();
+  assert.equal(await admin.getByRole('textbox', { name: '화이트리스트', exact: true }).inputValue(), 'new@example.test\n@company.test');
+  assert.equal(await admin.getByRole('textbox', { name: '블랙리스트', exact: true }).inputValue(), 'blocked@other.test\n@denied.test');
+  mkdirSync(join(root, '.playwright-mcp'), { recursive: true });
+  await ssoPanel.screenshot({ path: join(root, '.playwright-mcp/admin-access-lists.png') });
+  console.log('Verified: admin edits and saves whitelist and blacklist; normalized policy survives browser reload');
   await admin.getByRole('button', { name: '사이트로 돌아가기', exact: true }).click();
   await admin.waitForURL(`${origin}/`);
   await admin.locator('.home-welcome').waitFor();

@@ -6,6 +6,7 @@
  */
 import type { LoginBranding, SsoConfig } from '../types';
 import { parseJsonSafe, toInt } from './util';
+import { normalizeAccessEntries } from '../lib/access-policy';
 
 /** app_config key holding the login screen branding. */
 const LOGIN_BRANDING_KEY = 'loginBranding';
@@ -24,6 +25,9 @@ const DEFAULT_LOGIN_BRANDING: LoginBranding = Object.freeze({
 const DEFAULT_SSO_CONFIG: SsoConfig = Object.freeze({
   enabled: false,
   allowedDomains: [],
+  allowedEmails: [],
+  blockedEmails: [],
+  blockedDomains: [],
 });
 
 /** One configured AI provider. */
@@ -184,17 +188,22 @@ export async function setLoginBranding(db: D1Database, branding: LoginBranding):
  * @param db D1 binding.
  * @return SSO config, never null.
  */
-export async function getSsoConfig(db: D1Database): Promise<SsoConfig> {
+export async function getSsoConfig(db: D1Database, envDomains = ''): Promise<SsoConfig> {
   const raw = await getConfigValue(db, SSO_KEY);
   const value = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
-  if (!raw) return { ...DEFAULT_SSO_CONFIG, allowedDomains: [...DEFAULT_SSO_CONFIG.allowedDomains] };
-
-  const domains = Array.isArray(value.allowedDomains) ? value.allowedDomains : [];
+  const list = (key: 'allowedDomains' | 'allowedEmails' | 'blockedDomains' | 'blockedEmails'): string[] => Array.isArray(value[key])
+    ? (value[key] as unknown[]).filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '').map(entry => entry.trim().toLowerCase())
+    : [...DEFAULT_SSO_CONFIG[key]];
+  const domains = list('allowedDomains');
+  // Import environment defaults until an administrator first saves the lists.
+  // Subsequent edits in /admin can remove those defaults as well.
+  if (value.accessListsManaged !== true) domains.push(...envDomains.split(',').map(d => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean));
   return {
     enabled: value.enabled === true,
-    allowedDomains: domains
-      .filter((domain): domain is string => typeof domain === 'string' && domain.trim() !== '')
-      .map((domain) => domain.trim().toLowerCase()),
+    allowedDomains: [...new Set(domains)],
+    allowedEmails: list('allowedEmails'),
+    blockedEmails: list('blockedEmails'),
+    blockedDomains: list('blockedDomains'),
   };
 }
 
@@ -208,8 +217,10 @@ export async function getSsoConfig(db: D1Database): Promise<SsoConfig> {
 export async function setSsoConfig(db: D1Database, config: SsoConfig): Promise<void> {
   await setConfigValue(db, SSO_KEY, {
     enabled: config.enabled === true,
-    allowedDomains: (config.allowedDomains ?? [])
-      .filter((domain) => typeof domain === 'string' && domain.trim() !== '')
-      .map((domain) => domain.trim().toLowerCase()),
+    allowedDomains: normalizeAccessEntries(config.allowedDomains, 'domain'),
+    allowedEmails: normalizeAccessEntries(config.allowedEmails, 'email'),
+    blockedEmails: normalizeAccessEntries(config.blockedEmails, 'email'),
+    blockedDomains: normalizeAccessEntries(config.blockedDomains, 'domain'),
+    accessListsManaged: true,
   });
 }

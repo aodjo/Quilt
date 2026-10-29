@@ -138,6 +138,43 @@ class Client {
     }
   }
 }
+test('blacklisting an active collaborator revokes its sessions and prevents new revisions and reconnects', async () => {
+  const f = fixture(), server = createServer(); server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const host = createHost(f.db, f.bucket, { SESSION_SECRET: SECRET, PUBLIC_ORIGIN: origin, ADMIN_EMAIL: 'owner@example.test' }, '/nonexistent');
+  server.on('request', getRequestListener(host.fetch)); host.rooms.attach(server, origin);
+  const clients: Client[] = [];
+  try {
+    const owner = await cookie(host.bindings, 'owner'), member = await cookie(host.bindings, 'member');
+    const url = origin.replace('http:', 'ws:') + '/api/collaboration/doc';
+    const a = new Client(url, origin, owner), b = new Client(url, origin, member); clients.push(a, b);
+    await Promise.all([a.synced, b.synced]);
+    const closed = once(b.socket, 'close');
+    const denied = await host.fetch(new Request(`${origin}/api/auth/admin/sso-config`, {
+      method: 'PUT', headers: { cookie: owner, 'Content-Type': 'application/json' }, body: JSON.stringify({ blockedEmails: ['member@example.test'] }),
+    }));
+    assert.equal(denied.status, 200);
+    await closed;
+    const snapshot = captureDocument(a.doc);
+    snapshot.blocks[0].content = [{ type: 'text', text: 'Only the permitted user receives this revision', styles: {} }];
+    applyBlocks(a.doc, captureDocument(a.doc), snapshot.blocks);
+    a.send(1); await a.ack(1);
+    assert.equal(b.messages.some(message => message.type === 'update'), false);
+    assert.equal((await host.fetch(new Request(`${origin}/api/pages/doc`, { headers: { cookie: member } }))).status, 401);
+    const lateSession = await cookie(host.bindings, 'member');
+    for (const method of ['PUT', 'POST']) {
+      const deniedWrite = await host.fetch(new Request(`${origin}/api/pages/doc/content`, {
+        method, headers: { cookie: lateSession, 'Content-Type': 'application/json' }, body: JSON.stringify({ content: JSON.stringify(blocks) }),
+      }));
+      assert.equal(deniedWrite.status, 401);
+    }
+    const reconnect = new Client(url, origin, member); clients.push(reconnect);
+    await assert.rejects(reconnect.synced);
+  } finally {
+    for (const client of clients) client.socket.terminate();
+    host.rooms.close(); await new Promise<void>(resolve => server.close(() => resolve())); f.clean();
+  }
+});
 test('authenticated WebSocket peers merge concurrent text, save, reconnect, and reject outsiders', async () => {
   const f = fixture(), server = createServer(); server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;

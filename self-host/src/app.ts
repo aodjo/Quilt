@@ -6,8 +6,6 @@ import { randomBytes, createHash } from 'node:crypto';
 import worker, { CONTENT_SECURITY_POLICY } from '../../worker/src/index';
 import { i18nMiddleware } from '../../worker/src/middleware/i18n';
 import { requireAuth } from '../../worker/src/middleware/auth';
-import { readSession } from '../../worker/src/lib/session';
-import { getUserById } from '../../worker/src/db/users';
 import { getPage } from '../../worker/src/db/pages';
 import { canAccessPage } from '../../worker/src/db/access';
 import type { AppEnv, Bindings, User } from '../../worker/src/types';
@@ -89,6 +87,11 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
     return response.ok ? ((await response.json()) as { user: User }).user : null;
   };
   const rooms = new Rooms(db, authorize);
+  app.put('/api/auth/admin/sso-config', async c => {
+    const response = await worker.fetch(c.req.raw, bindings);
+    if (response.ok) await rooms.revalidate();
+    return response;
+  });
   app.get('/api/hosting/pages/:pageId/publication', async c => {
     const page = await getPage(c.env.DB, c.req.param('pageId'));
     if (!page || !await canAccessPage(c.env.DB, c.get('userId'), page)) return c.json({ error: 'Page not found' }, 404);
@@ -122,10 +125,11 @@ export function createHost(db: SqliteDatabase, bucket: FileBucket, config: Omit<
     const headers = new Headers(response.headers); headers.set('ETag', contentTag(page.content));
     return new Response(response.body, { status: response.status, headers });
   });
-  app.on(['PUT', 'POST'], '/api/pages/:pageId/content', async (c, next) => {
+  app.on(['PUT', 'POST'], '/api/pages/:pageId/content', requireAuth, async (c, next) => {
     const id = c.req.param('pageId');
+    if (!id) return c.notFound();
     if (!rooms.has(id)) return next();
-    const session = await readSession(c), user = session ? await getUserById(c.env.DB, session.data.userId) : null;
+    const user = c.get('user');
     const page = await getPage(c.env.DB, id);
     if (!user || !page || !await canAccessPage(c.env.DB, user.id, page)) return c.json({ error: 'Page not found' }, 404);
     const body = await c.req.json<{ content?: string }>();

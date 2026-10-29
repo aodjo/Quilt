@@ -87,7 +87,6 @@ function HomePage() {
         <NoteGlyph />
         <h1>{t('app.homeGreeting', { username: user?.username || '' })}</h1>
         <p>{t('app.homeDescription')}</p>
-        <p className="home-assurance">{t('app.homeStorage')}</p>
         <div className="home-actions">
           <button className="home-action-btn" onClick={async () => {
             try {

@@ -47,6 +47,7 @@ import { deleteUserSessions } from '../db/sessions';
 import { putOAuthState, consumeOAuthState } from '../db/oauth';
 import { attachUser, requireDefaultAdmin, isDefaultAdmin } from '../middleware/auth';
 import { startSession, endSession, readSession } from '../lib/session';
+import { isBlockedIdentity, normalizeAccessEntries } from '../lib/access-policy';
 import {
   isGoogleConfigured,
   publicOrigin,
@@ -165,16 +166,6 @@ async function usernameFromEmail(db: D1Database, email: string): Promise<string>
   return `${base}_${nanoid(6)}`;
 }
 
-/** Merges the stored allow list with the environment's. */
-function effectiveSsoConfig(stored: SsoConfig, envDomains: string | undefined): SsoConfig {
-  const domains = new Set(stored.allowedDomains);
-  for (const d of (envDomains ?? '').split(',')) {
-    const t = d.trim().toLowerCase();
-    if (t) domains.add(t);
-  }
-  return { enabled: stored.enabled, allowedDomains: [...domains] };
-}
-
 // ── Session-bearing routes ──
 
 /** GET /api/auth/me — who the caller is, or null. Never 401s. */
@@ -269,7 +260,7 @@ authRouter.get('/google', async (c) => {
 authRouter.get('/google/callback', async (c) => {
   const origin = publicOrigin(c.env, c.req.url);
   try {
-    const config = await getSsoConfig(c.env.DB);
+    const config = await getSsoConfig(c.env.DB, c.env.SSO_ALLOWED_DOMAINS);
     if (!isGoogleConfigured(c.env) || !config.enabled) {
       return ssoFailureRedirect(origin, 'disabled');
     }
@@ -289,13 +280,14 @@ authRouter.get('/google/callback', async (c) => {
 
     const resolution = await resolveGoogleAccount(
       identity,
-      effectiveSsoConfig(config, c.env.SSO_ALLOWED_DOMAINS),
+      config,
       '',
       {
         byGoogleSub: (sub) => getUserByGoogleSub(c.env.DB, sub),
         byEmail: (email) => getUserByEmail(c.env.DB, email),
         usernameTaken: async (name) => Boolean(await getUserByUsername(c.env.DB, name)),
       },
+      c.env.ADMIN_EMAIL,
     );
 
     let user: User;
@@ -591,7 +583,7 @@ authRouter.put('/admin/login-branding', async (c) => {
 authRouter.get('/admin/sso-config', async (c) => {
   const gate = await requireDefaultAdmin(c);
   if (gate) return gate;
-  return c.json({ config: await getSsoConfig(c.env.DB) });
+  return c.json({ config: await getSsoConfig(c.env.DB, c.env.SSO_ALLOWED_DOMAINS) });
 });
 
 /** PUT /api/auth/admin/sso-config */
@@ -599,15 +591,27 @@ authRouter.put('/admin/sso-config', async (c) => {
   const gate = await requireDefaultAdmin(c);
   if (gate) return gate;
 
-  const body = await readJson<{ enabled?: unknown; allowedDomains?: unknown }>(c);
-  const domains = Array.isArray(body.allowedDomains) ? body.allowedDomains : [];
-  const config: SsoConfig = {
-    enabled: body.enabled === true,
-    allowedDomains: domains
-      .filter((d): d is string => typeof d === 'string')
-      .map((d) => d.trim().toLowerCase().replace(/^@/, ''))
-      .filter(Boolean),
-  };
+  const body = await readJson<Partial<Record<keyof SsoConfig, unknown>>>(c);
+  const current = await getSsoConfig(c.env.DB, c.env.SSO_ALLOWED_DOMAINS);
+  let config: SsoConfig;
+  try {
+    config = {
+      enabled: body.enabled === undefined ? current.enabled : body.enabled === true,
+      allowedDomains: normalizeAccessEntries(body.allowedDomains ?? current.allowedDomains, 'domain'),
+      allowedEmails: normalizeAccessEntries(body.allowedEmails ?? current.allowedEmails, 'email'),
+      blockedDomains: normalizeAccessEntries(body.blockedDomains ?? current.blockedDomains, 'domain'),
+      blockedEmails: normalizeAccessEntries(body.blockedEmails ?? current.blockedEmails, 'email'),
+    };
+    if (config.allowedEmails.length + config.allowedDomains.length > 500 || config.blockedEmails.length + config.blockedDomains.length > 500) {
+      throw new Error('Access list exceeds 500 entries');
+    }
+  } catch {
+    return c.json({ error: c.get('t')('auth.invalidAccessList') }, 400);
+  }
   await setSsoConfig(c.env.DB, config);
+  // Revoke every existing session as well as refusing future sign-ins.
+  for (const user of await listUsers(c.env.DB)) {
+    if (isBlockedIdentity(user, config, c.env.ADMIN_EMAIL)) await deleteUserSessions(c.env.DB, user.id);
+  }
   return c.json({ config: await getSsoConfig(c.env.DB) });
 });

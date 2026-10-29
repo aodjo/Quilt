@@ -8,7 +8,7 @@ import type { SqliteDatabase } from './storage';
 
 const MAX_UPDATE = 1024 * 1024;
 interface Peer { socket: WebSocket; user: User; request: Request }
-interface Room { doc: Y.Doc; peers: Set<Peer>; idle?: ReturnType<typeof setTimeout> }
+interface Room { pageId: string; doc: Y.Doc; peers: Set<Peer>; idle?: ReturnType<typeof setTimeout> }
 export class Rooms {
   private rooms = new Map<string, Room>();
   private server = new WebSocketServer({ noServer: true, maxPayload: Math.ceil(MAX_UPDATE * 1.4), perMessageDeflate: false });
@@ -29,7 +29,7 @@ export class Rooms {
       initializeDocument(doc, blocks);
       this.persist(pageId, doc);
     }
-    room = { doc, peers: new Set() }; this.rooms.set(pageId, room);
+    room = { pageId, doc, peers: new Set() }; this.rooms.set(pageId, room);
     return room;
   }
   private persist(pageId: string, doc: Y.Doc) {
@@ -129,9 +129,25 @@ export class Rooms {
       });
     } catch { reject(400); }
   }
+  private async permittedPeers(room: Room): Promise<Peer[]> {
+    const peers = await Promise.all([...room.peers].map(async peer => {
+      if (peer.socket.readyState !== WebSocket.OPEN) return null;
+      try {
+        if (await this.authorize(peer.request, room.pageId)) return peer;
+      } catch { /* An authorization failure must not leave a connection open. */ }
+      peer.socket.close(1008, 'Access revoked');
+      return null;
+    }));
+    return peers.filter((peer): peer is Peer => peer !== null);
+  }
+  async revalidate() {
+    for (const room of this.rooms.values()) await this.permittedPeers(room);
+  }
   private presence(room: Room) {
-    const users = [...new Map([...room.peers].map(p => [p.user.id, { id: p.user.id, name: p.user.name || p.user.username }])).values()];
-    for (const peer of room.peers) if (peer.socket.readyState === WebSocket.OPEN) peer.socket.send(JSON.stringify({ type: 'presence', users }));
+    void this.permittedPeers(room).then(peers => {
+      const users = [...new Map(peers.map(p => [p.user.id, { id: p.user.id, name: p.user.name || p.user.username }])).values()];
+      for (const peer of peers) if (peer.socket.readyState === WebSocket.OPEN) peer.socket.send(JSON.stringify({ type: 'presence', users }));
+    });
   }
   close() {
     for (const room of this.rooms.values()) {

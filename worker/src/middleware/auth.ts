@@ -14,6 +14,8 @@ import type { Context, MiddlewareHandler, Next } from 'hono';
 import type { AppEnv, User } from '../types';
 import { getUserById } from '../db/users';
 import { readSession, endSession } from '../lib/session';
+import { getSsoConfig } from '../db/config';
+import { isBlockedIdentity } from '../lib/access-policy';
 
 /**
  * Whether a user is the administrator.
@@ -57,8 +59,8 @@ export async function requireAuth(c: Context<AppEnv>, next: Next) {
   }
 
   const user = await getUserById(c.env.DB, session.data.userId);
-  if (!user) {
-    // The account is gone; the session must not outlive it.
+  if (!user || isBlockedIdentity(user, await getSsoConfig(c.env.DB), c.env.ADMIN_EMAIL)) {
+    // Deleted or blocked accounts must not retain a working session.
     await endSession(c, session.sid);
     return c.json({ error: t('errors.unauthorized') }, 401);
   }
@@ -82,10 +84,12 @@ export function attachUser(): MiddlewareHandler<AppEnv> {
     const session = await readSession(c);
     if (session) {
       const user = await getUserById(c.env.DB, session.data.userId);
-      if (user) {
+      if (user && !isBlockedIdentity(user, await getSsoConfig(c.env.DB), c.env.ADMIN_EMAIL)) {
         c.set('sessionId', session.sid);
         c.set('userId', user.id);
         c.set('user', user);
+      } else {
+        await endSession(c, session.sid);
       }
     }
     return next();

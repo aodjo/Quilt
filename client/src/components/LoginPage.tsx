@@ -26,6 +26,7 @@ const SSO_ERRORS: Record<string, string> = {
   no_verified_email: 'login.ssoErrorNoVerifiedEmail',
   domain_not_allowed: 'login.ssoErrorDomain',
   not_provisioned: 'login.ssoErrorNotProvisioned',
+  blocked: 'login.ssoErrorBlocked',
   failed: 'login.ssoErrorFailed',
 };
 

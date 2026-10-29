@@ -411,13 +411,16 @@ export function markWrapperUsed(id: string) {
 /**
  * Google sign-in policy.
  *
- * `allowedDomains` governs who may get an account created for them on first
- * sign-in. An empty list means nobody: SSO can then only sign in to accounts
- * that already exist, which is the safe default for an internal workspace.
+ * Allowed emails and domains permit account creation without an invitation.
+ * Blocked entries deny existing accounts too and take precedence, except for
+ * the verified deployment administrator.
  */
 export interface SsoConfig {
   enabled: boolean;
   allowedDomains: string[];
+  allowedEmails: string[];
+  blockedDomains: string[];
+  blockedEmails: string[];
 }
 
 export function fetchAdminSsoConfig() {

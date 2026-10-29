@@ -12,6 +12,7 @@
     "network": "Network error"
   },
   "auth": {
+    "invalidAccessList": "Enter valid emails or domains, with at most 500 entries per list.",
     "emailRequired": "Enter a valid email address.",
     "emailReserved": "That address administers this workspace.",
     "emailTaken": "An account already exists for that address.",

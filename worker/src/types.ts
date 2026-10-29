@@ -268,4 +268,9 @@ export interface SsoConfig {
    * email's domain.
    */
   allowedDomains: string[];
+  /** Verified email addresses allowed to create an account without an invite. */
+  allowedEmails: string[];
+  /** Denied for new and existing accounts; the verified deployment admin is exempt. */
+  blockedEmails: string[];
+  blockedDomains: string[];
 }
