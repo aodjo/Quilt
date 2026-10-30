@@ -81,7 +81,7 @@ try {
     while (Date.now() < deadline) { if (JSON.stringify((await get()).rows.find(row => row.id === id)?.cells[property]) === JSON.stringify(value)) return; await new Promise(resolve => setTimeout(resolve, 60)); }
     assert.fail(`Persisted ${id}.${property} did not become ${JSON.stringify(value)}`);
   };
-  const settled = async () => { await current.waitForFunction(saved => document.querySelector('.qdb-save-state')?.textContent === saved, t('dbx.saved')); };
+  const settled = async () => { await current.waitForFunction(() => document.querySelector('.qdb-page')?.getAttribute('aria-busy') === 'false'); };
   const focused = async (id: string, property: string) => { await current.waitForFunction(({ id, property }) => document.activeElement?.matches(`tr[data-row-id="${id}"] td[data-property-id="${property}"]`), { id, property }); };
   mkdirSync(join(root, '.playwright-mcp'), { recursive: true });
   const screenshot = (name: string) => current.screenshot({ path: join(root, `.playwright-mcp/database-cells-${name}.png`), fullPage: true });

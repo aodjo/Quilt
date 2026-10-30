@@ -143,7 +143,6 @@ function DatabasePanel({ pageId, readOnly = false, embedded = false, publicLink 
   const metadata = context.pages[pageId];
   if (!data || !view || denied) return <div className="qdb-loading">{error ? <><p role="alert">{error}</p><button type="button" onClick={() => window.location.reload()}>{t('dbx.retry')}</button></> : t('common.loading')}</div>;
   const displayData = { ...data, relationOptions: choices };
-  const count = visibleRows(displayData, view, query).length;
   const content = <>
     {error && <div className="qdb-error-banner" role="alert"><span>{error}</span>{failed.current.length > 0 && <button type="button" onClick={() => void retryFailed()}>{t('dbx.retry')}</button>}<button type="button" onClick={() => { failed.current = []; setError(''); publish(); }}>{t(failed.current.length ? 'dbx.discardChanges' : 'dbx.close')}</button></div>}
     <div className="qdb-toolbar"><div className="qdb-view-tabs" role="tablist" aria-label={t('dbx.views')}>
@@ -159,12 +158,12 @@ function DatabasePanel({ pageId, readOnly = false, embedded = false, publicLink 
     <DatabaseSurface key={view.id} data={displayData} view={view} query={query} readOnly={!canEdit} choices={choices} onOpenRow={showRow} onUpdate={updateCell} onAdd={addRow} onProperty={setPropertyDialog} onUpload={upload} onCreateOption={createOption} onResize={(property, width) => mutate({ type: 'view.column.resize', id: view.id, propertyId: property.id, width })}
       onDelete={row => perform({ type: 'row.delete', id: row.id })} onDuplicate={row => perform({ type: 'row.duplicate', id: row.id, newId: crypto.randomUUID() })}
       onAggregate={(property, operation) => { const aggregations = { ...view.aggregations }; if (operation) aggregations[property.id] = operation; else delete aggregations[property.id]; perform({ type: 'view.update', id: view.id, patch: { aggregations } }); }} />
-    <div className="qdb-bottom"><span>{t('dbx.rowCount', { count })}</span>{canEdit && view.type !== 'table' && <button type="button" onClick={() => setPropertyDialog('new')}><Plus size={14} />{t('dbx.addProperty')}</button>}<span className="qdb-save-state" role="status">{failed.current.length ? t('dbx.unsaved') : saving ? t('dbx.saving') : t('dbx.saved')}</span></div>
+    {canEdit && view.type !== 'table' && <div className="qdb-bottom"><button type="button" onClick={() => setPropertyDialog('new')}><Plus size={14} />{t('dbx.addProperty')}</button></div>}
   </>;
   return <>
     {!embedded && <header className="document-topbar"><button type="button" className="qdb-mobile-nav" aria-label={t('dbx.navigation')} aria-expanded={mobileNav} onClick={() => setMobileNav(value => !value)}><Menu size={18} /></button><div className="document-topbar-breadcrumb"><Breadcrumb pageId={pageId} inline /></div><div className="document-topbar-actions"><DocumentHistory pageId={pageId} updatedAt={metadata?.updatedAt ?? Date.now()} client={null} pending={saving} saving={saving} readOnly={!canEdit} /><button ref={shareButton} className="document-share-trigger" onClick={() => setShare(value => !value)} aria-expanded={share}>{t('publish.share')}</button></div></header>}
     {mobileNav && <button type="button" className="qdb-mobile-backdrop" aria-label={t('dbx.closeNavigation')} onClick={() => setMobileNav(false)} />}
-    <section className={`qdb-page${embedded ? ' qdb-embedded' : ''}`} data-theme={theme}>
+    <section className={`qdb-page${embedded ? ' qdb-embedded' : ''}`} data-theme={theme} aria-busy={saving}>
       {!embedded && <div className="qdb-page-heading"><div ref={iconArea} className="page-icon-area">{metadata?.icon ? <button className="page-icon-lg" disabled={!canChangeMetadata} onClick={() => setIconPicker(value => !value)}>{metadata.icon}</button> : canChangeMetadata && <button type="button" className="qdb-text-button" onClick={() => setIconPicker(true)}><Smile size={15} />{t('editor.icon.add')}</button>}{iconPicker && <EmojiPicker onSelect={icon => context.updatePage(pageId, { icon })} onRemove={() => context.updatePage(pageId, { icon: '' })} onClose={() => setIconPicker(false)} />}</div><PageHeader pageId={pageId} readOnly={!canEdit} /></div>}
       {content}
     </section>

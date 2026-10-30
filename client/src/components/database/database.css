@@ -36,7 +36,6 @@
 .qdb-summary { display:flex; align-items:center; justify-content:flex-end; gap:6px; min-height:32px; padding:4px 6px; font-size:12px; color:var(--text-secondary); }
 .qdb-summary select { max-width:110px; padding:2px; border:0; background:transparent; color:var(--text-secondary); font:inherit; font-size:11px; }
 .qdb-bottom { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:8px; color:var(--text-secondary); font-size:12px; }
-.qdb-save-state { margin-left:auto; padding:4px; font-size:11px; }
 .qdb-empty { padding:32px 16px; color:var(--text-secondary); font-size:13px; text-align:center; }
 .qdb-load-more { width:100%; padding:10px; margin-top:8px; border:0; background:transparent; color:var(--text-secondary); font:inherit; font-size:13px; cursor:pointer; }
 .qdb-load-more:hover { background:var(--bg-hover); }
@@ -167,3 +166,5 @@
 .qdb-property-rule{flex-wrap:wrap}
 .qdb-property-rule>select{max-width:150px}
 @media(max-width:440px){.qdb-page:not(.qdb-embedded){padding-right:4px}}
+
+.qdb-table tbody tr.qdb-new-row>td{border:0}

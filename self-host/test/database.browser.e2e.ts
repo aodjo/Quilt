@@ -78,7 +78,7 @@ try {
   const alpha = () => page.locator('.qdb-table tbody tr[data-row-id="alpha"]');
   const cell = (id: string) => alpha().locator(`td[data-property-id="${id}"]`);
   const activate = async (id: string) => { await cell(id).locator('.qdb-cell-trigger').click(); };
-  const saveSettled = async () => { await page.waitForFunction(saved => document.querySelector('.qdb-save-state')?.textContent === saved, t('dbx.saved')); };
+  const saveSettled = async () => { await page.waitForFunction(() => document.querySelector('.qdb-page')?.getAttribute('aria-busy') === 'false'); };
   const poll = async (check: (data: DbData) => boolean, description: string) => {
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline) { if (check(await get())) return; await new Promise(resolve => setTimeout(resolve, 75)); }
