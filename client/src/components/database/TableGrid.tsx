@@ -126,6 +126,6 @@ export function TableGrid({ data, view, rows, summaryRows, properties, readOnly,
     })}{!readOnly && <td className="qdb-action-column">{actions(row)}</td>}<td className="qdb-table-spacer" /></tr>)}
       {!readOnly && onAdd && <tr className="qdb-new-row"><td colSpan={properties.length + 2}><button type="button" className="qdb-add-row" disabled={adding} onClick={() => void add()}><Plus size={15} />{t('dbx.newRow')}</button></td></tr>}
     </tbody>
-    <tfoot><tr>{properties.map(property => <td key={property.id}><Summary property={property} values={summaryRows.map(row => rowValue(data, row, property))} operation={view.aggregations?.[property.id]} onChange={!readOnly && onAggregate ? operation => onAggregate(property, operation) : undefined} /></td>)}{!readOnly && <td className="qdb-action-column" />}<td className="qdb-table-spacer" /></tr></tfoot>
+    {properties.some(property => view.aggregations?.[property.id]) && <tfoot><tr>{properties.map(property => <td key={property.id}><Summary property={property} values={summaryRows.map(row => rowValue(data, row, property))} operation={view.aggregations?.[property.id]} onChange={!readOnly && onAggregate ? operation => onAggregate(property, operation) : undefined} /></td>)}{!readOnly && <td className="qdb-action-column" />}<td className="qdb-table-spacer" /></tr></tfoot>}
   </table></div>;
 }

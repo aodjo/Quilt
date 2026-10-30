@@ -93,6 +93,14 @@ try {
   assert.ok(Math.abs(geometry[1].width - 40) < 2, `Actions must be 40px, got ${geometry[1].width}`);
   assert.ok(geometry[2].width > 500, `Trailing spacer must absorb the viewport, got ${geometry[2].width}`);
   assert.equal(await current.locator('.qdb-table input,.qdb-table textarea,.qdb-table select').count(), 0);
+  assert.equal(await current.locator('.qdb-table tfoot').count(), 0, 'Unconfigured calculations must not create an empty footer row');
+  const alignedButtons = async () => {
+    const share = await current.locator('.document-share-trigger').evaluate(element => { const rect = element.getBoundingClientRect(), style = getComputedStyle(element); return { right: rect.right, height: rect.height, color: style.backgroundColor, font: style.fontSize, radius: style.borderRadius, padding: style.paddingInline }; });
+    const add = await current.locator('.qdb-tools .qdb-primary').evaluate(element => { const rect = element.getBoundingClientRect(), style = getComputedStyle(element); return { right: rect.right, height: rect.height, color: style.backgroundColor, font: style.fontSize, radius: style.borderRadius, padding: style.paddingInline }; });
+    assert.ok(Math.abs(share.right - add.right) <= 1, `Share/add right edges differ: ${share.right}/${add.right}`);
+    assert.deepEqual({ ...share, right: 0 }, { ...add, right: 0 });
+  };
+  await alignedButtons();
   await screenshot('one-column-light');
 
   stage = 'twelve-column geometry and quiet display cells';
@@ -219,11 +227,24 @@ try {
   await second.close(); await current.reload(); await cell('alpha', 'title').waitFor(); assert.ok(Math.abs((await cell('alpha', 'title').boundingBox())!.width - 400) < 2);
 
   stage = 'schema-specific calculation popup';
+  assert.equal(await current.locator('.qdb-table tfoot').count(), 0);
+  await current.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+  const settings = current.locator('dialog.qdb-settings');
+  await settings.getByRole('button', { name: t('dbx.properties'), exact: true }).click();
+  const titleCalculation = settings.getByRole('combobox', { name: t('dbx.calculateProperty', { name: '제목' }), exact: true });
+  assert.equal(await titleCalculation.locator('option').filter({ hasText: t('dbx.property.aggregate.sum') }).count(), 0);
+  await titleCalculation.selectOption('count');
+  await settings.getByRole('button', { name: t('dbx.save'), exact: true }).click(); await settings.waitFor({ state: 'hidden' }); await settled();
   const titleCalculate = current.locator('tfoot td').first().getByRole('button'); await titleCalculate.hover(); await titleCalculate.click();
   let summary = current.locator('.qdb-summary-menu:popover-open'); assert.equal(await summary.getByRole('menuitemradio', { name: t('dbx.property.aggregate.sum'), exact: true }).count(), 0);
   await summary.getByRole('menuitemradio', { name: t('dbx.property.aggregate.count'), exact: true }).click(); await settled(); assert.equal((await get()).views[0].aggregations?.title, 'count');
   const amountIndex = (await get()).schema.properties.findIndex(property => property.id === 'amount'); await current.locator('tfoot td').nth(amountIndex).getByRole('button').click(); summary = current.locator('.qdb-summary-menu:popover-open');
   await summary.getByRole('menuitemradio', { name: t('dbx.property.aggregate.sum'), exact: true }).click(); await settled(); assert.equal((await get()).views[0].aggregations?.amount, 'sum');
+
+  await titleCalculate.click(); await current.locator('.qdb-summary-menu:popover-open').getByRole('menuitemradio', { name: t('dbx.noCalculation'), exact: true }).click(); await settled();
+  await current.locator('tfoot td').nth(amountIndex).getByRole('button').click(); await current.locator('.qdb-summary-menu:popover-open').getByRole('menuitemradio', { name: t('dbx.noCalculation'), exact: true }).click(); await settled();
+  assert.equal(await current.locator('.qdb-table tfoot').count(), 0, 'Removing the final calculation must remove the footer');
+  await current.reload(); await cell('alpha', 'title').waitFor(); assert.equal(await current.locator('.qdb-table tfoot').count(), 0);
 
   stage = 'failed mutation survives refresh and retry';
   let failed = false; await current.route(`**${endpoint}/mutate`, async route => { const action = route.request().postDataJSON() as DbMutation; if (!failed && action.type === 'row.update' && action.id === 'alpha' && 'note' in action.cells) { failed = true; await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'fixture temporary failure' }) }); } else await route.continue(); });
@@ -245,7 +266,7 @@ try {
   await current.locator('.qdb-table-scroll').evaluate(element => { element.scrollLeft = 0; }); await screenshot('edited-light');
   await current.evaluate(() => localStorage.setItem('theme', 'dark')); await current.reload(); await cell('alpha', 'title').waitFor(); await screenshot('edited-dark');
   await open('alpha', 'tags'); await screenshot('tags-dark'); await current.keyboard.press('Escape');
-  await current.setViewportSize({ width: 390, height: 844 }); await open('alpha', 'priority');
+  await current.setViewportSize({ width: 390, height: 844 }); await alignedButtons(); await open('alpha', 'priority');
   const bounds = await popup().boundingBox(); assert.ok(bounds && bounds.x >= 7 && bounds.x + bounds.width <= 383 && bounds.y >= 7 && bounds.y + bounds.height <= 837, `Narrow popover escapes viewport: ${JSON.stringify(bounds)}`); await screenshot('picker-narrow'); await current.keyboard.press('Escape');
   assert.deepEqual(errors, []); rmSync(join(root, '.playwright-mcp/database-cells-failure.png'), { force: true });
   console.log('Verified: real SQLite-backed cell editing, canonical typed values, atomic options, fixed widths, keyboard/IME/paste, retry protection, read-only guards, inline creation and calculation popups');

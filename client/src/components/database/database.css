@@ -161,3 +161,9 @@
 .qdb-table .qdb-cell-editor .qdb-cell-unsaved-error{padding:0 10px 5px;box-sizing:border-box}
 
 .qdb-table .qdb-action-column>.qdb-add-property{display:flex;align-items:center;justify-content:center;width:40px;padding:8px;color:var(--text-secondary)}
+
+.qdb-page:not(.qdb-embedded){max-width:none;padding-right:12px}
+.qdb-tools button.qdb-primary{margin-left:auto}
+.qdb-property-rule{flex-wrap:wrap}
+.qdb-property-rule>select{max-width:150px}
+@media(max-width:440px){.qdb-page:not(.qdb-embedded){padding-right:4px}}

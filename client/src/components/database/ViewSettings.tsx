@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Plus, X, ArrowUp, ArrowDown, Trash2 } from 'lucide-react';
-import type { DbData, DbView, DbFilter } from '../../lib/api';
+import type { DbData, DbView, DbFilter, DbAggregation } from '../../lib/api';
 import { useI18n } from '../../i18n';
+import { allowedCellAggregations } from '../../lib/databaseCells';
+import { rowValue } from '../../lib/databaseView';
 
 const LAYOUTS: DbView['type'][] = ['table', 'board', 'gallery', 'list', 'calendar'];
 const OPERATORS: DbFilter['operator'][] = ['contains', 'not_contains', 'equals', 'not_equals', 'is_empty', 'is_not_empty', 'gt', 'gte', 'lt', 'lte', 'before', 'after', 'is_checked', 'is_unchecked'];
@@ -57,6 +59,9 @@ export function ViewSettings({ data, view, creating = false, initialTab = 'layou
         return <div className="qdb-property-rule" key={id}>
           <label><input type="checkbox" checked={!draft.hiddenProperties.includes(id)} disabled={property.type === 'title'} onChange={event => patch({ hiddenProperties: event.target.checked ? draft.hiddenProperties.filter(key => key !== id) : [...draft.hiddenProperties, id] })} />{property.name}</label>
           <input aria-label={t('dbx.columnWidth', { name: property.name })} type="number" min={60} max={1600} value={draft.widths[id] ?? (property.type === 'title' ? 280 : 180)} onChange={event => patch({ widths: { ...draft.widths, [id]: Math.max(60, Math.min(1600, Number(event.target.value) || (property.type === 'title' ? 280 : 180))) } })} />
+          {draft.type === 'table' && <select aria-label={t('dbx.calculateProperty', { name: property.name })} value={draft.aggregations?.[id] ?? ''} onChange={event => {
+            const aggregations = { ...draft.aggregations }; if (event.target.value) aggregations[id] = event.target.value as DbAggregation; else delete aggregations[id]; patch({ aggregations });
+          }}><option value="">{t('dbx.noCalculation')}</option>{allowedCellAggregations(property, data.rows.map(row => rowValue(data, row, property))).map(operation => <option key={operation} value={operation}>{t(`dbx.property.aggregate.${operation}`)}</option>)}</select>}
           <button type="button" aria-label={t('dbx.moveUp')} disabled={!index} onClick={() => move(-1)}><ArrowUp size={14} /></button><button type="button" aria-label={t('dbx.moveDown')} disabled={index === draft.propertyOrder.length - 1} onClick={() => move(1)}><ArrowDown size={14} /></button>
         </div>;
       })}
