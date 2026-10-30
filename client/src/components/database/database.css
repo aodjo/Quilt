@@ -1,6 +1,8 @@
 .qdb-page { width:100%; max-width:1680px; padding:88px 48px 96px; color:var(--text-primary); }
 .qdb-page.qdb-embedded { padding:0; }
 .qdb-page-heading { max-width:900px; margin-bottom:32px; }
+.qdb-page-heading .page-toolbar { min-height:24px; margin-top:0; }
+.qdb-page:hover .page-toolbar,.qdb-page-heading:focus-within .page-toolbar { opacity:1; }
 .qdb-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:12px; min-height:44px; border-bottom:1px solid var(--border-color); margin-bottom:0; }
 .qdb-view-tabs { display:flex; align-items:center; gap:4px; min-width:0; max-width:100%; overflow-x:auto; }
 .qdb-view-tabs button,.qdb-tools button,.qdb-bottom button,.qdb-text-button { display:inline-flex; align-items:center; justify-content:center; gap:6px; flex:none; border:0; border-radius:5px; padding:5px 8px; color:var(--text-secondary); background:transparent; font:inherit; font-size:13px; cursor:pointer; white-space:nowrap; }

@@ -103,6 +103,36 @@ try {
   await alignedButtons();
   await screenshot('one-column-light');
 
+  stage = 'page icon add, change, dismiss and remove';
+  const addIcon = current.locator('.page-toolbar-btn').filter({ hasText: t('editor.icon.add') });
+  await current.locator('.qdb-page-heading').hover();
+  await addIcon.click();
+  await current.locator('.emoji-picker-search').waitFor();
+  assert.equal(await current.locator('.emoji-picker-remove').count(), 0);
+  await current.locator('.qdb-search input').click();
+  assert.equal(await current.locator('.emoji-picker').count(), 0, 'Clicking outside must close the icon picker');
+  const chooseIcon = async (icon: string, action: () => Promise<unknown>) => {
+    const saved = current.waitForResponse(response => response.url() === `${origin}/api/pages/${narrowSchema.id}` && response.request().method() === 'PUT');
+    await action(); assert.equal((await saved).ok(), true);
+    assert.equal((await request<Page>(owner, `/api/pages/${narrowSchema.id}`)).icon || '', icon);
+  };
+  await addIcon.click();
+  await current.locator('.emoji-picker-search').fill('책');
+  await chooseIcon('📚', () => current.locator('.emoji-picker').getByRole('button', { name: '📚', exact: true }).click());
+  await current.reload(); await current.locator('.page-icon-lg').waitFor();
+  assert.equal(await current.locator('.page-icon-lg').textContent(), '📚');
+  assert.equal(await addIcon.count(), 0);
+  await current.locator('.page-icon-lg').click();
+  await chooseIcon('📊', () => current.locator('.emoji-picker').getByRole('button', { name: '📊', exact: true }).click());
+  assert.equal(await current.locator('.page-icon-lg').textContent(), '📊');
+  await screenshot('page-icon');
+  await current.locator('.page-icon-lg').click();
+  await chooseIcon('', () => current.getByRole('button', { name: t('emoji.removeIcon'), exact: true }).click());
+  assert.equal(await current.locator('.page-icon-lg').count(), 0);
+  await current.reload(); await current.locator('td[data-property-id="title"]').waitFor();
+  assert.equal(await current.locator('.page-icon-lg').count(), 0);
+  assert.equal(await addIcon.count(), 1);
+
   stage = 'twelve-column geometry and quiet display cells';
   await current.goto(`${origin}/${source.id}`); await cell('alpha', 'title').waitFor();
   assert.equal((await get()).schema.properties.length, 12);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Plus, Filter, ArrowDownUp, Search, MoreHorizontal, Table2, Columns3, LayoutGrid, List, CalendarDays, Smile, Menu } from 'lucide-react';
+import { Plus, Filter, ArrowDownUp, Search, MoreHorizontal, Table2, Columns3, LayoutGrid, List, CalendarDays, Menu } from 'lucide-react';
 import * as api from '../lib/api';
 import type { DbData, DbMutation, DbOption, DbProperty, DbRow, DbValue, DbView } from '../lib/api';
 import { applyDatabaseMutation } from '../../../worker/src/lib/database';
@@ -76,6 +76,14 @@ function DatabasePanel({ pageId, readOnly = false, embedded = false, publicLink 
     const close = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); setMobileNav(false); } };
     document.addEventListener('keydown', close); return () => document.removeEventListener('keydown', close);
   }, [mobileNav]);
+  useEffect(() => {
+    if (!iconPicker) return;
+    const close = (event: MouseEvent) => {
+      if (iconArea.current && !iconArea.current.contains(event.target as Node)) setIconPicker(false);
+    };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [iconPicker]);
   useEffect(() => {
     const guard = (event: BeforeUnloadEvent) => { if (pending.current.length || failed.current.length) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', guard); return () => window.removeEventListener('beforeunload', guard);
@@ -164,7 +172,24 @@ function DatabasePanel({ pageId, readOnly = false, embedded = false, publicLink 
     {!embedded && <header className="document-topbar"><button type="button" className="qdb-mobile-nav" aria-label={t('dbx.navigation')} aria-expanded={mobileNav} onClick={() => setMobileNav(value => !value)}><Menu size={18} /></button><div className="document-topbar-breadcrumb"><Breadcrumb pageId={pageId} inline /></div><div className="document-topbar-actions"><DocumentHistory pageId={pageId} updatedAt={metadata?.updatedAt ?? Date.now()} client={null} pending={saving} saving={saving} readOnly={!canEdit} /><button ref={shareButton} className="document-share-trigger" onClick={() => setShare(value => !value)} aria-expanded={share}>{t('publish.share')}</button></div></header>}
     {mobileNav && <button type="button" className="qdb-mobile-backdrop" aria-label={t('dbx.closeNavigation')} onClick={() => setMobileNav(false)} />}
     <section className={`qdb-page${embedded ? ' qdb-embedded' : ''}`} data-theme={theme} aria-busy={saving}>
-      {!embedded && <div className="qdb-page-heading"><div ref={iconArea} className="page-icon-area">{metadata?.icon ? <button className="page-icon-lg" disabled={!canChangeMetadata} onClick={() => setIconPicker(value => !value)}>{metadata.icon}</button> : canChangeMetadata && <button type="button" className="qdb-text-button" onClick={() => setIconPicker(true)}><Smile size={15} />{t('editor.icon.add')}</button>}{iconPicker && <EmojiPicker onSelect={icon => context.updatePage(pageId, { icon })} onRemove={() => context.updatePage(pageId, { icon: '' })} onClose={() => setIconPicker(false)} />}</div><PageHeader pageId={pageId} readOnly={!canEdit} /></div>}
+      {!embedded && <div className="qdb-page-heading">
+        <div className="page-toolbar">
+          {!metadata?.icon && canChangeMetadata && <button type="button" className="page-toolbar-btn" onClick={() => setIconPicker(true)}>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.25" />
+              <circle cx="5.5" cy="6.5" r="1" fill="currentColor" />
+              <circle cx="10.5" cy="6.5" r="1" fill="currentColor" />
+              <path d="M5 10c.8 1.2 2 1.8 3 1.8s2.2-.6 3-1.8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+            </svg>
+            {t('editor.icon.add')}
+          </button>}
+        </div>
+        <div ref={iconArea} className="page-icon-area">
+          {metadata?.icon && <button type="button" className="page-icon-lg" disabled={!canChangeMetadata} onClick={() => setIconPicker(value => !value)}>{metadata.icon}</button>}
+          {iconPicker && canChangeMetadata && <EmojiPicker onSelect={icon => context.updatePage(pageId, { icon })} onRemove={metadata?.icon ? () => context.updatePage(pageId, { icon: '' }) : undefined} onClose={() => setIconPicker(false)} />}
+        </div>
+        <PageHeader pageId={pageId} readOnly={!canEdit} />
+      </div>}
       {content}
     </section>
     {propertyDialog && <PropertyEditor property={propertyDialog === 'new' ? undefined : propertyDialog} data={data} databases={Object.values(context.pages).filter(page => page.type === 'database' && !page.wrappedKey).map(page => ({ id: page.id, title: page.title || t('common.untitled') }))} loadDatabase={api.fetchDatabase}
