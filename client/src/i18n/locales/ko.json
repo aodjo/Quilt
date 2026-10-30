@@ -535,6 +535,7 @@
   "dbx.confirmDeleteView": "이 보기를 삭제하시겠어요?",
   "dbx.deleteView": "보기 삭제",
   "dbx.searchRows": "데이터베이스 검색",
+  "dbx.open": "열기",
   "dbx.openRow": "{name} 열기",
   "dbx.rowActions": "행 메뉴",
   "dbx.duplicate": "복제",

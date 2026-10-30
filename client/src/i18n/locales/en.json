@@ -535,6 +535,7 @@
   "dbx.confirmDeleteView": "Confirm delete view",
   "dbx.deleteView": "Delete view",
   "dbx.searchRows": "Search database",
+  "dbx.open": "Open",
   "dbx.openRow": "Open {name}",
   "dbx.rowActions": "Row actions",
   "dbx.duplicate": "Duplicate",

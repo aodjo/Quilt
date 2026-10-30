@@ -132,9 +132,9 @@
 .qdb-table tr:hover .qdb-action-column .qdb-row-actions,.qdb-table .qdb-action-column:focus-within .qdb-row-actions{opacity:1}
 .qdb-value-cell,.qdb-title-cell{min-height:34px;display:flex;align-items:stretch;min-width:0;position:relative}
 .qdb-title-cell>.qdb-cell-display-trigger,.qdb-title-cell>.qdb-cell-edit-wrap,.qdb-value-cell>.qdb-cell-display-trigger,.qdb-value-cell>.qdb-cell-edit-wrap{flex:1;min-width:0}
-.qdb-title-cell>.qdb-open-row{position:absolute;right:4px;top:3px;z-index:2;width:24px;height:26px;border:1px solid var(--border-color);border-radius:4px;background:var(--bg-primary);opacity:0}
+.qdb-title-cell>.qdb-open-row{position:absolute;right:4px;top:3px;z-index:2;width:auto;height:26px;gap:4px;padding:0 6px;border:1px solid var(--border-color);border-radius:4px;background:var(--bg-primary);font:inherit;font-size:12px;white-space:nowrap;opacity:0}
 .qdb-title-cell:hover>.qdb-open-row,.qdb-title-cell:focus-within>.qdb-open-row{opacity:1}
-.qdb-title-cell>.qdb-cell-display-trigger,.qdb-title-cell>.qdb-cell-edit-wrap{padding-right:32px}
+.qdb-title-cell>.qdb-cell-display-trigger,.qdb-title-cell>.qdb-cell-edit-wrap{padding-right:64px}
 .qdb-table td[role="gridcell"]{outline:none;cursor:default}
 .qdb-table td.qdb-selected-cell{outline:2px solid var(--accent);outline-offset:-2px;z-index:1}
 .qdb-table td.qdb-editing-cell{z-index:3;background:var(--bg-primary)}
@@ -158,7 +158,7 @@
 .qdb-table .qdb-cell-trigger,.qdb-table .qdb-cell-checkbox-button{box-sizing:border-box;min-height:34px;padding:6px 10px;line-height:22px}
 .qdb-table .qdb-cell-trigger{align-items:center}
 .qdb-table .qdb-cell-editor.editing>.qdb-cell-edit-wrap{box-sizing:border-box;min-height:34px;padding:4px 10px}
-.qdb-table .qdb-title-cell .qdb-cell-trigger,.qdb-table .qdb-title-cell .qdb-cell-editor.editing>.qdb-cell-edit-wrap{padding-right:34px}
+.qdb-table .qdb-title-cell .qdb-cell-trigger,.qdb-table .qdb-title-cell .qdb-cell-editor.editing>.qdb-cell-edit-wrap{padding-right:64px}
 .qdb-table .qdb-cell-editor .qdb-cell-unsaved-error{padding:0 10px 5px;box-sizing:border-box}
 
 .qdb-table .qdb-action-column>.qdb-add-property{display:flex;align-items:center;justify-content:center;width:40px;padding:8px;color:var(--text-secondary)}
