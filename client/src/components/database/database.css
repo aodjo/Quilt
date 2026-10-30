@@ -1,4 +1,4 @@
-.qdb-page { width:100%; max-width:1680px; padding:88px 48px 96px; color:var(--text-primary); }
+.qdb-page { width:100%; max-width:var(--page-width); padding:80px var(--page-gutter) 96px; color:var(--text-primary); }
 .qdb-page.qdb-embedded { padding:0; }
 .qdb-page-heading { max-width:900px; margin-bottom:32px; }
 .qdb-page-heading .page-toolbar { width:max-content; max-width:100%; min-height:24px; margin-top:0; }
@@ -104,7 +104,7 @@
 .qdb-settings>footer>.qdb-primary { color:#fff; background:var(--accent); border-color:transparent; }
 .qdb-settings>footer>.qdb-danger { margin-right:auto; color:var(--danger); }
 .qdb-snapshot { width:100%; font-size:14px; }
-@media(max-width:800px) { .qdb-page { padding:72px 18px 64px; } .qdb-tools { margin-left:0; } .qdb-toolbar { gap:4px; padding-bottom:4px; } .qdb-search input { width:100px; } .qdb-calendar { min-width:0; overflow-x:auto; } .qdb-calendar-grid,.qdb-calendar-week { min-width:500px; } .qdb-list-value { max-width:90px; } }
+@media(max-width:800px) { .qdb-page { padding:72px var(--page-gutter) 64px; } .qdb-tools { margin-left:0; } .qdb-toolbar { gap:4px; padding-bottom:4px; } .qdb-search input { width:100px; } .qdb-calendar { min-width:0; overflow-x:auto; } .qdb-calendar-grid,.qdb-calendar-week { min-width:500px; } .qdb-list-value { max-width:90px; } }
 @media(max-width:500px) { .qdb-layout-grid { grid-template-columns:repeat(3,1fr); } .qdb-rule select,.qdb-rule input { max-width:100%; } .qdb-settings-content { padding:12px; } .qdb-gallery { grid-template-columns:1fr; } .qdb-list-value { display:none; } .qdb-page-heading .page-title { font-size:32px; } }
 
 .published-page article.published-database,.link-page-document.link-page-database{max-width:1400px;width:100%;box-sizing:border-box}
@@ -163,10 +163,8 @@
 
 .qdb-table .qdb-action-column>.qdb-add-property{display:flex;align-items:center;justify-content:center;width:40px;padding:8px;color:var(--text-secondary)}
 
-.qdb-page:not(.qdb-embedded){max-width:none;padding-right:12px}
 .qdb-tools button.qdb-primary{margin-left:auto}
 .qdb-property-rule{flex-wrap:wrap}
 .qdb-property-rule>select{max-width:150px}
-@media(max-width:440px){.qdb-page:not(.qdb-embedded){padding-right:4px}}
 
 .qdb-table tbody tr.qdb-new-row>td{border:0}

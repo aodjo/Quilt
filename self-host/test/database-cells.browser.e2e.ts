@@ -91,13 +91,14 @@ try {
   const geometry = await current.locator('.qdb-table tbody tr[data-row-id="single"]').evaluate(element => [...element.querySelectorAll('td')].map(cell => ({ width: cell.getBoundingClientRect().width, className: cell.className })));
   assert.ok(Math.abs(geometry[0].width - 280) < 2, `Title must be 280px, got ${geometry[0].width}`);
   assert.ok(Math.abs(geometry[1].width - 40) < 2, `Actions must be 40px, got ${geometry[1].width}`);
-  assert.ok(geometry[2].width > 500, `Trailing spacer must absorb the viewport, got ${geometry[2].width}`);
+  assert.ok(geometry[2].width > 400, `Trailing spacer must absorb the content width, got ${geometry[2].width}`);
   assert.equal(await current.locator('.qdb-table input,.qdb-table textarea,.qdb-table select').count(), 0);
   assert.equal(await current.locator('.qdb-table tfoot').count(), 0, 'Unconfigured calculations must not create an empty footer row');
   const alignedButtons = async () => {
     const share = await current.locator('.document-share-trigger').evaluate(element => { const rect = element.getBoundingClientRect(), style = getComputedStyle(element); return { right: rect.right, height: rect.height, color: style.backgroundColor, font: style.fontSize, radius: style.borderRadius, padding: style.paddingInline }; });
     const add = await current.locator('.qdb-tools .qdb-primary').evaluate(element => { const rect = element.getBoundingClientRect(), style = getComputedStyle(element); return { right: rect.right, height: rect.height, color: style.backgroundColor, font: style.fontSize, radius: style.borderRadius, padding: style.paddingInline }; });
-    assert.ok(Math.abs(share.right - add.right) <= 1, `Share/add right edges differ: ${share.right}/${add.right}`);
+    const contentRight = await current.locator('.qdb-table-scroll').evaluate(element => element.getBoundingClientRect().right);
+    assert.ok(Math.abs(contentRight - add.right) <= 1, `Table/add right edges differ: ${contentRight}/${add.right}`);
     assert.deepEqual({ ...share, right: 0 }, { ...add, right: 0 });
   };
   await alignedButtons();
