@@ -224,6 +224,9 @@ try {
   stage = 'row document editing and editor overlays';
   const open = alpha().locator('.qdb-open-row'); await open.click();
   const detail = page.locator('.qdb-row-detail'); await detail.waitFor();
+  await detail.evaluate(async element => { await Promise.allSettled(element.getAnimations().map(animation => animation.finished)); });
+  assert.equal(await detail.evaluate(element => getComputedStyle(element).transform), 'none', 'Opening must release the transform so editor popups keep their viewport coordinates');
+  assert.ok(Math.abs((await detail.boundingBox())!.x + (await detail.boundingBox())!.width - (await page.viewportSize())!.width) < 1);
   const editor = detail.locator('.quilt-editable').first(); await editor.waitFor();
   await editor.click(); await page.keyboard.insertText('데이터베이스 행의 실제 본문');
   await page.waitForFunction(saved => document.querySelector('.qdb-row-body-status')?.textContent === saved, t('dbx.row.saved'));
@@ -240,11 +243,28 @@ try {
   await page.keyboard.press('Backspace');
   await page.waitForFunction(saved => document.querySelector('.qdb-row-body-status')?.textContent === saved, t('dbx.row.saved'));
   await screenshot('row-light');
-  await detail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click(); await detail.waitFor({ state: 'hidden' });
+  const exitMotion = await detail.evaluate(async (element, label) => {
+    const button = element.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+    button.click(); await Promise.resolve();
+    const animation = element.getAnimations()[0];
+    if (!animation) return null;
+    animation.pause(); animation.currentTime = Number(animation.effect!.getTiming().duration) / 2;
+    const snapshot = { connected: element.isConnected, x: element.getBoundingClientRect().x, width: element.getBoundingClientRect().width };
+    animation.finish(); return snapshot;
+  }, t('dbx.row.close'));
+  assert.ok(exitMotion, 'Closing must animate before unmounting');
+  assert.equal(exitMotion.connected, true);
+  assert.ok(exitMotion.x > page.viewportSize()!.width - exitMotion.width && exitMotion.x < page.viewportSize()!.width, 'The closing panel must move right through the viewport');
+  await detail.waitFor({ state: 'hidden' });
   assert.equal(await open.evaluate(element => document.activeElement === element), true);
   await page.reload(); await alpha().locator('.qdb-open-row').click(); await editor.waitFor();
   await detail.getByText('본문 저장 및 복원 확인', { exact: true }).waitFor();
   await detail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click(); await detail.waitFor({ state: 'hidden' });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await alpha().locator('.qdb-open-row').click(); await detail.waitFor();
+  assert.equal(await detail.evaluate(element => element.getAnimations().length), 0, 'Reduced motion must skip sliding');
+  await page.keyboard.press('Escape'); await detail.waitFor({ state: 'hidden' });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   console.log('Verified: row opens an actual persisted child document; real editor typing, undo, slash-menu layering and focus restoration work');
 
   stage = 'dark and narrow screenshots';
