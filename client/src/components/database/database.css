@@ -142,7 +142,7 @@
 .qdb-column-resize{position:absolute;inset:0 -3px 0 auto;width:7px;z-index:4;cursor:col-resize;outline:0}
 .qdb-column-resize:hover,.qdb-column-resize:focus-visible{background:var(--accent)}
 .qdb-table tbody tr.qdb-new-row:hover{background:transparent}
-.qdb-add-row{display:flex;align-items:center;gap:6px;width:100%;height:34px;padding:6px 10px;border:0;background:transparent;color:var(--text-secondary);font:inherit;font-size:13px;text-align:left;cursor:pointer}
+.qdb-add-row{display:flex;align-items:center;gap:6px;width:max-content;max-width:100%;height:34px;padding:6px 10px;border:0;background:transparent;color:var(--text-secondary);font:inherit;font-size:13px;text-align:left;cursor:pointer}
 .qdb-add-row:hover,.qdb-add-row:focus-visible{background:var(--bg-hover);color:var(--text-primary)}
 .qdb-summary{height:32px;min-height:32px;padding:0;justify-content:flex-end;white-space:nowrap}
 .qdb-summary>button{display:flex;align-items:center;justify-content:flex-end;gap:8px;width:100%;height:32px;padding:4px 10px;border:0;background:transparent;color:var(--text-secondary);font:inherit;font-size:11px;opacity:0;cursor:pointer}
