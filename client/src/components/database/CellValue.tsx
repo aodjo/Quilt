@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ChangeEvent, KeyboardEvent, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, LoaderCircle, Paperclip, Plus, Search, X } from 'lucide-react';
+import { Check, FileText, LoaderCircle, Paperclip, Plus, Search, X } from 'lucide-react';
 import type { DbColor, DbOption, DbProperty, DbValue } from '../../../../worker/src/lib/database-types';
 import { useI18n } from '../../i18n';
 import './cell-editor.css';
@@ -16,6 +16,7 @@ export interface CellEditorProps extends DisplayProps {
   onCreateOption?: (name: string) => Promise<DbOption>;
   editing?: boolean;
   initialInput?: string;
+  pageIcon?: string;
   onEditingChange?: (editing: boolean) => void;
   onNavigate?: (direction: Direction) => void;
 }
@@ -254,6 +255,7 @@ function CheckboxActivation({ value, onChange, finish }: { value: DbValue | unde
 export function CellEditor(props: CellEditorProps) {
   const { property, value, error, choices = [], readOnly = false, onChange, editing, onEditingChange, onNavigate } = props;
   const { t } = useI18n(), host = useRef<HTMLDivElement>(null), trigger = useRef<HTMLDivElement>(null);
+  const pageIcon = props.pageIcon === undefined ? null : <span className="qdb-cell-page-icon" aria-hidden="true">{props.pageIcon || <FileText size={15} />}</span>;
   const [local, setLocal] = useState(false), [invalid, setInvalid] = useState<InvalidDraft>();
   const controlled = editing !== undefined, editable = !readOnly && !COMPUTED.has(property.type), active = editable && (editing ?? local);
   const changeEditing = (next: boolean) => { if (!controlled) setLocal(next); onEditingChange?.(next); };
@@ -267,13 +269,13 @@ export function CellEditor(props: CellEditorProps) {
       const index = focused ? elements.indexOf(focused) : -1; if (index >= 0) elements[index + (direction === 'previous' ? -1 : 1)]?.focus();
     }
   };
-  if (!editable) return <CellDisplay property={property} value={value} error={error} choices={choices} />;
+  if (!editable) return <>{pageIcon}<CellDisplay property={property} value={value} error={error} choices={choices} /></>;
   if (property.type === 'checkbox') return <div ref={host} className="qdb-cell-editor qdb-cell-checkbox-editor"><button type="button" className="qdb-cell-checkbox-button" role="checkbox" aria-label={property.name} aria-checked={!!value} tabIndex={controlled ? -1 : 0} onKeyDown={event => { if (!composing(event) && ['Enter', ' '].includes(event.key)) { event.preventDefault(); event.stopPropagation(); onChange(!value); finish(true); } }} onClick={event => { event.stopPropagation(); onChange(!value); finish(true); }}><CellDisplay property={property} value={value} /></button>{active && <CheckboxActivation value={value} onChange={onChange} finish={finish} />}</div>;
   return <div ref={host} className={`qdb-cell-editor${active ? ' editing' : ''}${TEXT.has(property.type) ? ' qdb-cell-text-editor' : ''}`}>
     {active && TEXT.has(property.type) ? <TextEditor {...props} finish={finish} initialDraft={invalid} onInvalid={setInvalid} onClear={() => setInvalid(undefined)} /> : <>
       <div ref={trigger} className={`qdb-cell-trigger${!TEXT.has(property.type) ? ' qdb-cell-choice-trigger' : ''}`} role="button" tabIndex={controlled ? -1 : 0} aria-label={property.name} aria-haspopup={TEXT.has(property.type) ? undefined : 'dialog'} aria-expanded={TEXT.has(property.type) ? undefined : active}
         onClick={() => changeEditing(true)} onKeyDown={event => { if (!composing(event) && ['Enter', ' '].includes(event.key)) { event.preventDefault(); event.stopPropagation(); changeEditing(true); } }}>
-        <CellDisplay property={property} value={value} error={error} choices={choices} />
+        {pageIcon}<CellDisplay property={property} value={value} error={error} choices={choices} />
         {value === null || value === undefined || value === '' || Array.isArray(value) && !value.length ? <span className="qdb-cell-placeholder" aria-hidden="true">{TEXT.has(property.type) ? '' : t('dbx.cell.empty')}</span> : null}
       </div>{invalid && <span className="qdb-cell-error qdb-cell-unsaved-error" role="alert" title={invalid.text}>{invalid.error}</span>}
     </>}

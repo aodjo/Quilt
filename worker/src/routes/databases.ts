@@ -71,7 +71,19 @@ async function decorate(c: Context<AppEnv>, page: Page, data: DbData): Promise<D
   }
   const permission = await pagePermission(c.env.DB, c.get('userId'), page);
   if (!permission) deny('Access denied', 403);
-  return { ...data, ...evaluateDatabase(data, related), relationOptions: options, permission: permission! };
+  const rowIcons: Record<string, string> = {};
+  const childIds = data.rows.flatMap(row => row.pageId ? [row.pageId] : []);
+  if (childIds.length && data.views.some(view => view.type === 'table' && view.showPageIcons !== false)) {
+    const children = await c.env.DB.prepare(
+      "SELECT id,icon FROM pages_meta WHERE parent_id=? AND workspace_id IS ? AND type='doc' AND wrapped_key IS NULL AND scope IN ('personal','team') AND icon<>'' AND id IN(SELECT value FROM json_each(?))",
+    ).bind(page.id, page.workspaceId ?? null, JSON.stringify(childIds)).all<{ id: string; icon: string }>();
+    const icons = new Map(children.results.map(child => [child.id, child.icon]));
+    for (const row of data.rows) {
+      const icon = row.pageId && icons.get(row.pageId);
+      if (icon) rowIcons[row.id] = icon;
+    }
+  }
+  return { ...data, ...evaluateDatabase(data, related), relationOptions: options, rowIcons, permission: permission! };
 }
 async function validateReferences(c: Context<AppEnv>, page: Page, next: DbData, previous: DbData) {
   const targets = new Map<string, DbData | null>();

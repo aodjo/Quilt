@@ -4,7 +4,7 @@ import { Plus, Filter, ArrowDownUp, Search, MoreHorizontal, Table2, Columns3, La
 import * as api from '../lib/api';
 import type { DbData, DbMutation, DbOption, DbProperty, DbRow, DbValue, DbView } from '../lib/api';
 import { applyDatabaseMutation } from '../../../worker/src/lib/database';
-import { visibleRows } from '../lib/databaseView';
+import { rowValue, valueText, viewProperties, visibleRows } from '../lib/databaseView';
 import { changedPropertyPatch } from '../lib/databaseCells';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
@@ -17,6 +17,7 @@ import { DatabaseSurface } from './database/DatabaseSurface';
 import { ViewSettings } from './database/ViewSettings';
 import { PropertyEditor } from './database/PropertyEditor';
 import { RowDetail } from './database/RowDetail';
+import { TitleAutofill } from './database/TitleAutofill';
 import type { CellChoice } from './database/CellValue';
 import './database/database.css';
 import './document-chrome.css';
@@ -35,8 +36,10 @@ function DatabasePanel({ pageId, readOnly = false, embedded = false, publicLink 
   const selectionKey = `quilt.database.view:${context.user?.id ?? 'link'}:${workspaceId ?? 'link'}:${pageId}`;
   const [selected, setSelected] = useState(() => { try { return localStorage.getItem(selectionKey) ?? ''; } catch { return ''; } });
   const [query, setQuery] = useState(''), [localView, setLocalView] = useState<DbView | null>(null);
-  const [viewDialog, setViewDialog] = useState<{ view: DbView; creating?: boolean; tab?: string } | null>(null);
+  const [viewDialog, setViewDialog] = useState<{ view: DbView; creating?: boolean; tab?: string; filterPropertyId?: string } | null>(null);
   const [propertyDialog, setPropertyDialog] = useState<DbProperty | 'new' | null>(null);
+  const [placement, setPlacement] = useState<{ viewId: string; anchorId: string; side: 'left' | 'right' }>();
+  const [autofill, setAutofill] = useState<DbProperty | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [share, setShare] = useState(false), [iconPicker, setIconPicker] = useState(false), [people, setPeople] = useState<CellChoice[]>([]);
   const shareButton = useRef<HTMLButtonElement>(null), iconArea = useRef<HTMLDivElement>(null);
@@ -47,7 +50,7 @@ function DatabasePanel({ pageId, readOnly = false, embedded = false, publicLink 
     let snapshot = base.current;
     const inFlight = new Set(pending.current.map(entry => mutationIdentity(entry.action)));
     for (const action of [...failed.current.filter(action => !inFlight.has(mutationIdentity(action))), ...pending.current.map(entry => entry.action)]) {
-      try { snapshot = { ...applyDatabaseMutation(snapshot, action, actorId), computed: base.current.computed, errors: base.current.errors, relationOptions: base.current.relationOptions, permission: base.current.permission }; }
+      try { snapshot = { ...applyDatabaseMutation(snapshot, action, actorId), computed: base.current.computed, errors: base.current.errors, relationOptions: base.current.relationOptions, rowIcons: base.current.rowIcons, permission: base.current.permission }; }
       catch { /* The server validates again against its current schema. */ }
     }
     setData(snapshot); setSaving(pending.current.length > 0);
@@ -163,7 +166,16 @@ function DatabasePanel({ pageId, readOnly = false, embedded = false, publicLink 
       <button type="button" aria-label={t('dbx.viewSettings')} onClick={() => editView('layout')}><MoreHorizontal size={17} /></button>
       {canEdit && <button type="button" className="qdb-primary" onClick={() => void addRow({}, 'page')}><Plus size={14} />{t('dbx.newRow')}</button>}
     </div></div>
-    <DatabaseSurface key={view.id} data={displayData} view={view} query={query} readOnly={!canEdit} choices={choices} onOpenRow={showRow} onUpdate={updateCell} onAdd={addRow} onProperty={setPropertyDialog} onUpload={upload} onCreateOption={createOption} onResize={(property, width) => mutate({ type: 'view.column.resize', id: view.id, propertyId: property.id, width })}
+    <DatabaseSurface key={view.id} data={displayData} view={view} query={query} readOnly={!canEdit} choices={choices} onOpenRow={showRow} onUpdate={updateCell} onAdd={addRow}
+      onProperty={property => { setPlacement(undefined); setPropertyDialog(property); }}
+      titleActions={{
+        updateProperty: (property, patch) => perform({ type: 'property.update', id: property.id, patch }),
+        updateView: patch => perform({ type: 'view.update', id: view.id, patch }),
+        filter: property => setViewDialog({ view, tab: 'filters', filterPropertyId: property.id }),
+        insert: (property, side) => { setPlacement({ viewId: view.id, anchorId: property.id, side }); setPropertyDialog('new'); },
+        autofill: context.user ? setAutofill : undefined,
+      }}
+      onUpload={upload} onCreateOption={createOption} onResize={(property, width) => mutate({ type: 'view.column.resize', id: view.id, propertyId: property.id, width })}
       onDelete={row => perform({ type: 'row.delete', id: row.id })} onDuplicate={row => perform({ type: 'row.duplicate', id: row.id, newId: crypto.randomUUID() })}
       onAggregate={(property, operation) => { const aggregations = { ...view.aggregations }; if (operation) aggregations[property.id] = operation; else delete aggregations[property.id]; perform({ type: 'view.update', id: view.id, patch: { aggregations } }); }} />
     {canEdit && view.type !== 'table' && <div className="qdb-bottom"><button type="button" onClick={() => setPropertyDialog('new')}><Plus size={14} />{t('dbx.addProperty')}</button></div>}
@@ -193,10 +205,29 @@ function DatabasePanel({ pageId, readOnly = false, embedded = false, publicLink 
       {content}
     </section>
     {propertyDialog && <PropertyEditor property={propertyDialog === 'new' ? undefined : propertyDialog} data={data} databases={Object.values(context.pages).filter(page => page.type === 'database' && !page.wrappedKey).map(page => ({ id: page.id, title: page.title || t('common.untitled') }))} loadDatabase={api.fetchDatabase}
-      onSave={async property => { await mutate(propertyDialog === 'new' ? { type: 'property.add', property } : { type: 'property.update', id: property.id, patch: changedPropertyPatch(propertyDialog, property) }); }}
-      onDelete={propertyDialog !== 'new' && propertyDialog.type !== 'title' ? async () => { await mutate({ type: 'property.delete', id: propertyDialog.id }); } : undefined} onClose={() => setPropertyDialog(null)} />}
-    {viewDialog && <ViewSettings key={viewDialog.view.id} data={data} view={viewDialog.view} creating={viewDialog.creating} initialTab={viewDialog.tab} readOnly={!canEdit} onSave={saveView}
+      onSave={async property => { await mutate(propertyDialog === 'new' ? { type: 'property.add', property, placement } : { type: 'property.update', id: property.id, patch: changedPropertyPatch(propertyDialog, property) }); }}
+      onDelete={propertyDialog !== 'new' && propertyDialog.type !== 'title' ? async () => { await mutate({ type: 'property.delete', id: propertyDialog.id }); } : undefined}
+      onClose={() => { setPropertyDialog(null); setPlacement(undefined); }} />}
+    {viewDialog && <ViewSettings key={viewDialog.view.id} data={data} view={viewDialog.view} creating={viewDialog.creating} initialTab={viewDialog.tab} filterPropertyId={viewDialog.filterPropertyId} readOnly={!canEdit} onSave={saveView}
       onDelete={canEdit && !viewDialog.creating && data.views.length > 1 ? async () => { const next = await mutate({ type: 'view.delete', id: viewDialog.view.id }); setView(next.defaultViewId); } : undefined} onClose={() => setViewDialog(null)} />}
+    {autofill && canEdit && <TitleAutofill property={autofill} onClose={() => setAutofill(null)}
+      rows={visibleRows(displayData, view, query)
+        .filter(row => !String(row.cells[autofill.id] ?? '').trim())
+        .map(row => ({
+          id: row.id,
+          context: viewProperties(displayData, view)
+            .filter(property => ['text', 'number', 'select', 'status', 'multi_select', 'date', 'checkbox'].includes(property.type))
+            .map(property => {
+              const value = valueText(displayData, property, rowValue(displayData, row, property));
+              return value ? `${property.name}: ${value}` : '';
+            }).filter(Boolean).join('\n').slice(0, 2000),
+        }))}
+      onFill={async (id, title) => {
+        const current = base.current?.rows.find(row => row.id === id);
+        if (!current || String(current.cells[autofill.id] ?? '').trim()) return false;
+        const next = await mutate({ type: 'row.fillTitle', id, title });
+        return next.rows.find(row => row.id === id)?.cells[autofill.id] === title;
+      }} />}
     {row && <RowDetail key={row.id} databaseId={pageId} row={row} data={data} readOnly={!canEdit} publicLink={publicLink} theme={theme} choices={choices} onUpload={upload} onCreateOption={createOption} onChange={(propertyId, value) => perform({ type: 'row.update', id: row.id, cells: { [propertyId]: value } })} onClose={closeRow}
       onOpenPage={pageId => { closeRow(); void (async () => { await context.refreshPages(); navigate(`${publicLink ? '/l' : ''}/${pageId}`); })(); }} />}
     {share && <PublishDialog pageId={pageId} title={metadata?.title || data.title || t('common.untitled')} getContent={() => JSON.stringify(data)} onClose={() => setShare(false)} anchorRef={shareButton} />}

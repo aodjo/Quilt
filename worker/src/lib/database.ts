@@ -31,6 +31,8 @@ function property(raw: unknown): DbProperty {
   if (!TYPES.includes(type)) fail('Unsupported property type');
   const name = text(value.name, 'property name', 200); if (!name.trim()) fail('Property names cannot be empty');
   const result: DbProperty = { id: propertyId, name, type };
+  if (value.description !== undefined) result.description = text(value.description, 'property description', 2000);
+  if (value.icon !== undefined) result.icon = text(value.icon, 'property icon', 64);
   if (OPTION_TYPES.has(type)) {
     result.options = (value.options === undefined ? [] : array(value.options, 'options')).map(entry => option(entry, propertyId));
     unique(result.options.map(entry => entry.id), 'option identifiers');
@@ -117,6 +119,12 @@ function view(raw: unknown, properties: DbProperty[]): DbView {
   const result: DbView = { id: id(value.id), name: text(value.name, 'view name', 100), type: type as DbView['type'], filters, filterMode: value.filterMode === undefined ? 'and' : value.filterMode as 'and' | 'or', sorts, hiddenProperties, propertyOrder: [...order, ...propertyIds.filter(key => !order.includes(key))], widths };
   if (!result.name.trim() || !['and','or'].includes(result.filterMode) || filters.length > 50 || sorts.length > 20) fail('Invalid view');
   if (value.groupBy !== undefined && value.groupBy !== '') result.groupBy = requireProperty(value.groupBy);
+  if (value.showPageIcons !== undefined) {
+    if (typeof value.showPageIcons !== 'boolean') fail('Invalid page icon setting');
+    result.showPageIcons = value.showPageIcons as boolean;
+  }
+  if (value.wrappedProperties !== undefined) result.wrappedProperties = unique(array(value.wrappedProperties, 'wrapped properties').map(requireProperty), 'wrapped properties');
+  if (value.frozenThrough !== undefined && value.frozenThrough !== '') result.frozenThrough = requireProperty(value.frozenThrough);
   if (value.dateProperty !== undefined && value.dateProperty !== '') { result.dateProperty = requireProperty(value.dateProperty); if (!['date','created_time','last_edited_time'].includes(properties.find(prop => prop.id === result.dateProperty)!.type)) fail('Calendar requires a date property'); }
   if (value.aggregations !== undefined) {
     result.aggregations = {};
@@ -173,10 +181,36 @@ export function applyDatabaseMutation(raw: DbData, rawAction: DbMutation, actorI
   switch (action.type) {
     case 'row.add': { const row = normalizeRow(action.row, data.schema.properties, false); if (row.pageId) fail('Row pages are assigned by the server'); const existing = data.rows.find(entry => entry.id === row.id); if (existing) { if (JSON.stringify(existing.cells) === JSON.stringify(row.cells)) return data; fail('Row already exists'); } row.createdAt = stamp; row.updatedAt = stamp; if (actorId) row.createdBy = row.updatedBy = actorId; data.rows.push(row); break; }
     case 'row.update': { const row = findRow(action.id), cells = object(action.cells, 'cells'); let changed = false; for (const [key, value] of Object.entries(cells)) { const prop = findProperty(key); if (DERIVED.has(prop.type)) fail('Computed properties are read-only'); const normalized = cell(prop, value)!; changed ||= JSON.stringify(row.cells[key]) !== JSON.stringify(normalized); row.cells[key] = normalized; } if (!changed) return data; row.updatedAt = stamp; if (actorId) row.updatedBy = actorId; break; }
+    case 'row.fillTitle': {
+      const row = findRow(action.id), title = data.schema.properties.find(prop => prop.type === 'title')!;
+      if (String(row.cells[title.id] ?? '').trim()) return data;
+      const value = text(action.title, 'cell text', 1000).trim();
+      if (!value) return data;
+      row.cells[title.id] = value;
+      row.updatedAt = stamp;
+      if (actorId) row.updatedBy = actorId;
+      break;
+    }
     case 'row.delete': id(action.id); if (!data.rows.some(row => row.id === action.id)) return data; data.rows = data.rows.filter(row => row.id !== action.id); break;
     case 'row.duplicate': { const row = findRow(action.id), newId = id(action.newId); const existing = data.rows.find(entry => entry.id === newId); if (existing) { if (JSON.stringify(existing.cells) === JSON.stringify(row.cells)) return data; fail('Row already exists'); } const duplicate: DbRow = { id: newId, cells: JSON.parse(JSON.stringify(row.cells)), createdAt: stamp, updatedAt: stamp }; if (actorId) duplicate.createdBy = duplicate.updatedBy = actorId; data.rows.splice(data.rows.indexOf(row) + 1, 0, duplicate); break; }
     case 'row.move': { const row = findRow(action.id); if (action.beforeId === row.id) break; if (action.beforeId !== null) findRow(action.beforeId); data.rows = data.rows.filter(entry => entry.id !== row.id); const position = action.beforeId === null ? data.rows.length : data.rows.findIndex(entry => entry.id === action.beforeId); data.rows.splice(position, 0, row); break; }
-    case 'property.add': { const prop = property(action.property), existing = data.schema.properties.find(entry => entry.id === prop.id); if (existing) { if (JSON.stringify(existing) === JSON.stringify(prop)) return data; fail('Property already exists with a different definition'); } if (prop.type === 'title') fail('Title is immutable'); data.schema.properties.push(prop); break; }
+    case 'property.add': {
+      const prop = property(action.property), existing = data.schema.properties.find(entry => entry.id === prop.id);
+      if (existing) {
+        if (JSON.stringify(existing) === JSON.stringify(prop)) return data;
+        fail('Property already exists with a different definition');
+      }
+      if (prop.type === 'title') fail('Title is immutable');
+      if (action.placement !== undefined) {
+        const placement = object(action.placement, 'property placement');
+        const target = data.views.find(view => view.id === id(placement.viewId)) ?? fail('View not found');
+        const anchor = target.propertyOrder.indexOf(findProperty(id(placement.anchorId)).id);
+        if (anchor < 0 || (placement.side !== 'left' && placement.side !== 'right')) fail('Invalid property placement');
+        target.propertyOrder.splice(anchor + (placement.side === 'right' ? 1 : 0), 0, prop.id);
+      }
+      data.schema.properties.push(prop);
+      break;
+    }
     case 'property.option.add': {
       const prop = findProperty(action.id);
       if (!OPTION_TYPES.has(prop.type)) fail('This property does not support options');
@@ -202,7 +236,7 @@ export function applyDatabaseMutation(raw: DbData, rawAction: DbMutation, actorI
       for (const row of data.rows) { const converted = convertValue(old, next, row.cells[old.id]); if (converted === undefined) delete row.cells[old.id]; else row.cells[old.id] = converted; }
       data.schema.properties[data.schema.properties.indexOf(old)] = next; break;
     }
-    case 'property.delete': { id(action.id); const prop = data.schema.properties.find(entry => entry.id === action.id); if (!prop) return data; if (prop.type === 'title') fail('The title property cannot be deleted'); if (data.schema.properties.some(entry => entry.rollup?.relationPropertyId === prop.id)) fail('Remove dependent rollups first'); data.schema.properties = data.schema.properties.filter(entry => entry.id !== prop.id); for (const row of data.rows) delete row.cells[prop.id]; for (const view of data.views) { view.filters = view.filters.filter(filter => filter.propertyId !== prop.id); view.sorts = view.sorts.filter(sort => sort.propertyId !== prop.id); view.hiddenProperties = view.hiddenProperties.filter(key => key !== prop.id); view.propertyOrder = view.propertyOrder.filter(key => key !== prop.id); delete view.widths[prop.id]; if (view.aggregations) delete view.aggregations[prop.id]; if (view.groupBy === prop.id) delete view.groupBy; if (view.dateProperty === prop.id) delete view.dateProperty; } break; }
+    case 'property.delete': { id(action.id); const prop = data.schema.properties.find(entry => entry.id === action.id); if (!prop) return data; if (prop.type === 'title') fail('The title property cannot be deleted'); if (data.schema.properties.some(entry => entry.rollup?.relationPropertyId === prop.id)) fail('Remove dependent rollups first'); data.schema.properties = data.schema.properties.filter(entry => entry.id !== prop.id); for (const row of data.rows) delete row.cells[prop.id]; for (const view of data.views) { view.filters = view.filters.filter(filter => filter.propertyId !== prop.id); view.sorts = view.sorts.filter(sort => sort.propertyId !== prop.id); view.hiddenProperties = view.hiddenProperties.filter(key => key !== prop.id); view.propertyOrder = view.propertyOrder.filter(key => key !== prop.id); delete view.widths[prop.id]; if (view.aggregations) delete view.aggregations[prop.id]; if (view.wrappedProperties) view.wrappedProperties = view.wrappedProperties.filter(key => key !== prop.id); if (view.frozenThrough === prop.id) delete view.frozenThrough; if (view.groupBy === prop.id) delete view.groupBy; if (view.dateProperty === prop.id) delete view.dateProperty; } break; }
     case 'property.reorder': { const ids = unique(array(action.ids, 'property order').map(id), 'property order'); if (ids.length !== data.schema.properties.length) fail('Property order must include every property'); data.schema.properties = ids.map(findProperty); break; }
     case 'view.add': { const entry = view(action.view, data.schema.properties), existing = data.views.find(view => view.id === entry.id); if (existing) { if (JSON.stringify(existing) === JSON.stringify(entry)) return data; fail('View already exists with a different definition'); } data.views.push(entry); break; }
     case 'view.update': { const old = data.views.find(view => view.id === id(action.id)) ?? fail('View not found'), patch = object(action.patch, 'view patch'); if (patch.id !== undefined && patch.id !== old.id) fail('View identifiers are immutable'); data.views[data.views.indexOf(old)] = view({ ...old, ...patch, id: old.id }, data.schema.properties); break; }

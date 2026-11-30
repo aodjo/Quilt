@@ -6,6 +6,8 @@ export interface DbOption { id: string; name: string; color: DbColor }
 export type DbAggregation = 'show_original' | 'unique' | 'count' | 'count_values' | 'sum' | 'average' | 'min' | 'max' | 'percent_checked' | 'earliest_date' | 'latest_date';
 export interface DbProperty {
   id: string; name: string; type: DbPropertyType; options?: DbOption[];
+  description?: string;
+  icon?: string;
   formula?: string;
   relation?: { databaseId: string };
   rollup?: { relationPropertyId: string; propertyId: string; aggregation: DbAggregation };
@@ -25,6 +27,9 @@ export interface DbView {
   hiddenProperties: string[]; propertyOrder: string[]; widths: Record<string, number>;
   groupBy?: string; dateProperty?: string;
   aggregations?: Record<string, DbAggregation>;
+  showPageIcons?: boolean;
+  wrappedProperties?: string[];
+  frozenThrough?: string;
 }
 export interface DbData {
   version: 2; revision: number; title: string; schema: { properties: DbProperty[] };
@@ -33,15 +38,17 @@ export interface DbData {
   computed?: Record<string, Record<string, DbValue>>;
   errors?: Record<string, Record<string, string>>;
   relationOptions?: Record<string, Array<{ id: string; title: string }>>;
+  rowIcons?: Record<string, string>;
   permission?: 'full' | 'edit' | 'comment' | 'view';
 }
 export type DbMutation =
   | { type: 'row.add'; row: DbRow }
   | { type: 'row.update'; id: string; cells: Record<string, DbValue> }
+  | { type: 'row.fillTitle'; id: string; title: string }
   | { type: 'row.delete'; id: string }
   | { type: 'row.duplicate'; id: string; newId: string }
   | { type: 'row.move'; id: string; beforeId: string | null }
-  | { type: 'property.add'; property: DbProperty }
+  | { type: 'property.add'; property: DbProperty; placement?: { viewId: string; anchorId: string; side: 'left' | 'right' } }
   | { type: 'property.update'; id: string; patch: Partial<DbProperty> }
   | { type: 'property.option.add'; id: string; option: DbOption }
   | { type: 'property.delete'; id: string }

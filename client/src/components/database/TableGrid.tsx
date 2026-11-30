@@ -1,15 +1,17 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { ArrowUpRight, Plus } from 'lucide-react';
+import { Fragment, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { ArrowUpRight, ChevronDown, ChevronRight, Plus } from 'lucide-react';
 import type { DbAggregation, DbData, DbOption, DbProperty, DbRow, DbValue, DbView } from '../../lib/api';
 import { aggregate, rowValue, valueText } from '../../lib/databaseView';
 import { allowedCellAggregations } from '../../lib/databaseCells';
 import { CellEditor, type CellChoice } from './CellValue';
 import { useI18n } from '../../i18n';
+import { TitleColumnMenu, type TitleColumnActions } from './TitleColumnMenu';
 
 interface Props {
   data: DbData; view: DbView; rows: DbRow[]; summaryRows: DbRow[]; properties: DbProperty[]; readOnly: boolean;
   choices: (property: DbProperty) => CellChoice[]; propertyIcon: (type: string) => string;
   actions: (row: DbRow) => ReactNode;
+  titleActions?: TitleColumnActions;
   onOpenRow?: (row: DbRow) => void; onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
   onAdd?: () => Promise<DbRow | undefined>; onProperty?: (property: DbProperty | 'new') => void;
   onAggregate?: (property: DbProperty, operation: DbAggregation | '') => void;
@@ -47,12 +49,44 @@ function Summary({ property, values, operation, onChange }: { property: DbProper
   </div>;
 }
 
-export function TableGrid({ data, view, rows, summaryRows, properties, readOnly, choices, propertyIcon, actions, onOpenRow, onUpdate, onAdd, onProperty, onAggregate, onResize, onCreateOption, onUpload }: Props) {
+export function TableGrid({ data, view, rows: visible, summaryRows, properties, readOnly, choices, propertyIcon, actions, titleActions, onOpenRow, onUpdate, onAdd, onProperty, onAggregate, onResize, onCreateOption, onUpload }: Props) {
   const { t } = useI18n(), [selected, setSelected] = useState<Position | null>(null), [editing, setEditing] = useState(false), [seed, setSeed] = useState<string | undefined>();
   const [widths, setWidths] = useState<Record<string, number>>({}), [adding, setAdding] = useState(false);
   const grid = useRef<HTMLTableElement>(null), cells = useRef(new Map<string, HTMLTableCellElement>()), selection = useRef<Position | null>(null), writing = useRef(false);
   const resizing = useRef<(() => void) | null>(null), addingLock = useRef(false);
+  const scroller = useRef<HTMLDivElement>(null);
+  const [scrollWidth, setScrollWidth] = useState(0);
+  const [collapsed, setCollapsed] = useState<string[]>([]);
+  const groupProperty = data.schema.properties.find(property => property.id === view.groupBy);
+  const groups = new Map<string, DbRow[]>();
+  if (groupProperty) {
+    for (const row of visible) {
+      const label = valueText(data, groupProperty, rowValue(data, row, groupProperty));
+      const group = groups.get(label);
+      if (group) group.push(row);
+      else groups.set(label, [row]);
+    }
+  }
+  const groupStarts = new Map<string, { label: string; count: number; hidden: boolean }>();
+  if (groupProperty) for (const [label, group] of groups) {
+    groupStarts.set(group[0].id, { label, count: group.length, hidden: collapsed.includes(label) });
+  }
+  const groupedRows = groupProperty ? [...groups].flatMap(([label, group]) => collapsed.includes(label) ? group.slice(0, 1) : group) : visible;
+  const rows = groupedRows.filter(row => !groupStarts.get(row.id)?.hidden);
+  const columnWidth = (property: DbProperty) => widths[property.id] ?? widthFor(view, property);
+  const frozenIndex = properties.findIndex(property => property.id === view.frozenThrough);
+  const offsets = [0];
+  for (const property of properties) offsets.push(offsets[offsets.length - 1] + columnWidth(property));
+  const canFreeze = (index: number, width: number) => offsets[index + 1] + 100 <= width;
+  const sticky = (index: number): CSSProperties | undefined =>
+    index <= frozenIndex && canFreeze(frozenIndex, scrollWidth) ? { left: offsets[index] } : undefined;
   useEffect(() => () => resizing.current?.(), []);
+  useEffect(() => {
+    const element = scroller.current!;
+    const observer = new ResizeObserver(() => setScrollWidth(element.clientWidth));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   const focus = (position: Position) => requestAnimationFrame(() => { if (same(selection.current, position) && !writing.current) cells.current.get(cellKey(position))?.focus({ preventScroll: true }); });
   const select = (position: Position, edit = false, initial?: string) => {
     selection.current = position; writing.current = edit; setSelected(position); setEditing(edit); setSeed(initial);
@@ -82,10 +116,13 @@ export function TableGrid({ data, view, rows, summaryRows, properties, readOnly,
     finally { addingLock.current = false; setAdding(false); }
   };
   const validSelection = selected && rows.some(row => row.id === selected.rowId) && properties.some(property => property.id === selected.propertyId) ? selected : null;
-  return <div className="qdb-table-scroll"><table ref={grid} className="qdb-table" role="grid" aria-label={data.title || t('dbx.layout.table')} aria-rowcount={rows.length + 1} aria-colcount={properties.length}
+  return <div ref={scroller} className="qdb-table-scroll"><table ref={grid} className="qdb-table" role="grid" aria-label={data.title || t('dbx.layout.table')} aria-rowcount={rows.length + groups.size + 1} aria-colcount={properties.length}
     style={{ width: properties.reduce((sum, property) => sum + (widths[property.id] ?? widthFor(view, property)), readOnly ? 44 : 84) }}>
     <colgroup>{properties.map(property => <col key={property.id} style={{ width: widths[property.id] ?? widthFor(view, property) }} />)}{!readOnly && <col style={{ width: 40 }} />}<col /></colgroup>
-    <thead><tr>{properties.map(property => <th key={property.id} scope="col"><button type="button" disabled={readOnly} onClick={() => onProperty?.(property)} aria-label={t('dbx.editProperty', { name: property.name })}><span className="qdb-property-icon">{propertyIcon(property.type)}</span><span>{property.name}</span></button>
+    <thead><tr>{properties.map((property, index) => <th key={property.id} scope="col" className={sticky(index) ? 'qdb-frozen-column' : undefined} style={sticky(index)}>
+      {property.type === 'title' && titleActions && !readOnly
+        ? <TitleColumnMenu property={property} view={view} actions={titleActions} calculations={allowedCellAggregations(property, summaryRows.map(row => rowValue(data, row, property)))} canFreeze={() => canFreeze(index, scroller.current?.clientWidth ?? 0)} />
+        : <button type="button" disabled={readOnly} onClick={() => onProperty?.(property)} aria-label={t('dbx.editProperty', { name: property.name })}><span className="qdb-property-icon">{property.icon || propertyIcon(property.type)}</span><span>{property.name}</span></button>}
       {!readOnly && onResize && <div role="separator" aria-orientation="vertical" aria-label={t('dbx.columnWidth', { name: property.name })} aria-valuenow={widths[property.id] ?? widthFor(view, property)} aria-valuemin={60} aria-valuemax={1600} tabIndex={0} className="qdb-column-resize" onDoubleClick={event => { event.stopPropagation(); resize(property, property.type === 'title' ? 280 : 180); }} onKeyDown={event => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return; event.preventDefault(); event.stopPropagation(); resize(property, (widths[property.id] ?? widthFor(view, property)) + (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 40 : 10));
       }} onPointerDown={event => {
@@ -98,10 +135,18 @@ export function TableGrid({ data, view, rows, summaryRows, properties, readOnly,
         resizing.current = cleanup; window.addEventListener('pointermove', move); window.addEventListener('pointerup', up, { once: true }); window.addEventListener('pointercancel', cancel, { once: true });
       }} />}
     </th>)}{!readOnly && <th className="qdb-action-column">{onProperty && <button type="button" className="qdb-add-property" aria-label={t('dbx.addProperty')} onClick={() => onProperty('new')}><Plus size={16} /></button>}</th>}<th className="qdb-table-spacer" /></tr></thead>
-    <tbody>{rows.map((row, rowIndex) => <tr key={row.id} data-row-id={row.id}>{properties.map((property, columnIndex) => {
+    <tbody>{groupedRows.map(row => {
+      const group = groupStarts.get(row.id);
+      return <Fragment key={row.id}>
+      {group && <tr className="qdb-group-row"><td colSpan={properties.length + (readOnly ? 1 : 2)}><button type="button"
+        aria-expanded={!group.hidden} onClick={() => setCollapsed(current => group.hidden ? current.filter(label => label !== group.label) : [...current, group.label])}>
+        {group.hidden ? <ChevronRight size={14} /> : <ChevronDown size={14} />}{group.label || t('dbx.noGroup')}<small>{group.count}</small>
+      </button></td></tr>}
+      {!group?.hidden && <tr data-row-id={row.id}>{properties.map((property, columnIndex) => {
       const position = { rowId: row.id, propertyId: property.id }, active = same(selected, position), editable = !readOnly && !derived.has(property.type), title = property.type === 'title';
-      return <td key={property.id} role="gridcell" data-property-id={property.id} tabIndex={active || !validSelection && rowIndex === 0 && columnIndex === 0 ? 0 : -1} aria-selected={active}
-        aria-readonly={!editable} aria-label={`${property.name}: ${valueText(data, property, rowValue(data, row, property)) || t('dbx.cell.empty')}`} className={`${active ? 'qdb-selected-cell' : ''}${active && editing ? ' qdb-editing-cell' : ''}${title ? ' qdb-title-grid-cell' : ''}`}
+      return <td key={property.id} role="gridcell" data-property-id={property.id} tabIndex={active || !validSelection && row.id === rows[0]?.id && columnIndex === 0 ? 0 : -1} aria-selected={active}
+        aria-readonly={!editable} aria-label={`${property.name}: ${valueText(data, property, rowValue(data, row, property)) || t('dbx.cell.empty')}`} style={sticky(columnIndex)}
+        className={`${active ? 'qdb-selected-cell' : ''}${active && editing ? ' qdb-editing-cell' : ''}${title ? ' qdb-title-grid-cell' : ''}${sticky(columnIndex) ? ' qdb-frozen-column' : ''}${view.wrappedProperties?.includes(property.id) ? ' qdb-wrap-cell' : ''}`}
         ref={element => { if (element) cells.current.set(cellKey(position), element); else cells.current.delete(cellKey(position)); }}
         onFocusCapture={() => { if (!same(selection.current, position)) { selection.current = position; writing.current = false; setSelected(position); setEditing(false); setSeed(undefined); } }}
         onClick={event => { if ((event.target as HTMLElement).closest('.qdb-open-row')) return; if (event.target === event.currentTarget) select(position, editable); }}
@@ -119,13 +164,16 @@ export function TableGrid({ data, view, rows, summaryRows, properties, readOnly,
         }}>
         <div className={title ? 'qdb-title-cell' : 'qdb-value-cell'}>{title && onOpenRow && <button type="button" className="qdb-open-row" aria-label={t('dbx.openRow', { name: String(row.cells[property.id] ?? '') || t('common.untitled') })} onClick={event => { event.stopPropagation(); onOpenRow(row); }}><ArrowUpRight size={14} aria-hidden="true" />{t('dbx.open')}</button>}
           <CellEditor property={property} value={rowValue(data, row, property)} error={data.errors?.[row.id]?.[property.id]} choices={choices(property)} readOnly={!editable}
+            pageIcon={title && view.showPageIcons !== false ? data.rowIcons?.[row.id] ?? '' : undefined}
             editing={active && editing} initialInput={active ? seed : undefined} onEditingChange={value => { if (value) select(position, true); else if (same(selection.current, position)) { writing.current = false; setEditing(false); setSeed(undefined); } }} onNavigate={direction => navigate(position, direction)}
             onChange={value => onUpdate?.(row, property, value)} onUpload={onUpload} onCreateOption={onCreateOption ? name => onCreateOption(property, name) : undefined} />
         </div>
       </td>;
-    })}{!readOnly && <td className="qdb-action-column">{actions(row)}</td>}<td className="qdb-table-spacer" /></tr>)}
+    })}{!readOnly && <td className="qdb-action-column">{actions(row)}</td>}<td className="qdb-table-spacer" /></tr>}
+      </Fragment>;
+    })}
       {!readOnly && onAdd && <tr className="qdb-new-row"><td colSpan={properties.length + 2}><button type="button" className="qdb-add-row" disabled={adding} onClick={() => void add()}><Plus size={15} />{t('dbx.newRow')}</button></td></tr>}
     </tbody>
-    {properties.some(property => view.aggregations?.[property.id]) && <tfoot><tr>{properties.map(property => <td key={property.id}><Summary property={property} values={summaryRows.map(row => rowValue(data, row, property))} operation={view.aggregations?.[property.id]} onChange={!readOnly && onAggregate ? operation => onAggregate(property, operation) : undefined} /></td>)}{!readOnly && <td className="qdb-action-column" />}<td className="qdb-table-spacer" /></tr></tfoot>}
+    {properties.some(property => view.aggregations?.[property.id]) && <tfoot><tr>{properties.map((property, index) => <td key={property.id} className={sticky(index) ? 'qdb-frozen-column' : undefined} style={sticky(index)}><Summary property={property} values={summaryRows.map(row => rowValue(data, row, property))} operation={view.aggregations?.[property.id]} onChange={!readOnly && onAggregate ? operation => onAggregate(property, operation) : undefined} /></td>)}{!readOnly && <td className="qdb-action-column" />}<td className="qdb-table-spacer" /></tr></tfoot>}
   </table></div>;
 }

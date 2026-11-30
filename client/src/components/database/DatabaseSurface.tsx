@@ -7,9 +7,11 @@ import { CellDisplay, CellEditor, type CellChoice } from './CellValue';
 import { useI18n } from '../../i18n';
 import './database.css';
 import { TableGrid } from './TableGrid';
+import type { TitleColumnActions } from './TitleColumnMenu';
 
 interface Props {
   data: DbData; view: DbView; query?: string; readOnly: boolean; choices?: Record<string, CellChoice[]>;
+  titleActions?: TitleColumnActions;
   onOpenRow?: (row: DbRow) => void; onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
   onAdd?: (cells?: Record<string, DbValue>, mode?: 'inline' | 'page') => Promise<DbRow | undefined>; onProperty?: (property: DbProperty | 'new') => void;
   onDelete?: (row: DbRow) => void; onDuplicate?: (row: DbRow) => void;
@@ -27,7 +29,7 @@ function RowActions({ onDuplicate, onDelete }: { onDuplicate: () => void; onDele
     </div></>;
 }
 
-export function DatabaseSurface({ data, view, query = '', readOnly, choices = {}, onOpenRow, onUpdate, onAdd, onProperty, onDelete, onDuplicate, onAggregate, onResize, onCreateOption, onUpload }: Props) {
+export function DatabaseSurface({ data, view, query = '', readOnly, choices = {}, titleActions, onOpenRow, onUpdate, onAdd, onProperty, onDelete, onDuplicate, onAggregate, onResize, onCreateOption, onUpload }: Props) {
   const { t, locale } = useI18n();
   const [limit, setLimit] = useState(100), [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const rows = visibleRows({ ...data, relationOptions: { ...choices, ...data.relationOptions } }, view, query), properties = viewProperties(data, view), title = data.schema.properties.find(property => property.type === 'title')!;
@@ -72,7 +74,7 @@ export function DatabaseSurface({ data, view, query = '', readOnly, choices = {}
       {!!rows.filter(row => !rowDate(row)).length && <details className="qdb-unscheduled"><summary>{t('dbx.noDate')} ({rows.filter(row => !rowDate(row)).length})</summary>{rows.filter(row => !rowDate(row)).map(row => <button type="button" key={row.id} onClick={() => onOpenRow?.(row)}>{rowTitle(row)}</button>)}</details>}
     </div>;
   }
-  return <><TableGrid data={data} view={view} rows={rows.slice(0, limit)} summaryRows={rows} properties={properties} readOnly={readOnly} choices={propertyChoices} propertyIcon={propertyIcon} actions={actions}
+  return <><TableGrid data={data} view={view} rows={rows.slice(0, limit)} summaryRows={rows} properties={properties} readOnly={readOnly} choices={propertyChoices} propertyIcon={propertyIcon} actions={actions} titleActions={titleActions}
     onOpenRow={onOpenRow} onUpdate={onUpdate} onProperty={onProperty} onAggregate={onAggregate} onResize={onResize} onCreateOption={onCreateOption} onUpload={onUpload}
     onAdd={onAdd ? async () => { setLimit(value => Math.max(value, rows.length + 1)); return onAdd({}, 'inline'); } : undefined} />{more}</>;
 }

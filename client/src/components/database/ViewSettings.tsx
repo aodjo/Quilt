@@ -8,12 +8,18 @@ import { rowValue } from '../../lib/databaseView';
 
 const LAYOUTS: DbView['type'][] = ['table', 'board', 'gallery', 'list', 'calendar'];
 const OPERATORS: DbFilter['operator'][] = ['contains', 'not_contains', 'equals', 'not_equals', 'is_empty', 'is_not_empty', 'gt', 'gte', 'lt', 'lte', 'before', 'after', 'is_checked', 'is_unchecked'];
-export function ViewSettings({ data, view, creating = false, initialTab = 'layout', readOnly = false, onSave, onDelete, onClose }: {
-  data: DbData; view: DbView; creating?: boolean; initialTab?: string; readOnly?: boolean;
+export function ViewSettings({ data, view, creating = false, initialTab = 'layout', filterPropertyId, readOnly = false, onSave, onDelete, onClose }: {
+  data: DbData; view: DbView; creating?: boolean; initialTab?: string; filterPropertyId?: string; readOnly?: boolean;
   onSave: (view: DbView) => Promise<void>; onDelete?: () => Promise<void>; onClose: () => void;
 }) {
   const { t } = useI18n();
-  const [draft, setDraft] = useState<DbView>(() => structuredClone(view));
+  const [draft, setDraft] = useState<DbView>(() => {
+    const draft = structuredClone(view);
+    if (filterPropertyId && !draft.filters.some(filter => filter.propertyId === filterPropertyId)) {
+      draft.filters.push({ id: crypto.randomUUID(), propertyId: filterPropertyId, operator: 'contains', value: '' });
+    }
+    return draft;
+  });
   const [tab, setTab] = useState(initialTab), [busy, setBusy] = useState(false), [error, setError] = useState(''), [confirm, setConfirm] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null), origin = useRef(document.activeElement as HTMLElement | null);
   const properties = data.schema.properties;

@@ -92,7 +92,7 @@ try {
   assert.ok(Math.abs(geometry[0].width - 280) < 2, `Title must be 280px, got ${geometry[0].width}`);
   assert.ok(Math.abs(geometry[1].width - 40) < 2, `Actions must be 40px, got ${geometry[1].width}`);
   assert.ok(geometry[2].width > 400, `Trailing spacer must absorb the content width, got ${geometry[2].width}`);
-  assert.equal(await current.locator('.qdb-table input,.qdb-table textarea,.qdb-table select').count(), 0);
+  assert.equal(await current.locator('.qdb-table tbody').locator('input,textarea,select').count(), 0);
   assert.equal(await current.locator('.qdb-table tfoot').count(), 0, 'Unconfigured calculations must not create an empty footer row');
   const alignedButtons = async () => {
     const share = await current.locator('.document-share-trigger').evaluate(element => { const rect = element.getBoundingClientRect(), style = getComputedStyle(element); return { right: rect.right, height: rect.height, color: style.backgroundColor, font: style.fontSize, radius: style.borderRadius, padding: style.paddingInline }; });
@@ -134,13 +134,90 @@ try {
   assert.equal(await current.locator('.page-icon-lg').count(), 0);
   assert.equal(await addIcon.count(), 1);
 
+  stage = 'title column menu, view settings and adjacent columns';
+  const narrowData = () => request<DbData>(owner, `/api/database/${narrowSchema.id}`);
+  const titleHeader = () => current.locator('.qdb-table thead th').filter({ has: current.locator('.qdb-column-menu') }).locator('button').first();
+  const titleMenu = current.locator('.qdb-column-menu:popover-open');
+  const menuAction = (key: string) => titleMenu.getByRole('button', { name: t(key), exact: true });
+  const openTitleMenu = async () => { await titleHeader().click(); await titleMenu.waitFor(); };
+  await openTitleMenu();
+  await titleMenu.getByRole('textbox', { name: t('dbx.property.name'), exact: true }).fill('새 이름');
+  await titleMenu.getByRole('textbox', { name: t('dbx.property.name'), exact: true }).press('Enter');
+  await titleMenu.getByRole('switch', { name: t('dbx.header.pageIcons') }).click();
+  await settled();
+  assert.equal((await narrowData()).schema.properties[0].name, '새 이름');
+  assert.equal((await narrowData()).views[0].showPageIcons, false);
+  assert.equal(await current.locator('.qdb-cell-page-icon').count(), 0);
+  await menuAction('dbx.header.propertyIcon').click();
+  await titleMenu.getByRole('button', { name: '📊', exact: true }).click();
+  await settled();
+  assert.equal((await narrowData()).schema.properties[0].icon, '📊');
+  await menuAction('dbx.header.description').click();
+  await titleMenu.getByRole('textbox', { name: t('dbx.header.description'), exact: true }).fill('행의 이름');
+  await menuAction('dbx.header.description').click();
+  await settled();
+  assert.equal((await narrowData()).schema.properties[0].description, '행의 이름');
+  await current.keyboard.press('Escape'); await titleMenu.waitFor({ state: 'hidden' });
+  await openTitleMenu(); await menuAction('dbx.header.wrap').click(); await settled();
+  await openTitleMenu(); await menuAction('dbx.sorts').click(); await menuAction('dbx.descending').click(); await settled();
+  await openTitleMenu(); await menuAction('dbx.calculate').click(); await menuAction('dbx.property.aggregate.count').click(); await settled();
+  await openTitleMenu(); await menuAction('dbx.header.group').click(); await settled();
+  await current.locator('.qdb-group-row button').click();
+  assert.equal(await current.locator('tr[data-row-id="single"]').count(), 0);
+  await current.locator('.qdb-group-row button').click();
+  await openTitleMenu(); await menuAction('dbx.filters').click();
+  const filterDialog = current.locator('dialog.qdb-settings');
+  assert.equal(await filterDialog.getByLabel(t('dbx.filterProperty'), { exact: true }).inputValue(), 'title');
+  await filterDialog.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+  for (const [key, name] of [['dbx.header.insertLeft', '왼쪽'], ['dbx.header.insertRight', '오른쪽']]) {
+    await openTitleMenu(); await menuAction(key).click();
+    const dialog = current.locator('dialog.qdb-property-dialog');
+    await dialog.getByLabel(t('dbx.property.name'), { exact: true }).fill(name);
+    await dialog.getByRole('button', { name: t('dbx.property.save'), exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+  }
+  const configured = await narrowData();
+  const columnNames = configured.views[0].propertyOrder.map(id => configured.schema.properties.find(property => property.id === id)?.name);
+  assert.deepEqual(columnNames, ['왼쪽', '새 이름', '오른쪽']);
+  assert.deepEqual(configured.views[0].wrappedProperties, ['title']);
+  assert.deepEqual(configured.views[0].sorts, [{ propertyId: 'title', direction: 'desc' }]);
+  assert.equal(configured.views[0].aggregations?.title, 'count');
+  const rightId = configured.views[0].propertyOrder[2];
+  await mutate({ type: 'view.column.resize', id: configured.views[0].id, propertyId: rightId, width: 600 }, narrowSchema.id);
+  await current.reload(); await titleHeader().waitFor();
+  await openTitleMenu(); await menuAction('dbx.header.freeze').click(); await settled();
+  const pinnedHeader = current.locator('th.qdb-frozen-column');
+  assert.equal(await pinnedHeader.count(), 2);
+  const pinnedStart = (await pinnedHeader.first().boundingBox())!.x;
+  await current.locator('.qdb-table-scroll').evaluate(element => { element.scrollLeft = 150; });
+  assert.ok(Math.abs((await pinnedHeader.first().boundingBox())!.x - pinnedStart) < 2);
+  await current.reload(); await pinnedHeader.first().waitFor();
+  assert.equal((await narrowData()).views[0].frozenThrough, 'title');
+  await openTitleMenu();
+  const headerBounds = await titleHeader().boundingBox();
+  assert.ok(headerBounds);
+  await current.waitForFunction(left => Math.abs(document.querySelector('.qdb-column-menu:popover-open')!.getBoundingClientRect().left - left) < 2, headerBounds.x);
+  await screenshot('title-column-menu');
+  await menuAction('dbx.header.unfreeze').click(); await settled();
+  assert.equal((await narrowData()).views[0].frozenThrough, undefined);
+  await openTitleMenu(); await menuAction('dbx.header.autofill').click();
+  const autofillDialog = current.locator('dialog.qdb-title-autofill');
+  await autofillDialog.getByText(t('dbx.autofill.noModels'), { exact: false }).waitFor();
+  assert.equal(await autofillDialog.locator('button[type="submit"]').isEnabled(), false);
+  await autofillDialog.getByRole('button', { name: t('dbx.close'), exact: true }).first().click();
+  await mutate({ type: 'row.add', row: row('autofill', '') }, narrowSchema.id);
+  for (const title of ['먼저 저장한 제목', '뒤늦게 생성한 제목']) {
+    await mutate({ type: 'row.fillTitle', id: 'autofill', title }, narrowSchema.id);
+  }
+  assert.equal((await narrowData()).rows.find(row => row.id === 'autofill')?.cells.title, '먼저 저장한 제목');
+
   stage = 'twelve-column geometry and quiet display cells';
   await current.goto(`${origin}/${source.id}`); await cell('alpha', 'title').waitFor();
   assert.equal((await get()).schema.properties.length, 12);
   const widths = await current.locator('tr[data-row-id="alpha"] td[data-property-id]').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().width));
   assert.ok(Math.abs(widths[0] - 280) < 2); for (const width of widths.slice(1)) assert.ok(Math.abs(width - 180) < 2, `Expected 180px column, got ${width}`);
   assert.equal(await current.locator('.qdb-table-scroll').evaluate(element => element.scrollWidth > element.clientWidth), true);
-  assert.equal(await current.locator('.qdb-table input,.qdb-table textarea,.qdb-table select').count(), 0);
+  assert.equal(await current.locator('.qdb-table tbody').locator('input,textarea,select').count(), 0);
   await screenshot('wide-light');
 
   stage = 'one editor, draft refresh and IME';
