@@ -43,7 +43,12 @@ function readSeededAdminPassword(output: string) {
  * @param {string} newPassword
  * @return {Promise<Object>} The same client, now fully authorized.
  */
-async function signInAndChangePassword(client: any, username: string, currentPassword: string, newPassword: string) {
+async function signInAndChangePassword(
+  client: any,
+  username: string,
+  currentPassword: string,
+  newPassword: string,
+) {
   const login = await client.post('/api/auth/login', { username, password: currentPassword });
   assert.equal(login.status, 200, `login failed for ${username}: ${login.text}`);
 
@@ -116,7 +121,12 @@ async function createPage(client: any, title: string) {
  * @param {string} secondContent
  * @return {Promise<void>}
  */
-async function writeContentWithHistory(client: any, pageId: string, firstContent: string, secondContent: string) {
+async function writeContentWithHistory(
+  client: any,
+  pageId: string,
+  firstContent: string,
+  secondContent: string,
+) {
   const first = await client.put(`/api/pages/${pageId}/content`, { content: firstContent });
   assert.equal(first.status, 200, `could not save content: ${first.text}`);
   const second = await client.put(`/api/pages/${pageId}/content`, { content: secondContent });

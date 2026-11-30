@@ -2,13 +2,17 @@ import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
-import type { Comment, Reaction,User } from '../lib/api';
+import type { Comment, Reaction, User } from '../lib/api';
 import { EmojiPicker } from './EmojiPicker';
 import { useI18n } from '../i18n';
 
 // ── Helpers ──
 
-function timeAgo(ts: number, locale: 'ko' | 'en', t: (key: string, params?: Record<string, string | number>) => string): string {
+function timeAgo(
+  ts: number,
+  locale: 'ko' | 'en',
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
   const diff = Date.now() - ts;
   const m = Math.floor(diff / 60000);
   if (m < 1) return t('comments.justNow');
@@ -26,7 +30,7 @@ interface Thread {
 }
 
 function groupThreads(comments: Comment[]): Thread[] {
-  const roots = comments.filter(c => !c.parentId);
+  const roots = comments.filter((c) => !c.parentId);
   const replyMap = new Map<string, Comment[]>();
   for (const c of comments) {
     if (c.parentId) {
@@ -35,7 +39,7 @@ function groupThreads(comments: Comment[]): Thread[] {
       replyMap.set(c.parentId, arr);
     }
   }
-  return roots.map(root => ({
+  return roots.map((root) => ({
     root,
     replies: replyMap.get(root.id) || [],
   }));
@@ -50,7 +54,12 @@ function groupReactions(reactions: Reaction[], userId?: string) {
       existing.users.push(r.userName);
       if (r.userId === userId) existing.hasOwn = true;
     } else {
-      map.set(r.emoji, { emoji: r.emoji, count: 1, users: [r.userName], hasOwn: r.userId === userId });
+      map.set(r.emoji, {
+        emoji: r.emoji,
+        count: 1,
+        users: [r.userName],
+        hasOwn: r.userId === userId,
+      });
     }
   }
   return Array.from(map.values());
@@ -58,7 +67,13 @@ function groupReactions(reactions: Reaction[], userId?: string) {
 
 // ── Portal Tooltip ──
 
-function Tooltip({ text, anchorRef }: { text: string; anchorRef: React.RefObject<HTMLElement | null> }) {
+function Tooltip({
+  text,
+  anchorRef,
+}: {
+  text: string;
+  anchorRef: React.RefObject<HTMLElement | null>;
+}) {
   const tipRef = useRef<HTMLDivElement>(null);
   const [style, setStyle] = useState<React.CSSProperties>({ opacity: 0 });
 
@@ -79,12 +94,18 @@ function Tooltip({ text, anchorRef }: { text: string; anchorRef: React.RefObject
   }, [anchorRef]);
 
   return createPortal(
-    <div ref={tipRef} className="c-tooltip" style={style}>{text}</div>,
+    <div ref={tipRef} className="c-tooltip" style={style}>
+      {text}
+    </div>,
     document.body,
   );
 }
 
-function ActionBtn({ tooltip, onClick, children }: {
+function ActionBtn({
+  tooltip,
+  onClick,
+  children,
+}: {
   tooltip: string;
   onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
   children: React.ReactNode;
@@ -111,46 +132,99 @@ function ActionBtn({ tooltip, onClick, children }: {
 
 const EmojiIcon = () => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-    <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.25"/>
-    <circle cx="5.8" cy="6.8" r="0.9" fill="currentColor"/>
-    <circle cx="10.2" cy="6.8" r="0.9" fill="currentColor"/>
-    <path d="M5.5 9.8c.7 1.1 1.5 1.5 2.5 1.5s1.8-.4 2.5-1.5" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round"/>
+    <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.25" />
+    <circle cx="5.8" cy="6.8" r="0.9" fill="currentColor" />
+    <circle cx="10.2" cy="6.8" r="0.9" fill="currentColor" />
+    <path
+      d="M5.5 9.8c.7 1.1 1.5 1.5 2.5 1.5s1.8-.4 2.5-1.5"
+      stroke="currentColor"
+      strokeWidth="1.1"
+      strokeLinecap="round"
+    />
   </svg>
 );
 const CheckIcon = () => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-    <path d="M3.5 8.5l3 3 6-7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+    <path
+      d="M3.5 8.5l3 3 6-7"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
   </svg>
 );
 const DotsIcon = () => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-    <circle cx="3.5" cy="8" r="1.25" fill="currentColor"/>
-    <circle cx="8" cy="8" r="1.25" fill="currentColor"/>
-    <circle cx="12.5" cy="8" r="1.25" fill="currentColor"/>
+    <circle cx="3.5" cy="8" r="1.25" fill="currentColor" />
+    <circle cx="8" cy="8" r="1.25" fill="currentColor" />
+    <circle cx="12.5" cy="8" r="1.25" fill="currentColor" />
   </svg>
 );
 const TrashIcon = () => (
   <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-    <path d="M2.5 4h9M5.5 2.5h3a.75.75 0 01.75.75V4h-4.5V3.25a.75.75 0 01.75-.75z" stroke="currentColor" strokeWidth="1.1"/>
-    <path d="M3.5 4l.4 7a1 1 0 001 .95h4.2a1 1 0 001-.95l.4-7" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round"/>
-    <path d="M5.75 6.5v3M8.25 6.5v3" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round"/>
+    <path
+      d="M2.5 4h9M5.5 2.5h3a.75.75 0 01.75.75V4h-4.5V3.25a.75.75 0 01.75-.75z"
+      stroke="currentColor"
+      strokeWidth="1.1"
+    />
+    <path
+      d="M3.5 4l.4 7a1 1 0 001 .95h4.2a1 1 0 001-.95l.4-7"
+      stroke="currentColor"
+      strokeWidth="1.1"
+      strokeLinecap="round"
+    />
+    <path
+      d="M5.75 6.5v3M8.25 6.5v3"
+      stroke="currentColor"
+      strokeWidth="1.1"
+      strokeLinecap="round"
+    />
   </svg>
 );
 const ReplyIcon = () => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-    <path d="M6.5 4L3 7.5 6.5 11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-    <path d="M3 7.5h6.5a3 3 0 013 3V12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+    <path
+      d="M6.5 4L3 7.5 6.5 11"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M3 7.5h6.5a3 3 0 013 3V12"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
   </svg>
 );
 const SendIcon = () => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-    <path d="M2 13V3l12 5-12 5z" fill="currentColor"/>
+    <path d="M2 13V3l12 5-12 5z" fill="currentColor" />
   </svg>
 );
 
 // ── Single Comment Row ──
 
-function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onReactPill, menuOpenId, setMenuOpenId, menuRef, userId, knownAuthors, locale, t,readOnly=false }: {
+function CommentRow({
+  c,
+  isReply,
+  onResolve,
+  onReply,
+  onDelete,
+  onEmojiOpen,
+  onReactPill,
+  menuOpenId,
+  setMenuOpenId,
+  menuRef,
+  userId,
+  knownAuthors,
+  locale,
+  t,
+  readOnly = false,
+}: {
   c: Comment;
   isReply?: boolean;
   onResolve?: () => void;
@@ -162,14 +236,16 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onR
   setMenuOpenId: (id: string | null) => void;
   menuRef: React.RefObject<HTMLDivElement | null>;
   userId?: string;
-  readOnly?:boolean;
+  readOnly?: boolean;
   knownAuthors?: Set<string>;
   locale: 'ko' | 'en';
   t: (key: string, params?: Record<string, string | number>) => string;
 }) {
   const isOwn = userId && c.authorId === userId;
   return (
-    <div className={`thread-msg ${isReply ? 'thread-msg-reply' : ''} ${c.resolved ? 'thread-msg-resolved' : ''}`}>
+    <div
+      className={`thread-msg ${isReply ? 'thread-msg-reply' : ''} ${c.resolved ? 'thread-msg-resolved' : ''}`}
+    >
       <div className="thread-msg-avatar">
         {c.authorName ? c.authorName.charAt(0).toUpperCase() : '?'}
       </div>
@@ -180,18 +256,25 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onR
           {c.resolved && <span className="thread-resolved-badge">{t('comments.resolved')}</span>}
         </div>
         <div className="thread-msg-text">
-          {c.text.startsWith('@') ? (() => {
-            const spaceIdx = c.text.indexOf(' ');
-            if (spaceIdx === -1) return c.text;
-            const mention = c.text.slice(1, spaceIdx);
-            if (!knownAuthors || !knownAuthors.has(mention)) return c.text;
-            const rest = c.text.slice(spaceIdx);
-            return <><span className="thread-mention">@{mention}</span>{rest}</>;
-          })() : c.text}
+          {c.text.startsWith('@')
+            ? (() => {
+                const spaceIdx = c.text.indexOf(' ');
+                if (spaceIdx === -1) return c.text;
+                const mention = c.text.slice(1, spaceIdx);
+                if (!knownAuthors || !knownAuthors.has(mention)) return c.text;
+                const rest = c.text.slice(spaceIdx);
+                return (
+                  <>
+                    <span className="thread-mention">@{mention}</span>
+                    {rest}
+                  </>
+                );
+              })()
+            : c.text}
         </div>
         {c.reactions && c.reactions.length > 0 && (
           <div className="thread-reactions">
-            {groupReactions(c.reactions, userId).map(r => (
+            {groupReactions(c.reactions, userId).map((r) => (
               <button
                 key={r.emoji}
                 className={`thread-reaction ${r.hasOwn ? 'active' : ''}`}
@@ -202,55 +285,92 @@ function CommentRow({ c, isReply, onResolve, onReply, onDelete, onEmojiOpen, onR
                 {r.emoji} {r.count}
               </button>
             ))}
-            {!readOnly&&<button
-              className="thread-reaction thread-reaction-add"
-              onClick={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                onEmojiOpen(c.id, rect);
-              }}
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.25"/>
-                <path d="M8 5v6M5 8h6" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
-              </svg>
-            </button>}
+            {!readOnly && (
+              <button
+                className="thread-reaction thread-reaction-add"
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  onEmojiOpen(c.id, rect);
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                  <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.25" />
+                  <path
+                    d="M8 5v6M5 8h6"
+                    stroke="currentColor"
+                    strokeWidth="1.25"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </button>
+            )}
           </div>
         )}
       </div>
-      {!readOnly&&<div className="thread-msg-actions">
-        <ActionBtn tooltip={t('comments.tooltip.addEmoji')} onClick={(e) => {
-          const rect = e.currentTarget.getBoundingClientRect();
-          onEmojiOpen(c.id, rect);
-        }}><EmojiIcon /></ActionBtn>
-        {onReply && (
-          <ActionBtn tooltip={t('comments.tooltip.reply')} onClick={onReply}><ReplyIcon /></ActionBtn>
-        )}
-        {onResolve && (
-          <ActionBtn tooltip={c.resolved ? t('comments.tooltip.unresolve') : t('comments.tooltip.resolve')} onClick={onResolve}><CheckIcon /></ActionBtn>
-        )}
-        <div className="thread-msg-action-wrap" ref={menuOpenId === c.id ? menuRef : undefined}>
-          <ActionBtn tooltip={t('comments.tooltip.more')} onClick={() => setMenuOpenId(menuOpenId === c.id ? null : c.id)}>
-            <DotsIcon />
+      {!readOnly && (
+        <div className="thread-msg-actions">
+          <ActionBtn
+            tooltip={t('comments.tooltip.addEmoji')}
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              onEmojiOpen(c.id, rect);
+            }}
+          >
+            <EmojiIcon />
           </ActionBtn>
-          {menuOpenId === c.id && (
-            <div className="thread-msg-dropdown">
-              {isOwn && (
-                <button className="thread-msg-dropdown-item danger" onClick={onDelete}>
-                  <TrashIcon /> {t('comments.delete')}
-                </button>
-              )}
-            </div>
+          {onReply && (
+            <ActionBtn tooltip={t('comments.tooltip.reply')} onClick={onReply}>
+              <ReplyIcon />
+            </ActionBtn>
           )}
+          {onResolve && (
+            <ActionBtn
+              tooltip={c.resolved ? t('comments.tooltip.unresolve') : t('comments.tooltip.resolve')}
+              onClick={onResolve}
+            >
+              <CheckIcon />
+            </ActionBtn>
+          )}
+          <div className="thread-msg-action-wrap" ref={menuOpenId === c.id ? menuRef : undefined}>
+            <ActionBtn
+              tooltip={t('comments.tooltip.more')}
+              onClick={() => setMenuOpenId(menuOpenId === c.id ? null : c.id)}
+            >
+              <DotsIcon />
+            </ActionBtn>
+            {menuOpenId === c.id && (
+              <div className="thread-msg-dropdown">
+                {isOwn && (
+                  <button className="thread-msg-dropdown-item danger" onClick={onDelete}>
+                    <TrashIcon /> {t('comments.delete')}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
-      </div>}
+      )}
     </div>
   );
 }
 
 // ── Thread Group ──
 
-function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menuRef, userId, onEmojiOpen, onReactPill, locale, t,readOnly=false }: {
-  readOnly?:boolean;
+function ThreadGroup({
+  thread,
+  pageId,
+  onUpdate,
+  menuOpenId,
+  setMenuOpenId,
+  menuRef,
+  userId,
+  onEmojiOpen,
+  onReactPill,
+  locale,
+  t,
+  readOnly = false,
+}: {
+  readOnly?: boolean;
   thread: Thread;
   pageId: string;
   onUpdate: () => void;
@@ -338,7 +458,7 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
       {/* Replies */}
       {expanded && (
         <div className="thread-replies">
-          {thread.replies.map(r => (
+          {thread.replies.map((r) => (
             <CommentRow
               readOnly={readOnly}
               key={r.id}
@@ -361,7 +481,7 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
       )}
 
       {/* Reply input — only when triggered */}
-      {!readOnly&&showReplyInput && (
+      {!readOnly && showReplyInput && (
         <div className="thread-reply-input">
           <textarea
             ref={replyRef}
@@ -369,9 +489,12 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
             placeholder={t('comments.replyPlaceholder')}
             spellCheck={false}
             value={replyText}
-            onChange={e => setReplyText(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitReply(); }
+            onChange={(e) => setReplyText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                submitReply();
+              }
               if (e.key === 'Escape') cancelReply();
             }}
             rows={1}
@@ -384,7 +507,13 @@ function ThreadGroup({ thread, pageId, onUpdate, menuOpenId, setMenuOpenId, menu
 
       {/* Collapse */}
       {expanded && hasReplies && (
-        <button className="thread-reply-toggle" onClick={() => { setExpanded(false); setShowReplyInput(false); }}>
+        <button
+          className="thread-reply-toggle"
+          onClick={() => {
+            setExpanded(false);
+            setShowReplyInput(false);
+          }}
+        >
           {t('comments.collapseReplies')}
         </button>
       )}
@@ -398,14 +527,14 @@ interface Props {
   pageId: string;
   open: boolean;
   onClose: () => void;
-  readOnly?:boolean;
-  currentUser?:User;
+  readOnly?: boolean;
+  currentUser?: User;
 }
 
-export function Comments({ pageId, open, onClose,readOnly=false,currentUser }: Props) {
+export function Comments({ pageId, open, onClose, readOnly = false, currentUser }: Props) {
   const { locale, t } = useI18n();
-  const { user:contextUser } = useAppContext();
-  const user=currentUser??contextUser;
+  const { user: contextUser } = useAppContext();
+  const user = currentUser ?? contextUser;
   const [comments, setComments] = useState<Comment[]>([]);
   const [text, setText] = useState('');
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
@@ -417,12 +546,15 @@ export function Comments({ pageId, open, onClose,readOnly=false,currentUser }: P
   const emojiPickerRef = useRef<HTMLDivElement>(null);
 
   const load = () => {
-    api.fetchComments(pageId)
-      .then(data => setComments(data.comments))
+    api
+      .fetchComments(pageId)
+      .then((data) => setComments(data.comments))
       .catch(() => setComments([]));
   };
 
-  useEffect(() => { load(); }, [pageId]);
+  useEffect(() => {
+    load();
+  }, [pageId]);
 
   useEffect(() => {
     if (open && listRef.current) {
@@ -498,15 +630,18 @@ export function Comments({ pageId, open, onClose,readOnly=false,currentUser }: P
         <span className="thread-sidebar-title">{t('comments.title')}</span>
         <button className="thread-sidebar-close" onClick={onClose}>
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-            <path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+            <path
+              d="M3 3l8 8M11 3l-8 8"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
           </svg>
         </button>
       </div>
       <div className="thread-messages" ref={listRef}>
-        {threads.length === 0 && (
-          <div className="thread-empty">{t('comments.empty')}</div>
-        )}
-        {threads.map(threadItem => (
+        {threads.length === 0 && <div className="thread-empty">{t('comments.empty')}</div>}
+        {threads.map((threadItem) => (
           <ThreadGroup
             key={threadItem.root.id}
             readOnly={readOnly}
@@ -524,33 +659,51 @@ export function Comments({ pageId, open, onClose,readOnly=false,currentUser }: P
           />
         ))}
       </div>
-      {!readOnly&&<div className="thread-input">
-        <textarea
-          ref={inputRef}
-          className="thread-input-field"
-          placeholder={t('comments.newCommentPlaceholder')}
-          spellCheck={false}
-          value={text}
-          onChange={e => setText(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } }}
-          rows={1}
-        />
-        <button className="thread-input-send" onClick={submit} disabled={!text.trim()}>
-          <SendIcon />
-        </button>
-      </div>}
-      {!readOnly&&emojiPickerFor && emojiPickerPos && createPortal(
-        <div
-          ref={emojiPickerRef}
-          style={{ position: 'fixed', top: emojiPickerPos.top, left: emojiPickerPos.left, zIndex: 10000 }}
-        >
-          <EmojiPicker
-            onSelect={handleEmojiSelect}
-            onClose={() => { setEmojiPickerFor(null); setEmojiPickerPos(null); }}
+      {!readOnly && (
+        <div className="thread-input">
+          <textarea
+            ref={inputRef}
+            className="thread-input-field"
+            placeholder={t('comments.newCommentPlaceholder')}
+            spellCheck={false}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+            rows={1}
           />
-        </div>,
-        document.body,
+          <button className="thread-input-send" onClick={submit} disabled={!text.trim()}>
+            <SendIcon />
+          </button>
+        </div>
       )}
+      {!readOnly &&
+        emojiPickerFor &&
+        emojiPickerPos &&
+        createPortal(
+          <div
+            ref={emojiPickerRef}
+            style={{
+              position: 'fixed',
+              top: emojiPickerPos.top,
+              left: emojiPickerPos.left,
+              zIndex: 10000,
+            }}
+          >
+            <EmojiPicker
+              onSelect={handleEmojiSelect}
+              onClose={() => {
+                setEmojiPickerFor(null);
+                setEmojiPickerPos(null);
+              }}
+            />
+          </div>,
+          document.body,
+        )}
     </aside>
   );
 }

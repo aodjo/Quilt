@@ -32,7 +32,7 @@ function normalizeLocale(locale: string | null | undefined): 'ko' | 'en' {
  * @param {import('express').Request} req
  * @return {'ko'|'en'}
  */
-function resolveLocale(req: import("express").Request) {
+function resolveLocale(req: import('express').Request) {
   const fromQuery = typeof req.query?.lang === 'string' ? req.query.lang : null;
   const fromHeader = req.headers['x-app-locale'] || req.headers['accept-language'];
   const fromSession = req.session?.locale;
@@ -48,11 +48,12 @@ function resolveLocale(req: import("express").Request) {
  * @param {Record<string,string|number>} [params]
  * @return {string}
  */
-function t(locale: "ko" | "en", key: string, params: Record<string, any> = {}) {
+function t(locale: 'ko' | 'en', key: string, params: Record<string, any> = {}) {
   const dict = DICT[locale] || DICT[DEFAULT_LOCALE];
   const fallbackDict = DICT[DEFAULT_LOCALE];
 
-  const pick = (obj) => key.split('.').reduce((acc, k) => (acc && acc[k] !== undefined ? acc[k] : null), obj);
+  const pick = (obj) =>
+    key.split('.').reduce((acc, k) => (acc && acc[k] !== undefined ? acc[k] : null), obj);
   let value = pick(dict);
   if (value === null || value === undefined) value = pick(fallbackDict);
   if (typeof value !== 'string') return key;
@@ -71,7 +72,11 @@ function t(locale: "ko" | "en", key: string, params: Record<string, any> = {}) {
  * @param {import('express').NextFunction} next
  * @return {void}
  */
-function i18nMiddleware(req: import("express").Request, _res: import("express").Response, next: import("express").NextFunction) {
+function i18nMiddleware(
+  req: import('express').Request,
+  _res: import('express').Response,
+  next: import('express').NextFunction,
+) {
   const locale = resolveLocale(req);
   req.locale = locale;
   if (req.session) req.session.locale = locale;

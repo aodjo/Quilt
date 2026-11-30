@@ -97,14 +97,17 @@ export async function createKeyMaterial(
 
   const [insertKeys] = await db.batch([
     db
-      .prepare(`
+      .prepare(
+        `
         INSERT INTO user_keys(user_id, wrapped_private_key, public_key, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(user_id) DO NOTHING
-      `)
+      `,
+      )
       .bind(userId, material.wrappedPrivateKey, material.publicKey, now, now),
     db
-      .prepare(`
+      .prepare(
+        `
         INSERT INTO vault_wrappers(
           id, user_id, method, wrapped_key, metadata, label, created_at
         )
@@ -113,7 +116,8 @@ export async function createKeyMaterial(
         -- sealed under a key that does not open it.
         SELECT ?, ?, ?, ?, ?, ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM vault_wrappers WHERE user_id = ?)
-      `)
+      `,
+      )
       .bind(
         wrapper.id,
         userId,

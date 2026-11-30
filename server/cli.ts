@@ -52,7 +52,7 @@ function writeStore(namespace: string, data: any) {
  */
 function findUserByUsername(users: Namespace<UserRecord>, username: string): Record<string, any> {
   const lower = username.toLowerCase();
-  return Object.values(users).find(u => u.username.toLowerCase() === lower) || null;
+  return Object.values(users).find((u) => u.username.toLowerCase() === lower) || null;
 }
 
 // ── User Commands ──
@@ -222,7 +222,14 @@ function createTeam(teamName: string, ownerUsername: string) {
   const teams = readStore('teams');
   const id = `t_${nanoid(12)}`;
   const now = Date.now();
-  teams[id] = { id, name: teamName, ownerId: owner.id, members: [owner.id], createdAt: now, updatedAt: now };
+  teams[id] = {
+    id,
+    name: teamName,
+    ownerId: owner.id,
+    members: [owner.id],
+    createdAt: now,
+    updatedAt: now,
+  };
   writeStore('teams', teams);
   console.log(`✓ 팀 생성 완료 (${teamName}, 소유자: ${owner.username})`);
 }
@@ -239,7 +246,7 @@ function listTeams() {
   console.log(`전체 ${list.length}개 팀:\n`);
   for (const t of list) {
     const owner = users[t.ownerId];
-    const members = t.members.map(uid => users[uid]?.username || uid).join(', ');
+    const members = t.members.map((uid) => users[uid]?.username || uid).join(', ');
     console.log(`  ${t.id}  ${t.name}  (소유자: ${owner?.username || t.ownerId})  [${members}]`);
   }
 }
@@ -255,7 +262,7 @@ function deleteTeam(teamName: string) {
     return;
   }
   const teams = readStore('teams');
-  const team = Object.values(teams).find(t => t.name === teamName);
+  const team = Object.values(teams).find((t) => t.name === teamName);
   if (!team) {
     console.error(`오류: 팀을 찾을 수 없습니다 (${teamName})`);
     return;
@@ -266,7 +273,10 @@ function deleteTeam(teamName: string) {
   const invites = readStore('invites');
   let changed = false;
   for (const [id, inv] of Object.entries(invites)) {
-    if (inv.teamId === team.id) { delete invites[id]; changed = true; }
+    if (inv.teamId === team.id) {
+      delete invites[id];
+      changed = true;
+    }
   }
   if (changed) writeStore('invites', invites);
   console.log(`✓ 팀 삭제 완료 (${teamName})`);
@@ -290,7 +300,7 @@ function addMember(teamName: string, username: string) {
     return;
   }
   const teams = readStore('teams');
-  const team = Object.values(teams).find(t => t.name === teamName);
+  const team = Object.values(teams).find((t) => t.name === teamName);
   if (!team) {
     console.error(`오류: 팀을 찾을 수 없습니다 (${teamName})`);
     return;
@@ -407,26 +417,53 @@ async function runCommand(line: string) {
   const args = line.trim().split(/\s+/);
   const cmd = args[0];
   switch (cmd) {
-    case 'create-user': await createUser(args[1], args[2]); break;
-    case 'list-users': listUsers(); break;
-    case 'reset-password': await resetPassword(args[1], args[2]); break;
-    case 'delete-user': deleteUser(args[1]); break;
-    case 'create-team': createTeam(args[1], args[2]); break;
-    case 'list-teams': listTeams(); break;
-    case 'add-member': addMember(args[1], args[2]); break;
-    case 'delete-team': deleteTeam(args[1]); break;
-    case 'set-key': setKey(args[1], args[2]); break;
-    case 'list-keys': listKeys(); break;
-    case 'remove-key': removeKey(args[1]); break;
-    case 'help': showHelp(); break;
-    case '': case undefined: break;
-    default: console.log(`알 수 없는 명령어: ${cmd} (help로 도움말 확인)`);
+    case 'create-user':
+      await createUser(args[1], args[2]);
+      break;
+    case 'list-users':
+      listUsers();
+      break;
+    case 'reset-password':
+      await resetPassword(args[1], args[2]);
+      break;
+    case 'delete-user':
+      deleteUser(args[1]);
+      break;
+    case 'create-team':
+      createTeam(args[1], args[2]);
+      break;
+    case 'list-teams':
+      listTeams();
+      break;
+    case 'add-member':
+      addMember(args[1], args[2]);
+      break;
+    case 'delete-team':
+      deleteTeam(args[1]);
+      break;
+    case 'set-key':
+      setKey(args[1], args[2]);
+      break;
+    case 'list-keys':
+      listKeys();
+      break;
+    case 'remove-key':
+      removeKey(args[1]);
+      break;
+    case 'help':
+      showHelp();
+      break;
+    case '':
+    case undefined:
+      break;
+    default:
+      console.log(`알 수 없는 명령어: ${cmd} (help로 도움말 확인)`);
   }
 }
 
 // ── Standalone CLI ──
 if (require.main === module) {
-  const [,, command, ...args] = process.argv;
+  const [, , command, ...args] = process.argv;
   if (!command) {
     console.log('Quilt CLI\n');
     showHelp();
@@ -435,6 +472,20 @@ if (require.main === module) {
   }
 }
 
-const publicApi = { createUser, listUsers, resetPassword, deleteUser, createTeam, listTeams, addMember, deleteTeam, setKey, listKeys, removeKey, showHelp, runCommand };
+const publicApi = {
+  createUser,
+  listUsers,
+  resetPassword,
+  deleteUser,
+  createTeam,
+  listTeams,
+  addMember,
+  deleteTeam,
+  setKey,
+  listKeys,
+  removeKey,
+  showHelp,
+  runCommand,
+};
 module.exports = publicApi;
 export type Module = typeof publicApi;

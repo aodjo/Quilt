@@ -86,7 +86,9 @@ export function translate(
  * @param locale Resolved locale.
  * @return Translator function.
  */
-export function translatorFor(locale: Locale): (key: string, params?: Record<string, string | number>) => string {
+export function translatorFor(
+  locale: Locale,
+): (key: string, params?: Record<string, string | number>) => string {
   return (key, params) => translate(locale, key, params);
 }
 

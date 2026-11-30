@@ -137,7 +137,9 @@ export async function getUserByGoogleSub(db: D1Database, sub: string): Promise<U
 export async function getUserByEmail(db: D1Database, email: string): Promise<User | null> {
   if (!email) return null;
   const row = await db
-    .prepare(`SELECT ${USER_COLUMNS} FROM users WHERE email IS NOT NULL AND LOWER(email) = LOWER(?)`)
+    .prepare(
+      `SELECT ${USER_COLUMNS} FROM users WHERE email IS NOT NULL AND LOWER(email) = LOWER(?)`,
+    )
     .bind(email)
     .first<UserRow>();
   return row ? rowToUser(row) : null;
@@ -173,14 +175,20 @@ export async function listUsers(db: D1Database): Promise<User[]> {
  * @param limit Maximum rows to return.
  * @return Matching users, oldest first.
  */
-export async function searchUsers(db: D1Database, query: string, limit = 10,workspaceId?:string): Promise<User[]> {
+export async function searchUsers(
+  db: D1Database,
+  query: string,
+  limit = 10,
+  workspaceId?: string,
+): Promise<User[]> {
   const trimmed = (query || '').trim();
   if (!trimmed) return [];
 
   const pattern = likeContains(trimmed);
   const safeLimit = Math.max(1, Math.min(toInt(limit, 10), 100));
   const { results } = await db
-    .prepare(`
+    .prepare(
+      `
       SELECT ${USER_COLUMNS}
       FROM users
       WHERE (username LIKE ? ESCAPE '\\'
@@ -188,8 +196,9 @@ export async function searchUsers(db: D1Database, query: string, limit = 10,work
         AND (? IS NULL OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.user_id=users.id AND wm.workspace_id=?))
       ORDER BY created_at ASC, id ASC
       LIMIT ?
-    `)
-    .bind(pattern, pattern,workspaceId??null,workspaceId??null, safeLimit)
+    `,
+    )
+    .bind(pattern, pattern, workspaceId ?? null, workspaceId ?? null, safeLimit)
     .all<UserRow>();
   return results.map(rowToUser);
 }
@@ -219,12 +228,14 @@ export async function countUsers(db: D1Database): Promise<number> {
  */
 export async function insertUser(db: D1Database, user: User): Promise<void> {
   await db
-    .prepare(`
+    .prepare(
+      `
       INSERT INTO users(
         id, username, name, profile_image,
         email, email_verified, google_sub, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `)
+    `,
+    )
     .bind(
       user.id,
       user.username,
@@ -261,7 +272,10 @@ export async function updateUser(db: D1Database, id: string, fields: Partial<Use
   );
   if (!sql) return;
 
-  await db.prepare(`UPDATE users SET ${sql} WHERE id = ?`).bind(...values, id).run();
+  await db
+    .prepare(`UPDATE users SET ${sql} WHERE id = ?`)
+    .bind(...values, id)
+    .run();
 }
 
 /**

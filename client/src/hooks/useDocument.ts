@@ -35,9 +35,13 @@ function flushContent(pageId: string, content: string, onFailure: (e: unknown) =
       },
       body,
     })
-      .then(res => {
+      .then((res) => {
         if (res.ok) return;
-        if (res.status === 401 && typeof window !== 'undefined' && window.location.pathname !== '/login') {
+        if (
+          res.status === 401 &&
+          typeof window !== 'undefined' &&
+          window.location.pathname !== '/login'
+        ) {
           window.location.href = '/login';
         }
         onFailure(new Error(`HTTP ${res.status}`));
@@ -107,10 +111,17 @@ export function useDocument(pageId: string) {
     setContent(null);
 
     let cancelled = false;
-    api.fetchPage(pageId)
-      .then(data => { if (!cancelled) setContent(data.content); })
-      .catch(() => { if (!cancelled) setContent(null); })
-      .finally(() => { if (!cancelled) setLoading(false); });
+    api
+      .fetchPage(pageId)
+      .then((data) => {
+        if (!cancelled) setContent(data.content);
+      })
+      .catch(() => {
+        if (!cancelled) setContent(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
 
     return () => {
       cancelled = true;
@@ -122,30 +133,33 @@ export function useDocument(pageId: string) {
     };
   }, [pageId, cancelPendingSave, reportSaveFailure]);
 
-  const save = useCallback((markdown: string) => {
-    pendingContentRef.current = markdown;
-    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-    saveTimeoutRef.current = setTimeout(async () => {
-      saveTimeoutRef.current = null;
-      pendingContentRef.current = null;
-      const seq = reloadSeqRef.current;
-      setSaving(true);
-      try {
-        await api.saveContent(pageIdRef.current, markdown);
-        setSaveError(null);
-      } catch (e) {
-        // Re-queue the unsaved markdown so the next save/flush retries it
-        // instead of dropping the user's work on the floor — unless a reload
-        // has since replaced the document with a newer server copy.
-        if (seq === reloadSeqRef.current && pendingContentRef.current === null) {
-          pendingContentRef.current = markdown;
+  const save = useCallback(
+    (markdown: string) => {
+      pendingContentRef.current = markdown;
+      if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = setTimeout(async () => {
+        saveTimeoutRef.current = null;
+        pendingContentRef.current = null;
+        const seq = reloadSeqRef.current;
+        setSaving(true);
+        try {
+          await api.saveContent(pageIdRef.current, markdown);
+          setSaveError(null);
+        } catch (e) {
+          // Re-queue the unsaved markdown so the next save/flush retries it
+          // instead of dropping the user's work on the floor — unless a reload
+          // has since replaced the document with a newer server copy.
+          if (seq === reloadSeqRef.current && pendingContentRef.current === null) {
+            pendingContentRef.current = markdown;
+          }
+          reportSaveFailure(e);
+        } finally {
+          setSaving(false);
         }
-        reportSaveFailure(e);
-      } finally {
-        setSaving(false);
-      }
-    }, SAVE_DEBOUNCE_MS);
-  }, [reportSaveFailure]);
+      }, SAVE_DEBOUNCE_MS);
+    },
+    [reportSaveFailure],
+  );
 
   // 새로고침/탭 닫기 시 미저장 내용 즉시 저장
   useEffect(() => {

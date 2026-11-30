@@ -18,7 +18,9 @@ function migratedDatabase(): DatabaseSync {
   const dir = join(ROOT, 'migrations');
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
-  for (const file of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
+  for (const file of readdirSync(dir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort()) {
     db.exec(readFileSync(join(dir, file), 'utf8'));
   }
   return db;

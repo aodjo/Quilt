@@ -37,13 +37,15 @@ export function MentionMenu() {
     fetchTimer.current = setTimeout(async () => {
       try {
         const { users: found } = await searchUsers(filter);
-        setUsers(found.map(u => ({
-          mentionType: 'user' as const,
-          id: u.id,
-          name: u.name || u.username,
-          secondary: u.username,
-          icon: '👤',
-        })));
+        setUsers(
+          found.map((u) => ({
+            mentionType: 'user' as const,
+            id: u.id,
+            name: u.name || u.username,
+            secondary: u.username,
+            icon: '👤',
+          })),
+        );
       } catch {
         setUsers([]);
       }
@@ -54,12 +56,12 @@ export function MentionMenu() {
   // Filter pages client-side from EditorContext
   const pageItems: MentionItem[] = mentionMenu
     ? mentionPages
-        .filter(p => {
+        .filter((p) => {
           if (!filter) return true;
           return p.title.toLowerCase().includes(filter.toLowerCase());
         })
         .slice(0, 5)
-        .map(p => ({
+        .map((p) => ({
           mentionType: 'page' as const,
           id: p.id,
           name: p.title || t('common.untitled'),
@@ -87,69 +89,80 @@ export function MentionMenu() {
   }, [mentionMenu, closeMentionMenu]);
 
   // Insert mention
-  const selectItem = useCallback((item: MentionItem) => {
-    if (!mentionMenu) return;
+  const selectItem = useCallback(
+    (item: MentionItem) => {
+      if (!mentionMenu) return;
 
-    const block = state.blocks.find(b => b.id === mentionMenu.blockId);
-    if (!block) { closeMentionMenu(); return; }
+      const block = state.blocks.find((b) => b.id === mentionMenu.blockId);
+      if (!block) {
+        closeMentionMenu();
+        return;
+      }
 
-    const atOffset = mentionMenu.triggerOffset;
-    const replaceEnd = atOffset + 1 + filter.length; // "@" + query
+      const atOffset = mentionMenu.triggerOffset;
+      const replaceEnd = atOffset + 1 + filter.length; // "@" + query
 
-    const mention: MentionContent = {
-      type: 'mention',
-      mentionType: item.mentionType,
-      id: item.id,
-      name: item.name,
-    };
+      const mention: MentionContent = {
+        type: 'mention',
+        mentionType: item.mentionType,
+        id: item.id,
+        name: item.name,
+      };
 
-    // Slice the InlineContent[] array preserving existing mentions/styles.
-    // Both cuts go through the shared splitter rather than a local slicer: this
-    // file used to carry its own copy that measured mentions as '@' + name, so
-    // it dropped or kept the wrong run whenever a page mention preceded the
-    // trigger.
-    const beforeContent = splitContentAt(block.content, atOffset)[0];
-    const afterContent = splitContentAt(block.content, replaceEnd)[1];
+      // Slice the InlineContent[] array preserving existing mentions/styles.
+      // Both cuts go through the shared splitter rather than a local slicer: this
+      // file used to carry its own copy that measured mentions as '@' + name, so
+      // it dropped or kept the wrong run whenever a page mention preceded the
+      // trigger.
+      const beforeContent = splitContentAt(block.content, atOffset)[0];
+      const afterContent = splitContentAt(block.content, replaceEnd)[1];
 
-    const newContent: InlineContent[] = [
-      ...beforeContent,
-      mention,
-      ...(afterContent.length > 0 ? afterContent : [{ type: 'text' as const, text: ' ', styles: {} }]),
-    ];
+      const newContent: InlineContent[] = [
+        ...beforeContent,
+        mention,
+        ...(afterContent.length > 0
+          ? afterContent
+          : [{ type: 'text' as const, text: ' ', styles: {} }]),
+      ];
 
-    dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: mentionMenu.blockId, content: newContent });
-    closeMentionMenu();
+      dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: mentionMenu.blockId, content: newContent });
+      closeMentionMenu();
 
-    // Focus block after mention. The caret offset is a RENDERED offset, so the
-    // mention has to be measured the way it is painted; the trailing +1 is the
-    // separating space that follows the chip, not part of the chip's width.
-    const beforeLen = contentToText(beforeContent).length;
-    const cursorPos = beforeLen + mentionText(mention).length + 1;
-    focusBlock(mentionMenu.blockId, cursorPos);
-  }, [mentionMenu, state.blocks, filter, dispatch, closeMentionMenu]);
+      // Focus block after mention. The caret offset is a RENDERED offset, so the
+      // mention has to be measured the way it is painted; the trailing +1 is the
+      // separating space that follows the chip, not part of the chip's width.
+      const beforeLen = contentToText(beforeContent).length;
+      const cursorPos = beforeLen + mentionText(mention).length + 1;
+      focusBlock(mentionMenu.blockId, cursorPos);
+    },
+    [mentionMenu, state.blocks, filter, dispatch, closeMentionMenu],
+  );
 
   // Keyboard navigation
-  const handleKeyDown = useCallback((e: KeyboardEvent) => {
-    if (!mentionMenu) return;
+  const handleKeyDown = useCallback(
+    (e: KeyboardEvent) => {
+      if (!mentionMenu) return;
 
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      e.stopPropagation();
-      setSelectedIndex(prev => Math.min(prev + 1, allItems.length - 1));
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      e.stopPropagation();
-      setSelectedIndex(prev => Math.max(prev - 1, 0));
-    } else if (e.key === 'Enter' && allItems.length > 0) {
-      e.preventDefault();
-      e.stopPropagation();
-      selectItem(allItems[selectedIndex]);
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      closeMentionMenu();
-    }
-  }, [mentionMenu, allItems, selectedIndex, closeMentionMenu, selectItem]);
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        setSelectedIndex((prev) => Math.min(prev + 1, allItems.length - 1));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        setSelectedIndex((prev) => Math.max(prev - 1, 0));
+      } else if (e.key === 'Enter' && allItems.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        selectItem(allItems[selectedIndex]);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMentionMenu();
+      }
+    },
+    [mentionMenu, allItems, selectedIndex, closeMentionMenu, selectItem],
+  );
 
   useEffect(() => {
     if (!mentionMenu) return;

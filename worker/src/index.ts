@@ -70,7 +70,7 @@ export const CONTENT_SECURITY_POLICY = [
   "media-src 'self' data: blob:",
   "object-src 'none'",
   // Google Identity Services renders its consent flow in a frame it injects.
-  "frame-src https://accounts.google.com",
+  'frame-src https://accounts.google.com',
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -135,7 +135,9 @@ function applySecurityHeaders(c: Context<AppEnv>): void {
  * @param c Request context.
  * @return Translator function.
  */
-function translatorOf(c: Context<AppEnv>): (key: string, params?: Record<string, string | number>) => string {
+function translatorOf(
+  c: Context<AppEnv>,
+): (key: string, params?: Record<string, string | number>) => string {
   const existing = c.get('t') as AppEnv['Variables']['t'] | undefined;
   if (existing) return existing;
   const locale: Locale = resolveLocale(c.req.raw);
@@ -192,7 +194,7 @@ app.use('*', async (c, next) => {
 // shown on the signed-out screen both have to be reachable without a session.
 // Everything mounted after the gate is unreachable without one.
 app.route('/api/auth', authRouter);
-app.route('/api/link-pages',linkPagesRouter);
+app.route('/api/link-pages', linkPagesRouter);
 
 app.use('/api/*', async (c, next) => {
   // Unmatched /api/auth/* paths fall through to here; they must reach the 404
@@ -215,7 +217,7 @@ app.all('/api/*', (c) => jsonError(404, translatorOf(c)('errors.notFound')));
 // headers serveUpload sets, plus the server-chosen file extension.
 // wrangler.jsonc must list /uploads/* in run_worker_first, or the static asset
 // handler answers first and this never runs.
-app.get('/uploads/:key', (c) => serveAuthorizedUpload(c,c.req.param('key')));
+app.get('/uploads/:key', (c) => serveAuthorizedUpload(c, c.req.param('key')));
 
 app.notFound((c) => jsonError(404, translatorOf(c)('errors.notFound')));
 
@@ -233,11 +235,12 @@ app.notFound((c) => jsonError(404, translatorOf(c)('errors.notFound')));
 function resolveErrorStatus(err: unknown): number {
   if (err instanceof HTTPException) return err.status;
   const tagged = err as { status?: unknown; statusCode?: unknown } | null;
-  const raw = typeof tagged?.status === 'number'
-    ? tagged.status
-    : typeof tagged?.statusCode === 'number'
-      ? tagged.statusCode
-      : 500;
+  const raw =
+    typeof tagged?.status === 'number'
+      ? tagged.status
+      : typeof tagged?.statusCode === 'number'
+        ? tagged.statusCode
+        : 500;
   return Number.isInteger(raw) && raw >= 400 && raw <= 599 ? raw : 500;
 }
 

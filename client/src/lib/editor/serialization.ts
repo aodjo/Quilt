@@ -283,9 +283,11 @@ function parseMarkdownToBlocks(markdown: string): Block[] {
   for (const line of lines) {
     if (line.startsWith('```')) {
       if (inCodeBlock) {
-        blocks.push(createBlock('codeBlock', {
-          content: [{ type: 'text', text: codeLines.join('\n'), styles: {} }],
-        }));
+        blocks.push(
+          createBlock('codeBlock', {
+            content: [{ type: 'text', text: codeLines.join('\n'), styles: {} }],
+          }),
+        );
         codeLines = [];
         inCodeBlock = false;
       } else {
@@ -300,49 +302,67 @@ function parseMarkdownToBlocks(markdown: string): Block[] {
     }
 
     if (line.startsWith('### ')) {
-      blocks.push(createBlock('heading', {
-        props: { level: 3 },
-        content: [{ type: 'text', text: line.slice(4), styles: {} }],
-      }));
+      blocks.push(
+        createBlock('heading', {
+          props: { level: 3 },
+          content: [{ type: 'text', text: line.slice(4), styles: {} }],
+        }),
+      );
     } else if (line.startsWith('## ')) {
-      blocks.push(createBlock('heading', {
-        props: { level: 2 },
-        content: [{ type: 'text', text: line.slice(3), styles: {} }],
-      }));
+      blocks.push(
+        createBlock('heading', {
+          props: { level: 2 },
+          content: [{ type: 'text', text: line.slice(3), styles: {} }],
+        }),
+      );
     } else if (line.startsWith('# ')) {
-      blocks.push(createBlock('heading', {
-        props: { level: 1 },
-        content: [{ type: 'text', text: line.slice(2), styles: {} }],
-      }));
+      blocks.push(
+        createBlock('heading', {
+          props: { level: 1 },
+          content: [{ type: 'text', text: line.slice(2), styles: {} }],
+        }),
+      );
     } else if (line.startsWith('- [x] ') || line.startsWith('- [ ] ')) {
-      blocks.push(createBlock('checkListItem', {
-        props: { checked: line.startsWith('- [x] ') },
-        content: [{ type: 'text', text: line.slice(6), styles: {} }],
-      }));
+      blocks.push(
+        createBlock('checkListItem', {
+          props: { checked: line.startsWith('- [x] ') },
+          content: [{ type: 'text', text: line.slice(6), styles: {} }],
+        }),
+      );
     } else if (line.startsWith('- ') || line.startsWith('* ')) {
-      blocks.push(createBlock('bulletListItem', {
-        content: [{ type: 'text', text: line.slice(2), styles: {} }],
-      }));
+      blocks.push(
+        createBlock('bulletListItem', {
+          content: [{ type: 'text', text: line.slice(2), styles: {} }],
+        }),
+      );
     } else if (/^\d+\.\s/.test(line)) {
-      blocks.push(createBlock('numberedListItem', {
-        content: [{ type: 'text', text: line.replace(/^\d+\.\s/, ''), styles: {} }],
-      }));
+      blocks.push(
+        createBlock('numberedListItem', {
+          content: [{ type: 'text', text: line.replace(/^\d+\.\s/, ''), styles: {} }],
+        }),
+      );
     } else if (line.startsWith('> ')) {
-      blocks.push(createBlock('quote', {
-        content: [{ type: 'text', text: line.slice(2), styles: {} }],
-      }));
+      blocks.push(
+        createBlock('quote', {
+          content: [{ type: 'text', text: line.slice(2), styles: {} }],
+        }),
+      );
     } else {
-      blocks.push(createBlock('paragraph', {
-        content: line ? [{ type: 'text', text: line, styles: {} }] : [],
-      }));
+      blocks.push(
+        createBlock('paragraph', {
+          content: line ? [{ type: 'text', text: line, styles: {} }] : [],
+        }),
+      );
     }
   }
 
   // Handle unclosed code block
   if (inCodeBlock && codeLines.length > 0) {
-    blocks.push(createBlock('codeBlock', {
-      content: [{ type: 'text', text: codeLines.join('\n'), styles: {} }],
-    }));
+    blocks.push(
+      createBlock('codeBlock', {
+        content: [{ type: 'text', text: codeLines.join('\n'), styles: {} }],
+      }),
+    );
   }
 
   return blocks;
@@ -360,7 +380,7 @@ function parseMarkdownToBlocks(markdown: string): Block[] {
  */
 export function serializeBlocks(blocks: Block[]): string {
   if (isParseError(blocks)) {
-    return blocks[0].content.map(c => (c.type === 'text' ? c.text : '')).join('');
+    return blocks[0].content.map((c) => (c.type === 'text' ? c.text : '')).join('');
   }
   return JSON.stringify(blocks);
 }

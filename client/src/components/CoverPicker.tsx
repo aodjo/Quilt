@@ -49,64 +49,91 @@ export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
     onClose();
   };
 
-  const handleFileUpload = useCallback(async (file: File) => {
-    if (!file.type.startsWith('image/')) return;
-    setUploading(true);
-    try {
-      // Shared api helper: carries credentials, the locale header and 401 handling.
-      const { url } = await api.uploadFile(file);
-      onSelect(`image:50:${url}`);
-      onClose();
-    } catch (e) {
-      console.error('Failed to upload cover image', e);
-    } finally {
-      setUploading(false);
-    }
-  }, [onSelect, onClose]);
+  const handleFileUpload = useCallback(
+    async (file: File) => {
+      if (!file.type.startsWith('image/')) return;
+      setUploading(true);
+      try {
+        // Shared api helper: carries credentials, the locale header and 401 handling.
+        const { url } = await api.uploadFile(file);
+        onSelect(`image:50:${url}`);
+        onClose();
+      } catch (e) {
+        console.error('Failed to upload cover image', e);
+      } finally {
+        setUploading(false);
+      }
+    },
+    [onSelect, onClose],
+  );
 
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    setDragOver(false);
-    const file = e.dataTransfer.files[0];
-    if (file) handleFileUpload(file);
-  }, [handleFileUpload]);
+  const handleDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault();
+      setDragOver(false);
+      const file = e.dataTransfer.files[0];
+      if (file) handleFileUpload(file);
+    },
+    [handleFileUpload],
+  );
 
-  const handleFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) handleFileUpload(file);
-  }, [handleFileUpload]);
+  const handleFileChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (file) handleFileUpload(file);
+    },
+    [handleFileUpload],
+  );
 
   return (
-    <div className="cover-picker" onClick={e => e.stopPropagation()}>
+    <div className="cover-picker" onClick={(e) => e.stopPropagation()}>
       <div className="cover-picker-header">
         <span>{t('coverPicker.title')}</span>
         {current && (
-          <button className="cover-picker-remove" onClick={() => { onRemove(); onClose(); }}>
+          <button
+            className="cover-picker-remove"
+            onClick={() => {
+              onRemove();
+              onClose();
+            }}
+          >
             {t('coverPicker.remove')}
           </button>
         )}
       </div>
 
       <div className="cover-picker-tabs">
-        <button className={`cover-tab ${tab === 'gradient' ? 'active' : ''}`} onClick={() => setTab('gradient')}>
+        <button
+          className={`cover-tab ${tab === 'gradient' ? 'active' : ''}`}
+          onClick={() => setTab('gradient')}
+        >
           {t('coverPicker.tab.gradient')}
         </button>
-        <button className={`cover-tab ${tab === 'solid' ? 'active' : ''}`} onClick={() => setTab('solid')}>
+        <button
+          className={`cover-tab ${tab === 'solid' ? 'active' : ''}`}
+          onClick={() => setTab('solid')}
+        >
           {t('coverPicker.tab.solid')}
         </button>
-        <button className={`cover-tab ${tab === 'image' ? 'active' : ''}`} onClick={() => setTab('image')}>
+        <button
+          className={`cover-tab ${tab === 'image' ? 'active' : ''}`}
+          onClick={() => setTab('image')}
+        >
           {t('coverPicker.tab.image')}
         </button>
       </div>
 
       {tab === 'gradient' && (
         <div className="cover-picker-grid">
-          {GRADIENTS.map(c => (
+          {GRADIENTS.map((c) => (
             <button
               key={c.id}
               className={`cover-option ${current === c.value ? 'selected' : ''}`}
               style={{ background: c.value }}
-              onClick={() => { onSelect(c.value); onClose(); }}
+              onClick={() => {
+                onSelect(c.value);
+                onClose();
+              }}
             />
           ))}
         </div>
@@ -114,12 +141,15 @@ export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
 
       {tab === 'solid' && (
         <div className="cover-picker-grid">
-          {SOLIDS.map(c => (
+          {SOLIDS.map((c) => (
             <button
               key={c.id}
               className={`cover-option ${current === c.value ? 'selected' : ''}`}
               style={{ background: c.value }}
-              onClick={() => { onSelect(c.value); onClose(); }}
+              onClick={() => {
+                onSelect(c.value);
+                onClose();
+              }}
             />
           ))}
         </div>
@@ -133,10 +163,14 @@ export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
               className="cover-image-input"
               placeholder={t('coverPicker.imageUrlPlaceholder')}
               value={imageUrl}
-              onChange={e => setImageUrl(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && handleImageSubmit()}
+              onChange={(e) => setImageUrl(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && handleImageSubmit()}
             />
-            <button className="cover-image-submit" onClick={handleImageSubmit} disabled={!imageUrl.trim()}>
+            <button
+              className="cover-image-submit"
+              onClick={handleImageSubmit}
+              disabled={!imageUrl.trim()}
+            >
               {t('coverPicker.apply')}
             </button>
           </div>
@@ -144,7 +178,10 @@ export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
           {/* Drop zone / file picker */}
           <div
             className={`cover-upload-zone${dragOver ? ' drag-over' : ''}`}
-            onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
             onDragLeave={() => setDragOver(false)}
             onDrop={handleDrop}
             onClick={() => fileInputRef.current?.click()}
@@ -160,9 +197,27 @@ export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
               <span className="cover-upload-text">{t('coverPicker.uploading')}</span>
             ) : (
               <>
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" className="cover-upload-icon">
-                  <path d="M12 16V8m0 0l-3 3m3-3l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-                  <path d="M20 16.5A3.5 3.5 0 0018.5 10 5 5 0 008.12 9.88 3.5 3.5 0 004 13.5 3.5 3.5 0 007.5 17" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                <svg
+                  width="24"
+                  height="24"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  className="cover-upload-icon"
+                >
+                  <path
+                    d="M12 16V8m0 0l-3 3m3-3l3 3"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <path
+                    d="M20 16.5A3.5 3.5 0 0018.5 10 5 5 0 008.12 9.88 3.5 3.5 0 004 13.5 3.5 3.5 0 007.5 17"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
                 </svg>
                 <span className="cover-upload-text">{t('coverPicker.uploadHint')}</span>
               </>
@@ -174,8 +229,12 @@ export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
               <img
                 src={imageUrl.trim()}
                 alt={t('coverPicker.previewAlt')}
-                onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }}
-                onLoad={e => { (e.target as HTMLImageElement).style.display = 'block'; }}
+                onError={(e) => {
+                  (e.target as HTMLImageElement).style.display = 'none';
+                }}
+                onLoad={(e) => {
+                  (e.target as HTMLImageElement).style.display = 'block';
+                }}
               />
             </div>
           )}

@@ -16,12 +16,14 @@ import { toInt } from './util';
  */
 export async function listFavorites(db: D1Database, userId: string): Promise<string[]> {
   const { results } = await db
-    .prepare(`
+    .prepare(
+      `
       SELECT page_id
       FROM favorites
       WHERE user_id = ?
       ORDER BY position ASC, created_at ASC
-    `)
+    `,
+    )
     .bind(userId)
     .all<{ page_id: string }>();
   return results.map((row) => row.page_id);
@@ -53,7 +55,8 @@ export async function toggleFavorite(
   const write = existing
     ? db.prepare('DELETE FROM favorites WHERE user_id = ? AND page_id = ?').bind(userId, pageId)
     : db
-        .prepare(`
+        .prepare(
+          `
           INSERT INTO favorites(user_id, page_id, position, created_at)
           VALUES (
             ?, ?,
@@ -61,18 +64,21 @@ export async function toggleFavorite(
             ?
           )
           ON CONFLICT(user_id, page_id) DO NOTHING
-        `)
+        `,
+        )
         .bind(userId, pageId, userId, Date.now());
 
   const [, listResult] = await db.batch([
     write,
     db
-      .prepare(`
+      .prepare(
+        `
         SELECT page_id
         FROM favorites
         WHERE user_id = ?
         ORDER BY position ASC, created_at ASC
-      `)
+      `,
+      )
       .bind(userId),
   ]);
 

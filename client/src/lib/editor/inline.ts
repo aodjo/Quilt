@@ -14,11 +14,7 @@
  * `Range.toString().length`. The model is therefore only correct while it
  * measures each run exactly as the renderers paint it — see `mentionText`.
  */
-import type {
-  InlineContent as InlineContentType,
-  MentionContent,
-  TextStyle,
-} from './types';
+import type { InlineContent as InlineContentType, MentionContent, TextStyle } from './types';
 
 // ── Mention measurement ──
 
@@ -57,7 +53,7 @@ export function mentionText(item: MentionContent): string {
  * @returns Plain text representation of the content
  */
 export function contentToText(content: InlineContentType[]): string {
-  return content.map(c => c.type === 'mention' ? mentionText(c) : c.text).join('');
+  return content.map((c) => (c.type === 'mention' ? mentionText(c) : c.text)).join('');
 }
 
 // ── Splitting ──
@@ -74,7 +70,7 @@ export function contentToText(content: InlineContentType[]): string {
  */
 export function splitContentAt(
   content: InlineContentType[],
-  offset: number
+  offset: number,
 ): [InlineContentType[], InlineContentType[]] {
   const before: InlineContentType[] = [];
   const after: InlineContentType[] = [];
@@ -164,7 +160,7 @@ export function isSameStyles(a: TextStyle | undefined, b: TextStyle | undefined)
  */
 export function mergeContent(
   first: InlineContentType[],
-  second: InlineContentType[]
+  second: InlineContentType[],
 ): InlineContentType[] {
   if (first.length === 0) return second;
   if (second.length === 0) return first;

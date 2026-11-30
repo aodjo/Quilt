@@ -34,30 +34,30 @@ function EditorInner({ theme }: { theme: string }) {
    * Uses requestAnimationFrame to let the selection settle before
    * checking if there's a non-empty text selection.
    */
-  const handleMouseUp = useCallback((e: React.MouseEvent) => {
-    const target = e.target as Node;
-    // Small delay to let selection settle
-    requestAnimationFrame(() => {
-      const sel = window.getSelection();
-      if (sel && !sel.isCollapsed && sel.toString().trim()) {
-        const range = sel.getRangeAt(0);
-        const rect = range.getBoundingClientRect();
-        openFormatToolbar(
-          rect.left + rect.width / 2,
-          rect.top - 8,
-        );
-      } else if (formatToolbar) {
-        // Only close if click was outside the toolbar or AI panel
-        const toolbar = document.querySelector('.quilt-format-toolbar');
-        const aiPanel = document.querySelector('.quilt-ai-panel');
-        if ((toolbar && toolbar.contains(target)) || (aiPanel && aiPanel.contains(target))) {
-          // Click was inside toolbar or AI panel - don't close
-        } else {
-          closeFormatToolbar();
+  const handleMouseUp = useCallback(
+    (e: React.MouseEvent) => {
+      const target = e.target as Node;
+      // Small delay to let selection settle
+      requestAnimationFrame(() => {
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString().trim()) {
+          const range = sel.getRangeAt(0);
+          const rect = range.getBoundingClientRect();
+          openFormatToolbar(rect.left + rect.width / 2, rect.top - 8);
+        } else if (formatToolbar) {
+          // Only close if click was outside the toolbar or AI panel
+          const toolbar = document.querySelector('.quilt-format-toolbar');
+          const aiPanel = document.querySelector('.quilt-ai-panel');
+          if ((toolbar && toolbar.contains(target)) || (aiPanel && aiPanel.contains(target))) {
+            // Click was inside toolbar or AI panel - don't close
+          } else {
+            closeFormatToolbar();
+          }
         }
-      }
-    });
-  }, [openFormatToolbar, closeFormatToolbar, formatToolbar]);
+      });
+    },
+    [openFormatToolbar, closeFormatToolbar, formatToolbar],
+  );
 
   /**
    * Effect: Sets up global keyboard shortcuts for undo/redo and select-all.
@@ -75,17 +75,23 @@ function EditorInner({ theme }: { theme: string }) {
       // Only handle when focus is within the editor or on body (after menu interactions)
       if (!el.contains(target) && target !== document.body) return;
       // Skip if inside a modal input
-      if (target.closest('input, textarea, select, dialog') || (target.closest('[role="dialog"]') && !target.closest('.qdb-row-detail .quilt-editor'))) return;
+      if (
+        target.closest('input, textarea, select, dialog') ||
+        (target.closest('[role="dialog"]') && !target.closest('.qdb-row-detail .quilt-editor'))
+      )
+        return;
 
       // If editing starts after selection, hide floating format toolbar immediately.
-      const isEditingKey = !e.ctrlKey && !e.metaKey && !e.altKey && (
-        e.key.length === 1 ||
-        e.key === 'Backspace' ||
-        e.key === 'Delete' ||
-        e.key === 'Enter' ||
-        e.key === 'Tab' ||
-        e.key === 'Process'
-      );
+      const isEditingKey =
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (e.key.length === 1 ||
+          e.key === 'Backspace' ||
+          e.key === 'Delete' ||
+          e.key === 'Enter' ||
+          e.key === 'Tab' ||
+          e.key === 'Process');
       if (formatToolbar && isEditingKey) {
         closeFormatToolbar();
       }
@@ -114,10 +120,8 @@ function EditorInner({ theme }: { theme: string }) {
         const currentEditable = target.closest?.('[contenteditable]') as HTMLElement;
         const inEditor = currentEditable && el.contains(currentEditable);
         const textLen = currentEditable?.textContent?.length || 0;
-        const alreadyFullySelected = inEditor && (
-          textLen === 0 ||
-          (!sel.isCollapsed && sel.toString().length >= textLen)
-        );
+        const alreadyFullySelected =
+          inEditor && (textLen === 0 || (!sel.isCollapsed && sel.toString().length >= textLen));
 
         if (alreadyFullySelected || !inEditor) {
           // Second Ctrl+A or not in any editable → select all blocks
@@ -147,7 +151,11 @@ function EditorInner({ theme }: { theme: string }) {
       const target = evt.target as HTMLElement | null;
       if (!target) return;
       if (!el.contains(target)) return;
-      if (target.closest('input, textarea, select, dialog') || (target.closest('[role="dialog"]') && !target.closest('.qdb-row-detail .quilt-editor'))) return;
+      if (
+        target.closest('input, textarea, select, dialog') ||
+        (target.closest('[role="dialog"]') && !target.closest('.qdb-row-detail .quilt-editor'))
+      )
+        return;
       if (formatToolbar) {
         closeFormatToolbar();
       }

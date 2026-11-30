@@ -5,9 +5,16 @@ import { resolve } from 'node:path';
 const destination = resolve(process.argv[2] || '.env');
 const template = await readFile(new URL('../.env.example', import.meta.url), 'utf8');
 try {
-  await writeFile(destination, template.replace('SESSION_SECRET=\n', `SESSION_SECRET=${randomBytes(32).toString('hex')}\n`), { flag: 'wx', mode: 0o600 });
-  console.log(`Created ${destination}. Set PUBLIC_ORIGIN, ADMIN_EMAIL and your Google OAuth credentials before signing in.`);
+  await writeFile(
+    destination,
+    template.replace('SESSION_SECRET=\n', `SESSION_SECRET=${randomBytes(32).toString('hex')}\n`),
+    { flag: 'wx', mode: 0o600 },
+  );
+  console.log(
+    `Created ${destination}. Set PUBLIC_ORIGIN, ADMIN_EMAIL and your Google OAuth credentials before signing in.`,
+  );
 } catch (error) {
   if (!(error instanceof Error) || !('code' in error) || error.code !== 'EEXIST') throw error;
-  console.error(`${destination} already exists; kept the existing configuration.`); process.exitCode = 1;
+  console.error(`${destination} already exists; kept the existing configuration.`);
+  process.exitCode = 1;
 }

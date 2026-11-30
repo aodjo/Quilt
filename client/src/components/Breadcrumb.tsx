@@ -7,7 +7,7 @@ interface Props {
   inline?: boolean;
 }
 
-export function Breadcrumb({ pageId,inline=false }: Props) {
+export function Breadcrumb({ pageId, inline = false }: Props) {
   const { t } = useI18n();
   const { pages } = useAppContext();
 
@@ -19,10 +19,10 @@ export function Breadcrumb({ pageId,inline=false }: Props) {
     current = current.parentId ? pages[current.parentId] : undefined!;
   }
 
-  if (!chain.length || (!inline&&chain.length<=1)) return null;
+  if (!chain.length || (!inline && chain.length <= 1)) return null;
 
   return (
-    <div className={`breadcrumb${inline?' breadcrumb-inline':''}`}>
+    <div className={`breadcrumb${inline ? ' breadcrumb-inline' : ''}`}>
       {chain.map((item, i) => {
         const isLast = i === chain.length - 1;
         const label = (
@@ -34,10 +34,13 @@ export function Breadcrumb({ pageId,inline=false }: Props) {
         return (
           <span key={item.id} className="bc-item">
             {i > 0 && <span className="bc-sep">/</span>}
-            {isLast
-              ? <span className="bc-current">{label}</span>
-              : <Link className="bc-link" to={`/${item.id}`}>{label}</Link>
-            }
+            {isLast ? (
+              <span className="bc-current">{label}</span>
+            ) : (
+              <Link className="bc-link" to={`/${item.id}`}>
+                {label}
+              </Link>
+            )}
           </span>
         );
       })}

@@ -18,8 +18,16 @@ import { AiToolbarPanel } from './AiToolbarPanel';
 import { contentToText, splitContentAt, mergeContent } from './inline';
 import type { InlineContent, TextStyle } from './types';
 import {
-  Bold, Italic, Underline, Strikethrough, Code2, Link2,
-  Type, Sparkles, Highlighter, Baseline,
+  Bold,
+  Italic,
+  Underline,
+  Strikethrough,
+  Code2,
+  Link2,
+  Type,
+  Sparkles,
+  Highlighter,
+  Baseline,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 
@@ -43,7 +51,12 @@ function isSelectionFullyCode(content: InlineContent[]): boolean {
   return hasText;
 }
 
-function toggleCodeInRange(content: InlineContent[], start: number, end: number, shouldRemove: boolean): InlineContent[] {
+function toggleCodeInRange(
+  content: InlineContent[],
+  start: number,
+  end: number,
+  shouldRemove: boolean,
+): InlineContent[] {
   const [before, tail] = splitContentAt(content, start);
   const [selected, after] = splitContentAt(tail, end - start);
   const toggled = selected.map((item) => {
@@ -55,7 +68,6 @@ function toggleCodeInRange(content: InlineContent[], start: number, end: number,
   return mergeContent(mergeContent(before, toggled), after);
 }
 
-
 /**
  * Finds the block element containing the given DOM node.
  *
@@ -65,7 +77,7 @@ function toggleCodeInRange(content: InlineContent[], start: number, end: number,
  * @returns The block Element, or null if not found
  */
 function getBlockElement(node: Node): Element | null {
-  const el = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
+  const el = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
   return el?.closest('[data-block-id]') || null;
 }
 
@@ -103,7 +115,12 @@ function getCharOffset(container: HTMLElement, node: Node, offset: number): numb
  * @param end - Character offset for range end
  * @returns True if both positions were set successfully
  */
-function setRangeAtCharOffset(container: HTMLElement, range: Range, start: number, end: number): boolean {
+function setRangeAtCharOffset(
+  container: HTMLElement,
+  range: Range,
+  start: number,
+  end: number,
+): boolean {
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
   let count = 0;
   let startSet = false;
@@ -151,8 +168,9 @@ function getSelectedBlockIds(): string[] {
   if (startIdx === -1 || endIdx === -1) return [];
   const from = Math.min(startIdx, endIdx);
   const to = Math.max(startIdx, endIdx);
-  return allBlocks.slice(from, to + 1)
-    .map(el => el.getAttribute('data-block-id') || '')
+  return allBlocks
+    .slice(from, to + 1)
+    .map((el) => el.getAttribute('data-block-id') || '')
     .filter(Boolean);
 }
 
@@ -180,7 +198,13 @@ function isCrossBlock(): boolean {
  *
  * @returns Object with boolean flags for each active style
  */
-function detectActiveStyles(): { bold: boolean; italic: boolean; underline: boolean; strikethrough: boolean; code: boolean } {
+function detectActiveStyles(): {
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strikethrough: boolean;
+  code: boolean;
+} {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) {
     return { bold: false, italic: false, underline: false, strikethrough: false, code: false };
@@ -190,24 +214,31 @@ function detectActiveStyles(): { bold: boolean; italic: boolean; underline: bool
   const container = range.commonAncestorContainer;
 
   // Get the common ancestor element
-  const rootEl = container.nodeType === Node.ELEMENT_NODE
-    ? container as HTMLElement
-    : container.parentElement;
+  const rootEl =
+    container.nodeType === Node.ELEMENT_NODE ? (container as HTMLElement) : container.parentElement;
 
   if (!rootEl) {
     return { bold: false, italic: false, underline: false, strikethrough: false, code: false };
   }
 
   // Check styles by looking for styled elements within selection
-  let bold = false, italic = false, underline = false, strikethrough = false, code = false;
+  let bold = false,
+    italic = false,
+    underline = false,
+    strikethrough = false,
+    code = false;
 
   // Helper to check if element or its ancestors have a style
   const checkNode = (node: Node) => {
-    const el = node.nodeType === Node.ELEMENT_NODE ? node as HTMLElement : node.parentElement;
+    const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
     if (!el) return;
 
     // Check for bold
-    if (el.closest('b, strong') || el.style?.fontWeight === 'bold' || parseInt(el.style?.fontWeight || '0') >= 700) {
+    if (
+      el.closest('b, strong') ||
+      el.style?.fontWeight === 'bold' ||
+      parseInt(el.style?.fontWeight || '0') >= 700
+    ) {
       bold = true;
     }
     // Check for italic
@@ -240,8 +271,8 @@ function detectActiveStyles(): { bold: boolean; italic: boolean; underline: bool
       {
         acceptNode: (node) => {
           return range.intersectsNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-        }
-      }
+        },
+      },
     );
 
     let node: Node | null = walker.currentNode;
@@ -262,7 +293,13 @@ export function FormatToolbar() {
   const [dropdown, setDropdown] = useState<'type' | 'textColor' | 'bgColor' | null>(null);
   const [showAiPanel, setShowAiPanel] = useState(false);
   const [showTooltips, setShowTooltips] = useState(false);
-  const [activeStyles, setActiveStyles] = useState({ bold: false, italic: false, underline: false, strikethrough: false, code: false });
+  const [activeStyles, setActiveStyles] = useState({
+    bold: false,
+    italic: false,
+    underline: false,
+    strikethrough: false,
+    code: false,
+  });
   const toolbarRef = useRef<HTMLDivElement>(null);
   const savedSelRef = useRef<{
     text: string;
@@ -276,8 +313,9 @@ export function FormatToolbar() {
 
   // Get current background color map based on theme
   const currentBgColorMap = useMemo(() => {
-    const isDark = document.documentElement.getAttribute('data-theme') === 'dark' ||
-                   document.body.getAttribute('data-theme') === 'dark';
+    const isDark =
+      document.documentElement.getAttribute('data-theme') === 'dark' ||
+      document.body.getAttribute('data-theme') === 'dark';
     return isDark ? BG_COLOR_MAP_DARK : BG_COLOR_MAP;
   }, [formatToolbar]); // Re-check when toolbar opens
 
@@ -311,7 +349,9 @@ export function FormatToolbar() {
           const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
           const startBlockEl = range ? getBlockElement(range.startContainer) : null;
           const endBlockEl = range ? getBlockElement(range.endContainer) : null;
-          const startEditable = startBlockEl?.querySelector('[contenteditable]') as HTMLElement | null;
+          const startEditable = startBlockEl?.querySelector(
+            '[contenteditable]',
+          ) as HTMLElement | null;
           const endEditable = endBlockEl?.querySelector('[contenteditable]') as HTMLElement | null;
 
           savedSelRef.current = {
@@ -319,13 +359,21 @@ export function FormatToolbar() {
             blockIds: getSelectedBlockIds(),
             startBlockId: startBlockEl?.getAttribute('data-block-id') || undefined,
             endBlockId: endBlockEl?.getAttribute('data-block-id') || undefined,
-            startCharOffset: range && startEditable ? getCharOffset(startEditable, range.startContainer, range.startOffset) : undefined,
-            endCharOffset: range && endEditable ? getCharOffset(endEditable, range.endContainer, range.endOffset) : undefined,
+            startCharOffset:
+              range && startEditable
+                ? getCharOffset(startEditable, range.startContainer, range.startOffset)
+                : undefined,
+            endCharOffset:
+              range && endEditable
+                ? getCharOffset(endEditable, range.endContainer, range.endOffset)
+                : undefined,
           };
         }
 
         readyRef.current = false;
-        setTimeout(() => { readyRef.current = true; }, 200);
+        setTimeout(() => {
+          readyRef.current = true;
+        }, 200);
 
         // Detect active styles from selection
         setActiveStyles(detectActiveStyles());
@@ -337,7 +385,13 @@ export function FormatToolbar() {
       savedSelRef.current = null;
       setShowAiPanel(false);
       setShowTooltips(true);
-      setActiveStyles({ bold: false, italic: false, underline: false, strikethrough: false, code: false });
+      setActiveStyles({
+        bold: false,
+        italic: false,
+        underline: false,
+        strikethrough: false,
+        code: false,
+      });
     }
   }, [formatToolbar]);
 
@@ -444,55 +498,67 @@ export function FormatToolbar() {
    * @param endOffset - Character offset in last block
    * @returns True if all selected text has the formatting
    */
-  const checkAllHaveFormat = useCallback((cmd: string, blocks: Element[], startIdx: number, endIdx: number, startOffset: number, endOffset: number): boolean => {
-    const sel = window.getSelection();
-    if (!sel) return false;
+  const checkAllHaveFormat = useCallback(
+    (
+      cmd: string,
+      blocks: Element[],
+      startIdx: number,
+      endIdx: number,
+      startOffset: number,
+      endOffset: number,
+    ): boolean => {
+      const sel = window.getSelection();
+      if (!sel) return false;
 
-    for (let i = startIdx; i <= endIdx; i++) {
-      const editable = blocks[i].querySelector('[contenteditable]') as HTMLElement;
-      if (!editable) continue;
+      for (let i = startIdx; i <= endIdx; i++) {
+        const editable = blocks[i].querySelector('[contenteditable]') as HTMLElement;
+        if (!editable) continue;
 
-      // Temporarily enable contentEditable for queryCommandState to work
-      const wasDisabled = editable.getAttribute('contenteditable') === 'false';
-      if (wasDisabled) {
-        editable.setAttribute('contenteditable', 'true');
-      }
-
-      // finally guarantees the disabled state is put back on every exit path,
-      // including a thrown queryCommandState / Range error.
-      try {
-        editable.focus();
-        const r = document.createRange();
-
-        if (i === startIdx) {
-          const totalLen = editable.textContent?.length || 0;
-          if (!setRangeAtCharOffset(editable, r, startOffset, i === endIdx ? endOffset : totalLen)) {
-            continue;
-          }
-        } else if (i === endIdx) {
-          if (!setRangeAtCharOffset(editable, r, 0, endOffset)) {
-            continue;
-          }
-        } else {
-          r.selectNodeContents(editable);
-        }
-
-        sel.removeAllRanges();
-        sel.addRange(r);
-
-        // If any part doesn't have the format, return false
-        if (!document.queryCommandState(cmd)) {
-          return false;
-        }
-      } finally {
-        // Restore disabled state
+        // Temporarily enable contentEditable for queryCommandState to work
+        const wasDisabled = editable.getAttribute('contenteditable') === 'false';
         if (wasDisabled) {
-          editable.setAttribute('contenteditable', 'false');
+          editable.setAttribute('contenteditable', 'true');
+        }
+
+        // finally guarantees the disabled state is put back on every exit path,
+        // including a thrown queryCommandState / Range error.
+        try {
+          editable.focus();
+          const r = document.createRange();
+
+          if (i === startIdx) {
+            const totalLen = editable.textContent?.length || 0;
+            if (
+              !setRangeAtCharOffset(editable, r, startOffset, i === endIdx ? endOffset : totalLen)
+            ) {
+              continue;
+            }
+          } else if (i === endIdx) {
+            if (!setRangeAtCharOffset(editable, r, 0, endOffset)) {
+              continue;
+            }
+          } else {
+            r.selectNodeContents(editable);
+          }
+
+          sel.removeAllRanges();
+          sel.addRange(r);
+
+          // If any part doesn't have the format, return false
+          if (!document.queryCommandState(cmd)) {
+            return false;
+          }
+        } finally {
+          // Restore disabled state
+          if (wasDisabled) {
+            editable.setAttribute('contenteditable', 'false');
+          }
         }
       }
-    }
-    return true;
-  }, []);
+      return true;
+    },
+    [],
+  );
 
   /**
    * Applies formatting via execCommand, handling both single and cross-block selections.
@@ -511,149 +577,174 @@ export function FormatToolbar() {
    * @param cmd - The execCommand name (e.g., 'bold', 'foreColor', 'hiliteColor')
    * @param val - Optional value for the command (e.g., color hex code)
    */
-  const execFormat = useCallback((cmd: string, val?: string) => {
-    const saved = savedSelRef.current;
+  const execFormat = useCallback(
+    (cmd: string, val?: string) => {
+      const saved = savedSelRef.current;
 
-    // Check if we have saved cross-block selection
-    if (saved && saved.blockIds.length > 1 && saved.startBlockId && saved.endBlockId) {
+      // Check if we have saved cross-block selection
+      if (saved && saved.blockIds.length > 1 && saved.startBlockId && saved.endBlockId) {
+        const sel = window.getSelection();
+        if (!sel) return;
+
+        const blockList = document.querySelector('.quilt-block-list');
+        if (!blockList) return;
+
+        const allBlocks = Array.from(blockList.querySelectorAll(':scope > [data-block-id]'));
+        const startIdx = allBlocks.findIndex(
+          (el) => el.getAttribute('data-block-id') === saved.startBlockId,
+        );
+        const endIdx = allBlocks.findIndex(
+          (el) => el.getAttribute('data-block-id') === saved.endBlockId,
+        );
+        if (startIdx === -1 || endIdx === -1) return;
+
+        const from = Math.min(startIdx, endIdx);
+        const to = Math.max(startIdx, endIdx);
+
+        // Determine if selection was made upward (end block is above start block)
+        const isUpward = endIdx < startIdx;
+        // Get the correct offsets based on direction
+        const firstBlockOffset = isUpward ? saved.endCharOffset || 0 : saved.startCharOffset || 0;
+        const lastBlockOffset = isUpward ? saved.startCharOffset || 0 : saved.endCharOffset || 0;
+
+        // For toggle commands (bold, italic, underline, strikeThrough), check if all have the format
+        const toggleCommands = ['bold', 'italic', 'underline', 'strikeThrough'];
+        let shouldApply = true;
+        if (toggleCommands.includes(cmd)) {
+          const allHaveFormat = checkAllHaveFormat(
+            cmd,
+            allBlocks,
+            from,
+            to,
+            firstBlockOffset,
+            lastBlockOffset,
+          );
+          shouldApply = !allHaveFormat; // If all have it, we want to remove; if not all, we want to apply
+        }
+
+        // The outer finally guarantees the selection is restored even if one of
+        // the execCommand iterations throws, so the toolbar never strands the
+        // blocks it flipped.
+        try {
+          for (let i = from; i <= to; i++) {
+            const editable = allBlocks[i].querySelector('[contenteditable]') as HTMLElement;
+            if (!editable) continue;
+
+            // Temporarily enable contentEditable for execCommand to work
+            const wasDisabled = editable.getAttribute('contenteditable') === 'false';
+            if (wasDisabled) {
+              editable.setAttribute('contenteditable', 'true');
+            }
+
+            try {
+              editable.focus();
+              const r = document.createRange();
+
+              if (i === from) {
+                const totalLen = editable.textContent?.length || 0;
+                if (
+                  !setRangeAtCharOffset(
+                    editable,
+                    r,
+                    firstBlockOffset,
+                    i === to ? lastBlockOffset : totalLen,
+                  )
+                ) {
+                  continue;
+                }
+              } else if (i === to) {
+                if (!setRangeAtCharOffset(editable, r, 0, lastBlockOffset)) {
+                  continue;
+                }
+              } else {
+                r.selectNodeContents(editable);
+              }
+
+              sel.removeAllRanges();
+              sel.addRange(r);
+
+              // For toggle commands, check current state and only execute if needed
+              if (toggleCommands.includes(cmd)) {
+                const hasFormat = document.queryCommandState(cmd);
+                if (shouldApply && !hasFormat) {
+                  document.execCommand(cmd, false, val);
+                } else if (!shouldApply && hasFormat) {
+                  document.execCommand(cmd, false, val);
+                }
+              } else {
+                document.execCommand(cmd, false, val);
+              }
+            } finally {
+              // Restore disabled state
+              if (wasDisabled) {
+                editable.setAttribute('contenteditable', 'false');
+              }
+            }
+          }
+        } finally {
+          // Restore selection after applying format
+          restoreSelection();
+        }
+        return;
+      }
+
+      // Single block or fallback to live selection
+      if (!isCrossBlock()) {
+        document.execCommand(cmd, false, val);
+        return;
+      }
+
+      // Live cross-block selection (shouldn't normally reach here now)
       const sel = window.getSelection();
-      if (!sel) return;
+      if (!sel || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
 
-      const blockList = document.querySelector('.quilt-block-list');
+      const startBlockEl = getBlockElement(range.startContainer);
+      const endBlockEl = getBlockElement(range.endContainer);
+      if (!startBlockEl || !endBlockEl) return;
+
+      const blockList = startBlockEl.closest('.quilt-block-list');
       if (!blockList) return;
-
       const allBlocks = Array.from(blockList.querySelectorAll(':scope > [data-block-id]'));
-      const startIdx = allBlocks.findIndex(el => el.getAttribute('data-block-id') === saved.startBlockId);
-      const endIdx = allBlocks.findIndex(el => el.getAttribute('data-block-id') === saved.endBlockId);
+      const startIdx = allBlocks.indexOf(startBlockEl);
+      const endIdx = allBlocks.indexOf(endBlockEl);
       if (startIdx === -1 || endIdx === -1) return;
-
       const from = Math.min(startIdx, endIdx);
       const to = Math.max(startIdx, endIdx);
 
-      // Determine if selection was made upward (end block is above start block)
-      const isUpward = endIdx < startIdx;
-      // Get the correct offsets based on direction
-      const firstBlockOffset = isUpward ? (saved.endCharOffset || 0) : (saved.startCharOffset || 0);
-      const lastBlockOffset = isUpward ? (saved.startCharOffset || 0) : (saved.endCharOffset || 0);
+      // Save character offsets before modifying DOM
+      const startEditable = startBlockEl.querySelector('[contenteditable]') as HTMLElement;
+      const endEditable = endBlockEl.querySelector('[contenteditable]') as HTMLElement;
+      const startCharOff = startEditable
+        ? getCharOffset(startEditable, range.startContainer, range.startOffset)
+        : 0;
+      const endCharOff = endEditable
+        ? getCharOffset(endEditable, range.endContainer, range.endOffset)
+        : 0;
 
-      // For toggle commands (bold, italic, underline, strikeThrough), check if all have the format
-      const toggleCommands = ['bold', 'italic', 'underline', 'strikeThrough'];
-      let shouldApply = true;
-      if (toggleCommands.includes(cmd)) {
-        const allHaveFormat = checkAllHaveFormat(cmd, allBlocks, from, to, firstBlockOffset, lastBlockOffset);
-        shouldApply = !allHaveFormat; // If all have it, we want to remove; if not all, we want to apply
-      }
+      for (let i = from; i <= to; i++) {
+        const editable = allBlocks[i].querySelector('[contenteditable]') as HTMLElement;
+        if (!editable) continue;
 
-      // The outer finally guarantees the selection is restored even if one of
-      // the execCommand iterations throws, so the toolbar never strands the
-      // blocks it flipped.
-      try {
-        for (let i = from; i <= to; i++) {
-          const editable = allBlocks[i].querySelector('[contenteditable]') as HTMLElement;
-          if (!editable) continue;
+        editable.focus();
+        const r = document.createRange();
 
-          // Temporarily enable contentEditable for execCommand to work
-          const wasDisabled = editable.getAttribute('contenteditable') === 'false';
-          if (wasDisabled) {
-            editable.setAttribute('contenteditable', 'true');
-          }
-
-          try {
-            editable.focus();
-            const r = document.createRange();
-
-            if (i === from) {
-              const totalLen = editable.textContent?.length || 0;
-              if (!setRangeAtCharOffset(editable, r, firstBlockOffset, i === to ? lastBlockOffset : totalLen)) {
-                continue;
-              }
-            } else if (i === to) {
-              if (!setRangeAtCharOffset(editable, r, 0, lastBlockOffset)) {
-                continue;
-              }
-            } else {
-              r.selectNodeContents(editable);
-            }
-
-            sel.removeAllRanges();
-            sel.addRange(r);
-
-            // For toggle commands, check current state and only execute if needed
-            if (toggleCommands.includes(cmd)) {
-              const hasFormat = document.queryCommandState(cmd);
-              if (shouldApply && !hasFormat) {
-                document.execCommand(cmd, false, val);
-              } else if (!shouldApply && hasFormat) {
-                document.execCommand(cmd, false, val);
-              }
-            } else {
-              document.execCommand(cmd, false, val);
-            }
-          } finally {
-            // Restore disabled state
-            if (wasDisabled) {
-              editable.setAttribute('contenteditable', 'false');
-            }
-          }
+        if (i === from) {
+          const totalLen = editable.textContent?.length || 0;
+          if (!setRangeAtCharOffset(editable, r, startCharOff, totalLen)) continue;
+        } else if (i === to) {
+          if (!setRangeAtCharOffset(editable, r, 0, endCharOff)) continue;
+        } else {
+          r.selectNodeContents(editable);
         }
-      } finally {
-        // Restore selection after applying format
-        restoreSelection();
+
+        sel.removeAllRanges();
+        sel.addRange(r);
+        document.execCommand(cmd, false, val);
       }
-      return;
-    }
-
-    // Single block or fallback to live selection
-    if (!isCrossBlock()) {
-      document.execCommand(cmd, false, val);
-      return;
-    }
-
-    // Live cross-block selection (shouldn't normally reach here now)
-    const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0) return;
-    const range = sel.getRangeAt(0);
-
-    const startBlockEl = getBlockElement(range.startContainer);
-    const endBlockEl = getBlockElement(range.endContainer);
-    if (!startBlockEl || !endBlockEl) return;
-
-    const blockList = startBlockEl.closest('.quilt-block-list');
-    if (!blockList) return;
-    const allBlocks = Array.from(blockList.querySelectorAll(':scope > [data-block-id]'));
-    const startIdx = allBlocks.indexOf(startBlockEl);
-    const endIdx = allBlocks.indexOf(endBlockEl);
-    if (startIdx === -1 || endIdx === -1) return;
-    const from = Math.min(startIdx, endIdx);
-    const to = Math.max(startIdx, endIdx);
-
-    // Save character offsets before modifying DOM
-    const startEditable = startBlockEl.querySelector('[contenteditable]') as HTMLElement;
-    const endEditable = endBlockEl.querySelector('[contenteditable]') as HTMLElement;
-    const startCharOff = startEditable ? getCharOffset(startEditable, range.startContainer, range.startOffset) : 0;
-    const endCharOff = endEditable ? getCharOffset(endEditable, range.endContainer, range.endOffset) : 0;
-
-    for (let i = from; i <= to; i++) {
-      const editable = allBlocks[i].querySelector('[contenteditable]') as HTMLElement;
-      if (!editable) continue;
-
-      editable.focus();
-      const r = document.createRange();
-
-      if (i === from) {
-        const totalLen = editable.textContent?.length || 0;
-        if (!setRangeAtCharOffset(editable, r, startCharOff, totalLen)) continue;
-      } else if (i === to) {
-        if (!setRangeAtCharOffset(editable, r, 0, endCharOff)) continue;
-      } else {
-        r.selectNodeContents(editable);
-      }
-
-      sel.removeAllRanges();
-      sel.addRange(r);
-      document.execCommand(cmd, false, val);
-    }
-  }, [restoreSelection, checkAllHaveFormat]);
+    },
+    [restoreSelection, checkAllHaveFormat],
+  );
 
   const execInlineCode = useCallback(() => {
     const saved = savedSelRef.current;
@@ -669,8 +760,8 @@ export function FormatToolbar() {
 
     for (let i = from; i <= to; i++) {
       const block = state.blocks[i];
-      const start = i === from ? (saved.startCharOffset || 0) : 0;
-      const end = i === to ? (saved.endCharOffset || 0) : contentToText(block.content).length;
+      const start = i === from ? saved.startCharOffset || 0 : 0;
+      const end = i === to ? saved.endCharOffset || 0 : contentToText(block.content).length;
       if (end <= start) continue;
       ranges.push({ id: block.id, content: block.content, start, end });
     }
@@ -706,7 +797,7 @@ export function FormatToolbar() {
     const sel = window.getSelection();
     const node = sel?.anchorNode;
     if (!node) return null;
-    const el = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
+    const el = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
     return el?.closest('[data-block-id]')?.getAttribute('data-block-id') || null;
   }, []);
 
@@ -718,18 +809,21 @@ export function FormatToolbar() {
    * @param type - Target block type (e.g., 'heading', 'bulletListItem')
    * @param props - Optional props for the new block type (e.g., { level: 2 })
    */
-  const handleTurnInto = useCallback((type: (typeof BLOCK_TYPES)[number]['type'], props?: Record<string, any>) => {
-    const ids = savedSelRef.current?.blockIds || [];
-    if (ids.length > 0) {
-      for (const id of ids) {
-        dispatch({ type: 'TURN_INTO', id, blockType: type, props });
+  const handleTurnInto = useCallback(
+    (type: (typeof BLOCK_TYPES)[number]['type'], props?: Record<string, any>) => {
+      const ids = savedSelRef.current?.blockIds || [];
+      if (ids.length > 0) {
+        for (const id of ids) {
+          dispatch({ type: 'TURN_INTO', id, blockType: type, props });
+        }
+      } else {
+        const blockId = getBlockId();
+        if (blockId) dispatch({ type: 'TURN_INTO', id: blockId, blockType: type, props });
       }
-    } else {
-      const blockId = getBlockId();
-      if (blockId) dispatch({ type: 'TURN_INTO', id: blockId, blockType: type, props });
-    }
-    setDropdown(null);
-  }, [dispatch, getBlockId]);
+      setDropdown(null);
+    },
+    [dispatch, getBlockId],
+  );
 
   /**
    * Applies text color to selected text.
@@ -738,15 +832,18 @@ export function FormatToolbar() {
    *
    * @param color - Color name from COLOR_MAP or hex value
    */
-  const handleTextColor = useCallback((color: string) => {
-    const hex = COLOR_MAP[color] || color;
-    if (color === 'default') {
-      execFormat('removeFormat');
-    } else {
-      execFormat('foreColor', hex);
-    }
-    setDropdown(null);
-  }, [execFormat]);
+  const handleTextColor = useCallback(
+    (color: string) => {
+      const hex = COLOR_MAP[color] || color;
+      if (color === 'default') {
+        execFormat('removeFormat');
+      } else {
+        execFormat('foreColor', hex);
+      }
+      setDropdown(null);
+    },
+    [execFormat],
+  );
 
   /**
    * Applies background/highlight color to selected text.
@@ -755,15 +852,18 @@ export function FormatToolbar() {
    *
    * @param color - Color name from BG_COLOR_MAP or rgba value
    */
-  const handleBgColor = useCallback((color: string) => {
-    const hex = currentBgColorMap[color] || color;
-    if (color === 'default') {
-      execFormat('hiliteColor', 'transparent');
-    } else {
-      execFormat('hiliteColor', hex);
-    }
-    setDropdown(null);
-  }, [execFormat, currentBgColorMap]);
+  const handleBgColor = useCallback(
+    (color: string) => {
+      const hex = currentBgColorMap[color] || color;
+      if (color === 'default') {
+        execFormat('hiliteColor', 'transparent');
+      } else {
+        execFormat('hiliteColor', hex);
+      }
+      setDropdown(null);
+    },
+    [execFormat, currentBgColorMap],
+  );
 
   /**
    * Toggles link on selected text.
@@ -784,7 +884,7 @@ export function FormatToolbar() {
     if (url) {
       document.execCommand('createLink', false, url);
       const editable = document.querySelector('[data-block-id] [contenteditable]');
-      editable?.querySelectorAll('a:not(.quilt-inline-link)').forEach(a => {
+      editable?.querySelectorAll('a:not(.quilt-inline-link)').forEach((a) => {
         a.classList.add('quilt-inline-link');
         a.setAttribute('target', '_blank');
         a.setAttribute('rel', 'noopener');
@@ -830,27 +930,37 @@ export function FormatToolbar() {
       ref={toolbarRef}
       className={`quilt-format-toolbar${showTooltips ? '' : ' tooltips-hidden'}`}
       style={{ top: y, left: x }}
-      onMouseDown={e => { e.preventDefault(); setShowTooltips(false); }}
-      onMouseMove={() => { if (!showTooltips) setShowTooltips(true); }}
-      onMouseUp={e => e.stopPropagation()}
+      onMouseDown={(e) => {
+        e.preventDefault();
+        setShowTooltips(false);
+      }}
+      onMouseMove={() => {
+        if (!showTooltips) setShowTooltips(true);
+      }}
+      onMouseUp={(e) => e.stopPropagation()}
     >
       {/* Type dropdown */}
       <div className="quilt-format-btn-wrapper">
         <button
           className={`quilt-format-btn${dropdown === 'type' ? ' active' : ''}`}
           data-tooltip={t('format.blockType')}
-          onMouseDown={e => e.preventDefault()}
-          onMouseEnter={() => { if (readyRef.current) setDropdown('type'); }}
+          onMouseDown={(e) => e.preventDefault()}
+          onMouseEnter={() => {
+            if (readyRef.current) setDropdown('type');
+          }}
         >
           <Type {...ICON} />
         </button>
         {dropdown === 'type' && (
           <div className="quilt-format-dropdown">
-            {BLOCK_TYPES.map(item => (
+            {BLOCK_TYPES.map((item) => (
               <div
                 key={item.labelKey}
                 className="quilt-format-dropdown-item"
-                onMouseDown={e => { e.preventDefault(); handleTurnInto(item.type, item.props); }}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  handleTurnInto(item.type, item.props);
+                }}
               >
                 {item.icon}
                 <span>{t(item.labelKey)}</span>
@@ -863,30 +973,82 @@ export function FormatToolbar() {
       <div className="quilt-format-separator" />
 
       {/* Bold */}
-      <button className={`quilt-format-btn${activeStyles.bold ? ' active' : ''}`} data-tooltip={t('format.bold')} onMouseDown={e => { e.preventDefault(); execFormat('bold'); setActiveStyles(s => ({ ...s, bold: !s.bold })); }} onMouseEnter={() => setDropdown(null)}>
+      <button
+        className={`quilt-format-btn${activeStyles.bold ? ' active' : ''}`}
+        data-tooltip={t('format.bold')}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          execFormat('bold');
+          setActiveStyles((s) => ({ ...s, bold: !s.bold }));
+        }}
+        onMouseEnter={() => setDropdown(null)}
+      >
         <Bold {...ICON} />
       </button>
       {/* Italic */}
-      <button className={`quilt-format-btn${activeStyles.italic ? ' active' : ''}`} data-tooltip={t('format.italic')} onMouseDown={e => { e.preventDefault(); execFormat('italic'); setActiveStyles(s => ({ ...s, italic: !s.italic })); }} onMouseEnter={() => setDropdown(null)}>
+      <button
+        className={`quilt-format-btn${activeStyles.italic ? ' active' : ''}`}
+        data-tooltip={t('format.italic')}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          execFormat('italic');
+          setActiveStyles((s) => ({ ...s, italic: !s.italic }));
+        }}
+        onMouseEnter={() => setDropdown(null)}
+      >
         <Italic {...ICON} />
       </button>
       {/* Underline */}
-      <button className={`quilt-format-btn${activeStyles.underline ? ' active' : ''}`} data-tooltip={t('format.underline')} onMouseDown={e => { e.preventDefault(); execFormat('underline'); setActiveStyles(s => ({ ...s, underline: !s.underline })); }} onMouseEnter={() => setDropdown(null)}>
+      <button
+        className={`quilt-format-btn${activeStyles.underline ? ' active' : ''}`}
+        data-tooltip={t('format.underline')}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          execFormat('underline');
+          setActiveStyles((s) => ({ ...s, underline: !s.underline }));
+        }}
+        onMouseEnter={() => setDropdown(null)}
+      >
         <Underline {...ICON} />
       </button>
       {/* Strikethrough */}
-      <button className={`quilt-format-btn${activeStyles.strikethrough ? ' active' : ''}`} data-tooltip={t('format.strikethrough')} onMouseDown={e => { e.preventDefault(); execFormat('strikeThrough'); setActiveStyles(s => ({ ...s, strikethrough: !s.strikethrough })); }} onMouseEnter={() => setDropdown(null)}>
+      <button
+        className={`quilt-format-btn${activeStyles.strikethrough ? ' active' : ''}`}
+        data-tooltip={t('format.strikethrough')}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          execFormat('strikeThrough');
+          setActiveStyles((s) => ({ ...s, strikethrough: !s.strikethrough }));
+        }}
+        onMouseEnter={() => setDropdown(null)}
+      >
         <Strikethrough {...ICON} />
       </button>
       {/* Code */}
-      <button className={`quilt-format-btn${activeStyles.code ? ' active' : ''}`} data-tooltip={t('format.code')} onMouseDown={e => { e.preventDefault(); execInlineCode(); }} onMouseEnter={() => setDropdown(null)}>
+      <button
+        className={`quilt-format-btn${activeStyles.code ? ' active' : ''}`}
+        data-tooltip={t('format.code')}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          execInlineCode();
+        }}
+        onMouseEnter={() => setDropdown(null)}
+      >
         <Code2 {...ICON} />
       </button>
 
       <div className="quilt-format-separator" />
 
       {/* Link */}
-      <button className="quilt-format-btn" data-tooltip={t('format.link')} onMouseDown={e => { e.preventDefault(); handleLink(); }} onMouseEnter={() => setDropdown(null)}>
+      <button
+        className="quilt-format-btn"
+        data-tooltip={t('format.link')}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          handleLink();
+        }}
+        onMouseEnter={() => setDropdown(null)}
+      >
         <Link2 {...ICON} />
       </button>
 
@@ -897,20 +1059,27 @@ export function FormatToolbar() {
         <button
           className={`quilt-format-btn${dropdown === 'textColor' ? ' active' : ''}`}
           data-tooltip={t('format.textColor')}
-          onMouseDown={e => e.preventDefault()}
-          onMouseEnter={() => { if (readyRef.current) setDropdown('textColor'); }}
+          onMouseDown={(e) => e.preventDefault()}
+          onMouseEnter={() => {
+            if (readyRef.current) setDropdown('textColor');
+          }}
         >
           <Baseline {...ICON} />
         </button>
         {dropdown === 'textColor' && (
           <div className="quilt-format-dropdown quilt-format-color-dropdown">
-            {TEXT_COLORS.map(c => (
+            {TEXT_COLORS.map((c) => (
               <div
                 key={c.value}
                 className="quilt-format-dropdown-item"
-                onMouseDown={e => { e.preventDefault(); handleTextColor(c.value); }}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  handleTextColor(c.value);
+                }}
               >
-                <span className="quilt-color-swatch" style={{ color: COLOR_MAP[c.value] }}>A</span>
+                <span className="quilt-color-swatch" style={{ color: COLOR_MAP[c.value] }}>
+                  A
+                </span>
                 <span>{t(c.labelKey)}</span>
               </div>
             ))}
@@ -922,18 +1091,23 @@ export function FormatToolbar() {
         <button
           className={`quilt-format-btn${dropdown === 'bgColor' ? ' active' : ''}`}
           data-tooltip={t('format.backgroundColor')}
-          onMouseDown={e => e.preventDefault()}
-          onMouseEnter={() => { if (readyRef.current) setDropdown('bgColor'); }}
+          onMouseDown={(e) => e.preventDefault()}
+          onMouseEnter={() => {
+            if (readyRef.current) setDropdown('bgColor');
+          }}
         >
           <Highlighter {...ICON} />
         </button>
         {dropdown === 'bgColor' && (
           <div className="quilt-format-dropdown quilt-format-color-dropdown">
-            {BG_COLORS.map(c => (
+            {BG_COLORS.map((c) => (
               <div
                 key={c.value}
                 className="quilt-format-dropdown-item"
-                onMouseDown={e => { e.preventDefault(); handleBgColor(c.value); }}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  handleBgColor(c.value);
+                }}
               >
                 <span
                   className="quilt-color-swatch-bg"
@@ -955,7 +1129,10 @@ export function FormatToolbar() {
       <button
         className="quilt-format-btn"
         data-tooltip={t('format.askAi')}
-        onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
         onClick={handleOpenAiPanel}
         onMouseEnter={() => setDropdown(null)}
       >

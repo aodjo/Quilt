@@ -29,7 +29,9 @@ export function ContextMenu({ x, y, onClose, onNewPage, onRename, onDelete }: Pr
       <button onClick={onNewPage}>{t('context.newSubPage')}</button>
       <div className="context-divider" />
       <button onClick={onRename}>{t('context.rename')}</button>
-      <button className="danger" onClick={onDelete}>{t('context.delete')}</button>
+      <button className="danger" onClick={onDelete}>
+        {t('context.delete')}
+      </button>
     </div>
   );
 }

@@ -27,7 +27,14 @@ import {
   listHistory,
   getHistoryVersion,
 } from '../db/pages';
-import { listComments, getComment, insertComment, deleteComment, setResolved, toggleReaction } from '../db/comments';
+import {
+  listComments,
+  getComment,
+  insertComment,
+  deleteComment,
+  setResolved,
+  toggleReaction,
+} from '../db/comments';
 import {
   getTeam,
   listTeamsForUser,
@@ -52,29 +59,40 @@ import {
   touchWrapper,
   isWrapperMethod,
 } from '../db/vault-wrappers';
-import { listTrashForUser, getTrashItem, trashPage, restoreFromTrash, permanentDelete, emptyTrash, DatabaseRowRestoreConflict } from '../db/trash';
-import { searchUsers, getUserById,getUserByUsername } from '../db/users';
+import {
+  listTrashForUser,
+  getTrashItem,
+  trashPage,
+  restoreFromTrash,
+  permanentDelete,
+  emptyTrash,
+  DatabaseRowRestoreConflict,
+} from '../db/trash';
+import { searchUsers, getUserById, getUserByUsername } from '../db/users';
 import { uploadExtension, MAX_UPLOAD_BYTES } from '../lib/r2';
 import { fetchOgPreview } from '../lib/og';
 import { defaultWorkspace, workspaceRole } from '../db/workspaces';
 import { selectWorkspace } from '../middleware/workspace';
 import { workspaceRouter } from './workspaces';
 import { isDefaultAdmin } from '../middleware/auth';
-import { pagePermission,permissionRank,visiblePages } from '../db/permissions';
+import { pagePermission, permissionRank, visiblePages } from '../db/permissions';
 import { pagePermissionsRouter } from './page-permissions';
 
 /** Page and comment ids, matching the Express alphabet and length. */
 const pageId = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 22);
 const commentId = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 8);
-const uploadKey = customAlphabet('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', 16);
+const uploadKey = customAlphabet(
+  'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
+  16,
+);
 
 /** History snapshots retained per page. */
 const HISTORY_KEEP = 20;
 
 export const apiRouter = new Hono<AppEnv>();
-apiRouter.use('*',selectWorkspace);
-apiRouter.route('/',workspaceRouter);
-apiRouter.route('/',pagePermissionsRouter);
+apiRouter.use('*', selectWorkspace);
+apiRouter.route('/', workspaceRouter);
+apiRouter.route('/', pagePermissionsRouter);
 
 // ── Helpers ──
 
@@ -145,8 +163,18 @@ async function accessPage(
   const t = c.get('t');
   const page = await getPage(c.env.DB, id);
   if (!page) return { response: c.json({ error: t('errors.notFound') }, 404) };
-  const needed=c.req.path.startsWith('/api/favorites/')?'view':c.req.path.startsWith('/api/history/')?'edit':c.req.method==='GET'?'view':c.req.path.startsWith('/api/comments/')?'comment':'edit';
-  if (permissionRank(await pagePermission(c.env.DB,c.get('userId'),page))<permissionRank(needed)) {
+  const needed = c.req.path.startsWith('/api/favorites/')
+    ? 'view'
+    : c.req.path.startsWith('/api/history/')
+      ? 'edit'
+      : c.req.method === 'GET'
+        ? 'view'
+        : c.req.path.startsWith('/api/comments/')
+          ? 'comment'
+          : 'edit';
+  if (
+    permissionRank(await pagePermission(c.env.DB, c.get('userId'), page)) < permissionRank(needed)
+  ) {
     return { response: c.json({ error: t('errors.forbidden') }, 403) };
   }
   return { page };
@@ -157,11 +185,11 @@ async function accessPage(
 /** GET /api/pages — sidebar tree, favourites and teams in one call. */
 apiRouter.get('/pages', async (c) => {
   const userId = c.get('userId');
-  const workspaceId=c.get('workspaceId');
-  const teams = await listTeamsForUser(c.env.DB, userId,workspaceId);
+  const workspaceId = c.get('workspaceId');
+  const teams = await listTeamsForUser(c.env.DB, userId, workspaceId);
   const teamIds = teams.map((t) => t.id);
   const [pages, favorites] = await Promise.all([
-    visiblePages(c.env.DB,userId,workspaceId),
+    visiblePages(c.env.DB, userId, workspaceId),
     listFavorites(c.env.DB, userId),
   ]);
 
@@ -171,9 +199,20 @@ apiRouter.get('/pages', async (c) => {
     byTeam[id] = buildTree(pages.filter((p) => p.scope === 'team' && p.teamId === id));
   }
 
-  const visible=new Set(pages.map(p=>p.id));
-  const grouped=new Set([...personal.map(p=>p.id),...pages.filter(p=>p.scope==='team'&&teamIds.includes(p.teamId??'')).map(p=>p.id)]);
-  return c.json({ tree: { personal: buildTree(personal), teams: byTeam,shared:buildTree(pages.filter(p=>!grouped.has(p.id))) }, favorites:favorites.filter(id=>visible.has(id)), teams });
+  const visible = new Set(pages.map((p) => p.id));
+  const grouped = new Set([
+    ...personal.map((p) => p.id),
+    ...pages.filter((p) => p.scope === 'team' && teamIds.includes(p.teamId ?? '')).map((p) => p.id),
+  ]);
+  return c.json({
+    tree: {
+      personal: buildTree(personal),
+      teams: byTeam,
+      shared: buildTree(pages.filter((p) => !grouped.has(p.id))),
+    },
+    favorites: favorites.filter((id) => visible.has(id)),
+    teams,
+  });
 });
 
 /** GET /api/pages/:id */
@@ -187,36 +226,66 @@ apiRouter.get('/pages/:id', async (c) => {
   // copy, wrapped for them by whoever shared it.
   const share = got.page.ownerId === userId ? null : await getShare(c.env.DB, got.page.id, userId);
 
-  return c.json({ ...got.page,permission:await pagePermission(c.env.DB,userId,got.page), content: content?.content ?? '', share });
+  return c.json({
+    ...got.page,
+    permission: await pagePermission(c.env.DB, userId, got.page),
+    content: content?.content ?? '',
+    share,
+  });
 });
 
 /** POST /api/pages */
 apiRouter.post('/pages', async (c) => {
   const t = c.get('t');
   const userId = c.get('userId');
-  const body = await c.req.json<{
-    title?: string;
-    parentId?: string;
-    type?: string;
-    scope?: string;
-    teamId?: string;
-    wrappedKey?: string;
-    workspaceId?: string;
-    databaseView?: string;
-    creationId?: string;
-  }>().catch(() => null);
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Invalid page request' }, 400);
-  if (body.type !== undefined && body.type !== 'doc' && body.type !== 'database' || body.scope !== undefined && body.scope !== 'personal' && body.scope !== 'team') return c.json({ error: 'Invalid page type or scope' }, 400);
+  const body = await c.req
+    .json<{
+      title?: string;
+      parentId?: string;
+      type?: string;
+      scope?: string;
+      teamId?: string;
+      wrappedKey?: string;
+      workspaceId?: string;
+      databaseView?: string;
+      creationId?: string;
+    }>()
+    .catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body))
+    return c.json({ error: 'Invalid page request' }, 400);
+  if (
+    (body.type !== undefined && body.type !== 'doc' && body.type !== 'database') ||
+    (body.scope !== undefined && body.scope !== 'personal' && body.scope !== 'team')
+  )
+    return c.json({ error: 'Invalid page type or scope' }, 400);
 
   const databaseView = body.databaseView === undefined ? 'table' : body.databaseView;
-  if (!isDatabaseView(databaseView) || body.databaseView !== undefined && body.type !== 'database') return c.json({ error: 'Invalid database layout' }, 400);
-  if (body.title !== undefined && (typeof body.title !== 'string' || body.title.length > (body.type === 'database' ? 1000 : 20000))) return c.json({ error: 'Invalid page title' }, 400);
-  if (body.creationId !== undefined && (typeof body.creationId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.creationId))) return c.json({ error: 'Invalid creation identifier' }, 400);
-  if (body.type === 'database' && body.wrappedKey) return c.json({ error: 'Encrypted databases cannot be initialized by the server' }, 400);
+  if (
+    !isDatabaseView(databaseView) ||
+    (body.databaseView !== undefined && body.type !== 'database')
+  )
+    return c.json({ error: 'Invalid database layout' }, 400);
+  if (
+    body.title !== undefined &&
+    (typeof body.title !== 'string' ||
+      body.title.length > (body.type === 'database' ? 1000 : 20000))
+  )
+    return c.json({ error: 'Invalid page title' }, 400);
+  if (
+    body.creationId !== undefined &&
+    (typeof body.creationId !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        body.creationId,
+      ))
+  )
+    return c.json({ error: 'Invalid creation identifier' }, 400);
+  if (body.type === 'database' && body.wrappedKey)
+    return c.json({ error: 'Encrypted databases cannot be initialized by the server' }, 400);
   const creationId = body.creationId?.toLowerCase();
   const scope = body.scope === 'team' ? 'team' : 'personal';
   const teamId = scope === 'team' ? String(body.teamId ?? '') : null;
-  let workspaceId=c.get('workspaceId') || (typeof body.workspaceId==='string' ? body.workspaceId : undefined);
+  let workspaceId =
+    c.get('workspaceId') || (typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
 
   if (scope === 'team') {
     const team = teamId ? await getTeam(c.env.DB, teamId) : null;
@@ -224,18 +293,29 @@ apiRouter.post('/pages', async (c) => {
       return c.json({ error: t('api.teamNotMember') }, 403);
     }
     if (team.workspaceId) {
-      if (workspaceId && workspaceId!==team.workspaceId) return c.json({error:t('errors.forbidden')},403);
-      workspaceId=team.workspaceId;
+      if (workspaceId && workspaceId !== team.workspaceId)
+        return c.json({ error: t('errors.forbidden') }, 403);
+      workspaceId = team.workspaceId;
     }
   }
-  if (!workspaceId && scope==='personal') workspaceId=(await defaultWorkspace(c.env.DB,userId)).id;
-  if (workspaceId && !await workspaceRole(c.env.DB,workspaceId,userId)) return c.json({error:t('errors.forbidden')},403);
+  if (!workspaceId && scope === 'personal')
+    workspaceId = (await defaultWorkspace(c.env.DB, userId)).id;
+  if (workspaceId && !(await workspaceRole(c.env.DB, workspaceId, userId)))
+    return c.json({ error: t('errors.forbidden') }, 403);
 
   const parentId = body.parentId ? String(body.parentId) : null;
   if (parentId) {
-    const parent=await getPage(c.env.DB,parentId);
-    if (parent?.type === 'database') return c.json({ error: 'Create a database row through the database API' }, 409);
-    if (!parent || permissionRank(await pagePermission(c.env.DB,userId,parent))<3 || parent.scope!==scope || (parent.workspaceId ?? null)!==(workspaceId ?? null) || (scope==='team' ? parent.teamId!==teamId : parent.ownerId!==userId)) return c.json({error:t('api.invalidParentMove')},400);
+    const parent = await getPage(c.env.DB, parentId);
+    if (parent?.type === 'database')
+      return c.json({ error: 'Create a database row through the database API' }, 409);
+    if (
+      !parent ||
+      permissionRank(await pagePermission(c.env.DB, userId, parent)) < 3 ||
+      parent.scope !== scope ||
+      (parent.workspaceId ?? null) !== (workspaceId ?? null) ||
+      (scope === 'team' ? parent.teamId !== teamId : parent.ownerId !== userId)
+    )
+      return c.json({ error: t('api.invalidParentMove') }, 400);
   }
   const siblings = await listSiblingPages(c.env.DB, {
     parentId,
@@ -260,7 +340,7 @@ apiRouter.post('/pages', async (c) => {
     // a null owner here, that page would be preserved and yet unreachable.
     ownerId: userId,
     teamId,
-    workspaceId:workspaceId ?? null,
+    workspaceId: workspaceId ?? null,
     order: siblings.length,
     // Generated on the device and already wrapped by the user's vault key.
     // The Worker stores it verbatim; it cannot unwrap it.
@@ -268,30 +348,58 @@ apiRouter.post('/pages', async (c) => {
     createdAt: now,
     updatedAt: now,
   };
-  const initial = page.type === 'database' ? JSON.stringify(initialDatabaseData(page.title, databaseView, c.get('locale'))) : '';
+  const initial =
+    page.type === 'database'
+      ? JSON.stringify(initialDatabaseData(page.title, databaseView, c.get('locale')))
+      : '';
   const matchesExisting = async () => {
     if (!creationId) return null;
     const existing = await getPage(c.env.DB, creationId);
     if (!existing) return null;
-    if (existing.ownerId !== page.ownerId || existing.workspaceId !== page.workspaceId || existing.scope !== page.scope || existing.teamId !== page.teamId || existing.parentId !== page.parentId || existing.type !== page.type || existing.title !== page.title || existing.wrappedKey !== page.wrappedKey) return c.json({ error: 'This creation identifier belongs to a different page request' }, 409);
+    if (
+      existing.ownerId !== page.ownerId ||
+      existing.workspaceId !== page.workspaceId ||
+      existing.scope !== page.scope ||
+      existing.teamId !== page.teamId ||
+      existing.parentId !== page.parentId ||
+      existing.type !== page.type ||
+      existing.title !== page.title ||
+      existing.wrappedKey !== page.wrappedKey
+    )
+      return c.json({ error: 'This creation identifier belongs to a different page request' }, 409);
     if (existing.type === 'database') {
       try {
-        const stored = await getPageContent(c.env.DB, existing.id), data = normalizeDatabase(JSON.parse(stored?.content ?? ''));
-        if (data.views.find(view => view.id === data.defaultViewId)?.type !== databaseView) return c.json({ error: 'This creation identifier belongs to a different layout' }, 409);
-      } catch { return c.json({ error: 'The previously created database is not readable' }, 409); }
+        const stored = await getPageContent(c.env.DB, existing.id),
+          data = normalizeDatabase(JSON.parse(stored?.content ?? ''));
+        if (data.views.find((view) => view.id === data.defaultViewId)?.type !== databaseView)
+          return c.json({ error: 'This creation identifier belongs to a different layout' }, 409);
+      } catch {
+        return c.json({ error: 'The previously created database is not readable' }, 409);
+      }
     }
     return c.json(existing);
   };
-  const existing = await matchesExisting(); if (existing) return existing;
+  const existing = await matchesExisting();
+  if (existing) return existing;
   try {
     await c.env.DB.batch([
-      ...(parentId ? [c.env.DB.prepare("SELECT CASE WHEN EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type='doc') THEN 1 ELSE json('page_parent_changed') END AS parent_guard").bind(parentId)] : []),
+      ...(parentId
+        ? [
+            c.env.DB.prepare(
+              "SELECT CASE WHEN EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type='doc') THEN 1 ELSE json('page_parent_changed') END AS parent_guard",
+            ).bind(parentId),
+          ]
+        : []),
       c.env.DB.prepare(pageStatements.insertSql()).bind(...pageStatements.insertValues(page)),
-      c.env.DB.prepare('INSERT INTO page_content(page_id,type,content,updated_at) VALUES (?,?,?,?)').bind(page.id, page.type, initial, now),
+      c.env.DB.prepare(
+        'INSERT INTO page_content(page_id,type,content,updated_at) VALUES (?,?,?,?)',
+      ).bind(page.id, page.type, initial, now),
     ]);
   } catch (error) {
-    const retried = await matchesExisting(); if (retried) return retried;
-    if (parentId && (await getPage(c.env.DB, parentId))?.type !== 'doc') return c.json({ error: 'The parent page changed. Reload before creating a child.' }, 409);
+    const retried = await matchesExisting();
+    if (retried) return retried;
+    if (parentId && (await getPage(c.env.DB, parentId))?.type !== 'doc')
+      return c.json({ error: 'The parent page changed. Reload before creating a child.' }, 409);
     throw error;
   }
 
@@ -299,10 +407,11 @@ apiRouter.post('/pages', async (c) => {
 });
 
 /** Convert only a currently empty ordinary document, retaining its identity/ACL. */
-apiRouter.post('/pages/:id/database', async c => {
+apiRouter.post('/pages/:id/database', async (c) => {
   const body = await c.req.json<{ view?: unknown }>().catch(() => null);
   const view = body?.view === undefined ? 'table' : body.view;
-  if (!body || typeof body !== 'object' || Array.isArray(body) || !isDatabaseView(view)) return c.json({ error: 'Invalid database layout' }, 400);
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !isDatabaseView(view))
+    return c.json({ error: 'Invalid database layout' }, 400);
   return convertPageToDatabase(c, c.req.param('id'), view);
 });
 
@@ -313,7 +422,13 @@ apiRouter.put('/pages/:id', async (c) => {
 
   const t = c.get('t');
   const body = await readJson<Partial<Page>>(c);
-  if (typeof body.title === 'string' && body.title.length > 1000 && (got.page.type === 'database' || (got.page.parentId && (await getPage(c.env.DB, got.page.parentId))?.type === 'database'))) return c.json({ error: 'Database titles must be at most 1000 characters' }, 400);
+  if (
+    typeof body.title === 'string' &&
+    body.title.length > 1000 &&
+    (got.page.type === 'database' ||
+      (got.page.parentId && (await getPage(c.env.DB, got.page.parentId))?.type === 'database'))
+  )
+    return c.json({ error: 'Database titles must be at most 1000 characters' }, 400);
   const patch: Partial<Page> = {};
   if (typeof body.title === 'string') patch.title = body.title;
   if (typeof body.icon === 'string') patch.icon = body.icon;
@@ -321,7 +436,7 @@ apiRouter.put('/pages/:id', async (c) => {
 
   // Write-once: overwriting a page key orphans the note.
   if (typeof body.wrappedKey === 'string' && body.wrappedKey) {
-    if(got.page.ownerId!==c.get('userId'))return c.json({error:t('errors.forbidden')},403);
+    if (got.page.ownerId !== c.get('userId')) return c.json({ error: t('errors.forbidden') }, 403);
     if (got.page.wrappedKey && got.page.wrappedKey !== body.wrappedKey) {
       return c.json({ error: t('api.pageKeyImmutable') }, 409);
     }
@@ -334,10 +449,7 @@ apiRouter.put('/pages/:id', async (c) => {
 });
 
 /** Shared by the PUT and the sendBeacon POST, which must behave identically. */
-async function savePageContent(
-  c: Context<AppEnv>,
-  id: string,
-): Promise<Response> {
+async function savePageContent(c: Context<AppEnv>, id: string): Promise<Response> {
   const t = c.get('t');
   const got = await accessPage(c, id);
   if ('response' in got) return got.response;
@@ -348,23 +460,49 @@ async function savePageContent(
   const body = await readJson<{ content?: string; tokens?: unknown }>(c);
   if (body.content === undefined) return c.json({ error: t('api.contentRequired') }, 400);
 
-  if (got.page.type !== 'doc') return c.json({ error: 'Use the database mutation API for database content' }, 409);
-  const previous = await getPageContent(c.env.DB, got.page.id), now = Date.now();
-  const content = String(body.content), stamp = `${now}-${crypto.randomUUID()}.md`;
+  if (got.page.type !== 'doc')
+    return c.json({ error: 'Use the database mutation API for database content' }, 409);
+  const previous = await getPageContent(c.env.DB, got.page.id),
+    now = Date.now();
+  const content = String(body.content),
+    stamp = `${now}-${crypto.randomUUID()}.md`;
   const write = previous
-    ? c.env.DB.prepare("UPDATE page_content SET type='doc',content=?,updated_at=? WHERE page_id=? AND type='doc' AND content=? AND EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type='doc')").bind(content, now, got.page.id, previous.content, got.page.id)
-    : c.env.DB.prepare("INSERT INTO page_content(page_id,type,content,updated_at) SELECT id,'doc',?,? FROM pages_meta WHERE id=? AND type='doc'").bind(content, now, got.page.id);
-  const statements: D1PreparedStatement[] = [write,
-    c.env.DB.prepare("SELECT CASE WHEN changes()=1 THEN 1 ELSE json('page_content_revision_conflict') END AS content_revision_guard"),
+    ? c.env.DB.prepare(
+        "UPDATE page_content SET type='doc',content=?,updated_at=? WHERE page_id=? AND type='doc' AND content=? AND EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type='doc')",
+      ).bind(content, now, got.page.id, previous.content, got.page.id)
+    : c.env.DB.prepare(
+        "INSERT INTO page_content(page_id,type,content,updated_at) SELECT id,'doc',?,? FROM pages_meta WHERE id=? AND type='doc'",
+      ).bind(content, now, got.page.id);
+  const statements: D1PreparedStatement[] = [
+    write,
+    c.env.DB.prepare(
+      "SELECT CASE WHEN changes()=1 THEN 1 ELSE json('page_content_revision_conflict') END AS content_revision_guard",
+    ),
   ];
   if (previous?.content) {
-    statements.push(c.env.DB.prepare('INSERT INTO page_history(page_id,filename,content,created_at) VALUES (?,?,?,?)').bind(got.page.id, stamp, previous.content, now));
-    statements.push(c.env.DB.prepare('DELETE FROM page_history WHERE page_id=? AND filename NOT IN(SELECT filename FROM page_history WHERE page_id=? ORDER BY created_at DESC,filename DESC LIMIT ?)').bind(got.page.id, got.page.id, HISTORY_KEEP));
+    statements.push(
+      c.env.DB.prepare(
+        'INSERT INTO page_history(page_id,filename,content,created_at) VALUES (?,?,?,?)',
+      ).bind(got.page.id, stamp, previous.content, now),
+    );
+    statements.push(
+      c.env.DB.prepare(
+        'DELETE FROM page_history WHERE page_id=? AND filename NOT IN(SELECT filename FROM page_history WHERE page_id=? ORDER BY created_at DESC,filename DESC LIMIT ?)',
+      ).bind(got.page.id, got.page.id, HISTORY_KEEP),
+    );
   }
-  try { await c.env.DB.batch(statements); }
-  catch (error) {
-    const current = await getPageContent(c.env.DB, got.page.id), page = await getPage(c.env.DB, got.page.id);
-    if (!page || page.type !== 'doc' || current?.content !== previous?.content || current?.type !== 'doc') return c.json({ error: 'The page changed. Reload before saving this content.' }, 409);
+  try {
+    await c.env.DB.batch(statements);
+  } catch (error) {
+    const current = await getPageContent(c.env.DB, got.page.id),
+      page = await getPage(c.env.DB, got.page.id);
+    if (
+      !page ||
+      page.type !== 'doc' ||
+      current?.content !== previous?.content ||
+      current?.type !== 'doc'
+    )
+      return c.json({ error: 'The page changed. Reload before saving this content.' }, 409);
     throw error;
   }
 
@@ -408,13 +546,25 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
     if (parent?.type === 'database') {
       const stored = await getPageContent(c.env.DB, parent.id);
       try {
-        if (nextParentId !== page.parentId || !stored || !normalizeDatabase(JSON.parse(stored.content)).rows.some(row => row.pageId === page.id)) return c.json({ error: 'Move database rows through the database API' }, 409);
-      } catch { return c.json({ error: 'The parent database is not readable' }, 409); }
+        if (
+          nextParentId !== page.parentId ||
+          !stored ||
+          !normalizeDatabase(JSON.parse(stored.content)).rows.some((row) => row.pageId === page.id)
+        )
+          return c.json({ error: 'Move database rows through the database API' }, 409);
+      } catch {
+        return c.json({ error: 'The parent database is not readable' }, 409);
+      }
     }
     destinationType = parent?.type ?? null;
     // A page may only move under a parent in the same space, and never under
     // itself or its own descendant.
-    if (!parent || parent.scope !== page.scope || parent.id === page.id || (parent.workspaceId ?? null)!==(page.workspaceId ?? null)) {
+    if (
+      !parent ||
+      parent.scope !== page.scope ||
+      parent.id === page.id ||
+      (parent.workspaceId ?? null) !== (page.workspaceId ?? null)
+    ) {
       return c.json({ error: t('api.invalidParentMove') }, 400);
     }
     if (page.scope === 'team' ? parent.teamId !== page.teamId : parent.ownerId !== page.ownerId) {
@@ -431,10 +581,22 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
     }
   }
 
-  const moved = await c.env.DB.prepare(`UPDATE pages_meta SET parent_id=?,sort_order=?,updated_at=? WHERE id=?
-    AND (? IS NULL OR EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type=?))`)
-    .bind(nextParentId, Number(body.order), Date.now(), page.id, nextParentId, nextParentId, destinationType).run();
-  if (Number(moved.meta.changes) !== 1) return c.json({ error: 'The parent page changed. Reload before moving this page.' }, 409);
+  const moved = await c.env.DB.prepare(
+    `UPDATE pages_meta SET parent_id=?,sort_order=?,updated_at=? WHERE id=?
+    AND (? IS NULL OR EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type=?))`,
+  )
+    .bind(
+      nextParentId,
+      Number(body.order),
+      Date.now(),
+      page.id,
+      nextParentId,
+      nextParentId,
+      destinationType,
+    )
+    .run();
+  if (Number(moved.meta.changes) !== 1)
+    return c.json({ error: 'The parent page changed. Reload before moving this page.' }, 409);
 
   // Renumber the destination so the requested position is stable rather than
   // depending on ties in sort_order.
@@ -443,9 +605,12 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
     scope: page.scope,
     ownerId: page.scope === 'team' ? null : page.ownerId,
     teamId: page.scope === 'team' ? page.teamId : null,
-    workspaceId:page.workspaceId,
+    workspaceId: page.workspaceId,
   });
-  await setPageOrders(c.env.DB, siblings.map((s, i) => ({ id: s.id, order: i })));
+  await setPageOrders(
+    c.env.DB,
+    siblings.map((s, i) => ({ id: s.id, order: i })),
+  );
 
   return c.json({ success: true });
 });
@@ -544,7 +709,14 @@ function parseWrapper(raw: unknown): {
 
   // Trimmed and capped: the label is shown back to the user in a list, and a
   // very long one is a layout problem rather than a security one.
-  return { method, wrappedKey, metadata, label: String(value.label ?? '').trim().slice(0, 100) };
+  return {
+    method,
+    wrappedKey,
+    metadata,
+    label: String(value.label ?? '')
+      .trim()
+      .slice(0, 100),
+  };
 }
 
 /** GET /api/keys/wrappers — every way this account can unlock its vault. */
@@ -625,8 +797,10 @@ apiRouter.get('/keys/public/:userId', async (c) => {
 apiRouter.get('/users/search', async (c) => {
   const query = (c.req.query('q') ?? '').trim();
   if (!query) return c.json({ users: [] });
-  const users = await searchUsers(c.env.DB, query, 10,c.get('workspaceId'));
-  return c.json({ users: users.map((u) => ({ id: u.id, username: u.username, name: u.name || u.username })) });
+  const users = await searchUsers(c.env.DB, query, 10, c.get('workspaceId'));
+  return c.json({
+    users: users.map((u) => ({ id: u.id, username: u.username, name: u.name || u.username })),
+  });
 });
 
 /** GET /api/search */
@@ -655,7 +829,12 @@ apiRouter.post('/search', async (c) => {
   const results = [];
   for (const hit of hits) {
     const page = await getPage(c.env.DB, hit.pageId);
-    if (!page || !await canAccessPage(c.env.DB,userId,page) || (c.get('workspaceId') && page.workspaceId!==c.get('workspaceId'))) continue;
+    if (
+      !page ||
+      !(await canAccessPage(c.env.DB, userId, page)) ||
+      (c.get('workspaceId') && page.workspaceId !== c.get('workspaceId'))
+    )
+      continue;
     results.push({
       id: page.id,
       title: page.title,
@@ -669,10 +848,19 @@ apiRouter.post('/search', async (c) => {
 
 // ── Favourites ──
 
-apiRouter.get('/favorites', async c => {
-  const favorites=await listFavorites(c.env.DB,c.get('userId')),visible=[];
-  for(const id of favorites){const page=await getPage(c.env.DB,id);if(page&&await canAccessPage(c.env.DB,c.get('userId'),page)&&(!c.get('workspaceId')||page.workspaceId===c.get('workspaceId')))visible.push(id);}
-  return c.json({favorites:visible});
+apiRouter.get('/favorites', async (c) => {
+  const favorites = await listFavorites(c.env.DB, c.get('userId')),
+    visible = [];
+  for (const id of favorites) {
+    const page = await getPage(c.env.DB, id);
+    if (
+      page &&
+      (await canAccessPage(c.env.DB, c.get('userId'), page)) &&
+      (!c.get('workspaceId') || page.workspaceId === c.get('workspaceId'))
+    )
+      visible.push(id);
+  }
+  return c.json({ favorites: visible });
 });
 
 apiRouter.put('/favorites/:pageId', async (c) => {
@@ -688,7 +876,12 @@ apiRouter.route('/database', databaseRouter);
 
 apiRouter.get('/trash', async (c) => {
   const userId = c.get('userId');
-  const entries = await listTrashForUser(c.env.DB, userId, await userTeamIds(c.env.DB, userId),c.get('workspaceId'));
+  const entries = await listTrashForUser(
+    c.env.DB,
+    userId,
+    await userTeamIds(c.env.DB, userId),
+    c.get('workspaceId'),
+  );
   entries.sort((a, b) => b.deletedAt - a.deletedAt);
   // Flattened to the shape TrashView renders. The storage layer returns the
   // whole page snapshot; handing that to the client verbatim would leave the
@@ -711,10 +904,7 @@ apiRouter.get('/trash', async (c) => {
  * separate from the access check: without it any signed-in user could
  * permanently destroy another user's page by guessing a trash id.
  */
-async function accessTrash(
-  c: Context<AppEnv>,
-  id: string,
-): Promise<Response | null> {
+async function accessTrash(c: Context<AppEnv>, id: string): Promise<Response | null> {
   const t = c.get('t');
   const item = await getTrashItem(c.env.DB, id);
   if (!item) return c.json({ error: t('errors.notFound') }, 404);
@@ -733,8 +923,12 @@ apiRouter.post('/trash/:id/restore', async (c) => {
   const denied = await accessTrash(c, c.req.param('id'));
   if (denied) return denied;
   let page;
-  try { page = await restoreFromTrash(c.env.DB, c.req.param('id')); }
-  catch (error) { if (error instanceof DatabaseRowRestoreConflict) return c.json({ error: error.message }, 409); throw error; }
+  try {
+    page = await restoreFromTrash(c.env.DB, c.req.param('id'));
+  } catch (error) {
+    if (error instanceof DatabaseRowRestoreConflict) return c.json({ error: error.message }, 409);
+    throw error;
+  }
   if (!page) return c.json({ error: t('errors.notFound') }, 404);
   return c.json({ success: true, page });
 });
@@ -748,7 +942,7 @@ apiRouter.delete('/trash/:id', async (c) => {
 
 apiRouter.delete('/trash', async (c) => {
   const userId = c.get('userId');
-  await emptyTrash(c.env.DB, userId, await userTeamIds(c.env.DB, userId),c.get('workspaceId'));
+  await emptyTrash(c.env.DB, userId, await userTeamIds(c.env.DB, userId), c.get('workspaceId'));
   return c.json({ success: true });
 });
 
@@ -758,7 +952,11 @@ apiRouter.get('/history/:id', async (c) => {
   const got = await accessPage(c, c.req.param('id'));
   if ('response' in got) return got.response;
   const versions = await listHistory(c.env.DB, got.page.id);
-  const content = await c.env.DB.prepare('SELECT updated_at AS updatedAt FROM page_content WHERE page_id=?').bind(got.page.id).first<{ updatedAt: number }>();
+  const content = await c.env.DB.prepare(
+    'SELECT updated_at AS updatedAt FROM page_content WHERE page_id=?',
+  )
+    .bind(got.page.id)
+    .first<{ updatedAt: number }>();
   return c.json({
     updatedAt: Math.max(got.page.updatedAt, content?.updatedAt ?? 0),
     versions: versions.map((v) => ({
@@ -840,7 +1038,10 @@ apiRouter.put('/comments/:id/:commentId/resolve', async (c) => {
   if ('response' in target) return target.response;
 
   await setResolved(c.env.DB, got.page.id, target.comment.id, !target.comment.resolved);
-  return c.json({ success: true, comment: await getComment(c.env.DB, got.page.id, target.comment.id) });
+  return c.json({
+    success: true,
+    comment: await getComment(c.env.DB, got.page.id, target.comment.id),
+  });
 });
 
 apiRouter.put('/comments/:id/:commentId/react', async (c) => {
@@ -855,9 +1056,19 @@ apiRouter.put('/comments/:id/:commentId/react', async (c) => {
   const user = c.get('user');
   // Anyone who can read the page may react; only authorship gates delete and
   // resolve, matching the Express behaviour.
-  const result = await toggleReaction(c.env.DB, got.page.id, c.req.param('commentId'), emoji, user.id, user.username);
+  const result = await toggleReaction(
+    c.env.DB,
+    got.page.id,
+    c.req.param('commentId'),
+    emoji,
+    user.id,
+    user.username,
+  );
   if (result === null) return c.json({ error: t('errors.notFound') }, 404);
-  return c.json({ success: true, comment: await getComment(c.env.DB, got.page.id, c.req.param('commentId')) });
+  return c.json({
+    success: true,
+    comment: await getComment(c.env.DB, got.page.id, c.req.param('commentId')),
+  });
 });
 
 apiRouter.delete('/comments/:id/:commentId', async (c) => {
@@ -872,7 +1083,9 @@ apiRouter.delete('/comments/:id/:commentId', async (c) => {
 
 // ── Teams ──
 
-apiRouter.get('/teams', async (c) => c.json({ teams: await listTeamsForUser(c.env.DB, c.get('userId'),c.get('workspaceId')) }));
+apiRouter.get('/teams', async (c) =>
+  c.json({ teams: await listTeamsForUser(c.env.DB, c.get('userId'), c.get('workspaceId')) }),
+);
 
 apiRouter.post('/teams', async (c) => {
   const t = c.get('t');
@@ -882,8 +1095,16 @@ apiRouter.post('/teams', async (c) => {
 
   const userId = c.get('userId');
   const now = Date.now();
-  const workspaceId=c.get('workspaceId') ?? (await defaultWorkspace(c.env.DB,userId)).id;
-  const team: Team = { id: `t_${commentId()}`, name, ownerId: userId, members: [userId],workspaceId, createdAt: now, updatedAt: now };
+  const workspaceId = c.get('workspaceId') ?? (await defaultWorkspace(c.env.DB, userId)).id;
+  const team: Team = {
+    id: `t_${commentId()}`,
+    name,
+    ownerId: userId,
+    members: [userId],
+    workspaceId,
+    createdAt: now,
+    updatedAt: now,
+  };
   await insertTeam(c.env.DB, team);
   return c.json(team);
 });
@@ -897,7 +1118,10 @@ apiRouter.get('/teams/:teamId', async (c) => {
   const members = await Promise.all(team.members.map((id) => getUserById(c.env.DB, id)));
   return c.json({
     ...team,
-    memberDetails: team.members.map((id, i) => ({ id, username: members[i]?.username ?? t('common.unknown') })),
+    memberDetails: team.members.map((id, i) => ({
+      id,
+      username: members[i]?.username ?? t('common.unknown'),
+    })),
   });
 });
 
@@ -908,7 +1132,11 @@ apiRouter.put('/teams/:teamId', async (c) => {
   if (team.ownerId !== c.get('userId')) return c.json({ error: t('api.teamOwnerOnlyUpdate') }, 403);
 
   const body = await readJson<{ name?: string }>(c);
-  await updateTeam(c.env.DB, team.id, typeof body.name === 'string' ? { name: body.name.trim() } : {});
+  await updateTeam(
+    c.env.DB,
+    team.id,
+    typeof body.name === 'string' ? { name: body.name.trim() } : {},
+  );
   return c.json((await getTeam(c.env.DB, team.id)) ?? team);
 });
 
@@ -916,13 +1144,15 @@ apiRouter.delete('/teams/:teamId', async (c) => {
   const t = c.get('t');
   const team = await getTeam(c.env.DB, c.req.param('teamId'));
   if (!team) return c.json({ error: t('errors.notFound') }, 404);
-  if (team.isDefault) return c.json({error:t('workspace.defaultTeamProtected')},400);
+  if (team.isDefault) return c.json({ error: t('workspace.defaultTeamProtected') }, 400);
   if (team.ownerId !== c.get('userId')) return c.json({ error: t('api.teamOwnerOnlyDelete') }, 403);
 
   // pages_meta.team_id cascades, so the team's pages must reach trash BEFORE
   // the team row goes. Deleting the team first hard-deletes every page, its
   // content, its comments and its history with no way back.
-  const pages = await c.env.DB.prepare('SELECT id FROM pages_meta WHERE team_id = ?').bind(team.id).all<{ id: string }>();
+  const pages = await c.env.DB.prepare('SELECT id FROM pages_meta WHERE team_id = ?')
+    .bind(team.id)
+    .all<{ id: string }>();
   for (const row of pages.results ?? []) await trashPage(c.env.DB, row.id);
 
   await deleteTeam(c.env.DB, team.id);
@@ -939,8 +1169,9 @@ apiRouter.post('/teams/:teamId/invite', async (c) => {
   const username = String(body.username ?? '').trim();
   if (!username) return c.json({ error: t('api.usernameRequired') }, 400);
   if (team.workspaceId) {
-    const target=await getUserByUsername(c.env.DB,username);
-    if (!target || !await workspaceRole(c.env.DB,team.workspaceId,target.id)) return c.json({error:t('workspace.inviteFirst')},400);
+    const target = await getUserByUsername(c.env.DB, username);
+    if (!target || !(await workspaceRole(c.env.DB, team.workspaceId, target.id)))
+      return c.json({ error: t('workspace.inviteFirst') }, 400);
   }
 
   const invite: Invite = {
@@ -959,8 +1190,9 @@ apiRouter.post('/teams/:teamId/leave', async (c) => {
   const t = c.get('t');
   const team = await getTeam(c.env.DB, c.req.param('teamId'));
   if (!team) return c.json({ error: t('errors.notFound') }, 404);
-  if (team.isDefault) return c.json({error:t('workspace.defaultTeamProtected')},400);
-  if (team.ownerId === c.get('userId')) return c.json({ error: t('api.teamOwnerCannotLeave') }, 400);
+  if (team.isDefault) return c.json({ error: t('workspace.defaultTeamProtected') }, 400);
+  if (team.ownerId === c.get('userId'))
+    return c.json({ error: t('api.teamOwnerCannotLeave') }, 400);
 
   await removeMember(c.env.DB, team.id, c.get('userId'));
   // Forward-only: this does not reach pages they already read.
@@ -1037,7 +1269,7 @@ apiRouter.put('/pages/shares', async (c) => {
   for (const share of shares) {
     if (checked.has(share.pageId)) continue;
     const page = await getPage(c.env.DB, share.pageId);
-    if (!page || permissionRank(await pagePermission(c.env.DB,c.get('userId'),page))<3) {
+    if (!page || permissionRank(await pagePermission(c.env.DB, c.get('userId'), page)) < 3) {
       return c.json({ error: t('errors.forbidden') }, 403);
     }
     checked.add(share.pageId);
@@ -1065,7 +1297,8 @@ async function accessInvite(
 ): Promise<{ invite: Invite } | { response: Response }> {
   const t = c.get('t');
   const invite = await getInvite(c.env.DB, id);
-  if (!invite || invite.status !== 'pending') return { response: c.json({ error: t('errors.notFound') }, 404) };
+  if (!invite || invite.status !== 'pending')
+    return { response: c.json({ error: t('errors.notFound') }, 404) };
   if (invite.username.toLowerCase() !== c.get('user').username.toLowerCase()) {
     return { response: c.json({ error: t('errors.forbidden') }, 403) };
   }
@@ -1077,8 +1310,12 @@ apiRouter.post('/invites/:inviteId/accept', async (c) => {
   const got = await accessInvite(c, c.req.param('inviteId'));
   if ('response' in got) return got.response;
   if (!got.invite.teamId) return c.json({ error: t('errors.notFound') }, 404);
-  const invitedTeam=await getTeam(c.env.DB,got.invite.teamId);
-  if (invitedTeam?.workspaceId && !await workspaceRole(c.env.DB,invitedTeam.workspaceId,c.get('userId'))) return c.json({error:t('errors.forbidden')},403);
+  const invitedTeam = await getTeam(c.env.DB, got.invite.teamId);
+  if (
+    invitedTeam?.workspaceId &&
+    !(await workspaceRole(c.env.DB, invitedTeam.workspaceId, c.get('userId')))
+  )
+    return c.json({ error: t('errors.forbidden') }, 403);
 
   await addMember(c.env.DB, got.invite.teamId, c.get('userId'));
   await setInviteStatus(c.env.DB, got.invite.id, 'accepted');
@@ -1114,12 +1351,21 @@ apiRouter.post('/upload', async (c) => {
   // served from this origin.
   const ext = uploadExtension(file.type);
   if (!ext) return c.json({ error: t('api.imageOnly') }, 400);
-  const purpose=form.get('purpose');
-  if(purpose==='branding'&&!isDefaultAdmin(c.get('user'),c.env.ADMIN_EMAIL))return c.json({error:t('errors.forbidden')},403);
+  const purpose = form.get('purpose');
+  if (purpose === 'branding' && !isDefaultAdmin(c.get('user'), c.env.ADMIN_EMAIL))
+    return c.json({ error: t('errors.forbidden') }, 403);
 
   const key = `${uploadKey()}${ext}`;
   await c.env.BUCKET.put(key, file.stream(), { httpMetadata: { contentType: file.type } });
-  await c.env.DB.prepare('INSERT INTO uploaded_assets(asset_key,workspace_id,created_by) VALUES (?,?,?)').bind(key,purpose==='profile'||purpose==='branding'?null:c.get('workspaceId')??null,c.get('userId')).run();
+  await c.env.DB.prepare(
+    'INSERT INTO uploaded_assets(asset_key,workspace_id,created_by) VALUES (?,?,?)',
+  )
+    .bind(
+      key,
+      purpose === 'profile' || purpose === 'branding' ? null : (c.get('workspaceId') ?? null),
+      c.get('userId'),
+    )
+    .run();
   return c.json({ url: `/uploads/${key}` });
 });
 

@@ -1,27 +1,161 @@
-.workspace-onboarding { min-height:100dvh; background:var(--bg-primary); color:var(--text-primary); padding:24px; }
-.workspace-onboarding-header { display:flex; justify-content:space-between; align-items:center; max-width:1000px; margin:auto; }
-.workspace-onboarding-content { max-width:480px; margin:12vh auto 0; }
-.workspace-form { display:flex; flex-direction:column; gap:16px; }
-.workspace-form h1,.workspace-settings h1 { font-size:24px; line-height:1.3; margin:0 0 12px; }
-.workspace-form label,.workspace-invite-form label { display:flex; flex-direction:column; gap:8px; font-size:14px; flex:1; }
-.workspace-form input,.workspace-invite-form input { width:100%; min-width:0; border:1px solid var(--input-border); border-radius:6px; padding:10px 12px; color:var(--text-primary); background:var(--bg-primary); font:inherit; }
-.workspace-form input:focus,.workspace-invite-form input:focus { outline:2px solid var(--accent); outline-offset:1px; }
-.workspace-form-actions { display:flex; justify-content:flex-end; gap:8px; }
-.workspace-form button,.workspace-settings button,.workspace-invitations button,.workspace-onboarding-header button { border:1px solid var(--border-color); border-radius:6px; padding:8px 12px; background:var(--bg-secondary); color:var(--text-primary); font:inherit; font-size:13px; cursor:pointer; }
-.workspace-form button[type=submit] { background:var(--accent); color:white; border-color:var(--accent); }
-.workspace-form button:disabled,.workspace-settings button:disabled,.workspace-invitations button:disabled { opacity:.5; cursor:default; }
-.workspace-form [role=alert],.workspace-settings [role=alert],.workspace-invitations [role=alert] { color:var(--text-danger,#d44); font-size:13px; }
-.workspace-settings [role=status] { font-size:13px; color:var(--text-secondary); }
-.workspace-settings-header { display:flex; align-items:start; justify-content:space-between; gap:12px; margin-bottom:16px; }
-.workspace-settings h2,.workspace-invitations h2 { font-size:14px; margin:24px 0 12px; }
-.workspace-members { list-style:none; padding:0; margin:0; }
-.workspace-members li { display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--border-color); padding:12px 0; font-size:13px; }
-.workspace-members li>div { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; overflow-wrap:anywhere; }
-.workspace-members li>span { color:var(--text-secondary); flex:1; }
-.workspace-members li>div>span { color:var(--text-secondary); }
-.workspace-invite-form { display:flex; align-items:end; gap:8px; margin-top:24px; }
-.workspace-invitations { margin-top:24px; }
-.workspace-invitation { display:flex; gap:6px; align-items:center; padding:8px 0; font-size:13px; }
-.workspace-invitation>span { flex:1; overflow-wrap:anywhere; }
-.workspace-leave { margin-top:24px; }
-.modal-box:has(>.workspace-settings),.modal-box:has(>.workspace-form) { width:540px; max-width:calc(100vw - 32px); max-height:85dvh; overflow-y:auto; }
+.workspace-onboarding {
+  min-height: 100dvh;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  padding: 24px;
+}
+.workspace-onboarding-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  max-width: 1000px;
+  margin: auto;
+}
+.workspace-onboarding-content {
+  max-width: 480px;
+  margin: 12vh auto 0;
+}
+.workspace-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.workspace-form h1,
+.workspace-settings h1 {
+  font-size: 24px;
+  line-height: 1.3;
+  margin: 0 0 12px;
+}
+.workspace-form label,
+.workspace-invite-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 14px;
+  flex: 1;
+}
+.workspace-form input,
+.workspace-invite-form input {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  font: inherit;
+}
+.workspace-form input:focus,
+.workspace-invite-form input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.workspace-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.workspace-form button,
+.workspace-settings button,
+.workspace-invitations button,
+.workspace-onboarding-header button {
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 8px 12px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.workspace-form button[type='submit'] {
+  background: var(--accent);
+  color: white;
+  border-color: var(--accent);
+}
+.workspace-form button:disabled,
+.workspace-settings button:disabled,
+.workspace-invitations button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.workspace-form [role='alert'],
+.workspace-settings [role='alert'],
+.workspace-invitations [role='alert'] {
+  color: var(--text-danger, #d44);
+  font-size: 13px;
+}
+.workspace-settings [role='status'] {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.workspace-settings-header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.workspace-settings h2,
+.workspace-invitations h2 {
+  font-size: 14px;
+  margin: 24px 0 12px;
+}
+.workspace-members {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.workspace-members li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--border-color);
+  padding: 12px 0;
+  font-size: 13px;
+}
+.workspace-members li > div {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.workspace-members li > span {
+  color: var(--text-secondary);
+  flex: 1;
+}
+.workspace-members li > div > span {
+  color: var(--text-secondary);
+}
+.workspace-invite-form {
+  display: flex;
+  align-items: end;
+  gap: 8px;
+  margin-top: 24px;
+}
+.workspace-invitations {
+  margin-top: 24px;
+}
+.workspace-invitation {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 8px 0;
+  font-size: 13px;
+}
+.workspace-invitation > span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.workspace-leave {
+  margin-top: 24px;
+}
+.modal-box:has(> .workspace-settings),
+.modal-box:has(> .workspace-form) {
+  width: 540px;
+  max-width: calc(100vw - 32px);
+  max-height: 85dvh;
+  overflow-y: auto;
+}

@@ -44,9 +44,12 @@ export function Editor({ pageId }: Props) {
   const { content, loading, saving, save, reload, saveError } = useDocument(pageId);
   const { pages, updatePage, favorites, toggleFavorite, theme, refreshPages } = useAppContext();
   const [ready, setReady] = useState(false);
-  const [converting, setConverting] = useState(false), [conversionError, setConversionError] = useState('');
+  const [converting, setConverting] = useState(false),
+    [conversionError, setConversionError] = useState('');
   const [starterDismissed, setStarterDismissed] = useState(false);
-  const [draftEmpty, setDraftEmpty] = useState<{ source: string | null; empty: boolean } | null>(null);
+  const [draftEmpty, setDraftEmpty] = useState<{ source: string | null; empty: boolean } | null>(
+    null,
+  );
   const bodyRef = useRef<HTMLDivElement>(null);
   const convertingRef = useRef(false);
   const [workspaceId] = useState(api.getWorkspaceId);
@@ -55,7 +58,7 @@ export function Editor({ pageId }: Props) {
   const [showComments, setShowComments] = useState(false);
   const [showAiChat, setShowAiChat] = useState(false);
   const [showPublish, setShowPublish] = useState(false);
-  const shareButtonRef=useRef<HTMLButtonElement>(null);
+  const shareButtonRef = useRef<HTMLButtonElement>(null);
   const currentBlocksRef = useRef<Block[]>([]);
   const [aiChatMode, setAiChatMode] = useState<'popup' | 'sidebar'>('popup');
   const [isRepositioning, setIsRepositioning] = useState(false);
@@ -81,9 +84,12 @@ export function Editor({ pageId }: Props) {
   }, [showComments, showAiChat, aiChatMode]);
 
   const page = pages[pageId];
-  const collaboration = useCollaboration(pageId, !!page && page.type === 'doc' && !page.wrappedKey && !converting);
-  const permission=collaboration.state?.permission??page?.permission;
-  const readOnly=permission==='view'||permission==='comment';
+  const collaboration = useCollaboration(
+    pageId,
+    !!page && page.type === 'doc' && !page.wrappedKey && !converting,
+  );
+  const permission = collaboration.state?.permission ?? page?.permission;
+  const readOnly = permission === 'view' || permission === 'comment';
   const icon = page?.icon;
   const cover = page?.cover;
   const coverData = parseCover(cover);
@@ -102,7 +108,9 @@ export function Editor({ pageId }: Props) {
     document.title = title;
 
     // Remove existing favicon
-    document.querySelectorAll("link[rel='icon'], link[rel='shortcut icon']").forEach(el => el.remove());
+    document
+      .querySelectorAll("link[rel='icon'], link[rel='shortcut icon']")
+      .forEach((el) => el.remove());
 
     const link = document.createElement('link');
     link.rel = 'icon';
@@ -143,23 +151,51 @@ export function Editor({ pageId }: Props) {
   // editor on the placeholder would let an edit serialize back over the real
   // content, turning a recoverable load failure into permanent data loss.
   const parseFailed = !!initialBlocks && isParseError(initialBlocks);
-  const subscribeBlank = useCallback((notify: () => void) => collaboration.client?.subscribe(notify) ?? (() => {}), [collaboration.client]);
-  const readBlank = useCallback(() => !parseFailed && isEmptyDocumentBlocks(collaboration.client?.peekBlocks() ?? initialBlocks), [collaboration.client, initialBlocks, parseFailed]);
+  const subscribeBlank = useCallback(
+    (notify: () => void) => collaboration.client?.subscribe(notify) ?? (() => {}),
+    [collaboration.client],
+  );
+  const readBlank = useCallback(
+    () =>
+      !parseFailed && isEmptyDocumentBlocks(collaboration.client?.peekBlocks() ?? initialBlocks),
+    [collaboration.client, initialBlocks, parseFailed],
+  );
   const liveBlank = useSyncExternalStore(subscribeBlank, readBlank);
-  const blank = collaboration.mode === 'live' ? liveBlank : draftEmpty?.source === content ? draftEmpty.empty : liveBlank;
-  const canStart = !starterDismissed && !readOnly && !page?.wrappedKey && !(page?.parentId && pages[page.parentId]?.type === 'database') && !Object.values(pages).some(child => child.parentId === pageId) && blank && !parseFailed && !!initialBlocks && ready;
+  const blank =
+    collaboration.mode === 'live'
+      ? liveBlank
+      : draftEmpty?.source === content
+        ? draftEmpty.empty
+        : liveBlank;
+  const canStart =
+    !starterDismissed &&
+    !readOnly &&
+    !page?.wrappedKey &&
+    !(page?.parentId && pages[page.parentId]?.type === 'database') &&
+    !Object.values(pages).some((child) => child.parentId === pageId) &&
+    blank &&
+    !parseFailed &&
+    !!initialBlocks &&
+    ready;
   const convert = async (view: PageStarterView) => {
-    if (convertingRef.current || saving || collaboration.state?.pending) throw new Error(t('pageStarter.waitForSave'));
-    convertingRef.current = true; setConverting(true); setConversionError('');
+    if (convertingRef.current || saving || collaboration.state?.pending)
+      throw new Error(t('pageStarter.waitForSave'));
+    convertingRef.current = true;
+    setConverting(true);
+    setConversionError('');
     collaboration.client?.release();
     try {
       await api.convertPageToDatabase(pageId, view, workspaceId);
       if (workspaceId === api.getWorkspaceId()) await refreshPages();
     } catch (error) {
-      const message = error instanceof Error ? error.message : t('pageStarter.failed'); setConversionError(message); throw error;
-    } finally { convertingRef.current = false; setConverting(false); }
+      const message = error instanceof Error ? error.message : t('pageStarter.failed');
+      setConversionError(message);
+      throw error;
+    } finally {
+      convertingRef.current = false;
+      setConverting(false);
+    }
   };
-
 
   useEffect(() => {
     if (!loading && content !== null) {
@@ -167,23 +203,37 @@ export function Editor({ pageId }: Props) {
     }
   }, [content, loading]);
 
-  const handleChange = useCallback((blocks: Block[]) => {
-    currentBlocksRef.current = blocks;
-    if (!ready || parseFailed || readOnly || converting) return;
-    if (collaboration.mode !== 'legacy') return;
-    const empty = isEmptyDocumentBlocks(blocks);
-    setDraftEmpty(current => current?.source === content && current.empty === empty ? current : { source: content, empty });
-    save(serializeBlocks(blocks));
-  }, [ready, parseFailed, readOnly, converting, content, save, collaboration.mode]);
-
+  const handleChange = useCallback(
+    (blocks: Block[]) => {
+      currentBlocksRef.current = blocks;
+      if (!ready || parseFailed || readOnly || converting) return;
+      if (collaboration.mode !== 'legacy') return;
+      const empty = isEmptyDocumentBlocks(blocks);
+      setDraftEmpty((current) =>
+        current?.source === content && current.empty === empty
+          ? current
+          : { source: content, empty },
+      );
+      save(serializeBlocks(blocks));
+    },
+    [ready, parseFailed, readOnly, converting, content, save, collaboration.mode],
+  );
 
   // Close pickers on outside click
   useEffect(() => {
     const handler = (e: MouseEvent) => {
-      if (showIconPicker && iconPickerRef.current && !iconPickerRef.current.contains(e.target as Node)) {
+      if (
+        showIconPicker &&
+        iconPickerRef.current &&
+        !iconPickerRef.current.contains(e.target as Node)
+      ) {
         setShowIconPicker(false);
       }
-      if (showCoverPicker && coverPickerRef.current && !coverPickerRef.current.contains(e.target as Node)) {
+      if (
+        showCoverPicker &&
+        coverPickerRef.current &&
+        !coverPickerRef.current.contains(e.target as Node)
+      ) {
         setShowCoverPicker(false);
       }
     };
@@ -192,27 +242,30 @@ export function Editor({ pageId }: Props) {
   }, [showIconPicker, showCoverPicker]);
 
   // Cover reposition: mouse drag
-  const handleCoverMouseDown = useCallback((e: React.MouseEvent) => {
-    if (!isRepositioning) return;
-    e.preventDefault();
-    repositionRef.current = { startY: e.clientY, startPos: coverPosition, dragging: true };
+  const handleCoverMouseDown = useCallback(
+    (e: React.MouseEvent) => {
+      if (!isRepositioning) return;
+      e.preventDefault();
+      repositionRef.current = { startY: e.clientY, startPos: coverPosition, dragging: true };
 
-    const handleMove = (ev: MouseEvent) => {
-      if (!repositionRef.current.dragging) return;
-      const delta = repositionRef.current.startY - ev.clientY;
-      const newPos = Math.max(0, Math.min(100, repositionRef.current.startPos + delta * 0.3));
-      setCoverPosition(newPos);
-    };
+      const handleMove = (ev: MouseEvent) => {
+        if (!repositionRef.current.dragging) return;
+        const delta = repositionRef.current.startY - ev.clientY;
+        const newPos = Math.max(0, Math.min(100, repositionRef.current.startPos + delta * 0.3));
+        setCoverPosition(newPos);
+      };
 
-    const handleUp = () => {
-      repositionRef.current.dragging = false;
-      window.removeEventListener('mousemove', handleMove);
-      window.removeEventListener('mouseup', handleUp);
-    };
+      const handleUp = () => {
+        repositionRef.current.dragging = false;
+        window.removeEventListener('mousemove', handleMove);
+        window.removeEventListener('mouseup', handleUp);
+      };
 
-    window.addEventListener('mousemove', handleMove);
-    window.addEventListener('mouseup', handleUp);
-  }, [isRepositioning, coverPosition]);
+      window.addEventListener('mousemove', handleMove);
+      window.addEventListener('mouseup', handleUp);
+    },
+    [isRepositioning, coverPosition],
+  );
 
   const handleSavePosition = useCallback(() => {
     setIsRepositioning(false);
@@ -243,184 +296,311 @@ export function Editor({ pageId }: Props) {
 
   return (
     <>
-    <header className="document-topbar">
-      <div className="document-topbar-breadcrumb"><Breadcrumb pageId={pageId} inline /></div>
-      <div className="document-topbar-actions">
-        <DocumentHistory pageId={pageId} updatedAt={Math.max(page?.updatedAt ?? 0, collaboration.state?.updatedAt ?? 0)} client={collaboration.client} pending={!!collaboration.state?.pending} saving={saving} readOnly={readOnly} />
-        {collaboration.mode==='live'&&<DocumentPresence state={collaboration.state}/>}
-        {collaboration.hosting&&<button ref={shareButtonRef} className="document-share-trigger" aria-haspopup="dialog" aria-expanded={showPublish} onClick={()=>setShowPublish(value=>!value)}>{t('publish.share')}</button>}
-      </div>
-    </header>
-    <div className="page-wrapper document-page" data-readonly={readOnly}>
-      {/* Cover — full width */}
-      {cover && coverStyle && (
-        <div
-          className={`page-cover-container${isRepositioning ? ' repositioning' : ''}`}
-          style={coverStyle}
-          onMouseDown={handleCoverMouseDown}
-        >
-          <div className="page-cover-overlay">
-            {isRepositioning ? (
-              <button className="page-cover-btn" onClick={handleSavePosition}>
-                {t('editor.cover.save')}
-              </button>
-            ) : (
-              <>
-                <button className="page-cover-btn" onClick={() => setShowCoverPicker(true)}>
-                  {t('editor.cover.change')}
-                </button>
-                {isImageCover && (
-                  <button className="page-cover-btn" onClick={() => setIsRepositioning(true)}>
-                    {t('editor.cover.reposition')}
-                  </button>
-                )}
-              </>
-            )}
-          </div>
-          {/* Cover picker near buttons */}
-          {showCoverPicker && (
-            <div className="cover-picker-wrapper cover-picker-at-cover" ref={coverPickerRef}>
-              <CoverPicker
-                current={cover}
-                onSelect={(c) => updatePage(pageId, { cover: c })}
-                onRemove={() => updatePage(pageId, { cover: '' })}
-                onClose={() => setShowCoverPicker(false)}
-              />
-            </div>
-          )}
+      <header className="document-topbar">
+        <div className="document-topbar-breadcrumb">
+          <Breadcrumb pageId={pageId} inline />
         </div>
-      )}
-
-      <div className={`page${cover ? ' has-cover' : ''}`}>
-        {/* Page toolbar: icon/cover/favorite/comment controls */}
-        <div className="page-toolbar">
-          {!icon&&!readOnly && (
-            <button className="page-toolbar-btn" onClick={() => setShowIconPicker(true)}>
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.25"/>
-                <circle cx="5.5" cy="6.5" r="1" fill="currentColor"/>
-                <circle cx="10.5" cy="6.5" r="1" fill="currentColor"/>
-                <path d="M5 10c.8 1.2 2 1.8 3 1.8s2.2-.6 3-1.8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
-              </svg>
-              {t('editor.icon.add')}
+        <div className="document-topbar-actions">
+          <DocumentHistory
+            pageId={pageId}
+            updatedAt={Math.max(page?.updatedAt ?? 0, collaboration.state?.updatedAt ?? 0)}
+            client={collaboration.client}
+            pending={!!collaboration.state?.pending}
+            saving={saving}
+            readOnly={readOnly}
+          />
+          {collaboration.mode === 'live' && <DocumentPresence state={collaboration.state} />}
+          {collaboration.hosting && (
+            <button
+              ref={shareButtonRef}
+              className="document-share-trigger"
+              aria-haspopup="dialog"
+              aria-expanded={showPublish}
+              onClick={() => setShowPublish((value) => !value)}
+            >
+              {t('publish.share')}
             </button>
           )}
-          {!cover&&!readOnly && (
-            <div className="page-cover-btn-area" ref={coverPickerRef}>
-              <button className="page-toolbar-btn" onClick={() => setShowCoverPicker(true)}>
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                  <rect x="2" y="3" width="12" height="10" rx="1.5" stroke="currentColor" strokeWidth="1.25"/>
-                  <circle cx="5.5" cy="6.5" r="1.25" stroke="currentColor" strokeWidth="1"/>
-                  <path d="M2 11l3-3 2 2 3-3 4 4v1.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 12.5V11z" fill="currentColor" opacity="0.15"/>
-                  <path d="M2 11l3-3 2 2 3-3 4 4" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
-                </svg>
-                {t('editor.cover.add')}
-              </button>
-              {showCoverPicker && (
+        </div>
+      </header>
+      <div className="page-wrapper document-page" data-readonly={readOnly}>
+        {/* Cover — full width */}
+        {cover && coverStyle && (
+          <div
+            className={`page-cover-container${isRepositioning ? ' repositioning' : ''}`}
+            style={coverStyle}
+            onMouseDown={handleCoverMouseDown}
+          >
+            <div className="page-cover-overlay">
+              {isRepositioning ? (
+                <button className="page-cover-btn" onClick={handleSavePosition}>
+                  {t('editor.cover.save')}
+                </button>
+              ) : (
+                <>
+                  <button className="page-cover-btn" onClick={() => setShowCoverPicker(true)}>
+                    {t('editor.cover.change')}
+                  </button>
+                  {isImageCover && (
+                    <button className="page-cover-btn" onClick={() => setIsRepositioning(true)}>
+                      {t('editor.cover.reposition')}
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+            {/* Cover picker near buttons */}
+            {showCoverPicker && (
+              <div className="cover-picker-wrapper cover-picker-at-cover" ref={coverPickerRef}>
                 <CoverPicker
                   current={cover}
                   onSelect={(c) => updatePage(pageId, { cover: c })}
                   onRemove={() => updatePage(pageId, { cover: '' })}
                   onClose={() => setShowCoverPicker(false)}
                 />
-              )}
-            </div>
-          )}
-          <button
-            className={`page-toolbar-btn ${isFavorite ? 'active' : ''}`}
-            onClick={() => toggleFavorite(pageId)}
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill={isFavorite ? 'currentColor' : 'none'}>
-              <path d="M8 2l1.8 3.7 4 .6-2.9 2.8.7 4L8 11.3 4.4 13.1l.7-4L2.2 6.3l4-.6L8 2z" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round"/>
-            </svg>
-            {isFavorite ? t('editor.favorite.remove') : t('editor.favorite.add')}
-          </button>
-          <button
-            className={`page-toolbar-btn ${showComments ? 'active-comment' : ''}`}
-            onClick={() => setShowComments(v => !v)}
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M2.5 3h11A1.5 1.5 0 0115 4.5v6a1.5 1.5 0 01-1.5 1.5H5l-3 2.5V4.5A1.5 1.5 0 013.5 3h-1z" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
-              <path d="M5.5 7h5M5.5 9.5h3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
-            </svg>
-            {t('editor.comments')}
-          </button>
-        </div>
+              </div>
+            )}
+          </div>
+        )}
 
-        {/* Icon */}
-        <div className="page-icon-area" ref={iconPickerRef}>
-          {icon && (
-            <button className="page-icon-lg" disabled={readOnly} onClick={() => setShowIconPicker(!showIconPicker)}>
-              {icon}
+        <div className={`page${cover ? ' has-cover' : ''}`}>
+          {/* Page toolbar: icon/cover/favorite/comment controls */}
+          <div className="page-toolbar">
+            {!icon && !readOnly && (
+              <button className="page-toolbar-btn" onClick={() => setShowIconPicker(true)}>
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                  <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.25" />
+                  <circle cx="5.5" cy="6.5" r="1" fill="currentColor" />
+                  <circle cx="10.5" cy="6.5" r="1" fill="currentColor" />
+                  <path
+                    d="M5 10c.8 1.2 2 1.8 3 1.8s2.2-.6 3-1.8"
+                    stroke="currentColor"
+                    strokeWidth="1.25"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                {t('editor.icon.add')}
+              </button>
+            )}
+            {!cover && !readOnly && (
+              <div className="page-cover-btn-area" ref={coverPickerRef}>
+                <button className="page-toolbar-btn" onClick={() => setShowCoverPicker(true)}>
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                    <rect
+                      x="2"
+                      y="3"
+                      width="12"
+                      height="10"
+                      rx="1.5"
+                      stroke="currentColor"
+                      strokeWidth="1.25"
+                    />
+                    <circle cx="5.5" cy="6.5" r="1.25" stroke="currentColor" strokeWidth="1" />
+                    <path
+                      d="M2 11l3-3 2 2 3-3 4 4v1.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 12.5V11z"
+                      fill="currentColor"
+                      opacity="0.15"
+                    />
+                    <path
+                      d="M2 11l3-3 2 2 3-3 4 4"
+                      stroke="currentColor"
+                      strokeWidth="1.25"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  {t('editor.cover.add')}
+                </button>
+                {showCoverPicker && (
+                  <CoverPicker
+                    current={cover}
+                    onSelect={(c) => updatePage(pageId, { cover: c })}
+                    onRemove={() => updatePage(pageId, { cover: '' })}
+                    onClose={() => setShowCoverPicker(false)}
+                  />
+                )}
+              </div>
+            )}
+            <button
+              className={`page-toolbar-btn ${isFavorite ? 'active' : ''}`}
+              onClick={() => toggleFavorite(pageId)}
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 16 16"
+                fill={isFavorite ? 'currentColor' : 'none'}
+              >
+                <path
+                  d="M8 2l1.8 3.7 4 .6-2.9 2.8.7 4L8 11.3 4.4 13.1l.7-4L2.2 6.3l4-.6L8 2z"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              {isFavorite ? t('editor.favorite.remove') : t('editor.favorite.add')}
             </button>
-          )}
-          {showIconPicker && (
-            <EmojiPicker
-              onSelect={(emoji) => updatePage(pageId, { icon: emoji })}
-              onRemove={icon ? () => updatePage(pageId, { icon: '' }) : undefined}
-              onClose={() => setShowIconPicker(false)}
+            <button
+              className={`page-toolbar-btn ${showComments ? 'active-comment' : ''}`}
+              onClick={() => setShowComments((v) => !v)}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                <path
+                  d="M2.5 3h11A1.5 1.5 0 0115 4.5v6a1.5 1.5 0 01-1.5 1.5H5l-3 2.5V4.5A1.5 1.5 0 013.5 3h-1z"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M5.5 7h5M5.5 9.5h3"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                  strokeLinecap="round"
+                />
+              </svg>
+              {t('editor.comments')}
+            </button>
+          </div>
+
+          {/* Icon */}
+          <div className="page-icon-area" ref={iconPickerRef}>
+            {icon && (
+              <button
+                className="page-icon-lg"
+                disabled={readOnly}
+                onClick={() => setShowIconPicker(!showIconPicker)}
+              >
+                {icon}
+              </button>
+            )}
+            {showIconPicker && (
+              <EmojiPicker
+                onSelect={(emoji) => updatePage(pageId, { icon: emoji })}
+                onRemove={icon ? () => updatePage(pageId, { icon: '' }) : undefined}
+                onClose={() => setShowIconPicker(false)}
+              />
+            )}
+          </div>
+
+          <PageHeader pageId={pageId} readOnly={readOnly} />
+          <hr className="page-divider" />
+          {canStart && (
+            <PageStarter
+              disabled={
+                saving ||
+                !!collaboration.state?.pending ||
+                (collaboration.mode !== 'legacy' &&
+                  !(collaboration.state?.synced && collaboration.state?.connected))
+              }
+              onStartWriting={() => {
+                setStarterDismissed(true);
+                bodyRef.current?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus();
+              }}
+              onConvert={convert}
             />
           )}
-        </div>
-
-        <PageHeader pageId={pageId} readOnly={readOnly}/>
-        <hr className="page-divider" />
-        {canStart && <PageStarter disabled={saving || !!collaboration.state?.pending || (collaboration.mode !== 'legacy' && !(collaboration.state?.synced && collaboration.state?.connected))}
-          onStartWriting={() => { setStarterDismissed(true); bodyRef.current?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus(); }} onConvert={convert} />}
-        {conversionError && <p className="page-creation-error" role="alert">{conversionError}</p>}
-
-
-        <div ref={bodyRef} inert={converting}
-          style={{ opacity: ready ? 1 : 0.3, transition: 'opacity 0.2s' }}
-          onClick={(e) => {
-            const target = e.target as HTMLElement;
-            // Page mention click → navigate
-            const mention = target.closest('.quilt-mention-page');
-            if (mention) {
-              const pid = mention.getAttribute('data-mention-id');
-              if (pid) { navigate(`/${pid}`); return; }
-            }
-          }}
-        >
-          {initialBlocks && parseFailed && (
-            <>
-              <p className="editor-parse-error-notice">{t('editor.parseErrorNotice')}</p>
-              <pre className="editor-parse-error">{content}</pre>
-            </>
+          {conversionError && (
+            <p className="page-creation-error" role="alert">
+              {conversionError}
+            </p>
           )}
-          {initialBlocks && !parseFailed && (collaboration.mode === 'checking' || collaboration.mode === 'live' && !collaboration.state?.synced) && <p role="status">{collaboration.state?.error ? t('collaboration.error') : t('collaboration.connecting')}</p>}
-          {initialBlocks && !parseFailed && (collaboration.mode === 'legacy' || collaboration.state?.synced) && (
-            readOnly?<ReadOnlyBlocks blocks={initialBlocks} collaboration={collaboration.client}/>:<QuiltEditor
-              key={`${pageId}-${editorKey}-${collaboration.mode}`}
-              initialBlocks={initialBlocks}
-              collaboration={collaboration.client ?? undefined}
-              onChange={handleChange}
-              theme={theme}
-              mentionPages={Object.values(pages).map(p => ({ id: p.id, title: p.title, icon: p.icon }))}
-            />
+
+          <div
+            ref={bodyRef}
+            inert={converting}
+            style={{ opacity: ready ? 1 : 0.3, transition: 'opacity 0.2s' }}
+            onClick={(e) => {
+              const target = e.target as HTMLElement;
+              // Page mention click → navigate
+              const mention = target.closest('.quilt-mention-page');
+              if (mention) {
+                const pid = mention.getAttribute('data-mention-id');
+                if (pid) {
+                  navigate(`/${pid}`);
+                  return;
+                }
+              }
+            }}
+          >
+            {initialBlocks && parseFailed && (
+              <>
+                <p className="editor-parse-error-notice">{t('editor.parseErrorNotice')}</p>
+                <pre className="editor-parse-error">{content}</pre>
+              </>
+            )}
+            {initialBlocks &&
+              !parseFailed &&
+              (collaboration.mode === 'checking' ||
+                (collaboration.mode === 'live' && !collaboration.state?.synced)) && (
+                <p role="status">
+                  {collaboration.state?.error
+                    ? t('collaboration.error')
+                    : t('collaboration.connecting')}
+                </p>
+              )}
+            {initialBlocks &&
+              !parseFailed &&
+              (collaboration.mode === 'legacy' || collaboration.state?.synced) &&
+              (readOnly ? (
+                <ReadOnlyBlocks blocks={initialBlocks} collaboration={collaboration.client} />
+              ) : (
+                <QuiltEditor
+                  key={`${pageId}-${editorKey}-${collaboration.mode}`}
+                  initialBlocks={initialBlocks}
+                  collaboration={collaboration.client ?? undefined}
+                  onChange={handleChange}
+                  theme={theme}
+                  mentionPages={Object.values(pages).map((p) => ({
+                    id: p.id,
+                    title: p.title,
+                    icon: p.icon,
+                  }))}
+                />
+              ))}
+          </div>
+          <Comments
+            pageId={pageId}
+            open={showComments}
+            onClose={() => setShowComments(false)}
+            readOnly={permission === 'view'}
+          />
+          {saveError && (
+            <div className="save-indicator save-indicator-error">{t('editor.saveFailed')}</div>
           )}
+          {saving && !saveError && <div className="save-indicator">{t('editor.saving')}</div>}
         </div>
-        <Comments
-          pageId={pageId}
-          open={showComments}
-          onClose={() => setShowComments(false)}
-          readOnly={permission==='view'}
-        />
-        {saveError && <div className="save-indicator save-indicator-error">{t('editor.saveFailed')}</div>}
-        {saving && !saveError && <div className="save-indicator">{t('editor.saving')}</div>}
       </div>
-    </div>
-    {showPublish && <PublishDialog key={pageId} anchorRef={shareButtonRef} pageId={pageId} title={page?.title ?? ''} getContent={() => serializeBlocks(currentBlocksRef.current.length ? currentBlocksRef.current : initialBlocks ?? [])} onClose={() => setShowPublish(false)} />}
-    {!readOnly&&!showAiChat && <AiButton open={false} onClick={() => setShowAiChat(true)} />}
-    {!readOnly&&showAiChat && (
-      <AiChat
-        mode={aiChatMode}
-        onToggleMode={() => setAiChatMode(m => m === 'popup' ? 'sidebar' : 'popup')}
-        onClose={() => setShowAiChat(false)}
-        pageContext={page ? { id: page.id, title: page.title || '', content: content || '' } : null}
-        onPageModified={async () => { await reload(); refreshPages(); setEditorKey(k => k + 1); }}
-      />
-    )}
+      {showPublish && (
+        <PublishDialog
+          key={pageId}
+          anchorRef={shareButtonRef}
+          pageId={pageId}
+          title={page?.title ?? ''}
+          getContent={() =>
+            serializeBlocks(
+              currentBlocksRef.current.length ? currentBlocksRef.current : (initialBlocks ?? []),
+            )
+          }
+          onClose={() => setShowPublish(false)}
+        />
+      )}
+      {!readOnly && !showAiChat && <AiButton open={false} onClick={() => setShowAiChat(true)} />}
+      {!readOnly && showAiChat && (
+        <AiChat
+          mode={aiChatMode}
+          onToggleMode={() => setAiChatMode((m) => (m === 'popup' ? 'sidebar' : 'popup'))}
+          onClose={() => setShowAiChat(false)}
+          pageContext={
+            page ? { id: page.id, title: page.title || '', content: content || '' } : null
+          }
+          onPageModified={async () => {
+            await reload();
+            refreshPages();
+            setEditorKey((k) => k + 1);
+          }}
+        />
+      )}
     </>
   );
 }

@@ -113,19 +113,23 @@ export async function getTeam(db: D1Database, teamId: string): Promise<Team | nu
   const [teamResult, memberResult] = await db.batch([
     db.prepare(`SELECT ${TEAM_COLUMNS} FROM teams WHERE id = ?`).bind(teamId),
     db
-      .prepare(`
+      .prepare(
+        `
         SELECT user_id
         FROM team_members
         WHERE team_id = ?
         ORDER BY position ASC, joined_at ASC
-      `)
+      `,
+      )
       .bind(teamId),
   ]);
 
   const row = ((teamResult?.results ?? []) as TeamRow[])[0];
   if (!row) return null;
 
-  const members = ((memberResult?.results ?? []) as Array<{ user_id: string }>).map((m) => m.user_id);
+  const members = ((memberResult?.results ?? []) as Array<{ user_id: string }>).map(
+    (m) => m.user_id,
+  );
   return rowToTeam(row, members);
 }
 
@@ -139,9 +143,14 @@ export async function getTeam(db: D1Database, teamId: string): Promise<Team | nu
  * @param userId User id.
  * @return Teams ordered oldest first.
  */
-export async function listTeamsForUser(db: D1Database, userId: string, workspaceId?: string): Promise<Team[]> {
+export async function listTeamsForUser(
+  db: D1Database,
+  userId: string,
+  workspaceId?: string,
+): Promise<Team[]> {
   const { results } = await db
-    .prepare(`
+    .prepare(
+      `
       SELECT
         t.id, t.name, t.owner_id, t.created_at, t.updated_at,t.workspace_id,t.is_default,
         m.user_id AS member_id
@@ -151,8 +160,9 @@ export async function listTeamsForUser(db: D1Database, userId: string, workspace
         AND (t.workspace_id IS NULL OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=t.workspace_id AND wm.user_id=?))
         AND (? IS NULL OR t.workspace_id=?)
       ORDER BY t.created_at ASC, t.id ASC, m.position ASC, m.joined_at ASC
-    `)
-    .bind(userId,userId,workspaceId ?? null,workspaceId ?? null)
+    `,
+    )
+    .bind(userId, userId, workspaceId ?? null, workspaceId ?? null)
     .all<TeamMemberJoinRow>();
 
   const byId = new Map<string, Team>();
@@ -194,14 +204,26 @@ export async function insertTeam(db: D1Database, team: Team): Promise<void> {
 
   const statements: D1PreparedStatement[] = [
     db
-      .prepare('INSERT INTO teams(id, name, owner_id, created_at, updated_at,workspace_id,is_default) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(team.id, team.name, team.ownerId ?? null, team.createdAt, team.updatedAt,team.workspaceId ?? null,team.isDefault ? 1 : 0),
+      .prepare(
+        'INSERT INTO teams(id, name, owner_id, created_at, updated_at,workspace_id,is_default) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+      .bind(
+        team.id,
+        team.name,
+        team.ownerId ?? null,
+        team.createdAt,
+        team.updatedAt,
+        team.workspaceId ?? null,
+        team.isDefault ? 1 : 0,
+      ),
   ];
 
   members.forEach((userId, index) => {
     statements.push(
       db
-        .prepare('INSERT INTO team_members(team_id, user_id, position, joined_at) VALUES (?, ?, ?, ?)')
+        .prepare(
+          'INSERT INTO team_members(team_id, user_id, position, joined_at) VALUES (?, ?, ?, ?)',
+        )
         .bind(team.id, userId, index, team.createdAt),
     );
   });
@@ -232,7 +254,10 @@ export async function updateTeam(
   const { sql, values } = buildAssignments(patch as Record<string, unknown>, TEAM_COLUMNS_BY_FIELD);
   if (!sql) return;
 
-  await db.prepare(`UPDATE teams SET ${sql} WHERE id = ?`).bind(...values, teamId).run();
+  await db
+    .prepare(`UPDATE teams SET ${sql} WHERE id = ?`)
+    .bind(...values, teamId)
+    .run();
 }
 
 /**
@@ -266,7 +291,8 @@ export async function addMember(db: D1Database, teamId: string, userId: string):
   const now = Date.now();
   await db.batch([
     db
-      .prepare(`
+      .prepare(
+        `
         INSERT INTO team_members(team_id, user_id, position, joined_at)
         VALUES (
           ?, ?,
@@ -274,7 +300,8 @@ export async function addMember(db: D1Database, teamId: string, userId: string):
           ?
         )
         ON CONFLICT(team_id, user_id) DO NOTHING
-      `)
+      `,
+      )
       .bind(teamId, userId, teamId, now),
     db.prepare('UPDATE teams SET updated_at = ? WHERE id = ?').bind(now, teamId),
   ]);
@@ -335,9 +362,7 @@ export async function listInvitesForUsername(
   const sql = status
     ? `SELECT ${INVITE_COLUMNS} FROM invites WHERE username = ? AND status = ? ORDER BY created_at ASC, id ASC`
     : `SELECT ${INVITE_COLUMNS} FROM invites WHERE username = ? ORDER BY created_at ASC, id ASC`;
-  const statement = status
-    ? db.prepare(sql).bind(lowered, status)
-    : db.prepare(sql).bind(lowered);
+  const statement = status ? db.prepare(sql).bind(lowered, status) : db.prepare(sql).bind(lowered);
 
   const { results } = await statement.all<InviteRow>();
   return results.map(rowToInvite);
@@ -355,10 +380,12 @@ export async function listInvitesForUsername(
  */
 export async function insertInvite(db: D1Database, invite: Invite): Promise<void> {
   await db
-    .prepare(`
+    .prepare(
+      `
       INSERT INTO invites(id, team_id, username, invited_by, status, created_at)
       VALUES (?, ?, ?, ?, ?, ?)
-    `)
+    `,
+    )
     .bind(
       invite.id,
       invite.teamId ?? null,

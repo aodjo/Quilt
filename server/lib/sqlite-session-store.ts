@@ -69,7 +69,10 @@ function migrateLegacySessionFiles() {
         } catch {}
       }
     }
-    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(MIGRATION_NAME, Date.now());
+    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(
+      MIGRATION_NAME,
+      Date.now(),
+    );
   });
 
   tx();

@@ -5,11 +5,14 @@ import { normalizeSearch, originalSearchOffset, searchHighlights } from '../src/
 test('search highlights preserve original text through Unicode expansion and composition', () => {
   for (const [text, query, expected] of [
     ['ﬃ'.repeat(100) + 'needle', 'needle', 'needle'],
-    ['ＦＯＯ', 'foo', 'ＦＯＯ'], ['한글', '한글', '한글'],
-    ['한글', '한글', '한글'], ['İstanbul', 'i', 'İ'], ['  A\n  B', 'a b', 'AB'],
+    ['ＦＯＯ', 'foo', 'ＦＯＯ'],
+    ['한글', '한글', '한글'],
+    ['한글', '한글', '한글'],
+    ['İstanbul', 'i', 'İ'],
+    ['  A\n  B', 'a b', 'AB'],
   ]) {
     const ranges = searchHighlights(text, query);
-    assert.equal(ranges.map(range => text.slice(range.start, range.end)).join(''), expected);
+    assert.equal(ranges.map((range) => text.slice(range.start, range.end)).join(''), expected);
   }
   assert.equal(originalSearchOffset('ﬃ'.repeat(100) + 'needle', 300), 100);
   assert.equal(normalizeSearch(' ＦＯＯ  한글 '), 'foo 한글');

@@ -73,9 +73,9 @@ function assertScratchDataDir(dir: string) {
   }
   if (fs.existsSync(LEGACY_SESSIONS_DIR)) {
     throw new Error(
-      `${LEGACY_SESSIONS_DIR} still exists. lib/sqlite-session-store.ts imports and then deletes `
-      + 'that directory regardless of QUILT_DATA_DIR, so a test run would destroy it. '
-      + 'Start the real server once (or back the directory up and remove it) before running the tests.'
+      `${LEGACY_SESSIONS_DIR} still exists. lib/sqlite-session-store.ts imports and then deletes ` +
+        'that directory regardless of QUILT_DATA_DIR, so a test run would destroy it. ' +
+        'Start the real server once (or back the directory up and remove it) before running the tests.',
     );
   }
   return resolved;
@@ -112,7 +112,9 @@ function createCookieJar() {
   function isExpired(attributes: string[]) {
     return attributes.some((attribute) => {
       const separator = attribute.indexOf('=');
-      const name = (separator === -1 ? attribute : attribute.slice(0, separator)).trim().toLowerCase();
+      const name = (separator === -1 ? attribute : attribute.slice(0, separator))
+        .trim()
+        .toLowerCase();
       const value = separator === -1 ? '' : attribute.slice(separator + 1).trim();
       if (name === 'max-age') return Number(value) <= 0;
       if (name === 'expires') return Date.parse(value) <= Date.now();
@@ -242,7 +244,8 @@ function createClient(baseUrl: string): Record<string, any> {
      * @param {Object} [options]
      * @return {Promise<Object>}
      */
-    post: (target: string, body?: any, options: Record<string, any> = {}) => request('POST', target, { ...options, body }),
+    post: (target: string, body?: any, options: Record<string, any> = {}) =>
+      request('POST', target, { ...options, body }),
     /**
      * PUT request with an optional JSON body.
      *
@@ -251,7 +254,8 @@ function createClient(baseUrl: string): Record<string, any> {
      * @param {Object} [options]
      * @return {Promise<Object>}
      */
-    put: (target: string, body?: any, options: Record<string, any> = {}) => request('PUT', target, { ...options, body }),
+    put: (target: string, body?: any, options: Record<string, any> = {}) =>
+      request('PUT', target, { ...options, body }),
     /**
      * DELETE request with an optional JSON body.
      *
@@ -260,7 +264,8 @@ function createClient(baseUrl: string): Record<string, any> {
      * @param {Object} [options]
      * @return {Promise<Object>}
      */
-    del: (target: string, body?: any, options: Record<string, any> = {}) => request('DELETE', target, { ...options, body }),
+    del: (target: string, body?: any, options: Record<string, any> = {}) =>
+      request('DELETE', target, { ...options, body }),
     /**
      * POST a multipart/form-data body.
      *
@@ -330,8 +335,12 @@ async function startServer(options: Record<string, any> = {}) {
   let stderr = '';
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
-  child.stdout.on('data', (chunk) => { stdout += chunk; });
-  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  child.stdout.on('data', (chunk) => {
+    stdout += chunk;
+  });
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk;
+  });
 
   const listening = new Promise((resolve, reject) => {
     let listeningPort = null;
@@ -362,7 +371,11 @@ async function startServer(options: Record<string, any> = {}) {
     /** Fails fast when the child dies during boot. */
     const onExit = (code, signal) => {
       cleanup();
-      reject(new Error(`server exited during startup (code ${code}, signal ${signal})\n${stdout}${stderr}`));
+      reject(
+        new Error(
+          `server exited during startup (code ${code}, signal ${signal})\n${stdout}${stderr}`,
+        ),
+      );
     };
 
     const timer = setTimeout(() => {
@@ -420,9 +433,8 @@ async function startServer(options: Record<string, any> = {}) {
      * @return {Promise<void>}
      */
     async stop(stopOptions: Record<string, any> = {}) {
-      const removeDataDir = stopOptions.removeDataDir !== undefined
-        ? stopOptions.removeDataDir
-        : ownsDataDir;
+      const removeDataDir =
+        stopOptions.removeDataDir !== undefined ? stopOptions.removeDataDir : ownsDataDir;
 
       if (child.exitCode === null && child.signalCode === null) {
         const exited = new Promise((resolve) => child.once('exit', resolve));

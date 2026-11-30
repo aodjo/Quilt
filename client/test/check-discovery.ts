@@ -21,7 +21,9 @@ const MINIMUM_FILES = 1;
 const files = globSync(PATTERN).sort();
 
 if (files.length < MINIMUM_FILES) {
-  console.error(`check-discovery: "${PATTERN}" matched no test files - refusing to report success.`);
+  console.error(
+    `check-discovery: "${PATTERN}" matched no test files - refusing to report success.`,
+  );
   process.exit(1);
 }
 

@@ -29,8 +29,22 @@ import {
   sharePageKey,
   acceptSharedPageKey,
 } from '../src/lib/crypto/page.ts';
-import { deriveSearchKey, tokenize, hashTerm, buildIndex, buildQuery } from '../src/lib/crypto/search.ts';
-import { seal, open, sealText, openText, toBase64, fromBase64, utf8 } from '../src/lib/crypto/envelope.ts';
+import {
+  deriveSearchKey,
+  tokenize,
+  hashTerm,
+  buildIndex,
+  buildQuery,
+} from '../src/lib/crypto/search.ts';
+import {
+  seal,
+  open,
+  sealText,
+  openText,
+  toBase64,
+  fromBase64,
+  utf8,
+} from '../src/lib/crypto/envelope.ts';
 
 /** Stands in for a passkey's PRF output: 32 bytes from the authenticator. */
 function fakePrfSecret() {
@@ -57,36 +71,54 @@ describe('envelope', () => {
   });
 
   test('a different key cannot open it', async () => {
-    const a = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
-    const b = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+    const a = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, [
+      'encrypt',
+      'decrypt',
+    ]);
+    const b = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, [
+      'encrypt',
+      'decrypt',
+    ]);
     const sealed = await sealText(a, 'secret');
     await assert.rejects(() => openText(b, sealed), /decryption failed/);
   });
 
   test('the same plaintext never produces the same ciphertext', async () => {
     // A fixed nonce would make this equal, and would break GCM outright.
-    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, [
+      'encrypt',
+      'decrypt',
+    ]);
     const first = await sealText(key, 'same');
     const second = await sealText(key, 'same');
     assert.notEqual(first, second);
   });
 
   test('a flipped bit is rejected, not returned', async () => {
-    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, [
+      'encrypt',
+      'decrypt',
+    ]);
     const bytes = await seal(key, utf8('tamper me'));
     bytes[bytes.length - 1] ^= 0x01;
     await assert.rejects(() => open(key, bytes), /decryption failed/);
   });
 
   test('an unknown version is refused', async () => {
-    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, [
+      'encrypt',
+      'decrypt',
+    ]);
     const bytes = await seal(key, utf8('x'));
     bytes[0] = 99;
     await assert.rejects(() => open(key, bytes), /unsupported envelope version/);
   });
 
   test('a truncated envelope is refused', async () => {
-    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, [
+      'encrypt',
+      'decrypt',
+    ]);
     await assert.rejects(() => open(key, new Uint8Array(5)), /truncated/);
   });
 
@@ -137,10 +169,7 @@ describe('vault', () => {
     const { stored, vault } = await vaultFixture();
     const secret = fakePrfSecret();
     const wrapped = await addUnlockMethod(vault, secret, 'passkey');
-    await assert.rejects(
-      () => unlockVault(secret, 'drive', wrapped, stored),
-      /decryption failed/,
-    );
+    await assert.rejects(() => unlockVault(secret, 'drive', wrapped, stored), /decryption failed/);
   });
 
   test('a wrapper from one vault does not open another', async () => {
@@ -212,7 +241,10 @@ describe('unlock methods', () => {
     // The server deletes the passkey row; the secret itself is now useless.
     void lostWrapper;
     const survivor = await unlockVault(kept, 'drive', keptWrapper, stored);
-    assert.deepEqual(await decryptPage(survivor, encrypted, 'page-1'), { title: 't', content: 'c' });
+    assert.deepEqual(await decryptPage(survivor, encrypted, 'page-1'), {
+      title: 't',
+      content: 'c',
+    });
   });
 
   test('adding a method does not change the search index', async () => {
@@ -271,7 +303,11 @@ describe('recovery key', () => {
     );
 
     // Lowercased, spaces instead of dashes, and O/l written for 0/1.
-    const mangled = recoveryKey.toLowerCase().replace(/-/g, ' ').replace(/0/g, 'O').replace(/1/g, 'l');
+    const mangled = recoveryKey
+      .toLowerCase()
+      .replace(/-/g, ' ')
+      .replace(/0/g, 'O')
+      .replace(/1/g, 'l');
     const reopened = await unlockVault(
       await deriveRecoverySecret(mangled, salt),
       'recovery-key',
@@ -359,7 +395,10 @@ describe('page encryption', () => {
     const { vault } = await vaultFixture();
     const stranger = await createVault();
     const { encrypted } = await encryptNewPage(vault, 'page-1', { title: 't', content: 'c' });
-    await assert.rejects(() => decryptPage(stranger.vault, encrypted, 'page-1'), /decryption failed/);
+    await assert.rejects(
+      () => decryptPage(stranger.vault, encrypted, 'page-1'),
+      /decryption failed/,
+    );
   });
 
   test('empty and unicode-heavy content round trips', async () => {

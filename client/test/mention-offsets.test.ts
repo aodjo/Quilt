@@ -78,7 +78,7 @@ describe('mention length: model vs renderer', () => {
     assert.equal(
       contentToText(content).length - renderedText(content).length,
       0,
-      'three page mentions must still produce zero characters of drift'
+      'three page mentions must still produce zero characters of drift',
     );
   });
 
@@ -116,11 +116,23 @@ const AGREEMENT_CASES: Array<{ name: string; content: InlineContent[] }> = [
   { name: 'user mention alone', content: [userMention('u1', 'ada')] },
   {
     name: 'page then user, both surrounded by text',
-    content: [txt('see '), pageMention('p1', 'Home'), txt(' and '), userMention('u1', 'ada'), txt('!')],
+    content: [
+      txt('see '),
+      pageMention('p1', 'Home'),
+      txt(' and '),
+      userMention('u1', 'ada'),
+      txt('!'),
+    ],
   },
   {
     name: 'user then page, both surrounded by text',
-    content: [txt('see '), userMention('u1', 'ada'), txt(' and '), pageMention('p1', 'Home'), txt('!')],
+    content: [
+      txt('see '),
+      userMention('u1', 'ada'),
+      txt(' and '),
+      pageMention('p1', 'Home'),
+      txt('!'),
+    ],
   },
   {
     name: 'adjacent page and user mentions with no text between',
@@ -180,7 +192,11 @@ describe('splitContentAt driven by a DOM caret offset', () => {
     for (let offset = 0; offset <= visible.length; offset++) {
       if (insideChip(offset)) continue;
       const [before, after] = splitContentAt(content, offset);
-      assert.equal(contentToText(before), visible.slice(0, offset), `before half at offset ${offset}`);
+      assert.equal(
+        contentToText(before),
+        visible.slice(0, offset),
+        `before half at offset ${offset}`,
+      );
       assert.equal(contentToText(after), visible.slice(offset), `after half at offset ${offset}`);
     }
   });
@@ -194,7 +210,7 @@ describe('splitContentAt driven by a DOM caret offset', () => {
     assert.equal(
       contentToText(after),
       '',
-      'an end-of-line split must leave nothing after the caret'
+      'an end-of-line split must leave nothing after the caret',
     );
     assert.equal(contentToText(before), 'Homeabc');
   });
@@ -219,7 +235,7 @@ describe('splitContentAt concatenation invariant with both mention types', () =>
         assert.equal(
           contentToText(before) + contentToText(after),
           full,
-          `text lost or duplicated at offset ${offset} of ${full.length}`
+          `text lost or duplicated at offset ${offset} of ${full.length}`,
         );
       }
     });
@@ -233,19 +249,19 @@ describe('splitContentAt concatenation invariant with both mention types', () =>
         assert.equal(
           full.startsWith(beforeText),
           true,
-          `before half is not a prefix at offset ${offset}`
+          `before half is not a prefix at offset ${offset}`,
         );
         assert.equal(
           full.endsWith(contentToText(after)),
           true,
-          `after half is not a suffix at offset ${offset}`
+          `after half is not a suffix at offset ${offset}`,
         );
         // A mention straddling the caret goes to `before` whole, so the before
         // half can only ever run past the caret, never fall short of it.
         assert.equal(
           beforeText.length >= offset,
           true,
-          `before half ended early at offset ${offset}`
+          `before half ended early at offset ${offset}`,
         );
       }
     });

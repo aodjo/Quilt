@@ -10,13 +10,8 @@ const assert = require('node:assert/strict');
 const { test, before, after } = require('node:test');
 
 const { startServer } = require('./helpers/harness.ts') as import('./helpers/harness.ts').Module;
-const {
-  signInAdmin,
-  createSignedInUser,
-  createPage,
-  writeContentWithHistory,
-  findTrashItem,
-} = require('./helpers/fixtures.ts') as import('./helpers/fixtures.ts').Module;
+const { signInAdmin, createSignedInUser, createPage, writeContentWithHistory, findTrashItem } =
+  require('./helpers/fixtures.ts') as import('./helpers/fixtures.ts').Module;
 
 let server;
 let alice;
@@ -57,7 +52,11 @@ async function createFullPage(client: any, title: string) {
   assert.equal(history.status, 200, history.text);
   assert.ok(history.body.versions.length >= 1, 'no history version was recorded');
 
-  return { page, commentId: comment.body.comment.id, historyFilename: history.body.versions[0].filename };
+  return {
+    page,
+    commentId: comment.body.comment.id,
+    historyFilename: history.body.versions[0].filename,
+  };
 }
 
 /**
@@ -79,7 +78,10 @@ async function trashPage(client: any, page: any) {
 // ── Owner ──
 
 test('the owner can use every page, comment, favorite, history and trash route', async () => {
-  const { page, commentId, historyFilename } = await createFullPage(alice.client, 'alice owner page');
+  const { page, commentId, historyFilename } = await createFullPage(
+    alice.client,
+    'alice owner page',
+  );
 
   const read = await alice.client.get(`/api/pages/${page.id}`);
   assert.equal(read.status, 200, read.text);
@@ -100,10 +102,15 @@ test('the owner can use every page, comment, favorite, history and trash route',
   assert.equal(comments.status, 200, comments.text);
   assert.equal(comments.body.comments.length, 1);
 
-  const reply = await alice.client.post(`/api/comments/${page.id}`, { text: 'a reply', parentId: commentId });
+  const reply = await alice.client.post(`/api/comments/${page.id}`, {
+    text: 'a reply',
+    parentId: commentId,
+  });
   assert.equal(reply.status, 200, reply.text);
 
-  const reacted = await alice.client.put(`/api/comments/${page.id}/${commentId}/react`, { emoji: '👍' });
+  const reacted = await alice.client.put(`/api/comments/${page.id}/${commentId}/react`, {
+    emoji: '👍',
+  });
   assert.equal(reacted.status, 200, reacted.text);
   assert.equal(reacted.body.comment.reactions.length, 1);
 
@@ -111,7 +118,9 @@ test('the owner can use every page, comment, favorite, history and trash route',
   assert.equal(resolved.status, 200, resolved.text);
   assert.equal(resolved.body.comment.resolved, true);
 
-  const removedComment = await alice.client.del(`/api/comments/${page.id}/${reply.body.comment.id}`);
+  const removedComment = await alice.client.del(
+    `/api/comments/${page.id}/${reply.body.comment.id}`,
+  );
   assert.equal(removedComment.status, 200, removedComment.text);
 
   const unfavorited = await alice.client.put(`/api/favorites/${page.id}`);
@@ -136,7 +145,10 @@ test('the owner can use every page, comment, favorite, history and trash route',
 // ── Non-owner ──
 
 test("another signed-in user is refused every one of the owner's resources", async () => {
-  const { page, commentId, historyFilename } = await createFullPage(alice.client, 'alice private page');
+  const { page, commentId, historyFilename } = await createFullPage(
+    alice.client,
+    'alice private page',
+  );
   const secondPage = await createPage(alice.client, 'alice trashed page');
   const trashed = await trashPage(alice.client, secondPage);
 
@@ -160,7 +172,11 @@ test("another signed-in user is refused every one of the owner's resources", asy
 
   for (const [method, target, body] of denied) {
     const response = await bob.client.request(method, target, body === undefined ? {} : { body });
-    assert.equal(response.status, 403, `${method} ${target} returned ${response.status}: ${response.text}`);
+    assert.equal(
+      response.status,
+      403,
+      `${method} ${target} returned ${response.status}: ${response.text}`,
+    );
     assert.ok(response.body && response.body.error, `${method} ${target} returned no error body`);
   }
 
@@ -192,7 +208,12 @@ test('an unauthenticated client gets 401, not the owner data', async () => {
   const { page } = await createFullPage(alice.client, 'alice guarded page');
   const anonymous = server.client();
 
-  for (const target of ['/api/pages', `/api/pages/${page.id}`, `/api/comments/${page.id}`, '/api/trash']) {
+  for (const target of [
+    '/api/pages',
+    `/api/pages/${page.id}`,
+    `/api/comments/${page.id}`,
+    '/api/trash',
+  ]) {
     const response = await anonymous.get(target);
     assert.equal(response.status, 401, `${target} returned ${response.status}`);
     assert.ok(response.body && response.body.error);

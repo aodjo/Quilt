@@ -132,7 +132,10 @@ describe('flattenBlocks', () => {
 
   test('returns flat blocks unchanged', () => {
     const blocks = [blk('a', 'paragraph'), blk('b', 'paragraph')];
-    assert.deepEqual(flattenBlocks(blocks).map(b => b.id), ['a', 'b']);
+    assert.deepEqual(
+      flattenBlocks(blocks).map((b) => b.id),
+      ['a', 'b'],
+    );
   });
 
   test('emits parents before their children in document order', () => {
@@ -145,7 +148,10 @@ describe('flattenBlocks', () => {
       }),
       blk('b', 'paragraph'),
     ];
-    assert.deepEqual(flattenBlocks(tree).map(b => b.id), ['a', 'a1', 'a1x', 'a2', 'b']);
+    assert.deepEqual(
+      flattenBlocks(tree).map((b) => b.id),
+      ['a', 'a1', 'a1x', 'a2', 'b'],
+    );
   });
 
   test('returns the same block objects, not copies', () => {

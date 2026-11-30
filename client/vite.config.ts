@@ -1,6 +1,6 @@
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
-import pkg from './package.json'
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import pkg from './package.json';
 
 export default defineConfig({
   plugins: [react()],
@@ -17,4 +17,4 @@ export default defineConfig({
       '/uploads': 'http://127.0.0.1:8788',
     },
   },
-})
+});

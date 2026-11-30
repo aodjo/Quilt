@@ -10,7 +10,7 @@ const aiTools = require('../lib/ai-tools.ts') as import('../lib/ai-tools.ts').Mo
 
 const router = express.Router();
 
-function tr(req: import("express").Request, key: string, params?: Record<string, string | number>) {
+function tr(req: import('express').Request, key: string, params?: Record<string, string | number>) {
   const t = req.t || ((k) => k);
   return t(key, params);
 }
@@ -22,12 +22,7 @@ const MAX_INJECTED_CHARS = 20000;
 const TRUNCATION_NOTICE = '\n... (truncated)\n';
 
 /** Context boundary markers that injected content must not be able to forge. */
-const CONTEXT_MARKERS = [
-  '[시스템 컨텍스트]',
-  '[컨텍스트 끝]',
-  '[SYSTEM CONTEXT]',
-  '[END CONTEXT]',
-];
+const CONTEXT_MARKERS = ['[시스템 컨텍스트]', '[컨텍스트 끝]', '[SYSTEM CONTEXT]', '[END CONTEXT]'];
 
 /**
  * Escapes a string for literal use inside a regular expression.
@@ -53,7 +48,7 @@ const MARKER_PATTERN = new RegExp(CONTEXT_MARKERS.map(escapeRegExp).join('|'), '
  * @returns {string} Safe, length limited text
  */
 function sanitizeInjected(value: any, fallback: string) {
-  const raw = typeof value === 'string' ? value : (value == null ? '' : String(value));
+  const raw = typeof value === 'string' ? value : value == null ? '' : String(value);
   if (!raw.trim()) return fallback;
 
   let text = raw.replace(MARKER_PATTERN, (marker) => `(${marker.slice(1, -1)})`);
@@ -72,7 +67,11 @@ function sanitizeInjected(value: any, fallback: string) {
  * @param {Array} mentionedPages - Array of mentioned pages
  * @returns {string|null} Formatted context message or null if no context
  */
-function buildContextMessage(req: import("express").Request, pageContext: any, mentionedPages: any[]) {
+function buildContextMessage(
+  req: import('express').Request,
+  pageContext: any,
+  mentionedPages: any[],
+) {
   if (!pageContext && (!mentionedPages || mentionedPages.length === 0)) {
     return null;
   }
@@ -81,15 +80,23 @@ function buildContextMessage(req: import("express").Request, pageContext: any, m
 
   if (pageContext) {
     context += tr(req, 'ai.contextCurrentPageTitle');
-    context += tr(req, 'ai.contextTitleLine', { title: sanitizeInjected(pageContext.title, tr(req, 'ai.untitled')) });
-    context += tr(req, 'ai.contextIdLine', { id: sanitizeInjected(pageContext.id, tr(req, 'ai.unknown')) });
-    context += tr(req, 'ai.contextContentHeader', { content: sanitizeInjected(pageContext.content, tr(req, 'ai.noContent')) });
+    context += tr(req, 'ai.contextTitleLine', {
+      title: sanitizeInjected(pageContext.title, tr(req, 'ai.untitled')),
+    });
+    context += tr(req, 'ai.contextIdLine', {
+      id: sanitizeInjected(pageContext.id, tr(req, 'ai.unknown')),
+    });
+    context += tr(req, 'ai.contextContentHeader', {
+      content: sanitizeInjected(pageContext.content, tr(req, 'ai.noContent')),
+    });
   }
 
   if (mentionedPages && mentionedPages.length > 0) {
     context += tr(req, 'ai.contextMentionHeader');
     for (const p of mentionedPages) {
-      context += tr(req, 'ai.contextMentionTitle', { title: sanitizeInjected(p.title, tr(req, 'ai.untitled')) });
+      context += tr(req, 'ai.contextMentionTitle', {
+        title: sanitizeInjected(p.title, tr(req, 'ai.untitled')),
+      });
       context += tr(req, 'ai.contextIdLine', { id: sanitizeInjected(p.id, tr(req, 'ai.unknown')) });
       context += `${sanitizeInjected(p.content, tr(req, 'ai.noContent'))}\n`;
     }
@@ -128,7 +135,9 @@ router.post('/chat', async (req, res) => {
     return res.status(400).json({ error: tr(req, 'ai.messagesEmpty') });
   }
 
-  const validMessages = messages.filter(m => m.content && (typeof m.content === 'string' ? m.content.trim() : true));
+  const validMessages = messages.filter(
+    (m) => m.content && (typeof m.content === 'string' ? m.content.trim() : true),
+  );
   if (validMessages.length === 0) {
     return res.status(400).json({ error: tr(req, 'ai.noValidMessages') });
   }
@@ -165,7 +174,7 @@ router.post('/chat', async (req, res) => {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
-    'Connection': 'keep-alive',
+    Connection: 'keep-alive',
     'X-Accel-Buffering': 'no',
   });
 
@@ -189,7 +198,7 @@ router.post('/chat', async (req, res) => {
   };
 
   // Build chat messages with context at the beginning if available
-  const baseMessages = validMessages.map(m => ({
+  const baseMessages = validMessages.map((m) => ({
     role: m.role,
     content: m.content,
   }));
@@ -208,7 +217,7 @@ router.post('/chat', async (req, res) => {
       model,
       messages: chatMessages,
       systemPrompt,
-      tools: (isInline || isToolbar) ? null : tools,
+      tools: isInline || isToolbar ? null : tools,
       userId: req.userId,
       executeTool: aiTools.executeTool,
       thinking: !!thinking,

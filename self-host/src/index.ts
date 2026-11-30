@@ -7,20 +7,41 @@ import { SqliteDatabase, FileBucket } from './storage';
 
 const data = resolve(process.env.DATA_DIR || './data');
 mkdirSync(data, { recursive: true, mode: 0o700 });
-const db = new SqliteDatabase(resolve(data, 'quilt.sqlite'), resolve(process.env.MIGRATIONS_DIR || '../worker/migrations'));
-const host = createHost(db, new FileBucket(resolve(data, 'uploads')), {
-  SESSION_SECRET: process.env.SESSION_SECRET,
-  GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
-  GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
-  ADMIN_EMAIL: process.env.ADMIN_EMAIL,
-  SSO_ALLOWED_DOMAINS: process.env.SSO_ALLOWED_DOMAINS,
-  PUBLIC_ORIGIN: process.env.PUBLIC_ORIGIN || 'http://localhost:8788',
-  NODE_ENV: process.env.NODE_ENV || 'production',
-}, resolve(process.env.CLIENT_DIR || '../client/dist'));
-const server = serve({ fetch: host.fetch, hostname: process.env.HOST || '0.0.0.0', port: Number(process.env.PORT || 8788) }, info => console.log(`Quilt listening on ${info.address}:${info.port}`));
+const db = new SqliteDatabase(
+  resolve(data, 'quilt.sqlite'),
+  resolve(process.env.MIGRATIONS_DIR || '../worker/migrations'),
+);
+const host = createHost(
+  db,
+  new FileBucket(resolve(data, 'uploads')),
+  {
+    SESSION_SECRET: process.env.SESSION_SECRET,
+    GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
+    ADMIN_EMAIL: process.env.ADMIN_EMAIL,
+    SSO_ALLOWED_DOMAINS: process.env.SSO_ALLOWED_DOMAINS,
+    PUBLIC_ORIGIN: process.env.PUBLIC_ORIGIN || 'http://localhost:8788',
+    NODE_ENV: process.env.NODE_ENV || 'production',
+  },
+  resolve(process.env.CLIENT_DIR || '../client/dist'),
+);
+const server = serve(
+  {
+    fetch: host.fetch,
+    hostname: process.env.HOST || '0.0.0.0',
+    port: Number(process.env.PORT || 8788),
+  },
+  (info) => console.log(`Quilt listening on ${info.address}:${info.port}`),
+);
 host.rooms.attach(server as Server, host.bindings.PUBLIC_ORIGIN!);
-for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
-  const roomsClosed=host.rooms.close();
-  server.close(() => { void roomsClosed.then(()=>{db.close();process.exit(0);}); });
-  setTimeout(() => process.exit(1), 10000).unref();
-});
+for (const signal of ['SIGINT', 'SIGTERM'])
+  process.once(signal, () => {
+    const roomsClosed = host.rooms.close();
+    server.close(() => {
+      void roomsClosed.then(() => {
+        db.close();
+        process.exit(0);
+      });
+    });
+    setTimeout(() => process.exit(1), 10000).unref();
+  });

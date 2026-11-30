@@ -49,7 +49,10 @@ const ALLOWED_UPLOAD_TYPES = {
  * @returns {string|null} Allowed extension, or null when not allowed
  */
 function uploadExtension(mimetype: string) {
-  const type = String(mimetype || '').toLowerCase().split(';')[0].trim();
+  const type = String(mimetype || '')
+    .toLowerCase()
+    .split(';')[0]
+    .trim();
   return Object.prototype.hasOwnProperty.call(ALLOWED_UPLOAD_TYPES, type)
     ? ALLOWED_UPLOAD_TYPES[type]
     : null;
@@ -64,7 +67,7 @@ function uploadExtension(mimetype: string) {
  * @param {import('express').Request} req - Express request
  * @returns {Error} Error tagged with an HTTP status
  */
-function uploadTypeError(req: import("express").Request) {
+function uploadTypeError(req: import('express').Request) {
   const err: Error & { status?: number } = new Error(tr(req, 'api.imageOnly'));
   err.status = 400;
   return err;
@@ -75,7 +78,10 @@ const storage = multer.diskStorage({
   destination: uploadsDir,
   filename: (req, file, cb) => {
     const ext = uploadExtension(file.mimetype);
-    if (!ext) { cb(uploadTypeError(req)); return; }
+    if (!ext) {
+      cb(uploadTypeError(req));
+      return;
+    }
     cb(null, nanoid(16) + ext);
   },
 });
@@ -94,7 +100,7 @@ const router = express.Router();
 // Run migration on first load
 pages.migrateFromFilesystem();
 
-function tr(req: import("express").Request, key: string, params?: Record<string, string | number>) {
+function tr(req: import('express').Request, key: string, params?: Record<string, string | number>) {
   const t = req.t || ((k) => k);
   return t(key, params);
 }
@@ -108,7 +114,7 @@ function tr(req: import("express").Request, key: string, params?: Record<string,
  * @returns {Array<string>} Array of team IDs
  */
 function getUserTeamIds(userId: string) {
-  return teams.getUserTeams(userId).map(t => t.id);
+  return teams.getUserTeams(userId).map((t) => t.id);
 }
 
 /**
@@ -121,10 +127,20 @@ function getUserTeamIds(userId: string) {
  * @param {string|Object} pageOrId - Page ID or page object
  * @returns {Object|null} Page object or null if access denied
  */
-function checkAccess(req: import("express").Request, res: import("express").Response, pageOrId: any): Record<string, any> {
+function checkAccess(
+  req: import('express').Request,
+  res: import('express').Response,
+  pageOrId: any,
+): Record<string, any> {
   const page = typeof pageOrId === 'string' ? pages.getPage(pageOrId) : pageOrId;
-  if (!page) { res.status(404).json({ error: tr(req, 'errors.notFound') }); return null; }
-  if (!pages.canAccessPage(req.userId, page)) { res.status(403).json({ error: tr(req, 'errors.forbidden') }); return null; }
+  if (!page) {
+    res.status(404).json({ error: tr(req, 'errors.notFound') });
+    return null;
+  }
+  if (!pages.canAccessPage(req.userId, page)) {
+    res.status(403).json({ error: tr(req, 'errors.forbidden') });
+    return null;
+  }
   return page;
 }
 
@@ -141,9 +157,18 @@ function checkAccess(req: import("express").Request, res: import("express").Resp
  * @param {string} commentId - Comment ID
  * @returns {Object|null} Comment object or null if denied/not found
  */
-function checkCommentPermission(req: import("express").Request, res: import("express").Response, page: any, pageId: string, commentId: string): Record<string, any> {
-  const comment = pages.getComments(pageId).find(c => c.id === commentId);
-  if (!comment) { res.status(404).json({ error: tr(req, 'errors.notFound') }); return null; }
+function checkCommentPermission(
+  req: import('express').Request,
+  res: import('express').Response,
+  page: any,
+  pageId: string,
+  commentId: string,
+): Record<string, any> {
+  const comment = pages.getComments(pageId).find((c) => c.id === commentId);
+  if (!comment) {
+    res.status(404).json({ error: tr(req, 'errors.notFound') });
+    return null;
+  }
   if (comment.authorId !== req.userId && page.ownerId !== req.userId) {
     res.status(403).json({ error: tr(req, 'errors.forbidden') });
     return null;
@@ -157,7 +182,7 @@ function checkCommentPermission(req: import("express").Request, res: import("exp
  * @param {import('express').Request} req - Express request
  * @returns {string} Username, or an empty string when unknown
  */
-function getCallerUsername(req: import("express").Request) {
+function getCallerUsername(req: import('express').Request) {
   const users: Namespace<UserRecord> = readUsers();
   return users[req.userId]?.username || req.session?.user?.username || '';
 }
@@ -220,7 +245,9 @@ router.post('/pages', (req, res) => {
   }
 
   const page = pages.createPage({
-    title, parentId, type,
+    title,
+    parentId,
+    type,
     scope: scope || 'personal',
     ownerId: req.userId,
     teamId: scope === 'team' ? teamId : null,
@@ -284,8 +311,12 @@ router.get('/users/search', (req, res) => {
   if (!query) return res.json({ users: [] });
   const users: Namespace<UserRecord> = readUsers();
   const results = Object.values(users)
-    .filter(u => u.username.toLowerCase().includes(query) || (u.name && u.name.toLowerCase().includes(query)))
-    .map(u => ({ id: u.id, username: u.username, name: u.name || u.username }))
+    .filter(
+      (u) =>
+        u.username.toLowerCase().includes(query) ||
+        (u.name && u.name.toLowerCase().includes(query)),
+    )
+    .map((u) => ({ id: u.id, username: u.username, name: u.name || u.username }))
     .slice(0, 10);
   res.json({ users: results });
 });
@@ -354,7 +385,7 @@ router.put('/database/:id/row/:rowId', (req, res) => {
   const data = pages.readDatabase(req.params.id);
   if (!data) return res.status(404).json({ error: tr(req, 'errors.notFound') });
 
-  const row = data.rows.find(r => r.id === req.params.rowId);
+  const row = data.rows.find((r) => r.id === req.params.rowId);
   if (!row) return res.status(404).json({ error: tr(req, 'api.rowNotFound') });
   Object.assign(row.cells, req.body.cells || {});
   pages.writeDatabase(req.params.id, data);
@@ -368,7 +399,7 @@ router.delete('/database/:id/row/:rowId', (req, res) => {
   const data = pages.readDatabase(req.params.id);
   if (!data) return res.status(404).json({ error: tr(req, 'errors.notFound') });
 
-  data.rows = data.rows.filter(r => r.id !== req.params.rowId);
+  data.rows = data.rows.filter((r) => r.id !== req.params.rowId);
   pages.writeDatabase(req.params.id, data);
   res.json({ success: true });
 });
@@ -385,7 +416,8 @@ router.get('/trash', (req, res) => {
 
 /** POST /api/trash/:id/restore - Restore page from trash. */
 router.post('/trash/:id/restore', (req, res) => {
-  if (!trashItemExists(req.params.id)) return res.status(404).json({ error: tr(req, 'errors.notFound') });
+  if (!trashItemExists(req.params.id))
+    return res.status(404).json({ error: tr(req, 'errors.notFound') });
   const teamIds = getUserTeamIds(req.userId);
   if (!pages.canAccessTrashItem(req.userId, teamIds, req.params.id)) {
     return res.status(403).json({ error: tr(req, 'errors.forbidden') });
@@ -397,7 +429,8 @@ router.post('/trash/:id/restore', (req, res) => {
 
 /** DELETE /api/trash/:id - Permanently delete page. */
 router.delete('/trash/:id', (req, res) => {
-  if (!trashItemExists(req.params.id)) return res.status(404).json({ error: tr(req, 'errors.notFound') });
+  if (!trashItemExists(req.params.id))
+    return res.status(404).json({ error: tr(req, 'errors.notFound') });
   const teamIds = getUserTeamIds(req.userId);
   if (!pages.canAccessTrashItem(req.userId, teamIds, req.params.id)) {
     return res.status(403).json({ error: tr(req, 'errors.forbidden') });
@@ -448,7 +481,13 @@ router.post('/comments/:id', (req, res) => {
   if (!text) return res.status(400).json({ error: tr(req, 'api.textRequired') });
   const users: Namespace<UserRecord> = readUsers();
   const user = users[req.userId];
-  const comment = pages.addComment(req.params.id, text, req.userId, user?.username || tr(req, 'common.anonymous'), parentId || null);
+  const comment = pages.addComment(
+    req.params.id,
+    text,
+    req.userId,
+    user?.username || tr(req, 'common.anonymous'),
+    parentId || null,
+  );
   res.json({ success: true, comment });
 });
 
@@ -470,7 +509,13 @@ router.put('/comments/:id/:commentId/react', (req, res) => {
   if (!emoji) return res.status(400).json({ error: tr(req, 'api.emojiRequired') });
   const users: Namespace<UserRecord> = readUsers();
   const user = users[req.userId];
-  const comment = pages.toggleReaction(req.params.id, req.params.commentId, emoji, req.userId, user?.username || tr(req, 'common.anonymous'));
+  const comment = pages.toggleReaction(
+    req.params.id,
+    req.params.commentId,
+    emoji,
+    req.userId,
+    user?.username || tr(req, 'common.anonymous'),
+  );
   if (!comment) return res.status(404).json({ error: tr(req, 'errors.notFound') });
   res.json({ success: true, comment });
 });
@@ -503,11 +548,12 @@ router.get('/teams', (req, res) => {
 router.get('/teams/:teamId', (req, res) => {
   const team = teams.getTeam(req.params.teamId);
   if (!team) return res.status(404).json({ error: tr(req, 'errors.notFound') });
-  if (!team.members.includes(req.userId)) return res.status(403).json({ error: tr(req, 'errors.forbidden') });
+  if (!team.members.includes(req.userId))
+    return res.status(403).json({ error: tr(req, 'errors.forbidden') });
 
   // Include member info
   const users: Namespace<UserRecord> = readUsers();
-  const members = team.members.map(uid => {
+  const members = team.members.map((uid) => {
     const u = users[uid];
     return { id: uid, username: u?.username || tr(req, 'common.unknown') };
   });
@@ -518,7 +564,8 @@ router.get('/teams/:teamId', (req, res) => {
 router.put('/teams/:teamId', (req, res) => {
   const team = teams.getTeam(req.params.teamId);
   if (!team) return res.status(404).json({ error: tr(req, 'errors.notFound') });
-  if (team.ownerId !== req.userId) return res.status(403).json({ error: tr(req, 'api.teamOwnerOnlyUpdate') });
+  if (team.ownerId !== req.userId)
+    return res.status(403).json({ error: tr(req, 'api.teamOwnerOnlyUpdate') });
   const updated = teams.updateTeam(req.params.teamId, req.body);
   res.json(updated);
 });
@@ -527,7 +574,8 @@ router.put('/teams/:teamId', (req, res) => {
 router.delete('/teams/:teamId', (req, res) => {
   const team = teams.getTeam(req.params.teamId);
   if (!team) return res.status(404).json({ error: tr(req, 'errors.notFound') });
-  if (team.ownerId !== req.userId) return res.status(403).json({ error: tr(req, 'api.teamOwnerOnlyDelete') });
+  if (team.ownerId !== req.userId)
+    return res.status(403).json({ error: tr(req, 'api.teamOwnerOnlyDelete') });
   teams.deleteTeam(req.params.teamId);
   res.json({ success: true });
 });
@@ -536,7 +584,8 @@ router.delete('/teams/:teamId', (req, res) => {
 router.post('/teams/:teamId/invite', (req, res) => {
   const team = teams.getTeam(req.params.teamId);
   if (!team) return res.status(404).json({ error: tr(req, 'errors.notFound') });
-  if (!team.members.includes(req.userId)) return res.status(403).json({ error: tr(req, 'errors.forbidden') });
+  if (!team.members.includes(req.userId))
+    return res.status(403).json({ error: tr(req, 'errors.forbidden') });
 
   const { username } = req.body;
   if (!username) return res.status(400).json({ error: tr(req, 'api.usernameRequired') });
@@ -548,7 +597,8 @@ router.post('/teams/:teamId/invite', (req, res) => {
 router.post('/teams/:teamId/leave', (req, res) => {
   const team = teams.getTeam(req.params.teamId);
   if (!team) return res.status(404).json({ error: tr(req, 'errors.notFound') });
-  if (team.ownerId === req.userId) return res.status(400).json({ error: tr(req, 'api.teamOwnerCannotLeave') });
+  if (team.ownerId === req.userId)
+    return res.status(400).json({ error: tr(req, 'api.teamOwnerCannotLeave') });
   teams.removeMember(req.params.teamId, req.userId);
   res.json({ success: true });
 });
@@ -565,7 +615,8 @@ router.get('/invites', (req, res) => {
 router.post('/invites/:inviteId/accept', (req, res) => {
   const username = getCallerUsername(req);
   const invite = findInvite(req.params.inviteId);
-  if (!invite || invite.status !== 'pending') return res.status(404).json({ error: tr(req, 'errors.notFound') });
+  if (!invite || invite.status !== 'pending')
+    return res.status(404).json({ error: tr(req, 'errors.notFound') });
   if (!username || invite.username.toLowerCase() !== username.toLowerCase()) {
     return res.status(403).json({ error: tr(req, 'errors.forbidden') });
   }
@@ -578,7 +629,8 @@ router.post('/invites/:inviteId/accept', (req, res) => {
 router.post('/invites/:inviteId/decline', (req, res) => {
   const username = getCallerUsername(req);
   const invite = findInvite(req.params.inviteId);
-  if (!invite || invite.status !== 'pending') return res.status(404).json({ error: tr(req, 'errors.notFound') });
+  if (!invite || invite.status !== 'pending')
+    return res.status(404).json({ error: tr(req, 'errors.notFound') });
   if (!username || invite.username.toLowerCase() !== username.toLowerCase()) {
     return res.status(403).json({ error: tr(req, 'errors.forbidden') });
   }
@@ -623,27 +675,27 @@ function isPrivateAddress(ip: string) {
   if (v4) {
     const a = Number(v4[1]);
     const b = Number(v4[2]);
-    if (v4.slice(1).some(part => Number(part) > 255)) return true;
-    if (a === 0) return true;                        // 0.0.0.0/8 (incl. 0.0.0.0)
-    if (a === 10) return true;                       // 10.0.0.0/8
-    if (a === 127) return true;                      // 127.0.0.0/8 loopback
-    if (a === 169 && b === 254) return true;         // 169.254.0.0/16 link-local
+    if (v4.slice(1).some((part) => Number(part) > 255)) return true;
+    if (a === 0) return true; // 0.0.0.0/8 (incl. 0.0.0.0)
+    if (a === 10) return true; // 10.0.0.0/8
+    if (a === 127) return true; // 127.0.0.0/8 loopback
+    if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local
     if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-    if (a === 192 && b === 168) return true;         // 192.168.0.0/16
+    if (a === 192 && b === 168) return true; // 192.168.0.0/16
     if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
-    if (a >= 224) return true;                       // multicast + reserved + broadcast
+    if (a >= 224) return true; // multicast + reserved + broadcast
     return false;
   }
 
-  if (!addr.includes(':')) return true;              // not a usable literal
-  if (addr === '::' || addr === '::1') return true;  // unspecified / loopback
+  if (!addr.includes(':')) return true; // not a usable literal
+  if (addr === '::' || addr === '::1') return true; // unspecified / loopback
   const groups = addr.split(':');
-  if (groups[0] === '') return true;                 // remaining ::/x reserved space
+  if (groups[0] === '') return true; // remaining ::/x reserved space
   const first = parseInt(groups[0], 16);
   if (Number.isNaN(first)) return true;
-  if ((first & 0xfe00) === 0xfc00) return true;      // fc00::/7 unique local
-  if ((first & 0xffc0) === 0xfe80) return true;      // fe80::/10 link-local
-  if ((first & 0xff00) === 0xff00) return true;      // ff00::/8 multicast
+  if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+  if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((first & 0xff00) === 0xff00) return true; // ff00::/8 multicast
   return false;
 }
 
@@ -679,7 +731,7 @@ async function validateFetchUrl(target: string) {
     return null;
   }
   if (!addresses.length) return null;
-  if (addresses.some(entry => isPrivateAddress(entry.address))) return null;
+  if (addresses.some((entry) => isPrivateAddress(entry.address))) return null;
   return parsed;
 }
 
@@ -694,7 +746,7 @@ async function validateFetchUrl(target: string) {
  * @param {import('express').Response} res - Express response
  * @returns {void}
  */
-function sendOgFailure(req: import("express").Request, res: import("express").Response) {
+function sendOgFailure(req: import('express').Request, res: import('express').Response) {
   return res.status(502).json({ error: tr(req, 'api.pageFetchFailed') });
 }
 
@@ -746,18 +798,31 @@ router.get('/og', async (req, res) => {
 
     // Parse OG meta tags
     const getOg = (property) => {
-      const match = html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${property}["'][^>]+content=["']([^"']*)["']`, 'i'))
-        || html.match(new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]+(?:property|name)=["']${property}["']`, 'i'));
+      const match =
+        html.match(
+          new RegExp(
+            `<meta[^>]+(?:property|name)=["']${property}["'][^>]+content=["']([^"']*)["']`,
+            'i',
+          ),
+        ) ||
+        html.match(
+          new RegExp(
+            `<meta[^>]+content=["']([^"']*)["'][^>]+(?:property|name)=["']${property}["']`,
+            'i',
+          ),
+        );
       return match?.[1] || '';
     };
 
-    const title = getOg('og:title') || (html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] || '').trim();
+    const title =
+      getOg('og:title') || (html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] || '').trim();
     const description = getOg('og:description') || getOg('description');
     const image = getOg('og:image');
     const siteName = getOg('og:site_name');
     const favicon = (() => {
-      const iconMatch = html.match(/<link[^>]+rel=["'](?:shortcut )?icon["'][^>]+href=["']([^"']*)["']/i)
-        || html.match(/<link[^>]+href=["']([^"']*)["'][^>]+rel=["'](?:shortcut )?icon["']/i);
+      const iconMatch =
+        html.match(/<link[^>]+rel=["'](?:shortcut )?icon["'][^>]+href=["']([^"']*)["']/i) ||
+        html.match(/<link[^>]+href=["']([^"']*)["'][^>]+rel=["'](?:shortcut )?icon["']/i);
       if (!iconMatch) return '';
       const href = iconMatch[1];
       if (href.startsWith('http')) return href;

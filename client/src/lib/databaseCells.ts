@@ -1,35 +1,66 @@
 import type { DbAggregation, DbProperty, DbValue } from './api';
 
 const isIsoDate = (value: DbValue): boolean => {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.test(value) || !Number.isFinite(Date.parse(value))) return false;
+  if (
+    typeof value !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.test(
+      value,
+    ) ||
+    !Number.isFinite(Date.parse(value))
+  )
+    return false;
   // Date.parse accepts some impossible calendar days by rolling into a new month.
-  return new Date(`${value.slice(0, 10)}T00:00:00.000Z`).toISOString().slice(0, 10) === value.slice(0, 10);
+  return (
+    new Date(`${value.slice(0, 10)}T00:00:00.000Z`).toISOString().slice(0, 10) ===
+    value.slice(0, 10)
+  );
 };
 
 /** Footer calculations follow the property's actual scalar values, not labels. */
 export function allowedCellAggregations(property: DbProperty, values: DbValue[]): DbAggregation[] {
   const result: DbAggregation[] = ['count', 'count_values'];
-  const present = values.filter(value => value !== null && value !== '' && (!Array.isArray(value) || value.length > 0));
+  const present = values.filter(
+    (value) => value !== null && value !== '' && (!Array.isArray(value) || value.length > 0),
+  );
   const derived = property.type === 'formula' || property.type === 'rollup';
-  if (property.type === 'number' || derived && present.length > 0 && present.every(value => typeof value === 'number' && Number.isFinite(value))) result.push('sum', 'average', 'min', 'max');
-  if (['date', 'created_time', 'last_edited_time'].includes(property.type) || derived && present.length > 0 && present.every(isIsoDate)) result.push('earliest_date', 'latest_date');
+  if (
+    property.type === 'number' ||
+    (derived &&
+      present.length > 0 &&
+      present.every((value) => typeof value === 'number' && Number.isFinite(value)))
+  )
+    result.push('sum', 'average', 'min', 'max');
+  if (
+    ['date', 'created_time', 'last_edited_time'].includes(property.type) ||
+    (derived && present.length > 0 && present.every(isIsoDate))
+  )
+    result.push('earliest_date', 'latest_date');
   if (property.type === 'checkbox') result.push('percent_checked');
   return result;
 }
 
 function equal(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
-  if (Array.isArray(left) || Array.isArray(right)) return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((value, index) => equal(value, right[index]));
+  if (Array.isArray(left) || Array.isArray(right))
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((value, index) => equal(value, right[index]))
+    );
   if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
-  const a = left as Record<string, unknown>, b = right as Record<string, unknown>;
+  const a = left as Record<string, unknown>,
+    b = right as Record<string, unknown>;
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-  return [...keys].every(key => equal(a[key], b[key]));
+  return [...keys].every((key) => equal(a[key], b[key]));
 }
 
 /** Send only intentional changes so stale dialogs preserve concurrent options. */
 export function changedPropertyPatch(previous: DbProperty, next: DbProperty): Partial<DbProperty> {
   const patch: Partial<DbProperty> = {};
   const keys = new Set([...Object.keys(previous), ...Object.keys(next)] as Array<keyof DbProperty>);
-  for (const key of keys) if (key !== 'id' && !equal(previous[key], next[key])) Object.assign(patch, { [key]: structuredClone(next[key]) });
+  for (const key of keys)
+    if (key !== 'id' && !equal(previous[key], next[key]))
+      Object.assign(patch, { [key]: structuredClone(next[key]) });
   return patch;
 }

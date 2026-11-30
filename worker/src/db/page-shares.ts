@@ -78,7 +78,8 @@ export async function listPagesMissingShare(
   userId: string,
 ): Promise<string[]> {
   const { results } = await db
-    .prepare(`
+    .prepare(
+      `
       SELECT p.id
       FROM pages_meta p
       LEFT JOIN page_shares s ON s.page_id = p.id AND s.user_id = ?
@@ -87,7 +88,8 @@ export async function listPagesMissingShare(
         AND p.wrapped_key IS NOT NULL
         AND p.owner_id IS NOT ?
         AND s.page_id IS NULL
-    `)
+    `,
+    )
     .bind(userId, teamId, userId)
     .all<{ id: string }>();
   return (results ?? []).map((r) => r.id);
@@ -115,13 +117,15 @@ export async function putShares(
   await db.batch(
     shares.map((s) =>
       db
-        .prepare(`
+        .prepare(
+          `
           INSERT INTO page_shares(page_id, user_id, wrapped_key, shared_by, created_at)
           VALUES (?, ?, ?, ?, ?)
           ON CONFLICT(page_id, user_id) DO UPDATE SET
             wrapped_key = excluded.wrapped_key,
             shared_by   = excluded.shared_by
-        `)
+        `,
+        )
         .bind(s.pageId, s.userId, s.wrappedKey, sharedBy, now),
     ),
   );
@@ -144,11 +148,13 @@ export async function revokeTeamShares(
   userId: string,
 ): Promise<number> {
   const result = await db
-    .prepare(`
+    .prepare(
+      `
       DELETE FROM page_shares
       WHERE user_id = ?
         AND page_id IN (SELECT id FROM pages_meta WHERE scope = 'team' AND team_id = ?)
-    `)
+    `,
+    )
     .bind(userId, teamId)
     .run();
   return result.meta?.changes ?? 0;

@@ -52,9 +52,7 @@ function renderSheet(elapsed: number, settled: boolean): string {
       // Each line starts a beat after the one above it, so the sheet resolves
       // top to bottom the way a page is read.
       const start = index * LINE_STAGGER;
-      const progress = settled
-        ? 1
-        : Math.max(0, Math.min(1, (elapsed - start) / LINE_DURATION));
+      const progress = settled ? 1 : Math.max(0, Math.min(1, (elapsed - start) / LINE_DURATION));
       const revealed = Math.round(target * progress);
 
       for (let i = 0; i < writable; i++) {
@@ -117,5 +115,9 @@ export function NoteGlyph() {
     };
   }, []);
 
-  return <pre className="note-glyph" aria-hidden="true">{frame}</pre>;
+  return (
+    <pre className="note-glyph" aria-hidden="true">
+      {frame}
+    </pre>
+  );
 }

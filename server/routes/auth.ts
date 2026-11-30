@@ -6,7 +6,8 @@ const crypto = require('crypto');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { nanoid } = require('nanoid');
-const { readNamespace, writeNamespace, db } = require('../lib/db.ts') as import('../lib/db.ts').Module;
+const { readNamespace, writeNamespace, db } =
+  require('../lib/db.ts') as import('../lib/db.ts').Module;
 const { rateLimit } = require('../lib/rate-limit.ts') as import('../lib/rate-limit.ts').Module;
 
 const router = express.Router();
@@ -56,7 +57,7 @@ function readUsers(): Namespace<UserRecord> {
  * @param {Object<string, any>} data
  * @return {void}
  */
-function writeUsers(data: { [x: string]: any; }) {
+function writeUsers(data: { [x: string]: any }) {
   writeNamespace('users', data);
 }
 
@@ -101,9 +102,14 @@ function printGeneratedAdminPasswordBanner(password: string) {
  */
 function ensureDefaultAdminUser() {
   const users = readUsers();
-  const existing = Object.values(users).find((u) => u.username.toLowerCase() === DEFAULT_ADMIN_USERNAME);
+  const existing = Object.values(users).find(
+    (u) => u.username.toLowerCase() === DEFAULT_ADMIN_USERNAME,
+  );
   if (existing) {
-    const isLegacyPassword = bcrypt.compareSync(LEGACY_INSECURE_ADMIN_PASSWORD, existing.passwordHash || '');
+    const isLegacyPassword = bcrypt.compareSync(
+      LEGACY_INSECURE_ADMIN_PASSWORD,
+      existing.passwordHash || '',
+    );
     if (isLegacyPassword && !existing.mustChangePassword) {
       existing.mustChangePassword = true;
       existing.updatedAt = Date.now();
@@ -168,7 +174,7 @@ function sanitizeUser(user: any): Record<string, any> {
  * @param {(err: any) => void} done
  * @return {void}
  */
-function regenerateSession(req: import("express").Request, done: (err: any) => void) {
+function regenerateSession(req: import('express').Request, done: (err: any) => void) {
   if (typeof req.session?.regenerate !== 'function') {
     done(null);
     return;
@@ -190,11 +196,15 @@ function regenerateSession(req: import("express").Request, done: (err: any) => v
 function revokeOtherUserSessions(userId: string, keepSid?: string) {
   if (!userId) return 0;
   try {
-    const result = db.prepare(`
+    const result = db
+      .prepare(
+        `
       DELETE FROM sessions
       WHERE json_extract(sess, '$.user.id') = ?
         AND sid IS NOT ?
-    `).run(String(userId), keepSid == null ? null : String(keepSid));
+    `,
+      )
+      .run(String(userId), keepSid == null ? null : String(keepSid));
     return result.changes || 0;
   } catch (error) {
     console.error('Session revoke error:', error);
@@ -224,7 +234,11 @@ function normalizeRoutePath(pathname: string) {
  * @param {import('express').NextFunction} next
  * @return {void}
  */
-function blockUntilPasswordChanged(req: import("express").Request, res: import("express").Response, next: import("express").NextFunction) {
+function blockUntilPasswordChanged(
+  req: import('express').Request,
+  res: import('express').Response,
+  next: import('express').NextFunction,
+) {
   const routeKey = `${String(req.method || '').toUpperCase()} ${normalizeRoutePath(req.path)}`;
   if (PASSWORD_CHANGE_EXEMPT_ROUTES.has(routeKey)) return next();
 
@@ -259,7 +273,11 @@ function isDefaultAdmin(user: any) {
  * @param {(key: string) => string} t
  * @return {Object|null}
  */
-function requireDefaultAdmin(req: import("express").Request, res: import("express").Response, t: (key: string) => string): Record<string, any> {
+function requireDefaultAdmin(
+  req: import('express').Request,
+  res: import('express').Response,
+  t: (key: string) => string,
+): Record<string, any> {
   if (!req.session?.user) {
     res.status(401).json({ error: t('errors.unauthorized') });
     return null;
@@ -311,7 +329,7 @@ function readTeams(): Namespace<TeamRecord> {
  * @param {Object<string, any>} teams
  * @return {void}
  */
-function writeTeams(teams: { [x: string]: any; }) {
+function writeTeams(teams: { [x: string]: any }) {
   writeNamespace('teams', teams);
 }
 
@@ -330,7 +348,7 @@ function readInvites(): Namespace<InviteRecord> {
  * @param {Object<string, any>} invites
  * @return {void}
  */
-function writeInvites(invites: { [x: string]: any; }) {
+function writeInvites(invites: { [x: string]: any }) {
   writeNamespace('invites', invites);
 }
 
@@ -349,7 +367,7 @@ function readAiConfig(): Record<string, any> {
  * @param {Object<string, any>} config
  * @return {void}
  */
-function writeAiConfig(config: { [x: string]: any; }) {
+function writeAiConfig(config: { [x: string]: any }) {
   writeNamespace('ai-config', config);
 }
 
@@ -363,8 +381,13 @@ function sanitizeLoginBranding(value: any) {
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   const rawLogo = String(raw.logo || '').trim();
   const logo = isLogoImageUrl(rawLogo) ? rawLogo.slice(0, 512) : DEFAULT_LOGIN_BRANDING.logo;
-  const title = String(raw.title || '').trim().slice(0, 60) || DEFAULT_LOGIN_BRANDING.title;
-  const description = String(raw.description || '').trim().slice(0, 160);
+  const title =
+    String(raw.title || '')
+      .trim()
+      .slice(0, 60) || DEFAULT_LOGIN_BRANDING.title;
+  const description = String(raw.description || '')
+    .trim()
+    .slice(0, 160);
   return { logo, title, description };
 }
 
@@ -377,12 +400,13 @@ function readLoginBranding() {
   const appConfig = readNamespace('app-config', {});
   const rawBranding = appConfig.loginBranding;
   const branding = sanitizeLoginBranding(rawBranding);
-  const needsRewrite = !rawBranding
-    || typeof rawBranding !== 'object'
-    || Array.isArray(rawBranding)
-    || rawBranding.logo !== branding.logo
-    || rawBranding.title !== branding.title
-    || rawBranding.description !== branding.description;
+  const needsRewrite =
+    !rawBranding ||
+    typeof rawBranding !== 'object' ||
+    Array.isArray(rawBranding) ||
+    rawBranding.logo !== branding.logo ||
+    rawBranding.title !== branding.title ||
+    rawBranding.description !== branding.description;
   if (needsRewrite) {
     appConfig.loginBranding = branding;
     writeNamespace('app-config', appConfig);
@@ -603,7 +627,7 @@ router.get('/admin/overview', (req, res) => {
     const teams = readTeams();
     const invites = readInvites();
     const aiConfig = readAiConfig();
-    const pendingInvites = Object.values(invites).filter(inv => inv.status === 'pending').length;
+    const pendingInvites = Object.values(invites).filter((inv) => inv.status === 'pending').length;
     const configuredProviders = VALID_PROVIDERS.filter((p) => !!aiConfig[p]?.key).length;
 
     return res.json({
@@ -643,7 +667,9 @@ router.post('/admin/users', async (req, res) => {
     const adminUser = requireDefaultAdmin(req, res, t);
     if (!adminUser) return;
 
-    const username = String(req.body?.username || '').trim().toLowerCase();
+    const username = String(req.body?.username || '')
+      .trim()
+      .toLowerCase();
     const password = String(req.body?.password || '');
     const name = String(req.body?.name || '').trim();
     if (!username || !password) {
@@ -784,7 +810,9 @@ router.delete('/admin/users/:userId', (req, res) => {
         invite.invitedBy = null;
         invitesChanged = true;
       }
-      if (String(invite.username || '').toLowerCase() === String(target.username || '').toLowerCase()) {
+      if (
+        String(invite.username || '').toLowerCase() === String(target.username || '').toLowerCase()
+      ) {
         delete invites[inviteId];
         invitesChanged = true;
       }

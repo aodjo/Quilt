@@ -43,14 +43,16 @@ export function UnlockMethods({ user }: Props) {
   const [typedRecoveryKey, setTypedRecoveryKey] = useState('');
 
   const refresh = useCallback(() => {
-    api.fetchVaultWrappers()
+    api
+      .fetchVaultWrappers()
       .then((res) => setWrappers(res.wrappers))
       .catch(() => setWrappers([]));
   }, []);
 
   useEffect(() => {
     refresh();
-    api.fetchSsoStatus()
+    api
+      .fetchSsoStatus()
       .then((res) => setClientId(res.clientId || ''))
       .catch(() => {});
     return vault.subscribe((v) => setUnlocked(v !== null));
@@ -144,27 +146,31 @@ export function UnlockMethods({ user }: Props) {
             ].filter(Boolean);
 
             return (
-            <li key={w.id} className="unlock-item">
-              <div className="unlock-item-text">
-                <span className="unlock-item-label">{label}</span>
-                <span className="unlock-item-meta">{meta.join(' · ')}</span>
-              </div>
-              <button
-                className="unlock-remove"
-                onClick={() => handleRemove(w)}
-                // Disabling the only row would leave no way to explain why. The
-                // server refuses it and the message says which rule applied.
-                aria-label={t('settings.unlockRemove')}
-              >
-                {t('settings.unlockRemove')}
-              </button>
-            </li>
+              <li key={w.id} className="unlock-item">
+                <div className="unlock-item-text">
+                  <span className="unlock-item-label">{label}</span>
+                  <span className="unlock-item-meta">{meta.join(' · ')}</span>
+                </div>
+                <button
+                  className="unlock-remove"
+                  onClick={() => handleRemove(w)}
+                  // Disabling the only row would leave no way to explain why. The
+                  // server refuses it and the message says which rule applied.
+                  aria-label={t('settings.unlockRemove')}
+                >
+                  {t('settings.unlockRemove')}
+                </button>
+              </li>
             );
           })}
         </ul>
       )}
 
-      {error && <div className="settings-message error" role="alert">{error}</div>}
+      {error && (
+        <div className="settings-message error" role="alert">
+          {error}
+        </div>
+      )}
 
       {freshRecoveryKey && (
         <div className="unlock-recovery" role="alert">

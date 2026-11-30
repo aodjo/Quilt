@@ -37,7 +37,7 @@ export function generateId(): string {
  */
 export function createBlock(
   type: BlockType = 'paragraph',
-  opts?: { props?: Partial<BlockProps>; content?: InlineContent[]; children?: Block[] }
+  opts?: { props?: Partial<BlockProps>; content?: InlineContent[]; children?: Block[] },
 ): Block {
   return {
     id: generateId(),
@@ -94,7 +94,7 @@ export function flattenBlocks(blocks: Block[]): Block[] {
  * @returns Index of the block, or -1 if not found
  */
 export function findBlockIndex(blocks: Block[], id: string): number {
-  return blocks.findIndex(b => b.id === id);
+  return blocks.findIndex((b) => b.id === id);
 }
 
 /**
@@ -108,5 +108,5 @@ export function findBlockIndex(blocks: Block[], id: string): number {
  * @returns True if the content is empty or has no text
  */
 export function isContentEmpty(content: InlineContent[]): boolean {
-  return content.length === 0 || content.every(c => c.type === 'mention' || c.text === '');
+  return content.length === 0 || content.every((c) => c.type === 'mention' || c.text === '');
 }

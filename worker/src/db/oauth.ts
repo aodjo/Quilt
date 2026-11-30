@@ -37,11 +37,19 @@ export async function putOAuthState(
   const now = Date.now();
   const lifetime = toInt(ttlMs, DEFAULT_TTL_MS);
   await db
-    .prepare(`
+    .prepare(
+      `
       INSERT INTO oauth_states(state, code_verifier, redirect_path, created_at, expires_at)
       VALUES (?, ?, ?, ?, ?)
-    `)
-    .bind(state, verifier, redirectPath || '/', now, now + (lifetime > 0 ? lifetime : DEFAULT_TTL_MS))
+    `,
+    )
+    .bind(
+      state,
+      verifier,
+      redirectPath || '/',
+      now,
+      now + (lifetime > 0 ? lifetime : DEFAULT_TTL_MS),
+    )
     .run();
 }
 
@@ -61,11 +69,13 @@ export async function consumeOAuthState(
 ): Promise<OAuthStateRecord | null> {
   if (!state) return null;
   const row = await db
-    .prepare(`
+    .prepare(
+      `
       DELETE FROM oauth_states
       WHERE state = ?
       RETURNING code_verifier, redirect_path, expires_at
-    `)
+    `,
+    )
     .bind(state)
     .first<{ code_verifier: string; redirect_path: string; expires_at: number }>();
   if (!row) return null;

@@ -27,13 +27,16 @@ function migratedDatabase(): DatabaseSync {
   const dir = join(ROOT, 'migrations');
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
-  for (const file of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
+  for (const file of readdirSync(dir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort()) {
     db.exec(readFileSync(join(dir, file), 'utf8'));
   }
   return db;
 }
 
-const WRAPPED = 'AXi0000000000000000000000000000000000000000000000000000000000000000000000000000000=';
+const WRAPPED =
+  'AXi0000000000000000000000000000000000000000000000000000000000000000000000000000000=';
 
 describe('page key persistence', () => {
   let db: DatabaseSync;
@@ -73,9 +76,9 @@ describe('page key persistence', () => {
          sort_order, wrapped_key, created_at, updated_at
        ) VALUES ('p1', 'ct', NULL, 'doc', '', '', 'personal', 'u1', NULL, 0, '${WRAPPED}', 1, 1)`,
     );
-    const row = db
-      .prepare('SELECT wrapped_key FROM pages_meta WHERE id = ?')
-      .get('p1') as { wrapped_key: string };
+    const row = db.prepare('SELECT wrapped_key FROM pages_meta WHERE id = ?').get('p1') as {
+      wrapped_key: string;
+    };
     assert.equal(row.wrapped_key, WRAPPED);
   });
 
@@ -88,9 +91,9 @@ describe('page key persistence', () => {
          sort_order, wrapped_key, created_at, updated_at
        ) VALUES ('p2', 'legacy', NULL, 'doc', '', '', 'personal', 'u1', NULL, 1, NULL, 1, 1)`,
     );
-    const row = db
-      .prepare('SELECT wrapped_key FROM pages_meta WHERE id = ?')
-      .get('p2') as { wrapped_key: string | null };
+    const row = db.prepare('SELECT wrapped_key FROM pages_meta WHERE id = ?').get('p2') as {
+      wrapped_key: string | null;
+    };
     assert.equal(row.wrapped_key, null);
   });
 });

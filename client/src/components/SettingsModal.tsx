@@ -14,7 +14,7 @@ interface Props {
 export function SettingsModal({ open, onClose }: Props) {
   const { locale, setLocale, t } = useI18n();
   const { user, refreshUser } = useAppContext();
-  const workspace=useWorkspaces();
+  const workspace = useWorkspaces();
   const [username, setUsername] = useState('');
   const [name, setName] = useState('');
   const [profileImage, setProfileImage] = useState('');
@@ -41,7 +41,7 @@ export function SettingsModal({ open, onClose }: Props) {
       setProfileImage(user.profileImage || '');
       setMessage(null);
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   const handleAvatarClick = () => {
@@ -50,7 +50,7 @@ export function SettingsModal({ open, onClose }: Props) {
 
   const uploadImage = async (file: File) => {
     try {
-      const { url } = await api.uploadFile(file,'profile');
+      const { url } = await api.uploadFile(file, 'profile');
       setProfileImage(url);
     } catch (err: any) {
       showMessage({ type: 'error', text: err.message || t('settings.imageUploadFailed') });
@@ -89,7 +89,10 @@ export function SettingsModal({ open, onClose }: Props) {
 
   if (!user) return null;
 
-  const profileDirty = username !== user.username || name !== (user.name || '') || profileImage !== (user.profileImage || '');
+  const profileDirty =
+    username !== user.username ||
+    name !== (user.name || '') ||
+    profileImage !== (user.profileImage || '');
 
   return (
     <Modal open={open} onClose={onClose}>
@@ -98,13 +101,23 @@ export function SettingsModal({ open, onClose }: Props) {
           <div className="modal-title">{t('settings.title')}</div>
           <button className="settings-close" onClick={onClose}>
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path d="M1 1l12 12M13 1L1 13" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+              <path
+                d="M1 1l12 12M13 1L1 13"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
             </svg>
           </button>
         </div>
 
         {message && (
-          <div className={`settings-message ${message.type}`} role={message.type === 'error' ? 'alert' : 'status'}>{message.text}</div>
+          <div
+            className={`settings-message ${message.type}`}
+            role={message.type === 'error' ? 'alert' : 'status'}
+          >
+            {message.text}
+          </div>
         )}
 
         {/* Profile section */}
@@ -114,10 +127,25 @@ export function SettingsModal({ open, onClose }: Props) {
               <div
                 className={`settings-avatar${dragging ? ' dragging' : ''}`}
                 onClick={handleAvatarClick}
-                onDragEnter={(e) => { e.preventDefault(); dragCounter.current++; setDragging(true); }}
-                onDragOver={(e) => { e.preventDefault(); }}
-                onDragLeave={() => { dragCounter.current--; if (dragCounter.current <= 0) { dragCounter.current = 0; setDragging(false); } }}
-                onDrop={(e) => { dragCounter.current = 0; handleDrop(e); }}
+                onDragEnter={(e) => {
+                  e.preventDefault();
+                  dragCounter.current++;
+                  setDragging(true);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                }}
+                onDragLeave={() => {
+                  dragCounter.current--;
+                  if (dragCounter.current <= 0) {
+                    dragCounter.current = 0;
+                    setDragging(false);
+                  }
+                }}
+                onDrop={(e) => {
+                  dragCounter.current = 0;
+                  handleDrop(e);
+                }}
               >
                 {profileImage ? (
                   <img src={profileImage} alt={t('settings.profileAlt')} />
@@ -128,8 +156,19 @@ export function SettingsModal({ open, onClose }: Props) {
                 )}
                 <div className="settings-avatar-overlay">
                   <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
-                    <path d="M14.5 2.5l3 3L6 17H3v-3L14.5 2.5z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-                    <path d="M12 5l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+                    <path
+                      d="M14.5 2.5l3 3L6 17H3v-3L14.5 2.5z"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d="M12 5l3 3"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                    />
                   </svg>
                 </div>
               </div>
@@ -148,19 +187,32 @@ export function SettingsModal({ open, onClose }: Props) {
             />
             <div className="settings-profile-fields">
               <div className="settings-field">
-                <label className="settings-label" htmlFor="profile-username">{t('settings.idLabel')}</label>
-                <input id="profile-username" name="username" className="settings-input"
-                  value={username} onChange={e => setUsername(e.target.value)} disabled={saving}
-                  maxLength={32} autoComplete="username" autoCapitalize="none" spellCheck={false}
-                  aria-describedby="profile-username-hint" />
-                <span id="profile-username-hint" className="settings-hint">{t('settings.usernameHint')}</span>
+                <label className="settings-label" htmlFor="profile-username">
+                  {t('settings.idLabel')}
+                </label>
+                <input
+                  id="profile-username"
+                  name="username"
+                  className="settings-input"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  disabled={saving}
+                  maxLength={32}
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  aria-describedby="profile-username-hint"
+                />
+                <span id="profile-username-hint" className="settings-hint">
+                  {t('settings.usernameHint')}
+                </span>
               </div>
               <div className="settings-field">
                 <label className="settings-label">{t('settings.displayNameLabel')}</label>
                 <input
                   className="settings-input"
                   value={name}
-                  onChange={e => setName(e.target.value)}
+                  onChange={(e) => setName(e.target.value)}
                   placeholder={t('settings.displayNamePlaceholder')}
                 />
               </div>
@@ -181,8 +233,19 @@ export function SettingsModal({ open, onClose }: Props) {
             the set of secrets that can unwrap the vault key. */}
         <UnlockMethods user={user} />
 
-        <div className="settings-section"><div className="settings-section-title">{workspace.active.name}</div>
-          {workspace.active.role!=='guest'&&<button className="settings-save-btn" onClick={()=>{onClose();workspace.openManage();}}>{t('workspace.manage')}</button>}
+        <div className="settings-section">
+          <div className="settings-section-title">{workspace.active.name}</div>
+          {workspace.active.role !== 'guest' && (
+            <button
+              className="settings-save-btn"
+              onClick={() => {
+                onClose();
+                workspace.openManage();
+              }}
+            >
+              {t('workspace.manage')}
+            </button>
+          )}
         </div>
 
         <div className="settings-section">

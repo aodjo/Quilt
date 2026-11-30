@@ -172,7 +172,7 @@ export function renderGlobeGrid(rows: number, spin: number): string[][] {
 
           const lat = Math.asin(Math.max(-1, Math.min(1, ty))) * DEG;
           let lon = (Math.atan2(tx, nz) + spin) * DEG;
-          lon = ((lon + 180) % 360 + 360) % 360 - 180;
+          lon = ((((lon + 180) % 360) + 360) % 360) - 180;
           if (isLand(lat, lon)) landHits++;
         }
       }
@@ -249,7 +249,6 @@ export function renderNoteGrid(gridRows: number, gridCols: number): string[][] {
   return out;
 }
 
-
 // ── Padlock ──
 //
 // Raymarched rather than drawn. The lock is defined as a signed distance
@@ -272,8 +271,12 @@ const NORMAL_EPS = 0.002;
 
 /** Distance to a box with rounded corners. */
 function sdRoundBox(
-  px: number, py: number, pz: number,
-  bx: number, by: number, bz: number,
+  px: number,
+  py: number,
+  pz: number,
+  bx: number,
+  by: number,
+  bz: number,
   radius: number,
 ): number {
   const qx = Math.abs(px) - bx;
@@ -286,13 +289,23 @@ function sdRoundBox(
 
 /** Distance to a capsule running between two points. */
 function sdCapsule(
-  px: number, py: number, pz: number,
-  ax: number, ay: number, az: number,
-  bx: number, by: number, bz: number,
+  px: number,
+  py: number,
+  pz: number,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
   radius: number,
 ): number {
-  const pax = px - ax, pay = py - ay, paz = pz - az;
-  const bax = bx - ax, bay = by - ay, baz = bz - az;
+  const pax = px - ax,
+    pay = py - ay,
+    paz = pz - az;
+  const bax = bx - ax,
+    bay = by - ay,
+    baz = bz - az;
   const denom = bax * bax + bay * bay + baz * baz;
   const raw = denom === 0 ? 0 : (pax * bax + pay * bay + paz * baz) / denom;
   const h = Math.max(0, Math.min(1, raw));
@@ -305,7 +318,7 @@ function sdTorusXY(px: number, py: number, pz: number, ring: number, tube: numbe
 }
 
 /** Shackle geometry, shared by the field and the bounds. */
-const SHACKLE_RING = 0.30;
+const SHACKLE_RING = 0.3;
 const SHACKLE_TUBE = 0.085;
 const SHACKLE_Y = 0.26;
 const BODY_Y = -0.34;
@@ -325,12 +338,34 @@ function sdPadlock(px: number, py: number, pz: number): number {
     sdTorusXY(px, py - SHACKLE_Y, pz, SHACKLE_RING, SHACKLE_TUBE),
     SHACKLE_Y - py,
   );
-  const legL = sdCapsule(px, py, pz, -SHACKLE_RING, SHACKLE_Y, 0, -SHACKLE_RING, BODY_Y + 0.1, 0, SHACKLE_TUBE);
-  const legR = sdCapsule(px, py, pz, SHACKLE_RING, SHACKLE_Y, 0, SHACKLE_RING, BODY_Y + 0.1, 0, SHACKLE_TUBE);
+  const legL = sdCapsule(
+    px,
+    py,
+    pz,
+    -SHACKLE_RING,
+    SHACKLE_Y,
+    0,
+    -SHACKLE_RING,
+    BODY_Y + 0.1,
+    0,
+    SHACKLE_TUBE,
+  );
+  const legR = sdCapsule(
+    px,
+    py,
+    pz,
+    SHACKLE_RING,
+    SHACKLE_Y,
+    0,
+    SHACKLE_RING,
+    BODY_Y + 0.1,
+    0,
+    SHACKLE_TUBE,
+  );
   // Heavily rounded on purpose. A boxy front face has one normal across its
   // whole area, so it renders as a single flat tone no matter how good the
   // lighting is; the curvature is what gives the body a readable form.
-  const body = sdRoundBox(px, py - BODY_Y, pz, 0.34, 0.20, 0.13, 0.15);
+  const body = sdRoundBox(px, py - BODY_Y, pz, 0.34, 0.2, 0.13, 0.15);
 
   const solid = Math.min(arc, Math.min(legL, legR), body);
 
@@ -383,7 +418,9 @@ export function renderLockGrid(rows: number, spin: number): string[][] {
 
       let t = 0;
       let hit = false;
-      let hx = 0, hy = 0, hz = 0;
+      let hx = 0,
+        hy = 0,
+        hz = 0;
 
       for (let step = 0; step < MAX_STEPS; step++) {
         const wx = u;
@@ -397,7 +434,9 @@ export function renderLockGrid(rows: number, spin: number): string[][] {
         const d = sdPadlock(ox, wy, oz);
         if (d < HIT_EPS) {
           hit = true;
-          hx = ox; hy = wy; hz = oz;
+          hx = ox;
+          hy = wy;
+          hz = oz;
           break;
         }
         t += d;

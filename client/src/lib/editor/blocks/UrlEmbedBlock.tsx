@@ -58,23 +58,26 @@ export function UrlEmbedBlock({ block, onPropsChange }: Props) {
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const fetchOg = useCallback(async (targetUrl: string) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/og?url=${encodeURIComponent(targetUrl)}`);
-      if (!res.ok) {
-        setError(t('urlEmbed.loadFailed'));
-        setLoading(false);
-        return;
+  const fetchOg = useCallback(
+    async (targetUrl: string) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await fetch(`/api/og?url=${encodeURIComponent(targetUrl)}`);
+        if (!res.ok) {
+          setError(t('urlEmbed.loadFailed'));
+          setLoading(false);
+          return;
+        }
+        const data = await res.json();
+        setOgData(data);
+      } catch {
+        setError(t('urlEmbed.networkError'));
       }
-      const data = await res.json();
-      setOgData(data);
-    } catch {
-      setError(t('urlEmbed.networkError'));
-    }
-    setLoading(false);
-  }, [t]);
+      setLoading(false);
+    },
+    [t],
+  );
 
   // Fetch OG data when URL is set
   useEffect(() => {
@@ -108,8 +111,8 @@ export function UrlEmbedBlock({ block, onPropsChange }: Props) {
           type="text"
           className="quilt-url-input"
           value={url}
-          onChange={e => setUrl(e.target.value)}
-          onKeyDown={e => {
+          onChange={(e) => setUrl(e.target.value)}
+          onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
               handleSubmit();
@@ -117,23 +120,23 @@ export function UrlEmbedBlock({ block, onPropsChange }: Props) {
           }}
           placeholder={t('urlEmbed.placeholder')}
         />
-        <button className="quilt-url-submit" onClick={handleSubmit}>{t('urlEmbed.submit')}</button>
+        <button className="quilt-url-submit" onClick={handleSubmit}>
+          {t('urlEmbed.submit')}
+        </button>
       </div>
     );
   }
 
   if (loading) {
-    return (
-      <div className="quilt-url-embed quilt-url-embed-loading">
-        {t('urlEmbed.loading')}
-      </div>
-    );
+    return <div className="quilt-url-embed quilt-url-embed-loading">{t('urlEmbed.loading')}</div>;
   }
 
   if (error) {
     return (
       <div className="quilt-url-embed quilt-url-embed-error">
-        <a href={block.props.url} target="_blank" rel="noopener noreferrer">{block.props.url}</a>
+        <a href={block.props.url} target="_blank" rel="noopener noreferrer">
+          {block.props.url}
+        </a>
         <span className="quilt-url-error-msg">{error}</span>
       </div>
     );
@@ -149,11 +152,11 @@ export function UrlEmbedBlock({ block, onPropsChange }: Props) {
     >
       <div className="quilt-url-card-body">
         <div className="quilt-url-card-title">{ogData?.title || block.props.url}</div>
-        {ogData?.description && (
-          <div className="quilt-url-card-desc">{ogData.description}</div>
-        )}
+        {ogData?.description && <div className="quilt-url-card-desc">{ogData.description}</div>}
         <div className="quilt-url-card-meta">
-          {ogData?.favicon && <img className="quilt-url-card-favicon" src={ogData.favicon} alt="" />}
+          {ogData?.favicon && (
+            <img className="quilt-url-card-favicon" src={ogData.favicon} alt="" />
+          )}
           <span>{ogData?.siteName || new URL(block.props.url).hostname}</span>
         </div>
       </div>

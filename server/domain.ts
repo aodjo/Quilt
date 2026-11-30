@@ -40,4 +40,9 @@ export interface PageRecord {
   updatedAt: number;
 }
 export type Namespace<T> = Record<string, T>;
-export interface ProviderMessage { role: string; content: unknown; tool_call_id?: string; tool_calls?: unknown[] }
+export interface ProviderMessage {
+  role: string;
+  content: unknown;
+  tool_call_id?: string;
+  tool_calls?: unknown[];
+}

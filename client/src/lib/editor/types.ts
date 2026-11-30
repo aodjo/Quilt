@@ -53,13 +53,28 @@ export interface TextStyle {
 
 /** Available text color options for blocks. */
 export type TextColor =
-  | 'default' | 'gray' | 'brown' | 'orange' | 'yellow'
-  | 'green' | 'blue' | 'purple' | 'pink' | 'red';
+  | 'default'
+  | 'gray'
+  | 'brown'
+  | 'orange'
+  | 'yellow'
+  | 'green'
+  | 'blue'
+  | 'purple'
+  | 'pink'
+  | 'red';
 
 /** Available background color options for blocks. */
 export type BgColor =
-  | 'default' | 'gray' | 'brown' | 'orange' | 'yellow'
-  | 'green' | 'blue' | 'purple' | 'pink';
+  | 'default'
+  | 'gray'
+  | 'brown'
+  | 'orange'
+  | 'yellow'
+  | 'green'
+  | 'blue'
+  | 'purple'
+  | 'pink';
 
 /** Union type for inline content: either styled text or a mention. */
 export type InlineContent = TextContent | MentionContent;

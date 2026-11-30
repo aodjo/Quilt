@@ -61,7 +61,9 @@ export async function replacePageTokens(
     const bindings: string[] = [];
     for (const token of group) bindings.push(pageId, token);
     statements.push(
-      db.prepare(`INSERT OR IGNORE INTO search_tokens(page_id, token_hash) VALUES ${values}`).bind(...bindings),
+      db
+        .prepare(`INSERT OR IGNORE INTO search_tokens(page_id, token_hash) VALUES ${values}`)
+        .bind(...bindings),
     );
   }
 
@@ -106,14 +108,16 @@ export async function searchByTokens(
 
     // Personal pages the caller owns.
     const personal = await db
-      .prepare(`
+      .prepare(
+        `
         SELECT st.page_id AS page_id, COUNT(*) AS matches
         FROM search_tokens st
         JOIN pages_meta p ON p.id = st.page_id
         WHERE st.token_hash IN (${placeholders})
           AND p.scope = 'personal' AND p.owner_id = ?
         GROUP BY st.page_id
-      `)
+      `,
+      )
       .bind(...group, userId)
       .all<{ page_id: string; matches: number }>();
 
@@ -127,14 +131,16 @@ export async function searchByTokens(
       if (teamGroup.length === 0) continue;
       const teamPlaceholders = teamGroup.map(() => '?').join(', ');
       const team = await db
-        .prepare(`
+        .prepare(
+          `
           SELECT st.page_id AS page_id, COUNT(*) AS matches
           FROM search_tokens st
           JOIN pages_meta p ON p.id = st.page_id
           WHERE st.token_hash IN (${placeholders})
             AND p.scope = 'team' AND p.team_id IN (${teamPlaceholders})
           GROUP BY st.page_id
-        `)
+        `,
+        )
         .bind(...group, ...teamGroup)
         .all<{ page_id: string; matches: number }>();
 
