@@ -27,13 +27,7 @@ import type {
   DbView,
 } from '../lib/api';
 import { applyDatabaseMutation } from '../../../worker/src/lib/database';
-import {
-  isCompleteTitleFilter,
-  rowValue,
-  valueText,
-  viewProperties,
-  visibleRows,
-} from '../lib/databaseView';
+import { isCompleteTitleFilter, visibleRows } from '../lib/databaseView';
 import { changedPropertyPatch } from '../lib/databaseCells';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
@@ -47,7 +41,6 @@ import { ViewSettings } from './database/ViewSettings';
 import { PropertyEditor } from './database/PropertyEditor';
 import { PropertyTypePicker } from './database/PropertyTypePicker';
 import { RowDetail } from './database/RowDetail';
-import { TitleAutofill } from './database/TitleAutofill';
 import { TitleFilterChip } from './database/TitleFilterBar';
 import type { CellChoice } from './database/CellValue';
 import './database/database.css';
@@ -129,7 +122,6 @@ function DatabasePanel({
     anchor: HTMLElement;
   }>();
   const [propertyInitial, setPropertyInitial] = useState<{ type: DbPropertyType; name: string }>();
-  const [autofill, setAutofill] = useState<DbProperty | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [share, setShare] = useState(false),
     [iconPicker, setIconPicker] = useState(false),
@@ -695,7 +687,6 @@ function DatabasePanel({
           sort: (sorts) => updateViewDraft({ sorts }),
           insert: (property, side, anchor) =>
             setPropertyPicker({ viewId: view.id, propertyId: property.id, side, anchor }),
-          autofill: context.user ? setAutofill : undefined,
         }}
         onUpload={upload}
         onCreateOption={createOption}
@@ -906,46 +897,6 @@ function DatabasePanel({
               : undefined
           }
           onClose={() => setViewDialog(null)}
-        />
-      )}
-      {autofill && canEdit && (
-        <TitleAutofill
-          property={autofill}
-          onClose={() => setAutofill(null)}
-          rows={visibleRows(displayData, view, query)
-            .filter((row) => !String(row.cells[autofill.id] ?? '').trim())
-            .map((row) => ({
-              id: row.id,
-              context: viewProperties(displayData, view)
-                .filter((property) =>
-                  [
-                    'text',
-                    'number',
-                    'select',
-                    'status',
-                    'multi_select',
-                    'date',
-                    'checkbox',
-                  ].includes(property.type),
-                )
-                .map((property) => {
-                  const value = valueText(
-                    displayData,
-                    property,
-                    rowValue(displayData, row, property),
-                  );
-                  return value ? `${property.name}: ${value}` : '';
-                })
-                .filter(Boolean)
-                .join('\n')
-                .slice(0, 2000),
-            }))}
-          onFill={async (id, title) => {
-            const current = base.current?.rows.find((row) => row.id === id);
-            if (!current || String(current.cells[autofill.id] ?? '').trim()) return false;
-            const next = await mutate({ type: 'row.fillTitle', id, title });
-            return next.rows.find((row) => row.id === id)?.cells[autofill.id] === title;
-          }}
         />
       )}
       {row && (

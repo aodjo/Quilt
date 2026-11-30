@@ -488,73 +488,13 @@ try {
   await menuAction('dbx.header.unfreeze').click();
   await settled();
   assert.equal((await narrowData()).views[0].frozenThrough, undefined);
-  await openTitleMenu();
-  await menuAction('dbx.header.autofill').hover();
-  assert.equal(await menuAction('dbx.header.autofillBasic').isEnabled(), false);
-  await menuAction('dbx.header.autofillCustom').click();
-  const autofillDialog = current.locator('dialog.qdb-title-autofill');
-  await autofillDialog.getByText(t('dbx.autofill.noModels'), { exact: false }).waitFor();
-  assert.equal(await autofillDialog.locator('button[type="submit"]').isEnabled(), false);
-  await autofillDialog
-    .getByRole('button', { name: t('dbx.close'), exact: true })
-    .first()
-    .click();
-  await mutate({ type: 'row.add', row: row('autofill', '') }, narrowSchema.id);
-  await current.locator('tr[data-row-id="autofill"]').waitFor();
+  await mutate({ type: 'row.add', row: row('blank-title', '') }, narrowSchema.id);
+  await current.locator('tr[data-row-id="blank-title"]').waitFor();
   const blankName = t('dbx.emptyPropertyGroup', { name: '새 이름' });
   const blankGroup = groupedTable.filter({ hasText: blankName });
-  assert.equal(await blankGroup.locator('tr[data-row-id="autofill"]').count(), 1);
+  assert.equal(await blankGroup.locator('tr[data-row-id="blank-title"]').count(), 1);
   assert.equal(await groupedTable.count(), 2);
   await screenshot('title-grouped-table');
-  await current.route('**/api/ai/models', (route) =>
-    route.fulfill({
-      json: {
-        providers: [
-          {
-            provider: 'fixture',
-            name: 'Test model provider',
-            models: [{ id: 'fixture-model', name: 'Test model' }],
-          },
-        ],
-      },
-    }),
-  );
-  await current.route('**/api/ai/chat', (route) =>
-    route.fulfill({
-      contentType: 'text/event-stream',
-      body: 'data: {"type":"token","text":"미리 생성한 제목"}\n\ndata: {"type":"done"}\n\n',
-    }),
-  );
-  try {
-    await openTitleMenu();
-    await menuAction('dbx.header.autofill').hover();
-    await menuAction('dbx.header.autofillCustom').click();
-    await autofillDialog
-      .getByRole('textbox', { name: t('dbx.autofill.instruction'), exact: true })
-      .fill('짧게 작성');
-    await autofillDialog
-      .getByRole('button', { name: t('dbx.autofill.preview'), exact: true })
-      .click();
-    await autofillDialog.getByText('미리 생성한 제목', { exact: true }).waitFor();
-    assert.equal(
-      (await narrowData()).rows.find((row) => row.id === 'autofill')?.cells.title ?? '',
-      '',
-    );
-    await autofillDialog
-      .getByRole('button', { name: t('dbx.close'), exact: true })
-      .first()
-      .click();
-  } finally {
-    await current.unroute('**/api/ai/models');
-    await current.unroute('**/api/ai/chat');
-  }
-  for (const title of ['먼저 저장한 제목', '뒤늦게 생성한 제목']) {
-    await mutate({ type: 'row.fillTitle', id: 'autofill', title }, narrowSchema.id);
-  }
-  assert.equal(
-    (await narrowData()).rows.find((row) => row.id === 'autofill')?.cells.title,
-    '먼저 저장한 제목',
-  );
   const originalTitle = String(
     (await narrowData()).rows.find((row) => row.id === 'single')?.cells.title,
   );

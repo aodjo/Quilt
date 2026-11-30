@@ -563,17 +563,6 @@ export function applyDatabaseMutation(
       if (actorId) row.updatedBy = actorId;
       break;
     }
-    case 'row.fillTitle': {
-      const row = findRow(action.id),
-        title = data.schema.properties.find((prop) => prop.type === 'title')!;
-      if (String(row.cells[title.id] ?? '').trim()) return data;
-      const value = text(action.title, 'cell text', 1000).trim();
-      if (!value) return data;
-      row.cells[title.id] = value;
-      row.updatedAt = stamp;
-      if (actorId) row.updatedBy = actorId;
-      break;
-    }
     case 'row.delete':
       id(action.id);
       if (!data.rows.some((row) => row.id === action.id)) return data;

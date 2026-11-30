@@ -138,7 +138,6 @@ export interface DbData {
 export type DbMutation =
   | { type: 'row.add'; row: DbRow }
   | { type: 'row.update'; id: string; cells: Record<string, DbValue> }
-  | { type: 'row.fillTitle'; id: string; title: string }
   | { type: 'row.delete'; id: string }
   | { type: 'row.duplicate'; id: string; newId: string }
   | { type: 'row.move'; id: string; beforeId: string | null }

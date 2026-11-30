@@ -10,7 +10,6 @@ import {
   Pin,
   PinOff,
   Smile,
-  Sparkles,
   SquareSplitHorizontal,
   Sigma,
   WrapText,
@@ -25,7 +24,6 @@ export interface TitleColumnActions {
   filter: (property: DbProperty) => void;
   sort: (sorts: DbSort[]) => void;
   insert: (property: DbProperty, side: 'left' | 'right', anchor: HTMLElement) => void;
-  autofill?: (property: DbProperty) => void;
 }
 
 interface Props {
@@ -97,7 +95,7 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
   const [showDescription, setShowDescription] = useState(false);
   const [showPropertyIcon, setShowPropertyIcon] = useState(false);
   const [section, setSection] = useState<{
-    kind: 'sort' | 'calculate' | 'autofill';
+    kind: 'sort' | 'calculate';
     anchor: HTMLButtonElement;
   } | null>(null);
   const [category, setCategory] = useState<{
@@ -283,22 +281,6 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
           {t('dbx.header.pageIcons')}
           <span className="qdb-column-switch" aria-hidden="true" />
         </button>
-        {actions.autofill && (
-          <button
-            type="button"
-            className="qdb-column-action"
-            data-submenu
-            aria-expanded={submenu === 'autofill'}
-            onPointerEnter={(event) => {
-              if (event.pointerType === 'mouse') openSubmenu('autofill', event.currentTarget);
-            }}
-            onClick={(event) => openSubmenu('autofill', event.currentTarget)}
-          >
-            <Sparkles size={16} />
-            {t('dbx.header.autofill')}
-            <ChevronRight size={14} className="qdb-column-chevron" />
-          </button>
-        )}
         <hr />
         <button
           type="button"
@@ -486,29 +468,6 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
                   ))}
               </SideMenu>
             )}
-          </SideMenu>
-        )}
-        {submenu === 'autofill' && (
-          <SideMenu anchor={section?.anchor ?? null} label={t('dbx.header.autofill')}>
-            <button
-              type="button"
-              className="qdb-column-action"
-              disabled
-              title={t('dbx.header.autofillBasicTitle')}
-            >
-              {t('dbx.header.autofillBasic')}
-            </button>
-            <button
-              type="button"
-              className="qdb-column-action"
-              onClick={() => {
-                close();
-                actions.autofill?.(property);
-              }}
-            >
-              <Sparkles size={15} />
-              {t('dbx.header.autofillCustom')}
-            </button>
           </SideMenu>
         )}
       </div>
