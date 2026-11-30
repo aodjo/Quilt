@@ -350,7 +350,7 @@ try {
   const narrowData = () => request<DbData>(owner, `/api/database/${narrowSchema.id}`);
   const titleHeader = () =>
     current
-      .locator('.qdb-table thead th')
+      .locator('.qdb-table .qdb-property-row th')
       .filter({ has: current.locator('.qdb-column-menu') })
       .locator('button')
       .first();
@@ -410,8 +410,13 @@ try {
   await openTitleMenu();
   await menuAction('dbx.header.group').click();
   await settled();
+  const groupedTable = current.locator('tbody.qdb-table-group');
+  assert.equal(await current.locator('.qdb-table thead').count(), 0);
+  assert.equal(await groupedTable.locator('tr').first().getAttribute('class'), 'qdb-group-row');
+  assert.equal(await groupedTable.locator('tr').nth(1).getAttribute('class'), 'qdb-property-row');
   await current.locator('.qdb-group-row button').click();
   assert.equal(await current.locator('tr[data-row-id="single"]').count(), 0);
+  assert.equal(await groupedTable.locator('.qdb-property-row,.qdb-add-row').count(), 0);
   await current.locator('.qdb-group-row button').click();
   await openTitleMenu();
   await menuAction('dbx.filters').click();
@@ -496,6 +501,11 @@ try {
     .click();
   await mutate({ type: 'row.add', row: row('autofill', '') }, narrowSchema.id);
   await current.locator('tr[data-row-id="autofill"]').waitFor();
+  const blankName = t('dbx.emptyPropertyGroup', { name: '새 이름' });
+  const blankGroup = groupedTable.filter({ hasText: blankName });
+  assert.equal(await blankGroup.locator('tr[data-row-id="autofill"]').count(), 1);
+  assert.equal(await groupedTable.count(), 2);
+  await screenshot('title-grouped-table');
   await current.route('**/api/ai/models', (route) =>
     route.fulfill({
       json: {
@@ -545,6 +555,25 @@ try {
     (await narrowData()).rows.find((row) => row.id === 'autofill')?.cells.title,
     '먼저 저장한 제목',
   );
+  const originalTitle = String(
+    (await narrowData()).rows.find((row) => row.id === 'single')?.cells.title,
+  );
+  const originalGroup = groupedTable.filter({ hasText: originalTitle });
+  await originalGroup.locator('.qdb-add-row').click();
+  await current.locator('.qdb-cell-input').waitFor();
+  assert.equal(await current.locator('.qdb-cell-input').inputValue(), originalTitle);
+  await current.keyboard.press('Escape');
+  assert.equal(
+    (await narrowData()).rows.filter((row) => row.cells.title === originalTitle).length,
+    2,
+  );
+  for (const toggle of await current.locator('.qdb-group-row button').all()) {
+    if ((await toggle.getAttribute('aria-expanded')) === 'true') await toggle.click();
+  }
+  await current.getByRole('button', { name: t('dbx.header.ungroup'), exact: true }).click();
+  await settled();
+  assert.equal((await narrowData()).views[0].groupBy, undefined);
+  assert.equal(await groupedTable.count(), 0);
 
   stage = 'twelve-column geometry and quiet display cells';
   await current.goto(`${origin}/${source.id}`);

@@ -1,12 +1,4 @@
-import {
-  Fragment,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type CSSProperties,
-  type ReactNode,
-} from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowUpRight, ChevronDown, ChevronRight, Plus } from 'lucide-react';
 import type {
   DbViewAggregation,
@@ -36,7 +28,7 @@ interface Props {
   titleActions?: TitleColumnActions;
   onOpenRow?: (row: DbRow) => void;
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
-  onAdd?: () => Promise<DbRow | undefined>;
+  onAdd?: (cells?: Record<string, DbValue>) => Promise<DbRow | undefined>;
   onProperty?: (property: DbProperty | 'new') => void;
   onAggregate?: (property: DbProperty, operation: DbViewAggregation | '') => void;
   onResize?: (property: DbProperty, width: number) => Promise<unknown>;
@@ -203,34 +195,27 @@ export function TableGrid({
   const [scrollWidth, setScrollWidth] = useState(0);
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const groupProperty = data.schema.properties.find((property) => property.id === view.groupBy);
-  const groups = new Map<string, DbRow[]>();
+  const groups = new Map<string, { rows: DbRow[]; summary: DbRow[] }>();
   if (groupProperty) {
-    for (const row of visible) {
+    const displayed = new Set(visible.map((row) => row.id));
+    for (const row of summaryRows) {
       const label = valueText(data, groupProperty, rowValue(data, row, groupProperty));
-      const group = groups.get(label);
-      if (group) group.push(row);
-      else groups.set(label, [row]);
+      const group = groups.get(label) ?? { rows: [], summary: [] };
+      group.summary.push(row);
+      if (displayed.has(row.id)) group.rows.push(row);
+      groups.set(label, group);
     }
   }
-  const sortedGroups = [...groups].sort(([a], [b]) => {
-    if (!a || !b) return a ? -1 : b ? 1 : 0;
-    return a.localeCompare(b, locale, { numeric: true, sensitivity: 'base' });
-  });
-  const groupStarts = new Map<string, { label: string; count: number; hidden: boolean }>();
-  if (groupProperty)
-    for (const [label, group] of groups) {
-      groupStarts.set(group[0].id, {
-        label,
-        count: group.length,
-        hidden: collapsed.includes(label),
-      });
-    }
-  const groupedRows = groupProperty
-    ? sortedGroups.flatMap(([label, group]) =>
-        collapsed.includes(label) ? group.slice(0, 1) : group,
-      )
+  const sortedGroups = [...groups]
+    .filter(([, group]) => group.rows.length)
+    .sort(([a], [b]) => {
+      if (!a || !b) return a ? -1 : b ? 1 : 0;
+      return a.localeCompare(b, locale, { numeric: true, sensitivity: 'base' });
+    });
+  const grouped = sortedGroups.length > 0;
+  const rows = grouped
+    ? sortedGroups.flatMap(([label, group]) => (collapsed.includes(label) ? [] : group.rows))
     : visible;
-  const rows = groupedRows.filter((row) => !groupStarts.get(row.id)?.hidden);
   const columnWidth = (property: DbProperty) => widths[property.id] ?? widthFor(view, property);
   const frozenIndex = properties.findIndex((property) => property.id === view.frozenThrough);
   const offsets = [0];
@@ -280,8 +265,9 @@ export function TableGrid({
       if (row < 0 || row >= rows.length) {
         writing.current = false;
         setEditing(false);
-        grid.current
-          ?.querySelector<HTMLElement>(row < 0 ? 'thead button' : '.qdb-add-row')
+        const group = cells.current.get(cellKey(position))?.closest('.qdb-table-group');
+        (group ?? grid.current)
+          ?.querySelector<HTMLElement>(row < 0 ? '.qdb-property-row button' : '.qdb-add-row')
           ?.focus();
         return;
       }
@@ -306,12 +292,12 @@ export function TableGrid({
         }),
       );
   };
-  const add = async () => {
+  const add = async (initialCells?: Record<string, DbValue>) => {
     if (!onAdd || addingLock.current) return;
     addingLock.current = true;
     setAdding(true);
     try {
-      const row = await onAdd();
+      const row = await onAdd(initialCells);
       const title = properties.find((property) => property.type === 'title');
       if (row && title) select({ rowId: row.id, propertyId: title.id }, true);
     } finally {
@@ -325,6 +311,331 @@ export function TableGrid({
     properties.some((property) => property.id === selected.propertyId)
       ? selected
       : null;
+  const columnCount = properties.length + (readOnly ? 1 : 2);
+  const hasSummary = properties.some((property) => view.aggregations?.[property.id]);
+  const header = (
+    <tr className="qdb-property-row">
+      {properties.map((property, index) => (
+        <th
+          key={property.id}
+          scope="col"
+          className={sticky(index) ? 'qdb-frozen-column' : undefined}
+          style={sticky(index)}
+        >
+          {property.type === 'title' && titleActions && !readOnly ? (
+            <TitleColumnMenu
+              property={property}
+              view={view}
+              actions={titleActions}
+              calculations={allowedCellAggregations(
+                property,
+                summaryRows.map((row) => rowValue(data, row, property)),
+              )}
+              canFreeze={() => canFreeze(index, scroller.current?.clientWidth ?? 0)}
+            />
+          ) : (
+            <button
+              type="button"
+              disabled={readOnly}
+              onClick={() => onProperty?.(property)}
+              aria-label={t('dbx.editProperty', { name: property.name })}
+            >
+              <span className="qdb-property-icon">
+                {property.icon || propertyIcon(property.type)}
+              </span>
+              <span>{property.name}</span>
+            </button>
+          )}
+          {!readOnly && onResize && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={t('dbx.columnWidth', { name: property.name })}
+              aria-valuenow={widths[property.id] ?? widthFor(view, property)}
+              aria-valuemin={60}
+              aria-valuemax={1600}
+              tabIndex={0}
+              className="qdb-column-resize"
+              onDoubleClick={(event) => {
+                event.stopPropagation();
+                resize(property, property.type === 'title' ? 280 : 180);
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                event.preventDefault();
+                event.stopPropagation();
+                resize(
+                  property,
+                  (widths[property.id] ?? widthFor(view, property)) +
+                    (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 40 : 10),
+                );
+              }}
+              onPointerDown={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                resizing.current?.();
+                const start = event.clientX,
+                  width = widths[property.id] ?? widthFor(view, property),
+                  oldCursor = document.body.style.cursor,
+                  oldSelect = document.body.style.userSelect;
+                let latest = width;
+                document.body.style.cursor = 'col-resize';
+                document.body.style.userSelect = 'none';
+                const move = (event: PointerEvent) => {
+                  latest = Math.max(60, Math.min(1600, width + event.clientX - start));
+                  setWidths((current) => ({ ...current, [property.id]: latest }));
+                };
+                const cleanup = () => {
+                  window.removeEventListener('pointermove', move);
+                  window.removeEventListener('pointerup', up);
+                  window.removeEventListener('pointercancel', cancel);
+                  document.body.style.cursor = oldCursor;
+                  document.body.style.userSelect = oldSelect;
+                  resizing.current = null;
+                };
+                const up = () => {
+                    cleanup();
+                    resize(property, latest);
+                  },
+                  cancel = () => {
+                    cleanup();
+                    setWidths((current) => {
+                      const next = { ...current };
+                      delete next[property.id];
+                      return next;
+                    });
+                  };
+                resizing.current = cleanup;
+                window.addEventListener('pointermove', move);
+                window.addEventListener('pointerup', up, { once: true });
+                window.addEventListener('pointercancel', cancel, { once: true });
+              }}
+            />
+          )}
+        </th>
+      ))}
+      {!readOnly && (
+        <th className="qdb-action-column">
+          {onProperty && (
+            <button
+              type="button"
+              className="qdb-add-property"
+              aria-label={t('dbx.addProperty')}
+              onClick={() => onProperty('new')}
+            >
+              <Plus size={16} />
+            </button>
+          )}
+        </th>
+      )}
+      <th className="qdb-table-spacer" />
+    </tr>
+  );
+  const renderRow = (row: DbRow) => (
+    <tr key={row.id} data-row-id={row.id}>
+      {properties.map((property, columnIndex) => {
+        const position = { rowId: row.id, propertyId: property.id },
+          active = same(selected, position),
+          editable = !readOnly && !derived.has(property.type),
+          title = property.type === 'title';
+        return (
+          <td
+            key={property.id}
+            role="gridcell"
+            data-property-id={property.id}
+            tabIndex={
+              active || (!validSelection && row.id === rows[0]?.id && columnIndex === 0) ? 0 : -1
+            }
+            aria-selected={active}
+            aria-readonly={!editable}
+            aria-label={`${property.name}: ${valueText(data, property, rowValue(data, row, property)) || t('dbx.cell.empty')}`}
+            style={sticky(columnIndex)}
+            className={`${active ? 'qdb-selected-cell' : ''}${active && editing ? ' qdb-editing-cell' : ''}${title ? ' qdb-title-grid-cell' : ''}${sticky(columnIndex) ? ' qdb-frozen-column' : ''}${view.wrappedProperties?.includes(property.id) ? ' qdb-wrap-cell' : ''}`}
+            ref={(element) => {
+              if (element) cells.current.set(cellKey(position), element);
+              else cells.current.delete(cellKey(position));
+            }}
+            onFocusCapture={() => {
+              if (!same(selection.current, position)) {
+                selection.current = position;
+                writing.current = false;
+                setSelected(position);
+                setEditing(false);
+                setSeed(undefined);
+              }
+            }}
+            onClick={(event) => {
+              if ((event.target as HTMLElement).closest('.qdb-open-row')) return;
+              if (event.target === event.currentTarget) select(position, editable);
+            }}
+            onPaste={(event) => {
+              if (active && !editing && editable && plain.has(property.type)) {
+                event.preventDefault();
+                select(position, true, event.clipboardData.getData('text/plain'));
+              }
+            }}
+            onKeyDown={(event) => {
+              if (
+                event.defaultPrevented ||
+                writing.current ||
+                (event.target as HTMLElement).closest('.qdb-open-row,a[href]')
+              )
+                return;
+              if (
+                editable &&
+                plain.has(property.type) &&
+                (event.key === 'Process' ||
+                  event.key === 'Dead' ||
+                  event.nativeEvent.keyCode === 229)
+              ) {
+                select(position, true);
+                return;
+              }
+              const arrows = {
+                ArrowLeft: 'previous',
+                ArrowRight: 'next',
+                ArrowUp: 'up',
+                ArrowDown: 'down',
+              } as const;
+              if (event.key in arrows) {
+                event.preventDefault();
+                event.stopPropagation();
+                navigate(position, arrows[event.key as keyof typeof arrows]);
+              } else if (event.key === 'Tab') {
+                event.preventDefault();
+                navigate(position, event.shiftKey ? 'previous' : 'next');
+              } else if (event.key === 'Enter' || event.key === 'F2') {
+                event.preventDefault();
+                event.stopPropagation();
+                if (editable && property.type === 'checkbox') {
+                  onUpdate?.(row, property, !rowValue(data, row, property));
+                  select(position);
+                } else if (editable) select(position, true);
+                else navigate(position, 'down');
+              } else if (editable && property.type === 'checkbox' && event.key === ' ') {
+                event.preventDefault();
+                event.stopPropagation();
+                onUpdate?.(row, property, !rowValue(data, row, property));
+              } else if (editable && (event.key === 'Backspace' || event.key === 'Delete')) {
+                event.preventDefault();
+                event.stopPropagation();
+                onUpdate?.(row, property, null);
+              } else if (
+                editable &&
+                plain.has(property.type) &&
+                event.key.length === 1 &&
+                !event.ctrlKey &&
+                !event.metaKey &&
+                !event.altKey &&
+                !event.nativeEvent.isComposing
+              ) {
+                event.preventDefault();
+                select(position, true, event.key);
+              }
+            }}
+          >
+            <div className={title ? 'qdb-title-cell' : 'qdb-value-cell'}>
+              {title && onOpenRow && (
+                <button
+                  type="button"
+                  className="qdb-open-row"
+                  aria-label={t('dbx.openRow', {
+                    name: String(row.cells[property.id] ?? '') || t('common.untitled'),
+                  })}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onOpenRow(row);
+                  }}
+                >
+                  <ArrowUpRight size={14} aria-hidden="true" />
+                  {t('dbx.open')}
+                </button>
+              )}
+              <CellEditor
+                property={property}
+                value={rowValue(data, row, property)}
+                error={data.errors?.[row.id]?.[property.id]}
+                choices={choices(property)}
+                readOnly={!editable}
+                pageIcon={
+                  title && view.showPageIcons !== false
+                    ? (data.rowIcons?.[row.id] ?? '')
+                    : undefined
+                }
+                editing={active && editing}
+                initialInput={active ? seed : undefined}
+                onEditingChange={(value) => {
+                  if (value) select(position, true);
+                  else if (same(selection.current, position)) {
+                    writing.current = false;
+                    setEditing(false);
+                    setSeed(undefined);
+                  }
+                }}
+                onNavigate={(direction) => navigate(position, direction)}
+                onChange={(value) => onUpdate?.(row, property, value)}
+                onUpload={onUpload}
+                onCreateOption={
+                  onCreateOption ? (name) => onCreateOption(property, name) : undefined
+                }
+              />
+            </div>
+          </td>
+        );
+      })}
+      {!readOnly && <td className="qdb-action-column">{actions(row)}</td>}
+      <td className="qdb-table-spacer" />
+    </tr>
+  );
+  const renderAddRow = (initialCells?: Record<string, DbValue>) =>
+    !readOnly &&
+    onAdd && (
+      <tr className="qdb-new-row">
+        <td colSpan={properties.length + 2}>
+          <button
+            type="button"
+            className="qdb-add-row"
+            disabled={adding}
+            onClick={() => void add(initialCells)}
+          >
+            <Plus size={15} />
+            {t('dbx.newRow')}
+          </button>
+        </td>
+      </tr>
+    );
+  const renderSummary = (sectionRows: DbRow[]) =>
+    hasSummary && (
+      <tr className="qdb-summary-row">
+        {properties.map((property, index) => (
+          <td
+            key={property.id}
+            className={sticky(index) ? 'qdb-frozen-column' : undefined}
+            style={sticky(index)}
+          >
+            <Summary
+              property={property}
+              values={sectionRows.map((row) => rowValue(data, row, property))}
+              operation={view.aggregations?.[property.id]}
+              compactCount={view.compactCounts?.includes(property.id)}
+              onChange={
+                !readOnly && onAggregate
+                  ? (operation) => onAggregate(property, operation)
+                  : undefined
+              }
+            />
+          </td>
+        ))}
+        {!readOnly && <td className="qdb-action-column" />}
+        <td className="qdb-table-spacer" />
+      </tr>
+    );
+  const visibleGroupCount = sortedGroups.filter(([label]) => !collapsed.includes(label)).length;
+  const rowCount = grouped
+    ? rows.length +
+      sortedGroups.length +
+      visibleGroupCount * (1 + Number(!!onAdd && !readOnly) + Number(hasSummary))
+    : rows.length + 1 + Number(!!onAdd && !readOnly) + Number(hasSummary);
   return (
     <div ref={scroller} className="qdb-table-scroll">
       <table
@@ -332,7 +643,7 @@ export function TableGrid({
         className="qdb-table"
         role="grid"
         aria-label={data.title || t('dbx.layout.table')}
-        aria-rowcount={rows.length + groups.size + 1}
+        aria-rowcount={rowCount}
         aria-colcount={properties.length}
         style={{
           width: properties.reduce(
@@ -351,365 +662,48 @@ export function TableGrid({
           {!readOnly && <col style={{ width: 40 }} />}
           <col />
         </colgroup>
-        <thead>
-          <tr>
-            {properties.map((property, index) => (
-              <th
-                key={property.id}
-                scope="col"
-                className={sticky(index) ? 'qdb-frozen-column' : undefined}
-                style={sticky(index)}
-              >
-                {property.type === 'title' && titleActions && !readOnly ? (
-                  <TitleColumnMenu
-                    property={property}
-                    view={view}
-                    actions={titleActions}
-                    calculations={allowedCellAggregations(
-                      property,
-                      summaryRows.map((row) => rowValue(data, row, property)),
-                    )}
-                    canFreeze={() => canFreeze(index, scroller.current?.clientWidth ?? 0)}
-                  />
-                ) : (
-                  <button
-                    type="button"
-                    disabled={readOnly}
-                    onClick={() => onProperty?.(property)}
-                    aria-label={t('dbx.editProperty', { name: property.name })}
-                  >
-                    <span className="qdb-property-icon">
-                      {property.icon || propertyIcon(property.type)}
-                    </span>
-                    <span>{property.name}</span>
-                  </button>
-                )}
-                {!readOnly && onResize && (
-                  <div
-                    role="separator"
-                    aria-orientation="vertical"
-                    aria-label={t('dbx.columnWidth', { name: property.name })}
-                    aria-valuenow={widths[property.id] ?? widthFor(view, property)}
-                    aria-valuemin={60}
-                    aria-valuemax={1600}
-                    tabIndex={0}
-                    className="qdb-column-resize"
-                    onDoubleClick={(event) => {
-                      event.stopPropagation();
-                      resize(property, property.type === 'title' ? 280 : 180);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-                      event.preventDefault();
-                      event.stopPropagation();
-                      resize(
-                        property,
-                        (widths[property.id] ?? widthFor(view, property)) +
-                          (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 40 : 10),
-                      );
-                    }}
-                    onPointerDown={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      resizing.current?.();
-                      const start = event.clientX,
-                        width = widths[property.id] ?? widthFor(view, property),
-                        oldCursor = document.body.style.cursor,
-                        oldSelect = document.body.style.userSelect;
-                      let latest = width;
-                      document.body.style.cursor = 'col-resize';
-                      document.body.style.userSelect = 'none';
-                      const move = (event: PointerEvent) => {
-                        latest = Math.max(60, Math.min(1600, width + event.clientX - start));
-                        setWidths((current) => ({ ...current, [property.id]: latest }));
-                      };
-                      const cleanup = () => {
-                        window.removeEventListener('pointermove', move);
-                        window.removeEventListener('pointerup', up);
-                        window.removeEventListener('pointercancel', cancel);
-                        document.body.style.cursor = oldCursor;
-                        document.body.style.userSelect = oldSelect;
-                        resizing.current = null;
-                      };
-                      const up = () => {
-                          cleanup();
-                          resize(property, latest);
-                        },
-                        cancel = () => {
-                          cleanup();
-                          setWidths((current) => {
-                            const next = { ...current };
-                            delete next[property.id];
-                            return next;
-                          });
-                        };
-                      resizing.current = cleanup;
-                      window.addEventListener('pointermove', move);
-                      window.addEventListener('pointerup', up, { once: true });
-                      window.addEventListener('pointercancel', cancel, { once: true });
-                    }}
-                  />
-                )}
-              </th>
-            ))}
-            {!readOnly && (
-              <th className="qdb-action-column">
-                {onProperty && (
-                  <button
-                    type="button"
-                    className="qdb-add-property"
-                    aria-label={t('dbx.addProperty')}
-                    onClick={() => onProperty('new')}
-                  >
-                    <Plus size={16} />
-                  </button>
-                )}
-              </th>
-            )}
-            <th className="qdb-table-spacer" />
-          </tr>
-        </thead>
-        <tbody>
-          {groupedRows.map((row) => {
-            const group = groupStarts.get(row.id);
+        {!grouped && <thead>{header}</thead>}
+        {grouped && groupProperty ? (
+          sortedGroups.map(([label, group]) => {
+            const expanded = !collapsed.includes(label);
+            const groupName = label || t('dbx.emptyPropertyGroup', { name: groupProperty.name });
+            const initialCells =
+              groupProperty.type === 'title' && label ? { [groupProperty.id]: label } : undefined;
             return (
-              <Fragment key={row.id}>
-                {group && (
-                  <tr className="qdb-group-row">
-                    <td colSpan={properties.length + (readOnly ? 1 : 2)}>
-                      <button
-                        type="button"
-                        aria-expanded={!group.hidden}
-                        onClick={() =>
-                          setCollapsed((current) =>
-                            group.hidden
-                              ? current.filter((label) => label !== group.label)
-                              : [...current, group.label],
-                          )
-                        }
-                      >
-                        {group.hidden ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-                        {group.label || t('dbx.noGroup')}
-                        <small>{group.count}</small>
-                      </button>
-                    </td>
-                  </tr>
-                )}
-                {!group?.hidden && (
-                  <tr data-row-id={row.id}>
-                    {properties.map((property, columnIndex) => {
-                      const position = { rowId: row.id, propertyId: property.id },
-                        active = same(selected, position),
-                        editable = !readOnly && !derived.has(property.type),
-                        title = property.type === 'title';
-                      return (
-                        <td
-                          key={property.id}
-                          role="gridcell"
-                          data-property-id={property.id}
-                          tabIndex={
-                            active ||
-                            (!validSelection && row.id === rows[0]?.id && columnIndex === 0)
-                              ? 0
-                              : -1
-                          }
-                          aria-selected={active}
-                          aria-readonly={!editable}
-                          aria-label={`${property.name}: ${valueText(data, property, rowValue(data, row, property)) || t('dbx.cell.empty')}`}
-                          style={sticky(columnIndex)}
-                          className={`${active ? 'qdb-selected-cell' : ''}${active && editing ? ' qdb-editing-cell' : ''}${title ? ' qdb-title-grid-cell' : ''}${sticky(columnIndex) ? ' qdb-frozen-column' : ''}${view.wrappedProperties?.includes(property.id) ? ' qdb-wrap-cell' : ''}`}
-                          ref={(element) => {
-                            if (element) cells.current.set(cellKey(position), element);
-                            else cells.current.delete(cellKey(position));
-                          }}
-                          onFocusCapture={() => {
-                            if (!same(selection.current, position)) {
-                              selection.current = position;
-                              writing.current = false;
-                              setSelected(position);
-                              setEditing(false);
-                              setSeed(undefined);
-                            }
-                          }}
-                          onClick={(event) => {
-                            if ((event.target as HTMLElement).closest('.qdb-open-row')) return;
-                            if (event.target === event.currentTarget) select(position, editable);
-                          }}
-                          onPaste={(event) => {
-                            if (active && !editing && editable && plain.has(property.type)) {
-                              event.preventDefault();
-                              select(position, true, event.clipboardData.getData('text/plain'));
-                            }
-                          }}
-                          onKeyDown={(event) => {
-                            if (
-                              event.defaultPrevented ||
-                              writing.current ||
-                              (event.target as HTMLElement).closest('.qdb-open-row,a[href]')
-                            )
-                              return;
-                            if (
-                              editable &&
-                              plain.has(property.type) &&
-                              (event.key === 'Process' ||
-                                event.key === 'Dead' ||
-                                event.nativeEvent.keyCode === 229)
-                            ) {
-                              select(position, true);
-                              return;
-                            }
-                            const arrows = {
-                              ArrowLeft: 'previous',
-                              ArrowRight: 'next',
-                              ArrowUp: 'up',
-                              ArrowDown: 'down',
-                            } as const;
-                            if (event.key in arrows) {
-                              event.preventDefault();
-                              event.stopPropagation();
-                              navigate(position, arrows[event.key as keyof typeof arrows]);
-                            } else if (event.key === 'Tab') {
-                              event.preventDefault();
-                              navigate(position, event.shiftKey ? 'previous' : 'next');
-                            } else if (event.key === 'Enter' || event.key === 'F2') {
-                              event.preventDefault();
-                              event.stopPropagation();
-                              if (editable && property.type === 'checkbox') {
-                                onUpdate?.(row, property, !rowValue(data, row, property));
-                                select(position);
-                              } else if (editable) select(position, true);
-                              else navigate(position, 'down');
-                            } else if (
-                              editable &&
-                              property.type === 'checkbox' &&
-                              event.key === ' '
-                            ) {
-                              event.preventDefault();
-                              event.stopPropagation();
-                              onUpdate?.(row, property, !rowValue(data, row, property));
-                            } else if (
-                              editable &&
-                              (event.key === 'Backspace' || event.key === 'Delete')
-                            ) {
-                              event.preventDefault();
-                              event.stopPropagation();
-                              onUpdate?.(row, property, null);
-                            } else if (
-                              editable &&
-                              plain.has(property.type) &&
-                              event.key.length === 1 &&
-                              !event.ctrlKey &&
-                              !event.metaKey &&
-                              !event.altKey &&
-                              !event.nativeEvent.isComposing
-                            ) {
-                              event.preventDefault();
-                              select(position, true, event.key);
-                            }
-                          }}
-                        >
-                          <div className={title ? 'qdb-title-cell' : 'qdb-value-cell'}>
-                            {title && onOpenRow && (
-                              <button
-                                type="button"
-                                className="qdb-open-row"
-                                aria-label={t('dbx.openRow', {
-                                  name:
-                                    String(row.cells[property.id] ?? '') || t('common.untitled'),
-                                })}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  onOpenRow(row);
-                                }}
-                              >
-                                <ArrowUpRight size={14} aria-hidden="true" />
-                                {t('dbx.open')}
-                              </button>
-                            )}
-                            <CellEditor
-                              property={property}
-                              value={rowValue(data, row, property)}
-                              error={data.errors?.[row.id]?.[property.id]}
-                              choices={choices(property)}
-                              readOnly={!editable}
-                              pageIcon={
-                                title && view.showPageIcons !== false
-                                  ? (data.rowIcons?.[row.id] ?? '')
-                                  : undefined
-                              }
-                              editing={active && editing}
-                              initialInput={active ? seed : undefined}
-                              onEditingChange={(value) => {
-                                if (value) select(position, true);
-                                else if (same(selection.current, position)) {
-                                  writing.current = false;
-                                  setEditing(false);
-                                  setSeed(undefined);
-                                }
-                              }}
-                              onNavigate={(direction) => navigate(position, direction)}
-                              onChange={(value) => onUpdate?.(row, property, value)}
-                              onUpload={onUpload}
-                              onCreateOption={
-                                onCreateOption
-                                  ? (name) => onCreateOption(property, name)
-                                  : undefined
-                              }
-                            />
-                          </div>
-                        </td>
-                      );
-                    })}
-                    {!readOnly && <td className="qdb-action-column">{actions(row)}</td>}
-                    <td className="qdb-table-spacer" />
-                  </tr>
-                )}
-              </Fragment>
+              <tbody key={label} className="qdb-table-group" aria-label={groupName}>
+                <tr className="qdb-group-row">
+                  <td colSpan={columnCount}>
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      onClick={() =>
+                        setCollapsed((current) =>
+                          expanded
+                            ? [...current, label]
+                            : current.filter((value) => value !== label),
+                        )
+                      }
+                    >
+                      {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                      <span title={groupName}>{groupName}</span>
+                      <small>{group.summary.length}</small>
+                    </button>
+                  </td>
+                </tr>
+                {expanded && header}
+                {expanded && group.rows.map(renderRow)}
+                {expanded && renderAddRow(initialCells)}
+                {expanded && renderSummary(group.summary)}
+              </tbody>
             );
-          })}
-          {!readOnly && onAdd && (
-            <tr className="qdb-new-row">
-              <td colSpan={properties.length + 2}>
-                <button
-                  type="button"
-                  className="qdb-add-row"
-                  disabled={adding}
-                  onClick={() => void add()}
-                >
-                  <Plus size={15} />
-                  {t('dbx.newRow')}
-                </button>
-              </td>
-            </tr>
-          )}
-        </tbody>
-        {properties.some((property) => view.aggregations?.[property.id]) && (
-          <tfoot>
-            <tr>
-              {properties.map((property, index) => (
-                <td
-                  key={property.id}
-                  className={sticky(index) ? 'qdb-frozen-column' : undefined}
-                  style={sticky(index)}
-                >
-                  <Summary
-                    property={property}
-                    values={summaryRows.map((row) => rowValue(data, row, property))}
-                    operation={view.aggregations?.[property.id]}
-                    compactCount={view.compactCounts?.includes(property.id)}
-                    onChange={
-                      !readOnly && onAggregate
-                        ? (operation) => onAggregate(property, operation)
-                        : undefined
-                    }
-                  />
-                </td>
-              ))}
-              {!readOnly && <td className="qdb-action-column" />}
-              <td className="qdb-table-spacer" />
-            </tr>
-          </tfoot>
+          })
+        ) : (
+          <tbody>
+            {rows.map(renderRow)}
+            {renderAddRow()}
+          </tbody>
         )}
+        {!grouped && hasSummary && <tfoot>{renderSummary(summaryRows)}</tfoot>}
       </table>
     </div>
   );

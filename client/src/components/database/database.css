@@ -1006,6 +1006,7 @@
   cursor: pointer;
 }
 .qdb-table tfoot:hover .qdb-summary > button,
+.qdb-table .qdb-summary-row:hover .qdb-summary > button,
 .qdb-summary:focus-within > button,
 .qdb-summary.has-calculation > button {
   opacity: 1;
@@ -1234,20 +1235,87 @@
 .qdb-table td.qdb-frozen-column.qdb-editing-cell {
   z-index: 3;
 }
+.qdb-table .qdb-group-row:hover {
+  background: transparent;
+}
+.qdb-table .qdb-group-row > td {
+  height: auto;
+  padding: 16px 0 4px;
+  border: 0;
+}
+.qdb-table .qdb-table-group:nth-of-type(1) .qdb-group-row > td {
+  padding-top: 4px;
+}
+.qdb-table .qdb-table-group .qdb-property-row > th {
+  border-top: 1px solid var(--border-color);
+}
 .qdb-table .qdb-group-row button {
+  position: sticky;
+  left: 0;
   display: flex;
   align-items: center;
   gap: 7px;
   min-height: 34px;
-  padding: 6px 10px;
+  max-width: min(420px, 75vw);
+  padding: 4px 8px;
   color: var(--text-primary);
   background: transparent;
   border: 0;
+  border-radius: 5px;
   font: inherit;
+  font-weight: 600;
   cursor: pointer;
+}
+.qdb-table .qdb-group-row button:hover {
+  background: var(--bg-hover);
+}
+.qdb-table .qdb-group-row button span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qdb-table .qdb-group-row button svg,
+.qdb-table .qdb-group-row button small {
+  flex: none;
 }
 .qdb-table .qdb-group-row button small {
   color: var(--text-secondary);
+  font-weight: 400;
+}
+.qdb-group-setting {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  padding: 4px 5px 4px 8px;
+  font-size: 12px;
+}
+.qdb-group-setting span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qdb-group-setting svg {
+  flex: none;
+}
+.qdb-group-setting button {
+  display: grid;
+  place-items: center;
+  padding: 2px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.qdb-group-setting button:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 .qdb-table .qdb-cell-page-icon {
   display: inline-flex;

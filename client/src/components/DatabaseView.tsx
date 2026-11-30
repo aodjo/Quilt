@@ -12,6 +12,7 @@ import {
   List,
   CalendarDays,
   Menu,
+  X,
 } from 'lucide-react';
 import * as api from '../lib/api';
 import type {
@@ -456,6 +457,10 @@ function DatabasePanel({
     setViewDrafts((current) => ({ ...current, [view.id]: { ...current[view.id], ...patch } }));
   const shownFilters = draftFilters ?? view.filters;
   const titleProperty = data.schema.properties.find((property) => property.type === 'title');
+  const grouping =
+    view.type === 'table'
+      ? data.schema.properties.find((property) => property.id === view.groupBy)
+      : undefined;
   const titleFilters = shownFilters.filter((filter) => filter.propertyId === titleProperty?.id);
   const titleSort = viewDraft?.sorts?.find((sort) => sort.propertyId === titleProperty?.id);
   const draftChanged =
@@ -597,8 +602,24 @@ function DatabasePanel({
           )}
         </div>
       </div>
-      {canEdit && (titleFilters.length > 0 || !!titleSort || draftChanged) && (
+      {canEdit && (grouping || titleFilters.length > 0 || !!titleSort || draftChanged) && (
         <div className="qdb-quick-view" aria-label={t('dbx.header.quickSettings')}>
+          {grouping && (
+            <div className="qdb-group-setting">
+              <Columns3 size={13} aria-hidden="true" />
+              <span>{t('dbx.groupedBy', { name: grouping.name })}</span>
+              <button
+                type="button"
+                aria-label={t('dbx.header.ungroup')}
+                title={t('dbx.header.ungroup')}
+                onClick={() =>
+                  perform({ type: 'view.update', id: view.id, patch: { groupBy: '' } })
+                }
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+          )}
           {titleProperty &&
             titleFilters.map((filter) => (
               <TitleFilterChip

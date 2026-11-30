@@ -609,6 +609,8 @@
   "dbx.checked": "Checked",
   "dbx.unchecked": "Unchecked",
   "dbx.noGroup": "No group",
+  "dbx.emptyPropertyGroup": "No {name}",
+  "dbx.groupedBy": "Grouped by {name}",
   "dbx.addInGroup": "New item in {name}",
   "dbx.noRows": "No items to display.",
   "dbx.today": "Today",

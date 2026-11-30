@@ -609,6 +609,8 @@
   "dbx.checked": "체크됨",
   "dbx.unchecked": "체크 안 됨",
   "dbx.noGroup": "그룹 없음",
+  "dbx.emptyPropertyGroup": "{name} 없음",
+  "dbx.groupedBy": "{name} 기준 그룹화",
   "dbx.addInGroup": "{name}에 새 항목",
   "dbx.noRows": "표시할 항목이 없습니다.",
   "dbx.today": "오늘",

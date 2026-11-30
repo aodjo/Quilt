@@ -435,9 +435,9 @@ export function DatabaseSurface({
         onUpload={onUpload}
         onAdd={
           onAdd
-            ? async () => {
+            ? async (cells) => {
                 setLimit((value) => Math.max(value, rows.length + 1));
-                return onAdd({}, 'inline');
+                return onAdd(cells, 'inline');
               }
             : undefined
         }
