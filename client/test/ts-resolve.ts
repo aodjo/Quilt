@@ -40,11 +40,19 @@ registerHooks({
     try {
       return nextResolve(specifier, context);
     } catch (err) {
-      if (!(err instanceof Error) || !('code' in err) || err.code !== 'ERR_MODULE_NOT_FOUND' || !RELATIVE.test(specifier)) throw err;
+      if (
+        !(err instanceof Error) ||
+        !('code' in err) ||
+        err.code !== 'ERR_MODULE_NOT_FOUND' ||
+        !RELATIVE.test(specifier)
+      )
+        throw err;
       for (const suffix of CANDIDATE_SUFFIXES) {
         try {
           return nextResolve(specifier + suffix, context);
-        } catch { /* try the next candidate */ }
+        } catch {
+          /* try the next candidate */
+        }
       }
       throw err;
     }

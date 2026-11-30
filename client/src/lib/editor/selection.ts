@@ -21,7 +21,7 @@
 export function focusBlock(blockId: string, position: 'start' | 'end' | number = 'end') {
   requestAnimationFrame(() => {
     const el = document.querySelector(
-      `[data-block-id="${blockId}"] [contenteditable="true"]`
+      `[data-block-id="${blockId}"] [contenteditable="true"]`,
     ) as HTMLElement | null;
     if (!el) return;
     el.focus();

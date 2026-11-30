@@ -19,7 +19,7 @@
   // binding nothing.
   "routes": [
     { "pattern": "quilt.md", "custom_domain": true },
-    { "pattern": "www.quilt.md", "custom_domain": true }
+    { "pattern": "www.quilt.md", "custom_domain": true },
   ],
 
   // The workers.dev URL stays enabled while the custom domain is being set up.
@@ -36,7 +36,7 @@
     "directory": "../client/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/uploads/*"]
+    "run_worker_first": ["/api/*", "/uploads/*"],
   },
 
   "d1_databases": [
@@ -44,15 +44,15 @@
       "binding": "DB",
       "database_name": "quilt",
       "database_id": "00000000-0000-0000-0000-000000000000",
-      "migrations_dir": "migrations"
-    }
+      "migrations_dir": "migrations",
+    },
   ],
 
   "r2_buckets": [
     {
       "binding": "BUCKET",
-      "bucket_name": "quilt-uploads"
-    }
+      "bucket_name": "quilt-uploads",
+    },
   ],
 
   "vars": {
@@ -60,8 +60,8 @@
     // account via SSO. Empty means SSO can only sign in to accounts that
     // already exist -- see worker/src/lib/google-oauth.ts.
     "SSO_ALLOWED_DOMAINS": "",
-    "NODE_ENV": "production"
-  }
+    "NODE_ENV": "production",
+  },
 
   // Secrets (set with `npx wrangler secret put <NAME>`, never in this file):
   //   SESSION_SECRET        signs the session cookie; the Worker refuses to start without it

@@ -69,9 +69,9 @@ export function MathBlock({ block, onPropsChange }: Props) {
           ref={inputRef}
           className="quilt-math-input"
           value={source}
-          onChange={e => setSource(e.target.value)}
+          onChange={(e) => setSource(e.target.value)}
           onBlur={handleBlur}
-          onKeyDown={e => {
+          onKeyDown={(e) => {
             if (e.key === 'Enter' && e.shiftKey) {
               e.preventDefault();
               handleBlur();
@@ -87,7 +87,10 @@ export function MathBlock({ block, onPropsChange }: Props) {
   return (
     <div
       className="quilt-math-block rendered"
-      onClick={() => { setSource(block.props.latex || ''); setEditing(true); }}
+      onClick={() => {
+        setSource(block.props.latex || '');
+        setEditing(true);
+      }}
     >
       <div ref={renderRef} className="quilt-math-rendered" />
     </div>

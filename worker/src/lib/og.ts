@@ -50,7 +50,8 @@ function isBlockedIpLiteral(host: string): boolean {
   const v4 = h.match(/(?:^|:)((?:\d{1,3}\.){3}\d{1,3})$/);
   if (v4?.[1]) {
     const parts = v4[1].split('.').map(Number);
-    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255))
+      return true;
     const [a = 0, b = 0] = parts;
     if (a === 0 || a === 127 || a === 10) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
@@ -65,9 +66,9 @@ function isBlockedIpLiteral(host: string): boolean {
   // refused; a hostname never reaches this branch.
   if (h.includes(':')) {
     if (h === '::' || h === '::1') return true;
-    if (/^f[cd]/.test(h)) return true;            // fc00::/7 unique local
-    if (/^fe[89ab]/.test(h)) return true;         // fe80::/10 link local
-    if (/^ff/.test(h)) return true;               // ff00::/8 multicast
+    if (/^f[cd]/.test(h)) return true; // fc00::/7 unique local
+    if (/^fe[89ab]/.test(h)) return true; // fe80::/10 link local
+    if (/^ff/.test(h)) return true; // ff00::/8 multicast
     return false;
   }
 
@@ -169,13 +170,24 @@ export async function fetchOgPreview(target: string): Promise<OgPreview | null> 
   const getMeta = (property: string): string => {
     const escaped = property.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const match =
-      html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${escaped}["'][^>]+content=["']([^"']*)["']`, 'i')) ||
-      html.match(new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]+(?:property|name)=["']${escaped}["']`, 'i'));
+      html.match(
+        new RegExp(
+          `<meta[^>]+(?:property|name)=["']${escaped}["'][^>]+content=["']([^"']*)["']`,
+          'i',
+        ),
+      ) ||
+      html.match(
+        new RegExp(
+          `<meta[^>]+content=["']([^"']*)["'][^>]+(?:property|name)=["']${escaped}["']`,
+          'i',
+        ),
+      );
     return match?.[1] ?? '';
   };
 
   const pageUrl = current.toString();
-  const title = getMeta('og:title') || (html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] ?? '').trim();
+  const title =
+    getMeta('og:title') || (html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] ?? '').trim();
 
   const favicon = (() => {
     const m =

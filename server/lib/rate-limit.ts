@@ -16,7 +16,10 @@ const DEFAULT_MESSAGE = 'Too many requests.';
  * @param {((req: import('express').Request) => string)} [keyFn]
  * @return {string}
  */
-function resolveKey(req: import("express").Request, keyFn?: (req: import("express").Request) => string) {
+function resolveKey(
+  req: import('express').Request,
+  keyFn?: (req: import('express').Request) => string,
+) {
   if (typeof keyFn === 'function') {
     const key = keyFn(req);
     if (key) return String(key);
@@ -34,7 +37,10 @@ function resolveKey(req: import("express").Request, keyFn?: (req: import("expres
  * @param {string|((req: import('express').Request) => string)} [message]
  * @return {string}
  */
-function resolveMessage(req: import("express").Request, message?: string | ((req: import("express").Request) => string)) {
+function resolveMessage(
+  req: import('express').Request,
+  message?: string | ((req: import('express').Request) => string),
+) {
   const value = typeof message === 'function' ? message(req) : message;
   return value ? String(value) : DEFAULT_MESSAGE;
 }

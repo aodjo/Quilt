@@ -96,7 +96,7 @@ describe('splitContentAt invariants (every offset)', () => {
         assert.equal(
           contentToText(before) + contentToText(after),
           full,
-          `text lost or duplicated at offset ${offset} of ${full.length}`
+          `text lost or duplicated at offset ${offset} of ${full.length}`,
         );
       }
     });
@@ -107,16 +107,16 @@ describe('splitContentAt invariants (every offset)', () => {
         assert.equal(
           contentToText(mergeContent(before, after)),
           full,
-          `split/merge round trip broken at offset ${offset} of ${full.length}`
+          `split/merge round trip broken at offset ${offset} of ${full.length}`,
         );
       }
     });
 
     test(`${name}: no mention is duplicated or dropped at any offset`, () => {
-      const mentionIds = content.filter(c => c.type === 'mention').map(c => c.id);
+      const mentionIds = content.filter((c) => c.type === 'mention').map((c) => c.id);
       for (let offset = 0; offset <= full.length; offset++) {
         const [before, after] = splitContentAt(content, offset);
-        const seen = [...before, ...after].filter(c => c.type === 'mention').map(c => c.id);
+        const seen = [...before, ...after].filter((c) => c.type === 'mention').map((c) => c.id);
         assert.deepEqual(seen, mentionIds, `mention set changed at offset ${offset}`);
       }
     });
@@ -154,7 +154,11 @@ describe('splitContentAt placement', () => {
     const pageContent = [pageMention('p1', 'Home')];
     for (let offset = 1; offset <= 4; offset++) {
       const [before, after] = splitContentAt(pageContent, offset);
-      assert.deepEqual(before, pageContent, `offset ${offset} should keep the mention whole in before`);
+      assert.deepEqual(
+        before,
+        pageContent,
+        `offset ${offset} should keep the mention whole in before`,
+      );
       assert.deepEqual(after, []);
     }
 
@@ -163,7 +167,11 @@ describe('splitContentAt placement', () => {
     const userContent = [userMention('u1', 'ada')];
     for (let offset = 1; offset <= 4; offset++) {
       const [before, after] = splitContentAt(userContent, offset);
-      assert.deepEqual(before, userContent, `offset ${offset} should keep the mention whole in before`);
+      assert.deepEqual(
+        before,
+        userContent,
+        `offset ${offset} should keep the mention whole in before`,
+      );
       assert.deepEqual(after, []);
     }
   });
@@ -202,9 +210,9 @@ describe('isSameStyles', () => {
     assert.equal(
       isSameStyles(
         { bold: false, italic: false, code: false, underline: false, strikethrough: false },
-        {}
+        {},
       ),
-      true
+      true,
     );
   });
 

@@ -54,7 +54,11 @@ function getCaretFromPoint(x: number, y: number): { node: Node; offset: number }
  *                    if false, returns first text node at start (for upward drag)
  * @returns Object with text node and appropriate offset
  */
-function normalizeToTextNode(node: Node, offset: number, preferEnd: boolean): { node: Node; offset: number } {
+function normalizeToTextNode(
+  node: Node,
+  offset: number,
+  preferEnd: boolean,
+): { node: Node; offset: number } {
   if (node.nodeType === Node.TEXT_NODE) {
     return { node, offset };
   }
@@ -90,7 +94,7 @@ function normalizeToTextNode(node: Node, offset: number, preferEnd: boolean): { 
  * @returns The block ID string, or empty string if not found
  */
 function findBlockId(node: Node): string {
-  const el = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
+  const el = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
   return el?.closest('[data-block-id]')?.getAttribute('data-block-id') || '';
 }
 
@@ -135,7 +139,7 @@ const CE_DISABLED_ATTR = 'data-quilt-ce-disabled';
  * @param root - The block list element, or null
  */
 function disableEditables(root: HTMLElement | null): void {
-  root?.querySelectorAll('[contenteditable="true"]').forEach(el => {
+  root?.querySelectorAll('[contenteditable="true"]').forEach((el) => {
     el.setAttribute(CE_DISABLED_ATTR, 'true');
     el.setAttribute('contenteditable', 'false');
   });
@@ -149,14 +153,15 @@ function disableEditables(root: HTMLElement | null): void {
  * @param root - The block list element, or null
  */
 function restoreEditables(root: HTMLElement | null): void {
-  root?.querySelectorAll(`[${CE_DISABLED_ATTR}]`).forEach(el => {
+  root?.querySelectorAll(`[${CE_DISABLED_ATTR}]`).forEach((el) => {
     el.setAttribute('contenteditable', 'true');
     el.removeAttribute(CE_DISABLED_ATTR);
   });
 }
 
 export function BlockList() {
-  const { state, dispatch, selectedBlockIds, clearSelection, openFormatToolbar, formatToolbar } = useEditorContext();
+  const { state, dispatch, selectedBlockIds, clearSelection, openFormatToolbar, formatToolbar } =
+    useEditorContext();
   const listRef = useRef<HTMLDivElement>(null);
 
   const dragState = useRef<{
@@ -190,53 +195,56 @@ export function BlockList() {
    * Records the starting position for potential drag selection.
    *
    * @param e - React mouse event
-  */
-  const handleMouseDown = useCallback((e: React.MouseEvent) => {
-    const target = e.target as HTMLElement;
-    if (e.button !== 0) return;
+   */
+  const handleMouseDown = useCallback(
+    (e: React.MouseEvent) => {
+      const target = e.target as HTMLElement;
+      if (e.button !== 0) return;
 
-    if (target.closest('.quilt-drag-handle')) return;
-    if (target.closest('.quilt-format-toolbar')) return;
-    if (target.closest('.quilt-context-menu')) return;
-    if (target.closest('.quilt-slash-menu')) return;
-    if (target.closest('.quilt-mention-menu')) return;
+      if (target.closest('.quilt-drag-handle')) return;
+      if (target.closest('.quilt-format-toolbar')) return;
+      if (target.closest('.quilt-context-menu')) return;
+      if (target.closest('.quilt-slash-menu')) return;
+      if (target.closest('.quilt-mention-menu')) return;
 
-    if (selectedBlockIds.size > 0) {
-      clearSelection();
-    }
-
-    // Clicking block chrome (marker, gutter, wrapper padding) should still focus the block.
-    if (!target.closest('[contenteditable]') && !target.closest('button, a, input, textarea')) {
-      const clickedBlock = target.closest('[data-block-id]');
-      const clickedBlockId = clickedBlock?.getAttribute('data-block-id');
-      if (clickedBlockId) {
-        e.preventDefault();
-        focusBlock(clickedBlockId, 'end');
-        dragState.current = null;
-        return;
+      if (selectedBlockIds.size > 0) {
+        clearSelection();
       }
 
-      // Clicking empty area below blocks moves cursor to end of the last block.
-      if (target === listRef.current && state.blocks.length > 0) {
-        e.preventDefault();
-        focusBlock(state.blocks[state.blocks.length - 1].id, 'end');
-        dragState.current = null;
-        return;
-      }
-    }
+      // Clicking block chrome (marker, gutter, wrapper padding) should still focus the block.
+      if (!target.closest('[contenteditable]') && !target.closest('button, a, input, textarea')) {
+        const clickedBlock = target.closest('[data-block-id]');
+        const clickedBlockId = clickedBlock?.getAttribute('data-block-id');
+        if (clickedBlockId) {
+          e.preventDefault();
+          focusBlock(clickedBlockId, 'end');
+          dragState.current = null;
+          return;
+        }
 
-    const caret = getCaretFromPoint(e.clientX, e.clientY);
-    if (caret) {
-      dragState.current = {
-        startX: e.clientX,
-        startY: e.clientY,
-        startNode: caret.node,
-        startOffset: caret.offset,
-        startBlockId: findBlockId(caret.node),
-        crossBlock: false,
-      };
-    }
-  }, [selectedBlockIds.size, clearSelection, state.blocks]);
+        // Clicking empty area below blocks moves cursor to end of the last block.
+        if (target === listRef.current && state.blocks.length > 0) {
+          e.preventDefault();
+          focusBlock(state.blocks[state.blocks.length - 1].id, 'end');
+          dragState.current = null;
+          return;
+        }
+      }
+
+      const caret = getCaretFromPoint(e.clientX, e.clientY);
+      if (caret) {
+        dragState.current = {
+          startX: e.clientX,
+          startY: e.clientY,
+          startNode: caret.node,
+          startOffset: caret.offset,
+          startBlockId: findBlockId(caret.node),
+          crossBlock: false,
+        };
+      }
+    },
+    [selectedBlockIds.size, clearSelection, state.blocks],
+  );
 
   /**
    * Effect: Restores contentEditable state whenever no format toolbar is open.
@@ -332,7 +340,9 @@ export function BlockList() {
       const currentEl = document.querySelector(`[data-block-id="${currentBlockId}"]`);
       if (!startEl || !currentEl) return;
 
-      const isDraggingUp = !!(currentEl.compareDocumentPosition(startEl) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const isDraggingUp = !!(
+        currentEl.compareDocumentPosition(startEl) & Node.DOCUMENT_POSITION_FOLLOWING
+      );
 
       // Normalize caret to text node
       // Up drag: prefer start of text (false), Down drag: prefer end of text (true)
@@ -340,7 +350,12 @@ export function BlockList() {
 
       try {
         // Use setBaseAndExtent for proper direction handling
-        sel.setBaseAndExtent(drag.startNode, drag.startOffset, normalizedCaret.node, normalizedCaret.offset);
+        sel.setBaseAndExtent(
+          drag.startNode,
+          drag.startOffset,
+          normalizedCaret.node,
+          normalizedCaret.offset,
+        );
       } catch (err) {
         console.error('Selection error:', err);
       }
@@ -377,12 +392,14 @@ export function BlockList() {
             const range = sel.getRangeAt(0);
 
             // Save selection info BEFORE restoring contentEditables
-            const startBlockEl = range.startContainer.nodeType === Node.ELEMENT_NODE
-              ? (range.startContainer as Element).closest('[data-block-id]')
-              : range.startContainer.parentElement?.closest('[data-block-id]');
-            const endBlockEl = range.endContainer.nodeType === Node.ELEMENT_NODE
-              ? (range.endContainer as Element).closest('[data-block-id]')
-              : range.endContainer.parentElement?.closest('[data-block-id]');
+            const startBlockEl =
+              range.startContainer.nodeType === Node.ELEMENT_NODE
+                ? (range.startContainer as Element).closest('[data-block-id]')
+                : range.startContainer.parentElement?.closest('[data-block-id]');
+            const endBlockEl =
+              range.endContainer.nodeType === Node.ELEMENT_NODE
+                ? (range.endContainer as Element).closest('[data-block-id]')
+                : range.endContainer.parentElement?.closest('[data-block-id]');
 
             if (startBlockEl && endBlockEl) {
               const startBlockId = startBlockEl.getAttribute('data-block-id') || '';
@@ -391,21 +408,32 @@ export function BlockList() {
               // Get all block IDs in selection
               const blockList = startBlockEl.closest('.quilt-block-list');
               if (blockList) {
-                const allBlocks = Array.from(blockList.querySelectorAll(':scope > [data-block-id]'));
+                const allBlocks = Array.from(
+                  blockList.querySelectorAll(':scope > [data-block-id]'),
+                );
                 const startIdx = allBlocks.indexOf(startBlockEl);
                 const endIdx = allBlocks.indexOf(endBlockEl);
                 const from = Math.min(startIdx, endIdx);
                 const to = Math.max(startIdx, endIdx);
-                const blockIds = allBlocks.slice(from, to + 1)
-                  .map(el => el.getAttribute('data-block-id') || '')
+                const blockIds = allBlocks
+                  .slice(from, to + 1)
+                  .map((el) => el.getAttribute('data-block-id') || '')
                   .filter(Boolean);
 
                 crossBlockSelection = {
                   blockIds,
                   startBlockId,
                   endBlockId,
-                  startCharOffset: getBlockCharOffset(startBlockEl, range.startContainer, range.startOffset),
-                  endCharOffset: getBlockCharOffset(endBlockEl, range.endContainer, range.endOffset),
+                  startCharOffset: getBlockCharOffset(
+                    startBlockEl,
+                    range.startContainer,
+                    range.startOffset,
+                  ),
+                  endCharOffset: getBlockCharOffset(
+                    endBlockEl,
+                    range.endContainer,
+                    range.endOffset,
+                  ),
                 };
               }
             }
@@ -444,10 +472,33 @@ export function BlockList() {
    */
   useEffect(() => {
     const NON_INPUT_KEYS = new Set([
-      'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Escape', 'Tab',
-      'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-      'Home', 'End', 'PageUp', 'PageDown',
-      'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
+      'Shift',
+      'Control',
+      'Alt',
+      'Meta',
+      'CapsLock',
+      'Escape',
+      'Tab',
+      'ArrowUp',
+      'ArrowDown',
+      'ArrowLeft',
+      'ArrowRight',
+      'Home',
+      'End',
+      'PageUp',
+      'PageDown',
+      'F1',
+      'F2',
+      'F3',
+      'F4',
+      'F5',
+      'F6',
+      'F7',
+      'F8',
+      'F9',
+      'F10',
+      'F11',
+      'F12',
     ]);
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -465,15 +516,19 @@ export function BlockList() {
 
       e.preventDefault();
 
-      const startEl = document.querySelector(`[data-block-id="${startBlockId}"] [contenteditable]`) as HTMLElement;
-      const endEl = document.querySelector(`[data-block-id="${endBlockId}"] [contenteditable]`) as HTMLElement;
+      const startEl = document.querySelector(
+        `[data-block-id="${startBlockId}"] [contenteditable]`,
+      ) as HTMLElement;
+      const endEl = document.querySelector(
+        `[data-block-id="${endBlockId}"] [contenteditable]`,
+      ) as HTMLElement;
       if (!startEl || !endEl) return;
 
       const startOffset = getCharOffset(startEl, range.startContainer, range.startOffset);
       const endOffset = getCharOffset(endEl, range.endContainer, range.endOffset);
 
-      const startIdx = state.blocks.findIndex(b => b.id === startBlockId);
-      const endIdx = state.blocks.findIndex(b => b.id === endBlockId);
+      const startIdx = state.blocks.findIndex((b) => b.id === startBlockId);
+      const endIdx = state.blocks.findIndex((b) => b.id === endBlockId);
       if (startIdx === -1 || endIdx === -1) return;
 
       // Split content at selection points, preserving styles
@@ -491,8 +546,8 @@ export function BlockList() {
         dispatch({ type: 'INSERT_BLOCK_AFTER', afterId: startBlockId, block: newBlock });
         focusBlock(newBlock.id, 'start');
       } else {
-        const insertChar = (e.key === 'Backspace' || e.key === 'Delete') ? '' :
-                           (e.key.length === 1 ? e.key : '');
+        const insertChar =
+          e.key === 'Backspace' || e.key === 'Delete' ? '' : e.key.length === 1 ? e.key : '';
 
         // Insert typed character with no style, then merge with after content
         const insertContent: InlineContent[] = insertChar
@@ -527,10 +582,10 @@ export function BlockList() {
 
       if (e.key === 'Backspace' || e.key === 'Delete') {
         e.preventDefault();
-        const firstSelectedIdx = state.blocks.findIndex(b => selectedBlockIds.has(b.id));
+        const firstSelectedIdx = state.blocks.findIndex((b) => selectedBlockIds.has(b.id));
         const focusIdx = firstSelectedIdx > 0 ? firstSelectedIdx - 1 : -1;
 
-        const remaining = state.blocks.filter(b => !selectedBlockIds.has(b.id));
+        const remaining = state.blocks.filter((b) => !selectedBlockIds.has(b.id));
         if (remaining.length === 0) {
           const newBlock = createBlock('paragraph');
           dispatch({ type: 'SET_BLOCKS', blocks: [newBlock] });
@@ -561,11 +616,7 @@ export function BlockList() {
   }, [selectedBlockIds, state.blocks, dispatch, clearSelection]);
 
   return (
-    <div
-      ref={listRef}
-      className="quilt-block-list"
-      onMouseDown={handleMouseDown}
-    >
+    <div ref={listRef} className="quilt-block-list" onMouseDown={handleMouseDown}>
       {state.blocks.map((block, index) => (
         <BlockComponent
           key={block.id}

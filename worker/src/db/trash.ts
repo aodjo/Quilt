@@ -71,7 +71,10 @@ type SnapshotHistory = { filename: string; content: string; createdAt: number };
  * @return Page metadata.
  */
 function normalizePageMeta(raw: unknown, pageId: string): Page {
-  const meta = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+  const meta = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<
+    string,
+    unknown
+  >;
   const scope = meta.scope === 'personal' || meta.scope === 'team' ? meta.scope : null;
   const createdAt = toInt(meta.createdAt, 0);
   return {
@@ -115,14 +118,16 @@ export async function listTrashForUser(
 ): Promise<TrashListEntry[]> {
   if (!userId) return [];
 
-  const statements = accessPredicates(userId, teamIds,workspaceId).map((predicate) =>
+  const statements = accessPredicates(userId, teamIds, workspaceId).map((predicate) =>
     db
-      .prepare(`
+      .prepare(
+        `
         SELECT trash_id, page_id, page_meta_json, deleted_at
         FROM trash_meta
         WHERE ${predicate.sql}
         ORDER BY deleted_at ASC, trash_id ASC
-      `)
+      `,
+      )
       .bind(...predicate.values),
   );
 
@@ -181,7 +186,7 @@ function accessPredicates(
           (NOT EXISTS(SELECT 1 FROM page_access_settings s WHERE s.page_id=trash_meta.page_id)
            AND NOT EXISTS(SELECT 1 FROM page_permissions g WHERE g.page_id=trash_meta.page_id)))
       `,
-      values: [...ids, userId, userId,userId,workspaceId ?? null,workspaceId ?? null,userId],
+      values: [...ids, userId, userId, userId, workspaceId ?? null, workspaceId ?? null, userId],
     };
   };
 
@@ -199,12 +204,14 @@ function accessPredicates(
 export async function getTrashItem(db: D1Database, id: string): Promise<TrashItem | null> {
   if (!id) return null;
   const row = await db
-    .prepare(`
+    .prepare(
+      `
       SELECT trash_id, page_id, page_meta_json, comments_json, reactions_json,
              favorites_json, history_json, deleted_at
       FROM trash_meta
       WHERE trash_id = ?
-    `)
+    `,
+    )
     .bind(id)
     .first<TrashMetaFullRow>();
   if (!row) return null;
@@ -253,12 +260,17 @@ export async function trashPage(db: D1Database, pageId: string): Promise<string 
   const tree = await listPageTree(db, pageId);
   const root = tree.find((page) => page.id === pageId);
   if (!root) return null;
-  const managedRows=await db.prepare(`WITH RECURSIVE managed(id,workspace_id) AS (
+  const managedRows = await db
+    .prepare(
+      `WITH RECURSIVE managed(id,workspace_id) AS (
     SELECT p.id,p.workspace_id FROM page_access_settings s JOIN pages_meta p ON p.id=s.page_id WHERE p.workspace_id IS ?
     UNION SELECT p.id,p.workspace_id FROM page_permissions g JOIN pages_meta p ON p.id=g.page_id WHERE p.workspace_id IS ?
     UNION SELECT p.id,p.workspace_id FROM pages_meta p JOIN managed m ON p.parent_id=m.id AND p.workspace_id IS m.workspace_id
-  ) SELECT id FROM managed`).bind(root.workspaceId??null,root.workspaceId??null).all<{id:string}>();
-  const managed=new Set(managedRows.results.map(row=>row.id));
+  ) SELECT id FROM managed`,
+    )
+    .bind(root.workspaceId ?? null, root.workspaceId ?? null)
+    .all<{ id: string }>();
+  const managed = new Set(managedRows.results.map((row) => row.id));
 
   const ids = tree.map((page) => page.id);
   const snapshots = await readPageSnapshots(db, ids);
@@ -279,16 +291,23 @@ export async function trashPage(db: D1Database, pageId: string): Promise<string 
     const snapshot = snapshots.get(page.id) ?? emptySnapshot();
     // Retain a restricted marker on inherited descendants too: a missing
     // parent in the trash must never reactivate a legacy team-wide default.
-    if(managed.has(page.id))statements.push(db.prepare("INSERT OR IGNORE INTO page_access_settings VALUES (?,'restricted','view')").bind(page.id));
+    if (managed.has(page.id))
+      statements.push(
+        db
+          .prepare("INSERT OR IGNORE INTO page_access_settings VALUES (?,'restricted','view')")
+          .bind(page.id),
+      );
 
     statements.push(
       db
-        .prepare(`
+        .prepare(
+          `
           INSERT INTO trash_meta(
             trash_id, page_id, page_meta_json, comments_json, reactions_json,
             favorites_json, history_json, deleted_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        `)
+        `,
+        )
         .bind(
           id,
           page.id,
@@ -306,7 +325,9 @@ export async function trashPage(db: D1Database, pageId: string): Promise<string 
       // it, and statements inside a batch run in order.
       statements.push(
         db
-          .prepare('INSERT INTO trash_content(trash_id, type, content, deleted_at) VALUES (?, ?, ?, ?)')
+          .prepare(
+            'INSERT INTO trash_content(trash_id, type, content, deleted_at) VALUES (?, ?, ?, ?)',
+          )
           .bind(id, snapshot.content.type, snapshot.content.content, now),
       );
     }
@@ -381,43 +402,53 @@ async function readPageSnapshots(
     const list = placeholders(ids.length);
     statements.push(
       db
-        .prepare(`
+        .prepare(
+          `
           SELECT page_id, comment_id, text, author_id, author_name, created_at, parent_id, resolved
           FROM comments
           WHERE page_id IN (${list})
           ORDER BY page_id ASC, position ASC, created_at ASC, comment_id ASC
-        `)
+        `,
+        )
         .bind(...ids),
       db
-        .prepare(`
+        .prepare(
+          `
           SELECT page_id, comment_id, emoji, user_id, user_name
           FROM comment_reactions
           WHERE page_id IN (${list})
           ORDER BY page_id ASC, comment_id ASC, position ASC
-        `)
+        `,
+        )
         .bind(...ids),
       db
-        .prepare(`
+        .prepare(
+          `
           SELECT user_id, page_id, position, created_at
           FROM favorites
           WHERE page_id IN (${list})
           ORDER BY page_id ASC, position ASC, created_at ASC
-        `)
+        `,
+        )
         .bind(...ids),
       db
-        .prepare(`
+        .prepare(
+          `
           SELECT page_id, filename, content, created_at
           FROM page_history
           WHERE page_id IN (${list})
           ORDER BY page_id ASC, filename ASC
-        `)
+        `,
+        )
         .bind(...ids),
       db
-        .prepare(`
+        .prepare(
+          `
           SELECT page_id, type, content
           FROM page_content
           WHERE page_id IN (${list})
-        `)
+        `,
+        )
         .bind(...ids),
     );
   }
@@ -517,36 +548,96 @@ async function readPageSnapshots(
  */
 export class DatabaseRowRestoreConflict extends Error {}
 
-export async function restoreFromTrash(db: D1Database, id: string, databaseAttempt = 0): Promise<Page | null> {
+export async function restoreFromTrash(
+  db: D1Database,
+  id: string,
+  databaseAttempt = 0,
+): Promise<Page | null> {
   const item = await getTrashItem(db, id);
   if (!item) return null;
 
   const pageId = item.pageId;
   const meta = item.pageMeta;
-  const metadataRow = await db.prepare('SELECT page_meta_json FROM trash_meta WHERE trash_id=?').bind(id).first<{ page_meta_json: string }>();
+  const metadataRow = await db
+    .prepare('SELECT page_meta_json FROM trash_meta WHERE trash_id=?')
+    .bind(id)
+    .first<{ page_meta_json: string }>();
   const metadata = parseJsonSafe<Record<string, unknown>>(metadataRow?.page_meta_json ?? '{}', {});
   let databaseRestore: { id: string; before: string; after: string } | undefined;
   if (metadata._databaseRow != null) {
     try {
-      if (typeof metadata._databaseId !== 'string' || metadata._databaseId !== meta.parentId) throw new Error('The original database is not available');
-      const parent = await getPage(db, metadata._databaseId), content = await getPageContent(db, metadata._databaseId);
-      if (!parent || parent.type !== 'database' || parent.wrappedKey || parent.workspaceId !== meta.workspaceId || !content || content.type !== 'database') throw new Error('Restore the original database before restoring its row');
+      if (typeof metadata._databaseId !== 'string' || metadata._databaseId !== meta.parentId)
+        throw new Error('The original database is not available');
+      const parent = await getPage(db, metadata._databaseId),
+        content = await getPageContent(db, metadata._databaseId);
+      if (
+        !parent ||
+        parent.type !== 'database' ||
+        parent.wrappedKey ||
+        parent.workspaceId !== meta.workspaceId ||
+        !content ||
+        content.type !== 'database'
+      )
+        throw new Error('Restore the original database before restoring its row');
       const data = normalizeDatabase(JSON.parse(content.content));
       const saved = metadata._databaseRow as Record<string, unknown>;
-      if (!saved || typeof saved !== 'object' || Array.isArray(saved) || typeof saved.id !== 'string' || saved.pageId !== pageId || !saved.cells || typeof saved.cells !== 'object' || Array.isArray(saved.cells)) throw new Error('Invalid row snapshot');
+      if (
+        !saved ||
+        typeof saved !== 'object' ||
+        Array.isArray(saved) ||
+        typeof saved.id !== 'string' ||
+        saved.pageId !== pageId ||
+        !saved.cells ||
+        typeof saved.cells !== 'object' ||
+        Array.isArray(saved.cells)
+      )
+        throw new Error('Invalid row snapshot');
       if (Array.isArray(metadata._databaseProperties)) {
-        const oldSchema = normalizeDatabase({ title: '', schema: { properties: metadata._databaseProperties }, rows: [] }).schema;
+        const oldSchema = normalizeDatabase({
+          title: '',
+          schema: { properties: metadata._databaseProperties },
+          rows: [],
+        }).schema;
         for (const propertyId of Object.keys(saved.cells)) {
-          const oldProperty = oldSchema.properties.find(property => property.id === propertyId), currentProperty = data.schema.properties.find(property => property.id === propertyId);
-          if (!oldProperty || !currentProperty || oldProperty.type !== currentProperty.type || JSON.stringify(oldProperty.relation) !== JSON.stringify(currentProperty.relation)) throw new Error('The database schema changed. Restore the property before restoring this row.');
+          const oldProperty = oldSchema.properties.find((property) => property.id === propertyId),
+            currentProperty = data.schema.properties.find((property) => property.id === propertyId);
+          if (
+            !oldProperty ||
+            !currentProperty ||
+            oldProperty.type !== currentProperty.type ||
+            JSON.stringify(oldProperty.relation) !== JSON.stringify(currentProperty.relation)
+          )
+            throw new Error(
+              'The database schema changed. Restore the property before restoring this row.',
+            );
         }
       }
-      if (data.rows.some(row => row.id === saved.id || row.pageId === pageId)) throw new Error('A row with this identifier already exists');
-      const title = data.schema.properties.find(property => property.type === 'title')!;
-      const row = { ...saved, cells: { ...(saved.cells as Record<string, unknown>), [title.id]: meta.title }, pageId };
-      const next: DbData = normalizeDatabase({ ...data, title: parent.title, revision: data.revision + 1, rows: [...data.rows, row] });
-      databaseRestore = { id: parent.id, before: content.content, after: JSON.stringify({ ...next, _commit: crypto.randomUUID() }) };
-    } catch (error) { throw new DatabaseRowRestoreConflict(error instanceof Error ? error.message : 'The row no longer matches the current database schema'); }
+      if (data.rows.some((row) => row.id === saved.id || row.pageId === pageId))
+        throw new Error('A row with this identifier already exists');
+      const title = data.schema.properties.find((property) => property.type === 'title')!;
+      const row = {
+        ...saved,
+        cells: { ...(saved.cells as Record<string, unknown>), [title.id]: meta.title },
+        pageId,
+      };
+      const next: DbData = normalizeDatabase({
+        ...data,
+        title: parent.title,
+        revision: data.revision + 1,
+        rows: [...data.rows, row],
+      });
+      databaseRestore = {
+        id: parent.id,
+        before: content.content,
+        after: JSON.stringify({ ...next, _commit: crypto.randomUUID() }),
+      };
+    } catch (error) {
+      throw new DatabaseRowRestoreConflict(
+        error instanceof Error
+          ? error.message
+          : 'The row no longer matches the current database schema',
+      );
+    }
   }
   const favoriteUserIds = [...new Set(item.favorites.map((f) => f.userId).filter(Boolean))];
 
@@ -554,9 +645,7 @@ export async function restoreFromTrash(db: D1Database, id: string, databaseAttem
     db.prepare('SELECT type, content FROM trash_content WHERE trash_id = ?').bind(id),
     // `id = NULL` is never true, so a page with no parent (or whose team is
     // already gone) comes back with no rows instead of needing a special case.
-    db
-      .prepare('SELECT 1 AS ok FROM pages_meta WHERE id = ?')
-      .bind(meta.parentId),
+    db.prepare('SELECT 1 AS ok FROM pages_meta WHERE id = ?').bind(meta.parentId),
     db.prepare('SELECT 1 AS ok FROM teams WHERE id = ?').bind(meta.teamId),
   ];
   const favoriteChunks = chunk(favoriteUserIds);
@@ -595,15 +684,40 @@ export async function restoreFromTrash(db: D1Database, id: string, databaseAttem
 
   const statements: D1PreparedStatement[] = [];
   if (databaseRestore) {
-    const now = Date.now(), token = crypto.randomUUID();
-    statements.push(db.prepare('UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type=\'database\' AND content=?').bind(databaseRestore.after, now, databaseRestore.id, databaseRestore.before));
+    const now = Date.now(),
+      token = crypto.randomUUID();
+    statements.push(
+      db
+        .prepare(
+          "UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=?",
+        )
+        .bind(databaseRestore.after, now, databaseRestore.id, databaseRestore.before),
+    );
     // A failed CAS must abort the entire batch, including the ordinary page restore.
-    statements.push(db.prepare("SELECT CASE WHEN changes()=1 THEN 1 ELSE json('database_row_restore_conflict') END AS database_restore_guard"));
-    statements.push(db.prepare('UPDATE pages_meta SET updated_at=? WHERE id=?').bind(now, databaseRestore.id));
-    statements.push(db.prepare('INSERT INTO page_history(page_id,filename,content,created_at) VALUES (?,?,?,?)').bind(databaseRestore.id, `${now}-restore-${token}.json`, databaseRestore.before, now));
-    statements.push(db.prepare('DELETE FROM page_history WHERE page_id=? AND filename NOT IN(SELECT filename FROM page_history WHERE page_id=? ORDER BY created_at DESC,filename DESC LIMIT 20)').bind(databaseRestore.id, databaseRestore.id));
+    statements.push(
+      db.prepare(
+        "SELECT CASE WHEN changes()=1 THEN 1 ELSE json('database_row_restore_conflict') END AS database_restore_guard",
+      ),
+    );
+    statements.push(
+      db.prepare('UPDATE pages_meta SET updated_at=? WHERE id=?').bind(now, databaseRestore.id),
+    );
+    statements.push(
+      db
+        .prepare('INSERT INTO page_history(page_id,filename,content,created_at) VALUES (?,?,?,?)')
+        .bind(databaseRestore.id, `${now}-restore-${token}.json`, databaseRestore.before, now),
+    );
+    statements.push(
+      db
+        .prepare(
+          'DELETE FROM page_history WHERE page_id=? AND filename NOT IN(SELECT filename FROM page_history WHERE page_id=? ORDER BY created_at DESC,filename DESC LIMIT 20)',
+        )
+        .bind(databaseRestore.id, databaseRestore.id),
+    );
   }
-  statements.push(db.prepare(pageStatements.insertSql()).bind(...pageStatements.insertValues(restored)));
+  statements.push(
+    db.prepare(pageStatements.insertSql()).bind(...pageStatements.insertValues(restored)),
+  );
 
   if (contentRow) {
     statements.push(
@@ -623,12 +737,14 @@ export async function restoreFromTrash(db: D1Database, id: string, databaseAttem
   comments.forEach((comment, index) => {
     statements.push(
       db
-        .prepare(`
+        .prepare(
+          `
           INSERT INTO comments(
             page_id, comment_id, text, author_id, author_name, created_at,
             parent_id, resolved, position
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `)
+        `,
+        )
         .bind(
           pageId,
           comment.id,
@@ -649,10 +765,12 @@ export async function restoreFromTrash(db: D1Database, id: string, databaseAttem
     if (!commentIds.has(reaction.commentId)) continue;
     statements.push(
       db
-        .prepare(`
+        .prepare(
+          `
           INSERT INTO comment_reactions(page_id, comment_id, emoji, user_id, user_name, position)
           VALUES (?, ?, ?, ?, ?, ?)
-        `)
+        `,
+        )
         .bind(
           pageId,
           reaction.commentId,
@@ -670,7 +788,9 @@ export async function restoreFromTrash(db: D1Database, id: string, databaseAttem
     if (!favorite || !favorite.userId || !liveUserIds.has(favorite.userId)) continue;
     statements.push(
       db
-        .prepare('INSERT INTO favorites(user_id, page_id, position, created_at) VALUES (?, ?, ?, ?)')
+        .prepare(
+          'INSERT INTO favorites(user_id, page_id, position, created_at) VALUES (?, ?, ?, ?)',
+        )
         .bind(favorite.userId, pageId, favoritePosition, toInt(favorite.createdAt, Date.now())),
     );
     favoritePosition += 1;
@@ -680,21 +800,31 @@ export async function restoreFromTrash(db: D1Database, id: string, databaseAttem
     if (!version || !version.filename) continue;
     statements.push(
       db
-        .prepare('INSERT INTO page_history(page_id, filename, content, created_at) VALUES (?, ?, ?, ?)')
-        .bind(pageId, version.filename, version.content ?? '', toInt(version.createdAt, Date.now())),
+        .prepare(
+          'INSERT INTO page_history(page_id, filename, content, created_at) VALUES (?, ?, ?, ?)',
+        )
+        .bind(
+          pageId,
+          version.filename,
+          version.content ?? '',
+          toInt(version.createdAt, Date.now()),
+        ),
     );
   }
 
   // trash_content cascades from this delete.
   statements.push(db.prepare('DELETE FROM trash_meta WHERE trash_id = ?').bind(id));
 
-  try { await db.batch(statements); }
-  catch (error) {
+  try {
+    await db.batch(statements);
+  } catch (error) {
     if (databaseRestore) {
       const current = await getPageContent(db, databaseRestore.id);
       if (current?.content !== databaseRestore.before) {
         if (databaseAttempt < 7) return restoreFromTrash(db, id, databaseAttempt + 1);
-        throw new DatabaseRowRestoreConflict('The database changed repeatedly. Retry restoring the row.');
+        throw new DatabaseRowRestoreConflict(
+          'The database changed repeatedly. Retry restoring the row.',
+        );
       }
     }
     throw error;
@@ -714,7 +844,9 @@ export async function restoreFromTrash(db: D1Database, id: string, databaseAttem
  * @return Comments in insertion order with validated parent ids.
  */
 function orderCommentsParentsFirst(comments: readonly Comment[]): Comment[] {
-  const valid = comments.filter((comment) => comment && typeof comment.id === 'string' && comment.id);
+  const valid = comments.filter(
+    (comment) => comment && typeof comment.id === 'string' && comment.id,
+  );
   const ids = new Set(valid.map((comment) => comment.id));
 
   const normalized = valid.map((comment) => ({
@@ -792,7 +924,7 @@ export async function emptyTrash(
 ): Promise<number> {
   if (!userId) return 0;
 
-  const statements = accessPredicates(userId, teamIds,workspaceId).map((predicate) =>
+  const statements = accessPredicates(userId, teamIds, workspaceId).map((predicate) =>
     db.prepare(`DELETE FROM trash_meta WHERE ${predicate.sql}`).bind(...predicate.values),
   );
 

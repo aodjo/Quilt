@@ -8,15 +8,22 @@ interface Props {
   depth: number;
   onContextMenu: (e: React.MouseEvent, item: TreeNode) => void;
   onDragStart?: (e: React.DragEvent, item: TreeNode) => void;
-  onDropItem?: (draggedId: string, targetId: string, position: 'before' | 'after' | 'inside') => void;
+  onDropItem?: (
+    draggedId: string,
+    targetId: string,
+    position: 'before' | 'after' | 'inside',
+  ) => void;
   onNewSubPage?: (parentId: string, anchor?: HTMLElement) => void;
 }
 
 const STORAGE_KEY = 'sidebar-open-pages';
 
 function getOpenPages(): string[] {
-  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); }
-  catch { return []; }
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+  } catch {
+    return [];
+  }
 }
 
 function saveOpenPages(ids: string[]) {
@@ -25,9 +32,8 @@ function saveOpenPages(ids: string[]) {
 
 function isDescendantActive(node: TreeNode, activeId: string): boolean {
   if (node.id === activeId) return true;
-  return (node.children || []).some(c => isDescendantActive(c, activeId));
+  return (node.children || []).some((c) => isDescendantActive(c, activeId));
 }
-
 
 export function PageIcon() {
   return (
@@ -41,7 +47,7 @@ export function PageIcon() {
 export function DragHandleIcon({ size = 24 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
-      <path d="M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/>
+      <path d="M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z" />
     </svg>
   );
 }
@@ -49,14 +55,29 @@ export function DragHandleIcon({ size = 24 }: { size?: number }) {
 export function DatabaseIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-      <rect x="2.5" y="2.5" width="11" height="11" rx="1" stroke="currentColor" strokeWidth="1.25" />
+      <rect
+        x="2.5"
+        y="2.5"
+        width="11"
+        height="11"
+        rx="1"
+        stroke="currentColor"
+        strokeWidth="1.25"
+      />
       <line x1="2.5" y1="6" x2="13.5" y2="6" stroke="currentColor" strokeWidth="1.25" />
       <line x1="6" y1="6" x2="6" y2="13.5" stroke="currentColor" strokeWidth="1.25" />
     </svg>
   );
 }
 
-export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropItem, onNewSubPage }: Props) {
+export function SidebarItem({
+  item,
+  depth,
+  onContextMenu,
+  onDragStart,
+  onDropItem,
+  onNewSubPage,
+}: Props) {
   const { t } = useI18n();
   const location = useLocation();
   const indent = 12 + depth * 12;
@@ -66,7 +87,8 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
   const isDb = item.type === 'database';
 
   const savedOpen = getOpenPages();
-  const defaultOpen = savedOpen.includes(item.id) || (hasChildren && isDescendantActive(item, currentPageId));
+  const defaultOpen =
+    savedOpen.includes(item.id) || (hasChildren && isDescendantActive(item, currentPageId));
   const [open, setOpen] = useState(defaultOpen);
   const [dropPosition, setDropPosition] = useState<'before' | 'after' | 'inside' | null>(null);
 
@@ -79,7 +101,7 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
     e.stopPropagation();
     const next = !open;
     setOpen(next);
-    const saved = getOpenPages().filter(id => id !== item.id);
+    const saved = getOpenPages().filter((id) => id !== item.id);
     if (next) saved.push(item.id);
     saveOpenPages(saved);
   };
@@ -140,7 +162,7 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
       <div
         className={`nav-row ${isActive ? 'active' : ''} ${dropClass}`}
         style={{ paddingLeft: indent }}
-        draggable={item.permission!=='view'&&item.permission!=='comment'}
+        draggable={item.permission !== 'view' && item.permission !== 'comment'}
         onDragStart={handleDragStart}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
@@ -150,38 +172,63 @@ export function SidebarItem({ item, depth, onContextMenu, onDragStart, onDropIte
           to={`/${item.id}`}
           className="nav-row-link"
           draggable={false}
-          onContextMenu={(e) => {e.preventDefault();if(item.permission!=='view'&&item.permission!=='comment')onContextMenu(e,item);}}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            if (item.permission !== 'view' && item.permission !== 'comment') onContextMenu(e, item);
+          }}
         >
-        <div className={iconAreaClasses} onClick={toggle}>
-          <span className="nav-chevron-icon">
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
-              <path
-                d={open ? 'M2 3.5L5 6.5L8 3.5' : 'M3.5 2L6.5 5L3.5 8'}
-                stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"
-              />
-            </svg>
+          <div className={iconAreaClasses} onClick={toggle}>
+            <span className="nav-chevron-icon">
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+                <path
+                  d={open ? 'M2 3.5L5 6.5L8 3.5' : 'M3.5 2L6.5 5L3.5 8'}
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </span>
+            <span className="nav-page-icon">{renderIcon()}</span>
+          </div>
+          <span className={`nav-label ${!item.title ? 'untitled' : ''}`}>
+            {item.title || t('common.untitled')}
           </span>
-          <span className="nav-page-icon">{renderIcon()}</span>
-        </div>
-        <span className={`nav-label ${!item.title ? 'untitled' : ''}`}>
-          {item.title || t('common.untitled')}
-        </span>
         </Link>
-        {onNewSubPage&&item.permission!=='view'&&item.permission!=='comment' && (
-          <button type="button" className="nav-row-add" aria-label={t('creation.addTo', { location: item.title || t('common.untitled') })} onClick={(e) => { e.stopPropagation(); onNewSubPage(item.id, e.currentTarget); }}>+</button>
+        {onNewSubPage && item.permission !== 'view' && item.permission !== 'comment' && (
+          <button
+            type="button"
+            className="nav-row-add"
+            aria-label={t('creation.addTo', { location: item.title || t('common.untitled') })}
+            onClick={(e) => {
+              e.stopPropagation();
+              onNewSubPage(item.id, e.currentTarget);
+            }}
+          >
+            +
+          </button>
         )}
       </div>
       {open && (
         <ul>
-          {hasChildren && item.children!.map(child => (
-            <SidebarItem key={child.id} item={child} depth={depth + 1} onContextMenu={onContextMenu} onDragStart={onDragStart} onDropItem={onDropItem} onNewSubPage={onNewSubPage} />
-          ))}
-          {onNewSubPage&&item.permission!=='view'&&item.permission!=='comment' && (
+          {hasChildren &&
+            item.children!.map((child) => (
+              <SidebarItem
+                key={child.id}
+                item={child}
+                depth={depth + 1}
+                onContextMenu={onContextMenu}
+                onDragStart={onDragStart}
+                onDropItem={onDropItem}
+                onNewSubPage={onNewSubPage}
+              />
+            ))}
+          {onNewSubPage && item.permission !== 'view' && item.permission !== 'comment' && (
             <li>
               <button
                 className="sidebar-empty-add"
                 style={{ paddingLeft: 12 + (depth + 1) * 12 }}
-                onClick={event => onNewSubPage(item.id, event.currentTarget)}
+                onClick={(event) => onNewSubPage(item.id, event.currentTarget)}
               >
                 {t('app.newPage')}
               </button>

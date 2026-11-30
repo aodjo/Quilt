@@ -5,8 +5,23 @@
  * and UI state (menus, toolbars, selection) across all editor components.
  * Implements undo/redo with debounced content history.
  */
-import { createContext, useContext, useReducer, useRef, useEffect, useState, useCallback } from 'react';
-import type { Block, BlockType, BlockProps, InlineContent, CustomBlockRenderer, MentionPageItem } from './types';
+import {
+  createContext,
+  useContext,
+  useReducer,
+  useRef,
+  useEffect,
+  useState,
+  useCallback,
+} from 'react';
+import type {
+  Block,
+  BlockType,
+  BlockProps,
+  InlineContent,
+  CustomBlockRenderer,
+  MentionPageItem,
+} from './types';
 import { deepClone, findBlockIndex } from './utils';
 import type { CollaborationClient } from './collaboration';
 
@@ -59,22 +74,22 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
       return { ...state, blocks: action.blocks };
 
     case 'UPDATE_BLOCK': {
-      const blocks = state.blocks.map(b =>
-        b.id === action.id ? { ...b, ...action.updates } : b
+      const blocks = state.blocks.map((b) =>
+        b.id === action.id ? { ...b, ...action.updates } : b,
       );
       return { ...state, blocks };
     }
 
     case 'UPDATE_BLOCK_CONTENT': {
-      const blocks = state.blocks.map(b =>
-        b.id === action.id ? { ...b, content: action.content } : b
+      const blocks = state.blocks.map((b) =>
+        b.id === action.id ? { ...b, content: action.content } : b,
       );
       return { ...state, blocks };
     }
 
     case 'UPDATE_BLOCK_PROPS': {
-      const blocks = state.blocks.map(b =>
-        b.id === action.id ? { ...b, props: { ...b.props, ...action.props } } : b
+      const blocks = state.blocks.map((b) =>
+        b.id === action.id ? { ...b, props: { ...b.props, ...action.props } } : b,
       );
       return { ...state, blocks };
     }
@@ -89,7 +104,7 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
 
     case 'DELETE_BLOCK': {
       if (state.blocks.length <= 1) return state;
-      const blocks = state.blocks.filter(b => b.id !== action.id);
+      const blocks = state.blocks.filter((b) => b.id !== action.id);
       return { ...state, blocks };
     }
 
@@ -108,9 +123,9 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
     case 'MOVE_BLOCKS': {
       const idSet = new Set(action.ids);
       // Preserve original order of moved blocks
-      const movedBlocks = state.blocks.filter(b => idSet.has(b.id));
-      const remaining = state.blocks.filter(b => !idSet.has(b.id));
-      const toIdx = remaining.findIndex(b => b.id === action.toId);
+      const movedBlocks = state.blocks.filter((b) => idSet.has(b.id));
+      const remaining = state.blocks.filter((b) => !idSet.has(b.id));
+      const toIdx = remaining.findIndex((b) => b.id === action.toId);
       if (toIdx === -1) return state;
       const insertIdx = action.position === 'before' ? toIdx : toIdx + 1;
       remaining.splice(insertIdx, 0, ...movedBlocks);
@@ -129,7 +144,7 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
     }
 
     case 'TURN_INTO': {
-      const blocks = state.blocks.map(b => {
+      const blocks = state.blocks.map((b) => {
         if (b.id !== action.id) return b;
         return {
           ...b,
@@ -324,8 +339,17 @@ interface EditorProviderProps {
  * @param props - EditorProviderProps
  * @returns React element wrapping children with editor context
  */
-export function EditorProvider({ initialBlocks, collaboration, onChange, customBlockRenderers, mentionPages, children }: EditorProviderProps) {
-  const [startingBlocks] = useState(() => collaboration ? collaboration.getBlocks() : initialBlocks);
+export function EditorProvider({
+  initialBlocks,
+  collaboration,
+  onChange,
+  customBlockRenderers,
+  mentionPages,
+  children,
+}: EditorProviderProps) {
+  const [startingBlocks] = useState(() =>
+    collaboration ? collaboration.getBlocks() : initialBlocks,
+  );
   const [state, rawDispatch] = useReducer(editorReducer, { blocks: startingBlocks });
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -337,22 +361,39 @@ export function EditorProvider({ initialBlocks, collaboration, onChange, customB
 
   useEffect(() => {
     if (!collaboration) return;
-    let composing = false, deferred = false;
+    let composing = false,
+      deferred = false;
     const apply = () => {
-      if (composing) { deferred = true; return; }
+      if (composing) {
+        deferred = true;
+        return;
+      }
       const blocks = collaboration.getBlocks();
       stateRef.current = { blocks };
       rawDispatch({ type: 'SET_BLOCKS', blocks });
     };
-    const isDocumentInput=(event:Event)=>event.target instanceof Element&&!!event.target.closest('.quilt-editor [contenteditable="true"]');
-    const start = (event:Event) => { if(isDocumentInput(event))composing = true; };
-    const end = (event:Event) => { if(!isDocumentInput(event))return;composing = false; if (deferred) { deferred = false; queueMicrotask(apply); } };
+    const isDocumentInput = (event: Event) =>
+      event.target instanceof Element &&
+      !!event.target.closest('.quilt-editor [contenteditable="true"]');
+    const start = (event: Event) => {
+      if (isDocumentInput(event)) composing = true;
+    };
+    const end = (event: Event) => {
+      if (!isDocumentInput(event)) return;
+      composing = false;
+      if (deferred) {
+        deferred = false;
+        queueMicrotask(apply);
+      }
+    };
     const unsubscribe = collaboration.subscribe(apply);
     document.addEventListener('compositionstart', start, true);
     document.addEventListener('compositionend', end, true);
     apply();
     return () => {
-      unsubscribe(); document.removeEventListener('compositionstart', start, true); document.removeEventListener('compositionend', end, true);
+      unsubscribe();
+      document.removeEventListener('compositionstart', start, true);
+      document.removeEventListener('compositionend', end, true);
     };
   }, [collaboration]);
 
@@ -392,39 +433,46 @@ export function EditorProvider({ initialBlocks, collaboration, onChange, customB
    *
    * @param action - The editor action to dispatch
    */
-  const dispatch: React.Dispatch<EditorAction> = useCallback((action: EditorAction) => {
-    if (collaboration) {
-      const next = editorReducer(stateRef.current, action);
-      collaboration.edit(next.blocks);
-      return;
-    }
-    const now = Date.now();
-    const cd = contentDebounceRef.current;
+  const dispatch: React.Dispatch<EditorAction> = useCallback(
+    (action: EditorAction) => {
+      if (collaboration) {
+        const next = editorReducer(stateRef.current, action);
+        collaboration.edit(next.blocks);
+        return;
+      }
+      const now = Date.now();
+      const cd = contentDebounceRef.current;
 
-    if (action.type === 'UPDATE_BLOCK_CONTENT') {
-      // Debounce content edits: only push snapshot if >500ms or different block
-      if (now - cd.time > CONTENT_DEBOUNCE_MS || cd.blockId !== action.id) {
+      if (action.type === 'UPDATE_BLOCK_CONTENT') {
+        // Debounce content edits: only push snapshot if >500ms or different block
+        if (now - cd.time > CONTENT_DEBOUNCE_MS || cd.blockId !== action.id) {
+          if (!batchRef.current) {
+            pushSnapshot();
+            batchRef.current = true;
+            Promise.resolve().then(() => {
+              batchRef.current = false;
+            });
+          }
+          cd.time = now;
+          cd.blockId = action.id;
+        }
+      } else if (action.type !== 'SET_BLOCKS') {
+        // Structural change: always push (but only once per microtask batch)
         if (!batchRef.current) {
           pushSnapshot();
           batchRef.current = true;
-          Promise.resolve().then(() => { batchRef.current = false; });
+          Promise.resolve().then(() => {
+            batchRef.current = false;
+          });
         }
-        cd.time = now;
-        cd.blockId = action.id;
+        cd.time = 0;
+        cd.blockId = '';
       }
-    } else if (action.type !== 'SET_BLOCKS') {
-      // Structural change: always push (but only once per microtask batch)
-      if (!batchRef.current) {
-        pushSnapshot();
-        batchRef.current = true;
-        Promise.resolve().then(() => { batchRef.current = false; });
-      }
-      cd.time = 0;
-      cd.blockId = '';
-    }
 
-    rawDispatch(action);
-  }, [pushSnapshot, collaboration]);
+      rawDispatch(action);
+    },
+    [pushSnapshot, collaboration],
+  );
 
   /**
    * Reverts to the previous state in history.
@@ -434,7 +482,10 @@ export function EditorProvider({ initialBlocks, collaboration, onChange, customB
    * Resets content debounce state to ensure clean history.
    */
   const undo = useCallback(() => {
-    if (collaboration) { collaboration.undo(); return; }
+    if (collaboration) {
+      collaboration.undo();
+      return;
+    }
     const h = historyRef.current;
     if (h.past.length === 0) return;
     h.future.push(deepClone(stateRef.current.blocks));
@@ -451,7 +502,10 @@ export function EditorProvider({ initialBlocks, collaboration, onChange, customB
    * Resets content debounce state to ensure clean history.
    */
   const redo = useCallback(() => {
-    if (collaboration) { collaboration.redo(); return; }
+    if (collaboration) {
+      collaboration.redo();
+      return;
+    }
     const h = historyRef.current;
     if (h.future.length === 0) return;
     h.past.push(deepClone(stateRef.current.blocks));
@@ -490,9 +544,12 @@ export function EditorProvider({ initialBlocks, collaboration, onChange, customB
    * @param y - Vertical position in pixels
    * @param mode - Menu mode: 'blocks' for block types, 'ai' for AI commands
    */
-  const openSlashMenu = useCallback((blockId: string, x: number, y: number, mode: 'blocks' | 'ai' = 'blocks') => {
-    setSlashMenu({ blockId, x, y, filter: '', mode });
-  }, []);
+  const openSlashMenu = useCallback(
+    (blockId: string, x: number, y: number, mode: 'blocks' | 'ai' = 'blocks') => {
+      setSlashMenu({ blockId, x, y, filter: '', mode });
+    },
+    [],
+  );
 
   /**
    * Updates the filter text in the slash menu.
@@ -500,7 +557,7 @@ export function EditorProvider({ initialBlocks, collaboration, onChange, customB
    * @param filter - New filter text to apply
    */
   const updateSlashFilter = useCallback((filter: string) => {
-    setSlashMenu(prev => prev ? { ...prev, filter } : null);
+    setSlashMenu((prev) => (prev ? { ...prev, filter } : null));
   }, []);
 
   /** Closes the slash menu. */
@@ -518,9 +575,12 @@ export function EditorProvider({ initialBlocks, collaboration, onChange, customB
    * @param y - Vertical position in pixels
    * @param crossBlockSelection - Optional cross-block selection data
    */
-  const openFormatToolbar = useCallback((x: number, y: number, crossBlockSelection?: CrossBlockSelection) => {
-    setFormatToolbar({ x, y, crossBlockSelection });
-  }, []);
+  const openFormatToolbar = useCallback(
+    (x: number, y: number, crossBlockSelection?: CrossBlockSelection) => {
+      setFormatToolbar({ x, y, crossBlockSelection });
+    },
+    [],
+  );
 
   /** Closes the format toolbar. */
   const closeFormatToolbar = useCallback(() => {
@@ -538,9 +598,12 @@ export function EditorProvider({ initialBlocks, collaboration, onChange, customB
    * @param y - Vertical position in pixels
    * @param triggerOffset - Character offset where @ was typed
    */
-  const openMentionMenu = useCallback((blockId: string, x: number, y: number, triggerOffset: number) => {
-    setMentionMenu({ blockId, x, y, filter: '', triggerOffset });
-  }, []);
+  const openMentionMenu = useCallback(
+    (blockId: string, x: number, y: number, triggerOffset: number) => {
+      setMentionMenu({ blockId, x, y, filter: '', triggerOffset });
+    },
+    [],
+  );
 
   /**
    * Updates the filter text in the mention menu.
@@ -548,7 +611,7 @@ export function EditorProvider({ initialBlocks, collaboration, onChange, customB
    * @param filter - New filter text to apply
    */
   const updateMentionFilter = useCallback((filter: string) => {
-    setMentionMenu(prev => prev ? { ...prev, filter } : null);
+    setMentionMenu((prev) => (prev ? { ...prev, filter } : null));
   }, []);
 
   /** Closes the mention menu. */
@@ -575,7 +638,34 @@ export function EditorProvider({ initialBlocks, collaboration, onChange, customB
   }, [state.blocks]);
 
   return (
-    <EditorCtx.Provider value={{ state, dispatch, customBlockRenderers: renderers, contextMenu, openContextMenu, closeContextMenu, slashMenu, openSlashMenu, updateSlashFilter, closeSlashMenu, formatToolbar, openFormatToolbar, closeFormatToolbar, mentionMenu, openMentionMenu, updateMentionFilter, closeMentionMenu, mentionPages: mentionPages || [], selectedBlockIds, setSelectedBlockIds, clearSelection, undo, redo, saveSnapshot: pushSnapshot }}>
+    <EditorCtx.Provider
+      value={{
+        state,
+        dispatch,
+        customBlockRenderers: renderers,
+        contextMenu,
+        openContextMenu,
+        closeContextMenu,
+        slashMenu,
+        openSlashMenu,
+        updateSlashFilter,
+        closeSlashMenu,
+        formatToolbar,
+        openFormatToolbar,
+        closeFormatToolbar,
+        mentionMenu,
+        openMentionMenu,
+        updateMentionFilter,
+        closeMentionMenu,
+        mentionPages: mentionPages || [],
+        selectedBlockIds,
+        setSelectedBlockIds,
+        clearSelection,
+        undo,
+        redo,
+        saveSnapshot: pushSnapshot,
+      }}
+    >
       {children}
     </EditorCtx.Provider>
   );

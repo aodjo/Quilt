@@ -19,7 +19,11 @@ const { readNamespace } = require('../lib/db.ts') as import('../lib/db.ts').Modu
  * @param {import('express').NextFunction} next - Next middleware function
  * @returns {void}
  */
-function requireAuth(req: import("express").Request, res: import("express").Response, next: import("express").NextFunction) {
+function requireAuth(
+  req: import('express').Request,
+  res: import('express').Response,
+  next: import('express').NextFunction,
+) {
   if (req.path.startsWith('/auth/')) return next();
   if (!req.session || !req.session.user) {
     const t = req.t || ((key) => key);

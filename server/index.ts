@@ -21,7 +21,8 @@ const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const session = require('express-session');
-const { SQLiteSessionStore } = require('./lib/sqlite-session-store.ts') as import('./lib/sqlite-session-store.ts').Module;
+const { SQLiteSessionStore } =
+  require('./lib/sqlite-session-store.ts') as import('./lib/sqlite-session-store.ts').Module;
 
 const apiRouter = require('./routes/api.ts') as import('./routes/api.ts').Module;
 const aiRouter = require('./routes/ai.ts') as import('./routes/ai.ts').Module;
@@ -130,10 +131,12 @@ const CONTENT_SECURITY_POLICY = [
 // Behind nginx/Caddy/Traefik: honour X-Forwarded-Proto so secure cookies work.
 app.set('trust proxy', 1);
 
-app.use(cors({
-  origin: process.env.CLIENT_URL || 'http://localhost:5173',
-  credentials: true,
-}));
+app.use(
+  cors({
+    origin: process.env.CLIENT_URL || 'http://localhost:5173',
+    credentials: true,
+  }),
+);
 app.use(express.json({ limit: '5mb' }));
 
 app.use((req, res, next) => {
@@ -143,18 +146,20 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(session({
-  store: new SQLiteSessionStore({ ttlMs: 86400 * 7 * 1000 }),
-  secret: resolveSessionSecret(),
-  resave: false,
-  saveUninitialized: false,
-  cookie: {
-    maxAge: 86400 * 7 * 1000,
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: SECURE_COOKIES,
-  },
-}));
+app.use(
+  session({
+    store: new SQLiteSessionStore({ ttlMs: 86400 * 7 * 1000 }),
+    secret: resolveSessionSecret(),
+    resave: false,
+    saveUninitialized: false,
+    cookie: {
+      maxAge: 86400 * 7 * 1000,
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: SECURE_COOKIES,
+    },
+  }),
+);
 app.use(i18nMiddleware);
 
 // ── Static Uploads ──
@@ -165,12 +170,15 @@ if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
 // they are served defensively instead: never sniffed into an active type and
 // never rendered as a document on this origin. <img>/<link> loads are
 // unaffected by Content-Disposition, only top-level navigation is.
-app.use('/uploads', express.static(uploadsDir, {
-  setHeaders: (res) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Disposition', 'attachment');
-  },
-}));
+app.use(
+  '/uploads',
+  express.static(uploadsDir, {
+    setHeaders: (res) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', 'attachment');
+    },
+  }),
+);
 
 // ── API Routes ──
 
@@ -214,7 +222,7 @@ app.use((err, req, res, next) => {
 
   // 4xx messages are written for users; 5xx details stay in the server log.
   res.status(status).json({
-    error: status >= 500 ? t('errors.internal') : (err.message || t('errors.internal')),
+    error: status >= 500 ? t('errors.internal') : err.message || t('errors.internal'),
   });
 });
 

@@ -160,29 +160,33 @@ export async function listPagesForUser(
 ): Promise<Page[]> {
   const statements: D1PreparedStatement[] = [
     db
-      .prepare(`
+      .prepare(
+        `
         SELECT ${PAGE_COLUMNS}
         FROM pages_meta
         WHERE scope = 'personal' AND owner_id = ?
           AND (workspace_id IS NULL OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=pages_meta.workspace_id AND wm.user_id=?))
           AND (? IS NULL OR workspace_id=?)
         ORDER BY created_at ASC, id ASC
-      `)
-      .bind(userId,userId,workspaceId ?? null,workspaceId ?? null),
+      `,
+      )
+      .bind(userId, userId, workspaceId ?? null, workspaceId ?? null),
   ];
 
   for (const ids of chunk(teamIds)) {
     statements.push(
       db
-        .prepare(`
+        .prepare(
+          `
           SELECT ${PAGE_COLUMNS}
           FROM pages_meta
           WHERE scope = 'team' AND team_id IN (${placeholders(ids.length)})
             AND (workspace_id IS NULL OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=pages_meta.workspace_id AND wm.user_id=?))
             AND (? IS NULL OR workspace_id=?)
           ORDER BY created_at ASC, id ASC
-        `)
-        .bind(...ids,userId,workspaceId ?? null,workspaceId ?? null),
+        `,
+        )
+        .bind(...ids, userId, workspaceId ?? null, workspaceId ?? null),
     );
   }
 
@@ -208,12 +212,14 @@ export async function listPagesForUser(
  */
 export async function listChildPages(db: D1Database, parentId: string): Promise<Page[]> {
   const { results } = await db
-    .prepare(`
+    .prepare(
+      `
       SELECT ${PAGE_COLUMNS}
       FROM pages_meta
       WHERE parent_id = ?
       ORDER BY sort_order ASC, created_at ASC, id ASC
-    `)
+    `,
+    )
     .bind(parentId)
     .all<PageRow>();
   return results.map(rowToPage);
@@ -233,7 +239,8 @@ export async function listChildPages(db: D1Database, parentId: string): Promise<
  */
 export async function listPageTree(db: D1Database, rootId: string): Promise<Page[]> {
   const { results } = await db
-    .prepare(`
+    .prepare(
+      `
       WITH RECURSIVE tree(id) AS (
         SELECT id FROM pages_meta WHERE id = ?
         UNION
@@ -243,7 +250,8 @@ export async function listPageTree(db: D1Database, rootId: string): Promise<Page
       FROM pages_meta
       WHERE id IN (SELECT id FROM tree)
       ORDER BY created_at ASC, id ASC
-    `)
+    `,
+    )
     .bind(rootId)
     .all<PageRow>();
   return results.map(rowToPage);
@@ -272,7 +280,8 @@ export interface SiblingQuery {
 export async function listSiblingPages(db: D1Database, query: SiblingQuery): Promise<Page[]> {
   const isTeam = query.scope === 'team';
   const { results } = await db
-    .prepare(`
+    .prepare(
+      `
       SELECT ${PAGE_COLUMNS}
       FROM pages_meta
       WHERE parent_id IS ?
@@ -280,12 +289,14 @@ export async function listSiblingPages(db: D1Database, query: SiblingQuery): Pro
         AND ${isTeam ? 'team_id IS ?' : 'owner_id IS ?'}
         AND (? IS NULL OR workspace_id=?)
       ORDER BY sort_order ASC, created_at ASC, id ASC
-    `)
+    `,
+    )
     .bind(
       query.parentId ?? null,
       query.scope ?? null,
       (isTeam ? query.teamId : query.ownerId) ?? null,
-      query.workspaceId ?? null,query.workspaceId ?? null,
+      query.workspaceId ?? null,
+      query.workspaceId ?? null,
     )
     .all<PageRow>();
   return results.map(rowToPage);
@@ -299,7 +310,10 @@ export async function listSiblingPages(db: D1Database, query: SiblingQuery): Pro
  * @return Nothing.
  */
 export async function insertPage(db: D1Database, page: Page): Promise<void> {
-  await db.prepare(insertPageSql()).bind(...insertPageValues(page)).run();
+  await db
+    .prepare(insertPageSql())
+    .bind(...insertPageValues(page))
+    .run();
 }
 
 /**
@@ -369,7 +383,10 @@ export async function updatePage(db: D1Database, id: string, fields: Partial<Pag
   );
   if (!sql) return;
 
-  await db.prepare(`UPDATE pages_meta SET ${sql} WHERE id = ?`).bind(...values, id).run();
+  await db
+    .prepare(`UPDATE pages_meta SET ${sql} WHERE id = ?`)
+    .bind(...values, id)
+    .run();
 }
 
 /**
@@ -455,14 +472,16 @@ export async function setPageContent(
   content: string,
 ): Promise<void> {
   await db
-    .prepare(`
+    .prepare(
+      `
       INSERT INTO page_content(page_id, type, content, updated_at)
       VALUES (?, ?, ?, ?)
       ON CONFLICT(page_id) DO UPDATE SET
         type = excluded.type,
         content = excluded.content,
         updated_at = excluded.updated_at
-    `)
+    `,
+    )
     .bind(pageId, type === 'database' ? 'database' : 'doc', content ?? '', Date.now())
     .run();
 }
@@ -481,12 +500,14 @@ export async function setPageContent(
  */
 export async function listHistory(db: D1Database, pageId: string): Promise<HistoryVersion[]> {
   const { results } = await db
-    .prepare(`
+    .prepare(
+      `
       SELECT page_id, filename, created_at
       FROM page_history
       WHERE page_id = ?
       ORDER BY created_at DESC, filename DESC
-    `)
+    `,
+    )
     .bind(pageId)
     .all<PageHistoryRow>();
   return results.map((row) => ({
@@ -510,11 +531,13 @@ export async function getHistoryVersion(
   filename: string,
 ): Promise<(HistoryVersion & { content: string }) | null> {
   const row = await db
-    .prepare(`
+    .prepare(
+      `
       SELECT page_id, filename, content, created_at
       FROM page_history
       WHERE page_id = ? AND filename = ?
-    `)
+    `,
+    )
     .bind(pageId, filename)
     .first<PageHistoryRow & { content: string }>();
   if (!row) return null;
@@ -545,13 +568,15 @@ export async function addHistoryVersion(
   createdAt: number = Date.now(),
 ): Promise<void> {
   await db
-    .prepare(`
+    .prepare(
+      `
       INSERT INTO page_history(page_id, filename, content, created_at)
       VALUES (?, ?, ?, ?)
       ON CONFLICT(page_id, filename) DO UPDATE SET
         content = excluded.content,
         created_at = excluded.created_at
-    `)
+    `,
+    )
     .bind(pageId, filename, content ?? '', createdAt)
     .run();
 }
@@ -575,7 +600,8 @@ export async function pruneHistory(
 ): Promise<void> {
   const safeKeep = Math.max(0, toInt(keep, HISTORY_KEEP_DEFAULT));
   await db
-    .prepare(`
+    .prepare(
+      `
       DELETE FROM page_history
       WHERE page_id = ?
         AND filename NOT IN (
@@ -584,7 +610,8 @@ export async function pruneHistory(
           ORDER BY created_at DESC, filename DESC
           LIMIT ?
         )
-    `)
+    `,
+    )
     .bind(pageId, pageId, safeKeep)
     .run();
 }

@@ -10,10 +10,8 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 const { startServer } = require('./helpers/harness.ts') as import('./helpers/harness.ts').Module;
-const {
-  ADMIN_USERNAME,
-  readSeededAdminPassword,
-} = require('./helpers/fixtures.ts') as import('./helpers/fixtures.ts').Module;
+const { ADMIN_USERNAME, readSeededAdminPassword } =
+  require('./helpers/fixtures.ts') as import('./helpers/fixtures.ts').Module;
 
 /**
  * Every /api surface that must stay shut while mustChangePassword is set.
@@ -74,16 +72,22 @@ test('the seeded admin password is random and the legacy admin/1234 is refused',
   assert.notEqual(
     firstPassword,
     secondPassword,
-    'two fresh installs produced the same admin password'
+    'two fresh installs produced the same admin password',
   );
 
   const client = first.client();
-  const legacy = await client.post('/api/auth/login', { username: ADMIN_USERNAME, password: '1234' });
+  const legacy = await client.post('/api/auth/login', {
+    username: ADMIN_USERNAME,
+    password: '1234',
+  });
   assert.equal(legacy.status, 401);
   assert.ok(legacy.body.error, 'rejection carries no error message');
   assert.equal(legacy.body.user, undefined, 'a rejected login must not return a user');
 
-  const wrong = await client.post('/api/auth/login', { username: ADMIN_USERNAME, password: secondPassword });
+  const wrong = await client.post('/api/auth/login', {
+    username: ADMIN_USERNAME,
+    password: secondPassword,
+  });
   assert.equal(wrong.status, 401, "another install's admin password must not work here");
 });
 
@@ -101,7 +105,7 @@ test('the generated admin password is printed once, not on every boot', async (t
   assert.equal(
     readSeededAdminPassword(restarted.stdout()),
     null,
-    'the one-time admin password was printed again on restart'
+    'the one-time admin password was printed again on restart',
   );
   assert.doesNotMatch(restarted.stdout(), /shown ONCE/);
 
@@ -143,7 +147,7 @@ test('mustChangePassword is enforced by the server until the password really cha
     assert.notEqual(
       client.sessionId(),
       anonymousSessionId,
-      'the pre-login session id survived login (session fixation)'
+      'the pre-login session id survived login (session fixation)',
     );
   });
 
@@ -155,17 +159,20 @@ test('mustChangePassword is enforced by the server until the password really cha
     assert.equal(response.body.tree, undefined, 'a blocked request returned page data');
   });
 
-  await t.test('every /api route is 403 with mustChangePassword while the flag is set', async () => {
-    for (const [method, target] of GUARDED_ROUTES) {
-      const response = await client.request(method, target, method === 'GET' ? {} : { body: {} });
-      assert.equal(response.status, 403, `${method} ${target} returned ${response.status}`);
-      assert.equal(
-        response.body && response.body.mustChangePassword,
-        true,
-        `${method} ${target} did not report mustChangePassword: ${response.text}`
-      );
-    }
-  });
+  await t.test(
+    'every /api route is 403 with mustChangePassword while the flag is set',
+    async () => {
+      for (const [method, target] of GUARDED_ROUTES) {
+        const response = await client.request(method, target, method === 'GET' ? {} : { body: {} });
+        assert.equal(response.status, 403, `${method} ${target} returned ${response.status}`);
+        assert.equal(
+          response.body && response.body.mustChangePassword,
+          true,
+          `${method} ${target} did not report mustChangePassword: ${response.text}`,
+        );
+      }
+    },
+  );
 
   await t.test('a password shorter than the minimum is rejected', async () => {
     const short = await client.post('/api/auth/change-password', {
@@ -210,7 +217,7 @@ test('mustChangePassword is enforced by the server until the password really cha
     assert.notEqual(
       client.sessionId(),
       loggedInSessionId,
-      'the pre-change session id survived the password change (session fixation)'
+      'the pre-change session id survived the password change (session fixation)',
     );
   });
 

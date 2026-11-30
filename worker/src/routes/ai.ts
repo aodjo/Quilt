@@ -9,7 +9,12 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../types';
 import { getAiKey, listAiProviders } from '../db/config';
-import { getAvailableModels, getProviderForModel, resolvePromptName, getPrompt } from '../lib/ai/models';
+import {
+  getAvailableModels,
+  getProviderForModel,
+  resolvePromptName,
+  getPrompt,
+} from '../lib/ai/models';
 import { streamChat, type ChatMessage, type StreamEvent } from '../lib/ai/stream';
 
 export const aiRouter = new Hono<AppEnv>();
@@ -43,7 +48,8 @@ function sanitizeInjected(value: unknown, fallback: string): string {
   const raw = typeof value === 'string' ? value : value == null ? '' : String(value);
   if (!raw.trim()) return fallback;
   let text = raw.replace(MARKER_PATTERN, (marker) => `(${marker.slice(1, -1)})`);
-  if (text.length > MAX_INJECTED_CHARS) text = text.slice(0, MAX_INJECTED_CHARS) + TRUNCATION_NOTICE;
+  if (text.length > MAX_INJECTED_CHARS)
+    text = text.slice(0, MAX_INJECTED_CHARS) + TRUNCATION_NOTICE;
   return text;
 }
 
@@ -58,7 +64,9 @@ async function readJson<T>(c: { req: { json<U>(): Promise<U> } }): Promise<Parti
 
 /** GET /api/ai/models — only providers that actually have a key. */
 aiRouter.get('/models', async (c) => {
-  const configured = new Set((await listAiProviders(c.env.DB)).filter((p) => p.key).map((p) => p.provider));
+  const configured = new Set(
+    (await listAiProviders(c.env.DB)).filter((p) => p.key).map((p) => p.provider),
+  );
   return c.json({ providers: getAvailableModels(configured) });
 });
 
@@ -81,7 +89,9 @@ aiRouter.post('/chat', async (c) => {
     return c.json({ error: t('ai.requiredFields') }, 400);
   }
 
-  const valid = body.messages.filter((m) => m.content && (typeof m.content !== 'string' || m.content.trim()));
+  const valid = body.messages.filter(
+    (m) => m.content && (typeof m.content !== 'string' || m.content.trim()),
+  );
   if (valid.length === 0) return c.json({ error: t('ai.noValidMessages') }, 400);
 
   const apiKey = await getAiKey(c.env.DB, provider);
@@ -104,14 +114,22 @@ aiRouter.post('/chat', async (c) => {
     context += t('ai.contextHeader');
     if (body.pageContext) {
       context += t('ai.contextCurrentPageTitle');
-      context += t('ai.contextTitleLine', { title: sanitizeInjected(body.pageContext.title, t('ai.untitled')) });
-      context += t('ai.contextIdLine', { id: sanitizeInjected(body.pageContext.id, t('ai.unknown')) });
-      context += t('ai.contextContentHeader', { content: sanitizeInjected(body.pageContext.content, t('ai.noContent')) });
+      context += t('ai.contextTitleLine', {
+        title: sanitizeInjected(body.pageContext.title, t('ai.untitled')),
+      });
+      context += t('ai.contextIdLine', {
+        id: sanitizeInjected(body.pageContext.id, t('ai.unknown')),
+      });
+      context += t('ai.contextContentHeader', {
+        content: sanitizeInjected(body.pageContext.content, t('ai.noContent')),
+      });
     }
     if (body.mentionedPages?.length) {
       context += t('ai.contextMentionHeader');
       for (const p of body.mentionedPages) {
-        context += t('ai.contextMentionTitle', { title: sanitizeInjected(p.title, t('ai.untitled')) });
+        context += t('ai.contextMentionTitle', {
+          title: sanitizeInjected(p.title, t('ai.untitled')),
+        });
         context += t('ai.contextIdLine', { id: sanitizeInjected(p.id, t('ai.unknown')) });
         context += `${sanitizeInjected(p.content, t('ai.noContent'))}\n`;
       }

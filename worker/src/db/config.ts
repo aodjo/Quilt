@@ -84,13 +84,15 @@ export async function listAiProviders(db: D1Database): Promise<AiProviderKey[]> 
  */
 export async function setAiKey(db: D1Database, provider: string, key: string): Promise<void> {
   await db
-    .prepare(`
+    .prepare(
+      `
       INSERT INTO "ai_provider_keys"(provider, api_key, updated_at)
       VALUES (?, ?, ?)
       ON CONFLICT(provider) DO UPDATE SET
         api_key = excluded.api_key,
         updated_at = excluded.updated_at
-    `)
+    `,
+    )
     .bind(provider.toLowerCase(), key, Date.now())
     .run();
 }
@@ -135,13 +137,15 @@ async function getConfigValue(db: D1Database, key: string): Promise<unknown> {
  */
 async function setConfigValue(db: D1Database, key: string, value: unknown): Promise<void> {
   await db
-    .prepare(`
+    .prepare(
+      `
       INSERT INTO app_config(config_key, value_json, updated_at)
       VALUES (?, ?, ?)
       ON CONFLICT(config_key) DO UPDATE SET
         value_json = excluded.value_json,
         updated_at = excluded.updated_at
-    `)
+    `,
+    )
     .bind(key, JSON.stringify(value), Date.now())
     .run();
 }
@@ -159,11 +163,18 @@ async function setConfigValue(db: D1Database, key: string, value: unknown): Prom
  */
 export async function getLoginBranding(db: D1Database): Promise<LoginBranding> {
   const raw = await getConfigValue(db, LOGIN_BRANDING_KEY);
-  const value = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+  const value = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<
+    string,
+    unknown
+  >;
   return {
     logo: typeof value.logo === 'string' ? value.logo : DEFAULT_LOGIN_BRANDING.logo,
-    title: typeof value.title === 'string' && value.title ? value.title : DEFAULT_LOGIN_BRANDING.title,
-    description: typeof value.description === 'string' ? value.description : DEFAULT_LOGIN_BRANDING.description,
+    title:
+      typeof value.title === 'string' && value.title ? value.title : DEFAULT_LOGIN_BRANDING.title,
+    description:
+      typeof value.description === 'string'
+        ? value.description
+        : DEFAULT_LOGIN_BRANDING.description,
   };
 }
 
@@ -190,14 +201,28 @@ export async function setLoginBranding(db: D1Database, branding: LoginBranding):
  */
 export async function getSsoConfig(db: D1Database, envDomains = ''): Promise<SsoConfig> {
   const raw = await getConfigValue(db, SSO_KEY);
-  const value = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
-  const list = (key: 'allowedDomains' | 'allowedEmails' | 'blockedDomains' | 'blockedEmails'): string[] => Array.isArray(value[key])
-    ? (value[key] as unknown[]).filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '').map(entry => entry.trim().toLowerCase())
-    : [...DEFAULT_SSO_CONFIG[key]];
+  const value = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<
+    string,
+    unknown
+  >;
+  const list = (
+    key: 'allowedDomains' | 'allowedEmails' | 'blockedDomains' | 'blockedEmails',
+  ): string[] =>
+    Array.isArray(value[key])
+      ? (value[key] as unknown[])
+          .filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '')
+          .map((entry) => entry.trim().toLowerCase())
+      : [...DEFAULT_SSO_CONFIG[key]];
   const domains = list('allowedDomains');
   // Import environment defaults until an administrator first saves the lists.
   // Subsequent edits in /admin can remove those defaults as well.
-  if (value.accessListsManaged !== true) domains.push(...envDomains.split(',').map(d => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean));
+  if (value.accessListsManaged !== true)
+    domains.push(
+      ...envDomains
+        .split(',')
+        .map((d) => d.trim().toLowerCase().replace(/^@/, ''))
+        .filter(Boolean),
+    );
   return {
     enabled: value.enabled === true,
     allowedDomains: [...new Set(domains)],

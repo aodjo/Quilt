@@ -4,19 +4,91 @@ import { useI18n } from '../i18n';
 const EMOJI_GROUPS = [
   {
     labelKey: 'emoji.group.frequent',
-    emojis: ['📄', '📝', '📋', '📌', '⭐', '💡', '🎯', '🔥', '✅', '❌', '⚡', '💬', '📊', '📈', '🔧', '🛠️', '🎨', '🎮', '🏗️', '📦'],
+    emojis: [
+      '📄',
+      '📝',
+      '📋',
+      '📌',
+      '⭐',
+      '💡',
+      '🎯',
+      '🔥',
+      '✅',
+      '❌',
+      '⚡',
+      '💬',
+      '📊',
+      '📈',
+      '🔧',
+      '🛠️',
+      '🎨',
+      '🎮',
+      '🏗️',
+      '📦',
+    ],
   },
   {
     labelKey: 'emoji.group.faces',
-    emojis: ['😀', '😊', '😎', '🤔', '😂', '🥳', '😴', '🤯', '😱', '🥰', '👍', '👎', '👏', '🙌', '💪', '🤝'],
+    emojis: [
+      '😀',
+      '😊',
+      '😎',
+      '🤔',
+      '😂',
+      '🥳',
+      '😴',
+      '🤯',
+      '😱',
+      '🥰',
+      '👍',
+      '👎',
+      '👏',
+      '🙌',
+      '💪',
+      '🤝',
+    ],
   },
   {
     labelKey: 'emoji.group.animalsNature',
-    emojis: ['🐶', '🐱', '🐻', '🦊', '🐸', '🌟', '🌈', '🌙', '🌞', '🍀', '🌺', '🌻', '🌲', '🍎', '🍕', '☕'],
+    emojis: [
+      '🐶',
+      '🐱',
+      '🐻',
+      '🦊',
+      '🐸',
+      '🌟',
+      '🌈',
+      '🌙',
+      '🌞',
+      '🍀',
+      '🌺',
+      '🌻',
+      '🌲',
+      '🍎',
+      '🍕',
+      '☕',
+    ],
   },
   {
     labelKey: 'emoji.group.objects',
-    emojis: ['💻', '📱', '🖥️', '⌨️', '🖱️', '📸', '🎵', '🎬', '📚', '🔑', '🏠', '🚀', '✈️', '🚗', '⚔️', '🛡️'],
+    emojis: [
+      '💻',
+      '📱',
+      '🖥️',
+      '⌨️',
+      '🖱️',
+      '📸',
+      '🎵',
+      '🎬',
+      '📚',
+      '🔑',
+      '🏠',
+      '🚀',
+      '✈️',
+      '🚗',
+      '⚔️',
+      '🛡️',
+    ],
   },
   {
     labelKey: 'emoji.group.symbols',
@@ -125,46 +197,70 @@ export function EmojiPicker({ onSelect, onRemove, onClose }: Props) {
   // Match the emoji itself (pasted), its keywords, or its translated group name.
   const query = search.trim().toLowerCase();
   const filtered = query
-    ? EMOJI_GROUPS.flatMap(group => {
+    ? EMOJI_GROUPS.flatMap((group) => {
         const groupLabel = t(group.labelKey).toLowerCase();
-        return group.emojis.filter(emoji =>
-          emoji.includes(query) ||
-          (EMOJI_KEYWORDS[emoji] || '').includes(query) ||
-          groupLabel.includes(query)
+        return group.emojis.filter(
+          (emoji) =>
+            emoji.includes(query) ||
+            (EMOJI_KEYWORDS[emoji] || '').includes(query) ||
+            groupLabel.includes(query),
         );
       })
     : null;
 
   return (
-    <div className="emoji-picker" onClick={e => e.stopPropagation()}>
+    <div className="emoji-picker" onClick={(e) => e.stopPropagation()}>
       <input
         className="emoji-picker-search"
         placeholder={t('emoji.searchPlaceholder')}
         value={search}
-        onChange={e => setSearch(e.target.value)}
+        onChange={(e) => setSearch(e.target.value)}
         autoFocus
       />
       {onRemove && (
-        <button className="emoji-picker-remove" onClick={() => { onRemove(); onClose(); }}>
+        <button
+          className="emoji-picker-remove"
+          onClick={() => {
+            onRemove();
+            onClose();
+          }}
+        >
           {t('emoji.removeIcon')}
         </button>
       )}
       <div className="emoji-picker-grid">
         {filtered
-          ? filtered.map(e => (
-              <button key={e} className="emoji-btn" onClick={() => { onSelect(e); onClose(); }}>{e}</button>
+          ? filtered.map((e) => (
+              <button
+                key={e}
+                className="emoji-btn"
+                onClick={() => {
+                  onSelect(e);
+                  onClose();
+                }}
+              >
+                {e}
+              </button>
             ))
-          : EMOJI_GROUPS.map(group => (
+          : EMOJI_GROUPS.map((group) => (
               <div key={group.labelKey}>
                 <div className="emoji-group-title">{t(group.labelKey)}</div>
                 <div className="emoji-group-items">
-                  {group.emojis.map(e => (
-                    <button key={e} className="emoji-btn" onClick={() => { onSelect(e); onClose(); }}>{e}</button>
+                  {group.emojis.map((e) => (
+                    <button
+                      key={e}
+                      className="emoji-btn"
+                      onClick={() => {
+                        onSelect(e);
+                        onClose();
+                      }}
+                    >
+                      {e}
+                    </button>
                   ))}
                 </div>
               </div>
-            ))
-        }
+            ))}
       </div>
     </div>
   );

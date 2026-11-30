@@ -81,9 +81,9 @@ function assertScratchDataDir() {
   }
   if (fs.existsSync(LEGACY_SESSIONS_DIR)) {
     throw new Error(
-      `${LEGACY_SESSIONS_DIR} still exists. lib/sqlite-session-store.ts imports and then deletes `
-      + 'that directory regardless of QUILT_DATA_DIR, so a test run would destroy it. '
-      + 'Start the real server once (or back the directory up and remove it) before running the tests.'
+      `${LEGACY_SESSIONS_DIR} still exists. lib/sqlite-session-store.ts imports and then deletes ` +
+        'that directory regardless of QUILT_DATA_DIR, so a test run would destroy it. ' +
+        'Start the real server once (or back the directory up and remove it) before running the tests.',
     );
   }
 }

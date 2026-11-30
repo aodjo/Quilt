@@ -195,7 +195,9 @@ function decodeIdTokenClaims(idToken: string): IdTokenClaims | null {
     const normalized = parts[1].replace(/-/g, '+').replace(/_/g, '/');
     const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
     const json = decodeURIComponent(
-      Array.from(atob(padded), (ch) => `%${ch.charCodeAt(0).toString(16).padStart(2, '0')}`).join(''),
+      Array.from(atob(padded), (ch) => `%${ch.charCodeAt(0).toString(16).padStart(2, '0')}`).join(
+        '',
+      ),
     );
     return JSON.parse(json) as IdTokenClaims;
   } catch {
@@ -207,7 +209,10 @@ function decodeIdTokenClaims(idToken: string): IdTokenClaims | null {
 export type AccountResolution =
   | { kind: 'existing'; user: User; link: boolean }
   | { kind: 'provision'; username: string }
-  | { kind: 'rejected'; reason: 'not_provisioned' | 'domain_not_allowed' | 'no_verified_email' | 'blocked' };
+  | {
+      kind: 'rejected';
+      reason: 'not_provisioned' | 'domain_not_allowed' | 'no_verified_email' | 'blocked';
+    };
 
 /** Lookups resolveGoogleAccount needs, injected so it stays pure and testable. */
 export interface AccountLookups {
@@ -248,11 +253,13 @@ export async function resolveGoogleAccount(
   lookups: AccountLookups,
   adminEmail?: string,
 ): Promise<AccountResolution> {
-  if (identity.emailVerified && isBlockedIdentity(identity, config, adminEmail)) return { kind: 'rejected', reason: 'blocked' };
+  if (identity.emailVerified && isBlockedIdentity(identity, config, adminEmail))
+    return { kind: 'rejected', reason: 'blocked' };
   const existingBySub = await lookups.byGoogleSub(identity.sub);
-  if (existingBySub) return isBlockedIdentity(existingBySub, config, adminEmail)
-    ? { kind: 'rejected', reason: 'blocked' }
-    : { kind: 'existing', user: existingBySub, link: false };
+  if (existingBySub)
+    return isBlockedIdentity(existingBySub, config, adminEmail)
+      ? { kind: 'rejected', reason: 'blocked' }
+      : { kind: 'existing', user: existingBySub, link: false };
 
   if (!identity.email || !identity.emailVerified) {
     return { kind: 'rejected', reason: 'no_verified_email' };
@@ -263,7 +270,8 @@ export async function resolveGoogleAccount(
 
   const allowed = allowedDomains(config, envDomains);
   const emailAllowed = config.allowedEmails.includes(identity.email.trim().toLowerCase());
-  if (allowed.length === 0 && config.allowedEmails.length === 0) return { kind: 'rejected', reason: 'not_provisioned' };
+  if (allowed.length === 0 && config.allowedEmails.length === 0)
+    return { kind: 'rejected', reason: 'not_provisioned' };
 
   // Prefer the Workspace domain claim when Google supplies one: it is asserted
   // by Google about the account, whereas the email domain is merely the text

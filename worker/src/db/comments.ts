@@ -111,20 +111,24 @@ function attachReactions(comments: Comment[], reactionRows: readonly ReactionRow
 export async function listComments(db: D1Database, pageId: string): Promise<Comment[]> {
   const [commentResult, reactionResult] = await db.batch([
     db
-      .prepare(`
+      .prepare(
+        `
         SELECT ${COMMENT_COLUMNS}
         FROM comments
         WHERE page_id = ?
         ORDER BY position ASC, created_at ASC, comment_id ASC
-      `)
+      `,
+      )
       .bind(pageId),
     db
-      .prepare(`
+      .prepare(
+        `
         SELECT ${REACTION_COLUMNS}
         FROM comment_reactions
         WHERE page_id = ?
         ORDER BY comment_id ASC, position ASC
-      `)
+      `,
+      )
       .bind(pageId),
   ]);
 
@@ -150,12 +154,14 @@ export async function getComment(
       .prepare(`SELECT ${COMMENT_COLUMNS} FROM comments WHERE page_id = ? AND comment_id = ?`)
       .bind(pageId, commentId),
     db
-      .prepare(`
+      .prepare(
+        `
         SELECT ${REACTION_COLUMNS}
         FROM comment_reactions
         WHERE page_id = ? AND comment_id = ?
         ORDER BY position ASC
-      `)
+      `,
+      )
       .bind(pageId, commentId),
   ]);
 
@@ -181,7 +187,8 @@ export async function getComment(
  */
 export async function insertComment(db: D1Database, comment: Comment): Promise<void> {
   await db
-    .prepare(`
+    .prepare(
+      `
       INSERT INTO comments(
         page_id, comment_id, text, author_id, author_name, created_at,
         parent_id, resolved, position
@@ -189,7 +196,8 @@ export async function insertComment(db: D1Database, comment: Comment): Promise<v
         ?, ?, ?, ?, ?, ?, ?, ?,
         COALESCE((SELECT MAX(position) + 1 FROM comments WHERE page_id = ?), 0)
       )
-    `)
+    `,
+    )
     .bind(
       comment.pageId,
       comment.id,
@@ -282,11 +290,13 @@ export async function toggleReaction(
       .prepare('SELECT 1 AS ok FROM comments WHERE page_id = ? AND comment_id = ?')
       .bind(pageId, commentId),
     db
-      .prepare(`
+      .prepare(
+        `
         SELECT 1 AS ok
         FROM comment_reactions
         WHERE page_id = ? AND comment_id = ? AND emoji = ? AND user_id = ?
-      `)
+      `,
+      )
       .bind(pageId, commentId, emoji, userId),
   ]);
 
@@ -295,17 +305,20 @@ export async function toggleReaction(
 
   if (exists) {
     await db
-      .prepare(`
+      .prepare(
+        `
         DELETE FROM comment_reactions
         WHERE page_id = ? AND comment_id = ? AND emoji = ? AND user_id = ?
-      `)
+      `,
+      )
       .bind(pageId, commentId, emoji, userId)
       .run();
     return false;
   }
 
   await db
-    .prepare(`
+    .prepare(
+      `
       INSERT INTO comment_reactions(page_id, comment_id, emoji, user_id, user_name, position)
       VALUES (
         ?, ?, ?, ?, ?,
@@ -313,7 +326,8 @@ export async function toggleReaction(
       )
       ON CONFLICT(page_id, comment_id, emoji, user_id) DO UPDATE SET
         user_name = excluded.user_name
-    `)
+    `,
+    )
     .bind(pageId, commentId, emoji, userId, userName, pageId, commentId)
     .run();
   return true;

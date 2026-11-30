@@ -38,7 +38,15 @@ interface Props {
   className?: string;
 }
 
-export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline, placeholder, tag = 'div', className }: Props) {
+export function EditableContent({
+  content,
+  onChange,
+  onKeyDown,
+  onPasteMultiline,
+  placeholder,
+  tag = 'div',
+  className,
+}: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const isComposingRef = useRef(false);
   const contentRef = useRef(content);
@@ -102,50 +110,53 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
    *
    * @param e - React keyboard event
    */
-  const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
-    if (isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLElement>) => {
+      if (isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
 
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey) {
-      if (e.key === 'b') {
-        e.preventDefault();
-        document.execCommand('bold', false);
-        syncFromDOM();
-        return;
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey) {
+        if (e.key === 'b') {
+          e.preventDefault();
+          document.execCommand('bold', false);
+          syncFromDOM();
+          return;
+        }
+        if (e.key === 'i') {
+          e.preventDefault();
+          document.execCommand('italic', false);
+          syncFromDOM();
+          return;
+        }
+        if (e.key === 'e') {
+          e.preventDefault();
+          toggleInlineCode();
+          return;
+        }
+        if (e.key === 'u') {
+          e.preventDefault();
+          document.execCommand('underline', false);
+          syncFromDOM();
+          return;
+        }
+        if (e.key === 'k') {
+          e.preventDefault();
+          toggleLink();
+          return;
+        }
       }
-      if (e.key === 'i') {
-        e.preventDefault();
-        document.execCommand('italic', false);
-        syncFromDOM();
-        return;
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
+        if (e.key === 'S' || e.key === 's') {
+          e.preventDefault();
+          document.execCommand('strikeThrough', false);
+          syncFromDOM();
+          return;
+        }
       }
-      if (e.key === 'e') {
-        e.preventDefault();
-        toggleInlineCode();
-        return;
-      }
-      if (e.key === 'u') {
-        e.preventDefault();
-        document.execCommand('underline', false);
-        syncFromDOM();
-        return;
-      }
-      if (e.key === 'k') {
-        e.preventDefault();
-        toggleLink();
-        return;
-      }
-    }
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
-      if (e.key === 'S' || e.key === 's') {
-        e.preventDefault();
-        document.execCommand('strikeThrough', false);
-        syncFromDOM();
-        return;
-      }
-    }
 
-    onKeyDown?.(e);
-  }, [onKeyDown, syncFromDOM]);
+      onKeyDown?.(e);
+    },
+    [onKeyDown, syncFromDOM],
+  );
 
   /**
    * Toggles inline code formatting on the current selection.
@@ -211,7 +222,7 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
     document.execCommand('createLink', false, url);
     // Add class to created link
     const links = ref.current.querySelectorAll('a');
-    links.forEach(a => {
+    links.forEach((a) => {
       if (!a.classList.contains('quilt-inline-link')) {
         a.classList.add('quilt-inline-link');
         a.setAttribute('target', '_blank');
@@ -230,33 +241,36 @@ export function EditableContent({ content, onChange, onKeyDown, onPasteMultiline
    *
    * @param e - React clipboard event
    */
-  const handlePaste = useCallback((e: React.ClipboardEvent<HTMLElement>) => {
-    e.preventDefault();
-    const text = e.clipboardData.getData('text/plain');
-    const lines = text.split('\n');
+  const handlePaste = useCallback(
+    (e: React.ClipboardEvent<HTMLElement>) => {
+      e.preventDefault();
+      const text = e.clipboardData.getData('text/plain');
+      const lines = text.split('\n');
 
-    if (lines.length > 1 && onPasteMultiline) {
-      const el = ref.current;
-      if (el) {
-        const sel = window.getSelection();
-        let cursorOffset = 0;
-        if (sel && sel.rangeCount > 0) {
-          const range = sel.getRangeAt(0);
-          const preRange = document.createRange();
-          preRange.setStart(el, 0);
-          preRange.setEnd(range.startContainer, range.startOffset);
-          cursorOffset = preRange.toString().length;
+      if (lines.length > 1 && onPasteMultiline) {
+        const el = ref.current;
+        if (el) {
+          const sel = window.getSelection();
+          let cursorOffset = 0;
+          if (sel && sel.rangeCount > 0) {
+            const range = sel.getRangeAt(0);
+            const preRange = document.createRange();
+            preRange.setStart(el, 0);
+            preRange.setEnd(range.startContainer, range.startOffset);
+            cursorOffset = preRange.toString().length;
+          }
+          const fullText = contentToText(contentRef.current);
+          const before = fullText.slice(0, cursorOffset);
+          const after = fullText.slice(cursorOffset);
+          onPasteMultiline(before, lines, after);
+          return;
         }
-        const fullText = contentToText(contentRef.current);
-        const before = fullText.slice(0, cursorOffset);
-        const after = fullText.slice(cursorOffset);
-        onPasteMultiline(before, lines, after);
-        return;
       }
-    }
 
-    document.execCommand('insertText', false, text);
-  }, [onPasteMultiline]);
+      document.execCommand('insertText', false, text);
+    },
+    [onPasteMultiline],
+  );
 
   /**
    * Handles drop events to clean up nested styles from drag-and-drop.
@@ -319,7 +333,8 @@ function renderContentToDOM(el: HTMLElement, content: InlineContent[]) {
   const offset = (node: Node | null, at: number) => {
     if (!node || !el.contains(node)) return null;
     const range = document.createRange();
-    range.selectNodeContents(el); range.setEnd(node, at);
+    range.selectNodeContents(el);
+    range.setEnd(node, at);
     return range.toString().length;
   };
   const anchor = sel ? offset(sel.anchorNode, sel.anchorOffset) : null;
@@ -394,10 +409,22 @@ function renderContentToDOM(el: HTMLElement, content: InlineContent[]) {
   // Keep both endpoints and selection direction through an external text edit.
   if (hadFocus && sel && anchor !== null && focus !== null) {
     const after = el.textContent ?? '';
-    let prefix = 0, suffix = 0;
-    while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix++;
-    while (suffix < before.length - prefix && suffix < after.length - prefix && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix++;
-    const rebase = (at: number) => at < prefix ? at : at >= before.length - suffix ? Math.max(0, at + after.length - before.length) : after.length - suffix;
+    let prefix = 0,
+      suffix = 0;
+    while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix])
+      prefix++;
+    while (
+      suffix < before.length - prefix &&
+      suffix < after.length - prefix &&
+      before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
+    )
+      suffix++;
+    const rebase = (at: number) =>
+      at < prefix
+        ? at
+        : at >= before.length - suffix
+          ? Math.max(0, at + after.length - before.length)
+          : after.length - suffix;
     const point = (at: number): [Node, number] => {
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       let node: Node | null;
@@ -408,7 +435,8 @@ function renderContentToDOM(el: HTMLElement, content: InlineContent[]) {
       }
       return [el, el.childNodes.length];
     };
-    const [anchorNode, anchorAt] = point(rebase(anchor)), [focusNode, focusAt] = point(rebase(focus));
+    const [anchorNode, anchorAt] = point(rebase(anchor)),
+      [focusNode, focusAt] = point(rebase(focus));
     sel.setBaseAndExtent(anchorNode, anchorAt, focusNode, focusAt);
   }
 }
@@ -442,7 +470,12 @@ function parseContentFromDOM(el: HTMLElement): InlineContent[] {
     const fontWeight = parseInt(node.style.fontWeight, 10);
 
     if (tag === 'code') styles.code = true;
-    if (tag === 'strong' || tag === 'b' || node.style.fontWeight === 'bold' || (!Number.isNaN(fontWeight) && fontWeight >= 700)) {
+    if (
+      tag === 'strong' ||
+      tag === 'b' ||
+      node.style.fontWeight === 'bold' ||
+      (!Number.isNaN(fontWeight) && fontWeight >= 700)
+    ) {
       styles.bold = true;
     }
     if (tag === 'em' || tag === 'i' || node.style.fontStyle === 'italic') {
@@ -451,7 +484,12 @@ function parseContentFromDOM(el: HTMLElement): InlineContent[] {
     if (tag === 'u' || node.style.textDecoration?.includes('underline')) {
       styles.underline = true;
     }
-    if (tag === 's' || tag === 'del' || tag === 'strike' || node.style.textDecoration?.includes('line-through')) {
+    if (
+      tag === 's' ||
+      tag === 'del' ||
+      tag === 'strike' ||
+      node.style.textDecoration?.includes('line-through')
+    ) {
       styles.strikethrough = true;
     }
     if (tag === 'a') {
@@ -483,7 +521,8 @@ function parseContentFromDOM(el: HTMLElement): InlineContent[] {
     if (node.classList.contains('quilt-mention')) {
       const mentionType = (node.getAttribute('data-mention-type') || 'user') as 'user' | 'page';
       const id = node.getAttribute('data-mention-id') || '';
-      const name = node.getAttribute('data-mention-name') || node.textContent?.replace(/^@/, '') || '';
+      const name =
+        node.getAttribute('data-mention-name') || node.textContent?.replace(/^@/, '') || '';
       result.push({ type: 'mention', mentionType, id, name });
       return;
     }
@@ -530,7 +569,7 @@ function parseContentFromDOM(el: HTMLElement): InlineContent[] {
 function normalizeNestedStyles(el: HTMLElement) {
   const elementsWithBg = Array.from(el.querySelectorAll('[style*="background"]'));
 
-  elementsWithBg.forEach(parent => {
+  elementsWithBg.forEach((parent) => {
     const parentEl = parent as HTMLElement;
     const parentBg = parentEl.style.backgroundColor;
     if (!parentBg) return;
@@ -545,7 +584,7 @@ function normalizeNestedStyles(el: HTMLElement) {
 
   // Flatten unnecessary wrapper spans
   const spans = Array.from(el.querySelectorAll('span'));
-  spans.forEach(span => {
+  spans.forEach((span) => {
     // Skip if already removed from DOM
     if (!span.parentNode) return;
 
@@ -603,10 +642,7 @@ function mergeAdjacentContent(content: InlineContent[]): InlineContent[] {
   for (let i = 1; i < content.length; i++) {
     const prev = result[result.length - 1];
     const curr = content[i];
-    if (
-      prev.type === 'text' && curr.type === 'text' &&
-      stylesEqual(prev.styles, curr.styles)
-    ) {
+    if (prev.type === 'text' && curr.type === 'text' && stylesEqual(prev.styles, curr.styles)) {
       prev.text += curr.text;
     } else {
       result.push(curr);

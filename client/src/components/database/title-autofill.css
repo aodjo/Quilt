@@ -1,35 +1,240 @@
-.qdb-title-autofill { position:fixed; box-sizing:border-box; width:520px; max-width:calc(100vw - 24px); max-height:calc(100dvh - 40px); margin:auto; padding:0; border:1px solid var(--border-color); border-radius:10px; background:var(--bg-primary); color:var(--text-primary); box-shadow:0 16px 60px var(--shadow-color); font:inherit; }
-.qdb-title-autofill::backdrop { background:rgba(0,0,0,.3); }
-.qdb-title-autofill>header { display:flex; align-items:center; justify-content:space-between; padding:13px 16px; border-bottom:1px solid var(--border-color); }
-.qdb-title-autofill>header>div { display:flex; align-items:center; gap:8px; }
-.qdb-title-autofill h2 { margin:0; font-size:14px; font-weight:600; }
-.qdb-title-autofill-close { display:flex; align-items:center; justify-content:center; width:26px; height:26px; padding:0; border:0; border-radius:4px; background:transparent; color:var(--text-secondary); cursor:pointer; }
-.qdb-title-autofill-close:hover { background:var(--bg-hover); }
-.qdb-title-autofill form { display:flex; flex-direction:column; max-height:calc(100dvh - 95px); min-height:0; }
-.qdb-title-autofill-fields { display:flex; flex-direction:column; gap:12px; padding:16px; overflow:auto; flex:none; max-height:55dvh; font-size:13px; }
-.qdb-title-autofill-fields>p { margin:0; line-height:1.6; }
-.qdb-title-autofill-description { color:var(--text-secondary); }
-.qdb-title-autofill-fields>label { display:flex; flex-direction:column; gap:6px; font-size:12px; color:var(--text-secondary); }
-.qdb-title-autofill textarea,.qdb-title-autofill select { box-sizing:border-box; width:100%; min-width:0; padding:8px; border:1px solid var(--input-border); border-radius:5px; background:var(--bg-primary); color:var(--text-primary); font:inherit; font-size:13px; }
-.qdb-title-autofill textarea { min-height:86px; max-height:200px; line-height:1.5; resize:vertical; }
-.qdb-title-autofill textarea:focus,.qdb-title-autofill select:focus { outline:2px solid var(--accent); outline-offset:-1px; }
-.qdb-title-autofill-notice { color:var(--text-secondary); font-size:12px; }
-.qdb-title-autofill-progress { display:flex; align-items:center; gap:6px; color:var(--text-secondary); font-size:12px; }
-.qdb-title-autofill-results { flex:1; min-height:50px; max-height:280px; margin:0; padding:0 16px 12px; overflow:auto; list-style:none; }
-.qdb-title-autofill-results li { padding:9px 0; border-top:1px solid var(--border-light); font-size:12px; }
-.qdb-title-autofill-results li>div { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:3px; }
-.qdb-title-autofill-row { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--text-secondary); }
-.qdb-title-autofill-row-status { display:flex; align-items:center; gap:3px; flex:none; color:var(--text-secondary); font-size:11px; }
-.qdb-title-autofill-results strong { display:block; font-weight:500; white-space:pre-wrap; overflow-wrap:anywhere; }
-.qdb-title-autofill-error { margin:4px 0 0; color:var(--danger); font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
-.qdb-title-autofill-error button,.qdb-title-autofill-notice button { padding:0; border:0; background:transparent; color:var(--accent); font:inherit; text-decoration:underline; cursor:pointer; }
-.qdb-title-autofill footer { display:flex; align-items:center; justify-content:flex-end; gap:8px; flex:none; padding:12px 16px; border-top:1px solid var(--border-color); }
-.qdb-title-autofill footer button { padding:6px 10px; border:1px solid var(--border-color); border-radius:5px; background:transparent; color:var(--text-primary); font:inherit; font-size:12px; cursor:pointer; }
-.qdb-title-autofill footer>button:first-child { margin-right:auto; }
-.qdb-title-autofill footer button:hover { background:var(--bg-hover); }
-.qdb-title-autofill footer .qdb-title-autofill-primary { border-color:var(--accent); background:var(--accent); color:white; }
-.qdb-title-autofill button:disabled,.qdb-title-autofill textarea:disabled,.qdb-title-autofill select:disabled { opacity:.5; cursor:default; }
-.qdb-title-autofill-spinner { animation:qdb-title-autofill-spin .8s linear infinite; }
-@keyframes qdb-title-autofill-spin { to { transform:rotate(360deg); } }
-@media(prefers-reduced-motion:reduce) { .qdb-title-autofill-spinner { animation:none; } }
-@media(max-width:500px) { .qdb-title-autofill { max-height:calc(100dvh - 24px); } .qdb-title-autofill-fields { padding:12px; } .qdb-title-autofill textarea,.qdb-title-autofill select { font-size:16px; } .qdb-title-autofill footer { flex-wrap:wrap; padding:12px; } }
+.qdb-title-autofill {
+  position: fixed;
+  box-sizing: border-box;
+  width: 520px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 40px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: 0 16px 60px var(--shadow-color);
+  font: inherit;
+}
+.qdb-title-autofill::backdrop {
+  background: rgba(0, 0, 0, 0.3);
+}
+.qdb-title-autofill > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border-color);
+}
+.qdb-title-autofill > header > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.qdb-title-autofill h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.qdb-title-autofill-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.qdb-title-autofill-close:hover {
+  background: var(--bg-hover);
+}
+.qdb-title-autofill form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 95px);
+  min-height: 0;
+}
+.qdb-title-autofill-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  overflow: auto;
+  flex: none;
+  max-height: 55dvh;
+  font-size: 13px;
+}
+.qdb-title-autofill-fields > p {
+  margin: 0;
+  line-height: 1.6;
+}
+.qdb-title-autofill-description {
+  color: var(--text-secondary);
+}
+.qdb-title-autofill-fields > label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.qdb-title-autofill textarea,
+.qdb-title-autofill select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--input-border);
+  border-radius: 5px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+.qdb-title-autofill textarea {
+  min-height: 86px;
+  max-height: 200px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.qdb-title-autofill textarea:focus,
+.qdb-title-autofill select:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.qdb-title-autofill-notice {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.qdb-title-autofill-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.qdb-title-autofill-results {
+  flex: 1;
+  min-height: 50px;
+  max-height: 280px;
+  margin: 0;
+  padding: 0 16px 12px;
+  overflow: auto;
+  list-style: none;
+}
+.qdb-title-autofill-results li {
+  padding: 9px 0;
+  border-top: 1px solid var(--border-light);
+  font-size: 12px;
+}
+.qdb-title-autofill-results li > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 3px;
+}
+.qdb-title-autofill-row {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+}
+.qdb-title-autofill-row-status {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.qdb-title-autofill-results strong {
+  display: block;
+  font-weight: 500;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.qdb-title-autofill-error {
+  margin: 4px 0 0;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.qdb-title-autofill-error button,
+.qdb-title-autofill-notice button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.qdb-title-autofill footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: none;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-color);
+}
+.qdb-title-autofill footer button {
+  padding: 6px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.qdb-title-autofill footer > button:first-child {
+  margin-right: auto;
+}
+.qdb-title-autofill footer button:hover {
+  background: var(--bg-hover);
+}
+.qdb-title-autofill footer .qdb-title-autofill-primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: white;
+}
+.qdb-title-autofill button:disabled,
+.qdb-title-autofill textarea:disabled,
+.qdb-title-autofill select:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.qdb-title-autofill-spinner {
+  animation: qdb-title-autofill-spin 0.8s linear infinite;
+}
+@keyframes qdb-title-autofill-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .qdb-title-autofill-spinner {
+    animation: none;
+  }
+}
+@media (max-width: 500px) {
+  .qdb-title-autofill {
+    max-height: calc(100dvh - 24px);
+  }
+  .qdb-title-autofill-fields {
+    padding: 12px;
+  }
+  .qdb-title-autofill textarea,
+  .qdb-title-autofill select {
+    font-size: 16px;
+  }
+  .qdb-title-autofill footer {
+    flex-wrap: wrap;
+    padding: 12px;
+  }
+}

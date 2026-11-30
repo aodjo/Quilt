@@ -41,8 +41,15 @@ export async function canAccessPage(
   page: Page | AccessiblePageMeta | null | undefined,
 ): Promise<boolean> {
   if (!page || !userId) return false;
-  if(page.id)return !!await pagePermission(db,userId,page as Page);
-  if (page.workspaceId && !await db.prepare('SELECT 1 AS ok FROM workspace_members WHERE workspace_id=? AND user_id=?').bind(page.workspaceId,userId).first()) return false;
+  if (page.id) return !!(await pagePermission(db, userId, page as Page));
+  if (
+    page.workspaceId &&
+    !(await db
+      .prepare('SELECT 1 AS ok FROM workspace_members WHERE workspace_id=? AND user_id=?')
+      .bind(page.workspaceId, userId)
+      .first())
+  )
+    return false;
 
   if (page.scope === 'personal') {
     return !!page.ownerId && page.ownerId === userId;
@@ -89,15 +96,34 @@ export async function canAccessTrashMeta(
 ): Promise<boolean> {
   const meta: AccessiblePageMeta = pageMeta && typeof pageMeta === 'object' ? pageMeta : {};
   if (!userId) return false;
-  if (meta.workspaceId && !await db.prepare('SELECT 1 AS ok FROM workspace_members WHERE workspace_id=? AND user_id=?').bind(meta.workspaceId,userId).first()) return false;
-  if(meta.id&&await db.prepare('SELECT 1 FROM page_access_settings WHERE page_id=? UNION ALL SELECT 1 FROM page_permissions WHERE page_id=? LIMIT 1').bind(meta.id,meta.id).first())return meta.ownerId===userId;
+  if (
+    meta.workspaceId &&
+    !(await db
+      .prepare('SELECT 1 AS ok FROM workspace_members WHERE workspace_id=? AND user_id=?')
+      .bind(meta.workspaceId, userId)
+      .first())
+  )
+    return false;
+  if (
+    meta.id &&
+    (await db
+      .prepare(
+        'SELECT 1 FROM page_access_settings WHERE page_id=? UNION ALL SELECT 1 FROM page_permissions WHERE page_id=? LIMIT 1',
+      )
+      .bind(meta.id, meta.id)
+      .first())
+  )
+    return meta.ownerId === userId;
 
   if (meta.scope === 'personal') return meta.ownerId === userId;
 
   if (meta.scope === 'team') {
     if (meta.teamId && teamIds.includes(meta.teamId)) return true;
     const team = meta.teamId
-      ? await db.prepare('SELECT 1 AS ok FROM teams WHERE id = ?').bind(meta.teamId).first<{ ok: number }>()
+      ? await db
+          .prepare('SELECT 1 AS ok FROM teams WHERE id = ?')
+          .bind(meta.teamId)
+          .first<{ ok: number }>()
       : null;
     if (!team) return meta.ownerId === userId;
     return false;

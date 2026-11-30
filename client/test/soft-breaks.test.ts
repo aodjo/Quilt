@@ -20,22 +20,24 @@ import { blk, txt, pageMention, userMention, roundTrip } from './helpers.ts';
 
 // ── Current behavior: the block is exploded ──
 
-
 // ── A newline does not create blocks ──
 
 describe('soft breaks: a newline is preserved, not exploded', () => {
   test('a paragraph containing one newline stays one block', () => {
     const blocks = parseContent(
-      serializeBlocks([blk('b1', 'paragraph', { content: [txt('line one\nline two')] })])
+      serializeBlocks([blk('b1', 'paragraph', { content: [txt('line one\nline two')] })]),
     );
     assert.equal(blocks.length, 1);
     assert.equal(blocks[0].content.length, 1);
-    assert.equal(blocks[0].content[0].type === 'text' && blocks[0].content[0].text, 'line one\nline two');
+    assert.equal(
+      blocks[0].content[0].type === 'text' && blocks[0].content[0].text,
+      'line one\nline two',
+    );
   });
 
   test('N newlines still produce exactly one block', () => {
     const blocks = parseContent(
-      serializeBlocks([blk('b1', 'paragraph', { content: [txt('a\nb\nc\nd')] })])
+      serializeBlocks([blk('b1', 'paragraph', { content: [txt('a\nb\nc\nd')] })]),
     );
     assert.equal(blocks.length, 1);
     assert.equal(blocks[0].content[0].type === 'text' && blocks[0].content[0].text, 'a\nb\nc\nd');
@@ -43,7 +45,7 @@ describe('soft breaks: a newline is preserved, not exploded', () => {
 
   test('consecutive newlines are preserved verbatim, not turned into empty blocks', () => {
     const blocks = parseContent(
-      serializeBlocks([blk('b1', 'paragraph', { content: [txt('one\n\ntwo')] })])
+      serializeBlocks([blk('b1', 'paragraph', { content: [txt('one\n\ntwo')] })]),
     );
     assert.equal(blocks.length, 1);
     assert.equal(blocks[0].content[0].type === 'text' && blocks[0].content[0].text, 'one\n\ntwo');
@@ -51,7 +53,7 @@ describe('soft breaks: a newline is preserved, not exploded', () => {
 
   test('a trailing newline is preserved and produces no trailing block', () => {
     const blocks = parseContent(
-      serializeBlocks([blk('b1', 'paragraph', { content: [txt('one\n')] })])
+      serializeBlocks([blk('b1', 'paragraph', { content: [txt('one\n')] })]),
     );
     assert.equal(blocks.length, 1);
     assert.equal(blocks[0].content[0].type === 'text' && blocks[0].content[0].text, 'one\n');
@@ -64,7 +66,7 @@ describe('soft breaks: a newline is preserved, not exploded', () => {
           content: [txt('one\ntwo')],
           props: { textColor: 'red', backgroundColor: 'blue', textAlignment: 'center', level: 2 },
         }),
-      ])
+      ]),
     );
     assert.equal(blocks.length, 1);
     assert.equal(blocks[0].type, 'heading');
@@ -78,7 +80,7 @@ describe('soft breaks: a newline is preserved, not exploded', () => {
     // The id is what comments, anchors and the undo stack refer to. Minting a
     // fresh one on load silently breaks every reference to the block.
     const blocks = parseContent(
-      serializeBlocks([blk('b1', 'paragraph', { content: [txt('one\ntwo')] })])
+      serializeBlocks([blk('b1', 'paragraph', { content: [txt('one\ntwo')] })]),
     );
     assert.equal(blocks.length, 1);
     assert.equal(blocks[0].id, 'b1');
@@ -92,7 +94,7 @@ describe('soft breaks: a newline is preserved, not exploded', () => {
     assert.equal(blocks.length, 1);
     assert.equal(
       blocks[0].content[0].type === 'text' && blocks[0].content[0].text,
-      'const a = 1;\nconst b = 2;\n\nreturn a + b;'
+      'const a = 1;\nconst b = 2;\n\nreturn a + b;',
     );
     assert.equal(roundTrip(source), serializeBlocks(source));
   });
@@ -107,7 +109,7 @@ describe('soft breaks: content is preserved in place', () => {
         blk('b1', 'paragraph', {
           content: [txt('one\ntwo', { bold: true, italic: true, textColor: 'red' })],
         }),
-      ])
+      ]),
     );
     assert.equal(blocks.length, 1);
     const run = blocks[0].content[0];
@@ -129,10 +131,13 @@ describe('soft breaks: content is preserved in place', () => {
         blk('b1', 'paragraph', {
           content: [txt('bold\nplain', { bold: true }), txt('code', { code: true })],
         }),
-      ])
+      ]),
     );
     assert.equal(blocks.length, 1);
-    assert.deepEqual(blocks[0].content.map(c => c.type === 'text' && c.text), ['bold\nplain', 'code']);
+    assert.deepEqual(
+      blocks[0].content.map((c) => c.type === 'text' && c.text),
+      ['bold\nplain', 'code'],
+    );
     assert.equal(blocks[0].content[0].type === 'text' && blocks[0].content[0].styles.bold, true);
     assert.equal(blocks[0].content[1].type === 'text' && blocks[0].content[1].styles.code, true);
   });
@@ -186,7 +191,7 @@ describe('soft breaks: the data loss that used to happen here', () => {
     const survivingText = JSON.stringify(reloaded);
     assert.ok(
       survivingText.includes('IMPORTANT CHILD'),
-      'a child block must not vanish because its parent contained a soft break'
+      'a child block must not vanish because its parent contained a soft break',
     );
   });
 
@@ -198,7 +203,7 @@ describe('soft breaks: the data loss that used to happen here', () => {
     assert.equal(
       roundTrip(source),
       serializeBlocks(source),
-      'a paragraph containing a soft break must survive a storage round trip unchanged'
+      'a paragraph containing a soft break must survive a storage round trip unchanged',
     );
   });
 

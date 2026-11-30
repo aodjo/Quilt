@@ -39,7 +39,16 @@ type ModalState =
   | { type: 'inviteTeam'; teamId: string }
   | null;
 
-export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, onSearchOpen, theme, onToggleTheme }: Props) {
+export function Sidebar({
+  sharedTree,
+  personalTree,
+  teamTrees,
+  onRefresh,
+  user,
+  onSearchOpen,
+  theme,
+  onToggleTheme,
+}: Props) {
   const { t } = useI18n();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
@@ -47,39 +56,66 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
   const [showSettings, setShowSettings] = useState(false);
   const [sectionOpen, setSectionOpen] = useState<Record<string, boolean>>({ personal: true });
   const userMenuRef = useRef<HTMLButtonElement>(null);
-  const menuRef=useRef<HTMLDivElement>(null);
-  const [menuAnchor,setMenuAnchor]=useState({top:52,left:10});
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [menuAnchor, setMenuAnchor] = useState({ top: 52, left: 10 });
   const navigate = useNavigate();
   const { pages, favorites, teams } = useAppContext();
-  const workspace=useWorkspaces();
+  const workspace = useWorkspaces();
   const creation = usePageCreation();
-  const [creationMenu, setCreationMenu] = useState<(PageDestination & { anchor?: CreationAnchor }) | null>(null);
+  const [creationMenu, setCreationMenu] = useState<
+    (PageDestination & { anchor?: CreationAnchor }) | null
+  >(null);
   const openCreation = (destination: PageDestination, element?: HTMLElement) => {
     if (creation.creating) return;
-    const rect = element?.getBoundingClientRect(); creation.clearError();
-    setCreationMenu({ ...destination, workspaceId: workspace.active.id, anchor: rect ? { left: rect.left, bottom: rect.bottom } : undefined });
+    const rect = element?.getBoundingClientRect();
+    creation.clearError();
+    setCreationMenu({
+      ...destination,
+      workspaceId: workspace.active.id,
+      anchor: rect ? { left: rect.left, bottom: rect.bottom } : undefined,
+    });
   };
   const openChildCreation = (parentId: string, element?: HTMLElement) => {
-    const parent = pages[parentId]; if (parent) openCreation({ parentId, scope: parent.scope ?? 'personal', teamId: parent.teamId }, element);
+    const parent = pages[parentId];
+    if (parent)
+      openCreation({ parentId, scope: parent.scope ?? 'personal', teamId: parent.teamId }, element);
   };
-  const creationLocation = creationMenu?.parentId ? pages[creationMenu.parentId]?.title || t('common.untitled') : creationMenu?.teamId ? teams.find(team => team.id === creationMenu.teamId)?.name || workspace.active.name : t('sidebar.personalPages');
+  const creationLocation = creationMenu?.parentId
+    ? pages[creationMenu.parentId]?.title || t('common.untitled')
+    : creationMenu?.teamId
+      ? teams.find((team) => team.id === creationMenu.teamId)?.name || workspace.active.name
+      : t('sidebar.personalPages');
 
   const toggleSection = (key: string) => {
-    setSectionOpen(prev => ({ ...prev, [key]: !prev[key] }));
+    setSectionOpen((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
   useEffect(() => {
     if (!userMenu) return;
     const handler = (e: MouseEvent) => {
-      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)&&!menuRef.current?.contains(e.target as Node)) {
+      if (
+        userMenuRef.current &&
+        !userMenuRef.current.contains(e.target as Node) &&
+        !menuRef.current?.contains(e.target as Node)
+      ) {
         setUserMenu(false);
       }
     };
     document.addEventListener('mousedown', handler);
-    const close=()=>setUserMenu(false);
-    const escape=(event:KeyboardEvent)=>{if(event.key==='Escape'){setUserMenu(false);userMenuRef.current?.focus();}};
-    document.addEventListener('keydown',escape);window.addEventListener('resize',close);
-    return () => {document.removeEventListener('mousedown',handler);document.removeEventListener('keydown',escape);window.removeEventListener('resize',close);};
+    const close = () => setUserMenu(false);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setUserMenu(false);
+        userMenuRef.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', escape);
+    window.addEventListener('resize', close);
+    return () => {
+      document.removeEventListener('mousedown', handler);
+      document.removeEventListener('keydown', escape);
+      window.removeEventListener('resize', close);
+    };
   }, [userMenu]);
 
   const handleContextMenu = (e: React.MouseEvent, item: TreeNode) => {
@@ -151,7 +187,11 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
     return false;
   };
 
-  const handleDropItem = async (draggedId: string, targetId: string, position: 'before' | 'after' | 'inside') => {
+  const handleDropItem = async (
+    draggedId: string,
+    targetId: string,
+    position: 'before' | 'after' | 'inside',
+  ) => {
     const targetPage = pages[targetId];
     if (!targetPage) return;
 
@@ -160,14 +200,18 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
 
     if (position === 'inside') {
       parentId = targetId;
-      const target = findNodeInTree(personalTree, targetId) ||
-        Object.values(teamTrees).reduce<TreeNode | null>((acc, tree) => acc || findNodeInTree(tree, targetId), null);
+      const target =
+        findNodeInTree(personalTree, targetId) ||
+        Object.values(teamTrees).reduce<TreeNode | null>(
+          (acc, tree) => acc || findNodeInTree(tree, targetId),
+          null,
+        );
       order = target?.children?.length ?? 0;
     } else {
       parentId = targetPage.parentId;
       const siblings = getSiblings(targetId);
-      const targetIndex = siblings.findIndex(s => s.id === targetId);
-      const draggedIndex = siblings.findIndex(s => s.id === draggedId);
+      const targetIndex = siblings.findIndex((s) => s.id === targetId);
+      const draggedIndex = siblings.findIndex((s) => s.id === draggedId);
 
       // Server excludes dragged item from siblings before inserting.
       // If dragged is before target in the same list, adjust index down by 1.
@@ -202,39 +246,119 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
   };
 
   // Favorite pages
-  const favPages = favorites.map(id => pages[id]).filter(Boolean);
+  const favPages = favorites.map((id) => pages[id]).filter(Boolean);
 
   return (
     <nav className="sidebar">
-      <button type="button" className="sidebar-header-btn" aria-label={t('workspace.switcher')} aria-haspopup="dialog" aria-expanded={userMenu} onClick={event => {
-        const rect=event.currentTarget.getBoundingClientRect();setMenuAnchor({top:rect.bottom+6,left:rect.left});setUserMenu(v=>!v);void workspace.refresh().catch(()=>{});
-      }} ref={userMenuRef}>
-        <span className="sidebar-icon" aria-hidden="true">{Array.from(workspace.active.name)[0]}</span>
-        <span className="sidebar-title">{workspace.active.name}</span><ChevronsUpDown size={14} aria-hidden="true"/>
+      <button
+        type="button"
+        className="sidebar-header-btn"
+        aria-label={t('workspace.switcher')}
+        aria-haspopup="dialog"
+        aria-expanded={userMenu}
+        onClick={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect();
+          setMenuAnchor({ top: rect.bottom + 6, left: rect.left });
+          setUserMenu((v) => !v);
+          void workspace.refresh().catch(() => {});
+        }}
+        ref={userMenuRef}
+      >
+        <span className="sidebar-icon" aria-hidden="true">
+          {Array.from(workspace.active.name)[0]}
+        </span>
+        <span className="sidebar-title">{workspace.active.name}</span>
+        <ChevronsUpDown size={14} aria-hidden="true" />
       </button>
-      {userMenu&&user&&createPortal(<WorkspaceMenu user={user} anchor={menuAnchor} menuRef={menuRef} onClose={restore=>{setUserMenu(false);if(restore)userMenuRef.current?.focus();}} onOpenSettings={()=>setShowSettings(true)}/>,document.body)}
+      {userMenu &&
+        user &&
+        createPortal(
+          <WorkspaceMenu
+            user={user}
+            anchor={menuAnchor}
+            menuRef={menuRef}
+            onClose={(restore) => {
+              setUserMenu(false);
+              if (restore) userMenuRef.current?.focus();
+            }}
+            onOpenSettings={() => setShowSettings(true)}
+          />,
+          document.body,
+        )}
 
       {/* Search, Trash, Theme */}
-      {workspace.active.role !== 'guest' && <div className="sidebar-new-page">
-        <button type="button" disabled={creation.creating} onClick={() => void creation.create('doc', { workspaceId: workspace.active.id }).catch(() => {})}><SquarePen size={16} />{t('app.newPage')}</button>
-        <button type="button" disabled={creation.creating} aria-label={t('creation.options')} aria-haspopup="dialog" aria-expanded={!!creationMenu} onClick={event => openCreation({ scope: 'personal' }, event.currentTarget)}><ChevronDown size={14} /></button>
-      </div>}
-      {!creationMenu && creation.error && <div className="sidebar-creation-error" role="alert">{creation.error}<br /><button type="button" disabled={creation.creating} onClick={() => void creation.retry().catch(() => {})}>{t('creation.retry')}</button></div>}
+      {workspace.active.role !== 'guest' && (
+        <div className="sidebar-new-page">
+          <button
+            type="button"
+            disabled={creation.creating}
+            onClick={() =>
+              void creation.create('doc', { workspaceId: workspace.active.id }).catch(() => {})
+            }
+          >
+            <SquarePen size={16} />
+            {t('app.newPage')}
+          </button>
+          <button
+            type="button"
+            disabled={creation.creating}
+            aria-label={t('creation.options')}
+            aria-haspopup="dialog"
+            aria-expanded={!!creationMenu}
+            onClick={(event) => openCreation({ scope: 'personal' }, event.currentTarget)}
+          >
+            <ChevronDown size={14} />
+          </button>
+        </div>
+      )}
+      {!creationMenu && creation.error && (
+        <div className="sidebar-creation-error" role="alert">
+          {creation.error}
+          <br />
+          <button
+            type="button"
+            disabled={creation.creating}
+            onClick={() => void creation.retry().catch(() => {})}
+          >
+            {t('creation.retry')}
+          </button>
+        </div>
+      )}
       <div className="sidebar-actions">
         <button className="sidebar-action-btn" onClick={onSearchOpen}>
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-            <path d="M11.5 11.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
-            <circle cx="7" cy="7" r="5" stroke="currentColor" strokeWidth="1.5"/>
+            <path
+              d="M11.5 11.5L14 14"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
+            <circle cx="7" cy="7" r="5" stroke="currentColor" strokeWidth="1.5" />
           </svg>
           {t('sidebar.search')}
           <span className="sidebar-action-kbd">Ctrl+K</span>
         </button>
         <Link to="/trash" className="sidebar-action-btn" style={{ textDecoration: 'none' }}>
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-            <path d="M2.5 4.5h11" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
-            <path d="M6.5 2.5h3a1 1 0 011 1v1h-5v-1a1 1 0 011-1z" stroke="currentColor" strokeWidth="1.25"/>
-            <path d="M4 4.5l.5 8.5a1 1 0 001 1h5a1 1 0 001-1l.5-8.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
-            <path d="M6.5 7v4M9.5 7v4" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
+            <path d="M2.5 4.5h11" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+            <path
+              d="M6.5 2.5h3a1 1 0 011 1v1h-5v-1a1 1 0 011-1z"
+              stroke="currentColor"
+              strokeWidth="1.25"
+            />
+            <path
+              d="M4 4.5l.5 8.5a1 1 0 001 1h5a1 1 0 001-1l.5-8.5"
+              stroke="currentColor"
+              strokeWidth="1.25"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M6.5 7v4M9.5 7v4"
+              stroke="currentColor"
+              strokeWidth="1.25"
+              strokeLinecap="round"
+            />
           </svg>
           {t('sidebar.trash')}
         </Link>
@@ -242,12 +366,23 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
           <button className="sidebar-action-btn" onClick={onToggleTheme}>
             {theme === 'dark' ? (
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <circle cx="8" cy="8" r="3.5" stroke="currentColor" strokeWidth="1.25"/>
-                <path d="M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.75 3.75l1.06 1.06M11.19 11.19l1.06 1.06M3.75 12.25l1.06-1.06M11.19 4.81l1.06-1.06" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
+                <circle cx="8" cy="8" r="3.5" stroke="currentColor" strokeWidth="1.25" />
+                <path
+                  d="M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.75 3.75l1.06 1.06M11.19 11.19l1.06 1.06M3.75 12.25l1.06-1.06M11.19 4.81l1.06-1.06"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                  strokeLinecap="round"
+                />
               </svg>
             ) : (
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <path d="M13.5 9.5a5.5 5.5 0 01-7-7 5.5 5.5 0 107 7z" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
+                <path
+                  d="M13.5 9.5a5.5 5.5 0 01-7-7 5.5 5.5 0 107 7z"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
               </svg>
             )}
             {theme === 'dark' ? t('sidebar.lightMode') : t('sidebar.darkMode')}
@@ -260,7 +395,7 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
         <div className="sidebar-section">
           <div className="sidebar-section-title">{t('sidebar.favorites')}</div>
           <ul>
-            {favPages.map(p => (
+            {favPages.map((p) => (
               <li key={p.id}>
                 <Link to={`/${p.id}`} className="sidebar-item-link">
                   <span className="sidebar-item-icon">{p.icon || <PageIcon />}</span>
@@ -274,54 +409,131 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
 
       {favPages.length > 0 && <div className="sidebar-divider" />}
 
-      {sharedTree.length>0&&<div className="sidebar-section"><div className="sidebar-section-title">{t('sharing.sharedWithMe')}</div><ul>{sharedTree.map(item=><li key={item.id}><Link to={`/${item.id}`} className="sidebar-item-link"><span className="sidebar-item-icon">{item.icon||<PageIcon/>}</span><span className="sidebar-item-label">{item.title||t('common.untitled')}</span></Link></li>)}</ul></div>}
-      {/* Personal pages */}
-      {workspace.active.role!=='guest'&&<div className="sidebar-section">
-        <div className="sidebar-section-title" onClick={() => toggleSection('personal')}>
-          <span className="sidebar-section-left">
-            {t('sidebar.personalPages')}
-            <svg className={`sidebar-section-chevron-right ${sectionOpen.personal !== false ? 'open' : ''}`} width="10" height="10" viewBox="0 0 10 10" fill="none">
-              <path d="M3.5 2L6.5 5L3.5 8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
-            </svg>
-          </span>
-          <button type="button" className="sidebar-section-add" aria-label={t('creation.addTo', { location: t('sidebar.personalPages') })} onClick={(e) => { e.stopPropagation(); openCreation({ scope: 'personal' }, e.currentTarget); }}>+</button>
+      {sharedTree.length > 0 && (
+        <div className="sidebar-section">
+          <div className="sidebar-section-title">{t('sharing.sharedWithMe')}</div>
+          <ul>
+            {sharedTree.map((item) => (
+              <li key={item.id}>
+                <Link to={`/${item.id}`} className="sidebar-item-link">
+                  <span className="sidebar-item-icon">{item.icon || <PageIcon />}</span>
+                  <span className="sidebar-item-label">{item.title || t('common.untitled')}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
         </div>
-        {sectionOpen.personal !== false && (
-          personalTree.length > 0 ? (
-            <ul>
-              {personalTree.map(item => (
-                <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} onNewSubPage={openChildCreation} />
-              ))}
-            </ul>
-          ) : (
-            <button className="sidebar-empty-add" onClick={event => openCreation({ scope: 'personal' }, event.currentTarget)}>
-              {t('sidebar.createNewPage')}
+      )}
+      {/* Personal pages */}
+      {workspace.active.role !== 'guest' && (
+        <div className="sidebar-section">
+          <div className="sidebar-section-title" onClick={() => toggleSection('personal')}>
+            <span className="sidebar-section-left">
+              {t('sidebar.personalPages')}
+              <svg
+                className={`sidebar-section-chevron-right ${sectionOpen.personal !== false ? 'open' : ''}`}
+                width="10"
+                height="10"
+                viewBox="0 0 10 10"
+                fill="none"
+              >
+                <path
+                  d="M3.5 2L6.5 5L3.5 8"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </span>
+            <button
+              type="button"
+              className="sidebar-section-add"
+              aria-label={t('creation.addTo', { location: t('sidebar.personalPages') })}
+              onClick={(e) => {
+                e.stopPropagation();
+                openCreation({ scope: 'personal' }, e.currentTarget);
+              }}
+            >
+              +
             </button>
-          )
-        )}
-      </div>
-
-      }
+          </div>
+          {sectionOpen.personal !== false &&
+            (personalTree.length > 0 ? (
+              <ul>
+                {personalTree.map((item) => (
+                  <SidebarItem
+                    key={item.id}
+                    item={item}
+                    depth={0}
+                    onContextMenu={handleContextMenu}
+                    onDropItem={handleDropItem}
+                    onNewSubPage={openChildCreation}
+                  />
+                ))}
+              </ul>
+            ) : (
+              <button
+                className="sidebar-empty-add"
+                onClick={(event) => openCreation({ scope: 'personal' }, event.currentTarget)}
+              >
+                {t('sidebar.createNewPage')}
+              </button>
+            ))}
+        </div>
+      )}
       {/* Team pages */}
-      {teams.map(team => (
+      {teams.map((team) => (
         <div className="sidebar-section" key={team.id}>
           <div className="sidebar-section-title" onClick={() => toggleSection(team.id)}>
             <span className="sidebar-section-left">
-              {team.isDefault?t('workspace.sharedPages'):team.name}
-              <svg className={`sidebar-section-chevron-right ${sectionOpen[team.id] !== false ? 'open' : ''}`} width="10" height="10" viewBox="0 0 10 10" fill="none">
-                <path d="M3.5 2L6.5 5L3.5 8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
+              {team.isDefault ? t('workspace.sharedPages') : team.name}
+              <svg
+                className={`sidebar-section-chevron-right ${sectionOpen[team.id] !== false ? 'open' : ''}`}
+                width="10"
+                height="10"
+                viewBox="0 0 10 10"
+                fill="none"
+              >
+                <path
+                  d="M3.5 2L6.5 5L3.5 8"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
               </svg>
             </span>
-            <button type="button" className="sidebar-section-add" aria-label={t('creation.addTo', { location: team.name })} onClick={(e) => { e.stopPropagation(); openCreation({ scope: 'team', teamId: team.id }, e.currentTarget); }}>+</button>
+            <button
+              type="button"
+              className="sidebar-section-add"
+              aria-label={t('creation.addTo', { location: team.name })}
+              onClick={(e) => {
+                e.stopPropagation();
+                openCreation({ scope: 'team', teamId: team.id }, e.currentTarget);
+              }}
+            >
+              +
+            </button>
           </div>
           {sectionOpen[team.id] !== false && (
             <>
               <ul>
-                {(teamTrees[team.id] || []).map(item => (
-                  <SidebarItem key={item.id} item={item} depth={0} onContextMenu={handleContextMenu} onDropItem={handleDropItem} onNewSubPage={openChildCreation} />
+                {(teamTrees[team.id] || []).map((item) => (
+                  <SidebarItem
+                    key={item.id}
+                    item={item}
+                    depth={0}
+                    onContextMenu={handleContextMenu}
+                    onDropItem={handleDropItem}
+                    onNewSubPage={openChildCreation}
+                  />
                 ))}
               </ul>
-              <button className="sidebar-team-action" onClick={() => setModal({ type: 'inviteTeam', teamId: team.id })}>
+              <button
+                className="sidebar-team-action"
+                onClick={() => setModal({ type: 'inviteTeam', teamId: team.id })}
+              >
                 {t('sidebar.inviteMember')}
               </button>
             </>
@@ -329,27 +541,46 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
         </div>
       ))}
 
-
       {menu && (
         <ContextMenu
           x={menu.x}
           y={menu.y}
           item={menu.item}
           onClose={closeMenu}
-          onNewPage={() => { openChildCreation(menu.item.id); closeMenu(); }}
-          onRename={() => { setModal({ type: 'rename', item: menu.item }); closeMenu(); }}
-          onDelete={() => { setModal({ type: 'delete', item: menu.item }); closeMenu(); }}
+          onNewPage={() => {
+            openChildCreation(menu.item.id);
+            closeMenu();
+          }}
+          onRename={() => {
+            setModal({ type: 'rename', item: menu.item });
+            closeMenu();
+          }}
+          onDelete={() => {
+            setModal({ type: 'delete', item: menu.item });
+            closeMenu();
+          }}
         />
       )}
 
-      {creationMenu && <PageCreationMenu location={creationLocation} row={!!creationMenu.parentId && pages[creationMenu.parentId]?.type === 'database'} anchor={creationMenu.anchor} creating={creation.creating} error={creation.error}
-        onCreate={type => creation.create(type, creationMenu)} onClose={() => setCreationMenu(null)} />}
+      {creationMenu && (
+        <PageCreationMenu
+          location={creationLocation}
+          row={!!creationMenu.parentId && pages[creationMenu.parentId]?.type === 'database'}
+          anchor={creationMenu.anchor}
+          creating={creation.creating}
+          error={creation.error}
+          onCreate={(type) => creation.create(type, creationMenu)}
+          onClose={() => setCreationMenu(null)}
+        />
+      )}
       <InputModal
         open={modal?.type === 'rename'}
         title={t('sidebar.renameTitle')}
         placeholder={t('sidebar.newNamePlaceholder')}
         defaultValue={modal?.type === 'rename' ? modal.item.title : ''}
-        onConfirm={(newName) => { if (modal?.type === 'rename') handleRename(newName, modal.item); }}
+        onConfirm={(newName) => {
+          if (modal?.type === 'rename') handleRename(newName, modal.item);
+        }}
         onClose={closeModal}
       />
       <ConfirmModal
@@ -361,20 +592,27 @@ export function Sidebar({ sharedTree,personalTree, teamTrees, onRefresh, user, o
             : ''
         }
         danger
-        onConfirm={() => { if (modal?.type === 'delete') handleDelete(modal.item); }}
+        onConfirm={() => {
+          if (modal?.type === 'delete') handleDelete(modal.item);
+        }}
         onClose={closeModal}
       />
       <InputModal
         open={modal?.type === 'inviteTeam'}
         title={t('sidebar.inviteTitle')}
         placeholder={t('sidebar.usernamePlaceholder')}
-        onConfirm={(username) => { if (modal?.type === 'inviteTeam') handleInviteTeam(username, modal.teamId); }}
+        onConfirm={(username) => {
+          if (modal?.type === 'inviteTeam') handleInviteTeam(username, modal.teamId);
+        }}
         onClose={closeModal}
       />
 
-
       <div className="sidebar-credit">
-        Powered by <a href="https://github.com/aodjo/Quilt" target="_blank" rel="noopener noreferrer">Quilt</a> v{__APP_VERSION__}
+        Powered by{' '}
+        <a href="https://github.com/aodjo/Quilt" target="_blank" rel="noopener noreferrer">
+          Quilt
+        </a>{' '}
+        v{__APP_VERSION__}
       </div>
 
       <SettingsModal open={showSettings} onClose={() => setShowSettings(false)} />

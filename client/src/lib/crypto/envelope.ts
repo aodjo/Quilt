@@ -42,11 +42,7 @@ const NONCE_BYTES = 12;
  *   but not encrypted. Use it to pin a ciphertext to its context.
  * @return The envelope bytes.
  */
-export async function seal(
-  key: CryptoKey,
-  plaintext: Bytes,
-  aad?: Bytes,
-): Promise<Bytes> {
+export async function seal(key: CryptoKey, plaintext: Bytes, aad?: Bytes): Promise<Bytes> {
   const nonce = crypto.getRandomValues(new Uint8Array(NONCE_BYTES));
   const params: AesGcmParams = { name: 'AES-GCM', iv: nonce };
   if (aad) params.additionalData = aad;
@@ -73,11 +69,7 @@ export async function seal(
  * @param aad The same additional data passed to seal(), if any.
  * @return The plaintext bytes.
  */
-export async function open(
-  key: CryptoKey,
-  envelope: Bytes,
-  aad?: Bytes,
-): Promise<Bytes> {
+export async function open(key: CryptoKey, envelope: Bytes, aad?: Bytes): Promise<Bytes> {
   if (envelope.length <= 1 + NONCE_BYTES) {
     throw new Error('crypto: envelope is truncated');
   }

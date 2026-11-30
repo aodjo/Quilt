@@ -1,41 +1,316 @@
-.sidebar-header-btn { width:calc(100% - 12px); border:0; background:transparent; color:var(--text-primary); text-align:left; font:inherit; }
-.sidebar-header-btn .sidebar-icon { width:20px; height:20px; border-radius:4px; background:var(--bg-hover); color:var(--text-primary); font-size:14px; font-weight:500; }
-.sidebar-header-btn .sidebar-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.sidebar-header-btn>svg { flex:none; opacity:.55; }
-.workspace-account-menu { position:fixed; z-index:1000; display:flex; flex-direction:column; max-width:calc(100vw - 16px); padding:6px; overflow:hidden; background:var(--bg-secondary); color:var(--text-primary); border:1px solid var(--border-color); border-radius:12px; box-shadow:0 0 0 1px rgba(0,0,0,.04),0 4px 16px rgba(0,0,0,.16); font-size:14px; line-height:20px; font-weight:400; }
-.workspace-menu-current { display:flex; align-items:center; gap:8px; padding:2px 2px 8px; border-bottom:1px solid var(--border-color); flex:none; }
-.workspace-menu-current-icon { display:grid; place-items:center; width:36px; height:36px; flex:none; background:var(--bg-hover); border-radius:5px; font-size:24px; font-weight:500; color:var(--text-secondary); }
-.workspace-menu-current>div { display:flex; flex-direction:column; gap:0; min-width:0; }
-.workspace-menu-current strong { font-size:14px; line-height:20px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.workspace-menu-current>div>span { font-size:12px; line-height:16px; color:var(--text-secondary); }
-.workspace-menu-actions { padding:8px 0; border-bottom:1px solid var(--border-color); flex:none; }
-.workspace-menu-actions button,.workspace-menu-actions a { display:flex; align-items:center; gap:8px; width:100%; min-height:28px; padding:4px 8px; border:0; border-radius:5px; background:transparent; color:inherit; text-align:left; font:inherit; font-weight:400; cursor:pointer; }
-.workspace-menu-actions svg { width:18px; height:18px; flex:none; stroke-width:1.7; }
-.workspace-account-menu button:disabled { opacity:.45; cursor:default; }
-.workspace-menu-actions button:hover:not(:disabled),.workspace-menu-actions a:hover,.workspace-account-row:hover:not(:disabled),.workspace-account-new:hover:not(:disabled),.workspace-menu-footer button:hover:not(:disabled),.workspace-account-more:hover { background:var(--bg-hover); }
-.workspace-account-list { flex:1; min-height:0; overflow-y:auto; padding:4px 0; overscroll-behavior:contain; }
-.workspace-account-group { padding:6px 0; }
-.workspace-account-heading { position:relative; display:flex; align-items:center; gap:8px; min-height:24px; padding:2px 8px; color:var(--text-secondary); }
-.workspace-account-heading>span { flex:1; min-width:0; font-size:12px; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.workspace-account-more { display:grid; place-items:center; width:20px; height:20px; border:0; background:transparent; color:inherit; border-radius:4px; cursor:pointer; }
-.workspace-account-more svg { width:16px; height:16px; }
-.workspace-account-options { position:absolute; top:24px; right:2px; z-index:2; min-width:170px; padding:4px; background:var(--bg-primary); border:1px solid var(--border-color); border-radius:6px; box-shadow:0 4px 16px rgba(0,0,0,.18); }
-.workspace-account-options button { width:100%; padding:8px; border:0; border-radius:4px; background:transparent; color:var(--text-primary); font:inherit; font-size:12px; text-align:left; cursor:pointer; }
-.workspace-account-options button:hover { background:var(--bg-hover); }
-.workspace-account-row,.workspace-account-new { display:flex; align-items:center; gap:8px; width:100%; min-height:28px; padding:4px 8px; border:0; border-radius:5px; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
-.workspace-account-row>span:nth-child(2) { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.workspace-account-icon { display:grid; place-items:center; width:20px; height:20px; flex:none; border-radius:4px; background:var(--bg-hover); color:var(--text-secondary); font-size:14px; font-weight:500; }
-.workspace-account-check { width:16px; height:16px; flex:none; stroke-width:1.6; }
-.workspace-account-new { color:var(--accent); margin:4px 0; font-size:14px; }
-.workspace-account-new svg { width:18px; height:18px; margin-right:2px; flex:none; stroke-width:1.7; }
-.workspace-menu-footer { border-top:1px solid var(--border-color); padding-top:6px; flex:none; }
-.workspace-menu-footer button { width:100%; min-height:32px; padding:6px 8px; border:0; border-radius:5px; background:transparent; color:var(--text-secondary); font:inherit; font-size:12px; text-align:left; cursor:pointer; }
-.workspace-menu-loading,.workspace-menu-error { padding:10px; color:var(--text-secondary); font-size:12px; }
-.workspace-menu-error { color:var(--text-danger,#d44); }
-.workspace-account-menu :is(button,a):focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
-.workspace-account-menu .workspace-invitations { padding:0 8px 6px; margin-top:4px; }
-.workspace-account-menu .workspace-invitations h2 { margin:8px 0; font-size:12px; color:var(--text-secondary); }
-.workspace-login-accounts { display:flex; flex-direction:column; gap:8px; margin:20px 0; }
-.workspace-login-accounts button { display:flex; align-items:center; gap:10px; width:100%; padding:10px 12px; border:1px solid var(--border-color); background:var(--bg-secondary); border-radius:8px; color:var(--text-primary); cursor:pointer; text-align:left; }
-.workspace-login-accounts button>span { display:flex; flex-direction:column; gap:4px; }
-.workspace-login-accounts small { color:var(--text-secondary); }
+.sidebar-header-btn {
+  width: calc(100% - 12px);
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  font: inherit;
+}
+.sidebar-header-btn .sidebar-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 500;
+}
+.sidebar-header-btn .sidebar-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-header-btn > svg {
+  flex: none;
+  opacity: 0.55;
+}
+.workspace-account-menu {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100vw - 16px);
+  padding: 6px;
+  overflow: hidden;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.04),
+    0 4px 16px rgba(0, 0, 0, 0.16);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+}
+.workspace-menu-current {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 2px 8px;
+  border-bottom: 1px solid var(--border-color);
+  flex: none;
+}
+.workspace-menu-current-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  background: var(--bg-hover);
+  border-radius: 5px;
+  font-size: 24px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.workspace-menu-current > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+}
+.workspace-menu-current strong {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-menu-current > div > span {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+.workspace-menu-actions {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-color);
+  flex: none;
+}
+.workspace-menu-actions button,
+.workspace-menu-actions a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  font-weight: 400;
+  cursor: pointer;
+}
+.workspace-menu-actions svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  stroke-width: 1.7;
+}
+.workspace-account-menu button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.workspace-menu-actions button:hover:not(:disabled),
+.workspace-menu-actions a:hover,
+.workspace-account-row:hover:not(:disabled),
+.workspace-account-new:hover:not(:disabled),
+.workspace-menu-footer button:hover:not(:disabled),
+.workspace-account-more:hover {
+  background: var(--bg-hover);
+}
+.workspace-account-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 0;
+  overscroll-behavior: contain;
+}
+.workspace-account-group {
+  padding: 6px 0;
+}
+.workspace-account-heading {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  padding: 2px 8px;
+  color: var(--text-secondary);
+}
+.workspace-account-heading > span {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-account-more {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.workspace-account-more svg {
+  width: 16px;
+  height: 16px;
+}
+.workspace-account-options {
+  position: absolute;
+  top: 24px;
+  right: 2px;
+  z-index: 2;
+  min-width: 170px;
+  padding: 4px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+}
+.workspace-account-options button {
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.workspace-account-options button:hover {
+  background: var(--bg-hover);
+}
+.workspace-account-row,
+.workspace-account-new {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.workspace-account-row > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-account-icon {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 500;
+}
+.workspace-account-check {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  stroke-width: 1.6;
+}
+.workspace-account-new {
+  color: var(--accent);
+  margin: 4px 0;
+  font-size: 14px;
+}
+.workspace-account-new svg {
+  width: 18px;
+  height: 18px;
+  margin-right: 2px;
+  flex: none;
+  stroke-width: 1.7;
+}
+.workspace-menu-footer {
+  border-top: 1px solid var(--border-color);
+  padding-top: 6px;
+  flex: none;
+}
+.workspace-menu-footer button {
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.workspace-menu-loading,
+.workspace-menu-error {
+  padding: 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.workspace-menu-error {
+  color: var(--text-danger, #d44);
+}
+.workspace-account-menu :is(button, a):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.workspace-account-menu .workspace-invitations {
+  padding: 0 8px 6px;
+  margin-top: 4px;
+}
+.workspace-account-menu .workspace-invitations h2 {
+  margin: 8px 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.workspace-login-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 20px 0;
+}
+.workspace-login-accounts button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  border-radius: 8px;
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+.workspace-login-accounts button > span {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.workspace-login-accounts small {
+  color: var(--text-secondary);
+}

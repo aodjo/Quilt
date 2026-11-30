@@ -14,11 +14,7 @@
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  parseContent,
-  serializeBlocks,
-  isParseError,
-} from '../src/lib/editor/serialization.ts';
+import { parseContent, serializeBlocks, isParseError } from '../src/lib/editor/serialization.ts';
 import { sealText } from '../src/lib/crypto/envelope.ts';
 import type { Block } from '../src/lib/editor/types.ts';
 import { blk, txt, pageMention, userMention, roundTrip, stripIds } from './helpers.ts';
@@ -203,7 +199,7 @@ describe('round trips', () => {
   }
 
   test('the whole corpus concatenated into one document round trips', () => {
-    const all = CORPUS.flatMap(c => c.blocks).map((b, i) => ({ ...b, id: `all-${i}` }));
+    const all = CORPUS.flatMap((c) => c.blocks).map((b, i) => ({ ...b, id: `all-${i}` }));
     assert.equal(roundTrip(all), serializeBlocks(all));
   });
 
@@ -240,7 +236,7 @@ describe('legacy markdown input', () => {
   test('parses each markdown construct into the right block type', () => {
     const blocks = parseContent(MARKDOWN);
     assert.deepEqual(
-      blocks.map(b => b.type),
+      blocks.map((b) => b.type),
       [
         'heading',
         'heading',
@@ -254,18 +250,20 @@ describe('legacy markdown input', () => {
         'checkListItem',
         'quote',
         'codeBlock',
-      ]
+      ],
     );
     assert.deepEqual(
-      blocks.filter(b => b.type === 'heading').map(b => b.props.level),
-      [1, 2, 3]
+      blocks.filter((b) => b.type === 'heading').map((b) => b.props.level),
+      [1, 2, 3],
     );
     assert.deepEqual(
-      blocks.filter(b => b.type === 'checkListItem').map(b => b.props.checked),
-      [true, false]
+      blocks.filter((b) => b.type === 'checkListItem').map((b) => b.props.checked),
+      [true, false],
     );
-    assert.equal(blocks[11].content[0].type === 'text' && blocks[11].content[0].text,
-      'const x = 1;\nconst y = 2;');
+    assert.equal(
+      blocks[11].content[0].type === 'text' && blocks[11].content[0].text,
+      'const x = 1;\nconst y = 2;',
+    );
   });
 
   test('markdown is never treated as a parse error', () => {
@@ -284,13 +282,22 @@ describe('legacy markdown input', () => {
   test('markdown block structure is unchanged by re-normalization', () => {
     const once = parseContent(MARKDOWN);
     const twice = parseContent(serializeBlocks(once));
-    assert.deepEqual(twice.map(b => b.type), once.map(b => b.type));
-    assert.deepEqual(twice.map(b => b.id), once.map(b => b.id));
+    assert.deepEqual(
+      twice.map((b) => b.type),
+      once.map((b) => b.type),
+    );
+    assert.deepEqual(
+      twice.map((b) => b.id),
+      once.map((b) => b.id),
+    );
   });
 
   test('horizontal rules are stripped to empty paragraphs', () => {
     const blocks = parseContent('a\n---\nb');
-    assert.deepEqual(stripIds(blocks).map(b => b.content.length), [1, 0, 1]);
+    assert.deepEqual(
+      stripIds(blocks).map((b) => b.content.length),
+      [1, 0, 1],
+    );
   });
 
   test('an unclosed code fence still yields a code block', () => {
@@ -324,7 +331,9 @@ describe('parse robustness', () => {
   });
 
   test('a JSON array of blocks parses', () => {
-    const blocks = parseContent('[{"id":"a","type":"quote","content":[{"type":"text","text":"q"}]}]');
+    const blocks = parseContent(
+      '[{"id":"a","type":"quote","content":[{"type":"text","text":"q"}]}]',
+    );
     assert.equal(blocks.length, 1);
     assert.equal(blocks[0].type, 'quote');
     assert.equal(blocks[0].id, 'a');
@@ -351,7 +360,10 @@ describe('parse robustness', () => {
       { id: 'c', content: [] },
     ]);
     const blocks = parseContent(raw);
-    assert.deepEqual(blocks.map(b => b.type), ['paragraph', 'paragraph', 'paragraph']);
+    assert.deepEqual(
+      blocks.map((b) => b.type),
+      ['paragraph', 'paragraph', 'paragraph'],
+    );
     assert.equal(blocks[0].content[0].type === 'text' && blocks[0].content[0].text, 'x');
     assert.equal(isParseError(blocks), false);
   });
@@ -364,12 +376,15 @@ describe('parse robustness', () => {
   test('non-object array entries degrade to empty paragraphs', () => {
     const blocks = parseContent('[1,2,3]');
     assert.equal(blocks.length, 3);
-    assert.deepEqual(blocks.map(b => b.type), ['paragraph', 'paragraph', 'paragraph']);
+    assert.deepEqual(
+      blocks.map((b) => b.type),
+      ['paragraph', 'paragraph', 'paragraph'],
+    );
   });
 
   test('unknown inline content types are filtered out', () => {
     const blocks = parseContent(
-      '[{"id":"a","type":"paragraph","content":[{"type":"bogus","x":1},{"type":"text","text":"ok"}]}]'
+      '[{"id":"a","type":"paragraph","content":[{"type":"bogus","x":1},{"type":"text","text":"ok"}]}]',
     );
     assert.equal(blocks[0].content.length, 1);
     assert.equal(blocks[0].content[0].type === 'text' && blocks[0].content[0].text, 'ok');
@@ -432,7 +447,7 @@ describe('parse-error placeholder', () => {
       assert.equal(
         serializeBlocks(blocks),
         raw,
-        'a save while an unreadable document is open must not overwrite it'
+        'a save while an unreadable document is open must not overwrite it',
       );
     }
   });
@@ -511,7 +526,10 @@ describe('ciphertext is never rendered as markdown', () => {
   test('every envelope shape is caught, not just the common one', async () => {
     for (const text of ['', 'a', '한글', 'x'.repeat(5000), '[{"type":"paragraph"}]']) {
       const blocks = parseContent(await sealed(text));
-      assert.ok(isParseError(blocks), `envelope of ${JSON.stringify(text.slice(0, 12))} slipped through`);
+      assert.ok(
+        isParseError(blocks),
+        `envelope of ${JSON.stringify(text.slice(0, 12))} slipped through`,
+      );
     }
   });
 

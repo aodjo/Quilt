@@ -252,10 +252,7 @@ export async function provisionDriveSecret(
  * @return The secret.
  * @throws When no key file can be found in the folder.
  */
-export async function fetchDriveSecret(
-  clientId: string,
-  metadata: DriveMetadata,
-): Promise<Bytes> {
+export async function fetchDriveSecret(clientId: string, metadata: DriveMetadata): Promise<Bytes> {
   const token = await requestDriveToken(clientId);
   try {
     return await readKeyFile(token, metadata.fileId);

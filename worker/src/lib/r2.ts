@@ -32,8 +32,14 @@ export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
  * @return The extension, or null when the type is not allowed.
  */
 export function uploadExtension(contentType: string | null | undefined): string | null {
-  const type = String(contentType ?? '').toLowerCase().split(';')[0]?.trim() ?? '';
-  return Object.prototype.hasOwnProperty.call(ALLOWED_TYPES, type) ? (ALLOWED_TYPES[type] ?? null) : null;
+  const type =
+    String(contentType ?? '')
+      .toLowerCase()
+      .split(';')[0]
+      ?.trim() ?? '';
+  return Object.prototype.hasOwnProperty.call(ALLOWED_TYPES, type)
+    ? (ALLOWED_TYPES[type] ?? null)
+    : null;
 }
 
 /**

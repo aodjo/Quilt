@@ -56,8 +56,12 @@ export async function requireAuth(c: Context<AppEnv>, next: Next) {
   const t = c.get('t');
   const session = await readSession(c);
   if (!session) {
-    const visitor=await authorizeLinkVisitor(c);
-    if(visitor){c.set('userId',visitor.id);c.set('user',visitor);return next();}
+    const visitor = await authorizeLinkVisitor(c);
+    if (visitor) {
+      c.set('userId', visitor.id);
+      c.set('user', visitor);
+      return next();
+    }
     return c.json({ error: t('errors.unauthorized') }, 401);
   }
 
@@ -114,6 +118,7 @@ export async function requireDefaultAdmin(c: Context<AppEnv>): Promise<Response 
   const t = c.get('t');
   const user = c.get('user');
   if (!user) return c.json({ error: t('errors.unauthorized') }, 401);
-  if (!isDefaultAdmin(user, c.env.ADMIN_EMAIL)) return c.json({ error: t('errors.forbidden') }, 403);
+  if (!isDefaultAdmin(user, c.env.ADMIN_EMAIL))
+    return c.json({ error: t('errors.forbidden') }, 403);
   return null;
 }

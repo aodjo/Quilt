@@ -66,7 +66,7 @@ function readPages(): Namespace<PageRecord> {
  * @param {Object<string, Object>} data
  * @return {void}
  */
-function writePages(data: { [x: string]: any; }) {
+function writePages(data: { [x: string]: any }) {
   writeNamespace('pages', data);
 }
 
@@ -94,7 +94,7 @@ function readTrashMeta(): Record<string, any> {
  * @param {Object<string, Object>} data
  * @return {void}
  */
-function writeTrashMeta(data: { [x: string]: any; }) {
+function writeTrashMeta(data: { [x: string]: any }) {
   writeNamespace('trash-meta', data);
 }
 
@@ -113,7 +113,7 @@ function readFavorites(): Record<string, string[]> {
  * @param {Object<string, string[]>} data
  * @return {void}
  */
-function writeFavorites(data: { [x: string]: string[]; }) {
+function writeFavorites(data: { [x: string]: string[] }) {
   writeNamespace('favorites', data);
 }
 
@@ -132,7 +132,7 @@ function readComments(): Record<string, any> {
  * @param {Object<string, Object[]>} data
  * @return {void}
  */
-function writeComments(data: { [x: string]: any[]; }) {
+function writeComments(data: { [x: string]: any[] }) {
   writeNamespace('comments', data);
 }
 
@@ -144,15 +144,19 @@ function writeComments(data: { [x: string]: any[]; }) {
  * @param {string} page.title
  * @return {{ type: string, content: string }}
  */
-function buildInitialContent(page: { type: string; title: string; }) {
+function buildInitialContent(page: { type: string; title: string }) {
   if (page.type === 'database') {
     return {
       type: 'database',
-      content: JSON.stringify({
-        title: page.title,
-        schema: { properties: [{ id: 'title', name: '제목', type: 'title' }] },
-        rows: [],
-      }, null, 2),
+      content: JSON.stringify(
+        {
+          title: page.title,
+          schema: { properties: [{ id: 'title', name: '제목', type: 'title' }] },
+          rows: [],
+        },
+        null,
+        2,
+      ),
     };
   }
 
@@ -235,7 +239,7 @@ function buildTree(pageList: any[]): any[] {
  * @param {string|null|undefined} parentId
  * @return {boolean}
  */
-function canMoveToParent(pages: { [x: string]: any; }, page: any, parentId: string) {
+function canMoveToParent(pages: { [x: string]: any }, page: any, parentId: string) {
   if (parentId === null || parentId === undefined) return true;
   if (parentId === page.id) return false;
 
@@ -279,7 +283,14 @@ function getPage(id: string): Record<string, any> {
  * @param {string|null} [options.teamId]
  * @return {Object}
  */
-function createPage({ title, parentId, type, scope, ownerId, teamId }: Record<string, any> = {}): Record<string, any> {
+function createPage({
+  title,
+  parentId,
+  type,
+  scope,
+  ownerId,
+  teamId,
+}: Record<string, any> = {}): Record<string, any> {
   const id = nanoid();
   const pages = readPages();
   const now = Date.now();
@@ -287,10 +298,11 @@ function createPage({ title, parentId, type, scope, ownerId, teamId }: Record<st
   const safeScope = scope || 'personal';
   const safeType = type || 'doc';
 
-  const siblings = Object.values(pages).filter(p =>
-    (parentId ? p.parentId === parentId : !p.parentId) &&
-    p.scope === safeScope &&
-    (safeScope === 'team' ? p.teamId === teamId : p.ownerId === ownerId)
+  const siblings = Object.values(pages).filter(
+    (p) =>
+      (parentId ? p.parentId === parentId : !p.parentId) &&
+      p.scope === safeScope &&
+      (safeScope === 'team' ? p.teamId === teamId : p.ownerId === ownerId),
   );
   const maxOrder = siblings.reduce((max, p) => Math.max(max, p.order ?? 0), -1);
 
@@ -370,7 +382,7 @@ function trashPageTree(id: string) {
     removeStoredPageContent(id);
   }
 
-  const childIds = Object.keys(pages).filter(k => pages[k].parentId === id);
+  const childIds = Object.keys(pages).filter((k) => pages[k].parentId === id);
   delete pages[id];
   writePages(pages);
 
@@ -399,7 +411,11 @@ function deletePage(id: string) {
  * @param {number} targetOrder
  * @return {Object|false|null}
  */
-function reorderPage(pageId: string, targetParentId: string, targetOrder: number): PageRecord | false | null {
+function reorderPage(
+  pageId: string,
+  targetParentId: string,
+  targetOrder: number,
+): PageRecord | false | null {
   const pages = readPages();
   const page = pages[pageId];
   if (!page) return null;
@@ -408,11 +424,12 @@ function reorderPage(pageId: string, targetParentId: string, targetOrder: number
   if (!canMoveToParent(pages, page, newParentId)) return false;
   page.parentId = newParentId;
 
-  const siblings = Object.values(pages).filter(p =>
-    p.id !== pageId &&
-    (newParentId ? p.parentId === newParentId : !p.parentId) &&
-    p.scope === page.scope &&
-    (page.scope === 'team' ? p.teamId === page.teamId : p.ownerId === page.ownerId)
+  const siblings = Object.values(pages).filter(
+    (p) =>
+      p.id !== pageId &&
+      (newParentId ? p.parentId === newParentId : !p.parentId) &&
+      p.scope === page.scope &&
+      (page.scope === 'team' ? p.teamId === page.teamId : p.ownerId === page.ownerId),
   );
   siblings.sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt));
 
@@ -440,10 +457,10 @@ function getPageTree(userId: string, teamIds: string[]) {
   const pages = readPages();
   const all = Object.values(pages);
 
-  const personal = all.filter(p => p.scope === 'personal' && p.ownerId === userId);
+  const personal = all.filter((p) => p.scope === 'personal' && p.ownerId === userId);
   const teams: Record<string, PageRecord[]> = {};
   for (const tid of teamIds) {
-    teams[tid] = all.filter(p => p.scope === 'team' && p.teamId === tid);
+    teams[tid] = all.filter((p) => p.scope === 'team' && p.teamId === tid);
   }
 
   return {
@@ -516,9 +533,11 @@ function saveHistory(pageId: string, content: string) {
  */
 function getHistory(pageId: string) {
   const rows = listHistoryVersions(pageId);
-  return rows.map(row => ({
+  return rows.map((row) => ({
     filename: row.filename,
-    date: row.filename.replace('.md', '').replace(/-/g, (m, i) => i > 18 ? '.' : i === 10 ? 'T' : i > 12 ? ':' : '-'),
+    date: row.filename
+      .replace('.md', '')
+      .replace(/-/g, (m, i) => (i > 18 ? '.' : i === 10 ? 'T' : i > 12 ? ':' : '-')),
   }));
 }
 
@@ -741,7 +760,13 @@ function getComments(pageId: string): any[] {
  * @param {string|null} parentId
  * @return {Object}
  */
-function addComment(pageId: string, text: string, authorId: string, authorName: string, parentId: string): Record<string, any> {
+function addComment(
+  pageId: string,
+  text: string,
+  authorId: string,
+  authorName: string,
+  parentId: string,
+): Record<string, any> {
   const all = readComments();
   if (!all[pageId]) all[pageId] = [];
 
@@ -772,7 +797,7 @@ function resolveComment(pageId: string, commentId: string): Record<string, any> 
   const all = readComments();
   if (!all[pageId]) return null;
 
-  const comment = all[pageId].find(c => c.id === commentId);
+  const comment = all[pageId].find((c) => c.id === commentId);
   if (!comment) return null;
 
   comment.resolved = !comment.resolved;
@@ -790,15 +815,21 @@ function resolveComment(pageId: string, commentId: string): Record<string, any> 
  * @param {string} userName
  * @return {Object|null}
  */
-function toggleReaction(pageId: string, commentId: string, emoji: string, userId: string, userName: string): Record<string, any> {
+function toggleReaction(
+  pageId: string,
+  commentId: string,
+  emoji: string,
+  userId: string,
+  userName: string,
+): Record<string, any> {
   const all = readComments();
   if (!all[pageId]) return null;
 
-  const comment = all[pageId].find(c => c.id === commentId);
+  const comment = all[pageId].find((c) => c.id === commentId);
   if (!comment) return null;
 
   if (!comment.reactions) comment.reactions = [];
-  const idx = comment.reactions.findIndex(r => r.emoji === emoji && r.userId === userId);
+  const idx = comment.reactions.findIndex((r) => r.emoji === emoji && r.userId === userId);
   if (idx >= 0) comment.reactions.splice(idx, 1);
   else comment.reactions.push({ emoji, userId, userName });
 
@@ -817,7 +848,7 @@ function deleteComment(pageId: string, commentId: string) {
   const all = readComments();
   if (!all[pageId]) return false;
 
-  all[pageId] = all[pageId].filter(c => c.id !== commentId && c.parentId !== commentId);
+  all[pageId] = all[pageId].filter((c) => c.id !== commentId && c.parentId !== commentId);
   writeComments(all);
   return true;
 }
@@ -976,7 +1007,9 @@ function migratePageScopes() {
   if (changed) writePages(pages);
 
   if (unownedCount > 0) {
-    console.log(`[pages] ${unownedCount} legacy page(s) have no scope, owner or team and stay hidden from every user.`);
+    console.log(
+      `[pages] ${unownedCount} legacy page(s) have no scope, owner or team and stay hidden from every user.`,
+    );
   }
 
   // Nothing for the pre-scope orphan import to claim, so retire it permanently
@@ -1015,7 +1048,9 @@ function claimOrphanPages(userId: string) {
 
     if (claimed > 0) {
       writePages(pages);
-      console.log(`[pages] Claimed ${claimed} ownerless legacy page(s) for user ${userId} (one-time import).`);
+      console.log(
+        `[pages] Claimed ${claimed} ownerless legacy page(s) for user ${userId} (one-time import).`,
+      );
     }
 
     markMigrationApplied(ORPHAN_CLAIM_MIGRATION_NAME);

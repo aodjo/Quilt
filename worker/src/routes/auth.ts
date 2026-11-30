@@ -14,7 +14,7 @@
  * nothing here to steal, guess, throttle, reset, or leak.
  */
 import { Hono } from 'hono';
-import { getCookie,setCookie,deleteCookie } from 'hono/cookie';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { nanoid } from 'nanoid';
 import type { AppEnv, LoginBranding, SsoConfig, User } from '../types';
 import {
@@ -27,13 +27,7 @@ import {
   updateUser,
   deleteUser,
 } from '../db/users';
-import {
-  getTeam,
-  listTeamsForUser,
-  insertTeam,
-  deleteTeam,
-  addMember,
-} from '../db/teams';
+import { getTeam, listTeamsForUser, insertTeam, deleteTeam, addMember } from '../db/teams';
 import {
   getAiKey,
   listAiProviders,
@@ -47,9 +41,16 @@ import {
 import { deleteUserSessions } from '../db/sessions';
 import { putOAuthState, consumeOAuthState } from '../db/oauth';
 import { attachUser, requireDefaultAdmin, isDefaultAdmin } from '../middleware/auth';
-import { startSession, readSession,readBrowserAccountSessions,switchBrowserAccount,logoutBrowserAccount,logoutAllBrowserAccounts } from '../lib/session';
+import {
+  startSession,
+  readSession,
+  readBrowserAccountSessions,
+  switchBrowserAccount,
+  logoutBrowserAccount,
+  logoutAllBrowserAccounts,
+} from '../lib/session';
 import { isBlockedIdentity, normalizeAccessEntries } from '../lib/access-policy';
-import { defaultWorkspace,listWorkspaces,workspaceRole } from '../db/workspaces';
+import { defaultWorkspace, listWorkspaces, workspaceRole } from '../db/workspaces';
 import {
   isGoogleConfigured,
   publicOrigin,
@@ -134,12 +135,20 @@ function isLogoImageUrl(value: string): boolean {
 
 /** Clamps and defaults branding input; the login page renders this unauthenticated. */
 function sanitizeLoginBranding(value: unknown): LoginBranding {
-  const raw = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+  const raw = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<
+    string,
+    unknown
+  >;
   const rawLogo = String(raw.logo ?? '').trim();
   return {
     logo: isLogoImageUrl(rawLogo) ? rawLogo.slice(0, 512) : DEFAULT_LOGIN_BRANDING.logo,
-    title: String(raw.title ?? '').trim().slice(0, 60) || DEFAULT_LOGIN_BRANDING.title,
-    description: String(raw.description ?? '').trim().slice(0, 160),
+    title:
+      String(raw.title ?? '')
+        .trim()
+        .slice(0, 60) || DEFAULT_LOGIN_BRANDING.title,
+    description: String(raw.description ?? '')
+      .trim()
+      .slice(0, 160),
   };
 }
 
@@ -205,51 +214,72 @@ authRouter.get('/sso-status', async (c) => {
 /** POST /api/auth/logout */
 authRouter.post('/logout', async (c) => {
   const session = await readSession(c);
-  if (session) await logoutBrowserAccount(c,session.data.userId);
+  if (session) await logoutBrowserAccount(c, session.data.userId);
   return c.json({ success: true });
 });
 
 /** Browser account tokens are never returned to JavaScript. */
-authRouter.get('/accounts',async c=>{
-  c.header('Cache-Control','no-store');
-  const current=await readSession(c),accounts=[];
-  for(const account of await readBrowserAccountSessions(c)) accounts.push({
-    user:sanitizeUser(account.user),active:account.user.id===current?.data.userId,
-    workspaces:await listWorkspaces(c.env.DB,account.user.id),
-  });
-  const config=await getSsoConfig(c.env.DB);
-  return c.json({accounts,canAddAccount:config.enabled&&isGoogleConfigured(c.env)});
+authRouter.get('/accounts', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const current = await readSession(c),
+    accounts = [];
+  for (const account of await readBrowserAccountSessions(c))
+    accounts.push({
+      user: sanitizeUser(account.user),
+      active: account.user.id === current?.data.userId,
+      workspaces: await listWorkspaces(c.env.DB, account.user.id),
+    });
+  const config = await getSsoConfig(c.env.DB);
+  return c.json({ accounts, canAddAccount: config.enabled && isGoogleConfigured(c.env) });
 });
 
-function foreignAccountAction(c:{req:{header(name:string):string|undefined;url:string};env:AppEnv['Bindings']}) {
-  const origin=c.req.header('Origin');
-  return Boolean(origin&&origin!==publicOrigin(c.env,c.req.url));
+function foreignAccountAction(c: {
+  req: { header(name: string): string | undefined; url: string };
+  env: AppEnv['Bindings'];
+}) {
+  const origin = c.req.header('Origin');
+  return Boolean(origin && origin !== publicOrigin(c.env, c.req.url));
 }
 
-authRouter.post('/accounts/switch',async c=>{
-  if(foreignAccountAction(c))return c.json({error:c.get('t')('errors.forbidden')},403);
-  const body=await readJson<{userId?:unknown;workspaceId?:unknown}>(c);
-  if(typeof body.userId!=='string')return c.json({error:c.get('t')('errors.forbidden')},403);
-  if(!(await readBrowserAccountSessions(c)).some(a=>a.user.id===body.userId))return c.json({error:c.get('t')('errors.forbidden')},403);
-  if(body.workspaceId!==undefined&&(typeof body.workspaceId!=='string'||!await workspaceRole(c.env.DB,body.workspaceId,body.userId)))return c.json({error:c.get('t')('errors.forbidden')},403);
-  if(!await switchBrowserAccount(c,body.userId))return c.json({error:c.get('t')('errors.forbidden')},403);
-  c.header('Cache-Control','no-store');
-  return c.json({success:true});
+authRouter.post('/accounts/switch', async (c) => {
+  if (foreignAccountAction(c)) return c.json({ error: c.get('t')('errors.forbidden') }, 403);
+  const body = await readJson<{ userId?: unknown; workspaceId?: unknown }>(c);
+  if (typeof body.userId !== 'string')
+    return c.json({ error: c.get('t')('errors.forbidden') }, 403);
+  if (!(await readBrowserAccountSessions(c)).some((a) => a.user.id === body.userId))
+    return c.json({ error: c.get('t')('errors.forbidden') }, 403);
+  if (
+    body.workspaceId !== undefined &&
+    (typeof body.workspaceId !== 'string' ||
+      !(await workspaceRole(c.env.DB, body.workspaceId, body.userId)))
+  )
+    return c.json({ error: c.get('t')('errors.forbidden') }, 403);
+  if (!(await switchBrowserAccount(c, body.userId)))
+    return c.json({ error: c.get('t')('errors.forbidden') }, 403);
+  c.header('Cache-Control', 'no-store');
+  return c.json({ success: true });
 });
 
-authRouter.post('/accounts/logout',async c=>{
-  if(foreignAccountAction(c))return c.json({error:c.get('t')('errors.forbidden')},403);
-  const body=await readJson<{userId?:unknown}>(c);
-  if(typeof body.userId!=='string'||!(await readBrowserAccountSessions(c)).some(a=>a.user.id===body.userId))return c.json({error:c.get('t')('errors.forbidden')},403);
-  await logoutBrowserAccount(c,body.userId);
-  return c.json({success:true});
+authRouter.post('/accounts/logout', async (c) => {
+  if (foreignAccountAction(c)) return c.json({ error: c.get('t')('errors.forbidden') }, 403);
+  const body = await readJson<{ userId?: unknown }>(c);
+  if (
+    typeof body.userId !== 'string' ||
+    !(await readBrowserAccountSessions(c)).some((a) => a.user.id === body.userId)
+  )
+    return c.json({ error: c.get('t')('errors.forbidden') }, 403);
+  await logoutBrowserAccount(c, body.userId);
+  return c.json({ success: true });
 });
 
-authRouter.post('/logout-all',async c=>{
-  if(foreignAccountAction(c))return c.json({error:c.get('t')('errors.forbidden')},403);
+authRouter.post('/logout-all', async (c) => {
+  if (foreignAccountAction(c)) return c.json({ error: c.get('t')('errors.forbidden') }, 403);
   await logoutAllBrowserAccounts(c);
-  deleteCookie(c,'quilt.oauth-state',{path:'/api/auth/google',secure:publicOrigin(c.env,c.req.url).startsWith('https://')});
-  return c.json({success:true});
+  deleteCookie(c, 'quilt.oauth-state', {
+    path: '/api/auth/google',
+    secure: publicOrigin(c.env, c.req.url).startsWith('https://'),
+  });
+  return c.json({ success: true });
 });
 
 /** PUT /api/auth/profile — editable username, display name and avatar. */
@@ -261,13 +291,17 @@ authRouter.put('/profile', async (c) => {
     const body = await readJson<{ username?: unknown; name?: unknown; profileImage?: unknown }>(c);
     const patch: Partial<User> = {};
     if (body.username !== undefined) {
-      if (typeof body.username !== 'string') return c.json({ error: t('auth.usernameInvalid') }, 400);
+      if (typeof body.username !== 'string')
+        return c.json({ error: t('auth.usernameInvalid') }, 400);
       const username = body.username.trim().toLowerCase();
       if (username !== user.username) {
-        if (!/^[a-z0-9._-]{3,32}$/.test(username)) return c.json({ error: t('auth.usernameInvalid') }, 400);
-        if (username === 'admin' && !isDefaultAdmin(user, c.env.ADMIN_EMAIL)) return c.json({ error: t('auth.usernameReserved') }, 409);
+        if (!/^[a-z0-9._-]{3,32}$/.test(username))
+          return c.json({ error: t('auth.usernameInvalid') }, 400);
+        if (username === 'admin' && !isDefaultAdmin(user, c.env.ADMIN_EMAIL))
+          return c.json({ error: t('auth.usernameReserved') }, 409);
         const existing = await getUserByUsername(c.env.DB, username);
-        if (existing && existing.id !== user.id) return c.json({ error: t('auth.usernameTaken') }, 409);
+        if (existing && existing.id !== user.id)
+          return c.json({ error: t('auth.usernameTaken') }, 409);
         patch.username = username;
       }
     }
@@ -279,7 +313,8 @@ authRouter.put('/profile', async (c) => {
       // The unique index also guards two concurrent requests claiming one ID.
       if (patch.username) {
         const existing = await getUserByUsername(c.env.DB, patch.username);
-        if (existing && existing.id !== user.id) return c.json({ error: t('auth.usernameTaken') }, 409);
+        if (existing && existing.id !== user.id)
+          return c.json({ error: t('auth.usernameTaken') }, 409);
       }
       throw error;
     }
@@ -315,7 +350,13 @@ authRouter.get('/google', async (c) => {
   const redirectPath = requested.startsWith('/') && !requested.startsWith('//') ? requested : '/';
 
   const state = createState();
-  setCookie(c,'quilt.oauth-state',state,{httpOnly:true,sameSite:'Lax',secure:publicOrigin(c.env,c.req.url).startsWith('https://'),path:'/api/auth/google',maxAge:Math.floor(OAUTH_STATE_TTL_MS/1000)});
+  setCookie(c, 'quilt.oauth-state', state, {
+    httpOnly: true,
+    sameSite: 'Lax',
+    secure: publicOrigin(c.env, c.req.url).startsWith('https://'),
+    path: '/api/auth/google',
+    maxAge: Math.floor(OAUTH_STATE_TTL_MS / 1000),
+  });
   const { verifier, challenge } = await createPkcePair();
   await putOAuthState(c.env.DB, state, verifier, redirectPath, OAUTH_STATE_TTL_MS);
 
@@ -325,8 +366,11 @@ authRouter.get('/google', async (c) => {
 /** GET /api/auth/google/callback — completes the flow and issues a session. */
 authRouter.get('/google/callback', async (c) => {
   const origin = publicOrigin(c.env, c.req.url);
-  const expectedState=getCookie(c,'quilt.oauth-state');
-  deleteCookie(c,'quilt.oauth-state',{path:'/api/auth/google',secure:origin.startsWith('https://')});
+  const expectedState = getCookie(c, 'quilt.oauth-state');
+  deleteCookie(c, 'quilt.oauth-state', {
+    path: '/api/auth/google',
+    secure: origin.startsWith('https://'),
+  });
   try {
     const config = await getSsoConfig(c.env.DB, c.env.SSO_ALLOWED_DOMAINS);
     if (!isGoogleConfigured(c.env) || !config.enabled) {
@@ -337,7 +381,7 @@ authRouter.get('/google/callback', async (c) => {
 
     const code = c.req.query('code');
     const state = c.req.query('state');
-    if (!code || !state || state!==expectedState) return ssoFailureRedirect(origin, 'failed');
+    if (!code || !state || state !== expectedState) return ssoFailureRedirect(origin, 'failed');
 
     // Single use: a replayed callback URL finds nothing here.
     const pending = await consumeOAuthState(c.env.DB, state);
@@ -410,10 +454,7 @@ authRouter.get('/admin/overview', async (c) => {
   if (gate) return gate;
   const t = c.get('t');
   try {
-    const [users, providers] = await Promise.all([
-      listUsers(c.env.DB),
-      listAiProviders(c.env.DB),
-    ]);
+    const [users, providers] = await Promise.all([listUsers(c.env.DB), listAiProviders(c.env.DB)]);
     const teams = await listTeamsForUser(c.env.DB, c.get('user').id);
     return c.json({
       counts: {
@@ -452,7 +493,9 @@ authRouter.post('/admin/users', async (c) => {
   const t = c.get('t');
 
   const body = await readJson<{ email?: string; name?: string }>(c);
-  const email = String(body.email ?? '').trim().toLowerCase();
+  const email = String(body.email ?? '')
+    .trim()
+    .toLowerCase();
   if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
     return c.json({ error: t('auth.emailRequired') }, 400);
   }
@@ -513,7 +556,7 @@ async function toAdminTeam(db: D1Database, teamId: string) {
     name: team.name,
     ownerId: team.ownerId,
     ownerUsername: owner?.username ?? '',
-    isDefault:team.isDefault,
+    isDefault: team.isDefault,
     members: team.members,
     memberDetails: members
       .filter((m): m is User => Boolean(m))
@@ -528,7 +571,9 @@ authRouter.get('/admin/teams', async (c) => {
   const gate = await requireDefaultAdmin(c);
   if (gate) return gate;
 
-  const rows = await c.env.DB.prepare('SELECT id FROM teams ORDER BY created_at').all<{ id: string }>();
+  const rows = await c.env.DB.prepare('SELECT id FROM teams ORDER BY created_at').all<{
+    id: string;
+  }>();
   const teams = [];
   for (const row of rows.results ?? []) {
     const team = await toAdminTeam(c.env.DB, row.id);
@@ -547,11 +592,20 @@ authRouter.post('/admin/teams', async (c) => {
   const name = String(body.name ?? '').trim();
   const ownerId = String(body.ownerId ?? '');
   if (!name) return c.json({ error: t('api.teamNameRequired') }, 400);
-  if (!(await getUserById(c.env.DB, ownerId))) return c.json({ error: t('auth.userNotFound') }, 404);
+  if (!(await getUserById(c.env.DB, ownerId)))
+    return c.json({ error: t('auth.userNotFound') }, 404);
 
   const now = Date.now();
   const id = `t_${nanoid(12)}`;
-  await insertTeam(c.env.DB, { id, name, ownerId,workspaceId:(await defaultWorkspace(c.env.DB,ownerId)).id, members: [ownerId], createdAt: now, updatedAt: now });
+  await insertTeam(c.env.DB, {
+    id,
+    name,
+    ownerId,
+    workspaceId: (await defaultWorkspace(c.env.DB, ownerId)).id,
+    members: [ownerId],
+    createdAt: now,
+    updatedAt: now,
+  });
   return c.json({ team: await toAdminTeam(c.env.DB, id) });
 });
 
@@ -564,10 +618,15 @@ authRouter.post('/admin/teams/:teamId/members', async (c) => {
   const teamId = c.req.param('teamId');
   const body = await readJson<{ userId?: string }>(c);
   const userId = String(body.userId ?? '');
-  const team=await getTeam(c.env.DB,teamId);
+  const team = await getTeam(c.env.DB, teamId);
   if (!team) return c.json({ error: t('errors.notFound') }, 404);
   if (!(await getUserById(c.env.DB, userId))) return c.json({ error: t('auth.userNotFound') }, 404);
-  if (team.workspaceId) await c.env.DB.prepare("INSERT OR IGNORE INTO workspace_members(workspace_id,user_id,role,joined_at) VALUES (?,?,'member',?)").bind(team.workspaceId,userId,Date.now()).run();
+  if (team.workspaceId)
+    await c.env.DB.prepare(
+      "INSERT OR IGNORE INTO workspace_members(workspace_id,user_id,role,joined_at) VALUES (?,?,'member',?)",
+    )
+      .bind(team.workspaceId, userId, Date.now())
+      .run();
 
   await addMember(c.env.DB, teamId, userId);
   return c.json({ team: await toAdminTeam(c.env.DB, teamId) });
@@ -580,16 +639,15 @@ authRouter.delete('/admin/teams/:teamId', async (c) => {
   const t = c.get('t');
 
   const teamId = c.req.param('teamId');
-  const team=await getTeam(c.env.DB,teamId);
+  const team = await getTeam(c.env.DB, teamId);
   if (!team) return c.json({ error: t('errors.notFound') }, 404);
-  if (team.isDefault) return c.json({error:t('workspace.defaultTeamProtected')},400);
+  if (team.isDefault) return c.json({ error: t('workspace.defaultTeamProtected') }, 400);
 
   // deleteTeam relies on the caller having trashed the team's pages first:
   // pages_meta.team_id is ON DELETE CASCADE, so deleting the row here would
   // hard-delete every page of the team along with its content and comments.
   const { trashPage } = await import('../db/trash');
-  const pages = await c.env.DB
-    .prepare('SELECT id FROM pages_meta WHERE team_id = ?')
+  const pages = await c.env.DB.prepare('SELECT id FROM pages_meta WHERE team_id = ?')
     .bind(teamId)
     .all<{ id: string }>();
   for (const row of pages.results ?? []) {
@@ -670,12 +728,21 @@ authRouter.put('/admin/sso-config', async (c) => {
   try {
     config = {
       enabled: body.enabled === undefined ? current.enabled : body.enabled === true,
-      allowedDomains: normalizeAccessEntries(body.allowedDomains ?? current.allowedDomains, 'domain'),
+      allowedDomains: normalizeAccessEntries(
+        body.allowedDomains ?? current.allowedDomains,
+        'domain',
+      ),
       allowedEmails: normalizeAccessEntries(body.allowedEmails ?? current.allowedEmails, 'email'),
-      blockedDomains: normalizeAccessEntries(body.blockedDomains ?? current.blockedDomains, 'domain'),
+      blockedDomains: normalizeAccessEntries(
+        body.blockedDomains ?? current.blockedDomains,
+        'domain',
+      ),
       blockedEmails: normalizeAccessEntries(body.blockedEmails ?? current.blockedEmails, 'email'),
     };
-    if (config.allowedEmails.length + config.allowedDomains.length > 500 || config.blockedEmails.length + config.blockedDomains.length > 500) {
+    if (
+      config.allowedEmails.length + config.allowedDomains.length > 500 ||
+      config.blockedEmails.length + config.blockedDomains.length > 500
+    ) {
       throw new Error('Access list exceeds 500 entries');
     }
   } catch {
@@ -684,7 +751,8 @@ authRouter.put('/admin/sso-config', async (c) => {
   await setSsoConfig(c.env.DB, config);
   // Revoke every existing session as well as refusing future sign-ins.
   for (const user of await listUsers(c.env.DB)) {
-    if (isBlockedIdentity(user, config, c.env.ADMIN_EMAIL)) await deleteUserSessions(c.env.DB, user.id);
+    if (isBlockedIdentity(user, config, c.env.ADMIN_EMAIL))
+      await deleteUserSessions(c.env.DB, user.id);
   }
   return c.json({ config: await getSsoConfig(c.env.DB) });
 });

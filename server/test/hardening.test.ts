@@ -11,8 +11,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test, before, after } = require('node:test');
 
-const { startServer, UPLOADS_DIR } = require('./helpers/harness.ts') as import('./helpers/harness.ts').Module;
-const { signInAdmin, createSignedInUser } = require('./helpers/fixtures.ts') as import('./helpers/fixtures.ts').Module;
+const { startServer, UPLOADS_DIR } =
+  require('./helpers/harness.ts') as import('./helpers/harness.ts').Module;
+const { signInAdmin, createSignedInUser } =
+  require('./helpers/fixtures.ts') as import('./helpers/fixtures.ts').Module;
 
 /**
  * Destinations /api/og must refuse, one per failure mode.
@@ -42,7 +44,7 @@ const BLOCKED_OG_TARGETS = [
 /** 1x1 transparent PNG, the smallest thing multer will accept as an image. */
 const PNG_BYTES = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
-  'base64'
+  'base64',
 );
 
 let server;
@@ -91,12 +93,12 @@ test('GET /api/og answers identically for every blocked destination', async () =
     assert.equal(
       response.status,
       reference.status,
-      `${response.target} answered ${response.status}, ${reference.target} answered ${reference.status}`
+      `${response.target} answered ${response.status}, ${reference.target} answered ${reference.status}`,
     );
     assert.deepEqual(
       response.body,
       reference.body,
-      `${response.target} answered a different body than ${reference.target}: ${response.text}`
+      `${response.target} answered a different body than ${reference.target}: ${response.text}`,
     );
   }
 
@@ -126,7 +128,7 @@ test('POST /api/upload names files from the sniffed type, never the client filen
   assert.equal(
     fs.existsSync(path.join(UPLOADS_DIR, filename)),
     true,
-    'the upload url does not correspond to a stored file'
+    'the upload url does not correspond to a stored file',
   );
 });
 
@@ -143,7 +145,11 @@ test('POST /api/upload refuses scriptable image types', async () => {
 
 test('POST /api/upload refuses a disguised HTML payload', async () => {
   const form = new FormData();
-  form.append('file', new Blob(['<html><script>alert(1)</script></html>'], { type: 'text/html' }), 'evil.png');
+  form.append(
+    'file',
+    new Blob(['<html><script>alert(1)</script></html>'], { type: 'text/html' }),
+    'evil.png',
+  );
 
   const response = await alice.client.postForm('/api/upload', form);
   assert.equal(response.status, 400, response.text);

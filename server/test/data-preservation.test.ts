@@ -13,13 +13,8 @@ const assert = require('node:assert/strict');
 const { test, before, after } = require('node:test');
 
 const { startServer } = require('./helpers/harness.ts') as import('./helpers/harness.ts').Module;
-const {
-  signInAdmin,
-  createSignedInUser,
-  createPage,
-  writeContentWithHistory,
-  findTrashItem,
-} = require('./helpers/fixtures.ts') as import('./helpers/fixtures.ts').Module;
+const { signInAdmin, createSignedInUser, createPage, writeContentWithHistory, findTrashItem } =
+  require('./helpers/fixtures.ts') as import('./helpers/fixtures.ts').Module;
 
 let server;
 let alice;
@@ -78,9 +73,14 @@ test('a trashed page comes back with its comments, reactions, favorite and histo
   });
   assert.equal(reply.status, 200, reply.text);
 
-  const reacted = await alice.client.put(`/api/comments/${page.id}/${first.body.comment.id}/react`, { emoji: '🎉' });
+  const reacted = await alice.client.put(
+    `/api/comments/${page.id}/${first.body.comment.id}/react`,
+    { emoji: '🎉' },
+  );
   assert.equal(reacted.status, 200, reacted.text);
-  const resolved = await alice.client.put(`/api/comments/${page.id}/${reply.body.comment.id}/resolve`);
+  const resolved = await alice.client.put(
+    `/api/comments/${page.id}/${reply.body.comment.id}/resolve`,
+  );
   assert.equal(resolved.status, 200, resolved.text);
 
   const favorited = await alice.client.put(`/api/favorites/${page.id}`);
@@ -109,7 +109,11 @@ test('a trashed page comes back with its comments, reactions, favorite and histo
   const after = await snapshotPage(alice.client, page.id);
   assert.equal(after.content, '# second revision', 'page content was lost across the round trip');
   assert.deepEqual(after.comments, before.comments, 'comments changed across the round trip');
-  assert.equal(after.favorites.includes(page.id), true, 'the favorite was lost across the round trip');
+  assert.equal(
+    after.favorites.includes(page.id),
+    true,
+    'the favorite was lost across the round trip',
+  );
   assert.deepEqual(after.history, before.history, 'history was lost across the round trip');
 
   const emptied = await findTrashItem(alice.client, 'round trip page');
@@ -154,13 +158,25 @@ test('deleting a team trashes its pages instead of destroying them', async () =>
   const restored = await alice.client.post(`/api/trash/${item.trashId}/restore`);
   assert.equal(restored.status, 200, restored.text);
   assert.equal(restored.body.page.id, pageId);
-  assert.equal(restored.body.page.scope, 'personal', 'the page was restored into a team that no longer exists');
+  assert.equal(
+    restored.body.page.scope,
+    'personal',
+    'the page was restored into a team that no longer exists',
+  );
   assert.equal(restored.body.page.ownerId, alice.id);
 
   const after = await snapshotPage(alice.client, pageId);
   assert.equal(after.content, '# team final', 'team page content was destroyed by the FK cascade');
-  assert.deepEqual(after.comments, before.comments, 'team page comments were destroyed by the FK cascade');
-  assert.deepEqual(after.history, before.history, 'team page history was destroyed by the FK cascade');
+  assert.deepEqual(
+    after.comments,
+    before.comments,
+    'team page comments were destroyed by the FK cascade',
+  );
+  assert.deepEqual(
+    after.history,
+    before.history,
+    'team page history was destroyed by the FK cascade',
+  );
 
   const tree = await alice.client.get('/api/pages');
   assert.equal(tree.status, 200, tree.text);

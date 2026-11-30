@@ -67,14 +67,16 @@ export async function putSession(
 ): Promise<void> {
   const now = Date.now();
   await db
-    .prepare(`
+    .prepare(
+      `
       INSERT INTO sessions(sid, sess, expires_at, updated_at)
       VALUES (?, ?, ?, ?)
       ON CONFLICT(sid) DO UPDATE SET
         sess = excluded.sess,
         expires_at = excluded.expires_at,
         updated_at = excluded.updated_at
-    `)
+    `,
+    )
     .bind(sid, JSON.stringify(data), expiresAt, now)
     .run();
 }
@@ -112,11 +114,13 @@ export async function deleteUserSessions(
   if (!userId) return 0;
   const keep = exceptSid ?? null;
   const result = await db
-    .prepare(`
+    .prepare(
+      `
       DELETE FROM sessions
       WHERE json_extract(sess, '$.userId') = ?
         AND (? IS NULL OR sid <> ?)
-    `)
+    `,
+    )
     .bind(userId, keep, keep)
     .run();
   return toInt(result.meta?.changes, 0);

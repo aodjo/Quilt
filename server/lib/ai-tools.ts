@@ -59,7 +59,7 @@ const TOOL_DEFINITIONS = [
 
 /** Converts tool definitions to Anthropic API format. */
 function toAnthropicTools() {
-  return TOOL_DEFINITIONS.map(t => ({
+  return TOOL_DEFINITIONS.map((t) => ({
     name: t.name,
     description: t.description,
     input_schema: t.parameters,
@@ -68,7 +68,7 @@ function toAnthropicTools() {
 
 /** Converts tool definitions to OpenAI API format. */
 function toOpenAITools() {
-  return TOOL_DEFINITIONS.map(t => ({
+  return TOOL_DEFINITIONS.map((t) => ({
     type: 'function',
     function: {
       name: t.name,
@@ -80,13 +80,15 @@ function toOpenAITools() {
 
 /** Converts tool definitions to Gemini API format. */
 function toGeminiTools() {
-  return [{
-    functionDeclarations: TOOL_DEFINITIONS.map(t => ({
-      name: t.name,
-      description: t.description,
-      parameters: t.parameters,
-    })),
-  }];
+  return [
+    {
+      functionDeclarations: TOOL_DEFINITIONS.map((t) => ({
+        name: t.name,
+        description: t.description,
+        parameters: t.parameters,
+      })),
+    },
+  ];
 }
 
 /**
@@ -98,15 +100,28 @@ function toGeminiTools() {
 function normalizeBlockContent(content: any) {
   let blocks = content;
   if (typeof blocks === 'string') {
-    try { blocks = JSON.parse(blocks); } catch { return null; }
+    try {
+      blocks = JSON.parse(blocks);
+    } catch {
+      return null;
+    }
   }
   if (!Array.isArray(blocks) || blocks.length === 0) return null;
 
   for (const block of blocks) {
     if (!block || typeof block !== 'object' || Array.isArray(block)) return null;
     if (typeof block.type !== 'string' || !block.type.trim()) return null;
-    if (block.content !== undefined && !Array.isArray(block.content) && typeof block.content !== 'string') return null;
-    if (block.props !== undefined && (typeof block.props !== 'object' || block.props === null || Array.isArray(block.props))) return null;
+    if (
+      block.content !== undefined &&
+      !Array.isArray(block.content) &&
+      typeof block.content !== 'string'
+    )
+      return null;
+    if (
+      block.props !== undefined &&
+      (typeof block.props !== 'object' || block.props === null || Array.isArray(block.props))
+    )
+      return null;
     if (block.children !== undefined && !Array.isArray(block.children)) return null;
   }
 
@@ -124,7 +139,7 @@ function normalizeBlockContent(content: any) {
  * @returns {string} JSON stringified result
  */
 function executeTool(name: string, args: any, userId: string) {
-  const teamIds = teams.getUserTeams(userId).map(t => t.id);
+  const teamIds = teams.getUserTeams(userId).map((t) => t.id);
 
   switch (name) {
     case 'search_pages': {
@@ -135,7 +150,8 @@ function executeTool(name: string, args: any, userId: string) {
     case 'read_page': {
       const page = pages.getPage(args.pageId);
       if (!page) return JSON.stringify({ error: '페이지를 찾을 수 없습니다.' });
-      if (!pages.canAccessPage(userId, page)) return JSON.stringify({ error: '접근 권한이 없습니다.' });
+      if (!pages.canAccessPage(userId, page))
+        return JSON.stringify({ error: '접근 권한이 없습니다.' });
       const content = pages.getPageContent(args.pageId);
       return JSON.stringify({ title: page.title, icon: page.icon, content });
     }
@@ -148,7 +164,8 @@ function executeTool(name: string, args: any, userId: string) {
       if (parentId) {
         const parent = pages.getPage(parentId);
         if (!parent) return JSON.stringify({ error: '페이지를 찾을 수 없습니다.' });
-        if (!pages.canAccessPage(userId, parent)) return JSON.stringify({ error: '접근 권한이 없습니다.' });
+        if (!pages.canAccessPage(userId, parent))
+          return JSON.stringify({ error: '접근 권한이 없습니다.' });
       }
       const page = pages.createPage({
         title: args.title,
@@ -164,7 +181,8 @@ function executeTool(name: string, args: any, userId: string) {
     case 'update_blocks': {
       const page = pages.getPage(args.pageId);
       if (!page) return JSON.stringify({ error: '페이지를 찾을 수 없습니다.' });
-      if (!pages.canAccessPage(userId, page)) return JSON.stringify({ error: '접근 권한이 없습니다.' });
+      if (!pages.canAccessPage(userId, page))
+        return JSON.stringify({ error: '접근 권한이 없습니다.' });
       const content = normalizeBlockContent(args.content);
       if (!content) {
         return JSON.stringify({ error: 'content는 블록 객체로 이루어진 JSON 배열이어야 합니다.' });

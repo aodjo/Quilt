@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { PAD_ROWS, PAD_COLS, renderGlobeGrid, renderLockGrid, renderNoteGrid } from './asciiFigures';
+import {
+  PAD_ROWS,
+  PAD_COLS,
+  renderGlobeGrid,
+  renderLockGrid,
+  renderNoteGrid,
+} from './asciiFigures';
 
 /**
  * A rotating ASCII globe that a click turns into a note.

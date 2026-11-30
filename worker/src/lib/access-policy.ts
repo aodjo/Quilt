@@ -14,16 +14,24 @@ export function normalizeAccessEntries(value: unknown, kind: 'email' | 'domain')
     const entry = kind === 'domain' ? normalized.replace(/^@/, '') : normalized;
     if (!entry) continue;
     const parts = entry.split('@');
-    const valid = kind === 'domain'
-      ? entry.length <= 253 && DOMAIN.test(entry)
-      : entry.length <= 254 && parts.length === 2 && /^[^\s<>]+$/.test(parts[0] ?? '') && DOMAIN.test(parts[1] ?? '');
+    const valid =
+      kind === 'domain'
+        ? entry.length <= 253 && DOMAIN.test(entry)
+        : entry.length <= 254 &&
+          parts.length === 2 &&
+          /^[^\s<>]+$/.test(parts[0] ?? '') &&
+          DOMAIN.test(parts[1] ?? '');
     if (!valid) throw new Error('Invalid access list entry');
     entries.add(entry);
   }
   return [...entries];
 }
 
-export function isBlockedIdentity(identity: EmailIdentity, config: SsoConfig, adminEmail?: string): boolean {
+export function isBlockedIdentity(
+  identity: EmailIdentity,
+  config: SsoConfig,
+  adminEmail?: string,
+): boolean {
   const email = (identity.email ?? '').trim().toLowerCase();
   if (!email) return false;
   // The verified deployment administrator must remain able to change policy.

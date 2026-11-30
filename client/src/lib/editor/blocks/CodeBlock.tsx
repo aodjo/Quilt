@@ -121,14 +121,20 @@ export function CodeBlock({ block, onContentChange, onKeyDown, onPropsChange }: 
     }
   }, [codeText, language]);
 
-  const handleLanguageChange = useCallback((langId: string) => {
-    onPropsChange?.({ language: langId });
-    setDropdownOpen(false);
-  }, [onPropsChange]);
+  const handleLanguageChange = useCallback(
+    (langId: string) => {
+      onPropsChange?.({ language: langId });
+      setDropdownOpen(false);
+    },
+    [onPropsChange],
+  );
 
-  const handleCodeChange = useCallback((content: InlineContent[]) => {
-    onContentChange(normalizeCodeContent(content));
-  }, [onContentChange]);
+  const handleCodeChange = useCallback(
+    (content: InlineContent[]) => {
+      onContentChange(normalizeCodeContent(content));
+    },
+    [onContentChange],
+  );
 
   // Code blocks should never keep inline styles/mentions: normalize legacy or pasted rich content.
   useEffect(() => {
@@ -148,7 +154,7 @@ export function CodeBlock({ block, onContentChange, onKeyDown, onPropsChange }: 
     return () => document.removeEventListener('mousedown', handler);
   }, [dropdownOpen]);
 
-  const currentLang = LANGUAGES.find(l => l.id === language) || LANGUAGES[0];
+  const currentLang = LANGUAGES.find((l) => l.id === language) || LANGUAGES[0];
   const hasCode = codeText.length > 0;
 
   return (
@@ -175,7 +181,7 @@ export function CodeBlock({ block, onContentChange, onKeyDown, onPropsChange }: 
           </button>
           {dropdownOpen && (
             <div className="quilt-code-lang-dropdown">
-              {LANGUAGES.map(lang => (
+              {LANGUAGES.map((lang) => (
                 <button
                   key={lang.id}
                   className={`quilt-code-lang-option${lang.id === language ? ' selected' : ''}`}

@@ -39,16 +39,27 @@ interface Props {
  * @param props - ListItemBlock props
  * @returns List item with marker and editable content
  */
-export function ListItemBlock({ block, onContentChange, onKeyDown, onPasteMultiline, onToggleCheck, numberedIndex }: Props) {
+export function ListItemBlock({
+  block,
+  onContentChange,
+  onKeyDown,
+  onPasteMultiline,
+  onToggleCheck,
+  numberedIndex,
+}: Props) {
   const { t } = useI18n();
   const isBullet = block.type === 'bulletListItem';
   const isNumbered = block.type === 'numberedListItem';
   const isCheck = block.type === 'checkListItem';
 
   return (
-    <div className={`quilt-list-item quilt-list-${block.type}${isCheck && block.props.checked ? ' checked' : ''}`}>
+    <div
+      className={`quilt-list-item quilt-list-${block.type}${isCheck && block.props.checked ? ' checked' : ''}`}
+    >
       {isBullet && <span className="quilt-list-marker quilt-bullet-marker">•</span>}
-      {isNumbered && <span className="quilt-list-marker quilt-number-marker">{(numberedIndex ?? 1)}.</span>}
+      {isNumbered && (
+        <span className="quilt-list-marker quilt-number-marker">{numberedIndex ?? 1}.</span>
+      )}
       {isCheck && (
         <button
           className={`quilt-checkbox ${block.props.checked ? 'checked' : ''}`}
@@ -57,7 +68,13 @@ export function ListItemBlock({ block, onContentChange, onKeyDown, onPasteMultil
         >
           {block.props.checked ? (
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
-              <path d="M2.5 6L5 8.5L9.5 3.5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"/>
+              <path
+                d="M2.5 6L5 8.5L9.5 3.5"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
             </svg>
           ) : null}
         </button>

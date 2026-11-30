@@ -49,7 +49,12 @@ const RELATIONAL_FK_MIGRATION_NAME = 'relational_fk_constraints_v1';
 const USERNAME_UNIQUE_MIGRATION_NAME = 'users_username_unique_index_v1';
 
 /** Trash snapshot columns that hold the records an FK cascade would destroy. */
-const TRASH_SNAPSHOT_COLUMNS = ['comments_json', 'reactions_json', 'favorites_json', 'history_json'];
+const TRASH_SNAPSHOT_COLUMNS = [
+  'comments_json',
+  'reactions_json',
+  'favorites_json',
+  'history_json',
+];
 
 /** Tables whose foreign keys the relational FK migration is responsible for. */
 const RELATIONAL_FK_TABLES = [
@@ -260,7 +265,7 @@ CREATE TABLE IF NOT EXISTS migrations (
  */
 function hasColumn(tableName: string, columnName: string) {
   const rows = db.pragma(`table_info(${tableName})`);
-  return Array.isArray(rows) && rows.some(row => row.name === columnName);
+  return Array.isArray(rows) && rows.some((row) => row.name === columnName);
 }
 
 /**
@@ -611,11 +616,15 @@ function readJson(file: string, fallback: any) {
  * @return {boolean}
  */
 function hasTable(tableName: string) {
-  const row = db.prepare(`
+  const row = db
+    .prepare(
+      `
     SELECT name
     FROM sqlite_master
     WHERE type = 'table' AND name = ?
-  `).get(tableName);
+  `,
+    )
+    .get(tableName);
   return !!row;
 }
 
@@ -723,7 +732,7 @@ function replaceUsers(value: any) {
       typeof row.name === 'string' ? row.name : '',
       typeof row.profileImage === 'string' ? row.profileImage : '',
       toTimestamp(row.createdAt, now),
-      toTimestamp(row.updatedAt, now)
+      toTimestamp(row.updatedAt, now),
     );
   }
 
@@ -777,10 +786,10 @@ function replaceTeams(value: any) {
       String(row.name || ''),
       ownerId,
       toTimestamp(row.createdAt, now),
-      toTimestamp(row.updatedAt, now)
+      toTimestamp(row.updatedAt, now),
     );
 
-    const members = Array.isArray(row.members) ? row.members.map(m => String(m)) : [];
+    const members = Array.isArray(row.members) ? row.members.map((m) => String(m)) : [];
     if (ownerId && !members.includes(ownerId)) {
       members.unshift(ownerId);
     }
@@ -855,7 +864,7 @@ function replaceInvites(value: any) {
       String(row.username || '').toLowerCase(),
       rawInvitedBy && validUserIds.has(rawInvitedBy) ? rawInvitedBy : null,
       String(row.status || 'pending'),
-      toTimestamp(row.createdAt, now)
+      toTimestamp(row.createdAt, now),
     );
   }
 }
@@ -894,7 +903,7 @@ function replaceAiConfig(value: any) {
 
   for (const [provider, raw] of Object.entries(normalized)) {
     const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-    const key = typeof row.key === 'string' ? row.key : (row.key == null ? '' : String(row.key));
+    const key = typeof row.key === 'string' ? row.key : row.key == null ? '' : String(row.key);
     aiConfigStatements.insert.run(String(provider), key, now);
   }
 }
@@ -940,7 +949,8 @@ function readAppConfigNamespace(): Record<string, any> {
   const result = {};
   for (const row of rows) {
     const parsed = parseJsonSafe(row.valueJson, {});
-    result[row.configKey] = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    result[row.configKey] =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   }
   return result;
 }
@@ -983,7 +993,7 @@ function replacePages(value: any) {
       rawTeamId && validTeamIds.has(rawTeamId) ? rawTeamId : null,
       toTimestamp(row.order, toTimestamp(row.createdAt, now)),
       toTimestamp(row.createdAt, now),
-      toTimestamp(row.updatedAt, now)
+      toTimestamp(row.updatedAt, now),
     );
   }
 
@@ -1093,7 +1103,10 @@ function replaceComments(value: any) {
       const comment = entry.comment;
       const commentId = entry.commentId;
       const rawParentId = comment.parentId == null ? null : String(comment.parentId);
-      const parentId = rawParentId && rawParentId !== commentId && commentIds.has(rawParentId) ? rawParentId : null;
+      const parentId =
+        rawParentId && rawParentId !== commentId && commentIds.has(rawParentId)
+          ? rawParentId
+          : null;
       const now = Date.now();
       commentsStatements.insertComment.run(
         normalizedPageId,
@@ -1104,13 +1117,16 @@ function replaceComments(value: any) {
         toTimestamp(comment.createdAt, now),
         parentId,
         comment.resolved ? 1 : 0,
-        i
+        i,
       );
 
       const reactions = Array.isArray(comment.reactions) ? comment.reactions : [];
       let reactionPosition = 0;
       for (let j = 0; j < reactions.length; j++) {
-        const reaction = reactions[j] && typeof reactions[j] === 'object' && !Array.isArray(reactions[j]) ? reactions[j] : {};
+        const reaction =
+          reactions[j] && typeof reactions[j] === 'object' && !Array.isArray(reactions[j])
+            ? reactions[j]
+            : {};
         const emoji = String(reaction.emoji || '');
         const userId = String(reaction.userId || '');
         if (!emoji || !userId) continue;
@@ -1120,7 +1136,7 @@ function replaceComments(value: any) {
           emoji,
           userId,
           String(reaction.userName || 'anonymous'),
-          reactionPosition
+          reactionPosition,
         );
         reactionPosition++;
       }
@@ -1195,9 +1211,10 @@ function replaceTrashMeta(value: any) {
 
   for (const [key, raw] of Object.entries(normalized)) {
     const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-    const pageMeta = row.pageMeta && typeof row.pageMeta === 'object' && !Array.isArray(row.pageMeta)
-      ? row.pageMeta
-      : {};
+    const pageMeta =
+      row.pageMeta && typeof row.pageMeta === 'object' && !Array.isArray(row.pageMeta)
+        ? row.pageMeta
+        : {};
     const relations = normalizeRelations(row.relations);
     const trashId = String(key);
     const pageId = row.pageId == null ? '' : String(row.pageId);
@@ -1210,7 +1227,7 @@ function replaceTrashMeta(value: any) {
       JSON.stringify(relations.reactions),
       JSON.stringify(relations.favorites),
       JSON.stringify(relations.history),
-      toTimestamp(row.deletedAt, Date.now())
+      toTimestamp(row.deletedAt, Date.now()),
     );
   }
 
@@ -1289,7 +1306,7 @@ function restorePageRelations(pageId: string, relations: any) {
       toTimestamp(comment.createdAt),
       rawParentId && rawParentId !== commentId && commentIds.has(rawParentId) ? rawParentId : null,
       comment.resolved ? 1 : 0,
-      commentPosition
+      commentPosition,
     );
     commentPosition++;
   }
@@ -1307,7 +1324,7 @@ function restorePageRelations(pageId: string, relations: any) {
       emoji,
       userId,
       String(reaction.userName || 'anonymous'),
-      reactionPosition
+      reactionPosition,
     );
     reactionPosition++;
   }
@@ -1318,7 +1335,12 @@ function restorePageRelations(pageId: string, relations: any) {
     const favorite = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const userId = String(favorite.userId || '');
     if (!userId || !validUserIds.has(userId)) continue;
-    favoritesStatements.insert.run(userId, pageId, favoritePosition, toTimestamp(favorite.createdAt));
+    favoritesStatements.insert.run(
+      userId,
+      pageId,
+      favoritePosition,
+      toTimestamp(favorite.createdAt),
+    );
     favoritePosition++;
   }
 
@@ -1326,7 +1348,12 @@ function restorePageRelations(pageId: string, relations: any) {
     const version = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const filename = String(version.filename || '');
     if (!filename) continue;
-    addHistoryVersion(pageId, filename, String(version.content || ''), toTimestamp(version.createdAt));
+    addHistoryVersion(
+      pageId,
+      filename,
+      String(version.content || ''),
+      toTimestamp(version.createdAt),
+    );
   }
 }
 
@@ -1428,7 +1455,10 @@ function isMigrationApplied(name: string) {
  * @return {void}
  */
 function markMigrationApplied(name: string) {
-  db.prepare('INSERT OR IGNORE INTO migrations(name, applied_at) VALUES (?, ?)').run(name, Date.now());
+  db.prepare('INSERT OR IGNORE INTO migrations(name, applied_at) VALUES (?, ?)').run(
+    name,
+    Date.now(),
+  );
 }
 
 /**
@@ -1481,7 +1511,7 @@ function hasRelationalNamespaceData() {
  */
 function hasLegacyNamespaceSources() {
   if (hasTable('kv_store')) return true;
-  return Object.values(LEGACY_NAMESPACE_TABLES).some(cfg => hasTable(cfg.table));
+  return Object.values(LEGACY_NAMESPACE_TABLES).some((cfg) => hasTable(cfg.table));
 }
 
 /**
@@ -1522,11 +1552,16 @@ function collectLegacyNamespacePayload(): Record<string, any> {
  * @return {void}
  */
 function migrateLegacyNamespacesToRelational() {
-  const applied = db.prepare('SELECT 1 FROM migrations WHERE name = ?').get(RELATIONAL_MIGRATION_NAME);
+  const applied = db
+    .prepare('SELECT 1 FROM migrations WHERE name = ?')
+    .get(RELATIONAL_MIGRATION_NAME);
   if (applied) return;
 
   if (!hasLegacyNamespaceSources()) {
-    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(RELATIONAL_MIGRATION_NAME, Date.now());
+    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(
+      RELATIONAL_MIGRATION_NAME,
+      Date.now(),
+    );
     return;
   }
 
@@ -1550,7 +1585,10 @@ function migrateLegacyNamespacesToRelational() {
       }
     }
 
-    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(RELATIONAL_MIGRATION_NAME, Date.now());
+    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(
+      RELATIONAL_MIGRATION_NAME,
+      Date.now(),
+    );
   });
   tx();
 }
@@ -1584,7 +1622,9 @@ function hasRelationalForeignKeys() {
  * @return {void}
  */
 function migrateRelationalForeignKeys() {
-  const applied = db.prepare('SELECT 1 FROM migrations WHERE name = ?').get(RELATIONAL_FK_MIGRATION_NAME);
+  const applied = db
+    .prepare('SELECT 1 FROM migrations WHERE name = ?')
+    .get(RELATIONAL_FK_MIGRATION_NAME);
   if (applied) return;
 
   if (!DB_EXISTED_BEFORE_OPEN || hasRelationalForeignKeys()) {
@@ -1919,7 +1959,10 @@ CREATE INDEX IF NOT EXISTS idx_comments_parent_id ON comments(parent_id);
 CREATE INDEX IF NOT EXISTS idx_trash_meta_page_id ON trash_meta(page_id);
     `);
 
-    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(RELATIONAL_FK_MIGRATION_NAME, Date.now());
+    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(
+      RELATIONAL_FK_MIGRATION_NAME,
+      Date.now(),
+    );
   });
 
   const previousForeignKeys = !!db.pragma('foreign_keys', { simple: true });
@@ -1941,14 +1984,16 @@ CREATE INDEX IF NOT EXISTS idx_trash_meta_page_id ON trash_meta(page_id);
  */
 function setPageContent(pageId: string, type: string, content: string) {
   const now = Date.now();
-  db.prepare(`
+  db.prepare(
+    `
     INSERT INTO page_content(page_id, type, content, updated_at)
     VALUES (?, ?, ?, ?)
     ON CONFLICT(page_id) DO UPDATE SET
       type = excluded.type,
       content = excluded.content,
       updated_at = excluded.updated_at
-  `).run(pageId, type, content ?? '', now);
+  `,
+  ).run(pageId, type, content ?? '', now);
 }
 
 /**
@@ -1958,11 +2003,15 @@ function setPageContent(pageId: string, type: string, content: string) {
  * @return {{ pageId: string, type: string, content: string, updatedAt: number }|null}
  */
 function getPageContent(pageId: string) {
-  const row = db.prepare(`
+  const row = db
+    .prepare(
+      `
     SELECT page_id AS pageId, type, content, updated_at AS updatedAt
     FROM page_content
     WHERE page_id = ?
-  `).get(pageId);
+  `,
+    )
+    .get(pageId);
   return row || null;
 }
 
@@ -1985,15 +2034,22 @@ function removePageContent(pageId: string) {
  * @param {number} [deletedAt=Date.now()]
  * @return {void}
  */
-function setTrashContent(trashId: string, type: string, content: string, deletedAt: number = Date.now()) {
-  db.prepare(`
+function setTrashContent(
+  trashId: string,
+  type: string,
+  content: string,
+  deletedAt: number = Date.now(),
+) {
+  db.prepare(
+    `
     INSERT INTO trash_content(trash_id, type, content, deleted_at)
     VALUES (?, ?, ?, ?)
     ON CONFLICT(trash_id) DO UPDATE SET
       type = excluded.type,
       content = excluded.content,
       deleted_at = excluded.deleted_at
-  `).run(trashId, type, content ?? '', deletedAt);
+  `,
+  ).run(trashId, type, content ?? '', deletedAt);
 }
 
 /**
@@ -2003,11 +2059,15 @@ function setTrashContent(trashId: string, type: string, content: string, deleted
  * @return {{ trashId: string, type: string, content: string, deletedAt: number }|null}
  */
 function getTrashContent(trashId: string) {
-  const row = db.prepare(`
+  const row = db
+    .prepare(
+      `
     SELECT trash_id AS trashId, type, content, deleted_at AS deletedAt
     FROM trash_content
     WHERE trash_id = ?
-  `).get(trashId);
+  `,
+    )
+    .get(trashId);
   return row || null;
 }
 
@@ -2030,14 +2090,21 @@ function removeTrashContent(trashId: string) {
  * @param {number} [createdAt=Date.now()]
  * @return {void}
  */
-function addHistoryVersion(pageId: string, filename: string, content: string, createdAt: number = Date.now()) {
-  db.prepare(`
+function addHistoryVersion(
+  pageId: string,
+  filename: string,
+  content: string,
+  createdAt: number = Date.now(),
+) {
+  db.prepare(
+    `
     INSERT INTO page_history(page_id, filename, content, created_at)
     VALUES (?, ?, ?, ?)
     ON CONFLICT(page_id, filename) DO UPDATE SET
       content = excluded.content,
       created_at = excluded.created_at
-  `).run(pageId, filename, content ?? '', createdAt);
+  `,
+  ).run(pageId, filename, content ?? '', createdAt);
 }
 
 /**
@@ -2047,12 +2114,16 @@ function addHistoryVersion(pageId: string, filename: string, content: string, cr
  * @return {{ filename: string, createdAt: number }[]}
  */
 function listHistoryVersions(pageId: string) {
-  return db.prepare(`
+  return db
+    .prepare(
+      `
     SELECT filename, created_at AS createdAt
     FROM page_history
     WHERE page_id = ?
     ORDER BY filename DESC
-  `).all(pageId);
+  `,
+    )
+    .all(pageId);
 }
 
 /**
@@ -2063,11 +2134,15 @@ function listHistoryVersions(pageId: string) {
  * @return {{ filename: string, content: string, createdAt: number }|null}
  */
 function getHistoryVersion(pageId: string, filename: string) {
-  const row = db.prepare(`
+  const row = db
+    .prepare(
+      `
     SELECT filename, content, created_at AS createdAt
     FROM page_history
     WHERE page_id = ? AND filename = ?
-  `).get(pageId, filename);
+  `,
+    )
+    .get(pageId, filename);
   return row || null;
 }
 
@@ -2193,7 +2268,7 @@ function removeMigratedFiles() {
     'favorites.json',
     'comments.json',
     'trash-meta.json',
-  ].map(name => path.join(DATA_DIR, name));
+  ].map((name) => path.join(DATA_DIR, name));
 
   for (const file of jsonFiles) {
     removeIfExists(file);
@@ -2205,7 +2280,7 @@ function removeMigratedFiles() {
     for (const entry of entries) {
       if (!entry.isFile()) continue;
       const full = path.join(dir, entry.name);
-      if (allowedExts.some(ext => entry.name.endsWith(ext))) {
+      if (allowedExts.some((ext) => entry.name.endsWith(ext))) {
         removeIfExists(full);
       }
     }
@@ -2255,7 +2330,10 @@ function migrateFromLegacyJson() {
       }
     }
 
-    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(MIGRATION_NAME, Date.now());
+    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(
+      MIGRATION_NAME,
+      Date.now(),
+    );
   });
 
   tx();
@@ -2270,10 +2348,7 @@ function migrateFromLegacyJson() {
  */
 function historyFilenameToTimestamp(filename: string) {
   const value = filename.replace(/\.md$/i, '');
-  const iso = value.replace(
-    /^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/,
-    '$1:$2:$3.$4Z'
-  );
+  const iso = value.replace(/^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/, '$1:$2:$3.$4Z');
   const ts = Date.parse(iso);
   if (Number.isFinite(ts)) return ts;
   return Date.now();
@@ -2306,7 +2381,10 @@ function migrateHistoryFromFiles() {
       }
     }
 
-    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(HISTORY_MIGRATION_NAME, Date.now());
+    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(
+      HISTORY_MIGRATION_NAME,
+      Date.now(),
+    );
   });
 
   tx();
@@ -2324,7 +2402,11 @@ function migrateHistoryFromFiles() {
  * @param {(candidate: string) => boolean} isTaken
  * @return {string}
  */
-function buildFreeUsername(username: string, userId: string, isTaken: (candidate: string) => boolean) {
+function buildFreeUsername(
+  username: string,
+  userId: string,
+  isTaken: (candidate: string) => boolean,
+) {
   let candidate = `${username}_dup_${userId}`;
   let suffix = 2;
   while (isTaken(candidate)) {
@@ -2345,16 +2427,22 @@ function buildFreeUsername(username: string, userId: string, isTaken: (candidate
  * @return {void}
  */
 function migrateUsernameUniqueIndex() {
-  const applied = db.prepare('SELECT 1 FROM migrations WHERE name = ?').get(USERNAME_UNIQUE_MIGRATION_NAME);
+  const applied = db
+    .prepare('SELECT 1 FROM migrations WHERE name = ?')
+    .get(USERNAME_UNIQUE_MIGRATION_NAME);
   if (applied) return;
 
   const tx = db.transaction(() => {
-    const duplicateKeys = db.prepare(`
+    const duplicateKeys = db
+      .prepare(
+        `
       SELECT LOWER(username) AS lowered
       FROM users
       GROUP BY LOWER(username)
       HAVING COUNT(*) > 1
-    `).all();
+    `,
+      )
+      .all();
 
     if (duplicateKeys.length > 0) {
       const selectByLowered = db.prepare(`
@@ -2373,13 +2461,20 @@ function migrateUsernameUniqueIndex() {
           const user = rows[i];
           const renamed = buildFreeUsername(user.username, user.id, isTaken);
           renameUser.run(renamed, Date.now(), user.id);
-          console.log(`[db] Duplicate username "${user.username}" renamed to "${renamed}" for user ${user.id}.`);
+          console.log(
+            `[db] Duplicate username "${user.username}" renamed to "${renamed}" for user ${user.id}.`,
+          );
         }
       }
     }
 
-    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique ON users(LOWER(username))');
-    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(USERNAME_UNIQUE_MIGRATION_NAME, Date.now());
+    db.exec(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique ON users(LOWER(username))',
+    );
+    db.prepare('INSERT INTO migrations(name, applied_at) VALUES (?, ?)').run(
+      USERNAME_UNIQUE_MIGRATION_NAME,
+      Date.now(),
+    );
   });
 
   tx();

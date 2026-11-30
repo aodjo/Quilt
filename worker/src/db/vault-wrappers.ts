@@ -104,12 +104,14 @@ export async function addWrapper(
 ): Promise<boolean> {
   try {
     await db
-      .prepare(`
+      .prepare(
+        `
         INSERT INTO vault_wrappers(
           id, user_id, method, wrapped_key, metadata, label, created_at
         )
         VALUES (?, ?, ?, ?, ?, ?, ?)
-      `)
+      `,
+      )
       .bind(
         wrapper.id,
         userId,

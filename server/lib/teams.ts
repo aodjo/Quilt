@@ -6,7 +6,8 @@ import type { Namespace, PageRecord, TeamRecord, InviteRecord } from '../domain'
  * and invitation workflow for collaborative workspaces.
  */
 const { nanoid } = require('nanoid');
-const { readNamespace, writeNamespace, runInTransaction } = require('./db.ts') as import('./db.ts').Module;
+const { readNamespace, writeNamespace, runInTransaction } =
+  require('./db.ts') as import('./db.ts').Module;
 
 /** Reads all teams from storage. */
 function readTeams(): Namespace<TeamRecord> {
@@ -63,7 +64,7 @@ function getTeam(teamId: string): Record<string, any> {
  */
 function getUserTeams(userId: string): any[] {
   const teams = readTeams();
-  return Object.values(teams).filter(t => t.members.includes(userId));
+  return Object.values(teams).filter((t) => t.members.includes(userId));
 }
 
 /**
@@ -130,7 +131,7 @@ function removeMember(teamId, userId) {
   const teams = readTeams();
   const team = teams[teamId];
   if (!team) return null;
-  team.members = team.members.filter(m => m !== userId);
+  team.members = team.members.filter((m) => m !== userId);
   team.updatedAt = Date.now();
   writeTeams(teams);
   return team;
@@ -152,12 +153,22 @@ function createInvite(teamId: string, username: string, invitedBy: string): Reco
   const invites = readInvites();
   // Check for existing pending invite
   const existing = Object.values(invites).find(
-    inv => inv.teamId === teamId && inv.username.toLowerCase() === username.toLowerCase() && inv.status === 'pending'
+    (inv) =>
+      inv.teamId === teamId &&
+      inv.username.toLowerCase() === username.toLowerCase() &&
+      inv.status === 'pending',
   );
   if (existing) return existing;
 
   const id = `inv_${nanoid(12)}`;
-  invites[id] = { id, teamId, username: username.toLowerCase(), invitedBy, status: 'pending', createdAt: Date.now() };
+  invites[id] = {
+    id,
+    teamId,
+    username: username.toLowerCase(),
+    invitedBy,
+    status: 'pending',
+    createdAt: Date.now(),
+  };
   writeInvites(invites);
   return invites[id];
 }
@@ -172,8 +183,10 @@ function getUserInvites(username: string): any[] {
   const invites = readInvites();
   const teams = readTeams();
   return Object.values(invites)
-    .filter(inv => inv.username.toLowerCase() === username.toLowerCase() && inv.status === 'pending')
-    .map(inv => ({
+    .filter(
+      (inv) => inv.username.toLowerCase() === username.toLowerCase() && inv.status === 'pending',
+    )
+    .map((inv) => ({
       ...inv,
       teamName: teams[inv.teamId]?.name || '(삭제된 팀)',
     }));
@@ -203,7 +216,11 @@ function isInviteRecipient(invite: any, callerUsername: string) {
  * @param {string} callerUsername - Username of the user accepting the invite
  * @return {Object|null} Team metadata or null
  */
-function acceptInvite(inviteId: string, userId: string, callerUsername: string): Record<string, any> {
+function acceptInvite(
+  inviteId: string,
+  userId: string,
+  callerUsername: string,
+): Record<string, any> {
   const invites = readInvites();
   const inv = invites[inviteId];
   if (!inv || inv.status !== 'pending') return null;
@@ -241,9 +258,18 @@ function declineInvite(inviteId: string, callerUsername: string) {
 }
 
 const publicApi = {
-  readTeams, writeTeams,
-  createTeam, getTeam, getUserTeams, updateTeam, deleteTeam, removeMember,
-  createInvite, getUserInvites, acceptInvite, declineInvite,
+  readTeams,
+  writeTeams,
+  createTeam,
+  getTeam,
+  getUserTeams,
+  updateTeam,
+  deleteTeam,
+  removeMember,
+  createInvite,
+  getUserInvites,
+  acceptInvite,
+  declineInvite,
 };
 module.exports = publicApi;
 export type Module = typeof publicApi;

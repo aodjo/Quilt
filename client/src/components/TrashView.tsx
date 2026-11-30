@@ -23,17 +23,19 @@ export function TrashView({ onRestored }: Props) {
     }
   };
 
-  useEffect(() => { refresh(); }, []);
+  useEffect(() => {
+    refresh();
+  }, []);
 
   const restore = async (trashId: string) => {
     await api.restoreTrash(trashId);
-    setItems(prev => prev.filter(i => i.trashId !== trashId));
+    setItems((prev) => prev.filter((i) => i.trashId !== trashId));
     onRestored();
   };
 
   const permanentDelete = async (trashId: string) => {
     await api.permanentDeleteTrash(trashId);
-    setItems(prev => prev.filter(i => i.trashId !== trashId));
+    setItems((prev) => prev.filter((i) => i.trashId !== trashId));
   };
 
   const emptyAll = async () => {
@@ -41,7 +43,12 @@ export function TrashView({ onRestored }: Props) {
     setItems([]);
   };
 
-  if (loading) return <div className="page"><div className="loading">{t('common.loading')}</div></div>;
+  if (loading)
+    return (
+      <div className="page">
+        <div className="loading">{t('common.loading')}</div>
+      </div>
+    );
 
   return (
     <div className="page">
@@ -49,24 +56,35 @@ export function TrashView({ onRestored }: Props) {
       <hr className="page-divider" />
       {items.length > 0 && (
         <div className="trash-toolbar">
-          <button className="trash-empty-btn" onClick={emptyAll}>{t('trash.emptyButton')}</button>
+          <button className="trash-empty-btn" onClick={emptyAll}>
+            {t('trash.emptyButton')}
+          </button>
         </div>
       )}
       {items.length === 0 ? (
         <div className="empty">{t('trash.empty')}</div>
       ) : (
         <div className="trash-list">
-          {items.map(item => (
+          {items.map((item) => (
             <div key={item.trashId} className="trash-item">
               <span className="trash-item-icon">
                 {item.icon || (item.type === 'database' ? '\ud83d\uddc2\ufe0f' : '\ud83d\udcc4')}
               </span>
               <div className="trash-item-info">
                 <div className="trash-item-path">{item.title}</div>
-                <div className="trash-item-date">{new Date(item.deletedAt).toLocaleString(locale === 'ko' ? 'ko-KR' : 'en-US')}</div>
+                <div className="trash-item-date">
+                  {new Date(item.deletedAt).toLocaleString(locale === 'ko' ? 'ko-KR' : 'en-US')}
+                </div>
               </div>
-              <button className="trash-item-btn" onClick={() => restore(item.trashId)}>{t('trash.restore')}</button>
-              <button className="trash-item-btn danger" onClick={() => permanentDelete(item.trashId)}>{t('trash.deletePermanent')}</button>
+              <button className="trash-item-btn" onClick={() => restore(item.trashId)}>
+                {t('trash.restore')}
+              </button>
+              <button
+                className="trash-item-btn danger"
+                onClick={() => permanentDelete(item.trashId)}
+              >
+                {t('trash.deletePermanent')}
+              </button>
             </div>
           ))}
         </div>
