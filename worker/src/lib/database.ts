@@ -1,5 +1,6 @@
 import type {
   DbAggregation,
+  DbViewAggregation,
   DbColor,
   DbData,
   DbFilter,
@@ -81,6 +82,14 @@ const AGGREGATIONS: DbAggregation[] = [
   'percent_checked',
   'earliest_date',
   'latest_date',
+];
+const VIEW_AGGREGATIONS: DbViewAggregation[] = [
+  ...AGGREGATIONS,
+  'count_unique',
+  'count_empty',
+  'count_not_empty',
+  'percent_empty',
+  'percent_not_empty',
 ];
 const DERIVED = new Set<DbPropertyType>([
   'formula',
@@ -288,6 +297,8 @@ function view(raw: unknown, properties: DbProperty[]): DbView {
         ![
           'contains',
           'not_contains',
+          'starts_with',
+          'ends_with',
           'equals',
           'not_equals',
           'is_empty',
@@ -393,10 +404,16 @@ function view(raw: unknown, properties: DbProperty[]): DbView {
     result.aggregations = {};
     for (const [key, aggregation] of Object.entries(object(value.aggregations, 'aggregations'))) {
       requireProperty(key);
-      if (!AGGREGATIONS.includes(aggregation as DbAggregation)) fail('Invalid aggregation');
-      result.aggregations[key] = aggregation as DbAggregation;
+      if (!VIEW_AGGREGATIONS.includes(aggregation as DbViewAggregation))
+        fail('Invalid aggregation');
+      result.aggregations[key] = aggregation as DbViewAggregation;
     }
   }
+  if (value.compactCounts !== undefined)
+    result.compactCounts = unique(
+      array(value.compactCounts, 'compact count properties').map(requireProperty),
+      'compact count properties',
+    );
   return result;
 }
 
@@ -665,6 +682,8 @@ export function applyDatabaseMutation(
         view.propertyOrder = view.propertyOrder.filter((key) => key !== prop.id);
         delete view.widths[prop.id];
         if (view.aggregations) delete view.aggregations[prop.id];
+        if (view.compactCounts)
+          view.compactCounts = view.compactCounts.filter((key) => key !== prop.id);
         if (view.wrappedProperties)
           view.wrappedProperties = view.wrappedProperties.filter((key) => key !== prop.id);
         if (view.frozenThrough === prop.id) delete view.frozenThrough;

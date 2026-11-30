@@ -1,7 +1,7 @@
 import { useState, useRef, useId } from 'react';
 import { ChevronLeft, ChevronRight, MoreHorizontal, Plus, Trash2, Copy } from 'lucide-react';
 import type {
-  DbAggregation,
+  DbViewAggregation,
   DbData,
   DbOption,
   DbProperty,
@@ -30,7 +30,7 @@ interface Props {
   onProperty?: (property: DbProperty | 'new') => void;
   onDelete?: (row: DbRow) => void;
   onDuplicate?: (row: DbRow) => void;
-  onAggregate?: (property: DbProperty, operation: DbAggregation | '') => void;
+  onAggregate?: (property: DbProperty, operation: DbViewAggregation | '') => void;
   onResize?: (property: DbProperty, width: number) => Promise<unknown>;
   onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
   onUpload?: (files: File[]) => Promise<string[]>;

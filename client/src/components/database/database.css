@@ -1271,3 +1271,118 @@
   box-shadow: none;
   margin-bottom: 6px;
 }
+
+.qdb-column-submenu,
+.qdb-quick-filter-popover,
+.qdb-property-type-picker {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  max-height: calc(100dvh - 16px);
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  box-shadow: 0 8px 28px var(--shadow-color);
+  font-size: 13px;
+  padding: 6px;
+}
+.qdb-column-submenu {
+  width: 204px;
+  z-index: 3;
+}
+.qdb-column-submenu .qdb-column-submenu {
+  z-index: 4;
+}
+.qdb-quick-filter-popover,
+.qdb-property-type-picker {
+  width: min(272px, calc(100vw - 16px));
+  overflow-y: auto;
+}
+.qdb-quick-view {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 6px 0;
+}
+.qdb-quick-view-actions {
+  display: flex;
+  margin-left: auto;
+  gap: 4px;
+}
+.qdb-quick-filter-chip {
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.qdb-quick-filter-chip svg {
+  flex: none;
+}
+.qdb-quick-filter-chip span {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qdb-quick-filter-labels {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+}
+.qdb-quick-filter-popover input,
+.qdb-quick-filter-popover select,
+.qdb-property-type-picker input {
+  min-width: 0;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  color: inherit;
+  font: inherit;
+  padding: 6px;
+}
+.qdb-quick-filter-popover input {
+  width: calc(100% - 12px);
+  margin: 0 6px 6px;
+}
+.qdb-property-type-picker label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+}
+.qdb-property-type-picker label input {
+  flex: 1;
+}
+.qdb-property-type-list {
+  max-height: min(52dvh, 350px);
+  overflow-y: auto;
+}
+.qdb-property-type-list p {
+  padding: 8px;
+  color: var(--text-secondary);
+}
+@media (max-width: 790px) {
+  .qdb-column-submenu {
+    position: static;
+    width: auto;
+    padding: 3px 0 3px 12px;
+    margin: 4px 0 4px 8px;
+    border: 0;
+    border-left: 1px solid var(--border-color);
+    border-radius: 0;
+    box-shadow: none;
+  }
+}

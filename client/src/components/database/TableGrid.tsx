@@ -9,7 +9,7 @@ import {
 } from 'react';
 import { ArrowUpRight, ChevronDown, ChevronRight, Plus } from 'lucide-react';
 import type {
-  DbAggregation,
+  DbViewAggregation,
   DbData,
   DbOption,
   DbProperty,
@@ -38,7 +38,7 @@ interface Props {
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
   onAdd?: () => Promise<DbRow | undefined>;
   onProperty?: (property: DbProperty | 'new') => void;
-  onAggregate?: (property: DbProperty, operation: DbAggregation | '') => void;
+  onAggregate?: (property: DbProperty, operation: DbViewAggregation | '') => void;
   onResize?: (property: DbProperty, width: number) => Promise<unknown>;
   onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
   onUpload?: (files: File[]) => Promise<string[]>;
@@ -67,11 +67,13 @@ function Summary({
   values,
   operation,
   onChange,
+  compactCount,
 }: {
   property: DbProperty;
   values: DbValue[];
-  operation?: DbAggregation;
-  onChange?: (operation: DbAggregation | '') => void;
+  operation?: DbViewAggregation;
+  compactCount?: boolean;
+  onChange?: (operation: DbViewAggregation | '') => void;
 }) {
   const { t, locale } = useI18n(),
     menu = useRef<HTMLDivElement>(null),
@@ -82,15 +84,17 @@ function Summary({
   const formatted =
     value === null
       ? ''
-      : operation === 'percent_checked'
+      : operation?.startsWith('percent_')
         ? `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(Number(value))}%`
-        : typeof value === 'number'
-          ? new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value)
-          : ['earliest_date', 'latest_date'].includes(operation ?? '')
-            ? new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(
-                new Date(String(value)),
-              )
-            : String(value);
+        : compactCount && operation?.startsWith('count') && typeof value === 'number' && value > 99
+          ? '99+'
+          : typeof value === 'number'
+            ? new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value)
+            : ['earliest_date', 'latest_date'].includes(operation ?? '')
+              ? new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(
+                  new Date(String(value)),
+                )
+              : String(value);
   const id = useId();
   return (
     <div className={`qdb-summary${operation ? ' has-calculation' : ''}`}>
@@ -183,7 +187,7 @@ export function TableGrid({
   onCreateOption,
   onUpload,
 }: Props) {
-  const { t } = useI18n(),
+  const { t, locale } = useI18n(),
     [selected, setSelected] = useState<Position | null>(null),
     [editing, setEditing] = useState(false),
     [seed, setSeed] = useState<string | undefined>();
@@ -208,6 +212,10 @@ export function TableGrid({
       else groups.set(label, [row]);
     }
   }
+  const sortedGroups = [...groups].sort(([a], [b]) => {
+    if (!a || !b) return a ? -1 : b ? 1 : 0;
+    return a.localeCompare(b, locale, { numeric: true, sensitivity: 'base' });
+  });
   const groupStarts = new Map<string, { label: string; count: number; hidden: boolean }>();
   if (groupProperty)
     for (const [label, group] of groups) {
@@ -218,7 +226,7 @@ export function TableGrid({
       });
     }
   const groupedRows = groupProperty
-    ? [...groups].flatMap(([label, group]) =>
+    ? sortedGroups.flatMap(([label, group]) =>
         collapsed.includes(label) ? group.slice(0, 1) : group,
       )
     : visible;
@@ -688,6 +696,7 @@ export function TableGrid({
                     property={property}
                     values={summaryRows.map((row) => rowValue(data, row, property))}
                     operation={view.aggregations?.[property.id]}
+                    compactCount={view.compactCounts?.includes(property.id)}
                     onChange={
                       !readOnly && onAggregate
                         ? (operation) => onAggregate(property, operation)

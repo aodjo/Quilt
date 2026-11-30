@@ -17,7 +17,15 @@ interface Model {
   providerName: string;
 }
 interface Outcome extends AutofillRow {
-  status: 'generating' | 'saving' | 'done' | 'skipped' | 'error' | 'stopped';
+  status:
+    | 'generating'
+    | 'preview'
+    | 'previewError'
+    | 'saving'
+    | 'done'
+    | 'skipped'
+    | 'error'
+    | 'stopped';
   title?: string;
   generatedWith?: string;
   error?: string;
@@ -287,7 +295,7 @@ export function TitleAutofill({ rows, property, onFill, onClose }: Props) {
     stop();
     onClose();
   };
-  const run = async (retry: boolean) => {
+  const run = async (retry: boolean, previewOnly = false) => {
     if (locked.current || !model || !instruction.trim() || property.type !== 'title') return;
     const workspace = getWorkspaceId(),
       selectedModel = model,
@@ -300,7 +308,7 @@ export function TitleAutofill({ rows, property, onFill, onClose }: Props) {
         const state = outcomes.current.find((entry) => entry.id === row.id)?.status;
         return retry ? state === 'error' : !['done', 'skipped', 'error'].includes(state ?? '');
       })
-      .slice(0, BATCH_SIZE)
+      .slice(0, previewOnly ? 1 : BATCH_SIZE)
       .map((row) => ({ id: row.id, context: String(row.context ?? '').slice(0, CONTEXT_LIMIT) }));
     if (!batch.length) return;
     locked.current = true;
@@ -324,7 +332,8 @@ export function TitleAutofill({ rows, property, onFill, onClose }: Props) {
           property.name,
           row.context,
         ]);
-        let title = previous?.generatedWith === generatedWith ? previous.title : undefined,
+        let title =
+            !previewOnly && previous?.generatedWith === generatedWith ? previous.title : undefined,
           timedOut = false;
         const request = new AbortController();
         controller.current = request;
@@ -383,6 +392,7 @@ export function TitleAutofill({ rows, property, onFill, onClose }: Props) {
           }
           if (!currentRows.current.some((entry) => entry.id === row.id))
             update({ ...row, title, generatedWith, status: 'skipped' });
+          else if (previewOnly) update({ ...row, title, generatedWith, status: 'preview' });
           else {
             update({ ...row, title, generatedWith, status: 'saving' });
             const saved = await fill.current(row.id, title);
@@ -404,7 +414,7 @@ export function TitleAutofill({ rows, property, onFill, onClose }: Props) {
             ...row,
             title,
             generatedWith,
-            status: 'error',
+            status: previewOnly ? 'previewError' : 'error',
             error: timedOut
               ? t('dbx.autofill.timeout')
               : cause instanceof Error
@@ -594,6 +604,15 @@ export function TitleAutofill({ rows, property, onFill, onClose }: Props) {
           {!busy && failed.length > 0 && (
             <button type="button" disabled={unavailable} onClick={() => void run(true)}>
               {t('dbx.autofill.retryFailed', { count: Math.min(BATCH_SIZE, failed.length) })}
+            </button>
+          )}
+          {!busy && (
+            <button
+              type="button"
+              disabled={unavailable || !pending.length}
+              onClick={() => void run(false, true)}
+            >
+              {t('dbx.autofill.preview')}
             </button>
           )}
           <button

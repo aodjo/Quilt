@@ -14,9 +14,25 @@ import {
   Menu,
 } from 'lucide-react';
 import * as api from '../lib/api';
-import type { DbData, DbMutation, DbOption, DbProperty, DbRow, DbValue, DbView } from '../lib/api';
+import type {
+  DbData,
+  DbFilter,
+  DbMutation,
+  DbOption,
+  DbProperty,
+  DbPropertyType,
+  DbRow,
+  DbValue,
+  DbView,
+} from '../lib/api';
 import { applyDatabaseMutation } from '../../../worker/src/lib/database';
-import { rowValue, valueText, viewProperties, visibleRows } from '../lib/databaseView';
+import {
+  isCompleteTitleFilter,
+  rowValue,
+  valueText,
+  viewProperties,
+  visibleRows,
+} from '../lib/databaseView';
 import { changedPropertyPatch } from '../lib/databaseCells';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
@@ -28,8 +44,10 @@ import { DocumentHistory } from './DocumentHistory';
 import { DatabaseSurface } from './database/DatabaseSurface';
 import { ViewSettings } from './database/ViewSettings';
 import { PropertyEditor } from './database/PropertyEditor';
+import { PropertyTypePicker } from './database/PropertyTypePicker';
 import { RowDetail } from './database/RowDetail';
 import { TitleAutofill } from './database/TitleAutofill';
+import { TitleFilterChip } from './database/TitleFilterBar';
 import type { CellChoice } from './database/CellValue';
 import './database/database.css';
 import './document-chrome.css';
@@ -87,14 +105,29 @@ function DatabasePanel({
     view: DbView;
     creating?: boolean;
     tab?: string;
-    filterPropertyId?: string;
   } | null>(null);
+  const [viewDrafts, setViewDrafts] = useState<
+    Record<string, Partial<Pick<DbView, 'filters' | 'sorts'>>>
+  >({});
+  const [openFilter, setOpenFilter] = useState<{
+    viewId: string;
+    filterId: string;
+    request: string;
+  }>();
+  const [applyingViewDraft, setApplyingViewDraft] = useState(false);
   const [propertyDialog, setPropertyDialog] = useState<DbProperty | 'new' | null>(null);
   const [placement, setPlacement] = useState<{
     viewId: string;
     anchorId: string;
     side: 'left' | 'right';
   }>();
+  const [propertyPicker, setPropertyPicker] = useState<{
+    viewId: string;
+    propertyId: string;
+    side: 'left' | 'right';
+    anchor: HTMLElement;
+  }>();
+  const [propertyInitial, setPropertyInitial] = useState<{ type: DbPropertyType; name: string }>();
   const [autofill, setAutofill] = useState<DbProperty | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [share, setShare] = useState(false),
@@ -283,14 +316,22 @@ function DatabasePanel({
   const canEdit =
     !denied && (permission ? permission === 'full' || permission === 'edit' : !readOnly);
   const canChangeMetadata = canEdit && !embedded;
-  const view = data
+  const savedView = data
     ? localView?.id === selected
       ? localView
       : (data.views.find((view) => view.id === selected) ??
         data.views.find((view) => view.id === data.defaultViewId) ??
         data.views[0])
     : null;
+  const viewDraft = savedView ? viewDrafts[savedView.id] : undefined;
+  const draftFilters = viewDraft?.filters;
+  const view = savedView && {
+    ...savedView,
+    ...viewDraft,
+    filters: draftFilters?.filter(isCompleteTitleFilter) ?? savedView.filters,
+  };
   const setView = (id: string) => {
+    setOpenFilter(undefined);
     setSelected(id);
     setLocalView(null);
     try {
@@ -367,6 +408,7 @@ function DatabasePanel({
         ? { type: 'view.add', view }
         : { type: 'view.update', id: view.id, patch: view },
     );
+    clearViewDraft(view.id);
     setView(view.id);
   };
   const addView = () => {
@@ -402,6 +444,71 @@ function DatabasePanel({
       </div>
     );
   const displayData = { ...data, relationOptions: choices };
+  function clearViewDraft(id: string) {
+    setViewDrafts((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+    setOpenFilter((current) => (current?.viewId === id ? undefined : current));
+  }
+  const updateViewDraft = (patch: Partial<Pick<DbView, 'filters' | 'sorts'>>) =>
+    setViewDrafts((current) => ({ ...current, [view.id]: { ...current[view.id], ...patch } }));
+  const shownFilters = draftFilters ?? view.filters;
+  const titleProperty = data.schema.properties.find((property) => property.type === 'title');
+  const titleFilters = shownFilters.filter((filter) => filter.propertyId === titleProperty?.id);
+  const titleSort = viewDraft?.sorts?.find((sort) => sort.propertyId === titleProperty?.id);
+  const draftChanged =
+    !!viewDraft &&
+    (JSON.stringify(view.filters) !== JSON.stringify(savedView?.filters) ||
+      JSON.stringify(view.sorts) !== JSON.stringify(savedView?.sorts));
+  const selectTitleFilter = (property: DbProperty) => {
+    let filter = shownFilters.find((filter) => filter.propertyId === property.id);
+    if (!filter) {
+      if (shownFilters.length >= 50) {
+        editView('filters');
+        return;
+      }
+      filter = {
+        id: crypto.randomUUID(),
+        propertyId: property.id,
+        operator: 'contains',
+        value: '',
+      };
+      updateViewDraft({ filters: [...shownFilters, filter] });
+    }
+    setOpenFilter({ viewId: view.id, filterId: filter.id, request: crypto.randomUUID() });
+  };
+  const changeTitleFilter = (next: DbFilter) => {
+    updateViewDraft({
+      filters: shownFilters.map((filter) => (filter.id === next.id ? next : filter)),
+    });
+    setOpenFilter(undefined);
+  };
+  const applyViewDraft = async () => {
+    if (applyingViewDraft || !draftChanged) return;
+    setApplyingViewDraft(true);
+    try {
+      await mutate({
+        type: 'view.update',
+        id: view.id,
+        patch: {
+          ...(viewDraft?.filters && { filters: view.filters }),
+          ...(viewDraft?.sorts && { sorts: view.sorts }),
+        },
+      });
+      setViewDrafts((current) => {
+        if (current[view.id] !== viewDraft) return current;
+        const next = { ...current };
+        delete next[view.id];
+        return next;
+      });
+    } catch {
+      // The shared database mutation banner already reports the failure.
+    } finally {
+      setApplyingViewDraft(false);
+    }
+  };
   const content = (
     <>
       {error && (
@@ -490,6 +597,61 @@ function DatabasePanel({
           )}
         </div>
       </div>
+      {canEdit && (titleFilters.length > 0 || !!titleSort || draftChanged) && (
+        <div className="qdb-quick-view" aria-label={t('dbx.header.quickSettings')}>
+          {titleProperty &&
+            titleFilters.map((filter) => (
+              <TitleFilterChip
+                key={filter.id}
+                filter={filter}
+                property={titleProperty}
+                openRequest={
+                  openFilter?.viewId === view.id && openFilter.filterId === filter.id
+                    ? openFilter.request
+                    : undefined
+                }
+                onChange={changeTitleFilter}
+                onRemove={() => {
+                  updateViewDraft({
+                    filters: shownFilters.filter((current) => current.id !== filter.id),
+                  });
+                  setOpenFilter(undefined);
+                }}
+              />
+            ))}
+          {titleSort && (
+            <button
+              type="button"
+              className="qdb-quick-filter-chip"
+              onClick={() => editView('sorts')}
+            >
+              <ArrowDownUp size={13} aria-hidden="true" />
+              {titleProperty?.name}
+              <span>{t(titleSort.direction === 'asc' ? 'dbx.ascending' : 'dbx.descending')}</span>
+            </button>
+          )}
+          {draftChanged && (
+            <div className="qdb-quick-view-actions">
+              <button
+                type="button"
+                className="qdb-text-button"
+                disabled={applyingViewDraft}
+                onClick={() => clearViewDraft(view.id)}
+              >
+                {t('dbx.header.resetView')}
+              </button>
+              <button
+                type="button"
+                className="qdb-text-button"
+                disabled={applyingViewDraft}
+                onClick={() => void applyViewDraft()}
+              >
+                {t('dbx.header.saveForEveryone')}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       <DatabaseSurface
         key={view.id}
         data={displayData}
@@ -508,12 +670,10 @@ function DatabasePanel({
           updateProperty: (property, patch) =>
             perform({ type: 'property.update', id: property.id, patch }),
           updateView: (patch) => perform({ type: 'view.update', id: view.id, patch }),
-          filter: (property) =>
-            setViewDialog({ view, tab: 'filters', filterPropertyId: property.id }),
-          insert: (property, side) => {
-            setPlacement({ viewId: view.id, anchorId: property.id, side });
-            setPropertyDialog('new');
-          },
+          filter: selectTitleFilter,
+          sort: (sorts) => updateViewDraft({ sorts }),
+          insert: (property, side, anchor) =>
+            setPropertyPicker({ viewId: view.id, propertyId: property.id, side, anchor }),
           autofill: context.user ? setAutofill : undefined,
         }}
         onUpload={upload}
@@ -641,8 +801,41 @@ function DatabasePanel({
         )}
         {content}
       </section>
+      {canEdit && propertyPicker?.viewId === view.id && (
+        <PropertyTypePicker
+          anchor={propertyPicker.anchor}
+          side={propertyPicker.side}
+          onClose={() => setPropertyPicker(undefined)}
+          onSelect={(type) => {
+            const position = {
+              viewId: propertyPicker.viewId,
+              anchorId: propertyPicker.propertyId,
+              side: propertyPicker.side,
+            };
+            const label = t(`dbx.property.type.${type}`);
+            const names = new Set(data.schema.properties.map((property) => property.name));
+            let name = label;
+            for (let index = 2; names.has(name); index++) name = `${label} ${index}`;
+            setPropertyPicker(undefined);
+            if (['formula', 'relation', 'rollup'].includes(type)) {
+              setPlacement(position);
+              setPropertyInitial({ type, name });
+              setPropertyDialog('new');
+            } else {
+              perform({
+                type: 'property.add',
+                property: { id: crypto.randomUUID(), type, name },
+                placement: position,
+              });
+              propertyPicker.anchor.focus({ preventScroll: true });
+            }
+          }}
+        />
+      )}
       {propertyDialog && (
         <PropertyEditor
+          initialType={propertyInitial?.type}
+          initialName={propertyInitial?.name}
           property={propertyDialog === 'new' ? undefined : propertyDialog}
           data={data}
           databases={Object.values(context.pages)
@@ -669,6 +862,7 @@ function DatabasePanel({
           }
           onClose={() => {
             setPropertyDialog(null);
+            setPropertyInitial(undefined);
             setPlacement(undefined);
           }}
         />
@@ -680,7 +874,6 @@ function DatabasePanel({
           view={viewDialog.view}
           creating={viewDialog.creating}
           initialTab={viewDialog.tab}
-          filterPropertyId={viewDialog.filterPropertyId}
           readOnly={!canEdit}
           onSave={saveView}
           onDelete={

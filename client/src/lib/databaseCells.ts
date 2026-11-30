@@ -1,4 +1,26 @@
-import type { DbAggregation, DbProperty, DbValue } from './api';
+import type { DbViewAggregation, DbProperty, DbPropertyType, DbValue } from './api';
+
+export const PROPERTY_TYPES: DbPropertyType[] = [
+  'text',
+  'number',
+  'select',
+  'multi_select',
+  'status',
+  'date',
+  'checkbox',
+  'url',
+  'email',
+  'phone_number',
+  'person',
+  'file',
+  'formula',
+  'relation',
+  'rollup',
+  'created_time',
+  'last_edited_time',
+  'created_by',
+  'last_edited_by',
+];
 
 const isIsoDate = (value: DbValue): boolean => {
   if (
@@ -17,8 +39,20 @@ const isIsoDate = (value: DbValue): boolean => {
 };
 
 /** Footer calculations follow the property's actual scalar values, not labels. */
-export function allowedCellAggregations(property: DbProperty, values: DbValue[]): DbAggregation[] {
-  const result: DbAggregation[] = ['count', 'count_values'];
+export function allowedCellAggregations(
+  property: DbProperty,
+  values: DbValue[],
+): DbViewAggregation[] {
+  const result: DbViewAggregation[] = ['count', 'count_values'];
+  if (property.type === 'title')
+    return [
+      ...result,
+      'count_unique',
+      'count_empty',
+      'count_not_empty',
+      'percent_empty',
+      'percent_not_empty',
+    ];
   const present = values.filter(
     (value) => value !== null && value !== '' && (!Array.isArray(value) || value.length > 0),
   );

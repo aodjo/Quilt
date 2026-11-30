@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowDown,
   ArrowDownUp,
@@ -15,7 +15,7 @@ import {
   Sigma,
   WrapText,
 } from 'lucide-react';
-import type { DbAggregation, DbProperty, DbView } from '../../lib/api';
+import type { DbViewAggregation, DbProperty, DbSort, DbView } from '../../lib/api';
 import { useI18n } from '../../i18n';
 import { EmojiPicker } from '../EmojiPicker';
 
@@ -23,7 +23,8 @@ export interface TitleColumnActions {
   updateProperty: (property: DbProperty, patch: Partial<DbProperty>) => void;
   updateView: (patch: Partial<DbView>) => void;
   filter: (property: DbProperty) => void;
-  insert: (property: DbProperty, side: 'left' | 'right') => void;
+  sort: (sorts: DbSort[]) => void;
+  insert: (property: DbProperty, side: 'left' | 'right', anchor: HTMLElement) => void;
   autofill?: (property: DbProperty) => void;
 }
 
@@ -31,8 +32,59 @@ interface Props {
   property: DbProperty;
   view: DbView;
   actions: TitleColumnActions;
-  calculations: DbAggregation[];
+  calculations: DbViewAggregation[];
   canFreeze: () => boolean;
+}
+
+function SideMenu({
+  anchor,
+  label,
+  children,
+}: {
+  anchor: HTMLElement | null;
+  label: string;
+  children: ReactNode;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const position = () => {
+      if (!anchor || !panel.current) return;
+      const bounds = anchor.getBoundingClientRect();
+      const container =
+        anchor.closest('.qdb-column-submenu,.qdb-column-menu')?.getBoundingClientRect() ?? bounds;
+      const box = panel.current;
+      const useRight = innerWidth - container.right >= box.offsetWidth;
+      const left = useRight ? container.right - 1 : container.left - box.offsetWidth + 1;
+      box.style.left = `${Math.max(8, Math.min(left, innerWidth - box.offsetWidth - 8))}px`;
+      box.style.top = `${Math.max(8, Math.min(bounds.top, innerHeight - box.offsetHeight - 8))}px`;
+    };
+    position();
+    window.addEventListener('resize', position);
+    window.addEventListener('scroll', position, true);
+    return () => {
+      window.removeEventListener('resize', position);
+      window.removeEventListener('scroll', position, true);
+    };
+  }, [anchor]);
+  return (
+    <div
+      ref={panel}
+      className="qdb-column-submenu"
+      role="group"
+      aria-label={label}
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+        const items = [...event.currentTarget.querySelectorAll('button:not(:disabled)')];
+        const index = items.indexOf(document.activeElement as HTMLButtonElement);
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        (items[(index + step + items.length) % items.length] as HTMLElement | undefined)?.focus();
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
+      {children}
+    </div>
+  );
 }
 
 export function TitleColumnMenu({ property, view, actions, calculations, canFreeze }: Props) {
@@ -44,7 +96,20 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
   const [draftDescription, setDraftDescription] = useState(property.description ?? '');
   const [showDescription, setShowDescription] = useState(false);
   const [showPropertyIcon, setShowPropertyIcon] = useState(false);
-  const [submenu, setSubmenu] = useState<'sort' | 'calculate' | null>(null);
+  const [section, setSection] = useState<{
+    kind: 'sort' | 'calculate' | 'autofill';
+    anchor: HTMLButtonElement;
+  } | null>(null);
+  const [category, setCategory] = useState<{
+    kind: 'count' | 'percent';
+    anchor: HTMLButtonElement;
+  } | null>(null);
+  const submenu = section?.kind;
+  const calculationMenu = category?.kind;
+  const openSubmenu = (kind: NonNullable<typeof section>['kind'], anchor: HTMLButtonElement) => {
+    if (submenu !== kind) setCategory(null);
+    setSection({ kind, anchor });
+  };
   const [freezeAllowed, setFreezeAllowed] = useState(true);
   const frozen = view.frozenThrough === property.id;
   const wrapped = !!view.wrappedProperties?.includes(property.id);
@@ -66,12 +131,10 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
       actions.updateProperty(property, { description });
   };
   const changeSort = (direction?: 'asc' | 'desc') => {
-    const sorts = view.sorts.filter((sort) => sort.propertyId !== property.id);
-    if (direction) sorts.unshift({ propertyId: property.id, direction });
-    apply({ sorts });
+    actions.sort(direction ? [{ propertyId: property.id, direction }] : []);
     close();
   };
-  const calculate = (operation?: DbAggregation) => {
+  const calculate = (operation?: DbViewAggregation) => {
     const aggregations = { ...view.aggregations };
     if (operation) aggregations[property.id] = operation;
     else delete aggregations[property.id];
@@ -92,7 +155,7 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
     element.style.left = `${left}px`;
     element.style.top = `${Math.max(8, top)}px`;
   };
-  useLayoutEffect(positionPopup, [submenu, showDescription, showPropertyIcon]);
+  useLayoutEffect(positionPopup, [submenu, calculationMenu, showDescription, showPropertyIcon]);
   return (
     <>
       <button
@@ -123,10 +186,40 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
           setDraftDescription(property.description ?? '');
           setShowDescription(false);
           setShowPropertyIcon(false);
-          setSubmenu(null);
+          setSection(null);
+          setCategory(null);
           setFreezeAllowed(canFreeze());
         }}
         onToggle={positionPopup}
+        onPointerOver={(event) => {
+          const button = (event.target as HTMLElement).closest('button');
+          if (
+            button &&
+            !button.closest('.qdb-column-submenu') &&
+            !button.hasAttribute('data-submenu')
+          ) {
+            setSection(null);
+            setCategory(null);
+          }
+        }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || !submenu) return;
+          if (event.key === 'Escape' || event.key === 'ArrowLeft') {
+            event.preventDefault();
+            if (calculationMenu) {
+              setCategory(null);
+              category?.anchor?.focus();
+            } else {
+              setSection(null);
+              section?.anchor?.focus();
+            }
+          } else if (event.key === 'ArrowRight' && event.target === section?.anchor) {
+            event.preventDefault();
+            popup.current
+              ?.querySelector<HTMLButtonElement>('.qdb-column-submenu button:not(:disabled)')
+              ?.focus();
+          }
+        }}
       >
         <div className="qdb-column-menu-name">
           <button
@@ -194,10 +287,12 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
           <button
             type="button"
             className="qdb-column-action"
-            onClick={() => {
-              close();
-              actions.autofill?.(property);
+            data-submenu
+            aria-expanded={submenu === 'autofill'}
+            onPointerEnter={(event) => {
+              if (event.pointerType === 'mouse') openSubmenu('autofill', event.currentTarget);
             }}
+            onClick={(event) => openSubmenu('autofill', event.currentTarget)}
           >
             <Sparkles size={16} />
             {t('dbx.header.autofill')}
@@ -219,40 +314,17 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
         <button
           type="button"
           className="qdb-column-action"
+          data-submenu
           aria-expanded={submenu === 'sort'}
-          onClick={() => setSubmenu(submenu === 'sort' ? null : 'sort')}
+          onPointerEnter={(event) => {
+            if (event.pointerType === 'mouse') openSubmenu('sort', event.currentTarget);
+          }}
+          onClick={(event) => openSubmenu('sort', event.currentTarget)}
         >
           <ArrowDownUp size={16} />
           {t('dbx.sorts')}
           <ChevronRight size={14} className="qdb-column-chevron" />
         </button>
-        {submenu === 'sort' && (
-          <div className="qdb-column-submenu" role="group" aria-label={t('dbx.sorts')}>
-            <button
-              type="button"
-              className="qdb-column-action"
-              aria-pressed={sort === 'asc'}
-              onClick={() => changeSort('asc')}
-            >
-              <ArrowUp size={14} />
-              {t('dbx.ascending')}
-            </button>
-            <button
-              type="button"
-              className="qdb-column-action"
-              aria-pressed={sort === 'desc'}
-              onClick={() => changeSort('desc')}
-            >
-              <ArrowDown size={14} />
-              {t('dbx.descending')}
-            </button>
-            {sort && (
-              <button type="button" className="qdb-column-action" onClick={() => changeSort()}>
-                {t('dbx.removeSort')}
-              </button>
-            )}
-          </div>
-        )}
         <button
           type="button"
           className="qdb-column-action"
@@ -267,36 +339,17 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
         <button
           type="button"
           className="qdb-column-action"
+          data-submenu
           aria-expanded={submenu === 'calculate'}
-          onClick={() => setSubmenu(submenu === 'calculate' ? null : 'calculate')}
+          onPointerEnter={(event) => {
+            if (event.pointerType === 'mouse') openSubmenu('calculate', event.currentTarget);
+          }}
+          onClick={(event) => openSubmenu('calculate', event.currentTarget)}
         >
           <Sigma size={16} />
           {t('dbx.calculate')}
           <ChevronRight size={14} className="qdb-column-chevron" />
         </button>
-        {submenu === 'calculate' && (
-          <div className="qdb-column-submenu" role="group" aria-label={t('dbx.calculate')}>
-            <button
-              type="button"
-              className="qdb-column-action"
-              aria-pressed={!view.aggregations?.[property.id]}
-              onClick={() => calculate()}
-            >
-              {t('dbx.noCalculation')}
-            </button>
-            {calculations.map((operation) => (
-              <button
-                type="button"
-                key={operation}
-                className="qdb-column-action"
-                aria-pressed={view.aggregations?.[property.id] === operation}
-                onClick={() => calculate(operation)}
-              >
-                {t(`dbx.property.aggregate.${operation}`)}
-              </button>
-            ))}
-          </div>
-        )}
         <button
           type="button"
           className="qdb-column-action"
@@ -333,13 +386,131 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
             className="qdb-column-action"
             onClick={() => {
               close();
-              actions.insert(property, side);
+              if (trigger.current) actions.insert(property, side, trigger.current);
             }}
           >
             <SquareSplitHorizontal size={16} />
             {t(side === 'left' ? 'dbx.header.insertLeft' : 'dbx.header.insertRight')}
           </button>
         ))}
+        {submenu === 'sort' && (
+          <SideMenu anchor={section?.anchor ?? null} label={t('dbx.sorts')}>
+            <button
+              type="button"
+              className="qdb-column-action"
+              aria-pressed={sort === 'asc'}
+              onClick={() => changeSort('asc')}
+            >
+              <ArrowUp size={14} />
+              {t('dbx.ascending')}
+            </button>
+            <button
+              type="button"
+              className="qdb-column-action"
+              aria-pressed={sort === 'desc'}
+              onClick={() => changeSort('desc')}
+            >
+              <ArrowDown size={14} />
+              {t('dbx.descending')}
+            </button>
+          </SideMenu>
+        )}
+        {submenu === 'calculate' && (
+          <SideMenu anchor={section?.anchor ?? null} label={t('dbx.calculate')}>
+            <button
+              type="button"
+              className="qdb-column-action"
+              aria-pressed={!view.aggregations?.[property.id]}
+              onPointerEnter={() => setCategory(null)}
+              onClick={() => calculate()}
+            >
+              {t('dbx.noCalculation')}
+            </button>
+            {(['count', 'percent'] as const).map((category) => {
+              const show = (button: HTMLButtonElement) => {
+                setCategory({ kind: category, anchor: button });
+              };
+              return (
+                <button
+                  type="button"
+                  key={category}
+                  className="qdb-column-action"
+                  aria-expanded={calculationMenu === category}
+                  onPointerEnter={(event) => {
+                    if (event.pointerType === 'mouse') show(event.currentTarget);
+                  }}
+                  onClick={(event) => show(event.currentTarget)}
+                >
+                  {t(`dbx.header.calculate.${category}`)}
+                  <ChevronRight size={14} className="qdb-column-chevron" />
+                </button>
+              );
+            })}
+            {calculationMenu && (
+              <SideMenu
+                key={calculationMenu}
+                anchor={category?.anchor ?? null}
+                label={t(`dbx.header.calculate.${calculationMenu}`)}
+              >
+                {calculationMenu === 'count' && (
+                  <button
+                    type="button"
+                    className="qdb-column-action"
+                    role="switch"
+                    disabled={!view.aggregations?.[property.id]?.startsWith('count')}
+                    aria-checked={view.compactCounts?.includes(property.id) ?? false}
+                    onClick={() =>
+                      apply({
+                        compactCounts: view.compactCounts?.includes(property.id)
+                          ? view.compactCounts.filter((id) => id !== property.id)
+                          : [...(view.compactCounts ?? []), property.id],
+                      })
+                    }
+                  >
+                    {t('dbx.header.calculate.compactCount')}
+                    <span className="qdb-column-switch" aria-hidden="true" />
+                  </button>
+                )}
+                {calculations
+                  .filter((operation) => operation.startsWith(calculationMenu))
+                  .map((operation) => (
+                    <button
+                      type="button"
+                      key={operation}
+                      className="qdb-column-action"
+                      aria-pressed={view.aggregations?.[property.id] === operation}
+                      onClick={() => calculate(operation)}
+                    >
+                      {t(`dbx.property.aggregate.${operation}`)}
+                    </button>
+                  ))}
+              </SideMenu>
+            )}
+          </SideMenu>
+        )}
+        {submenu === 'autofill' && (
+          <SideMenu anchor={section?.anchor ?? null} label={t('dbx.header.autofill')}>
+            <button
+              type="button"
+              className="qdb-column-action"
+              disabled
+              title={t('dbx.header.autofillBasicTitle')}
+            >
+              {t('dbx.header.autofillBasic')}
+            </button>
+            <button
+              type="button"
+              className="qdb-column-action"
+              onClick={() => {
+                close();
+                actions.autofill?.(property);
+              }}
+            >
+              <Sparkles size={15} />
+              {t('dbx.header.autofillCustom')}
+            </button>
+          </SideMenu>
+        )}
       </div>
     </>
   );

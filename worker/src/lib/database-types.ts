@@ -48,6 +48,13 @@ export type DbAggregation =
   | 'percent_checked'
   | 'earliest_date'
   | 'latest_date';
+export type DbViewAggregation =
+  | DbAggregation
+  | 'count_unique'
+  | 'count_empty'
+  | 'count_not_empty'
+  | 'percent_empty'
+  | 'percent_not_empty';
 export interface DbProperty {
   id: string;
   name: string;
@@ -75,6 +82,8 @@ export interface DbFilter {
   operator:
     | 'contains'
     | 'not_contains'
+    | 'starts_with'
+    | 'ends_with'
     | 'equals'
     | 'not_equals'
     | 'is_empty'
@@ -105,7 +114,8 @@ export interface DbView {
   widths: Record<string, number>;
   groupBy?: string;
   dateProperty?: string;
-  aggregations?: Record<string, DbAggregation>;
+  aggregations?: Record<string, DbViewAggregation>;
+  compactCounts?: string[];
   showPageIcons?: boolean;
   wrappedProperties?: string[];
   frozenThrough?: string;

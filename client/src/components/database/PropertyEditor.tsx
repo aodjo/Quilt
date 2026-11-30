@@ -11,29 +11,9 @@ import type {
 } from '../../../../worker/src/lib/database-types';
 import { validateFormula } from '../../../../worker/src/lib/database-formula';
 import { useI18n } from '../../i18n';
+import { PROPERTY_TYPES } from '../../lib/databaseCells';
 import './property-editor.css';
 
-const PROPERTY_TYPES: DbPropertyType[] = [
-  'text',
-  'number',
-  'select',
-  'multi_select',
-  'status',
-  'date',
-  'checkbox',
-  'url',
-  'email',
-  'phone_number',
-  'person',
-  'file',
-  'formula',
-  'relation',
-  'rollup',
-  'created_time',
-  'last_edited_time',
-  'created_by',
-  'last_edited_by',
-];
 const COLORS: DbColor[] = [
   'gray',
   'brown',
@@ -61,6 +41,8 @@ const AGGREGATIONS: DbAggregation[] = [
 
 export interface PropertyEditorProps {
   property?: DbProperty;
+  initialType?: DbPropertyType;
+  initialName?: string;
   data: DbData;
   databases: Array<{ id: string; title: string }>;
   loadDatabase: (id: string) => Promise<DbData>;
@@ -71,6 +53,8 @@ export interface PropertyEditorProps {
 
 export function PropertyEditor({
   property,
+  initialType,
+  initialName,
   data,
   databases,
   loadDatabase,
@@ -82,9 +66,9 @@ export function PropertyEditor({
   const dialog = useRef<HTMLDialogElement>(null);
   const origin = useRef(document.activeElement as HTMLElement | null);
   const composing = useRef(false);
-  const [name, setName] = useState(property?.name ?? '');
+  const [name, setName] = useState(property?.name ?? initialName ?? '');
   const [propertyId] = useState(() => property?.id ?? crypto.randomUUID());
-  const [type, setType] = useState<DbPropertyType>(property?.type ?? 'text');
+  const [type, setType] = useState<DbPropertyType>(property?.type ?? initialType ?? 'text');
   const [options, setOptions] = useState<DbOption[]>(
     () => property?.options?.map((option) => ({ ...option })) ?? [],
   );

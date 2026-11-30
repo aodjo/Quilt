@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Plus, X, ArrowUp, ArrowDown, Trash2 } from 'lucide-react';
-import type { DbData, DbView, DbFilter, DbAggregation } from '../../lib/api';
+import type { DbData, DbView, DbFilter, DbViewAggregation } from '../../lib/api';
 import { useI18n } from '../../i18n';
 import { allowedCellAggregations } from '../../lib/databaseCells';
 import { rowValue } from '../../lib/databaseView';
@@ -10,6 +10,8 @@ const LAYOUTS: DbView['type'][] = ['table', 'board', 'gallery', 'list', 'calenda
 const OPERATORS: DbFilter['operator'][] = [
   'contains',
   'not_contains',
+  'starts_with',
+  'ends_with',
   'equals',
   'not_equals',
   'is_empty',
@@ -28,7 +30,6 @@ export function ViewSettings({
   view,
   creating = false,
   initialTab = 'layout',
-  filterPropertyId,
   readOnly = false,
   onSave,
   onDelete,
@@ -38,28 +39,13 @@ export function ViewSettings({
   view: DbView;
   creating?: boolean;
   initialTab?: string;
-  filterPropertyId?: string;
   readOnly?: boolean;
   onSave: (view: DbView) => Promise<void>;
   onDelete?: () => Promise<void>;
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const [draft, setDraft] = useState<DbView>(() => {
-    const draft = structuredClone(view);
-    if (
-      filterPropertyId &&
-      !draft.filters.some((filter) => filter.propertyId === filterPropertyId)
-    ) {
-      draft.filters.push({
-        id: crypto.randomUUID(),
-        propertyId: filterPropertyId,
-        operator: 'contains',
-        value: '',
-      });
-    }
-    return draft;
-  });
+  const [draft, setDraft] = useState<DbView>(() => structuredClone(view));
   const [tab, setTab] = useState(initialTab),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
@@ -427,7 +413,7 @@ export function ViewSettings({
                     onChange={(event) => {
                       const aggregations = { ...draft.aggregations };
                       if (event.target.value)
-                        aggregations[id] = event.target.value as DbAggregation;
+                        aggregations[id] = event.target.value as DbViewAggregation;
                       else delete aggregations[id];
                       patch({ aggregations });
                     }}

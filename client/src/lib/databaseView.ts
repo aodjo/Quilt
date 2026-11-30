@@ -1,5 +1,21 @@
-import type { DbAggregation, DbData, DbProperty, DbRow, DbValue, DbView } from './api';
+import type {
+  DbData,
+  DbFilter,
+  DbProperty,
+  DbRow,
+  DbValue,
+  DbView,
+  DbViewAggregation,
+} from './api';
 import { normalizeSearch } from './searchText';
+
+export function isCompleteTitleFilter(filter: DbFilter) {
+  return (
+    filter.operator === 'is_empty' ||
+    filter.operator === 'is_not_empty' ||
+    String(filter.value ?? '').trim() !== ''
+  );
+}
 
 export function rowValue(data: DbData, row: DbRow, property: DbProperty): DbValue {
   if (property.type === 'created_time') return row.createdAt;
@@ -51,6 +67,10 @@ export function visibleRows(data: DbData, view: DbView, query = ''): DbRow[] {
         return raw.includes(needle) || label.includes(needle);
       case 'not_contains':
         return !raw.includes(needle) && !label.includes(needle);
+      case 'starts_with':
+        return raw.startsWith(needle) || label.startsWith(needle);
+      case 'ends_with':
+        return raw.endsWith(needle) || label.endsWith(needle);
       case 'equals':
         return Array.isArray(actual)
           ? actual.some((value) => String(value) === String(expected))
@@ -119,7 +139,7 @@ export function viewProperties(data: DbData, view: DbView): DbProperty[] {
         !!property && (property.type === 'title' || !view.hiddenProperties.includes(property.id)),
     );
 }
-export function aggregate(values: DbValue[], operation: DbAggregation): DbValue {
+export function aggregate(values: DbValue[], operation: DbViewAggregation): DbValue {
   const flat = values.flatMap((value) => (Array.isArray(value) ? value : [value]));
   const present = flat.filter((value) => value !== null && value !== '');
   const numbers = present.filter(
@@ -130,6 +150,25 @@ export function aggregate(values: DbValue[], operation: DbAggregation): DbValue 
       return values.length;
     case 'count_values':
       return present.length;
+    case 'count_unique':
+      return new Set(present).size;
+    case 'count_empty':
+    case 'count_not_empty':
+    case 'percent_empty':
+    case 'percent_not_empty': {
+      const nonEmpty = values.filter(
+        (value) =>
+          value !== null &&
+          value !== '' &&
+          (!Array.isArray(value) || value.some((item) => item !== null && item !== '')),
+      ).length;
+      const count = operation.endsWith('not_empty') ? nonEmpty : values.length - nonEmpty;
+      return operation.startsWith('percent')
+        ? values.length
+          ? (count / values.length) * 100
+          : 0
+        : count;
+    }
     case 'unique':
       return [...new Set(present)];
     case 'sum':

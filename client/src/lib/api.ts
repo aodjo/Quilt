@@ -220,6 +220,7 @@ export type {
   DbSort,
   DbOption,
   DbAggregation,
+  DbViewAggregation,
   DbPropertyType,
 } from '../../../worker/src/lib/database-types';
 

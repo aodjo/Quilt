@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { DbProperty, DbValue } from '../src/lib/api';
 import { allowedCellAggregations, changedPropertyPatch } from '../src/lib/databaseCells';
+import { aggregate } from '../src/lib/databaseView';
 import { applyDatabaseMutation, normalizeDatabase } from '../../worker/src/lib/database';
 
 const base = ['count', 'count_values'];
@@ -13,7 +14,6 @@ test('footer calculations respect declared types rather than numeric or date-loo
   assert.deepEqual(allowedCellAggregations(property('number'), [0, null]), numeric);
   assert.deepEqual(allowedCellAggregations(property('number'), []), numeric);
   for (const type of [
-    'title',
     'text',
     'select',
     'multi_select',
@@ -32,6 +32,23 @@ test('footer calculations respect declared types rather than numeric or date-loo
       ...base,
       'percent_checked',
     ]);
+});
+
+test('title calculations distinguish duplicate, empty, and filled rows', () => {
+  const values = ['same title', '', 'same title', null];
+  assert.deepEqual(allowedCellAggregations(property('title'), values), [
+    ...base,
+    'count_unique',
+    'count_empty',
+    'count_not_empty',
+    'percent_empty',
+    'percent_not_empty',
+  ]);
+  assert.equal(aggregate(values, 'count_unique'), 1);
+  assert.equal(aggregate(values, 'count_empty'), 2);
+  assert.equal(aggregate(values, 'count_not_empty'), 2);
+  assert.equal(aggregate(values, 'percent_empty'), 50);
+  assert.equal(aggregate([], 'percent_not_empty'), 0);
 });
 
 test('formula and rollup calculations require nonempty, uniform finite numeric or ISO date results', () => {

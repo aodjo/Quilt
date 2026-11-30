@@ -389,11 +389,22 @@ try {
   await menuAction('dbx.header.wrap').click();
   await settled();
   await openTitleMenu();
-  await menuAction('dbx.sorts').click();
+  await menuAction('dbx.sorts').hover();
+  const sortSide = titleMenu.getByRole('group', { name: t('dbx.sorts'), exact: true });
+  await sortSide.waitFor();
+  const sortBounds = (await sortSide.boundingBox())!;
+  const menuBounds = (await titleMenu.boundingBox())!;
+  assert.ok(
+    sortBounds.x + sortBounds.width <= menuBounds.x + 2 ||
+      sortBounds.x >= menuBounds.x + menuBounds.width - 2,
+  );
   await menuAction('dbx.descending').click();
+  assert.deepEqual((await narrowData()).views[0].sorts, []);
+  await current.getByRole('button', { name: t('dbx.header.saveForEveryone'), exact: true }).click();
   await settled();
   await openTitleMenu();
-  await menuAction('dbx.calculate').click();
+  await menuAction('dbx.calculate').hover();
+  await menuAction('dbx.header.calculate.count').hover();
   await menuAction('dbx.property.aggregate.count').click();
   await settled();
   await openTitleMenu();
@@ -404,28 +415,36 @@ try {
   await current.locator('.qdb-group-row button').click();
   await openTitleMenu();
   await menuAction('dbx.filters').click();
-  const filterDialog = current.locator('dialog.qdb-settings');
-  assert.equal(
-    await filterDialog.getByLabel(t('dbx.filterProperty'), { exact: true }).inputValue(),
-    'title',
-  );
-  await filterDialog.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
-  for (const [key, name] of [
-    ['dbx.header.insertLeft', '왼쪽'],
-    ['dbx.header.insertRight', '오른쪽'],
+  const filterPopup = current.locator('.qdb-quick-filter-popover:popover-open');
+  await filterPopup.waitFor();
+  assert.equal(await current.locator('dialog.qdb-settings[open]').count(), 0);
+  await filterPopup.getByLabel(t('dbx.condition'), { exact: true }).selectOption('starts_with');
+  await filterPopup.getByLabel(t('dbx.filterValue'), { exact: true }).fill('일치하지 않는 제목');
+  await current.locator('tr[data-row-id="single"]').waitFor({ state: 'hidden' });
+  assert.deepEqual((await narrowData()).views[0].filters, []);
+  await filterPopup.getByLabel(t('dbx.filterValue'), { exact: true }).press('Enter');
+  await current.getByRole('button', { name: t('dbx.header.resetView'), exact: true }).click();
+  await current.locator('tr[data-row-id="single"]').waitFor();
+  for (const [key, type] of [
+    ['dbx.header.insertLeft', 'text'],
+    ['dbx.header.insertRight', 'number'],
   ]) {
     await openTitleMenu();
     await menuAction(key).click();
-    const dialog = current.locator('dialog.qdb-property-dialog');
-    await dialog.getByLabel(t('dbx.property.name'), { exact: true }).fill(name);
-    await dialog.getByRole('button', { name: t('dbx.property.save'), exact: true }).click();
-    await dialog.waitFor({ state: 'hidden' });
+    const picker = current.locator('.qdb-property-type-picker:popover-open');
+    await picker.getByRole('button', { name: t(`dbx.property.type.${type}`), exact: true }).click();
+    await picker.waitFor({ state: 'hidden' });
+    await settled();
   }
   const configured = await narrowData();
   const columnNames = configured.views[0].propertyOrder.map(
     (id) => configured.schema.properties.find((property) => property.id === id)?.name,
   );
-  assert.deepEqual(columnNames, ['왼쪽', '새 이름', '오른쪽']);
+  assert.deepEqual(columnNames, [
+    t('dbx.property.type.text'),
+    '새 이름',
+    t('dbx.property.type.number'),
+  ]);
   assert.deepEqual(configured.views[0].wrappedProperties, ['title']);
   assert.deepEqual(configured.views[0].sorts, [{ propertyId: 'title', direction: 'desc' }]);
   assert.equal(configured.views[0].aggregations?.title, 'count');
@@ -465,7 +484,9 @@ try {
   await settled();
   assert.equal((await narrowData()).views[0].frozenThrough, undefined);
   await openTitleMenu();
-  await menuAction('dbx.header.autofill').click();
+  await menuAction('dbx.header.autofill').hover();
+  assert.equal(await menuAction('dbx.header.autofillBasic').isEnabled(), false);
+  await menuAction('dbx.header.autofillCustom').click();
   const autofillDialog = current.locator('dialog.qdb-title-autofill');
   await autofillDialog.getByText(t('dbx.autofill.noModels'), { exact: false }).waitFor();
   assert.equal(await autofillDialog.locator('button[type="submit"]').isEnabled(), false);
@@ -474,6 +495,49 @@ try {
     .first()
     .click();
   await mutate({ type: 'row.add', row: row('autofill', '') }, narrowSchema.id);
+  await current.locator('tr[data-row-id="autofill"]').waitFor();
+  await current.route('**/api/ai/models', (route) =>
+    route.fulfill({
+      json: {
+        providers: [
+          {
+            provider: 'fixture',
+            name: 'Test model provider',
+            models: [{ id: 'fixture-model', name: 'Test model' }],
+          },
+        ],
+      },
+    }),
+  );
+  await current.route('**/api/ai/chat', (route) =>
+    route.fulfill({
+      contentType: 'text/event-stream',
+      body: 'data: {"type":"token","text":"미리 생성한 제목"}\n\ndata: {"type":"done"}\n\n',
+    }),
+  );
+  try {
+    await openTitleMenu();
+    await menuAction('dbx.header.autofill').hover();
+    await menuAction('dbx.header.autofillCustom').click();
+    await autofillDialog
+      .getByRole('textbox', { name: t('dbx.autofill.instruction'), exact: true })
+      .fill('짧게 작성');
+    await autofillDialog
+      .getByRole('button', { name: t('dbx.autofill.preview'), exact: true })
+      .click();
+    await autofillDialog.getByText('미리 생성한 제목', { exact: true }).waitFor();
+    assert.equal(
+      (await narrowData()).rows.find((row) => row.id === 'autofill')?.cells.title ?? '',
+      '',
+    );
+    await autofillDialog
+      .getByRole('button', { name: t('dbx.close'), exact: true })
+      .first()
+      .click();
+  } finally {
+    await current.unroute('**/api/ai/models');
+    await current.unroute('**/api/ai/chat');
+  }
   for (const title of ['먼저 저장한 제목', '뒤늦게 생성한 제목']) {
     await mutate({ type: 'row.fillTitle', id: 'autofill', title }, narrowSchema.id);
   }
