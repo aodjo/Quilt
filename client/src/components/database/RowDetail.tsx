@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, X } from 'lucide-react';
-import type { DbData, DbProperty, DbRow, DbValue } from '../../../../worker/src/lib/database-types';
+import type { DbData, DbOption, DbProperty, DbRow, DbValue } from '../../../../worker/src/lib/database-types';
 import * as api from '../../lib/api';
 import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
@@ -19,10 +19,11 @@ export interface RowDetailProps {
   theme: 'light' | 'dark'; choices?: Record<string, CellChoice[]>;
   onChange: (propertyId: string, value: DbValue) => void;
   onUpload?: (files: File[]) => Promise<string[]>;
+  onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
   onClose: () => void; onOpenPage?: (pageId: string) => void;
 }
 const DERIVED = new Set(['formula', 'rollup', 'created_time', 'last_edited_time', 'created_by', 'last_edited_by']);
-const EDITOR_POPUPS = '.quilt-slash-menu,.quilt-context-menu,.quilt-mention-menu,.quilt-format-toolbar,.quilt-ai-prompt,dialog[open]';
+const EDITOR_POPUPS = '.quilt-slash-menu,.quilt-context-menu,.quilt-mention-menu,.quilt-format-toolbar,.quilt-ai-prompt,dialog[open],.qdb-cell-popover:popover-open';
 const noopFlush = () => Promise.resolve(true);
 
 function RowTitle({ property, value, readOnly, onChange }: { property: DbProperty; value: string; readOnly: boolean; onChange: (value: string) => void }) {
@@ -171,21 +172,44 @@ function RowBody({ pageId, publicLink, readOnly, theme, registerFlush }: { pageI
   </section>;
 }
 
-function RowPanel({ databaseId, row, data, readOnly, publicLink = false, theme, choices = {}, onChange, onUpload, onClose, onOpenPage }: RowDetailProps) {
+function RowPanel({ databaseId, row, data, readOnly, publicLink = false, theme, choices = {}, onChange, onUpload, onCreateOption, onClose, onOpenPage }: RowDetailProps) {
   const { t } = useI18n();
-  const panel = useRef<HTMLElement>(null), closeButton = useRef<HTMLButtonElement>(null), origin = useRef(document.activeElement as HTMLElement | null), active = useRef(true), closingRef = useRef(false);
+  const panel = useRef<HTMLElement>(null), overlay = useRef<HTMLDivElement>(null), animations = useRef<Animation[]>([]);
+  const closeButton = useRef<HTMLButtonElement>(null), origin = useRef(document.activeElement as HTMLElement | null), active = useRef(true), closingRef = useRef(false);
   const flush = useRef<() => Promise<boolean>>(noopFlush);
-  const [closing, setClosing] = useState(false), [retry, setRetry] = useState(0);
+  const [closing, setClosing] = useState(false), [exiting, setExiting] = useState(false), [retry, setRetry] = useState(0);
   const requestKey = `${databaseId}:${row.id}:${retry}`;
   const [materialized, setMaterialized] = useState<{ key: string; pageId?: string; error?: string } | null>(null);
   const current = materialized?.key === requestKey ? materialized : null;
   const titleProperty = data.schema.properties.find(property => property.type === 'title');
   const title = titleProperty ? String(row.cells[titleProperty.id] ?? '') : '';
   const registerFlush = useCallback((callback: () => Promise<boolean>) => { flush.current = callback; }, []);
+  useLayoutEffect(() => {
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches && panel.current && overlay.current) {
+      animations.current = [
+        panel.current.animate([{ transform: 'translateX(100%)' }, { transform: 'translateX(0)' }], { duration: 240, easing: 'cubic-bezier(.22,1,.36,1)' }),
+        overlay.current.animate([{ backgroundColor: 'rgba(0,0,0,0)' }, { backgroundColor: 'rgba(0,0,0,.2)' }], { duration: 200, easing: 'ease-out' }),
+      ];
+    }
+    return () => { animations.current.forEach(animation => animation.cancel()); };
+  }, []);
   const requestClose = useCallback(async () => {
     if (closingRef.current) return;
     closingRef.current = true; setClosing(true);
-    try { if (await flush.current()) onClose(); }
+    try {
+      if (!await flush.current() || !active.current) return;
+      setExiting(true);
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches && panel.current && overlay.current) {
+        const transform = getComputedStyle(panel.current).transform, backgroundColor = getComputedStyle(overlay.current).backgroundColor;
+        animations.current.forEach(animation => animation.cancel());
+        animations.current = [
+          panel.current.animate([{ transform }, { transform: 'translateX(100%)' }], { duration: 180, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' }),
+          overlay.current.animate([{ backgroundColor }, { backgroundColor: 'rgba(0,0,0,0)' }], { duration: 180, easing: 'ease-in', fill: 'forwards' }),
+        ];
+        await Promise.allSettled(animations.current.map(animation => animation.finished));
+      }
+      if (active.current) onClose();
+    }
     finally { closingRef.current = false; if (active.current) setClosing(false); }
   }, [onClose]);
   useEffect(() => {
@@ -211,15 +235,15 @@ function RowPanel({ databaseId, row, data, readOnly, publicLink = false, theme, 
     document.addEventListener('keydown', keyboard);
     return () => document.removeEventListener('keydown', keyboard);
   }, [requestClose]);
-  return createPortal(<div className="qdb-row-overlay" onMouseDown={event => { if (event.target === event.currentTarget) void requestClose(); }}>
-    <aside ref={panel} className="qdb-row-detail" role="dialog" aria-label={t('dbx.row.detail')} aria-modal="false" data-theme={theme}>
+  return createPortal(<div ref={overlay} className="qdb-row-overlay" onMouseDown={event => { if (event.target === event.currentTarget) void requestClose(); }}>
+    <aside ref={panel} className="qdb-row-detail" role="dialog" aria-label={t('dbx.row.detail')} aria-modal="false" aria-busy={closing} inert={exiting} data-theme={theme}>
       <header className="qdb-row-header"><button ref={closeButton} type="button" disabled={closing} aria-label={t('dbx.row.close')} onClick={() => void requestClose()}><X size={18} /></button>
         <span>{data.title || t('common.untitled')}</span><button type="button" disabled={!current?.pageId || closing} onClick={() => { void flush.current().then(saved => { if (saved && current?.pageId) { if (onOpenPage) onOpenPage(current.pageId); else window.location.href = `${publicLink ? '/l' : ''}/${current.pageId}`; } }); }}><ArrowUpRight size={15} />{t('dbx.row.openPage')}</button>
       </header>
       <div className="qdb-row-scroll">
         {titleProperty ? <RowTitle property={titleProperty} value={title} readOnly={readOnly} onChange={value => onChange(titleProperty.id, value)} /> : <h1 className="qdb-row-title">{t('common.untitled')}</h1>}
         <div className="qdb-row-properties" aria-label={t('dbx.row.properties')}>{data.schema.properties.filter(property => property.type !== 'title').map(property => <div key={property.id} className="qdb-row-property">
-          <span className="qdb-row-property-name">{property.name}</span><div className="qdb-row-property-value"><CellEditor property={property} value={DERIVED.has(property.type) ? data.computed?.[row.id]?.[property.id] ?? null : row.cells[property.id]} error={data.errors?.[row.id]?.[property.id]} choices={choices[property.id]} readOnly={readOnly} onChange={value => onChange(property.id, value)} onUpload={onUpload} /></div>
+          <span className="qdb-row-property-name">{property.name}</span><div className="qdb-row-property-value"><CellEditor property={property} value={DERIVED.has(property.type) ? data.computed?.[row.id]?.[property.id] ?? null : row.cells[property.id]} error={data.errors?.[row.id]?.[property.id]} choices={choices[property.id]} readOnly={readOnly} onChange={value => onChange(property.id, value)} onUpload={onUpload} onCreateOption={onCreateOption ? name => onCreateOption(property, name) : undefined} /></div>
         </div>)}</div>
         {current?.error ? <div className="qdb-row-error" role="alert">{current.error}<button type="button" onClick={() => setRetry(value => value + 1)}>{t('dbx.row.retry')}</button></div> : current?.pageId ? <RowBody key={current.pageId} pageId={current.pageId} publicLink={publicLink} readOnly={readOnly} theme={theme} registerFlush={registerFlush} /> : <p className="qdb-row-loading" role="status">{t('common.loading')}</p>}
       </div>

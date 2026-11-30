@@ -76,7 +76,9 @@ try {
   await page.goto(`${origin}/${source.id}`);
   await page.locator('.qdb-table tbody tr[data-row-id="alpha"]').waitFor();
   const alpha = () => page.locator('.qdb-table tbody tr[data-row-id="alpha"]');
-  const saveSettled = async () => { await page.waitForFunction(saved => document.querySelector('.qdb-save-state')?.textContent === saved, t('dbx.saved')); };
+  const cell = (id: string) => alpha().locator(`td[data-property-id="${id}"]`);
+  const activate = async (id: string) => { await cell(id).locator('.qdb-cell-trigger').click(); };
+  const saveSettled = async () => { await page.waitForFunction(() => document.querySelector('.qdb-page')?.getAttribute('aria-busy') === 'false'); };
   const poll = async (check: (data: DbData) => boolean, description: string) => {
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline) { if (check(await get())) return; await new Promise(resolve => setTimeout(resolve, 75)); }
@@ -99,6 +101,7 @@ try {
   await propertyDialog.waitFor({ state: 'hidden' });
   const noteId = (await get()).schema.properties.find(property => property.name === '메모')!.id;
   assert.ok(noteId);
+  assert.equal(await alpha().locator('input,textarea,select').count(), 0, 'Idle rows must display values rather than a permanently open form');
   console.log('Verified: native property modal creates a persisted property and edits its name');
 
   stage = 'delayed mutation and cell draft';
@@ -110,7 +113,9 @@ try {
     await route.continue();
   });
   const note = alpha().getByRole('textbox', { name: '메모', exact: true });
+  await activate(noteId);
   await note.fill('첫 저장'); await note.press('Tab'); await firstRequest;
+  await activate(noteId);
   await note.fill('입력 중인 최종 메모');
   const refreshedWhileTyping = page.waitForResponse(response => response.url() === `${origin}${endpoint}` && response.request().method() === 'GET');
   await page.evaluate(() => window.dispatchEvent(new Event('focus'))); await refreshedWhileTyping;
@@ -122,20 +127,31 @@ try {
   await note.press('Tab'); release();
   await poll(data => data.rows.find(row => row.id === 'alpha')?.cells[noteId] === '입력 중인 최종 메모', 'Latest local cell draft was not persisted');
   await saveSettled(); await page.unroute(`**${endpoint}/mutate`); await page.reload();
-  await alpha().getByRole('textbox', { name: '메모', exact: true }).waitFor();
-  assert.equal(await alpha().getByRole('textbox', { name: '메모', exact: true }).inputValue(), '입력 중인 최종 메모');
+  await cell(noteId).getByText('입력 중인 최종 메모', { exact: true }).waitFor();
+  assert.equal(await cell(noteId).innerText(), '입력 중인 최종 메모');
+  assert.equal(await note.count(), 0, 'Reloaded cells must return to display mode');
   console.log('Verified: active cell draft survives a delayed mutation and concurrent refresh, then persists after blur and reload');
 
   stage = 'typed cell controls';
-  await alpha().getByRole('combobox', { name: '진행 상태', exact: true }).selectOption('done');
-  await alpha().getByRole('combobox', { name: '우선순위', exact: true }).selectOption('high');
+  for (const [id, name, option] of [['status', '진행 상태', '완료'], ['priority', '우선순위', '높음']] as const) {
+    await activate(id);
+    const picker = page.getByRole('dialog', { name, exact: true });
+    await picker.getByRole('combobox', { name: t('dbx.cell.searchChoices'), exact: true }).fill(option);
+    await picker.getByRole('option', { name: option, exact: true }).click();
+    await picker.waitFor({ state: 'hidden' });
+  }
   await alpha().getByRole('checkbox', { name: '검토 완료', exact: true }).check();
-  await alpha().getByRole('button', { name: '태그', exact: true }).click();
+  await activate('tags');
   const tags = page.getByRole('dialog', { name: '태그', exact: true });
-  await tags.getByRole('checkbox', { name: '백엔드', exact: true }).check();
-  await tags.getByRole('button', { name: t('dbx.cell.done'), exact: true }).click();
+  await tags.getByRole('option', { name: '백엔드', exact: true }).click();
+  assert.equal(await tags.getByRole('option', { name: '백엔드', exact: true }).getAttribute('aria-selected'), 'true');
+  await poll(data => JSON.stringify(data.rows.find(row => row.id === 'alpha')!.cells.tags) === '["frontend","backend"]', 'Multi-select must save immediately while its picker stays open');
+  await page.keyboard.press('Escape'); await tags.waitFor({ state: 'hidden' });
   const changedDue = `${today.slice(0, 7)}-17`;
-  await alpha().getByLabel('마감일', { exact: true }).fill(changedDue);
+  await activate('due');
+  const date = page.getByRole('dialog', { name: '마감일', exact: true });
+  await date.getByLabel('마감일', { exact: true }).fill(changedDue);
+  await page.keyboard.press('Escape'); await date.waitFor({ state: 'hidden' });
   await poll(data => { const cells = data.rows.find(row => row.id === 'alpha')!.cells; return cells.status === 'done' && cells.priority === 'high' && cells.checked === true && cells.due === changedDue && JSON.stringify(cells.tags) === '["frontend","backend"]'; }, 'Typed controls did not persist canonical values');
   assert.ok((await alpha().getByRole('button', { name: '태그', exact: true }).innerText()).includes('프런트엔드'));
   console.log('Verified: select/status IDs, multi-select IDs, dates and booleans use real persisted typed values');
@@ -151,14 +167,14 @@ try {
   await propertyDialog.waitFor({ state: 'hidden' });
   const formulaId = (await get()).schema.properties.find(property => property.name === '계산 합계')!.id;
   await poll(data => data.computed?.alpha?.[formulaId] === 200, 'Formula result was not computed');
-  await alpha().getByRole('button', { name: '연관 예산', exact: true }).click();
+  await activate('related');
   const relation = page.getByRole('dialog', { name: '연관 예산', exact: true });
-  await relation.getByRole('checkbox', { name: '디자인', exact: true }).check();
-  await relation.getByRole('button', { name: t('dbx.cell.done'), exact: true }).click();
+  await relation.getByRole('option', { name: '디자인', exact: true }).click();
+  assert.equal(await relation.getByRole('option', { name: '디자인', exact: true }).getAttribute('aria-selected'), 'true');
   await poll(data => data.computed?.alpha?.budgetSum === 130, 'Related row picker did not update rollup');
+  await page.keyboard.press('Escape'); await relation.waitFor({ state: 'hidden' });
   const schema = (await get()).schema.properties;
-  const cell = (id: string) => alpha().locator('td').nth(schema.findIndex(property => property.id === id));
-  await page.waitForFunction(({ index }) => document.querySelector('tr[data-row-id="alpha"]')?.querySelectorAll('td')[index]?.textContent === '130', { index: schema.findIndex(property => property.id === 'budgetSum') });
+  await page.waitForFunction(() => document.querySelector('tr[data-row-id="alpha"] td[data-property-id="budgetSum"]')?.textContent === '130');
   assert.equal(await cell(formulaId).innerText(), '200');
   assert.ok((await alpha().locator('td').first().boundingBox())!.width >= 270, 'Configured title column must retain its 280px width');
   assert.equal(await page.locator('.qdb-table-scroll').evaluate(element => element.scrollWidth > element.clientWidth), true, 'Wide schemas must scroll horizontally');
@@ -199,7 +215,7 @@ try {
   await settings.getByLabel(t('dbx.direction'), { exact: true }).selectOption('desc');
   await settings.getByRole('button', { name: t('dbx.save'), exact: true }).click(); await settings.waitFor({ state: 'hidden' });
   await page.reload(); await alpha().waitFor();
-  assert.equal(await page.locator('.qdb-table tbody tr').count(), 1);
+  assert.equal(await page.locator('.qdb-table tbody tr[data-row-id]').count(), 1);
   const table = (await get()).views.find(view => view.type === 'table')!;
   assert.equal(table.filters[0].value, '알파'); assert.deepEqual(table.sorts, [{ propertyId: 'price', direction: 'desc' }]);
   await mutate({ type: 'view.update', id: table.id, patch: { filters: [] } }); await page.reload(); await alpha().waitFor();
@@ -208,6 +224,9 @@ try {
   stage = 'row document editing and editor overlays';
   const open = alpha().locator('.qdb-open-row'); await open.click();
   const detail = page.locator('.qdb-row-detail'); await detail.waitFor();
+  await detail.evaluate(async element => { await Promise.allSettled(element.getAnimations().map(animation => animation.finished)); });
+  assert.equal(await detail.evaluate(element => getComputedStyle(element).transform), 'none', 'Opening must release the transform so editor popups keep their viewport coordinates');
+  assert.ok(Math.abs((await detail.boundingBox())!.x + (await detail.boundingBox())!.width - (await page.viewportSize())!.width) < 1);
   const editor = detail.locator('.quilt-editable').first(); await editor.waitFor();
   await editor.click(); await page.keyboard.insertText('데이터베이스 행의 실제 본문');
   await page.waitForFunction(saved => document.querySelector('.qdb-row-body-status')?.textContent === saved, t('dbx.row.saved'));
@@ -224,11 +243,28 @@ try {
   await page.keyboard.press('Backspace');
   await page.waitForFunction(saved => document.querySelector('.qdb-row-body-status')?.textContent === saved, t('dbx.row.saved'));
   await screenshot('row-light');
-  await detail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click(); await detail.waitFor({ state: 'hidden' });
+  const exitMotion = await detail.evaluate(async (element, label) => {
+    const button = element.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+    button.click(); await Promise.resolve();
+    const animation = element.getAnimations()[0];
+    if (!animation) return null;
+    animation.pause(); animation.currentTime = Number(animation.effect!.getTiming().duration) / 2;
+    const snapshot = { connected: element.isConnected, x: element.getBoundingClientRect().x, width: element.getBoundingClientRect().width };
+    animation.finish(); return snapshot;
+  }, t('dbx.row.close'));
+  assert.ok(exitMotion, 'Closing must animate before unmounting');
+  assert.equal(exitMotion.connected, true);
+  assert.ok(exitMotion.x > page.viewportSize()!.width - exitMotion.width && exitMotion.x < page.viewportSize()!.width, 'The closing panel must move right through the viewport');
+  await detail.waitFor({ state: 'hidden' });
   assert.equal(await open.evaluate(element => document.activeElement === element), true);
   await page.reload(); await alpha().locator('.qdb-open-row').click(); await editor.waitFor();
   await detail.getByText('본문 저장 및 복원 확인', { exact: true }).waitFor();
   await detail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click(); await detail.waitFor({ state: 'hidden' });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await alpha().locator('.qdb-open-row').click(); await detail.waitFor();
+  assert.equal(await detail.evaluate(element => element.getAnimations().length), 0, 'Reduced motion must skip sliding');
+  await page.keyboard.press('Escape'); await detail.waitFor({ state: 'hidden' });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   console.log('Verified: row opens an actual persisted child document; real editor typing, undo, slash-menu layering and focus restoration work');
 
   stage = 'dark and narrow screenshots';

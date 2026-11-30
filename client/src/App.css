@@ -2,6 +2,8 @@
 :root {
   --sidebar-width: 248px;
   --sidebar-row-height: 28px;
+  --page-width: 840px;
+  --page-gutter: 24px;
   --bg-primary: #fff;
   --bg-secondary: #f7f6f3;
   --bg-hover: rgba(55, 53, 47, 0.06);
@@ -941,8 +943,8 @@
 
 .page {
   width: 100%;
-  max-width: 720px;
-  padding: 40px 24px 80px;
+  max-width: var(--page-width);
+  padding: 40px var(--page-gutter) 80px;
 }
 
 /* ── Breadcrumb ── */

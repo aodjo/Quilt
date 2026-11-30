@@ -1,17 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Plus, X, ArrowUp, ArrowDown, Trash2 } from 'lucide-react';
-import type { DbData, DbView, DbFilter } from '../../lib/api';
+import type { DbData, DbView, DbFilter, DbAggregation } from '../../lib/api';
 import { useI18n } from '../../i18n';
+import { allowedCellAggregations } from '../../lib/databaseCells';
+import { rowValue } from '../../lib/databaseView';
 
 const LAYOUTS: DbView['type'][] = ['table', 'board', 'gallery', 'list', 'calendar'];
 const OPERATORS: DbFilter['operator'][] = ['contains', 'not_contains', 'equals', 'not_equals', 'is_empty', 'is_not_empty', 'gt', 'gte', 'lt', 'lte', 'before', 'after', 'is_checked', 'is_unchecked'];
-export function ViewSettings({ data, view, creating = false, initialTab = 'layout', readOnly = false, onSave, onDelete, onClose }: {
-  data: DbData; view: DbView; creating?: boolean; initialTab?: string; readOnly?: boolean;
+export function ViewSettings({ data, view, creating = false, initialTab = 'layout', filterPropertyId, readOnly = false, onSave, onDelete, onClose }: {
+  data: DbData; view: DbView; creating?: boolean; initialTab?: string; filterPropertyId?: string; readOnly?: boolean;
   onSave: (view: DbView) => Promise<void>; onDelete?: () => Promise<void>; onClose: () => void;
 }) {
   const { t } = useI18n();
-  const [draft, setDraft] = useState<DbView>(() => structuredClone(view));
+  const [draft, setDraft] = useState<DbView>(() => {
+    const draft = structuredClone(view);
+    if (filterPropertyId && !draft.filters.some(filter => filter.propertyId === filterPropertyId)) {
+      draft.filters.push({ id: crypto.randomUUID(), propertyId: filterPropertyId, operator: 'contains', value: '' });
+    }
+    return draft;
+  });
   const [tab, setTab] = useState(initialTab), [busy, setBusy] = useState(false), [error, setError] = useState(''), [confirm, setConfirm] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null), origin = useRef(document.activeElement as HTMLElement | null);
   const properties = data.schema.properties;
@@ -56,7 +64,10 @@ export function ViewSettings({ data, view, creating = false, initialTab = 'layou
         const move = (offset: number) => { const order = [...draft.propertyOrder]; [order[index], order[index + offset]] = [order[index + offset], order[index]]; patch({ propertyOrder: order }); };
         return <div className="qdb-property-rule" key={id}>
           <label><input type="checkbox" checked={!draft.hiddenProperties.includes(id)} disabled={property.type === 'title'} onChange={event => patch({ hiddenProperties: event.target.checked ? draft.hiddenProperties.filter(key => key !== id) : [...draft.hiddenProperties, id] })} />{property.name}</label>
-          <input aria-label={t('dbx.columnWidth', { name: property.name })} type="number" min={60} max={1600} value={draft.widths[id] ?? 180} onChange={event => patch({ widths: { ...draft.widths, [id]: Math.max(60, Math.min(1600, Number(event.target.value) || 180)) } })} />
+          <input aria-label={t('dbx.columnWidth', { name: property.name })} type="number" min={60} max={1600} value={draft.widths[id] ?? (property.type === 'title' ? 280 : 180)} onChange={event => patch({ widths: { ...draft.widths, [id]: Math.max(60, Math.min(1600, Number(event.target.value) || (property.type === 'title' ? 280 : 180))) } })} />
+          {draft.type === 'table' && <select aria-label={t('dbx.calculateProperty', { name: property.name })} value={draft.aggregations?.[id] ?? ''} onChange={event => {
+            const aggregations = { ...draft.aggregations }; if (event.target.value) aggregations[id] = event.target.value as DbAggregation; else delete aggregations[id]; patch({ aggregations });
+          }}><option value="">{t('dbx.noCalculation')}</option>{allowedCellAggregations(property, data.rows.map(row => rowValue(data, row, property))).map(operation => <option key={operation} value={operation}>{t(`dbx.property.aggregate.${operation}`)}</option>)}</select>}
           <button type="button" aria-label={t('dbx.moveUp')} disabled={!index} onClick={() => move(-1)}><ArrowUp size={14} /></button><button type="button" aria-label={t('dbx.moveDown')} disabled={index === draft.propertyOrder.length - 1} onClick={() => move(1)}><ArrowDown size={14} /></button>
         </div>;
       })}

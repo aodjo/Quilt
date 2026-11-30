@@ -137,6 +137,95 @@ test('lost-response retries acknowledge identical adds and absent deletes withou
   } finally {await f.close();}
 });
 
+test('granular option additions merge concurrent edits and retain option identities across retries and name collisions', async () => {
+  const f = await fixture();
+  try {
+    for (const type of ['select', 'status', 'multi_select'] as const) await f.mutate({ type: 'property.add', property: { id: type, name: type, type, options: [] } });
+    await f.addRow('selected', 'Selected');
+    const first = { id: 'first', name: 'First', color: 'blue' as const }, second = { id: 'second', name: 'Second', color: 'green' as const };
+    const before = (await f.get()).revision;
+    await Promise.all([first, second].map(option => f.mutate({ type: 'property.option.add', id: 'select', option })));
+    const merged = await f.get();
+    assert.equal(merged.revision, before + 2);
+    assert.deepEqual(merged.schema.properties.find(prop => prop.id === 'select')!.options!.map(option => option.id).sort(), ['first', 'second']);
+    await f.mutate({ type: 'row.update', id: 'selected', cells: { select: first.id } });
+    const selected = await f.get(), history = f.db.sqlite.prepare('SELECT COUNT(*) AS n FROM page_history WHERE page_id=?').get(f.page.id)!.n;
+    assert.equal((await f.mutate({ type: 'property.option.add', id: 'select', option: first })).revision, selected.revision);
+    const collision = await f.mutate({ type: 'property.option.add', id: 'select', option: { ...first, id: 'other_first', color: 'red' } });
+    assert.equal(collision.revision, selected.revision);
+    assert.deepEqual(collision.schema.properties.find(prop => prop.id === 'select')!.options!.find(option => option.name === first.name), first);
+    assert.equal(collision.rows.find(row => row.id === 'selected')!.cells.select, first.id);
+    assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) AS n FROM page_history WHERE page_id=?').get(f.page.id)!.n, history);
+    for (const type of ['status', 'multi_select'] as const) {
+      const replies = await Promise.all(['a', 'b'].map(id => f.mutate({ type: 'property.option.add', id: type, option: { id, name: 'Same name', color: 'gray' } })));
+      const options = (await f.get()).schema.properties.find(prop => prop.id === type)!.options!;
+      assert.equal(options.length, 1);
+      assert.ok(replies.every(data => data.schema.properties.find(prop => prop.id === type)!.options![0]!.id === options[0]!.id));
+      const value = type === 'multi_select' ? [options[0]!.id] : options[0]!.id;
+      assert.equal((await f.mutate({ type: 'row.update', id: 'selected', cells: { [type]: value } })).rows.find(row => row.id === 'selected')!.cells[type]?.toString(), value.toString());
+    }
+  } finally { await f.close(); }
+});
+
+test('option mutation enforces editor access, strict definitions and the option limit without partial writes', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'tags', name: 'Tags', type: 'select', options: [] } });
+    await f.mutate({ type: 'property.add', property: { id: 'note', name: 'Note', type: 'text' } });
+    const option = { id: 'valid', name: 'Valid', color: 'blue' as const }, action = { type: 'property.option.add' as const, id: 'tags', option };
+    await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'view' });
+    for (const user of ['member', 'other']) assert.equal((await f.req(user, f.endpoint + '/mutate', 'POST', action)).status, 403);
+    await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'edit' });
+    await f.mutate(action, 'member');
+    const stored = f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(f.page.id)!.content;
+    for (const invalid of [
+      { ...action, id: 'missing' }, { ...action, id: 'title' }, { ...action, id: 'note' },
+      { ...action, option: null }, { ...action, option: 'legacy' },
+      { ...action, option: { ...option, id: '__proto__' } }, { ...action, option: { ...option, name: ' ' } },
+      { ...action, option: { ...option, name: 'x'.repeat(201) } }, { ...action, option: { ...option, color: 'invalid' } },
+      { ...action, option: { ...option, color: null } }, { ...action, option: { id: 'new', name: 'Missing color' } },
+      { ...action, option: { ...option, name: 'Conflicting ID' } }, { ...action, option: { ...option, color: 'red' } },
+    ]) {
+      assert.equal((await f.req('owner', f.endpoint + '/mutate', 'POST', invalid)).status, 400);
+      assert.equal(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(f.page.id)!.content, stored);
+    }
+    const options = Array.from({ length: 200 }, (_, index) => ({ id: `option_${index}`, name: `Option ${index}`, color: 'gray' as const }));
+    await f.mutate({ type: 'property.update', id: 'tags', patch: { options } });
+    const full = await f.get();
+    assert.equal((await f.req('owner', f.endpoint + '/mutate', 'POST', { ...action, option: { ...option, id: 'overflow' } })).status, 400);
+    assert.equal((await f.get()).revision, full.revision);
+    assert.equal((await f.mutate({ ...action, option: options[0]! })).revision, full.revision);
+    assert.equal((await f.mutate({ ...action, option: { ...options[0]!, id: 'duplicate_name' } })).revision, full.revision);
+    // Downgrades take effect on the same granular endpoint before it writes.
+    await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'comment' });
+    assert.equal((await f.req('member', f.endpoint + '/mutate', 'POST', action)).status, 403);
+  } finally { await f.close(); }
+});
+
+test('granular column resizing merges concurrent columns, retries idempotently and rejects invalid targets or widths', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'note', name: 'Note', type: 'text' } });
+    const initial = await f.get(), viewId = initial.defaultViewId;
+    await Promise.all([
+      f.mutate({ type: 'view.column.resize', id: viewId, propertyId: 'title', width: 320 }),
+      f.mutate({ type: 'view.column.resize', id: viewId, propertyId: 'note', width: 245.5 }),
+    ]);
+    const resized = await f.get();
+    assert.equal(resized.revision, initial.revision + 2);
+    assert.deepEqual(resized.views.find(view => view.id === viewId)!.widths, { title: 320, note: 245.5 });
+    const action = { type: 'view.column.resize' as const, id: viewId, propertyId: 'title', width: 320 };
+    assert.equal((await f.mutate(action)).revision, resized.revision);
+    for (const invalid of [{ ...action, id: 'missing' }, { ...action, propertyId: 'missing' }, { ...action, propertyId: '__proto__' }, ...[null, '320', 59, 1601].map(width => ({ ...action, width }))]) assert.equal((await f.req('owner', f.endpoint + '/mutate', 'POST', invalid)).status, 400);
+    for (const width of [NaN, Infinity, -Infinity]) assert.throws(() => applyDatabaseMutation(resized, { ...action, width }));
+    assert.equal((await f.get()).revision, resized.revision);
+    await f.mutate({ ...action, width: 60 });
+    assert.equal((await f.mutate({ ...action, width: 1600 })).views.find(view => view.id === viewId)!.widths.title, 1600);
+    await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'view' });
+    assert.equal((await f.req('member', f.endpoint + '/mutate', 'POST', action)).status, 403);
+  } finally { await f.close(); }
+});
+
 test('row pages materialize once, inherit database permissions, retain renamed titles and move their content safely to trash', async () => {
   const f = await fixture();
   try {

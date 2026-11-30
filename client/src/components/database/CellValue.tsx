@@ -1,21 +1,31 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import type { ChangeEvent, KeyboardEvent, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Paperclip, X } from 'lucide-react';
-import type { DbProperty, DbValue } from '../../../../worker/src/lib/database-types';
+import { Check, FileText, LoaderCircle, Paperclip, Plus, Search, X } from 'lucide-react';
+import type { DbColor, DbOption, DbProperty, DbValue } from '../../../../worker/src/lib/database-types';
 import { useI18n } from '../../i18n';
-import './property-editor.css';
+import './cell-editor.css';
 
-export interface CellChoice { id: string; title: string }
+export interface CellChoice { id: string; title: string; color?: DbColor }
 interface DisplayProps { property: DbProperty; value: DbValue | undefined; error?: string; choices?: CellChoice[] }
+type Direction = 'next' | 'previous' | 'down' | 'up';
 export interface CellEditorProps extends DisplayProps {
   onChange: (value: DbValue) => void;
   readOnly?: boolean;
   onUpload?: (files: File[]) => Promise<string[]>;
+  onCreateOption?: (name: string) => Promise<DbOption>;
+  editing?: boolean;
+  initialInput?: string;
+  pageIcon?: string;
+  onEditingChange?: (editing: boolean) => void;
+  onNavigate?: (direction: Direction) => void;
 }
 const COMPUTED = new Set(['formula', 'rollup', 'created_time', 'last_edited_time', 'created_by', 'last_edited_by']);
+const TEXT = new Set(['title', 'text', 'number', 'url', 'email', 'phone_number']);
+const OPTIONS = new Set(['select', 'status', 'multi_select']);
 const listValue = (value: DbValue | undefined): string[] => (Array.isArray(value) ? value : value === null || value === undefined || value === '' ? [] : [value]).map(String);
 const textValue = (value: DbValue | undefined) => value === null || value === undefined ? '' : Array.isArray(value) ? value.map(item => item ?? '').join(', ') : String(value);
-
+const composing = (event: KeyboardEvent) => event.nativeEvent.isComposing || event.keyCode === 229;
 function safeLink(value: string) {
   if (value.startsWith('/') && !value.startsWith('//')) return value;
   try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) ? url.href : undefined; } catch { return undefined; }
@@ -23,25 +33,35 @@ function safeLink(value: string) {
 function fileName(value: string) {
   try { return decodeURIComponent(new URL(value, window.location.origin).pathname.split('/').filter(Boolean).pop() ?? value); } catch { return value; }
 }
+function localDate(value: string) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return new Date(value);
+  const result = new Date(0); result.setHours(0, 0, 0, 0);
+  result.setFullYear(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return result;
+}
 
 export function CellDisplay({ property, value, error, choices = [] }: DisplayProps) {
   const { t, locale } = useI18n();
   if (error) return <span className="qdb-cell-error" title={error} role="status">{t('dbx.cell.formulaError')}</span>;
-  if (value === null || value === undefined || value === '') return <span className="qdb-cell-empty" />;
   if (property.type === 'checkbox') return <span className={`qdb-cell-checkbox${value ? ' checked' : ''}`} aria-label={t(value ? 'dbx.cell.checked' : 'dbx.cell.unchecked')}>{value ? <Check size={13} /> : null}</span>;
-  if (['select', 'multi_select', 'status'].includes(property.type)) return <span className="qdb-cell-chips">{listValue(value).map(id => {
+  if (value === null || value === undefined || value === '') return property.type === 'title' ? <span className="qdb-cell-text qdb-cell-untitled">{t('common.untitled')}</span> : <span className="qdb-cell-empty" />;
+  if (OPTIONS.has(property.type)) return <span className="qdb-cell-chips">{listValue(value).map(id => {
     const option = property.options?.find(item => item.id === id || item.name === id);
     return <span key={id} className={`qdb-cell-chip qdb-color-${option?.color ?? 'gray'}`}>{option?.name ?? id}</span>;
   })}</span>;
-  if (['relation', 'person', 'created_by', 'last_edited_by'].includes(property.type)) return <span className="qdb-cell-chips">{listValue(value).map(id => <span key={id} className="qdb-cell-chip qdb-color-gray">{choices.find(item => item.id === id)?.title || t(property.type === 'relation' ? 'dbx.cell.unavailableRelation' : 'dbx.cell.unknownPerson')}</span>)}</span>;
+  if (['relation', 'person', 'created_by', 'last_edited_by'].includes(property.type)) return <span className="qdb-cell-chips">{listValue(value).map(id => {
+    const choice = choices.find(item => item.id === id);
+    return <span key={id} className={`qdb-cell-chip qdb-color-${choice?.color ?? 'gray'}`}>{choice?.title || t(property.type === 'relation' ? 'dbx.cell.unavailableRelation' : 'dbx.cell.unknownPerson')}</span>;
+  })}</span>;
   if (property.type === 'file') return <span className="qdb-cell-files">{listValue(value).map(url => <a key={url} href={safeLink(url)} target="_blank" rel="noopener noreferrer" onClick={event => event.stopPropagation()}><Paperclip size={13} />{fileName(url)}</a>)}</span>;
   if (property.type === 'number' && typeof value === 'number' && Number.isFinite(value)) {
     const format = property.numberFormat;
     return <span className="qdb-cell-number">{new Intl.NumberFormat(locale, format === 'percent' ? { style: 'percent', maximumFractionDigits: 4 } : format === 'currency' ? { style: 'currency', currency: locale === 'ko' ? 'KRW' : 'USD', maximumFractionDigits: 2 } : { maximumFractionDigits: 8 }).format(value)}</span>;
   }
   if (['date', 'created_time', 'last_edited_time'].includes(property.type)) {
-    const date = new Date(textValue(value));
-    return <span>{Number.isNaN(date.getTime()) ? textValue(value) : new Intl.DateTimeFormat(locale, property.type === 'date' ? { dateStyle: 'medium' } : { dateStyle: 'medium', timeStyle: 'short' }).format(date)}</span>;
+    const date = localDate(textValue(value));
+    return <span className="qdb-cell-date-label">{Number.isNaN(date.getTime()) ? textValue(value) : new Intl.DateTimeFormat(locale, property.type === 'date' && !textValue(value).includes('T') ? { dateStyle: 'medium' } : { dateStyle: 'medium', timeStyle: 'short' }).format(date)}</span>;
   }
   if (property.type === 'url') return <a className="qdb-cell-link" href={safeLink(textValue(value))} target="_blank" rel="noopener noreferrer" onClick={event => event.stopPropagation()}>{textValue(value)}</a>;
   if (property.type === 'email') return <a className="qdb-cell-link" href={`mailto:${encodeURIComponent(textValue(value))}`} onClick={event => event.stopPropagation()}>{textValue(value)}</a>;
@@ -49,98 +69,218 @@ export function CellDisplay({ property, value, error, choices = [] }: DisplayPro
   return <span className="qdb-cell-text">{textValue(value)}</span>;
 }
 
-function TextCell({ property, value, onChange }: CellEditorProps) {
-  const { t } = useI18n();
-  const [draft, setDraft] = useState({ editing: false, text: '', dirty: false });
-  const [error, setError] = useState('');
-  const composing = useRef(false), cancelled = useRef(false);
-  const numeric = property.type === 'number';
-  const initialText = numeric && typeof value === 'number' && property.numberFormat === 'percent' ? String(value * 100) : textValue(value);
-  const commit = () => {
-    if (!cancelled.current && draft.dirty) {
-      let next: DbValue = draft.text;
-      if (numeric) {
-        const number = Number(draft.text);
-        if (draft.text.trim() && !Number.isFinite(number)) { setError(t('dbx.cell.invalidNumber')); setDraft(current => ({ ...current, editing: true })); return; }
-        next = draft.text.trim() ? number / (property.numberFormat === 'percent' ? 100 : 1) : null;
+type Finish = (restoreFocus?: boolean, direction?: Direction) => void;
+interface InvalidDraft { text: string; error: string }
+function TextEditor({ property, value, onChange, finish, initialDraft, onInvalid, onClear, initialInput }: CellEditorProps & { finish: Finish; initialDraft?: InvalidDraft; onInvalid: (draft: InvalidDraft) => void; onClear: () => void }) {
+  const { t } = useI18n(), numeric = property.type === 'number', multiline = property.type === 'title' || property.type === 'text';
+  const input = useRef<HTMLInputElement | HTMLTextAreaElement>(null), inComposition = useRef(false), blurAfterComposition = useRef(false), finished = useRef(false);
+  const [baseline] = useState(() => numeric && typeof value === 'number' && property.numberFormat === 'percent' ? String(value * 100) : textValue(value));
+  const [startedWithInput] = useState(initialInput !== undefined);
+  const [draft, setDraft] = useState(initialInput ?? initialDraft?.text ?? baseline), [error, setError] = useState(initialInput === undefined ? initialDraft?.error ?? '' : '');
+  const draftRef = useRef(draft);
+  useLayoutEffect(() => { input.current?.focus({ preventScroll: true }); if (startedWithInput && input.current) input.current.setSelectionRange(input.current.value.length, input.current.value.length); else input.current?.select(); }, [startedWithInput]);
+  useLayoutEffect(() => {
+    if (input.current instanceof HTMLTextAreaElement) { input.current.style.height = '0px'; input.current.style.height = `${Math.min(320, Math.max(24, input.current.scrollHeight))}px`; }
+  }, [draft]);
+  const commit = (restore = true, direction?: Direction) => {
+    if (finished.current || inComposition.current) return false;
+    let next: DbValue = draftRef.current;
+    if (numeric) {
+      let normalized = draftRef.current.trim().replace(/[,\s]/g, '');
+      if (property.numberFormat === 'percent') normalized = normalized.replace(/%$/, '');
+      const number = Number(normalized);
+      if (normalized && (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(normalized) || !Number.isFinite(number))) {
+        const message = t('dbx.cell.invalidNumber'); setError(message); onInvalid({ text: draftRef.current, error: message });
+        requestAnimationFrame(() => { if (input.current?.isConnected && (document.activeElement === document.body || input.current.parentElement?.contains(document.activeElement))) input.current.focus({ preventScroll: true }); });
+        return false;
       }
-      if (next !== value) onChange(next);
+      next = normalized ? number / (property.numberFormat === 'percent' ? 100 : 1) : null;
     }
-    cancelled.current = false; setError(''); setDraft({ editing: false, text: '', dirty: false });
+    finished.current = true; onClear();
+    if ((draftRef.current !== baseline || startedWithInput || !!initialDraft) && next !== value) onChange(next);
+    finish(restore, direction); return true;
   };
-  return <span className="qdb-cell-edit-wrap" onClick={event => event.stopPropagation()}><input className={`qdb-cell-input${error ? ' invalid' : ''}`} aria-label={property.name} aria-invalid={!!error}
-    value={draft.editing ? draft.text : initialText} inputMode={numeric ? 'decimal' : undefined} maxLength={property.type === 'title' ? 1000 : 10000}
-    placeholder={property.type === 'title' ? t('common.untitled') : ''}
-    onFocus={() => { cancelled.current = false; setDraft({ editing: true, text: initialText, dirty: false }); }}
-    onChange={event => { setError(''); setDraft({ editing: true, text: event.target.value, dirty: true }); }}
-    onBlur={commit} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
-    onKeyDown={event => {
-      if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
-      if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); event.currentTarget.blur(); }
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancelled.current = true; setDraft({ editing: false, text: '', dirty: false }); event.currentTarget.blur(); }
-    }} />{numeric && property.numberFormat === 'percent' && <span className="qdb-cell-unit">%</span>}{error && <span className="qdb-cell-error" role="alert">{error}</span>}</span>;
+  const keyDown = (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    event.stopPropagation(); if (inComposition.current || composing(event)) return;
+    if (event.key === 'Escape') { event.preventDefault(); finished.current = true; onClear(); finish(true); }
+    else if (event.key === 'Enter' && !(multiline && event.shiftKey)) { event.preventDefault(); commit(true, 'down'); }
+    else if (event.key === 'Tab') { event.preventDefault(); commit(false, event.shiftKey ? 'previous' : 'next'); }
+  };
+  const shared = { className: `qdb-cell-input${error ? ' invalid' : ''}`, 'aria-label': property.name, 'aria-invalid': !!error, value: draft,
+    maxLength: property.type === 'title' ? 1000 : 20000, placeholder: property.type === 'title' ? t('common.untitled') : '',
+    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => { draftRef.current = event.target.value; setDraft(event.target.value); setError(''); },
+    onBlur: () => { if (inComposition.current) blurAfterComposition.current = true; else commit(false); }, onKeyDown: keyDown,
+    onCompositionStart: () => { inComposition.current = true; }, onCompositionEnd: () => { inComposition.current = false; if (blurAfterComposition.current) { blurAfterComposition.current = false; requestAnimationFrame(() => { if (input.current?.isConnected) commit(false); }); } } };
+  return <div className="qdb-cell-edit-wrap" onClick={event => event.stopPropagation()}>{multiline ? <textarea {...shared} rows={1} ref={element => { input.current = element; }} /> : <input {...shared} inputMode={numeric ? 'decimal' : undefined} ref={element => { input.current = element; }} />}
+    {numeric && property.numberFormat === 'percent' && <span className="qdb-cell-unit">%</span>}{error && <span className="qdb-cell-error" role="alert">{error}</span>}</div>;
 }
 
-function ChoicePicker({ property, value, choices, onChange, onClose }: { property: DbProperty; value: DbValue | undefined; choices: CellChoice[]; onChange: (value: DbValue) => void; onClose: () => void }) {
-  const { t } = useI18n();
-  const dialog = useRef<HTMLDialogElement>(null), origin = useRef(document.activeElement as HTMLElement | null), composing = useRef(false);
-  const [selected, setSelected] = useState(() => listValue(value));
-  const [query, setQuery] = useState('');
-  const filtered = choices.filter(choice => choice.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
-  const unavailable = selected.filter(id => !choices.some(choice => choice.id === id));
-  useEffect(() => {
-    const element = dialog.current!, previous = origin.current;
-    element.showModal();
-    return () => { element.close(); if (previous?.isConnected) previous.focus({ preventScroll: true }); };
-  }, []);
-  const toggle = (id: string, checked: boolean) => setSelected(current => checked ? [...new Set([...current, id])] : current.filter(item => item !== id));
-  return createPortal(<dialog ref={dialog} className="qdb-cell-picker" aria-label={property.name}
-    onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
-    onCancel={event => { event.preventDefault(); event.stopPropagation(); if (!composing.current) onClose(); }}
-    onClick={event => { event.stopPropagation(); if (event.target === event.currentTarget) onClose(); }}>
-    <header><strong>{property.name}</strong><button type="button" className="qdb-property-icon-button" onClick={onClose} aria-label={t('dbx.property.close')}><X size={17} /></button></header>
-    <input autoFocus className="qdb-cell-choice-search" aria-label={t('dbx.cell.searchChoices')} value={query} onChange={event => setQuery(event.target.value)} placeholder={t('dbx.cell.searchChoices')} />
-    <div className="qdb-cell-choice-list">{filtered.map(choice => <label key={choice.id}><input type="checkbox" checked={selected.includes(choice.id)} onChange={event => toggle(choice.id, event.target.checked)} /><span>{choice.title || t('common.untitled')}</span></label>)}
-      {unavailable.map(id => <label key={id}><input type="checkbox" checked onChange={() => toggle(id, false)} /><span>{t(property.type === 'relation' ? 'dbx.cell.unavailableRelation' : 'dbx.cell.unknownChoice')}</span></label>)}
-      {!filtered.length && !unavailable.length && <p>{t('dbx.cell.noChoices')}</p>}
-    </div>
-    <footer><button type="button" onClick={() => setSelected([])}>{t('dbx.cell.clear')}</button><button type="button" className="qdb-property-primary" onClick={() => { onChange(selected); onClose(); }}>{t('dbx.cell.done')}</button></footer>
-  </dialog>, document.body);
+function CellPopover({ anchor, name, onClose, onNavigate, children }: { anchor: RefObject<HTMLDivElement | null>; name: string; onClose: (restore: boolean) => void; onNavigate: (direction: Direction) => void; children: ReactNode }) {
+  const panel = useRef<HTMLDivElement>(null), close = useRef(onClose), outside = useRef(false);
+  useLayoutEffect(() => { close.current = onClose; }, [onClose]);
+  useLayoutEffect(() => {
+    const element = panel.current!, target = anchor.current!; let live = true;
+    const place = () => {
+      if (!live || !target.isConnected) return;
+      const rect = target.getBoundingClientRect(), viewport = window.visualViewport;
+      const leftEdge = viewport?.offsetLeft ?? 0, topEdge = viewport?.offsetTop ?? 0, width = viewport?.width ?? innerWidth, height = viewport?.height ?? innerHeight;
+      if (rect.bottom < topEdge || rect.top > topEdge + height || rect.right < leftEdge || rect.left > leftEdge + width) { close.current(false); return; }
+      element.style.width = `${Math.min(Math.max(280, rect.width), 340, width - 16)}px`;
+      element.style.maxHeight = `${Math.max(0, height - 16)}px`;
+      const box = element.getBoundingClientRect(), below = rect.bottom + 4, above = rect.top - box.height - 4;
+      element.style.left = `${Math.max(leftEdge + 8, Math.min(leftEdge + width - box.width - 8, rect.left))}px`;
+      element.style.top = `${Math.max(topEdge + 8, Math.min(topEdge + height - box.height - 8, below + box.height <= topEdge + height - 8 || above < topEdge + 8 ? below : above))}px`;
+    };
+    const pointer = (event: PointerEvent) => { outside.current = event.target instanceof Node && !element.contains(event.target) && !target.contains(event.target); };
+    const toggle = () => { if (live && !element.matches(':popover-open')) close.current(!outside.current); };
+    element.dataset.theme = target.closest('[data-theme]')?.getAttribute('data-theme') ?? document.documentElement.getAttribute('data-theme') ?? 'light';
+    element.showPopover(); place();
+    element.querySelector<HTMLElement>('[data-initial-focus]')?.focus({ preventScroll: true });
+    const observer = new ResizeObserver(place); observer.observe(element); observer.observe(target);
+    document.addEventListener('pointerdown', pointer, true); element.addEventListener('toggle', toggle);
+    window.addEventListener('resize', place); window.addEventListener('scroll', place, true); window.visualViewport?.addEventListener('resize', place); window.visualViewport?.addEventListener('scroll', place);
+    return () => { live = false; observer.disconnect(); document.removeEventListener('pointerdown', pointer, true); element.removeEventListener('toggle', toggle); window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); window.visualViewport?.removeEventListener('resize', place); window.visualViewport?.removeEventListener('scroll', place); if (element.matches(':popover-open')) element.hidePopover(); };
+  }, [anchor]);
+  return createPortal(<div ref={panel} popover="auto" role="dialog" aria-label={name} className="qdb-cell-popover"
+    onClick={event => event.stopPropagation()} onKeyDown={event => { event.stopPropagation(); if (event.defaultPrevented || composing(event)) return; if (event.key === 'Escape') { event.preventDefault(); onClose(true); } if (event.key === 'Tab') { event.preventDefault(); onNavigate(event.shiftKey ? 'previous' : 'next'); } }}>{children}</div>, document.body);
 }
 
-function FileCell({ property, value, onChange, onUpload }: CellEditorProps) {
-  const { t } = useI18n();
-  const [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const latest = useRef(value);
-  useEffect(() => { latest.current = value; }, [value]);
-  const upload = async (files: File[]) => {
-    if (!onUpload || !files.length || busy) return;
-    setBusy(true); setError('');
-    try { const urls = await onUpload(files); onChange([...new Set([...listValue(latest.current), ...urls])]); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : t('dbx.cell.uploadFailed')); }
-    finally { setBusy(false); }
+function ChoiceEditor({ property, value, choices = [], onChange, onCreateOption, finish }: CellEditorProps & { finish: Finish }) {
+  const { t } = useI18n(), id = useId(), search = useRef<HTMLInputElement>(null), mounted = useRef(true), creating = useRef(false);
+  const [query, setQuery] = useState(''), [highlight, setHighlight] = useState(0), [selected, setSelected] = useState(() => listValue(value));
+  const [created, setCreated] = useState<DbOption[]>([]), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const multiple = !['select', 'status'].includes(property.type);
+  const options: CellChoice[] = OPTIONS.has(property.type) ? [...(property.options ?? []), ...created.filter(option => !property.options?.some(entry => entry.id === option.id))].map(option => ({ id: option.id, title: option.name, color: option.color })) : choices;
+  const filtered = options.filter(option => option.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const unavailable = !query ? selected.filter(key => !options.some(option => option.id === key)).map(key => ({ id: key, title: t(property.type === 'relation' ? 'dbx.cell.unavailableRelation' : 'dbx.cell.unknownChoice'), color: 'gray' as const })) : [];
+  const visible = [...filtered, ...unavailable];
+  const canCreate = OPTIONS.has(property.type) && !!onCreateOption && !!query.trim() && query.trim().length <= 100 && !options.some(option => option.title.toLocaleLowerCase() === query.trim().toLocaleLowerCase());
+  const count = visible.length + (canCreate ? 1 : 0), at = Math.min(highlight, Math.max(0, count - 1));
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => { document.getElementById(`${id}-${at}`)?.scrollIntoView({ block: 'nearest' }); }, [id, at]);
+  const choose = (key: string) => {
+    const next = multiple ? selected.includes(key) ? selected.filter(item => item !== key) : [...selected, key] : [key];
+    setSelected(next); onChange(multiple ? next : key); setError(''); if (!multiple) finish(true);
   };
-  return <span className="qdb-cell-file-editor" onClick={event => event.stopPropagation()}>{listValue(value).map(url => <span key={url} className="qdb-cell-file-item"><a href={safeLink(url)} target="_blank" rel="noopener noreferrer">{fileName(url)}</a><button type="button" aria-label={t('dbx.cell.removeFile')} disabled={busy} onClick={() => onChange(listValue(value).filter(item => item !== url))}><X size={12} /></button></span>)}
-    {onUpload && <label className={`qdb-cell-upload${busy ? ' busy' : ''}`}><Paperclip size={13} />{t(busy ? 'dbx.cell.uploading' : 'dbx.cell.attach')}<input type="file" multiple aria-label={`${property.name} ${t('dbx.cell.attach')}`} disabled={busy} onChange={event => { const files = Array.from(event.target.files ?? []); event.target.value = ''; void upload(files); }} /></label>}
+  const create = async () => {
+    if (!canCreate || creating.current || !onCreateOption) return;
+    creating.current = true; setBusy(true); setError('');
+    try { const option = await onCreateOption(query.trim()); if (!mounted.current) return; setCreated(current => [...current, option]); choose(option.id); setQuery(''); setHighlight(0); }
+    catch (cause) { if (mounted.current) setError(cause instanceof Error ? cause.message : t('dbx.cell.createFailed')); }
+    finally { creating.current = false; if (mounted.current) { setBusy(false); search.current?.focus(); } }
+  };
+  const keyboard = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (composing(event)) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setHighlight(current => count ? (current + (event.key === 'ArrowDown' ? 1 : -1) + count) % count : 0); }
+    if (event.key === 'Home' && event.ctrlKey) { event.preventDefault(); setHighlight(0); }
+    if (event.key === 'End' && event.ctrlKey) { event.preventDefault(); setHighlight(Math.max(0, count - 1)); }
+    if (event.key === 'Enter') { event.preventDefault(); if (!busy) { if (at < visible.length) choose(visible[at].id); else if (canCreate) void create(); } }
+    if (event.key === 'Tab') { event.preventDefault(); finish(false, event.shiftKey ? 'previous' : 'next'); }
+  };
+  return <><div className="qdb-cell-popover-search"><Search size={15} /><input ref={search} data-initial-focus role="combobox" aria-label={t('dbx.cell.searchChoices')} aria-expanded="true" aria-autocomplete="list" aria-controls={`${id}-list`} aria-activedescendant={count ? `${id}-${at}` : undefined}
+    value={query} readOnly={busy} placeholder={t('dbx.cell.searchChoices')} onChange={event => { setQuery(event.target.value); setHighlight(0); }} onKeyDown={keyboard} /></div>
+    <div className="qdb-cell-choice-list" role="listbox" id={`${id}-list`} aria-label={property.name} aria-multiselectable={multiple || undefined}>
+      {visible.map((option, index) => <button type="button" role="option" id={`${id}-${index}`} key={option.id} aria-selected={selected.includes(option.id)} className={`qdb-cell-option${at === index ? ' active' : ''}`} disabled={busy}
+        onMouseEnter={() => setHighlight(index)} onMouseDown={event => event.preventDefault()} onClick={() => choose(option.id)}><span className={`qdb-cell-chip qdb-color-${option.color ?? 'gray'}`}>{option.title || t('common.untitled')}</span>{selected.includes(option.id) && <Check size={15} />}</button>)}
+      {canCreate && <button type="button" role="option" id={`${id}-${visible.length}`} aria-selected="false" className={`qdb-cell-option qdb-cell-create${at === visible.length ? ' active' : ''}`} disabled={busy} onMouseDown={event => event.preventDefault()} onMouseEnter={() => setHighlight(visible.length)} onClick={() => void create()}>{busy ? <LoaderCircle size={15} className="qdb-cell-spinner" /> : <Plus size={15} />}<span>{t('dbx.cell.createOption', { name: query.trim() })}</span></button>}
+      {!count && <p className="qdb-cell-picker-empty">{t('dbx.cell.noChoices')}</p>}
+    </div>{error && <p className="qdb-cell-error qdb-cell-popover-error" role="alert">{error}</p>}
+    <footer className="qdb-cell-popover-footer"><span>{t(multiple ? 'dbx.cell.pickMultiple' : 'dbx.cell.pickOne')}</span><button type="button" onClick={() => { setSelected([]); onChange(multiple ? [] : null); if (!multiple) finish(true); }} disabled={busy || !selected.length}>{t('dbx.cell.clear')}</button></footer>
+    </>;
+}
+
+function DateEditor({ property, value, onChange, finish }: CellEditorProps & { finish: Finish }) {
+  const { t } = useI18n();
+  const [date, setDate] = useState(() => textValue(value).slice(0, 10));
+  const [suffix, setSuffix] = useState(() => textValue(value).split('T')[1] ?? '');
+  const [includeTime, setIncludeTime] = useState(() => textValue(value).includes('T'));
+  const [timeDraft, setTimeDraft] = useState(() => (textValue(value).split('T')[1] ?? '').match(/^\d{2}:\d{2}(?::\d{2})?/)?.[0] ?? '00:00:00');
+  const [error, setError] = useState('');
+  const zone = suffix.match(/(?:Z|[+-]\d{2}:?\d{2})$/)?.[0] ?? '';
+  const keyboard = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (composing(event)) return;
+    if (event.key === 'Enter') { event.preventDefault(); if (!error) finish(true, 'down'); }
+    if (event.key === 'Tab') { event.preventDefault(); if (!error) finish(false, event.shiftKey ? 'previous' : 'next'); }
+  };
+  const toggleTime = (enabled: boolean) => {
+    setIncludeTime(enabled); setError('');
+    if (!date) return;
+    if (!enabled) { onChange(date); return; }
+    let nextSuffix = suffix;
+    if (!nextSuffix) {
+      const offset = -localDate(date).getTimezoneOffset();
+      const offsetText = `${offset >= 0 ? '+' : '-'}${String(Math.floor(Math.abs(offset) / 60)).padStart(2, '0')}:${String(Math.abs(offset) % 60).padStart(2, '0')}`;
+      nextSuffix = `00:00:00${offsetText}`; setSuffix(nextSuffix); setTimeDraft('00:00:00');
+    }
+    setTimeDraft(nextSuffix.match(/^\d{2}:\d{2}(?::\d{2})?/)?.[0] ?? '00:00:00');
+    onChange(`${date}T${nextSuffix}`);
+  };
+  return <div className="qdb-cell-date-editor"><label>{property.name}<input type="date" data-initial-focus aria-label={property.name} value={date} onChange={event => { const next = event.target.value; setDate(next); onChange(next ? includeTime ? `${next}T${suffix}` : next : null); }} onKeyDown={keyboard} /></label>
+    <label className="qdb-cell-time-toggle"><input type="checkbox" checked={includeTime} disabled={!date} onChange={event => toggleTime(event.target.checked)} />{t('dbx.cell.includeTime')}</label>
+    {includeTime && <><label>{t('dbx.cell.time')}<input type="time" step="1" aria-label={t('dbx.cell.time')} value={timeDraft} onKeyDown={keyboard} onChange={event => {
+      const next = event.target.value; setTimeDraft(next);
+      if (!next) { setError(t('dbx.cell.invalidTime')); return; }
+      setError(''); const nextSuffix = `${next.length === 5 ? `${next}:00` : next}${zone}`;
+      setSuffix(nextSuffix); if (date) onChange(`${date}T${nextSuffix}`);
+    }} /></label><p className="qdb-cell-timezone">{t('dbx.cell.timezone', { zone: zone === 'Z' ? 'UTC' : zone || t('dbx.cell.localTimezone') })}</p></>}
     {error && <span className="qdb-cell-error" role="alert">{error}</span>}
-  </span>;
+    <button type="button" disabled={!date} onClick={() => { setDate(''); onChange(null); finish(true); }}>{t('dbx.cell.clear')}</button></div>;
 }
 
-export function CellEditor({ property, value, error, choices = [], readOnly = false, onChange, onUpload }: CellEditorProps) {
-  const { t } = useI18n();
-  const [picker, setPicker] = useState(false);
-  if (readOnly || COMPUTED.has(property.type)) return <CellDisplay property={property} value={value} error={error} choices={choices} />;
-  if (['title', 'text', 'number', 'url', 'email', 'phone_number'].includes(property.type)) return <TextCell property={property} value={value} onChange={onChange} />;
-  if (property.type === 'checkbox') return <input className="qdb-cell-checkbox-input" type="checkbox" aria-label={property.name} checked={!!value} onClick={event => event.stopPropagation()} onChange={event => onChange(event.target.checked)} />;
-  if (property.type === 'date') return <input className="qdb-cell-input qdb-cell-date" type="date" aria-label={property.name} value={textValue(value).slice(0, 10)} onClick={event => event.stopPropagation()} onChange={event => onChange(event.target.value || null)} />;
-  if (property.type === 'select' || property.type === 'status') return <select className="qdb-cell-select" aria-label={property.name} value={textValue(value)} onClick={event => event.stopPropagation()} onChange={event => onChange(event.target.value || null)}>
-    <option value="">{t('dbx.cell.empty')}</option>{property.options?.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
-  </select>;
-  if (property.type === 'file') return <FileCell property={property} value={value} onChange={onChange} onUpload={onUpload} />;
-  if (['multi_select', 'person', 'relation'].includes(property.type)) {
-    const items = property.type === 'multi_select' ? (property.options ?? []).map(option => ({ id: option.id, title: option.name })) : choices;
-    return <><button type="button" className="qdb-cell-choice-trigger" aria-label={property.name} aria-haspopup="dialog" aria-expanded={picker} onClick={event => { event.stopPropagation(); setPicker(true); }}><CellDisplay property={property} value={value} choices={choices} />{!listValue(value).length && <span className="qdb-cell-placeholder">{t('dbx.cell.empty')}</span>}<ChevronDown size={12} /></button>
-      {picker && <ChoicePicker property={property} value={value} choices={items} onChange={onChange} onClose={() => setPicker(false)} />}</>;
-  }
-  return <CellDisplay property={property} value={value} error={error} choices={choices} />;
+function FileEditor({ property, value, onChange, onUpload }: CellEditorProps) {
+  const { t } = useI18n(), input = useRef<HTMLInputElement>(null), latest = useRef(value), mounted = useRef(true), uploading = useRef(false);
+  const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  useLayoutEffect(() => { latest.current = value; }, [value]);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const upload = async (files: File[]) => {
+    if (!onUpload || !files.length || uploading.current) return;
+    uploading.current = true; setBusy(true); setError('');
+    try { const urls = await onUpload(files); onChange([...new Set([...listValue(latest.current), ...urls])]); }
+    catch (cause) { if (mounted.current) setError(cause instanceof Error ? cause.message : t('dbx.cell.uploadFailed')); }
+    finally { uploading.current = false; if (mounted.current) setBusy(false); }
+  };
+  return <div className="qdb-cell-file-editor" onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void upload(Array.from(event.dataTransfer.files)); }}>
+    <div className="qdb-cell-file-list">{listValue(value).map(url => <div className="qdb-cell-file-item" key={url}><a href={safeLink(url)} target="_blank" rel="noopener noreferrer"><Paperclip size={14} />{fileName(url)}</a><button type="button" aria-label={t('dbx.cell.removeFile')} disabled={busy} onClick={() => onChange(listValue(latest.current).filter(item => item !== url))}><X size={14} /></button></div>)}</div>
+    {onUpload ? <button type="button" data-initial-focus className="qdb-cell-upload" disabled={busy} onClick={() => input.current?.click()}>{busy ? <LoaderCircle size={16} className="qdb-cell-spinner" /> : <Paperclip size={16} />}{t(busy ? 'dbx.cell.uploading' : 'dbx.cell.attach')}</button> : <p className="qdb-cell-picker-empty">{t('dbx.cell.noUpload')}</p>}
+    <input ref={input} type="file" hidden multiple aria-label={`${property.name} ${t('dbx.cell.attach')}`} onChange={event => { const files = Array.from(event.target.files ?? []); event.target.value = ''; void upload(files); }} />
+    {onUpload && <p className="qdb-cell-file-help">{t('dbx.cell.dropFiles')}</p>}{error && <p className="qdb-cell-error" role="alert">{error}</p>}</div>;
+}
+
+function CheckboxActivation({ value, onChange, finish }: { value: DbValue | undefined; onChange: (value: DbValue) => void; finish: Finish }) {
+  const handled = useRef(false);
+  useLayoutEffect(() => { if (!handled.current) { handled.current = true; onChange(!value); finish(true); } }, [value, onChange, finish]);
+  return null;
+}
+
+export function CellEditor(props: CellEditorProps) {
+  const { property, value, error, choices = [], readOnly = false, onChange, editing, onEditingChange, onNavigate } = props;
+  const { t } = useI18n(), host = useRef<HTMLDivElement>(null), trigger = useRef<HTMLDivElement>(null);
+  const pageIcon = props.pageIcon === undefined ? null : <span className="qdb-cell-page-icon" aria-hidden="true">{props.pageIcon || <FileText size={15} />}</span>;
+  const [local, setLocal] = useState(false), [invalid, setInvalid] = useState<InvalidDraft>();
+  const controlled = editing !== undefined, editable = !readOnly && !COMPUTED.has(property.type), active = editable && (editing ?? local);
+  const changeEditing = (next: boolean) => { if (!controlled) setLocal(next); onEditingChange?.(next); };
+  const finish: Finish = (restore = true, direction) => {
+    changeEditing(false);
+    if (direction && onNavigate) { onNavigate(direction); return; }
+    if (restore) requestAnimationFrame(() => { const target = controlled ? host.current?.closest<HTMLElement>('[role="gridcell"]') ?? trigger.current : trigger.current; target?.focus({ preventScroll: true }); });
+    else if (direction) {
+      const focused = host.current?.querySelector<HTMLElement>('input,textarea') ?? trigger.current;
+      const elements = [...document.querySelectorAll<HTMLElement>('button:not([disabled]),a[href],input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[contenteditable="true"],[tabindex="0"]')].filter(element => !element.closest('[popover]') && !!element.getClientRects().length && element.tabIndex >= 0);
+      const index = focused ? elements.indexOf(focused) : -1; if (index >= 0) elements[index + (direction === 'previous' ? -1 : 1)]?.focus();
+    }
+  };
+  if (!editable) return <>{pageIcon}<CellDisplay property={property} value={value} error={error} choices={choices} /></>;
+  if (property.type === 'checkbox') return <div ref={host} className="qdb-cell-editor qdb-cell-checkbox-editor"><button type="button" className="qdb-cell-checkbox-button" role="checkbox" aria-label={property.name} aria-checked={!!value} tabIndex={controlled ? -1 : 0} onKeyDown={event => { if (!composing(event) && ['Enter', ' '].includes(event.key)) { event.preventDefault(); event.stopPropagation(); onChange(!value); finish(true); } }} onClick={event => { event.stopPropagation(); onChange(!value); finish(true); }}><CellDisplay property={property} value={value} /></button>{active && <CheckboxActivation value={value} onChange={onChange} finish={finish} />}</div>;
+  return <div ref={host} className={`qdb-cell-editor${active ? ' editing' : ''}${TEXT.has(property.type) ? ' qdb-cell-text-editor' : ''}`}>
+    {active && TEXT.has(property.type) ? <TextEditor {...props} finish={finish} initialDraft={invalid} onInvalid={setInvalid} onClear={() => setInvalid(undefined)} /> : <>
+      <div ref={trigger} className={`qdb-cell-trigger${!TEXT.has(property.type) ? ' qdb-cell-choice-trigger' : ''}`} role="button" tabIndex={controlled ? -1 : 0} aria-label={property.name} aria-haspopup={TEXT.has(property.type) ? undefined : 'dialog'} aria-expanded={TEXT.has(property.type) ? undefined : active}
+        onClick={() => changeEditing(true)} onKeyDown={event => { if (!composing(event) && ['Enter', ' '].includes(event.key)) { event.preventDefault(); event.stopPropagation(); changeEditing(true); } }}>
+        {pageIcon}<CellDisplay property={property} value={value} error={error} choices={choices} />
+        {value === null || value === undefined || value === '' || Array.isArray(value) && !value.length ? <span className="qdb-cell-placeholder" aria-hidden="true">{TEXT.has(property.type) ? '' : t('dbx.cell.empty')}</span> : null}
+      </div>{invalid && <span className="qdb-cell-error qdb-cell-unsaved-error" role="alert" title={invalid.text}>{invalid.error}</span>}
+    </>}
+    {active && !TEXT.has(property.type) && <CellPopover anchor={host} name={property.name} onClose={restore => finish(restore)} onNavigate={direction => finish(false, direction)}>
+      {property.type === 'date' ? <DateEditor {...props} finish={finish} /> : property.type === 'file' ? <FileEditor {...props} /> : <ChoiceEditor {...props} finish={finish} />}
+    </CellPopover>}
+  </div>;
 }

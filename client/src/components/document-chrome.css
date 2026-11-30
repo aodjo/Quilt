@@ -38,7 +38,7 @@ button.document-edited-time:hover { background: var(--bg-hover); color: var(--te
   .document-history-body nav { flex: none; max-height: 150px; border-right: 0; border-bottom: 1px solid var(--border-color); }
   .document-history-preview { flex: 1; min-height: 0; padding: 16px; }
 }
-.document-share-trigger, .document-primary-button {
+.document-share-trigger, .document-primary-button, .qdb-page .qdb-tools button.qdb-primary {
   height: 28px;
   border: 0;
   border-radius: 6px;
@@ -50,7 +50,7 @@ button.document-edited-time:hover { background: var(--bg-hover); color: var(--te
   font-size: 14px;
   line-height: 20px;
 }
-.document-share-trigger:hover, .document-primary-button:hover { background: #1975cf; }
+.document-share-trigger:hover, .document-primary-button:hover, .qdb-page .qdb-tools button.qdb-primary:hover { background: #1975cf; }
 .document-page:has(.page-cover-container) { padding-top: 44px; }
 .document-save-state { display: flex; color: var(--text-secondary); }
 .document-save-state svg { width: 16px; height: 16px; stroke-width: 1.6; }
@@ -160,5 +160,5 @@ button.document-edited-time:hover { background: var(--bg-hover); color: var(--te
   .document-topbar-actions { gap: 4px; }
   .document-presence-compact { display: block; }
   .document-presence-avatars { display: none; }
-  .document-share-trigger { padding: 0 6px; }
+  .document-share-trigger, .qdb-page .qdb-tools button.qdb-primary { padding: 0 6px; }
 }
