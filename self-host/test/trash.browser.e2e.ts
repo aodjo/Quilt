@@ -81,12 +81,34 @@ try {
   const teamParent = await makePage('팀 자료 상위 페이지', team);
   const personalDoc = await makePage('설계 기록 Alpha', { parentId: personalParent.id });
   const teamDoc = await makePage('설계 회의 Beta', { ...team, parentId: teamParent.id });
+  const liveDoc = await makePage('공동 편집 기록 Gamma', { ...team, parentId: teamParent.id });
   const docBody = '복원해야 할 개인 문서 본문';
   const teamBody = '공동 작성자가 본문에 남긴 변경 사항';
+  const liveBody = '공동 작성자가 실시간 편집기로 저장한 내용';
   await saveBody(personalDoc.id, docBody);
-  await request(`/api/pages/${teamDoc.id}/sharing/people`, 'POST', { email: 'editor@example.test', permission: 'edit' });
+  for (const document of [teamDoc, liveDoc]) {
+    await request(`/api/pages/${document.id}/sharing/people`, 'POST', { email: 'editor@example.test', permission: 'edit' });
+  }
   await saveBody(teamDoc.id, teamBody, editor);
+  stage = 'member saves document content over the collaboration WebSocket';
+  const editorPage = await editor.newPage();
+  editorPage.setDefaultTimeout(15000);
+  editorPage.on('pageerror', (error) => errors.push(error.message));
+  await Promise.all([
+    editorPage.waitForEvent('websocket', { predicate: (socket) => new URL(socket.url()).pathname === `/api/collaboration/${liveDoc.id}` }),
+    editorPage.goto(`${origin}/${liveDoc.id}`),
+  ]);
+  const savedPresence = editorPage.locator('.document-presence[data-state="saved"]');
+  await savedPresence.waitFor();
+  await editorPage.locator('.document-page .quilt-editable[contenteditable="true"]').first().click();
+  await editorPage.keyboard.insertText(liveBody);
+  await editorPage.getByText(liveBody, { exact: true }).waitFor();
+  await savedPresence.waitFor();
+  const persistedLiveDoc = await request<Page & { content: string }>(`/api/pages/${liveDoc.id}`);
+  assert.ok(persistedLiveDoc.content.includes(liveBody));
+  await editorPage.close();
 
+  stage = 'member edits a persisted database row';
   const databasePage = await makePage('보관된 진행 작업표', { type: 'database' });
   const databaseApi = `/api/database/${databasePage.id}`;
   const rowTitle = '원본 행과 값';
@@ -94,19 +116,29 @@ try {
   await request(`${databaseApi}/mutate`, 'POST', { type: 'property.add', property: { id: 'notes', type: 'text', name: '메모' } });
   const now = new Date().toISOString();
   await request(`${databaseApi}/mutate`, 'POST', { type: 'row.add', row: {
-    id: 'original-row', createdAt: now, updatedAt: now, cells: { title: rowTitle, notes: rowValue },
+    id: 'original-row', createdAt: now, updatedAt: now, cells: { title: rowTitle, notes: '공동 작성자가 바꾸기 전 값' },
   } });
   const { pageId: rowPageId } = await request<{ pageId: string }>(`${databaseApi}/row/original-row/page`);
   const rowBody = '저장된 데이터베이스 행 문서 본문';
   await saveBody(rowPageId, rowBody);
+  await request(`/api/pages/${databasePage.id}/sharing/people`, 'POST', { email: 'editor@example.test', permission: 'edit' });
+  await request(`${databaseApi}/mutate`, 'POST', { type: 'row.update', id: 'original-row', cells: { notes: rowValue } }, editor);
   const sourceDatabase = await request<DbData>(databaseApi);
+  assert.equal(sourceDatabase.rows[0]?.updatedBy, 'editor');
 
+  stage = 'owner deletes fixtures with known and legacy authorship';
   const discard = await makePage('영구 삭제 확인 대상');
   await saveBody(discard.id, '이 테스트에서만 영구 삭제하는 본문');
+  const unattributed = await makePage('편집자 기록이 없는 예전 문서');
   const otherWorkspace = await makePage('다른 워크스페이스에만 있는 삭제 항목', {}, second.id);
+  const clearInitialEditor = database.sqlite.prepare('DELETE FROM page_last_editors WHERE page_id=?');
+  for (const legacy of [unattributed, otherWorkspace]) {
+    // Simulate content saved before editor attribution was stored.
+    assert.equal(clearInitialEditor.run(legacy.id).changes, 1);
+  }
   const shared = await makePage('게스트가 접속할 수 있는 문서');
   await request(`/api/pages/${shared.id}/sharing/people`, 'POST', { email: 'guest@example.test', permission: 'view' });
-  for (const page of [personalDoc, teamDoc, databasePage, discard]) await request(`/api/pages/${page.id}`, 'DELETE');
+  for (const page of [personalDoc, teamDoc, liveDoc, databasePage, discard, unattributed]) await request(`/api/pages/${page.id}`, 'DELETE');
   await request(`/api/pages/${otherWorkspace.id}`, 'DELETE', undefined, owner, second.id);
 
   const page = await owner.newPage();
@@ -120,6 +152,7 @@ try {
   const sidebarTrash = page.locator('.sidebar').getByText(t('sidebar.trash'), { exact: true });
   const popup = page.locator('dialog[data-trash-popup][open]');
   const preview = page.locator('[data-trash-preview]');
+  const editorFilter = page.locator('[data-trash-filter="editor"]');
   const item = (title: string, scope?: Locator) => (scope ?? page).locator('.trash-item[data-trash-id]').filter({
     has: page.locator('.trash-entry-title').and(page.getByText(title, { exact: true })),
   });
@@ -135,6 +168,10 @@ try {
   const openTrashList = async () => {
     await page.goto(trashUrl);
     await page.locator('.page-title').getByText(t('trash.title'), { exact: true }).waitFor();
+  };
+  const showAllEditors = async () => {
+    await page.locator('.trash-results[aria-busy="false"]').waitFor();
+    if (await editorFilter.count()) await editorFilter.selectOption('');
   };
   const openPreview = async (title: string, trashId: string, scope?: Locator) => {
     await item(title, scope).locator('[data-trash-open]').click();
@@ -161,12 +198,18 @@ try {
   const listTrash = (actor = owner, workspaceId = workspace.id) =>
     request<{ items: ListedTrashItem[] }>('/api/trash', 'GET', undefined, actor, workspaceId);
 
-  stage = 'sidebar popup, search, parent and teamspace filters';
+  stage = 'sidebar popup, current editor default, search and location filters';
   await page.goto(origin);
   await openTrashPopup();
   assert.equal(new URL(page.url()).pathname, '/');
   await item(personalDoc.title, popup).waitFor();
+  const popupEditorFilter = popup.locator('[data-trash-filter="editor"]');
+  assert.equal(await popupEditorFilter.inputValue(), 'owner');
+  assert.equal(await item(teamDoc.title, popup).count(), 0);
+  assert.equal(await item(unattributed.title, popup).count(), 0);
+  await popupEditorFilter.selectOption('');
   await item(teamDoc.title, popup).waitFor();
+  await item(unattributed.title, popup).waitFor();
   const popupSearch = popup.locator('[data-trash-search]');
   await popupSearch.fill('alpha');
   await item(teamDoc.title, popup).waitFor({ state: 'hidden' });
@@ -177,15 +220,27 @@ try {
   await popup.waitFor({ state: 'hidden' });
 
   await openTrashList();
+  await editorFilter.waitFor();
+  assert.equal(await editorFilter.inputValue(), 'owner');
+  await showAllEditors();
   const personalTrashId = await itemId(personalDoc.title);
   const teamTrashId = await itemId(teamDoc.title);
   const databaseTrashId = await itemId(databasePage.title);
   const discardTrashId = await itemId(discard.title);
   const { items } = await listTrash();
-  const personalEntry = items.find((entry) => entry.trashId === personalTrashId);
-  const teamEntry = items.find((entry) => entry.trashId === teamTrashId);
-  assert.ok(personalEntry?.parentPath?.some(({ id, title }) => id === personalParent.id && title === personalParent.title));
-  assert.equal(teamEntry?.teamspace?.id, workspace.defaultTeamId);
+  const listing = (title: string) => {
+    const entry = items.find((item) => item.title === title);
+    assert.ok(entry, `Missing Trash metadata for ${title}`);
+    return entry;
+  };
+  const personalEntry = listing(personalDoc.title), teamEntry = listing(teamDoc.title);
+  assert.ok(personalEntry.parentPath?.some(({ id, title }) => id === personalParent.id && title === personalParent.title));
+  assert.equal(teamEntry.teamspace?.id, workspace.defaultTeamId);
+  assert.deepEqual(personalEntry.lastEditor, { id: 'owner', name: '소유자' });
+  for (const title of [teamDoc.title, liveDoc.title, databasePage.title, rowTitle]) {
+    assert.deepEqual(listing(title).lastEditor, { id: 'editor', name: '공동 작성자' }, title);
+  }
+  assert.equal(listing(unattributed.title).lastEditor, undefined);
   assert.equal(items.some(({ title }) => title === otherWorkspace.title), false);
   assert.equal(JSON.stringify(items).includes(docBody), false);
 
@@ -201,22 +256,29 @@ try {
   await item(personalDoc.title).waitFor({ state: 'hidden' });
   assert.equal(await item(databasePage.title).count(), 0);
   await teamFilter.selectOption('');
-  const editorFilter = page.locator('[data-trash-filter="editor"]');
-  if (teamEntry?.lastEditor) {
-    assert.deepEqual(teamEntry.lastEditor, { id: 'editor', name: '공동 작성자' });
-    await editorFilter.selectOption('editor');
-    await item(teamDoc.title).waitFor();
-    await item(personalDoc.title).waitFor({ state: 'hidden' });
-    await editorFilter.selectOption('');
-  } else {
-    assert.equal(items.some(({ lastEditor }) => lastEditor?.id === 'editor'), false);
-  }
+  assert.equal(await editorFilter.locator('option[value="editor"]').textContent(), '공동 작성자');
+  await editorFilter.selectOption('editor');
+  await item(teamDoc.title).waitFor();
+  await item(liveDoc.title).waitFor();
+  await item(databasePage.title).waitFor();
+  await item(rowTitle).waitFor();
+  await item(personalDoc.title).waitFor({ state: 'hidden' });
+  assert.equal(await item(unattributed.title).count(), 0);
+  await screenshot('last-editor-filter');
+  await editorFilter.selectOption('');
+  await item(unattributed.title).waitFor();
   const fullSearch = page.locator('[data-trash-search]');
   await fullSearch.fill('일치하지 않는 검색어');
   await item(personalDoc.title).waitFor({ state: 'hidden' });
   assert.equal(await page.locator('.trash-item').count(), 0);
   await fullSearch.fill('');
-  console.log('Verified: real Trash search and original parent/teamspace filters');
+  await openPreview(liveDoc.title, listing(liveDoc.title).trashId);
+  await preview.getByText(liveBody, { exact: true }).waitFor();
+  await preview.locator('.trash-back').click();
+  await page.waitForURL((url) => url.pathname === '/trash' && url.searchParams.get('editor') === '' && !url.searchParams.has('preview'));
+  await item(unattributed.title).waitFor();
+  assert.equal(await editorFilter.inputValue(), '');
+  console.log('Verified: Trash remembers the actual HTTP, collaborative and database editors, filters known authors, and retains unattributed entries');
 
   stage = 'archived document preview and restoring the original live document';
   assert.ok([403, 404].includes((await fetch(`/api/pages/${personalDoc.id}`)).status()));
@@ -245,6 +307,7 @@ try {
   assert.equal(archivedDb.preview.type, 'database');
   assert.deepEqual(archivedDb.preview.data.rows.map(({ id, cells }) => ({ id, cells })), [{ id: 'original-row', cells: { title: rowTitle, notes: rowValue } }]);
   await openTrashList();
+  await showAllEditors();
   await openPreview(databasePage.title, databaseTrashId);
   await preview.getByText(rowTitle, { exact: true }).waitFor();
   await preview.getByText(rowValue, { exact: true }).waitFor();
@@ -262,6 +325,7 @@ try {
 
   stage = 'permanent deletion requires confirmation and affects only the selected item';
   await openTrashList();
+  await showAllEditors();
   const discardEntry = item(discard.title);
   const purgeUrl = `${origin}/api/trash/${discardTrashId}`;
   const deleteRequests: string[] = [];
@@ -309,6 +373,7 @@ try {
   await page.waitForFunction((name) => document.querySelector('.sidebar-title')?.textContent === name, second.name);
   await openTrashList();
   await item(otherWorkspace.title).waitFor();
+  assert.equal(await editorFilter.count(), 0);
   assert.equal(await item(teamDoc.title).count(), 0);
   const otherTrashId = await itemId(otherWorkspace.title);
   await page.goto(origin);
