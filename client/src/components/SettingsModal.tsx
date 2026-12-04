@@ -1,17 +1,46 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useId, type ReactNode } from 'react';
 import { Modal } from './Modal';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
 import { UnlockMethods } from './UnlockMethods';
 import { useI18n } from '../i18n';
 import { useWorkspaces } from '../workspaces';
+import { WorkspaceContentSearch } from './WorkspaceContentSearch';
+import { WorkspaceRetention } from './WorkspaceRetention';
+import './workspace-admin-settings.css';
 
 interface Props {
   open: boolean;
   onClose: () => void;
 }
 
+const settingsSections = ['account', 'security', 'content-search'] as const;
+
+function WorkspaceSettingsSections({ workspace, onClose, children }: {
+  workspace: api.Workspace;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const { t } = useI18n();
+  const [section, setSection] = useState<typeof settingsSections[number]>('account');
+  if (workspace.role !== 'owner') return children;
+
+  return <>
+    <nav className="workspace-settings-navigation" aria-label={t('workspace.manage')}>
+      {settingsSections.map((key) => (
+        <button key={key} type="button" data-workspace-settings-tab={key}
+          aria-current={section === key ? 'page' : undefined} onClick={() => setSection(key)}>
+          {t(`workspace.settings.${key}`)}
+        </button>
+      ))}
+    </nav>
+    {section === 'account' ? children : section === 'security' ? <WorkspaceRetention workspaceId={workspace.id} workspaceName={workspace.name} />
+      : <WorkspaceContentSearch workspaceId={workspace.id} workspaceName={workspace.name} onClose={onClose} />}
+  </>;
+}
+
 export function SettingsModal({ open, onClose }: Props) {
+  const titleId = useId();
   const { locale, setLocale, t } = useI18n();
   const { user, refreshUser } = useAppContext();
   const workspace = useWorkspaces();
@@ -52,8 +81,8 @@ export function SettingsModal({ open, onClose }: Props) {
     try {
       const { url } = await api.uploadFile(file, 'profile');
       setProfileImage(url);
-    } catch (err: any) {
-      showMessage({ type: 'error', text: err.message || t('settings.imageUploadFailed') });
+    } catch (err) {
+      showMessage({ type: 'error', text: err instanceof Error && err.message ? err.message : t('settings.imageUploadFailed') });
     }
   };
 
@@ -80,8 +109,8 @@ export function SettingsModal({ open, onClose }: Props) {
       setUsername(result.user.username);
       refreshUser();
       showMessage({ type: 'success', text: t('settings.profileSaved') });
-    } catch (err: any) {
-      showMessage({ type: 'error', text: err.message || t('settings.profileSaveFailed') });
+    } catch (err) {
+      showMessage({ type: 'error', text: err instanceof Error && err.message ? err.message : t('settings.profileSaveFailed') });
     } finally {
       setSaving(false);
     }
@@ -96,10 +125,10 @@ export function SettingsModal({ open, onClose }: Props) {
 
   return (
     <Modal open={open} onClose={onClose}>
-      <div className="settings-modal">
+      <div className="settings-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <div className="settings-header">
-          <div className="modal-title">{t('settings.title')}</div>
-          <button className="settings-close" onClick={onClose}>
+          <div className="modal-title" id={titleId}>{t('settings.title')}</div>
+          <button type="button" className="settings-close" aria-label={t('publish.close')} onClick={onClose}>
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
               <path
                 d="M1 1l12 12M13 1L1 13"
@@ -111,156 +140,158 @@ export function SettingsModal({ open, onClose }: Props) {
           </button>
         </div>
 
-        {message && (
-          <div
-            className={`settings-message ${message.type}`}
-            role={message.type === 'error' ? 'alert' : 'status'}
-          >
-            {message.text}
-          </div>
-        )}
+        <WorkspaceSettingsSections key={`${user.id}:${workspace.active.id}:${workspace.active.role}`} workspace={workspace.active} onClose={onClose}>
+          {message && (
+            <div
+              className={`settings-message ${message.type}`}
+              role={message.type === 'error' ? 'alert' : 'status'}
+            >
+              {message.text}
+            </div>
+          )}
 
-        {/* Profile section */}
-        <div className="settings-section">
-          <div className="settings-profile-row">
-            <div className="settings-avatar-col">
-              <div
-                className={`settings-avatar${dragging ? ' dragging' : ''}`}
-                onClick={handleAvatarClick}
-                onDragEnter={(e) => {
-                  e.preventDefault();
-                  dragCounter.current++;
-                  setDragging(true);
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                }}
-                onDragLeave={() => {
-                  dragCounter.current--;
-                  if (dragCounter.current <= 0) {
+          {/* Profile section */}
+          <div className="settings-section">
+            <div className="settings-profile-row">
+              <div className="settings-avatar-col">
+                <div
+                  className={`settings-avatar${dragging ? ' dragging' : ''}`}
+                  onClick={handleAvatarClick}
+                  onDragEnter={(e) => {
+                    e.preventDefault();
+                    dragCounter.current++;
+                    setDragging(true);
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                  }}
+                  onDragLeave={() => {
+                    dragCounter.current--;
+                    if (dragCounter.current <= 0) {
+                      dragCounter.current = 0;
+                      setDragging(false);
+                    }
+                  }}
+                  onDrop={(e) => {
                     dragCounter.current = 0;
-                    setDragging(false);
-                  }
-                }}
-                onDrop={(e) => {
-                  dragCounter.current = 0;
-                  handleDrop(e);
-                }}
-              >
-                {profileImage ? (
-                  <img src={profileImage} alt={t('settings.profileAlt')} />
-                ) : (
-                  <div className="settings-avatar-placeholder">
-                    {(name || user.username || '?')[0].toUpperCase()}
+                    handleDrop(e);
+                  }}
+                >
+                  {profileImage ? (
+                    <img src={profileImage} alt={t('settings.profileAlt')} />
+                  ) : (
+                    <div className="settings-avatar-placeholder">
+                      {(name || user.username || '?')[0].toUpperCase()}
+                    </div>
+                  )}
+                  <div className="settings-avatar-overlay">
+                    <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                      <path
+                        d="M14.5 2.5l3 3L6 17H3v-3L14.5 2.5z"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M12 5l3 3"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                      />
+                    </svg>
                   </div>
+                </div>
+                {profileImage && (
+                  <button className="settings-avatar-remove" onClick={() => setProfileImage('')}>
+                    {t('settings.removeImage')}
+                  </button>
                 )}
-                <div className="settings-avatar-overlay">
-                  <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
-                    <path
-                      d="M14.5 2.5l3 3L6 17H3v-3L14.5 2.5z"
-                      stroke="currentColor"
-                      strokeWidth="1.5"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <path
-                      d="M12 5l3 3"
-                      stroke="currentColor"
-                      strokeWidth="1.5"
-                      strokeLinecap="round"
-                    />
-                  </svg>
+              </div>
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/*"
+                style={{ display: 'none' }}
+                onChange={handleFileChange}
+              />
+              <div className="settings-profile-fields">
+                <div className="settings-field">
+                  <label className="settings-label" htmlFor="profile-username">
+                    {t('settings.idLabel')}
+                  </label>
+                  <input
+                    id="profile-username"
+                    name="username"
+                    className="settings-input"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    disabled={saving}
+                    maxLength={32}
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    aria-describedby="profile-username-hint"
+                  />
+                  <span id="profile-username-hint" className="settings-hint">
+                    {t('settings.usernameHint')}
+                  </span>
+                </div>
+                <div className="settings-field">
+                  <label className="settings-label">{t('settings.displayNameLabel')}</label>
+                  <input
+                    className="settings-input"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder={t('settings.displayNamePlaceholder')}
+                  />
                 </div>
               </div>
-              {profileImage && (
-                <button className="settings-avatar-remove" onClick={() => setProfileImage('')}>
-                  {t('settings.removeImage')}
-                </button>
-              )}
             </div>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*"
-              style={{ display: 'none' }}
-              onChange={handleFileChange}
-            />
-            <div className="settings-profile-fields">
-              <div className="settings-field">
-                <label className="settings-label" htmlFor="profile-username">
-                  {t('settings.idLabel')}
-                </label>
-                <input
-                  id="profile-username"
-                  name="username"
-                  className="settings-input"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  disabled={saving}
-                  maxLength={32}
-                  autoComplete="username"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  aria-describedby="profile-username-hint"
-                />
-                <span id="profile-username-hint" className="settings-hint">
-                  {t('settings.usernameHint')}
-                </span>
-              </div>
-              <div className="settings-field">
-                <label className="settings-label">{t('settings.displayNameLabel')}</label>
-                <input
-                  className="settings-input"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder={t('settings.displayNamePlaceholder')}
-                />
-              </div>
-            </div>
-          </div>
 
-          <button
-            className="settings-save-btn"
-            onClick={handleSaveProfile}
-            disabled={saving || !profileDirty}
-          >
-            {saving ? t('settings.saving') : t('settings.saveProfile')}
-          </button>
-        </div>
-
-        {/* How this account opens its notes. Replaces the password section: the
-            service holds no password, so the only thing worth managing here is
-            the set of secrets that can unwrap the vault key. */}
-        <UnlockMethods user={user} />
-
-        <div className="settings-section">
-          <div className="settings-section-title">{workspace.active.name}</div>
-          {workspace.active.role !== 'guest' && (
             <button
               className="settings-save-btn"
-              onClick={() => {
-                onClose();
-                workspace.openManage();
-              }}
+              onClick={handleSaveProfile}
+              disabled={saving || !profileDirty}
             >
-              {t('workspace.manage')}
+              {saving ? t('settings.saving') : t('settings.saveProfile')}
             </button>
-          )}
-        </div>
-
-        <div className="settings-section">
-          <div className="settings-field">
-            <label className="settings-label">{t('settings.languageLabel')}</label>
-            <select
-              className="settings-input"
-              value={locale}
-              onChange={(e) => setLocale(e.target.value as 'ko' | 'en')}
-            >
-              <option value="ko">{t('settings.languageKo')}</option>
-              <option value="en">{t('settings.languageEn')}</option>
-            </select>
           </div>
-        </div>
+
+          {/* How this account opens its notes. Replaces the password section: the
+              service holds no password, so the only thing worth managing here is
+              the set of secrets that can unwrap the vault key. */}
+          <UnlockMethods user={user} />
+
+          <div className="settings-section">
+            <div className="settings-section-title">{workspace.active.name}</div>
+            {workspace.active.role !== 'guest' && (
+              <button
+                className="settings-save-btn"
+                onClick={() => {
+                  onClose();
+                  workspace.openManage();
+                }}
+              >
+                {t('workspace.manage')}
+              </button>
+            )}
+          </div>
+
+          <div className="settings-section">
+            <div className="settings-field">
+              <label className="settings-label">{t('settings.languageLabel')}</label>
+              <select
+                className="settings-input"
+                value={locale}
+                onChange={(e) => setLocale(e.target.value as 'ko' | 'en')}
+              >
+                <option value="ko">{t('settings.languageKo')}</option>
+                <option value="en">{t('settings.languageEn')}</option>
+              </select>
+            </div>
+          </div>
+        </WorkspaceSettingsSections>
       </div>
     </Modal>
   );

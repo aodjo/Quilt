@@ -2,8 +2,12 @@ import { getPreferredLocale } from '../i18n/locale';
 import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
 import type { DbConditionalColorOperation, DbConditionalColorRule, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
+import type { WorkspaceContentPermissions, WorkspaceContentRestoreResult, WorkspaceContentResults,
+  WorkspaceContentStatus, WorkspaceRestoreDestination } from '../../../worker/src/lib/workspace-content-types';
 export type { CommentTextAnchor, CommentTextRange } from '../../../worker/src/lib/comment-text-anchor';
 export type { TrashItem, TrashPreview };
+export type { WorkspaceContentItem, WorkspaceContentPermissions, WorkspaceContentStatus, WorkspaceRestoreDestination }
+  from '../../../worker/src/lib/workspace-content-types';
 
 const BASE = '/api';
 const contentRevisions = new Map<string, string>();
@@ -668,6 +672,59 @@ export function answerWorkspaceInvitation(id: string, accept: boolean) {
     `${BASE}/workspace-invitations/${id}/${accept ? 'accept' : 'decline'}`,
     { method: 'POST' },
   );
+}
+
+export interface WorkspaceRetentionPolicy {
+  trashDays: number;
+  deletedDays: number;
+}
+
+export function fetchWorkspaceRetention(workspaceId: string, signal?: AbortSignal) {
+  return request<WorkspaceRetentionPolicy>(`${BASE}/workspaces/${encodeURIComponent(workspaceId)}/retention`, {
+    headers: { 'X-Workspace-Id': workspaceId }, signal, cache: 'no-store',
+  });
+}
+
+export function updateWorkspaceRetention(workspaceId: string, policy: WorkspaceRetentionPolicy & { confirmationName?: string }, signal?: AbortSignal) {
+  return request<WorkspaceRetentionPolicy>(`${BASE}/workspaces/${encodeURIComponent(workspaceId)}/retention`, {
+    method: 'PUT', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+    body: JSON.stringify(policy), signal,
+  });
+}
+
+function workspaceContentPath(workspaceId: string, trashId?: string) {
+  const base = `${BASE}/workspaces/${encodeURIComponent(workspaceId)}/content-search`;
+  return trashId === undefined ? base : `${base}/${encodeURIComponent(trashId)}`;
+}
+
+export function fetchWorkspaceContent(workspaceId: string, filters: { status: WorkspaceContentStatus; query: string; cursor?: string },
+  signal?: AbortSignal) {
+  const query = new URLSearchParams({ status: filters.status });
+  if (filters.query) query.set('q', filters.query);
+  if (filters.cursor) query.set('cursor', filters.cursor);
+  return request<WorkspaceContentResults>(`${workspaceContentPath(workspaceId)}?${query}`, {
+    headers: { 'X-Workspace-Id': workspaceId }, signal, cache: 'no-store',
+  });
+}
+
+export function fetchWorkspaceContentPermissions(workspaceId: string, trashId: string, signal?: AbortSignal) {
+  return request<WorkspaceContentPermissions>(`${workspaceContentPath(workspaceId, trashId)}/permissions`, {
+    headers: { 'X-Workspace-Id': workspaceId }, signal, cache: 'no-store',
+  });
+}
+
+export function restoreWorkspaceContent(workspaceId: string, trashId: string,
+  destination: WorkspaceRestoreDestination, signal?: AbortSignal) {
+  return request<WorkspaceContentRestoreResult>(`${workspaceContentPath(workspaceId, trashId)}/restore`, {
+    method: 'POST', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ destination }), signal,
+  });
+}
+
+export function deleteWorkspaceContent(workspaceId: string, trashId: string, signal?: AbortSignal) {
+  return request<{ success: boolean }>(workspaceContentPath(workspaceId, trashId), {
+    method: 'DELETE', headers: { 'X-Workspace-Id': workspaceId }, signal,
+  });
 }
 
 export function fetchPages({ workspaceId, signal }: { workspaceId?: string | null; signal?: AbortSignal } = {}) {
