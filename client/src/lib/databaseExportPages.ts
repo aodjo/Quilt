@@ -1,15 +1,26 @@
 import { MAX_UPLOAD_BYTES, uploadExtension } from '../../../worker/src/lib/upload-format';
 import { ApiError, fetchComments, fetchDatabase, fetchLinkedDatabaseView, fetchPage, fetchPages, type DbData, type TreeNode } from './api';
+import { databaseViewPreferenceKey } from './databaseView';
 
 const unreadable = (cause: unknown) => cause instanceof ApiError && (cause.status === 403 || cause.status === 404);
 
-function exportView(data: DbData) {
-  const view = data.views.find(({ id }) => id === data.defaultViewId);
+function exportView(data: DbData, preferred?: string | null) {
+  const view = data.views.find(({ id }) => id === preferred) ?? data.views.find(({ id }) => id === data.defaultViewId);
   return view ? { data, view } : null;
+}
+
+function currentViewId(id: string, workspaceId: string | null, actorId?: string) {
+  if (!actorId) return;
+  try {
+    return localStorage.getItem(databaseViewPreferenceKey(id, actorId, workspaceId));
+  } catch {
+    return undefined;
+  }
 }
 
 export async function databaseExportPageLoader(
   workspaceId: string | null, sourceWorkspaceId: string | null, signal: AbortSignal, includeDatabases = false,
+  currentViewActorId?: string,
 ) {
   const { tree } = await fetchPages({ workspaceId, signal });
   const childIds = new Map<string, string[]>();
@@ -32,7 +43,7 @@ export async function databaseExportPageLoader(
       const children = childIds.get(id);
       if (page.type === 'doc') return { ...page, childIds: children };
       if (!includeDatabases) return null;
-      const database = exportView(await fetchDatabase(id, signal, workspaceId));
+      const database = exportView(await fetchDatabase(id, signal, workspaceId), currentViewId(id, workspaceId, currentViewActorId));
       return database && { ...page, content: '', childIds: children, database };
     } catch (cause) {
       if (unreadable(cause)) return null;
@@ -41,10 +52,12 @@ export async function databaseExportPageLoader(
   };
 }
 
-export async function databaseExportLinkedView(pageId: string, linkId: string, workspaceId: string | null, signal: AbortSignal) {
+export async function databaseExportLinkedView(
+  pageId: string, linkId: string, workspaceId: string | null, signal: AbortSignal, useSourceDefault = false,
+) {
   try {
     const { data, sourceId } = await fetchLinkedDatabaseView(linkId, signal, { workspaceId, hostPageId: pageId });
-    const projection = exportView(data);
+    const projection = exportView(useSourceDefault ? await fetchDatabase(sourceId, signal, workspaceId) : data);
     return projection && { ...projection, sourceId };
   } catch (cause) {
     if (unreadable(cause)) return null;

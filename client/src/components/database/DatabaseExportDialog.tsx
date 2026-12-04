@@ -19,6 +19,7 @@ export interface DatabaseExportOptions {
 
 interface Props {
   actorId?: string;
+  kind?: 'database' | 'document';
   supportsFolders?: boolean;
   onExport: (options: DatabaseExportOptions) => Promise<void>;
   onClose: () => void;
@@ -43,7 +44,7 @@ function savePreference(key: string | undefined, value: string) {
   }
 }
 
-export function DatabaseExportDialog({ actorId, supportsFolders, onExport, onClose }: Props) {
+export function DatabaseExportDialog({ actorId, kind = 'database', supportsFolders, onExport, onClose }: Props) {
   const { t, locale } = useI18n();
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -70,6 +71,7 @@ export function DatabaseExportDialog({ actorId, supportsFolders, onExport, onClo
   const [error, setError] = useState('');
   const [compact, setCompact] = useState(() => window.matchMedia(compactQuery).matches);
   const pdf = format === 'pdf';
+  const showContent = kind === 'document' || format !== 'markdown';
   const scalePercent = Number(scale);
   const invalidScale = pdf && !compact && !(scalePercent > 10 && scalePercent < 200);
 
@@ -101,12 +103,12 @@ export function DatabaseExportDialog({ actorId, supportsFolders, onExport, onClo
     try {
       await onExport({
         format,
-        scope: compact ? 'current' : scope,
+        scope: kind === 'database' && compact ? 'current' : scope,
         includeSubpages,
         ...(supportsFolders && (!pdf || includeSubpages) ? {
           createFolders: includeSubpages && (compact ? defaultFolders : createFolders),
         } : {}),
-        ...(format !== 'markdown' ? { includeFiles: compact || includeFiles } : {}),
+        ...(showContent ? { includeFiles: (kind === 'database' && compact) || includeFiles } : {}),
         ...(format === 'html' ? {
           includeComments: !compact && includeComments,
         } : {}),
@@ -114,7 +116,8 @@ export function DatabaseExportDialog({ actorId, supportsFolders, onExport, onClo
       });
       onClose();
     } catch (cause) {
-      setError(cause instanceof Error && cause.message ? cause.message : t('dbx.exportDialog.failed'));
+      setError(cause instanceof Error && cause.message ? cause.message
+        : t(kind === 'database' ? 'dbx.exportDialog.failed' : 'page.exportDialog.failed'));
     } finally {
       submitting.current = false;
       setPending(false);
@@ -126,6 +129,7 @@ export function DatabaseExportDialog({ actorId, supportsFolders, onExport, onClo
       ref={dialog}
       className="qdb-export-dialog"
       data-database-export-dialog=""
+      data-page-export-kind={kind}
       aria-labelledby={`${id}-title`}
       onCancel={(event) => {
         event.preventDefault();
@@ -133,7 +137,7 @@ export function DatabaseExportDialog({ actorId, supportsFolders, onExport, onClo
       }}
     >
       <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-        <h2 id={`${id}-title`}>{t('dbx.exportDialog.title')}</h2>
+        <h2 id={`${id}-title`}>{t(kind === 'database' ? 'dbx.exportDialog.title' : 'page.actions.export')}</h2>
         <div className="qdb-export-settings">
           <label className="qdb-export-row">
             <span>{t('dbx.exportDialog.format')}</span>
@@ -155,7 +159,7 @@ export function DatabaseExportDialog({ actorId, supportsFolders, onExport, onClo
               <option value="pdf">{t('dbx.exportDialog.pdf')}</option>
             </select>
           </label>
-          <label className="qdb-export-row qdb-export-desktop">
+          <label className={kind === 'database' ? 'qdb-export-row qdb-export-desktop' : 'qdb-export-row'}>
             <span>{t('dbx.exportDialog.views')}</span>
             <select
               data-database-export-scope=""
@@ -167,8 +171,8 @@ export function DatabaseExportDialog({ actorId, supportsFolders, onExport, onClo
               <option value="default">{t('dbx.exportDialog.default')}</option>
             </select>
           </label>
-          {format !== 'markdown' && (
-            <label className="qdb-export-row qdb-export-desktop">
+          {showContent && (
+            <label className={kind === 'database' ? 'qdb-export-row qdb-export-desktop' : 'qdb-export-row'}>
               <span>{t('dbx.exportDialog.content')}</span>
               <select
                 data-database-export-content=""

@@ -22,6 +22,7 @@ import { useI18n } from '../i18n';
 import { PublishDialog } from './PublishDialog';
 import { DocumentPresence } from './DocumentPresence';
 import { DocumentHistory } from './DocumentHistory';
+import { DocumentPageMenu } from './DocumentPageMenu';
 import { ReadOnlyBlocks } from './PublishedPage';
 import './document-chrome.css';
 import { DatabaseRowPageProperties } from './database/DatabaseRowPageProperties';
@@ -366,6 +367,10 @@ export function Editor({ pageId }: Props) {
             >
               {t('publish.share')}
             </button>
+          )}
+          {page?.type === 'doc' && (
+            <DocumentPageMenu page={page} permission={permission}
+              hasPendingEdits={() => hasUnsavedChanges() || !!collaboration.client?.state.pending} />
           )}
         </div>
       </header>
