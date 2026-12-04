@@ -10,6 +10,7 @@ import { useWorkspaces } from '../workspaces';
 import { EmojiPicker } from './EmojiPicker';
 import { PageActionMenu } from './PageActionMenu';
 import { LibraryActionDialog, PageMoveDialog, pageMoveAncestors } from './PageMoveDialog';
+import { useWorkspaceCopyCompletion } from './WorkspaceCopyCompletion';
 
 type Action = 'move' | 'trash' | 'icon';
 
@@ -24,6 +25,7 @@ export function LibraryBulkActions({ section, selected, onClear, busy, onBusyCha
   const { favorites, pages, user, refreshPages } = useAppContext();
   const { active: workspace } = useWorkspaces();
   const { t } = useI18n();
+  const completeWorkspaceCopy = useWorkspaceCopyCompletion();
   const [action, setAction] = useState<Action>();
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -149,6 +151,11 @@ export function LibraryBulkActions({ section, selected, onClear, busy, onBusyCha
       </div>}
     </div>}
     {action === 'move' && <PageMoveDialog selected={selected} busy={busy} error={error} onClose={close}
+      workspaceCopy={{ onCopied: (result, target) => {
+        completeWorkspaceCopy(result, target);
+        close();
+        onClear();
+      } }}
       onMove={(target) => void move(target)} />}
     {(action === 'trash' || action === 'icon') && <LibraryActionDialog title={t(action === 'trash' ? 'library.trashDatabase' : 'library.editIcon')}
       busy={busy} onClose={close}>

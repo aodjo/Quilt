@@ -1336,6 +1336,7 @@ function DatabasePanel({
                 canUndo={history.canUndo} canRedo={history.canRedo} historyBusy={history.busy}
                 locked={!!data.structureLock}
                 currentViewId={view.id} exportChoices={choices}
+                beforeCopy={() => !pending.current.length && !failed.current.length}
                 onUndo={(invoker) => { void runPageHistory('undo', invoker); }}
                 onRedo={(invoker) => { void runPageHistory('redo', invoker); }}
                 onHistory={(invoker) => documentHistory.current?.open(invoker) ?? false}

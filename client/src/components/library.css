@@ -189,6 +189,8 @@
 }
 .library-dialog-close:hover:not(:disabled) { background: var(--bg-hover); }
 .library-move-search { width: 100%; box-sizing: border-box; margin-block: 12px 6px; }
+.workspace-copy-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-block: 10px; font-size: 13px; }
+.workspace-copy-picker select { min-width: 0; max-width: 100%; }
 .library-move-options,
 .library-icon-options { min-width: 0; margin: 0; padding: 0; border: 0; }
 .library-move-options { max-height: min(46vh, 300px); overflow: auto; }

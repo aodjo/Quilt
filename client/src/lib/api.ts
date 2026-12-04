@@ -6,6 +6,7 @@ import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-typ
 import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
 import type { LibraryResult, LibraryPreferences, LibraryTrashResult } from '../../../worker/src/lib/library-types';
 import type { LibraryMoveDestination, LibraryMoveResult } from '../../../worker/src/lib/library-move-types';
+import type { WorkspaceCopyRequest, WorkspaceCopyResult } from '../../../worker/src/lib/workspace-copy-types';
 import type { DatabaseRowMoveResult, DatabaseRowMoveUndoResult } from '../../../worker/src/lib/database-row-move-types';
 import type { SidebarChange, SidebarLayout } from '../../../worker/src/lib/sidebar-types';
 import type { WorkspaceContentFacets, WorkspaceContentFilters, WorkspaceContentManagementDetail, WorkspaceContentManagementRequest,
@@ -15,6 +16,7 @@ export type { CommentTextAnchor, CommentTextRange } from '../../../worker/src/li
 export type { TrashItem, TrashPreview };
 export type { PageArchiveStatus };
 export type { DatabaseRowMoveResult };
+export type { WorkspaceCopyResult };
 export type { WorkspaceArchivedContentItem, WorkspaceContentAudience, WorkspaceContentFacets, WorkspaceContentFilters,
   WorkspaceContentItem, WorkspaceContentManagementChange, WorkspaceContentManagementDetail, WorkspaceContentManagementStatus,
   WorkspaceContentPermissions, WorkspaceContentStatus, WorkspaceRestoreDestination }
@@ -854,6 +856,13 @@ export function moveLibraryPages(workspaceId: string, ids: string[], destination
   return request<LibraryMoveResult>(`${BASE}/library/move`, {
     method: 'POST', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
     body: JSON.stringify({ ids, destination }),
+  });
+}
+
+export function duplicateWorkspacePages(workspaceId: string, options: WorkspaceCopyRequest) {
+  return request<WorkspaceCopyResult>(`${BASE}/library/duplicate`, {
+    method: 'POST', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+    body: JSON.stringify(options),
   });
 }
 

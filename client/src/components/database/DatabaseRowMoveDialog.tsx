@@ -5,6 +5,7 @@ import { useI18n } from '../../i18n';
 import * as api from '../../lib/api';
 import { useWorkspaces } from '../../workspaces';
 import { PageMoveDialog } from '../PageMoveDialog';
+import { useWorkspaceCopyCompletion } from '../WorkspaceCopyCompletion';
 import { useDatabaseRowMoveNotice } from './DatabaseRowMoveNotice';
 import { useDatabaseActionHistory } from './useDatabaseActionHistory';
 
@@ -33,17 +34,19 @@ function moveLoss(cause: unknown): DatabaseRowMovePropertyLoss | undefined {
   if (details.properties.length || structure?.hierarchy || structure?.dependencies) return details as DatabaseRowMovePropertyLoss;
 }
 
-export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, onMoved }: {
+export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, onMoved, openCopyOf }: {
   databaseId: string;
   items: DatabaseRowMoveItem[];
   beforeMove: () => boolean | Promise<boolean>;
   onClose: () => void;
   onMoved: (result: api.DatabaseRowMoveResult) => void;
+  openCopyOf?: string;
 }) {
   const { t, locale } = useI18n();
   const { active: workspace } = useWorkspaces();
   const announce = useDatabaseRowMoveNotice();
   const history = useDatabaseActionHistory();
+  const completeWorkspaceCopy = useWorkspaceCopyCompletion();
   const [workspaceId] = useState(api.getWorkspaceId);
   const submitting = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -96,5 +99,9 @@ export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, 
   return <PageMoveDialog selected={items.map(({ pageId, ownerId }) => ({
     id: pageId ?? '', parentId: databaseId, ownerId, type: 'doc',
   }))} busy={busy} error={error} sourceDatabaseId={databaseId}
+    workspaceCopy={items.length > 0 && items.every(({ pageId }) => pageId) ? {
+      beforeCopy: async () => { await history.writeBarrier(); return beforeMove(); },
+      onCopied: (result, target) => { onClose(); completeWorkspaceCopy(result, target, openCopyOf); },
+    } : undefined}
     confirmation={loss && { destination: loss.destination, message }} onClose={onClose} onMove={(destination) => void move(destination)} />;
 }

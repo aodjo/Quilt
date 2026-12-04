@@ -11,8 +11,11 @@ import { recentPages } from '../../lib/recentPages';
 import { useWorkspaces } from '../../workspaces';
 import type { PageArchiveControls } from '../../hooks/usePageArchive';
 import { PageActionMenu, type PageActionMenuItem } from '../PageActionMenu';
+import { PageMoveDialog, WorkspaceMoveSelect } from '../PageMoveDialog';
+import { useWorkspaceCopyCompletion } from '../WorkspaceCopyCompletion';
 import { DatabaseExportDialog, type DatabaseExportOptions } from './DatabaseExportDialog';
 import { DatabaseMoveDialog, type DatabaseMoveDestination } from './DatabaseMoveDialog';
+import { useDatabaseActionHistory } from './useDatabaseActionHistory';
 
 type ActionDialogMode = 'trash' | 'duplicate';
 type DialogMode = ActionDialogMode | 'move' | 'export';
@@ -83,6 +86,7 @@ interface Props {
   locked: boolean;
   currentViewId: string;
   exportChoices: NonNullable<api.DbData['relationOptions']>;
+  beforeCopy: () => boolean;
   onUndo: (invoker?: HTMLElement) => void;
   onRedo: (invoker?: HTMLElement) => void;
   onHistory: (invoker?: HTMLElement) => boolean;
@@ -147,13 +151,15 @@ const compactQuery = '(max-width: 700px)';
 
 export function DatabasePageMenu({
   pageId, title, workspaceId, canEdit, archive, onViewArchived, canUndo, canRedo, historyBusy, locked,
-  currentViewId, exportChoices,
+  currentViewId, exportChoices, beforeCopy,
   onUndo, onRedo, onHistory, onLock,
 }: Props) {
   const { t, locale } = useI18n();
   const { user, pages, favorites, refreshPages } = useAppContext();
   const { active: workspace } = useWorkspaces();
   const navigate = useNavigate();
+  const history = useDatabaseActionHistory();
+  const completeWorkspaceCopy = useWorkspaceCopyCompletion();
   const area = useRef<HTMLDivElement>(null);
   const mounted = useRef(false);
   const busy = useRef(false);
@@ -163,6 +169,7 @@ export function DatabasePageMenu({
   const duplicateRequests = useRef(new Map<boolean, string>());
   const [operation, setOperation] = useState<Operation>();
   const [mode, setMode] = useState<DialogMode>();
+  const [copyWorkspaceId, setCopyWorkspaceId] = useState<string>();
   const [locations, setLocations] = useState<MoveLocations>();
   const [moveLoadError, setMoveLoadError] = useState<string>();
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
@@ -190,6 +197,7 @@ export function DatabasePageMenu({
     moveRequest.current?.abort();
     exportRequest.current?.abort();
     setMode(undefined);
+    setCopyWorkspaceId(undefined);
     requestAnimationFrame(() => invoker()?.focus({ preventScroll: true }));
   };
   const reportError = (cause?: unknown) => {
@@ -384,11 +392,19 @@ export function DatabasePageMenu({
       <PageActionMenu label={t('page.actions.label')} groups={groups} />
       {notice && !mode && <p className={`qdb-view-link-status${notice.error ? ' qdb-history-error' : ''}`}
         data-page-action-feedback="" role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}
-      {mode === 'move' && canEdit && (
+      {mode === 'move' && canMove && copyWorkspaceId && (
+        <PageMoveDialog selected={[source]} busy={false} error="" initialWorkspaceId={copyWorkspaceId}
+          onReturnWorkspace={() => setCopyWorkspaceId(undefined)} onClose={closeDialog}
+          workspaceCopy={{ beforeCopy: async () => { await history.writeBarrier(); return beforeCopy(); },
+            onCopied: (result, target) => { closeDialog(); completeWorkspaceCopy(result, target, pageId); } }} />
+      )}
+      {mode === 'move' && canMove && !copyWorkspaceId && (
         <DatabaseMoveDialog
           candidates={locations?.candidates ?? []} currentParentId={locations?.currentParentId ?? null}
           allowTopLevel={!!locations?.topLevelLabel} topLevelLabel={locations?.topLevelLabel ?? ''}
           loading={!locations && !moveLoadError} loadError={moveLoadError}
+          workspacePicker={(moving) => <WorkspaceMoveSelect value={workspace.id} disabled={moving}
+            onChange={(id) => setCopyWorkspaceId(id === workspace.id ? undefined : id)} />}
           onMove={move} onClose={closeDialog}
         />
       )}

@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, FileText, Folder, Search } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -19,12 +19,13 @@ interface Props {
   topLevelLabel: string;
   loading?: boolean;
   loadError?: string;
+  workspacePicker?: (busy: boolean) => ReactNode;
   onMove: (parentId: string | null) => Promise<void>;
   onClose: () => void;
 }
 
 export function DatabaseMoveDialog({
-  candidates, currentParentId, allowTopLevel, topLevelLabel, loading, loadError, onMove, onClose,
+  candidates, currentParentId, allowTopLevel, topLevelLabel, loading, loadError, workspacePicker, onMove, onClose,
 }: Props) {
   const { t } = useI18n();
   const id = useId();
@@ -182,6 +183,7 @@ export function DatabaseMoveDialog({
           </p>
         )}
         {(loadError || error) && <p className="qdb-move-error" role="alert">{loadError || error}</p>}
+        {workspacePicker?.(busy)}
         <footer>
           {busy && <p className="qdb-move-message" role="status" data-database-move-pending="">{t('dbx.moveDialog.moving')}</p>}
           <button type="button" onClick={onClose} disabled={busy}>{t('dbx.cancel')}</button>

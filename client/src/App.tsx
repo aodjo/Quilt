@@ -34,6 +34,7 @@ import { WorkspaceProvider, useWorkspaces } from './workspaces';
 import { visitPage } from './lib/recentPages';
 import { usePageCreation } from './hooks/usePageCreation';
 import { WorkspaceNavigationButton } from './components/WorkspaceNavigation';
+import { WorkspaceCopyCompletion } from './components/WorkspaceCopyCompletion';
 import { WorkspaceNavigationContext, useWorkspaceNavigation } from './hooks/useWorkspaceNavigation';
 import './App.css';
 
@@ -376,22 +377,24 @@ function AuthenticatedApp({
               <InboxPane />
               <main ref={navigation.main} className="main" tabIndex={-1} inert={navigation.open}>
                 <div className="workspace-nav-fallback"><WorkspaceNavigationButton fallback /></div>
-                <DatabaseRowMoveNoticeProvider key={workspace.id} workspaceId={workspace.id} refreshPages={refresh}>
-                  {/* Keyed by path so navigating away clears a captured error. */}
-                  <ErrorBoundary key={libraryRoute ? '/library' : location.pathname}>
-                    <Routes>
-                      <Route path="/inbox" element={<InboxPage />} />
-                      <Route path="/library/:libraryView?" element={<LibraryPage library={library} pagesLoading={pagesLoading}
-                        trees={{ personal: personalTree, shared: sharedTree, teams: teamTrees }} />} />
-                      <Route path="/trash" element={<TrashView onRestored={refresh} />} />
-                      <Route
-                        path="/:pageId"
-                        element={<PageContent pages={pages} pagesLoading={pagesLoading} onVisit={library.visit} />}
-                      />
-                      <Route path="/" element={<HomePage />} />
-                    </Routes>
-                  </ErrorBoundary>
-                </DatabaseRowMoveNoticeProvider>
+                <WorkspaceCopyCompletion>
+                  <DatabaseRowMoveNoticeProvider key={workspace.id} workspaceId={workspace.id} refreshPages={refresh}>
+                    {/* Keyed by path so navigating away clears a captured error. */}
+                    <ErrorBoundary key={libraryRoute ? '/library' : location.pathname}>
+                      <Routes>
+                        <Route path="/inbox" element={<InboxPage />} />
+                        <Route path="/library/:libraryView?" element={<LibraryPage library={library} pagesLoading={pagesLoading}
+                          trees={{ personal: personalTree, shared: sharedTree, teams: teamTrees }} />} />
+                        <Route path="/trash" element={<TrashView onRestored={refresh} />} />
+                        <Route
+                          path="/:pageId"
+                          element={<PageContent pages={pages} pagesLoading={pagesLoading} onVisit={library.visit} />}
+                        />
+                        <Route path="/" element={<HomePage />} />
+                      </Routes>
+                    </ErrorBoundary>
+                  </DatabaseRowMoveNoticeProvider>
+                </WorkspaceCopyCompletion>
               </main>
               {navigation.open && (
                 <button type="button" className="qdb-mobile-backdrop" data-workspace-navigation-backdrop=""

@@ -12,6 +12,7 @@ import { DatabaseExportDialog, type DatabaseExportOptions } from './database/Dat
 import { DatabaseRowMoveDialog } from './database/DatabaseRowMoveDialog';
 import { PageActionMenu, type PageActionMenuItem } from './PageActionMenu';
 import { PageMoveDialog } from './PageMoveDialog';
+import { useWorkspaceCopyCompletion } from './WorkspaceCopyCompletion';
 
 interface Props {
   page: api.Page;
@@ -53,6 +54,7 @@ function DocumentPageActions({ page, actorId, workspaceId, guest, hasPendingEdit
   const { refreshPages } = useAppContext();
   const { active: workspace } = useWorkspaces();
   const request = useRef<AbortController>(null);
+  const completeWorkspaceCopy = useWorkspaceCopyCompletion();
   const [dialog, setDialog] = useState<'export' | 'move'>();
   const [notice, setNotice] = useState('');
   const [moveError, setMoveError] = useState('');
@@ -146,8 +148,13 @@ function DocumentPageActions({ page, actorId, workspaceId, guest, hasPendingEdit
         onExport={prepareExport} onClose={() => setDialog(undefined)} />}
       {dialog === 'move' && databaseId && <DatabaseRowMoveDialog databaseId={databaseId}
         items={[{ pageId: page.id, ownerId: page.ownerId }]} beforeMove={() => !hasPendingEdits()}
+        openCopyOf={page.id}
         onClose={() => setDialog(undefined)} onMoved={() => setDialog(undefined)} />}
       {dialog === 'move' && !databaseId && <PageMoveDialog selected={[page]} busy={moving} error={moveError}
+        workspaceCopy={{ beforeCopy: () => !hasPendingEdits(), onCopied: (result, target) => {
+          setDialog(undefined);
+          completeWorkspaceCopy(result, target, page.id);
+        } }}
         onClose={() => setDialog(undefined)} onMove={(target) => void move(target)} />}
       {notice && !dialog && <p className="qdb-view-link-status" data-page-action-feedback="" role="status">
         {notice}
