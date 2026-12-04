@@ -110,6 +110,11 @@ try {
   const get = () => request<DbData>(owner, endpoint);
   const mutate = (action: DbMutation, id = source.id) =>
     request<DbData>(owner, `/api/database/${id}/mutate`, 'POST', action);
+  const trackedRowUpdate = (action: DbMutation) => {
+    assert.ok(action.type === 'row.update' && action.historyId);
+    const { historyId, ...update } = action;
+    return update;
+  };
   const now = new Date().toISOString(),
     today = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Seoul',
@@ -968,7 +973,7 @@ try {
   const groupOrigin = groupCard(groupPriority.normal, groupStatus.ready, '이동할 카드');
   const groupDestination = boardCell(groupPriority.urgent, groupStatus.working);
   const movedCard = await groupAction('row.update', () => groupOrigin.dragTo(groupDestination));
-  assert.deepEqual(movedCard.action, {
+  assert.deepEqual(trackedRowUpdate(movedCard.action), {
     type: 'row.update',
     id: 'group-move',
     cells: { status: 'working', priority: 'urgent' },
@@ -1163,7 +1168,7 @@ try {
       .locator('.qdb-timeline-grip[draggable="true"]')
       .dragTo(unusedTimelineHeader),
   );
-  assert.deepEqual(movedTimelineRow.action, {
+  assert.deepEqual(trackedRowUpdate(movedTimelineRow.action), {
     type: 'row.update',
     id: 'group-keep',
     cells: { status: 'unused' },
@@ -1204,7 +1209,7 @@ try {
     await groupPage.mouse.up();
   });
   const chartMove = { type: 'row.update', id: 'group-keep', cells: { status: 'ready' } };
-  assert.deepEqual(movedTimelineBar.action, chartMove);
+  assert.deepEqual(trackedRowUpdate(movedTimelineBar.action), chartMove);
   const movedBarCells = movedTimelineBar.data.rows.find(({ id }) => id === 'group-keep')?.cells;
   assert.equal(movedBarCells?.status, 'ready');
   assert.equal(movedBarCells?.groupDue, today);
@@ -1216,7 +1221,7 @@ try {
   );
   assert.equal(await keepDateBar.getAttribute('data-start'), today);
   groupPage.off('request', recordChartMoveRequest);
-  assert.deepEqual(chartMoveRequests, [chartMove]);
+  assert.deepEqual(chartMoveRequests.map(trackedRowUpdate), [chartMove]);
   await screenshot('timeline-chart-only-group-controls', groupPage);
 
   stage = 'published gallery group controls';
@@ -1486,7 +1491,7 @@ try {
   assert.equal(await sharedTitleA.getByRole('textbox').count(), 0);
   const sharedTitleMutation = await groupAction('row.update', () => sharedTitleEditor.press('Tab'));
   const sharedTitleChange = { type: 'row.update', id: multiRowId, cells: { title: editedMultiTitle } };
-  assert.deepEqual(sharedTitleMutation.action, sharedTitleChange);
+  assert.deepEqual(trackedRowUpdate(sharedTitleMutation.action), sharedTitleChange);
   await sharedTitleA.getByText(editedMultiTitle, { exact: true }).waitFor();
   await sharedTitleB.getByText(editedMultiTitle, { exact: true }).waitFor();
   const tagTableToggleA = tagTable(groupTags.a).locator('.qdb-group-row button');
@@ -1498,7 +1503,7 @@ try {
   await groupPage.reload();
   await sharedTitleA.getByText(editedMultiTitle, { exact: true }).waitFor();
   await sharedTitleB.getByText(editedMultiTitle, { exact: true }).waitFor();
-  assert.deepEqual(multiRowEdits, [sharedTitleChange]);
+  assert.deepEqual(multiRowEdits.map(trackedRowUpdate), [sharedTitleChange]);
   await screenshot('table-multi-value-groups', groupPage);
 
   stage = 'gallery and list show individual tag memberships';
@@ -1528,7 +1533,7 @@ try {
   const galleryTagChange = {
     type: 'row.update', id: galleryTagRowId, cells: { multiGroupingTag: ['tag-c'] },
   };
-  assert.deepEqual(galleryTagMutation.action, galleryTagChange);
+  assert.deepEqual(trackedRowUpdate(galleryTagMutation.action), galleryTagChange);
   assert.deepEqual(
     galleryTagMutation.data.rows.find(({ id }) => id === multiRowId)?.cells.multiGroupingTag,
     ['tag-a', 'tag-b'],
@@ -1601,7 +1606,7 @@ try {
   const timelineTagChange = {
     type: 'row.update', id: multiRowId, cells: { multiGroupingTag: ['tag-b', 'tag-c'] },
   };
-  assert.deepEqual(timelineTagMutation.action, timelineTagChange);
+  assert.deepEqual(trackedRowUpdate(timelineTagMutation.action), timelineTagChange);
   const movedTagCells = timelineTagMutation.data.rows.find(({ id }) => id === multiRowId)?.cells;
   assert.equal(movedTagCells?.groupDue, today);
   assert.deepEqual(movedTagCells?.multiGroupingTag, ['tag-b', 'tag-c']);
@@ -1613,7 +1618,7 @@ try {
   assert.equal(await tagTimeTableRow(groupTags.a).count(), 0);
   assert.equal(await tagTimeTrackRow(groupTags.a).count(), 0);
   groupPage.off('request', recordMultiRowEdit);
-  assert.deepEqual(multiRowEdits, [sharedTitleChange, galleryTagChange, timelineTagChange]);
+  assert.deepEqual(multiRowEdits.map(trackedRowUpdate), [sharedTitleChange, galleryTagChange, timelineTagChange]);
   await groupPage.close();
   console.log('Verified: individual tag placements, shared table edits, prefilled cards, and isolated timeline membership moves');
 
@@ -1703,7 +1708,7 @@ try {
   const pickedStatus = await statusAction('row.update', () =>
     pickerProgressGroup.getByRole('option', { name: reviewStatusName, exact: true }).click(),
   );
-  assert.deepEqual(pickedStatus.action, {
+  assert.deepEqual(trackedRowUpdate(pickedStatus.action), {
     type: 'row.update', id: 'wf-review-row', cells: { workflowStatus: reviewStatus.id },
   });
   await statusPicker.waitFor({ state: 'hidden' });
@@ -1760,14 +1765,14 @@ try {
   const workflowDrop = {
     type: 'row.update', id: 'wf-move-row', cells: { workflowStatus: reviewStatus.id },
   };
-  assert.deepEqual(movedWorkflowCard.action, workflowDrop);
+  assert.deepEqual(trackedRowUpdate(movedWorkflowCard.action), workflowDrop);
   assert.equal(
     movedWorkflowCard.data.rows.find(({ id }) => id === 'wf-move-row')?.cells.workflowStatus,
     reviewStatus.id,
   );
   await workflowCard(categoryLabels[1], 'wf-move-row').waitFor();
   statusPage.off('request', recordWorkflowDrop);
-  assert.deepEqual(workflowDropRequests, [workflowDrop]);
+  assert.deepEqual(workflowDropRequests.map(trackedRowUpdate), [workflowDrop]);
 
   await saveBoardStatusMode('exact');
   await workflowCard(reviewStatusName, 'wf-move-row').waitFor();
@@ -1991,7 +1996,7 @@ try {
   const reviewStatusCheckbox = workflowStatusCheckbox('wf-review-row');
   const changeCheckboxStatus = async (optionId: string, trigger: () => Promise<void>) => {
     const saved = await statusAction('row.update', trigger);
-    assert.deepEqual(saved.action, {
+    assert.deepEqual(trackedRowUpdate(saved.action), {
       type: 'row.update', id: 'wf-review-row', cells: { workflowStatus: optionId },
     });
     assert.equal(saved.data.rows.find(({ id }) => id === 'wf-review-row')?.cells.workflowStatus, optionId);
@@ -2191,7 +2196,7 @@ try {
     const input = field.getByRole('textbox', { name, exact: true });
     await input.fill(value);
     const saved = await visibilityAction('row.update', () => input.press('Enter'));
-    assert.deepEqual(saved.action, { type: 'row.update', id: 'visibility-empty', cells: { [propertyId]: value } });
+    assert.deepEqual(trackedRowUpdate(saved.action), { type: 'row.update', id: 'visibility-empty', cells: { [propertyId]: value } });
     await field.getByText(value, { exact: true }).waitFor();
   };
   await editRevealedProperty('internalNote', '내부 기록', '숨겨진 상태에서 수정함');
@@ -2415,7 +2420,7 @@ try {
   const updatedPinnedNote = '고정된 곳에서 수정한 기록';
   await pinnedNoteInput.fill(updatedPinnedNote);
   const savedPinnedNote = await visibilityAction('row.update', () => pinnedNoteInput.press('Enter'));
-  assert.deepEqual(savedPinnedNote.action, {
+  assert.deepEqual(trackedRowUpdate(savedPinnedNote.action), {
     type: 'row.update', id: 'visibility-empty', cells: { internalNote: updatedPinnedNote },
   });
   await pinnedProperty('internalNote').getByText(updatedPinnedNote, { exact: true }).waitFor();
@@ -2727,7 +2732,7 @@ try {
   const updatedDetailsPlacementValue = '상세 패널에서 수정한 내역';
   await detailsPlacementInput.fill(updatedDetailsPlacementValue);
   const savedDetailsPlacementValue = await visibilityAction('row.update', () => detailsPlacementInput.press('Enter'));
-  assert.deepEqual(savedDetailsPlacementValue.action, {
+  assert.deepEqual(trackedRowUpdate(savedDetailsPlacementValue.action), {
     type: 'row.update', id: 'visibility-empty', cells: { details: updatedDetailsPlacementValue },
   });
   await detailsProperty.getByText(updatedDetailsPlacementValue, { exact: true }).waitFor();
@@ -3329,13 +3334,14 @@ try {
   };
   const samePinnedHeading = (marker: string) =>
     pinnedHeader().and(visibilityPage.locator(`[data-e2e-pin-heading="${marker}"]`)).waitFor();
-  const editPinnedNoteInTab = async (value: string) => {
+  const editPinnedNoteInTab = async (value: string, layout: 'peek' | 'full') => {
     const note = pinnedProperty('internalNote');
     await note.locator('.qdb-cell-trigger').click();
     const input = note.getByRole('textbox', { name: '내부 기록', exact: true });
     await input.fill(value);
     const saved = await visibilityAction('row.update', () => input.press('Enter'));
-    assert.deepEqual(saved.action, { type: 'row.update', id: 'visibility-empty', cells: { internalNote: value } });
+    const update = layout === 'peek' ? trackedRowUpdate(saved.action) : saved.action;
+    assert.deepEqual(update, { type: 'row.update', id: 'visibility-empty', cells: { internalNote: value } });
     await note.getByText(value, { exact: true }).waitFor();
     await linkedRowTab().and(visibilityPage.locator('[aria-selected="true"]')).waitFor();
   };
@@ -3360,7 +3366,7 @@ try {
     ['row-tab-visible']);
   await samePinnedHeading('peek');
   const savedPeekTabPin = '연결 탭에서 편집한 고정 기록';
-  await editPinnedNoteInTab(savedPeekTabPin);
+  await editPinnedNoteInTab(savedPeekTabPin, 'peek');
   await samePinnedHeading('peek');
   await screenshot('row-layout-linked-tab-peek', visibilityPage);
   await linkedRowTab().press('Home');
@@ -3381,7 +3387,7 @@ try {
   await linkedRowTabEntries().filter({ hasText: '탭에서 확인할 업무' }).waitFor();
   await samePinnedHeading('full');
   const savedFullTabPin = '전체 페이지 연결 탭에서 편집한 고정 기록';
-  await editPinnedNoteInTab(savedFullTabPin);
+  await editPinnedNoteInTab(savedFullTabPin, 'full');
   await samePinnedHeading('full');
   await screenshot('row-layout-linked-tab-full-page', visibilityPage);
   await contentTab().click();
@@ -4355,7 +4361,7 @@ try {
   await editablePropertyComment.fill(updatedPropertyCommentValue);
   const editedPropertyComment = await groupAction('row.update', () => editablePropertyComment.press('Enter'),
     propertyCommentOwner, propertyCommentEndpoint);
-  assert.deepEqual(editedPropertyComment.action, {
+  assert.deepEqual(trackedRowUpdate(editedPropertyComment.action), {
     type: 'row.update', id: propertyCommentRowId, cells: { note: updatedPropertyCommentValue },
   });
   await propertyCommentCell('note').getByText(updatedPropertyCommentValue, { exact: true }).waitFor();
@@ -4815,7 +4821,7 @@ try {
     await assignmentPersonCell(property).locator('.qdb-cell-trigger').click();
     const picker = assignmentOwnerPage.getByRole('listbox', { name: property.name, exact: true });
     const result = await assignmentChange('row.update', () => picker.getByRole('option', { name, exact: true }).click());
-    assert.deepEqual(result.action, { type: 'row.update', id: assignmentRowId, cells: { [property.id]: expected } });
+    assert.deepEqual(trackedRowUpdate(result.action), { type: 'row.update', id: assignmentRowId, cells: { [property.id]: expected } });
     assert.deepEqual(result.data.rows.find(({ id }) => id === assignmentRowId)?.cells[property.id], expected);
     await assignmentOwnerPage.keyboard.press('Escape');
     await picker.waitFor({ state: 'hidden' });
@@ -5412,7 +5418,7 @@ try {
     const input = neutralScore.getByRole('textbox', { name: '색상 점수', exact: true });
     await input.fill(String(score));
     const updated = await groupAction('row.update', () => input.press('Enter'), colorPage, colorEndpoint);
-    assert.deepEqual(updated.action, { type: 'row.update', id: 'color-neutral', cells: { 'color-score': score } });
+    assert.deepEqual(trackedRowUpdate(updated.action), { type: 'row.update', id: 'color-neutral', cells: { 'color-score': score } });
     await neutralTitle.and(colorPage.locator(score ? '[data-conditional-color="blue"]' : ':not([data-conditional-color])')).waitFor();
   }
   const lightTint = await background(colorCell('color-high', 'title'));

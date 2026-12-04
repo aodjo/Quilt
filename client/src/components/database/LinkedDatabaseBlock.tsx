@@ -17,6 +17,8 @@ import { computedDatabaseDateProperties } from '../../lib/databaseDateFilters';
 import { useI18n } from '../../i18n';
 import { DatabaseNewRow } from './DatabaseNewRow';
 import { DatabaseSurface } from './DatabaseSurface';
+import { useDatabaseRowHistory } from './useDatabaseRowHistory';
+import { useDatabaseHistoryShortcuts } from './useDatabaseHistoryShortcuts';
 import { ColumnQuickSettings } from './ColumnQuickSettings';
 import { DatabaseViewActionDialog } from './DatabaseViewActionDialog';
 import { PropertyEditor } from './PropertyEditor';
@@ -115,6 +117,15 @@ export function LinkedDatabaseBlock({
   const [propertyToDelete, setPropertyToDelete] = useState<DbProperty>();
   const [hierarchyRowId, setHierarchyRowId] = useState<string>();
   const refresh = useRef<() => Promise<void>>(async () => {});
+  const sourceId = result?.sourceId;
+  const sourceEditable = !readOnly && (result?.data.permission === 'edit' || result?.data.permission === 'full');
+  const historyKey = actorId && sourceId && live && display !== 'page' && !readOnly
+    ? JSON.stringify([workspaceId.current, sourceId, actorId]) : undefined;
+  const history = useDatabaseRowHistory(historyKey, (action) => {
+    if (!sourceId) return Promise.reject(new DOMException('Database changed', 'AbortError'));
+    return api.mutateDatabase(sourceId, action, workspaceId.current);
+  });
+  const historyShortcuts = useDatabaseHistoryShortcuts(history, !!historyKey && sourceEditable, () => refresh.current());
   const choices = useDatabaseChoices(display === 'page' ? null : result?.data ?? null, workspaceId.current);
   const schema = result?.data.schema;
   const computed = result?.data.computed;
@@ -182,24 +193,23 @@ export function LinkedDatabaseBlock({
   }
   if (!result) return <p role="status">{t('common.loading')}</p>;
 
-  const { data, sourceId } = result;
+  const { data, sourceId: loadedSourceId } = result;
   if (display === 'page') {
     return (
       <section ref={element} data-database-page-link="" id={`linked-${linkId}`} contentEditable={false}>
-        <Link className="quilt-database-page-link" to={linkedDatabaseViewPath(sourceId, linkId)}>
+        <Link className="quilt-database-page-link" to={linkedDatabaseViewPath(loadedSourceId, linkId)}>
           <Table2 size={16} aria-hidden="true" />
           {data.title || t('sidebar.untitledDatabase')}
         </Link>
       </section>
     );
   }
-  const canEdit = !readOnly && (data.permission === 'edit' || data.permission === 'full');
+  const canEdit = sourceEditable;
   const canConfigure = !readOnly && result.canConfigure;
   const canEditSchema = canConfigure && canEdit && !structureLockedFor(data, actorId);
   const canEditHierarchy = canEdit && !!data.subItemsEnabled;
   const hierarchyRow = data.rows.find((row) => row.id === hierarchyRowId);
-  const mutate = (action: api.DbMutation) =>
-    api.mutateDatabase(sourceId, action, workspaceId.current);
+  const mutate = history.record;
   const update = async (row: DbRow, cells: Record<string, DbValue>) => {
     setError('');
     try {
@@ -210,7 +220,7 @@ export function LinkedDatabaseBlock({
       await refresh.current();
     }
   };
-  const openRow = (row: DbRow) => navigate(`/${sourceId}?row=${encodeURIComponent(row.id)}`);
+  const openRow = (row: DbRow) => navigate(`/${loadedSourceId}?row=${encodeURIComponent(row.id)}`);
   const sharedView = data.views[0];
   const draft = canConfigure && columnDraft?.linkId === linkId ? columnDraft.change : undefined;
   const shownFilters = draft?.filters ?? sharedView.filters;
@@ -327,11 +337,14 @@ export function LinkedDatabaseBlock({
       className="quilt-linked-database"
       id={`linked-${linkId}`}
       contentEditable={false}
+      data-database-history-surface=""
+      onKeyDownCapture={historyShortcuts.onKeyDownCapture}
+      aria-busy={history.busy || undefined}
     >
       <header className="quilt-linked-toolbar">
         <Table2 size={16} aria-hidden="true" />
         <strong>{selectedView.name}</strong>
-        <Link to={`/${sourceId}`} aria-label={t('dbx.link.openSource')}>
+        <Link to={`/${loadedSourceId}`} aria-label={t('dbx.link.openSource')}>
           {data.title || t('sidebar.untitledDatabase')}
           <ArrowUpRight size={14} aria-hidden="true" />
         </Link>
@@ -359,6 +372,7 @@ export function LinkedDatabaseBlock({
           />
         )}
       </header>
+      {historyShortcuts.feedback}
       {(error || failed) && <p role="alert">{error || t('db.loadFailed')}</p>}
       {canConfigure && (shownFilters.some((filter) => !isFilterGroup(filter)) || !!draft?.sorts?.length || changed) && (
         <div className="qdb-quick-view" aria-label={t('dbx.header.quickSettings')}>
@@ -371,7 +385,7 @@ export function LinkedDatabaseBlock({
         </div>
       )}
       <DatabaseSurface
-        databaseId={sourceId}
+        databaseId={loadedSourceId}
         data={data}
         view={selectedView}
         query={query}

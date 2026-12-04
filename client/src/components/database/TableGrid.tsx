@@ -1127,6 +1127,10 @@ export function TableGrid({
     {selection.enabled && onBulkMutate && (
       <TableBulkRowActions data={data} rows={selectedRows} properties={properties} choices={choices}
         canDuplicate={selection.explicitOnly} onMutate={onBulkMutate} onClear={selection.clear}
+        onRestoreFocus={() => requestAnimationFrame(() => {
+          if (document.activeElement === document.body)
+            grid.current?.querySelector<HTMLElement>('td[tabindex="0"]')?.focus({ preventScroll: true });
+        })}
         onUpload={onUpload} onCreateOption={onCreateOption}
         editRequest={bulkEditRequest} deleteRequest={bulkDeleteRequest} />
     )}

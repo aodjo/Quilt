@@ -14,6 +14,7 @@ interface Props {
   data: DbData;
   onMutate: (action: DbBulkRowMutation) => Promise<unknown>;
   onClear: () => void;
+  onRestoreFocus: () => void;
   canDuplicate: boolean;
   onUpload?: (files: File[]) => Promise<string[]>;
   onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
@@ -251,6 +252,7 @@ export function TableBulkRowActions({
   data,
   onMutate,
   onClear,
+  onRestoreFocus,
   canDuplicate,
   onUpload,
   onCreateOption,
@@ -297,6 +299,7 @@ export function TableBulkRowActions({
       setPanel(null);
       if (action.type !== 'row.bulkUpdate') onClear();
       if (action.type === 'row.bulkDuplicate') copyAttempt.current = null;
+      onRestoreFocus();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('dbx.saveFailed'));
     } finally {

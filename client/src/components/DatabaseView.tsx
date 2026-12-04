@@ -86,6 +86,8 @@ import { canCommentOnProperty, supportsPropertyComments } from '../../../worker/
 import { RowHierarchyDialog } from './database/RowHierarchyDialog';
 import { ColumnQuickSettings } from './database/ColumnQuickSettings';
 import { useDatabaseChoices } from './database/useDatabaseChoices';
+import { useDatabaseRowHistory } from './database/useDatabaseRowHistory';
+import { useDatabaseHistoryShortcuts } from './database/useDatabaseHistoryShortcuts';
 import './database/database.css';
 import './document-chrome.css';
 
@@ -150,6 +152,7 @@ function mutationIdentity(action: DbMutation) {
     case 'row.bulkDelete': target = JSON.stringify([...action.ids].sort()); break;
     case 'row.bulkDuplicate': target = JSON.stringify(action.rows.map(({ newId }) => newId).sort()); break;
     case 'row.paste': id = action.requestId; break;
+    case 'row.history': id = action.requestId; break;
     case 'view.conditionalColor': {
       const operation = action.operation;
       target = `${operation.type}:${operation.type === 'add' ? operation.rule.condition.id : operation.id}`;
@@ -397,7 +400,7 @@ function DatabasePanel({
     return () => window.removeEventListener('beforeunload', guard);
   }, []);
   const choices = useDatabaseChoices(data, workspaceId);
-  const mutate = (action: DbMutation): Promise<DbData> =>
+  const sendMutation = (action: DbMutation): Promise<DbData> =>
     new Promise((resolve, reject) => {
       pending.current.push({ action, resolve, reject });
       publish();
@@ -423,6 +426,12 @@ function DatabasePanel({
             entry.resolve(next);
           } catch (error) {
             pending.current.shift();
+            // Undo and redo own their retry receipt and feedback.
+            if (entry.action.type === 'row.history') {
+              publish();
+              entry.reject(error);
+              continue;
+            }
             failed.current = [
               ...failed.current.filter(
                 (action) => mutationIdentity(action) !== mutationIdentity(entry.action),
@@ -444,6 +453,9 @@ function DatabasePanel({
         publish();
       })();
     });
+  const historyKey = actorId && !publicLink && !readOnly ? JSON.stringify([workspaceId, pageId, actorId]) : undefined;
+  const history = useDatabaseRowHistory(historyKey, sendMutation, { serializeWrites: false });
+  const mutate = history.record;
   const perform = (action: DbMutation) => {
     void mutate(action).catch(() => {});
   };
@@ -471,6 +483,7 @@ function DatabasePanel({
   }, [pageDiscussion.open]);
   const canEdit =
     !denied && (permission ? permission === 'full' || permission === 'edit' : !readOnly);
+  const historyShortcuts = useDatabaseHistoryShortcuts(history, !!historyKey && canEdit);
   const structureLocked = data ? structureLockedFor(data, actorId) : false;
   const canConfigure = canEdit && !structureLocked && !fixedViewId;
   const schema = data?.schema;
@@ -907,6 +920,7 @@ function DatabasePanel({
   };
   const content = (
     <>
+      {historyShortcuts.feedback}
       {rowOpenError && (
         <div className="qdb-error-banner" role="alert">
           <span>{rowOpenError}</span>
@@ -1263,7 +1277,9 @@ function DatabasePanel({
         ref={databaseSection}
         className={`qdb-page${embedded ? ' qdb-embedded' : ''}`}
         data-theme={theme}
-        aria-busy={saving}
+        data-database-history-surface=""
+        onKeyDownCapture={historyShortcuts.onKeyDownCapture}
+        aria-busy={saving || history.busy}
       >
         {!embedded && (
           <div className="qdb-page-heading">

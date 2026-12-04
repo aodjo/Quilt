@@ -1470,6 +1470,191 @@ try {
   await clipboardViewer.close();
   console.log('Verified: rectangular table copy, cut, Delete and paste preserve typed values, view scope, and linked source permissions');
 
+  stage = 'acknowledged cell edit can undo and redo without overwriting another editor';
+  const historySource = await create('표 셀 실행 취소 검증');
+  const historyEndpoint = `/api/database/${historySource.id}`;
+  const historyMutationUrl = `${origin}${historyEndpoint}/mutate`;
+  const historyUrl = `${origin}/${historySource.id}`;
+  const historyAmount: DbProperty = { id: 'history-amount', name: '실행 취소 금액', type: 'number' };
+  const historyMemo: DbProperty = { id: 'history-memo', name: '실행 취소 메모', type: 'text' };
+  for (const property of [historyAmount, historyMemo]) await mutate({ type: 'property.add', property }, historySource.id);
+  for (const [id, amount, note] of [['history-first', 10, '첫 메모'], ['history-second', 30, '둘째 메모'], ['history-last', 40, '마지막 메모']] as const)
+    await mutate({ type: 'row.add', row: row(id, note, { [historyAmount.id]: amount, [historyMemo.id]: note }) }, historySource.id);
+  const grantHistorySource = (permission: 'view' | 'edit') => request(owner, `/api/pages/${historySource.id}/sharing/people`, 'POST', {
+    email: 'viewer@example.test', permission,
+  });
+  await grantHistorySource('edit');
+  const historyData = () => request<DbData>(owner, historyEndpoint);
+  const historyCell = (id: string, property = historyAmount, tablePage = current) =>
+    clipboardCell(id, property, tablePage.locator('.qdb-table'));
+  type HistoryCommand = Extract<DbMutation, { type: 'row.history' }>;
+  type HistoryMutationType = 'row.update' | 'row.bulkUpdate' | 'row.paste' | 'row.history';
+  const committedHistory = async <Type extends HistoryMutationType>(type: Type, change: () => Promise<unknown>, status = 200) => {
+    const [response] = await Promise.all([
+      current.waitForResponse((entry) => entry.url() === historyMutationUrl && entry.request().method() === 'POST' &&
+        entry.request().postDataJSON()?.type === type),
+      change(),
+    ]);
+    assert.equal(response.status(), status, await response.text());
+    return { action: response.request().postDataJSON() as Extract<DbMutation, { type: Type }>, data: await response.json() as DbData };
+  };
+  const historyAmounts = async () => (await historyData()).rows.map(({ cells }) => cells[historyAmount.id]);
+  const trackedHistory = (result: Awaited<ReturnType<typeof committedHistory>>) => {
+    const { action } = result;
+    assert.ok(action.historyId);
+    assert.deepEqual(result.data.rowHistory, { id: action.historyId, state: 'applied', changed: true });
+    return action.historyId;
+  };
+  const historyShortcut = async (historyId: string, direction: HistoryCommand['direction'], target = historyCell('history-first'),
+    key = direction === 'undo' ? 'ControlOrMeta+z' : 'ControlOrMeta+Shift+z', status = 200) => {
+    const { action, data } = await committedHistory('row.history', () => target.press(key), status);
+    assert.ok(action.requestId);
+    assert.deepEqual(action, { type: 'row.history', direction, historyId, requestId: action.requestId });
+    if (status === 200) assert.deepEqual(data.rowHistory,
+      { id: historyId, state: direction === 'undo' ? 'undone' : 'applied', changed: true });
+    return action;
+  };
+  const historyWrites: string[] = [];
+  current.on('request', (entry) => {
+    if (entry.url() === historyMutationUrl && entry.method() === 'POST') historyWrites.push(entry.postDataJSON()?.type);
+  });
+  await current.goto(historyUrl);
+  const firstHistoryCell = historyCell('history-first');
+  await firstHistoryCell.press('F2');
+  const historyInput = firstHistoryCell.getByRole('textbox', { name: historyAmount.name, exact: true });
+  await historyInput.fill('20');
+  let resumeHistorySave!: () => void;
+  const historySavePaused = new Promise<void>((resolve) => { resumeHistorySave = resolve; });
+  await current.route(historyMutationUrl, async (route) => {
+    await historySavePaused;
+    await route.continue();
+  });
+  const savingHistoryEdit = committedHistory('row.update', () => historyInput.press('Enter'));
+  try {
+    await firstHistoryCell.getByText('20', { exact: true }).waitFor();
+    assert.deepEqual(await historyAmounts(), [10, 30, 40]);
+  } finally {
+    resumeHistorySave();
+  }
+  const singleHistoryId = trackedHistory(await savingHistoryEdit);
+  await current.unroute(historyMutationUrl);
+  await settled();
+  assert.deepEqual(await historyAmounts(), [20, 30, 40]);
+
+  const firstHistoryMemo = historyCell('history-first', historyMemo);
+  await firstHistoryMemo.press('F2');
+  const historyMemoInput = firstHistoryMemo.getByRole('textbox', { name: historyMemo.name, exact: true });
+  await historyMemoInput.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(input.value.length, input.value.length));
+  await historyMemoInput.pressSequentially('X');
+  assert.equal(await historyMemoInput.inputValue(), '첫 메모X');
+  await historyMemoInput.press('ControlOrMeta+z');
+  assert.equal(await historyMemoInput.inputValue(), '첫 메모');
+  assert.deepEqual(historyWrites, ['row.update']);
+  await historyMemoInput.press('Escape');
+
+  const writeAsOtherEditor = (id: string, cells: DbRow['cells']) => request<DbData>(viewer, `${historyEndpoint}/mutate`, 'POST', {
+    type: 'row.update', id, cells,
+  });
+  await writeAsOtherEditor('history-first', { [historyMemo.id]: '다른 편집자가 저장한 메모' });
+  await historyShortcut(singleHistoryId, 'undo');
+  await firstHistoryCell.getByText('10', { exact: true }).waitFor();
+  await firstHistoryMemo.getByText('다른 편집자가 저장한 메모', { exact: true }).waitFor();
+  await current.locator('[data-database-history-status][data-database-history-direction="undo"]').waitFor();
+  await screenshot('table-cell-history-undo');
+  await historyShortcut(singleHistoryId, 'redo');
+  await firstHistoryCell.getByText('20', { exact: true }).waitFor();
+  await historyShortcut(singleHistoryId, 'undo');
+  await historyShortcut(singleHistoryId, 'redo', firstHistoryCell, 'Control+y');
+  await firstHistoryCell.getByText('20', { exact: true }).waitFor();
+  assert.equal((await historyData()).rows[0].cells[historyMemo.id], '다른 편집자가 저장한 메모');
+
+  stage = 'bulk fill and clipboard append undo as a single operation and redo the same row ID';
+  const fillFromHistoryLast = async () => {
+    await historyCell('history-last').press('Shift+ArrowUp');
+    await current.keyboard.press('Shift+ArrowUp');
+    return trackedHistory(await committedHistory('row.bulkUpdate', () => current.keyboard.press('ControlOrMeta+d')));
+  };
+  const bulkHistoryId = await fillFromHistoryLast();
+  assert.deepEqual(await historyAmounts(), [40, 40, 40]);
+  await historyShortcut(bulkHistoryId, 'undo');
+  assert.deepEqual(await historyAmounts(), [20, 30, 40]);
+  await historyShortcut(bulkHistoryId, 'redo');
+  assert.deepEqual(await historyAmounts(), [40, 40, 40]);
+  const lastHistoryCell = historyCell('history-last');
+  await lastHistoryCell.press('Escape');
+  await lastHistoryCell.focus();
+  const historyPaste = await committedHistory('row.paste', () => dispatchClipboard(lastHistoryCell, 'paste', {
+    'text/plain': '77\t붙여넣은 메모\n0\t붙여넣어 새로 만든 행',
+  }));
+  const pasteHistoryId = trackedHistory(historyPaste);
+  assert.equal(historyPaste.action.append?.length, 1);
+  const pastedHistoryRowId = historyPaste.action.append![0].id;
+  await historyCell(pastedHistoryRowId, historyMemo).getByText('붙여넣어 새로 만든 행', { exact: true }).waitFor();
+  assert.deepEqual(await historyAmounts(), [40, 40, 77, 0]);
+  await historyShortcut(pasteHistoryId, 'undo', lastHistoryCell);
+  await historyCell(pastedHistoryRowId).waitFor({ state: 'detached' });
+  await historyCell('history-last', historyMemo).getByText('마지막 메모', { exact: true }).waitFor();
+  assert.deepEqual(await historyAmounts(), [40, 40, 40]);
+  await historyShortcut(pasteHistoryId, 'redo', lastHistoryCell);
+  await current.reload();
+  await historyCell(pastedHistoryRowId, historyMemo).getByText('붙여넣어 새로 만든 행', { exact: true }).waitFor();
+  assert.deepEqual(await historyAmounts(), [40, 40, 77, 0]);
+  assert.equal((await historyData()).rows[3].id, pastedHistoryRowId);
+
+  stage = 'newer changes to the same cell reject atomic undo and viewers cannot write history';
+  const conflictedBulkHistoryId = await fillFromHistoryLast();
+  assert.deepEqual(await historyAmounts(), [77, 77, 77, 0]);
+  await writeAsOtherEditor('history-first', { [historyAmount.id]: 560 });
+  const deniedHistoryCommand = await historyShortcut(conflictedBulkHistoryId, 'undo', firstHistoryCell, 'ControlOrMeta+z', 409);
+  await current.locator('[data-database-history-error][role="alert"]').waitFor();
+  assert.deepEqual(await historyAmounts(), [560, 77, 77, 0]);
+
+  await grantHistorySource('view');
+  const historyViewer = await viewer.newPage();
+  historyViewer.setDefaultTimeout(15000);
+  historyViewer.on('pageerror', (error) => errors.push(error.message));
+  const viewerHistoryWrites: string[] = [];
+  historyViewer.on('request', (entry) => {
+    if (entry.url() === historyMutationUrl && entry.method() === 'POST') viewerHistoryWrites.push(entry.postDataJSON()?.type);
+  });
+  await historyViewer.goto(historyUrl);
+  const readOnlyHistoryCell = historyCell('history-first', historyAmount, historyViewer);
+  await readOnlyHistoryCell.press('ControlOrMeta+z');
+  await readOnlyHistoryCell.press('ControlOrMeta+Shift+z');
+  assert.equal(await readOnlyHistoryCell.getAttribute('aria-readonly'), 'true');
+  assert.deepEqual(viewerHistoryWrites, []);
+  const deniedHistoryResponse = await historyViewer.request.post(historyMutationUrl, {
+    headers: { 'X-Workspace-Id': workspace.id }, data: { ...deniedHistoryCommand, requestId: crypto.randomUUID() },
+  });
+  assert.equal(deniedHistoryResponse.status(), 403);
+  await historyViewer.close();
+
+  stage = 'linked database undo and redo persist in the source without editing the host document';
+  const historyHost = await request<Page>(owner, '/api/pages', 'POST', { title: '연결 표 실행 취소 검증', type: 'doc', scope: 'personal' });
+  const historyLinkId = crypto.randomUUID();
+  await request(owner, `${historyEndpoint}/linked`, 'POST', {
+    id: historyLinkId, pageId: historyHost.id, view: { ...(await historyData()).views[0], id: historyLinkId },
+  });
+  const readHistoryHost = () => request<{ content: string }>(owner, `/api/pages/${historyHost.id}`);
+  const originalHistoryHostContent = (await readHistoryHost()).content;
+  assert.ok(originalHistoryHostContent.includes(historyLinkId));
+  await current.goto(`${origin}/${historyHost.id}`);
+  const linkedHistoryStart = clipboardCell('history-first', historyAmount, linkedClipboardGrid(current));
+  await linkedHistoryStart.focus();
+  const linkedHistoryId = trackedHistory(await committedHistory('row.paste', () => dispatchClipboard(linkedHistoryStart, 'paste', {
+    'text/plain': '90\t연결 표 첫 메모\n0\t연결 표 둘째 메모',
+  })));
+  await linkedHistoryStart.getByText('90', { exact: true }).waitFor();
+  await historyShortcut(linkedHistoryId, 'undo', linkedHistoryStart);
+  await linkedHistoryStart.getByText('560', { exact: true }).waitFor();
+  assert.deepEqual(await historyAmounts(), [560, 77, 77, 0]);
+  await historyShortcut(linkedHistoryId, 'redo', linkedHistoryStart);
+  await linkedHistoryStart.getByText('90', { exact: true }).waitFor();
+  assert.deepEqual(await historyAmounts(), [90, 0, 77, 0]);
+  assert.equal(new URL(current.url()).pathname, `/${historyHost.id}`);
+  assert.equal((await readHistoryHost()).content, originalHistoryHostContent);
+  console.log('Verified: database cell undo and redo preserve native input, typed bulk edits, appended row IDs, linked source scope, and concurrent edits');
+
   stage = 'twelve-column geometry and quiet display cells';
   await current.goto(`${origin}/${source.id}`);
   await cell('alpha', 'title').waitFor();
