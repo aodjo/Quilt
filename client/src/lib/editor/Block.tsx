@@ -444,7 +444,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
           />
         );
       case 'linkedDatabase':
-        return <LinkedDatabaseBlock key={block.props.linkedViewId} linkId={block.props.linkedViewId} />;
+        return <LinkedDatabaseBlock key={block.props.linkedViewId} linkId={block.props.linkedViewId} display={block.props.linkedDisplay} />;
       case 'paragraph':
       default:
         return (

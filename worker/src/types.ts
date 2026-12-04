@@ -8,6 +8,7 @@
  */
 
 import type { LinkedDatabaseViewWrite } from './lib/database-linked';
+import type { DatabaseBlockWrite } from './db/database-blocks';
 import type { CommentTextAnchor } from './lib/comment-text-anchor';
 export type { CommentTextAnchor, CommentTextRange } from './lib/comment-text-anchor';
 
@@ -21,6 +22,7 @@ export interface Bindings {
   /** Static asset binding serving the built SPA from client/dist. */
   ASSETS: Fetcher;
   APPEND_LINKED_DATABASE_VIEW?: (write: LinkedDatabaseViewWrite) => void;
+  INSERT_DATABASE_BLOCK?: (write: DatabaseBlockWrite, actor: User) => void;
   RESTORE_LIVE_DOCUMENT?: (
     pageId: string,
     content: string,

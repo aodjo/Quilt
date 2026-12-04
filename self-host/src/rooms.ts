@@ -4,6 +4,10 @@ import type { Duplex } from 'node:stream';
 import type { User } from '../../worker/src/types';
 import type { PagePermission } from '../../worker/src/db/permissions';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../../worker/src/db/workspace-activity';
+import { databaseBlockStatements, type DatabaseBlockWrite } from '../../worker/src/db/database-blocks';
+import {
+  DatabaseBlockConflict, insertDatabaseBlock, readDatabaseBlockDocument,
+} from '../../worker/src/lib/database-block';
 import { parseContent, isParseError } from '../../client/src/lib/editor/serialization';
 import {
   Y,
@@ -105,7 +109,7 @@ export class Rooms {
         ?.updated_at ?? 0,
     );
   }
-  private open(pageId: string): Room {
+  private open(pageId: string, persistInitial = true): Room {
     let room = this.rooms.get(pageId);
     if (room) {
       clearTimeout(room.idle);
@@ -125,13 +129,14 @@ export class Rooms {
       const content = this.db.sqlite
         .prepare('SELECT content FROM page_content WHERE page_id=?')
         .get(pageId)?.content;
-      const blocks = parseContent(typeof content === 'string' ? content : '');
+      const raw = typeof content === 'string' ? content : '';
+      const blocks = persistInitial ? parseContent(raw) : readDatabaseBlockDocument(raw);
       if (isParseError(blocks)) throw new Error('Stored document cannot be parsed');
       initializeDocument(doc, blocks);
-      this.persist(pageId, doc, false);
+      if (persistInitial) this.persist(pageId, doc, false);
     }
     room = { pageId, doc, peers: new Set(), pending: 0 };
-    this.rooms.set(pageId, room);
+    if (persistInitial) this.rooms.set(pageId, room);
     return room;
   }
   private persist(
@@ -230,6 +235,43 @@ export class Rooms {
         this.db.sqlite.prepare(LINKED_VIEW_INSERT).run(...linkedViewInsertValues(write));
       },
     });
+  }
+  insertDatabaseBlock(write: DatabaseBlockWrite, actor: User) {
+    const { pageId } = write;
+    if (this.conversions.has(pageId)) throw new DatabaseBlockConflict('The document is changing type');
+    const statement = this.db.sqlite.prepare(
+      "SELECT content,updated_at FROM page_content WHERE page_id=? AND type='doc'",
+    );
+    const expected = statement.get(pageId);
+    if (!expected) throw new DatabaseBlockConflict('The document cannot be read');
+    const existing = this.rooms.get(pageId);
+    const synchronized = this.has(pageId);
+    const room = this.open(pageId, false);
+    try {
+      if (room.pending > 0) throw new DatabaseBlockConflict('The document is still syncing');
+      const current = readBlocks(room.doc);
+      if (synchronized && JSON.stringify(current) !== expected.content)
+        throw new DatabaseBlockConflict('The document changed during insertion');
+      const blocks = insertDatabaseBlock(current, write);
+      this.writeBlocks(room, blocks, {
+        actor,
+        additionalWrite: () => {
+          const current = statement.get(pageId);
+          if (!current || current.content !== expected.content || current.updated_at !== expected.updated_at)
+            throw new DatabaseBlockConflict('The document changed during insertion');
+          const now = Math.max(Date.now(), Number(expected.updated_at) + 1);
+          for (const change of databaseBlockStatements(this.db, write, actor, now)) change.execute();
+        },
+      });
+      if (!existing) this.rooms.set(pageId, room);
+    } catch (error) {
+      if (existing) this.scheduleIdle(room);
+      else {
+        clearTimeout(room.idle);
+        room.doc.destroy();
+      }
+      throw error;
+    }
   }
   private scheduleIdle(room: Room) {
     if (room.peers.size) return;

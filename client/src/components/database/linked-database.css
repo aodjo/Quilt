@@ -5,6 +5,20 @@
   border-radius: 8px;
 }
 
+.quilt-database-page-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  color: var(--text-primary);
+  text-decoration: none;
+  font-weight: 500;
+}
+.quilt-database-page-link:hover {
+  background: var(--bg-hover);
+}
+
 .quilt-linked-toolbar {
   display: flex;
   flex-wrap: wrap;

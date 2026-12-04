@@ -11,6 +11,9 @@
 import { databaseRowPropertyCommentTarget, databaseRouter, deleteDatabaseRowPage, rejectDatabaseRowPageMove } from './databases';
 import { initialDatabaseData, isDatabaseView } from '../lib/page-creation';
 import { convertPageToDatabase } from '../lib/page-conversion';
+import { DatabaseBlockConflict, databaseBlockResult } from '../lib/database-block';
+import { committedDatabaseBlock, planDatabaseBlock, saveDatabaseBlockToDocument } from '../db/database-blocks';
+import { isLinkedViewId } from '../lib/database-linked';
 import { chartSafeDatabaseContent, normalizeDatabase } from '../lib/database';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -450,6 +453,54 @@ apiRouter.post('/pages/:id/database', async (c) => {
   if (!body || typeof body !== 'object' || Array.isArray(body) || !isDatabaseView(view))
     return c.json({ error: 'Invalid database layout' }, 400);
   return convertPageToDatabase(c, c.req.param('id'), view);
+});
+
+/** Insert a real child database at an empty editor paragraph without changing the host's type. */
+apiRouter.post('/pages/:id/database-block', async (c) => {
+  const request = await c.req.json<{ id?: unknown; anchorId?: unknown; mode?: unknown }>().catch(() => null);
+  if (!request || !isLinkedViewId(request.id) || !isDocumentBlockId(request.anchorId) ||
+      (request.mode !== 'inline' && request.mode !== 'page'))
+    return c.json({ error: 'Invalid database block request' }, 400);
+
+  const db = c.env.DB;
+  const actor = c.get('user');
+  const workspaceId = c.get('workspaceId');
+  const id = c.req.param('id');
+  const page = await getPage(db, id);
+  if (!page) return c.json({ error: c.get('t')('errors.notFound') }, 404);
+  const canCreate = async (parent: Page | null) => !!parent &&
+    (!workspaceId || workspaceId === parent.workspaceId) &&
+    permissionRank(await pagePermission(db, actor.id, parent, false)) >= permissionRank('edit');
+  const forbidden = () => c.json({ error: c.get('t')('errors.forbidden') }, 403);
+  if (!await canCreate(page)) return forbidden();
+  if (page.type !== 'doc' || page.wrappedKey)
+    return c.json({ error: 'An editable document is required' }, 409);
+
+  const write = await planDatabaseBlock(id, {
+    id: request.id, anchorId: request.anchorId, mode: request.mode,
+  }, actor, c.get('locale'), workspaceId);
+  try {
+    const existing = await committedDatabaseBlock(db, write);
+    if (existing) return c.json(existing);
+    try {
+      if (c.env.INSERT_DATABASE_BLOCK) c.env.INSERT_DATABASE_BLOCK(write, actor);
+      else await saveDatabaseBlockToDocument(db, write, actor);
+    } catch (error) {
+      const current = await getPage(db, id);
+      if (!await canCreate(current)) return forbidden();
+      if (current?.type !== 'doc' || current.wrappedKey)
+        return c.json({ error: 'An editable document is required' }, 409);
+      const existing = await committedDatabaseBlock(db, write);
+      if (existing) return c.json(existing);
+      if (await getPage(db, write.id))
+        throw new DatabaseBlockConflict('The database block identifier is already in use');
+      throw error;
+    }
+    return c.json(databaseBlockResult(write.id));
+  } catch (error) {
+    if (error instanceof DatabaseBlockConflict) return c.json({ error: error.message }, 409);
+    throw error;
+  }
 });
 
 /** PUT /api/pages/:id — metadata only. */

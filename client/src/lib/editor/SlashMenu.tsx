@@ -12,7 +12,7 @@ import { BLOCK_TYPES } from './ContextMenu';
 import { AiPromptInput } from './AiPromptInput';
 import type { BlockType, BlockProps } from './types';
 import { focusBlock } from './selection';
-import { Database, Sparkles } from 'lucide-react';
+import { Database, Sparkles, Table2 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 
 /** Search aliases mapping labels to searchable terms. */
@@ -29,6 +29,8 @@ const SEARCH_ALIASES: Record<string, string[]> = {
   'block.mathBlock': ['math', 'latex', 'equation', '수식', '수', 'katex'],
   'block.urlEmbed': ['url', 'embed', 'link', 'bookmark', '임베드', '링크', '북마크'],
   'dbx.link.insert': ['linked', 'database', 'data source', '연결', '데이터베이스', '데이터 소스'],
+  'dbx.create.inline': ['database', 'database inline', 'inline database', 'table view', '데이터베이스', '인라인', '표 보기'],
+  'dbx.create.page': ['database', 'database full page', 'full page database', '데이터베이스', '전체 페이지'],
   // AI items
   'slash.ai.continue': ['ai', 'continue', '이어', '이어쓰기'],
   'slash.ai.write': ['ai', 'write', '작성', '무엇'],
@@ -57,6 +59,7 @@ interface SlashItem {
   props?: Partial<BlockProps>;
   icon: React.ReactNode;
   aiAction?: string;
+  databaseMode?: 'inline' | 'page';
 }
 
 /** Available AI action items for the AI mode menu. */
@@ -122,6 +125,12 @@ const LINKED_DATABASE_ITEM: SlashItem = {
   searchAliasKey: 'dbx.link.insert',
   icon: <Database size={18} strokeWidth={1.75} />,
 };
+const CREATE_DATABASE_ITEMS: SlashItem[] = [
+  { type: 'linkedDatabase', labelKey: 'dbx.create.inline', searchAliasKey: 'dbx.create.inline',
+    icon: <Table2 size={18} strokeWidth={1.75} />, databaseMode: 'inline' },
+  { type: 'linkedDatabase', labelKey: 'dbx.create.page', searchAliasKey: 'dbx.create.page',
+    icon: <Database size={18} strokeWidth={1.75} />, databaseMode: 'page' },
+];
 const RECENT_KEY = 'quilt.slash.recent';
 const DEFAULT_SUGGESTIONS = [
   'block.paragraph',
@@ -207,10 +216,12 @@ function SlashCommands({
   menu,
   onAiAction,
   onLinkedDatabase,
+  onCreateDatabase,
 }: {
   menu: SlashMenuState;
   onAiAction: (action: string, blockId: string) => void;
   onLinkedDatabase?: (blockId: string) => void;
+  onCreateDatabase?: (blockId: string, mode: 'inline' | 'page') => void;
 }) {
   const { t } = useI18n(),
     { state, dispatch, updateSlashFilter, closeSlashMenu, openSlashMenu } = useEditorContext();
@@ -222,7 +233,11 @@ function SlashCommands({
     listRef = useRef<HTMLDivElement>(null);
   const composing = useRef(false),
     listId = useId();
-  const blockItems = onLinkedDatabase ? [...BLOCK_ITEMS, LINKED_DATABASE_ITEM] : BLOCK_ITEMS;
+  const blockItems = [
+    ...BLOCK_ITEMS,
+    ...(onCreateDatabase ? CREATE_DATABASE_ITEMS : []),
+    ...(onLinkedDatabase ? [LINKED_DATABASE_ITEM] : []),
+  ];
   const items = menu.mode === 'ai' ? AI_ITEMS : blockItems;
   const searching = !!normalize(menu.filter);
   const matches = searching
@@ -305,6 +320,11 @@ function SlashCommands({
   }, [selectedIndex, menu.filter]);
 
   const select = (item: SlashItem) => {
+    if (item.databaseMode) {
+      closeSlashMenu();
+      onCreateDatabase?.(menu.blockId, item.databaseMode);
+      return;
+    }
     if (item.type === 'linkedDatabase') {
       closeSlashMenu();
       onLinkedDatabase?.(menu.blockId);
@@ -476,7 +496,10 @@ function SlashCommands({
   );
 }
 
-export function SlashMenu({ onLinkedDatabase }: { onLinkedDatabase?: (blockId: string) => void }) {
+export function SlashMenu({ onLinkedDatabase, onCreateDatabase }: {
+  onLinkedDatabase?: (blockId: string) => void;
+  onCreateDatabase?: (blockId: string, mode: 'inline' | 'page') => void;
+}) {
   const { slashMenu } = useEditorContext();
   const [aiAction, setAiAction] = useState<{ action: string; blockId: string } | null>(null);
   if (aiAction)
@@ -493,6 +516,7 @@ export function SlashMenu({ onLinkedDatabase }: { onLinkedDatabase?: (blockId: s
       menu={slashMenu}
       onAiAction={(action, blockId) => setAiAction({ action, blockId })}
       onLinkedDatabase={onLinkedDatabase}
+      onCreateDatabase={onCreateDatabase}
     />
   ) : null;
 }

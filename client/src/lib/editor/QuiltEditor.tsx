@@ -29,9 +29,10 @@ import './editor.css';
  * @param props.theme - Color theme ('light' or 'dark')
  * @returns Editor UI with block list and overlay menus
  */
-function EditorInner({ theme, linkedDatabasePageId, collaboration }: {
+function EditorInner({ theme, linkedDatabasePageId, onCreateDatabase, collaboration }: {
   theme: string;
   linkedDatabasePageId?: string;
+  onCreateDatabase?: QuiltEditorProps['onCreateDatabase'];
   collaboration?: QuiltEditorProps['collaboration'];
 }) {
   const { openFormatToolbar, closeFormatToolbar, formatToolbar, undo, redo, dispatch } = useEditorContext();
@@ -188,7 +189,10 @@ function EditorInner({ theme, linkedDatabasePageId, collaboration }: {
     <div ref={editorRef} className="quilt-editor" data-theme={theme} onMouseUp={handleMouseUp}>
       <BlockList />
       <ContextMenu />
-      <SlashMenu onLinkedDatabase={linkedDatabasePageId ? setLinkedAnchor : undefined} />
+      <SlashMenu
+        onLinkedDatabase={linkedDatabasePageId ? setLinkedAnchor : undefined}
+        onCreateDatabase={onCreateDatabase}
+      />
       {linkedDatabasePageId && linkedAnchor && (
         <LinkedDatabasePicker
           pageId={linkedDatabasePageId}
@@ -223,6 +227,7 @@ function EditorInner({ theme, linkedDatabasePageId, collaboration }: {
 export function QuiltEditor({
   initialBlocks,
   linkedDatabasePageId,
+  onCreateDatabase,
   collaboration,
   onChange,
   theme = 'light',
@@ -237,7 +242,12 @@ export function QuiltEditor({
       customBlockRenderers={customBlockRenderers}
       mentionPages={mentionPages}
     >
-      <EditorInner theme={theme} linkedDatabasePageId={linkedDatabasePageId} collaboration={collaboration} />
+      <EditorInner
+        theme={theme}
+        linkedDatabasePageId={linkedDatabasePageId}
+        onCreateDatabase={onCreateDatabase}
+        collaboration={collaboration}
+      />
     </EditorProvider>
   );
 }

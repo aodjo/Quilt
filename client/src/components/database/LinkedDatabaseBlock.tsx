@@ -18,10 +18,12 @@ type LinkedResult = Awaited<ReturnType<typeof api.fetchLinkedDatabaseView>>;
 
 export function LinkedDatabaseBlock({
   linkId,
+  display,
   readOnly = false,
   live = true,
 }: {
   linkId?: string;
+  display?: 'page';
   readOnly?: boolean;
   live?: boolean;
 }) {
@@ -39,7 +41,7 @@ export function LinkedDatabaseBlock({
   const [settings, setSettings] = useState<LinkedResult>();
   const [hierarchyRowId, setHierarchyRowId] = useState<string>();
   const refresh = useRef<() => Promise<void>>(async () => {});
-  const choices = useDatabaseChoices(result?.data ?? null, workspaceId.current);
+  const choices = useDatabaseChoices(display === 'page' ? null : result?.data ?? null, workspaceId.current);
 
   useEffect(() => {
     if (!linkId || !live) return;
@@ -99,6 +101,16 @@ export function LinkedDatabaseBlock({
   if (!result) return <p role="status">{t('common.loading')}</p>;
 
   const { data, sourceId } = result;
+  if (display === 'page') {
+    return (
+      <section ref={element} data-database-page-link="" id={`linked-${linkId}`} contentEditable={false}>
+        <Link className="quilt-database-page-link" to={`/${sourceId}`}>
+          <Table2 size={16} aria-hidden="true" />
+          {data.title || t('sidebar.untitledDatabase')}
+        </Link>
+      </section>
+    );
+  }
   const canEdit = !readOnly && (data.permission === 'edit' || data.permission === 'full');
   const canEditHierarchy = canEdit && !!data.subItemsEnabled;
   const hierarchyRow = data.rows.find((row) => row.id === hierarchyRowId);
@@ -175,7 +187,7 @@ export function LinkedDatabaseBlock({
         <Table2 size={16} aria-hidden="true" />
         <strong>{selectedView.name}</strong>
         <Link to={`/${sourceId}`} aria-label={t('dbx.link.openSource')}>
-          {data.title || t('common.untitled')}
+          {data.title || t('sidebar.untitledDatabase')}
           <ArrowUpRight size={14} aria-hidden="true" />
         </Link>
         <input

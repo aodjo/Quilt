@@ -6357,6 +6357,142 @@ try {
   assert.deepEqual(originalBudget.views[0].sorts, []);
   await screenshot('linked-database-settings');
 
+  stage = 'slash commands create new inline and full-page databases at the persisted text anchor';
+  const slashCreatedDoc = await request<Page>(owner, '/api/pages', 'POST', {
+    title: '문서 안에서 데이터베이스 만들기', type: 'doc', scope: 'personal',
+  });
+  const slashParentPath = `/${slashCreatedDoc.id}`;
+  const slashParentApi = `/api/pages${slashParentPath}`;
+  const slashDatabaseApi = `${slashParentApi}/database-block`;
+  type SlashDocumentBlock = {
+    id: string;
+    type: string;
+    props: { linkedViewId?: string; linkedDisplay?: string };
+    content: Array<{ text: string }>;
+    children: SlashDocumentBlock[];
+  };
+  const surroundingSlashBlocks = [
+    ['inline-before', '인라인 표 앞에 남기는 문단'],
+    ['inline-anchor', ''],
+    ['inline-after', '인라인 표 다음에 남기는 문단'],
+    ['full-before', '전체 페이지 링크 앞에 남기는 문단'],
+    ['full-anchor', ''],
+    ['full-after', '전체 페이지 링크 다음에 남기는 문단'],
+  ] as const;
+  await request(owner, `${slashParentApi}/content`, 'PUT', {
+    content: JSON.stringify(surroundingSlashBlocks.map(([id, text]) => ({
+      id, type: 'paragraph', props: {}, children: [],
+      content: text ? [{ type: 'text', text, styles: {} }] : [],
+    }))),
+  });
+  const slashAuthor = await newCommentBrowserPage(owner);
+  const slashPeer = await newCommentBrowserPage(owner);
+  await Promise.all([slashAuthor.goto(`${origin}${slashParentPath}`), slashPeer.goto(`${origin}${slashParentPath}`)]);
+  const slashEditable = (anchorId: string) => slashAuthor.locator(`[data-block-id="${anchorId}"] .quilt-editable[contenteditable="true"]`);
+  await slashEditable('inline-anchor').waitFor();
+  await slashPeer.getByText('인라인 표 앞에 남기는 문단', { exact: true }).waitFor();
+  assert.equal(await slashAuthor.locator('[data-sidebar-new-database], .page-starter, .quilt-linked-picker').count(), 0);
+  type InsertedDatabase = { sourceId: string; linkId: string; blockId: string };
+  const insertSlashDatabase = async (anchorId: string, mode: 'inline' | 'page', label: string) => {
+    await slashAuthor.bringToFront();
+    const textAnchor = slashEditable(anchorId);
+    assert.equal((await textAnchor.innerText()).trim(), '');
+    await textAnchor.press('/');
+    await slashAuthor.getByRole('combobox', { name: t('slash.search'), exact: true }).fill('database');
+    const slashOptions = slashAuthor.locator('.quilt-slash-menu');
+    await slashOptions.getByRole('option', { name: '데이터베이스 - 인라인', exact: true }).waitFor();
+    await slashOptions.getByRole('option', { name: '데이터베이스 - 전체 페이지', exact: true }).waitFor();
+    const [created] = await Promise.all([
+      slashAuthor.waitForResponse((entry) => entry.url() === `${origin}${slashDatabaseApi}` && entry.request().method() === 'POST'),
+      slashOptions.getByRole('option', { name: label, exact: true }).click(),
+    ]);
+    assert.equal(created.ok(), true, await created.text());
+    const action = created.request().postDataJSON() as { id: string; anchorId: string; mode: string };
+    assert.deepEqual(action, { id: action.id, anchorId, mode });
+    assert.match(action.id, /^[\da-f-]{36}$/);
+    const database = await created.json() as InsertedDatabase;
+    assert.deepEqual(database, { sourceId: action.id, linkId: action.id, blockId: `linked_${action.id}` });
+    await slashOptions.waitFor({ state: 'hidden' });
+    assert.equal(await slashAuthor.locator('.quilt-linked-picker').count(), 0);
+    const child = await request<Page>(owner, `/api/pages/${database.sourceId}`);
+    assert.equal(child.type, 'database');
+    assert.equal(child.parentId, slashCreatedDoc.id);
+    assert.equal(child.workspaceId, workspace.id);
+    assert.equal(child.scope, slashCreatedDoc.scope);
+    const data = await request<DbData>(owner, `/api/database/${database.sourceId}`);
+    assert.equal(data.views.find(({ id }) => id === data.defaultViewId)?.type, 'table');
+    assert.deepEqual(data.rows, []);
+    return { database, data };
+  };
+  const readSlashParent = async () => {
+    const parent = await request<Page & { content: string }>(owner, slashParentApi);
+    assert.equal(parent.type, 'doc');
+    assert.equal(parent.workspaceId, workspace.id);
+    return JSON.parse(parent.content) as SlashDocumentBlock[];
+  };
+  const assertSlashPlacement = (blocks: SlashDocumentBlock[], database: InsertedDatabase, mode: 'inline' | 'page') => {
+    const prefix = mode === 'inline' ? 'inline' : 'full';
+    const index = blocks.findIndex(({ id }) => id === database.blockId);
+    assert.ok(index > 0);
+    assert.equal(blocks[index - 1].id, `${prefix}-before`);
+    assert.equal(blocks[index + 1]?.id, `${prefix}-after`);
+    assert.ok(!blocks.some(({ id }) => id === `${prefix}-anchor`));
+    assert.equal(blocks[index].type, 'linkedDatabase');
+    assert.equal(blocks[index].props.linkedViewId, database.linkId);
+    assert.equal(blocks[index].props.linkedDisplay, mode === 'page' ? 'page' : undefined);
+    for (const [id, text] of surroundingSlashBlocks.filter(([, text]) => text))
+      assert.equal(blocks.find((block) => block.id === id)?.content.map((entry) => entry.text).join(''), text);
+  };
+
+  const { database: newInline, data: inlineData } = await insertSlashDatabase('inline-anchor', 'inline', '데이터베이스 - 인라인');
+  assert.equal(new URL(slashAuthor.url()).pathname, slashParentPath);
+  const inlineBlock = (current = slashAuthor) => current.locator(`[data-block-id="${newInline.blockId}"] .quilt-linked-database`);
+  await inlineBlock().locator('.qdb-table').waitFor();
+  await inlineBlock(slashPeer).locator('.qdb-table').waitFor();
+  assertSlashPlacement(await readSlashParent(), newInline, 'inline');
+  const inlineMutationApi = `/api/database/${newInline.sourceId}`;
+  const inlineAdd = await groupAction('row.add', () => inlineBlock().locator('.qdb-new-row button').click(), slashAuthor, inlineMutationApi);
+  assert.equal(inlineAdd.action.type, 'row.add');
+  const inlineNewRowId = inlineAdd.action.row.id;
+  const titleProperty = inlineData.schema.properties.find(({ type }) => type === 'title');
+  assert.ok(titleProperty);
+  const inlineTitleCell = inlineBlock().locator(`tr[data-row-id="${inlineNewRowId}"] td[data-property-id="${titleProperty.id}"]`);
+  await inlineTitleCell.waitFor();
+  const inlineTitleInput = inlineTitleCell.getByRole('textbox', { name: titleProperty.name, exact: true });
+  if (!(await inlineTitleInput.isVisible())) await inlineTitleCell.click();
+  const inlineSavedText = '인라인 데이터베이스에서 바로 작성한 항목';
+  const inlineEdit = await groupAction('row.update', async () => {
+    await inlineTitleInput.fill(inlineSavedText);
+    await inlineTitleInput.press('Enter');
+  }, slashAuthor, inlineMutationApi);
+  assert.equal(inlineEdit.data.rows.find(({ id }) => id === inlineNewRowId)?.cells[titleProperty.id], inlineSavedText);
+  await slashAuthor.reload();
+  await inlineTitleCell.getByText(inlineSavedText, { exact: true }).waitFor();
+  await screenshot('slash-new-inline-database', slashAuthor);
+
+  const { database: newFullPage } = await insertSlashDatabase('full-anchor', 'page', '데이터베이스 - 전체 페이지');
+  await slashAuthor.waitForURL((url) => url.pathname === `/${newFullPage.sourceId}`);
+  await slashAuthor.locator('.qdb-page .qdb-table').waitFor();
+  assert.equal(await slashAuthor.locator('.document-page').count(), 0);
+  const parentContent = await readSlashParent();
+  assertSlashPlacement(parentContent, newInline, 'inline');
+  assertSlashPlacement(parentContent, newFullPage, 'page');
+  const fullPageReference = (current = slashAuthor) =>
+    current.locator(`[data-block-id="${newFullPage.blockId}"]`).locator(
+      `a[data-database-page-link][href="/${newFullPage.sourceId}"], [data-database-page-link] a[href="/${newFullPage.sourceId}"]`,
+    );
+  await fullPageReference(slashPeer).waitFor();
+  await slashAuthor.goto(`${origin}${slashParentPath}`);
+  await fullPageReference().waitFor();
+  assert.equal(await slashAuthor.locator(`[data-block-id="${newFullPage.blockId}"] .qdb-table`).count(), 0);
+  await inlineTitleCell.getByText(inlineSavedText, { exact: true }).waitFor();
+  await screenshot('slash-full-page-database-link', slashAuthor);
+  await fullPageReference().click();
+  await slashAuthor.waitForURL((url) => url.pathname === `/${newFullPage.sourceId}`);
+  await slashAuthor.locator('.qdb-page .qdb-table').waitFor();
+  await Promise.all([slashAuthor.close(), slashPeer.close()]);
+  console.log('Verified: slash database commands create in-place inline tables and open a real linked child, preserving neighboring text and live parent peers');
+
   await page.goto(`${origin}/${source.id}`);
   await page.getByRole('tab', { name: t('dbx.layout.table'), exact: true }).click();
   console.log('Verified: all five chart types, durable group visibility, real drilldown cells and a saved live table');

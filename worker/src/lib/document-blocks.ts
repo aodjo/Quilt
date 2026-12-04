@@ -24,6 +24,11 @@ export function isDocumentBlockId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 }
 
+export function isLinkedDatabaseBlock(block: Block): boolean {
+  return isLinkedViewId(block.props.linkedViewId) &&
+    (block.props.linkedDisplay === undefined || block.props.linkedDisplay === 'page');
+}
+
 export function flattenDocumentBlocks(
   blocks: Block[],
   parent = '',
@@ -44,7 +49,7 @@ export function flattenDocumentBlocks(
         Array.isArray(block.props)
       )
         throw new Error('Invalid document block');
-      if (block.type === 'linkedDatabase' && !isLinkedViewId(block.props.linkedViewId))
+      if (block.type === 'linkedDatabase' && !isLinkedDatabaseBlock(block))
         throw new Error('Invalid linked database block');
       for (const item of block.content) {
         if (item?.type === 'text') {

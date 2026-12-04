@@ -123,7 +123,7 @@ function PublishedBlock({ block, ordinal, liveLinkedViews, history }: {
       break;
     case 'linkedDatabase':
       view = liveLinkedViews
-        ? <LinkedDatabaseBlock linkId={block.props.linkedViewId} readOnly />
+        ? <LinkedDatabaseBlock linkId={block.props.linkedViewId} display={block.props.linkedDisplay} readOnly />
         : block.props.linkedSnapshot
           ? <PublishedDatabaseSnapshot content={block.props.linkedSnapshot} />
           : <p className="quilt-linked-database-unavailable">{t('dbx.link.unavailable')}</p>;

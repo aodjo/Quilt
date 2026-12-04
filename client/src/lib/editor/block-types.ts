@@ -102,6 +102,7 @@ export interface BlockProps {
   latex?: string;
   url?: string;
   linkedViewId?: string;
+  linkedDisplay?: 'page';
   linkedSnapshot?: string;
   language?: string;
 }

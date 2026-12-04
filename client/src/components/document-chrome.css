@@ -147,6 +147,14 @@ button.document-edited-time:hover {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.document-database-creation-status {
+  margin: 8px 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.document-database-creation-status[role='alert'] {
+  color: var(--danger);
+}
 .document-history-restore {
   display: flex;
   flex-wrap: wrap;

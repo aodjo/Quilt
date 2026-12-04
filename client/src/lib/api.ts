@@ -855,6 +855,19 @@ export function saveLinkedDatabaseView(
   });
 }
 
+export function createDatabaseBlock(
+  pageId: string, id: string, anchorId: string, mode: 'inline' | 'page',
+) {
+  return request<{ sourceId: string; linkId: string; blockId: string }>(
+    `${BASE}/pages/${encodeURIComponent(pageId)}/database-block`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, anchorId, mode }),
+    },
+  );
+}
+
 export function updateLinkedDatabaseView(id: string, view: DbView, viewRevision: string) {
   return request<{ success: boolean }>(`${BASE}/database/linked/${encodeURIComponent(id)}`, {
     method: 'PATCH',

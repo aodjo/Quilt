@@ -1,8 +1,7 @@
 import * as Y from 'yjs';
 import type { Block, InlineContent, TextStyle } from '../../client/src/lib/editor/types';
-import { isLinkedViewId } from '../../worker/src/lib/database-linked';
 import {
-  DOCUMENT_BLOCK_TYPES, flattenDocumentBlocks, isSafeDocumentLink,
+  DOCUMENT_BLOCK_TYPES, flattenDocumentBlocks, isLinkedDatabaseBlock, isSafeDocumentLink,
 } from '../../worker/src/lib/document-blocks';
 export { Y };
 
@@ -122,7 +121,7 @@ export function readBlocks(doc: Y.Doc): Block[] {
       content: inline(node.get('text') as Y.Text),
       children: [],
     };
-    if (block.type === 'linkedDatabase' && !isLinkedViewId(block.props.linkedViewId))
+    if (block.type === 'linkedDatabase' && !isLinkedDatabaseBlock(block))
       throw new Error('Invalid linked database block');
     const key = nodes.has(parent) ? parent : '';
     const list = children.get(key) ?? [];

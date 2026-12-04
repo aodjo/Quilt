@@ -148,6 +148,7 @@ export function createHost(
   };
   const rooms = new Rooms(db, authorize);
   bindings.APPEND_LINKED_DATABASE_VIEW = (write) => rooms.appendLinkedView(write);
+  bindings.INSERT_DATABASE_BLOCK = (write, actor) => rooms.insertDatabaseBlock(write, actor);
   bindings.RESTORE_LIVE_DOCUMENT = (id, content, expected, actor) =>
     rooms.restoreVersion(id, content, expected, actor);
   app.put('/api/auth/admin/sso-config', async (c) => {

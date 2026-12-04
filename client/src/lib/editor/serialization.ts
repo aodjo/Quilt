@@ -201,6 +201,9 @@ function normalizeBlocks(raw: any[], nextId: () => string): Block[] {
       ...(blockType === 'linkedDatabase' && typeof b.props?.linkedViewId === 'string'
         ? { linkedViewId: b.props.linkedViewId }
         : {}),
+      ...(blockType === 'linkedDatabase' && b.props?.linkedDisplay === 'page'
+        ? { linkedDisplay: 'page' as const }
+        : {}),
       ...(b.props?.language ? { language: b.props.language } : {}),
     };
 

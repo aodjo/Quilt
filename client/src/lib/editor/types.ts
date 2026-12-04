@@ -45,6 +45,7 @@ export interface MentionPageItem {
 export interface QuiltEditorProps {
   initialBlocks: Block[];
   linkedDatabasePageId?: string;
+  onCreateDatabase?: (anchorId: string, mode: 'inline' | 'page') => void;
   collaboration?: CollaborationClient;
   onChange?: (blocks: Block[]) => void;
   theme?: 'light' | 'dark';

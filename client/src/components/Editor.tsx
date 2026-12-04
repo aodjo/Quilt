@@ -14,6 +14,8 @@ import { AiButton } from './AiButton';
 import { AiChat } from './AiChat';
 import { QuiltEditor, parseContent, serializeBlocks, isParseError } from '../lib/editor';
 import type { Block } from '../lib/editor';
+import { ApiError, createDatabaseBlock } from '../lib/api';
+import { focusBlock } from '../lib/editor/selection';
 import { useNavigate } from 'react-router-dom';
 import { useI18n } from '../i18n';
 import { PublishDialog } from './PublishDialog';
@@ -53,6 +55,11 @@ export function Editor({ pageId }: Props) {
   const [showAiChat, setShowAiChat] = useState(false);
   const [showPublish, setShowPublish] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
+  const [databaseBusy, setDatabaseBusy] = useState(false);
+  const [databaseError, setDatabaseError] = useState('');
+  const databaseInFlight = useRef(false);
+  const databaseAttempt = useRef<{ anchorId: string; mode: 'inline' | 'page'; id: string } | null>(null);
+  const mounted = useRef(false);
   const shareButtonRef = useRef<HTMLButtonElement>(null);
   const currentBlocksRef = useRef<Block[]>([]);
   const [aiChatMode, setAiChatMode] = useState<'popup' | 'sidebar'>('popup');
@@ -70,6 +77,10 @@ export function Editor({ pageId }: Props) {
     pageId,
     !!page && page.type === 'doc' && !page.wrappedKey,
   );
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const permission = collaboration.state?.permission ?? page?.permission;
   const comments = useCommentPermalink(pageId, !!page && !!permission);
   const locateComment = usePermalinkCommentLocation(pageId, comments.targetCommentId, pageRoot);
@@ -199,6 +210,47 @@ export function Editor({ pageId }: Props) {
     },
     [ready, parseFailed, readOnly, save, collaboration.mode],
   );
+
+  const createDatabase = async (anchorId: string, mode: 'inline' | 'page') => {
+    if (databaseInFlight.current) return;
+    const live = collaboration.client?.state;
+    const focusAnchor = () => requestAnimationFrame(() => {
+      if (mounted.current) focusBlock(anchorId, 'end');
+    });
+    if (hasUnsavedChanges() || (collaboration.mode === 'live' && (!live?.connected || !live.synced || live.pending))) {
+      setDatabaseError(t('dbx.create.waitForSave'));
+      focusAnchor();
+      return;
+    }
+    if (databaseAttempt.current?.anchorId !== anchorId || databaseAttempt.current.mode !== mode)
+      databaseAttempt.current = { anchorId, mode, id: crypto.randomUUID() };
+    databaseInFlight.current = true;
+    setDatabaseBusy(true);
+    setDatabaseError('');
+    try {
+      const result = await createDatabaseBlock(pageId, databaseAttempt.current.id, anchorId, mode);
+      databaseAttempt.current = null;
+      void refreshPages().catch(() => {});
+      if (!mounted.current) return;
+      if (mode === 'page') {
+        navigate(`/${result.sourceId}`);
+      } else if (collaboration.mode === 'legacy') {
+        if (await reloadWhenClean()) {
+          currentBlocksRef.current = [];
+          if (mounted.current) setEditorKey((key) => key + 1);
+        } else if (mounted.current) {
+          setDatabaseError(t('dbx.create.reload'));
+        }
+      }
+    } catch (error) {
+      if (!mounted.current) return;
+      setDatabaseError(t(error instanceof ApiError && error.status === 409 ? 'dbx.create.changed' : 'dbx.create.failed'));
+      focusAnchor();
+    } finally {
+      databaseInFlight.current = false;
+      if (mounted.current) setDatabaseBusy(false);
+    }
+  };
 
   // Close pickers on outside click
   useEffect(() => {
@@ -497,7 +549,10 @@ export function Editor({ pageId }: Props) {
             theme={theme}
           >
             <hr className="page-divider" />
+            {databaseBusy && <p className="document-database-creation-status" role="status">{t('dbx.create.saving')}</p>}
+            {databaseError && <p className="document-database-creation-status" role="alert">{databaseError}</p>}
             <div
+              inert={databaseBusy}
               style={{ opacity: ready ? 1 : 0.3, transition: 'opacity 0.2s' }}
               onClick={(e) => {
                 const target = e.target as HTMLElement;
@@ -538,6 +593,8 @@ export function Editor({ pageId }: Props) {
                     key={`${pageId}-${editorKey}-${collaboration.mode}`}
                     initialBlocks={initialBlocks}
                     linkedDatabasePageId={page?.type === 'doc' && !page.wrappedKey ? pageId : undefined}
+                    onCreateDatabase={page?.type === 'doc' && !page.wrappedKey &&
+                      (permission === 'edit' || permission === 'full') ? createDatabase : undefined}
                     collaboration={collaboration.client ?? undefined}
                     onChange={handleChange}
                     theme={theme}
