@@ -486,6 +486,38 @@ test('workspace archive metadata redacts encryption and restore rechecks ownersh
   }
 });
 
+test('workspace content search pages tied archive timestamps and treats wildcard input literally', async () => {
+  const f = fixture();
+  try {
+    const session = await f.cookie('owner');
+    const space = await f.create(session, 'Search pages');
+    const deletedAt = Date.now();
+    const statement = f.db.sqlite.prepare('INSERT INTO trash_meta(trash_id,page_id,page_meta_json,deleted_at) VALUES (?,?,?,?)');
+    for (let index = 0; index < 53; index++) {
+      const id = `archive-${String(index).padStart(2, '0')}`;
+      const title = index === 52 ? 'Archive 100% complete' : `Archive ${index}`;
+      statement.run(id, id, JSON.stringify({ id, title, workspaceId: space.id }), deletedAt);
+    }
+    const endpoint = `/api/workspaces/${space.id}/content-search`;
+    const list = async (params: URLSearchParams) => {
+      const response = await f.req(session, `${endpoint}?${params}`);
+      assert.equal(response.status, 200);
+      return await response.json() as WorkspaceContentResults;
+    };
+    const first = await list(new URLSearchParams({ q: 'Archive' }));
+    assert.equal(first.items.length, 50);
+    assert.ok(first.nextCursor);
+    const next = await list(new URLSearchParams({ q: 'Archive', cursor: first.nextCursor }));
+    assert.equal(next.items.length, 3);
+    assert.equal(next.nextCursor, null);
+    assert.equal(new Set([...first.items, ...next.items].map(({ trashId }) => trashId)).size, 53);
+    assert.deepEqual((await list(new URLSearchParams({ q: '100%' }))).items.map(({ title }) => title), ['Archive 100% complete']);
+    assert.equal((await f.req(session, `${endpoint}?cursor=invalid`)).status, 400);
+  } finally {
+    f.close();
+  }
+});
+
 test('workspace migration preserves existing private pages, teams, contents, IDs and trash snapshots', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'quilt-workspace-migrate-')),
     old = join(directory, 'old');
