@@ -37,7 +37,7 @@ export async function linkVisitor(c: Context<AppEnv>, create = false): Promise<U
 /** Only page content, database content and comments accept a link visitor. */
 export async function authorizeLinkVisitor(c: Context<AppEnv>): Promise<User | null> {
   const match =
-    /^\/api\/(?:pages\/([^/]+)\/content|comments\/([^/]+)(?:\/[^/]+(?:\/(?:resolve|react))?)?|database\/([^/]+)(?:\/mutate|\/row(?:\/[^/]+(?:\/page)?)?)?)$/.exec(
+    /^\/api\/(?:pages\/([^/]+)\/content|comments\/([^/]+)(?:\/[^/]+(?:\/(?:resolve|react|read))?)?|database\/([^/]+)(?:\/mutate|\/property-comments|\/row(?:\/[^/]+(?:\/page)?)?)?)$/.exec(
       c.req.path,
     );
   const id = match?.[1] || match?.[2] || match?.[3];

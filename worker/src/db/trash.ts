@@ -20,6 +20,9 @@ import { chunk, parseJsonArray, parseJsonSafe, placeholders, toBool, toInt } fro
 import { getPage, getPageContent, listPageTree, pageStatements } from './pages';
 import { normalizeDatabase } from '../lib/database';
 import type { DbData } from '../lib/database-types';
+import { isDocumentBlockId } from '../lib/document-blocks';
+import { normalizeCommentTextAnchor, readCommentTextAnchor } from '../lib/comment-text-anchor';
+import { isDatabasePropertyCommentId } from '../lib/database-property-comments';
 
 export { canAccessTrashMeta } from './access';
 
@@ -404,7 +407,7 @@ async function readPageSnapshots(
       db
         .prepare(
           `
-          SELECT page_id, comment_id, text, author_id, author_name, created_at, parent_id, resolved
+          SELECT page_id, comment_id, text, author_id, author_name, created_at, edited_at, parent_id, block_id, text_anchor_json, property_id, resolved
           FROM comments
           WHERE page_id IN (${list})
           ORDER BY page_id ASC, position ASC, created_at ASC, comment_id ASC
@@ -462,6 +465,7 @@ async function readPageSnapshots(
 
     for (const row of rows(0)) {
       const pageIdValue = String(row.page_id);
+      const textAnchor = row.parent_id == null && readCommentTextAnchor(row.text_anchor_json, row.block_id);
       const comment: Comment = {
         pageId: pageIdValue,
         id: String(row.comment_id),
@@ -469,8 +473,12 @@ async function readPageSnapshots(
         authorId: String(row.author_id ?? ''),
         authorName: String(row.author_name ?? ''),
         parentId: row.parent_id == null ? null : String(row.parent_id),
+        ...(row.parent_id == null && isDocumentBlockId(row.block_id) && { blockId: row.block_id }),
+        ...(textAnchor && { textAnchor }),
+        ...(row.parent_id == null && isDatabasePropertyCommentId(row.property_id) && { propertyId: row.property_id }),
         resolved: toBool(row.resolved),
         createdAt: toInt(row.created_at, 0),
+        ...(typeof row.edited_at === 'number' && { editedAt: row.edited_at }),
         reactions: [],
       };
       snapshots.get(pageIdValue)?.comments.push(comment);
@@ -615,11 +623,17 @@ export async function restoreFromTrash(
       if (data.rows.some((row) => row.id === saved.id || row.pageId === pageId))
         throw new Error('A row with this identifier already exists');
       const title = data.schema.properties.find((property) => property.type === 'title')!;
-      const row = {
+      const row: Record<string, unknown> = {
         ...saved,
         cells: { ...(saved.cells as Record<string, unknown>), [title.id]: meta.title },
         pageId,
       };
+      // Database row pages can be restored separately and in any order.
+      const rowIds = new Set(data.rows.map(({ id }) => id));
+      if (typeof row.parentRowId === 'string' && !rowIds.has(row.parentRowId))
+        delete row.parentRowId;
+      if (Array.isArray(row.dependsOn))
+        row.dependsOn = row.dependsOn.filter((id) => typeof id === 'string' && rowIds.has(id));
       const next: DbData = normalizeDatabase({
         ...data,
         title: parent.title,
@@ -735,14 +749,18 @@ export async function restoreFromTrash(
   const comments = orderCommentsParentsFirst(item.comments);
   const commentIds = new Set(comments.map((comment) => comment.id));
   comments.forEach((comment, index) => {
+    const blockId = comment.parentId === null && isDocumentBlockId(comment.blockId) ? comment.blockId : null;
+    const textAnchor = normalizeCommentTextAnchor(comment.textAnchor, blockId);
+    const propertyId = comment.parentId === null && !blockId && isDatabasePropertyCommentId(comment.propertyId)
+      ? comment.propertyId : null;
     statements.push(
       db
         .prepare(
           `
           INSERT INTO comments(
-            page_id, comment_id, text, author_id, author_name, created_at,
-            parent_id, resolved, position
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            page_id, comment_id, text, author_id, author_name, created_at, edited_at,
+            parent_id, block_id, text_anchor_json, property_id, resolved, position
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `,
         )
         .bind(
@@ -752,7 +770,11 @@ export async function restoreFromTrash(
           comment.authorId || 'anonymous',
           comment.authorName || 'anonymous',
           toInt(comment.createdAt, Date.now()),
+          typeof comment.editedAt === 'number' && Number.isSafeInteger(comment.editedAt) ? comment.editedAt : null,
           comment.parentId,
+          blockId,
+          textAnchor ? JSON.stringify(textAnchor) : null,
+          propertyId,
           comment.resolved ? 1 : 0,
           index,
         ),

@@ -5,11 +5,13 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium, type BrowserContext, type Page as BrowserPage } from 'playwright';
+import { chromium, type BrowserContext, type Page as BrowserPage, type Request as BrowserRequest } from 'playwright';
 import { Hono } from 'hono';
 import { getRequestListener } from '@hono/node-server';
-import type { AppEnv, Page } from '../../worker/src/types';
-import type { DbData, DbMutation, DbProperty, DbValue } from '../../worker/src/lib/database-types';
+import worker from '../../worker/src/index';
+import type { AppEnv, Comment, CommentTextRange, Page } from '../../worker/src/types';
+import type { DbData, DbFilter, DbMutation, DbProperty, DbValue } from '../../worker/src/lib/database-types';
+import type { DbTemplateRepeat } from '../../worker/src/lib/database-recurrence';
 import { startSession } from '../../worker/src/lib/session';
 import { createWorkspace } from '../../worker/src/db/workspaces';
 import { createHost } from '../src/app';
@@ -226,6 +228,33 @@ try {
       fullPage: true,
     });
 
+  stage = 'database page opens resolved discussion permalinks without changing the selected view';
+  const databaseCommentsPath = `/api/comments/${source.id}`;
+  const databaseDiscussion = (await request<{ comment: Comment }>(owner, databaseCommentsPath, 'POST', {
+    text: '데이터베이스 전체에 남긴 댓글입니다.',
+  })).comment;
+  const databaseReply = (await request<{ comment: Comment }>(owner, databaseCommentsPath, 'POST', {
+    text: '알림에서 바로 열 수 있는 데이터베이스 답글입니다.', parentId: databaseDiscussion.id,
+  })).comment;
+  await request(owner, `${databaseCommentsPath}/${databaseDiscussion.id}/resolve`, 'PUT');
+  const databaseCommentPage = await owner.newPage();
+  databaseCommentPage.setDefaultTimeout(15000);
+  databaseCommentPage.on('pageerror', (error) => errors.push(error.message));
+  const databaseDefaultView = (await get()).defaultViewId;
+  const databaseDiscussionUrl = `${origin}/${source.id}?view=${encodeURIComponent(databaseDefaultView)}`;
+  await databaseCommentPage.goto(`${databaseDiscussionUrl}&comment=${databaseReply.id}#discussion`);
+  const databaseCommentPanel = databaseCommentPage.locator('.thread-sidebar.open');
+  const databaseReplyTarget = databaseCommentPanel.locator(`[data-comment-message="${databaseReply.id}"][data-comment-link-target="true"]`);
+  await databaseReplyTarget.getByText(databaseReply.text, { exact: true }).waitFor();
+  assert.equal(await databaseCommentPanel.locator('[data-comment-status]').inputValue(), 'resolved');
+  await screenshot('page-discussion-permalink', databaseCommentPage);
+  await databaseCommentPanel.getByRole('button', { name: t('comments.close'), exact: true }).click();
+  await databaseCommentPage.waitForURL(`${databaseDiscussionUrl}#discussion`);
+  await databaseCommentPage.getByRole('button', { name: t('editor.comments'), exact: true }).click();
+  await databaseCommentPanel.waitFor();
+  await databaseCommentPage.close();
+  console.log('Verified: a full-page database shows its own resolved discussions and opens the exact reply permalink');
+
   stage = 'property add and edit';
   await page.getByRole('button', { name: t('dbx.addProperty'), exact: true }).click();
   const propertyDialog = page.locator('dialog.qdb-property-dialog');
@@ -424,13 +453,18 @@ try {
     gallery: '갤러리 보기',
     list: '목록 보기',
     calendar: '일정 보기',
+    timeline: '타임라인 보기',
+    chart: '차트 보기',
   };
-  for (const type of ['board', 'gallery', 'list', 'calendar'] as const) {
+  for (const type of ['board', 'gallery', 'list', 'calendar', 'timeline', 'chart'] as const) {
     await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
     const settings = page.locator('dialog.qdb-settings');
     await settings.getByLabel(t('dbx.viewName'), { exact: true }).fill(names[type]);
     await settings.getByRole('button', { name: t(`dbx.layout.${type}`), exact: true }).click();
-    if (type === 'board') await settings.getByLabel(t('dbx.groupBy')).selectOption('status');
+    if (type === 'board') {
+      await settings.getByRole('button', { name: t('dbx.group.settings'), exact: true }).click();
+      await settings.getByLabel(t('dbx.group.property'), { exact: true }).selectOption('status');
+    }
     if (type === 'calendar') await settings.getByLabel(t('dbx.dateProperty')).selectOption('due');
     await settings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
     await settings.waitFor({ state: 'hidden' });
@@ -443,6 +477,12 @@ try {
       );
       await screenshot('board-light');
     }
+    if (type === 'gallery') {
+      const gallery = (await get()).views.find((entry) => entry.name === names.gallery);
+      assert.ok(gallery);
+      assert.equal(gallery.groupBy ?? '', '');
+      assert.equal(gallery.groupSettings ?? null, null);
+    }
     if (type === 'calendar') {
       await page.getByRole('button', { name: '알파 프로젝트', exact: true }).waitFor();
       await screenshot('calendar-light');
@@ -454,10 +494,245 @@ try {
       'true',
     );
   }
-  assert.equal((await get()).views.length, 5);
+  assert.equal((await get()).views.length, 7);
   console.log(
-    'Verified: table/board/gallery/list/calendar layouts, board grouping, calendar dates and saved view selection survive reload',
+    'Verified: table, board, gallery, list, calendar, timeline and chart layouts survive reload',
   );
+
+  stage = 'database view actions and deep links';
+  const managedName = '보기 탐색 검증';
+  const managedSource = await create(managedName);
+  const managedEndpoint = `/api/database/${managedSource.id}`;
+  const getManaged = () => request<DbData>(owner, managedEndpoint);
+  const managedDefault = (await getManaged()).views[0];
+  await mutate(
+    { type: 'property.add', property: { id: 'sequence', name: '순서', type: 'number' } },
+    managedSource.id,
+  );
+  const managedView = {
+    ...(await getManaged()).views[0],
+    id: 'view-navigation',
+    type: 'list' as const,
+    name: '선별된 작업',
+    filters: [{ id: 'selection-filter', propertyId: 'sequence', operator: 'gte' as const, value: 2 }],
+    sorts: [{ propertyId: 'sequence', direction: 'desc' as const }],
+    rowOpenMode: 'center' as const,
+  };
+  await mutate({ type: 'view.add', view: managedView }, managedSource.id);
+  for (const [index, title] of ['낮은 우선순위', '일반 작업', '먼저 처리할 작업'].entries())
+    await mutate(
+      { type: 'row.add', row: row(`managed-${index}`, title, { sequence: index + 1 }) },
+      managedSource.id,
+    );
+  const managedPage = await owner.newPage();
+  managedPage.setDefaultTimeout(15000);
+  managedPage.on('pageerror', (error) => errors.push(error.message));
+  await managedPage.goto(`${origin}/${managedSource.id}`);
+  const managedTab = (name: string) => managedPage.getByRole('tab', { name, exact: true });
+  const activeManagedTab = (name: string) =>
+    managedTab(name).and(managedPage.locator('[aria-selected="true"]'));
+  const managedMenu = managedPage.locator('.qdb-view-menu');
+  const managedMenuItem = (key: string) =>
+    managedMenu.getByRole('menuitem', { name: t(`dbx.viewMenu.${key}`), exact: true });
+  const openManagedMenu = async (name: string) => {
+    await managedPage
+      .getByRole('button', { name: t('dbx.viewMenu.actions', { name }), exact: true })
+      .click();
+    await managedMenu.waitFor();
+  };
+  const managedAction = async (type: DbMutation['type'], action: () => Promise<void>) => {
+    const saved = managedPage.waitForResponse(
+      (response) =>
+        response.url() === `${origin}${managedEndpoint}/mutate` &&
+        response.request().method() === 'POST' &&
+        (response.request().postDataJSON() as DbMutation).type === type,
+    );
+    await action();
+    const response = await saved;
+    assert.equal(response.ok(), true, await response.text());
+    return (await response.json()) as DbData;
+  };
+  await managedTab(managedView.name).click({ button: 'right' });
+  await managedMenu.waitFor();
+  await managedMenuItem('copyLink').waitFor();
+  await managedPage.keyboard.press('Escape');
+  await managedMenu.waitFor({ state: 'hidden' });
+  await managedTab(managedView.name).click();
+  await activeManagedTab(managedView.name).waitFor();
+  await managedTab(managedView.name).click();
+  await managedMenu.waitFor();
+  await managedMenuItem('rename').click();
+  const renamed = '검토 작업 목록';
+  const renameDialog = managedPage.getByRole('dialog', {
+    name: t('dbx.viewMenu.rename'),
+    exact: true,
+  });
+  await renameDialog.getByRole('textbox', { name: t('dbx.viewName'), exact: true }).fill(renamed);
+  const afterRename = await managedAction('view.update', () =>
+    renameDialog.getByRole('button', { name: t('dbx.save'), exact: true }).click(),
+  );
+  const renamedView = afterRename.views.find(({ id }) => id === managedView.id)!;
+  assert.equal(renamedView.name, renamed);
+  await activeManagedTab(renamed).waitFor();
+  await openManagedMenu(renamed);
+  const afterDuplicate = await managedAction('view.duplicate', () =>
+    managedMenuItem('duplicate').click(),
+  );
+  const copyView = afterDuplicate.views.find(
+    ({ id }) => id !== managedDefault.id && id !== managedView.id,
+  );
+  assert.ok(copyView);
+  assert.deepEqual(copyView, { ...renamedView, id: copyView.id, name: copyView.name });
+  await activeManagedTab(copyView.name).waitFor();
+  assert.deepEqual(await managedPage.locator('.qdb-list .qdb-list-title').allTextContents(), [
+    '먼저 처리할 작업',
+    '일반 작업',
+  ]);
+  const beforeMove = afterDuplicate.views.map(({ id }) => id);
+  const copyIndex = beforeMove.indexOf(copyView.id);
+  assert.ok(copyIndex > 0);
+  await openManagedMenu(copyView.name);
+  const afterMove = await managedAction('view.move', () => managedMenuItem('moveLeft').click());
+  const movedOrder = [...beforeMove];
+  movedOrder.splice(copyIndex, 1);
+  movedOrder.splice(copyIndex - 1, 0, copyView.id);
+  assert.deepEqual(afterMove.views.map(({ id }) => id), movedOrder);
+  await managedPage.reload();
+  await activeManagedTab(copyView.name).waitFor();
+  assert.deepEqual(
+    await managedPage.getByRole('tab').allTextContents(),
+    movedOrder.map((id) =>
+      id === managedDefault.id ? t('dbx.layout.table') : afterMove.views.find((view) => view.id === id)!.name,
+    ),
+  );
+
+  await owner.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await openManagedMenu(copyView.name);
+  await screenshot('view-actions', managedPage);
+  await managedMenuItem('copyLink').click();
+  const expectedViewLink = `${origin}/${managedSource.id}?view=${encodeURIComponent(copyView.id)}`;
+  await managedPage.waitForFunction(
+    async (link) => (await navigator.clipboard.readText()) === link,
+    expectedViewLink,
+  );
+  await managedTab(t('dbx.layout.table')).click();
+  await activeManagedTab(t('dbx.layout.table')).waitFor();
+  await managedPage.goto(expectedViewLink);
+  await activeManagedTab(copyView.name).waitFor();
+  await managedPage.locator('.qdb-list').waitFor();
+
+  stage = 'database view navigation from sidebar';
+  const managedSidebarRow = managedPage.locator('.nav-row').filter({
+    has: managedPage.getByRole('link', { name: managedName, exact: true }),
+  });
+  const managedSidebarToggle = managedSidebarRow.locator('button.sidebar-toggle');
+  const managedDatabaseLink = managedSidebarRow.locator('.nav-row-link');
+  assert.equal(await managedSidebarToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await managedDatabaseLink.getAttribute('aria-current'), 'page');
+  await managedSidebarToggle.click();
+  const managedSidebarViews = managedSidebarRow
+    .locator('xpath=..')
+    .locator('.sidebar-database-views .sidebar-database-view');
+  const sidebarView = (name: string) =>
+    managedSidebarViews.and(managedPage.getByRole('link', { name, exact: true }));
+  await sidebarView(copyView.name).waitFor();
+  assert.equal(await sidebarView(copyView.name).getAttribute('aria-current'), 'page');
+  await sidebarView(renamed).click();
+  await managedPage.waitForURL((url) => url.searchParams.get('view') === managedView.id);
+  await activeManagedTab(renamed).waitFor();
+  await managedDatabaseLink.click();
+  await managedPage.waitForURL(`${origin}/${managedSource.id}`);
+  await managedDatabaseLink.and(managedPage.locator('[aria-current="page"]')).waitFor();
+  assert.equal(await managedSidebarViews.and(managedPage.locator('[aria-current="page"]')).count(), 0);
+  await sidebarView(renamed).click();
+  await managedPage.waitForURL((url) => url.searchParams.get('view') === managedView.id);
+  await screenshot('view-sidebar', managedPage);
+
+  stage = 'personal view tab display and read-only view menu';
+  await openManagedMenu(renamed);
+  await managedMenu
+    .getByRole('menuitemradio', { name: t('dbx.viewMenu.displayIcon'), exact: true })
+    .click();
+  await managedPage.locator('.qdb-view-tabs[data-display="icon"]').waitFor();
+  await managedPage.reload();
+  await managedPage.locator('.qdb-view-tabs[data-display="icon"]').waitFor();
+  await activeManagedTab(renamed).waitFor();
+  await request(owner, `/api/pages/${managedSource.id}/sharing/people`, 'POST', {
+    email: 'member@example.test',
+    permission: 'view',
+  });
+  const managedReader = await member.newPage();
+  managedReader.on('pageerror', (error) => errors.push(error.message));
+  await managedReader.goto(expectedViewLink);
+  await managedReader.locator('.qdb-view-tabs[data-display="both"]').waitFor();
+  await managedReader
+    .getByRole('button', { name: t('dbx.viewMenu.actions', { name: copyView.name }), exact: true })
+    .click();
+  const readerMenu = managedReader.locator('.qdb-view-menu');
+  await readerMenu
+    .getByRole('menuitem', { name: t('dbx.viewMenu.copyLink'), exact: true })
+    .waitFor();
+  for (const action of ['rename', 'duplicate', 'delete', 'moveLeft', 'moveRight'])
+    assert.equal(
+      await readerMenu
+        .getByRole('menuitem', { name: t(`dbx.viewMenu.${action}`), exact: true })
+        .count(),
+      0,
+    );
+  const deniedViewMove = await member.request.post(`${origin}${managedEndpoint}/mutate`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { type: 'view.move', id: copyView.id, beforeId: null },
+  });
+  assert.equal(deniedViewMove.status(), 403);
+  await managedReader.close();
+
+  stage = 'database view actions while structure is locked';
+  await mutate({ type: 'database.lock', scope: 'everyone', locked: true }, managedSource.id);
+  await managedPage.reload();
+  await activeManagedTab(renamed).waitFor();
+  await openManagedMenu(renamed);
+  await managedMenuItem('copyLink').waitFor();
+  for (const action of ['rename', 'duplicate', 'delete', 'moveLeft', 'moveRight'])
+    assert.equal(await managedMenuItem(action).count(), 0);
+  await mutate({ type: 'database.lock', scope: 'everyone', locked: false }, managedSource.id);
+  await managedPage.reload();
+
+  stage = 'database view deletion and published view link';
+  const managedPublication = await request<{ publication: { slug: string } }>(
+    owner,
+    `/api/hosting/pages/${managedSource.id}/publication`,
+    'PUT',
+    { title: managedName, content: JSON.stringify(await getManaged()) },
+  );
+  await managedTab(copyView.name).click();
+  await activeManagedTab(copyView.name).waitFor();
+  await openManagedMenu(copyView.name);
+  await managedMenuItem('delete').click();
+  const deleteDialog = managedPage.getByRole('dialog', {
+    name: t('dbx.viewMenu.delete'),
+    exact: true,
+  });
+  const afterDelete = await managedAction('view.delete', () =>
+    deleteDialog.getByRole('button', { name: t('dbx.viewMenu.confirmDelete'), exact: true }).click(),
+  );
+  assert.deepEqual(afterDelete.views.map(({ id }) => id), movedOrder.filter((id) => id !== copyView.id));
+  await managedPage.goto(expectedViewLink);
+  await managedPage.locator('.qdb-view-tabs [aria-selected="true"]').waitFor();
+  assert.equal(await managedTab(copyView.name).count(), 0);
+  const managedPublicContext = await browser.newContext({ locale: 'ko-KR' });
+  const managedPublic = await managedPublicContext.newPage();
+  managedPublic.on('pageerror', (error) => errors.push(error.message));
+  await managedPublic.goto(
+    `${origin}/s/${managedPublication.publication.slug}?view=${encodeURIComponent(copyView.id)}`,
+  );
+  await managedPublic.locator('.qdb-snapshot .qdb-list').waitFor();
+  assert.deepEqual(await managedPublic.locator('.qdb-list .qdb-list-title').allTextContents(), [
+    '먼저 처리할 작업',
+    '일반 작업',
+  ]);
+  await managedPublicContext.close();
+  await managedPage.close();
+  console.log('Verified: database view actions, preserved duplicate settings, ordering, clipboard and sidebar links, personal display, locked and read-only actions, deletion fallback, and published view links');
 
   stage = 'persisted filters and sorts';
   await page.getByRole('tab', { name: t('dbx.layout.table'), exact: true }).click();
@@ -477,14 +752,4414 @@ try {
   await alpha().waitFor();
   assert.equal(await page.locator('.qdb-table tbody tr[data-row-id]').count(), 1);
   const table = (await get()).views.find((view) => view.type === 'table')!;
-  assert.equal(table.filters[0].value, '알파');
+  assert.deepEqual(table.filters, [{ id: table.filters[0].id, propertyId: 'title', operator: 'contains', value: '알파' }]);
   assert.deepEqual(table.sorts, [{ propertyId: 'price', direction: 'desc' }]);
-  await mutate({ type: 'view.update', id: table.id, patch: { filters: [] } });
+  console.log('Verified: UI filter and sort rules persist in the real database and apply after reload');
+
+  stage = 'nested AND and OR filters';
+  await mutate({ type: 'row.add', row: row('filter-match', '베타 조건 일치', { price: 75 }) });
+  await mutate({ type: 'row.add', row: row('filter-over', '베타 가격 초과', { price: 150 }) });
+  await mutate({ type: 'row.add', row: row('filter-other', '감마 미일치', { price: 70 }) });
+  await page.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+  await settings.getByRole('button', { name: t('dbx.filters'), exact: true }).click();
+  const rootFilters = settings.locator('.qdb-filter-root');
+  await rootFilters.getByRole('button', { name: t('dbx.filter.wrapGroup'), exact: true }).click();
+  const outer = rootFilters.locator(':scope > .qdb-filter-group');
+  await outer.getByLabel(t('dbx.match'), { exact: true }).selectOption('or');
+  await outer.getByRole('button', { name: t('dbx.filter.addGroup'), exact: true }).click();
+  const inner = outer.locator(':scope > .qdb-filter-group');
+  assert.equal(await inner.getByRole('button', { name: t('dbx.filter.addGroup'), exact: true }).count(), 0);
+  const filterRule = async (group: typeof rootFilters, propertyId: string, operator: string, value: string) => {
+    await group.locator(':scope > .qdb-filter-actions').getByRole('button', { name: t('dbx.addFilter'), exact: true }).click();
+    const rule = group.locator(':scope > .qdb-filter-rule').last();
+    await rule.getByLabel(t('dbx.filterProperty'), { exact: true }).selectOption(propertyId);
+    await rule.getByLabel(t('dbx.condition'), { exact: true }).selectOption(operator);
+    await rule.getByLabel(t('dbx.filterValue'), { exact: true }).fill(value);
+  };
+  await filterRule(inner, 'title', 'contains', '베타');
+  await filterRule(inner, 'price', 'gte', '60');
+  await filterRule(rootFilters, 'price', 'lt', '101');
+  await screenshot('advanced-filter');
+  await settings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await settings.waitFor({ state: 'hidden' });
   await page.reload();
   await alpha().waitFor();
-  console.log(
-    'Verified: UI filter and sort rules persist in the real database and apply after reload',
+  const filtered = page.locator('.qdb-table tbody tr[data-row-id]');
+  assert.deepEqual(await filtered.evaluateAll((rows) => rows.map((entry) => entry.getAttribute('data-row-id'))),
+    ['alpha', 'filter-match']);
+  await page.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+  await settings.getByRole('button', { name: t('dbx.filters'), exact: true }).click();
+  await inner.waitFor();
+  assert.equal(await outer.locator(':scope > .qdb-filter-mode select').inputValue(), 'or');
+  assert.equal(await inner.getByLabel(t('dbx.match'), { exact: true }).inputValue(), 'and');
+  await settings.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+  await mutate({ type: 'view.update', id: table.id, patch: { filters: [] } });
+  for (const id of ['filter-match', 'filter-over', 'filter-other'])
+    await mutate({ type: 'row.delete', id });
+  await page.reload();
+  await alpha().waitFor();
+  console.log('Verified: nested AND/OR groups and conditions apply and survive database reload');
+
+  stage = 'board groups and subgroups';
+  const groupSource = await create('그룹 구성 검증');
+  const groupEndpoint = `/api/database/${groupSource.id}`;
+  const groupStatus = {
+    ready: 'A 대기',
+    working: 'B 진행 중',
+    archived: 'C 보관',
+    unused: 'D 미사용 상태',
+  };
+  const groupPriority = {
+    normal: 'A 보통',
+    urgent: 'B 긴급',
+    archivedOnly: 'C 보관 전용',
+    unused: 'D 미사용 우선순위',
+  };
+  const groupProperties: DbProperty[] = [
+    {
+      id: 'status',
+      name: '진행 상태',
+      type: 'status',
+      options: [
+        { id: 'ready', name: groupStatus.ready, color: 'gray' },
+        { id: 'working', name: groupStatus.working, color: 'blue' },
+        { id: 'archived', name: groupStatus.archived, color: 'green' },
+        { id: 'unused', name: groupStatus.unused, color: 'purple' },
+      ],
+    },
+    {
+      id: 'priority',
+      name: '우선순위',
+      type: 'select',
+      options: [
+        { id: 'normal', name: groupPriority.normal, color: 'gray' },
+        { id: 'urgent', name: groupPriority.urgent, color: 'red' },
+        { id: 'archived-only', name: groupPriority.archivedOnly, color: 'green' },
+        { id: 'unused', name: groupPriority.unused, color: 'purple' },
+      ],
+    },
+  ];
+  for (const property of groupProperties) {
+    await mutate({ type: 'property.add', property }, groupSource.id);
+  }
+  for (const entry of [
+    row('group-move', '이동할 카드', { status: 'ready', priority: 'normal' }),
+    row('group-keep', '대기 중인 카드', { status: 'ready', priority: 'normal' }),
+    row('group-work', '진행 중인 카드', { status: 'working', priority: 'urgent' }),
+    row('group-hidden', '보관된 카드', { status: 'archived', priority: 'normal' }),
+    row('group-hidden-only', '별도 보관된 카드', { status: 'archived', priority: 'archived-only' }),
+  ]) {
+    await mutate({ type: 'row.add', row: entry }, groupSource.id);
+  }
+  const [groupTableView] = (await request<DbData>(owner, groupEndpoint)).views;
+  const groupBoardView = {
+    ...groupTableView,
+    id: 'group-matrix',
+    name: '상태와 우선순위',
+    type: 'board' as const,
+  };
+  await mutate({ type: 'view.add', view: groupBoardView }, groupSource.id);
+  const groupPage = await owner.newPage();
+  groupPage.setDefaultTimeout(15000);
+  groupPage.on('pageerror', (error) => errors.push(error.message));
+  await groupPage.goto(`${origin}/${groupSource.id}?view=${groupBoardView.id}`);
+  const groupSettingsDialog = groupPage.locator('dialog.qdb-settings');
+  const groupAxis = (axis: 'group' | 'subgroup') =>
+    groupSettingsDialog.locator(`[data-group-axis="${axis}"]`);
+  const groupField = (key: string) =>
+    groupSettingsDialog.getByLabel(t(`dbx.group.${key}`), { exact: true });
+  const groupSettingsButton = (axis: 'group' | 'subgroup', key: string, name: string) =>
+    groupAxis(axis).getByRole('button', { name: t(`dbx.group.${key}`, { name }), exact: true });
+  const openGroupSettings = async () => {
+    await groupPage.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+    await groupSettingsDialog
+      .getByRole('button', { name: t('dbx.group.settings'), exact: true })
+      .click();
+  };
+  const saveGroupSettings = async () => {
+    await groupSettingsDialog.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+    await groupSettingsDialog.waitFor({ state: 'hidden' });
+  };
+  await openGroupSettings();
+  await groupField('property').selectOption('status');
+  await groupField('subProperty').selectOption('priority');
+  await groupField('sort').selectOption('manual');
+  await groupSettingsButton('group', 'moveUp', groupStatus.working).click();
+  await groupSettingsButton('group', 'toggleVisibility', groupStatus.archived).click();
+  await groupField('hideEmpty').check();
+  await groupField('subSort').selectOption('desc');
+  await groupField('subHideEmpty').check();
+  await screenshot('board-group-settings', groupPage);
+  await saveGroupSettings();
+
+  const persistedGroupView = (await request<DbData>(owner, groupEndpoint)).views.find(
+    ({ id }) => id === groupBoardView.id,
   );
+  assert.equal(persistedGroupView?.groupBy, 'status');
+  assert.equal(persistedGroupView?.subGroupBy, 'priority');
+  assert.equal(persistedGroupView?.groupSettings?.sort, 'manual');
+  assert.equal(persistedGroupView?.groupSettings?.hideEmpty, true);
+  assert.ok(persistedGroupView?.groupSettings?.order?.length);
+  assert.equal(persistedGroupView?.groupSettings?.hidden?.length, 1);
+  assert.equal(persistedGroupView?.subGroupSettings?.sort, 'desc');
+  assert.equal(persistedGroupView?.subGroupSettings?.hideEmpty, true);
+  await groupPage.reload();
+  const boardLane = (priority: string) =>
+    groupPage.locator(`.qdb-board-swimlane[aria-label="${priority}"]`);
+  const boardCell = (priority: string, status: string) =>
+    boardLane(priority).locator(`.qdb-board-column[aria-label="${status}"]`);
+  const groupCard = (priority: string, status: string, name: string) =>
+    boardCell(priority, status).locator('.qdb-card').filter({
+      has: groupPage.getByRole('button', { name, exact: true }),
+    });
+  await groupCard(groupPriority.urgent, groupStatus.working, '진행 중인 카드').waitFor();
+  await groupCard(groupPriority.normal, groupStatus.ready, '이동할 카드').waitFor();
+  const groupLabels = (selector: string) =>
+    groupPage
+      .locator(selector)
+      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')));
+  assert.deepEqual(await groupLabels('.qdb-board-swimlane'), [
+    groupPriority.urgent,
+    groupPriority.normal,
+  ]);
+  assert.equal(
+    await boardLane(groupPriority.normal).locator(':scope > header small').innerText(),
+    '2',
+  );
+  assert.deepEqual(
+    await boardLane(groupPriority.normal)
+      .locator('.qdb-board-column')
+      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label'))),
+    [groupStatus.working, groupStatus.ready],
+  );
+  assert.equal(await groupPage.getByRole('button', { name: '보관된 카드', exact: true }).count(), 0);
+  await screenshot('board-subgroups', groupPage);
+
+  stage = 'creating and moving cards across board axes';
+  const groupAction = async (
+    type: DbMutation['type'],
+    change: () => Promise<void>,
+    current = groupPage,
+    editEndpoint = groupEndpoint,
+  ) => {
+    const [response] = await Promise.all([
+      current.waitForResponse(
+        (entry) =>
+          entry.url() === `${origin}${editEndpoint}/mutate` &&
+          entry.request().method() === 'POST' &&
+          (entry.request().postDataJSON() as DbMutation).type === type,
+      ),
+      change(),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    return {
+      data: (await response.json()) as DbData,
+      action: response.request().postDataJSON() as DbMutation,
+    };
+  };
+  const groupOrigin = groupCard(groupPriority.normal, groupStatus.ready, '이동할 카드');
+  const groupDestination = boardCell(groupPriority.urgent, groupStatus.working);
+  const movedCard = await groupAction('row.update', () => groupOrigin.dragTo(groupDestination));
+  assert.deepEqual(movedCard.action, {
+    type: 'row.update',
+    id: 'group-move',
+    cells: { status: 'working', priority: 'urgent' },
+  });
+  assert.deepEqual(movedCard.data.rows.find(({ id }) => id === 'group-move')?.cells, {
+    title: '이동할 카드',
+    status: 'working',
+    priority: 'urgent',
+  });
+  await groupCard(groupPriority.urgent, groupStatus.working, '이동할 카드').waitFor();
+  assert.equal(await groupOrigin.count(), 0);
+  const beforeGroupCreation = new Set(movedCard.data.rows.map(({ id }) => id));
+  const createdCard = await groupAction('row.add', () =>
+    boardCell(groupPriority.normal, groupStatus.ready)
+      .getByRole('button', {
+        name: t('dbx.board.addInSubGroup', {
+          group: groupStatus.ready,
+          subgroup: groupPriority.normal,
+        }),
+        exact: true,
+      })
+      .click(),
+  );
+  const newGroupedRow = createdCard.data.rows.find(({ id }) => !beforeGroupCreation.has(id));
+  assert.equal(newGroupedRow?.cells.status, 'ready');
+  assert.equal(newGroupedRow?.cells.priority, 'normal');
+  const groupRowDetail = groupPage.locator('.qdb-row-detail');
+  await groupRowDetail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await groupRowDetail.waitFor({ state: 'hidden' });
+
+  stage = 'table group order and visibility';
+  await groupPage.getByRole('tab', { name: t('dbx.layout.table'), exact: true }).click();
+  await openGroupSettings();
+  await groupField('property').selectOption('status');
+  await groupField('sort').selectOption('desc');
+  await groupField('hideEmpty').check();
+  await groupSettingsButton('group', 'toggleVisibility', groupStatus.archived).click();
+  await saveGroupSettings();
+  await groupPage.reload();
+  const tableWorking = groupPage.locator(`.qdb-table-group[aria-label="${groupStatus.working}"]`);
+  await tableWorking.locator('tr[data-row-id="group-move"]').waitFor();
+  assert.deepEqual(await groupLabels('.qdb-table-group'), [groupStatus.working, groupStatus.ready]);
+  assert.equal(await groupPage.locator('.qdb-table tr[data-row-id="group-hidden"]').count(), 0);
+  await screenshot('table-group-controls', groupPage);
+
+  stage = 'gallery and list group controls';
+  const groupViewConfig = async (type: 'gallery' | 'list' | 'timeline') => {
+    const view = {
+      ...groupTableView,
+      id: `group-${type}`,
+      name: names[type],
+      type,
+      ...(type === 'timeline' && { dateProperty: 'groupDue', timelineTableVisible: true }),
+    };
+    await mutate({ type: 'view.add', view }, groupSource.id);
+    await groupPage.goto(`${origin}/${groupSource.id}?view=${view.id}`);
+    return view;
+  };
+  const configureStatusGroups = async (sort: 'asc' | 'manual', hideEmpty: boolean) => {
+    await openGroupSettings();
+    await groupField('property').selectOption('status');
+    await groupField('sort').selectOption(sort);
+    if (sort === 'manual') await groupSettingsButton('group', 'moveUp', groupStatus.working).click();
+    await groupField('hideEmpty').setChecked(hideEmpty);
+    await groupSettingsButton('group', 'toggleVisibility', groupStatus.archived).click();
+    await saveGroupSettings();
+    await groupPage.reload();
+  };
+  const cardGroupSelector = '.qdb-card-group[data-group-key]';
+  const cardGroup = (status: string) =>
+    groupPage.locator(`${cardGroupSelector}[aria-label="${status}"]`);
+  const groupedGallery = await groupViewConfig('gallery');
+  await configureStatusGroups('manual', false);
+  const galleryWorking = cardGroup(groupStatus.working);
+  const workingCard = galleryWorking.locator('.qdb-card[data-row-id="group-work"]');
+  await workingCard.waitFor();
+  assert.deepEqual(await groupLabels(cardGroupSelector), [
+    groupStatus.working,
+    groupStatus.ready,
+    groupStatus.unused,
+    t('dbx.emptyPropertyGroup', { name: '진행 상태' }),
+  ]);
+  assert.equal(await cardGroup(groupStatus.archived).count(), 0);
+  assert.equal(await cardGroup(groupStatus.unused).locator('.qdb-card').count(), 0);
+  const galleryGroupToggle = galleryWorking.locator('.qdb-card-group-toggle');
+  await galleryGroupToggle.click();
+  assert.equal(await galleryGroupToggle.getAttribute('aria-expanded'), 'false');
+  await workingCard.waitFor({ state: 'hidden' });
+  await galleryGroupToggle.click();
+  await workingCard.waitFor();
+  const galleryCreated = await groupAction('row.add', () =>
+    cardGroup(groupStatus.ready).locator('.qdb-card-group-add').click(),
+  );
+  assert.equal(galleryCreated.action.type, 'row.add');
+  assert.equal(galleryCreated.action.row.cells.status, 'ready');
+  const createdGalleryId = galleryCreated.action.row.id;
+  assert.equal(
+    galleryCreated.data.rows.find(({ id }) => id === createdGalleryId)?.cells.status,
+    'ready',
+  );
+  await groupRowDetail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await groupRowDetail.waitFor({ state: 'hidden' });
+  await cardGroup(groupStatus.ready).locator(`.qdb-card[data-row-id="${createdGalleryId}"]`).waitFor();
+  await screenshot('gallery-group-controls', groupPage);
+
+  await groupViewConfig('list');
+  await configureStatusGroups('asc', true);
+  const listReady = cardGroup(groupStatus.ready);
+  await listReady.locator(`.qdb-list-row[data-row-id="${createdGalleryId}"]`).waitFor();
+  assert.deepEqual(await groupLabels(cardGroupSelector), [groupStatus.ready, groupStatus.working]);
+  assert.equal(await groupPage.locator('.qdb-list-row[data-row-id^="group-hidden"]').count(), 0);
+  const readyListToggle = listReady.locator('.qdb-card-group-toggle');
+  await readyListToggle.click();
+  await listReady.locator('.qdb-list-row').first().waitFor({ state: 'hidden' });
+  assert.equal(await cardGroup(groupStatus.working).locator('.qdb-list-row').count(), 2);
+  await readyListToggle.click();
+  await listReady.locator('.qdb-list-row[data-row-id="group-keep"]').waitFor();
+  await screenshot('list-group-controls', groupPage);
+
+  stage = 'timeline group alignment and collapse';
+  await mutate(
+    { type: 'property.add', property: { id: 'groupDue', name: '검증 일정', type: 'date' } },
+    groupSource.id,
+  );
+  for (const id of ['group-keep', 'group-work', 'group-move', 'group-hidden']) {
+    await mutate({ type: 'row.update', id, cells: { groupDue: today } }, groupSource.id);
+  }
+  await groupViewConfig('timeline');
+  await configureStatusGroups('asc', true);
+  const groupedTimeline = groupPage.locator('.qdb-timeline');
+  const groupedTimelineTable = groupedTimeline.locator('.qdb-timeline-table');
+  const groupedTimelineChart = groupedTimeline.locator('.qdb-timeline-chart');
+  const groupTrackRow = (id: string) =>
+    groupedTimelineChart.locator(`.qdb-timeline-row[data-row-id="${id}"]`);
+  const groupKeepTimelineRow = groupTrackRow('group-keep');
+  const groupWorkTimelineRow = groupTrackRow('group-work');
+  const keepDateBar = groupKeepTimelineRow.locator('.qdb-timeline-bar');
+  await keepDateBar.waitFor();
+  assert.equal(await keepDateBar.getAttribute('data-start'), today);
+  const timelineTableIds = await groupedTimelineTable
+    .locator('.qdb-timeline-table-row[data-row-id]')
+    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-row-id')));
+  const timelineTrackIds = await groupedTimelineChart
+    .locator('.qdb-timeline-row[data-row-id]')
+    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-row-id')));
+  assert.deepEqual(timelineTableIds, timelineTrackIds);
+  assert.ok(newGroupedRow);
+  assert.deepEqual([...timelineTrackIds].sort(), [
+    'group-keep',
+    'group-move',
+    'group-work',
+    newGroupedRow.id,
+    createdGalleryId,
+  ].sort());
+  const groupKeepTimelineTableRow = groupedTimelineTable.locator('[data-row-id="group-keep"]');
+  const timelineGroupHeaders = '.qdb-timeline-group[data-group-key]';
+  const timelineTableHeaders = groupedTimelineTable.locator(timelineGroupHeaders);
+  const timelineTrackHeaders = groupedTimelineChart.locator(timelineGroupHeaders);
+  assert.equal(await timelineTableHeaders.count(), 2);
+  assert.equal(await timelineTrackHeaders.count(), 2);
+  await timelineTableHeaders.nth(0).getByText(groupStatus.ready, { exact: true }).waitFor();
+  await timelineTableHeaders.nth(1).getByText(groupStatus.working, { exact: true }).waitFor();
+  const groupReadyTimelineToggle = timelineTableHeaders.locator('.qdb-timeline-group-toggle').first();
+  const readyTableHeaderBox = await timelineTableHeaders.first().boundingBox();
+  const readyChartHeaderBox = await timelineTrackHeaders.first().boundingBox();
+  const keepTableBox = await groupKeepTimelineTableRow.boundingBox();
+  const keepTrackBox = await groupKeepTimelineRow.boundingBox();
+  assert.ok(readyTableHeaderBox && readyChartHeaderBox);
+  assert.ok(keepTableBox && keepTrackBox);
+  assert.ok(Math.abs(readyTableHeaderBox.y - readyChartHeaderBox.y) < 1, 'Timeline headers misaligned');
+  assert.ok(Math.abs(keepTableBox.y - keepTrackBox.y) < 1, 'Timeline rows misaligned');
+  await groupReadyTimelineToggle.click();
+  await groupKeepTimelineTableRow.waitFor({ state: 'hidden' });
+  await groupKeepTimelineRow.waitFor({ state: 'hidden' });
+  assert.equal(await groupReadyTimelineToggle.getAttribute('aria-expanded'), 'false');
+  await groupWorkTimelineRow.locator('.qdb-timeline-bar').waitFor();
+  await groupReadyTimelineToggle.click();
+  await keepDateBar.waitFor();
+  await screenshot('timeline-group-controls', groupPage);
+
+  stage = 'moving a dated timeline row into an empty group';
+  await openGroupSettings();
+  await groupField('hideEmpty').uncheck();
+  await saveGroupSettings();
+  const unusedTimelineHeader = timelineTableHeaders.filter({ hasText: groupStatus.unused });
+  await unusedTimelineHeader.waitFor();
+  assert.equal(await unusedTimelineHeader.locator('small').innerText(), '0');
+  const unusedTimelineGroupKey = await unusedTimelineHeader.getAttribute('data-group-key');
+  assert.ok(unusedTimelineGroupKey);
+  const movedTimelineRow = await groupAction('row.update', () =>
+    groupKeepTimelineTableRow
+      .locator('.qdb-timeline-grip[draggable="true"]')
+      .dragTo(unusedTimelineHeader),
+  );
+  assert.deepEqual(movedTimelineRow.action, {
+    type: 'row.update',
+    id: 'group-keep',
+    cells: { status: 'unused' },
+  });
+  const movedTimelineCells = movedTimelineRow.data.rows.find(({ id }) => id === 'group-keep')?.cells;
+  assert.equal(movedTimelineCells?.status, 'unused');
+  assert.equal(movedTimelineCells?.groupDue, today);
+  await groupPage.reload();
+  await keepDateBar.waitFor();
+  assert.equal(
+    await groupKeepTimelineTableRow.getAttribute('data-group-key'),
+    unusedTimelineGroupKey,
+  );
+  assert.equal(await groupKeepTimelineRow.getAttribute('data-group-key'), unusedTimelineGroupKey);
+  assert.equal(await keepDateBar.getAttribute('data-start'), today);
+
+  stage = 'moving a timeline bar across chart-only groups';
+  await groupedTimeline.getByRole('button', { name: t('dbx.timeline.rows'), exact: true }).click();
+  await groupedTimelineTable.waitFor({ state: 'hidden' });
+  const readyChartHeader = timelineTrackHeaders.filter({ hasText: groupStatus.ready });
+  await keepDateBar.scrollIntoViewIfNeeded();
+  const timelineBarBox = await keepDateBar.boundingBox();
+  const chartDropBox = await readyChartHeader.boundingBox();
+  assert.ok(timelineBarBox && chartDropBox);
+  const barX = timelineBarBox.x + timelineBarBox.width / 2;
+  const barY = timelineBarBox.y + timelineBarBox.height / 2;
+  const dropY = chartDropBox.y + chartDropBox.height / 2;
+  const chartMoveRequests: DbMutation[] = [];
+  const recordChartMoveRequest = (request: BrowserRequest) => {
+    if (request.url() === `${origin}${groupEndpoint}/mutate` && request.method() === 'POST')
+      chartMoveRequests.push(request.postDataJSON() as DbMutation);
+  };
+  groupPage.on('request', recordChartMoveRequest);
+  const movedTimelineBar = await groupAction('row.update', async () => {
+    await groupPage.mouse.move(barX, barY);
+    await groupPage.mouse.down();
+    await groupPage.mouse.move(barX, dropY, { steps: 8 });
+    await groupPage.mouse.up();
+  });
+  const chartMove = { type: 'row.update', id: 'group-keep', cells: { status: 'ready' } };
+  assert.deepEqual(movedTimelineBar.action, chartMove);
+  const movedBarCells = movedTimelineBar.data.rows.find(({ id }) => id === 'group-keep')?.cells;
+  assert.equal(movedBarCells?.status, 'ready');
+  assert.equal(movedBarCells?.groupDue, today);
+  await groupPage.reload();
+  await keepDateBar.waitFor();
+  assert.equal(
+    await groupKeepTimelineRow.getAttribute('data-group-key'),
+    await readyChartHeader.getAttribute('data-group-key'),
+  );
+  assert.equal(await keepDateBar.getAttribute('data-start'), today);
+  groupPage.off('request', recordChartMoveRequest);
+  assert.deepEqual(chartMoveRequests, [chartMove]);
+  await screenshot('timeline-chart-only-group-controls', groupPage);
+
+  stage = 'published gallery group controls';
+  const groupedPublication = await request<{ publication: { slug: string } }>(
+    owner,
+    `/api/hosting/pages/${groupSource.id}/publication`,
+    'PUT',
+    {
+      title: '공개 그룹 검증',
+      content: JSON.stringify(await request<DbData>(owner, groupEndpoint)),
+    },
+  );
+  const groupReader = await browser.newContext({ locale: 'ko-KR', timezoneId: 'Asia/Seoul' });
+  await groupReader.addInitScript(() => localStorage.setItem('quilt.locale', 'ko'));
+  const publishedGroupsPage = await groupReader.newPage();
+  publishedGroupsPage.on('pageerror', (error) => errors.push(error.message));
+  await publishedGroupsPage.goto(`${origin}/s/${groupedPublication.publication.slug}`);
+  await publishedGroupsPage.locator('.qdb-view-tabs').getByRole('button', {
+    name: groupedGallery.name,
+    exact: true,
+  }).click();
+  const publishedGroup = publishedGroupsPage.locator(
+    `${cardGroupSelector}[aria-label="${groupStatus.working}"]`,
+  );
+  await publishedGroup.locator('.qdb-card[data-row-id="group-work"]').waitFor();
+  assert.equal(await publishedGroupsPage.locator('.qdb-card[data-row-id^="group-hidden"]').count(), 0);
+  assert.equal(await publishedGroupsPage.locator('.qdb-card-group-add').count(), 0);
+  await groupReader.close();
+
+  console.log(
+    'Verified: persisted grouping across table, board, gallery, list, and timeline; cross-group moves, prefilled creation, folding, and read-only publication',
+  );
+
+  stage = 'number range grouping boundaries and natural order';
+  const modeProperties: DbProperty[] = [
+    { id: 'modeNumber', name: '그룹 점수', type: 'number' },
+    { id: 'modeDate', name: '그룹 날짜', type: 'date' },
+    { id: 'modeText', name: '그룹 분류', type: 'text' },
+  ];
+  for (const property of modeProperties) {
+    await mutate({ type: 'property.add', property }, groupSource.id);
+  }
+  const modeRows = [
+    ['mode-below', -1, '1999-12-31', 'alpha'],
+    ['mode-min', 0, '2000-01-01', 'Apple'],
+    ['mode-fraction', 1.5, '2000-01-15', 'banana'],
+    ['mode-edge', 2, '2000-01-31', 'Berry'],
+    ['mode-upper-fraction', 3.5, '2000-02-01', 'coconut'],
+    ['mode-final', 10, '2000-02-03', 'Cherry'],
+    ['mode-final-fraction', 11.5, '2000-02-19', 'Cinnamon'],
+    ['mode-max', 12, '2000-02-29', 'Date'],
+    ['mode-above', 12.5, '2000-03-01', 'dragonfruit'],
+  ] as const;
+  for (const [id, modeNumber, modeDate, modeText] of modeRows) {
+    await mutate({
+      type: 'row.add',
+      row: row(id, `점수 ${modeNumber}`, { modeNumber, modeDate, modeText }),
+    }, groupSource.id);
+  }
+  const punctuationGroupingText = '! symbols';
+  await mutate({
+    type: 'row.add',
+    row: row('group-punctuation', '기호로 시작하는 분류', { modeText: punctuationGroupingText }),
+  }, groupSource.id);
+  const groupModeField = (field: 'mode' | 'range-min' | 'range-max' | 'range-step') =>
+    groupAxis('group').locator(`[data-group-field="${field}"]`);
+  const groupModeRows = (selector: string) => groupPage.locator(selector).evaluateAll((groups) =>
+    groups.map((group) => Array.from(
+      group.querySelectorAll<HTMLElement>('[data-row-id^="mode-"]'),
+      (entry) => entry.dataset.rowId!,
+    ).sort()).filter((rows) => rows.length),
+  );
+  const groupModeView = async (id: string) =>
+    (await request<DbData>(owner, groupEndpoint)).views.find((entry) => entry.id === id);
+  await groupPage.getByRole('tab', { name: t('dbx.layout.table'), exact: true }).click();
+  await openGroupSettings();
+  await groupField('property').selectOption('modeNumber');
+  assert.equal(await groupModeField('mode').inputValue(), 'exact');
+  await groupModeField('mode').selectOption('numberRange');
+  await groupModeField('range-min').fill('0');
+  await groupModeField('range-max').fill('12');
+  await groupModeField('range-step').fill('0');
+  assert.equal(await groupModeField('range-step').getAttribute('aria-invalid'), 'true');
+  assert.equal(
+    await groupSettingsDialog.getByRole('button', { name: t('dbx.save'), exact: true }).isDisabled(),
+    true,
+  );
+  await groupModeField('range-step').fill('2');
+  await groupField('sort').selectOption('asc');
+  await saveGroupSettings();
+  await groupPage.reload();
+  await groupPage.locator('.qdb-table-group tr[data-row-id="mode-min"]').waitFor();
+  const expectedRangeRows = [
+    ['mode-fraction', 'mode-min'],
+    ['mode-edge', 'mode-upper-fraction'],
+    ['mode-final', 'mode-final-fraction'],
+  ];
+  const numberGroups = await groupModeRows('.qdb-table-group');
+  assert.equal(numberGroups.length, 4);
+  assert.deepEqual(numberGroups.find((rows) => rows.includes('mode-above')), [
+    'mode-above', 'mode-below', 'mode-max',
+  ]);
+  const outsideRangeGroup = groupPage.locator('.qdb-table-group').filter({
+    has: groupPage.locator('[data-row-id="mode-above"]'),
+  });
+  assert.equal(await outsideRangeGroup.locator('.qdb-add-row').count(), 0);
+  assert.deepEqual(numberGroups.filter((rows) => !rows.includes('mode-above')), expectedRangeRows);
+  const rangeView = await groupModeView(groupTableView.id);
+  assert.equal(rangeView?.groupBy, 'modeNumber');
+  assert.equal(rangeView?.groupSettings?.mode, 'numberRange');
+  assert.deepEqual(rangeView?.groupSettings?.range, { min: 0, max: 12, step: 2 });
+  await screenshot('number-range-groups', groupPage);
+  await openGroupSettings();
+  assert.equal(await groupModeField('mode').inputValue(), 'numberRange');
+  assert.equal(await groupModeField('range-min').inputValue(), '0');
+  assert.equal(await groupModeField('range-max').inputValue(), '12');
+  assert.equal(await groupModeField('range-step').inputValue(), '2');
+  await groupField('sort').selectOption('desc');
+  await saveGroupSettings();
+  await groupPage.reload();
+  await groupPage.locator('.qdb-table-group tr[data-row-id="mode-min"]').waitFor();
+  const descendingRanges = await groupModeRows('.qdb-table-group');
+  assert.deepEqual(
+    descendingRanges.filter((rows) => !rows.includes('mode-above')),
+    [...expectedRangeRows].reverse(),
+  );
+
+  stage = 'monthly gallery date grouping and prefilled creation';
+  await groupPage.getByRole('tab', { name: names.gallery, exact: true }).click();
+  await openGroupSettings();
+  await groupField('property').selectOption('modeDate');
+  assert.equal(await groupModeField('mode').inputValue(), 'relative');
+  await saveGroupSettings();
+  const relativeDates = await groupModeView(groupedGallery.id);
+  assert.equal(relativeDates?.groupSettings?.mode, 'relative');
+  assert.equal(relativeDates?.groupSettings?.timeZone, 'Asia/Seoul');
+  await openGroupSettings();
+  await groupModeField('mode').selectOption('month');
+  await groupField('sort').selectOption('asc');
+  await saveGroupSettings();
+  await groupPage.reload();
+  const januaryCards = groupPage.locator(cardGroupSelector).filter({
+    has: groupPage.locator('[data-row-id="mode-min"]'),
+  });
+  await januaryCards.waitFor();
+  assert.deepEqual(await groupModeRows(cardGroupSelector), [
+    ['mode-below'],
+    ['mode-edge', 'mode-fraction', 'mode-min'],
+    ['mode-final', 'mode-final-fraction', 'mode-max', 'mode-upper-fraction'],
+    ['mode-above'],
+  ]);
+  const dateView = await groupModeView(groupedGallery.id);
+  assert.equal(dateView?.groupBy, 'modeDate');
+  assert.equal(dateView?.groupSettings?.mode, 'month');
+  await screenshot('monthly-date-groups', groupPage);
+  const dateGroupCreation = await groupAction('row.add', () =>
+    januaryCards.locator('.qdb-card-group-add').click(),
+  );
+  assert.equal(dateGroupCreation.action.type, 'row.add');
+  assert.equal(dateGroupCreation.action.row.cells.modeDate, '2000-01-01');
+  const dateGroupRowId = dateGroupCreation.action.row.id;
+  assert.equal(
+    dateGroupCreation.data.rows.find(({ id }) => id === dateGroupRowId)?.cells.modeDate,
+    '2000-01-01',
+  );
+  await groupRowDetail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await groupRowDetail.waitFor({ state: 'hidden' });
+  await januaryCards.locator(`[data-row-id="${dateGroupRowId}"]`).waitFor();
+
+  stage = 'list text exact and first letter grouping';
+  await groupPage.getByRole('tab', { name: names.list, exact: true }).click();
+  await openGroupSettings();
+  await groupField('property').selectOption('modeText');
+  assert.equal(await groupModeField('mode').inputValue(), 'exact');
+  await saveGroupSettings();
+  await groupPage.locator('.qdb-list-row[data-row-id="mode-below"]').waitFor();
+  await cardGroup(punctuationGroupingText).locator('[data-row-id="group-punctuation"]').waitFor();
+  const exactTextGroups = await groupModeRows(cardGroupSelector);
+  assert.equal(exactTextGroups.length, modeRows.length);
+  assert.ok(exactTextGroups.every((rows) => rows.length === 1));
+  await openGroupSettings();
+  await groupModeField('mode').selectOption('initial');
+  await saveGroupSettings();
+  await groupPage.reload();
+  await groupPage.locator('.qdb-list-row[data-row-id="mode-below"]').waitFor();
+  assert.deepEqual(await groupModeRows(cardGroupSelector), [
+    ['mode-below', 'mode-min'],
+    ['mode-edge', 'mode-fraction'],
+    ['mode-final', 'mode-final-fraction', 'mode-upper-fraction'],
+    ['mode-above', 'mode-max'],
+  ]);
+  const otherInitialGroup = cardGroup(t('dbx.group.bucket.otherInitial'));
+  await otherInitialGroup.locator('[data-row-id="group-punctuation"]').waitFor();
+  assert.equal(await otherInitialGroup.locator('.qdb-card-group-add').count(), 0);
+  assert.equal(await cardGroup('A').locator('.qdb-card-group-add').count(), 0);
+  const textView = (await request<DbData>(owner, groupEndpoint)).views.find(
+    ({ name }) => name === names.list,
+  );
+  assert.equal(textView?.groupSettings?.mode, 'initial');
+  await screenshot('first-letter-groups', groupPage);
+  console.log('Verified: persisted natural number ranges, date grouping and date seeding, and text initials');
+
+  stage = 'grouped table multiple tag memberships and shared edits';
+  const groupTags = { a: 'A 리서치', b: 'B 검토', c: 'C 완료' };
+  const tagGroupProperty: DbProperty = {
+    id: 'multiGroupingTag',
+    name: '문서 분류 태그',
+    type: 'multi_select',
+    options: [
+      { id: 'tag-a', name: groupTags.a, color: 'blue' },
+      { id: 'tag-b', name: groupTags.b, color: 'yellow' },
+      { id: 'tag-c', name: groupTags.c, color: 'green' },
+    ],
+  };
+  await mutate({ type: 'property.add', property: tagGroupProperty }, groupSource.id);
+  const multiRowId = 'multi-dual';
+  for (const entry of [
+    row(multiRowId, '공유 문서', { multiGroupingTag: ['tag-a', 'tag-b'], groupDue: today }),
+    row('multi-a-only', '리서치 문서', { multiGroupingTag: ['tag-a'], groupDue: today }),
+    row('multi-b-only', '검토 문서', { multiGroupingTag: ['tag-b'], groupDue: today }),
+    row('multi-c-only', '완료 문서', { multiGroupingTag: ['tag-c'], groupDue: today }),
+  ]) {
+    await mutate({ type: 'row.add', row: entry }, groupSource.id);
+  }
+  const configureTagGroups = async (name: string) => {
+    await groupPage.getByRole('tab', { name, exact: true }).click();
+    await openGroupSettings();
+    await groupField('property').selectOption(tagGroupProperty.id);
+    await groupField('sort').selectOption('asc');
+    await groupField('hideEmpty').check();
+    await groupSettingsButton('group', 'toggleVisibility', t('dbx.emptyPropertyGroup', {
+      name: tagGroupProperty.name,
+    })).click();
+    await saveGroupSettings();
+  };
+  const multiRowEdits: DbMutation[] = [];
+  const trackedMultiRows = new Set([multiRowId]);
+  const recordMultiRowEdit = (request: BrowserRequest) => {
+    if (request.url() !== `${origin}${groupEndpoint}/mutate` || request.method() !== 'POST') return;
+    const action = request.postDataJSON() as DbMutation;
+    if (action.type === 'row.update' && trackedMultiRows.has(action.id)) multiRowEdits.push(action);
+  };
+  groupPage.on('request', recordMultiRowEdit);
+  await configureTagGroups(t('dbx.layout.table'));
+  await groupPage.reload();
+  const tagTable = (tag: string) => groupPage.locator(`.qdb-table-group[aria-label="${tag}"]`);
+  const tagTitle = (tag: string, id = multiRowId) =>
+    tagTable(tag).locator(`tr[data-row-id="${id}"] td[data-property-id="title"]`);
+  const sharedTitleA = tagTitle(groupTags.a);
+  const sharedTitleB = tagTitle(groupTags.b);
+  await sharedTitleA.waitFor();
+  await sharedTitleB.waitFor();
+  assert.equal(await groupPage.locator(`.qdb-table tr[data-row-id="${multiRowId}"]`).count(), 2);
+  const focusedGridCell = groupPage.locator('[role="gridcell"]:focus');
+  await sharedTitleA.focus();
+  await sharedTitleA.and(focusedGridCell).waitFor();
+  await groupPage.keyboard.press('ArrowDown');
+  await tagTitle(groupTags.a, 'multi-a-only').and(focusedGridCell).waitFor();
+  await groupPage.keyboard.press('ArrowDown');
+  await sharedTitleB.and(focusedGridCell).waitFor();
+  assert.equal(await sharedTitleA.getAttribute('aria-selected'), 'false');
+  assert.equal(await sharedTitleB.getAttribute('aria-selected'), 'true');
+  await groupPage.keyboard.press('F2');
+  const sharedTitleEditor = sharedTitleB.getByRole('textbox');
+  const editedMultiTitle = '분류를 공유하는 문서';
+  await sharedTitleEditor.fill(editedMultiTitle);
+  assert.equal(await sharedTitleA.getByRole('textbox').count(), 0);
+  const sharedTitleMutation = await groupAction('row.update', () => sharedTitleEditor.press('Tab'));
+  const sharedTitleChange = { type: 'row.update', id: multiRowId, cells: { title: editedMultiTitle } };
+  assert.deepEqual(sharedTitleMutation.action, sharedTitleChange);
+  await sharedTitleA.getByText(editedMultiTitle, { exact: true }).waitFor();
+  await sharedTitleB.getByText(editedMultiTitle, { exact: true }).waitFor();
+  const tagTableToggleA = tagTable(groupTags.a).locator('.qdb-group-row button');
+  await tagTableToggleA.click();
+  await sharedTitleA.waitFor({ state: 'hidden' });
+  await sharedTitleB.getByText(editedMultiTitle, { exact: true }).waitFor();
+  await tagTableToggleA.click();
+  await sharedTitleA.getByText(editedMultiTitle, { exact: true }).waitFor();
+  await groupPage.reload();
+  await sharedTitleA.getByText(editedMultiTitle, { exact: true }).waitFor();
+  await sharedTitleB.getByText(editedMultiTitle, { exact: true }).waitFor();
+  assert.deepEqual(multiRowEdits, [sharedTitleChange]);
+  await screenshot('table-multi-value-groups', groupPage);
+
+  stage = 'gallery and list show individual tag memberships';
+  await configureTagGroups(names.gallery);
+  const sharedTagCard = (tag: string) => cardGroup(tag).locator(`.qdb-card[data-row-id="${multiRowId}"]`);
+  await sharedTagCard(groupTags.a).waitFor();
+  await sharedTagCard(groupTags.b).waitFor();
+  assert.equal(await sharedTagCard(groupTags.c).count(), 0);
+  const galleryTagCreation = await groupAction('row.add', () =>
+    cardGroup(groupTags.b).locator('.qdb-card-group-add').click(),
+  );
+  assert.equal(galleryTagCreation.action.type, 'row.add');
+  assert.deepEqual(galleryTagCreation.action.row.cells.multiGroupingTag, ['tag-b']);
+  const galleryTagRowId = galleryTagCreation.action.row.id;
+  assert.deepEqual(
+    galleryTagCreation.data.rows.find(({ id }) => id === galleryTagRowId)?.cells.multiGroupingTag,
+    ['tag-b'],
+  );
+  await groupRowDetail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await groupRowDetail.waitFor({ state: 'hidden' });
+  await cardGroup(groupTags.b).locator(`[data-row-id="${galleryTagRowId}"]`).waitFor();
+  assert.equal(await cardGroup(groupTags.a).locator(`[data-row-id="${galleryTagRowId}"]`).count(), 0);
+  trackedMultiRows.add(galleryTagRowId);
+  const galleryTagMutation = await groupAction('row.update', () => cardGroup(groupTags.b)
+    .locator(`.qdb-card[draggable="true"][data-row-id="${galleryTagRowId}"]`)
+    .dragTo(cardGroup(groupTags.c), { targetPosition: { x: 18, y: 13 } }));
+  const galleryTagChange = {
+    type: 'row.update', id: galleryTagRowId, cells: { multiGroupingTag: ['tag-c'] },
+  };
+  assert.deepEqual(galleryTagMutation.action, galleryTagChange);
+  assert.deepEqual(
+    galleryTagMutation.data.rows.find(({ id }) => id === multiRowId)?.cells.multiGroupingTag,
+    ['tag-a', 'tag-b'],
+  );
+  await cardGroup(groupTags.c).locator(`[data-row-id="${galleryTagRowId}"]`).waitFor();
+  assert.equal(await cardGroup(groupTags.b).locator(`[data-row-id="${galleryTagRowId}"]`).count(), 0);
+  await screenshot('gallery-multi-value-groups', groupPage);
+
+  await configureTagGroups(names.list);
+  const sharedTagListRow = (tag: string) =>
+    cardGroup(tag).locator(`.qdb-list-row[data-row-id="${multiRowId}"]`);
+  await sharedTagListRow(groupTags.a).waitFor();
+  await sharedTagListRow(groupTags.b).waitFor();
+  assert.equal(await sharedTagListRow(groupTags.c).count(), 0);
+  await screenshot('list-multi-value-groups', groupPage);
+
+  stage = 'timeline tag placements align and drag updates one membership';
+  await configureTagGroups(names.timeline);
+  const timelineTagRowToggle = groupedTimeline.getByRole('button', {
+    name: t('dbx.timeline.rows'), exact: true,
+  });
+  await timelineTagRowToggle.waitFor();
+  if (!(await groupedTimelineTable.isVisible())) await timelineTagRowToggle.click();
+  await groupedTimelineTable.waitFor();
+  const tagTimeHeader = (tag: string) => timelineTableHeaders.filter({ hasText: tag });
+  const timelineTagKeys = new Map<string, string>();
+  for (const tag of [groupTags.a, groupTags.b, groupTags.c]) {
+    const key = await tagTimeHeader(tag).getAttribute('data-group-key');
+    assert.ok(key);
+    timelineTagKeys.set(tag, key);
+  }
+  const tagTimePlacement = (tag: string) =>
+    `[data-row-id="${multiRowId}"][data-group-key=${JSON.stringify(timelineTagKeys.get(tag))}]`;
+  const tagTimeTableRow = (tag: string) => groupedTimelineTable.locator(
+    `.qdb-timeline-table-row${tagTimePlacement(tag)}`,
+  );
+  const tagTimeTrackRow = (tag: string) => groupedTimelineChart.locator(
+    `.qdb-timeline-row${tagTimePlacement(tag)}`,
+  );
+  const timelineTagPlacementIds = new Set<string>();
+  for (const tag of [groupTags.a, groupTags.b]) {
+    const tableRow = tagTimeTableRow(tag);
+    const trackRow = tagTimeTrackRow(tag);
+    const dateBar = trackRow.locator('.qdb-timeline-bar');
+    await dateBar.waitFor();
+    const placement = await tableRow.getAttribute('data-placement-id');
+    assert.ok(placement);
+    assert.equal(await trackRow.getAttribute('data-placement-id'), placement);
+    timelineTagPlacementIds.add(placement);
+    assert.equal(await dateBar.getAttribute('data-start'), today);
+    const tableBox = await tableRow.boundingBox();
+    const trackBox = await trackRow.boundingBox();
+    assert.ok(tableBox && trackBox);
+    assert.ok(Math.abs(tableBox.y - trackBox.y) < 1, `Timeline tag placement ${tag} misaligned`);
+  }
+  assert.equal(timelineTagPlacementIds.size, 2);
+  const timelineTagToggleA = tagTimeHeader(groupTags.a).locator('.qdb-timeline-group-toggle');
+  await timelineTagToggleA.click();
+  await tagTimeTrackRow(groupTags.a).waitFor({ state: 'hidden' });
+  await tagTimeTrackRow(groupTags.b).locator('.qdb-timeline-bar').waitFor();
+  await timelineTagToggleA.click();
+  await tagTimeTrackRow(groupTags.a).locator('.qdb-timeline-bar').waitFor();
+  await screenshot('timeline-multi-value-groups', groupPage);
+
+  const timelineTagMutation = await groupAction('row.update', () =>
+    tagTimeTableRow(groupTags.a)
+      .locator('.qdb-timeline-grip[draggable="true"]')
+      .dragTo(tagTimeHeader(groupTags.c)),
+  );
+  const timelineTagChange = {
+    type: 'row.update', id: multiRowId, cells: { multiGroupingTag: ['tag-b', 'tag-c'] },
+  };
+  assert.deepEqual(timelineTagMutation.action, timelineTagChange);
+  const movedTagCells = timelineTagMutation.data.rows.find(({ id }) => id === multiRowId)?.cells;
+  assert.equal(movedTagCells?.groupDue, today);
+  assert.deepEqual(movedTagCells?.multiGroupingTag, ['tag-b', 'tag-c']);
+  await groupPage.reload();
+  assert.equal(await tagTimeTableRow(groupTags.b).getAttribute('data-row-id'), multiRowId);
+  assert.equal(await tagTimeTableRow(groupTags.c).getAttribute('data-row-id'), multiRowId);
+  assert.equal(await tagTimeTrackRow(groupTags.b).locator('.qdb-timeline-bar').getAttribute('data-start'), today);
+  assert.equal(await tagTimeTrackRow(groupTags.c).locator('.qdb-timeline-bar').getAttribute('data-start'), today);
+  assert.equal(await tagTimeTableRow(groupTags.a).count(), 0);
+  assert.equal(await tagTimeTrackRow(groupTags.a).count(), 0);
+  groupPage.off('request', recordMultiRowEdit);
+  assert.deepEqual(multiRowEdits, [sharedTitleChange, galleryTagChange, timelineTagChange]);
+  await groupPage.close();
+  console.log('Verified: individual tag placements, shared table edits, prefilled cards, and isolated timeline membership moves');
+
+  stage = 'status categories in the property and cell editors';
+  const statusSource = await create('상태 범주 검증');
+  const statusEndpoint = `/api/database/${statusSource.id}`;
+  const statusGet = () => request<DbData>(owner, statusEndpoint);
+  const workflowStatus: DbProperty = {
+    id: 'workflowStatus',
+    name: '작업 단계',
+    type: 'status',
+    options: [
+      { id: 'wf-queue', name: '기획 대기', color: 'gray', statusCategory: 'todo' },
+      { id: 'wf-backlog', name: '장기 보류', color: 'gray', statusCategory: 'todo' },
+      { id: 'wf-develop', name: '개발 진행', color: 'blue', statusCategory: 'inProgress' },
+      { id: 'wf-finish', name: '작업 종료', color: 'green', statusCategory: 'complete' },
+    ],
+  };
+  await mutate({ type: 'property.add', property: workflowStatus }, statusSource.id);
+  for (const entry of [
+    row('wf-move-row', '개발팀에 넘길 작업', { workflowStatus: 'wf-queue' }),
+    row('wf-develop-row', '개발이 시작된 작업', { workflowStatus: 'wf-develop' }),
+    row('wf-review-row', '검토에 보낼 작업', { workflowStatus: 'wf-develop' }),
+    row('wf-finish-row', '완료한 작업', { workflowStatus: 'wf-finish' }),
+  ]) {
+    await mutate({ type: 'row.add', row: entry }, statusSource.id);
+  }
+  const statusPage = await owner.newPage();
+  statusPage.setDefaultTimeout(15000);
+  statusPage.on('pageerror', (error) => errors.push(error.message));
+  await statusPage.goto(`${origin}/${statusSource.id}`);
+  const statusAction = (type: DbMutation['type'], change: () => Promise<void>) =>
+    groupAction(type, change, statusPage, statusEndpoint);
+  const statusPropertyDialog = statusPage.locator('dialog.qdb-property-dialog');
+  const openStatusProperty = () => statusPage.getByRole('button', {
+    name: t('dbx.editProperty', { name: workflowStatus.name }), exact: true,
+  }).click();
+  const saveStatusProperty = async () => {
+    const saved = await statusAction('property.update', () =>
+      statusPropertyDialog.getByRole('button', { name: t('dbx.property.save'), exact: true }).click(),
+    );
+    await statusPropertyDialog.waitFor({ state: 'hidden' });
+    return saved.data.schema.properties.find(({ id }) => id === workflowStatus.id)?.options ?? [];
+  };
+  const progressOptions = statusPropertyDialog.locator(
+    '.qdb-property-status-category[data-status-category="inProgress"]',
+  );
+  const pendingStatusName = '검토 예정';
+  const reviewStatusName = '외부 검토 중';
+  await openStatusProperty();
+  await progressOptions.locator('button[data-add-status-option="inProgress"]').click();
+  await progressOptions.locator('.qdb-property-option-row').last().getByRole('textbox').fill(pendingStatusName);
+  const addedStatusOptions = await saveStatusProperty();
+  const reviewStatus = addedStatusOptions.find(({ name }) => name === pendingStatusName);
+  assert.ok(reviewStatus);
+  assert.equal(reviewStatus.statusCategory, 'inProgress');
+  await openStatusProperty();
+  const reviewStatusOption = progressOptions.locator(`[data-option-id="${reviewStatus.id}"]`);
+  await reviewStatusOption.getByRole('textbox').fill(reviewStatusName);
+  await reviewStatusOption.locator('[data-status-option-move="up"]').click();
+  await screenshot('property-status-categories', statusPage);
+  const savedStatusOptions = await saveStatusProperty();
+  assert.deepEqual(
+    savedStatusOptions.filter(({ statusCategory }) => statusCategory === 'inProgress')
+      .map(({ id, name }) => [id, name]),
+    [[reviewStatus.id, reviewStatusName], ['wf-develop', '개발 진행']],
+  );
+  const legacyStatusOptions = (await get()).schema.properties.find(({ id }) => id === 'status')?.options;
+  assert.deepEqual(legacyStatusOptions?.map(({ id, statusCategory }) => [id, statusCategory]), [
+    ['todo', 'todo'], ['doing', 'inProgress'], ['done', 'complete'],
+  ]);
+
+  const statusReviewCell = statusPage.locator('tr[data-row-id="wf-review-row"] [data-property-id="workflowStatus"]');
+  await statusReviewCell.locator('.qdb-cell-trigger').click();
+  const statusPicker = statusPage.getByRole('dialog', { name: workflowStatus.name, exact: true });
+  const statusPickerGroups = statusPicker.locator('.qdb-cell-status-options[data-status-category]');
+  const statusCategories = ['todo', 'inProgress', 'complete'] as const;
+  const categoryLabels = statusCategories.map((category) => t(`dbx.statusCategory.${category}`));
+  await statusPickerGroups.first().waitFor();
+  assert.deepEqual(
+    await statusPickerGroups.evaluateAll((groups) => groups.map((group) => group.getAttribute('aria-label'))),
+    categoryLabels,
+  );
+  const pickerProgressGroup = statusPicker.getByRole('group', { name: categoryLabels[1], exact: true });
+  assert.deepEqual(await pickerProgressGroup.getByRole('option').allTextContents(), [
+    reviewStatusName, '개발 진행',
+  ]);
+  await screenshot('status-picker-categories', statusPage);
+  const pickedStatus = await statusAction('row.update', () =>
+    pickerProgressGroup.getByRole('option', { name: reviewStatusName, exact: true }).click(),
+  );
+  assert.deepEqual(pickedStatus.action, {
+    type: 'row.update', id: 'wf-review-row', cells: { workflowStatus: reviewStatus.id },
+  });
+  await statusPicker.waitFor({ state: 'hidden' });
+  await statusPage.reload();
+  await statusReviewCell.getByText(reviewStatusName, { exact: true }).waitFor();
+
+  stage = 'board category and exact status groups';
+  const [statusTableView] = (await statusGet()).views;
+  const statusBoardId = 'status-category-board';
+  await mutate({
+    type: 'view.add',
+    view: {
+      ...statusTableView, id: statusBoardId, name: '상태 범주 보드', type: 'board', groupBy: workflowStatus.id,
+    },
+  }, statusSource.id);
+  await statusPage.goto(`${origin}/${statusSource.id}?view=${statusBoardId}`);
+  const statusViewSettings = statusPage.locator('dialog.qdb-settings');
+  const statusGroupMode = statusViewSettings.locator('[data-group-axis="group"] [data-group-field="mode"]');
+  const saveBoardStatusMode = async (mode: 'statusCategory' | 'exact') => {
+    await statusPage.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+    await statusViewSettings.getByRole('button', { name: t('dbx.group.settings'), exact: true }).click();
+    await statusGroupMode.selectOption(mode);
+    await statusViewSettings.getByLabel(t('dbx.group.hideEmpty'), { exact: true }).check();
+    await statusViewSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+    await statusViewSettings.waitFor({ state: 'hidden' });
+    await statusPage.reload();
+  };
+  const workflowColumns = statusPage.locator('.qdb-board-column');
+  const workflowColumn = (name: string) => statusPage.locator(`.qdb-board-column[aria-label="${name}"]`);
+  const workflowCard = (column: string, id: string) =>
+    workflowColumn(column).locator(`.qdb-card[data-row-id="${id}"]`);
+  const workflowColumnLabels = () => workflowColumns.evaluateAll(
+    (columns) => columns.map((column) => column.getAttribute('aria-label')),
+  );
+  await saveBoardStatusMode('statusCategory');
+  await workflowCard(categoryLabels[1], 'wf-review-row').waitFor();
+  await workflowCard(categoryLabels[1], 'wf-develop-row').waitFor();
+  assert.deepEqual(await workflowColumnLabels(), categoryLabels);
+  assert.deepEqual(
+    await workflowColumns.evaluateAll((columns) => columns.map((column) => column.getAttribute('data-group-key'))),
+    statusCategories.map((category) => `statusCategory:${category}`),
+  );
+  assert.equal((await statusGet()).views.find(({ id }) => id === statusBoardId)?.groupSettings?.mode, 'statusCategory');
+  await screenshot('board-status-categories', statusPage);
+  const workflowDropRequests: DbMutation[] = [];
+  const recordWorkflowDrop = (request: BrowserRequest) => {
+    if (request.url() === `${origin}${statusEndpoint}/mutate` && request.method() === 'POST')
+      workflowDropRequests.push(request.postDataJSON() as DbMutation);
+  };
+  statusPage.on('request', recordWorkflowDrop);
+  const movedWorkflowCard = await statusAction('row.update', () =>
+    workflowCard(categoryLabels[0], 'wf-move-row').dragTo(workflowColumn(categoryLabels[1])),
+  );
+  const workflowDrop = {
+    type: 'row.update', id: 'wf-move-row', cells: { workflowStatus: reviewStatus.id },
+  };
+  assert.deepEqual(movedWorkflowCard.action, workflowDrop);
+  assert.equal(
+    movedWorkflowCard.data.rows.find(({ id }) => id === 'wf-move-row')?.cells.workflowStatus,
+    reviewStatus.id,
+  );
+  await workflowCard(categoryLabels[1], 'wf-move-row').waitFor();
+  statusPage.off('request', recordWorkflowDrop);
+  assert.deepEqual(workflowDropRequests, [workflowDrop]);
+
+  await saveBoardStatusMode('exact');
+  await workflowCard(reviewStatusName, 'wf-move-row').waitFor();
+  await workflowCard('개발 진행', 'wf-develop-row').waitFor();
+  await workflowCard(reviewStatusName, 'wf-review-row').waitFor();
+  assert.deepEqual(await workflowColumnLabels(), [reviewStatusName, '개발 진행', '작업 종료']);
+  assert.equal((await statusGet()).views.find(({ id }) => id === statusBoardId)?.groupSettings?.mode, 'exact');
+  await screenshot('board-status-exact-groups', statusPage);
+
+  stage = 'fast-add status property gets categorized defaults';
+  await statusPage.getByRole('tab', { name: t('dbx.layout.table'), exact: true }).click();
+  await statusPage.locator('.qdb-table .qdb-property-row th')
+    .filter({ has: statusPage.locator('.qdb-column-menu') }).locator('button').first().click();
+  await statusPage.locator('.qdb-column-menu:popover-open').getByRole('button', {
+    name: t('dbx.header.insertRight'), exact: true,
+  }).click();
+  const quickStatusPicker = statusPage.locator('.qdb-property-type-picker:popover-open');
+  const quickStatus = await statusAction('property.add', () => quickStatusPicker.getByRole('button', {
+    name: t('dbx.property.type.status'), exact: true,
+  }).click());
+  assert.equal(quickStatus.action.type, 'property.add');
+  const quickStatusId = quickStatus.action.property.id;
+  const quickStatusOptions = quickStatus.data.schema.properties.find(({ id }) => id === quickStatusId)?.options;
+  assert.deepEqual(quickStatusOptions?.map(({ name, statusCategory }) => [name, statusCategory]), [
+    [t('dbx.property.status.todo'), 'todo'],
+    [t('dbx.property.status.doing'), 'inProgress'],
+    [t('dbx.property.status.done'), 'complete'],
+  ]);
+  console.log('Verified: status category editing and ordering, picker grouping, category card moves, and exact grouping');
+
+  stage = 'status filters match categories or exact options';
+  await mutate({
+    type: 'row.add', row: row('wf-pending-row', '기획을 기다리는 작업', { workflowStatus: 'wf-queue' }),
+  }, statusSource.id);
+  await mutate({
+    type: 'row.add', row: row('wf-backlog-row', '다음 분기의 작업', { workflowStatus: 'wf-backlog' }),
+  }, statusSource.id);
+  await mutate({ type: 'row.add', row: row('wf-empty-row', '상태 미지정 작업') }, statusSource.id);
+  await statusPage.reload();
+  const openWorkflowFilters = async () => {
+    await statusPage.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+    await statusViewSettings.getByRole('button', { name: t('dbx.filters'), exact: true }).click();
+  };
+  const statusRule = statusViewSettings.locator('.qdb-filter-root > .qdb-filter-rule');
+  const statusFilterOperator = statusRule.getByLabel(t('dbx.condition'), { exact: true });
+  const statusFilterTrigger = statusRule.locator('[data-status-filter-trigger]');
+  const statusFilterPopover = statusPage.locator('[data-status-filter-popover]');
+  const statusTargetCheckbox = (key: string) =>
+    statusFilterPopover.locator(`input[data-status-filter-target="${key}"]`);
+  const updateWorkflowTargets = async (changes: Array<[key: string, selected: boolean]>) => {
+    await statusFilterTrigger.click();
+    await statusFilterPopover.waitFor();
+    for (const [key, selected] of changes) await statusTargetCheckbox(key).setChecked(selected);
+    await statusFilterTrigger.click();
+    await statusFilterPopover.waitFor({ state: 'hidden' });
+  };
+  const saveWorkflowFilter = async (
+    operator: DbFilter['operator'],
+    statusTargets: NonNullable<DbFilter['statusTargets']>,
+  ) => {
+    const saved = await statusAction('view.update', () =>
+      statusViewSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click(),
+    );
+    await statusViewSettings.waitFor({ state: 'hidden' });
+    const [filter] = saved.data.views.find(({ id }) => id === statusTableView.id)?.filters ?? [];
+    assert.ok(filter && 'propertyId' in filter);
+    assert.equal(filter.propertyId, workflowStatus.id);
+    assert.equal(filter.operator, operator);
+    assert.deepEqual(filter.statusTargets, statusTargets);
+    assert.equal(filter.value, undefined);
+    await statusPage.reload();
+  };
+  const matchingWorkflowRows = (current = statusPage) =>
+    current.locator('.qdb-table tbody tr[data-row-id]');
+  const assertWorkflowRows = async (ids: string[], current = statusPage) => {
+    const rows = matchingWorkflowRows(current);
+    await rows.first().waitFor();
+    assert.deepEqual(await rows.evaluateAll((elements) =>
+      elements.map((element) => element.getAttribute('data-row-id')).sort()), [...ids].sort());
+  };
+  const progressTarget = { type: 'category', value: 'inProgress' } as const;
+  const reviewTarget = { type: 'option', value: reviewStatus.id } as const;
+  const pendingTarget = { type: 'option', value: 'wf-queue' } as const;
+  const progressFilterKey = 'category:inProgress';
+  const reviewFilterKey = `option:${reviewStatus.id}`;
+  const pendingFilterKey = 'option:wf-queue';
+  await openWorkflowFilters();
+  await statusViewSettings.getByRole('button', { name: t('dbx.addFilter'), exact: true }).click();
+  await statusRule.getByLabel(t('dbx.filterProperty'), { exact: true }).selectOption(workflowStatus.id);
+  await statusFilterOperator.selectOption('equals');
+  await statusFilterTrigger.click();
+  await statusFilterPopover.waitFor();
+  await statusFilterPopover.getByText(t('dbx.filter.statusCategories'), { exact: true }).waitFor();
+  await statusFilterPopover.getByText(t('dbx.filter.statusOptions'), { exact: true }).waitFor();
+  await statusTargetCheckbox(progressFilterKey).check();
+  await screenshot('status-category-filter-settings', statusPage);
+  await statusFilterTrigger.click();
+  await statusFilterPopover.waitFor({ state: 'hidden' });
+  await statusFilterTrigger.getByText(categoryLabels[1], { exact: true }).waitFor();
+  await saveWorkflowFilter('equals', [progressTarget]);
+  const progressRows = ['wf-develop-row', 'wf-move-row', 'wf-review-row'];
+  await assertWorkflowRows(progressRows);
+  await screenshot('status-category-filter-results', statusPage);
+
+  stage = 'published status category filter keeps its meaning';
+  const statusPublication = await request<{ publication: { slug: string } }>(
+    owner,
+    `/api/hosting/pages/${statusSource.id}/publication`,
+    'PUT',
+    { title: '공개 상태 필터 검증', content: JSON.stringify(await statusGet()) },
+  );
+  const statusReader = await browser.newContext({ locale: 'ko-KR', timezoneId: 'Asia/Seoul' });
+  const publishedStatusPage = await statusReader.newPage();
+  publishedStatusPage.on('pageerror', (error) => errors.push(error.message));
+  await publishedStatusPage.goto(
+    `${origin}/s/${statusPublication.publication.slug}?view=${encodeURIComponent(statusTableView.id)}`,
+  );
+  await assertWorkflowRows(progressRows, publishedStatusPage);
+  await statusReader.close();
+
+  stage = 'exact and mixed status filters retain their typed targets';
+  await openWorkflowFilters();
+  await statusFilterTrigger.getByText(categoryLabels[1], { exact: true }).waitFor();
+  await updateWorkflowTargets([[progressFilterKey, false], [reviewFilterKey, true]]);
+  await statusFilterTrigger.getByText(reviewStatusName, { exact: true }).waitFor();
+  await saveWorkflowFilter('equals', [reviewTarget]);
+  await assertWorkflowRows(['wf-move-row', 'wf-review-row']);
+
+  await openWorkflowFilters();
+  await updateWorkflowTargets([[reviewFilterKey, false], [progressFilterKey, true], [pendingFilterKey, true]]);
+  await saveWorkflowFilter('equals', [progressTarget, pendingTarget]);
+  await assertWorkflowRows([...progressRows, 'wf-pending-row']);
+
+  stage = 'negative status filters include blanks and respond to category reassignment';
+  await openWorkflowFilters();
+  await statusFilterOperator.selectOption('not_equals');
+  await saveWorkflowFilter('not_equals', [progressTarget, pendingTarget]);
+  await assertWorkflowRows(['wf-backlog-row', 'wf-empty-row', 'wf-finish-row']);
+
+  await openStatusProperty();
+  await statusPropertyDialog.locator('[data-option-id="wf-develop"] [data-status-category-picker]')
+    .selectOption('complete');
+  const rebucketedStatusOptions = await saveStatusProperty();
+  assert.equal(rebucketedStatusOptions.find(({ id }) => id === 'wf-develop')?.statusCategory, 'complete');
+  await statusPage.reload();
+  await assertWorkflowRows(['wf-backlog-row', 'wf-develop-row', 'wf-empty-row', 'wf-finish-row']);
+  const reassignedWorkflowData = await statusGet();
+  assert.equal(reassignedWorkflowData.rows.find(({ id }) => id === 'wf-develop-row')?.cells.workflowStatus, 'wf-develop');
+  const [unchangedStatusFilter] = reassignedWorkflowData.views.find(({ id }) => id === statusTableView.id)?.filters ?? [];
+  assert.ok(unchangedStatusFilter && 'propertyId' in unchangedStatusFilter);
+  assert.deepEqual(unchangedStatusFilter.statusTargets, [progressTarget, pendingTarget]);
+
+  stage = 'positive status filter prefills a new row';
+  await openWorkflowFilters();
+  await statusFilterOperator.selectOption('equals');
+  await updateWorkflowTargets([[pendingFilterKey, false]]);
+  await saveWorkflowFilter('equals', [progressTarget]);
+  await assertWorkflowRows(['wf-move-row', 'wf-review-row']);
+  const filteredStatusRow = await statusAction('row.add', () => statusPage.locator('.qdb-table .qdb-add-row').click());
+  assert.equal(filteredStatusRow.action.type, 'row.add');
+  const filteredStatusRowId = filteredStatusRow.action.row.id;
+  assert.equal(
+    filteredStatusRow.data.rows.find(({ id }) => id === filteredStatusRowId)?.cells.workflowStatus,
+    reviewStatus.id,
+  );
+  await statusPage.reload();
+  await assertWorkflowRows(['wf-move-row', 'wf-review-row', filteredStatusRowId]);
+  await statusPage.locator(`tr[data-row-id="${filteredStatusRowId}"] [data-property-id="${workflowStatus.id}"]`)
+    .getByText(reviewStatusName, { exact: true }).waitFor();
+  console.log('Verified: status filter category/option targets, publication, metadata changes, and prefilled rows');
+
+  stage = 'status checkbox display is saved per view and per property';
+  const checkboxView = { ...statusTableView, id: 'status-checkbox-view', name: '상태 체크박스 표', filters: [] };
+  await mutate({ type: 'view.add', view: checkboxView }, statusSource.id);
+  await statusPage.goto(`${origin}/${statusSource.id}?view=${checkboxView.id}`);
+  const openStatusDisplaySettings = async () => {
+    await statusPage.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+    await statusViewSettings.getByRole('button', { name: t('dbx.properties'), exact: true }).click();
+  };
+  const statusDisplaySelect = statusViewSettings.getByLabel(
+    t('dbx.statusDisplay.label', { name: workflowStatus.name }), { exact: true },
+  );
+  const saveStatusDisplaySettings = async () => {
+    const saved = await statusAction('view.update', () =>
+      statusViewSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click(),
+    );
+    await statusViewSettings.waitFor({ state: 'hidden' });
+    const savedView = saved.data.views.find(({ id }) => id === checkboxView.id);
+    assert.ok(savedView);
+    return savedView.statusDisplay;
+  };
+  await openStatusDisplaySettings();
+  assert.equal(await statusDisplaySelect.inputValue(), 'label');
+  assert.deepEqual(await statusDisplaySelect.locator('option').allTextContents(), [
+    t('dbx.statusDisplay.optionLabel'), t('dbx.statusDisplay.checkbox'),
+  ]);
+  await statusDisplaySelect.selectOption('checkbox');
+  await screenshot('status-checkbox-view-settings', statusPage);
+  assert.deepEqual(await saveStatusDisplaySettings(), { [workflowStatus.id]: 'checkbox' });
+  await statusPage.reload();
+  const workflowStatusCheckbox = (id: string, current = statusPage) => current
+    .locator(`tr[data-row-id="${id}"] [data-property-id="${workflowStatus.id}"]`)
+    .getByRole('checkbox');
+  const waitStatusChecked = async (
+    id: string,
+    checked: 'false' | 'mixed' | 'true',
+    current = statusPage,
+  ) => workflowStatusCheckbox(id, current).and(current.locator(`[aria-checked="${checked}"]`)).waitFor();
+  await waitStatusChecked('wf-pending-row', 'false');
+  await waitStatusChecked('wf-empty-row', 'false');
+  await waitStatusChecked('wf-review-row', 'mixed');
+  await waitStatusChecked('wf-finish-row', 'true');
+
+  stage = 'status checkbox mouse and keyboard actions keep canonical options';
+  const currentWorkflowOptions = (await statusGet()).schema.properties.find(
+    ({ id }) => id === workflowStatus.id,
+  )?.options ?? [];
+  const firstCompleteStatus = currentWorkflowOptions.find(({ statusCategory }) => statusCategory === 'complete');
+  const firstTodoStatus = currentWorkflowOptions.find(({ statusCategory }) => statusCategory === 'todo');
+  assert.ok(firstCompleteStatus && firstTodoStatus);
+  const reviewStatusCheckbox = workflowStatusCheckbox('wf-review-row');
+  const changeCheckboxStatus = async (optionId: string, trigger: () => Promise<void>) => {
+    const saved = await statusAction('row.update', trigger);
+    assert.deepEqual(saved.action, {
+      type: 'row.update', id: 'wf-review-row', cells: { workflowStatus: optionId },
+    });
+    assert.equal(saved.data.rows.find(({ id }) => id === 'wf-review-row')?.cells.workflowStatus, optionId);
+  };
+  await changeCheckboxStatus(firstCompleteStatus.id, () => reviewStatusCheckbox.click());
+  await waitStatusChecked('wf-review-row', 'true');
+  await changeCheckboxStatus(firstTodoStatus.id, () => reviewStatusCheckbox.press('Space'));
+  await waitStatusChecked('wf-review-row', 'false');
+  await reviewStatusCheckbox.click({ modifiers: ['Alt'] });
+  await statusPicker.waitFor();
+  assert.equal(await reviewStatusCheckbox.getAttribute('aria-checked'), 'false');
+  await changeCheckboxStatus(reviewStatus.id, () => statusPicker.getByRole('option', {
+    name: reviewStatusName, exact: true,
+  }).click());
+  await statusPicker.waitFor({ state: 'hidden' });
+  await waitStatusChecked('wf-review-row', 'mixed');
+  await statusReviewCell.press('F2');
+  await statusPicker.waitFor();
+  await statusPage.keyboard.press('Escape');
+  await statusPicker.waitFor({ state: 'hidden' });
+  await statusPage.reload();
+  await waitStatusChecked('wf-review-row', 'mixed');
+  await screenshot('status-checkbox-view', statusPage);
+
+  stage = 'status display stays isolated and snapshots render read-only checkboxes';
+  const checkboxPublication = await request<{ publication: { slug: string } }>(
+    owner,
+    `/api/hosting/pages/${statusSource.id}/publication`,
+    'PUT',
+    { title: '공개 상태 체크박스 검증', content: JSON.stringify(await statusGet()) },
+  );
+  await statusPage.getByRole('tab', { name: statusTableView.name, exact: true }).click();
+  await statusReviewCell.getByText(reviewStatusName, { exact: true }).waitFor();
+  assert.equal(await workflowStatusCheckbox('wf-review-row').count(), 0);
+  assert.equal((await statusGet()).views.find(({ id }) => id === statusTableView.id)?.statusDisplay, undefined);
+
+  await statusPage.getByRole('tab', { name: checkboxView.name, exact: true }).click();
+  await openStatusDisplaySettings();
+  assert.equal(await statusDisplaySelect.inputValue(), 'checkbox');
+  await statusDisplaySelect.selectOption('label');
+  assert.equal(await saveStatusDisplaySettings(), undefined);
+  await statusPage.reload();
+  await statusReviewCell.getByText(reviewStatusName, { exact: true }).waitFor();
+  assert.equal(await workflowStatusCheckbox('wf-review-row').count(), 0);
+
+  const checkboxReader = await browser.newContext({ locale: 'ko-KR' });
+  const publicCheckboxPage = await checkboxReader.newPage();
+  publicCheckboxPage.on('pageerror', (error) => errors.push(error.message));
+  await publicCheckboxPage.goto(`${origin}/s/${checkboxPublication.publication.slug}?view=${checkboxView.id}`);
+  await waitStatusChecked('wf-review-row', 'mixed', publicCheckboxPage);
+  await waitStatusChecked('wf-finish-row', 'true', publicCheckboxPage);
+  assert.equal(await workflowStatusCheckbox('wf-review-row', publicCheckboxPage).getAttribute('aria-readonly'), 'true');
+  assert.equal(await workflowStatusCheckbox('wf-review-row', publicCheckboxPage).evaluate(
+    (checkbox) => checkbox instanceof HTMLButtonElement && !checkbox.disabled,
+  ), false);
+  await checkboxReader.close();
+  await statusPage.close();
+  console.log('Verified: per-view status checkbox display, canonical toggles and picker, isolation, and read-only snapshot');
+
+  stage = 'database-wide row property visibility in side peek';
+  const visibilitySource = await create('행 속성 표시 검증');
+  const visibilityEndpoint = `/api/database/${visibilitySource.id}`;
+  const visibilityGet = () => request<DbData>(owner, visibilityEndpoint);
+  const visibilityProperties: DbProperty[] = [
+    { id: 'details', name: '작업 내역', type: 'text' },
+    { id: 'internalNote', name: '내부 기록', type: 'text' },
+    { id: 'budget', name: '예산', type: 'number' },
+    { id: 'confirmed', name: '확인 여부', type: 'checkbox' },
+  ];
+  for (const property of visibilityProperties) {
+    await mutate({ type: 'property.add', property }, visibilitySource.id);
+  }
+  await mutate({
+    type: 'row.add',
+    row: row('visibility-filled', '채워진 속성 행', {
+      details: '업무가 시작됨', internalNote: '채워진 내부 기록', budget: 0, confirmed: false,
+    }),
+  }, visibilitySource.id);
+  await mutate({
+    type: 'row.add',
+    row: row('visibility-empty', '빈 속성 행', { internalNote: '처음 내부 기록', confirmed: true }),
+  }, visibilitySource.id);
+  const visibilityPage = await owner.newPage();
+  visibilityPage.setDefaultTimeout(15000);
+  visibilityPage.on('pageerror', (error) => errors.push(error.message));
+  const visibilityAction = (type: DbMutation['type'], change: () => Promise<void>) =>
+    groupAction(type, change, visibilityPage, visibilityEndpoint);
+  const visibilityRow = (id: string, current = visibilityPage) =>
+    current.locator(`.qdb-table tr[data-row-id="${id}"]`);
+  const rowPropertyField = (id: string, current = visibilityPage) =>
+    current.locator(`.qdb-row-properties .qdb-row-property[data-property-id="${id}"]`);
+  const displayedRowPropertyOrder = (current = visibilityPage) => current
+    .locator('.qdb-row-properties .qdb-row-property:not([hidden])')
+    .evaluateAll((fields) => fields.map((field) => field.getAttribute('data-property-id')));
+  const rowVisibilitySettingsButton = (current = visibilityPage) =>
+    current.locator('button[data-row-visibility-action]');
+  const hiddenPropertiesToggle = (current = visibilityPage) =>
+    current.locator('button[data-row-hidden-properties]');
+  const visibilityDetail = visibilityPage.locator('.qdb-row-detail');
+  const showVisibilityRow = async (id: string, current = visibilityPage) => {
+    await visibilityRow(id, current).locator('.qdb-open-row').click();
+    await current.locator('.qdb-row-detail').waitFor();
+    await current.locator('.qdb-row-properties').waitFor();
+  };
+  const closeVisibilityRow = async () => {
+    await visibilityDetail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+    await visibilityDetail.waitFor({ state: 'hidden' });
+  };
+  await visibilityPage.goto(`${origin}/${visibilitySource.id}`);
+  await showVisibilityRow('visibility-filled');
+  assert.equal(await visibilityDetail.getAttribute('aria-modal'), 'false');
+  await rowPropertyField('internalNote').getByText('채워진 내부 기록', { exact: true }).waitFor();
+  const visibilityPopover = visibilityPage.locator('[data-row-visibility-popover]');
+  const setPropertyVisibility = async (propertyId: string, visibility: 'hideIfEmpty' | 'hide') => {
+    if (!(await visibilityPopover.isVisible())) await rowVisibilitySettingsButton().click();
+    await visibilityPopover.waitFor();
+    const saved = await visibilityAction('database.propertyVisibility', async () => {
+      await visibilityPopover.locator(`select[data-row-property-visibility="${propertyId}"]`)
+        .selectOption(visibility);
+    });
+    assert.deepEqual(saved.action, { type: 'database.propertyVisibility', propertyId, visibility });
+    assert.equal(saved.data.rowPropertyVisibility?.[propertyId], visibility);
+  };
+  await setPropertyVisibility('details', 'hideIfEmpty');
+  await setPropertyVisibility('budget', 'hideIfEmpty');
+  await setPropertyVisibility('confirmed', 'hideIfEmpty');
+  await setPropertyVisibility('internalNote', 'hide');
+  if (!(await visibilityPopover.isVisible())) await rowVisibilitySettingsButton().click();
+  await visibilityPopover.waitFor();
+  await screenshot('row-property-visibility-settings', visibilityPage);
+  await rowVisibilitySettingsButton().click();
+  await visibilityPopover.waitFor({ state: 'hidden' });
+
+  stage = 'database-wide row property ordering by drag and keyboard';
+  await rowPropertyField('budget').hover();
+  const draggedRowProperty = await visibilityAction('database.rowProperty.move', () => rowPropertyField('budget')
+    .locator('button[data-row-property-drag-handle="budget"][draggable="true"]')
+    .dragTo(rowPropertyField('details'), { targetPosition: { x: 18, y: 5 } }));
+  assert.deepEqual(draggedRowProperty.action, {
+    type: 'database.rowProperty.move', propertyId: 'budget', targetId: 'details', position: 'before',
+  });
+  assert.deepEqual(draggedRowProperty.data.rowPropertyOrder, ['budget', 'details', 'internalNote', 'confirmed']);
+  await rowVisibilitySettingsButton().click();
+  await visibilityPopover.waitFor();
+  const propertyOrderSettingsRows = visibilityPopover.locator('[data-row-visibility-property]');
+  const propertyOrderSettingsRow = (id: string) =>
+    visibilityPopover.locator(`[data-row-visibility-property="${id}"]`);
+  await propertyOrderSettingsRows.first().and(propertyOrderSettingsRow('budget')).waitFor();
+  const keyboardReorderedRowProperty = await visibilityAction('database.rowProperty.move', () =>
+    propertyOrderSettingsRow('details')
+      .locator('button[data-row-property-move="down"]:enabled:not([aria-disabled="true"])').press('Enter'),
+  );
+  assert.deepEqual(keyboardReorderedRowProperty.action, {
+    type: 'database.rowProperty.move', propertyId: 'details', targetId: 'internalNote', position: 'after',
+  });
+  const expectedRowPropertyOrder = ['budget', 'internalNote', 'details', 'confirmed'];
+  assert.deepEqual(keyboardReorderedRowProperty.data.rowPropertyOrder, expectedRowPropertyOrder);
+  await propertyOrderSettingsRows.nth(1).and(propertyOrderSettingsRow('internalNote')).waitFor();
+  assert.deepEqual(await propertyOrderSettingsRows.evaluateAll(
+    (fields) => fields.map((field) => field.getAttribute('data-row-visibility-property')),
+  ), expectedRowPropertyOrder);
+  await screenshot('row-property-order-settings', visibilityPage);
+  await rowVisibilitySettingsButton().click();
+  await visibilityPopover.waitFor({ state: 'hidden' });
+  assert.deepEqual(await displayedRowPropertyOrder(), ['budget', 'details']);
+  await rowPropertyField('details').getByText('업무가 시작됨', { exact: true }).waitFor();
+  await rowPropertyField('budget').getByText('0', { exact: true }).waitFor();
+  await rowPropertyField('confirmed').waitFor({ state: 'hidden' });
+  await rowPropertyField('internalNote').waitFor({ state: 'hidden' });
+  await hiddenPropertiesToggle().click();
+  await rowPropertyField('internalNote').waitFor();
+  assert.deepEqual(await displayedRowPropertyOrder(), expectedRowPropertyOrder);
+  await screenshot('row-property-order', visibilityPage);
+  await closeVisibilityRow();
+  await visibilityRow('visibility-filled').locator('[data-property-id="internalNote"]')
+    .getByText('채워진 내부 기록', { exact: true }).waitFor();
+  assert.equal(await visibilityRow('visibility-empty').locator('[data-property-id="details"]').count(), 1);
+  assert.deepEqual(await visibilityRow('visibility-filled').locator('td[data-property-id]').evaluateAll(
+    (cells) => cells.map((cell) => cell.getAttribute('data-property-id')),
+  ), ['title', ...visibilityProperties.map(({ id }) => id)]);
+
+  stage = 'hidden row properties expand and remain editable';
+  await showVisibilityRow('visibility-empty');
+  await rowPropertyField('confirmed').waitFor();
+  await rowPropertyField('details').waitFor({ state: 'hidden' });
+  await rowPropertyField('budget').waitFor({ state: 'hidden' });
+  await rowPropertyField('internalNote').waitFor({ state: 'hidden' });
+  assert.equal(await hiddenPropertiesToggle().getAttribute('aria-expanded'), 'false');
+  await screenshot('row-property-visibility', visibilityPage);
+  await hiddenPropertiesToggle().click();
+  assert.equal(await hiddenPropertiesToggle().getAttribute('aria-expanded'), 'true');
+  await rowPropertyField('internalNote').getByText('처음 내부 기록', { exact: true }).waitFor();
+  assert.deepEqual(await displayedRowPropertyOrder(), expectedRowPropertyOrder);
+  const editRevealedProperty = async (propertyId: string, name: string, value: string) => {
+    const field = rowPropertyField(propertyId);
+    await field.locator('.qdb-cell-trigger').click();
+    const input = field.getByRole('textbox', { name, exact: true });
+    await input.fill(value);
+    const saved = await visibilityAction('row.update', () => input.press('Enter'));
+    assert.deepEqual(saved.action, { type: 'row.update', id: 'visibility-empty', cells: { [propertyId]: value } });
+    await field.getByText(value, { exact: true }).waitFor();
+  };
+  await editRevealedProperty('internalNote', '내부 기록', '숨겨진 상태에서 수정함');
+  await editRevealedProperty('details', '작업 내역', '이제 채워진 내역');
+  await hiddenPropertiesToggle().click();
+  await rowPropertyField('details').getByText('이제 채워진 내역', { exact: true }).waitFor();
+  await rowPropertyField('internalNote').waitFor({ state: 'hidden' });
+  await closeVisibilityRow();
+  await visibilityPage.reload();
+  const persistedRowVisibility = await visibilityGet();
+  assert.deepEqual(persistedRowVisibility.rowPropertyVisibility, {
+    details: 'hideIfEmpty', budget: 'hideIfEmpty', confirmed: 'hideIfEmpty', internalNote: 'hide',
+  });
+  assert.deepEqual(persistedRowVisibility.rowPropertyOrder, expectedRowPropertyOrder);
+  const visibilityFullPageId = persistedRowVisibility.rows.find(({ id }) => id === 'visibility-empty')?.pageId;
+  assert.ok(visibilityFullPageId);
+
+  stage = 'database sidebar distinguishes untitled pages and saved views without showing row pages';
+  const rowPageMetadata = await request<Page>(owner, `/api/pages/${visibilityFullPageId}`);
+  assert.equal(rowPageMetadata.type, 'doc');
+  assert.equal(rowPageMetadata.parentId, visibilitySource.id);
+  assert.equal(persistedRowVisibility.views.length, 1);
+  const untitledSidebarDatabase = await request<Page>(owner, '/api/pages', 'POST', {
+    title: '', type: 'database', scope: 'personal', databaseView: 'board',
+  });
+  const untitledSidebarDocument = await request<Page>(owner, '/api/pages', 'POST', {
+    title: '', type: 'doc', scope: 'personal',
+  });
+  assert.equal(untitledSidebarDatabase.title, '');
+  assert.equal(untitledSidebarDocument.title, '');
+  const untitledVisibilityRow = await mutate({
+    type: 'row.update', id: 'visibility-empty', cells: { title: '' },
+  }, visibilitySource.id);
+  assert.equal(untitledVisibilityRow.rows.find(({ id }) => id === 'visibility-empty')?.pageId, visibilityFullPageId);
+  const previousSidebarTheme = await visibilityPage.evaluate(() => {
+    const previous = localStorage.getItem('theme');
+    localStorage.setItem('theme', 'dark');
+    return previous;
+  });
+  await visibilityPage.reload();
+  const sidebarPageRow = (id: string) => visibilityPage.locator('.sidebar .nav-row').filter({
+    has: visibilityPage.locator(`.nav-row-link[href="/${id}"]`),
+  });
+  const untitledDatabaseLink = sidebarPageRow(untitledSidebarDatabase.id).locator('.nav-row-link');
+  await untitledDatabaseLink.and(visibilityPage.getByRole('link', { name: '제목 없는 데이터베이스', exact: true })).waitFor();
+  const independentBoard = await owner.newPage();
+  independentBoard.on('pageerror', (error) => errors.push(error.message));
+  await independentBoard.goto(`${origin}/${untitledSidebarDatabase.id}`);
+  await independentBoard.locator('.qdb-board').waitFor();
+  const independentLink = independentBoard.locator(`.sidebar .nav-row-link[href="/${untitledSidebarDatabase.id}"]`);
+  assert.equal(await independentLink.getAttribute('aria-current'), 'page');
+  assert.equal(await independentLink.locator('xpath=..').locator('.sidebar-toggle').getAttribute('aria-expanded'), 'false');
+  assert.equal(await independentBoard.locator(`.sidebar-database-view[href^="/${untitledSidebarDatabase.id}?"]`).count(), 0);
+  await screenshot('sidebar-independent-board-dark', independentBoard);
+  await independentBoard.close();
+  const untitledDocumentLink = sidebarPageRow(untitledSidebarDocument.id).locator('.nav-row-link');
+  await untitledDocumentLink.and(visibilityPage.getByRole('link', { name: t('common.untitled'), exact: true })).waitFor();
+  const visibilitySidebarRow = sidebarPageRow(visibilitySource.id);
+  await visibilitySidebarRow.locator('.nav-row-link').and(
+    visibilityPage.getByRole('link', { name: visibilitySource.title, exact: true }),
+  ).waitFor();
+  const visibilitySidebarToggle = visibilitySidebarRow.locator('button.sidebar-toggle');
+  if ((await visibilitySidebarToggle.getAttribute('aria-expanded')) !== 'true')
+    await visibilitySidebarToggle.click();
+  const visibilitySidebarBranch = visibilitySidebarRow.locator('xpath=..').locator(':scope > ul');
+  const savedTableLabel = t('dbx.layout.table');
+  const materializedSidebarRow = visibilityPage.locator(`.sidebar a[href="/${visibilityFullPageId}"]`);
+  const savedTableLink = visibilitySidebarBranch.getByRole('link', { name: savedTableLabel, exact: true });
+  await savedTableLink.waitFor();
+  assert.deepEqual(await visibilitySidebarBranch.getByRole('link').allTextContents(), [savedTableLabel]);
+  assert.equal(await materializedSidebarRow.count(), 0);
+  const savedTablePath = `/${visibilitySource.id}?view=${encodeURIComponent(persistedRowVisibility.defaultViewId)}`;
+  assert.equal(await savedTableLink.getAttribute('href'), savedTablePath);
+  await savedTableLink.click();
+  await visibilityPage.waitForURL(`${origin}${savedTablePath}`);
+  await visibilityRow('visibility-empty').locator('td[data-property-id="title"]').locator('.qdb-cell-untitled')
+    .and(visibilityPage.getByText(t('common.untitled'), { exact: true })).waitFor();
+  await screenshot('database-sidebar-single-view-dark', visibilityPage);
+  await showVisibilityRow('visibility-empty');
+  assert.equal(await materializedSidebarRow.count(), 0);
+  await closeVisibilityRow();
+  await mutate({
+    type: 'row.update', id: 'visibility-empty', cells: { title: rowPageMetadata.title },
+  }, visibilitySource.id);
+  const sidebarGalleryName = '속성 갤러리';
+  await mutate({
+    type: 'view.add',
+    view: {
+      ...persistedRowVisibility.views[0],
+      id: 'visibility-sidebar-gallery',
+      name: sidebarGalleryName,
+      type: 'gallery',
+    },
+  }, visibilitySource.id);
+  await visibilityPage.reload();
+  await visibilitySidebarBranch.getByRole('link', { name: sidebarGalleryName, exact: true }).waitFor();
+  assert.deepEqual(await visibilitySidebarBranch.getByRole('link').allTextContents(), [
+    savedTableLabel, sidebarGalleryName,
+  ]);
+  assert.equal(await materializedSidebarRow.count(), 0);
+  await visibilityRow('visibility-empty').waitFor();
+  await screenshot('database-sidebar-views-only-dark', visibilityPage);
+  await visibilityPage.evaluate((previous) => {
+    if (previous === null) localStorage.removeItem('theme');
+    else localStorage.setItem('theme', previous);
+  }, previousSidebarTheme);
+  await visibilityPage.reload();
+  console.log('Verified: the database sidebar uses a dedicated untitled database title, preserves saved views, and keeps an untitled row only in the table');
+
+  await showVisibilityRow('visibility-empty');
+  await rowPropertyField('details').getByText('이제 채워진 내역', { exact: true }).waitFor();
+  await rowPropertyField('internalNote').waitFor({ state: 'hidden' });
+
+  stage = 'full row pages share visibility with previews';
+  await visibilityDetail.getByRole('button', { name: t('dbx.row.openPage'), exact: true }).click();
+  await visibilityPage.waitForURL(`${origin}/${visibilityFullPageId}`);
+  await visibilityPage.locator('.document-page .qdb-row-properties').waitFor();
+  await rowPropertyField('details').getByText('이제 채워진 내역', { exact: true }).waitFor();
+  await rowPropertyField('budget').waitFor({ state: 'hidden' });
+  await rowPropertyField('internalNote').waitFor({ state: 'hidden' });
+  assert.deepEqual(await displayedRowPropertyOrder(), ['details', 'confirmed']);
+  await hiddenPropertiesToggle().click();
+  await rowPropertyField('internalNote').getByText('숨겨진 상태에서 수정함', { exact: true }).waitFor();
+  assert.deepEqual(await displayedRowPropertyOrder(), expectedRowPropertyOrder);
+  await screenshot('row-property-visibility-revealed', visibilityPage);
+
+  stage = 'locked and view-only row readers can reveal properties';
+  await mutate({ type: 'database.lock', scope: 'everyone', locked: true }, visibilitySource.id);
+  await visibilityPage.goto(`${origin}/${visibilitySource.id}`);
+  await showVisibilityRow('visibility-empty');
+  assert.equal(await rowVisibilitySettingsButton().count(), 0);
+  await rowPropertyField('internalNote').waitFor({ state: 'hidden' });
+  await hiddenPropertiesToggle().click();
+  await rowPropertyField('internalNote').getByText('숨겨진 상태에서 수정함', { exact: true }).waitFor();
+  assert.deepEqual(await displayedRowPropertyOrder(), expectedRowPropertyOrder);
+  assert.equal(await visibilityPage.locator('button[data-row-property-drag-handle]').count(), 0);
+  const blockedVisibility = await owner.request.post(`${origin}${visibilityEndpoint}/mutate`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { type: 'database.propertyVisibility', propertyId: 'internalNote', visibility: 'show' },
+  });
+  assert.equal(blockedVisibility.status(), 409);
+  const blockedRowPropertyOrder = await owner.request.post(`${origin}${visibilityEndpoint}/mutate`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { type: 'database.rowProperty.move', propertyId: 'internalNote', targetId: 'budget', position: 'before' },
+  });
+  assert.equal(blockedRowPropertyOrder.status(), 409);
+  await mutate({ type: 'database.lock', scope: 'everyone', locked: false }, visibilitySource.id);
+  await request(owner, `/api/pages/${visibilitySource.id}/sharing/people`, 'POST', {
+    email: 'member@example.test', permission: 'view',
+  });
+  const readVisibilityPage = await member.newPage();
+  readVisibilityPage.setDefaultTimeout(15000);
+  readVisibilityPage.on('pageerror', (error) => errors.push(error.message));
+  await readVisibilityPage.goto(`${origin}/${visibilitySource.id}`);
+  await showVisibilityRow('visibility-empty', readVisibilityPage);
+  assert.equal(await rowVisibilitySettingsButton(readVisibilityPage).count(), 0);
+  await rowPropertyField('internalNote', readVisibilityPage).waitFor({ state: 'hidden' });
+  await hiddenPropertiesToggle(readVisibilityPage).click();
+  const readonlyHiddenField = rowPropertyField('internalNote', readVisibilityPage);
+  await readonlyHiddenField.getByText('숨겨진 상태에서 수정함', { exact: true }).waitFor();
+  assert.equal(await readonlyHiddenField.locator('.qdb-cell-trigger').count(), 0);
+  assert.equal(await readVisibilityPage.locator('button[data-row-property-drag-handle]').count(), 0);
+  assert.deepEqual(await displayedRowPropertyOrder(readVisibilityPage), expectedRowPropertyOrder);
+  assert.deepEqual((await visibilityGet()).rowPropertyVisibility, persistedRowVisibility.rowPropertyVisibility);
+  console.log('Verified: persisted row property visibility and order, writing by drag and keyboard, full row pages, and read-only access');
+
+  stage = 'row header pins override hidden and empty visibility';
+  await visibilityPage.reload();
+  await showVisibilityRow('visibility-empty');
+  await rowPropertyField('budget').waitFor({ state: 'hidden' });
+  await rowPropertyField('internalNote').waitFor({ state: 'hidden' });
+  const pinnedHeader = (current = visibilityPage) => current.locator('[data-row-pinned-properties]');
+  const pinnedProperty = (id: string, current = visibilityPage) =>
+    pinnedHeader(current).locator(`.qdb-row-property[data-row-pinned-property="${id}"]`);
+  const displayedPins = (current = visibilityPage) => pinnedHeader(current).locator('[data-row-pinned-property]')
+    .evaluateAll((fields) => fields.map((field) => field.getAttribute('data-row-pinned-property')));
+  const pinOccurrences = (id: string) => visibilityPage.locator('.qdb-row-properties').locator(
+    `.qdb-row-property[data-property-id="${id}"], .qdb-row-property[data-row-pinned-property="${id}"]`,
+  );
+  const setRowPin = async (propertyId: string, pinned: boolean) => {
+    if (!(await visibilityPopover.isVisible())) await rowVisibilitySettingsButton().click();
+    await visibilityPopover.waitFor();
+    const toggle = visibilityPopover.locator(`button[data-row-property-pin="${propertyId}"]`);
+    assert.equal(await toggle.getAttribute('aria-pressed'), String(!pinned));
+    const saved = await visibilityAction('database.rowProperty.pin', () => toggle.click());
+    assert.deepEqual(saved.action, { type: 'database.rowProperty.pin', propertyId, pinned });
+    await toggle.and(visibilityPage.locator(`[aria-pressed="${pinned}"]`)).waitFor();
+    return saved.data;
+  };
+  const closeRowPropertySettings = async () => {
+    await visibilityPage.keyboard.press('Escape');
+    await visibilityPopover.waitFor({ state: 'hidden' });
+  };
+  assert.deepEqual((await setRowPin('budget', true)).rowPinnedProperties, ['budget']);
+  const savedRowPins = await setRowPin('internalNote', true);
+  assert.deepEqual(savedRowPins.rowPinnedProperties, ['budget', 'internalNote']);
+  assert.deepEqual(savedRowPins.rowPropertyVisibility, persistedRowVisibility.rowPropertyVisibility);
+  const pinnedSettings = visibilityPopover.locator('[data-row-pinned-settings]');
+  const pinnedSettingsRows = pinnedSettings.locator('[data-row-visibility-property]');
+  const pinnedNoteSetting = pinnedSettings.locator('[data-row-visibility-property="internalNote"]');
+  const pinnedNoteUp = pinnedNoteSetting.locator('button[data-row-property-move="up"]:enabled:not([aria-disabled="true"])');
+  const reorderedPins = await visibilityAction('database.rowProperty.move', () => pinnedNoteUp.press('Enter'));
+  assert.deepEqual(reorderedPins.action, {
+    type: 'database.rowProperty.move', propertyId: 'internalNote', targetId: 'budget', position: 'before', scope: 'pinned',
+  });
+  const expectedPins = ['internalNote', 'budget'];
+  assert.deepEqual(reorderedPins.data.rowPinnedProperties, expectedPins);
+  assert.deepEqual(reorderedPins.data.rowPropertyOrder, expectedRowPropertyOrder);
+  await pinnedSettingsRows.first().and(pinnedNoteSetting).waitFor();
+  await screenshot('row-pinned-property-settings', visibilityPage);
+  await rowVisibilitySettingsButton().click();
+  await visibilityPopover.waitFor({ state: 'hidden' });
+  await pinnedProperty('budget').waitFor();
+  assert.equal((await visibilityGet()).rows.find(({ id }) => id === 'visibility-empty')?.cells.budget ?? null, null);
+  assert.deepEqual(await displayedPins(), expectedPins);
+  assert.equal(await hiddenPropertiesToggle().count(), 0);
+  for (const propertyId of expectedPins) assert.equal(await pinOccurrences(propertyId).count(), 1);
+
+  await pinnedProperty('internalNote').locator('.qdb-cell-trigger').click();
+  const pinnedNoteInput = pinnedProperty('internalNote').getByRole('textbox', { name: '내부 기록', exact: true });
+  const updatedPinnedNote = '고정된 곳에서 수정한 기록';
+  await pinnedNoteInput.fill(updatedPinnedNote);
+  const savedPinnedNote = await visibilityAction('row.update', () => pinnedNoteInput.press('Enter'));
+  assert.deepEqual(savedPinnedNote.action, {
+    type: 'row.update', id: 'visibility-empty', cells: { internalNote: updatedPinnedNote },
+  });
+  await pinnedProperty('internalNote').getByText(updatedPinnedNote, { exact: true }).waitFor();
+  await screenshot('row-pinned-property-header', visibilityPage);
+
+  stage = 'pinned row properties can scroll in a narrow header';
+  assert.deepEqual((await setRowPin('confirmed', true)).rowPinnedProperties, [...expectedPins, 'confirmed']);
+  await closeRowPropertySettings();
+  const widePinnedViewport = visibilityPage.viewportSize();
+  assert.ok(widePinnedViewport);
+  await visibilityPage.setViewportSize({ width: 360, height: 840 });
+  const nextPinnedProperties = pinnedHeader().locator('button[data-row-pinned-scroll="next"]');
+  await nextPinnedProperties.waitFor();
+  const pinnedViewportSelector = '[data-row-pinned-properties] .qdb-row-pinned-viewport';
+  const pinnedOverflow = await visibilityPage.locator(pinnedViewportSelector).evaluate(
+    ({ scrollLeft, scrollWidth, clientWidth }) => ({ scrollLeft, scrollWidth, clientWidth }),
+  );
+  assert.ok(pinnedOverflow.scrollWidth > pinnedOverflow.clientWidth);
+  await nextPinnedProperties.click();
+  await visibilityPage.waitForFunction(
+    ({ selector, scrollLeft }) => (document.querySelector(selector)?.scrollLeft ?? 0) > scrollLeft,
+    { selector: pinnedViewportSelector, scrollLeft: pinnedOverflow.scrollLeft },
+  );
+  await screenshot('row-pinned-property-narrow', visibilityPage);
+  await visibilityPage.setViewportSize(widePinnedViewport);
+  assert.deepEqual((await setRowPin('confirmed', false)).rowPinnedProperties, expectedPins);
+  await closeRowPropertySettings();
+
+  stage = 'row pins persist across rows, full pages, and read-only viewers';
+  await closeVisibilityRow();
+  assert.deepEqual(await visibilityRow('visibility-empty').locator('td[data-property-id]').evaluateAll(
+    (cells) => cells.map((cell) => cell.getAttribute('data-property-id')),
+  ), ['title', ...visibilityProperties.map(({ id }) => id)]);
+  await visibilityRow('visibility-empty').locator('[data-property-id="internalNote"]')
+    .getByText(updatedPinnedNote, { exact: true }).waitFor();
+  await visibilityPage.reload();
+  await showVisibilityRow('visibility-filled');
+  await pinnedProperty('budget').getByText('0', { exact: true }).waitFor();
+  await pinnedProperty('internalNote').getByText('채워진 내부 기록', { exact: true }).waitFor();
+  assert.deepEqual(await displayedPins(), expectedPins);
+  await hiddenPropertiesToggle().click();
+  await rowPropertyField('confirmed').waitFor();
+  for (const propertyId of expectedPins) assert.equal(await pinOccurrences(propertyId).count(), 1);
+  await closeVisibilityRow();
+  await showVisibilityRow('visibility-empty');
+  await visibilityDetail.getByRole('button', { name: t('dbx.row.openPage'), exact: true }).click();
+  await visibilityPage.waitForURL(`${origin}/${visibilityFullPageId}`);
+  await pinnedProperty('internalNote').getByText(updatedPinnedNote, { exact: true }).waitFor();
+  assert.deepEqual(await displayedPins(), expectedPins);
+
+  await readVisibilityPage.goto(`${origin}/${visibilitySource.id}`);
+  await showVisibilityRow('visibility-empty', readVisibilityPage);
+  await pinnedProperty('internalNote', readVisibilityPage).getByText(updatedPinnedNote, { exact: true }).waitFor();
+  assert.deepEqual(await displayedPins(readVisibilityPage), expectedPins);
+  assert.equal(await rowVisibilitySettingsButton(readVisibilityPage).count(), 0);
+  assert.equal(await pinnedProperty('internalNote', readVisibilityPage).locator('.qdb-cell-trigger').count(), 0);
+
+  stage = 'unpinning restores row property visibility';
+  assert.deepEqual((await setRowPin('internalNote', false)).rowPinnedProperties, ['budget']);
+  await rowPropertyField('internalNote').waitFor({ state: 'hidden' });
+  const clearedPins = await setRowPin('budget', false);
+  assert.deepEqual(clearedPins.rowPinnedProperties ?? [], []);
+  assert.deepEqual(clearedPins.rowPropertyVisibility, persistedRowVisibility.rowPropertyVisibility);
+  assert.deepEqual(clearedPins.rowPropertyOrder, expectedRowPropertyOrder);
+  await closeRowPropertySettings();
+  await pinnedHeader().waitFor({ state: 'hidden' });
+  await rowPropertyField('budget').waitFor({ state: 'hidden' });
+  await rowPropertyField('internalNote').waitFor({ state: 'hidden' });
+  await hiddenPropertiesToggle().click();
+  await rowPropertyField('internalNote').getByText(updatedPinnedNote, { exact: true }).waitFor();
+  assert.deepEqual(await displayedRowPropertyOrder(), expectedRowPropertyOrder);
+  console.log('Verified: pinned row headers, editing and ordering, narrow overflow, read-only access, and restoring visibility');
+
+  stage = 'database row sections absorb and move properties in settings';
+  await visibilityPage.goto(`${origin}/${visibilitySource.id}`);
+  await showVisibilityRow('visibility-empty');
+  const openRowSectionSettings = async () => {
+    if (!(await visibilityPopover.isVisible())) await rowVisibilitySettingsButton().click();
+    await visibilityPopover.waitFor();
+  };
+  const sectionSettings = (id: string) => visibilityPopover.locator(`[data-row-section-setting="${id}"]`);
+  const addRowSection = async (name: string) => {
+    await openRowSectionSettings();
+    const input = visibilityPopover.locator('[data-row-section-new-name]');
+    await input.fill(name);
+    const saved = await visibilityAction('database.rowProperty.section', () => input.press('Enter'));
+    assert.equal(saved.action.type, 'database.rowProperty.section');
+    assert.equal(saved.action.operation.type, 'add');
+    assert.equal(saved.action.operation.name, name);
+    const id = saved.action.operation.id;
+    await sectionSettings(id).waitFor();
+    return { id, data: saved.data };
+  };
+  type RowSectionOperation = Extract<DbMutation, { type: 'database.rowProperty.section' }>['operation'];
+  const saveRowSection = async (operation: RowSectionOperation, change: () => Promise<void>) => {
+    const saved = await visibilityAction('database.rowProperty.section', change);
+    assert.deepEqual(saved.action, { type: 'database.rowProperty.section', operation });
+    return saved.data;
+  };
+  const assignRowSection = (propertyId: string, sectionId: string) => saveRowSection(
+    { type: 'assign', propertyId, sectionId },
+    async () => {
+      await visibilityPopover.locator(`select[data-row-property-section-select="${propertyId}"]`)
+        .selectOption(sectionId);
+    },
+  );
+  const removeRowSection = (id: string) => saveRowSection(
+    { type: 'delete', id },
+    () => sectionSettings(id).locator(`button[data-row-section-delete="${id}"]`).click(),
+  );
+  const workingSection = await addRowSection('작업 정보');
+  const workingSectionId = workingSection.id;
+  assert.deepEqual(workingSection.data.rowPropertySections, [
+    { id: workingSectionId, name: '작업 정보', propertyIds: expectedRowPropertyOrder },
+  ]);
+  const reviewSection = await addRowSection('검토 정보');
+  const reviewSectionId = reviewSection.id;
+  assert.deepEqual(reviewSection.data.rowPropertySections?.[1], {
+    id: reviewSectionId, name: '검토 정보', propertyIds: [],
+  });
+  await assignRowSection('internalNote', reviewSectionId);
+  await closeRowPropertySettings();
+  await hiddenPropertiesToggle().click();
+  const sectionDropTarget = visibilityPage.locator(
+    `section[data-row-property-section="${reviewSectionId}"] [data-property-id="internalNote"]`,
+  );
+  await sectionDropTarget.waitFor();
+  const sectionDropBox = await sectionDropTarget.boundingBox();
+  assert.ok(sectionDropBox);
+  await rowPropertyField('confirmed').hover();
+  const crossSectionMove = await visibilityAction('database.rowProperty.move', () => rowPropertyField('confirmed')
+    .locator('button[data-row-property-drag-handle="confirmed"][draggable="true"]')
+    .dragTo(sectionDropTarget, { targetPosition: { x: 18, y: sectionDropBox.height - 5 } }));
+  assert.deepEqual(crossSectionMove.action, {
+    type: 'database.rowProperty.move', propertyId: 'confirmed', targetId: 'internalNote', position: 'after', scope: 'section',
+  });
+  assert.deepEqual(crossSectionMove.data.rowPropertySections, [
+    { id: workingSectionId, name: '작업 정보', propertyIds: ['budget', 'details'] },
+    { id: reviewSectionId, name: '검토 정보', propertyIds: ['internalNote', 'confirmed'] },
+  ]);
+  await hiddenPropertiesToggle().click();
+  await openRowSectionSettings();
+  const workingSectionName = '진행 정보';
+  const renameWorkingSection = sectionSettings(workingSectionId).locator(`[data-row-section-name="${workingSectionId}"]`);
+  await renameWorkingSection.fill(workingSectionName);
+  const renamedWorkingSection = await saveRowSection(
+    { type: 'rename', id: workingSectionId, name: workingSectionName },
+    () => renameWorkingSection.press('Enter'),
+  );
+  assert.equal(renamedWorkingSection.rowPropertySections?.[0].name, workingSectionName);
+  const movedReviewSection = await saveRowSection(
+    { type: 'move', id: reviewSectionId, targetId: workingSectionId, position: 'before' },
+    () => sectionSettings(reviewSectionId).locator('button[data-row-section-move="up"]:enabled:not([aria-disabled="true"])')
+      .press('Enter'),
+  );
+  assert.deepEqual(movedReviewSection.rowPropertySections?.map(({ id }) => id), [reviewSectionId, workingSectionId]);
+  await visibilityPopover.locator('[data-row-section-setting]').first().and(sectionSettings(reviewSectionId)).waitFor();
+  await screenshot('row-property-section-settings', visibilityPage);
+  await closeRowPropertySettings();
+
+  stage = 'row sections show and reorder hidden members inline';
+  const rowSection = (id: string, current = visibilityPage) =>
+    current.locator(`.qdb-row-properties section[data-row-property-section="${id}"]`);
+  const sectionToggle = (id: string, current = visibilityPage) =>
+    rowSection(id, current).locator(`button[data-row-section-toggle="${id}"]`);
+  const shownSectionFields = (id: string, current = visibilityPage) => rowSection(id, current)
+    .locator('.qdb-row-property:not([hidden])')
+    .evaluateAll((fields) => fields.map((field) => field.getAttribute('data-property-id')));
+  const shownSectionIds = (current = visibilityPage) => current
+    .locator('.qdb-row-properties section[data-row-property-section]')
+    .evaluateAll((sections) => sections.map((section) => section.getAttribute('data-row-property-section')));
+  await sectionToggle(workingSectionId).waitFor();
+  assert.equal(await sectionToggle(workingSectionId).innerText(), workingSectionName);
+  assert.deepEqual(await shownSectionIds(), [reviewSectionId, workingSectionId]);
+  assert.deepEqual(await shownSectionFields(reviewSectionId), ['confirmed']);
+  assert.deepEqual(await shownSectionFields(workingSectionId), ['details']);
+  await hiddenPropertiesToggle().click();
+  await rowSection(reviewSectionId).getByText(updatedPinnedNote, { exact: true }).waitFor();
+  assert.deepEqual(await shownSectionFields(reviewSectionId), ['internalNote', 'confirmed']);
+  assert.deepEqual(await shownSectionFields(workingSectionId), ['budget', 'details']);
+  const orderedReviewFields = await visibilityAction('database.rowProperty.move', () =>
+    rowSection(reviewSectionId).locator('button[data-row-property-drag-handle="confirmed"]').press('Alt+ArrowUp'),
+  );
+  assert.deepEqual(orderedReviewFields.action, {
+    type: 'database.rowProperty.move', propertyId: 'confirmed', targetId: 'internalNote', position: 'before', scope: 'section',
+  });
+  const sectionLayout = [
+    { id: reviewSectionId, name: '검토 정보', propertyIds: ['confirmed', 'internalNote'] },
+    { id: workingSectionId, name: workingSectionName, propertyIds: ['budget', 'details'] },
+  ];
+  assert.deepEqual(orderedReviewFields.data.rowPropertySections, sectionLayout);
+  assert.deepEqual(orderedReviewFields.data.rowPropertyOrder, expectedRowPropertyOrder);
+  await rowSection(reviewSectionId).locator('.qdb-row-property').first().and(rowPropertyField('confirmed')).waitFor();
+  await screenshot('row-property-sections', visibilityPage);
+  await hiddenPropertiesToggle().click();
+
+  stage = 'pinned fields retain dormant section membership';
+  const sectionPin = await setRowPin('internalNote', true);
+  assert.deepEqual(sectionPin.rowPropertySections, sectionLayout);
+  await closeRowPropertySettings();
+  await pinnedProperty('internalNote').getByText(updatedPinnedNote, { exact: true }).waitFor();
+  assert.equal(await rowSection(reviewSectionId).locator('[data-property-id="internalNote"]').count(), 0);
+  const sectionUnpin = await setRowPin('internalNote', false);
+  assert.deepEqual(sectionUnpin.rowPropertySections, sectionLayout);
+  await closeRowPropertySettings();
+  await rowPropertyField('internalNote').waitFor({ state: 'hidden' });
+  await hiddenPropertiesToggle().click();
+  await rowSection(reviewSectionId).getByText(updatedPinnedNote, { exact: true }).waitFor();
+  assert.deepEqual(await shownSectionFields(reviewSectionId), ['confirmed', 'internalNote']);
+  await hiddenPropertiesToggle().click();
+
+  stage = 'section collapse persists locally across rows and reload';
+  await sectionToggle(workingSectionId).click();
+  assert.equal(await sectionToggle(workingSectionId).getAttribute('aria-expanded'), 'false');
+  await rowPropertyField('details').waitFor({ state: 'hidden' });
+  await hiddenPropertiesToggle().click();
+  await rowSection(reviewSectionId).getByText(updatedPinnedNote, { exact: true }).waitFor();
+  await rowPropertyField('budget').waitFor({ state: 'hidden' });
+  await visibilityPage.reload();
+  await showVisibilityRow('visibility-filled');
+  assert.equal(await sectionToggle(workingSectionId).getAttribute('aria-expanded'), 'false');
+  await rowPropertyField('details').waitFor({ state: 'hidden' });
+  assert.deepEqual((await visibilityGet()).rowPropertySections, sectionLayout);
+  await sectionToggle(workingSectionId).click();
+  await rowSection(workingSectionId).getByText('업무가 시작됨', { exact: true }).waitFor();
+  assert.deepEqual(await shownSectionFields(workingSectionId), ['budget', 'details']);
+  await closeVisibilityRow();
+  assert.deepEqual(await visibilityRow('visibility-filled').locator('td[data-property-id]').evaluateAll(
+    (cells) => cells.map((cell) => cell.getAttribute('data-property-id')),
+  ), ['title', ...visibilityProperties.map(({ id }) => id)]);
+
+  stage = 'full and view-only row pages share section settings';
+  await showVisibilityRow('visibility-empty');
+  await visibilityDetail.getByRole('button', { name: t('dbx.row.openPage'), exact: true }).click();
+  await visibilityPage.waitForURL(`${origin}/${visibilityFullPageId}`);
+  await rowSection(workingSectionId).getByText('이제 채워진 내역', { exact: true }).waitFor();
+  assert.deepEqual(await shownSectionIds(), [reviewSectionId, workingSectionId]);
+  await readVisibilityPage.goto(`${origin}/${visibilitySource.id}`);
+  await showVisibilityRow('visibility-empty', readVisibilityPage);
+  await rowSection(workingSectionId, readVisibilityPage).getByText('이제 채워진 내역', { exact: true }).waitFor();
+  assert.deepEqual(await shownSectionIds(readVisibilityPage), [reviewSectionId, workingSectionId]);
+  assert.equal(await rowVisibilitySettingsButton(readVisibilityPage).count(), 0);
+  await sectionToggle(workingSectionId, readVisibilityPage).click();
+  await rowPropertyField('details', readVisibilityPage).waitFor({ state: 'hidden' });
+  await sectionToggle(workingSectionId, readVisibilityPage).click();
+  await hiddenPropertiesToggle(readVisibilityPage).click();
+  await rowSection(reviewSectionId, readVisibilityPage).getByText(updatedPinnedNote, { exact: true }).waitFor();
+
+  stage = 'row properties move to Details while pins and body stay in the main page';
+  await visibilityPage.goto(`${origin}/${visibilitySource.id}`);
+  await showVisibilityRow('visibility-empty');
+  assert.deepEqual((await setRowPin('internalNote', true)).rowPinnedProperties, ['internalNote']);
+  await closeRowPropertySettings();
+  const layoutBodyText = '본문과 고정 속성은 행 페이지에서 보여요';
+  const rowPeekBody = visibilityDetail.locator('.qdb-row-body');
+  await rowPeekBody.locator('.quilt-editable').first().click();
+  await visibilityPage.keyboard.insertText(layoutBodyText);
+  await visibilityPage.waitForFunction(
+    (saved) => document.querySelector('.qdb-row-body-status')?.textContent === saved,
+    t('dbx.row.saved'),
+  );
+  const rowDetailsToggle = (current = visibilityPage) => current.locator('button[data-row-details-toggle]');
+  const rowDetailsPanel = (current = visibilityPage) => current.locator('aside[data-row-details-panel]');
+  const openRowDetails = async (current = visibilityPage) => {
+    await rowDetailsToggle(current).waitFor();
+    assert.equal(await rowDetailsToggle(current).getAttribute('aria-expanded'), 'false');
+    await rowDetailsToggle(current).click();
+    await rowDetailsPanel(current).waitFor();
+    assert.equal(await rowDetailsToggle(current).getAttribute('aria-expanded'), 'true');
+  };
+  const closeRowDetails = async () => {
+    await rowDetailsPanel().locator('button[data-row-details-close]').click();
+    await rowDetailsPanel().waitFor({ state: 'hidden' });
+    assert.equal(await rowDetailsToggle().getAttribute('aria-expanded'), 'false');
+  };
+  const rowPlacementSelect = visibilityPopover.locator('select[data-row-property-placement]');
+  const saveRowPlacement = async (placement: 'main' | 'details') => {
+    await openRowSectionSettings();
+    const saved = await visibilityAction('database.rowProperty.placement', async () => {
+      await rowPlacementSelect.selectOption(placement);
+    });
+    assert.deepEqual(saved.action, { type: 'database.rowProperty.placement', placement });
+    if (await visibilityPopover.isVisible()) await closeRowPropertySettings();
+    return saved.data;
+  };
+  const detailsPlacement = await saveRowPlacement('details');
+  assert.equal(detailsPlacement.rowPropertyPlacement, 'details');
+  assert.deepEqual(detailsPlacement.rowPropertySections, sectionLayout);
+  assert.deepEqual(detailsPlacement.rowPinnedProperties, ['internalNote']);
+  assert.deepEqual(detailsPlacement.rowPropertyVisibility, persistedRowVisibility.rowPropertyVisibility);
+  await rowDetailsToggle().waitFor();
+  if (await rowDetailsPanel().isVisible()) await closeRowDetails();
+  await rowPropertyField('details').waitFor({ state: 'hidden' });
+  await pinnedProperty('internalNote').getByText(updatedPinnedNote, { exact: true }).waitFor();
+  await rowPeekBody.getByText(layoutBodyText, { exact: true }).waitFor();
+  await openRowDetails();
+  assert.equal(await rowDetailsPanel().locator('[data-row-pinned-properties], .qdb-row-body').count(), 0);
+  await rowPeekBody.getByText(layoutBodyText, { exact: true }).waitFor();
+  const detailsProperty = rowDetailsPanel().locator('.qdb-row-property[data-property-id="details"]');
+  await detailsProperty.getByText('이제 채워진 내역', { exact: true }).waitFor();
+  assert.deepEqual(await rowDetailsPanel().locator('section[data-row-property-section]').evaluateAll(
+    (sections) => sections.map((section) => section.getAttribute('data-row-property-section')),
+  ), [reviewSectionId, workingSectionId]);
+  await rowPropertyField('budget').waitFor({ state: 'hidden' });
+  await rowDetailsPanel().locator('button[data-row-hidden-properties]').click();
+  await rowSection(workingSectionId).locator('[data-property-id="budget"]').waitFor();
+  await detailsProperty.locator('.qdb-cell-trigger').click();
+  const detailsPlacementInput = detailsProperty.getByRole('textbox', { name: '작업 내역', exact: true });
+  const updatedDetailsPlacementValue = '상세 패널에서 수정한 내역';
+  await detailsPlacementInput.fill(updatedDetailsPlacementValue);
+  const savedDetailsPlacementValue = await visibilityAction('row.update', () => detailsPlacementInput.press('Enter'));
+  assert.deepEqual(savedDetailsPlacementValue.action, {
+    type: 'row.update', id: 'visibility-empty', cells: { details: updatedDetailsPlacementValue },
+  });
+  await detailsProperty.getByText(updatedDetailsPlacementValue, { exact: true }).waitFor();
+  await screenshot('row-properties-details-peek', visibilityPage);
+  await visibilityPage.keyboard.press('Escape');
+  await rowDetailsPanel().waitFor({ state: 'hidden' });
+  assert.equal(await visibilityDetail.isVisible(), true);
+  assert.equal(await rowDetailsToggle().getAttribute('aria-expanded'), 'false');
+  await closeVisibilityRow();
+  assert.deepEqual(await visibilityRow('visibility-empty').locator('td[data-property-id]').evaluateAll(
+    (cells) => cells.map((cell) => cell.getAttribute('data-property-id')),
+  ), ['title', ...visibilityProperties.map(({ id }) => id)]);
+
+  stage = 'Details placement persists on other rows and full pages';
+  await visibilityPage.reload();
+  assert.equal((await visibilityGet()).rowPropertyPlacement, 'details');
+  await showVisibilityRow('visibility-filled');
+  await pinnedProperty('internalNote').getByText('채워진 내부 기록', { exact: true }).waitFor();
+  await openRowDetails();
+  await rowDetailsPanel().getByText('업무가 시작됨', { exact: true }).waitFor();
+  await rowDetailsPanel().getByText('0', { exact: true }).waitFor();
+  await openRowSectionSettings();
+  assert.equal(await rowPlacementSelect.inputValue(), 'details');
+  await closeRowPropertySettings();
+  await closeRowDetails();
+  await closeVisibilityRow();
+
+  await showVisibilityRow('visibility-empty');
+  await visibilityDetail.getByRole('button', { name: t('dbx.row.openPage'), exact: true }).click();
+  await visibilityPage.waitForURL(`${origin}/${visibilityFullPageId}`);
+  await visibilityPage.locator('.document-page').getByText(layoutBodyText, { exact: true }).waitFor();
+  await pinnedProperty('internalNote').getByText(updatedPinnedNote, { exact: true }).waitFor();
+  await openRowDetails();
+  await rowDetailsPanel().getByText(updatedDetailsPlacementValue, { exact: true }).waitFor();
+  await screenshot('row-properties-details-page', visibilityPage);
+
+  stage = 'narrow row page details respect the sidebar drawer';
+  const desktopDetailsViewport = visibilityPage.viewportSize();
+  assert.ok(desktopDetailsViewport);
+  await visibilityPage.setViewportSize({ width: 360, height: 840 });
+  const narrowDetailsNavigation = visibilityPage.getByRole('button', { name: t('dbx.navigation'), exact: true });
+  await narrowDetailsNavigation.waitFor();
+  assert.equal(await narrowDetailsNavigation.getAttribute('aria-expanded'), 'false');
+  await visibilityPage.waitForFunction(
+    () => (document.querySelector('.sidebar')?.getBoundingClientRect().right ?? Infinity) <= 1,
+  );
+  await narrowDetailsNavigation.click();
+  await visibilityPage.waitForFunction(
+    () => (document.querySelector('.sidebar')?.getBoundingClientRect().left ?? -Infinity) >= 0,
+  );
+  assert.equal(await narrowDetailsNavigation.getAttribute('aria-expanded'), 'true');
+  await visibilityPage.getByRole('button', { name: t('dbx.closeNavigation'), exact: true })
+    .click({ position: { x: 334, y: 100 } });
+  assert.equal(await narrowDetailsNavigation.getAttribute('aria-expanded'), 'false');
+  await visibilityPage.waitForFunction(
+    () => (document.querySelector('.sidebar')?.getBoundingClientRect().right ?? Infinity) <= 1,
+  );
+  await rowDetailsPanel().getByText(updatedDetailsPlacementValue, { exact: true }).waitFor();
+  assert.ok(await rowDetailsPanel().evaluate((panel) => {
+    const { left, right, width } = panel.getBoundingClientRect();
+    return width >= 280 && left >= -1 && right <= window.innerWidth + 1;
+  }));
+  await screenshot('row-properties-details-narrow', visibilityPage);
+  await visibilityPage.setViewportSize(desktopDetailsViewport);
+
+  stage = 'view-only Details open and returning to main retains fields';
+  await readVisibilityPage.goto(`${origin}/${visibilitySource.id}`);
+  await showVisibilityRow('visibility-empty', readVisibilityPage);
+  await pinnedProperty('internalNote', readVisibilityPage).getByText(updatedPinnedNote, { exact: true }).waitFor();
+  await openRowDetails(readVisibilityPage);
+  await rowDetailsPanel(readVisibilityPage).getByText(updatedDetailsPlacementValue, { exact: true }).waitFor();
+  assert.equal(await rowVisibilitySettingsButton(readVisibilityPage).count(), 0);
+  assert.equal(await rowDetailsPanel(readVisibilityPage).locator('.qdb-cell-trigger').count(), 0);
+
+  const mainPlacement = await saveRowPlacement('main');
+  assert.equal(mainPlacement.rowPropertyPlacement, undefined);
+  assert.deepEqual(mainPlacement.rowPropertySections, sectionLayout);
+  assert.deepEqual(mainPlacement.rowPinnedProperties, ['internalNote']);
+  assert.deepEqual(mainPlacement.rowPropertyVisibility, persistedRowVisibility.rowPropertyVisibility);
+  await rowDetailsToggle().waitFor({ state: 'hidden' });
+  await rowDetailsPanel().waitFor({ state: 'hidden' });
+  await rowSection(workingSectionId).getByText(updatedDetailsPlacementValue, { exact: true }).waitFor();
+  await visibilityPage.locator('.document-page').getByText(layoutBodyText, { exact: true }).waitFor();
+  await pinnedProperty('internalNote').getByText(updatedPinnedNote, { exact: true }).waitFor();
+  assert.deepEqual((await setRowPin('internalNote', false)).rowPinnedProperties ?? [], []);
+  await closeRowPropertySettings();
+  console.log('Verified: Details placement, pins and body, real property edits, reload and other rows, full/narrow pages, and read-only access');
+
+  stage = 'row page width and icons follow database Page settings';
+  const widthSiblingPageId = (await visibilityGet()).rows.find(({ id }) => id === 'visibility-filled')?.pageId;
+  assert.ok(widthSiblingPageId);
+  assert.deepEqual((await setRowPin('internalNote', true)).rowPinnedProperties, ['internalNote']);
+  await closeRowPropertySettings();
+  const rowPageSettingsButton = (current = visibilityPage) => current.locator('button[data-row-page-settings-action]');
+  const openRowPageSettings = async () => {
+    if (!(await visibilityPopover.isVisible())) await rowPageSettingsButton().click();
+    await visibilityPopover.waitFor();
+  };
+  const rowPageWidthSelect = visibilityPopover.locator('[data-row-page-width]');
+  const databaseWidthToggle = visibilityPopover.locator('[data-row-page-full-width-default]');
+  const propertyIconsToggle = visibilityPopover.locator('[data-row-page-property-icons]');
+  const saveRowPageOption = async (option: 'fullWidth' | 'hidePropertyIcons', value: boolean) => {
+    await openRowPageSettings();
+    const saved = await visibilityAction('database.rowPage.options', () => option === 'fullWidth'
+      ? databaseWidthToggle.setChecked(value)
+      : propertyIconsToggle.setChecked(!value));
+    assert.equal(saved.action.type, 'database.rowPage.options');
+    assert.equal(saved.action.patch[option], value);
+    await closeRowPropertySettings();
+    return saved.data.rowPageOptions;
+  };
+  const savePageWidthOverride = async (choice: 'standard' | 'inherit', expected: boolean | null) => {
+    await openRowPageSettings();
+    const saved = await visibilityAction('row.pageWidth', async () => {
+      await rowPageWidthSelect.selectOption(choice);
+    });
+    assert.deepEqual(saved.action, { type: 'row.pageWidth', id: 'visibility-empty', rowFullWidth: expected });
+    assert.equal(saved.data.rows.find(({ id }) => id === 'visibility-empty')?.pageFullWidth, expected ?? undefined);
+    await closeRowPropertySettings();
+  };
+  const rowArticleSelector = '.document-page > .page';
+  const rowArticleWidth = (current = visibilityPage) => current.locator(rowArticleSelector)
+    .evaluate((article) => article.getBoundingClientRect().width);
+  const waitForRowArticleWidth = (min: number, max: number, current = visibilityPage) =>
+    current.waitForFunction(({ selector, min, max }) => {
+      const width = document.querySelector(selector)?.getBoundingClientRect().width ?? 0;
+      return width >= min && width <= max;
+    }, { selector: rowArticleSelector, min, max });
+  const regularPagePropertyIcon = () => rowPropertyField('details').locator('[data-row-property-icon="details"]');
+  const pinnedPagePropertyIcon = () => pinnedProperty('internalNote').locator('[data-row-property-icon="internalNote"]');
+  await regularPagePropertyIcon().waitFor();
+  await pinnedPagePropertyIcon().waitFor();
+  const standardRowArticleWidth = await rowArticleWidth();
+  await screenshot('row-page-standard-width-icons', visibilityPage);
+  assert.deepEqual(await saveRowPageOption('fullWidth', true), { fullWidth: true });
+  await waitForRowArticleWidth(standardRowArticleWidth + 120, desktopDetailsViewport.width);
+  const fullRowArticleWidth = await rowArticleWidth();
+  assert.deepEqual(await saveRowPageOption('hidePropertyIcons', true), { fullWidth: true, hidePropertyIcons: true });
+  await regularPagePropertyIcon().waitFor({ state: 'detached' });
+  await pinnedPagePropertyIcon().waitFor({ state: 'detached' });
+  await screenshot('row-page-full-width-no-icons', visibilityPage);
+
+  stage = 'row page icon preference includes regular Details and pinned properties';
+  assert.equal((await saveRowPlacement('details')).rowPropertyPlacement, 'details');
+  await openRowDetails();
+  await rowDetailsPanel().getByText(updatedDetailsPlacementValue, { exact: true }).waitFor();
+  assert.equal(await rowDetailsPanel().locator('[data-row-property-icon="details"]').count(), 0);
+  assert.equal(await pinnedPagePropertyIcon().count(), 0);
+  assert.deepEqual(await saveRowPageOption('hidePropertyIcons', false), { fullWidth: true });
+  await rowDetailsPanel().locator('[data-row-property-icon="details"]').waitFor();
+  await pinnedPagePropertyIcon().waitFor();
+  await closeRowDetails();
+  assert.equal((await saveRowPlacement('main')).rowPropertyPlacement, undefined);
+  await rowDetailsToggle().waitFor({ state: 'hidden' });
+  await waitForRowArticleWidth(fullRowArticleWidth - 2, fullRowArticleWidth + 2);
+
+  await visibilityPage.setViewportSize({ width: 360, height: 840 });
+  await visibilityPage.getByRole('button', { name: t('dbx.navigation'), exact: true }).waitFor();
+  await visibilityPage.waitForFunction(
+    () => (document.querySelector('.sidebar')?.getBoundingClientRect().right ?? Infinity) <= 1,
+  );
+  await waitForRowArticleWidth(330, 361);
+  assert.ok(await visibilityPage.locator(rowArticleSelector).evaluate((article) => {
+    const { left, right } = article.getBoundingClientRect();
+    return left >= -1 && right <= window.innerWidth + 1;
+  }));
+  await screenshot('row-page-full-width-narrow', visibilityPage);
+  await visibilityPage.setViewportSize(desktopDetailsViewport);
+
+  stage = 'row-specific standard width overrides the inherited wider page';
+  await visibilityPage.goto(`${origin}/${visibilitySource.id}`);
+  await visibilityRow('visibility-empty').waitFor();
+  assert.deepEqual(await visibilityRow('visibility-empty').locator('td[data-property-id]').evaluateAll(
+    (cells) => cells.map((cell) => cell.getAttribute('data-property-id')),
+  ), ['title', ...visibilityProperties.map(({ id }) => id)]);
+  await showVisibilityRow('visibility-empty');
+  const peekFrameWidth = (await visibilityDetail.boundingBox())?.width;
+  assert.ok(peekFrameWidth);
+  const peekGutter = () => visibilityDetail.locator('.qdb-row-scroll').evaluate(
+    (scroll) => parseFloat(getComputedStyle(scroll).paddingInlineStart),
+  );
+  assert.equal(await peekGutter(), 24);
+  await savePageWidthOverride('standard', false);
+  assert.ok(await peekGutter() > 24);
+  assert.ok(Math.abs(((await visibilityDetail.boundingBox())?.width ?? 0) - peekFrameWidth) < 2);
+  await visibilityDetail.getByRole('button', { name: t('dbx.row.openPage'), exact: true }).click();
+  await visibilityPage.waitForURL(`${origin}/${visibilityFullPageId}`);
+  await waitForRowArticleWidth(standardRowArticleWidth - 2, standardRowArticleWidth + 2);
+  await visibilityPage.goto(`${origin}/${widthSiblingPageId}`);
+  await rowSection(workingSectionId).getByText('업무가 시작됨', { exact: true }).waitFor();
+  await waitForRowArticleWidth(fullRowArticleWidth - 2, fullRowArticleWidth + 2);
+  assert.equal((await visibilityGet()).rows.find(({ id }) => id === 'visibility-filled')?.pageFullWidth, undefined);
+  await visibilityPage.goto(`${origin}/${visibilityFullPageId}`);
+  await waitForRowArticleWidth(standardRowArticleWidth - 2, standardRowArticleWidth + 2);
+  await openRowPageSettings();
+  assert.equal(await rowPageWidthSelect.inputValue(), 'standard');
+  await closeRowPropertySettings();
+  await savePageWidthOverride('inherit', null);
+  await waitForRowArticleWidth(fullRowArticleWidth - 2, fullRowArticleWidth + 2);
+
+  stage = 'Page settings distinguish item editing from layout configuration';
+  await mutate({ type: 'database.lock', scope: 'everyone', locked: true }, visibilitySource.id);
+  await visibilityPage.reload();
+  await openRowPageSettings();
+  assert.equal(await rowPageWidthSelect.isEnabled(), true);
+  assert.equal(await databaseWidthToggle.count(), 0);
+  assert.equal(await propertyIconsToggle.count(), 0);
+  assert.equal(await rowVisibilitySettingsButton().count(), 0);
+  await closeRowPropertySettings();
+  await savePageWidthOverride('standard', false);
+  await waitForRowArticleWidth(standardRowArticleWidth - 2, standardRowArticleWidth + 2);
+  await savePageWidthOverride('inherit', null);
+  await waitForRowArticleWidth(fullRowArticleWidth - 2, fullRowArticleWidth + 2);
+  await mutate({ type: 'database.lock', scope: 'everyone', locked: false }, visibilitySource.id);
+  await visibilityPage.reload();
+
+  await readVisibilityPage.goto(`${origin}/${visibilityFullPageId}`);
+  await pinnedProperty('internalNote', readVisibilityPage).getByText(updatedPinnedNote, { exact: true }).waitFor();
+  await waitForRowArticleWidth(fullRowArticleWidth - 2, fullRowArticleWidth + 2, readVisibilityPage);
+  assert.equal(await rowPageSettingsButton(readVisibilityPage).count(), 0);
+  assert.deepEqual(await saveRowPageOption('fullWidth', false), undefined);
+  await waitForRowArticleWidth(standardRowArticleWidth - 2, standardRowArticleWidth + 2);
+  assert.deepEqual((await setRowPin('internalNote', false)).rowPinnedProperties ?? [], []);
+  await closeRowPropertySettings();
+  console.log('Verified: row page width defaults and overrides, actual full/standard geometry, property icons, and permissions');
+
+  stage = 'standalone row property modules use Main and Details independently of sections';
+  const rowModuleSelect = (id: string) => visibilityPopover.locator(`select[data-row-property-module-placement="${id}"]`);
+  type RowModuleArea = 'main' | 'details';
+  const rowModule = (id: string, area: RowModuleArea, current = visibilityPage) =>
+    current.locator(`[data-row-property-module="${id}"][data-row-property-module-area="${area}"]`);
+  const shownModules = (area: RowModuleArea, current = visibilityPage) => current
+    .locator(`[data-row-property-module][data-row-property-module-area="${area}"]`)
+    .evaluateAll((modules) => modules.map((module) => module.getAttribute('data-row-property-module')));
+  const setRowModule = async (propertyId: string, area: RowModuleArea | null) => {
+    await openRowPageSettings();
+    const choice = area ?? 'group';
+    const saved = await visibilityAction('database.rowProperty.module', async () => {
+      await rowModuleSelect(propertyId).selectOption(choice);
+    });
+    assert.deepEqual(saved.action, { type: 'database.rowProperty.module', operation: { type: 'set', propertyId, area } });
+    assert.equal(await rowModuleSelect(propertyId).inputValue(), choice);
+    return saved.data;
+  };
+  assert.deepEqual((await setRowModule('details', 'main')).rowPropertyModules, [{ propertyId: 'details', area: 'main' }]);
+  await setRowModule('budget', 'main');
+  const initialModules = await setRowModule('internalNote', 'details');
+  assert.deepEqual(initialModules.rowPropertyModules, [
+    { propertyId: 'details', area: 'main' }, { propertyId: 'budget', area: 'main' },
+    { propertyId: 'internalNote', area: 'details' },
+  ]);
+  assert.equal(initialModules.rowPropertyPlacement, undefined);
+  assert.deepEqual(initialModules.rowPropertySections, sectionLayout);
+  assert.deepEqual(initialModules.rowPropertyOrder, expectedRowPropertyOrder);
+  assert.deepEqual(initialModules.rowPropertyVisibility, persistedRowVisibility.rowPropertyVisibility);
+  const budgetModuleUp = visibilityPopover.locator('button[data-row-property-module-move-up="budget"]');
+  const movedModule = await visibilityAction('database.rowProperty.module', () => budgetModuleUp.press('Enter'));
+  assert.deepEqual(movedModule.action, {
+    type: 'database.rowProperty.module',
+    operation: { type: 'move', propertyId: 'budget', targetId: 'details', position: 'before' },
+  });
+  assert.deepEqual(movedModule.data.rowPropertyModules?.filter(({ area }) => area === 'main').map(({ propertyId }) => propertyId),
+    ['budget', 'details']);
+  await screenshot('row-property-modules-settings', visibilityPage);
+  await closeRowPropertySettings();
+  await rowModule('budget', 'main').waitFor();
+  await rowModule('details', 'main').getByText(updatedDetailsPlacementValue, { exact: true }).waitFor();
+  assert.deepEqual(await shownModules('main'), ['budget', 'details']);
+  assert.deepEqual(await shownSectionFields(reviewSectionId), ['confirmed']);
+  await rowDetailsToggle().waitFor();
+  if (await rowDetailsPanel().isVisible()) await closeRowDetails();
+  await openRowDetails();
+  await rowModule('internalNote', 'details').getByText(updatedPinnedNote, { exact: true }).waitFor();
+  assert.equal(await rowDetailsPanel().locator('[data-row-property-section]').count(), 0);
+  await visibilityPage.locator('.document-page').getByText(layoutBodyText, { exact: true }).waitFor();
+
+  const editModuleText = async (propertyId: string, area: RowModuleArea, name: string, value: string) => {
+    const module = rowModule(propertyId, area);
+    await module.locator('.qdb-cell-trigger').click();
+    const input = module.getByRole('textbox', { name, exact: true });
+    await input.fill(value);
+    const saved = await visibilityAction('row.update', () => input.press('Enter'));
+    assert.deepEqual(saved.action, { type: 'row.update', id: 'visibility-empty', cells: { [propertyId]: value } });
+    await module.getByText(value, { exact: true }).waitFor();
+  };
+  const updatedStandaloneDetails = '본문 속성 모듈에서 수정한 내역';
+  const updatedStandaloneNote = '세부 정보 속성 모듈에서 수정한 기록';
+  await editModuleText('details', 'main', '작업 내역', updatedStandaloneDetails);
+  await editModuleText('internalNote', 'details', '내부 기록', updatedStandaloneNote);
+  const relocatedModule = await setRowModule('budget', 'details');
+  assert.deepEqual(relocatedModule.rowPropertyModules, [
+    { propertyId: 'details', area: 'main' }, { propertyId: 'internalNote', area: 'details' },
+    { propertyId: 'budget', area: 'details' },
+  ]);
+  await closeRowPropertySettings();
+  await rowModule('budget', 'main').waitFor({ state: 'detached' });
+  await rowModule('budget', 'details').waitFor();
+  assert.deepEqual(await shownModules('details'), ['internalNote', 'budget']);
+  await screenshot('row-property-modules-main-details', visibilityPage);
+
+  stage = 'standalone modules persist across views, rows and permissions';
+  await visibilityPage.reload();
+  await rowModule('details', 'main').getByText(updatedStandaloneDetails, { exact: true }).waitFor();
+  await openRowDetails();
+  await rowModule('internalNote', 'details').getByText(updatedStandaloneNote, { exact: true }).waitFor();
+  assert.deepEqual((await visibilityGet()).rowPropertyModules, relocatedModule.rowPropertyModules);
+  await visibilityPage.goto(`${origin}/${visibilitySource.id}`);
+  await visibilityRow('visibility-empty').getByText(updatedStandaloneDetails, { exact: true }).waitFor();
+  assert.deepEqual(await visibilityRow('visibility-empty').locator('td[data-property-id]').evaluateAll(
+    (cells) => cells.map((cell) => cell.getAttribute('data-property-id')),
+  ), ['title', ...visibilityProperties.map(({ id }) => id)]);
+  await showVisibilityRow('visibility-filled');
+  await rowModule('details', 'main').getByText('업무가 시작됨', { exact: true }).waitFor();
+  await openRowDetails();
+  await rowModule('internalNote', 'details').getByText('채워진 내부 기록', { exact: true }).waitFor();
+  await rowModule('budget', 'details').getByText('0', { exact: true }).waitFor();
+  await hiddenPropertiesToggle().click();
+  await rowSection(reviewSectionId).locator('[data-property-id="confirmed"]').waitFor();
+  for (const propertyId of ['details', 'internalNote', 'budget']) {
+    assert.equal(await visibilityDetail.locator(`.qdb-row-property[data-property-id="${propertyId}"]`).count(), 1);
+    assert.equal(await visibilityDetail.locator(`[data-row-property-section] [data-property-id="${propertyId}"]`).count(), 0);
+  }
+  await readVisibilityPage.goto(`${origin}/${visibilityFullPageId}`);
+  await rowModule('details', 'main', readVisibilityPage).getByText(updatedStandaloneDetails, { exact: true }).waitFor();
+  await openRowDetails(readVisibilityPage);
+  await rowModule('internalNote', 'details', readVisibilityPage).getByText(updatedStandaloneNote, { exact: true }).waitFor();
+  assert.equal(await rowPageSettingsButton(readVisibilityPage).count(), 0);
+  assert.equal(await readVisibilityPage.locator('[data-row-property-module] .qdb-cell-trigger').count(), 0);
+
+  stage = 'clearing standalone placement restores original sections and visibility';
+  await visibilityPage.goto(`${origin}/${visibilityFullPageId}`);
+  await rowModule('details', 'main').getByText(updatedStandaloneDetails, { exact: true }).waitFor();
+  const pinnedModule = await setRowPin('budget', true);
+  assert.deepEqual(pinnedModule.rowPinnedProperties, ['budget']);
+  assert.deepEqual(pinnedModule.rowPropertyModules, relocatedModule.rowPropertyModules?.filter(({ propertyId }) => propertyId !== 'budget'));
+  await closeRowPropertySettings();
+  await pinnedProperty('budget').waitFor();
+  assert.equal(await rowModule('budget', 'details').count(), 0);
+  const unpinnedModule = await setRowModule('budget', 'details');
+  assert.deepEqual(unpinnedModule.rowPinnedProperties ?? [], []);
+  assert.deepEqual(unpinnedModule.rowPropertyModules, relocatedModule.rowPropertyModules);
+  await pinnedProperty('budget').waitFor({ state: 'detached' });
+  await setRowModule('details', null);
+  await setRowModule('budget', null);
+  const returnedModules = await setRowModule('internalNote', null);
+  assert.deepEqual(returnedModules.rowPropertyModules ?? [], []);
+  assert.deepEqual(returnedModules.rowPropertySections, sectionLayout);
+  assert.deepEqual(returnedModules.rowPropertyOrder, expectedRowPropertyOrder);
+  assert.deepEqual(returnedModules.rowPropertyVisibility, persistedRowVisibility.rowPropertyVisibility);
+  await closeRowPropertySettings();
+  await rowDetailsToggle().waitFor({ state: 'hidden' });
+  await rowSection(workingSectionId).getByText(updatedStandaloneDetails, { exact: true }).waitFor();
+  await rowSection(workingSectionId).locator('[data-property-id="budget"]').waitFor({ state: 'hidden' });
+  await rowSection(reviewSectionId).locator('[data-property-id="internalNote"]').waitFor({ state: 'hidden' });
+  await hiddenPropertiesToggle().click();
+  await rowSection(workingSectionId).locator('[data-property-id="budget"]').waitFor();
+  await rowSection(reviewSectionId).getByText(updatedStandaloneNote, { exact: true }).waitFor();
+  await hiddenPropertiesToggle().click();
+  console.log('Verified: standalone modules in Main and Details, property edits, reordering, pin replacement, and restored sections');
+
+  stage = 'section deletion merges properties and restores the final flat order';
+  await openRowSectionSettings();
+  const firstSectionDeletion = await removeRowSection(reviewSectionId);
+  assert.deepEqual(firstSectionDeletion.rowPropertySections, [
+    { id: workingSectionId, name: workingSectionName, propertyIds: ['confirmed', 'internalNote', 'budget', 'details'] },
+  ]);
+  const temporarySection = await addRowSection('임시 정보');
+  await assignRowSection('budget', temporarySection.id);
+  const laterSectionDeletion = await removeRowSection(temporarySection.id);
+  const restoredFlatOrder = ['confirmed', 'internalNote', 'details', 'budget'];
+  assert.deepEqual(laterSectionDeletion.rowPropertySections, [
+    { id: workingSectionId, name: workingSectionName, propertyIds: restoredFlatOrder },
+  ]);
+  const finalSectionDeletion = await removeRowSection(workingSectionId);
+  assert.deepEqual(finalSectionDeletion.rowPropertySections ?? [], []);
+  assert.deepEqual(finalSectionDeletion.rowPropertyOrder, restoredFlatOrder);
+  assert.deepEqual(finalSectionDeletion.rowPropertyVisibility, persistedRowVisibility.rowPropertyVisibility);
+  await closeRowPropertySettings();
+  await rowSection(workingSectionId).waitFor({ state: 'hidden' });
+  assert.deepEqual(await displayedRowPropertyOrder(), ['confirmed', 'details']);
+  await hiddenPropertiesToggle().click();
+  await rowPropertyField('internalNote').getByText(updatedStandaloneNote, { exact: true }).waitFor();
+  assert.deepEqual(await displayedRowPropertyOrder(), restoredFlatOrder);
+  console.log('Verified: row section assignment and ordering, local collapse, pin membership, full-page/read-only access, and deletion');
+
+  stage = 'item layout can be configured from an empty database';
+  const emptyLayoutSource = await create('빈 데이터베이스의 항목 레이아웃');
+  const emptyLayoutEndpoint = `/api/database/${emptyLayoutSource.id}`;
+  const emptyLayoutGet = () => request<DbData>(owner, emptyLayoutEndpoint);
+  await mutate({
+    type: 'property.add',
+    property: { id: 'layoutMemo', name: '레이아웃 메모', type: 'text' },
+  }, emptyLayoutSource.id);
+  const emptyLayoutPage = await owner.newPage();
+  emptyLayoutPage.setDefaultTimeout(15000);
+  emptyLayoutPage.on('pageerror', (error) => errors.push(error.message));
+  const layoutOpener = (current = visibilityPage) => current.locator('button[data-row-layout-open]');
+  const layoutDialog = (current = visibilityPage) => current.getByRole('dialog', { name: '항목 레이아웃', exact: true })
+    .and(current.locator('dialog[data-row-layout-dialog]'));
+  const layoutSettings = (current = visibilityPage) => layoutDialog(current).locator('[data-row-layout-settings-only]');
+  const openDatabaseLayout = async (current = visibilityPage) => {
+    await layoutOpener(current).and(current.getByRole('button', { name: '항목 레이아웃', exact: true })).click();
+    await layoutSettings(current).waitFor();
+  };
+  const layoutReset = (current = visibilityPage) => layoutSettings(current).locator('button[data-row-reset-layout]');
+  const closeDatabaseLayout = async (current = visibilityPage) => {
+    await current.keyboard.press('Escape');
+    await layoutDialog(current).waitFor({ state: 'hidden' });
+  };
+  await emptyLayoutPage.goto(`${origin}/${emptyLayoutSource.id}`);
+  const emptyLayoutAddRow = emptyLayoutPage.locator('.qdb-table .qdb-add-row');
+  await emptyLayoutAddRow.waitFor();
+  await openDatabaseLayout(emptyLayoutPage);
+  assert.deepEqual((await emptyLayoutGet()).rows, []);
+  assert.equal(await layoutSettings(emptyLayoutPage).locator('[data-row-page-width], .qdb-cell-trigger').count(), 0);
+  assert.equal(await layoutReset(emptyLayoutPage).count(), 0);
+  const emptyLayoutWidth = layoutSettings(emptyLayoutPage).locator('[data-row-page-full-width-default]');
+  const emptyLayoutIcons = layoutSettings(emptyLayoutPage).locator('[data-row-page-property-icons]');
+  const configuredEmptyWidth = await groupAction('database.rowPage.options', () => emptyLayoutWidth.check(),
+    emptyLayoutPage, emptyLayoutEndpoint);
+  assert.deepEqual(configuredEmptyWidth.action, { type: 'database.rowPage.options', patch: { fullWidth: true } });
+  const configuredEmptyIcons = await groupAction('database.rowPage.options', () => emptyLayoutIcons.uncheck(),
+    emptyLayoutPage, emptyLayoutEndpoint);
+  assert.deepEqual(configuredEmptyIcons.action, { type: 'database.rowPage.options', patch: { hidePropertyIcons: true } });
+  assert.deepEqual(configuredEmptyIcons.data.rowPageOptions, { fullWidth: true, hidePropertyIcons: true });
+  assert.deepEqual(configuredEmptyIcons.data.rows, []);
+  const emptyLayoutMemoVisibility = layoutSettings(emptyLayoutPage).locator('[data-row-property-visibility="layoutMemo"]');
+  const configuredEmptyVisibility = await groupAction('database.propertyVisibility', async () => {
+    await emptyLayoutMemoVisibility.selectOption('hideIfEmpty');
+  }, emptyLayoutPage, emptyLayoutEndpoint);
+  assert.deepEqual(configuredEmptyVisibility.data.rowPropertyVisibility, { layoutMemo: 'hideIfEmpty' });
+  assert.deepEqual(configuredEmptyVisibility.data.rows, []);
+  await screenshot('row-layout-empty-database', emptyLayoutPage);
+  await closeDatabaseLayout(emptyLayoutPage);
+  await layoutOpener(emptyLayoutPage).and(emptyLayoutPage.locator(':focus')).waitFor();
+  await emptyLayoutPage.reload();
+  await openDatabaseLayout(emptyLayoutPage);
+  assert.equal(await emptyLayoutWidth.isChecked(), true);
+  assert.equal(await emptyLayoutIcons.isChecked(), false);
+  assert.equal(await emptyLayoutMemoVisibility.inputValue(), 'hideIfEmpty');
+  await layoutReset(emptyLayoutPage).waitFor();
+  assert.deepEqual((await emptyLayoutGet()).rows, []);
+  await closeDatabaseLayout(emptyLayoutPage);
+  const firstLayoutRow = await groupAction('row.add', () => emptyLayoutAddRow.click(), emptyLayoutPage, emptyLayoutEndpoint);
+  assert.equal(firstLayoutRow.action.type, 'row.add');
+  assert.equal(firstLayoutRow.data.rows.length, 1);
+  assert.equal(firstLayoutRow.data.rows[0]?.pageFullWidth, undefined);
+  const emptyLayoutRowDetail = emptyLayoutPage.locator('.qdb-row-detail');
+  if (!(await emptyLayoutRowDetail.isVisible())) await showVisibilityRow(firstLayoutRow.action.row.id, emptyLayoutPage);
+  await emptyLayoutRowDetail.locator('[data-row-full-width]').waitFor();
+  await rowPropertyField('layoutMemo', emptyLayoutPage).waitFor({ state: 'hidden' });
+  await hiddenPropertiesToggle(emptyLayoutPage).click();
+  await rowPropertyField('layoutMemo', emptyLayoutPage).waitFor();
+  assert.equal(await emptyLayoutRowDetail.locator('[data-row-property-icon="layoutMemo"]').count(), 0);
+  await emptyLayoutPage.close();
+  console.log('Verified: direct item layout stays row-free, persists through reload, and applies to the first real row');
+
+  stage = 'item layout reset is explicit, atomic, and preserves existing rows';
+  const resetLayoutFields = [
+    'rowPropertyVisibility', 'rowPropertyOrder', 'rowPinnedProperties', 'rowPropertySections',
+    'rowPropertyPlacement', 'rowPropertyModules', 'rowPageOptions', 'rowLayoutTabs',
+  ] as const satisfies readonly (keyof DbData)[];
+  const resetSectionId = 'layout-reset-section';
+  for (const action of [
+    { type: 'database.rowProperty.section', operation: { type: 'add', id: resetSectionId, name: '초기화할 그룹' } },
+    { type: 'database.rowProperty.pin', propertyId: 'confirmed', pinned: true },
+    { type: 'database.rowProperty.placement', placement: 'details' },
+    { type: 'database.rowProperty.module', operation: { type: 'set', propertyId: 'internalNote', area: 'main' } },
+    { type: 'database.rowPage.options', patch: { fullWidth: true, hidePropertyIcons: true } },
+    { type: 'database.rowLayout.tabs', operation: { type: 'mode', tabbed: true } },
+    { type: 'row.pageWidth', id: 'visibility-empty', rowFullWidth: true },
+  ] satisfies DbMutation[]) {
+    await mutate(action, visibilitySource.id);
+  }
+  await mutate({ type: 'database.lock', scope: 'everyone', locked: true }, visibilitySource.id);
+  await visibilityPage.goto(`${origin}/${visibilitySource.id}`);
+  await visibilityRow('visibility-empty').waitFor();
+  assert.equal(await layoutOpener().count(), 0);
+  await mutate({ type: 'database.lock', scope: 'everyone', locked: false }, visibilitySource.id);
+  await readVisibilityPage.goto(`${origin}/${visibilitySource.id}`);
+  await visibilityRow('visibility-empty', readVisibilityPage).waitFor();
+  assert.equal(await layoutOpener(readVisibilityPage).count(), 0);
+  await visibilityPage.reload();
+
+  const beforeLayoutReset = await visibilityGet();
+  for (const field of resetLayoutFields) assert.ok(beforeLayoutReset[field], `Configured fixture must have ${field}`);
+  let layoutResetRequests = 0;
+  visibilityPage.on('request', (request) => {
+    if (request.url() === `${origin}${visibilityEndpoint}/mutate` && request.method() === 'POST' &&
+        (request.postDataJSON() as DbMutation).type === 'database.rowLayout.reset') layoutResetRequests += 1;
+  });
+  await openDatabaseLayout();
+  assert.equal(await layoutSettings().locator('[data-row-page-width]').count(), 0);
+  await layoutReset().click();
+  const confirmLayoutReset = layoutSettings().locator('button[data-row-reset-layout-confirm]');
+  const cancelLayoutReset = layoutSettings().locator('button[data-row-reset-layout-cancel]');
+  await confirmLayoutReset.scrollIntoViewIfNeeded();
+  await screenshot('row-layout-reset-confirmation', visibilityPage);
+  await visibilityPage.keyboard.press('Escape');
+  await confirmLayoutReset.waitFor({ state: 'hidden' });
+  await layoutReset().and(visibilityPage.locator(':focus')).waitFor();
+  await layoutReset().click();
+  await cancelLayoutReset.click();
+  await confirmLayoutReset.waitFor({ state: 'hidden' });
+  assert.equal(layoutResetRequests, 0);
+  assert.deepEqual(await visibilityGet(), beforeLayoutReset);
+  await layoutReset().click();
+  const resetLayout = await visibilityAction('database.rowLayout.reset', () => confirmLayoutReset.click());
+  assert.deepEqual(resetLayout.action, { type: 'database.rowLayout.reset' });
+  assert.equal(layoutResetRequests, 1);
+  assert.equal(resetLayout.data.revision, beforeLayoutReset.revision + 1);
+  for (const field of resetLayoutFields) assert.equal(resetLayout.data[field], undefined, field);
+  assert.deepEqual(resetLayout.data.schema, beforeLayoutReset.schema);
+  assert.deepEqual(resetLayout.data.views, beforeLayoutReset.views);
+  assert.deepEqual(resetLayout.data.rows, beforeLayoutReset.rows);
+  assert.equal(resetLayout.data.rows.find(({ id }) => id === 'visibility-empty')?.pageFullWidth, true);
+  await layoutReset().waitFor({ state: 'hidden' });
+  await closeDatabaseLayout();
+  await visibilityPage.reload();
+  await openDatabaseLayout();
+  assert.equal(await layoutSettings().locator('[data-row-page-full-width-default]').isChecked(), false);
+  assert.equal(await layoutSettings().locator('[data-row-page-property-icons]').isChecked(), true);
+  assert.equal(await layoutSettings().locator('[data-row-property-placement]').inputValue(), 'main');
+  assert.equal(await layoutReset().count(), 0);
+  await closeDatabaseLayout();
+  await visibilityPage.goto(`${origin}/${visibilityFullPageId}`);
+  await rowPropertyField('internalNote').getByText(updatedStandaloneNote, { exact: true }).waitFor();
+  await visibilityPage.locator('[data-row-full-width]').waitFor();
+  await visibilityPage.locator('.document-page').getByText(layoutBodyText, { exact: true }).waitFor();
+  assert.deepEqual(await displayedRowPropertyOrder(), visibilityProperties.map(({ id }) => id));
+  assert.equal(await rowDetailsToggle().count(), 0);
+  assert.equal(await hiddenPropertiesToggle().count(), 0);
+  assert.equal(await rowPropertyField('internalNote').locator('[data-row-property-icon]').count(), 1);
+  console.log('Verified: cancel leaves layout untouched, reset is atomic, and row values, body and per-item width survive');
+
+  stage = 'shared item-page tabs link to a real filtered database view';
+  const tabSource = await create('항목 탭에 연결할 자료');
+  const tabSourceData = await request<DbData>(owner, `/api/database/${tabSource.id}`);
+  const tabSourceViewId = 'row-tab-filtered-view';
+  for (const entry of [
+    row('row-tab-visible', '탭에서 확인할 업무'),
+    row('row-tab-excluded', '필터로 숨긴 업무'),
+    row('row-tab-always-excluded', '연결 후에도 필터로 숨긴 업무'),
+  ]) {
+    await mutate({ type: 'row.add', row: entry }, tabSource.id);
+  }
+  await mutate({
+    type: 'view.add',
+    view: {
+      ...tabSourceData.views[0], id: tabSourceViewId, name: '탭 전용 필터 보기',
+      filters: [{ id: 'row-tab-filter', propertyId: 'title', operator: 'starts_with', value: '탭에서' }],
+    },
+  }, tabSource.id);
+  await visibilityPage.goto(`${origin}/${visibilitySource.id}`);
+  await openDatabaseLayout();
+  const pinForItemTabs = await visibilityAction('database.rowProperty.pin', () =>
+    layoutSettings().locator('button[data-row-property-pin="internalNote"]').click());
+  assert.deepEqual(pinForItemTabs.data.rowPinnedProperties, ['internalNote']);
+  const rowTabSettings = layoutDialog().locator('[data-row-tab-settings]');
+  const rowTabsMode = rowTabSettings.locator('[data-row-tabs-mode]');
+  assert.equal(await rowTabsMode.isChecked(), false);
+  const enabledRowTabs = await visibilityAction('database.rowLayout.tabs', () => rowTabsMode.check());
+  assert.deepEqual(enabledRowTabs.action, { type: 'database.rowLayout.tabs', operation: { type: 'mode', tabbed: true } });
+  assert.deepEqual(enabledRowTabs.data.rowLayoutTabs, { enabled: true, tabs: [] });
+  await rowTabSettings.locator('button[data-row-tab-add]').click();
+  await rowTabSettings.locator('select[data-row-tab-source]').selectOption(tabSource.id);
+  const sourceViewChoice = rowTabSettings.locator('select[data-row-tab-view]');
+  await sourceViewChoice.locator(`option[value="${tabSourceViewId}"]`).waitFor({ state: 'attached' });
+  await sourceViewChoice.selectOption(tabSourceViewId);
+  const customRowTabName = '연결된 업무';
+  await rowTabSettings.locator('input[data-row-tab-name]').fill(customRowTabName);
+  const addedRowTab = await visibilityAction('database.rowLayout.tabs', () =>
+    rowTabSettings.locator('button[data-row-tab-save]').click());
+  assert.equal(addedRowTab.action.type, 'database.rowLayout.tabs');
+  assert.equal(addedRowTab.action.operation.type, 'add');
+  const expectedRowTab = { id: addedRowTab.action.operation.tab.id, name: customRowTabName, sourceId: tabSource.id, viewId: tabSourceViewId };
+  assert.deepEqual(addedRowTab.action.operation.tab, expectedRowTab);
+  assert.deepEqual(addedRowTab.data.rowLayoutTabs, { enabled: true, tabs: [expectedRowTab] });
+  assert.deepEqual(addedRowTab.data.rows, resetLayout.data.rows);
+  await rowTabSettings.locator(`[data-row-tab-setting="${expectedRowTab.id}"]`).waitFor();
+  await screenshot('row-layout-tab-settings', visibilityPage);
+  await closeDatabaseLayout();
+
+  const rowLayoutTabs = (current = visibilityPage) => current.locator('[data-row-layout-tabs]');
+  const rowLayoutTab = (name: string, current = visibilityPage) => rowLayoutTabs(current)
+    .getByRole('tab', { name, exact: true });
+  const contentTab = (current = visibilityPage) => rowLayoutTab(t('dbx.row.tabs.content'), current);
+  const linkedRowTab = (current = visibilityPage) => rowLayoutTab(customRowTabName, current);
+  const linkedRowTabEntries = (current = visibilityPage) => rowLayoutTabs(current)
+    .locator('.qdb-table tbody tr[data-row-id]');
+  const markPinnedHeading = async (marker: string) => {
+    await pinnedHeader().waitFor();
+    assert.ok(await pinnedHeader().evaluate((header) => {
+      const tabList = document.querySelector('[data-row-layout-tabs] [role="tablist"]');
+      return !!tabList && !header.closest('[role="tabpanel"]') &&
+        !!(header.compareDocumentPosition(tabList) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }));
+    await pinnedHeader().evaluate((header, value) => { header.setAttribute('data-e2e-pin-heading', value); }, marker);
+  };
+  const samePinnedHeading = (marker: string) =>
+    pinnedHeader().and(visibilityPage.locator(`[data-e2e-pin-heading="${marker}"]`)).waitFor();
+  const editPinnedNoteInTab = async (value: string) => {
+    const note = pinnedProperty('internalNote');
+    await note.locator('.qdb-cell-trigger').click();
+    const input = note.getByRole('textbox', { name: '내부 기록', exact: true });
+    await input.fill(value);
+    const saved = await visibilityAction('row.update', () => input.press('Enter'));
+    assert.deepEqual(saved.action, { type: 'row.update', id: 'visibility-empty', cells: { internalNote: value } });
+    await note.getByText(value, { exact: true }).waitFor();
+    await linkedRowTab().and(visibilityPage.locator('[aria-selected="true"]')).waitFor();
+  };
+  await showVisibilityRow('visibility-empty');
+  await contentTab().and(visibilityPage.locator('[aria-selected="true"]')).waitFor();
+  await pinnedProperty('internalNote').getByText(updatedStandaloneNote, { exact: true }).waitFor();
+  await markPinnedHeading('peek');
+  await visibilityDetail.locator('[data-row-full-width]').waitFor();
+  const tabContentBody = visibilityDetail.locator('.qdb-row-body');
+  await tabContentBody.getByText(layoutBodyText, { exact: true }).waitFor();
+  const contentEditor = tabContentBody.locator('.quilt-editable').first();
+  await contentEditor.evaluate((element) => { element.setAttribute('data-e2e-tab-editor', 'retained'); });
+  await contentEditor.click();
+  await contentEditor.press('End');
+  const tabDraftText = '탭 전환 뒤에도 유지되는 본문';
+  await visibilityPage.keyboard.insertText(` ${tabDraftText}`);
+  await contentTab().press('ArrowRight');
+  await linkedRowTab().and(visibilityPage.locator('[aria-selected="true"]')).waitFor();
+  await linkedRowTab().and(visibilityPage.locator(':focus')).waitFor();
+  await linkedRowTabEntries().filter({ hasText: '탭에서 확인할 업무' }).waitFor();
+  assert.deepEqual(await linkedRowTabEntries().evaluateAll((rows) => rows.map((entry) => entry.getAttribute('data-row-id'))),
+    ['row-tab-visible']);
+  await samePinnedHeading('peek');
+  const savedPeekTabPin = '연결 탭에서 편집한 고정 기록';
+  await editPinnedNoteInTab(savedPeekTabPin);
+  await samePinnedHeading('peek');
+  await screenshot('row-layout-linked-tab-peek', visibilityPage);
+  await linkedRowTab().press('Home');
+  await samePinnedHeading('peek');
+  await tabContentBody.getByText(tabDraftText).waitFor();
+  await tabContentBody.locator('[data-e2e-tab-editor="retained"]').waitFor();
+  await visibilityPage.waitForFunction(
+    (saved) => document.querySelector('.qdb-row-body-status')?.textContent === saved,
+    t('dbx.row.saved'),
+  );
+  await visibilityDetail.getByRole('button', { name: t('dbx.row.openPage'), exact: true }).click();
+  await visibilityPage.waitForURL(`${origin}/${visibilityFullPageId}`);
+  await contentTab().and(visibilityPage.locator('[aria-selected="true"]')).waitFor();
+  await visibilityPage.locator('.document-page').getByText(tabDraftText).waitFor();
+  await pinnedProperty('internalNote').getByText(savedPeekTabPin, { exact: true }).waitFor();
+  await markPinnedHeading('full');
+  await linkedRowTab().click();
+  await linkedRowTabEntries().filter({ hasText: '탭에서 확인할 업무' }).waitFor();
+  await samePinnedHeading('full');
+  const savedFullTabPin = '전체 페이지 연결 탭에서 편집한 고정 기록';
+  await editPinnedNoteInTab(savedFullTabPin);
+  await samePinnedHeading('full');
+  await screenshot('row-layout-linked-tab-full-page', visibilityPage);
+  await contentTab().click();
+  await samePinnedHeading('full');
+
+  stage = 'linked item-page tabs render live data without leaking private sources';
+  await mutate({ type: 'row.update', id: 'row-tab-excluded', cells: { title: '탭에서 새로 일치하는 업무' } }, tabSource.id);
+  await visibilityPage.reload();
+  await contentTab().and(visibilityPage.locator('[aria-selected="true"]')).waitFor();
+  await linkedRowTab().click();
+  await linkedRowTabEntries().filter({ hasText: '탭에서 새로 일치하는 업무' }).waitFor();
+  assert.equal(await linkedRowTabEntries().count(), 2);
+  await pinnedProperty('internalNote').getByText(savedFullTabPin, { exact: true }).waitFor();
+  assert.deepEqual((await visibilityGet()).rowLayoutTabs, { enabled: true, tabs: [expectedRowTab] });
+  await readVisibilityPage.goto(`${origin}/${visibilityFullPageId}`);
+  await readVisibilityPage.locator('.document-page').getByText(tabDraftText).waitFor();
+  assert.equal(await linkedRowTab(readVisibilityPage).count(), 0);
+  const projectedRowTabLayout = await request<DbData>(member, visibilityEndpoint);
+  assert.deepEqual(projectedRowTabLayout.rowLayoutTabs?.tabs ?? [], []);
+
+  await request(owner, `/api/pages/${tabSource.id}/sharing/people`, 'POST', {
+    email: 'member@example.test', permission: 'view',
+  });
+  await readVisibilityPage.reload();
+  await linkedRowTab(readVisibilityPage).click();
+  await linkedRowTabEntries(readVisibilityPage).filter({ hasText: '탭에서 새로 일치하는 업무' }).waitFor();
+  assert.equal(await linkedRowTabEntries(readVisibilityPage).count(), 2);
+  assert.equal(await rowLayoutTabs(readVisibilityPage).locator('.qdb-table .qdb-cell-trigger').count(), 0);
+  assert.equal(await rowPageSettingsButton(readVisibilityPage).count(), 0);
+  await pinnedProperty('internalNote', readVisibilityPage).getByText(savedFullTabPin, { exact: true }).waitFor();
+  assert.equal(await pinnedProperty('internalNote', readVisibilityPage).locator('.qdb-cell-trigger').count(), 0);
+
+  stage = 'anonymous item-page tabs disappear when their source link is revoked';
+  const tabHostLink = `${origin}/l/${visibilitySource.id}`;
+  const tabLinkIndex = `${origin}/api/link-pages/${visibilitySource.id}/database-tabs`;
+  const tabLinkDetails = `${tabLinkIndex}/${expectedRowTab.id}`;
+  await request(owner, `/api/pages/${visibilitySource.id}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+  const linkedItemGuestContext = await browser.newContext({ locale: 'ko-KR' });
+  const linkedItemGuest = await linkedItemGuestContext.newPage();
+  linkedItemGuest.setDefaultTimeout(15000);
+  linkedItemGuest.on('pageerror', (error) => errors.push(error.message));
+  const openLinkedGuestItem = async () => {
+    await linkedItemGuest.goto(tabHostLink);
+    await showVisibilityRow('visibility-empty', linkedItemGuest);
+    await pinnedProperty('internalNote', linkedItemGuest).getByText(savedFullTabPin, { exact: true }).waitFor();
+  };
+  const assertPrivateGuestTab = async () => {
+    const index = await linkedItemGuestContext.request.get(tabLinkIndex);
+    assert.equal(index.ok(), true, await index.text());
+    const responseText = await index.text();
+    const deniedTab = await linkedItemGuestContext.request.get(tabLinkDetails);
+    assert.equal(deniedTab.status(), 404);
+    const deniedText = await deniedTab.text();
+    for (const privateValue of [tabSource.id, tabSourceViewId, customRowTabName]) {
+      assert.equal(responseText.includes(privateValue), false);
+      assert.equal(deniedText.includes(privateValue), false);
+    }
+    assert.equal(await linkedRowTab(linkedItemGuest).count(), 0);
+  };
+  await openLinkedGuestItem();
+  await assertPrivateGuestTab();
+  await request(owner, `/api/pages/${tabSource.id}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+  await openLinkedGuestItem();
+  await linkedRowTab(linkedItemGuest).click();
+  const guestTabGrid = linkedItemGuest.locator('[data-public-row-layout-view] .qdb-table');
+  await guestTabGrid.getByText('탭에서 새로 일치하는 업무', { exact: true }).waitFor();
+  assert.equal(await guestTabGrid.locator('tbody tr[data-row-id]').count(), 2);
+  assert.equal(await guestTabGrid.locator('.qdb-cell-trigger, .qdb-add-row').count(), 0);
+  assert.equal(await pinnedProperty('internalNote', linkedItemGuest).locator('.qdb-cell-trigger').count(), 0);
+  const guestTabView = await linkedItemGuestContext.request.get(tabLinkDetails);
+  assert.equal(guestTabView.ok(), true, await guestTabView.text());
+  const guestTabData = (await guestTabView.json()) as { sourceId: string; data: DbData };
+  assert.equal(guestTabData.sourceId, tabSource.id);
+  assert.equal(guestTabData.data.permission, 'view');
+  assert.deepEqual(guestTabData.data.views.map(({ id }) => id), [tabSourceViewId]);
+  await screenshot('row-layout-linked-tab-anonymous', linkedItemGuest);
+
+  stage = 'direct row share links show the same read-only tabs and react to revocation';
+  const directLinkedGuest = await linkedItemGuestContext.newPage();
+  directLinkedGuest.setDefaultTimeout(15000);
+  directLinkedGuest.on('pageerror', (error) => errors.push(error.message));
+  const directRowShareUrl = `${origin}/l/${visibilityFullPageId}`;
+  await directLinkedGuest.goto(directRowShareUrl);
+  await contentTab(directLinkedGuest).and(directLinkedGuest.locator('[aria-selected="true"]')).waitFor();
+  await directLinkedGuest.locator('.link-page-document').getByText(tabDraftText).waitFor();
+  await pinnedProperty('internalNote', directLinkedGuest).getByText(savedFullTabPin, { exact: true }).waitFor();
+  await linkedRowTab(directLinkedGuest).click();
+  const directGuestGrid = directLinkedGuest.locator('[data-public-row-layout-view] .qdb-table');
+  await directGuestGrid.getByText('탭에서 새로 일치하는 업무', { exact: true }).waitFor();
+  assert.equal(await directGuestGrid.locator('tbody tr[data-row-id]').count(), 2);
+  assert.equal(await directGuestGrid.locator('.qdb-cell-trigger, .qdb-add-row').count(), 0);
+  assert.equal(await pinnedProperty('internalNote', directLinkedGuest).locator('.qdb-cell-trigger').count(), 0);
+  await pinnedProperty('internalNote', directLinkedGuest).getByText(savedFullTabPin, { exact: true }).waitFor();
+  await screenshot('row-layout-linked-tab-direct-share', directLinkedGuest);
+
+  await directLinkedGuest.bringToFront();
+  await request(owner, `/api/pages/${tabSource.id}/sharing`, 'PUT', { access: 'restricted', permission: 'view' });
+  await linkedRowTab(directLinkedGuest).waitFor({ state: 'hidden' });
+  await directGuestGrid.waitFor({ state: 'hidden' });
+  assert.equal(directLinkedGuest.url(), directRowShareUrl);
+  await contentTab(directLinkedGuest).and(directLinkedGuest.locator('[aria-selected="true"]')).waitFor();
+  await directLinkedGuest.locator('.link-page-document').getByText(tabDraftText).waitFor();
+  await linkedItemGuest.bringToFront();
+  await linkedRowTab(linkedItemGuest).waitFor({ state: 'hidden' });
+  await guestTabGrid.waitFor({ state: 'hidden' });
+  await pinnedProperty('internalNote', linkedItemGuest).getByText(savedFullTabPin, { exact: true }).waitFor();
+  await assertPrivateGuestTab();
+  await linkedItemGuestContext.close();
+
+  await visibilityPage.goto(`${origin}/${widthSiblingPageId}`);
+  await contentTab().and(visibilityPage.locator('[aria-selected="true"]')).waitFor();
+  await rowPropertyField('details').getByText('업무가 시작됨', { exact: true }).waitFor();
+  await pinnedProperty('internalNote').getByText('채워진 내부 기록', { exact: true }).waitFor();
+  await linkedRowTab().click();
+  await linkedRowTabEntries().filter({ hasText: '탭에서 새로 일치하는 업무' }).waitFor();
+  await visibilityPage.goto(`${origin}/${visibilitySource.id}`);
+  await openDatabaseLayout();
+  assert.equal(await rowTabsMode.isChecked(), true);
+  const disabledRowTabs = await visibilityAction('database.rowLayout.tabs', () => rowTabsMode.uncheck());
+  assert.deepEqual(disabledRowTabs.data.rowLayoutTabs, { enabled: false, tabs: [expectedRowTab] });
+  await closeDatabaseLayout();
+  await showVisibilityRow('visibility-empty');
+  await tabContentBody.getByText(tabDraftText).waitFor();
+  assert.equal(await rowLayoutTabs().count(), 0);
+  await pinnedProperty('internalNote').getByText(savedFullTabPin, { exact: true }).waitFor();
+  await readVisibilityPage.close();
+  await visibilityPage.close();
+  console.log('Verified: shared item tabs retain the editor and editable heading pins, render live saved-view rows, and protect private and revoked sources');
+
+  stage = 'published database rows open a frozen peek, body, pins and saved views';
+  const privateTabSource = await create('발행하면 안 되는 원본');
+  const privateTabSourceData = await request<DbData>(owner, `/api/database/${privateTabSource.id}`);
+  const privateTabRowText = '발행하면 안 되는 연결 데이터';
+  await mutate({ type: 'row.add', row: row('unpublished-linked-row', privateTabRowText) }, privateTabSource.id);
+  const privateTab = {
+    id: 'private-frozen-tab',
+    name: '발행하면 안 되는 연결 탭',
+    sourceId: privateTabSource.id,
+    viewId: privateTabSourceData.defaultViewId,
+  };
+  await mutate({ type: 'database.rowLayout.tabs', operation: { type: 'mode', tabbed: true } }, visibilitySource.id);
+  await mutate({ type: 'database.rowLayout.tabs', operation: { type: 'add', tab: privateTab } }, visibilitySource.id);
+  await mutate({
+    type: 'view.update', id: resetLayout.data.defaultViewId, patch: { rowOpenMode: 'page' },
+  }, visibilitySource.id);
+  await request(owner, `/api/pages/${tabSource.id}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+  await request(owner, `/api/pages/${visibilitySource.id}/sharing`, 'PUT', { access: 'restricted', permission: 'view' });
+  await request(owner, `/api/pages/${visibilityFullPageId}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+  const nestedFrozenView = (await request<DbData>(owner, `/api/database/${tabSource.id}`))
+    .views.find(({ id }) => id === tabSourceViewId);
+  assert.ok(nestedFrozenView);
+  const nestedFrozenViewId = crypto.randomUUID();
+  await request(owner, `/api/database/${tabSource.id}/linked`, 'POST', {
+    id: nestedFrozenViewId, pageId: visibilityFullPageId, view: { ...nestedFrozenView, id: nestedFrozenViewId },
+  });
+  const writeFrozenFixtureBody = async (pageId: string, text: string) => {
+    const pageUrl = `${origin}/api/pages/${pageId}`;
+    const headers = { 'X-Workspace-Id': workspace.id };
+    const current = await owner.request.get(pageUrl, { headers });
+    assert.equal(current.ok(), true, await current.text());
+    const etag = current.headers().etag;
+    assert.ok(etag);
+    const response = await owner.request.put(`${pageUrl}/content`, {
+      headers: { ...headers, 'If-Match': etag },
+      data: {
+        content: JSON.stringify([{
+          id: 'row-frozen-text', type: 'paragraph', props: {}, children: [],
+          content: [{ type: 'text', text, styles: {} }],
+        }]),
+      },
+    });
+    assert.equal(response.ok(), true, await response.text());
+  };
+  const privateFrozenBody = '제한된 행의 비공개 본문';
+  await writeFrozenFixtureBody(widthSiblingPageId, privateFrozenBody);
+  const frozenItemPublicationEndpoint = `/api/hosting/pages/${visibilitySource.id}/publication`;
+  const publishItemLayout = async () =>
+    request<{ publication: { slug: string } }>(owner, frozenItemPublicationEndpoint, 'PUT', {
+      title: '공개 데이터베이스의 항목 레이아웃',
+      content: JSON.stringify(await visibilityGet()),
+    });
+  const frozenItemSlug = (await publishItemLayout()).publication.slug;
+  const frozenItemsContext = await browser.newContext({ locale: 'ko-KR' });
+  const frozenItemsPage = await frozenItemsContext.newPage();
+  frozenItemsPage.setDefaultTimeout(15000);
+  frozenItemsPage.on('pageerror', (error) => errors.push(error.message));
+  const frozenItemPublicUrl = `${origin}/s/${frozenItemSlug}`;
+  const frozenItemRawUrl = `${origin}/api/public/${frozenItemSlug}`;
+  const readFrozenItemPublication = async () => {
+    const response = await frozenItemsContext.request.get(frozenItemRawUrl);
+    assert.equal(response.ok(), true, await response.text());
+    return ((await response.json()) as { content: string }).content;
+  };
+  const frozenItemContent = await readFrozenItemPublication();
+  const frozenItemData = JSON.parse(frozenItemContent) as DbData;
+  assert.deepEqual(frozenItemData.rowLayoutTabs?.tabs.map(({ id, name }) => ({ id, name })),
+    [{ id: expectedRowTab.id, name: customRowTabName }]);
+  assert.deepEqual(Object.keys(frozenItemData.publishedRowLayout?.views ?? {}), [expectedRowTab.id]);
+  assert.deepEqual(frozenItemData.publishedRowLayout?.views[expectedRowTab.id]?.views.map(({ id }) => id), [tabSourceViewId]);
+  assert.deepEqual(frozenItemData.publishedRowLayout?.views[expectedRowTab.id]?.rows.map(({ id }) => id),
+    ['row-tab-visible', 'row-tab-excluded']);
+  assert.ok(frozenItemData.publishedRowLayout?.bodies?.['visibility-empty']?.includes(tabDraftText));
+  assert.equal(frozenItemData.publishedRowLayout?.bodies?.['visibility-filled'], undefined);
+  for (const privateText of [privateTab.id, privateTab.name, privateTab.sourceId, privateTabRowText, privateFrozenBody]) {
+    assert.equal(frozenItemContent.includes(privateText), false);
+  }
+  const liveRequestsFromPublication: string[] = [];
+  frozenItemsPage.on('request', (entry) => {
+    const url = new URL(entry.url());
+    if (url.origin === origin && /^\/(?:l\/|api\/(?:link-pages|database|pages)\/)/.test(url.pathname))
+      liveRequestsFromPublication.push(url.pathname);
+  });
+  const frozenItemPeek = frozenItemsPage.locator('.qdb-row-detail');
+  const frozenItemBody = frozenItemPeek.locator('[data-published-row-body]');
+  const frozenBodyGrid = frozenItemBody.locator('.qdb-snapshot .qdb-table');
+  const frozenViewGrid = frozenItemPeek.locator('[data-published-row-layout-view] .qdb-table');
+  const openFrozenHostRow = async (id: string) => {
+    await frozenItemsPage.goto(frozenItemPublicUrl);
+    await frozenItemsPage.locator(`.qdb-snapshot .qdb-table tr[data-row-id="${id}"] .qdb-open-row`).click();
+    await frozenItemPeek.waitFor();
+    const location = new URL(frozenItemsPage.url());
+    assert.equal(location.pathname, `/s/${frozenItemSlug}`);
+    assert.equal(location.searchParams.get('row'), id);
+  };
+  await openFrozenHostRow('visibility-empty');
+  await contentTab(frozenItemsPage).and(frozenItemsPage.locator('[aria-selected="true"]')).waitFor();
+  await frozenItemBody.getByText(tabDraftText).waitFor();
+  await frozenBodyGrid.getByText('탭에서 새로 일치하는 업무', { exact: true }).waitFor();
+  assert.equal(await frozenBodyGrid.locator('tbody tr[data-row-id]').count(), 2);
+  await pinnedProperty('internalNote', frozenItemsPage).getByText(savedFullTabPin, { exact: true }).waitFor();
+  assert.equal(await frozenItemPeek.locator('[contenteditable="true"], .qdb-cell-trigger, [data-row-page-settings-action]').count(), 0);
+  assert.equal(await rowLayoutTab(privateTab.name, frozenItemsPage).count(), 0);
+  await screenshot('row-layout-published-frozen-body', frozenItemsPage);
+  await linkedRowTab(frozenItemsPage).click();
+  await frozenViewGrid.getByText('탭에서 새로 일치하는 업무', { exact: true }).waitFor();
+  assert.deepEqual(await frozenViewGrid.locator('tbody tr[data-row-id]').evaluateAll(
+    (rows) => rows.map((entry) => entry.getAttribute('data-row-id')),
+  ), ['row-tab-visible', 'row-tab-excluded']);
+  assert.equal(await frozenViewGrid.locator('.qdb-cell-trigger, .qdb-add-row').count(), 0);
+  await pinnedProperty('internalNote', frozenItemsPage).getByText(savedFullTabPin, { exact: true }).waitFor();
+  await screenshot('row-layout-published-frozen-tab', frozenItemsPage);
+  await openFrozenHostRow('visibility-filled');
+  await pinnedProperty('internalNote', frozenItemsPage).getByText('채워진 내부 기록', { exact: true }).waitFor();
+  assert.equal(await frozenItemBody.count(), 0);
+
+  stage = 'publication stays frozen across source changes and refreshes only on republish';
+  const newLiveLinkedTitle = '탭에서 발행 뒤 바뀐 업무';
+  const newLivePinnedNote = '발행 뒤 편집한 고정 기록';
+  const newLiveRowBody = '발행 뒤 편집한 행 본문';
+  await mutate({ type: 'row.update', id: 'row-tab-visible', cells: { title: newLiveLinkedTitle } }, tabSource.id);
+  await mutate({ type: 'row.update', id: 'visibility-empty', cells: { internalNote: newLivePinnedNote } }, visibilitySource.id);
+  await writeFrozenFixtureBody(visibilityFullPageId, newLiveRowBody);
+  await request(owner, `/api/pages/${tabSource.id}/sharing`, 'PUT', { access: 'restricted', permission: 'view' });
+  assert.equal(await readFrozenItemPublication(), frozenItemContent);
+  await openFrozenHostRow('visibility-empty');
+  await frozenItemBody.getByText(tabDraftText).waitFor();
+  await frozenBodyGrid.getByText('탭에서 확인할 업무', { exact: true }).waitFor();
+  await pinnedProperty('internalNote', frozenItemsPage).getByText(savedFullTabPin, { exact: true }).waitFor();
+  await linkedRowTab(frozenItemsPage).click();
+  await frozenViewGrid.getByText('탭에서 확인할 업무', { exact: true }).waitFor();
+  assert.equal(await frozenViewGrid.getByText(newLiveLinkedTitle, { exact: true }).count(), 0);
+  assert.equal((await publishItemLayout()).publication.slug, frozenItemSlug);
+  const republishedItemContent = await readFrozenItemPublication();
+  const republishedItemData = JSON.parse(republishedItemContent) as DbData;
+  assert.deepEqual(republishedItemData.rowLayoutTabs?.tabs ?? [], []);
+  assert.deepEqual(Object.keys(republishedItemData.publishedRowLayout?.views ?? {}), []);
+  for (const unpublishedViewText of [
+    tabSource.id, tabSourceViewId, expectedRowTab.id, customRowTabName, privateTab.name, newLiveLinkedTitle, privateFrozenBody,
+  ]) {
+    assert.equal(republishedItemContent.includes(unpublishedViewText), false);
+  }
+  await openFrozenHostRow('visibility-empty');
+  await frozenItemBody.getByText(newLiveRowBody, { exact: true }).waitFor();
+  await pinnedProperty('internalNote', frozenItemsPage).getByText(newLivePinnedNote, { exact: true }).waitFor();
+  assert.equal(await linkedRowTab(frozenItemsPage).count(), 0);
+  assert.equal(await rowLayoutTab(privateTab.name, frozenItemsPage).count(), 0);
+  assert.deepEqual(liveRequestsFromPublication, []);
+  await request(owner, frozenItemPublicationEndpoint, 'DELETE');
+  assert.equal((await frozenItemsContext.request.get(frozenItemRawUrl)).status(), 404);
+  await frozenItemsPage.goto(frozenItemPublicUrl);
+  await frozenItemsPage.getByRole('heading', { name: t('publish.unavailable'), exact: true }).waitFor();
+  await frozenItemsContext.close();
+  console.log('Verified: anonymous publication opens frozen item peeks, protects private bodies and sources, and updates only when republished');
+
+  stage = 'contextual item tabs combine the current row relation with saved view filters';
+  const contextualTabSource = await create('항목별 연결 업무 원본');
+  const contextualTabEndpoint = `/api/database/${contextualTabSource.id}`;
+  const contextualRowRelation = 'context-host-reference';
+  const unrelatedContextRelation = 'context-unrelated-reference';
+  await mutate({
+    type: 'property.add',
+    property: {
+      id: contextualRowRelation, name: '상위 항목', type: 'relation', relation: { databaseId: visibilitySource.id },
+    },
+  }, contextualTabSource.id);
+  await mutate({
+    type: 'property.add',
+    property: {
+      id: unrelatedContextRelation, name: '다른 데이터베이스 참조', type: 'relation', relation: { databaseId: target.id },
+    },
+  }, contextualTabSource.id);
+  const emptyContextHostId = 'context-host-no-visible-matches';
+  await mutate({ type: 'row.add', row: row(emptyContextHostId, '연결 보기 결과가 없는 항목') }, visibilitySource.id);
+  const emptyContextHostPage = await request<{ pageId: string }>(owner, `${visibilityEndpoint}/row/${emptyContextHostId}/page`);
+  const contextualRelations = (targets: string[]) => ({ [contextualRowRelation]: targets });
+  for (const entry of [
+    row('context-first', '첫 항목의 진행 업무', contextualRelations(['visibility-empty'])),
+    row('context-second', '두 번째 항목의 진행 업무', contextualRelations(['visibility-filled'])),
+    row('context-shared', '두 항목에 연결된 공동 업무', contextualRelations(['visibility-empty', 'visibility-filled'])),
+    row('context-filtered-first', '첫 항목의 마감 업무', contextualRelations(['visibility-empty'])),
+    row('context-filtered-empty', '빈 결과 항목의 마감 업무', contextualRelations([emptyContextHostId])),
+    row('context-unlinked', '연결이 없는 다른 진행 업무'),
+  ]) {
+    await mutate({ type: 'row.add', row: entry }, contextualTabSource.id);
+  }
+  const contextualSourceData = await request<DbData>(owner, contextualTabEndpoint);
+  const contextualSavedViewId = 'context-open-items';
+  await mutate({
+    type: 'view.add',
+    view: {
+      ...contextualSourceData.views[0], id: contextualSavedViewId, name: '마감 제외 보기',
+      filters: [{ id: 'context-open-filter', propertyId: 'title', operator: 'not_contains', value: '마감' }],
+    },
+  }, contextualTabSource.id);
+  const contextualOwnerPage = await owner.newPage();
+  contextualOwnerPage.setDefaultTimeout(15000);
+  contextualOwnerPage.on('pageerror', (error) => errors.push(error.message));
+  await contextualOwnerPage.goto(`${origin}/${visibilitySource.id}`);
+  await openDatabaseLayout(contextualOwnerPage);
+  const contextualTabSettings = layoutDialog(contextualOwnerPage).locator('[data-row-tab-settings]');
+  await contextualTabSettings.locator('button[data-row-tab-add]').click();
+  await contextualTabSettings.locator('select[data-row-tab-source]').selectOption(contextualTabSource.id);
+  const contextualViewChoice = contextualTabSettings.locator('select[data-row-tab-view]');
+  await contextualViewChoice.locator(`option[value="${contextualSavedViewId}"]`).waitFor({ state: 'attached' });
+  await contextualViewChoice.selectOption(contextualSavedViewId);
+  const contextualRelationChoice = contextualTabSettings.locator('select[data-row-tab-relation]');
+  await contextualRelationChoice.locator(`option[value="${contextualRowRelation}"]`).waitFor({ state: 'attached' });
+  assert.equal(await contextualRelationChoice.inputValue(), '');
+  assert.equal(await contextualRelationChoice.locator(`option[value="${unrelatedContextRelation}"]`).count(), 0);
+  await contextualRelationChoice.selectOption(contextualRowRelation);
+  const contextualTabName = '이 항목의 진행 업무';
+  await contextualTabSettings.locator('input[data-row-tab-name]').fill(contextualTabName);
+  const contextualTabWrite = await groupAction('database.rowLayout.tabs', () =>
+    contextualTabSettings.locator('button[data-row-tab-save]').click(), contextualOwnerPage, visibilityEndpoint);
+  assert.equal(contextualTabWrite.action.type, 'database.rowLayout.tabs');
+  assert.equal(contextualTabWrite.action.operation.type, 'add');
+  const contextualTabId = contextualTabWrite.action.operation.tab.id;
+  assert.deepEqual(contextualTabWrite.action.operation.tab, {
+    id: contextualTabId, name: contextualTabName, sourceId: contextualTabSource.id, viewId: contextualSavedViewId,
+    relationPropertyId: contextualRowRelation,
+  });
+  assert.equal(contextualTabWrite.data.rowLayoutTabs?.tabs.find(({ id }) => id === contextualTabId)?.relationPropertyId,
+    contextualRowRelation);
+  await contextualTabSettings.locator(`[data-row-tab-setting="${contextualTabId}"]`).waitFor();
+  await screenshot('row-layout-contextual-tab-settings', contextualOwnerPage);
+  await closeDatabaseLayout(contextualOwnerPage);
+
+  const contextualTab = (current: BrowserPage) => rowLayoutTab(contextualTabName, current);
+  const contextualGrid = (current: BrowserPage) => rowLayoutTabs(current).locator('[role="tabpanel"]:visible .qdb-table');
+  const assertContextualRows = async (current: BrowserPage, ids: string[]) => {
+    const table = contextualGrid(current);
+    await table.waitFor();
+    assert.deepEqual(new Set(await table.locator('tbody tr[data-row-id]').evaluateAll(
+      (rows) => rows.map((entry) => entry.getAttribute('data-row-id')),
+    )), new Set(ids));
+  };
+  const openContextOwnerRow = async (pageId: string) => {
+    await contextualOwnerPage.goto(`${origin}/${pageId}`);
+    await contentTab(contextualOwnerPage).and(contextualOwnerPage.locator('[aria-selected="true"]')).waitFor();
+    await contextualTab(contextualOwnerPage).click();
+  };
+  await openContextOwnerRow(visibilityFullPageId);
+  await assertContextualRows(contextualOwnerPage, ['context-first', 'context-shared']);
+  await screenshot('row-layout-contextual-tab-first-item', contextualOwnerPage);
+  await openContextOwnerRow(widthSiblingPageId);
+  await assertContextualRows(contextualOwnerPage, ['context-second', 'context-shared']);
+  await openContextOwnerRow(emptyContextHostPage.pageId);
+  await assertContextualRows(contextualOwnerPage, []);
+  await openContextOwnerRow(visibilityFullPageId);
+  const createdContextRow = await groupAction('row.add', () =>
+    contextualGrid(contextualOwnerPage).locator('.qdb-add-row').click(), contextualOwnerPage, contextualTabEndpoint);
+  assert.equal(createdContextRow.action.type, 'row.add');
+  const createdContextRowId = createdContextRow.action.row.id;
+  assert.deepEqual(createdContextRow.action.row.cells[contextualRowRelation], ['visibility-empty']);
+  assert.deepEqual(createdContextRow.data.rows.find(({ id }) => id === createdContextRowId)?.cells[contextualRowRelation],
+    ['visibility-empty']);
+  await openContextOwnerRow(visibilityFullPageId);
+  await assertContextualRows(contextualOwnerPage, ['context-first', 'context-shared', createdContextRowId]);
+  await contextualOwnerPage.close();
+  console.log('Verified: context-filtered item tabs distinguish host rows, keep saved filters, and create a real prelinked item');
+
+  stage = 'contextual shared and published tabs preserve per-row scopes';
+  const contextualMemberPage = await member.newPage();
+  contextualMemberPage.setDefaultTimeout(15000);
+  await contextualMemberPage.goto(`${origin}/${visibilityFullPageId}`);
+  await pinnedProperty('internalNote', contextualMemberPage).getByText(newLivePinnedNote, { exact: true }).waitFor();
+  assert.equal(await contextualTab(contextualMemberPage).count(), 0);
+  await contextualMemberPage.close();
+  await request(owner, `/api/pages/${visibilitySource.id}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+  await request(owner, `/api/pages/${contextualTabSource.id}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+  const contextualGuestContext = await browser.newContext({ locale: 'ko-KR' });
+  const contextualGuestPage = await contextualGuestContext.newPage();
+  contextualGuestPage.setDefaultTimeout(15000);
+  contextualGuestPage.on('pageerror', (error) => errors.push(error.message));
+  const openContextGuestRow = async (route: string, rowId: string) => {
+    await contextualGuestPage.goto(`${origin}${route}?row=${rowId}`);
+    await contextualTab(contextualGuestPage).click();
+  };
+  const linkContextEndpoint = `${origin}/api/link-pages/${visibilitySource.id}/database-tabs/${contextualTabId}`;
+  assert.equal((await contextualGuestContext.request.get(linkContextEndpoint)).status(), 404);
+  assert.equal((await contextualGuestContext.request.get(`${linkContextEndpoint}?row=context-first`)).status(), 404);
+  await openContextGuestRow(`/l/${visibilitySource.id}`, 'visibility-filled');
+  await assertContextualRows(contextualGuestPage, ['context-second', 'context-shared']);
+  assert.equal(await contextualGrid(contextualGuestPage).locator('.qdb-add-row, .qdb-cell-trigger').count(), 0);
+  await openContextGuestRow(`/l/${visibilitySource.id}`, emptyContextHostId);
+  await assertContextualRows(contextualGuestPage, []);
+
+  const scopedPublicationSlug = (await publishItemLayout()).publication.slug;
+  const scopedPublicationResponse = await contextualGuestContext.request.get(`${origin}/api/public/${scopedPublicationSlug}`);
+  assert.equal(scopedPublicationResponse.ok(), true, await scopedPublicationResponse.text());
+  const scopedPublication = JSON.parse(((await scopedPublicationResponse.json()) as { content: string }).content) as DbData;
+  const contextualScopes = scopedPublication.publishedRowLayout?.rowScopes?.[contextualTabId];
+  assert.deepEqual(new Set(contextualScopes?.['visibility-empty']), new Set(['context-first', 'context-shared', createdContextRowId]));
+  assert.deepEqual(new Set(contextualScopes?.['visibility-filled']), new Set(['context-second', 'context-shared']));
+  assert.deepEqual(contextualScopes?.[emptyContextHostId] ?? [], []);
+  assert.deepEqual(new Set(scopedPublication.publishedRowLayout?.views[contextualTabId]?.rows.map(({ id }) => id)),
+    new Set(['context-first', 'context-second', 'context-shared', createdContextRowId]));
+  await openContextGuestRow(`/s/${scopedPublicationSlug}`, 'visibility-empty');
+  await assertContextualRows(contextualGuestPage, ['context-first', 'context-shared', createdContextRowId]);
+  await contextualGuestPage.locator('.qdb-row-detail').evaluate(async (peek) => {
+    await Promise.allSettled(peek.getAnimations().map((animation) => animation.finished));
+  });
+  await screenshot('row-layout-published-contextual-tab', contextualGuestPage);
+  await openContextGuestRow(`/s/${scopedPublicationSlug}`, 'visibility-filled');
+  await assertContextualRows(contextualGuestPage, ['context-second', 'context-shared']);
+  await openContextGuestRow(`/s/${scopedPublicationSlug}`, emptyContextHostId);
+  await assertContextualRows(contextualGuestPage, []);
+  await mutate({ type: 'row.update', id: 'context-first', cells: contextualRelations(['visibility-filled']) }, contextualTabSource.id);
+  await openContextGuestRow(`/l/${visibilitySource.id}`, 'visibility-empty');
+  await assertContextualRows(contextualGuestPage, ['context-shared', createdContextRowId]);
+  await openContextGuestRow(`/s/${scopedPublicationSlug}`, 'visibility-empty');
+  await assertContextualRows(contextualGuestPage, ['context-first', 'context-shared', createdContextRowId]);
+  await request(owner, frozenItemPublicationEndpoint, 'DELETE');
+  await contextualGuestContext.close();
+  console.log('Verified: contextual item tabs respect private sources and per-row results on shared and frozen publication URLs');
+
+  stage = 'row discussions and block threads persist on the real row page';
+  const discussionSource = await create('항목 페이지 토론 검증');
+  const discussionEndpoint = `/api/database/${discussionSource.id}`;
+  const discussionRowId = 'discussion-target';
+  const discussionPeerId = 'discussion-peer';
+  const blockAnchorId = 'discussion-anchor';
+  const otherDiscussionBlockId = 'discussion-other';
+  const anchoredBodyText = '이 문단에만 달리는 댓글을 확인합니다.';
+  for (const entry of [row(discussionRowId, '토론할 항목'), row(discussionPeerId, '별도의 항목')]) {
+    await mutate({ type: 'row.add', row: entry }, discussionSource.id);
+  }
+  const prepareDiscussionRow = async (id: string, bodyText: string) => {
+    const { pageId } = await request<{ pageId: string }>(owner, `${discussionEndpoint}/row/${id}/page`);
+    await request(owner, `/api/pages/${pageId}/content`, 'PUT', {
+      content: JSON.stringify([
+        { id: blockAnchorId, text: bodyText },
+        { id: otherDiscussionBlockId, text: '댓글이 없는 별도 문단입니다.' },
+      ].map(({ id: blockId, text }) => ({
+        id: blockId, type: 'paragraph', props: {}, children: [],
+        content: [{ type: 'text', text, styles: {} }],
+      }))),
+    });
+    return pageId;
+  };
+  const discussionRowPageId = await prepareDiscussionRow(discussionRowId, anchoredBodyText);
+  const discussionPeerPageId = await prepareDiscussionRow(discussionPeerId, '같은 블록 식별자를 쓰는 다른 항목입니다.');
+  const discussionCommentEndpoint = `/api/comments/${discussionRowPageId}`;
+  await request(owner, `/api/pages/${discussionSource.id}/sharing/people`, 'POST', {
+    email: 'member@example.test', permission: 'view',
+  });
+  const discussionPage = await owner.newPage();
+  discussionPage.setDefaultTimeout(15000);
+  discussionPage.on('pageerror', (error) => errors.push(error.message));
+  const discussionHostUrl = `${origin}/${discussionSource.id}`;
+  const discussionFullRowUrl = `${origin}/${discussionRowPageId}`;
+  const discussionPeek = discussionPage.locator('.qdb-row-detail');
+  const pageDiscussion = (current = discussionPage) => current.locator('[data-row-page-discussion]');
+  const commentSheet = (current = discussionPage) => current.locator('[data-row-comment-sheet]');
+  const blockComments = (id = blockAnchorId, current = discussionPage) =>
+    current.locator(`[data-row-block-comments="${id}"]`);
+  const blockCommentMarker = (id = blockAnchorId, current = discussionPage) =>
+    blockComments(id, current).locator('button[data-row-block-comment]');
+  const blockCommentPreview = (id = blockAnchorId, current = discussionPage) =>
+    blockComments(id, current).locator('[data-row-block-comment-preview]');
+  const discussionBlock = (id = blockAnchorId, current = discussionPage) =>
+    current.locator(`[data-block-id="${id}"]`);
+  const openDiscussionPeek = async (id = discussionRowId) => {
+    await discussionPage.goto(discussionHostUrl);
+    await discussionPage.locator(`.qdb-table tr[data-row-id="${id}"] .qdb-open-row`).click();
+    await discussionPeek.waitFor();
+    await discussionBlock().waitFor();
+  };
+  const closeDiscussionSheet = async (current = discussionPage) => {
+    await commentSheet(current).locator('.thread-sidebar-close').click();
+    await commentSheet(current).waitFor({ state: 'hidden' });
+  };
+  const postCommentInRow = async (
+    text: string,
+    expectedBlockId: string | null,
+    current = discussionPage,
+    pageId = discussionRowPageId,
+  ) => {
+    const commentUrl = `${origin}/api/comments/${pageId}`;
+    await commentSheet(current).locator('textarea.thread-input-field').fill(text);
+    const [saved] = await Promise.all([
+      current.waitForResponse((response) => response.url() === commentUrl &&
+        response.request().method() === 'POST'),
+      commentSheet(current).locator('button.thread-input-send').click(),
+    ]);
+    assert.equal(saved.ok(), true, await saved.text());
+    const sent = saved.request().postDataJSON() as Pick<Comment, 'text' | 'blockId' | 'textAnchor'>;
+    assert.equal(sent.text, text);
+    assert.equal(sent.blockId ?? null, expectedBlockId);
+    const { comment } = (await saved.json()) as { comment: Comment };
+    assert.equal(comment.pageId, pageId);
+    assert.equal(comment.blockId ?? null, expectedBlockId);
+    assert.deepEqual(comment.textAnchor, sent.textAnchor);
+    await commentSheet(current).getByText(text, { exact: true }).waitFor();
+    return comment;
+  };
+  const discussionRootText = '데이터베이스 항목 전체에 대한 토론입니다.';
+  const discussionAnchorText = '첫 문단의 근거를 보완해주세요.';
+  const secondDiscussionAnchorText = '같은 문단에 검토 의견을 추가합니다.';
+  await openDiscussionPeek();
+  assert.equal(await discussionPeek.getAttribute('aria-modal'), 'false');
+  await pageDiscussion().locator('[data-row-discussion-open]').click();
+  const discussionRoot = await postCommentInRow(discussionRootText, null);
+  await closeDiscussionSheet();
+  await pageDiscussion().getByText(discussionRootText).waitFor();
+  await discussionBlock().hover();
+  assert.equal(await blockComments().evaluate((marker) => marker.closest('[data-block-id]')?.getAttribute('data-block-id')),
+    blockAnchorId);
+  await blockCommentMarker().click();
+  const anchoredComment = await postCommentInRow(discussionAnchorText, blockAnchorId);
+  assert.equal(await commentSheet().getByText(discussionRootText, { exact: true }).count(), 0);
+  await closeDiscussionSheet();
+  await blockCommentPreview().getByText(discussionAnchorText, { exact: true }).waitFor();
+  await blockCommentPreview().getByText(anchoredComment.authorName, { exact: true }).waitFor();
+  await screenshot('row-discussion-default-block-marker', discussionPage);
+  await blockCommentMarker().click();
+  const secondAnchoredComment = await postCommentInRow(secondDiscussionAnchorText, blockAnchorId);
+  await closeDiscussionSheet();
+  assert.equal(await blockCommentMarker().count(), 1);
+  assert.equal(await blockCommentPreview(otherDiscussionBlockId).count(), 0);
+  const persistedDiscussion = (await request<{ comments: Comment[] }>(owner, discussionCommentEndpoint)).comments;
+  assert.deepEqual(new Set(persistedDiscussion.map(({ id }) => id)),
+    new Set([discussionRoot.id, anchoredComment.id, secondAnchoredComment.id]));
+  assert.deepEqual(await request<{ comments: Comment[] }>(owner, `/api/comments/${discussionPeerPageId}`), { comments: [] });
+  await openDiscussionPeek(discussionPeerId);
+  assert.equal(await blockCommentPreview().count(), 0);
+
+  stage = 'row discussion layout settings apply to centered and full-page items';
+  const discussionData = await request<DbData>(owner, discussionEndpoint);
+  await mutate({ type: 'view.update', id: discussionData.defaultViewId, patch: { rowOpenMode: 'center' } }, discussionSource.id);
+  await openDiscussionPeek();
+  assert.equal(await discussionPeek.getAttribute('aria-modal'), 'true');
+  await pageDiscussion().locator('[data-row-discussion-open]').click();
+  await commentSheet().getByText(discussionRootText, { exact: true }).waitFor();
+  await closeDiscussionSheet();
+  await blockCommentPreview().waitFor();
+  await discussionPeek.getByRole('button', { name: t('dbx.row.openPage'), exact: true }).click();
+  await discussionPage.waitForURL(discussionFullRowUrl);
+  await pageDiscussion().waitFor();
+  await blockCommentPreview().waitFor();
+  await discussionPage.goto(discussionHostUrl);
+  await openDatabaseLayout(discussionPage);
+  const pageDiscussionToggle = layoutSettings(discussionPage).locator('[data-row-page-discussions]');
+  const inlineCommentChoice = layoutSettings(discussionPage).locator('select[data-row-inline-comments]');
+  assert.equal(await pageDiscussionToggle.isChecked(), true);
+  assert.equal(await inlineCommentChoice.inputValue(), 'default');
+  const hideDiscussion = await groupAction('database.rowPage.options', () => pageDiscussionToggle.uncheck(),
+    discussionPage, discussionEndpoint);
+  assert.deepEqual(hideDiscussion.action, { type: 'database.rowPage.options', patch: { pageDiscussions: false } });
+  const minimalDiscussion = await groupAction('database.rowPage.options', async () => {
+    await inlineCommentChoice.selectOption('minimal');
+  }, discussionPage, discussionEndpoint);
+  assert.deepEqual(minimalDiscussion.action, { type: 'database.rowPage.options', patch: { inlineComments: 'minimal' } });
+  assert.deepEqual(minimalDiscussion.data.rowPageOptions, { pageDiscussions: false, inlineComments: 'minimal' });
+  await closeDatabaseLayout(discussionPage);
+  await discussionPage.goto(discussionFullRowUrl);
+  await blockCommentMarker().waitFor();
+  assert.equal(await pageDiscussion().count(), 0);
+  assert.equal(await blockCommentPreview().count(), 0);
+  assert.equal((await blockCommentMarker().innerText()).trim(), '2');
+  await screenshot('row-discussion-minimal-block-marker', discussionPage);
+  await blockCommentMarker().click();
+  await commentSheet().getByText(discussionAnchorText, { exact: true }).waitFor();
+  await commentSheet().getByText(secondDiscussionAnchorText, { exact: true }).waitFor();
+  assert.equal(await commentSheet().getByText(discussionRootText, { exact: true }).count(), 0);
+  await closeDiscussionSheet();
+  const restoredDiscussionOptions = await mutate({
+    type: 'database.rowPage.options', patch: { pageDiscussions: true, inlineComments: 'default' },
+  }, discussionSource.id);
+  assert.equal(restoredDiscussionOptions.rowPageOptions, undefined);
+  assert.equal((await request<{ comments: Comment[] }>(owner, discussionCommentEndpoint)).comments.length, 3);
+
+  stage = 'row discussion permissions and frozen publication omission';
+  const discussionReaderPage = await member.newPage();
+  discussionReaderPage.setDefaultTimeout(15000);
+  discussionReaderPage.on('pageerror', (error) => errors.push(error.message));
+  await discussionReaderPage.goto(discussionFullRowUrl);
+  await pageDiscussion(discussionReaderPage).locator('[data-row-discussion-open]').click();
+  await commentSheet(discussionReaderPage).getByText(discussionRootText, { exact: true }).waitFor();
+  assert.equal(await commentSheet(discussionReaderPage).locator('.thread-input-field, .thread-input-send').count(), 0);
+  await closeDiscussionSheet(discussionReaderPage);
+  await blockCommentMarker(blockAnchorId, discussionReaderPage).click();
+  await commentSheet(discussionReaderPage).getByText(discussionAnchorText, { exact: true }).waitFor();
+  assert.equal(await commentSheet(discussionReaderPage).locator('.thread-input-field, .thread-input-send').count(), 0);
+  assert.equal((await member.request.post(`${origin}${discussionCommentEndpoint}`, {
+    headers: { 'X-Workspace-Id': workspace.id }, data: { text: '읽기 권한의 차단된 댓글', blockId: blockAnchorId },
+  })).status(), 403);
+  await request(owner, `/api/pages/${discussionSource.id}/sharing/people`, 'POST', {
+    email: 'member@example.test', permission: 'comment',
+  });
+  await discussionReaderPage.reload();
+  await blockCommentMarker(blockAnchorId, discussionReaderPage).click();
+  const commenterText = '댓글 권한으로 남긴 블록 의견입니다.';
+  const memberComment = await postCommentInRow(commenterText, blockAnchorId, discussionReaderPage);
+  assert.equal(memberComment.authorId, 'member');
+  const commenterBody = discussionReaderPage.locator('.document-page .document-readonly');
+  await commenterBody.getByText(anchoredBodyText, { exact: true }).waitFor();
+  assert.equal(await commenterBody.locator('[contenteditable="true"]').count(), 0);
+  await discussionReaderPage.close();
+  await discussionPage.close();
+
+  await request(owner, `/api/pages/${discussionSource.id}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+  const discussionPublicationEndpoint = `/api/hosting/pages/${discussionSource.id}/publication`;
+  const discussionPublication = await request<{ publication: { slug: string } }>(owner, discussionPublicationEndpoint, 'PUT', {
+    title: '읽기 전용 공개 항목', content: JSON.stringify(await request<DbData>(owner, discussionEndpoint)),
+  });
+  const discussionPublicContext = await browser.newContext({ locale: 'ko-KR' });
+  const discussionPublicPage = await discussionPublicContext.newPage();
+  discussionPublicPage.setDefaultTimeout(15000);
+  discussionPublicPage.on('pageerror', (error) => errors.push(error.message));
+  const publishedCommentsRequests: string[] = [];
+  discussionPublicPage.on('request', (entry) => {
+    if (entry.url().startsWith(`${origin}/api/comments/`)) publishedCommentsRequests.push(entry.url());
+  });
+  const discussionSlug = discussionPublication.publication.slug;
+  const publicDiscussionResponse = await discussionPublicContext.request.get(`${origin}/api/public/${discussionSlug}`);
+  assert.equal(publicDiscussionResponse.ok(), true, await publicDiscussionResponse.text());
+  const publicationWithDiscussion = (await publicDiscussionResponse.json()) as { content: string };
+  assert.ok(publicationWithDiscussion.content.includes(anchoredBodyText));
+  for (const comment of [discussionRootText, discussionAnchorText, secondDiscussionAnchorText, commenterText]) {
+    assert.equal(publicationWithDiscussion.content.includes(comment), false);
+  }
+  await discussionPublicPage.goto(`${origin}/s/${discussionSlug}`);
+  await discussionPublicPage.locator(`.qdb-table tr[data-row-id="${discussionRowId}"] .qdb-open-row`).click();
+  await discussionPublicPage.locator('[data-published-row-body]').getByText(anchoredBodyText, { exact: true }).waitFor();
+  assert.equal(await pageDiscussion(discussionPublicPage).count(), 0);
+  assert.equal(await blockCommentMarker(blockAnchorId, discussionPublicPage).count(), 0);
+  assert.deepEqual(publishedCommentsRequests, []);
+  await request(owner, discussionPublicationEndpoint, 'DELETE');
+  await discussionPublicContext.close();
+  console.log('Verified: row page and anchored comments persist across layouts, minimal markers keep threads, viewers cannot write, and publications omit comments');
+
+  stage = 'native text selection posts exact inline comment ranges through toolbar and shortcut';
+  const textDiscussionRowId = 'discussion-text-range';
+  const selectedRangeQuote = '핵심 구문';
+  const lastRangeQuote = '마지막 문구입니다.';
+  const nextRangeQuote = '댓글이 없는 별도';
+  const firstRangeBlockText = `시작 문장. ${selectedRangeQuote}을 검토한 뒤 ${lastRangeQuote}`;
+  await mutate({ type: 'row.add', row: row(textDiscussionRowId, '텍스트 범위 토론 항목') }, discussionSource.id);
+  const textDiscussionPageId = await prepareDiscussionRow(textDiscussionRowId, firstRangeBlockText);
+  const textDiscussionUrl = `${origin}/${textDiscussionPageId}`;
+  const textDiscussionComments = `/api/comments/${textDiscussionPageId}`;
+  const textCommentPage = await owner.newPage();
+  textCommentPage.setDefaultTimeout(15000);
+  textCommentPage.on('pageerror', (error) => errors.push(error.message));
+  const textCommentShortcut = process.platform === 'darwin' ? 'Meta+Shift+M' : 'Control+Shift+M';
+  const textCommentAction = (current = textCommentPage) => current.locator('[data-row-text-comment-action]');
+  const editableRangeBlock = (current = textCommentPage, blockId = blockAnchorId) =>
+    discussionBlock(blockId, current).locator('.quilt-editable');
+  const waitForEditedDiscussionText = (expected: string) => textCommentPage.waitForFunction(
+    ({ blockId, text }) => document.querySelector(`[data-block-id="${CSS.escape(blockId)}"] .quilt-editable`)
+      ?.textContent?.replaceAll('\u00a0', ' ') === text,
+    { blockId: blockAnchorId, text: expected },
+  );
+  type ExactCommentRange = Pick<CommentTextRange, 'blockId' | 'start' | 'end' | 'quote'>;
+  const selectedQuoteStart = firstRangeBlockText.indexOf(selectedRangeQuote);
+  const selectedQuoteEnd = selectedQuoteStart + selectedRangeQuote.length;
+  const toolbarAnchor: ExactCommentRange = {
+    blockId: blockAnchorId, start: selectedQuoteStart, end: selectedQuoteEnd, quote: selectedRangeQuote,
+  };
+  const tailAnchor: ExactCommentRange = {
+    blockId: blockAnchorId, start: firstRangeBlockText.indexOf(lastRangeQuote), end: firstRangeBlockText.length, quote: lastRangeQuote,
+  };
+  const nextBlockAnchor: ExactCommentRange = {
+    blockId: otherDiscussionBlockId, start: 0, end: nextRangeQuote.length, quote: nextRangeQuote,
+  };
+  const textCaretPoint = (blockId: string, offset: number) =>
+    editableRangeBlock(textCommentPage, blockId).evaluate((editable, position) => {
+      const node = document.createTreeWalker(editable, NodeFilter.SHOW_TEXT).nextNode();
+      if (!node || !node.textContent) throw new Error('Editable text missing');
+      const caret = document.createRange();
+      caret.setStart(node, position);
+      caret.collapse(true);
+      const bounds = caret.getBoundingClientRect();
+      return { x: bounds.x, y: bounds.y + bounds.height / 2 };
+    }, offset);
+  const dragDiscussionText = async (from: ExactCommentRange, to = from) => {
+    const [start, end] = await Promise.all([textCaretPoint(from.blockId, from.start), textCaretPoint(to.blockId, to.end)]);
+    await textCommentPage.mouse.move(start.x, start.y);
+    await textCommentPage.mouse.down();
+    await textCommentPage.mouse.move(end.x, end.y, { steps: 16 });
+    await textCommentPage.mouse.up();
+    return textCommentPage.evaluate(() => window.getSelection()?.toString() ?? '');
+  };
+  const selectNativeRange = (
+    current: BrowserPage,
+    startPoint: { blockId: string; offset: number },
+    endPoint = startPoint,
+  ) => current.evaluate(({ startPoint, endPoint }) => {
+    const [from, to] = [startPoint, endPoint].map(({ blockId, offset }) => {
+      const editable = document.querySelector(`[data-block-id="${CSS.escape(blockId)}"] .quilt-editable`);
+      if (!editable) throw new Error(`Editor block missing: ${blockId}`);
+      const walker = document.createTreeWalker(editable, NodeFilter.SHOW_TEXT);
+      let remaining = offset;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const size = node.textContent?.length ?? 0;
+        if (remaining <= size) return { node, offset: remaining };
+        remaining -= size;
+      }
+      throw new Error(`No native selection position at ${blockId}:${offset}`);
+    });
+    const selection = window.getSelection();
+    if (!selection) throw new Error('Browser selection unavailable');
+    selection.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
+    return selection.toString();
+  }, { startPoint, endPoint });
+  const waitForCommentHighlights = (current: BrowserPage, ranges: ExactCommentRange[], name = 'quilt-comment-text') =>
+    current.waitForFunction(({ expected, name: highlightName }) => {
+      const highlights = (CSS as unknown as { highlights?: { get(name: string): Iterable<Range> | undefined } }).highlights;
+      const actual = Array.from(highlights?.get(highlightName) ?? []).map((range) => {
+        const node = range.startContainer;
+        const block = (node instanceof Element ? node : node.parentElement)?.closest('[data-block-id]');
+        const editable = block?.querySelector('.quilt-editable');
+        if (!block || !editable?.contains(node)) return null;
+        const prior = document.createRange();
+        prior.selectNodeContents(editable);
+        prior.setEnd(node, range.startOffset);
+        const start = prior.toString().length;
+        const quote = range.toString();
+        return { blockId: block.getAttribute('data-block-id'), start, end: start + quote.length, quote };
+      });
+      return actual.length === expected.length && expected.every((range) => actual.some((entry) =>
+        entry?.blockId === range.blockId && entry.start === range.start && entry.end === range.end && entry.quote === range.quote));
+    }, { expected: ranges, name });
+  const waitForFocusedCommentDraft = async (ranges: ExactCommentRange[]) => {
+    await commentSheet(textCommentPage).locator('textarea.thread-input-field').and(textCommentPage.locator(':focus')).waitFor();
+    await waitForCommentHighlights(textCommentPage, ranges, 'quilt-comment-draft');
+  };
+  const waitForDraftHighlightToClear = () =>
+    textCommentPage.waitForFunction(() => !CSS.highlights.has('quilt-comment-draft'));
+  const assertLiveTextAnchor = (comment: Comment, expected: ExactCommentRange[]) => {
+    const ranges = comment.textAnchor?.ranges;
+    assert.ok(ranges);
+    assert.deepEqual(ranges.map(({ blockId, start, end, quote }) => ({ blockId, start, end, quote })), expected);
+    for (const range of ranges) {
+      assert.ok(range.relativeStart && Buffer.from(range.relativeStart, 'base64').length > 0);
+      assert.ok(range.relativeEnd && Buffer.from(range.relativeEnd, 'base64').length > 0);
+    }
+  };
+  await textCommentPage.goto(textDiscussionUrl);
+  await editableRangeBlock().waitFor();
+  assert.equal(await dragDiscussionText(toolbarAnchor), selectedRangeQuote);
+  await textCommentAction().click();
+  await waitForFocusedCommentDraft([toolbarAnchor]);
+  await screenshot('row-discussion-text-range-draft', textCommentPage);
+  const toolbarTextComment = '선택한 구문의 근거를 확인해주세요.';
+  const savedToolbarTextComment = await postCommentInRow(toolbarTextComment, blockAnchorId, textCommentPage, textDiscussionPageId);
+  assertLiveTextAnchor(savedToolbarTextComment, [toolbarAnchor]);
+  await closeDiscussionSheet(textCommentPage);
+  await waitForDraftHighlightToClear();
+  await waitForCommentHighlights(textCommentPage, [toolbarAnchor]);
+  assert.equal(await discussionBlock(blockAnchorId, textCommentPage).getAttribute('data-row-text-comment-count'), '1');
+
+  const keyboardSelection = await dragDiscussionText(tailAnchor, nextBlockAnchor);
+  assert.ok(keyboardSelection.includes(lastRangeQuote) && keyboardSelection.includes(nextRangeQuote), keyboardSelection);
+  await textCommentPage.keyboard.press(textCommentShortcut);
+  await waitForFocusedCommentDraft([tailAnchor, nextBlockAnchor]);
+  const keyboardTextComment = '두 문단에 걸친 표현을 함께 검토합니다.';
+  const savedKeyboardTextComment = await postCommentInRow(keyboardTextComment, blockAnchorId, textCommentPage, textDiscussionPageId);
+  assertLiveTextAnchor(savedKeyboardTextComment, [tailAnchor, nextBlockAnchor]);
+  await closeDiscussionSheet(textCommentPage);
+  await waitForDraftHighlightToClear();
+  const getRangeComments = async () => (await request<{ comments: Comment[] }>(owner, textDiscussionComments)).comments;
+  const originalRangeComments = await getRangeComments();
+  assert.deepEqual(originalRangeComments.find(({ id }) => id === savedToolbarTextComment.id)?.textAnchor,
+    savedToolbarTextComment.textAnchor);
+  assert.deepEqual(originalRangeComments.find(({ id }) => id === savedKeyboardTextComment.id)?.textAnchor,
+    savedKeyboardTextComment.textAnchor);
+  await textCommentPage.reload();
+  await waitForCommentHighlights(textCommentPage, [toolbarAnchor, tailAnchor, nextBlockAnchor]);
+  assert.equal(await discussionBlock(blockAnchorId, textCommentPage).getAttribute('data-row-text-comment-count'), '2');
+  assert.equal(await discussionBlock(otherDiscussionBlockId, textCommentPage).getAttribute('data-row-text-comment-count'), '1');
+  await screenshot('row-discussion-text-ranges-highlighted', textCommentPage);
+
+  stage = 'a row comment jump opens the hidden content tab';
+  await mutate({ type: 'database.rowLayout.tabs', operation: { type: 'mode', tabbed: true } }, discussionSource.id);
+  await mutate({ type: 'database.rowLayout.tabs', operation: { type: 'add', tab: expectedRowTab } }, discussionSource.id);
+  await textCommentPage.reload();
+  await linkedRowTab(textCommentPage).click();
+  await editableRangeBlock().waitFor({ state: 'hidden' });
+  await textCommentPage.getByRole('button', { name: t('editor.comments'), exact: true }).click();
+  await textCommentPage.locator(`[data-comment-location="${savedToolbarTextComment.id}"]`).click();
+  await editableRangeBlock().waitFor();
+  assert.equal(await contentTab(textCommentPage).getAttribute('aria-selected'), 'true');
+  await waitForCommentHighlights(textCommentPage, [toolbarAnchor], 'quilt-comment-jump');
+  await mutate({ type: 'database.rowLayout.tabs', operation: { type: 'mode', tabbed: false } }, discussionSource.id);
+  await textCommentPage.reload();
+  console.log('Verified: jumping from the row comments panel restores the hidden content tab and marks the exact phrase');
+
+  stage = 'live collaborative edits move inline anchors and replacement does not mark another quote';
+  const textEditPeer = await owner.newPage();
+  textEditPeer.setDefaultTimeout(15000);
+  textEditPeer.on('pageerror', (error) => errors.push(error.message));
+  await textEditPeer.goto(textDiscussionUrl);
+  await editableRangeBlock(textEditPeer).focus();
+  await selectNativeRange(textEditPeer, { blockId: blockAnchorId, offset: 0 });
+  const insertedDuplicate = `${selectedRangeQuote}을 언급한 새 문장. `;
+  await textEditPeer.keyboard.insertText(insertedDuplicate);
+  await waitForEditedDiscussionText(insertedDuplicate + firstRangeBlockText);
+  const afterPrepend = (range: ExactCommentRange): ExactCommentRange => ({
+    ...range, start: range.start + insertedDuplicate.length, end: range.end + insertedDuplicate.length,
+  });
+  await waitForCommentHighlights(textCommentPage, [afterPrepend(toolbarAnchor), afterPrepend(tailAnchor), nextBlockAnchor]);
+  await textCommentPage.reload();
+  await waitForCommentHighlights(textCommentPage, [afterPrepend(toolbarAnchor), afterPrepend(tailAnchor), nextBlockAnchor]);
+  await editableRangeBlock(textEditPeer).focus();
+  const originalQuoteLocation = afterPrepend(toolbarAnchor);
+  assert.equal(await selectNativeRange(
+    textEditPeer, { blockId: blockAnchorId, offset: originalQuoteLocation.start },
+    { blockId: blockAnchorId, offset: originalQuoteLocation.end },
+  ), selectedRangeQuote);
+  const replacementQuote = '다른 문구';
+  assert.equal(replacementQuote.length, selectedRangeQuote.length);
+  await textEditPeer.keyboard.insertText(replacementQuote);
+  await waitForEditedDiscussionText(insertedDuplicate + firstRangeBlockText.replace(selectedRangeQuote, replacementQuote));
+  await waitForCommentHighlights(textCommentPage, [afterPrepend(tailAnchor), nextBlockAnchor]);
+  assert.equal(await discussionBlock(blockAnchorId, textCommentPage).getAttribute('data-row-text-comment-count'), '1');
+  assert.deepEqual(await getRangeComments(), originalRangeComments);
+  await textEditPeer.close();
+  await textCommentPage.close();
+
+  stage = 'view-only users cannot create inline comments from selected text';
+  await request(owner, `/api/pages/${discussionSource.id}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'view' });
+  const textCommentReader = await member.newPage();
+  textCommentReader.setDefaultTimeout(15000);
+  textCommentReader.on('pageerror', (error) => errors.push(error.message));
+  await textCommentReader.goto(textDiscussionUrl);
+  const readOnlyRangeText = textCommentReader.locator('.document-page .document-readonly').getByText(replacementQuote);
+  await readOnlyRangeText.waitFor();
+  await readOnlyRangeText.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  });
+  await textCommentReader.keyboard.press(textCommentShortcut);
+  assert.equal(await commentSheet(textCommentReader).count(), 0);
+  assert.equal(await textCommentAction(textCommentReader).count(), 0);
+  assert.equal((await member.request.post(`${origin}${textDiscussionComments}`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { text: '읽기 전용 텍스트 댓글', blockId: blockAnchorId, textAnchor: savedToolbarTextComment.textAnchor },
+  })).status(), 403);
+  await textCommentReader.close();
+  console.log('Verified: inline text comments persist exact live anchors, move with collaborative edits, reject stale matches, and honor view-only permissions');
+
+  stage = 'table cell comments materialize their row and stay attached when its value changes';
+  const propertyCommentSource = await create('속성 댓글 검증');
+  const propertyCommentEndpoint = `/api/database/${propertyCommentSource.id}`;
+  const propertyCommentUrl = `${origin}/${propertyCommentSource.id}`;
+  const propertyCommentRowId = 'property-comment-row';
+  const propertyCommentValue = '검토가 필요한 기록';
+  const updatedPropertyCommentValue = '검토 후 수정한 기록';
+  const propertyCommentDefinitions: DbProperty[] = [
+    { id: 'note', name: '검토 메모', type: 'text' },
+    { id: 'secondNote', name: '별도 메모', type: 'text' },
+    { id: 'blankNote', name: '빈 메모', type: 'text' },
+    { id: 'reviewed', name: '검토 여부', type: 'checkbox' },
+    { id: 'computed', name: '수식 결과', type: 'formula', formula: '1 + 1' },
+    { id: 'relation', name: '예산 참조', type: 'relation', relation: { databaseId: target.id } },
+    {
+      id: 'derivedBudget', name: '예산 합계', type: 'rollup',
+      rollup: { relationPropertyId: 'relation', propertyId: 'cost', aggregation: 'sum' },
+    },
+  ];
+  for (const property of propertyCommentDefinitions) {
+    await mutate({ type: 'property.add', property }, propertyCommentSource.id);
+  }
+  const propertyCommentData = await mutate({
+    type: 'row.add',
+    row: row(propertyCommentRowId, '속성 댓글을 달 항목', {
+      note: propertyCommentValue, secondNote: '분리된 값', blankNote: '', reviewed: false, relation: ['budget-infra'],
+    }),
+  }, propertyCommentSource.id);
+  assert.equal(propertyCommentData.rows[0]?.pageId, undefined);
+  const setPropertyCommentPermission = (permission: 'view' | 'comment') => request(
+    owner, `/api/pages/${propertyCommentSource.id}/sharing/people`, 'POST', { email: 'member@example.test', permission },
+  );
+  await setPropertyCommentPermission('view');
+  const newCommentBrowserPage = async (context: BrowserContext) => {
+    const current = await context.newPage();
+    current.setDefaultTimeout(15000);
+    current.on('pageerror', (error) => errors.push(error.message));
+    return current;
+  };
+  const propertyCommentOwner = await newCommentBrowserPage(owner);
+  const propertyCommentCell = (id: string, current = propertyCommentOwner) =>
+    current.locator(`.qdb-table tr[data-row-id="${propertyCommentRowId}"] td[data-property-id="${id}"]`);
+  const tablePropertyComment = (id: string, current = propertyCommentOwner) =>
+    propertyCommentCell(id, current).locator('button[data-table-property-comment]');
+  const rowPropertyComment = (id: string, current = propertyCommentOwner) =>
+    current.locator(`.qdb-row-property[data-property-id="${id}"] button[data-row-property-comment="${id}"]`);
+  const propertySheet = (current = propertyCommentOwner) =>
+    commentSheet(current).and(current.locator('[data-property-comment-sheet]'));
+  await propertyCommentOwner.goto(propertyCommentUrl);
+  await propertyCommentCell('note').getByText(propertyCommentValue, { exact: true }).waitFor();
+  for (const id of ['title', 'blankNote', 'reviewed', 'computed', 'derivedBudget']) {
+    await propertyCommentCell(id).hover();
+    assert.equal(await tablePropertyComment(id).count(), 0, id);
+  }
+  assert.equal((await request<DbData>(owner, propertyCommentEndpoint)).rows[0]?.pageId, undefined);
+  await propertyCommentCell('note').hover();
+  const [propertyRowMaterialized] = await Promise.all([
+    propertyCommentOwner.waitForResponse((entry) =>
+      entry.url() === `${origin}${propertyCommentEndpoint}/row/${propertyCommentRowId}/page` &&
+      entry.request().method() === 'GET'),
+    tablePropertyComment('note').click(),
+  ]);
+  assert.equal(propertyRowMaterialized.ok(), true, await propertyRowMaterialized.text());
+  const { pageId: propertyCommentRowPageId } = (await propertyRowMaterialized.json()) as { pageId: string };
+  assert.equal((await request<DbData>(owner, propertyCommentEndpoint)).rows[0]?.pageId, propertyCommentRowPageId);
+  const propertyCommentsPath = `/api/comments/${propertyCommentRowPageId}`;
+  const propertyRowUrl = `${origin}/${propertyCommentRowPageId}`;
+  const capturePropertyComment = async (current: BrowserPage, submit: () => Promise<void>, data: object) => {
+    const [response] = await Promise.all([
+      current.waitForResponse((entry) => entry.url() === `${origin}${propertyCommentsPath}` && entry.request().method() === 'POST'),
+      submit(),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    assert.deepEqual(response.request().postDataJSON(), data);
+    const { comment } = (await response.json()) as { comment: Comment };
+    assert.equal(comment.pageId, propertyCommentRowPageId);
+    return comment;
+  };
+  const postPropertyComment = async (text: string, propertyId: string, current = propertyCommentOwner) => {
+    assert.equal(await propertySheet(current).getAttribute('data-property-comment-sheet'), propertyId);
+    await propertySheet(current).locator('textarea.thread-input-field').fill(text);
+    const comment = await capturePropertyComment(current, () =>
+      propertySheet(current).locator('button.thread-input-send').click(), { text, propertyId, parentId: null });
+    assert.equal(comment.propertyId, propertyId);
+    assert.equal(comment.blockId, undefined);
+    await propertySheet(current).getByText(text, { exact: true }).waitFor();
+    return comment;
+  };
+  const tablePropertyRootText = '이 속성의 검토 의견입니다.';
+  const propertyRoot = await postPropertyComment(tablePropertyRootText, 'note');
+  await closeDiscussionSheet(propertyCommentOwner);
+  await tablePropertyComment('note').and(propertyCommentOwner.locator('[data-table-property-comment-count="1"]')).waitFor();
+  await propertyCommentCell('note').locator('.qdb-cell-trigger').click();
+  const editablePropertyComment = propertyCommentCell('note').getByRole('textbox', { name: '검토 메모', exact: true });
+  await editablePropertyComment.fill(updatedPropertyCommentValue);
+  const editedPropertyComment = await groupAction('row.update', () => editablePropertyComment.press('Enter'),
+    propertyCommentOwner, propertyCommentEndpoint);
+  assert.deepEqual(editedPropertyComment.action, {
+    type: 'row.update', id: propertyCommentRowId, cells: { note: updatedPropertyCommentValue },
+  });
+  await propertyCommentCell('note').getByText(updatedPropertyCommentValue, { exact: true }).waitFor();
+  await tablePropertyComment('note').click();
+  await propertySheet().locator(`[data-comment-thread="${propertyRoot.id}"]`).waitFor();
+  await screenshot('property-comment-table', propertyCommentOwner);
+  await closeDiscussionSheet(propertyCommentOwner);
+
+  stage = 'row page property comments share replies and isolate all anchors';
+  const propertyRowBody = '속성 댓글과 별개의 본문입니다.';
+  const propertyBlockId = 'property-comment-body-block';
+  await request(owner, `/api/pages/${propertyCommentRowPageId}/content`, 'PUT', {
+    content: JSON.stringify([{
+      id: propertyBlockId, type: 'paragraph', props: {}, children: [],
+      content: [{ type: 'text', text: propertyRowBody, styles: {} }],
+    }]),
+  });
+  const pageOnlyCommentText = '항목 전체에 대한 별도 댓글입니다.';
+  const bodyOnlyCommentText = '본문 블록에만 표시하는 댓글입니다.';
+  const separatePropertyText = '다른 속성에만 표시하는 댓글입니다.';
+  const checkboxPropertyText = '체크되지 않은 속성의 검토 의견입니다.';
+  await request(owner, propertyCommentsPath, 'POST', { text: pageOnlyCommentText });
+  await request(owner, propertyCommentsPath, 'POST', { text: bodyOnlyCommentText, blockId: propertyBlockId });
+  await propertyCommentOwner.goto(propertyRowUrl);
+  await propertyCommentOwner.getByText(propertyRowBody, { exact: true }).waitFor();
+  const propertyField = (id: string) => propertyCommentOwner.locator(`.qdb-row-property[data-property-id="${id}"]`);
+  for (const id of ['blankNote', 'computed', 'derivedBudget']) {
+    await propertyField(id).hover();
+    assert.equal(await rowPropertyComment(id).count(), 0, id);
+  }
+  for (const [id, text] of [['secondNote', separatePropertyText], ['reviewed', checkboxPropertyText]]) {
+    await propertyField(id).hover();
+    await rowPropertyComment(id).click();
+    await postPropertyComment(text, id);
+    assert.equal(await propertySheet().getByText(tablePropertyRootText, { exact: true }).count(), 0);
+    await closeDiscussionSheet(propertyCommentOwner);
+  }
+  await rowPropertyComment('note').click();
+  const knownPropertyThread = (current = propertyCommentOwner) => propertySheet(current).locator(`[data-comment-thread="${propertyRoot.id}"]`);
+  const propertyReplyText = '행 페이지에서 같은 스레드에 답글을 달았습니다.';
+  await knownPropertyThread().getByText(tablePropertyRootText, { exact: true }).waitFor();
+  await knownPropertyThread().locator('.thread-msg').first().hover();
+  await knownPropertyThread().getByRole('button', { name: '답글', exact: true }).first().click();
+  await knownPropertyThread().locator('textarea.thread-reply-field').fill(propertyReplyText);
+  const propertyReply = await capturePropertyComment(propertyCommentOwner, () =>
+    knownPropertyThread().locator('button.thread-reply-send').click(), { text: propertyReplyText, parentId: propertyRoot.id });
+  assert.equal(propertyReply.parentId, propertyRoot.id);
+  assert.equal(propertyReply.propertyId, undefined);
+  await knownPropertyThread().getByText(propertyReplyText, { exact: true }).waitFor();
+  for (const excluded of [pageOnlyCommentText, bodyOnlyCommentText, separatePropertyText, checkboxPropertyText]) {
+    assert.equal(await propertySheet().getByText(excluded, { exact: true }).count(), 0);
+  }
+  await screenshot('property-comment-row', propertyCommentOwner);
+  await closeDiscussionSheet(propertyCommentOwner);
+  await propertyCommentOwner.mouse.move(395, 80);
+  await rowPropertyComment('note').and(propertyCommentOwner.locator('[data-property-comment-count="1"]')).waitFor();
+  await screenshot('property-comment-row-markers', propertyCommentOwner);
+  await pageDiscussion(propertyCommentOwner).locator('[data-row-discussion-open]').click();
+  await commentSheet(propertyCommentOwner).getByText(pageOnlyCommentText, { exact: true }).waitFor();
+  assert.equal(await commentSheet(propertyCommentOwner).getByText(tablePropertyRootText, { exact: true }).count(), 0);
+  await closeDiscussionSheet(propertyCommentOwner);
+  await blockCommentMarker(propertyBlockId, propertyCommentOwner).click();
+  await commentSheet(propertyCommentOwner).getByText(bodyOnlyCommentText, { exact: true }).waitFor();
+  assert.equal(await commentSheet(propertyCommentOwner).getByText(tablePropertyRootText, { exact: true }).count(), 0);
+  await closeDiscussionSheet(propertyCommentOwner);
+
+  await propertyCommentOwner.getByRole('button', { name: t('editor.comments'), exact: true }).click();
+  const propertyHeaderPanel = propertyCommentOwner.locator('.thread-sidebar.open');
+  await propertyHeaderPanel.locator(`[data-comment-location="${propertyRoot.id}"]`).click();
+  await propertyField('note').and(propertyCommentOwner.locator('[data-row-property-comment-jump]')).waitFor();
+  await propertyHeaderPanel.locator('.thread-sidebar-close').click();
+  await propertyHeaderPanel.waitFor({ state: 'hidden' });
+
+  await mutate({ type: 'row.update', id: propertyCommentRowId, cells: { note: '' } }, propertyCommentSource.id);
+  await propertyCommentOwner.goto(propertyCommentUrl);
+  await tablePropertyComment('note').click();
+  await knownPropertyThread().getByText(tablePropertyRootText, { exact: true }).waitFor();
+  assert.equal(await propertySheet().locator('textarea.thread-input-field').count(), 0);
+  await knownPropertyThread().locator('.thread-msg').first().hover();
+  assert.equal(await knownPropertyThread().getByRole('button', { name: '답글', exact: true }).count(), 1);
+  await closeDiscussionSheet(propertyCommentOwner);
+  await mutate({ type: 'row.update', id: propertyCommentRowId, cells: { note: updatedPropertyCommentValue } }, propertyCommentSource.id);
+
+  stage = 'property comments respect view, comment, and published permissions';
+  const propertyCommentReader = await newCommentBrowserPage(member);
+  await propertyCommentReader.goto(propertyCommentUrl);
+  await tablePropertyComment('note', propertyCommentReader).click();
+  await knownPropertyThread(propertyCommentReader).getByText(tablePropertyRootText, { exact: true }).waitFor();
+  await knownPropertyThread(propertyCommentReader).locator('button.thread-reply-toggle').click();
+  await knownPropertyThread(propertyCommentReader).getByText(propertyReplyText, { exact: true }).waitFor();
+  assert.equal(await propertySheet(propertyCommentReader).locator('textarea').count(), 0);
+  assert.equal(await tablePropertyComment('reviewed', propertyCommentReader).count(), 0);
+  await closeDiscussionSheet(propertyCommentReader);
+  assert.equal((await member.request.post(`${origin}${propertyCommentsPath}`, {
+    headers: { 'X-Workspace-Id': workspace.id }, data: { text: '읽기 권한의 차단된 댓글', propertyId: 'note' },
+  })).status(), 403);
+  await setPropertyCommentPermission('comment');
+  await propertyCommentReader.goto(propertyRowUrl);
+  await rowPropertyComment('note', propertyCommentReader).click();
+  const memberPropertyText = '댓글 권한으로 같은 속성에 남긴 의견입니다.';
+  const memberPropertyRoot = await postPropertyComment(memberPropertyText, 'note', propertyCommentReader);
+  assert.equal(memberPropertyRoot.authorId, 'member');
+  assert.equal(await propertyCommentReader.locator('.qdb-row-property .qdb-cell-trigger').count(), 0);
+  await propertyCommentReader.close();
+  const rawPropertyComments = (await request<{ comments: Comment[] }>(owner, propertyCommentsPath)).comments;
+  assert.deepEqual(new Set(rawPropertyComments.filter(({ propertyId }) => propertyId === 'note').map(({ id }) => id)),
+    new Set([propertyRoot.id, memberPropertyRoot.id]));
+  assert.equal(rawPropertyComments.find(({ id }) => id === propertyReply.id)?.parentId, propertyRoot.id);
+  const { items: propertyCommentCounts } = await request<{ items: { rowId: string; propertyId: string; count: number }[] }>(
+    owner, `${propertyCommentEndpoint}/property-comments`,
+  );
+  assert.equal(propertyCommentCounts.find(({ rowId, propertyId }) => rowId === propertyCommentRowId && propertyId === 'note')?.count, 2);
+
+  const propertyPublicationPath = `/api/hosting/pages/${propertyCommentSource.id}/publication`;
+  const propertyPublication = await request<{ publication: { slug: string } }>(owner, propertyPublicationPath, 'PUT', {
+    title: '공개 속성 댓글 검증', content: JSON.stringify(await request<DbData>(owner, propertyCommentEndpoint)),
+  });
+  const propertyPublicationContext = await browser.newContext({ locale: 'ko-KR' });
+  const propertyPublicationPage = await newCommentBrowserPage(propertyPublicationContext);
+  const privateCommentRequests: string[] = [];
+  propertyPublicationPage.on('request', (entry) => {
+    if (entry.url().startsWith(`${origin}/api/comments/`) || new URL(entry.url()).pathname.endsWith('/property-comments'))
+      privateCommentRequests.push(entry.url());
+  });
+  const propertyPublicationSlug = propertyPublication.publication.slug;
+  const propertyPublicationResponse = await propertyPublicationContext.request.get(`${origin}/api/public/${propertyPublicationSlug}`);
+  assert.equal(propertyPublicationResponse.ok(), true, await propertyPublicationResponse.text());
+  const propertyPublicationContent = ((await propertyPublicationResponse.json()) as { content: string }).content;
+  for (const text of [tablePropertyRootText, propertyReplyText, memberPropertyText, separatePropertyText, checkboxPropertyText]) {
+    assert.equal(propertyPublicationContent.includes(text), false);
+  }
+  await propertyPublicationPage.goto(`${origin}/s/${propertyPublicationSlug}`);
+  await propertyCommentCell('note', propertyPublicationPage).getByText(updatedPropertyCommentValue, { exact: true }).waitFor();
+  await propertyCommentCell('title', propertyPublicationPage).locator('.qdb-open-row').click();
+  await propertyPublicationPage.locator('.qdb-row-detail').waitFor();
+  assert.equal(await propertyPublicationPage.locator('[data-table-property-comment], [data-row-property-comment], [data-property-comment-sheet]').count(), 0);
+  assert.deepEqual(privateCommentRequests, []);
+  await request(owner, propertyPublicationPath, 'DELETE');
+  await propertyPublicationContext.close();
+  await propertyCommentOwner.close();
+  console.log('Verified: table and row property comments share a real thread across edits, isolate properties and anchors, and follow viewer and snapshot permissions');
+
+  stage = 'quick table discussion materializes only its row and opens the same page thread';
+  const quickDiscussionSource = await create('보기에서 항목 댓글 검증');
+  const quickDiscussionEndpoint = `/api/database/${quickDiscussionSource.id}`;
+  const quickDiscussionUrl = `${origin}/${quickDiscussionSource.id}`;
+  const quickDiscussionId = 'quick-discussion-main';
+  const quickUncommentedId = 'quick-discussion-peer';
+  const quickDiscussionProperties: DbProperty[] = [
+    { id: 'quickNote', name: '검토 기록', type: 'text' },
+    {
+      id: 'quickStatus', name: '상태', type: 'status',
+      options: [{ id: 'active', name: '검토 중', color: 'blue' }],
+    },
+    { id: 'quickDate', name: '일정', type: 'date' },
+  ];
+  for (const property of quickDiscussionProperties)
+    await mutate({ type: 'property.add', property }, quickDiscussionSource.id);
+  for (const [id, title] of [[quickDiscussionId, '댓글을 열 항목'], [quickUncommentedId, '댓글이 없는 항목']]) {
+    await mutate({ type: 'row.add', row: row(id, title, {
+      quickNote: '검토할 값', quickStatus: 'active', quickDate: today,
+    }) }, quickDiscussionSource.id);
+  }
+  const getQuickDiscussion = () => request<DbData>(owner, quickDiscussionEndpoint);
+  const quickDefaultView = (await getQuickDiscussion()).views[0];
+  const quickTableUrl = `${quickDiscussionUrl}?view=${quickDefaultView.id}`;
+  const quickDiscussionViews = ['list', 'board', 'gallery', 'calendar', 'timeline'] as const;
+  for (const type of quickDiscussionViews) {
+    await mutate({ type: 'view.add', view: {
+      ...quickDefaultView, id: `quick-${type}`, name: t(`dbx.layout.${type}`), type,
+      ...(type === 'board' && { groupBy: 'quickStatus' }),
+      ...((type === 'calendar' || type === 'timeline') && { dateProperty: 'quickDate' }),
+      ...(type === 'timeline' && { timelineTableVisible: true }),
+    } }, quickDiscussionSource.id);
+  }
+  const shareQuickDiscussion = (permission: 'view' | 'comment') => request(
+    owner, `/api/pages/${quickDiscussionSource.id}/sharing/people`, 'POST', { email: 'member@example.test', permission },
+  );
+  await shareQuickDiscussion('view');
+  const quickOwnerPage = await newCommentBrowserPage(owner);
+  const quickTableRow = (id: string, current = quickOwnerPage) => current.locator(`.qdb-table tr[data-row-id="${id}"]`);
+  const quickMarker = (id = quickDiscussionId, current = quickOwnerPage) =>
+    current.locator(`button[data-row-discussion-marker="${id}"]`);
+  const quickMenuCommand = (id: string, current = quickOwnerPage) =>
+    current.locator(`[role="menuitem"][data-row-discussion-action="${id}"]`);
+  const quickSheet = (current = quickOwnerPage) => current.locator('[data-row-discussion-sheet]');
+  const closeQuickSheet = async (current = quickOwnerPage) => {
+    await quickSheet(current).locator('.thread-sidebar-close').click();
+    await quickSheet(current).waitFor({ state: 'hidden' });
+  };
+  const openQuickTableMenu = async (id: string, current = quickOwnerPage) => {
+    await quickTableRow(id, current).hover();
+    await quickTableRow(id, current).getByRole('button', { name: t('dbx.rowActions'), exact: true }).click();
+  };
+  const postQuickComment = async (current: BrowserPage, pageId: string, text: string) => {
+    await quickSheet(current).locator('textarea.thread-input-field').fill(text);
+    const [response] = await Promise.all([
+      current.waitForResponse((entry) => entry.url() === `${origin}/api/comments/${pageId}` && entry.request().method() === 'POST'),
+      quickSheet(current).locator('button.thread-input-send').click(),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    assert.deepEqual(response.request().postDataJSON(), { text, parentId: null });
+    const { comment } = (await response.json()) as { comment: Comment };
+    assert.equal(comment.pageId, pageId);
+    assert.equal(comment.parentId, null);
+    assert.equal(comment.propertyId ?? comment.blockId ?? comment.textAnchor, undefined);
+    await quickSheet(current).getByText(text, { exact: true }).waitFor();
+    return comment;
+  };
+  await quickOwnerPage.goto(quickTableUrl);
+  await quickTableRow(quickDiscussionId).waitFor();
+  assert.equal(await quickMarker().count(), 0);
+  assert.ok((await getQuickDiscussion()).rows.every(({ pageId }) => !pageId));
+  await openQuickTableMenu(quickDiscussionId);
+  const [quickMaterialized] = await Promise.all([
+    quickOwnerPage.waitForResponse((entry) =>
+      entry.url() === `${origin}${quickDiscussionEndpoint}/row/${quickDiscussionId}/page` && entry.request().method() === 'GET'),
+    quickMenuCommand(quickDiscussionId).click(),
+  ]);
+  assert.equal(quickMaterialized.ok(), true, await quickMaterialized.text());
+  const { pageId: quickRowPage } = (await quickMaterialized.json()) as { pageId: string };
+  const quickRowComments = `/api/comments/${quickRowPage}`;
+  const quickRoot = await postQuickComment(quickOwnerPage, quickRowPage, '보기에서 바로 작성한 항목 댓글입니다.');
+  await closeQuickSheet();
+  await quickMarker().waitFor();
+  assert.equal((await quickMarker().innerText()).trim(), '1');
+  const actualQuickRows = (await getQuickDiscussion()).rows;
+  assert.equal(actualQuickRows.find(({ id }) => id === quickDiscussionId)?.pageId, quickRowPage);
+  assert.equal(actualQuickRows.find(({ id }) => id === quickUncommentedId)?.pageId, undefined);
+  const quickBodyText = '항목 댓글과 본문 댓글을 각각 확인합니다.';
+  const quickBlockId = 'quick-discussion-block';
+  const quickReplyText = '항목 댓글에 이어서 남기는 답글입니다.';
+  const quickBodyCommentText = '항목 표시 개수에 포함되지 않는 본문 댓글입니다.';
+  const quickPropertyCommentText = '항목 표시 개수에 포함되지 않는 속성 댓글입니다.';
+  await request(owner, `/api/pages/${quickRowPage}/content`, 'PUT', {
+    content: JSON.stringify([{
+      id: quickBlockId, type: 'paragraph', props: {}, children: [],
+      content: [{ type: 'text', text: quickBodyText, styles: {} }],
+    }]),
+  });
+  await request(owner, quickRowComments, 'POST', { text: quickReplyText, parentId: quickRoot.id });
+  await request(owner, quickRowComments, 'POST', { text: quickBodyCommentText, blockId: quickBlockId });
+  await request(owner, quickRowComments, 'POST', { text: quickPropertyCommentText, propertyId: 'quickNote' });
+  const quickSummary = (scope: 'page' | 'all') => request<{
+    items: { rowId: string; propertyId: string; count: number }[]; rows: { rowId: string; count: number }[];
+  }>(owner, `${quickDiscussionEndpoint}/property-comments?scope=${scope}`);
+  assert.deepEqual(await quickSummary('page'), { items: [], rows: [{ rowId: quickDiscussionId, count: 2 }] });
+  assert.deepEqual(await quickSummary('all'), {
+    items: [{ rowId: quickDiscussionId, propertyId: 'quickNote', count: 1 }],
+    rows: [{ rowId: quickDiscussionId, count: 2 }],
+  });
+
+  stage = 'quick discussion reply mute persists across the table and row detail';
+  const setQuickReplyMute = async (sheet: ReturnType<typeof quickSheet>, muted: boolean) => {
+    const message = sheet.locator(`[data-comment-message="${quickRoot.id}"]`);
+    await message.hover();
+    await message.getByRole('button', { name: t('comments.tooltip.more'), exact: true }).click();
+    const command = message.locator(muted ? '[data-comment-mute]' : '[data-comment-unmute]');
+    const [response] = await Promise.all([
+      quickOwnerPage.waitForResponse((entry) =>
+        entry.url() === `${origin}${quickRowComments}/${quickRoot.id}/mute` && entry.request().method() === 'PUT'),
+      command.click(),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    assert.deepEqual(response.request().postDataJSON(), { muted });
+    assert.deepEqual(await response.json(), { success: true, muted });
+  };
+  await quickMarker().click();
+  await setQuickReplyMute(quickSheet(), true);
+  await closeQuickSheet();
+  await quickMarker().getByText('2', { exact: true }).waitFor();
+  assert.deepEqual((await quickSummary('page')).rows, [{ rowId: quickDiscussionId, count: 2 }]);
+
+  await quickTableRow(quickDiscussionId).locator('.qdb-open-row').click();
+  await pageDiscussion(quickOwnerPage).locator('[data-row-discussion-open]').click();
+  await commentSheet(quickOwnerPage).locator(`[data-comment-thread="${quickRoot.id}"]`).waitFor();
+  for (const text of [quickBodyCommentText, quickPropertyCommentText])
+    assert.equal(await commentSheet(quickOwnerPage).getByText(text, { exact: true }).count(), 0);
+  await setQuickReplyMute(commentSheet(quickOwnerPage), false);
+  await closeDiscussionSheet(quickOwnerPage);
+
+  stage = 'quick discussion markers show the same root in six layouts and update after resolution';
+  const quickLayoutRow = {
+    list: '.qdb-list-row', board: '.qdb-board .qdb-card', gallery: '.qdb-gallery .qdb-card',
+    calendar: '.qdb-calendar-card', timeline: '.qdb-timeline-table-row',
+  };
+  for (const type of quickDiscussionViews) {
+    await quickOwnerPage.goto(`${quickDiscussionUrl}?view=quick-${type}`);
+    const discussionLayoutRow = quickOwnerPage.locator(`${quickLayoutRow[type]}[data-row-id="${quickDiscussionId}"]`);
+    const sameLayoutMarker = discussionLayoutRow.locator(quickMarker());
+    await sameLayoutMarker.waitFor();
+    assert.equal((await sameLayoutMarker.innerText()).trim(), '2');
+    if (type === 'board' || type === 'gallery') {
+      assert.equal(await sameLayoutMarker.evaluate((marker) => !!marker.closest('.qdb-card-discussion')), true);
+    }
+    assert.equal(await quickMarker(quickUncommentedId).count(), 0);
+    await sameLayoutMarker.click();
+    const sameThread = quickSheet().locator(`[data-comment-thread="${quickRoot.id}"]`);
+    await sameThread.waitFor();
+    assert.equal(await quickSheet().locator('[data-comment-thread]').count(), 1);
+    if (type === 'board') await screenshot('quick-item-discussion-board', quickOwnerPage);
+    await closeQuickSheet();
+    if (type === 'board') {
+      await discussionLayoutRow.click({ button: 'right', position: { x: 7, y: 3 } });
+      await quickMenuCommand(quickDiscussionId).and(quickOwnerPage.locator('[role="menu"]:popover-open button')).click();
+      await sameThread.waitFor();
+      await closeQuickSheet();
+    }
+  }
+  await quickOwnerPage.goto(quickTableUrl);
+  await quickMarker().click();
+  const quickThread = quickSheet().locator(`[data-comment-thread="${quickRoot.id}"]`);
+  const toggleQuickResolution = async (resolved: boolean) => {
+    await quickThread.locator('.thread-msg').first().hover();
+    const [response] = await Promise.all([
+      quickOwnerPage.waitForResponse((entry) =>
+        entry.url() === `${origin}${quickRowComments}/${quickRoot.id}/resolve` && entry.request().method() === 'PUT'),
+      quickThread.locator('button[data-comment-resolve]').click(),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    assert.equal(((await response.json()) as { comment: Comment }).comment.resolved, resolved);
+  };
+  await toggleQuickResolution(true);
+  await quickThread.locator('.thread-resolved-badge').waitFor();
+  await quickMarker().waitFor({ state: 'hidden' });
+  assert.deepEqual((await quickSummary('page')).rows, []);
+  await toggleQuickResolution(false);
+  await quickThread.locator('.thread-resolved-badge').waitFor({ state: 'hidden' });
+  await closeQuickSheet();
+  await quickMarker().waitFor();
+  assert.equal((await quickMarker().innerText()).trim(), '2');
+  await screenshot('quick-item-discussion-table-markers', quickOwnerPage);
+
+  stage = 'quick discussion has viewer and commenter affordances and is absent from publications';
+  const quickReaderPage = await newCommentBrowserPage(member);
+  await quickReaderPage.goto(quickTableUrl);
+  await quickMarker(quickDiscussionId, quickReaderPage).click();
+  await quickSheet(quickReaderPage).getByText(quickRoot.text, { exact: true }).waitFor();
+  assert.equal(await quickSheet(quickReaderPage).locator('textarea').count(), 0);
+  await closeQuickSheet(quickReaderPage);
+  await quickTableRow(quickUncommentedId, quickReaderPage).hover();
+  assert.equal(await quickMarker(quickUncommentedId, quickReaderPage).count(), 0);
+  assert.equal(await quickTableRow(quickUncommentedId, quickReaderPage).locator('.qdb-row-actions').count(), 0);
+  await shareQuickDiscussion('comment');
+  await quickReaderPage.reload();
+  await openQuickTableMenu(quickUncommentedId, quickReaderPage);
+  const quickReadOnlyMenu = quickReaderPage.locator('[role="menu"]:popover-open');
+  assert.equal(await quickReadOnlyMenu.getByRole('menuitem').count(), 1);
+  await quickMenuCommand(quickUncommentedId, quickReaderPage).click();
+  await quickSheet(quickReaderPage).waitFor();
+  const quickPeerPageId = (await getQuickDiscussion()).rows.find(({ id }) => id === quickUncommentedId)?.pageId;
+  assert.ok(quickPeerPageId);
+  const quickPeerComment = await postQuickComment(quickReaderPage, quickPeerPageId, '댓글 권한으로 작성한 항목 댓글입니다.');
+  assert.equal(quickPeerComment.authorId, 'member');
+  assert.equal(await quickReaderPage.locator('.qdb-table .qdb-cell-trigger').count(), 0);
+
+  stage = 'database row reactions reach the comment author and open the exact row permalink';
+  await quickOwnerPage.bringToFront();
+  await quickOwnerPage.goto(quickTableUrl);
+  await quickMarker(quickUncommentedId).click();
+  const peerMessage = quickSheet().locator(`[data-comment-message="${quickPeerComment.id}"]`);
+  await peerMessage.hover();
+  await peerMessage.getByRole('button', { name: t('comments.tooltip.addEmoji'), exact: true }).click();
+  const peerEmoji = quickSheet().locator('.emoji-picker');
+  await peerEmoji.locator('.emoji-picker-search').fill('👍');
+  const [rowReaction] = await Promise.all([
+    quickOwnerPage.waitForResponse((response) => response.request().method() === 'PUT' &&
+      response.url() === `${origin}/api/comments/${quickPeerPageId}/${quickPeerComment.id}/react`),
+    peerEmoji.getByRole('button', { name: '👍', exact: true }).click(),
+  ]);
+  assert.equal(rowReaction.ok(), true, await rowReaction.text());
+  await closeQuickSheet();
+  const { items: rowReactionItems } = await request<{
+    items: Array<{ id: string; pageId: string; commentId: string; kind: string; emoji?: string }>;
+  }>(member, '/api/inbox?kind=discussion');
+  const rowReactionNotice = rowReactionItems.find((item) =>
+    item.kind === 'reaction' && item.pageId === quickPeerPageId && item.commentId === quickPeerComment.id);
+  assert.equal(rowReactionNotice?.emoji, '👍');
+  assert.ok(rowReactionNotice);
+  await quickReaderPage.bringToFront();
+  await quickReaderPage.goto(`${origin}/inbox?status=active&kind=discussion`);
+  const rowReactionInbox = quickReaderPage.locator(`[data-inbox-item="${rowReactionNotice.id}"]`);
+  await rowReactionInbox.getByText(quickPeerComment.text, { exact: true }).waitFor();
+  await rowReactionInbox.locator('[data-inbox-open]').click();
+  await quickReaderPage.waitForURL(`${origin}/${quickPeerPageId}?comment=${quickPeerComment.id}`);
+  await quickReaderPage.locator(`.thread-sidebar.open [data-comment-message="${quickPeerComment.id}"][data-comment-link-target="true"]`).waitFor();
+  await quickReaderPage.close();
+  console.log('Verified: reacting in the database row sheet notifies the comment author and opens its exact row comment from Inbox');
+
+  await request(owner, `/api/pages/${quickDiscussionSource.id}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+  const quickPublicationPath = `/api/hosting/pages/${quickDiscussionSource.id}/publication`;
+  const { publication: quickPublication } = await request<{ publication: { slug: string } }>(owner, quickPublicationPath, 'PUT', {
+    title: '공개 항목 댓글 검증', content: JSON.stringify(await getQuickDiscussion()),
+  });
+  const quickPublicContext = await browser.newContext({ locale: 'ko-KR' });
+  const quickPublicPage = await newCommentBrowserPage(quickPublicContext);
+  const quickPrivateRequests: string[] = [];
+  quickPublicPage.on('request', (entry) => {
+    if (entry.url().startsWith(`${origin}/api/comments/`) || new URL(entry.url()).pathname.endsWith('/property-comments'))
+      quickPrivateRequests.push(entry.url());
+  });
+  const quickSnapshot = await request<{ content: string }>(quickPublicContext, `/api/public/${quickPublication.slug}`);
+  assert.ok(quickSnapshot.content.includes(quickBodyText));
+  for (const text of [quickRoot.text, quickPeerComment.text, quickReplyText, quickBodyCommentText, quickPropertyCommentText])
+    assert.equal(quickSnapshot.content.includes(text), false);
+  await quickPublicPage.goto(`${origin}/s/${quickPublication.slug}`);
+  await quickTableRow(quickDiscussionId, quickPublicPage).locator('.qdb-open-row').click();
+  await quickPublicPage.locator('[data-published-row-body]').getByText(quickBodyText, { exact: true }).waitFor();
+  assert.equal(await quickPublicPage.locator('[data-row-discussion-marker], [data-row-discussion-action], [data-row-discussion-sheet]').count(), 0);
+  assert.deepEqual(quickPrivateRequests, []);
+  await request(owner, quickPublicationPath, 'DELETE');
+  await quickPublicContext.close();
+  await quickOwnerPage.close();
+  console.log('Verified: six database layouts open the same quick item discussion and update counts after resolution, with viewer/commenter permissions and no published data');
+
+  stage = 'database Person assignment notifications, notification settings and current recipient access';
+  const assignmentSource = await create('담당자 지정 알림 검증');
+  const assignmentEndpoint = `/api/database/${assignmentSource.id}`;
+  const assignmentRowId = 'task-assignment-row';
+  const assignmentRowTitle = '실제 담당자를 정할 작업';
+  const assigneeProperty: DbProperty = { id: 'assignee', name: '담당자', type: 'person' };
+  const quietPersonProperty: DbProperty = { id: 'quietPerson', name: '알림 없는 검토자', type: 'person' };
+  for (const property of [assigneeProperty, quietPersonProperty])
+    await mutate({ type: 'property.add', property }, assignmentSource.id);
+  const blankAssignment = await mutate({ type: 'row.add', row: row(assignmentRowId, assignmentRowTitle) }, assignmentSource.id);
+  assert.equal(blankAssignment.rows.find(({ id }) => id === assignmentRowId)?.pageId, undefined);
+  const assignmentSharing = `/api/pages/${assignmentSource.id}/sharing/people`;
+  await request(owner, assignmentSharing, 'POST', { email: 'member@example.test', permission: 'view' });
+
+  type AssignmentNotice = {
+    id: string;
+    kind: string;
+    pageId: string;
+    rowId?: string;
+    propertyId?: string;
+    rowTitle?: string;
+    propertyName?: string;
+    authorName: string;
+    rootId: string | null;
+    commentId: string | null;
+    read: boolean;
+  };
+  const assignmentInbox = (context = member, kind = 'mention') =>
+    request<{ items: AssignmentNotice[]; unreadCount: number }>(context, `/api/inbox?status=active&kind=${kind}`);
+  const personNotices = (listing: Awaited<ReturnType<typeof assignmentInbox>>) =>
+    listing.items.filter(({ kind, pageId }) => kind === 'personAssigned' && pageId === assignmentSource.id);
+  const beforePersonAssignment = await assignmentInbox();
+  assert.deepEqual(personNotices(beforePersonAssignment), []);
+  const assignmentOwnerPage = await newCommentBrowserPage(owner);
+  await assignmentOwnerPage.goto(`${origin}/${assignmentSource.id}`);
+  const assignmentPersonCell = (property: DbProperty) => assignmentOwnerPage.locator(
+    `.qdb-table tr[data-row-id="${assignmentRowId}"] td[data-property-id="${property.id}"]`,
+  );
+  const assignmentChange = (type: DbMutation['type'], perform: () => Promise<void>) =>
+    groupAction(type, perform, assignmentOwnerPage, assignmentEndpoint);
+  const selectPerson = async (property: DbProperty, name: string, expected: string[]) => {
+    await assignmentPersonCell(property).locator('.qdb-cell-trigger').click();
+    const picker = assignmentOwnerPage.getByRole('listbox', { name: property.name, exact: true });
+    const result = await assignmentChange('row.update', () => picker.getByRole('option', { name, exact: true }).click());
+    assert.deepEqual(result.action, { type: 'row.update', id: assignmentRowId, cells: { [property.id]: expected } });
+    assert.deepEqual(result.data.rows.find(({ id }) => id === assignmentRowId)?.cells[property.id], expected);
+    await assignmentOwnerPage.keyboard.press('Escape');
+    await picker.waitFor({ state: 'hidden' });
+  };
+  await selectPerson(assigneeProperty, 'Member', ['member']);
+  const afterPersonAssignment = await assignmentInbox();
+  const [personNotice] = personNotices(afterPersonAssignment);
+  assert.equal(personNotices(afterPersonAssignment).length, 1);
+  assert.equal(personNotice.rowId, assignmentRowId);
+  assert.equal(personNotice.propertyId, assigneeProperty.id);
+  assert.equal(personNotice.rowTitle, assignmentRowTitle);
+  assert.equal(personNotice.propertyName, assigneeProperty.name);
+  assert.equal(personNotice.authorName, 'Owner');
+  assert.equal(personNotice.rootId, null);
+  assert.equal(personNotice.commentId, null);
+  assert.equal(personNotice.read, false);
+  assert.equal(afterPersonAssignment.unreadCount, beforePersonAssignment.unreadCount + 1);
+  await mutate({ type: 'row.update', id: assignmentRowId, cells: { [assigneeProperty.id]: ['member'] } }, assignmentSource.id);
+  await selectPerson(assigneeProperty, 'Owner', ['member', 'owner']);
+  assert.deepEqual(personNotices(await assignmentInbox()), [personNotice]);
+  assert.deepEqual(personNotices(await assignmentInbox(owner)), []);
+  assert.deepEqual(personNotices(await assignmentInbox(member, 'discussion')), []);
+  assert.deepEqual(personNotices(await assignmentInbox(member, 'access')), []);
+
+  await assignmentOwnerPage.getByRole('button', {
+    name: t('dbx.editProperty', { name: quietPersonProperty.name }), exact: true,
+  }).click();
+  const assignmentPropertyDialog = assignmentOwnerPage.locator('dialog.qdb-property-dialog');
+  const personNotifications = assignmentPropertyDialog.locator('select[data-person-notifications]');
+  assert.equal(await personNotifications.inputValue(), 'users');
+  await personNotifications.selectOption('none');
+  await screenshot('person-assignment-notifications-none', assignmentOwnerPage);
+  const quietPropertySaved = await assignmentChange('property.update', () =>
+    assignmentPropertyDialog.getByRole('button', { name: t('dbx.property.save'), exact: true }).click(),
+  );
+  await assignmentPropertyDialog.waitFor({ state: 'hidden' });
+  assert.equal(quietPropertySaved.data.schema.properties.find(({ id }) => id === quietPersonProperty.id)?.personNotifications,
+    'none');
+  await selectPerson(quietPersonProperty, 'Member', ['member']);
+  assert.deepEqual(personNotices(await assignmentInbox()), [personNotice]);
+
+  const personInboxPage = await newCommentBrowserPage(member);
+  const mentionsUrl = `${origin}/inbox?status=active&kind=mention`;
+  await personInboxPage.goto(mentionsUrl);
+  const personInboxRow = personInboxPage.locator(`[data-inbox-item="${personNotice.id}"][data-inbox-item-kind="personAssigned"]`);
+  await personInboxRow.waitFor();
+  assert.equal(await personInboxRow.getAttribute('data-inbox-read'), 'false');
+  assert.equal(await personInboxRow.locator('[data-inbox-assignment-row]').innerText(), assignmentRowTitle);
+  assert.equal(await personInboxRow.locator('[data-inbox-assignment-property]').innerText(), assigneeProperty.name);
+  const assignedItemLink = personInboxRow.locator('[data-inbox-open]');
+  const assignedItemPath = `/${assignmentSource.id}?row=${encodeURIComponent(assignmentRowId)}`;
+  assert.equal(await assignedItemLink.getAttribute('href'), assignedItemPath);
+  await screenshot('person-assignment-inbox', personInboxPage);
+  const [openedAssignedItem] = await Promise.all([
+    personInboxPage.waitForResponse((entry) =>
+      entry.url() === `${origin}/api/inbox/${personNotice.id}` && entry.request().method() === 'PATCH'),
+    assignedItemLink.click(),
+  ]);
+  assert.equal(openedAssignedItem.ok(), true, await openedAssignedItem.text());
+  assert.deepEqual(openedAssignedItem.request().postDataJSON(), { read: true });
+  await personInboxPage.waitForURL(`${origin}${assignedItemPath}`);
+  await personInboxPage.locator('.qdb-row-detail').getByText(assignmentRowTitle, { exact: true }).waitFor();
+  assert.deepEqual(personNotices(await assignmentInbox()), [{ ...personNotice, read: true }]);
+
+  await selectPerson(assigneeProperty, 'Member', ['owner']);
+  assert.deepEqual(personNotices(await assignmentInbox()), [{ ...personNotice, read: true }]);
+  await selectPerson(assigneeProperty, 'Member', ['owner', 'member']);
+  const repeatedAssignment = personNotices(await assignmentInbox());
+  assert.equal(repeatedAssignment.length, 2);
+  assert.equal(repeatedAssignment.find(({ id }) => id === personNotice.id)?.read, true);
+  assert.equal(repeatedAssignment.find(({ id }) => id !== personNotice.id)?.read, false);
+  await request(owner, `${assignmentSharing}/member`, 'DELETE');
+  assert.deepEqual(personNotices(await assignmentInbox()), []);
+  await personInboxPage.goto(mentionsUrl);
+  await personInboxPage.locator('[data-inbox-page]').waitFor();
+  assert.equal(await personInboxPage.locator('[data-inbox-item-kind="personAssigned"]').count(), 0);
+  await personInboxPage.close();
+  await assignmentOwnerPage.close();
+  console.log('Verified: Person assignment sends one eligible mention, opens and reads the exact row, honors disabled fields, and hides notices after access revocation');
+
+  stage = 'database structure lock and personal override';
+  const lockSource = await create('구조 잠금 검증');
+  const lockEndpoint = `/api/database/${lockSource.id}`;
+  await mutate(
+    {
+      type: 'property.add',
+      property: { id: 'complete', name: '완료 여부', type: 'checkbox' },
+    },
+    lockSource.id,
+  );
+  await mutate(
+    { type: 'row.add', row: row('lock-row', '기존 항목', { complete: false }) },
+    lockSource.id,
+  );
+  await request(owner, `/api/pages/${lockSource.id}/sharing/people`, 'POST', {
+    email: 'member@example.test',
+    permission: 'edit',
+  });
+  const lockPage = await owner.newPage(),
+    lockMemberPage = await member.newPage();
+  for (const [current, context] of [[lockPage, owner], [lockMemberPage, member]] as const) {
+    current.setDefaultTimeout(15000);
+    current.on('pageerror', (error) => errors.push(error.message));
+    await current.goto(`${origin}/${lockSource.id}`);
+    await current.locator('.qdb-table tr[data-row-id="lock-row"]').waitFor();
+    assert.equal((await request<DbData>(context, lockEndpoint)).structureLock, undefined);
+  }
+  const lockTrigger = (current: BrowserPage, name: string) =>
+    current
+      .locator('.qdb-lock-trigger')
+      .and(current.getByRole('button', { name: t(name), exact: true }));
+  const lockMenu = lockPage.locator('.qdb-lock-menu');
+  const lockOption = (name: string) => lockMenu.getByRole('button', { name: t(name), exact: true });
+  const lockRowCheckbox = (current: BrowserPage) =>
+    current
+      .locator('.qdb-table tr[data-row-id="lock-row"]')
+      .getByRole('checkbox', { name: '완료 여부', exact: true });
+  const waitForDatabaseAction = (type: DbMutation['type']) =>
+    lockPage.waitForResponse(
+      (response) =>
+        response.url() === `${origin}${lockEndpoint}/mutate` &&
+        response.request().method() === 'POST' &&
+        (response.request().postDataJSON() as DbMutation).type === type,
+    );
+  const verifiedLockAction = async (button: ReturnType<typeof lockOption>) => {
+    const saved = waitForDatabaseAction('database.lock');
+    await button.click();
+    const response = await saved;
+    assert.equal(response.ok(), true, await response.text());
+  };
+  const assertStructureLocked = async (current: BrowserPage) => {
+    await lockTrigger(current, 'dbx.databaseLocked').waitFor();
+    for (const name of ['dbx.newView', 'dbx.addProperty', 'dbx.viewSettings'])
+      assert.equal(await current.getByRole('button', { name: t(name), exact: true }).count(), 0);
+    const propertyTrigger = current.getByRole('button', {
+      name: t('dbx.editProperty', { name: '완료 여부' }),
+      exact: true,
+    });
+    assert.equal(await propertyTrigger.and(current.locator('button:enabled')).count(), 0);
+  };
+  await verifiedLockAction(lockTrigger(lockPage, 'dbx.lockDatabase'));
+  await Promise.all([lockPage.reload(), lockMemberPage.reload()]);
+  await Promise.all([assertStructureLocked(lockPage), assertStructureLocked(lockMemberPage)]);
+  const cellSave = waitForDatabaseAction('row.update');
+  await lockRowCheckbox(lockPage).check();
+  assert.equal((await cellSave).ok(), true);
+  const rowSave = waitForDatabaseAction('row.add');
+  await lockPage.locator('.qdb-table .qdb-add-row').click();
+  assert.equal((await rowSave).ok(), true);
+  const lockedData = await request<DbData>(owner, lockEndpoint);
+  assert.ok(lockedData.structureLock);
+  assert.equal(lockedData.rows.find((entry) => entry.id === 'lock-row')?.cells.complete, true);
+  assert.equal(lockedData.rows.length, 2);
+
+  await lockPage.reload();
+  await lockTrigger(lockPage, 'dbx.databaseLocked').click();
+  await lockOption('dbx.unlockForMe').waitFor();
+  await screenshot('structure-lock', lockPage);
+  await verifiedLockAction(lockOption('dbx.unlockForMe'));
+  await lockPage.reload();
+  await lockTrigger(lockPage, 'dbx.relockDatabase').waitFor();
+  await lockPage.getByRole('button', { name: t('dbx.addProperty'), exact: true }).waitFor();
+  await lockMemberPage.reload();
+  await assertStructureLocked(lockMemberPage);
+  assert.equal(
+    (await request<DbData>(member, lockEndpoint)).structureLock?.unlockedFor?.includes('owner') ??
+      false,
+    false,
+  );
+  await lockTrigger(lockPage, 'dbx.relockDatabase').click();
+  await verifiedLockAction(lockOption('dbx.relockDatabase'));
+  await assertStructureLocked(lockPage);
+  await lockTrigger(lockPage, 'dbx.databaseLocked').click();
+  await verifiedLockAction(lockOption('dbx.unlockForEveryone'));
+  await Promise.all([lockPage.reload(), lockMemberPage.reload()]);
+  for (const current of [lockPage, lockMemberPage]) {
+    await lockTrigger(current, 'dbx.lockDatabase').waitFor();
+    await current.getByRole('button', { name: t('dbx.newView'), exact: true }).waitFor();
+    await current.getByRole('button', { name: t('dbx.addProperty'), exact: true }).waitFor();
+    const checkbox = lockRowCheckbox(current);
+    await checkbox.waitFor();
+    assert.equal(await checkbox.isChecked(), true);
+  }
+  await Promise.all([lockPage.close(), lockMemberPage.close()]);
+  console.log('Verified: locked database structure persists while rows remain editable, with personal and global unlock');
+
+  stage = 'sub-items creation, nesting, and layout';
+  const subItemsSource = await create('하위 항목 검증');
+  const subItemsEndpoint = `/api/database/${subItemsSource.id}`;
+  await mutate({ type: 'row.add', row: row('subitem-parent', '상위 작업') }, subItemsSource.id);
+  await mutate({ type: 'row.add', row: row('subitem-peer', '이동할 작업') }, subItemsSource.id);
+  const subItemsPage = await owner.newPage();
+  subItemsPage.setDefaultTimeout(15000);
+  subItemsPage.on('pageerror', (error) => errors.push(error.message));
+  await subItemsPage.goto(`${origin}/${subItemsSource.id}`);
+  const subItemsRow = (id: string) =>
+    subItemsPage.locator(`.qdb-table tbody tr[data-row-id="${id}"]`);
+  const subItemsToggle = (id: string) => subItemsRow(id).locator('button.qdb-subitem-toggle');
+  const subItemsSettings = subItemsPage.locator('dialog.qdb-settings');
+  const openSubItemsSettings = async () => {
+    await subItemsPage.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+    await subItemsSettings
+      .getByRole('button', { name: t('dbx.subItems.settings'), exact: true })
+      .click();
+  };
+  const saveSubItemsSettings = async () => {
+    await subItemsSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+    await subItemsSettings.waitFor({ state: 'hidden' });
+  };
+  const subItemsAction = async (type: DbMutation['type'], change: () => Promise<void>) => {
+    const [response] = await Promise.all([
+      subItemsPage.waitForResponse(
+        (entry) =>
+          entry.url() === `${origin}${subItemsEndpoint}/mutate` &&
+          entry.request().method() === 'POST' &&
+          (entry.request().postDataJSON() as DbMutation).type === type,
+      ),
+      change(),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    return (await response.json()) as DbData;
+  };
+  const chooseSubItemsAction = async (id: string, key: string) => {
+    await subItemsRow(id).getByRole('button', { name: t('dbx.rowActions'), exact: true }).click();
+    await subItemsPage.getByRole('menuitem', { name: t(key), exact: true }).click();
+  };
+  await subItemsRow('subitem-parent').waitFor();
+  await openSubItemsSettings();
+  await subItemsSettings.getByLabel(t('dbx.subItems.enable'), { exact: true }).check();
+  await saveSubItemsSettings();
+  assert.equal((await request<DbData>(owner, subItemsEndpoint)).subItemsEnabled, true);
+
+  stage = 'adding and editing a sub-item';
+  const afterSubItemsAdd = await subItemsAction('row.add', () =>
+    chooseSubItemsAction('subitem-parent', 'dbx.subItems.add'),
+  );
+  const subItemsChild = afterSubItemsAdd.rows.find(
+    (entry) => entry.parentRowId === 'subitem-parent',
+  );
+  assert.ok(subItemsChild, 'Adding a sub-item must persist the parent relationship');
+  const subItemsDetail = subItemsPage.locator('.qdb-row-detail');
+  await subItemsDetail.locator('h1.qdb-row-title').click();
+  const subItemsTitle = subItemsDetail.locator('.qdb-row-title-input');
+  await subItemsTitle.fill('새 하위 작업');
+  const afterSubItemsTitle = await subItemsAction('row.update', () => subItemsTitle.press('Enter'));
+  assert.equal(
+    afterSubItemsTitle.rows.find((entry) => entry.id === subItemsChild.id)?.cells.title,
+    '새 하위 작업',
+  );
+  await subItemsDetail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await subItemsDetail.waitFor({ state: 'hidden' });
+
+  const reparentSubItem = async (id: string, parentId: string) => {
+    await chooseSubItemsAction(id, 'dbx.subItems.setParent');
+    const picker = subItemsPage.getByRole('dialog', {
+      name: t('dbx.subItems.setParent'),
+      exact: true,
+    });
+    await picker.getByLabel(t('dbx.subItems.parent'), { exact: true }).selectOption(parentId);
+    const result = await subItemsAction('row.reparent', () =>
+      picker.getByRole('button', { name: t('dbx.save'), exact: true }).click(),
+    );
+    await picker.waitFor({ state: 'hidden' });
+    assert.equal(
+      result.rows.find((entry) => entry.id === id)?.parentRowId,
+      parentId || undefined,
+    );
+  };
+  stage = 'moving and collapsing a nested branch';
+  await reparentSubItem('subitem-peer', subItemsChild.id);
+  const expandSubItem = async (id: string) => {
+    const toggle = subItemsToggle(id);
+    if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+  };
+  await expandSubItem('subitem-parent');
+  await expandSubItem(subItemsChild.id);
+  const subItemsPeer = subItemsRow('subitem-peer');
+  await subItemsPeer.waitFor();
+  assert.equal(await subItemsRow(subItemsChild.id).getAttribute('data-subitem-depth'), '1');
+  assert.equal(await subItemsPeer.getAttribute('data-subitem-depth'), '2');
+  await screenshot('subitems-nested', subItemsPage);
+  await subItemsToggle('subitem-parent').click();
+  await subItemsPeer.waitFor({ state: 'hidden' });
+  await subItemsRow(subItemsChild.id).waitFor({ state: 'hidden' });
+
+  stage = 'flat sub-items layout and filtering';
+  await openSubItemsSettings();
+  const subItemsDisplay = subItemsSettings.getByLabel(t('dbx.subItems.display'), { exact: true });
+  await subItemsDisplay.selectOption('flat');
+  await saveSubItemsSettings();
+  await subItemsPage.reload();
+  await subItemsPeer.waitFor();
+  assert.equal(await subItemsToggle('subitem-parent').count(), 0);
+  assert.equal(await subItemsPeer.getAttribute('data-subitem-depth'), null);
+  const flattenedSubItems = await request<DbData>(owner, subItemsEndpoint);
+  assert.equal(
+    flattenedSubItems.views.find((entry) => entry.id === flattenedSubItems.defaultViewId)
+      ?.subItemsDisplay,
+    'flat',
+  );
+  assert.equal(
+    flattenedSubItems.rows.find((entry) => entry.id === 'subitem-peer')?.parentRowId,
+    subItemsChild.id,
+  );
+  await openSubItemsSettings();
+  await subItemsSettings
+    .getByLabel(t('dbx.subItems.filter'), { exact: true })
+    .selectOption('children');
+  await saveSubItemsSettings();
+  await subItemsRow('subitem-parent').waitFor({ state: 'hidden' });
+  await subItemsPeer.waitFor();
+  await reparentSubItem('subitem-peer', '');
+  await subItemsPeer.waitFor({ state: 'hidden' });
+
+  stage = 'sub-items on board cards';
+  await subItemsPage.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
+  await subItemsSettings.getByLabel(t('dbx.viewName'), { exact: true }).fill('하위 항목 보드');
+  await subItemsSettings.getByRole('button', { name: t('dbx.layout.board'), exact: true }).click();
+  await subItemsSettings
+    .getByRole('button', { name: t('dbx.subItems.settings'), exact: true })
+    .click();
+  await subItemsDisplay.selectOption('cards');
+  await saveSubItemsSettings();
+  const subItemsBoard = subItemsPage.locator('.qdb-board');
+  const boardParent = subItemsBoard.locator('.qdb-card').filter({
+    has: subItemsPage.getByRole('button', { name: '상위 작업', exact: true }),
+  });
+  const boardChild = boardParent.locator('.qdb-card-subitems').getByRole('button', {
+    name: '새 하위 작업',
+    exact: true,
+  });
+  await boardChild.waitFor();
+  const boardChildCard = subItemsBoard.locator('.qdb-card-heading').getByRole('button', {
+    name: '새 하위 작업',
+    exact: true,
+  });
+  assert.equal(await boardChildCard.count(), 0);
+  await screenshot('subitems-board', subItemsPage);
+  await boardChild.click();
+  await subItemsDetail.getByRole('heading', { name: '새 하위 작업', exact: true }).waitFor();
+  await subItemsDetail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await subItemsDetail.waitFor({ state: 'hidden' });
+  await openSubItemsSettings();
+  await subItemsDisplay.selectOption('flat');
+  await saveSubItemsSettings();
+  await boardChildCard.waitFor();
+  assert.equal(await boardChild.count(), 0);
+  await subItemsPage.close();
+  console.log('Verified: UI adds, nests, collapses, flattens, filters, and moves persisted sub-items');
 
   stage = 'row document editing and editor overlays';
   const open = alpha().locator('.qdb-open-row');
@@ -594,6 +5269,1100 @@ try {
     'Verified: row opens an actual persisted child document; real editor typing, undo, slash-menu layering and focus restoration work',
   );
 
+  stage = 'view-specific row opening modes';
+  await open.click();
+  await detail.getByRole('heading', { name: '알파 프로젝트', exact: true }).waitFor();
+  assert.equal(await detail.getAttribute('aria-modal'), 'false');
+  await page.locator('tr[data-row-id="beta"] .qdb-open-row').click();
+  await detail.getByRole('heading', { name: '베타 프로젝트', exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await detail.waitFor({ state: 'hidden' });
+
+  await page.getByRole('tab', { name: names.gallery, exact: true }).click();
+  await page.locator('.qdb-gallery').getByRole('button', { name: '알파 프로젝트', exact: true }).click();
+  await detail.waitFor();
+  assert.equal(await detail.getAttribute('aria-modal'), 'true');
+  assert.equal(await page.locator('.app-layout').getAttribute('inert'), '');
+  await detail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await detail.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('.app-layout').getAttribute('inert'), null);
+
+  await page.getByRole('tab', { name: t('dbx.layout.table'), exact: true }).click();
+  const setRowOpenMode = async (mode: string) => {
+    await page.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+    await settings.getByLabel(t('dbx.openPagesIn'), { exact: true }).selectOption(mode);
+    await settings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+    await settings.waitFor({ state: 'hidden' });
+  };
+  await setRowOpenMode('page');
+  const persistedViews = (await get()).views;
+  assert.equal(persistedViews.find((view) => view.id === table.id)?.rowOpenMode, 'page');
+  assert.equal(persistedViews.find((view) => view.type === 'gallery')?.rowOpenMode, undefined);
+  await page.reload();
+  await open.click();
+  await page.waitForURL(`${origin}/${materialized}`);
+  await page.getByText('본문 저장 및 복원 확인', { exact: true }).waitFor();
+  const rowProperties = page.locator('.document-page .qdb-row-properties');
+  const fullPageQuantity = rowProperties.getByRole('button', { name: '수량', exact: true });
+  for (const quantity of [4, 2]) {
+    await fullPageQuantity.click();
+    const input = rowProperties.getByRole('textbox', { name: '수량', exact: true });
+    await input.fill(String(quantity));
+    await input.press('Enter');
+    await poll(
+      (data) => data.rows.find((entry) => entry.id === 'alpha')?.cells.qty === quantity,
+      'Full row page property edit must persist to the database',
+    );
+    await fullPageQuantity.getByText(String(quantity), { exact: true }).waitFor();
+  }
+  await page.goBack();
+  await page.waitForURL((url) => url.pathname === `/${source.id}`);
+  await page
+    .getByRole('tab', { name: t('dbx.layout.table'), exact: true })
+    .and(page.locator('[aria-selected="true"]'))
+    .waitFor();
+  await setRowOpenMode('');
+  assert.equal((await get()).views.find((view) => view.id === table.id)?.rowOpenMode, undefined);
+  console.log('Verified: interactive side preview, modal gallery preview and saved full-page row mode');
+
+  stage = 'timeline date ranges and separate date properties';
+  const end = `${due.slice(0, 7)}-19`;
+  await mutate({ type: 'property.add', property: { id: 'timelineEnd', name: '종료일', type: 'date' } });
+  await mutate({ type: 'row.update', id: 'alpha', cells: { due: `${due}/${end}`, timelineEnd: end } });
+  await mutate({ type: 'row.update', id: 'beta', cells: { due: null } });
+  await page.reload();
+  await page.getByRole('tab', { name: names.timeline, exact: true }).click();
+  const timeline = page.locator('.qdb-timeline');
+  const timelineAlpha = timeline.locator('[data-row-id="alpha"]');
+  const chooseScale = timeline.getByLabel(t('dbx.timeline.scale'), { exact: true });
+  await chooseScale.waitFor();
+  assert.equal(await chooseScale.locator('option').count(), 8);
+  const revealAlpha = async () => {
+    const jump = timelineAlpha.getByRole('button', {
+      name: t('dbx.timeline.jump', { title: '알파 프로젝트' }),
+      exact: true,
+    });
+    await timelineAlpha.locator('.qdb-timeline-bar,.qdb-timeline-jump').waitFor();
+    if (await jump.isVisible()) await jump.click();
+    const bar = timelineAlpha.locator('.qdb-timeline-bar');
+    await bar.waitFor();
+    return bar;
+  };
+  const showAlpha = async () => {
+    const bar = await revealAlpha();
+    assert.equal(await bar.getAttribute('data-start'), due);
+    assert.equal(await bar.getAttribute('data-end'), end);
+    return bar;
+  };
+  await chooseScale.selectOption('month');
+  await showAlpha();
+  const resizeEnd = timelineAlpha.locator('.qdb-timeline-resize[data-edge="end"]');
+  await resizeEnd.press('ArrowRight');
+  const laterEnd = `${due.slice(0, 7)}-20`;
+  await poll(
+    (data) => data.rows.find((entry) => entry.id === 'alpha')?.cells.due === `${due}/${laterEnd}`,
+    'Timeline resize must save the date range',
+  );
+  await resizeEnd.press('ArrowLeft');
+  await poll(
+    (data) => data.rows.find((entry) => entry.id === 'alpha')?.cells.due === `${due}/${end}`,
+    'Timeline resize must update the original date range',
+  );
+  await timeline.locator('[data-row-id="beta"] .qdb-timeline-no-date').waitFor();
+  const rowList = timeline.getByRole('button', { name: t('dbx.timeline.rows'), exact: true });
+  await rowList.click();
+  assert.equal(await timeline.locator('[data-row-id="beta"]').count(), 0);
+  await poll(
+    (data) => data.views.find((entry) => entry.type === 'timeline')?.timelineTableVisible === false,
+    'Timeline table visibility must persist',
+  );
+  await page.reload();
+  await rowList.waitFor();
+  assert.equal(await rowList.getAttribute('aria-pressed'), 'false');
+  await rowList.click();
+  await chooseScale.selectOption('month');
+  await timeline.getByRole('button', { name: t('dbx.today'), exact: true }).click();
+  const currentPeriod = await timeline.locator('.qdb-timeline-controls strong').innerText();
+  await timeline.getByRole('button', { name: t('dbx.timeline.next'), exact: true }).click();
+  assert.notEqual(await timeline.locator('.qdb-timeline-controls strong').innerText(), currentPeriod);
+  await timeline.getByRole('button', { name: t('dbx.today'), exact: true }).click();
+  assert.equal(await timeline.locator('.qdb-timeline-controls strong').innerText(), currentPeriod);
+  await showAlpha();
+
+  await page.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+  await settings.getByLabel(t('dbx.timeline.endProperty'), { exact: true }).selectOption('timelineEnd');
+  await settings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await settings.waitFor({ state: 'hidden' });
+  await mutate({ type: 'row.update', id: 'alpha', cells: { due } });
+  await page.reload();
+  assert.equal((await get()).views.find((view) => view.type === 'timeline')?.timelineEndProperty, 'timelineEnd');
+  await chooseScale.selectOption('month');
+  const bar = await showAlpha();
+  const rectangle = (await bar.boundingBox())!;
+  const trackWidth = (await timelineAlpha.locator('.qdb-timeline-track').boundingBox())!.width;
+  const daysInMonth = new Date(Number(due.slice(0, 4)), Number(due.slice(5, 7)), 0).getDate();
+  const x = rectangle.x + rectangle.width / 2;
+  const y = rectangle.y + rectangle.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + trackWidth / daysInMonth, y, { steps: 5 });
+  await page.mouse.up();
+  await poll(
+    (data) => {
+      const cells = data.rows.find((entry) => entry.id === 'alpha')?.cells;
+      return cells?.due === `${due.slice(0, 7)}-16` && cells.timelineEnd === laterEnd;
+    },
+    'Moving a timeline bar must save both separate dates together',
+  );
+  assert.equal(await detail.count(), 0, 'Dragging a timeline bar must not open its page');
+  await bar.click();
+  await detail.getByText('본문 저장 및 복원 확인', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await detail.waitFor({ state: 'hidden' });
+
+  stage = 'timeline table columns and row order';
+  const timelineView = (data: DbData) => data.views.find((entry) => entry.type === 'timeline')!;
+  await page.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+  await settings.getByLabel(t('dbx.timeline.loadLimit'), { exact: true }).selectOption('10');
+  await settings.getByRole('button', { name: t('dbx.timeline.tableColumns'), exact: true }).click();
+  await settings.getByRole('checkbox', { name: '금액', exact: true }).check();
+  await settings.getByRole('checkbox', { name: '진행 상태', exact: true }).check();
+  await settings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await settings.waitFor({ state: 'hidden' });
+  assert.equal(timelineView(await get()).timelineLoadLimit, 10);
+  const timelineTable = timeline.locator('.qdb-timeline-table');
+  const headers = () => timelineTable.getByRole('columnheader').allTextContents();
+  assert.deepEqual(await headers(), ['제목', '금액', '진행 상태']);
+  await timelineTable.getByRole('columnheader', { name: '금액', exact: true }).dragTo(
+    timelineTable.getByRole('columnheader', { name: '진행 상태', exact: true }),
+    { targetPosition: { x: 140, y: 16 } },
+  );
+  await poll((data) =>
+    timelineView(data).timelineColumns?.filter((column) => column.visible).map((entry) => entry.propertyId).join() === 'title,status,price',
+    'Dragging a timeline column must save its order',
+  );
+  const timelinePrice = timelineTable.locator('[data-row-id="alpha"] [data-property-id="price"]');
+  for (const price of [101, 100]) {
+    await timelinePrice.getByRole('button', { name: '금액', exact: true }).click();
+    const input = timelinePrice.getByRole('textbox', { name: '금액', exact: true });
+    await input.fill(String(price));
+    await input.press('Enter');
+    await poll((data) => data.rows.find((row) => row.id === 'alpha')?.cells.price === price,
+      'Timeline table edits must write through to the database');
+  }
+  await timelineTable.getByRole('button', {
+    name: t('dbx.calculateProperty', { name: '금액' }), exact: true,
+  }).click();
+  await timelineTable.getByRole('menuitemradio', { name: t('dbx.property.aggregate.sum'), exact: true }).click();
+  await timelineTable.getByText('150', { exact: true }).waitFor();
+  await poll(
+    (data) => timelineView(data).timelineColumns?.find((entry) => entry.propertyId === 'price')?.aggregation === 'sum',
+    'Timeline table calculation must persist',
+  );
+
+  const expectedDatabaseOrder = (await get()).rows.map((row) => row.id);
+  const timelineIds = () => timeline.locator('.qdb-timeline-chart .qdb-timeline-row')
+    .evaluateAll((entries) => entries.map((entry) => entry.getAttribute('data-row-id')));
+  await timelineTable.getByRole('button', {
+    name: t('dbx.timeline.reorderRow', { title: '베타 프로젝트' }), exact: true,
+  }).press('ArrowUp');
+  await poll((data) => timelineView(data).rowOrder?.join() === 'beta,alpha', 'Timeline row order must persist');
+  assert.deepEqual(await timelineIds(), ['beta', 'alpha']);
+  await (await revealAlpha()).scrollIntoViewIfNeeded();
+  const alphaBox = (await bar.boundingBox())!;
+  const betaBox = (await timeline.locator('.qdb-timeline-chart [data-row-id="beta"]').boundingBox())!;
+  await page.mouse.move(alphaBox.x + alphaBox.width / 2, alphaBox.y + alphaBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(alphaBox.x + alphaBox.width / 2, betaBox.y + 5, { steps: 6 });
+  await page.mouse.up();
+  await poll((data) => timelineView(data).rowOrder?.join() === 'alpha,beta', 'Dragging a bar vertically must persist its row order');
+  assert.equal((await get()).rows.find((row) => row.id === 'alpha')?.cells.timelineEnd, laterEnd);
+  assert.deepEqual((await get()).rows.map((row) => row.id), expectedDatabaseOrder);
+  await page.reload();
+  await timelineTable.getByRole('columnheader', { name: '금액', exact: true }).waitFor();
+  assert.deepEqual(await headers(), ['제목', '진행 상태', '금액']);
+  assert.deepEqual(await timelineIds(), ['alpha', 'beta']);
+  await timelineTable.getByText('150', { exact: true }).waitFor();
+  await chooseScale.selectOption('month');
+  await revealAlpha();
+  await screenshot('timeline');
+  const extraRows = Array.from({ length: 9 }, (_, index) => `timeline-extra-${index}`);
+  for (const id of extraRows) await mutate({ type: 'row.add', row: row(id, id) });
+  await page.reload();
+  await timeline.getByRole('button', { name: t('dbx.loadMore', { count: '1' }), exact: true }).waitFor();
+  assert.equal((await timelineIds()).length, 10);
+  await timeline.getByRole('button', { name: t('dbx.loadMore', { count: '1' }), exact: true }).click();
+  assert.equal((await timelineIds()).length, 11);
+  for (const id of extraRows) await mutate({ type: 'row.delete', id });
+  await page.reload();
+  await page.getByRole('tab', { name: t('dbx.layout.table'), exact: true }).click();
+  console.log('Verified: timeline date ranges, saved table columns and calculations, cell edits and row ordering');
+
+  stage = 'timeline dependency settings and linking';
+  const dependencySource = await create('작업 선후 관계 검증');
+  const dependencyEndpoint = `/api/database/${dependencySource.id}`;
+  const dependencyDate = (day: number) => `${due.slice(0, 7)}-${String(day).padStart(2, '0')}`;
+  for (const [id, name] of [['start', '시작일'], ['finish', '종료일']]) {
+    await mutate({ type: 'property.add', property: { id, name, type: 'date' } }, dependencySource.id);
+  }
+  await mutate({
+    type: 'row.add',
+    row: row('predecessor', '자료 준비', { start: dependencyDate(11), finish: dependencyDate(12) }),
+  }, dependencySource.id);
+  await mutate({
+    type: 'row.add',
+    row: row('successor', '검토 및 승인', { start: dependencyDate(15), finish: dependencyDate(16) }),
+  }, dependencySource.id);
+  await mutate({
+    type: 'view.add',
+    view: {
+      ...((await request<DbData>(owner, dependencyEndpoint)).views[0]),
+      id: 'dependency-timeline',
+      name: '일정과 선후 관계',
+      type: 'timeline',
+      dateProperty: 'start',
+      timelineEndProperty: 'finish',
+    },
+  }, dependencySource.id);
+  const dependencyPage = await owner.newPage();
+  dependencyPage.setDefaultTimeout(15000);
+  dependencyPage.on('pageerror', (error) => errors.push(error.message));
+  await dependencyPage.goto(`${origin}/${dependencySource.id}`);
+  await dependencyPage.getByRole('tab', { name: '일정과 선후 관계', exact: true }).click();
+  const dependencyTimeline = dependencyPage.locator('.qdb-timeline');
+  const dependencyScale = dependencyTimeline.getByLabel(t('dbx.timeline.scale'), { exact: true });
+  const dependencyRow = (id: string) =>
+    dependencyTimeline.locator(`.qdb-timeline-chart .qdb-timeline-row[data-row-id="${id}"]`);
+  const predecessorBar = dependencyRow('predecessor').locator('.qdb-timeline-bar');
+  const successorBar = dependencyRow('successor').locator('.qdb-timeline-bar');
+  const handle = dependencyTimeline.locator('.qdb-dependency-handle[data-row-id="predecessor"]');
+  const edge = dependencyTimeline.locator(
+    '.qdb-dependency-edge[data-predecessor-id="predecessor"][data-successor-id="successor"]',
+  );
+  const removeDependency = dependencyTimeline.locator(
+    '.qdb-dependency-remove[data-predecessor-id="predecessor"][data-successor-id="successor"]',
+  );
+  const dependencyAction = async (type: DbMutation['type'], change: () => Promise<void>) => {
+    const [response] = await Promise.all([
+      dependencyPage.waitForResponse((entry) =>
+        entry.url() === `${origin}${dependencyEndpoint}/mutate` &&
+        entry.request().method() === 'POST' &&
+        (entry.request().postDataJSON() as DbMutation).type === type,
+      ),
+      change(),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    return (await response.json()) as DbData;
+  };
+  await dependencyScale.selectOption('month');
+  await predecessorBar.waitFor();
+  await successorBar.waitFor();
+  await dependencyPage.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+  const dependencySettings = dependencyPage.locator('dialog.qdb-settings');
+  await dependencySettings.getByRole('button', { name: t('dbx.dependencies.settings'), exact: true }).click();
+  await dependencySettings.getByRole('checkbox', { name: t('dbx.dependencies.enable'), exact: true }).check();
+  await dependencySettings.getByLabel(t('dbx.dependencies.mode'), { exact: true }).selectOption('preserve');
+  await dependencySettings.getByRole('checkbox', { name: t('dbx.dependencies.avoidWeekends'), exact: true }).uncheck();
+  await dependencySettings.getByLabel(t('dbx.dependencies.start'), { exact: true }).selectOption('start');
+  await dependencySettings.getByLabel(t('dbx.dependencies.end'), { exact: true }).selectOption('finish');
+  await dependencySettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await dependencySettings.waitFor({ state: 'hidden' });
+  assert.deepEqual((await request<DbData>(owner, dependencyEndpoint)).dependencies, {
+    mode: 'preserve', avoidWeekends: false, startPropertyId: 'start', endPropertyId: 'finish',
+  });
+
+  const mouseDrag = async (from: { x: number; y: number }, to: { x: number; y: number }) => {
+    await dependencyPage.mouse.move(from.x, from.y);
+    await dependencyPage.mouse.down();
+    await dependencyPage.mouse.move(to.x, to.y, { steps: 8 });
+    await dependencyPage.mouse.up();
+  };
+  const center = (rect: { x: number; y: number; width: number; height: number }) => ({
+    x: rect.x + rect.width / 2, y: rect.y + rect.height / 2,
+  });
+  await successorBar.scrollIntoViewIfNeeded();
+  await predecessorBar.hover();
+  await handle.waitFor();
+  const linkedDependency = await dependencyAction('row.dependency', async () =>
+    mouseDrag(center((await handle.boundingBox())!), center((await successorBar.boundingBox())!)),
+  );
+  assert.deepEqual(linkedDependency.rows.find((entry) => entry.id === 'successor')?.dependsOn, ['predecessor']);
+  await edge.waitFor();
+  await dependencyPage.reload();
+  await dependencyScale.selectOption('month');
+  await edge.waitFor();
+
+  stage = 'timeline dependency date propagation';
+  const shifted = await dependencyAction('row.update', async () => {
+    const from = center((await predecessorBar.boundingBox())!);
+    const trackWidth = (await dependencyRow('predecessor').locator('.qdb-timeline-track').boundingBox())!.width;
+    await mouseDrag(from, { x: from.x + (trackWidth * 3) / daysInMonth, y: from.y });
+  });
+  assert.deepEqual(shifted.rows.find((entry) => entry.id === 'predecessor')?.cells, {
+    title: '자료 준비', start: dependencyDate(14), finish: dependencyDate(15),
+  });
+  assert.deepEqual(shifted.rows.find((entry) => entry.id === 'successor')?.cells, {
+    title: '검토 및 승인', start: dependencyDate(18), finish: dependencyDate(19),
+  });
+  await dependencyRow('successor')
+    .locator(`.qdb-timeline-bar[data-start="${dependencyDate(18)}"]`)
+    .waitFor();
+  await screenshot('timeline-dependencies', dependencyPage);
+
+  stage = 'timeline dependency removal and keyboard linking';
+  const unlink = async () => {
+    const unlinked = await dependencyAction('row.dependency', () => removeDependency.press('Enter'));
+    assert.deepEqual(unlinked.rows.find((entry) => entry.id === 'successor')?.dependsOn ?? [], []);
+    await edge.waitFor({ state: 'hidden' });
+  };
+  await unlink();
+  const keyboardLinked = await dependencyAction('row.dependency', async () => {
+    await handle.press('Enter');
+    await successorBar.press('Enter');
+  });
+  assert.deepEqual(keyboardLinked.rows.find((entry) => entry.id === 'successor')?.dependsOn, ['predecessor']);
+  await edge.waitFor();
+  await unlink();
+
+  stage = 'timeline dependency actions in row detail';
+  await successorBar.click();
+  const dependencyDetail = dependencyPage.locator('.qdb-row-detail');
+  const dependencyLinks = dependencyDetail.getByRole('region', {
+    name: t('dbx.dependencies.settings'),
+    exact: true,
+  });
+  await dependencyLinks.getByRole('combobox', {
+    name: t('dbx.dependencies.choosePredecessor'),
+    exact: true,
+  }).selectOption('predecessor');
+  const detailLinked = await dependencyAction('row.dependency', () =>
+    dependencyLinks.getByRole('button', { name: t('dbx.dependencies.addLink'), exact: true }).click(),
+  );
+  assert.deepEqual(detailLinked.rows.find((entry) => entry.id === 'successor')?.dependsOn, ['predecessor']);
+  await dependencyLinks.getByRole('button', { name: '자료 준비', exact: true }).waitFor();
+  await dependencyDetail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await dependencyDetail.waitFor({ state: 'hidden' });
+  await edge.waitFor();
+  await unlink();
+  await dependencyPage.close();
+  console.log('Verified: timeline dependency settings, pointer and keyboard connections, date propagation, row details and reload');
+
+  stage = 'database template authoring';
+  const templateSource = await create('회의 템플릿 검증');
+  const templateEndpoint = `/api/database/${templateSource.id}`;
+  const templateCheckboxName = '검토 필요';
+  const templateStateName = '회의 상태';
+  const templateName = '정기 회의 템플릿';
+  const templateTitle = '정기 회의 안건';
+  const templateAgenda = '회의 안건과 진행 순서';
+  const templateNotes = '후속 작업 기록';
+  const templateCopyEdit = '첫 번째 회의의 실제 논의';
+  await mutate(
+    {
+      type: 'property.add',
+      property: { id: 'needs_review', name: templateCheckboxName, type: 'checkbox' },
+    },
+    templateSource.id,
+  );
+  await mutate(
+    {
+      type: 'property.add',
+      property: {
+        id: 'meeting_state',
+        name: templateStateName,
+        type: 'select',
+        options: [{ id: 'planned', name: '예정', color: 'blue' }],
+      },
+    },
+    templateSource.id,
+  );
+  const templateData = await request<DbData>(owner, templateEndpoint);
+  const templateTable = templateData.views[0];
+  const templateTitleProperty = templateData.schema.properties.find(({ type }) => type === 'title');
+  assert.ok(templateTitleProperty);
+  await mutate(
+    {
+      type: 'view.add',
+      view: { ...templateTable, id: 'other-template-view', name: '별도 회의 보기' },
+    },
+    templateSource.id,
+  );
+  const templatePage = await owner.newPage();
+  templatePage.setDefaultTimeout(15000);
+  templatePage.on('pageerror', (error) => errors.push(error.message));
+  await templatePage.goto(`${origin}/${templateSource.id}`);
+  await templatePage.getByRole('tab', { name: t('dbx.layout.table'), exact: true }).waitFor();
+  const templateToolbar = templatePage.locator('.qdb-tools');
+  const templateMenu = templatePage.locator('.qdb-template-menu');
+  const templateEditor = templatePage.locator('.qdb-template-editor[role="dialog"]');
+  const templateNameInput = templateEditor.getByLabel(t('dbx.templates.name'), { exact: true });
+  const templateBody = templateEditor.getByRole('region', {
+    name: t('dbx.templates.body'),
+    exact: true,
+  });
+  const templateDetail = templatePage.locator('.qdb-row-detail');
+  const templateRowBody = templateDetail.getByRole('region', {
+    name: t('dbx.row.body'),
+    exact: true,
+  });
+  const openTemplateMenu = async () => {
+    if (!(await templateMenu.isVisible()))
+      await templateToolbar
+        .getByRole('button', { name: t('dbx.templates.menu'), exact: true })
+        .click();
+    await templateMenu.waitFor();
+  };
+  const templateMenuButton = (name: string) =>
+    templateMenu.getByRole('button', { name, exact: true });
+  const templateAction = async (type: DbMutation['type'], change: () => Promise<void>) => {
+    const [response] = await Promise.all([
+      templatePage.waitForResponse(
+        (entry) =>
+          entry.url() === `${origin}${templateEndpoint}/mutate` &&
+          entry.request().method() === 'POST' &&
+          (entry.request().postDataJSON() as DbMutation).type === type,
+      ),
+      change(),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    return (await response.json()) as DbData;
+  };
+  const openTemplateActions = async (name: string) => {
+    await openTemplateMenu();
+    await templateMenuButton(t('dbx.templates.actions', { name })).click();
+  };
+  await openTemplateMenu();
+  await templateMenuButton(t('dbx.templates.new')).click();
+  await templateEditor.waitFor();
+  await templateNameInput.fill(templateName);
+  await templateEditor.getByLabel(templateTitleProperty.name, { exact: true }).fill(templateTitle);
+  await templateEditor.getByRole('checkbox', { name: templateCheckboxName, exact: true }).check();
+  await templateEditor.getByRole('button', { name: templateStateName, exact: true }).click();
+  const templateStatePicker = templatePage.getByRole('dialog', {
+    name: templateStateName,
+    exact: true,
+  });
+  await templateStatePicker.getByRole('option', { name: '예정', exact: true }).click();
+  await templateStatePicker.waitFor({ state: 'hidden' });
+  const firstTemplateBlock = templateBody.locator('.quilt-editable').first();
+  await firstTemplateBlock.click();
+  await templatePage.keyboard.insertText('/');
+  const templateSlash = templatePage.getByRole('dialog', {
+    name: t('slash.commands'),
+    exact: true,
+  });
+  await templateSlash.getByRole('option', { name: t('block.heading2'), exact: true }).click();
+  await templateSlash.waitFor({ state: 'hidden' });
+  await templatePage.waitForFunction(() =>
+    document.activeElement?.matches('.qdb-template-editor .quilt-heading-2'),
+  );
+  await templatePage.keyboard.insertText(templateAgenda);
+  await templateBody.locator('.quilt-heading-2').press('Enter');
+  const secondTemplateBlock = templateBody.locator('.quilt-editable').nth(1);
+  await secondTemplateBlock.click();
+  await templatePage.keyboard.insertText(templateNotes);
+  await screenshot('template-editor', templatePage);
+  const withTemplate = await templateAction('template.add', () =>
+    templateEditor.getByRole('button', { name: t('dbx.save'), exact: true }).click(),
+  );
+  await templateEditor.waitFor({ state: 'hidden' });
+  const savedTemplate = withTemplate.templates?.find(({ name }) => name === templateName);
+  assert.ok(savedTemplate);
+  assert.equal(savedTemplate.cells[templateTitleProperty.id], templateTitle);
+  assert.equal(savedTemplate.cells.needs_review, true);
+  assert.equal(savedTemplate.cells.meeting_state, 'planned');
+  assert.ok(
+    savedTemplate.content.includes(templateAgenda) && savedTemplate.content.includes(templateNotes),
+  );
+
+  stage = 'creating an independent row from a database template';
+  const existingTemplateRows = new Set<string>();
+  const createTemplateRow = async (change: () => Promise<void>) => {
+    const result = await templateAction('row.add', change);
+    const added = result.rows.filter(({ id }) => !existingTemplateRows.has(id));
+    assert.equal(added.length, 1);
+    existingTemplateRows.add(added[0].id);
+    await templateDetail.waitFor();
+    return added[0];
+  };
+  const inspectTemplateCopy = async (entry: DbData['rows'][number]) => {
+    assert.ok(entry.pageId, 'A template must create a real document together with the row');
+    assert.equal(entry.cells[templateTitleProperty.id], templateTitle);
+    assert.equal(entry.cells.needs_review, true);
+    assert.equal(entry.cells.meeting_state, 'planned');
+    await templateDetail.getByRole('heading', { name: templateTitle, exact: true }).waitFor();
+    await templateRowBody.locator('.quilt-heading-2').filter({ hasText: templateAgenda }).waitFor();
+    await templateRowBody.getByText(templateNotes, { exact: true }).waitFor();
+  };
+  const closeTemplateRow = async () => {
+    await templateDetail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+    await templateDetail.waitFor({ state: 'hidden' });
+  };
+  const inspectBlankTemplateRow = async (entry: DbData['rows'][number]) => {
+    assert.equal(entry.cells[templateTitleProperty.id] || '', '');
+    assert.equal(!!entry.cells.needs_review, false);
+    await templateRowBody.locator('.quilt-editable').first().waitFor();
+    assert.equal(await templateRowBody.getByText(templateAgenda, { exact: true }).count(), 0);
+  };
+  const clickPrimaryNew = () =>
+    templateToolbar.getByRole('button', { name: t('dbx.newRow'), exact: true }).click();
+  await openTemplateMenu();
+  const firstTemplateCopy = await createTemplateRow(() => templateMenuButton(templateName).click());
+  await inspectTemplateCopy(firstTemplateCopy);
+  const editableCopyBody = templateRowBody.locator('.quilt-editable').first();
+  await editableCopyBody.click();
+  await editableCopyBody.press('End');
+  await templatePage.keyboard.insertText(` ${templateCopyEdit}`);
+  await templatePage.waitForFunction(
+    (label) => document.querySelector('.qdb-row-body-status')?.textContent === label,
+    t('dbx.row.saved'),
+  );
+  await closeTemplateRow();
+  const firstCopyContent = await request<{ content: string }>(
+    owner,
+    `/api/pages/${firstTemplateCopy.pageId}`,
+  );
+  assert.ok(firstCopyContent.content.includes(templateCopyEdit));
+
+  stage = 'database template defaults per view and database';
+  await openTemplateActions(templateName);
+  const viewDefault = await templateAction('template.default', () =>
+    templateMenuButton(t('dbx.templates.setDefaultView')).click(),
+  );
+  assert.equal(
+    viewDefault.views.find(({ id }) => id === templateTable.id)?.defaultTemplateId,
+    savedTemplate.id,
+  );
+  await templatePage.reload();
+  const viewDefaultCopy = await createTemplateRow(clickPrimaryNew);
+  assert.notEqual(viewDefaultCopy.pageId, firstTemplateCopy.pageId);
+  await inspectTemplateCopy(viewDefaultCopy);
+  assert.equal(await templateRowBody.getByText(templateCopyEdit, { exact: false }).count(), 0);
+  await closeTemplateRow();
+  await templatePage.getByRole('tab', { name: '별도 회의 보기', exact: true }).click();
+  const otherViewBlank = await createTemplateRow(clickPrimaryNew);
+  await inspectBlankTemplateRow(otherViewBlank);
+  await closeTemplateRow();
+  await openTemplateActions(templateName);
+  const databaseDefault = await templateAction('template.default', () =>
+    templateMenuButton(t('dbx.templates.setDefaultDatabase')).click(),
+  );
+  assert.equal(databaseDefault.defaultTemplateId, savedTemplate.id);
+  await templatePage.reload();
+  const databaseDefaultCopy = await createTemplateRow(clickPrimaryNew);
+  await inspectTemplateCopy(databaseDefaultCopy);
+  await closeTemplateRow();
+  await openTemplateMenu();
+  await screenshot('template-menu', templatePage);
+  const explicitBlank = await createTemplateRow(() =>
+    templateMenuButton(t('dbx.templates.empty')).click(),
+  );
+  await inspectBlankTemplateRow(explicitBlank);
+  await closeTemplateRow();
+  await openTemplateMenu();
+  const blankDefault = await templateAction('template.default', () =>
+    templateMenuButton(t('dbx.templates.setBlankDefaultView')).click(),
+  );
+  assert.equal(
+    blankDefault.views.find(({ id }) => id === 'other-template-view')?.defaultTemplateId,
+    null,
+  );
+  await templatePage.reload();
+  const viewOverrideBlank = await createTemplateRow(clickPrimaryNew);
+  await inspectBlankTemplateRow(viewOverrideBlank);
+  await closeTemplateRow();
+  await openTemplateMenu();
+  const inheritedDefault = await templateAction('template.default', () =>
+    templateMenuButton(t('dbx.templates.inheritDefault')).click(),
+  );
+  assert.equal(
+    inheritedDefault.views.find(({ id }) => id === 'other-template-view')?.defaultTemplateId,
+    undefined,
+  );
+  assert.equal(inheritedDefault.defaultTemplateId, savedTemplate.id);
+
+  stage = 'duplicate, edit, and delete a database template';
+  await openTemplateActions(templateName);
+  const duplicatedTemplates = await templateAction('template.duplicate', () =>
+    templateMenuButton(t('dbx.templates.duplicate')).click(),
+  );
+  const duplicatedTemplate = duplicatedTemplates.templates?.find(
+    ({ id }) => id !== savedTemplate.id,
+  );
+  assert.ok(duplicatedTemplate);
+  assert.deepEqual(duplicatedTemplate.cells, savedTemplate.cells);
+  assert.equal(duplicatedTemplate.content, savedTemplate.content);
+  await openTemplateActions(duplicatedTemplate.name);
+  await templateMenuButton(t('dbx.templates.edit')).click();
+  await templateEditor.waitFor();
+  await templateBody.getByText(templateAgenda, { exact: true }).waitFor();
+  const editedTemplateName = '검토 옵션을 바꾼 사본';
+  const linkedTemplateTitle = '연결 보기 회의 안건';
+  await templateNameInput.fill(editedTemplateName);
+  await templateEditor
+    .getByLabel(templateTitleProperty.name, { exact: true })
+    .fill(linkedTemplateTitle);
+  await templateEditor.getByRole('checkbox', { name: templateCheckboxName, exact: true }).uncheck();
+  const editedTemplates = await templateAction('template.update', () =>
+    templateEditor.getByRole('button', { name: t('dbx.save'), exact: true }).click(),
+  );
+  await templateEditor.waitFor({ state: 'hidden' });
+  assert.equal(
+    editedTemplates.templates?.find(({ id }) => id === duplicatedTemplate.id)?.cells.needs_review,
+    false,
+  );
+  assert.equal(
+    editedTemplates.templates?.find(({ id }) => id === savedTemplate.id)?.cells.needs_review,
+    true,
+  );
+
+  stage = 'independent linked-view template default';
+  const templateDestination = await request<Page>(owner, '/api/pages', 'POST', {
+    title: '연결된 회의 템플릿',
+    type: 'doc',
+    scope: 'personal',
+  });
+  const templateLinkId = crypto.randomUUID();
+  await request(owner, `${templateEndpoint}/linked`, 'POST', {
+    id: templateLinkId,
+    pageId: templateDestination.id,
+    view: { ...templateTable, id: templateLinkId, name: '회의 연결 보기' },
+  });
+  await templatePage.goto(`${origin}/${templateDestination.id}`);
+  const templateLinkedView = templatePage.locator(`#linked-${templateLinkId}`);
+  const templateLinkedSettings = templatePage.locator('dialog.qdb-settings');
+  await templateLinkedView
+    .getByRole('button', { name: t('dbx.viewSettings'), exact: true })
+    .click();
+  const templateLinkedDefault = templateLinkedSettings.getByRole('combobox', {
+    name: t('dbx.templates.defaultForView'),
+    exact: true,
+  });
+  await templateLinkedDefault.selectOption(`template:${duplicatedTemplate.id}`);
+  await templateLinkedSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await templateLinkedSettings.waitFor({ state: 'hidden' });
+  await templatePage.reload();
+  await templateLinkedView
+    .getByRole('button', { name: t('dbx.viewSettings'), exact: true })
+    .click();
+  assert.equal(await templateLinkedDefault.inputValue(), `template:${duplicatedTemplate.id}`);
+  await templateLinkedSettings.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+  await templateLinkedSettings.waitFor({ state: 'hidden' });
+  const linkedTemplateCopy = await createTemplateRow(() =>
+    templateLinkedView
+      .locator('.quilt-linked-toolbar')
+      .getByRole('button', { name: t('dbx.newRow'), exact: true })
+      .click(),
+  );
+  assert.equal(linkedTemplateCopy.cells[templateTitleProperty.id], linkedTemplateTitle);
+  assert.equal(linkedTemplateCopy.cells.needs_review, false);
+  assert.equal(linkedTemplateCopy.cells.meeting_state, 'planned');
+  assert.ok(linkedTemplateCopy.pageId);
+  const linkedTemplateContent = await request<{ content: string }>(
+    owner,
+    `/api/pages/${linkedTemplateCopy.pageId}`,
+  );
+  assert.ok(linkedTemplateContent.content.includes(templateAgenda));
+  const sourceTemplateSettings = await request<DbData>(owner, templateEndpoint);
+  assert.equal(sourceTemplateSettings.defaultTemplateId, savedTemplate.id);
+  assert.equal(
+    sourceTemplateSettings.views.find(({ id }) => id === templateTable.id)?.defaultTemplateId,
+    savedTemplate.id,
+  );
+  await closeTemplateRow();
+
+  stage = 'delete a database template without removing copies';
+  await openTemplateActions(editedTemplateName);
+  await templateMenuButton(t('dbx.templates.delete')).click();
+  const deletedTemplate = await templateAction('template.delete', () =>
+    templateMenuButton(t('dbx.templates.confirmDelete')).click(),
+  );
+  assert.deepEqual(
+    deletedTemplate.templates?.map(({ id }) => id),
+    [savedTemplate.id],
+  );
+  assert.equal(deletedTemplate.rows.length, existingTemplateRows.size);
+  console.log(
+    'Verified: rich database templates, independent materialized rows, source and linked-view defaults, explicit blank rows, and template lifecycle',
+  );
+
+  stage = 'repeating template schedule and scheduled Worker event';
+  const repeatEndpoint = `${templateEndpoint}/templates/${savedTemplate.id}/repeat`;
+  const repeatDialog = templatePage.locator('dialog.qdb-template-repeat-dialog');
+  const repeatLabel = (name: string) =>
+    repeatDialog.getByLabel(t(`dbx.templates.repeat.${name}`), { exact: true });
+  const openRepeat = async () => {
+    await openTemplateActions(templateName);
+    await templateMenuButton(t('dbx.templates.repeat.title')).click();
+    await repeatDialog.waitFor();
+  };
+  const firstRunAt = Math.ceil((Date.now() + 120_000) / 60_000) * 60_000;
+  const firstRunInSeoul = new Date(firstRunAt + 9 * 60 * 60_000).toISOString();
+  await openRepeat();
+  await repeatLabel('frequency').selectOption('daily');
+  await repeatLabel('interval').fill('1');
+  await repeatLabel('startDate').fill(firstRunInSeoul.slice(0, 10));
+  await repeatLabel('time').fill(firstRunInSeoul.slice(11, 16));
+  await repeatLabel('timeZone').fill('Asia/Seoul');
+  await repeatDialog.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await repeatDialog.waitFor({ state: 'hidden' });
+  const { repeat } = await request<{ repeat: DbTemplateRepeat | null }>(owner, repeatEndpoint);
+  assert.ok(repeat);
+  assert.equal(repeat.nextRunAt, firstRunAt);
+  await templatePage.reload();
+  await openRepeat();
+  assert.equal(await repeatLabel('timeZone').inputValue(), 'Asia/Seoul');
+  await repeatDialog.locator('output').waitFor();
+  await screenshot('template-repeat', templatePage);
+  await templatePage.goto(`${origin}/healthz`);
+  const run = (scheduledTime: number) =>
+    worker.scheduled({ scheduledTime, cron: '* * * * *', noRetry() {} }, host.bindings);
+  await run(firstRunAt - 1);
+  assert.equal((await request<DbData>(owner, templateEndpoint)).rows.length, deletedTemplate.rows.length);
+  await Promise.all([run(firstRunAt), run(firstRunAt)]);
+  const generated = (await request<DbData>(owner, templateEndpoint)).rows.filter(
+    (entry) => !existingTemplateRows.has(entry.id),
+  );
+  assert.equal(generated.length, 1);
+  assert.equal(generated[0].cells[templateTitleProperty.id], templateTitle);
+  assert.equal(generated[0].cells.needs_review, true);
+  assert.ok(generated[0].pageId);
+  const scheduledPage = await request<{ content: string }>(owner, `/api/pages/${generated[0].pageId}`);
+  assert.ok(scheduledPage.content.includes(templateAgenda));
+  const nextRepeat = (await request<{ repeat: DbTemplateRepeat }>(owner, repeatEndpoint)).repeat;
+  assert.equal(nextRepeat.nextRunAt, firstRunAt + 24 * 60 * 60_000);
+  await templatePage.goto(`${origin}/${templateSource.id}`);
+  await openRepeat();
+  await repeatDialog
+    .getByRole('button', { name: t('dbx.templates.repeat.stop'), exact: true })
+    .click();
+  await repeatDialog.waitFor({ state: 'hidden' });
+  assert.equal((await request<{ repeat: DbTemplateRepeat | null }>(owner, repeatEndpoint)).repeat, null);
+  await run(nextRepeat.nextRunAt);
+  assert.equal((await request<DbData>(owner, templateEndpoint)).rows.length, deletedTemplate.rows.length + 1);
+  await templatePage.close();
+  console.log('Verified: a template scheduled in Seoul time creates one real page without an open database tab, then stops when disabled');
+
+  stage = 'database charts and drilldowns';
+  await page.getByRole('tab', { name: names.chart, exact: true }).click();
+  const chart = page.locator('.qdb-chart');
+  const chartSettings = async (fields: Record<string, string>, toggles: Record<string, boolean> = {}) => {
+    await page.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+    for (const [key, value] of Object.entries(fields))
+      await settings.getByLabel(t(`dbx.chart.${key}`), { exact: true }).selectOption(value);
+    for (const [key, value] of Object.entries(toggles))
+      await settings.getByRole('checkbox', { name: t(`dbx.chart.${key}`), exact: true }).setChecked(value);
+    await settings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+    await settings.waitFor({ state: 'hidden' });
+  };
+  const showChartData = async () => {
+    const details = chart.locator('.qdb-chart-data');
+    await details.waitFor();
+    if ((await details.getAttribute('open')) === null) await details.locator('summary').click();
+    return details;
+  };
+  const chartValue = (category: string, value: string) =>
+    chart.locator(`tr[data-chart-category="${category}"]`).getByRole('button', { name: value, exact: true });
+
+  await chartSettings({ category: 'status', value: 'price', aggregation: 'sum' });
+  await showChartData();
+  await chartValue('완료', '100').waitFor();
+  await chartValue('진행 중', '50').waitFor();
+  const canvasPoint = await chart.locator('canvas').evaluate((canvas: HTMLCanvasElement) => {
+    const { width, height } = canvas;
+    const { data } = canvas.getContext('2d')!.getImageData(0, 0, width, height);
+    for (let y = 2; y < height - 2; y++) {
+      for (let x = 2; x < width - 2; x++) {
+        const index = (y * width + x) * 4;
+        if (data[index] === 0 && data[index + 1] === 160 && data[index + 2] === 135 && data[index + 3] === 255)
+          return { x: x * canvas.clientWidth / width + 1, y: y * canvas.clientHeight / height + 1 };
+      }
+    }
+    return null;
+  });
+  assert.ok(canvasPoint, 'Chart must paint a real bar for the doing group');
+  await chart.locator('canvas').click({ position: canvasPoint });
+  const drilldown = chart.getByRole('dialog', { name: t('dbx.chart.drilldown'), exact: true });
+  await drilldown.getByRole('button', { name: '베타 프로젝트', exact: true }).click();
+  await detail.getByRole('heading', { name: '베타 프로젝트', exact: true }).waitFor();
+  assert.equal(await detail.locator('.qdb-row-properties .qdb-cell-trigger').count(), 0);
+  await page.keyboard.press('Escape');
+  await detail.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('.qdb-tools .qdb-primary').count(), 0);
+
+  await chartSettings({ kind: 'horizontal', category: 'title', series: 'status' });
+  assert.equal(await chart.getAttribute('data-chart-kind'), 'horizontal');
+  await showChartData();
+  await chartValue('알파 프로젝트', '100').waitFor();
+  const doneLegend = chart.locator('.qdb-chart-legend').getByRole('button', { name: '완료', exact: true });
+  await doneLegend.click();
+  assert.equal(await chartValue('알파 프로젝트', '100').count(), 0);
+  await doneLegend.click();
+  await chartValue('알파 프로젝트', '100').waitFor();
+  stage = 'persistent chart group visibility';
+  const groupButton = chart.getByRole('button', { name: t('dbx.chart.manageGroups'), exact: true });
+  const groupDialog = page.getByRole('dialog', { name: t('dbx.chart.manageGroups'), exact: true });
+  const changeGroup = async (name: string, visible: boolean) => {
+    const response = page.waitForResponse((entry) =>
+      entry.url().endsWith(`${endpoint}/mutate`) &&
+      entry.request().postDataJSON()?.type === 'view.chart.group.visibility',
+    );
+    await groupDialog.getByRole('checkbox', { name, exact: true }).setChecked(visible);
+    assert.equal((await response).ok(), true);
+  };
+  await groupButton.click();
+  await changeGroup('베타 프로젝트', false);
+  await changeGroup('진행 중', false);
+  await page.keyboard.press('Escape');
+  await showChartData();
+  await chartValue('알파 프로젝트', '100').waitFor();
+  assert.equal(await chart.locator('tr[data-chart-category="베타 프로젝트"]').count(), 0);
+  await page.reload();
+  await groupButton.click();
+  assert.equal(await groupDialog.getByRole('checkbox', { name: '베타 프로젝트', exact: true }).isChecked(), false);
+  assert.equal(await groupDialog.getByRole('checkbox', { name: '진행 중', exact: true }).isChecked(), false);
+  await changeGroup('베타 프로젝트', true);
+  await changeGroup('진행 중', true);
+  await page.keyboard.press('Escape');
+  await groupDialog.waitFor({ state: 'hidden' });
+
+  await chartSettings(
+    { kind: 'line', category: 'status', series: '', height: 'large', gridDirection: 'both' },
+    { cumulative: true, smoothLine: true, gradientArea: true, showCategoryName: true, showValueName: true },
+  );
+  await showChartData();
+  await chartValue('완료', '150').click();
+  assert.equal(await drilldown.getByRole('button', { name: /프로젝트$/ }).count(), 2);
+  await page.keyboard.press('Escape');
+  await drilldown.waitFor({ state: 'hidden' });
+  stage = 'chart image preview and exports';
+  await page.reload();
+  await chart.locator('canvas').waitFor();
+  assert.equal(await chart.locator('canvas').evaluate((el) => el.clientHeight), 475);
+  const saveImage = chart.getByRole('button', { name: t('dbx.chart.export'), exact: true });
+  await saveImage.click();
+  const imageDialog = page.getByRole('dialog', { name: t('dbx.chart.export'), exact: true });
+  await imageDialog.getByLabel(t('dbx.chart.export.background')).selectOption('transparent');
+  const previewImage = imageDialog.getByRole('img', { name: t('dbx.chart.export.preview') });
+  await previewImage.evaluate(async (image: HTMLImageElement) => image.decode());
+  const dialogBounds = (await imageDialog.boundingBox())!;
+  assert.ok(Math.abs(dialogBounds.x + dialogBounds.width / 2 - 720) <= 2);
+  assert.ok(Math.abs(dialogBounds.y + dialogBounds.height / 2 - 500) <= 2);
+  await screenshot('chart-export');
+  const exportAs = async (key: 'svg' | 'png') => {
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      imageDialog.getByRole('button', { name: t(`dbx.chart.export.${key}`), exact: true }).click(),
+    ]);
+    assert.equal(download.suggestedFilename(), `${names.chart}.${key}`);
+    return readFileSync((await download.path())!);
+  };
+  const svg = (await exportAs('svg')).toString();
+  assert.match(svg, /<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.match(svg, /<linearGradient/);
+  assert.match(svg, /<path d="M [^"]+ C /);
+  assert.match(svg, />진행 상태<\/text>/);
+  assert.match(svg, />합계 · 금액<\/text>/);
+  assert.doesNotMatch(svg, /<image|<rect/);
+  const png = await exportAs('png');
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.equal(png.readUInt32BE(16), 1920);
+  await owner.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await imageDialog.getByRole('button', { name: t('dbx.chart.export.copy'), exact: true }).click();
+  await imageDialog.getByRole('status').filter({ hasText: t('dbx.chart.export.copied') }).waitFor();
+  const copied = await page.evaluate(async () => {
+    const [write] = await navigator.clipboard.read();
+    const image = await createImageBitmap(await write.getType('image/png'));
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(image, 0, 0);
+    const pixels = ctx.getImageData(0, 0, image.width, image.height).data;
+    return { width: image.width, cornerAlpha: pixels[3], painted: pixels.some((value, index) => index % 4 === 3 && value > 0) };
+  });
+  assert.deepEqual(copied, { width: 1920, cornerAlpha: 0, painted: true });
+  await page.keyboard.press('Escape');
+  await imageDialog.waitFor({ state: 'hidden' });
+  assert.equal(await saveImage.evaluate((button) => button === document.activeElement), true);
+  console.log('Verified: persistent chart styling, image preview, vector SVG, transparent PNG and clipboard');
+
+  stage = 'number and donut charts';
+  await chartSettings({ kind: 'number' });
+  const metric = chart.locator('.qdb-chart-metric');
+  assert.equal(await metric.innerText(), '150');
+  await page.locator('.qdb-search input').fill('알파');
+  await chart.getByRole('button', { name: '100', exact: true }).waitFor();
+  await page.reload();
+  await chart.getByRole('button', { name: '150', exact: true }).waitFor();
+  await chartSettings(
+    { kind: 'donut', donutLabels: 'percentage', height: 'medium', palette: 'violet' },
+    { showDonutTotal: false, colorByValue: true },
+  );
+  assert.equal(await chart.getAttribute('data-chart-kind'), 'donut');
+  await chart.locator('canvas').waitFor();
+  await showChartData();
+  await chartValue('완료', '100').waitFor();
+  await screenshot('chart');
+  stage = 'chart drilldown saved as a live table';
+  await chartValue('완료', '100').click();
+  await drilldown.getByRole('columnheader', { name: '금액', exact: true }).waitFor();
+  await drilldown.getByRole('row').filter({ hasText: '알파 프로젝트' }).getByText('100', { exact: true }).waitFor();
+  assert.equal(await drilldown.getByRole('button', { name: '베타 프로젝트', exact: true }).count(), 0);
+  await screenshot('chart-drilldown');
+  await drilldown.getByRole('button', { name: t('dbx.chart.saveRows'), exact: true }).click();
+  const savedTable = page.getByRole('tab', { name: t('dbx.chart.drilldownTable'), exact: true });
+  await drilldown.waitFor({ state: 'hidden' });
+  await savedTable.waitFor();
+  assert.equal(await savedTable.getAttribute('aria-selected'), 'true');
+  await alpha().waitFor();
+  assert.equal(await page.locator('.qdb-table tbody tr[data-row-id="beta"]').count(), 0);
+  const savedView = (await get()).views.find((entry) => entry.name === t('dbx.chart.drilldownTable'))!;
+  assert.deepEqual(savedView.chartSlices, [{
+    category: { propertyId: 'status', keys: ['value:"done"'] },
+    measure: { propertyId: 'price', aggregation: 'sum' },
+  }]);
+  await mutate({ type: 'row.add', row: row('chart-match', '새 완료 항목', { status: 'done', price: 20 }) });
+  await mutate({ type: 'row.add', row: row('chart-no-value', '값이 없는 완료 항목', { status: 'done' }) });
+  await page.reload();
+  await page.locator('tr[data-row-id="chart-match"]').waitFor();
+  assert.equal(await page.locator('tr[data-row-id="chart-no-value"]').count(), 0);
+  await mutate({ type: 'row.delete', id: 'chart-match' });
+  await mutate({ type: 'row.delete', id: 'chart-no-value' });
+  await page.getByRole('button', { name: t('dbx.filters'), exact: true }).click();
+  await settings.getByText(t('dbx.chart.savedFilter'), { exact: true }).waitFor();
+  await settings.getByRole('button', { name: t('dbx.chart.clearSavedFilter'), exact: true }).click();
+  await settings.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+  assert.equal((await get()).views.find((entry) => entry.id === savedView.id)?.chartSlices?.length, 1);
+
+  stage = 'chart drilldown linked into a document with a connected editor';
+  const destination = await request<Page>(owner, '/api/pages', 'POST', {
+    title: '연결된 주간 보고서', type: 'doc', scope: 'personal',
+  });
+  const peer = await owner.newPage();
+  peer.on('pageerror', (error) => errors.push(error.message));
+  await peer.goto(`${origin}/${destination.id}`);
+  const peerBody = peer.locator('.quilt-editable[contenteditable="true"]').first();
+  await peerBody.waitFor();
+  assert.equal(await peer.locator('.page-starter').count(), 0);
+  await peerBody.fill('연결하기 전에 작성한 본문');
+
+  await page.reload();
+  await page.getByRole('tab', { name: names.chart, exact: true }).click();
+  await showChartData();
+  await chartValue('완료', '100').click();
+  await drilldown.getByRole('button', { name: t('dbx.link.saveToPage'), exact: true }).click();
+  await drilldown.getByRole('searchbox', { name: t('dbx.link.searchPages'), exact: true }).fill('주간 보고서');
+  await drilldown.getByRole('button', { name: destination.title, exact: true }).click();
+  await page.waitForURL((url) => url.pathname === `/${destination.id}` && url.hash.startsWith('#linked-'));
+  const linked = page.locator('.quilt-linked-database');
+  const linkedPrice = linked.locator('tr[data-row-id="alpha"] td[data-property-id="price"]');
+  await linkedPrice.getByText('100', { exact: true }).waitFor();
+  assert.equal(await linked.locator('tr[data-row-id="beta"]').count(), 0);
+  await page.locator('.quilt-editable').filter({ hasText: '연결하기 전에 작성한 본문' }).waitFor();
+  await peer.locator('.quilt-linked-database').waitFor();
+  await peerBody.fill('연결한 뒤에도 본문을 계속 편집');
+  await page.locator('.quilt-editable').filter({ hasText: '연결한 뒤에도 본문을 계속 편집' }).waitFor();
+  assert.equal((await get()).views.length, 8);
+
+  await mutate({ type: 'row.add', row: row('linked-new', '연결된 보기의 새 행', { status: 'done', price: 10 }) });
+  await linked.locator('tr[data-row-id="linked-new"]').waitFor();
+  const mutation = page.waitForResponse((response) => response.url().endsWith(`${endpoint}/mutate`) &&
+    response.request().postDataJSON()?.type === 'row.update');
+  await linkedPrice.click();
+  const linkedInput = linkedPrice.getByRole('textbox', { name: '금액', exact: true });
+  await linkedInput.fill('107');
+  await linkedInput.press('Enter');
+  assert.equal((await mutation).status(), 200);
+  assert.equal((await get()).rows.find((entry) => entry.id === 'alpha')?.cells.price, 107);
+  await page.reload();
+  await linkedPrice.getByText('107', { exact: true }).waitFor();
+  await screenshot('linked-chart-rows');
+  stage = 'linked chart rows in a published document';
+  await request(owner, `/api/pages/${source.id}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+  const destinationDocument = await request<{ content: string }>(owner, `/api/pages/${destination.id}`);
+  const destinationPublication = await request<{ publication: { slug: string } }>(owner,
+    `/api/hosting/pages/${destination.id}/publication`, 'PUT', {
+      title: destination.title, content: destinationDocument.content,
+    });
+  const docGuests = await browser.newContext({ locale: 'ko-KR' });
+  const publishedDoc = await docGuests.newPage();
+  await publishedDoc.goto(`${origin}/s/${destinationPublication.publication.slug}`);
+  const frozenPrice = publishedDoc.locator('.qdb-snapshot tr[data-row-id="alpha"] td[data-property-id="price"]');
+  await frozenPrice.getByText('107', { exact: true }).waitFor();
+  assert.equal(await publishedDoc.locator('tr[data-row-id="beta"], .qdb-cell-trigger').count(), 0);
+  await mutate({ type: 'row.update', id: 'alpha', cells: { price: 100 } });
+  await mutate({ type: 'row.delete', id: 'linked-new' });
+  await request(owner, `/api/pages/${source.id}/sharing`, 'PUT', { access: 'restricted', permission: 'view' });
+  await publishedDoc.reload();
+  await frozenPrice.getByText('107', { exact: true }).waitFor();
+  await docGuests.close();
+  await peer.close();
+
+  stage = 'slash insertion and independent linked view filters and sorts';
+  const documentBlocks = page.locator('.quilt-editable[contenteditable="true"]');
+  await documentBlocks.nth(1).press('Enter');
+  await documentBlocks.nth(2).fill('연결 보기 다음 본문');
+  assert.equal((await documentBlocks.nth(1).innerText()).trim(), '');
+  await documentBlocks.nth(1).press('/');
+  const slashMenu = page.locator('.quilt-slash-menu');
+  await page.getByRole('combobox', { name: t('slash.search'), exact: true }).fill('linked');
+  await slashMenu.getByRole('option', { name: t('dbx.link.insert'), exact: true }).click();
+  const linkedPicker = page.getByRole('dialog', { name: t('dbx.link.insert'), exact: true });
+  await linkedPicker.getByRole('searchbox', { name: t('dbx.link.searchDatabases') }).fill('예산');
+  await linkedPicker.getByRole('button', { name: '예산', exact: true }).click();
+  await linkedPicker.getByRole('button', {
+    name: t('dbx.link.copyView', { name: t('dbx.layout.table') }), exact: true,
+  }).click();
+  await linkedPicker.waitFor({ state: 'hidden' });
+  const linkedBudget = page.locator('.quilt-linked-database').filter({
+    has: page.locator(`a[href="/${target.id}"]`),
+  });
+  const budgetRows = linkedBudget.locator('tr[data-row-id]');
+  await budgetRows.first().waitFor();
+  assert.deepEqual(await budgetRows.evaluateAll((rows) => rows.map((el) => el.getAttribute('data-row-id'))),
+    ['budget-infra', 'budget-design']);
+  assert.equal(await linkedBudget.evaluate((element) => {
+    const nextText = Array.from(document.querySelectorAll('.quilt-editable'))
+      .find((block) => block.textContent === '연결 보기 다음 본문');
+    return !!nextText && Boolean(element.compareDocumentPosition(nextText) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }), true);
+  const showBudgetSettings = async (tab: 'filters' | 'sorts') => {
+    await linkedBudget.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+    await settings.getByRole('button', { name: t(`dbx.${tab}`), exact: true }).click();
+  };
+  await showBudgetSettings('filters');
+  await settings.getByRole('button', { name: t('dbx.addFilter'), exact: true }).click();
+  await settings.getByRole('combobox', { name: t('dbx.filterProperty'), exact: true }).selectOption('cost');
+  await settings.getByRole('combobox', { name: t('dbx.condition'), exact: true }).selectOption('gt');
+  await settings.getByRole('textbox', { name: t('dbx.filterValue'), exact: true }).fill('49');
+  await settings.getByRole('button', { name: t('dbx.sorts'), exact: true }).click();
+  await settings.getByRole('button', { name: t('dbx.addSort'), exact: true }).click();
+  await settings.getByRole('combobox', { name: t('dbx.sortProperty'), exact: true }).selectOption('cost');
+  await settings.getByRole('combobox', { name: t('dbx.direction'), exact: true }).selectOption('desc');
+  await settings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await settings.waitFor({ state: 'hidden' });
+  await page.reload();
+  await budgetRows.first().waitFor();
+  assert.deepEqual(await budgetRows.evaluateAll((rows) => rows.map((el) => el.getAttribute('data-row-id'))),
+    ['budget-design', 'budget-infra']);
+  await showBudgetSettings('filters');
+  await settings.getByRole('textbox', { name: t('dbx.filterValue'), exact: true }).fill('70');
+  await settings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await settings.waitFor({ state: 'hidden' });
+  assert.equal(await budgetRows.count(), 1);
+  assert.equal(await budgetRows.first().getAttribute('data-row-id'), 'budget-design');
+  const originalBudget = await request<DbData>(owner, `/api/database/${target.id}`);
+  assert.deepEqual(originalBudget.views[0].filters, []);
+  assert.deepEqual(originalBudget.views[0].sorts, []);
+  await screenshot('linked-database-settings');
+
+  await page.goto(`${origin}/${source.id}`);
+  await page.getByRole('tab', { name: t('dbx.layout.table'), exact: true }).click();
+  console.log('Verified: all five chart types, durable group visibility, real drilldown cells and a saved live table');
+  console.log('Verified: chart rows can be linked in another document while it is edited, including live source rows and cell changes');
+  console.log('Verified: a slash command copies an existing view into the document and saves its own persisted filter and sort');
+
   stage = 'dark and narrow screenshots';
   await page.evaluate(() => localStorage.setItem('theme', 'dark'));
   await page.reload();
@@ -673,6 +6442,10 @@ try {
     .waitFor();
   assert.equal(await viewer.locator('.qdb-row-body [contenteditable="true"]').count(), 0);
   await screenshot('member-readonly', viewer);
+  await viewer.goto(`${origin}/${materialized}`);
+  const readOnlyProperties = viewer.locator('.document-page .qdb-row-properties');
+  await readOnlyProperties.getByText('수량', { exact: true }).waitFor();
+  assert.equal(await readOnlyProperties.locator('.qdb-cell-trigger').count(), 0);
   await request(owner, `/api/pages/${source.id}/sharing`, 'PUT', {
     access: 'link',
     permission: 'view',
@@ -718,7 +6491,7 @@ try {
     );
   await anonymous.goto(`${origin}/s/${slug}`);
   await anonymous.locator('.qdb-snapshot .qdb-table tbody tr').first().waitFor();
-  assert.equal(await anonymous.locator('.qdb-snapshot .qdb-view-tabs button').count(), 5);
+  assert.equal(await anonymous.locator('.qdb-snapshot .qdb-view-tabs button').count(), 8);
   const publishedAlpha = () => anonymous.locator('tr[data-row-id="alpha"]');
   assert.equal(
     await publishedAlpha()
@@ -751,7 +6524,7 @@ try {
   );
   assert.ok((await publishedAlpha().innerText()).includes('인프라'));
   assert.ok((await publishedAlpha().innerText()).includes('디자인'));
-  for (const type of ['board', 'gallery', 'list', 'calendar'] as const) {
+  for (const type of ['board', 'gallery', 'list', 'calendar', 'timeline', 'chart'] as const) {
     await anonymous
       .locator('.qdb-view-tabs')
       .getByRole('button', { name: names[type], exact: true })
@@ -760,20 +6533,66 @@ try {
     assert.equal(
       await anonymous
         .locator(
-          '.qdb-table input,.qdb-table select,.qdb-cell-choice-trigger,.qdb-row-actions,[contenteditable="true"]',
+          '.qdb-table input,.qdb-table select,.qdb-cell-choice-trigger,.qdb-row-actions,.qdb-timeline-resize,[contenteditable="true"]',
         )
         .count(),
       0,
     );
     if (type === 'board' || type === 'calendar') await screenshot(`publication-${type}`, anonymous);
   }
+  assert.equal(await anonymous.getByRole('button', { name: t('dbx.chart.manageGroups'), exact: true }).count(), 0);
+  await anonymous.locator('.qdb-chart-data summary').click();
+  await anonymous.locator('tr[data-chart-category="완료"] button').click();
+  const publishedDrilldown = anonymous.getByRole('dialog', { name: t('dbx.chart.drilldown'), exact: true });
+  await publishedDrilldown.getByRole('row').filter({ hasText: '알파 프로젝트' }).waitFor();
+  assert.equal(await publishedDrilldown.getByRole('button', { name: t('dbx.chart.saveRows'), exact: true }).count(), 0);
+  await anonymous.keyboard.press('Escape');
+  await anonymous.locator('.qdb-view-tabs')
+    .getByRole('button', { name: t('dbx.chart.drilldownTable'), exact: true }).click();
+  await publishedAlpha().waitFor();
+  assert.equal(await anonymous.locator('tr[data-row-id="beta"]').count(), 0);
   console.log(
-    'Verified: anonymous /s publication renders five saved database layouts, real formula and public rollup results; private related rows/labels are removed and editing stays disabled',
+    'Verified: anonymous /s publication renders all seven layouts and saved chart rows; private related values are removed and editing stays disabled',
   );
   await anonymousContext.close();
   console.log(
     'Verified: view-only members and anonymous link viewers cannot edit cells; API independently rejects member mutations',
   );
+
+  stage = 'database edit access request';
+  const editAccessDatabase = await create('편집 권한 요청 데이터베이스');
+  const editAccessPermissions = `/api/pages/${editAccessDatabase.id}/sharing/people`;
+  const editAccessMutation = `/api/database/${editAccessDatabase.id}/mutate`;
+  await request(owner, editAccessPermissions, 'POST', { email: 'member@example.test', permission: 'view' });
+  await viewer.goto(`${origin}/${editAccessDatabase.id}`);
+  await viewer.locator('.qdb-table').waitFor();
+  const addApprovedRow = viewer.locator('.qdb-table .qdb-add-row');
+  assert.equal(await addApprovedRow.count(), 0);
+  await viewer.getByRole('button', { name: t('publish.share'), exact: true }).click();
+  await viewer.locator('[data-edit-access-toggle]').click();
+  const editAccessRequest = `${origin}/api/pages/${editAccessDatabase.id}/access-request?intent=edit`;
+  const [submittedAccess] = await Promise.all([
+    viewer.waitForResponse((response) => response.url() === editAccessRequest && response.request().method() === 'POST'),
+    viewer.locator('[data-edit-access-submit]').click(),
+  ]);
+  assert.equal(submittedAccess.ok(), true, await submittedAccess.text());
+  const { requestId } = await submittedAccess.json() as { requestId: string };
+  assert.ok(requestId);
+  await viewer.locator('[data-edit-access-status="pending"]').waitFor();
+  assert.equal(await addApprovedRow.count(), 0);
+  await request(owner, `/api/access-requests/${requestId}`, 'PATCH', { decision: 'approve' });
+  await viewer.locator('[data-edit-access-status="accessible"]').waitFor();
+  await viewer.keyboard.press('Escape');
+  const [createdRow] = await Promise.all([
+    viewer.waitForResponse((response) => response.url() === `${origin}${editAccessMutation}` &&
+      response.request().method() === 'POST' && response.request().postDataJSON().type === 'row.add'),
+    addApprovedRow.click(),
+  ]);
+  assert.equal(createdRow.ok(), true, await createdRow.text());
+  const savedDatabase = await request<DbData>(owner, `/api/database/${editAccessDatabase.id}`);
+  assert.equal(savedDatabase.rows.length, 1);
+  console.log('Verified: database Share requests an approved edit role and enables an actual persisted row without reload');
+
   assert.deepEqual(errors, []);
   rmSync(join(root, '.playwright-mcp/database-failure.png'), { force: true });
   console.log('Verified: database browser smoke completed without browser runtime errors');

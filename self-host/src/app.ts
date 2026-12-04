@@ -16,7 +16,9 @@ import { SqliteDatabase, FileBucket } from './storage';
 import { Rooms } from './rooms';
 import { searchPages } from './search';
 import { validateBlocks } from '../shared/document';
-import { databasePublication } from './database-publication';
+import {
+  databasePublication, freezeLinkedDatabaseBlocks, MAX_PUBLICATION_BYTES, PublicationSizeError,
+} from './database-publication';
 import type { DbData } from '../../worker/src/lib/database-types';
 import { isDatabaseView } from '../../worker/src/lib/page-creation';
 import { convertPageToDatabase } from '../../worker/src/lib/page-conversion';
@@ -145,6 +147,9 @@ export function createHost(
     return response.ok ? ((await response.json()) as { user: User }).user : null;
   };
   const rooms = new Rooms(db, authorize);
+  bindings.APPEND_LINKED_DATABASE_VIEW = (write) => rooms.appendLinkedView(write);
+  bindings.RESTORE_LIVE_DOCUMENT = (id, content, expected, actor) =>
+    rooms.restoreVersion(id, content, expected, actor);
   app.put('/api/auth/admin/sso-config', async (c) => {
     const response = await worker.fetch(c.req.raw, bindings);
     if (response.ok) await rooms.revalidate();
@@ -177,25 +182,27 @@ export function createHost(
       typeof body.title !== 'string' ||
       typeof body.content !== 'string' ||
       body.title.length > 1000 ||
-      body.content.length > 4 * 1024 * 1024
+      Buffer.byteLength(body.content) > MAX_PUBLICATION_BYTES
     )
       return c.json({ error: 'Invalid publication' }, 400);
+    const readDatabase = async (id: string): Promise<DbData> => {
+      const response = await worker.fetch(
+        new Request(new URL(`/api/database/${encodeURIComponent(id)}`, origin), {
+          headers: c.req.raw.headers,
+        }),
+        bindings,
+      );
+      if (!response.ok) throw new Error('Database is not available');
+      return (await response.json()) as DbData;
+    };
     let serialized: string;
     if (page.type === 'database') {
       if (page.wrappedKey) return c.json({ error: 'Encrypted databases cannot be published' }, 400);
       try {
-        const snapshot = await databasePublication(c.env.DB, page, async (id) => {
-          const response = await worker.fetch(
-            new Request(new URL(`/api/database/${encodeURIComponent(id)}`, origin), {
-              headers: c.req.raw.headers,
-            }),
-            bindings,
-          );
-          if (!response.ok) throw new Error('Database is not available');
-          return (await response.json()) as DbData;
-        });
+        const snapshot = await databasePublication(c.env.DB, page, readDatabase, c.get('userId'));
         serialized = JSON.stringify(snapshot);
-      } catch {
+      } catch (error) {
+        if (error instanceof PublicationSizeError) return c.json({ error: error.message }, 400);
         return c.json({ error: 'Invalid database publication' }, 400);
       }
     } else {
@@ -204,12 +211,13 @@ export function createHost(
         return c.json({ error: 'Only readable documents can be published' }, 400);
       try {
         validateBlocks(blocks);
-      } catch {
+        serialized = JSON.stringify(await freezeLinkedDatabaseBlocks(c.env.DB, page, blocks, readDatabase));
+      } catch (error) {
+        if (error instanceof PublicationSizeError) return c.json({ error: error.message }, 400);
         return c.json({ error: 'Invalid publication document' }, 400);
       }
-      serialized = JSON.stringify(blocks);
     }
-    if (serialized.length > 4 * 1024 * 1024)
+    if (Buffer.byteLength(serialized) > MAX_PUBLICATION_BYTES)
       return c.json({ error: 'Publication is too large' }, 400);
     const assets = [
       ...new Set(
@@ -322,7 +330,7 @@ export function createHost(
         409,
       );
     try {
-      rooms.replace(id, body.content);
+      rooms.replace(id, body.content, user);
     } catch {
       return c.json({ error: 'Invalid replacement document' }, 400);
     }
@@ -341,6 +349,7 @@ export function createHost(
       response.ok &&
       c.req.method !== 'GET' &&
       (c.req.path.includes('/sharing') ||
+        (c.req.method === 'PATCH' && c.req.path.startsWith('/api/access-requests/')) ||
         c.req.path.startsWith('/api/workspaces/') ||
         c.req.path.startsWith('/api/auth/accounts/') ||
         c.req.path === '/api/auth/logout-all' ||

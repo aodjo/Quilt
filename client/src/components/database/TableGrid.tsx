@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { ArrowUpRight, ChevronDown, ChevronRight, Plus } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { ArrowUpRight, ChevronDown, ChevronRight, MessageCircle, Plus } from 'lucide-react';
 import type {
   DbViewAggregation,
   DbData,
@@ -9,17 +9,38 @@ import type {
   DbValue,
   DbView,
 } from '../../lib/api';
+import { nextDatabaseStatusCheckboxValue } from '../../../../worker/src/lib/database-status';
+import { canCommentOnProperty, supportsPropertyComments } from '../../../../worker/src/lib/database-property-comments';
 import { aggregate, rowValue, valueText } from '../../lib/databaseView';
+import {
+  databaseGroupLabel,
+  databaseGroupMultiMode,
+  getGroupProperty,
+  groupBucketCellValue,
+  groupBuckets,
+} from '../../lib/databaseGrouping';
+import type { SubItemOutline } from '../../lib/databaseSubItems';
 import { allowedCellAggregations } from '../../lib/databaseCells';
 import { CellEditor, type CellChoice } from './CellValue';
 import { useI18n } from '../../i18n';
 import { TitleColumnMenu, type TitleColumnActions } from './TitleColumnMenu';
+import { SubItemToggle } from './SubItemToggle';
+import { RowDiscussionMarker } from './RowDiscussionMarker';
+import { openRowDiscussionMenu, type DatabaseRowDiscussions } from './rowDiscussions';
+import './table-property-comments.css';
+
+export interface TablePropertyComments {
+  counts: ReadonlyMap<string, ReadonlyMap<string, number>>;
+  canComment: boolean;
+  onOpen: (row: DbRow, property: DbProperty) => void;
+}
 
 interface Props {
   data: DbData;
   view: DbView;
   rows: DbRow[];
   summaryRows: DbRow[];
+  outline?: SubItemOutline;
   properties: DbProperty[];
   readOnly: boolean;
   choices: (property: DbProperty) => CellChoice[];
@@ -27,6 +48,8 @@ interface Props {
   actions: (row: DbRow) => ReactNode;
   titleActions?: TitleColumnActions;
   onOpenRow?: (row: DbRow) => void;
+  propertyComments?: TablePropertyComments;
+  rowDiscussions?: DatabaseRowDiscussions;
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
   onAdd?: (cells?: Record<string, DbValue>) => Promise<DbRow | undefined>;
   onProperty?: (property: DbProperty | 'new') => void;
@@ -36,8 +59,18 @@ interface Props {
   onUpload?: (files: File[]) => Promise<string[]>;
 }
 interface Position {
-  rowId: string;
+  placementKey: string;
   propertyId: string;
+}
+interface RowPlacement {
+  key: string;
+  row: DbRow;
+  groupKey?: string;
+}
+interface CellInteraction {
+  position: Position;
+  editing: boolean;
+  seed?: string;
 }
 const derived = new Set([
   'formula',
@@ -48,13 +81,12 @@ const derived = new Set([
   'last_edited_by',
 ]);
 const plain = new Set(['title', 'text', 'number', 'url', 'email', 'phone_number']);
-const same = (left: Position | null, right: Position) =>
-  left?.rowId === right.rowId && left.propertyId === right.propertyId;
-const cellKey = (position: Position) => `${position.rowId}:${position.propertyId}`;
+const same = (left: Position | undefined, right: Position) =>
+  left?.placementKey === right.placementKey && left.propertyId === right.propertyId;
 const widthFor = (view: DbView, property: DbProperty) =>
   view.widths[property.id] ?? (property.type === 'title' ? 280 : 180);
 
-function Summary({
+export function ColumnCalculation({
   property,
   values,
   operation,
@@ -164,6 +196,7 @@ export function TableGrid({
   view,
   rows: visible,
   summaryRows,
+  outline,
   properties,
   readOnly,
   choices,
@@ -171,6 +204,8 @@ export function TableGrid({
   actions,
   titleActions,
   onOpenRow,
+  propertyComments,
+  rowDiscussions,
   onUpdate,
   onAdd,
   onProperty,
@@ -179,43 +214,77 @@ export function TableGrid({
   onCreateOption,
   onUpload,
 }: Props) {
-  const { t, locale } = useI18n(),
-    [selected, setSelected] = useState<Position | null>(null),
-    [editing, setEditing] = useState(false),
-    [seed, setSeed] = useState<string | undefined>();
+  const { t, locale } = useI18n();
+  const [interaction, setInteraction] = useState<CellInteraction | null>(null);
+  const [newRow, setNewRow] = useState<{ id: string; scope: string; groupKey?: string } | null>(null);
   const [widths, setWidths] = useState<Record<string, number>>({}),
     [adding, setAdding] = useState(false);
   const grid = useRef<HTMLTableElement>(null),
-    cells = useRef(new Map<string, HTMLTableCellElement>()),
-    selection = useRef<Position | null>(null),
-    writing = useRef(false);
+    cells = useRef(new Map<string, Map<string, HTMLTableCellElement>>()),
+    currentInteraction = useRef<CellInteraction | null>(null);
   const resizing = useRef<(() => void) | null>(null),
     addingLock = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollWidth, setScrollWidth] = useState(0);
   const [collapsed, setCollapsed] = useState<string[]>([]);
-  const groupProperty = data.schema.properties.find((property) => property.id === view.groupBy);
-  const groups = new Map<string, { rows: DbRow[]; summary: DbRow[] }>();
-  if (groupProperty) {
-    const displayed = new Set(visible.map((row) => row.id));
-    for (const row of summaryRows) {
-      const label = valueText(data, groupProperty, rowValue(data, row, groupProperty));
-      const group = groups.get(label) ?? { rows: [], summary: [] };
-      group.summary.push(row);
-      if (displayed.has(row.id)) group.rows.push(row);
-      groups.set(label, group);
+  const groupProperty = getGroupProperty(data, view);
+  const groupSettings = view.groupSettings?.propertyId === groupProperty?.id
+    ? view.groupSettings ?? undefined
+    : undefined;
+  const scope = JSON.stringify([view.id, groupProperty?.id, groupSettings?.mode ?? 'exact']);
+  const groupIdentity = (key: string) => JSON.stringify([scope, key]);
+  const isCollapsed = (key: string) => collapsed.includes(groupIdentity(key));
+  const place = (row: DbRow, groupKey?: string): RowPlacement => ({
+    key: JSON.stringify([scope, groupKey, row.id]),
+    row,
+    groupKey,
+  });
+  const hideEmptyGroups = groupSettings?.hideEmpty ?? true;
+  const concealed = new Set(groupSettings?.hidden);
+  const displayed = new Set(visible.map((row) => row.id));
+  const sortedGroups = groupProperty
+    ? groupBuckets(data, summaryRows, groupProperty, groupSettings, {
+        label: (value, member) => databaseGroupLabel(data, groupProperty, value, t, locale, member),
+        includeEmptyValues: !hideEmptyGroups,
+        defaultSort: 'asc',
+        locale,
+        multiMode: databaseGroupMultiMode(view.type, groupProperty),
+        rowForGroup: (row) =>
+          outline?.entries.get(outline.entries.get(row.id)?.rootId ?? row.id)?.row ?? row,
+      })
+        .filter((group) => !concealed.has(group.key) && (!hideEmptyGroups || group.rows.length))
+        .map((group) => ({
+          ...group,
+          placements: group.rows.filter((row) => displayed.has(row.id)).map((row) => place(row, group.key)),
+        }))
+    : [];
+  const grouped = !!groupProperty;
+  const placements = grouped
+    ? sortedGroups.flatMap((group) => (isCollapsed(group.key) ? [] : group.placements))
+    : visible.map((row) => place(row));
+  const placementIndexes = new Map(placements.map(({ key }, index) => [key, index]));
+  const activeInteraction = interaction &&
+    placementIndexes.has(interaction.position.placementKey) &&
+    properties.some(({ id, type }) =>
+      id === interaction.position.propertyId && (!interaction.editing || (!readOnly && !derived.has(type))),
+    )
+    ? interaction
+    : null;
+  if (interaction && !activeInteraction) setInteraction(null);
+  if (newRow && (newRow.scope !== scope || data.rows.some(({ id }) => id === newRow.id))) {
+    setNewRow(null);
+    if (newRow.scope === scope && (newRow.groupKey === undefined || !isCollapsed(newRow.groupKey))) {
+      const candidates = placements.filter(({ row }) => row.id === newRow.id);
+      const placement = candidates.find(({ groupKey }) => groupKey === newRow.groupKey) ?? candidates[0];
+      const title = properties.find(({ type }) => type === 'title');
+      if (placement && title) {
+        setInteraction({ position: { placementKey: placement.key, propertyId: title.id }, editing: true });
+      }
     }
   }
-  const sortedGroups = [...groups]
-    .filter(([, group]) => group.rows.length)
-    .sort(([a], [b]) => {
-      if (!a || !b) return a ? -1 : b ? 1 : 0;
-      return a.localeCompare(b, locale, { numeric: true, sensitivity: 'base' });
-    });
-  const grouped = sortedGroups.length > 0;
-  const rows = grouped
-    ? sortedGroups.flatMap(([label, group]) => (collapsed.includes(label) ? [] : group.rows))
-    : visible;
+  useLayoutEffect(() => {
+    currentInteraction.current = activeInteraction;
+  }, [activeInteraction]);
   const columnWidth = (property: DbProperty) => widths[property.id] ?? widthFor(view, property);
   const frozenIndex = properties.findIndex((property) => property.id === view.frozenThrough);
   const offsets = [0];
@@ -233,25 +302,32 @@ export function TableGrid({
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+  const cellElement = ({ placementKey, propertyId }: Position) =>
+    cells.current.get(placementKey)?.get(propertyId);
   const focus = (position: Position) =>
     requestAnimationFrame(() => {
-      if (same(selection.current, position) && !writing.current)
-        cells.current.get(cellKey(position))?.focus({ preventScroll: true });
+      if (same(currentInteraction.current?.position, position) && !currentInteraction.current?.editing)
+        cellElement(position)?.focus({ preventScroll: true });
     });
-  const select = (position: Position, edit = false, initial?: string) => {
-    selection.current = position;
-    writing.current = edit;
-    setSelected(position);
-    setEditing(edit);
-    setSeed(initial);
-    if (!edit) focus(position);
+  const setCellInteraction = (next: CellInteraction) => {
+    currentInteraction.current = next;
+    setInteraction(next);
+    setNewRow(null);
+  };
+  const select = (position: Position, editing = false, seed?: string) => {
+    setCellInteraction({ position, editing, seed });
+    if (!editing) focus(position);
+  };
+  const finishEditing = (position: Position) => {
+    if (same(currentInteraction.current?.position, position))
+      setCellInteraction({ position, editing: false });
   };
   const navigate = (position: Position, direction: 'next' | 'previous' | 'down' | 'up') => {
-    let row = rows.findIndex((row) => row.id === position.rowId),
+    let row = placementIndexes.get(position.placementKey) ?? -1,
       column = properties.findIndex((property) => property.id === position.propertyId);
     if (row < 0 || column < 0) return;
     if (direction === 'down' || direction === 'up')
-      row = Math.max(0, Math.min(rows.length - 1, row + (direction === 'down' ? 1 : -1)));
+      row = Math.max(0, Math.min(placements.length - 1, row + (direction === 'down' ? 1 : -1)));
     else {
       column += direction === 'next' ? 1 : -1;
       if (column >= properties.length) {
@@ -262,22 +338,21 @@ export function TableGrid({
         row--;
         column = properties.length - 1;
       }
-      if (row < 0 || row >= rows.length) {
-        writing.current = false;
-        setEditing(false);
-        const group = cells.current.get(cellKey(position))?.closest('.qdb-table-group');
+      if (row < 0 || row >= placements.length) {
+        finishEditing(position);
+        const group = cellElement(position)?.closest('.qdb-table-group');
         (group ?? grid.current)
           ?.querySelector<HTMLElement>(row < 0 ? '.qdb-property-row button' : '.qdb-add-row')
           ?.focus();
         return;
       }
     }
-    select({ rowId: rows[row].id, propertyId: properties[column].id });
-    requestAnimationFrame(() =>
-      cells.current
-        .get(cellKey({ rowId: rows[row].id, propertyId: properties[column].id }))
-        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
-    );
+    const next = { placementKey: placements[row].key, propertyId: properties[column].id };
+    select(next);
+    requestAnimationFrame(() => {
+      if (same(currentInteraction.current?.position, next))
+        cellElement(next)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
   };
   const resize = (property: DbProperty, width: number) => {
     const clamped = Math.max(60, Math.min(1600, width));
@@ -292,26 +367,22 @@ export function TableGrid({
         }),
       );
   };
-  const add = async (initialCells?: Record<string, DbValue>) => {
+  const add = async (initialCells?: Record<string, DbValue>, groupKey?: string) => {
     if (!onAdd || addingLock.current) return;
     addingLock.current = true;
     setAdding(true);
+    const previousInteraction = currentInteraction.current;
     try {
       const row = await onAdd(initialCells);
-      const title = properties.find((property) => property.type === 'title');
-      if (row && title) select({ rowId: row.id, propertyId: title.id }, true);
+      if (row && currentInteraction.current === previousInteraction)
+        setNewRow({ id: row.id, scope, groupKey });
     } finally {
       addingLock.current = false;
       setAdding(false);
     }
   };
-  const validSelection =
-    selected &&
-    rows.some((row) => row.id === selected.rowId) &&
-    properties.some((property) => property.id === selected.propertyId)
-      ? selected
-      : null;
-  const columnCount = properties.length + (readOnly ? 1 : 2);
+  const hasRowActions = !readOnly || !!rowDiscussions?.canComment;
+  const columnCount = properties.length + (hasRowActions ? 2 : 1);
   const hasSummary = properties.some((property) => view.aggregations?.[property.id]);
   const header = (
     <tr className="qdb-property-row">
@@ -336,7 +407,7 @@ export function TableGrid({
           ) : (
             <button
               type="button"
-              disabled={readOnly}
+              disabled={readOnly || !onProperty}
               onClick={() => onProperty?.(property)}
               aria-label={t('dbx.editProperty', { name: property.name })}
             >
@@ -414,9 +485,9 @@ export function TableGrid({
           )}
         </th>
       ))}
-      {!readOnly && (
+      {hasRowActions && (
         <th className="qdb-action-column">
-          {onProperty && (
+          {!readOnly && onProperty && (
             <button
               type="button"
               className="qdb-add-property"
@@ -431,38 +502,66 @@ export function TableGrid({
       <th className="qdb-table-spacer" />
     </tr>
   );
-  const renderRow = (row: DbRow) => (
-    <tr key={row.id} data-row-id={row.id}>
+  const renderRow = ({ row, key }: RowPlacement) => (
+    <tr
+      key={key}
+      data-row-id={row.id}
+      data-subitem-depth={outline?.entries.get(row.id)?.depth}
+      onContextMenu={rowDiscussions?.canComment ? openRowDiscussionMenu : undefined}
+    >
       {properties.map((property, columnIndex) => {
-        const position = { rowId: row.id, propertyId: property.id },
-          active = same(selected, position),
+        const position = { placementKey: key, propertyId: property.id },
+          active = same(activeInteraction?.position, position),
+          editing = active && activeInteraction?.editing,
           editable = !readOnly && !derived.has(property.type),
           title = property.type === 'title';
+        const statusDisplay = property.type === 'status' ? view.statusDisplay?.[property.id] : undefined;
+        const statusCheckbox = statusDisplay === 'checkbox';
+        const value = rowValue(data, row, property);
+        const entry = title ? outline?.entries.get(row.id) : undefined;
+        const expandable = !!entry?.childCount;
+        const expanded = !outline?.collapsed.has(row.id);
+        const name = String(row.cells[property.id] ?? '') || t('common.untitled');
+        const commentCount = propertyComments?.counts.get(row.id)?.get(property.id) ?? 0;
+        const canOpenComment = !!propertyComments && !editing && supportsPropertyComments(property, 'table') &&
+          ((commentCount > 0 && !!row.pageId) || (propertyComments.canComment && canCommentOnProperty(row, property, 'table')));
+        const shortcuts = [
+          expandable && 'Alt+ArrowRight Alt+ArrowLeft',
+          statusCheckbox && editable && 'Space Enter F2 Alt+ArrowDown',
+          canOpenComment && 'Control+Shift+M Meta+Shift+M',
+        ].filter(Boolean).join(' ') || undefined;
         return (
           <td
             key={property.id}
             role="gridcell"
             data-property-id={property.id}
             tabIndex={
-              active || (!validSelection && row.id === rows[0]?.id && columnIndex === 0) ? 0 : -1
+              active || (!activeInteraction && key === placements[0]?.key && columnIndex === 0) ? 0 : -1
             }
             aria-selected={active}
             aria-readonly={!editable}
-            aria-label={`${property.name}: ${valueText(data, property, rowValue(data, row, property)) || t('dbx.cell.empty')}`}
+            aria-label={`${property.name}: ${valueText(data, property, value) || t('dbx.cell.empty')}`}
+            aria-keyshortcuts={shortcuts}
             style={sticky(columnIndex)}
-            className={`${active ? 'qdb-selected-cell' : ''}${active && editing ? ' qdb-editing-cell' : ''}${title ? ' qdb-title-grid-cell' : ''}${sticky(columnIndex) ? ' qdb-frozen-column' : ''}${view.wrappedProperties?.includes(property.id) ? ' qdb-wrap-cell' : ''}`}
+            className={`${active ? 'qdb-selected-cell' : ''}${editing ? ' qdb-editing-cell' : ''}${title ? ' qdb-title-grid-cell' : ''}${sticky(columnIndex) ? ' qdb-frozen-column' : ''}${view.wrappedProperties?.includes(property.id) ? ' qdb-wrap-cell' : ''}`}
             ref={(element) => {
-              if (element) cells.current.set(cellKey(position), element);
-              else cells.current.delete(cellKey(position));
-            }}
-            onFocusCapture={() => {
-              if (!same(selection.current, position)) {
-                selection.current = position;
-                writing.current = false;
-                setSelected(position);
-                setEditing(false);
-                setSeed(undefined);
+              if (!element) return;
+              let rowCells = cells.current.get(key);
+              if (!rowCells) {
+                rowCells = new Map();
+                cells.current.set(key, rowCells);
               }
+              rowCells.set(property.id, element);
+              return () => {
+                if (rowCells.get(property.id) !== element) return;
+                rowCells.delete(property.id);
+                if (!rowCells.size && cells.current.get(key) === rowCells) cells.current.delete(key);
+              };
+            }}
+            onFocusCapture={(event) => {
+              if ((event.target as HTMLElement).closest('[data-row-discussion-marker]')) return;
+              if (!active && !same(currentInteraction.current?.position, position))
+                setCellInteraction({ position, editing: false });
             }}
             onClick={(event) => {
               if ((event.target as HTMLElement).closest('.qdb-open-row')) return;
@@ -477,10 +576,33 @@ export function TableGrid({
             onKeyDown={(event) => {
               if (
                 event.defaultPrevented ||
-                writing.current ||
-                (event.target as HTMLElement).closest('.qdb-open-row,a[href]')
+                currentInteraction.current?.editing ||
+                (event.target as HTMLElement).closest('.qdb-open-row,.qdb-subitem-toggle,[data-table-property-comment],[data-row-discussion-marker],a[href]')
               )
                 return;
+              if (canOpenComment && event.shiftKey && !event.altKey && (event.ctrlKey || event.metaKey) &&
+                !event.repeat && !event.nativeEvent.isComposing &&
+                (event.code === 'KeyM' || event.key.toLowerCase() === 'm')) {
+                event.preventDefault();
+                event.stopPropagation();
+                propertyComments.onOpen(row, property);
+                return;
+              }
+              if (editable && statusCheckbox && event.altKey && event.key === 'ArrowDown') {
+                event.preventDefault();
+                event.stopPropagation();
+                select(position, true);
+                return;
+              }
+              if (
+                expandable && event.altKey &&
+                (event.key === 'ArrowRight' || event.key === 'ArrowLeft')
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (expanded !== (event.key === 'ArrowRight')) outline?.toggle(row.id);
+                return;
+              }
               if (
                 editable &&
                 plain.has(property.type) &&
@@ -508,14 +630,19 @@ export function TableGrid({
                 event.preventDefault();
                 event.stopPropagation();
                 if (editable && property.type === 'checkbox') {
-                  onUpdate?.(row, property, !rowValue(data, row, property));
+                  onUpdate?.(row, property, !value);
                   select(position);
                 } else if (editable) select(position, true);
                 else navigate(position, 'down');
-              } else if (editable && property.type === 'checkbox' && event.key === ' ') {
+              } else if (editable && event.key === ' ' && (property.type === 'checkbox' || statusCheckbox)) {
                 event.preventDefault();
                 event.stopPropagation();
-                onUpdate?.(row, property, !rowValue(data, row, property));
+                if (statusCheckbox) {
+                  if (!event.repeat && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+                    const next = nextDatabaseStatusCheckboxValue(property, value ?? null);
+                    if (next !== undefined) onUpdate?.(row, property, next);
+                  }
+                } else onUpdate?.(row, property, !value);
               } else if (editable && (event.key === 'Backspace' || event.key === 'Delete')) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -535,13 +662,20 @@ export function TableGrid({
             }}
           >
             <div className={title ? 'qdb-title-cell' : 'qdb-value-cell'}>
+              {entry && outline && (
+                <SubItemToggle
+                  name={name}
+                  depth={entry.depth}
+                  count={entry.childCount}
+                  expanded={expanded}
+                  onToggle={() => outline.toggle(row.id)}
+                />
+              )}
               {title && onOpenRow && (
                 <button
                   type="button"
                   className="qdb-open-row"
-                  aria-label={t('dbx.openRow', {
-                    name: String(row.cells[property.id] ?? '') || t('common.untitled'),
-                  })}
+                  aria-label={t('dbx.openRow', { name })}
                   onClick={(event) => {
                     event.stopPropagation();
                     onOpenRow(row);
@@ -553,24 +687,21 @@ export function TableGrid({
               )}
               <CellEditor
                 property={property}
-                value={rowValue(data, row, property)}
+                value={value}
                 error={data.errors?.[row.id]?.[property.id]}
                 choices={choices(property)}
+                statusDisplay={statusDisplay}
                 readOnly={!editable}
                 pageIcon={
                   title && view.showPageIcons !== false
                     ? (data.rowIcons?.[row.id] ?? '')
                     : undefined
                 }
-                editing={active && editing}
-                initialInput={active ? seed : undefined}
+                editing={!!editing}
+                initialInput={active ? activeInteraction?.seed : undefined}
                 onEditingChange={(value) => {
                   if (value) select(position, true);
-                  else if (same(selection.current, position)) {
-                    writing.current = false;
-                    setEditing(false);
-                    setSeed(undefined);
-                  }
+                  else finishEditing(position);
                 }}
                 onNavigate={(direction) => navigate(position, direction)}
                 onChange={(value) => onUpdate?.(row, property, value)}
@@ -579,24 +710,49 @@ export function TableGrid({
                   onCreateOption ? (name) => onCreateOption(property, name) : undefined
                 }
               />
+              {title && <RowDiscussionMarker discussions={rowDiscussions} row={row} name={name} />}
+              {canOpenComment && (
+                <button
+                  type="button"
+                  className="qdb-table-property-comment"
+                  data-table-property-comment=""
+                  data-table-property-comment-count={commentCount || undefined}
+                  aria-haspopup="dialog"
+                  aria-label={t(commentCount ? 'comments.propertyOpen' : 'comments.propertyAdd', {
+                    name: property.name, count: commentCount,
+                  })}
+                  tabIndex={-1}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                  }}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    propertyComments.onOpen(row, property);
+                  }}
+                >
+                  <MessageCircle size={14} aria-hidden="true" />
+                  {!!commentCount && <span aria-hidden="true">{commentCount > 99 ? '99+' : commentCount}</span>}
+                </button>
+              )}
             </div>
           </td>
         );
       })}
-      {!readOnly && <td className="qdb-action-column">{actions(row)}</td>}
+      {hasRowActions && <td className="qdb-action-column">{actions(row)}</td>}
       <td className="qdb-table-spacer" />
     </tr>
   );
-  const renderAddRow = (initialCells?: Record<string, DbValue>) =>
+  const renderAddRow = (initialCells?: Record<string, DbValue>, groupKey?: string) =>
     !readOnly &&
     onAdd && (
       <tr className="qdb-new-row">
-        <td colSpan={properties.length + 2}>
+        <td colSpan={columnCount}>
           <button
             type="button"
             className="qdb-add-row"
             disabled={adding}
-            onClick={() => void add(initialCells)}
+            onClick={() => void add(initialCells, groupKey)}
           >
             <Plus size={15} />
             {t('dbx.newRow')}
@@ -613,7 +769,7 @@ export function TableGrid({
             className={sticky(index) ? 'qdb-frozen-column' : undefined}
             style={sticky(index)}
           >
-            <Summary
+            <ColumnCalculation
               property={property}
               values={sectionRows.map((row) => rowValue(data, row, property))}
               operation={view.aggregations?.[property.id]}
@@ -626,16 +782,16 @@ export function TableGrid({
             />
           </td>
         ))}
-        {!readOnly && <td className="qdb-action-column" />}
+        {hasRowActions && <td className="qdb-action-column" />}
         <td className="qdb-table-spacer" />
       </tr>
     );
-  const visibleGroupCount = sortedGroups.filter(([label]) => !collapsed.includes(label)).length;
-  const rowCount = grouped
-    ? rows.length +
+  const visibleGroupCount = sortedGroups.filter(({ key }) => !isCollapsed(key)).length;
+  const rowCount = grouped && sortedGroups.length
+    ? placements.length +
       sortedGroups.length +
       visibleGroupCount * (1 + Number(!!onAdd && !readOnly) + Number(hasSummary))
-    : rows.length + 1 + Number(!!onAdd && !readOnly) + Number(hasSummary);
+    : placements.length + 1 + Number(!!onAdd && !readOnly) + Number(grouped || hasSummary);
   return (
     <div ref={scroller} className="qdb-table-scroll">
       <table
@@ -648,7 +804,7 @@ export function TableGrid({
         style={{
           width: properties.reduce(
             (sum, property) => sum + (widths[property.id] ?? widthFor(view, property)),
-            readOnly ? 44 : 84,
+            hasRowActions ? 84 : 44,
           ),
         }}
       >
@@ -659,18 +815,19 @@ export function TableGrid({
               style={{ width: widths[property.id] ?? widthFor(view, property) }}
             />
           ))}
-          {!readOnly && <col style={{ width: 40 }} />}
+          {hasRowActions && <col style={{ width: 40 }} />}
           <col />
         </colgroup>
-        {!grouped && <thead>{header}</thead>}
-        {grouped && groupProperty ? (
-          sortedGroups.map(([label, group]) => {
-            const expanded = !collapsed.includes(label);
-            const groupName = label || t('dbx.emptyPropertyGroup', { name: groupProperty.name });
-            const initialCells =
-              groupProperty.type === 'title' && label ? { [groupProperty.id]: label } : undefined;
+        {(!grouped || !sortedGroups.length) && <thead>{header}</thead>}
+        {groupProperty && sortedGroups.length ? (
+          sortedGroups.map((group) => {
+            const identity = groupIdentity(group.key);
+            const expanded = !isCollapsed(group.key);
+            const groupName = group.label;
+            const cell = groupBucketCellValue(groupProperty, group);
+            const initialCells = cell === undefined ? undefined : { [groupProperty.id]: cell };
             return (
-              <tbody key={label} className="qdb-table-group" aria-label={groupName}>
+              <tbody key={identity} className="qdb-table-group" data-group-key={group.key} aria-label={groupName}>
                 <tr className="qdb-group-row">
                   <td colSpan={columnCount}>
                     <button
@@ -679,27 +836,32 @@ export function TableGrid({
                       onClick={() =>
                         setCollapsed((current) =>
                           expanded
-                            ? [...current, label]
-                            : current.filter((value) => value !== label),
+                            ? [...current, identity]
+                            : current.filter((value) => value !== identity),
                         )
                       }
                     >
                       {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                       <span title={groupName}>{groupName}</span>
-                      <small>{group.summary.length}</small>
+                      <small>{group.rows.length}</small>
                     </button>
                   </td>
                 </tr>
                 {expanded && header}
-                {expanded && group.rows.map(renderRow)}
-                {expanded && renderAddRow(initialCells)}
-                {expanded && renderSummary(group.summary)}
+                {expanded && group.placements.map(renderRow)}
+                {expanded && (!group.bucket || initialCells) && renderAddRow(initialCells, group.key)}
+                {expanded && renderSummary(group.rows)}
               </tbody>
             );
           })
         ) : (
           <tbody>
-            {rows.map(renderRow)}
+            {grouped && (
+              <tr>
+                <td colSpan={columnCount} className="qdb-empty">{t('dbx.group.noneVisible')}</td>
+              </tr>
+            )}
+            {placements.map(renderRow)}
             {renderAddRow()}
           </tbody>
         )}

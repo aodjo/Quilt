@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
+import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, X } from 'lucide-react';
 import type {
@@ -6,6 +7,13 @@ import type {
   DbOption,
   DbProperty,
   DbRow,
+  DbRowLayoutTab,
+  DbRowPageOptions,
+  DbRowPropertyModuleOperation,
+  DbRowPropertyMovePosition,
+  DbRowPropertyPlacement,
+  DbRowPropertySectionOperation,
+  DbRowPropertyVisibility,
   DbValue,
 } from '../../../../worker/src/lib/database-types';
 import * as api from '../../lib/api';
@@ -16,35 +24,54 @@ import { QuiltEditor, isParseError, parseContent, serializeBlocks } from '../../
 import type { Block } from '../../lib/editor';
 import type { CollaborationClient } from '../../lib/editor/collaboration';
 import { ReadOnlyBlocks } from '../PublishedPage';
-import { CellEditor } from './CellValue';
 import type { CellChoice } from './CellValue';
+import { RowLayoutTabs } from './RowLayoutTabs';
+import { RowCommentScope, RowPageDiscussion } from './RowComments';
+import { RowProperties } from './RowProperties';
+import { RowDependencyLinks } from './RowDependencyLinks';
+import { SubItemRowLinks } from './SubItemRowLinks';
 import './row-detail.css';
 
-export interface RowDetailProps {
-  databaseId: string;
+interface RowDetailContentProps {
   row: DbRow;
   data: DbData;
   readOnly: boolean;
   publicLink?: boolean;
+  commentUser?: api.User;
+  snapshotRow?: boolean;
+  renderLinkedView?: (tab: DbRowLayoutTab) => ReactNode;
   theme: 'light' | 'dark';
+  mode: 'side' | 'center';
   choices?: Record<string, CellChoice[]>;
   onChange: (propertyId: string, value: DbValue) => void;
   onUpload?: (files: File[]) => Promise<string[]>;
   onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
+  onVisibilityChange?: (propertyId: string, visibility: DbRowPropertyVisibility) => Promise<unknown>;
+  onMoveProperty?: (propertyId: string, targetId: string, position: DbRowPropertyMovePosition, scope?: 'pinned' | 'section') => Promise<unknown>;
+  onPinProperty?: (propertyId: string, pinned: boolean) => Promise<unknown>;
+  onPropertySectionChange?: (operation: DbRowPropertySectionOperation) => Promise<unknown>;
+  onPropertyPlacementChange?: (placement: DbRowPropertyPlacement) => Promise<unknown>;
+  onRowPageOptionsChange?: (patch: DbRowPageOptions) => Promise<unknown>;
+  onRowPageWidthChange?: (rowFullWidth: boolean | null) => Promise<unknown>;
+  onPropertyModuleChange?: (operation: DbRowPropertyModuleOperation) => Promise<unknown>;
+  onResetRowLayout?: () => Promise<unknown>;
   onClose: () => void;
   onOpenPage?: (pageId: string) => void;
+  onOpenRelatedRow?: (row: DbRow) => void;
+  onDependencyChange?: (predecessorId: string, successorId: string, enabled: boolean) => Promise<unknown>;
+  onAddSubItem?: (row: DbRow) => void;
+  onSetParent?: (row: DbRow) => void;
+  registerNavigationFlush?: (flush: (() => Promise<boolean>) | null) => void;
 }
-const DERIVED = new Set([
-  'formula',
-  'rollup',
-  'created_time',
-  'last_edited_time',
-  'created_by',
-  'last_edited_by',
-]);
+
+export type RowDetailProps = RowDetailContentProps & (
+  | { databaseId: string; published?: false; publishedBody?: never }
+  | { databaseId?: never; published: true; publishedBody?: ReactNode }
+);
 const EDITOR_POPUPS =
-  '.quilt-slash-menu,.quilt-context-menu,.quilt-mention-menu,.quilt-format-toolbar,.quilt-ai-prompt,dialog[open],.qdb-cell-popover:popover-open';
+  '.quilt-slash-menu,.quilt-context-menu,.quilt-mention-menu,.quilt-format-toolbar,.quilt-ai-prompt,dialog[open],.qdb-cell-popover:popover-open,.qdb-row-visibility-popover:popover-open';
 const noopFlush = () => Promise.resolve(true);
+type RowDiscussionAccess = { pageId: string; permission?: api.PagePermission; visitor?: api.User };
 
 function RowTitle({
   property,
@@ -181,12 +208,14 @@ function RowBody({
   readOnly,
   theme,
   registerFlush,
+  reportDiscussionAccess,
 }: {
   pageId: string;
   publicLink: boolean;
   readOnly: boolean;
   theme: 'light' | 'dark';
   registerFlush: (flush: () => Promise<boolean>) => void;
+  reportDiscussionAccess: (access: RowDiscussionAccess) => void;
 }) {
   const { t, locale } = useI18n();
   const workspaceId = api.getWorkspaceId();
@@ -195,6 +224,7 @@ function RowBody({
     content: string;
     generation: number;
     permission?: api.PagePermission;
+    visitor?: api.User;
   } | null>(null);
   const [loadError, setLoadError] = useState(''),
     [blocked, setBlocked] = useState(false),
@@ -212,6 +242,11 @@ function RowBody({
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     inFlight = useRef<Promise<boolean> | null>(null);
   const permission = collaboration.state?.permission ?? page?.permission;
+  const discussionPermission = page && !blocked ? page.permission === 'view' ? 'view' : permission : undefined;
+  const linkVisitor = page?.visitor;
+  useEffect(() => {
+    reportDiscussionAccess({ pageId, permission: discussionPermission, visitor: linkVisitor });
+  }, [pageId, discussionPermission, linkVisitor, reportDiscussionAccess]);
   const effectiveReadOnly =
     readOnly ||
     blocked ||
@@ -346,6 +381,7 @@ function RowBody({
           wrappedKey?: string | null;
           content?: unknown;
           permission?: api.PagePermission;
+          visitor?: api.User | null;
         };
         if (!active) return;
         if (result.type !== 'doc' || result.wrappedKey || typeof result.content !== 'string')
@@ -365,7 +401,7 @@ function RowBody({
         }
         setPage((current) =>
           !current
-            ? { content, generation: 0, permission: result.permission }
+            ? { content, generation: 0, permission: result.permission, visitor: result.visitor ?? undefined }
             : {
                 content: canAdopt ? content : current.content,
                 generation:
@@ -373,6 +409,7 @@ function RowBody({
                     ? current.generation + 1
                     : current.generation,
                 permission: result.permission,
+                visitor: current.visitor?.id === result.visitor?.id ? current.visitor : result.visitor ?? undefined,
               },
         );
       } catch (cause) {
@@ -494,17 +531,41 @@ function RowPanel({
   databaseId,
   row,
   data,
-  readOnly,
+  readOnly: suppliedReadOnly,
   publicLink = false,
+  commentUser,
+  snapshotRow = false,
+  published = false,
+  publishedBody,
+  renderLinkedView,
   theme,
+  mode,
   choices = {},
   onChange,
   onUpload,
   onCreateOption,
+  onVisibilityChange,
+  onMoveProperty,
+  onPinProperty,
+  onPropertySectionChange,
+  onPropertyPlacementChange,
+  onRowPageOptionsChange,
+  onRowPageWidthChange,
+  onPropertyModuleChange,
+  onResetRowLayout,
   onClose,
   onOpenPage,
+  onOpenRelatedRow,
+  onDependencyChange,
+  onAddSubItem,
+  onSetParent,
+  registerNavigationFlush,
 }: RowDetailProps) {
   const { t } = useI18n();
+  const readOnly = suppliedReadOnly || published;
+  const useStoredRow = snapshotRow || published;
+  const centered = mode === 'center';
+  const hiddenTransform = centered ? 'translateY(12px)' : 'translateX(100%)';
   const panel = useRef<HTMLElement>(null),
     overlay = useRef<HTMLDivElement>(null),
     animations = useRef<Animation[]>([]);
@@ -523,11 +584,48 @@ function RowPanel({
     error?: string;
   } | null>(null);
   const current = materialized?.key === requestKey ? materialized : null;
+  const bodyPageId = snapshotRow ? row.pageId : current?.pageId;
+  const [discussionAccess, setDiscussionAccess] = useState<RowDiscussionAccess>();
+  const discussion = discussionAccess?.pageId === bodyPageId ? discussionAccess : undefined;
+  const discussionPermission = discussion?.permission;
+  const discussionUser = commentUser ?? discussion?.visitor;
+  const discussionPageId = !published && discussionPermission && (!publicLink || discussionUser) ? bodyPageId : undefined;
+  const canComment = !!discussionPageId &&
+    (discussionPermission === 'comment' || discussionPermission === 'edit' || discussionPermission === 'full');
+  const withDiscussions = (content: ReactNode) => (
+    <RowCommentScope
+      pageId={discussionPageId}
+      canComment={canComment}
+      publicLink={publicLink}
+      currentUser={discussionUser}
+      options={data.rowPageOptions}
+      theme={theme}
+    >
+      {content}
+    </RowCommentScope>
+  );
   const titleProperty = data.schema.properties.find((property) => property.type === 'title');
   const title = titleProperty ? String(row.cells[titleProperty.id] ?? '') : '';
   const registerFlush = useCallback((callback: () => Promise<boolean>) => {
     flush.current = callback;
   }, []);
+  useEffect(() => {
+    registerNavigationFlush?.(() =>
+      closingRef.current ? Promise.resolve(false) : flush.current(),
+    );
+    return () => registerNavigationFlush?.(null);
+  }, [registerNavigationFlush]);
+  useLayoutEffect(() => {
+    if (!centered) return;
+    const background = document.querySelector<HTMLElement>(
+      published ? '.published-page' : publicLink ? '.link-page' : '.app-layout',
+    );
+    if (!background || background.inert) return;
+    background.inert = true;
+    return () => {
+      background.inert = false;
+    };
+  }, [centered, publicLink, published]);
   useLayoutEffect(() => {
     if (
       !window.matchMedia('(prefers-reduced-motion: reduce)').matches &&
@@ -535,20 +633,26 @@ function RowPanel({
       overlay.current
     ) {
       animations.current = [
-        panel.current.animate([{ transform: 'translateX(100%)' }, { transform: 'translateX(0)' }], {
-          duration: 240,
-          easing: 'cubic-bezier(.22,1,.36,1)',
-        }),
-        overlay.current.animate(
-          [{ backgroundColor: 'rgba(0,0,0,0)' }, { backgroundColor: 'rgba(0,0,0,.2)' }],
-          { duration: 200, easing: 'ease-out' },
+        panel.current.animate(
+          [
+            { transform: hiddenTransform, opacity: centered ? 0 : 1 },
+            { transform: 'none', opacity: 1 },
+          ],
+          { duration: 240, easing: 'cubic-bezier(.22,1,.36,1)' },
         ),
       ];
+      if (centered)
+        animations.current.push(
+          overlay.current.animate(
+            [{ backgroundColor: 'transparent' }, { backgroundColor: 'rgba(0,0,0,.28)' }],
+            { duration: 200, easing: 'ease-out' },
+          ),
+        );
     }
     return () => {
       animations.current.forEach((animation) => animation.cancel());
     };
-  }, []);
+  }, [centered, hiddenTransform]);
   const requestClose = useCallback(async () => {
     if (closingRef.current) return;
     closingRef.current = true;
@@ -561,21 +665,26 @@ function RowPanel({
         panel.current &&
         overlay.current
       ) {
-        const transform = getComputedStyle(panel.current).transform,
-          backgroundColor = getComputedStyle(overlay.current).backgroundColor;
+        const { transform, opacity } = getComputedStyle(panel.current);
+        const { backgroundColor } = getComputedStyle(overlay.current);
         animations.current.forEach((animation) => animation.cancel());
         animations.current = [
-          panel.current.animate([{ transform }, { transform: 'translateX(100%)' }], {
-            duration: 180,
-            easing: 'cubic-bezier(.4,0,1,1)',
-            fill: 'forwards',
-          }),
-          overlay.current.animate([{ backgroundColor }, { backgroundColor: 'rgba(0,0,0,0)' }], {
-            duration: 180,
-            easing: 'ease-in',
-            fill: 'forwards',
-          }),
+          panel.current.animate(
+            [
+              { transform, opacity },
+              { transform: hiddenTransform, opacity: centered ? 0 : 1 },
+            ],
+            { duration: 180, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' },
+          ),
         ];
+        if (centered)
+          animations.current.push(
+            overlay.current.animate([{ backgroundColor }, { backgroundColor: 'transparent' }], {
+              duration: 180,
+              easing: 'ease-in',
+              fill: 'forwards',
+            }),
+          );
         await Promise.allSettled(animations.current.map((animation) => animation.finished));
       }
       if (active.current) onClose();
@@ -583,7 +692,7 @@ function RowPanel({
       closingRef.current = false;
       if (active.current) setClosing(false);
     }
-  }, [onClose]);
+  }, [centered, hiddenTransform, onClose]);
   useEffect(() => {
     active.current = true;
     const previous = origin.current;
@@ -594,6 +703,7 @@ function RowPanel({
     };
   }, []);
   useEffect(() => {
+    if (useStoredRow || !databaseId) return;
     let live = true;
     void api
       .databaseRowPage(databaseId, row.id)
@@ -610,7 +720,7 @@ function RowPanel({
     return () => {
       live = false;
     };
-  }, [databaseId, row.id, requestKey, t]);
+  }, [databaseId, row.id, requestKey, useStoredRow, t]);
   useEffect(() => {
     const keyboard = (event: KeyboardEvent) => {
       if (
@@ -621,10 +731,11 @@ function RowPanel({
       )
         return;
       if (event.key === 'Escape') {
+        if (panel.current?.querySelector('.qdb-row-properties[data-row-details-open]:not([hidden] *)')) return;
         event.preventDefault();
         void requestClose();
       }
-      if (event.key !== 'Tab' || !panel.current?.contains(event.target as Node)) return;
+      if (!centered || event.key !== 'Tab' || !panel.current?.contains(event.target as Node)) return;
       const elements = Array.from(
         panel.current.querySelectorAll<HTMLElement>(
           'button:not([disabled]),a[href],input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[contenteditable="true"],[tabindex="0"]',
@@ -642,11 +753,12 @@ function RowPanel({
     };
     document.addEventListener('keydown', keyboard);
     return () => document.removeEventListener('keydown', keyboard);
-  }, [requestClose]);
+  }, [centered, requestClose]);
   return createPortal(
     <div
       ref={overlay}
       className="qdb-row-overlay"
+      data-mode={mode}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) void requestClose();
       }}
@@ -656,7 +768,7 @@ function RowPanel({
         className="qdb-row-detail"
         role="dialog"
         aria-label={t('dbx.row.detail')}
-        aria-modal="false"
+        aria-modal={centered}
         aria-busy={closing}
         inert={exiting}
         data-theme={theme}
@@ -672,7 +784,7 @@ function RowPanel({
             <X size={18} />
           </button>
           <span>{data.title || t('common.untitled')}</span>
-          <button
+          {!useStoredRow && <button
             type="button"
             disabled={!current?.pageId || closing}
             onClick={() => {
@@ -686,7 +798,7 @@ function RowPanel({
           >
             <ArrowUpRight size={15} />
             {t('dbx.row.openPage')}
-          </button>
+          </button>}
         </header>
         <div className="qdb-row-scroll">
           {titleProperty ? (
@@ -699,54 +811,80 @@ function RowPanel({
           ) : (
             <h1 className="qdb-row-title">{t('common.untitled')}</h1>
           )}
-          <div className="qdb-row-properties" aria-label={t('dbx.row.properties')}>
-            {data.schema.properties
-              .filter((property) => property.type !== 'title')
-              .map((property) => (
-                <div key={property.id} className="qdb-row-property">
-                  <span className="qdb-row-property-name">{property.name}</span>
-                  <div className="qdb-row-property-value">
-                    <CellEditor
-                      property={property}
-                      value={
-                        DERIVED.has(property.type)
-                          ? (data.computed?.[row.id]?.[property.id] ?? null)
-                          : row.cells[property.id]
-                      }
-                      error={data.errors?.[row.id]?.[property.id]}
-                      choices={choices[property.id]}
-                      readOnly={readOnly}
-                      onChange={(value) => onChange(property.id, value)}
-                      onUpload={onUpload}
-                      onCreateOption={
-                        onCreateOption ? (name) => onCreateOption(property, name) : undefined
-                      }
-                    />
-                  </div>
-                </div>
-              ))}
-          </div>
-          {current?.error ? (
-            <div className="qdb-row-error" role="alert">
-              {current.error}
-              <button type="button" onClick={() => setRetry((value) => value + 1)}>
-                {t('dbx.row.retry')}
-              </button>
-            </div>
-          ) : current?.pageId ? (
-            <RowBody
-              key={current.pageId}
-              pageId={current.pageId}
-              publicLink={publicLink}
-              readOnly={readOnly}
-              theme={theme}
-              registerFlush={registerFlush}
-            />
-          ) : (
-            <p className="qdb-row-loading" role="status">
-              {t('common.loading')}
-            </p>
-          )}
+          {withDiscussions(<RowLayoutTabs
+            layout={(publicLink || published) && !renderLinkedView ? undefined : data.rowLayoutTabs}
+            theme={theme}
+            rowContext={databaseId ? { databaseId, rowId: row.id } : undefined}
+            beforeOpenRow={() => flush.current()}
+            renderLinkedView={renderLinkedView}
+            renderProperties={(pinnedSlot) => (
+              <RowProperties
+                data={data}
+                row={row}
+                propertyCommentPageId={discussionPageId}
+                pinnedSlot={pinnedSlot}
+                readOnly={readOnly}
+                choices={choices}
+                onChange={onChange}
+                onUpload={onUpload}
+                onCreateOption={onCreateOption}
+                onVisibilityChange={onVisibilityChange}
+                onMoveProperty={onMoveProperty}
+                onPinProperty={onPinProperty}
+                onPropertySectionChange={onPropertySectionChange}
+                onPropertyPlacementChange={onPropertyPlacementChange}
+                onRowPageOptionsChange={onRowPageOptionsChange}
+                onRowPageWidthChange={onRowPageWidthChange}
+                onPropertyModuleChange={onPropertyModuleChange}
+                onResetRowLayout={onResetRowLayout}
+              />
+            )}
+          >
+            {!published && <RowPageDiscussion />}
+            {onOpenRelatedRow && (
+              <SubItemRowLinks
+                data={data}
+                row={row}
+                onOpen={onOpenRelatedRow}
+                onAdd={!readOnly && onAddSubItem ? () => onAddSubItem(row) : undefined}
+                onSetParent={!readOnly && onSetParent ? () => onSetParent(row) : undefined}
+              />
+            )}
+            {onOpenRelatedRow && (
+              <RowDependencyLinks
+                data={data}
+                row={row}
+                onOpen={onOpenRelatedRow}
+                onChange={readOnly ? undefined : onDependencyChange}
+              />
+            )}
+            {published ? publishedBody != null && (
+              <section className="qdb-row-document" aria-label={t('dbx.row.body')}>
+                <div className="qdb-row-body">{publishedBody}</div>
+              </section>
+            ) : current?.error && !snapshotRow ? (
+              <div className="qdb-row-error" role="alert">
+                {current.error}
+                <button type="button" onClick={() => setRetry((value) => value + 1)}>
+                  {t('dbx.row.retry')}
+                </button>
+              </div>
+            ) : bodyPageId ? (
+              <RowBody
+                key={bodyPageId}
+                pageId={bodyPageId}
+                publicLink={publicLink}
+                readOnly={readOnly}
+                theme={theme}
+                registerFlush={registerFlush}
+                reportDiscussionAccess={setDiscussionAccess}
+              />
+            ) : !snapshotRow && (
+              <p className="qdb-row-loading" role="status">
+                {t('common.loading')}
+              </p>
+            )}
+          </RowLayoutTabs>)}
         </div>
       </aside>
     </div>,

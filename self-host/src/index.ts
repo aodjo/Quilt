@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import type { Server } from 'node:http';
 import { createHost } from './app';
 import { SqliteDatabase, FileBucket } from './storage';
+import { startDatabaseTemplateScheduler } from './template-scheduler';
 
 const data = resolve(process.env.DATA_DIR || './data');
 mkdirSync(data, { recursive: true, mode: 0o700 });
@@ -34,11 +35,12 @@ const server = serve(
   (info) => console.log(`Quilt listening on ${info.address}:${info.port}`),
 );
 host.rooms.attach(server as Server, host.bindings.PUBLIC_ORIGIN!);
+const stopTemplateScheduler = startDatabaseTemplateScheduler(host.bindings);
 for (const signal of ['SIGINT', 'SIGTERM'])
   process.once(signal, () => {
-    const roomsClosed = host.rooms.close();
+    const stopped = Promise.all([host.rooms.close(), stopTemplateScheduler()]);
     server.close(() => {
-      void roomsClosed.then(() => {
+      void stopped.then(() => {
         db.close();
         process.exit(0);
       });

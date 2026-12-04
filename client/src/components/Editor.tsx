@@ -1,6 +1,9 @@
-import { useEffect, useState, useRef, useMemo, useCallback, useSyncExternalStore } from 'react';
+import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
+import { Menu } from 'lucide-react';
 import { useDocument } from '../hooks/useDocument';
 import { useCollaboration } from '../hooks/useCollaboration';
+import { commentNotificationIds, usePageComments } from '../hooks/usePageComments';
+import { useCommentPermalink, usePermalinkCommentLocation } from '../hooks/useCommentPermalink';
 import { useAppContext } from '../App';
 import { Breadcrumb } from './Breadcrumb';
 import { PageHeader } from './PageHeader';
@@ -18,9 +21,7 @@ import { DocumentPresence } from './DocumentPresence';
 import { DocumentHistory } from './DocumentHistory';
 import { ReadOnlyBlocks } from './PublishedPage';
 import './document-chrome.css';
-import { PageStarter, type PageStarterView } from './PageStarter';
-import { isEmptyDocumentBlocks } from '../../../worker/src/lib/page-creation';
-import * as api from '../lib/api';
+import { DatabaseRowPageProperties } from './database/DatabaseRowPageProperties';
 
 /** Parse cover string into structured data */
 function parseCover(cover?: string) {
@@ -41,23 +42,17 @@ interface Props {
 
 export function Editor({ pageId }: Props) {
   const { t } = useI18n();
-  const { content, loading, saving, save, reload, saveError } = useDocument(pageId);
+  const {
+    content, loading, pending, saving, save, reload, reloadWhenClean, hasUnsavedChanges, saveError,
+  } = useDocument(pageId);
   const { pages, updatePage, favorites, toggleFavorite, theme, refreshPages } = useAppContext();
   const [ready, setReady] = useState(false);
-  const [converting, setConverting] = useState(false),
-    [conversionError, setConversionError] = useState('');
-  const [starterDismissed, setStarterDismissed] = useState(false);
-  const [draftEmpty, setDraftEmpty] = useState<{ source: string | null; empty: boolean } | null>(
-    null,
-  );
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const convertingRef = useRef(false);
-  const [workspaceId] = useState(api.getWorkspaceId);
+  const pageRoot = useRef<HTMLDivElement>(null);
   const [showIconPicker, setShowIconPicker] = useState(false);
   const [showCoverPicker, setShowCoverPicker] = useState(false);
-  const [showComments, setShowComments] = useState(false);
   const [showAiChat, setShowAiChat] = useState(false);
   const [showPublish, setShowPublish] = useState(false);
+  const [mobileNav, setMobileNav] = useState(false);
   const shareButtonRef = useRef<HTMLButtonElement>(null);
   const currentBlocksRef = useRef<Block[]>([]);
   const [aiChatMode, setAiChatMode] = useState<'popup' | 'sidebar'>('popup');
@@ -68,12 +63,22 @@ export function Editor({ pageId }: Props) {
   const coverPickerRef = useRef<HTMLDivElement>(null);
   const repositionRef = useRef({ startY: 0, startPos: 0, dragging: false });
   const navigate = useNavigate();
+  const page = pages[pageId];
+  const databaseId =
+    page?.parentId && pages[page.parentId]?.type === 'database' ? page.parentId : null;
+  const collaboration = useCollaboration(
+    pageId,
+    !!page && page.type === 'doc' && !page.wrappedKey,
+  );
+  const permission = collaboration.state?.permission ?? page?.permission;
+  const comments = useCommentPermalink(pageId, !!page && !!permission);
+  const locateComment = usePermalinkCommentLocation(pageId, comments.targetCommentId, pageRoot);
 
   // Sync sidebar open state to .main for layout shift
   useEffect(() => {
     const main = document.querySelector('.main');
     if (main) {
-      main.classList.toggle('comments-open', showComments);
+      main.classList.toggle('comments-open', comments.open);
       main.classList.toggle('ai-chat-open', showAiChat && aiChatMode === 'sidebar');
     }
     return () => {
@@ -81,15 +86,21 @@ export function Editor({ pageId }: Props) {
       m?.classList.remove('comments-open');
       m?.classList.remove('ai-chat-open');
     };
-  }, [showComments, showAiChat, aiChatMode]);
+  }, [comments.open, showAiChat, aiChatMode]);
 
-  const page = pages[pageId];
-  const collaboration = useCollaboration(
-    pageId,
-    !!page && page.type === 'doc' && !page.wrappedKey && !converting,
-  );
-  const permission = collaboration.state?.permission ?? page?.permission;
+  useEffect(() => {
+    if (!databaseId || !mobileNav) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      setMobileNav(false);
+    };
+    document.addEventListener('keydown', close);
+    return () => document.removeEventListener('keydown', close);
+  }, [databaseId, mobileNav]);
   const readOnly = permission === 'view' || permission === 'comment';
+  const { comments: commentItems } = usePageComments(page && permission ? pageId : undefined);
+  const unreadComments = commentNotificationIds(commentItems).size > 0;
   const icon = page?.icon;
   const cover = page?.cover;
   const coverData = parseCover(cover);
@@ -151,52 +162,28 @@ export function Editor({ pageId }: Props) {
   // editor on the placeholder would let an edit serialize back over the real
   // content, turning a recoverable load failure into permanent data loss.
   const parseFailed = !!initialBlocks && isParseError(initialBlocks);
-  const subscribeBlank = useCallback(
-    (notify: () => void) => collaboration.client?.subscribe(notify) ?? (() => {}),
-    [collaboration.client],
-  );
-  const readBlank = useCallback(
-    () =>
-      !parseFailed && isEmptyDocumentBlocks(collaboration.client?.peekBlocks() ?? initialBlocks),
-    [collaboration.client, initialBlocks, parseFailed],
-  );
-  const liveBlank = useSyncExternalStore(subscribeBlank, readBlank);
-  const blank =
-    collaboration.mode === 'live'
-      ? liveBlank
-      : draftEmpty?.source === content
-        ? draftEmpty.empty
-        : liveBlank;
-  const canStart =
-    !starterDismissed &&
-    !readOnly &&
-    !page?.wrappedKey &&
-    !(page?.parentId && pages[page.parentId]?.type === 'database') &&
-    !Object.values(pages).some((child) => child.parentId === pageId) &&
-    blank &&
-    !parseFailed &&
-    !!initialBlocks &&
-    ready;
-  const convert = async (view: PageStarterView) => {
-    if (convertingRef.current || saving || collaboration.state?.pending)
-      throw new Error(t('pageStarter.waitForSave'));
-    convertingRef.current = true;
-    setConverting(true);
-    setConversionError('');
-    collaboration.client?.release();
-    try {
-      await api.convertPageToDatabase(pageId, view, workspaceId);
-      if (workspaceId === api.getWorkspaceId()) await refreshPages();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : t('pageStarter.failed');
-      setConversionError(message);
-      throw error;
-    } finally {
-      convertingRef.current = false;
-      setConverting(false);
-    }
-  };
-
+  const historyRestore = ready && initialBlocks && !parseFailed &&
+    page?.type === 'doc' && !page.wrappedKey &&
+    (permission === 'full' || permission === 'edit') &&
+    collaboration.mode !== 'checking' ? {
+      canStart: () => {
+        if (hasUnsavedChanges()) return false;
+        if (collaboration.mode === 'legacy') return true;
+        const live = collaboration.client?.state;
+        return !!live?.connected && live.synced && !live.pending &&
+          (live.permission === 'full' || live.permission === 'edit');
+      },
+      onRestored: async () => {
+        void refreshPages();
+        if (collaboration.mode === 'live') return true;
+        if (!await reloadWhenClean()) return false;
+        currentBlocksRef.current = [];
+        setEditorKey((key) => key + 1);
+        return true;
+      },
+    } : undefined;
+  const commentLocationReady = !!initialBlocks &&
+    (parseFailed || collaboration.mode === 'legacy' || collaboration.state?.synced);
   useEffect(() => {
     if (!loading && content !== null) {
       setReady(true);
@@ -206,17 +193,11 @@ export function Editor({ pageId }: Props) {
   const handleChange = useCallback(
     (blocks: Block[]) => {
       currentBlocksRef.current = blocks;
-      if (!ready || parseFailed || readOnly || converting) return;
+      if (!ready || parseFailed || readOnly) return;
       if (collaboration.mode !== 'legacy') return;
-      const empty = isEmptyDocumentBlocks(blocks);
-      setDraftEmpty((current) =>
-        current?.source === content && current.empty === empty
-          ? current
-          : { source: content, empty },
-      );
       save(serializeBlocks(blocks));
     },
-    [ready, parseFailed, readOnly, converting, content, save, collaboration.mode],
+    [ready, parseFailed, readOnly, save, collaboration.mode],
   );
 
   // Close pickers on outside click
@@ -297,6 +278,17 @@ export function Editor({ pageId }: Props) {
   return (
     <>
       <header className="document-topbar">
+        {databaseId && (
+          <button
+            type="button"
+            className="qdb-mobile-nav"
+            aria-label={t('dbx.navigation')}
+            aria-expanded={mobileNav}
+            onClick={() => setMobileNav((open) => !open)}
+          >
+            <Menu size={18} aria-hidden="true" />
+          </button>
+        )}
         <div className="document-topbar-breadcrumb">
           <Breadcrumb pageId={pageId} inline />
         </div>
@@ -305,9 +297,10 @@ export function Editor({ pageId }: Props) {
             pageId={pageId}
             updatedAt={Math.max(page?.updatedAt ?? 0, collaboration.state?.updatedAt ?? 0)}
             client={collaboration.client}
-            pending={!!collaboration.state?.pending}
+            pending={pending || !!collaboration.state?.pending}
             saving={saving}
             readOnly={readOnly}
+            restore={historyRestore}
           />
           {collaboration.mode === 'live' && <DocumentPresence state={collaboration.state} />}
           {collaboration.hosting && (
@@ -323,7 +316,15 @@ export function Editor({ pageId }: Props) {
           )}
         </div>
       </header>
-      <div className="page-wrapper document-page" data-readonly={readOnly}>
+      {databaseId && mobileNav && (
+        <button
+          type="button"
+          className="qdb-mobile-backdrop"
+          aria-label={t('dbx.closeNavigation')}
+          onClick={() => setMobileNav(false)}
+        />
+      )}
+      <div ref={pageRoot} className="page-wrapper document-page" data-readonly={readOnly}>
         {/* Cover — full width */}
         {cover && coverStyle && (
           <div
@@ -441,8 +442,9 @@ export function Editor({ pageId }: Props) {
               {isFavorite ? t('editor.favorite.remove') : t('editor.favorite.add')}
             </button>
             <button
-              className={`page-toolbar-btn ${showComments ? 'active-comment' : ''}`}
-              onClick={() => setShowComments((v) => !v)}
+              className={`page-toolbar-btn ${comments.open ? 'active-comment' : ''}`}
+              onClick={comments.toggle}
+              aria-description={unreadComments ? t('comments.unreadAvailable') : undefined}
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
                 <path
@@ -460,6 +462,7 @@ export function Editor({ pageId }: Props) {
                 />
               </svg>
               {t('editor.comments')}
+              {unreadComments && <span className="comment-unread-dot" data-comment-unread-indicator="" aria-hidden="true" />}
             </button>
           </div>
 
@@ -484,86 +487,79 @@ export function Editor({ pageId }: Props) {
           </div>
 
           <PageHeader pageId={pageId} readOnly={readOnly} />
-          <hr className="page-divider" />
-          {canStart && (
-            <PageStarter
-              disabled={
-                saving ||
-                !!collaboration.state?.pending ||
-                (collaboration.mode !== 'legacy' &&
-                  !(collaboration.state?.synced && collaboration.state?.connected))
-              }
-              onStartWriting={() => {
-                setStarterDismissed(true);
-                bodyRef.current?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus();
-              }}
-              onConvert={convert}
-            />
-          )}
-          {conversionError && (
-            <p className="page-creation-error" role="alert">
-              {conversionError}
-            </p>
-          )}
-
-          <div
-            ref={bodyRef}
-            inert={converting}
-            style={{ opacity: ready ? 1 : 0.3, transition: 'opacity 0.2s' }}
-            onClick={(e) => {
-              const target = e.target as HTMLElement;
-              // Page mention click → navigate
-              const mention = target.closest('.quilt-mention-page');
-              if (mention) {
-                const pid = mention.getAttribute('data-mention-id');
-                if (pid) {
-                  navigate(`/${pid}`);
-                  return;
-                }
-              }
-            }}
+          <DatabaseRowPageProperties
+            databaseId={databaseId}
+            pageId={pageId}
+            commentPageId={page?.type === 'doc' && !page.wrappedKey && permission ? pageId : undefined}
+            commentItems={commentItems}
+            readOnly={readOnly}
+            canComment={permission === 'comment' || permission === 'edit' || permission === 'full'}
+            theme={theme}
           >
-            {initialBlocks && parseFailed && (
-              <>
-                <p className="editor-parse-error-notice">{t('editor.parseErrorNotice')}</p>
-                <pre className="editor-parse-error">{content}</pre>
-              </>
-            )}
-            {initialBlocks &&
-              !parseFailed &&
-              (collaboration.mode === 'checking' ||
-                (collaboration.mode === 'live' && !collaboration.state?.synced)) && (
-                <p role="status">
-                  {collaboration.state?.error
-                    ? t('collaboration.error')
-                    : t('collaboration.connecting')}
-                </p>
+            <hr className="page-divider" />
+            <div
+              style={{ opacity: ready ? 1 : 0.3, transition: 'opacity 0.2s' }}
+              onClick={(e) => {
+                const target = e.target as HTMLElement;
+                // Page mention click → navigate
+                const mention = target.closest('.quilt-mention-page');
+                if (mention) {
+                  const pid = mention.getAttribute('data-mention-id');
+                  if (pid) {
+                    navigate(`/${pid}`);
+                    return;
+                  }
+                }
+              }}
+            >
+              {initialBlocks && parseFailed && (
+                <>
+                  <p className="editor-parse-error-notice">{t('editor.parseErrorNotice')}</p>
+                  <pre className="editor-parse-error">{content}</pre>
+                </>
               )}
-            {initialBlocks &&
-              !parseFailed &&
-              (collaboration.mode === 'legacy' || collaboration.state?.synced) &&
-              (readOnly ? (
-                <ReadOnlyBlocks blocks={initialBlocks} collaboration={collaboration.client} />
-              ) : (
-                <QuiltEditor
-                  key={`${pageId}-${editorKey}-${collaboration.mode}`}
-                  initialBlocks={initialBlocks}
-                  collaboration={collaboration.client ?? undefined}
-                  onChange={handleChange}
-                  theme={theme}
-                  mentionPages={Object.values(pages).map((p) => ({
-                    id: p.id,
-                    title: p.title,
-                    icon: p.icon,
-                  }))}
-                />
-              ))}
-          </div>
+              {initialBlocks &&
+                !parseFailed &&
+                (collaboration.mode === 'checking' ||
+                  (collaboration.mode === 'live' && !collaboration.state?.synced)) && (
+                  <p role="status">
+                    {collaboration.state?.error
+                      ? t('collaboration.error')
+                      : t('collaboration.connecting')}
+                  </p>
+                )}
+              {initialBlocks &&
+                !parseFailed &&
+                (collaboration.mode === 'legacy' || collaboration.state?.synced) &&
+                (readOnly ? (
+                  <ReadOnlyBlocks blocks={initialBlocks} collaboration={collaboration.client} liveLinkedViews />
+                ) : (
+                  <QuiltEditor
+                    key={`${pageId}-${editorKey}-${collaboration.mode}`}
+                    initialBlocks={initialBlocks}
+                    linkedDatabasePageId={page?.type === 'doc' && !page.wrappedKey ? pageId : undefined}
+                    collaboration={collaboration.client ?? undefined}
+                    onChange={handleChange}
+                    theme={theme}
+                    mentionPages={Object.values(pages).map((p) => ({
+                      id: p.id,
+                      title: p.title,
+                      icon: p.icon,
+                    }))}
+                  />
+                ))}
+            </div>
+          </DatabaseRowPageProperties>
           <Comments
             pageId={pageId}
-            open={showComments}
-            onClose={() => setShowComments(false)}
+            open={comments.open}
+            onClose={comments.close}
+            targetCommentId={comments.targetCommentId}
             readOnly={permission === 'view'}
+            onLocate={page?.type === 'doc' && !page.wrappedKey && commentLocationReady ? (thread, fromPermalink) => {
+              if (thread.blockId || thread.propertyId) locateComment(thread, fromPermalink);
+              else pageRoot.current?.querySelector('.page-title')?.scrollIntoView({ block: 'center' });
+            } : undefined}
           />
           {saveError && (
             <div className="save-indicator save-indicator-error">{t('editor.saveFailed')}</div>

@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ChevronDown, Globe, Lock, Users } from 'lucide-react';
 import * as api from '../lib/api';
 import type { PagePermission, PageSharing } from '../lib/api';
 import { useAppContext } from '../App';
 import { useWorkspaces } from '../workspaces';
 import { useI18n } from '../i18n';
+import { PageEditAccessControls } from './PageEditAccessControls';
 
 const levels: PagePermission[] = ['full', 'edit', 'comment', 'view'];
 export function PageSharingControls({
@@ -19,6 +20,7 @@ export function PageSharingControls({
     workspace = useWorkspaces();
   const [data, setData] = useState<PageSharing | null>(null),
     [email, setEmail] = useState(''),
+    [message, setMessage] = useState(''),
     [level, setLevel] = useState<PagePermission>('edit');
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
@@ -40,6 +42,13 @@ export function PageSharingControls({
       active = false;
     };
   }, [pageId, onAccessChange]);
+  const reloadAccess = useCallback(() => {
+    void refreshPages();
+    void api.fetchPageSharing(pageId).then((value) => {
+      setData(value);
+      onAccessChange(value.linkAccess);
+    }).catch(() => setError(t('pageAccess.failed')));
+  }, [pageId, onAccessChange, refreshPages, t]);
   const editable = data?.permission === 'full' && !pages[pageId]?.wrappedKey;
   const run = async (action: () => Promise<PageSharing>, inviting = false) => {
     if (busy) return;
@@ -53,6 +62,7 @@ export function PageSharingControls({
       await refreshPages();
       if (inviting) {
         setEmail('');
+        setMessage('');
         setNotice(t('sharing.invited'));
       }
     } catch (e) {
@@ -79,7 +89,7 @@ export function PageSharingControls({
           className="page-share-invite"
           onSubmit={(event) => {
             event.preventDefault();
-            void run(() => api.invitePagePerson(pageId, email, level), true);
+            void run(() => api.invitePagePerson(pageId, email, level, message.trim() || undefined), true);
           }}
         >
           <div className="page-share-invite-entry">
@@ -102,6 +112,19 @@ export function PageSharingControls({
               {options}
             </select>
           </div>
+          {email.trim() && (
+            <textarea
+              className="page-share-invite-note"
+              data-page-invite-message=""
+              aria-label={t('sharing.inviteMessage')}
+              placeholder={t('sharing.inviteMessage')}
+              rows={2}
+              maxLength={1000}
+              value={message}
+              onChange={(event) => setMessage(event.currentTarget.value)}
+              disabled={busy}
+            />
+          )}
           <button className="document-primary-button" disabled={busy || !email.trim()}>
             {t('sharing.invite')}
           </button>
@@ -110,6 +133,14 @@ export function PageSharingControls({
       {!data && !error && <p className="document-publish-description">{t('common.loading')}</p>}
       {data && (
         <>
+          {user && data.permission && (
+            <PageEditAccessControls
+              pageId={pageId}
+              permission={data.permission}
+              encrypted={!!pages[pageId]?.wrappedKey}
+              onGranted={reloadAccess}
+            />
+          )}
           <ul className="page-share-people">
             {people.map((person) => (
               <li key={person.id}>

@@ -270,6 +270,15 @@ describe('legacy markdown input', () => {
     assert.equal(isParseError(parseContent(MARKDOWN)), false);
   });
 
+  test('legacy markdown retains addressable block IDs before its first save', () => {
+    const ids = (source: string) => parseContent(source).map(({ id }) => id);
+    const original = ids(MARKDOWN);
+    assert.deepEqual(ids(MARKDOWN), original);
+    assert.deepEqual(ids(JSON.stringify({ format: 'markdown', content: MARKDOWN })), original);
+    assert.equal(new Set(original).size, original.length);
+    assert.notEqual(ids(MARKDOWN.replace('Heading one', 'Heading two'))[0], original[0]);
+  });
+
   test('markdown output reaches a fixed point after one normalization pass', () => {
     // The markdown parser emits sparse `styles: {}` runs, so the first reload
     // fills in the disk shape. Everything after that must be stable.
@@ -323,6 +332,15 @@ describe('legacy markdown input', () => {
 // ── Parse robustness ──
 
 describe('parse robustness', () => {
+  test('missing IDs are stable across reads and canonical storage, including nested blocks', () => {
+    const raw = JSON.stringify([{ id: 'existing', children: [{}] }, {}]);
+    const blocks = parseContent(raw);
+    assert.equal(blocks[0].id, 'existing');
+    assert.notEqual(blocks[0].children[0].id, blocks[1].id);
+    assert.deepEqual(parseContent(raw), blocks);
+    assert.deepEqual(parseContent(serializeBlocks(blocks)), blocks);
+  });
+
   test('empty input yields a single empty paragraph', () => {
     const blocks = parseContent('');
     assert.equal(blocks.length, 1);

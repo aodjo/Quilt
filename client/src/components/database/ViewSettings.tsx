@@ -1,36 +1,47 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Plus, X, ArrowUp, ArrowDown, Trash2 } from 'lucide-react';
-import type { DbData, DbView, DbFilter, DbViewAggregation } from '../../lib/api';
+import type { DbData, DbView, DbViewAggregation } from '../../lib/api';
+import {
+  DATABASE_VIEW_TYPES,
+  TIMELINE_LOAD_LIMITS,
+  type DbDependencySettings,
+} from '../../../../worker/src/lib/database-types';
+import { DATABASE_DATE_TYPES } from '../../../../worker/src/lib/database-date';
+import { pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
+import {
+  DEFAULT_DATABASE_GROUP_RANGE,
+  getGroupProperty,
+  isDatabaseGroupRange,
+} from '../../../../worker/src/lib/database-grouping';
+import { timelineColumns, timelineColumnWidth } from '../../../../worker/src/lib/database-timeline';
 import { useI18n } from '../../i18n';
 import { allowedCellAggregations } from '../../lib/databaseCells';
-import { rowValue } from '../../lib/databaseView';
+import { supportsDatabaseGrouping } from '../../lib/databaseGrouping';
+import { rowOpenMode, rowValue } from '../../lib/databaseView';
+import { subItemDisplay, subItemFilter } from '../../lib/databaseSubItems';
+import { ChartSettings } from './ChartSettings';
+import { DatabaseDependencySettings } from './DatabaseDependencySettings';
+import { DatabaseFilterSettings } from './DatabaseFilterSettings';
+import { DatabaseGroupSettings } from './DatabaseGroupSettings';
+import './row-hierarchy.css';
 
-const LAYOUTS: DbView['type'][] = ['table', 'board', 'gallery', 'list', 'calendar'];
-const OPERATORS: DbFilter['operator'][] = [
-  'contains',
-  'not_contains',
-  'starts_with',
-  'ends_with',
-  'equals',
-  'not_equals',
-  'is_empty',
-  'is_not_empty',
-  'gt',
-  'gte',
-  'lt',
-  'lte',
-  'before',
-  'after',
-  'is_checked',
-  'is_unchecked',
-];
+const ROW_OPEN_MODES = ['side', 'center', 'page'] as const;
+
+export interface DatabaseViewSettingsChanges {
+  subItemsEnabled?: boolean;
+  dependencies?: DbDependencySettings | null;
+}
+
 export function ViewSettings({
   data,
   view,
   creating = false,
   initialTab = 'layout',
   readOnly = false,
+  showRowOpenMode = true,
+  showTemplateDefault = false,
+  canConfigureDatabase = false,
   onSave,
   onDelete,
   onClose,
@@ -40,12 +51,17 @@ export function ViewSettings({
   creating?: boolean;
   initialTab?: string;
   readOnly?: boolean;
-  onSave: (view: DbView) => Promise<void>;
+  showRowOpenMode?: boolean;
+  showTemplateDefault?: boolean;
+  canConfigureDatabase?: boolean;
+  onSave: (view: DbView, settings: DatabaseViewSettingsChanges) => Promise<void>;
   onDelete?: () => Promise<void>;
   onClose: () => void;
 }) {
   const { t } = useI18n();
   const [draft, setDraft] = useState<DbView>(() => structuredClone(view));
+  const [subItemsDraft, setSubItemsDraft] = useState<boolean>();
+  const [dependencyDraft, setDependencyDraft] = useState<DbDependencySettings | null>();
   const [tab, setTab] = useState(initialTab),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
@@ -53,6 +69,20 @@ export function ViewSettings({
   const dialog = useRef<HTMLDialogElement>(null),
     origin = useRef(document.activeElement as HTMLElement | null);
   const properties = data.schema.properties;
+  const tableColumns = timelineColumns(properties, draft.timelineColumns);
+  const dates = properties.filter((property) =>
+    DATABASE_DATE_TYPES.some((type) => type === property.type),
+  );
+  const subItemsEnabled = subItemsDraft ?? !!data.subItemsEnabled;
+  const nestedSubItems = ['table', 'list', 'timeline'].includes(draft.type);
+  const invalidGroupRange = (['group', 'subgroup'] as const).some((axis) => {
+    const settings = axis === 'group' ? draft.groupSettings : draft.subGroupSettings;
+    return (
+      settings?.mode === 'numberRange' &&
+      settings.propertyId === getGroupProperty(data, draft, axis)?.id &&
+      !isDatabaseGroupRange(settings.range ?? DEFAULT_DATABASE_GROUP_RANGE)
+    );
+  });
   const patch = (fields: Partial<DbView>) => setDraft((current) => ({ ...current, ...fields }));
   useEffect(() => {
     const element = dialog.current!;
@@ -67,7 +97,17 @@ export function ViewSettings({
     setBusy(true);
     setError('');
     try {
-      await onSave(draft);
+      const changeSubItems =
+        canConfigureDatabase && subItemsDraft !== undefined && subItemsDraft !== !!data.subItemsEnabled
+          ? subItemsDraft
+          : undefined;
+      const filters = pruneFilterExpressions(draft.filters, (filter) =>
+        filter.statusTargets === undefined || filter.statusTargets.length > 0,
+      );
+      await onSave({ ...draft, filters }, {
+        subItemsEnabled: changeSubItems,
+        dependencies: canConfigureDatabase ? dependencyDraft : undefined,
+      });
       onClose();
     } catch (error) {
       setError(error instanceof Error ? error.message : t('dbx.saveFailed'));
@@ -107,13 +147,90 @@ export function ViewSettings({
         </button>
       </header>
       <nav aria-label={t('dbx.viewSettings')}>
-        {['layout', 'filters', 'sorts', 'properties'].map((name) => (
+        {[
+          'layout', 'filters', 'sorts', ...(draft.type === 'chart' ? [] : ['properties']),
+          ...(supportsDatabaseGrouping(draft.type) ? ['group.settings'] : []),
+          ...(draft.type === 'timeline' ? ['timeline.tableColumns'] : []),
+          ...(canConfigureDatabase || (subItemsEnabled && draft.type !== 'chart')
+            ? ['subItems.settings']
+            : []),
+          ...(canConfigureDatabase ? ['dependencies.settings'] : []),
+        ].map((name) => (
           <button type="button" key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>
             {t(`dbx.${name}`)}
           </button>
         ))}
       </nav>
       <section className="qdb-settings-content">
+        {tab === 'group.settings' && (
+          <DatabaseGroupSettings
+            data={data}
+            view={draft}
+            readOnly={readOnly || busy}
+            onChange={patch}
+          />
+        )}
+        {canConfigureDatabase && tab === 'dependencies.settings' && (
+          <DatabaseDependencySettings
+            config={dependencyDraft === undefined ? data.dependencies ?? null : dependencyDraft}
+            view={draft}
+            properties={properties}
+            disabled={busy || readOnly}
+            onChange={setDependencyDraft}
+          />
+        )}
+        {tab === 'subItems.settings' && (
+          <>
+            {canConfigureDatabase && (
+              <label className="qdb-settings-checkbox">
+                <input
+                  type="checkbox"
+                  checked={subItemsEnabled}
+                  disabled={busy}
+                  onChange={(event) => setSubItemsDraft(event.target.checked)}
+                />
+                {t('dbx.subItems.enable')}
+              </label>
+            )}
+            {subItemsEnabled && draft.type !== 'chart' && (
+              <>
+                <label>
+                  {t('dbx.subItems.display')}
+                  <select
+                    aria-label={t('dbx.subItems.display')}
+                    value={subItemDisplay(draft)}
+                    disabled={readOnly || busy}
+                    onChange={(event) =>
+                      patch({ subItemsDisplay: event.target.value as DbView['subItemsDisplay'] })
+                    }
+                  >
+                    <option value={nestedSubItems ? 'nested' : 'cards'}>
+                      {t(nestedSubItems ? 'dbx.subItems.nested' : 'dbx.subItems.cards')}
+                    </option>
+                    <option value="flat">{t('dbx.subItems.flat')}</option>
+                  </select>
+                </label>
+                {nestedSubItems && (
+                  <label>
+                    {t('dbx.subItems.filter')}
+                    <select
+                      aria-label={t('dbx.subItems.filter')}
+                      value={subItemFilter(draft)}
+                      disabled={readOnly || busy}
+                      onChange={(event) =>
+                        patch({ subItemsFilter: event.target.value as DbView['subItemsFilter'] })
+                      }
+                    >
+                      <option value="all">{t('dbx.subItems.filterAll')}</option>
+                      <option value="parents">{t('dbx.subItems.filterParents')}</option>
+                      <option value="children">{t('dbx.subItems.filterChildren')}</option>
+                    </select>
+                  </label>
+                )}
+              </>
+            )}
+          </>
+        )}
         {tab === 'layout' && (
           <>
             <label>
@@ -126,7 +243,7 @@ export function ViewSettings({
               />
             </label>
             <div className="qdb-layout-grid">
-              {LAYOUTS.map((type) => (
+              {DATABASE_VIEW_TYPES.map((type) => (
                 <button
                   type="button"
                   key={type}
@@ -138,148 +255,185 @@ export function ViewSettings({
                 </button>
               ))}
             </div>
-            {draft.type === 'board' && (
+            {showTemplateDefault && draft.type !== 'chart' && (
               <label>
-                {t('dbx.groupBy')}
+                {t('dbx.templates.defaultForView')}
                 <select
-                  value={draft.groupBy ?? ''}
-                  onChange={(event) => patch({ groupBy: event.target.value || undefined })}
+                  aria-label={t('dbx.templates.defaultForView')}
+                  value={
+                    draft.defaultTemplateId === null ? 'blank'
+                    : draft.defaultTemplateId ? `template:${draft.defaultTemplateId}`
+                    : 'inherit'
+                  }
+                  disabled={readOnly || busy}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    patch({
+                      defaultTemplateId: value === 'blank'
+                        ? null
+                        : data.templates?.find(({ id }) => value === `template:${id}`)?.id,
+                    });
+                  }}
                 >
-                  <option value="">{t('dbx.automatic')}</option>
-                  {properties
-                    .filter((property) => ['select', 'status', 'checkbox'].includes(property.type))
-                    .map((property) => (
-                      <option key={property.id} value={property.id}>
-                        {property.name}
-                      </option>
-                    ))}
+                  <option value="inherit">{t('dbx.templates.inheritDefault')}</option>
+                  <option value="blank">{t('dbx.templates.blankDefault')}</option>
+                  {data.templates?.map(({ id, name }) => (
+                    <option key={id} value={`template:${id}`}>{name}</option>
+                  ))}
                 </select>
               </label>
             )}
-            {draft.type === 'calendar' && (
+            {draft.type === 'chart' ? (
+              <ChartSettings
+                chart={draft.chart}
+                properties={properties}
+                readOnly={readOnly}
+                onChange={(chart) => patch({ chart })}
+              />
+            ) : showRowOpenMode && <label>
+              {t('dbx.openPagesIn')}
+              <select
+                aria-label={t('dbx.openPagesIn')}
+                value={draft.rowOpenMode ?? ''}
+                disabled={readOnly}
+                onChange={(event) =>
+                  patch({
+                    rowOpenMode:
+                      ROW_OPEN_MODES.find((mode) => mode === event.target.value) ?? null,
+                  })
+                }
+              >
+                <option value="">
+                  {t('dbx.openMode.default', {
+                    mode: t(`dbx.openMode.${rowOpenMode({ type: draft.type })}`),
+                  })}
+                </option>
+                {ROW_OPEN_MODES.map((mode) => (
+                  <option key={mode} value={mode}>
+                    {t(`dbx.openMode.${mode}`)}
+                  </option>
+                ))}
+              </select>
+            </label>}
+            {(draft.type === 'calendar' || draft.type === 'timeline') && (
               <label>
-                {t('dbx.dateProperty')}
+                {t(draft.type === 'timeline' ? 'dbx.timeline.startProperty' : 'dbx.dateProperty')}
                 <select
+                  disabled={readOnly}
                   value={draft.dateProperty ?? ''}
-                  onChange={(event) => patch({ dateProperty: event.target.value || undefined })}
+                  onChange={(event) => patch({ dateProperty: event.target.value })}
                 >
                   <option value="">{t('dbx.automatic')}</option>
-                  {properties
-                    .filter((property) =>
-                      ['date', 'created_time', 'last_edited_time'].includes(property.type),
-                    )
-                    .map((property) => (
+                  {dates.map((property) => (
+                    <option key={property.id} value={property.id}>
+                      {property.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {draft.type === 'timeline' && (
+              <>
+                <label>
+                  {t('dbx.timeline.endProperty')}
+                  <select
+                    aria-label={t('dbx.timeline.endProperty')}
+                    disabled={readOnly}
+                    value={draft.timelineEndProperty ?? ''}
+                    onChange={(event) => patch({ timelineEndProperty: event.target.value })}
+                  >
+                    <option value="">{t('dbx.timeline.useRange')}</option>
+                    {dates.map((property) => (
                       <option key={property.id} value={property.id}>
                         {property.name}
                       </option>
                     ))}
-                </select>
-              </label>
+                  </select>
+                </label>
+                <label>
+                  {t('dbx.timeline.loadLimit')}
+                  <select
+                    aria-label={t('dbx.timeline.loadLimit')}
+                    disabled={readOnly}
+                    value={draft.timelineLoadLimit ?? 100}
+                    onChange={(event) => patch({ timelineLoadLimit: Number(event.target.value) })}
+                  >
+                    {TIMELINE_LOAD_LIMITS.map((limit) => (
+                      <option key={limit} value={limit}>{limit}</option>
+                    ))}
+                  </select>
+                </label>
+              </>
             )}
           </>
         )}
+        {tab === 'timeline.tableColumns' && tableColumns.map((column, index) => {
+          const property = properties.find((entry) => entry.id === column.propertyId);
+          if (!property) return null;
+          const width = timelineColumnWidth(column, property.type);
+          const update = (change: Partial<typeof column>) =>
+            patch({ timelineColumns: tableColumns.map((entry) =>
+              entry.propertyId === column.propertyId ? { ...entry, ...change } : entry,
+            ) });
+          const move = (offset: number) => {
+            const next = [...tableColumns];
+            [next[index], next[index + offset]] = [next[index + offset], next[index]];
+            patch({ timelineColumns: next });
+          };
+          return (
+            <div className="qdb-property-rule" key={column.propertyId}>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={column.visible}
+                  disabled={readOnly}
+                  onChange={(event) => update({ visible: event.target.checked })}
+                />
+                {property.name}
+              </label>
+              <input
+                type="number"
+                aria-label={t('dbx.columnWidth', { name: property.name })}
+                min={60}
+                max={1600}
+                value={column.width ?? width}
+                disabled={readOnly}
+                onChange={(event) =>
+                  update({ width: Math.max(60, Math.min(1600, Number(event.target.value) || width)) })
+                }
+              />
+              <button type="button" aria-label={t('dbx.moveUp')} disabled={readOnly || !index} onClick={() => move(-1)}>
+                <ArrowUp size={14} />
+              </button>
+              <button
+                type="button"
+                aria-label={t('dbx.moveDown')}
+                disabled={readOnly || index === tableColumns.length - 1}
+                onClick={() => move(1)}
+              >
+                <ArrowDown size={14} />
+              </button>
+            </div>
+          );
+        })}
         {tab === 'filters' && (
           <>
-            <label>
-              {t('dbx.match')}
-              <select
-                value={draft.filterMode}
-                onChange={(event) => patch({ filterMode: event.target.value as 'and' | 'or' })}
-              >
-                <option value="and">{t('dbx.matchAll')}</option>
-                <option value="or">{t('dbx.matchAny')}</option>
-              </select>
-            </label>
-            {draft.filters.map((filter, index) => {
-              const property = properties.find((property) => property.id === filter.propertyId)!;
-              const update = (fields: Partial<DbFilter>) =>
-                patch({
-                  filters: draft.filters.map((entry, at) =>
-                    at === index ? { ...entry, ...fields } : entry,
-                  ),
-                });
-              return (
-                <div className="qdb-rule" key={filter.id}>
-                  <select
-                    aria-label={t('dbx.filterProperty')}
-                    value={filter.propertyId}
-                    onChange={(event) => update({ propertyId: event.target.value, value: '' })}
-                  >
-                    {properties.map((property) => (
-                      <option key={property.id} value={property.id}>
-                        {property.name}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    aria-label={t('dbx.condition')}
-                    value={filter.operator}
-                    onChange={(event) =>
-                      update({ operator: event.target.value as DbFilter['operator'] })
-                    }
-                  >
-                    {OPERATORS.map((operator) => (
-                      <option key={operator} value={operator}>
-                        {t(`dbx.operator.${operator}`)}
-                      </option>
-                    ))}
-                  </select>
-                  {!['is_empty', 'is_not_empty', 'is_checked', 'is_unchecked'].includes(
-                    filter.operator,
-                  ) &&
-                    (property.options?.length ? (
-                      <select
-                        aria-label={t('dbx.filterValue')}
-                        value={String(filter.value ?? '')}
-                        onChange={(event) => update({ value: event.target.value })}
-                      >
-                        <option value="">{t('dbx.choose')}</option>
-                        {property.options.map((option) => (
-                          <option key={option.id} value={option.id}>
-                            {option.name}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        aria-label={t('dbx.filterValue')}
-                        type={['before', 'after'].includes(filter.operator) ? 'date' : 'text'}
-                        value={String(filter.value ?? '')}
-                        onChange={(event) => update({ value: event.target.value })}
-                      />
-                    ))}
-                  <button
-                    type="button"
-                    aria-label={t('dbx.removeFilter')}
-                    onClick={() =>
-                      patch({ filters: draft.filters.filter((entry) => entry.id !== filter.id) })
-                    }
-                  >
-                    <X size={14} />
+            {!!draft.chartSlices?.length && (
+              <div className="qdb-chart-saved-filter">
+                <span>{t('dbx.chart.savedFilter')}</span>
+                {!readOnly && (
+                  <button type="button" onClick={() => patch({ chartSlices: [] })}>
+                    {t('dbx.chart.clearSavedFilter')}
                   </button>
-                </div>
-              );
-            })}
-            <button
-              type="button"
-              className="qdb-text-button"
-              onClick={() =>
-                patch({
-                  filters: [
-                    ...draft.filters,
-                    {
-                      id: crypto.randomUUID(),
-                      propertyId: properties[0].id,
-                      operator: 'contains',
-                      value: '',
-                    },
-                  ],
-                })
-              }
-            >
-              <Plus size={14} />
-              {t('dbx.addFilter')}
-            </button>
+                )}
+              </div>
+            )}
+            <DatabaseFilterSettings
+              filters={draft.filters}
+              mode={draft.filterMode}
+              properties={properties}
+              onChange={(filters, filterMode) => patch({ filters, filterMode })}
+            />
           </>
         )}
         {tab === 'sorts' && (
@@ -429,6 +583,24 @@ export function ViewSettings({
                     ))}
                   </select>
                 )}
+                {property.type === 'status' && draft.type !== 'calendar' && (
+                  <select
+                    aria-label={t('dbx.statusDisplay.label', { name: property.name })}
+                    value={draft.statusDisplay?.[id] ?? 'label'}
+                    onChange={(event) => {
+                      const statusDisplay = { ...draft.statusDisplay };
+                      if (event.target.value === 'checkbox') {
+                        statusDisplay[id] = 'checkbox';
+                      } else {
+                        delete statusDisplay[id];
+                      }
+                      patch({ statusDisplay });
+                    }}
+                  >
+                    <option value="label">{t('dbx.statusDisplay.optionLabel')}</option>
+                    <option value="checkbox">{t('dbx.statusDisplay.checkbox')}</option>
+                  </select>
+                )}
                 <button
                   type="button"
                   aria-label={t('dbx.moveUp')}
@@ -448,9 +620,9 @@ export function ViewSettings({
               </div>
             );
           })}
-        {error && (
+        {(error || invalidGroupRange) && (
           <p role="alert" className="qdb-error">
-            {error}
+            {invalidGroupRange ? t('dbx.group.range.invalid') : error}
           </p>
         )}
       </section>
@@ -472,7 +644,7 @@ export function ViewSettings({
         <button
           type="button"
           className="qdb-primary"
-          disabled={busy || !draft.name.trim()}
+          disabled={busy || invalidGroupRange || !draft.name.trim()}
           onClick={() => void save()}
         >
           {t(readOnly ? 'dbx.apply' : 'dbx.save')}

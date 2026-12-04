@@ -7,6 +7,10 @@
  * the mapping between the two lives in worker/src/db/ and nowhere else.
  */
 
+import type { LinkedDatabaseViewWrite } from './lib/database-linked';
+import type { CommentTextAnchor } from './lib/comment-text-anchor';
+export type { CommentTextAnchor, CommentTextRange } from './lib/comment-text-anchor';
+
 // ── Cloudflare bindings ──
 
 export interface Bindings {
@@ -16,6 +20,13 @@ export interface Bindings {
   BUCKET: R2Bucket;
   /** Static asset binding serving the built SPA from client/dist. */
   ASSETS: Fetcher;
+  APPEND_LINKED_DATABASE_VIEW?: (write: LinkedDatabaseViewWrite) => void;
+  RESTORE_LIVE_DOCUMENT?: (
+    pageId: string,
+    content: string,
+    contentUpdatedAt: number,
+    actor: User,
+  ) => { status: 'complete'; restored: boolean; updatedAt: number } | { status: 'conflict' } | null;
 
   /** Signs the session cookie. Required — the Worker rejects requests without it. */
   SESSION_SECRET?: string;
@@ -140,10 +151,20 @@ export interface Comment {
   authorId: string;
   authorName: string;
   parentId: string | null;
+  blockId?: string;
+  textAnchor?: CommentTextAnchor;
+  propertyId?: string;
+  /** Present only when the current reader requests their own read state. */
+  unread?: boolean;
+  /** Present for eligible threads in a signed-in reader's read state. */
+  muted?: boolean;
   resolved: boolean;
   createdAt: number;
+  editedAt?: number;
   reactions: Reaction[];
 }
+
+export type CommentNotificationMode = 'replies' | 'all';
 
 export interface Reaction {
   emoji: string;

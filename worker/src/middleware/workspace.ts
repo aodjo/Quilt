@@ -5,10 +5,11 @@ import { canBrowseWorkspace } from '../db/permissions';
 
 export const selectWorkspace: MiddlewareHandler<AppEnv> = async (c, next) => {
   // Workspace discovery and invitations must work even after access to the
-  // previously selected workspace was revoked.
+  // previously selected workspace was revoked. A request may target a page in another workspace.
   if (
     c.req.path.startsWith('/api/workspaces') ||
-    c.req.path.startsWith('/api/workspace-invitations')
+    c.req.path.startsWith('/api/workspace-invitations') ||
+    /^\/api\/pages\/[^/]+\/access-request$/.test(c.req.path)
   )
     return next();
   const id = c.req.header('X-Workspace-Id');

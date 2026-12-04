@@ -6,15 +6,16 @@ import type { TreeNode, User } from '../lib/api';
 
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronsUpDown, ChevronDown, SquarePen } from 'lucide-react';
+import { ChevronsUpDown, Database, SquarePen } from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
 import { useI18n } from '../i18n';
 import { useWorkspaces } from '../workspaces';
 import { WorkspaceMenu } from './WorkspaceMenu';
-import { PageCreationMenu, type CreationAnchor } from './PageCreationMenu';
+import { InboxNav } from './Inbox';
 import { usePageCreation, type PageDestination } from '../hooks/usePageCreation';
+import './page-creation.css';
 
 interface Props {
   sharedTree: TreeNode[];
@@ -62,29 +63,15 @@ export function Sidebar({
   const { pages, favorites, teams } = useAppContext();
   const workspace = useWorkspaces();
   const creation = usePageCreation();
-  const [creationMenu, setCreationMenu] = useState<
-    (PageDestination & { anchor?: CreationAnchor }) | null
-  >(null);
-  const openCreation = (destination: PageDestination, element?: HTMLElement) => {
+  const createPage = (type: 'doc' | 'database', destination: PageDestination = {}) => {
     if (creation.creating) return;
-    const rect = element?.getBoundingClientRect();
-    creation.clearError();
-    setCreationMenu({
-      ...destination,
-      workspaceId: workspace.active.id,
-      anchor: rect ? { left: rect.left, bottom: rect.bottom } : undefined,
-    });
+    void creation.create(type, { ...destination, workspaceId: workspace.active.id }).catch(() => {});
   };
-  const openChildCreation = (parentId: string, element?: HTMLElement) => {
+  const createChildDocument = (parentId: string) => {
     const parent = pages[parentId];
     if (parent)
-      openCreation({ parentId, scope: parent.scope ?? 'personal', teamId: parent.teamId }, element);
+      createPage('doc', { parentId, scope: parent.scope ?? 'personal', teamId: parent.teamId });
   };
-  const creationLocation = creationMenu?.parentId
-    ? pages[creationMenu.parentId]?.title || t('common.untitled')
-    : creationMenu?.teamId
-      ? teams.find((team) => team.id === creationMenu.teamId)?.name || workspace.active.name
-      : t('sidebar.personalPages');
 
   const toggleSection = (key: string) => {
     setSectionOpen((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -248,8 +235,8 @@ export function Sidebar({
   // Favorite pages
   const favPages = favorites.map((id) => pages[id]).filter(Boolean);
 
-  return (
-    <nav className="sidebar">
+  const toolbar = (
+    <div className="sidebar-toolbar">
       <button
         type="button"
         className="sidebar-header-btn"
@@ -286,32 +273,31 @@ export function Sidebar({
           document.body,
         )}
 
-      {/* Search, Trash, Theme */}
       {workspace.active.role !== 'guest' && (
         <div className="sidebar-new-page">
           <button
             type="button"
+            className="sidebar-action-btn"
             disabled={creation.creating}
-            onClick={() =>
-              void creation.create('doc', { workspaceId: workspace.active.id }).catch(() => {})
-            }
+            onClick={() => createPage('doc')}
           >
-            <SquarePen size={16} />
-            {t('app.newPage')}
+            <SquarePen size={16} aria-hidden="true" />
+            {t('sidebar.newPage')}
           </button>
           <button
             type="button"
+            className="sidebar-action-btn sidebar-new-database"
+            data-sidebar-new-database=""
             disabled={creation.creating}
-            aria-label={t('creation.options')}
-            aria-haspopup="dialog"
-            aria-expanded={!!creationMenu}
-            onClick={(event) => openCreation({ scope: 'personal' }, event.currentTarget)}
+            aria-label={t('creation.newDatabase')}
+            title={t('creation.newDatabase')}
+            onClick={() => createPage('database')}
           >
-            <ChevronDown size={14} />
+            <Database size={15} aria-hidden="true" />
           </button>
         </div>
       )}
-      {!creationMenu && creation.error && (
+      {creation.error && (
         <div className="sidebar-creation-error" role="alert">
           {creation.error}
           <br />
@@ -338,6 +324,7 @@ export function Sidebar({
           {t('sidebar.search')}
           <span className="sidebar-action-kbd">Ctrl+K</span>
         </button>
+        <InboxNav />
         <Link to="/trash" className="sidebar-action-btn" style={{ textDecoration: 'none' }}>
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
             <path d="M2.5 4.5h11" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
@@ -389,20 +376,27 @@ export function Sidebar({
           </button>
         )}
       </div>
-
+    </div>
+  );
+  const navigation = (
+    <div className="sidebar-nav">
       {/* Favorites */}
       {favPages.length > 0 && (
         <div className="sidebar-section">
           <div className="sidebar-section-title">{t('sidebar.favorites')}</div>
           <ul>
-            {favPages.map((p) => (
-              <li key={p.id}>
-                <Link to={`/${p.id}`} className="sidebar-item-link">
-                  <span className="sidebar-item-icon">{p.icon || <PageIcon />}</span>
-                  <span className="sidebar-item-label">{p.title || t('common.untitled')}</span>
-                </Link>
-              </li>
-            ))}
+            {favPages.map((p) =>
+              p.type === 'database' ? (
+                <SidebarItem key={p.id} item={{ ...p, children: [] }} depth={0} />
+              ) : (
+                <li key={p.id}>
+                  <Link to={`/${p.id}`} className="sidebar-item-link">
+                    <span className="sidebar-item-icon">{p.icon || <PageIcon />}</span>
+                    <span className="sidebar-item-label">{p.title || t('common.untitled')}</span>
+                  </Link>
+                </li>
+              ),
+            )}
           </ul>
         </div>
       )}
@@ -413,14 +407,18 @@ export function Sidebar({
         <div className="sidebar-section">
           <div className="sidebar-section-title">{t('sharing.sharedWithMe')}</div>
           <ul>
-            {sharedTree.map((item) => (
-              <li key={item.id}>
-                <Link to={`/${item.id}`} className="sidebar-item-link">
-                  <span className="sidebar-item-icon">{item.icon || <PageIcon />}</span>
-                  <span className="sidebar-item-label">{item.title || t('common.untitled')}</span>
-                </Link>
-              </li>
-            ))}
+            {sharedTree.map((item) =>
+              item.type === 'database' ? (
+                <SidebarItem key={item.id} item={{ ...item, children: [] }} depth={0} />
+              ) : (
+                <li key={item.id}>
+                  <Link to={`/${item.id}`} className="sidebar-item-link">
+                    <span className="sidebar-item-icon">{item.icon || <PageIcon />}</span>
+                    <span className="sidebar-item-label">{item.title || t('common.untitled')}</span>
+                  </Link>
+                </li>
+              ),
+            )}
           </ul>
         </div>
       )}
@@ -449,10 +447,11 @@ export function Sidebar({
             <button
               type="button"
               className="sidebar-section-add"
+              disabled={creation.creating}
               aria-label={t('creation.addTo', { location: t('sidebar.personalPages') })}
               onClick={(e) => {
                 e.stopPropagation();
-                openCreation({ scope: 'personal' }, e.currentTarget);
+                createPage('doc', { scope: 'personal' });
               }}
             >
               +
@@ -468,14 +467,16 @@ export function Sidebar({
                     depth={0}
                     onContextMenu={handleContextMenu}
                     onDropItem={handleDropItem}
-                    onNewSubPage={openChildCreation}
+                    onNewSubPage={createChildDocument}
                   />
                 ))}
               </ul>
             ) : (
               <button
+                type="button"
                 className="sidebar-empty-add"
-                onClick={(event) => openCreation({ scope: 'personal' }, event.currentTarget)}
+                disabled={creation.creating}
+                onClick={() => createPage('doc', { scope: 'personal' })}
               >
                 {t('sidebar.createNewPage')}
               </button>
@@ -507,10 +508,11 @@ export function Sidebar({
             <button
               type="button"
               className="sidebar-section-add"
+              disabled={creation.creating}
               aria-label={t('creation.addTo', { location: team.name })}
               onClick={(e) => {
                 e.stopPropagation();
-                openCreation({ scope: 'team', teamId: team.id }, e.currentTarget);
+                createPage('doc', { scope: 'team', teamId: team.id });
               }}
             >
               +
@@ -526,7 +528,7 @@ export function Sidebar({
                     depth={0}
                     onContextMenu={handleContextMenu}
                     onDropItem={handleDropItem}
-                    onNewSubPage={openChildCreation}
+                    onNewSubPage={createChildDocument}
                   />
                 ))}
               </ul>
@@ -540,6 +542,13 @@ export function Sidebar({
           )}
         </div>
       ))}
+    </div>
+  );
+
+  return (
+    <nav className="sidebar">
+      {toolbar}
+      {navigation}
 
       {menu && (
         <ContextMenu
@@ -548,7 +557,7 @@ export function Sidebar({
           item={menu.item}
           onClose={closeMenu}
           onNewPage={() => {
-            openChildCreation(menu.item.id);
+            createChildDocument(menu.item.id);
             closeMenu();
           }}
           onRename={() => {
@@ -562,17 +571,6 @@ export function Sidebar({
         />
       )}
 
-      {creationMenu && (
-        <PageCreationMenu
-          location={creationLocation}
-          row={!!creationMenu.parentId && pages[creationMenu.parentId]?.type === 'database'}
-          anchor={creationMenu.anchor}
-          creating={creation.creating}
-          error={creation.error}
-          onCreate={(type) => creation.create(type, creationMenu)}
-          onClose={() => setCreationMenu(null)}
-        />
-      )}
       <InputModal
         open={modal?.type === 'rename'}
         title={t('sidebar.renameTitle')}

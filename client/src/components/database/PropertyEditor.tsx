@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, Trash2, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Plus, Trash2, X } from 'lucide-react';
 import type {
   DbAggregation,
   DbColor,
@@ -10,6 +10,11 @@ import type {
   DbPropertyType,
 } from '../../../../worker/src/lib/database-types';
 import { validateFormula } from '../../../../worker/src/lib/database-formula';
+import {
+  DATABASE_STATUS_CATEGORIES,
+  defaultStatusOptions,
+  statusCategoryForOption,
+} from '../../../../worker/src/lib/database-status';
 import { useI18n } from '../../i18n';
 import { PROPERTY_TYPES } from '../../lib/databaseCells';
 import './property-editor.css';
@@ -25,6 +30,16 @@ const COLORS: DbColor[] = [
   'pink',
   'red',
 ];
+type StatusCategory = (typeof DATABASE_STATUS_CATEGORIES)[number];
+const STATUS_OPTION_COLORS: Record<StatusCategory, DbColor> = {
+  todo: 'gray',
+  inProgress: 'blue',
+  complete: 'green',
+};
+const categorizedOption = (option: DbOption): DbOption => ({
+  ...option,
+  statusCategory: statusCategoryForOption(option),
+});
 const AGGREGATIONS: DbAggregation[] = [
   'show_original',
   'unique',
@@ -62,15 +77,17 @@ export function PropertyEditor({
   onDelete,
   onClose,
 }: PropertyEditorProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   const origin = useRef(document.activeElement as HTMLElement | null);
   const composing = useRef(false);
+  const nextOptionFocus = useRef<{ id: string; control: string }>(null);
   const [name, setName] = useState(property?.name ?? initialName ?? '');
   const [propertyId] = useState(() => property?.id ?? crypto.randomUUID());
   const [type, setType] = useState<DbPropertyType>(property?.type ?? initialType ?? 'text');
   const [options, setOptions] = useState<DbOption[]>(
-    () => property?.options?.map((option) => ({ ...option })) ?? [],
+    () => property?.options?.map((option) => property.type === 'status' ? categorizedOption(option) : { ...option }) ??
+      (!property && initialType === 'status' ? defaultStatusOptions(locale) : []),
   );
   const [formula, setFormula] = useState(property?.formula ?? '');
   const [databaseId, setDatabaseId] = useState(property?.relation?.databaseId ?? '');
@@ -81,6 +98,9 @@ export function PropertyEditor({
   );
   const [numberFormat, setNumberFormat] = useState<NonNullable<DbProperty['numberFormat']>>(
     property?.numberFormat ?? 'number',
+  );
+  const [personNotifications, setPersonNotifications] = useState<'users' | 'none'>(
+    property?.type === 'person' ? property.personNotifications ?? 'users' : 'users',
   );
   const [target, setTarget] = useState<{ id: string; data?: DbData; error?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -115,6 +135,14 @@ export function PropertyEditor({
     };
   }, []);
   useEffect(() => {
+    const focus = nextOptionFocus.current;
+    if (!focus) return;
+    nextOptionFocus.current = null;
+    dialog.current
+      ?.querySelector<HTMLElement>(`[data-option-id="${CSS.escape(focus.id)}"] ${focus.control}`)
+      ?.focus();
+  }, [options]);
+  useEffect(() => {
     if (!targetDatabaseId) return;
     let active = true;
     void loadDatabase(targetDatabaseId)
@@ -132,12 +160,44 @@ export function PropertyEditor({
   const changeType = (next: DbPropertyType) => {
     setType(next);
     setError('');
-    if (next === 'status' && !options.length)
-      setOptions([
-        { id: crypto.randomUUID(), name: t('dbx.property.status.todo'), color: 'gray' },
-        { id: crypto.randomUUID(), name: t('dbx.property.status.doing'), color: 'blue' },
-        { id: crypto.randomUUID(), name: t('dbx.property.status.done'), color: 'green' },
-      ]);
+    if (next === 'status' && type !== 'status')
+      setOptions((current) => current.length ? current.map(categorizedOption) : defaultStatusOptions(locale));
+  };
+  const statusLabel = (category: StatusCategory) => t(`dbx.statusCategory.${category}`);
+  const addOption = (category?: StatusCategory) => {
+    const id = crypto.randomUUID();
+    const option: DbOption = { id, name: '', color: category ? STATUS_OPTION_COLORS[category] : 'gray' };
+    if (category) {
+      option.statusCategory = category;
+      nextOptionFocus.current = { id, control: 'input' };
+    }
+    setOptions((current) => [...current, option]);
+  };
+  const editOption = (id: string, patch: Partial<Pick<DbOption, 'name' | 'color'>>) => {
+    setOptions((current) => current.map((option) => option.id === id ? { ...option, ...patch } : option));
+  };
+  const changeStatusCategory = (id: string, category: StatusCategory) => {
+    nextOptionFocus.current = { id, control: '[data-status-category-picker]' };
+    setOptions((current) => {
+      const moved = current.find((option) => option.id === id);
+      return moved ? [
+        ...current.filter(({ id }) => id !== moved.id),
+        { ...moved, statusCategory: category },
+      ] : current;
+    });
+  };
+  const moveStatusOption = (id: string, category: StatusCategory, direction: -1 | 1) => {
+    setOptions((current) => {
+      const groupIndices = current.flatMap((option, index) =>
+        statusCategoryForOption(option) === category ? [index] : []);
+      const index = current.findIndex((option) => option.id === id);
+      const position = groupIndices.indexOf(index);
+      const adjacent = groupIndices[position + direction];
+      if (position < 0 || adjacent === undefined) return current;
+      const next = [...current];
+      [next[index], next[adjacent]] = [next[adjacent], next[index]];
+      return next;
+    });
   };
   const save = async () => {
     if (
@@ -150,9 +210,16 @@ export function PropertyEditor({
     )
       return;
     const result: DbProperty = { id: propertyId, name: name.trim(), type };
-    if (selectable)
-      result.options = options.map((option) => ({ ...option, name: option.name.trim() }));
+    if (type === 'status') {
+      result.options = DATABASE_STATUS_CATEGORIES.flatMap((statusCategory) =>
+        options.filter((option) => statusCategoryForOption(option) === statusCategory)
+          .map((option) => ({ ...option, name: option.name.trim(), statusCategory })));
+    } else if (selectable) {
+      result.options = options.map(({ id, name, color }) => ({ id, name: name.trim(), color }));
+    }
     if (type === 'number') result.numberFormat = numberFormat;
+    if (type === 'person' && (personNotifications === 'none' || property?.personNotifications === 'none'))
+      result.personNotifications = personNotifications;
     if (type === 'formula') result.formula = formula.trim();
     if (type === 'relation') result.relation = { databaseId };
     if (type === 'rollup')
@@ -181,11 +248,100 @@ export function PropertyEditor({
       setBusy(false);
     }
   };
+  const renderOption = (
+    option: DbOption,
+    index: number,
+    status?: { category: StatusCategory; first: boolean; last: boolean },
+  ) => (
+    <div key={option.id} className="qdb-property-option-row" data-option-id={option.id}>
+      <input
+        aria-label={t('dbx.property.optionName', { index: index + 1 })}
+        maxLength={100}
+        value={option.name}
+        disabled={busy}
+        onChange={(event) => editOption(option.id, { name: event.currentTarget.value })}
+      />
+      <select
+        aria-label={t('dbx.property.optionColor', { index: index + 1 })}
+        value={option.color}
+        disabled={busy}
+        onChange={(event) => editOption(option.id, { color: event.currentTarget.value as DbColor })}
+      >
+        {COLORS.map((color) => (
+          <option key={color} value={color}>
+            {t(`dbx.property.color.${color}`)}
+          </option>
+        ))}
+      </select>
+      {status && (
+        <select
+          aria-label={t('dbx.property.status.optionCategory', { index: index + 1 })}
+          data-status-category-picker=""
+          value={status.category}
+          disabled={busy}
+          onChange={(event) => changeStatusCategory(option.id, event.currentTarget.value as StatusCategory)}
+        >
+          {DATABASE_STATUS_CATEGORIES.map((category) => (
+            <option key={category} value={category}>{statusLabel(category)}</option>
+          ))}
+        </select>
+      )}
+      <div className="qdb-property-option-actions">
+        {status && (
+          <>
+            <button
+              type="button"
+              className="qdb-property-icon-button"
+              data-status-option-move="up"
+              aria-label={t('dbx.property.status.moveOptionUp', { index: index + 1 })}
+              disabled={busy || status.first}
+              onClick={() => moveStatusOption(option.id, status.category, -1)}
+            >
+              <ChevronUp size={15} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="qdb-property-icon-button"
+              data-status-option-move="down"
+              aria-label={t('dbx.property.status.moveOptionDown', { index: index + 1 })}
+              disabled={busy || status.last}
+              onClick={() => moveStatusOption(option.id, status.category, 1)}
+            >
+              <ChevronDown size={15} aria-hidden="true" />
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          className="qdb-property-icon-button"
+          aria-label={t('dbx.property.removeOption', { index: index + 1 })}
+          disabled={busy}
+          onClick={() => setOptions((current) => current.filter((item) => item.id !== option.id))}
+        >
+          <X size={16} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+  const renderAddOption = (category?: StatusCategory) => (
+    <button
+      type="button"
+      className="qdb-property-text-button"
+      data-add-status-option={category}
+      aria-label={category ? t('dbx.property.status.addToCategory', { name: statusLabel(category) }) : undefined}
+      disabled={busy || options.length >= 100}
+      onClick={() => addOption(category)}
+    >
+      <Plus size={15} aria-hidden="true" />
+      {t('dbx.property.addOption')}
+    </button>
+  );
 
   return createPortal(
     <dialog
       ref={dialog}
       className="qdb-property-dialog"
+      data-status-property={type === 'status' || undefined}
       aria-labelledby="qdb-property-title"
       onCompositionStart={() => {
         composing.current = true;
@@ -250,68 +406,28 @@ export function PropertyEditor({
           {selectable && (
             <fieldset className="qdb-property-options">
               <legend>{t('dbx.property.options')}</legend>
-              {options.map((option, index) => (
-                <div key={option.id} className="qdb-property-option-row">
-                  <input
-                    aria-label={t('dbx.property.optionName', { index: index + 1 })}
-                    maxLength={100}
-                    value={option.name}
-                    disabled={busy}
-                    onChange={(event) =>
-                      setOptions((current) =>
-                        current.map((item) =>
-                          item.id === option.id ? { ...item, name: event.target.value } : item,
-                        ),
-                      )
-                    }
-                  />
-                  <select
-                    aria-label={t('dbx.property.optionColor', { index: index + 1 })}
-                    value={option.color}
-                    disabled={busy}
-                    onChange={(event) =>
-                      setOptions((current) =>
-                        current.map((item) =>
-                          item.id === option.id
-                            ? { ...item, color: event.target.value as DbColor }
-                            : item,
-                        ),
-                      )
-                    }
-                  >
-                    {COLORS.map((color) => (
-                      <option key={color} value={color}>
-                        {t(`dbx.property.color.${color}`)}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    className="qdb-property-icon-button"
-                    aria-label={t('dbx.property.removeOption', { index: index + 1 })}
-                    disabled={busy}
-                    onClick={() =>
-                      setOptions((current) => current.filter((item) => item.id !== option.id))
-                    }
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-              ))}
-              <button
-                type="button"
-                className="qdb-property-text-button"
-                disabled={busy || options.length >= 100}
-                onClick={() =>
-                  setOptions((current) => [
-                    ...current,
-                    { id: crypto.randomUUID(), name: '', color: 'gray' },
-                  ])
-                }
-              >
-                <Plus size={15} />
-                {t('dbx.property.addOption')}
-              </button>
+              {type === 'status' ? (
+                DATABASE_STATUS_CATEGORIES.map((category) => {
+                  const group = options.flatMap((option, index) =>
+                    statusCategoryForOption(option) === category ? [{ option, index }] : []);
+                  return (
+                    <fieldset key={category} className="qdb-property-status-category" data-status-category={category}>
+                      <legend>{statusLabel(category)}</legend>
+                      {group.map(({ option, index }, position) => renderOption(option, index, {
+                        category,
+                        first: position === 0,
+                        last: position === group.length - 1,
+                      }))}
+                      {renderAddOption(category)}
+                    </fieldset>
+                  );
+                })
+              ) : (
+                <>
+                  {options.map((option, index) => renderOption(option, index))}
+                  {renderAddOption()}
+                </>
+              )}
               {invalidOptions && (
                 <p className="qdb-property-help">{t('dbx.property.uniqueOptions')}</p>
               )}
@@ -330,6 +446,20 @@ export function PropertyEditor({
                     {t(`dbx.property.format.${format}`)}
                   </option>
                 ))}
+              </select>
+            </label>
+          )}
+          {type === 'person' && (
+            <label>
+              {t('dbx.property.personNotifications')}
+              <select
+                data-person-notifications=""
+                value={personNotifications}
+                onChange={(event) => setPersonNotifications(event.currentTarget.value === 'none' ? 'none' : 'users')}
+                disabled={busy}
+              >
+                <option value="users">{t('dbx.property.personNotifications.users')}</option>
+                <option value="none">{t('dbx.property.personNotifications.none')}</option>
               </select>
             </label>
           )}

@@ -69,6 +69,41 @@ export class CollaborationClient {
   peekBlocks(): Block[] {
     return readBlocks(this.doc);
   }
+  private commentText(blockId: string) {
+    if (!this.state.synced) return;
+    const text = this.doc.getMap<Y.Map<unknown>>('blocks').get(blockId)?.get('text');
+    if (text instanceof Y.Text) return text;
+  }
+  private commentTextMatches(text: Y.Text, rendered: string) {
+    return text.toDelta().map(({ insert }: { insert: unknown }) =>
+      typeof insert === 'string' ? insert : '\uFFFC',
+    ).join('') === rendered;
+  }
+  captureCommentRange(blockId: string, start: number, end: number, rendered: string) {
+    const text = this.commentText(blockId);
+    if (!text || end > text.length || !this.commentTextMatches(text, rendered)) return;
+    const encode = (index: number, assoc: number) =>
+      btoa(String.fromCharCode(...Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, index, assoc))));
+    return { relativeStart: encode(start, 0), relativeEnd: encode(end, -1) };
+  }
+  resolveCommentRange(blockId: string, relativeStart: string, relativeEnd: string, rendered: string) {
+    const text = this.commentText(blockId);
+    if (!text) return undefined;
+    if (!this.commentTextMatches(text, rendered)) return null;
+    const decode = (value: string) =>
+      Y.createAbsolutePositionFromRelativePosition(
+        Y.decodeRelativePosition(Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/')), (letter) => letter.charCodeAt(0))),
+        this.doc,
+      );
+    try {
+      const start = decode(relativeStart), end = decode(relativeEnd);
+      if (!start || !end) return undefined;
+      if (start.type !== text || end.type !== text || start.index >= end.index) return null;
+      return { start: start.index, end: end.index };
+    } catch {
+      return undefined;
+    }
+  }
   edit(blocks: Block[]) {
     applyBlocks(this.doc, this.snapshot, blocks);
   }

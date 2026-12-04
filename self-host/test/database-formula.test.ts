@@ -125,6 +125,9 @@ test('date math is deterministic in UTC, clamps month ends and rejects invalid c
     ['dateBetween("2026-10-29", "2026-10-01", "days")', 28],
     ['dateBetween("2026-10-01", "2026-10-29", "days")', -28],
     ['dateBetween("2026-02-28", "2026-01-31", "months")', 1],
+    ['dateStart(dateRange("2026-01-01", "2026-01-05"))', '2026-01-01'],
+    ['dateEnd(dateRange("2026-01-01", "2026-01-05"))', '2026-01-05'],
+    ['dateEnd("2026-01-01")', '2026-01-01'],
     ['formatDate(now(), "YYYY-MM-DD [at] HH:mm:ss")', '2026-10-29 at 12:34:56'],
     ['month(today())', 10],
     ['year(today())', 2026],
@@ -141,6 +144,7 @@ test('date math is deterministic in UTC, clamps month ends and rejects invalid c
     'parseDate("2026-02-31")',
     'dateAdd("no-date", 1, "days")',
     'dateAdd(today(), 1, "fortnights")',
+    'dateRange("2026-01-05", "2026-01-01")',
   ])
     assert.match(formula(source).error ?? '', /date|unit/i, source);
 });

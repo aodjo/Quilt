@@ -11,6 +11,7 @@ import { useState, useCallback, useRef, memo, useEffect } from 'react';
 import { DragHandle } from './DragHandle';
 import { useEditorContext } from './EditorContext';
 import { createGhost } from './dragGhost';
+import { RowBlockComments } from '../../components/database/RowBlockComments';
 
 /**
  * Shared drag state across all BlockWrapper instances.
@@ -243,6 +244,7 @@ export const BlockWrapper = memo(function BlockWrapper({
     >
       <DragHandle visible={hovered} onMouseDown={handleDragHandleMouseDown} />
       {children}
+      <RowBlockComments blockId={blockId} />
     </div>
   );
 });

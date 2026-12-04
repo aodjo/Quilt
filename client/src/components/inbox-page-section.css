@@ -1,0 +1,89 @@
+.inbox-group-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.inbox-group .inbox-group-heading h2 {
+  min-width: 0;
+  margin: 0;
+}
+
+.inbox-group-heading h2 button,
+.inbox-page-options summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 3px 5px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.inbox-group-heading h2 button svg {
+  flex-shrink: 0;
+}
+
+.inbox-group-heading h2 button[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+
+.inbox-group-heading h2 button:hover,
+.inbox-page-options summary:hover {
+  background: var(--bg-hover);
+}
+
+.inbox-page-options {
+  position: relative;
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+
+.inbox-page-options summary::marker {
+  content: '';
+}
+
+.inbox-page-options summary::-webkit-details-marker {
+  display: none;
+}
+
+.inbox-page-options-panel {
+  position: absolute;
+  z-index: 4;
+  inset-inline-end: 0;
+  width: min(230px, 75vw);
+  padding: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  box-shadow: 0 4px 16px var(--shadow-color);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.inbox-page-options-panel label,
+.inbox-page-options-panel select {
+  display: block;
+  width: 100%;
+}
+
+.inbox-page-options-panel select {
+  margin-top: 5px;
+  padding: 4px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-primary);
+  color: inherit;
+  font: inherit;
+}
+
+.inbox-page-options-panel p {
+  margin: 6px 0 0;
+}

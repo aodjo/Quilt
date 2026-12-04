@@ -1,30 +1,42 @@
 .sidebar-header-btn {
-  width: calc(100% - 12px);
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 22px;
+  align-items: center;
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 6px 5px 8px;
+  column-gap: 8px;
   border: 0;
+  border-radius: 7px;
   background: transparent;
   color: var(--text-primary);
   text-align: left;
   font: inherit;
+  cursor: pointer;
+}
+.sidebar-header-btn:hover,
+.sidebar-header-btn[aria-expanded='true'] {
+  background: var(--bg-hover);
 }
 .sidebar-header-btn .sidebar-icon {
-  width: 20px;
-  height: 20px;
-  border-radius: 4px;
-  background: var(--bg-hover);
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  background: var(--avatar-bg);
   color: var(--text-primary);
-  font-size: 14px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 600;
 }
 .sidebar-header-btn .sidebar-title {
-  flex: 1;
   min-width: 0;
+  line-height: 20px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .sidebar-header-btn > svg {
-  flex: none;
-  opacity: 0.55;
+  justify-self: center;
+  color: var(--text-secondary);
 }
 .workspace-account-menu {
   position: fixed;

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, createContext, useContext } from 'react';
+import { useState, useEffect, useEffectEvent, useCallback, useRef, createContext, useContext } from 'react';
 import {
   BrowserRouter,
   Routes,
@@ -15,6 +15,7 @@ import { TrashView } from './components/TrashView';
 import { LoginPage } from './components/LoginPage';
 import { AdminDashboardPage } from './components/AdminDashboardPage';
 import { SearchDialog } from './components/SearchDialog';
+import { InboxPage, InboxPane, InboxProvider } from './components/Inbox';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { usePages } from './hooks/usePages';
 import { useTheme } from './hooks/useTheme';
@@ -23,6 +24,7 @@ import * as api from './lib/api';
 import { useI18n } from './i18n';
 import { PublishedPage } from './components/PublishedPage';
 import { LinkPage } from './components/LinkPage';
+import { PageAccessRequest } from './components/PageAccessRequest';
 import { WorkspaceProvider, useWorkspaces } from './workspaces';
 import { visitPage } from './lib/recentPages';
 import { usePageCreation } from './hooks/usePageCreation';
@@ -38,7 +40,7 @@ interface AppContextValue {
   updatePage: (id: string, fields: Partial<Page>) => Promise<void>;
   toggleFavorite: (pageId: string) => Promise<void>;
   theme: 'light' | 'dark';
-  refreshPages: () => void;
+  refreshPages: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue>({
@@ -50,7 +52,7 @@ const AppContext = createContext<AppContextValue>({
   updatePage: async () => {},
   toggleFavorite: async () => {},
   theme: 'light',
-  refreshPages: () => {},
+  refreshPages: async () => {},
 });
 
 export const useAppContext = () => useContext(AppContext);
@@ -65,25 +67,46 @@ function PageContent({
   const { pageId } = useParams<{ pageId: string }>();
   const { t } = useI18n();
   const workspace = useWorkspaces();
-  const userId = useAppContext().user?.id;
+  const { user, refreshPages } = useAppContext();
+  const userId = user?.id;
   const pageExists = !!(pageId && pages[pageId]);
+  const [lookup, setLookup] = useState<{ pageId: string; denied: boolean }>();
+  const reloadPage = useCallback(() => setLookup(undefined), []);
   useEffect(() => {
     if (userId && pageId && pageExists) visitPage(userId, workspace.active.id, pageId);
   }, [userId, pageId, pageExists, workspace.active.id]);
+
+  const syncAccessiblePage = useEffectEvent(async (page: Page) => {
+    if (page.workspaceId && page.workspaceId !== workspace.active.id) {
+      if (workspace.workspaces.some(({ id }) => id === page.workspaceId)) {
+        workspace.select(page.workspaceId, true);
+      } else {
+        await workspace.refresh(page.workspaceId);
+      }
+      return;
+    }
+    await refreshPages();
+  });
+
   useEffect(() => {
-    if (!pageId || pagesLoading || pages[pageId]) return;
+    if (!pageId || pagesLoading || pageExists || lookup?.pageId === pageId) return;
     let cancelled = false;
+    let denied = false;
     void api
       .fetchPage(pageId)
       .then((page) => {
-        if (!cancelled && page.workspaceId && page.workspaceId !== workspace.active.id)
-          workspace.select(page.workspaceId, true);
+        if (!cancelled) return syncAccessiblePage(page);
       })
-      .catch(() => {});
+      .catch((error: unknown) => {
+        denied = error instanceof api.ApiError && error.status === 403;
+      })
+      .finally(() => {
+        if (!cancelled) setLookup({ pageId, denied });
+      });
     return () => {
       cancelled = true;
     };
-  }, [pageId, pagesLoading, pages, workspace]);
+  }, [pageId, pagesLoading, pageExists, lookup?.pageId]);
 
   // Unreachable in practice: this component only mounts on /:pageId. Kept as a
   // guard rather than an assertion, since the route could change.
@@ -91,13 +114,16 @@ function PageContent({
 
   const page = pages[pageId];
   if (!page) {
-    // The tree is still loading on a hard refresh; don't flash "not found".
-    if (pagesLoading) {
+    // A direct route can reach a newly shared page before the sidebar tree refreshes.
+    if (pagesLoading || lookup?.pageId !== pageId) {
       return (
         <div className="page">
           <div className="empty">{t('common.loading')}</div>
         </div>
       );
+    }
+    if (lookup.denied && userId) {
+      return <PageAccessRequest key={pageId} pageId={pageId} onGranted={reloadPage} />;
     }
     return (
       <div className="page">
@@ -281,32 +307,36 @@ function AuthenticatedApp({
         refreshPages: refresh,
       }}
     >
-      <div className="app-layout">
-        <Sidebar
-          sharedTree={sharedTree}
-          personalTree={personalTree}
-          teamTrees={teamTrees}
-          onRefresh={refresh}
-          user={user}
-          onSearchOpen={() => setSearchOpen(true)}
-          theme={theme}
-          onToggleTheme={toggleTheme}
-        />
-        <main className="main">
-          {/* Keyed by path so navigating away clears a captured error. */}
-          <ErrorBoundary key={location.pathname}>
-            <Routes>
-              <Route path="/trash" element={<TrashView onRestored={refresh} />} />
-              <Route
-                path="/:pageId"
-                element={<PageContent pages={pages} pagesLoading={pagesLoading} />}
-              />
-              <Route path="/" element={<HomePage />} />
-            </Routes>
-          </ErrorBoundary>
-        </main>
-        <SearchDialog open={searchOpen} onClose={closeSearch} />
-      </div>
+      <InboxProvider userId={user.id}>
+        <div className="app-layout">
+          <Sidebar
+            sharedTree={sharedTree}
+            personalTree={personalTree}
+            teamTrees={teamTrees}
+            onRefresh={refresh}
+            user={user}
+            onSearchOpen={() => setSearchOpen(true)}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+          />
+          <InboxPane />
+          <main className="main">
+            {/* Keyed by path so navigating away clears a captured error. */}
+            <ErrorBoundary key={location.pathname}>
+              <Routes>
+                <Route path="/inbox" element={<InboxPage />} />
+                <Route path="/trash" element={<TrashView onRestored={refresh} />} />
+                <Route
+                  path="/:pageId"
+                  element={<PageContent pages={pages} pagesLoading={pagesLoading} />}
+                />
+                <Route path="/" element={<HomePage />} />
+              </Routes>
+            </ErrorBoundary>
+          </main>
+          <SearchDialog open={searchOpen} onClose={closeSearch} />
+        </div>
+      </InboxProvider>
     </AppContext.Provider>
   );
 }

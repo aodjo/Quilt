@@ -1,20 +1,151 @@
 import type {
   DbAggregation,
+  DbChartConfig,
+  DbChartGroupScope,
+  DbChartSlice,
   DbViewAggregation,
   DbColor,
   DbData,
+  DbDependencySettings,
   DbFilter,
+  DbFilterExpression,
+  DbGroupMode,
+  DbGroupSettings,
   DbMutation,
   DbOption,
   DbProperty,
   DbPropertyType,
   DbRow,
+  DbRowLayoutTab,
+  DbRowLayoutTabs,
+  DbRowOpenMode,
+  DbRowPropertyModule,
+  DbRowPropertyMovePosition,
+  DbRowPropertySection,
+  DbStatusFilterTarget,
+  DbTemplate,
   DbValue,
   DbView,
 } from './database-types';
 import { validateFormula } from './database-formula';
+import {
+  DATABASE_VIEW_TYPES,
+  DATABASE_FILTER_DEPTH,
+  DATABASE_FILTER_LIMIT,
+  DATABASE_FILTER_OPERATORS,
+  DATABASE_ROW_LAYOUT_FIELDS,
+  MAX_DATABASE_ROW_LAYOUT_TABS,
+  MAX_DATABASE_ROW_LAYOUT_TAB_NAME_LENGTH,
+  MAX_ROW_PINNED_PROPERTIES,
+  TIMELINE_LOAD_LIMITS,
+  DATABASE_CHART_TYPES,
+  DATABASE_CHART_AGGREGATIONS,
+  DATABASE_CHART_SORTS,
+  DATABASE_CHART_DATE_BUCKETS,
+  DATABASE_CHART_PALETTES,
+  DATABASE_CHART_HEIGHTS,
+  DATABASE_CHART_DONUT_LABELS,
+  DATABASE_CHART_GRID_DIRECTIONS,
+} from './database-types';
+import { filterConditions, pruneFilterExpressions } from './database-filters';
+import {
+  chartAggregations,
+  chartDateBucket,
+  chartPropertyAllowed,
+  chartValueKey,
+  defaultChartCategory,
+  EMPTY_CHART_GROUP,
+  projectChartGroupScopes,
+} from './database-chart';
+import {
+  DATABASE_GROUP_MODES,
+  databaseGroupKeyStatus,
+  databaseGroupModes,
+  databaseGroupMultiMode,
+  migrateDatabaseGroupKeys,
+  getGroupProperty,
+  isBoardGroupProperty,
+  isDatabaseGroupRange,
+  isDatabaseGroupTimeZone,
+  projectDatabaseGroupSettings,
+  supportsDatabaseGrouping,
+} from './database-grouping';
+import { DATABASE_DATE_TYPES, splitDatabaseDate, validDatabaseDate } from './database-date';
+import {
+  MAX_DATABASE_STATUS_FILTER_TARGETS,
+  defaultStatusOptions,
+  hasDatabaseStatusFilterTarget,
+  isDatabaseStatusCategory,
+  statusCategoryForOption,
+} from './database-status';
+import { timelineColumns } from './database-timeline';
+import { dependencyOrder, pruneDependencyLinks, rescheduleDependencies } from './database-dependencies';
+import type { Block } from '../../../client/src/lib/editor/block-types';
+import { flattenDocumentBlocks, isSafeDocumentLink } from './document-blocks';
 
 export class DatabaseValidationError extends Error {}
+export class DatabaseStructureLockedError extends DatabaseValidationError {
+  constructor() {
+    super('Database structure is locked');
+  }
+}
+
+export function structureLockedFor(data: Pick<DbData, 'structureLock'>, actorId?: string): boolean {
+  return !!data.structureLock &&
+    (!actorId || !data.structureLock.unlockedFor?.includes(actorId));
+}
+
+export function projectDatabaseStructureLock(data: DbData, actorId?: string): DbData {
+  const unlockedFor = data.structureLock?.unlockedFor;
+  if (!unlockedFor?.length) return data;
+  return {
+    ...data,
+    structureLock: actorId && unlockedFor.includes(actorId) ? { unlockedFor: [actorId] } : {},
+  };
+}
+
+export function projectTemplateRow(row: DbRow): DbRow {
+  if (row.templateRequestHash === undefined) return row;
+  const safe = { ...row };
+  delete safe.templateRequestHash;
+  return safe;
+}
+
+export function projectDatabaseTemplates(data: DbData, includeTemplates = false): DbData {
+  const rows = Array.isArray(data.rows) ? data.rows : [];
+  const views = Array.isArray(data.views) ? data.views : [];
+  const redactRows = rows.some((row) => row?.templateRequestHash !== undefined);
+  const redactTemplates = !includeTemplates && (
+    data.templates !== undefined || data.defaultTemplateId !== undefined ||
+    views.some((view) => view?.defaultTemplateId !== undefined)
+  );
+  if (!redactRows && !redactTemplates) return data;
+  const safe = { ...data };
+  if (redactRows) safe.rows = rows.map((row) => row ? projectTemplateRow(row) : row);
+  if (redactTemplates) {
+    delete safe.templates;
+    delete safe.defaultTemplateId;
+    if (Array.isArray(data.views))
+      safe.views = views.map((view) => {
+        if (view?.defaultTemplateId === undefined) return view;
+        const sanitized = { ...view };
+        delete sanitized.defaultTemplateId;
+        return sanitized;
+      });
+  }
+  return safe;
+}
+
+export function projectDatabaseRowLayoutTabs(
+  data: DbData,
+  readable: (tab: DbRowLayoutTab) => boolean = () => false,
+): DbData {
+  const settings = data.rowLayoutTabs;
+  if (!settings) return data;
+  const tabs = settings.tabs.filter(readable);
+  return tabs.length === settings.tabs.length ? data : { ...data, rowLayoutTabs: { ...settings, tabs } };
+}
+
 const fail = (message: string): never => {
   throw new DatabaseValidationError(message);
 };
@@ -37,6 +168,49 @@ const unique = (values: string[], name: string) => {
   if (new Set(values).size !== values.length) fail(`Duplicate ${name}`);
   return values;
 };
+const rowPropertySectionName = (value: unknown) =>
+  text(value, 'row property section name', 100).trim() || fail('Row property section names cannot be empty');
+
+function chartGroupKey(raw: unknown, dateBucket?: DbChartGroupScope['dateBucket']) {
+  const key = text(raw, 'chart group key', 120010);
+  if (key === EMPTY_CHART_GROUP) return key;
+  if (dateBucket && /^date:(?:\d{4}|[+-]\d{6})-\d{2}-\d{2}$/.test(key)) return key;
+  if (!dateBucket && key.startsWith('value:')) {
+    try {
+      const value: unknown = JSON.parse(key.slice(6));
+      if ((typeof value === 'string' || typeof value === 'boolean' ||
+           (typeof value === 'number' && Number.isFinite(value))) && chartValueKey(value) === key)
+        return key;
+    } catch { /* Fall through to the same error for malformed keys. */ }
+  }
+  return fail('Invalid chart group key');
+}
+
+function chartGroupScope(raw: unknown, properties: DbProperty[], role: 'category' | 'series'): DbChartGroupScope {
+  const entry = object(raw, 'chart group scope');
+  const propertyId = id(entry.propertyId);
+  const property = properties.find((item) => item.id === propertyId)
+    ?? fail('Unknown chart group property');
+  if (!chartPropertyAllowed(property, role)) fail('Unsupported chart group property');
+  if (entry.dateBucket !== undefined && !DATABASE_CHART_DATE_BUCKETS.includes(entry.dateBucket as NonNullable<DbChartGroupScope['dateBucket']>))
+    fail('Invalid chart group date bucket');
+  const dateBucket = chartDateBucket(property, entry.dateBucket as DbChartGroupScope['dateBucket']);
+  if (entry.dateBucket !== undefined && entry.dateBucket !== dateBucket)
+    fail('Chart group date bucket requires a date property');
+  const input = array(entry.keys, 'chart group keys');
+  if (input.length > 250) fail('Too many chart groups');
+  const keys = unique(input.map((key) => chartGroupKey(key, dateBucket)), 'chart group keys').sort();
+  if (keys.reduce((length, key) => length + key.length, 0) > 240000) fail('Chart groups exceed the size limit');
+  return { propertyId, ...(dateBucket && { dateBucket }), keys };
+}
+
+function removeChartScopeProperty(view: DbView, propertyId: string) {
+  if (view.chart?.hiddenCategories?.propertyId === propertyId) delete view.chart.hiddenCategories;
+  if (view.chart?.hiddenSeries?.propertyId === propertyId) delete view.chart.hiddenSeries;
+  if (view.chartSlices?.some((slice) =>
+    [slice.category, slice.series, slice.measure].some((scope) => scope?.propertyId === propertyId),
+  )) view.chartSlices = [{ empty: true }];
+}
 const TYPES: DbPropertyType[] = [
   'title',
   'text',
@@ -107,19 +281,31 @@ function stableOption(propertyId: string, name: string): string {
     hash = Math.imul(hash ^ source.charCodeAt(index), 16777619);
   return `option_${(hash >>> 0).toString(36)}`;
 }
-function option(raw: unknown, propertyId: string): DbOption {
-  if (typeof raw === 'string')
-    return {
-      id: stableOption(propertyId, raw),
-      name: text(raw, 'option name', 200),
-      color: 'gray',
-    };
-  const value = object(raw, 'option');
+function option(
+  raw: unknown,
+  propertyId: string,
+  type: DbPropertyType,
+  previousOptions?: ReadonlyMap<string, DbOption>,
+): DbOption {
+  const value = typeof raw === 'string'
+    ? { id: stableOption(propertyId, raw), name: raw, color: 'gray' }
+    : object(raw, 'option');
   const color = value.color ?? 'gray';
   if (!COLORS.includes(color as DbColor)) fail('Invalid option color');
-  return { id: id(value.id), name: text(value.name, 'option name', 200), color: color as DbColor };
+  const result = { id: id(value.id), name: text(value.name, 'option name', 200), color: color as DbColor };
+  if (type !== 'status') return result;
+  const requested = value.statusCategory;
+  if (requested !== undefined && !isDatabaseStatusCategory(requested))
+    return fail('Invalid status category');
+  return {
+    ...result,
+    statusCategory: requested ?? previousOptions?.get(result.id)?.statusCategory ?? statusCategoryForOption(result),
+  };
 }
-function property(raw: unknown): DbProperty {
+function property(
+  raw: unknown,
+  { previous, seedStatus }: { previous?: DbProperty; seedStatus?: boolean } = {},
+): DbProperty {
   const value = object(raw, 'property'),
     propertyId = id(value.id),
     type = value.type as DbPropertyType;
@@ -131,9 +317,12 @@ function property(raw: unknown): DbProperty {
     result.description = text(value.description, 'property description', 2000);
   if (value.icon !== undefined) result.icon = text(value.icon, 'property icon', 64);
   if (OPTION_TYPES.has(type)) {
-    result.options = (value.options === undefined ? [] : array(value.options, 'options')).map(
-      (entry) => option(entry, propertyId),
-    );
+    const previousOptions = previous?.type === 'status' && type === 'status'
+      ? new Map(previous.options?.map((entry) => [entry.id, entry]))
+      : undefined;
+    result.options = value.options === undefined
+      ? type === 'status' && seedStatus ? defaultStatusOptions() : []
+      : array(value.options, 'options').map((entry) => option(entry, propertyId, type, previousOptions));
     unique(
       result.options.map((entry) => entry.id),
       'option identifiers',
@@ -167,6 +356,12 @@ function property(raw: unknown): DbProperty {
     if (!['number', 'percent', 'currency'].includes(String(value.numberFormat)))
       fail('Invalid number format');
     result.numberFormat = value.numberFormat as DbProperty['numberFormat'];
+  }
+  if (type === 'person') {
+    const mode = value.personNotifications === undefined && previous?.type === 'person'
+      ? previous.personNotifications : value.personNotifications;
+    if (mode !== undefined && mode !== 'users' && mode !== 'none') fail('Invalid Person notification setting');
+    if (mode === 'none') result.personNotifications = 'none';
   }
   return result;
 }
@@ -217,7 +412,7 @@ function cell(prop: DbProperty, raw: unknown, legacy = false): DbValue | undefin
         (entry) => entry.id === requested || (legacy && entry.name === requested),
       );
       if (!found && legacy) {
-        found = option(requested, prop.id);
+        found = option(requested, prop.id, prop.type);
         prop.options!.push(found);
       }
       return found?.id ?? fail('Unknown selected option');
@@ -239,13 +434,15 @@ function cell(prop: DbProperty, raw: unknown, legacy = false): DbValue | undefin
     return values;
   }
   const value = text(raw, 'cell text', prop.type === 'title' ? 1000 : 20000);
-  if (
-    prop.type === 'date' &&
-    (!/^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(value) ||
-      !Number.isFinite(Date.parse(value)) ||
-      (value.length === 10 && new Date(value).toISOString().slice(0, 10) !== value))
-  )
-    fail('Invalid date');
+  if (prop.type === 'date') {
+    const [start, end] = splitDatabaseDate(value);
+    if (!validDatabaseDate(start)) fail('Invalid date');
+    if (
+      value.includes('/') &&
+      (!validDatabaseDate(end) || Date.parse(end) < Date.parse(start))
+    )
+      fail('Invalid date range');
+  }
   if (prop.type === 'url' && !/^https?:\/\//i.test(value)) fail('Invalid URL');
   if (prop.type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) fail('Invalid email');
   return value;
@@ -257,28 +454,383 @@ function timestamp(value: unknown, fallback: string): string {
       ? value
       : fail('Invalid timestamp');
 }
+function normalizeStoredCells(raw: unknown, properties: DbProperty[], legacy = false) {
+  const cells: DbRow['cells'] = {};
+  const byId = new Map(properties.map((prop) => [prop.id, prop]));
+  for (const [key, rawCell] of Object.entries(object(raw ?? {}, 'cells'))) {
+    const prop = byId.get(key) ?? fail('Unknown property');
+    const normalized = cell(prop, rawCell, legacy);
+    if (normalized !== undefined) cells[key] = normalized;
+  }
+  return cells;
+}
+
+function normalizeTemplate(raw: unknown, properties: DbProperty[]): DbTemplate {
+  const value = object(raw, 'template');
+  const name = text(value.name, 'template name', 200).trim();
+  if (!name) fail('Template names cannot be empty');
+  return {
+    id: id(value.id),
+    name,
+    cells: normalizeStoredCells(value.cells, properties),
+    content: text(value.content, 'template content', 4 * 1024 * 1024),
+  };
+}
+
+function parseTemplateContent(content: string) {
+  if (!content.trim()) return { blocks: [], flattened: new Map<string, { block: Block }>() };
+  let blocks: unknown;
+  try {
+    blocks = JSON.parse(content);
+  } catch {
+    return fail('Invalid template content');
+  }
+  if (!Array.isArray(blocks)) fail('Invalid template content');
+  let flattened: ReturnType<typeof flattenDocumentBlocks>;
+  try {
+    flattened = flattenDocumentBlocks(blocks as Block[]);
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : 'Invalid template content');
+  }
+  for (const { block } of flattened.values()) {
+    if (block.type === 'linkedDatabase')
+      fail('A database template cannot contain a linked database block');
+    const { props } = block;
+    for (const key of ['textColor', 'backgroundColor', 'textAlignment', 'latex', 'language'] as const)
+      if (props[key] !== undefined && typeof props[key] !== 'string')
+        fail('Invalid template block properties');
+    if (props.checked !== undefined && typeof props.checked !== 'boolean')
+      fail('Invalid template block properties');
+    if (props.level !== undefined && ![1, 2, 3].includes(props.level))
+      fail('Invalid template block properties');
+    if (props.url !== undefined && props.url !== '' && !isSafeDocumentLink(props.url))
+      fail('Invalid template link');
+    for (const item of block.content) {
+      if (item.type !== 'text') continue;
+      const { link } = item.styles;
+      if (link !== undefined && link !== '' && !isSafeDocumentLink(link))
+        fail('Invalid template link');
+    }
+  }
+  return { blocks: blocks as Block[], flattened };
+}
+
+export function validateTemplateContent(content: string): void {
+  parseTemplateContent(content);
+}
+
+export function materializeTemplateContent(content: string): string {
+  if (!content.trim()) return '';
+  const { blocks, flattened } = parseTemplateContent(content);
+  const ids = new Map(Array.from(flattened.keys(), (id) => [id, crypto.randomUUID()]));
+  for (const { block } of flattened.values()) {
+    block.id = ids.get(block.id)!;
+    for (const item of block.content) {
+      const link = item.type === 'text' && item.styles.link;
+      if (link && link.startsWith('#')) {
+        const target = ids.get(link.slice(1));
+        if (target && item.type === 'text') item.styles.link = `#${target}`;
+      }
+    }
+  }
+  return JSON.stringify(blocks);
+}
+
 function normalizeRow(raw: unknown, properties: DbProperty[], legacy: boolean): DbRow {
   const value = object(raw, 'row'),
-    cells = object(value.cells ?? {}, 'cells'),
     result: DbRow = {
       id: id(value.id),
-      cells: {},
+      cells: normalizeStoredCells(value.cells, properties, legacy),
       createdAt: timestamp(value.createdAt, new Date(0).toISOString()),
       updatedAt: '',
     };
   result.updatedAt = timestamp(value.updatedAt, result.createdAt);
-  const byId = new Map(properties.map((prop) => [prop.id, prop]));
-  for (const [key, rawCell] of Object.entries(cells)) {
-    const prop = byId.get(key) ?? fail('Unknown property');
-    const normalized = cell(prop, rawCell, legacy);
-    if (normalized !== undefined) result.cells[key] = normalized;
-  }
   if (value.createdBy !== undefined) result.createdBy = id(value.createdBy);
   if (value.updatedBy !== undefined) result.updatedBy = id(value.updatedBy);
   if (value.pageId !== undefined) result.pageId = id(value.pageId);
+  if (value.pageFullWidth !== undefined && value.pageFullWidth !== null) {
+    if (typeof value.pageFullWidth !== 'boolean') return fail('Invalid row page width');
+    result.pageFullWidth = value.pageFullWidth;
+  }
+  if (value.templateRequestHash !== undefined) {
+    const receipt = text(value.templateRequestHash, 'template creation receipt', 64);
+    if (!result.pageId || !/^[a-f0-9]{64}$/.test(receipt)) fail('Invalid template creation receipt');
+    result.templateRequestHash = receipt;
+  }
+  if (value.parentRowId !== undefined) result.parentRowId = id(value.parentRowId);
+  if (value.dependsOn !== undefined) {
+    const predecessors = unique(
+      array(value.dependsOn, 'predecessors').map(id),
+      'predecessors',
+    );
+    if (predecessors.length) result.dependsOn = predecessors;
+  }
   return result;
 }
-function view(raw: unknown, properties: DbProperty[]): DbView {
+
+function dependencySettings(
+  raw: unknown,
+  properties: DbProperty[],
+): DbDependencySettings | undefined {
+  if (raw === null) return undefined;
+  const value = object(raw, 'dependency settings');
+  const { mode, avoidWeekends } = value;
+  if ((mode !== 'overlap' && mode !== 'preserve' && mode !== 'none') || typeof avoidWeekends !== 'boolean')
+    return fail('Invalid dependency settings');
+  const startPropertyId = value.startPropertyId === undefined ? undefined : id(value.startPropertyId);
+  const endPropertyId = value.endPropertyId === undefined ? undefined : id(value.endPropertyId);
+  for (const propertyId of [startPropertyId, endPropertyId])
+    if (propertyId && properties.find((property) => property.id === propertyId)?.type !== 'date')
+      fail('Dependencies require editable date properties');
+  if (endPropertyId && (!startPropertyId || endPropertyId === startPropertyId))
+    fail('Choose different dates for the dependency start and end');
+  return {
+    mode,
+    avoidWeekends,
+    ...(startPropertyId && { startPropertyId }),
+    ...(endPropertyId && { endPropertyId }),
+  };
+}
+
+export function dependencySettingsForSchema(
+  settings: DbDependencySettings | undefined,
+  properties: DbProperty[],
+): DbDependencySettings | undefined {
+  if (!settings?.startPropertyId) return settings;
+  const dates = new Set(properties.filter(({ type }) => type === 'date').map(({ id }) => id));
+  if (dates.has(settings.startPropertyId) &&
+      (!settings.endPropertyId || dates.has(settings.endPropertyId))) return settings;
+  const next = { ...settings };
+  if (!dates.has(settings.startPropertyId)) {
+    delete next.startPropertyId;
+    delete next.endPropertyId;
+  } else delete next.endPropertyId;
+  return next;
+}
+
+function validateRowHierarchy(rows: DbRow[]) {
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const visited = new Set<string>();
+  for (const row of rows) {
+    const chain = new Set<string>();
+    let current: DbRow | undefined = row;
+    while (current && !visited.has(current.id)) {
+      if (chain.has(current.id)) fail('A row cannot be nested under itself or one of its sub-items');
+      chain.add(current.id);
+      current = current.parentRowId
+        ? (byId.get(current.parentRowId) ?? fail('Parent row not found'))
+        : undefined;
+    }
+    for (const id of chain) visited.add(id);
+  }
+}
+
+function rowDescendants(rows: readonly DbRow[], rootId: string): DbRow[] {
+  const children = new Map<string, DbRow[]>();
+  for (const row of rows) {
+    if (!row.parentRowId) continue;
+    const siblings = children.get(row.parentRowId);
+    if (siblings) siblings.push(row);
+    else children.set(row.parentRowId, [row]);
+  }
+  const pending = [...(children.get(rootId) ?? [])];
+  const visited = new Set([rootId]);
+  const result: DbRow[] = [];
+  for (let index = 0; index < pending.length; index++) {
+    const child = pending[index]!;
+    if (visited.has(child.id)) continue;
+    visited.add(child.id);
+    result.push(child);
+    const direct = children.get(child.id);
+    if (direct) for (const descendant of direct) pending.push(descendant);
+  }
+  return result;
+}
+
+export function databaseRowDescendants(rows: readonly DbRow[], id: string): Set<string> {
+  return new Set(rowDescendants(rows, id).map((row) => row.id));
+}
+
+/** Reuses the same copy identifiers for shared optimistic and server mutations. */
+export function databaseRowCopies(data: DbData, root: DbRow, newId: string) {
+  const sources = [root];
+  if (data.subItemsEnabled) sources.push(...rowDescendants(data.rows, root.id));
+  const childPrefix = `${newId.startsWith('0') ? '1' : '0'}${newId.slice(0, 109)}`;
+  return sources.map((row, index) => ({
+    row,
+    copyId: index === 0 ? newId : `${childPrefix}_sub_${index.toString(36)}`,
+  }));
+}
+/** Generic page previews lack authorization-scoped values. */
+export function chartSafeDatabaseContent(content: string): string {
+  let redacted = content;
+  try {
+    const raw = object(JSON.parse(content), 'database') as unknown as DbData;
+    let projected = projectDatabaseTemplates(raw);
+    if (raw.rowLayoutTabs !== undefined) {
+      const enabled = raw.rowLayoutTabs?.enabled === true;
+      projected = { ...projected };
+      delete projected.rowLayoutTabs;
+      if (enabled) projected.rowLayoutTabs = { enabled, tabs: [] };
+    }
+    if (projected !== raw) redacted = JSON.stringify(projected);
+    const data = normalizeDatabase(projected);
+    const safe = projectDatabaseGroupSettings(
+      projectChartGroupScopes(projectDatabaseStructureLock(data)),
+    );
+    return safe === data &&
+      DATABASE_ROW_LAYOUT_FIELDS.every((field) => JSON.stringify(projected[field]) === JSON.stringify(data[field]))
+      ? redacted
+      : JSON.stringify(safe);
+  } catch {
+    return redacted;
+  }
+}
+
+export function databaseRowPropertyOrder(data: Pick<DbData, 'schema' | 'rowPropertyOrder'>): string[] {
+  const remaining = new Set(data.schema.properties.filter(({ type }) => type !== 'title').map(({ id }) => id));
+  const configured = data.rowPropertyOrder?.filter((id) => remaining.delete(id)) ?? [];
+  return [...configured, ...remaining];
+}
+
+function moveRelative<T>(
+  items: T[],
+  source: number,
+  target: number,
+  position: DbRowPropertyMovePosition,
+): boolean {
+  if (source === target || source === target + (position === 'before' ? -1 : 1)) return false;
+  const [entry] = items.splice(source, 1);
+  const index = target - Number(source < target) + Number(position === 'after');
+  items.splice(index, 0, entry!);
+  return true;
+}
+
+function normalizeRowPropertySections(
+  raw: unknown,
+  order: string[],
+  previous?: DbData,
+): DbRowPropertySection[] | undefined {
+  const input = raw === undefined ? previous?.rowPropertySections : raw;
+  if (input === undefined) return undefined;
+  const eligible = new Set(order);
+  const assigned = new Set<string>();
+  const prior = new Map(previous?.rowPropertySections?.map((section) => [section.id, section.propertyIds]));
+  const sections = array(input, 'row property sections').map((raw) => {
+    const entry = object(raw, 'row property section');
+    const sectionId = id(entry.id);
+    const name = rowPropertySectionName(entry.name);
+    const requested = unique(array(entry.propertyIds, 'section property identifiers').map(id), 'section property identifiers');
+    const propertyIds = requested.filter((propertyId) => {
+      if (!eligible.has(propertyId)) {
+        if (!previous || prior.get(sectionId)?.includes(propertyId)) return false;
+        return fail('Row property sections require non-title properties');
+      }
+      if (assigned.has(propertyId)) return fail('A row property cannot belong to multiple sections');
+      assigned.add(propertyId);
+      return true;
+    });
+    return { id: sectionId, name, propertyIds };
+  });
+  unique(sections.map(({ id }) => id), 'row property section identifiers');
+  if (!sections.length) return undefined;
+  sections[sections.length - 1]!.propertyIds.push(...order.filter((propertyId) => !assigned.has(propertyId)));
+  return sections;
+}
+
+function normalizeRowPropertyModules(
+  raw: unknown,
+  propertyIds: ReadonlySet<string>,
+  previous?: DbData,
+): DbRowPropertyModule[] | undefined {
+  const input = raw === undefined ? previous?.rowPropertyModules : raw;
+  if (input === undefined) return undefined;
+  const prior = new Map(previous?.rowPropertyModules?.map(({ propertyId, area }) => [propertyId, area]));
+  const requested = array(input, 'row property modules').map((raw): DbRowPropertyModule => {
+    const entry = object(raw, 'row property module');
+    if (entry.area !== 'main' && entry.area !== 'details') return fail('Invalid row property module area');
+    return { propertyId: id(entry.propertyId), area: entry.area };
+  });
+  unique(requested.map(({ propertyId }) => propertyId), 'row property modules');
+  const modules = requested.filter(({ propertyId, area }) => {
+    if (propertyIds.has(propertyId)) return true;
+    if (!previous || prior.get(propertyId) === area) return false;
+    return fail('Standalone row modules require non-title properties');
+  });
+  return modules.length ? modules : undefined;
+}
+
+function normalizeRowPageOptions(raw: unknown, previous?: DbData['rowPageOptions']): DbData['rowPageOptions'] {
+  const settings = { ...previous };
+  for (const [key, value] of Object.entries(object(raw, 'row page options'))) {
+    switch (key) {
+      case 'fullWidth':
+      case 'hidePropertyIcons':
+        if (value === undefined) break;
+        if (typeof value !== 'boolean') return fail('Invalid row page option');
+        if (value) settings[key] = true;
+        else delete settings[key];
+        break;
+      case 'pageDiscussions':
+        if (value === undefined) break;
+        if (typeof value !== 'boolean') return fail('Invalid page discussion setting');
+        if (value) delete settings.pageDiscussions;
+        else settings.pageDiscussions = false;
+        break;
+      case 'inlineComments':
+        if (value === undefined) break;
+        if (value !== 'default' && value !== 'minimal') return fail('Invalid inline comments setting');
+        if (value === 'minimal') settings.inlineComments = value;
+        else delete settings.inlineComments;
+        break;
+      default:
+        return fail('Unknown row page option');
+    }
+  }
+  const { fullWidth, hidePropertyIcons, pageDiscussions, inlineComments } = settings;
+  if (fullWidth || hidePropertyIcons || pageDiscussions === false || inlineComments) return {
+    ...(fullWidth && { fullWidth }),
+    ...(hidePropertyIcons && { hidePropertyIcons }),
+    ...(pageDiscussions === false && { pageDiscussions }),
+    ...(inlineComments && { inlineComments }),
+  };
+}
+
+function rowLayoutTabName(raw: unknown): string {
+  return text(raw, 'row layout tab name', MAX_DATABASE_ROW_LAYOUT_TAB_NAME_LENGTH).trim() ||
+    fail('A row layout tab needs a name');
+}
+
+function rowLayoutTab(raw: unknown): DbRowLayoutTab {
+  const entry = object(raw, 'row layout tab');
+  return {
+    id: id(entry.id), name: rowLayoutTabName(entry.name), sourceId: id(entry.sourceId), viewId: id(entry.viewId),
+    ...(entry.relationPropertyId !== undefined && { relationPropertyId: id(entry.relationPropertyId) }),
+  };
+}
+
+function normalizeRowLayoutTabs(raw: unknown): DbRowLayoutTabs | undefined {
+  const settings = object(raw, 'row layout tabs');
+  if (typeof settings.enabled !== 'boolean') return fail('Invalid row layout tab mode');
+  const input = array(settings.tabs, 'row layout tabs');
+  if (input.length > MAX_DATABASE_ROW_LAYOUT_TABS) return fail('Too many row layout tabs');
+  const tabs = input.map(rowLayoutTab);
+  unique(tabs.map(({ id }) => id), 'row layout tab identifiers');
+  if (settings.enabled || tabs.length) return { enabled: settings.enabled, tabs };
+}
+
+export function validateLinkedDatabaseView(raw: unknown, data: DbData, previous?: DbView): DbView {
+  const parsed = view(raw, data.schema.properties, new Set(data.rows.map((row) => row.id)), previous);
+  if (parsed.defaultTemplateId) templateById(data, parsed.defaultTemplateId);
+  return parsed;
+}
+
+function view(
+  raw: unknown,
+  properties: DbProperty[],
+  rowIds: Set<string>,
+  previous?: DbView | 'stored',
+): DbView {
   const value = object(raw, 'view'),
     propertyIds = properties.map((prop) => prop.id),
     allowed = new Set(propertyIds);
@@ -288,45 +840,64 @@ function view(raw: unknown, properties: DbProperty[]): DbView {
     return value;
   };
   const type = value.type ?? 'table';
-  if (!['table', 'board', 'gallery', 'list', 'calendar'].includes(String(type)))
+  if (!DATABASE_VIEW_TYPES.includes(type as DbView['type']))
     fail('Unsupported view type');
-  const filters = (value.filters === undefined ? [] : array(value.filters, 'filters')).map(
-    (raw) => {
+  const filterIds = new Set<string>();
+  const previousView = previous === 'stored' ? undefined : previous;
+  const previousStatus = previousView
+    ? new Map(filterConditions(previousView.filters).filter((filter) => filter.statusTargets)
+      .map((filter) => [filter.id, filter]))
+    : undefined;
+  const readFilters = (items: unknown, depth: number): DbFilterExpression[] =>
+    array(items, 'filters').flatMap<DbFilterExpression>((raw) => {
       const entry = object(raw, 'filter');
-      if (
-        ![
-          'contains',
-          'not_contains',
-          'starts_with',
-          'ends_with',
-          'equals',
-          'not_equals',
-          'is_empty',
-          'is_not_empty',
-          'gt',
-          'gte',
-          'lt',
-          'lte',
-          'before',
-          'after',
-          'is_checked',
-          'is_unchecked',
-        ].includes(String(entry.operator))
-      )
-        fail('Invalid filter operator');
-      const result: DbFilter = {
-        id: id(entry.id),
+      const filterId = id(entry.id);
+      if (filterIds.has(filterId)) fail('Duplicate filter identifiers');
+      filterIds.add(filterId);
+      if (filterIds.size > DATABASE_FILTER_LIMIT) fail('Too many filters in this view');
+      if (entry.type === 'group') {
+        if (entry.statusTargets !== undefined) fail('Invalid status filter targets');
+        if (depth >= DATABASE_FILTER_DEPTH) fail('Filter groups are nested too deeply');
+        const mode = entry.mode;
+        if (mode !== 'and' && mode !== 'or') return fail('Invalid filter group mode');
+        const filters = readFilters(entry.filters, depth + 1);
+        return filters.length ? [{ type: 'group', id: filterId, mode, filters }] : [];
+      }
+      const operator = entry.operator as DbFilter['operator'];
+      if (!DATABASE_FILTER_OPERATORS.includes(operator)) fail('Invalid filter operator');
+      if (entry.statusTargets !== undefined) {
+        if (operator !== 'equals' && operator !== 'not_equals') fail('Invalid status filter operator');
+        if (entry.value !== undefined) fail('Status filter targets cannot use a legacy value');
+        const propertyId = id(entry.propertyId);
+        const property = properties.find(({ id }) => id === propertyId);
+        const targets = array(entry.statusTargets, 'status filter targets');
+        if (!targets.length || targets.length > MAX_DATABASE_STATUS_FILTER_TARGETS)
+          fail('Invalid status filter target count');
+        const statusTargets = targets.map((raw): DbStatusFilterTarget => {
+          const target = object(raw, 'status filter target');
+          if (target.type === 'category' && isDatabaseStatusCategory(target.value))
+            return { type: 'category', value: target.value };
+          if (target.type === 'option') return { type: 'option', value: id(target.value) };
+          return fail('Invalid status filter target');
+        });
+        unique(statusTargets.map(({ type, value }) => `${type}:${value}`), 'status filter targets');
+        const previousFilter = previousStatus?.get(filterId);
+        if (previous !== 'stored' && statusTargets.some((target) =>
+          !hasDatabaseStatusFilterTarget(property, target) &&
+          !(previousFilter?.propertyId === propertyId && previousFilter.statusTargets?.some((existing) =>
+            existing.type === target.type && existing.value === target.value,
+          )),
+        )) fail('Unknown status filter target');
+        return [{ id: filterId, propertyId, operator, statusTargets }];
+      }
+      return [{
+        id: filterId,
         propertyId: requireProperty(entry.propertyId),
-        operator: entry.operator as DbFilter['operator'],
-      };
-      if (entry.value !== undefined) result.value = scalar(entry.value);
-      return result;
-    },
-  );
-  unique(
-    filters.map((filter) => filter.id),
-    'filter identifiers',
-  );
+        operator,
+        ...(entry.value !== undefined && { value: scalar(entry.value) }),
+      }];
+    });
+  const filters = readFilters(value.filters === undefined ? [] : value.filters, 1);
   const sorts = (value.sorts === undefined ? [] : array(value.sorts, 'sorts')).map((raw) => {
     const entry = object(raw, 'sort');
     if (!['asc', 'desc'].includes(String(entry.direction))) fail('Invalid sort direction');
@@ -374,15 +945,94 @@ function view(raw: unknown, properties: DbProperty[]): DbView {
   if (
     !result.name.trim() ||
     !['and', 'or'].includes(result.filterMode) ||
-    filters.length > 50 ||
     sorts.length > 20
   )
     fail('Invalid view');
+  if (value.statusDisplay !== undefined) {
+    const statusDisplay: NonNullable<DbView['statusDisplay']> = {};
+    for (const [rawId, display] of Object.entries(object(value.statusDisplay, 'status display'))) {
+      const propertyId = id(rawId);
+      if (display !== 'checkbox') fail('Invalid status display mode');
+      if (!properties.some((property) => property.id === propertyId && property.type === 'status')) {
+        if (previous === 'stored' || previousView?.statusDisplay?.[propertyId] === 'checkbox') continue;
+        fail('Status display requires a status property');
+      }
+      statusDisplay[propertyId] = 'checkbox';
+    }
+    if (Object.keys(statusDisplay).length) result.statusDisplay = statusDisplay;
+  }
   if (value.groupBy !== undefined && value.groupBy !== '')
     result.groupBy = requireProperty(value.groupBy);
+  const schema = { schema: { properties } };
+  if (result.type === 'board' && value.subGroupBy !== undefined && value.subGroupBy !== '') {
+    result.subGroupBy = requireProperty(value.subGroupBy);
+    if (!getGroupProperty(schema, result, 'subgroup')) delete result.subGroupBy;
+  }
+  if (supportsDatabaseGrouping(result.type)) {
+    const readSettings = (raw: unknown, property: DbProperty | undefined) => {
+      if (raw == null || !property) return undefined;
+      const entry = object(raw, 'group settings');
+      if (id(entry.propertyId) !== property.id) return undefined;
+      const multiMode = databaseGroupMultiMode(result.type, property);
+      const settings: DbGroupSettings = { propertyId: property.id };
+      const modes = databaseGroupModes(property);
+      if (entry.mode !== undefined) {
+        const mode = entry.mode as DbGroupMode;
+        if (!DATABASE_GROUP_MODES.includes(mode)) fail('Invalid group mode');
+        if (!modes.includes(mode)) fail('Unsupported group mode for this property');
+        settings.mode = mode;
+      }
+      if (entry.range !== undefined) {
+        const range = entry.range;
+        if (!modes.includes('numberRange') || !isDatabaseGroupRange(range))
+          return fail('Invalid group range');
+        settings.range = { min: range.min, max: range.max, step: range.step };
+      }
+      if (entry.timeZone !== undefined) {
+        if (!modes.includes('relative') || !isDatabaseGroupTimeZone(entry.timeZone))
+          return fail('Invalid group time zone');
+        settings.timeZone = entry.timeZone;
+      }
+      if (entry.sort !== undefined) {
+        if (entry.sort !== 'manual' && entry.sort !== 'asc' && entry.sort !== 'desc')
+          fail('Invalid group sort');
+        settings.sort = entry.sort as DbGroupSettings['sort'];
+      }
+      if (entry.hideEmpty !== undefined) {
+        if (typeof entry.hideEmpty !== 'boolean') fail('Invalid empty group visibility');
+        settings.hideEmpty = entry.hideEmpty as boolean;
+      }
+      for (const field of ['order', 'hidden'] as const) {
+        if (entry[field] === undefined) continue;
+        const keys = array(entry[field], 'group keys');
+        if (keys.length > 10000) fail('Too many group keys');
+        const parsed = unique(keys.map((raw) => text(raw, 'group key', 4 * 1024 * 1024)), 'group keys');
+        settings[field] = migrateDatabaseGroupKeys(property, parsed, field)
+          .filter((key) => {
+            const status = databaseGroupKeyStatus(property, key, multiMode, settings);
+            if (status === 'invalid') return fail('Invalid group key');
+            return status === 'valid';
+          });
+      }
+      return settings;
+    };
+    const primary = readSettings(value.groupSettings, getGroupProperty(schema, result));
+    const secondary = readSettings(value.subGroupSettings, getGroupProperty(schema, result, 'subgroup'));
+    if (primary) result.groupSettings = primary;
+    if (secondary) result.subGroupSettings = secondary;
+  }
   if (value.showPageIcons !== undefined) {
     if (typeof value.showPageIcons !== 'boolean') fail('Invalid page icon setting');
     result.showPageIcons = value.showPageIcons as boolean;
+  }
+  if (value.rowOpenMode != null) {
+    if (
+      value.rowOpenMode !== 'side' &&
+      value.rowOpenMode !== 'center' &&
+      value.rowOpenMode !== 'page'
+    )
+      fail('Invalid row opening mode');
+    result.rowOpenMode = value.rowOpenMode as DbRowOpenMode;
   }
   if (value.wrappedProperties !== undefined)
     result.wrappedProperties = unique(
@@ -391,14 +1041,117 @@ function view(raw: unknown, properties: DbProperty[]): DbView {
     );
   if (value.frozenThrough !== undefined && value.frozenThrough !== '')
     result.frozenThrough = requireProperty(value.frozenThrough);
-  if (value.dateProperty !== undefined && value.dateProperty !== '') {
-    result.dateProperty = requireProperty(value.dateProperty);
-    if (
-      !['date', 'created_time', 'last_edited_time'].includes(
-        properties.find((prop) => prop.id === result.dateProperty)!.type,
-      )
-    )
-      fail('Calendar requires a date property');
+  for (const key of ['dateProperty', 'timelineEndProperty'] as const) {
+    if (value[key] === undefined || value[key] === '') continue;
+    const propertyId = requireProperty(value[key]);
+    const property = properties.find((entry) => entry.id === propertyId)!;
+    if (!DATABASE_DATE_TYPES.some((type) => type === property.type))
+      fail('Calendar and timeline require a date property');
+    result[key] = propertyId;
+  }
+  if (value.timelineTableVisible !== undefined) {
+    if (typeof value.timelineTableVisible !== 'boolean') fail('Invalid timeline table visibility');
+    result.timelineTableVisible = value.timelineTableVisible as boolean;
+  }
+  if (value.timelineLoadLimit !== undefined) {
+    if (!TIMELINE_LOAD_LIMITS.some((limit) => limit === value.timelineLoadLimit))
+      fail('Invalid timeline load limit');
+    result.timelineLoadLimit = value.timelineLoadLimit as number;
+  }
+  if (value.timelineColumns !== undefined) {
+    const columns = array(value.timelineColumns, 'timeline columns');
+    if (columns.length > properties.length) fail('Too many timeline columns');
+    result.timelineColumns = columns.map((column) => {
+      const entry = object(column, 'timeline column');
+      if (typeof entry.visible !== 'boolean') fail('Invalid timeline column visibility');
+      const width = entry.width;
+      if (width !== undefined &&
+          (typeof width !== 'number' || !Number.isFinite(width) || width < 60 || width > 1600))
+        fail('Invalid timeline column width');
+      if (entry.aggregation !== undefined && !VIEW_AGGREGATIONS.includes(entry.aggregation as DbViewAggregation))
+        fail('Invalid aggregation');
+      return {
+        propertyId: requireProperty(entry.propertyId),
+        visible: entry.visible as boolean,
+        ...(width !== undefined && { width: width as number }),
+        ...(entry.aggregation !== undefined && { aggregation: entry.aggregation as DbViewAggregation }),
+      };
+    });
+    unique(result.timelineColumns.map((column) => column.propertyId), 'timeline columns');
+  }
+  if (value.rowOrder !== undefined) {
+    const order = array(value.rowOrder, 'row order');
+    if (order.length > 10000) fail('Too many ordered rows');
+    result.rowOrder = unique(order.map(id), 'row order').filter((rowId) => rowIds.has(rowId));
+  }
+  if (value.chart !== undefined) {
+    const rawChart = object(value.chart, 'chart');
+    const chart: DbChartConfig = {};
+    const options = {
+      kind: DATABASE_CHART_TYPES,
+      aggregation: DATABASE_CHART_AGGREGATIONS,
+      sort: DATABASE_CHART_SORTS,
+      dateBucket: DATABASE_CHART_DATE_BUCKETS,
+      palette: DATABASE_CHART_PALETTES,
+      height: DATABASE_CHART_HEIGHTS,
+      donutLabels: DATABASE_CHART_DONUT_LABELS,
+      gridDirection: DATABASE_CHART_GRID_DIRECTIONS,
+    };
+    for (const [key, allowed] of Object.entries(options)) {
+      if (rawChart[key] === undefined) continue;
+      if (!allowed.some((entry) => entry === rawChart[key])) fail(`Invalid chart ${key}`);
+      Object.assign(chart, { [key]: rawChart[key] });
+    }
+    for (const key of [
+      'omitZero', 'cumulative', 'showLabels', 'showGrid', 'showLegend', 'showCategoryName',
+      'showValueName', 'smoothLine', 'gradientArea', 'showDonutTotal', 'colorByValue',
+    ] as const) {
+      if (rawChart[key] === undefined) continue;
+      if (typeof rawChart[key] !== 'boolean') fail(`Invalid chart ${key}`);
+      chart[key] = rawChart[key] as boolean;
+    }
+    for (const role of ['category', 'value', 'series'] as const) {
+      const key = `${role}Property` as const;
+      if (rawChart[key] === undefined || rawChart[key] === '') continue;
+      const find = requireProperty(rawChart[key]);
+      if (!chartPropertyAllowed(properties.find((entry) => entry.id === find)!, role))
+        fail('Unsupported chart property');
+      chart[key] = find;
+    }
+    if (chart.aggregation && !chartAggregations(
+      properties.find((entry) => entry.id === chart.valueProperty),
+    ).includes(chart.aggregation)) fail('Chart calculation does not match its property');
+    if (rawChart.hiddenCategories !== undefined)
+      chart.hiddenCategories = chartGroupScope(rawChart.hiddenCategories, properties, 'category');
+    if (rawChart.hiddenSeries !== undefined)
+      chart.hiddenSeries = chartGroupScope(rawChart.hiddenSeries, properties, 'series');
+    result.chart = chart;
+  }
+  if (value.chartSlices !== undefined) {
+    const slices = array(value.chartSlices, 'chart drilldowns');
+    if (slices.length > 8) fail('Too many chart drilldowns');
+    result.chartSlices = slices.map((entry) => {
+      const rawSlice = object(entry, 'chart drilldown');
+      const slice: DbChartSlice = {};
+      if (rawSlice.empty !== undefined) {
+        if (typeof rawSlice.empty !== 'boolean') fail('Invalid empty drilldown');
+        slice.empty = rawSlice.empty as boolean;
+      }
+      if (rawSlice.search !== undefined)
+        slice.search = text(rawSlice.search, 'chart drilldown search', 20000);
+      for (const role of ['category', 'series'] as const)
+        if (rawSlice[role] !== undefined) slice[role] = chartGroupScope(rawSlice[role], properties, role);
+      if (rawSlice.measure !== undefined) {
+        const measure = object(rawSlice.measure, 'drilldown measure');
+        const propertyId = requireProperty(measure.propertyId);
+        const property = properties.find((item) => item.id === propertyId)!;
+        const aggregation = measure.aggregation as NonNullable<DbChartConfig['aggregation']>;
+        if (!chartPropertyAllowed(property, 'value') || !chartAggregations(property).includes(aggregation))
+          fail('Invalid drilldown measure');
+        slice.measure = { propertyId, aggregation };
+      }
+      return slice;
+    });
   }
   if (value.aggregations !== undefined) {
     result.aggregations = {};
@@ -414,15 +1167,55 @@ function view(raw: unknown, properties: DbProperty[]): DbView {
       array(value.compactCounts, 'compact count properties').map(requireProperty),
       'compact count properties',
     );
+  const treeLayout = result.type === 'table' || result.type === 'list' || result.type === 'timeline';
+  if (value.subItemsDisplay !== undefined) {
+    const display = value.subItemsDisplay;
+    if (display !== 'nested' && display !== 'flat' && display !== 'cards')
+      return fail('Invalid sub-item display');
+    if (result.type !== 'chart' && (display === 'flat' || display === (treeLayout ? 'nested' : 'cards')))
+      result.subItemsDisplay = display;
+  }
+  if (value.subItemsFilter !== undefined) {
+    const filter = value.subItemsFilter;
+    if (filter !== 'parents' && filter !== 'all' && filter !== 'children')
+      return fail('Invalid sub-item filter');
+    if (result.type !== 'chart' && (treeLayout || filter === 'parents'))
+      result.subItemsFilter = filter;
+  }
+  if (value.defaultTemplateId !== undefined)
+    result.defaultTemplateId = value.defaultTemplateId === null ? null : id(value.defaultTemplateId);
   return result;
 }
 
+function templateById(data: Pick<DbData, 'templates'>, rawId: unknown): DbTemplate {
+  const templateId = id(rawId);
+  return data.templates?.find((template) => template.id === templateId) ?? fail('Template not found');
+}
+
+export function resolveDatabaseRowTemplate(
+  data: DbData,
+  request: Pick<Extract<DbMutation, { type: 'row.add' }>, 'templateId' | 'viewId'>,
+): DbTemplate | undefined {
+  const viewId = request.viewId === undefined ? undefined : id(request.viewId);
+  const view = viewId === undefined ? undefined
+    : data.views.find((view) => view.id === viewId) ?? fail('View not found');
+  const selected = request.templateId !== undefined ? request.templateId
+    : view?.defaultTemplateId !== undefined ? view.defaultTemplateId : data.defaultTemplateId;
+  return selected === undefined || selected === null ? undefined : templateById(data, selected);
+}
+
 /** Losslessly adapts the original JSON schema without rewriting stored bytes. */
-export function normalizeDatabase(raw: unknown): DbData {
+export function normalizeDatabase(raw: unknown, previous?: DbData): DbData {
   const value = object(raw, 'database');
   if (value.version !== undefined && value.version !== 2) fail('Unsupported database version');
   const legacy = value.version === undefined;
-  const properties = array(object(value.schema, 'schema').properties, 'properties').map(property);
+  const previousProperties = previous && new Map(previous.schema.properties.map((entry) => [entry.id, entry]));
+  const properties = array(object(value.schema, 'schema').properties, 'properties').map((entry) => {
+    if (!previousProperties) return property(entry);
+    const raw = object(entry, 'property');
+    const existing = typeof raw.id === 'string' ? previousProperties.get(raw.id) : undefined;
+    return property(raw, { previous: existing, seedStatus: !existing });
+  });
   if (
     !properties.length ||
     properties.length > 100 ||
@@ -449,10 +1242,97 @@ export function normalizeDatabase(raw: unknown): DbData {
     rows.flatMap((row) => (row.pageId ? [row.pageId] : [])),
     'row page references',
   );
-  const defaultView = { id: 'default', name: 'Table', type: 'table' };
-  const views = (value.views === undefined ? [defaultView] : array(value.views, 'views')).map(
-    (entry) => view(entry, properties),
+  if (rows.some((row) => row.parentRowId)) validateRowHierarchy(rows);
+  if (rows.some((row) => row.dependsOn) && !dependencyOrder(rows))
+    fail('Dependencies cannot contain cycles or missing rows');
+  const dependencies = value.dependencies === undefined
+    ? undefined
+    : dependencySettings(value.dependencies, properties);
+  const rawOrder = value.rowPropertyOrder === undefined ? previous?.rowPropertyOrder : value.rowPropertyOrder;
+  const rowPropertyIds = new Set(properties.filter(({ type }) => type !== 'title').map(({ id }) => id));
+  let rowPropertyOrder: DbData['rowPropertyOrder'];
+  if (rawOrder !== undefined) {
+    const requested = unique(array(rawOrder, 'row property order').map(id), 'row property order');
+    if (requested.length) {
+      if (previous && requested.some((propertyId) =>
+        !rowPropertyIds.has(propertyId) && !previous.rowPropertyOrder?.includes(propertyId),
+      )) fail('Row property order requires non-title properties');
+      const order = databaseRowPropertyOrder({ schema: { properties }, rowPropertyOrder: requested });
+      if (order.length) rowPropertyOrder = order;
+    }
+  }
+  const rawPins = value.rowPinnedProperties === undefined ? previous?.rowPinnedProperties : value.rowPinnedProperties;
+  let rowPinnedProperties: DbData['rowPinnedProperties'];
+  if (rawPins !== undefined) {
+    const requested = unique(array(rawPins, 'pinned row properties').map(id), 'pinned row properties');
+    const pinned = requested.filter((propertyId) => {
+      if (rowPropertyIds.has(propertyId)) return true;
+      if (!previous || previous.rowPinnedProperties?.includes(propertyId)) return false;
+      return fail('Pinned row properties must be non-title properties');
+    });
+    if (pinned.length > MAX_ROW_PINNED_PROPERTIES) fail('Too many pinned row properties');
+    if (pinned.length) rowPinnedProperties = pinned;
+  }
+  const rowPropertySections = normalizeRowPropertySections(
+    value.rowPropertySections,
+    rowPropertyOrder ?? [...rowPropertyIds],
+    previous,
   );
+  let rowPropertyModules = normalizeRowPropertyModules(value.rowPropertyModules, rowPropertyIds, previous);
+  if (rowPinnedProperties && rowPropertyModules) {
+    const pinned = new Set(rowPinnedProperties);
+    const modules = new Set(rowPropertyModules.map(({ propertyId }) => propertyId));
+    if (rowPinnedProperties.some((id) => modules.has(id))) {
+      if (previous && value.rowPinnedProperties !== undefined && value.rowPropertyModules !== undefined)
+        fail('A row property cannot be both pinned and a standalone module');
+      if (previous && value.rowPinnedProperties !== undefined)
+        rowPropertyModules = rowPropertyModules.filter(({ propertyId }) => !pinned.has(propertyId));
+      else rowPinnedProperties = rowPinnedProperties.filter((id) => !modules.has(id));
+    }
+  }
+  const rowPropertyPlacement = value.rowPropertyPlacement === undefined
+    ? previous?.rowPropertyPlacement
+    : value.rowPropertyPlacement;
+  if (rowPropertyPlacement !== undefined && rowPropertyPlacement !== 'main' && rowPropertyPlacement !== 'details')
+    fail('Invalid row property placement');
+  const rowPageOptions = value.rowPageOptions === undefined
+    ? previous?.rowPageOptions
+    : normalizeRowPageOptions(value.rowPageOptions);
+  const rowLayoutTabs = value.rowLayoutTabs === undefined
+    ? previous?.rowLayoutTabs
+    : normalizeRowLayoutTabs(value.rowLayoutTabs);
+  const rawVisibility = value.rowPropertyVisibility === undefined
+    ? previous?.rowPropertyVisibility
+    : value.rowPropertyVisibility;
+  let rowPropertyVisibility: DbData['rowPropertyVisibility'];
+  if (rawVisibility !== undefined) {
+    const settings: NonNullable<DbData['rowPropertyVisibility']> = {};
+    for (const [rawId, visibility] of Object.entries(object(rawVisibility, 'row property visibility'))) {
+      const propertyId = id(rawId);
+      if (visibility !== 'hideIfEmpty' && visibility !== 'hide') return fail('Invalid row property visibility');
+      if (!rowPropertyIds.has(propertyId)) {
+        if (!previous || previous.rowPropertyVisibility?.[propertyId] === visibility) continue;
+        return fail('Row property visibility requires a non-title property');
+      }
+      settings[propertyId] = visibility;
+    }
+    if (Object.keys(settings).length) {
+      rowPropertyVisibility = Object.fromEntries(properties.flatMap(({ id }) => {
+        const visibility = settings[id];
+        return visibility ? [[id, visibility]] : [];
+      }));
+    }
+  }
+  const subItemsEnabled = value.subItemsEnabled;
+  if (subItemsEnabled !== undefined && typeof subItemsEnabled !== 'boolean')
+    fail('Invalid sub-item setting');
+  const defaultView = { id: 'default', name: 'Table', type: 'table' };
+  const rowIds = new Set(rows.map((row) => row.id));
+  const views = (value.views === undefined ? [defaultView] : array(value.views, 'views')).map((entry) => {
+    if (!previous) return view(entry, properties, rowIds, 'stored');
+    const input = object(entry, 'view');
+    return view(input, properties, rowIds, previous.views.find(({ id }) => id === input.id));
+  });
   if (!views.length || views.length > 30) fail('Invalid view count');
   unique(
     views.map((entry) => entry.id),
@@ -463,6 +1343,30 @@ export function normalizeDatabase(raw: unknown): DbData {
     fail('Invalid database revision');
   const defaultViewId = value.defaultViewId === undefined ? views[0]!.id : id(value.defaultViewId);
   if (!views.some((entry) => entry.id === defaultViewId)) fail('Unknown default view');
+  const templates = value.templates === undefined ? templatesForSchema(previous, properties)
+    : array(value.templates, 'templates').map((entry) => normalizeTemplate(entry, properties));
+  const templateIds = new Set(unique(templates.map((template) => template.id), 'template identifiers'));
+  const inheritedDefault = previous?.defaultTemplateId;
+  const defaultTemplateId = value.defaultTemplateId === undefined
+    ? inheritedDefault && templateIds.has(inheritedDefault) ? inheritedDefault : undefined
+    : value.defaultTemplateId === null ? undefined : id(value.defaultTemplateId);
+  if (defaultTemplateId && !templateIds.has(defaultTemplateId)) fail('Template not found');
+  for (const view of views) {
+    if (view.defaultTemplateId === undefined) {
+      const previousDefault = previous?.views.find((entry) => entry.id === view.id)?.defaultTemplateId;
+      if (previousDefault === null || (previousDefault && templateIds.has(previousDefault)))
+        view.defaultTemplateId = previousDefault;
+    }
+    if (view.defaultTemplateId && !templateIds.has(view.defaultTemplateId)) fail('Template not found');
+  }
+  let structureLock: DbData['structureLock'];
+  if (value.structureLock !== undefined) {
+    const lock = object(value.structureLock, 'database structure lock');
+    const unlockedFor = lock.unlockedFor === undefined
+      ? []
+      : unique(array(lock.unlockedFor, 'unlocked editors').map(id), 'unlocked editors');
+    structureLock = unlockedFor.length ? { unlockedFor } : {};
+  }
   return {
     version: 2,
     revision: revision as number,
@@ -471,8 +1375,38 @@ export function normalizeDatabase(raw: unknown): DbData {
     rows,
     views,
     defaultViewId,
+    ...(templates.length && { templates }),
+    ...(defaultTemplateId && { defaultTemplateId }),
+    ...(subItemsEnabled === true && { subItemsEnabled }),
+    ...(dependencies && { dependencies }),
+    ...(rowPropertyVisibility && { rowPropertyVisibility }),
+    ...(rowPropertyOrder && { rowPropertyOrder }),
+    ...(rowPinnedProperties?.length && { rowPinnedProperties }),
+    ...(rowPropertySections && { rowPropertySections }),
+    ...(rowPropertyPlacement === 'details' && { rowPropertyPlacement }),
+    ...(rowPropertyModules?.length && { rowPropertyModules }),
+    ...(rowPageOptions && { rowPageOptions }),
+    ...(rowLayoutTabs && { rowLayoutTabs }),
+    ...(structureLock && { structureLock }),
   };
 }
+function templatesForSchema(data: DbData | undefined, properties: DbProperty[]): DbTemplate[] {
+  if (!data?.templates?.length) return [];
+  const available = new Map(properties.map((property) => [property.id, property]));
+  const previous = new Map(data.schema.properties.map((property) => [property.id, property]));
+  return data.templates.map((entry) => {
+    const cells: DbTemplate['cells'] = {};
+    for (const [id, value] of Object.entries(entry.cells)) {
+      const old = previous.get(id);
+      const next = available.get(id);
+      if (!old || !next) continue;
+      const converted = convertValue(old, next, value);
+      if (converted !== undefined) cells[id] = converted;
+    }
+    return { ...entry, cells };
+  });
+}
+
 function convertValue(
   old: DbProperty,
   next: DbProperty,
@@ -506,7 +1440,7 @@ function convertValue(
     const entries = (Array.isArray(value) ? value : [value]).map(labels);
     for (const label of entries)
       if (!next.options!.some((option) => option.name === label))
-        next.options!.push(option(label, next.id));
+        next.options!.push(option(label, next.id, next.type));
     const selected = entries.map(
       (label) => next.options!.find((option) => option.name === label)!.id,
     );
@@ -532,15 +1466,380 @@ export function applyDatabaseMutation(
     data.rows.find((row) => row.id === id(rowId)) ?? fail('Row not found');
   const findProperty = (propertyId: string) =>
     data.schema.properties.find((prop) => prop.id === id(propertyId)) ?? fail('Property not found');
+  const findView = (viewId: string) =>
+    data.views.find((entry) => entry.id === id(viewId)) ?? fail('View not found');
+  if (
+    typeof action.type === 'string' &&
+    (action.type === 'database.subItems' ||
+      action.type === 'database.dependencies' ||
+      action.type === 'database.rowLayout.reset' ||
+      action.type === 'database.rowLayout.tabs' ||
+      action.type === 'database.propertyVisibility' ||
+      action.type === 'database.rowProperty.pin' ||
+      action.type === 'database.rowProperty.move' ||
+      action.type === 'database.rowProperty.section' ||
+      action.type === 'database.rowProperty.placement' ||
+      action.type === 'database.rowProperty.module' ||
+      action.type === 'database.rowPage.options' ||
+      action.type.startsWith('view.') ||
+      action.type.startsWith('template.') ||
+      action.type.startsWith('property.')) &&
+    structureLockedFor(data, actorId)
+  ) throw new DatabaseStructureLockedError();
+  const configureSubItems = (enabled: unknown) => {
+    if (typeof enabled !== 'boolean') fail('Invalid sub-item setting');
+    if (enabled) data.subItemsEnabled = true;
+    else delete data.subItemsEnabled;
+  };
+  const configureDependencies = (config: unknown) => {
+    const next = dependencySettings(config, data.schema.properties);
+    if (next) data.dependencies = next;
+    else delete data.dependencies;
+  };
+
   switch (action.type) {
+    case 'database.rowLayout.reset': {
+      if (!DATABASE_ROW_LAYOUT_FIELDS.some((field) => data[field] !== undefined)) return data;
+      for (const field of DATABASE_ROW_LAYOUT_FIELDS) delete data[field];
+      break;
+    }
+    case 'database.rowLayout.tabs': {
+      const operation = object(action.operation, 'row layout tab operation');
+      const settings = data.rowLayoutTabs ?? { enabled: false, tabs: [] };
+      const { tabs } = settings;
+      if (operation.type === 'mode') {
+        if (typeof operation.tabbed !== 'boolean') return fail('Invalid row layout tab mode');
+        if (settings.enabled === operation.tabbed) return data;
+        settings.enabled = operation.tabbed;
+      } else if (operation.type === 'add') {
+        const tab = rowLayoutTab(operation.tab);
+        const existing = tabs.find(({ id }) => id === tab.id);
+        if (existing) {
+          if (existing.name === tab.name && existing.sourceId === tab.sourceId && existing.viewId === tab.viewId &&
+              existing.relationPropertyId === tab.relationPropertyId)
+            return data;
+          return fail('Row layout tab identifier already exists');
+        }
+        tabs.push(tab);
+      } else if (operation.type === 'delete' || operation.type === 'rename' || operation.type === 'relation' || operation.type === 'move') {
+        const tabId = id(operation.id);
+        const source = tabs.findIndex(({ id }) => id === tabId);
+        if (operation.type === 'delete') {
+          if (source < 0) return data;
+          tabs.splice(source, 1);
+        } else {
+          const tab = tabs[source] ?? fail('Row layout tab not found');
+          if (operation.type === 'rename') {
+            const name = rowLayoutTabName(operation.name);
+            if (tab.name === name) return data;
+            tab.name = name;
+          } else if (operation.type === 'relation') {
+            const propertyId = operation.propertyId === null ? undefined : id(operation.propertyId);
+            if (tab.relationPropertyId === propertyId) return data;
+            if (propertyId === undefined) delete tab.relationPropertyId;
+            else tab.relationPropertyId = propertyId;
+          } else {
+            const targetId = id(operation.targetId);
+            const target = tabs.findIndex(({ id }) => id === targetId);
+            if (target < 0) return fail('Row layout target tab not found');
+            if (operation.position !== 'before' && operation.position !== 'after') return fail('Invalid tab move position');
+            if (!moveRelative(tabs, source, target, operation.position)) return data;
+          }
+        }
+      } else return fail('Invalid row layout tab operation');
+      data.rowLayoutTabs = normalizeRowLayoutTabs(settings);
+      break;
+    }
+    case 'database.lock': {
+      if (
+        typeof action.locked !== 'boolean' ||
+        (action.scope !== 'everyone' && action.scope !== 'personal')
+      ) fail('Invalid database structure lock');
+      if (action.scope === 'everyone') {
+        if (action.locked) {
+          if (data.structureLock) return data;
+          data.structureLock = {};
+        } else {
+          if (!data.structureLock) return data;
+          delete data.structureLock;
+        }
+        break;
+      }
+      const editor = actorId ?? fail('A personal database lock requires an editor');
+      if (!data.structureLock || action.locked === structureLockedFor(data, editor)) return data;
+      const unlockedFor = data.structureLock.unlockedFor ?? [];
+      data.structureLock = {
+        unlockedFor: action.locked
+          ? unlockedFor.filter((userId) => userId !== editor)
+          : [...unlockedFor, editor],
+      };
+      break;
+    }
+    case 'database.subItems': {
+      const wasEnabled = data.subItemsEnabled;
+      configureSubItems(action.enabled);
+      if (data.subItemsEnabled === wasEnabled) return data;
+      break;
+    }
+    case 'database.dependencies': {
+      const previous = data.dependencies;
+      configureDependencies(action.config);
+      if (JSON.stringify(data.dependencies) === JSON.stringify(previous)) return data;
+      break;
+    }
+    case 'database.propertyVisibility': {
+      const property = findProperty(action.propertyId);
+      if (property.type === 'title') fail('The title property is always shown on row pages');
+      const visibility = action.visibility;
+      if (visibility !== 'hideIfEmpty' && visibility !== 'hide' && visibility !== 'show')
+        fail('Invalid row property visibility');
+      const current = data.rowPropertyVisibility?.[property.id] ?? 'show';
+      if (visibility === current) return data;
+      if (visibility === 'show') delete data.rowPropertyVisibility![property.id];
+      else (data.rowPropertyVisibility ??= {})[property.id] = visibility;
+      break;
+    }
+    case 'database.rowProperty.move': {
+      const property = findProperty(action.propertyId);
+      const target = findProperty(action.targetId);
+      if (property.type === 'title' || target.type === 'title')
+        fail('The title property has a fixed position on row pages');
+      const { position, scope } = action;
+      if (position !== 'before' && position !== 'after') fail('Invalid row property move position');
+      if (scope !== undefined && scope !== 'pinned' && scope !== 'section')
+        fail('Invalid row property move scope');
+      if (scope === 'section') {
+        const sourceSection = data.rowPropertySections?.find(({ propertyIds }) => propertyIds.includes(property.id));
+        const targetSection = data.rowPropertySections?.find(({ propertyIds }) => propertyIds.includes(target.id));
+        if (!sourceSection || !targetSection) return fail('Both row properties must belong to sections');
+        const sourceIndex = sourceSection.propertyIds.indexOf(property.id);
+        const targetIndex = targetSection.propertyIds.indexOf(target.id);
+        if (sourceSection === targetSection) {
+          if (!moveRelative(sourceSection.propertyIds, sourceIndex, targetIndex, position)) return data;
+        } else {
+          sourceSection.propertyIds.splice(sourceIndex, 1);
+          targetSection.propertyIds.splice(targetIndex + Number(position === 'after'), 0, property.id);
+        }
+        break;
+      }
+      const order = scope === 'pinned' ? (data.rowPinnedProperties ?? []) : databaseRowPropertyOrder(data);
+      const sourceIndex = order.indexOf(property.id);
+      const targetIndex = order.indexOf(target.id);
+      if (sourceIndex < 0 || targetIndex < 0) fail('Both row properties must be pinned');
+      if (!moveRelative(order, sourceIndex, targetIndex, position)) return data;
+      if (scope === undefined) data.rowPropertyOrder = order;
+      break;
+    }
+    case 'database.rowProperty.pin': {
+      const property = findProperty(action.propertyId);
+      if (property.type === 'title') fail('The title property has a fixed position on row pages');
+      if (typeof action.pinned !== 'boolean') fail('Invalid row property pin setting');
+      const pinned = data.rowPinnedProperties ?? [];
+      if (action.pinned === pinned.includes(property.id)) return data;
+      if (action.pinned) {
+        if (pinned.length >= MAX_ROW_PINNED_PROPERTIES) fail('Too many pinned row properties');
+        data.rowPinnedProperties = [...pinned, property.id];
+        data.rowPropertyModules = data.rowPropertyModules?.filter(({ propertyId }) => propertyId !== property.id);
+      } else {
+        data.rowPinnedProperties = pinned.filter((id) => id !== property.id);
+      }
+      break;
+    }
+    case 'database.rowProperty.module': {
+      const operation = object(action.operation, 'row property module operation');
+      const property = findProperty(id(operation.propertyId));
+      if (property.type === 'title') fail('The title property has a fixed position on row pages');
+      const modules = data.rowPropertyModules ?? [];
+      const source = modules.find(({ propertyId }) => propertyId === property.id);
+      if (operation.type === 'set') {
+        const area = operation.area;
+        if (area !== 'main' && area !== 'details' && area !== null) return fail('Invalid row property module area');
+        if ((source?.area ?? null) === area) return data;
+        const remaining = modules.filter(({ propertyId }) => propertyId !== property.id);
+        if (area === null) data.rowPropertyModules = remaining;
+        else {
+          data.rowPinnedProperties = data.rowPinnedProperties?.filter((id) => id !== property.id);
+          data.rowPropertyModules = [...remaining, { propertyId: property.id, area }];
+        }
+      } else if (operation.type === 'move') {
+        const targetId = id(operation.targetId);
+        const target = modules.find(({ propertyId }) => propertyId === targetId);
+        if (!source || !target || source.area !== target.area)
+          return fail('Both standalone modules must be in the same area');
+        const position = operation.position;
+        if (position !== 'before' && position !== 'after') return fail('Invalid row property module move position');
+        const ordered = modules.filter(({ area }) => area === source.area);
+        if (!moveRelative(ordered, ordered.indexOf(source), ordered.indexOf(target), position)) return data;
+        let index = 0;
+        data.rowPropertyModules = modules.map((module) => module.area === source.area ? ordered[index++]! : module);
+      } else fail('Invalid row property module operation');
+      break;
+    }
+    case 'database.rowProperty.placement': {
+      const { placement } = action;
+      if (placement !== 'main' && placement !== 'details') fail('Invalid row property placement');
+      if ((data.rowPropertyPlacement ?? 'main') === placement) return data;
+      if (placement === 'details') data.rowPropertyPlacement = placement;
+      else delete data.rowPropertyPlacement;
+      break;
+    }
+    case 'database.rowPage.options': {
+      const options = normalizeRowPageOptions(action.patch, data.rowPageOptions);
+      if (JSON.stringify(options) === JSON.stringify(data.rowPageOptions)) return data;
+      data.rowPageOptions = options;
+      break;
+    }
+    case 'database.rowProperty.section': {
+      const operation = object(action.operation, 'row property section operation');
+      const sections = data.rowPropertySections ?? [];
+      const sectionIndex = (rawId: unknown) => {
+        const sectionId = id(rawId);
+        return sections.findIndex((section) => section.id === sectionId);
+      };
+      switch (operation.type) {
+        case 'add': {
+          const sectionId = id(operation.id);
+          const name = rowPropertySectionName(operation.name);
+          const existing = sections.find((section) => section.id === sectionId);
+          if (existing) {
+            if (existing.name === name) return data;
+            fail('Row property section already exists with a different name');
+          }
+          const propertyIds = sections.length ? [] : databaseRowPropertyOrder(data);
+          data.rowPropertySections = [...sections, { id: sectionId, name, propertyIds }];
+          break;
+        }
+        case 'rename': {
+          const section = sections[sectionIndex(operation.id)] ?? fail('Row property section not found');
+          const name = rowPropertySectionName(operation.name);
+          if (name === section.name) return data;
+          section.name = name;
+          break;
+        }
+        case 'delete': {
+          const index = sectionIndex(operation.id);
+          if (index < 0) return data;
+          const [removed] = sections.splice(index, 1);
+          if (!sections.length) data.rowPropertyOrder = removed!.propertyIds;
+          else if (index === 0) sections[0]!.propertyIds.unshift(...removed!.propertyIds);
+          else sections[index - 1]!.propertyIds.push(...removed!.propertyIds);
+          break;
+        }
+        case 'move': {
+          const source = sectionIndex(operation.id);
+          const target = sectionIndex(operation.targetId);
+          if (source < 0 || target < 0) fail('Row property section not found');
+          const position = operation.position;
+          if (position !== 'before' && position !== 'after') return fail('Invalid row property section move position');
+          if (!moveRelative(sections, source, target, position)) return data;
+          break;
+        }
+        case 'assign': {
+          const property = findProperty(id(operation.propertyId));
+          if (property.type === 'title') fail('The title property has a fixed position on row pages');
+          const target = sections[sectionIndex(operation.sectionId)] ?? fail('Row property section not found');
+          const current = sections.find(({ propertyIds }) => propertyIds.includes(property.id));
+          if (current === target) return data;
+          if (current) current.propertyIds = current.propertyIds.filter((id) => id !== property.id);
+          target.propertyIds.push(property.id);
+          break;
+        }
+        default:
+          fail('Invalid row property section operation');
+      }
+      break;
+    }
+    case 'template.add': {
+      const template = normalizeTemplate(action.template, data.schema.properties);
+      const existing = data.templates?.find((entry) => entry.id === template.id);
+      if (existing) {
+        if (JSON.stringify(existing) === JSON.stringify(template)) return data;
+        fail('Template already exists with a different definition');
+      }
+      validateTemplateContent(template.content);
+      (data.templates ??= []).push(template);
+      break;
+    }
+    case 'template.update': {
+      const template = templateById(data, action.id);
+      const patch = object(action.patch, 'template patch');
+      if (patch.id !== undefined && patch.id !== template.id)
+        fail('Template identifiers are immutable');
+      const next = normalizeTemplate({ ...template, ...patch, id: template.id }, data.schema.properties);
+      if (JSON.stringify(next) === JSON.stringify(template)) return data;
+      if (next.content !== template.content) validateTemplateContent(next.content);
+      data.templates![data.templates!.indexOf(template)] = next;
+      break;
+    }
+    case 'template.delete': {
+      const templateId = id(action.id);
+      if (!data.templates?.some((entry) => entry.id === templateId)) return data;
+      data.templates = data.templates.filter((entry) => entry.id !== templateId);
+      if (data.defaultTemplateId === templateId) delete data.defaultTemplateId;
+      for (const view of data.views)
+        if (view.defaultTemplateId === templateId) delete view.defaultTemplateId;
+      break;
+    }
+    case 'template.duplicate': {
+      const source = templateById(data, action.id);
+      const newId = id(action.newId);
+      if (newId === source.id) fail('Use a different template identifier');
+      const copy = normalizeTemplate({
+        ...source,
+        id: newId,
+        name: action.name === undefined ? source.name : action.name,
+      }, data.schema.properties);
+      const templates = data.templates!;
+      const existing = templates.find((entry) => entry.id === newId);
+      if (existing) {
+        if (JSON.stringify(copy) === JSON.stringify(existing)) return data;
+        fail('Template already exists with a different definition');
+      }
+      templates.splice(templates.indexOf(source) + 1, 0, copy);
+      break;
+    }
+    case 'template.default': {
+      const target = action.viewId === undefined ? undefined : findView(action.viewId);
+      if (
+        (action.inherit !== undefined && typeof action.inherit !== 'boolean') ||
+        (action.inherit && (!target || action.id !== null))
+      ) fail('Invalid template default');
+      const next = action.id === null ? null : templateById(data, action.id).id;
+      if (target) {
+        if (action.inherit) {
+          if (target.defaultTemplateId === undefined) return data;
+          delete target.defaultTemplateId;
+        } else {
+          if (target.defaultTemplateId === next) return data;
+          target.defaultTemplateId = next;
+        }
+      } else {
+        if ((data.defaultTemplateId ?? null) === next) return data;
+        if (next === null) delete data.defaultTemplateId;
+        else data.defaultTemplateId = next;
+      }
+      break;
+    }
     case 'row.add': {
       const row = normalizeRow(action.row, data.schema.properties, false);
       if (row.pageId) fail('Row pages are assigned by the server');
       const existing = data.rows.find((entry) => entry.id === row.id);
       if (existing) {
-        if (JSON.stringify(existing.cells) === JSON.stringify(row.cells)) return data;
+        if ((action.templateId === undefined || action.templateId === null) &&
+            !existing.templateRequestHash &&
+            existing.parentRowId === row.parentRowId &&
+            existing.pageFullWidth === row.pageFullWidth &&
+            JSON.stringify(existing.dependsOn) === JSON.stringify(row.dependsOn) &&
+            JSON.stringify(existing.cells) === JSON.stringify(row.cells)) return data;
         fail('Row already exists');
       }
+      const template = resolveDatabaseRowTemplate(data, action);
+      if (template) {
+        const title = data.schema.properties.find((prop) => prop.type === 'title')!;
+        row.cells = { [title.id]: template.name, ...template.cells, ...row.cells };
+      }
+      if (row.parentRowId && !data.subItemsEnabled) fail('Sub-items are disabled');
+      if (row.dependsOn && !data.dependencies) fail('Dependencies are disabled');
       row.createdAt = stamp;
       row.updatedAt = stamp;
       if (actorId) row.createdBy = row.updatedBy = actorId;
@@ -550,6 +1849,11 @@ export function applyDatabaseMutation(
     case 'row.update': {
       const row = findRow(action.id),
         cells = object(action.cells, 'cells');
+      const dependencySchedule = data.dependencies;
+      const affectsSchedule = dependencySchedule?.startPropertyId &&
+        (Object.hasOwn(cells, dependencySchedule.startPropertyId) ||
+          (dependencySchedule.endPropertyId && Object.hasOwn(cells, dependencySchedule.endPropertyId)));
+      const previousCells = affectsSchedule ? { ...row.cells } : undefined;
       let changed = false;
       for (const [key, value] of Object.entries(cells)) {
         const prop = findProperty(key);
@@ -561,29 +1865,99 @@ export function applyDatabaseMutation(
       if (!changed) return data;
       row.updatedAt = stamp;
       if (actorId) row.updatedBy = actorId;
+      if (previousCells) rescheduleDependencies(data, row, previousCells, stamp, actorId, fail);
       break;
     }
-    case 'row.delete':
-      id(action.id);
-      if (!data.rows.some((row) => row.id === action.id)) return data;
-      data.rows = data.rows.filter((row) => row.id !== action.id);
+    case 'row.pageWidth': {
+      const row = findRow(action.id);
+      const { rowFullWidth } = action;
+      if (rowFullWidth !== null && typeof rowFullWidth !== 'boolean') fail('Invalid row page width');
+      if (row.pageFullWidth === (rowFullWidth ?? undefined)) return data;
+      if (rowFullWidth === null) delete row.pageFullWidth;
+      else row.pageFullWidth = rowFullWidth;
       break;
+    }
+    case 'row.dependency': {
+      if (!data.dependencies) fail('Dependencies are disabled');
+      if (typeof action.enabled !== 'boolean') fail('Invalid dependency setting');
+      const row = findRow(action.id);
+      const predecessorId = id(action.predecessorId);
+      const previous = row.dependsOn ?? [];
+      if (previous.includes(predecessorId) === action.enabled) return data;
+      if (action.enabled) {
+        findRow(predecessorId);
+        row.dependsOn = [...previous, predecessorId];
+        rescheduleDependencies(data, row, undefined, stamp, actorId, fail);
+      } else {
+        const remaining = previous.filter((id) => id !== predecessorId);
+        if (remaining.length) row.dependsOn = remaining;
+        else delete row.dependsOn;
+      }
+      row.updatedAt = stamp;
+      if (actorId) row.updatedBy = actorId;
+      break;
+    }
+    case 'row.reparent': {
+      if (!data.subItemsEnabled) fail('Sub-items are disabled');
+      const row = findRow(action.id);
+      const parent = action.parentRowId === null ? undefined : findRow(action.parentRowId);
+      if (row.parentRowId === parent?.id) return data;
+      if (parent) row.parentRowId = parent.id;
+      else delete row.parentRowId;
+      row.updatedAt = stamp;
+      if (actorId) row.updatedBy = actorId;
+      break;
+    }
+    case 'row.delete': {
+      const rowId = id(action.id);
+      const row = data.rows.find((entry) => entry.id === rowId);
+      if (!row) return data;
+      if (data.subItemsEnabled) {
+        const removed = databaseRowDescendants(data.rows, row.id);
+        removed.add(row.id);
+        data.rows = data.rows.filter((item) => !removed.has(item.id));
+      } else {
+        data.rows = data.rows.filter((item) => item !== row);
+        for (const item of data.rows) if (item.parentRowId === row.id) delete item.parentRowId;
+      }
+      const remainingIds = new Set(data.rows.map(({ id }) => id));
+      data.rows = data.rows.map((row) => pruneDependencyLinks(row, remainingIds));
+      break;
+    }
     case 'row.duplicate': {
       const row = findRow(action.id),
         newId = id(action.newId);
+      if (newId === row.id) return data;
+      const parentRowId = data.subItemsEnabled ? row.parentRowId : undefined;
       const existing = data.rows.find((entry) => entry.id === newId);
       if (existing) {
-        if (JSON.stringify(existing.cells) === JSON.stringify(row.cells)) return data;
+        if (existing.parentRowId === parentRowId &&
+            JSON.stringify(existing.cells) === JSON.stringify(row.cells)) return data;
         fail('Row already exists');
       }
-      const duplicate: DbRow = {
-        id: newId,
-        cells: JSON.parse(JSON.stringify(row.cells)),
-        createdAt: stamp,
-        updatedAt: stamp,
-      };
-      if (actorId) duplicate.createdBy = duplicate.updatedBy = actorId;
-      data.rows.splice(data.rows.indexOf(row) + 1, 0, duplicate);
+      const copies = databaseRowCopies(data, row, newId);
+      if (data.rows.length + copies.length > 10000) fail('Too many rows');
+      const copyIds = new Map(copies.map(({ row, copyId }) => [row.id, copyId]));
+      const existingIds = new Set(data.rows.map(({ id }) => id));
+      if (copies.some(({ copyId }) => existingIds.has(copyId))) fail('Row already exists');
+      const duplicates = copies.map<DbRow>(({ row: source, copyId }) => {
+        const parent = source === row
+          ? parentRowId
+          : copyIds.get(source.parentRowId!);
+        const duplicate: DbRow = {
+          id: copyId,
+          cells: structuredClone(source.cells),
+          createdAt: stamp,
+          updatedAt: stamp,
+          ...(source.pageFullWidth !== undefined && { pageFullWidth: source.pageFullWidth }),
+          ...(parent && { parentRowId: parent }),
+        };
+        if (data.dependencies && source.dependsOn)
+          duplicate.dependsOn = source.dependsOn.map((id) => copyIds.get(id) ?? id);
+        if (actorId) duplicate.createdBy = duplicate.updatedBy = actorId;
+        return duplicate;
+      });
+      data.rows.splice(data.rows.indexOf(row) + 1, 0, ...duplicates);
       break;
     }
     case 'row.move': {
@@ -599,10 +1973,12 @@ export function applyDatabaseMutation(
       break;
     }
     case 'property.add': {
-      const prop = property(action.property),
+      const prop = property(action.property, { seedStatus: true }),
         existing = data.schema.properties.find((entry) => entry.id === prop.id);
       if (existing) {
         if (JSON.stringify(existing) === JSON.stringify(prop)) return data;
+        if (prop.type === 'status' && action.property.options === undefined && existing.options?.length === 0 &&
+            JSON.stringify(existing) === JSON.stringify({ ...prop, options: [] })) return data;
         fail('Property already exists with a different definition');
       }
       if (prop.type === 'title') fail('Title is immutable');
@@ -623,16 +1999,22 @@ export function applyDatabaseMutation(
       if (!OPTION_TYPES.has(prop.type)) fail('This property does not support options');
       const value = object(action.option, 'option');
       if (!COLORS.includes(value.color as DbColor)) fail('Invalid option color');
-      const added = option(value, prop.id);
+      const added = option(value, prop.id, prop.type);
       if (!added.name.trim()) fail('Option names cannot be empty');
       const existing = prop.options!.find((entry) => entry.id === added.id);
       if (existing) {
-        if (existing.name === added.name && existing.color === added.color) return data;
+        if (existing.name === added.name && existing.color === added.color &&
+            (value.statusCategory === undefined || existing.statusCategory === added.statusCategory)) return data;
         fail('Option already exists with a different definition');
       }
       // Two editors can create the same label with independently generated IDs.
       // Keep the durable identity so the caller can select it from this response.
-      if (prop.options!.some((entry) => entry.name === added.name)) return data;
+      const existingName = prop.options!.find((entry) => entry.name === added.name);
+      if (existingName) {
+        if (added.statusCategory && value.statusCategory !== undefined && existingName.statusCategory !== added.statusCategory)
+          fail('Status option already exists in a different category');
+        return data;
+      }
       if (prop.options!.length >= 200) fail('Too many options');
       prop.options!.push(added);
       break;
@@ -641,7 +2023,10 @@ export function applyDatabaseMutation(
       const old = findProperty(action.id),
         patch = object(action.patch, 'property patch');
       if (patch.id !== undefined && patch.id !== old.id) fail('Property identifiers are immutable');
-      const next = property({ ...old, ...patch, id: old.id });
+      const next = property(
+        { ...old, ...patch, id: old.id },
+        { previous: old, seedStatus: old.type !== 'status' },
+      );
       if (
         (old.type === 'title' && next.type !== 'title') ||
         (old.type !== 'title' && next.type === 'title')
@@ -652,7 +2037,38 @@ export function applyDatabaseMutation(
         if (converted === undefined) delete row.cells[old.id];
         else row.cells[old.id] = converted;
       }
+      for (const template of data.templates ?? []) {
+        if (!Object.hasOwn(template.cells, old.id)) continue;
+        const converted = convertValue(old, next, template.cells[old.id]);
+        if (converted === undefined) delete template.cells[old.id];
+        else template.cells[old.id] = converted;
+      }
       data.schema.properties[data.schema.properties.indexOf(old)] = next;
+      data.dependencies = dependencySettingsForSchema(data.dependencies, data.schema.properties);
+      for (const view of data.views) {
+        if (old.type !== next.type) {
+          removeChartScopeProperty(view, old.id);
+          if (view.groupSettings?.propertyId === old.id) delete view.groupSettings;
+          if (view.subGroupSettings?.propertyId === old.id) delete view.subGroupSettings;
+          if (view.subGroupBy === old.id && !isBoardGroupProperty(next)) delete view.subGroupBy;
+        }
+        if (!view.chart) continue;
+        if (view.chart.categoryProperty === old.id && !chartPropertyAllowed(next, 'category'))
+          delete view.chart.categoryProperty;
+        if (view.chart.seriesProperty === old.id && !chartPropertyAllowed(next, 'series'))
+          delete view.chart.seriesProperty;
+        if (view.chart.valueProperty === old.id) {
+          if (!chartPropertyAllowed(next, 'value')) delete view.chart.valueProperty;
+          if (view.chart.aggregation && !chartAggregations(view.chart.valueProperty ? next : undefined).includes(view.chart.aggregation))
+            delete view.chart.aggregation;
+        }
+      }
+      if (DATABASE_DATE_TYPES.some((type) => type === old.type) &&
+          !DATABASE_DATE_TYPES.some((type) => type === next.type))
+        for (const view of data.views) {
+          if (view.dateProperty === old.id) delete view.dateProperty;
+          if (view.timelineEndProperty === old.id) delete view.timelineEndProperty;
+        }
       break;
     }
     case 'property.delete': {
@@ -663,9 +2079,14 @@ export function applyDatabaseMutation(
       if (data.schema.properties.some((entry) => entry.rollup?.relationPropertyId === prop.id))
         fail('Remove dependent rollups first');
       data.schema.properties = data.schema.properties.filter((entry) => entry.id !== prop.id);
+      data.dependencies = dependencySettingsForSchema(data.dependencies, data.schema.properties);
       for (const row of data.rows) delete row.cells[prop.id];
+      for (const template of data.templates ?? []) delete template.cells[prop.id];
       for (const view of data.views) {
-        view.filters = view.filters.filter((filter) => filter.propertyId !== prop.id);
+        removeChartScopeProperty(view, prop.id);
+        view.filters = pruneFilterExpressions(
+          view.filters, (filter) => filter.propertyId !== prop.id || filter.statusTargets !== undefined,
+        );
         view.sorts = view.sorts.filter((sort) => sort.propertyId !== prop.id);
         view.hiddenProperties = view.hiddenProperties.filter((key) => key !== prop.id);
         view.propertyOrder = view.propertyOrder.filter((key) => key !== prop.id);
@@ -677,7 +2098,19 @@ export function applyDatabaseMutation(
           view.wrappedProperties = view.wrappedProperties.filter((key) => key !== prop.id);
         if (view.frozenThrough === prop.id) delete view.frozenThrough;
         if (view.groupBy === prop.id) delete view.groupBy;
+        if (view.subGroupBy === prop.id) delete view.subGroupBy;
+        if (view.groupSettings?.propertyId === prop.id) delete view.groupSettings;
+        if (view.subGroupSettings?.propertyId === prop.id) delete view.subGroupSettings;
         if (view.dateProperty === prop.id) delete view.dateProperty;
+        if (view.timelineEndProperty === prop.id) delete view.timelineEndProperty;
+        if (view.timelineColumns)
+          view.timelineColumns = view.timelineColumns.filter((column) => column.propertyId !== prop.id);
+        if (view.chart?.categoryProperty === prop.id) delete view.chart.categoryProperty;
+        if (view.chart?.seriesProperty === prop.id) delete view.chart.seriesProperty;
+        if (view.chart?.valueProperty === prop.id) {
+          delete view.chart.valueProperty;
+          delete view.chart.aggregation;
+        }
       }
       break;
     }
@@ -689,23 +2122,137 @@ export function applyDatabaseMutation(
       break;
     }
     case 'view.add': {
-      const entry = view(action.view, data.schema.properties),
-        existing = data.views.find((view) => view.id === entry.id);
+      const oldSubItemsEnabled = data.subItemsEnabled;
+      const oldDependencies = data.dependencies;
+      if (action.subItemsEnabled !== undefined) configureSubItems(action.subItemsEnabled);
+      if (action.dependencies !== undefined) configureDependencies(action.dependencies);
+      const input = object(action.view, 'view');
+      const existing = data.views.find((view) => view.id === input.id);
+      const entry = view(input, data.schema.properties, new Set(data.rows.map((row) => row.id)), existing);
       if (existing) {
-        if (JSON.stringify(existing) === JSON.stringify(entry)) return data;
-        fail('View already exists with a different definition');
+        if (JSON.stringify(existing) !== JSON.stringify(entry))
+          fail('View already exists with a different definition');
+        if (data.subItemsEnabled === oldSubItemsEnabled &&
+            JSON.stringify(data.dependencies) === JSON.stringify(oldDependencies)) return data;
+      } else {
+        data.views.push(entry);
       }
-      data.views.push(entry);
       break;
     }
     case 'view.update': {
-      const old = data.views.find((view) => view.id === id(action.id)) ?? fail('View not found'),
+      if (action.subItemsEnabled !== undefined) configureSubItems(action.subItemsEnabled);
+      if (action.dependencies !== undefined) configureDependencies(action.dependencies);
+      const old = findView(action.id),
         patch = object(action.patch, 'view patch');
       if (patch.id !== undefined && patch.id !== old.id) fail('View identifiers are immutable');
       data.views[data.views.indexOf(old)] = view(
-        { ...old, ...patch, id: old.id },
+        {
+          ...old,
+          ...patch,
+          id: old.id,
+          ...(patch.chart !== undefined && { chart: { ...old.chart, ...object(patch.chart, 'chart') } }),
+        },
         data.schema.properties,
+        new Set(data.rows.map((row) => row.id)),
+        old,
       );
+      break;
+    }
+    case 'view.duplicate': {
+      const source = findView(action.id);
+      const newId = id(action.newId);
+      if (newId === source.id) fail('Use a different view identifier');
+      const copy = view(
+        { ...source, id: newId, name: action.name === undefined ? source.name : action.name },
+        data.schema.properties,
+        new Set(data.rows.map((row) => row.id)),
+        source,
+      );
+      const existing = data.views.find((entry) => entry.id === newId);
+      if (existing) {
+        if (JSON.stringify(existing) === JSON.stringify(copy)) return data;
+        fail('View already exists with a different definition');
+      }
+      data.views.splice(data.views.indexOf(source) + 1, 0, copy);
+      break;
+    }
+    case 'view.move': {
+      const source = findView(action.id);
+      const before = action.beforeId === null ? null : findView(action.beforeId);
+      const index = data.views.indexOf(source);
+      if (before === source || (data.views[index + 1] ?? null) === before) return data;
+      data.views.splice(index, 1);
+      data.views.splice(before ? data.views.indexOf(before) : data.views.length, 0, source);
+      break;
+    }
+    case 'view.chart.group.visibility': {
+      const target = findView(action.id);
+      const axis = action.axis;
+      const config = target.chart ?? {};
+      if (target.type !== 'chart' || config.kind === 'number' ||
+          (axis !== 'category' && axis !== 'series') || (axis === 'series' && config.kind === 'donut'))
+        fail('Invalid chart axis');
+      const properties = data.schema.properties;
+      const chartProperty = properties.find((property) => property.id === config[`${axis}Property`])
+        ?? (axis === 'category' ? defaultChartCategory(properties) : undefined)
+        ?? fail('Chart axis changed');
+      if (chartProperty.id !== id(action.propertyId)) fail('Chart axis changed');
+      const dateBucket = chartDateBucket(chartProperty, config.dateBucket);
+      if (action.dateBucket !== dateBucket || typeof action.hidden !== 'boolean') fail('Chart axis changed');
+      const key = chartGroupKey(action.key, dateBucket);
+      const field = axis === 'category' ? 'hiddenCategories' : 'hiddenSeries';
+      const old = config[field];
+      const keys = new Set(old?.propertyId === chartProperty.id && old.dateBucket === dateBucket ? old.keys : []);
+      const changed = action.hidden ? !keys.has(key) : keys.has(key);
+      if (!changed) return data;
+      if (action.hidden) keys.add(key);
+      else keys.delete(key);
+      target.chart = { ...config, [field]: chartGroupScope({
+        propertyId: chartProperty.id, dateBucket, keys: [...keys],
+      }, properties, axis) };
+      break;
+    }
+    case 'view.row.move': {
+      const target = findView(action.id);
+      const row = findRow(action.rowId);
+      if (target.sorts.length) fail('Clear the view sort before reordering rows');
+      if (action.beforeId === row.id) return data;
+      const before = action.beforeId === null ? null : findRow(action.beforeId).id;
+      const order = [...new Set([...(target.rowOrder ?? []), ...data.rows.map((entry) => entry.id)])];
+      const from = order.indexOf(row.id);
+      const to = before === null ? order.length : order.indexOf(before);
+      if (from === to || from + 1 === to) return data;
+      order.splice(from, 1);
+      order.splice(to > from ? to - 1 : to, 0, row.id);
+      target.rowOrder = order;
+      break;
+    }
+    case 'view.timeline.column.move':
+    case 'view.timeline.column.aggregate': {
+      const target = findView(action.id);
+      if (target.type !== 'timeline') fail('Timeline view required');
+      const property = findProperty(action.propertyId);
+      const columns = timelineColumns(data.schema.properties, target.timelineColumns);
+      const column = columns.find((entry) => entry.propertyId === property.id && entry.visible)
+        ?? fail('Timeline column not found');
+      if (action.type === 'view.timeline.column.move') {
+        const anchor = columns.find((entry) => entry.propertyId === id(action.targetId) && entry.visible)
+          ?? fail('Timeline column not found');
+        if (action.side !== 'before' && action.side !== 'after') fail('Invalid column placement');
+        if (anchor === column) return data;
+        const from = columns.indexOf(column);
+        const to = columns.indexOf(anchor) + (action.side === 'after' ? 1 : 0);
+        if (from === to || from + 1 === to) return data;
+        columns.splice(from, 1);
+        columns.splice(to > from ? to - 1 : to, 0, column);
+      } else {
+        if (action.aggregation !== '' && !VIEW_AGGREGATIONS.includes(action.aggregation))
+          fail('Invalid aggregation');
+        if ((column.aggregation ?? '') === action.aggregation) return data;
+        if (action.aggregation === '') delete column.aggregation;
+        else column.aggregation = action.aggregation;
+      }
+      target.timelineColumns = columns;
       break;
     }
     case 'view.column.resize': {

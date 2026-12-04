@@ -51,6 +51,7 @@ type EditorAction =
   | { type: 'UPDATE_BLOCK_CONTENT'; id: string; content: InlineContent[] }
   | { type: 'UPDATE_BLOCK_PROPS'; id: string; props: Partial<BlockProps> }
   | { type: 'INSERT_BLOCK_AFTER'; afterId: string; block: Block }
+  | { type: 'INSERT_LINKED_VIEW'; beforeId: string; block: Block; trailing: Block }
   | { type: 'DELETE_BLOCK'; id: string }
   | { type: 'MOVE_BLOCK'; fromId: string; toId: string; position: 'before' | 'after' }
   | { type: 'MOVE_BLOCKS'; ids: string[]; toId: string; position: 'before' | 'after' }
@@ -99,6 +100,14 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
       if (idx === -1) return state;
       const blocks = [...state.blocks];
       blocks.splice(idx + 1, 0, action.block);
+      return { ...state, blocks };
+    }
+
+    case 'INSERT_LINKED_VIEW': {
+      const index = findBlockIndex(state.blocks, action.beforeId);
+      const blocks = [...state.blocks];
+      if (index >= 0) blocks.splice(index, 0, action.block);
+      else blocks.push(action.block, action.trailing);
       return { ...state, blocks };
     }
 

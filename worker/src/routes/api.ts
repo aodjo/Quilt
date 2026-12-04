@@ -8,14 +8,21 @@
  * missing once: comments, favourites, trash restore/delete and invite
  * accept/decline were all reachable with nothing but a guessed id.
  */
-import { databaseRouter, deleteDatabaseRowPage, rejectDatabaseRowPageMove } from './databases';
+import { databaseRowPropertyCommentTarget, databaseRouter, deleteDatabaseRowPage, rejectDatabaseRowPageMove } from './databases';
 import { initialDatabaseData, isDatabaseView } from '../lib/page-creation';
 import { convertPageToDatabase } from '../lib/page-conversion';
-import { normalizeDatabase } from '../lib/database';
+import { chartSafeDatabaseContent, normalizeDatabase } from '../lib/database';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { customAlphabet } from 'nanoid';
 import type { AppEnv, Comment, Invite, Page, Team, WrapperMethod } from '../types';
+import { isDocumentBlockId } from '../lib/document-blocks';
+import { isParseError, parseContent } from '../../../client/src/lib/editor/serialization';
+import { normalizeCommentTextAnchor } from '../lib/comment-text-anchor';
+import { isDatabasePropertyCommentId } from '../lib/database-property-comments';
+import { inboxRouter } from './inbox';
+import { pageAccessRequestsRouter } from './page-access-requests';
+import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { canAccessPage } from '../db/access';
 import {
   getPage,
@@ -26,11 +33,19 @@ import {
   getPageContent,
   listHistory,
   getHistoryVersion,
+  HISTORY_KEEP_DEFAULT,
 } from '../db/pages';
 import {
   listComments,
+  listCommentsWithReadState,
   getComment,
   insertComment,
+  editComment,
+  markCommentsRead,
+  markThreadUnread,
+  getCommentNotificationMode,
+  setCommentNotificationMode,
+  setCommentThreadMuted,
   deleteComment,
   setResolved,
   toggleReaction,
@@ -75,7 +90,13 @@ import { defaultWorkspace, workspaceRole } from '../db/workspaces';
 import { selectWorkspace } from '../middleware/workspace';
 import { workspaceRouter } from './workspaces';
 import { isDefaultAdmin } from '../middleware/auth';
-import { pagePermission, permissionRank, visiblePages } from '../db/permissions';
+import {
+  pagePermission,
+  pagePermissionRankQuery,
+  permissionRank,
+  visiblePages,
+  type PagePermission,
+} from '../db/permissions';
 import { pagePermissionsRouter } from './page-permissions';
 
 /** Page and comment ids, matching the Express alphabet and length. */
@@ -86,13 +107,22 @@ const uploadKey = customAlphabet(
   16,
 );
 
-/** History snapshots retained per page. */
-const HISTORY_KEEP = 20;
+function documentSnapshot(db: D1Database, id: string, content: string, createdAt: number) {
+  return [
+    db.prepare('INSERT INTO page_history(page_id,filename,content,created_at) VALUES (?,?,?,?)')
+      .bind(id, `${createdAt}-${crypto.randomUUID()}.md`, content, createdAt),
+    db.prepare(
+      'DELETE FROM page_history WHERE page_id=? AND filename NOT IN(SELECT filename FROM page_history WHERE page_id=? ORDER BY created_at DESC,filename DESC LIMIT ?)',
+    ).bind(id, id, HISTORY_KEEP_DEFAULT),
+  ];
+}
 
 export const apiRouter = new Hono<AppEnv>();
 apiRouter.use('*', selectWorkspace);
 apiRouter.route('/', workspaceRouter);
 apiRouter.route('/', pagePermissionsRouter);
+apiRouter.route('/', pageAccessRequestsRouter);
+apiRouter.route('/inbox', inboxRouter);
 
 // ── Helpers ──
 
@@ -159,21 +189,23 @@ function buildTree(pages: Page[]): Array<Page & { children: unknown[] }> {
 async function accessPage(
   c: Context<AppEnv>,
   id: string,
+  requiredPermission?: PagePermission,
 ): Promise<{ page: Page } | { response: Response }> {
   const t = c.get('t');
   const page = await getPage(c.env.DB, id);
   if (!page) return { response: c.json({ error: t('errors.notFound') }, 404) };
-  const needed = c.req.path.startsWith('/api/favorites/')
+  const history = c.req.path.startsWith('/api/history/');
+  const needed = requiredPermission ?? (c.req.path.startsWith('/api/favorites/')
     ? 'view'
-    : c.req.path.startsWith('/api/history/')
+    : history
       ? 'edit'
       : c.req.method === 'GET'
         ? 'view'
         : c.req.path.startsWith('/api/comments/')
           ? 'comment'
-          : 'edit';
+          : 'edit');
   if (
-    permissionRank(await pagePermission(c.env.DB, c.get('userId'), page)) < permissionRank(needed)
+    permissionRank(await pagePermission(c.env.DB, c.get('userId'), page, !history)) < permissionRank(needed)
   ) {
     return { response: c.json({ error: t('errors.forbidden') }, 403) };
   }
@@ -229,7 +261,9 @@ apiRouter.get('/pages/:id', async (c) => {
   return c.json({
     ...got.page,
     permission: await pagePermission(c.env.DB, userId, got.page),
-    content: content?.content ?? '',
+    content: content?.type === 'database'
+      ? chartSafeDatabaseContent(content.content)
+      : content?.content ?? '',
     share,
   });
 });
@@ -394,6 +428,9 @@ apiRouter.post('/pages', async (c) => {
       c.env.DB.prepare(
         'INSERT INTO page_content(page_id,type,content,updated_at) VALUES (?,?,?,?)',
       ).bind(page.id, page.type, initial, now),
+      recordWorkspaceActivity(c.env.DB, {
+        ...workspaceActivityActor(c.get('user')), pageId: page.id, kind: 'pageCreated', createdAt: now, requireChange: true,
+      }),
     ]);
   } catch (error) {
     const retried = await matchesExisting();
@@ -443,7 +480,12 @@ apiRouter.put('/pages/:id', async (c) => {
     patch.wrappedKey = body.wrappedKey;
   }
 
-  await updatePage(c.env.DB, got.page.id, patch);
+  const changed = patch.title !== undefined && patch.title !== got.page.title ||
+    patch.icon !== undefined && patch.icon !== got.page.icon ||
+    patch.cover !== undefined && patch.cover !== got.page.cover;
+  await updatePage(c.env.DB, got.page.id, patch, changed ? recordWorkspaceActivity(c.env.DB, {
+    ...workspaceActivityActor(c.get('user')), pageId: got.page.id, kind: 'pageEdited', requireChange: true,
+  }) : undefined);
 
   return c.json((await getPage(c.env.DB, got.page.id)) ?? got.page);
 });
@@ -463,13 +505,12 @@ async function savePageContent(c: Context<AppEnv>, id: string): Promise<Response
   if (got.page.type !== 'doc')
     return c.json({ error: 'Use the database mutation API for database content' }, 409);
   const previous = await getPageContent(c.env.DB, got.page.id),
-    now = Date.now();
-  const content = String(body.content),
-    stamp = `${now}-${crypto.randomUUID()}.md`;
+    now = Math.max(Date.now(), (previous?.updatedAt ?? 0) + 1);
+  const content = String(body.content);
   const write = previous
     ? c.env.DB.prepare(
-        "UPDATE page_content SET type='doc',content=?,updated_at=? WHERE page_id=? AND type='doc' AND content=? AND EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type='doc')",
-      ).bind(content, now, got.page.id, previous.content, got.page.id)
+        "UPDATE page_content SET type='doc',content=?,updated_at=? WHERE page_id=? AND type='doc' AND content=? AND updated_at=? AND EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type='doc')",
+      ).bind(content, now, got.page.id, previous.content, previous.updatedAt, got.page.id)
     : c.env.DB.prepare(
         "INSERT INTO page_content(page_id,type,content,updated_at) SELECT id,'doc',?,? FROM pages_meta WHERE id=? AND type='doc'",
       ).bind(content, now, got.page.id);
@@ -478,18 +519,12 @@ async function savePageContent(c: Context<AppEnv>, id: string): Promise<Response
     c.env.DB.prepare(
       "SELECT CASE WHEN changes()=1 THEN 1 ELSE json('page_content_revision_conflict') END AS content_revision_guard",
     ),
+    ...((previous?.content ?? '') !== content ? [recordWorkspaceActivity(c.env.DB, {
+      ...workspaceActivityActor(c.get('user')), pageId: got.page.id, kind: 'pageEdited', createdAt: now,
+    })] : []),
   ];
   if (previous?.content) {
-    statements.push(
-      c.env.DB.prepare(
-        'INSERT INTO page_history(page_id,filename,content,created_at) VALUES (?,?,?,?)',
-      ).bind(got.page.id, stamp, previous.content, now),
-    );
-    statements.push(
-      c.env.DB.prepare(
-        'DELETE FROM page_history WHERE page_id=? AND filename NOT IN(SELECT filename FROM page_history WHERE page_id=? ORDER BY created_at DESC,filename DESC LIMIT ?)',
-      ).bind(got.page.id, got.page.id, HISTORY_KEEP),
-    );
+    statements.push(...documentSnapshot(c.env.DB, got.page.id, previous.content, now));
   }
   try {
     await c.env.DB.batch(statements);
@@ -500,6 +535,7 @@ async function savePageContent(c: Context<AppEnv>, id: string): Promise<Response
       !page ||
       page.type !== 'doc' ||
       current?.content !== previous?.content ||
+      current?.updatedAt !== previous?.updatedAt ||
       current?.type !== 'doc'
     )
       return c.json({ error: 'The page changed. Reload before saving this content.' }, 409);
@@ -581,7 +617,7 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
     }
   }
 
-  const moved = await c.env.DB.prepare(
+  const move = c.env.DB.prepare(
     `UPDATE pages_meta SET parent_id=?,sort_order=?,updated_at=? WHERE id=?
     AND (? IS NULL OR EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type=?))`,
   )
@@ -593,8 +629,11 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
       nextParentId,
       nextParentId,
       destinationType,
-    )
-    .run();
+    );
+  const changed = page.parentId !== nextParentId || page.order !== Number(body.order);
+  const moved = changed ? (await c.env.DB.batch([move, recordWorkspaceActivity(c.env.DB, {
+    ...workspaceActivityActor(c.get('user')), pageId: page.id, kind: 'pageMoved', requireChange: true,
+  })]))[0]! : await move.run();
   if (Number(moved.meta.changes) !== 1)
     return c.json({ error: 'The parent page changed. Reload before moving this page.' }, 409);
 
@@ -959,6 +998,7 @@ apiRouter.get('/history/:id', async (c) => {
     .first<{ updatedAt: number }>();
   return c.json({
     updatedAt: Math.max(got.page.updatedAt, content?.updatedAt ?? 0),
+    contentUpdatedAt: content?.updatedAt ?? 0,
     versions: versions.map((v) => ({
       filename: v.filename,
       createdAt: v.createdAt,
@@ -974,7 +1014,113 @@ apiRouter.get('/history/:id/version/:filename', async (c) => {
   const filename = c.req.param('filename');
   const version = await getHistoryVersion(c.env.DB, got.page.id, filename);
   if (!version) return c.json({ error: t('errors.notFound') }, 404);
-  return c.json({ content: version.content, filename, createdAt: version.createdAt });
+  return c.json({
+    content: got.page.type === 'database' ? chartSafeDatabaseContent(version.content) : version.content,
+    filename,
+    createdAt: version.createdAt,
+  });
+});
+
+function isRestorableDocument(content: string) {
+  try {
+    if (content.trimStart().startsWith('{')) {
+      const wrapper: unknown = JSON.parse(content);
+      if (
+        !wrapper ||
+        typeof wrapper !== 'object' ||
+        !('format' in wrapper) ||
+        wrapper.format !== 'markdown' ||
+        !('content' in wrapper) ||
+        typeof wrapper.content !== 'string'
+      )
+        return false;
+    }
+    return !isParseError(parseContent(content));
+  } catch {
+    return false;
+  }
+}
+
+apiRouter.post('/history/:id/version/:filename/restore', async (c) => {
+  const t = c.get('t');
+  const got = await accessPage(c, c.req.param('id'), 'edit');
+  if ('response' in got) return got.response;
+  const { page } = got;
+  if (page.type !== 'doc' || page.wrappedKey)
+    return c.json({ error: 'This version cannot be restored as a document.' }, 409);
+
+  const body = await c.req.json<{ contentUpdatedAt?: number }>().catch(() => null);
+  const expected = body?.contentUpdatedAt;
+  if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0)
+    return c.json({ error: 'A current document revision is required.' }, 400);
+  const [version, previous] = await Promise.all([
+    getHistoryVersion(c.env.DB, page.id, c.req.param('filename')),
+    getPageContent(c.env.DB, page.id),
+  ]);
+  if (!version) return c.json({ error: t('errors.notFound') }, 404);
+  if (!isRestorableDocument(version.content))
+    return c.json({ error: 'This saved document cannot be read.' }, 422);
+
+  const db = c.env.DB;
+  const actor = c.get('user');
+  if (permissionRank(await pagePermission(db, actor.id, page, false)) < permissionRank('edit'))
+    return c.json({ error: t('errors.forbidden') }, 403);
+  const conflict = () => c.json({ error: 'The document changed. Review it before restoring.' }, 409);
+  if (!previous || previous.type !== 'doc' || previous.updatedAt !== expected) return conflict();
+  if (previous.content === version.content)
+    return c.json({ restored: false, updatedAt: previous.updatedAt });
+
+  const live = c.env.RESTORE_LIVE_DOCUMENT?.(page.id, version.content, expected, actor);
+  if (live?.status === 'conflict') return conflict();
+  if (live?.status === 'complete')
+    return c.json({ restored: live.restored, updatedAt: live.updatedAt });
+
+  const now = Math.max(Date.now(), previous.updatedAt + 1);
+  const write = db
+    .prepare(
+      `UPDATE page_content SET content=?,updated_at=?
+       WHERE page_id=? AND type='doc' AND updated_at=? AND content=?
+         AND EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type='doc' AND COALESCE(wrapped_key,'')='')
+         AND (${pagePermissionRankQuery(false)})>=?`,
+    )
+    .bind(
+      version.content, now, page.id, previous.updatedAt, previous.content, page.id,
+      page.id, actor.id, actor.id, actor.id, actor.id, permissionRank('edit'),
+    );
+  try {
+    await db.batch([
+      write,
+      db.prepare(
+        "SELECT CASE WHEN changes()=1 THEN 1 ELSE json('page_history_revision_conflict') END",
+      ),
+      db.prepare('UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=?').bind(now, page.id),
+      ...documentSnapshot(db, page.id, previous.content, now),
+      recordWorkspaceActivity(db, {
+        ...workspaceActivityActor(actor), pageId: page.id, kind: 'pageEdited', createdAt: now,
+      }),
+    ]);
+  } catch (error) {
+    const [current, currentPage] = await Promise.all([
+      getPageContent(db, page.id),
+      getPage(db, page.id),
+    ]);
+    if (
+      currentPage &&
+      permissionRank(await pagePermission(db, actor.id, currentPage, false)) < permissionRank('edit')
+    )
+      return c.json({ error: t('errors.forbidden') }, 403);
+    if (
+      !current ||
+      current.type !== 'doc' ||
+      current.updatedAt !== expected ||
+      current.content !== previous.content ||
+      currentPage?.type !== 'doc' ||
+      currentPage.wrappedKey
+    )
+      return conflict();
+    throw error;
+  }
+  return c.json({ restored: true, updatedAt: now });
 });
 
 // ── Comments ──
@@ -1001,9 +1147,70 @@ async function accessComment(
 }
 
 apiRouter.get('/comments/:id', async (c) => {
+  c.header('Cache-Control', 'no-store');
   const got = await accessPage(c, c.req.param('id'));
   if ('response' in got) return got.response;
+  if (c.req.query('readState') === '1') {
+    const username = c.get('sessionId') ? c.get('user').username : undefined;
+    return c.json(await listCommentsWithReadState(c.env.DB, got.page.id, { id: c.get('userId'), username }));
+  }
   return c.json({ comments: await listComments(c.env.DB, got.page.id) });
+});
+
+apiRouter.get('/comments/:id/preferences', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const got = await accessPage(c, c.req.param('id'), 'view');
+  if ('response' in got) return got.response;
+  const notificationMode = await getCommentNotificationMode(c.env.DB, got.page.id, c.get('userId'));
+  return c.json({ notificationMode });
+});
+
+apiRouter.put('/comments/:id/preferences', async (c) => {
+  const got = await accessPage(c, c.req.param('id'), 'view');
+  if ('response' in got) return got.response;
+  const { mode } = await readJson<{ mode: unknown }>(c);
+  if (mode !== 'replies' && mode !== 'all')
+    return c.json({ error: c.get('t')('api.invalidCommentNotificationMode') }, 400);
+  await setCommentNotificationMode(c.env.DB, got.page.id, c.get('userId'), mode);
+  return c.json({ success: true, notificationMode: mode });
+});
+
+apiRouter.put('/comments/:id/:commentId/mute', async (c) => {
+  const t = c.get('t');
+  if (!c.get('sessionId')) return c.json({ error: t('errors.unauthorized') }, 401);
+  const got = await accessPage(c, c.req.param('id'), 'view');
+  if ('response' in got) return got.response;
+  const { muted } = await readJson<{ muted: unknown }>(c);
+  if (typeof muted !== 'boolean') return c.json({ error: t('api.invalidCommentMute') }, 400);
+  const db = c.env.DB, pageId = got.page.id, threadId = c.req.param('commentId');
+  const reader = { id: c.get('userId'), username: c.get('user').username };
+  const { comments } = await listCommentsWithReadState(db, pageId, reader);
+  const root = comments.find(({ id, parentId }) => id === threadId && parentId === null);
+  if (!root) return c.json({ error: t('errors.notFound') }, 404);
+  if (root.muted === undefined) return c.json({ error: t('errors.forbidden') }, 403);
+  if (!(await setCommentThreadMuted(db, pageId, threadId, reader.id, muted)))
+    return c.json({ error: t('errors.notFound') }, 404);
+  return c.json({ success: true, muted });
+});
+
+apiRouter.put('/comments/:id/:commentId/read', async (c) => {
+  const got = await accessPage(c, c.req.param('id'), 'view');
+  if ('response' in got) return got.response;
+  const { commentIds } = await readJson<{ commentIds: unknown }>(c);
+  if (!Array.isArray(commentIds) || commentIds.length > 256 ||
+      !commentIds.every((id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)))
+    return c.json({ error: c.get('t')('api.invalidCommentReadBatch') }, 400);
+  if (!(await markCommentsRead(c.env.DB, got.page.id, c.req.param('commentId'), c.get('userId'), commentIds)))
+    return c.json({ error: c.get('t')('errors.notFound') }, 404);
+  return c.json({ success: true });
+});
+
+apiRouter.delete('/comments/:id/:commentId/read', async (c) => {
+  const got = await accessPage(c, c.req.param('id'), 'view');
+  if ('response' in got) return got.response;
+  if (!(await markThreadUnread(c.env.DB, got.page.id, c.req.param('commentId'), c.get('userId'))))
+    return c.json({ error: c.get('t')('errors.notFound') }, 404);
+  return c.json({ success: true });
 });
 
 apiRouter.post('/comments/:id', async (c) => {
@@ -1011,24 +1218,63 @@ apiRouter.post('/comments/:id', async (c) => {
   const got = await accessPage(c, c.req.param('id'));
   if ('response' in got) return got.response;
 
-  const body = await readJson<{ text?: string; parentId?: string | null }>(c);
+  const body = await readJson<{ text?: string; parentId?: string | null; blockId?: unknown; textAnchor?: unknown; propertyId?: unknown }>(c);
   const text = String(body.text ?? '');
   if (!text) return c.json({ error: t('api.textRequired') }, 400);
+  const parentId = body.parentId ? String(body.parentId) : null;
+  const blockId = body.blockId;
+  if (blockId != null && (parentId !== null || got.page.type !== 'doc' || !isDocumentBlockId(blockId)))
+    return c.json({ error: t('api.invalidCommentAnchor') }, 400);
+  const textAnchor = body.textAnchor != null && !got.page.wrappedKey &&
+    normalizeCommentTextAnchor(body.textAnchor, blockId);
+  if (body.textAnchor != null && !textAnchor)
+    return c.json({ error: t('api.invalidCommentAnchor') }, 400);
 
   const user = c.get('user');
+  const { propertyId } = body;
+  const propertyTarget = propertyId != null && parentId === null && blockId == null && body.textAnchor == null &&
+    isDatabasePropertyCommentId(propertyId)
+    ? await databaseRowPropertyCommentTarget(c.env.DB, got.page, user.id, propertyId)
+    : undefined;
+  if (propertyId != null && !propertyTarget)
+    return c.json({ error: t('api.invalidPropertyCommentAnchor') }, 400);
   const comment: Comment = {
     pageId: got.page.id,
     id: commentId(),
     text,
     authorId: user.id,
     authorName: user.username || t('common.anonymous'),
-    parentId: body.parentId ? String(body.parentId) : null,
+    parentId,
+    ...(typeof blockId === 'string' && { blockId }),
+    ...(textAnchor && { textAnchor }),
+    ...(typeof propertyId === 'string' && { propertyId }),
     resolved: false,
     createdAt: Date.now(),
     reactions: [],
   };
-  await insertComment(c.env.DB, comment);
+  if (!(await insertComment(c.env.DB, comment, propertyTarget, workspaceActivityActor(user))))
+    return propertyTarget ? c.json({ error: t('api.propertyCommentTargetChanged') }, 409)
+      : c.json({ error: t('errors.notFound') }, 404);
   return c.json({ success: true, comment });
+});
+
+apiRouter.patch('/comments/:id/:commentId', async (c) => {
+  const t = c.get('t');
+  const got = await accessPage(c, c.req.param('id'), 'comment');
+  if ('response' in got) return got.response;
+  const { text, expectedText } = await readJson<{ text: unknown; expectedText: unknown }>(c);
+  if (typeof text !== 'string' || !text.trim()) return c.json({ error: t('api.textRequired') }, 400);
+  if (expectedText !== undefined && typeof expectedText !== 'string')
+    return c.json({ error: t('api.invalidCommentEdit') }, 400);
+
+  const db = c.env.DB, pageId = got.page.id, commentId = c.req.param('commentId'), authorId = c.get('userId');
+  const comment = await editComment(db, pageId, commentId, authorId, text, expectedText);
+  if (comment) return c.json({ success: true, comment });
+
+  const current = await getComment(db, pageId, commentId);
+  if (!current) return c.json({ error: t('errors.notFound') }, 404);
+  if (current.authorId !== authorId) return c.json({ error: t('errors.forbidden') }, 403);
+  return c.json({ error: t('api.commentEditConflict') }, 409);
 });
 
 apiRouter.put('/comments/:id/:commentId/resolve', async (c) => {

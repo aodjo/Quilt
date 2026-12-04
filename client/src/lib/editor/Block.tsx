@@ -15,6 +15,7 @@ import { CodeBlock } from './blocks/CodeBlock';
 import { QuoteBlock } from './blocks/QuoteBlock';
 import { MathBlock } from './blocks/MathBlock';
 import { UrlEmbedBlock } from './blocks/UrlEmbedBlock';
+import { LinkedDatabaseBlock } from '../../components/database/LinkedDatabaseBlock';
 import type { Block as BlockType, InlineContent } from './types';
 import { createBlock } from './utils';
 import { focusBlock, isCursorAtStart, getCursorOffset } from './selection';
@@ -442,6 +443,8 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
             onPropsChange={(props) => dispatch({ type: 'UPDATE_BLOCK_PROPS', id: block.id, props })}
           />
         );
+      case 'linkedDatabase':
+        return <LinkedDatabaseBlock key={block.props.linkedViewId} linkId={block.props.linkedViewId} />;
       case 'paragraph':
       default:
         return (

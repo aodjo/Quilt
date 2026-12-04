@@ -1,9 +1,9 @@
-import type { DbData, DbProperty, DbView } from './database-types';
+import { DATABASE_VIEW_TYPES, type DbData, type DbProperty, type DbView } from './database-types';
 import { normalizeDatabase } from './database';
+import { defaultStatusOptions } from './database-status';
 
-const VIEWS = ['table', 'board', 'gallery', 'list', 'calendar'] as const;
 export const isDatabaseView = (value: unknown): value is DbView['type'] =>
-  typeof value === 'string' && VIEWS.includes(value as DbView['type']);
+  typeof value === 'string' && DATABASE_VIEW_TYPES.includes(value as DbView['type']);
 
 /** Do not normalize unknown blocks into blank paragraphs before checking. */
 export function isEmptyDocumentBlocks(blocks: unknown): boolean {
@@ -97,6 +97,8 @@ export function initialDatabaseData(
     gallery: ko ? '갤러리' : 'Gallery',
     list: ko ? '리스트' : 'List',
     calendar: ko ? '캘린더' : 'Calendar',
+    timeline: ko ? '타임라인' : 'Timeline',
+    chart: ko ? '차트' : 'Chart',
   }[type];
   const view: DbView = {
     id: 'default',
@@ -110,18 +112,18 @@ export function initialDatabaseData(
     widths: {},
   };
   if (type === 'board') {
+    const optionIds = { todo: 'todo', inProgress: 'doing', complete: 'done' };
     properties.push({
       id: 'status',
       name: ko ? '상태' : 'Status',
       type: 'status',
-      options: [
-        { id: 'todo', name: ko ? '시작 전' : 'Not started', color: 'gray' },
-        { id: 'doing', name: ko ? '진행 중' : 'In progress', color: 'blue' },
-        { id: 'done', name: ko ? '완료' : 'Done', color: 'green' },
-      ],
+      options: defaultStatusOptions(locale).map((option) => ({
+        ...option, id: optionIds[option.statusCategory],
+      })),
     });
     view.groupBy = 'status';
-  } else if (type === 'calendar') {
+    view.groupSettings = { propertyId: 'status', mode: 'statusCategory' };
+  } else if (type === 'calendar' || type === 'timeline') {
     properties.push({ id: 'date', name: ko ? '날짜' : 'Date', type: 'date' });
     view.dateProperty = 'date';
   }

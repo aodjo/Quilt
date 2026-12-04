@@ -12,12 +12,13 @@ interface Publication {
 interface Props {
   pageId: string;
   title: string;
+  database?: boolean;
   getContent: () => string;
   onClose: () => void;
   anchorRef: RefObject<HTMLButtonElement | null>;
 }
 
-export function PublishDialog({ pageId, title, getContent, onClose, anchorRef }: Props) {
+export function PublishDialog({ pageId, title, database = false, getContent, onClose, anchorRef }: Props) {
   const { t } = useI18n();
   const [tab, setTab] = useState<'share' | 'publish'>('share');
   const [publication, setPublication] = useState<Publication | null>(null),
@@ -210,7 +211,9 @@ export function PublishDialog({ pageId, title, getContent, onClose, anchorRef }:
               <span>{t(publication ? 'publish.linkAccess' : 'publish.privateUntilPublished')}</span>
             </div>
           </div>
-          <p className="document-publish-description">{t('publish.explanation')}</p>
+          <p className="document-publish-description">
+            {t(database ? 'publish.databaseExplanation' : 'publish.explanation')}
+          </p>
           {busy && !publication && (
             <p className="document-publish-description" role="status">
               {t('common.loading')}

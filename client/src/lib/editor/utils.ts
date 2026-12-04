@@ -4,7 +4,7 @@
  * Provides common operations used throughout the editor including
  * unique ID generation, block creation, and tree traversal.
  */
-import type { Block, BlockType, BlockProps, InlineContent } from './types';
+import type { Block, BlockType, BlockProps, InlineContent } from './block-types';
 
 /** Counter for ensuring unique IDs within the same millisecond. */
 let counter = 0;

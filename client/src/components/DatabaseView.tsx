@@ -6,12 +6,10 @@ import {
   ArrowDownUp,
   Search,
   MoreHorizontal,
-  Table2,
   Columns3,
-  LayoutGrid,
-  List,
-  CalendarDays,
   Menu,
+  MessageCircle,
+  PanelsTopLeft,
   X,
 } from 'lucide-react';
 import * as api from '../lib/api';
@@ -19,63 +17,168 @@ import type {
   DbData,
   DbFilter,
   DbMutation,
-  DbOption,
   DbProperty,
   DbPropertyType,
   DbRow,
   DbValue,
   DbView,
 } from '../lib/api';
-import { applyDatabaseMutation } from '../../../worker/src/lib/database';
-import { isCompleteTitleFilter, visibleRows } from '../lib/databaseView';
-import { changedPropertyPatch } from '../lib/databaseCells';
+import {
+  applyDatabaseMutation,
+  databaseRowDescendants,
+  resolveDatabaseRowTemplate,
+  structureLockedFor,
+} from '../../../worker/src/lib/database';
+import {
+  databaseRowLayoutTabRelation,
+  databaseRowLayoutTabRows,
+} from '../../../worker/src/lib/database-row-layout';
+import {
+  DATABASE_FILTER_LIMIT,
+  type DbChartSlice,
+  type DbTemplate,
+} from '../../../worker/src/lib/database-types';
+import type { DbTemplateRepeat } from '../../../worker/src/lib/database-recurrence';
+import {
+  countFilterExpressions, filterConditions, isFilterGroup, pruneFilterExpressions,
+} from '../../../worker/src/lib/database-filters';
+import {
+  createDatabaseOption,
+  databaseViewPath,
+  databaseViewPreferenceKey,
+  isCompleteDatabaseFilter,
+  rowOpenMode,
+  seedNewRowStatus,
+  visibleRows,
+} from '../lib/databaseView';
+import { getGroupProperty } from '../lib/databaseGrouping';
+import { defaultStatusOptions } from '../../../worker/src/lib/database-status';
+import { changedPropertyPatch, changedViewPatch } from '../lib/databaseCells';
+import { linkedDatabasePages } from '../lib/linkedDatabasePages';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
 import { PageHeader } from './PageHeader';
 import { Breadcrumb } from './Breadcrumb';
 import { EmojiPicker } from './EmojiPicker';
 import { PublishDialog } from './PublishDialog';
+import { Comments } from './Comments';
 import { DocumentHistory } from './DocumentHistory';
+import { useCommentPermalink } from '../hooks/useCommentPermalink';
+import { commentNotificationIds, usePageComments } from '../hooks/usePageComments';
 import { DatabaseSurface } from './database/DatabaseSurface';
-import { ViewSettings } from './database/ViewSettings';
+import { DatabaseViewActionDialog } from './database/DatabaseViewActionDialog';
+import { DatabaseViewTabs } from './database/DatabaseViewTabs';
+import { DatabaseLockControl } from './database/DatabaseLockControl';
+import { DatabaseNewRow } from './database/DatabaseNewRow';
+import { DatabaseTemplateEditor } from './database/DatabaseTemplateEditor';
+import { DatabaseTemplateRepeatDialog } from './database/DatabaseTemplateRepeatDialog';
+import { ViewSettings, type DatabaseViewSettingsChanges } from './database/ViewSettings';
 import { PropertyEditor } from './database/PropertyEditor';
 import { PropertyTypePicker } from './database/PropertyTypePicker';
 import { RowDetail } from './database/RowDetail';
+import { RowLayoutDialog } from './database/RowLayoutDialog';
+import { PublicRowLayoutView } from './database/PublicRowLayoutView';
+import { PropertyCommentDialog, RowDiscussionDialog } from './database/RowComments';
+import { useDatabaseDiscussionCounts } from './database/useDatabaseDiscussionCounts';
+import { canCommentOnProperty, supportsPropertyComments } from '../../../worker/src/lib/database-property-comments';
+import { RowHierarchyDialog } from './database/RowHierarchyDialog';
 import { TitleFilterChip } from './database/TitleFilterBar';
-import type { CellChoice } from './database/CellValue';
+import { useDatabaseChoices } from './database/useDatabaseChoices';
 import './database/database.css';
 import './document-chrome.css';
+
+interface RowRelationScope {
+  databaseId: string;
+  rowId: string;
+  propertyId: string;
+}
 
 interface Props {
   pageId: string;
   readOnly?: boolean;
   embedded?: boolean;
   publicLink?: boolean;
+  publicRowLayout?: DbData['rowLayoutTabs'];
+  publicCommentUser?: api.User;
   theme?: 'light' | 'dark';
+  fixedViewId?: string;
+  rowRelationScope?: RowRelationScope;
+  beforeOpenRow?: () => Promise<boolean>;
 }
 interface Pending {
   action: DbMutation;
   resolve: (value: DbData) => void;
   reject: (error: unknown) => void;
 }
-const icons = {
-  table: Table2,
-  board: Columns3,
-  gallery: LayoutGrid,
-  list: List,
-  calendar: CalendarDays,
-};
-const mutationIdentity = (action: DbMutation) =>
-  `${action.type}:${'id' in action ? action.id : 'row' in action ? action.row.id : 'property' in action ? action.property.id : 'view' in action ? action.view.id : ''}:${action.type === 'row.update' ? Object.keys(action.cells).sort().join(',') : action.type === 'view.column.resize' ? action.propertyId : action.type === 'property.option.add' ? action.option.id : ''}`;
+type ViewDisplay = 'both' | 'icon' | 'text';
+
+function mutationIdentity(action: DbMutation) {
+  let id = 'id' in action ? action.id : '';
+  let target = '';
+  switch (action.type) {
+    case 'row.add': id = action.row.id; break;
+    case 'property.add': id = action.property.id; break;
+    case 'template.add': id = action.template.id; break;
+    case 'view.add': id = action.view.id; break;
+    case 'view.duplicate': target = action.newId; break;
+    case 'database.lock': target = action.scope; break;
+    case 'database.propertyVisibility':
+    case 'database.rowProperty.pin': target = action.propertyId; break;
+    case 'database.rowProperty.move':
+      id = action.propertyId;
+      target = action.scope ?? 'list';
+      break;
+    case 'database.rowProperty.section':
+      id = action.operation.type === 'assign' ? action.operation.propertyId : action.operation.id;
+      target = action.operation.type;
+      break;
+    case 'database.rowPage.options': target = Object.keys(action.patch).sort().join(','); break;
+    case 'database.rowProperty.module':
+      id = action.operation.propertyId;
+      target = action.operation.type;
+      break;
+    case 'database.rowLayout.tabs':
+      id = action.operation.type === 'add' ? action.operation.tab.id
+        : action.operation.type === 'mode' ? '' : action.operation.id;
+      target = action.operation.type;
+      break;
+    case 'row.update': target = Object.keys(action.cells).sort().join(','); break;
+    case 'view.update':
+      target = [
+        ...Object.keys(action.patch).sort(),
+        ...(action.subItemsEnabled !== undefined ? ['database.subItems'] : []),
+        ...(action.dependencies !== undefined ? ['database.dependencies'] : []),
+      ].join(',');
+      break;
+    case 'row.dependency': target = action.predecessorId; break;
+    case 'template.default':
+      return action.viewId ? `${action.type}:view:${action.viewId}` : `${action.type}:database`;
+    case 'template.duplicate': target = action.newId; break;
+    case 'view.chart.group.visibility':
+      target = JSON.stringify([action.axis, action.propertyId, action.dateBucket, action.key]);
+      break;
+    case 'view.row.move': target = action.rowId; break;
+    case 'view.column.resize':
+    case 'view.timeline.column.move':
+    case 'view.timeline.column.aggregate': target = action.propertyId; break;
+    case 'property.option.add': target = action.option.id; break;
+  }
+  return `${action.type}:${id}:${target}`;
+}
 
 function DatabasePanel({
   pageId,
   readOnly = false,
   embedded = false,
   publicLink = false,
+  publicRowLayout,
+  publicCommentUser,
   theme: suppliedTheme,
+  fixedViewId,
+  rowRelationScope,
+  beforeOpenRow,
 }: Props) {
-  const { t } = useI18n(),
+  const { t, locale } = useI18n(),
     context = useAppContext(),
     navigate = useNavigate();
   const theme = suppliedTheme ?? context.theme;
@@ -85,7 +188,8 @@ function DatabasePanel({
     [denied, setDenied] = useState(false),
     [saving, setSaving] = useState(false);
   const [workspaceId] = useState(api.getWorkspaceId);
-  const selectionKey = `quilt.database.view:${context.user?.id ?? 'link'}:${workspaceId ?? 'link'}:${pageId}`;
+  const selectionKey = databaseViewPreferenceKey(pageId, context.user?.id, workspaceId);
+  const displayKey = `${selectionKey}:display`;
   const [selected, setSelected] = useState(() => {
     try {
       return localStorage.getItem(selectionKey) ?? '';
@@ -93,10 +197,27 @@ function DatabasePanel({
       return '';
     }
   });
+  const [viewDisplay, setViewDisplay] = useState<ViewDisplay>(() => {
+    try {
+      const value = localStorage.getItem(displayKey);
+      if (value === 'icon' || value === 'text') return value;
+    } catch {
+      /* Optional view preference. */
+    }
+    return 'both';
+  });
+  const [viewAction, setViewAction] = useState<{
+    id: string;
+    label: string;
+    mode: 'rename' | 'delete';
+  }>();
+  const [copiedViewLink, setCopiedViewLink] = useState(false);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [query, setQuery] = useState(''),
     [localView, setLocalView] = useState<DbView | null>(null);
   const [viewDialog, setViewDialog] = useState<{
     view: DbView;
+    savedView?: DbView;
     creating?: boolean;
     tab?: string;
   } | null>(null);
@@ -122,12 +243,34 @@ function DatabasePanel({
     anchor: HTMLElement;
   }>();
   const [propertyInitial, setPropertyInitial] = useState<{ type: DbPropertyType; name: string }>();
+  const [templateDialog, setTemplateDialog] = useState<{
+    template: DbTemplate;
+    creating: boolean;
+  }>();
+  const [repeatDialog, setRepeatDialog] = useState<{
+    template: DbTemplate;
+    repeat: DbTemplateRepeat | null;
+  }>();
+  const repeatRequest = useRef<AbortController>(null);
+  const [hierarchyDialog, setHierarchyDialog] = useState<{
+    id: string;
+    mode: 'parent' | 'delete';
+  }>();
   const [mobileNav, setMobileNav] = useState(false);
+  const [showRowLayout, setShowRowLayout] = useState(false);
+  const [rowOpenError, setRowOpenError] = useState('');
+  const [discussion, setDiscussion] = useState<{ rowId: string; propertyId?: string; childId: string; viewId: string }>();
+  const openingDiscussion = useRef<symbol | undefined>(undefined);
+  const navigatingRow = useRef(false);
+  const flushRow = useRef<(() => Promise<boolean>) | null>(null);
+  const registerRowFlush = useCallback((flush: (() => Promise<boolean>) | null) => {
+    flushRow.current = flush;
+  }, []);
   const [share, setShare] = useState(false),
-    [iconPicker, setIconPicker] = useState(false),
-    [people, setPeople] = useState<CellChoice[]>([]);
+    [iconPicker, setIconPicker] = useState(false);
   const shareButton = useRef<HTMLButtonElement>(null),
     iconArea = useRef<HTMLDivElement>(null);
+  const databaseSection = useRef<HTMLElement>(null);
   const base = useRef<DbData | null>(null),
     pending = useRef<Pending[]>([]),
     running = useRef(false),
@@ -142,6 +285,12 @@ function DatabasePanel({
       ...failed.current.filter((action) => !inFlight.has(mutationIdentity(action))),
       ...pending.current.map((entry) => entry.action),
     ]) {
+      // Keep the saved layout visible while a layout change awaits confirmation or retry.
+      if (action.type === 'database.propertyVisibility' ||
+          action.type === 'database.rowProperty.move' || action.type === 'database.rowProperty.pin' ||
+          action.type === 'database.rowProperty.section' || action.type === 'database.rowProperty.placement' ||
+          action.type === 'database.rowPage.options' || action.type === 'row.pageWidth' ||
+          action.type === 'database.rowProperty.module' || action.type === 'database.rowLayout.reset') continue;
       try {
         snapshot = {
           ...applyDatabaseMutation(snapshot, action, actorId),
@@ -198,6 +347,8 @@ function DatabasePanel({
     return () => {
       active.current = false;
       controller.abort();
+      repeatRequest.current?.abort();
+      clearTimeout(copiedTimer.current);
       clearInterval(interval);
       window.removeEventListener('focus', refresh);
     };
@@ -232,25 +383,7 @@ function DatabasePanel({
     window.addEventListener('beforeunload', guard);
     return () => window.removeEventListener('beforeunload', guard);
   }, []);
-  useEffect(() => {
-    let current = true;
-    if (workspaceId)
-      void api
-        .fetchWorkspace(workspaceId)
-        .then((result) => {
-          if (current)
-            setPeople(
-              result.members.map((member) => ({
-                id: member.id,
-                title: member.name || member.username,
-              })),
-            );
-        })
-        .catch(() => {});
-    return () => {
-      current = false;
-    };
-  }, [workspaceId]);
+  const choices = useDatabaseChoices(data, workspaceId);
   const mutate = (action: DbMutation): Promise<DbData> =>
     new Promise((resolve, reject) => {
       pending.current.push({ action, resolve, reject });
@@ -267,6 +400,13 @@ function DatabasePanel({
               (action) => mutationIdentity(action) !== mutationIdentity(entry.action),
             );
             accept(next);
+            const action = entry.action;
+            if (
+              action.type === 'view.add' || action.type === 'view.duplicate' ||
+              action.type === 'view.move' || action.type === 'view.delete' ||
+              (action.type === 'view.update' && (action.patch.name !== undefined || action.patch.type !== undefined))
+            )
+              window.dispatchEvent(new CustomEvent('quilt:database-view-index-changed', { detail: pageId }));
             entry.resolve(next);
           } catch (error) {
             pending.current.shift();
@@ -306,101 +446,304 @@ function DatabasePanel({
     if (!failed.current.length) setError('');
   };
   const permission = data?.permission;
+  const hasPageDiscussion = !embedded && !publicLink && !denied && !!permission && !!context.user;
+  const pageDiscussion = useCommentPermalink(pageId, hasPageDiscussion);
+  const { comments: pageComments } = usePageComments(hasPageDiscussion ? pageId : undefined);
+  const hasUnreadComments = commentNotificationIds(pageComments).size > 0;
+  useEffect(() => {
+    if (!pageDiscussion.open) return;
+    const main = databaseSection.current?.closest('.main');
+    main?.classList.add('comments-open');
+    return () => main?.classList.remove('comments-open');
+  }, [pageDiscussion.open]);
   const canEdit =
     !denied && (permission ? permission === 'full' || permission === 'edit' : !readOnly);
+  const structureLocked = data ? structureLockedFor(data, actorId) : false;
+  const canConfigure = canEdit && !structureLocked && !fixedViewId;
   const canChangeMetadata = canEdit && !embedded;
-  const savedView = data
-    ? localView?.id === selected
+  const shareViewInUrl = !fixedViewId && (!embedded || publicLink);
+  const viewFromUrl = shareViewInUrl ? params.get('view') : null;
+  const selectedId = viewFromUrl ?? selected;
+  const validUrlView = viewFromUrl && data?.views.some(({ id }) => id === viewFromUrl) ? viewFromUrl : null;
+  useEffect(() => {
+    if (!validUrlView) return;
+    try {
+      localStorage.setItem(selectionKey, validUrlView);
+    } catch {
+      /* Optional view preference. */
+    }
+  }, [selectionKey, validUrlView]);
+  const fixedView = fixedViewId ? data?.views.find((view) => view.id === fixedViewId) : undefined;
+  const scopeProperty = data && rowRelationScope
+    ? databaseRowLayoutTabRelation(data, rowRelationScope.databaseId, rowRelationScope.propertyId)
+    : undefined;
+  const scopeRows = (source: DbData) => rowRelationScope
+    ? { ...source, rows: databaseRowLayoutTabRows(source, rowRelationScope.propertyId, rowRelationScope.rowId) }
+    : source;
+  const savedView = fixedViewId ? fixedView : data
+    ? !structureLocked && localView?.id === selectedId
       ? localView
-      : (data.views.find((view) => view.id === selected) ??
+      : (data.views.find((view) => view.id === selectedId) ??
         data.views.find((view) => view.id === data.defaultViewId) ??
         data.views[0])
     : null;
-  const viewDraft = savedView ? viewDrafts[savedView.id] : undefined;
+  const viewDraft = savedView && !structureLocked ? viewDrafts[savedView.id] : undefined;
   const draftFilters = viewDraft?.filters;
   const view = savedView && {
     ...savedView,
     ...viewDraft,
-    filters: draftFilters?.filter(isCompleteTitleFilter) ?? savedView.filters,
+    filters: draftFilters ? pruneFilterExpressions(draftFilters, isCompleteDatabaseFilter) : savedView.filters,
+  };
+  const rowDiscussionsEnabled = !denied && !!view && view.type !== 'chart' && !!permission && (!publicLink || !!publicCommentUser);
+  const tableCommentsEnabled = rowDiscussionsEnabled && view?.type === 'table';
+  const canCommentOnDatabase = permission === 'comment' || permission === 'edit' || permission === 'full';
+  const discussionCounts = useDatabaseDiscussionCounts(rowDiscussionsEnabled ? pageId : undefined, tableCommentsEnabled ? 'all' : 'page', publicLink);
+  const activeDiscussion = rowDiscussionsEnabled && discussion?.viewId === view?.id ? discussion : undefined;
+  const commentProperty = tableCommentsEnabled && activeDiscussion?.propertyId
+    ? data?.schema.properties.find(({ id }) => id === activeDiscussion.propertyId)
+    : undefined;
+  const commentRow = activeDiscussion && data?.rows.find(({ id }) => id === activeDiscussion.rowId);
+  const discussionViewId = view?.id;
+  useEffect(() => () => { openingDiscussion.current = undefined; }, [discussionViewId, pageId, workspaceId]);
+  const openDiscussion = async (row: DbRow, property?: DbProperty) => {
+    if (!rowDiscussionsEnabled || !view || openingDiscussion.current) return;
+    if (property && (!tableCommentsEnabled || !supportsPropertyComments(property, 'table'))) return;
+    const existingCount = (property
+      ? discussionCounts.properties.get(row.id)?.get(property.id)
+      : discussionCounts.rows.get(row.id)) ?? 0;
+    const canStart = canCommentOnDatabase && (!property || canCommentOnProperty(row, property, 'table'));
+    if (!existingCount && !canStart) return;
+    setRowOpenError('');
+    const requestId = Symbol();
+    openingDiscussion.current = requestId;
+    try {
+      const childId = row.pageId ?? (canStart ? (await api.databaseRowPage(pageId, row.id, workspaceId)).pageId : undefined);
+      if (childId && active.current && openingDiscussion.current === requestId) {
+        setDiscussion({ rowId: row.id, propertyId: property?.id, childId, viewId: view.id });
+      }
+    } catch (cause) {
+      if (active.current && openingDiscussion.current === requestId)
+        setRowOpenError(cause instanceof Error ? cause.message : t('dbx.row.loadFailed'));
+    } finally {
+      if (openingDiscussion.current === requestId) openingDiscussion.current = undefined;
+    }
   };
   const setView = (id: string) => {
+    openingDiscussion.current = undefined;
+    setDiscussion(undefined);
     setOpenFilter(undefined);
     setSelected(id);
     setLocalView(null);
+    if (shareViewInUrl && viewFromUrl !== id)
+      setParams((current) => {
+        const next = new URLSearchParams(current);
+        next.set('view', id);
+        return next;
+      }, { replace: true });
     try {
       localStorage.setItem(selectionKey, id);
     } catch {
       /* Optional view preference. */
     }
   };
-  const rowId = params.get('row'),
-    row = data?.rows.find((row) => row.id === rowId);
-  const showRow = (row: DbRow) => {
-    const next = new URLSearchParams(params);
-    next.set('row', row.id);
-    setParams(next, { replace: true });
+  const changeViewDisplay = (value: ViewDisplay) => {
+    setViewDisplay(value);
+    try {
+      localStorage.setItem(displayKey, value);
+    } catch {
+      /* Optional view preference. */
+    }
   };
+  const copyViewLink = async (entry: DbView) => {
+    try {
+      await navigator.clipboard.writeText(
+        new URL(databaseViewPath(pageId, entry.id, publicLink), window.location.origin).href,
+      );
+      if (!active.current) return;
+      setCopiedViewLink(true);
+      clearTimeout(copiedTimer.current);
+      copiedTimer.current = setTimeout(() => setCopiedViewLink(false), 2000);
+    } catch {
+      if (active.current) setError(t('dbx.viewMenu.copyFailed'));
+    }
+  };
+  const rowId = fixedViewId ? null : params.get('row'),
+    row = data?.rows.find((row) => row.id === rowId);
+  const hierarchyRow = hierarchyDialog && data?.rows.find((row) => row.id === hierarchyDialog.id);
+  const openMode = view ? rowOpenMode(view) : 'side';
+  const readOnlyPublicRow = publicLink && (!canEdit || view?.type === 'chart');
   const closeRow = () => {
     const next = new URLSearchParams(params);
     next.delete('row');
     setParams(next, { replace: true });
   };
+  const navigateToRow = async (childId: string) => {
+    if (!publicLink) await context.refreshPages();
+    if (!active.current) return;
+    if (rowId) closeRow();
+    navigate(`${publicLink ? '/l' : ''}/${childId}`);
+  };
+  const showRow = async (entry: DbRow) => {
+    if (entry.id === rowId || navigatingRow.current) return;
+    navigatingRow.current = true;
+    setRowOpenError('');
+    try {
+      if (beforeOpenRow && !(await beforeOpenRow())) return;
+      if (flushRow.current && !(await flushRow.current())) return;
+      if (!active.current) return;
+      if (openMode === 'page') {
+        const childId = readOnlyPublicRow
+          ? entry.pageId
+          : (await api.databaseRowPage(pageId, entry.id, workspaceId)).pageId;
+        if (childId) {
+          if (active.current) await navigateToRow(childId);
+          return;
+        }
+      }
+      if (fixedViewId) {
+        navigate(`${databaseViewPath(pageId, fixedViewId)}&row=${encodeURIComponent(entry.id)}`);
+        return;
+      }
+      const next = new URLSearchParams(params);
+      next.set('row', entry.id);
+      setParams(next, { replace: true });
+    } catch (cause) {
+      if (active.current)
+        setRowOpenError(cause instanceof Error ? cause.message : t('dbx.row.loadFailed'));
+    } finally {
+      navigatingRow.current = false;
+    }
+  };
   const updateCell = (row: DbRow, property: DbProperty, value: DbValue) =>
     perform({ type: 'row.update', id: row.id, cells: { [property.id]: value } });
+  const changeDependency = (predecessorId: string, id: string, enabled: boolean) =>
+    mutate({ type: 'row.dependency', id, predecessorId, enabled });
   const addRow = async (
     cells: Record<string, DbValue> = {},
     mode: 'inline' | 'page' = 'inline',
+    options?: { parentRowId?: string; templateId?: string | null },
   ): Promise<DbRow | undefined> => {
-    const now = new Date().toISOString(),
-      row: DbRow = { id: crypto.randomUUID(), cells, createdAt: now, updatedAt: now };
+    const { parentRowId, templateId } = options ?? {};
     try {
-      const result = await mutate({ type: 'row.add', row }),
+      let newCells = data && view ? seedNewRowStatus(data, view, cells, templateId) : cells;
+      if (rowRelationScope) {
+        if (!data || !scopeProperty) return undefined;
+        const provided = newCells[scopeProperty.id];
+        const template = provided === undefined
+          ? resolveDatabaseRowTemplate(data, { templateId, viewId: view?.id })
+          : undefined;
+        const related = provided ?? template?.cells[scopeProperty.id];
+        newCells = {
+          ...newCells,
+          [scopeProperty.id]: [...new Set([rowRelationScope.rowId, ...(Array.isArray(related) ? related : [])])],
+        };
+      }
+      const now = new Date().toISOString();
+      const row: DbRow = {
+        id: crypto.randomUUID(),
+        cells: newCells,
+        createdAt: now,
+        updatedAt: now,
+        ...(parentRowId && { parentRowId }),
+      };
+      const result = await mutate({ type: 'row.add', row, templateId, viewId: view?.id }),
         added = result.rows.find((entry) => entry.id === row.id);
       if (
         active.current &&
         added &&
         (mode === 'page' ||
-          (view && !visibleRows(result, view, query).some((entry) => entry.id === row.id)))
+          (view && !visibleRows(scopeRows(result), view, query).some((entry) => entry.id === row.id)))
       )
-        showRow(added);
+        void showRow(added);
       return added;
     } catch {
       return undefined;
     }
   };
-  const createOption = async (property: DbProperty, name: string): Promise<DbOption> => {
-    const option: DbOption = { id: crypto.randomUUID(), name: name.trim(), color: 'gray' };
-    const next = await mutate({ type: 'property.option.add', id: property.id, option });
-    const saved = next.schema.properties
-      .find((entry) => entry.id === property.id)
-      ?.options?.find((entry) => entry.name === option.name);
-    if (!saved) throw new Error(t('dbx.saveFailed'));
-    return saved;
+  const addSubItem = (parent: DbRow) => void addRow({}, 'page', { parentRowId: parent.id });
+  const setParent = (row: DbRow) => setHierarchyDialog({ id: row.id, mode: 'parent' });
+  const deleteRow = (row: DbRow) => {
+    if (data?.subItemsEnabled && data.rows.some((entry) => entry.parentRowId === row.id))
+      setHierarchyDialog({ id: row.id, mode: 'delete' });
+    else perform({ type: 'row.delete', id: row.id });
   };
+  const createOption = (property: DbProperty, name: string) =>
+    createDatabaseOption(mutate, property, name, t('dbx.saveFailed'));
   const upload = async (files: File[]) =>
     Promise.all(files.map(async (file) => (await api.uploadFile(file)).url));
-  const choices: Record<string, CellChoice[]> = { ...data?.relationOptions };
-  for (const property of data?.schema.properties ?? [])
-    if (['person', 'created_by', 'last_edited_by'].includes(property.type))
-      choices[property.id] = [
-        ...people,
-        ...(context.user && !people.some((person) => person.id === context.user?.id)
-          ? [{ id: context.user.id, title: context.user.name || context.user.username }]
-          : []),
-      ];
+  const editTemplate = (template?: DbTemplate) =>
+    setTemplateDialog({
+      template: template ?? { id: crypto.randomUUID(), name: '', cells: {}, content: '' },
+      creating: !template,
+    });
+  const editTemplateRepeat = async (template: DbTemplate) => {
+    repeatRequest.current?.abort();
+    const controller = new AbortController();
+    repeatRequest.current = controller;
+    try {
+      const { repeat } = await api.fetchDatabaseTemplateRepeat(pageId, template.id, controller.signal);
+      if (active.current && !controller.signal.aborted) setRepeatDialog({ template, repeat });
+    } catch (cause) {
+      if (active.current && !controller.signal.aborted)
+        setError(cause instanceof Error ? cause.message : t('dbx.loadFailed'));
+    } finally {
+      if (repeatRequest.current === controller) repeatRequest.current = null;
+    }
+  };
+  const saveTemplate = async (template: DbTemplate) => {
+    if (!templateDialog) return;
+    if (templateDialog.creating) {
+      await mutate({ type: 'template.add', template });
+      return;
+    }
+    const previous = templateDialog.template;
+    const patch = {
+      ...(template.name !== previous.name && { name: template.name }),
+      ...(JSON.stringify(template.cells) !== JSON.stringify(previous.cells) && {
+        cells: template.cells,
+      }),
+      ...(template.content !== previous.content && { content: template.content }),
+    };
+    if (Object.keys(patch).length) await mutate({ type: 'template.update', id: template.id, patch });
+  };
   const viewLabel = (view: DbView) =>
     view.id === 'default' && view.name === 'Table' ? t('dbx.layout.table') : view.name;
-  const saveView = async (view: DbView) => {
+  const duplicateView = async (entry: DbView) => {
+    const base = t('dbx.viewMenu.copyName', { name: viewLabel(entry).slice(0, 76) });
+    const names = new Set(data?.views.map((view) => viewLabel(view)));
+    let name = base;
+    for (let index = 2; names.has(name); index++) name = `${base} (${index})`;
+    const newId = crypto.randomUUID();
+    try {
+      await mutate({ type: 'view.duplicate', id: entry.id, newId, name });
+      if (active.current) setView(newId);
+    } catch {
+      /* The mutation banner shows the server error. */
+    }
+  };
+  const deleteView = async (id: string) => {
+    const next = await mutate({ type: 'view.delete', id });
+    clearViewDraft(id);
+    if (view?.id === id) setView(next.defaultViewId);
+  };
+  const saveView = async (view: DbView, settings: DatabaseViewSettingsChanges) => {
+    if (structureLocked) return;
     if (!canEdit) {
       setLocalView(view);
       setSelected(view.id);
       return;
     }
-    await mutate(
-      viewDialog?.creating
-        ? { type: 'view.add', view }
-        : { type: 'view.update', id: view.id, patch: view },
-    );
+    if (!viewDialog) return;
+    if (viewDialog.creating) await mutate({ type: 'view.add', view, ...settings });
+    else {
+      const patch = changedViewPatch(viewDialog.savedView ?? viewDialog.view, view);
+      if (
+        Object.keys(patch).length ||
+        settings.subItemsEnabled !== undefined ||
+        settings.dependencies !== undefined
+      )
+        await mutate({ type: 'view.update', id: view.id, patch, ...settings });
+    }
     clearViewDraft(view.id);
     setView(view.id);
   };
@@ -414,17 +757,60 @@ function DatabasePanel({
         name: t('dbx.newView'),
         filters: [],
         sorts: [],
+        groupBy: undefined,
+        groupSettings: undefined,
+        subGroupBy: undefined,
+        subGroupSettings: undefined,
+        rowOpenMode: undefined,
+        rowOrder: undefined,
+        chartSlices: undefined,
+        defaultTemplateId: undefined,
+        statusDisplay: undefined,
       },
     });
   };
+  const chartDrilldownView = (id: string, slice: DbChartSlice): DbView => {
+    if (!view) throw new Error(t('dbx.saveFailed'));
+    return {
+      id,
+      type: 'table',
+      name: t('dbx.chart.drilldownTable'),
+      filters: view.filters,
+      filterMode: view.filterMode,
+      sorts: view.sorts,
+      hiddenProperties: view.hiddenProperties,
+      propertyOrder: view.propertyOrder,
+      widths: view.widths,
+      chartSlices: [...(view.chartSlices ?? []), slice],
+    };
+  };
+  const saveChartDrilldown = async (id: string, slice: DbChartSlice) => {
+    if (!canConfigure) return;
+    await mutate({ type: 'view.add', view: chartDrilldownView(id, slice) });
+    if (active.current) {
+      setQuery('');
+      setView(id);
+    }
+  };
+  const saveChartDrilldownToPage = async (id: string, targetId: string, slice: DbChartSlice) => {
+    const saved = await api.saveLinkedDatabaseView(pageId, targetId, chartDrilldownView(id, slice), workspaceId);
+    if (active.current && workspaceId === api.getWorkspaceId())
+      navigate(`/${saved.pageId}#linked-${saved.id}`);
+  };
   const editView = (tab: string) => {
-    if (view) setViewDialog({ view, tab });
+    if (view) setViewDialog({ view, savedView: savedView ?? view, tab });
   };
   const metadata = context.pages[pageId];
-  if (!data || !view || denied)
+  const sourceWorkspace = metadata?.workspaceId ?? workspaceId;
+  const chartDestinations = view?.type === 'chart' && context.user && !publicLink && !fixedViewId
+    ? linkedDatabasePages(context.pages, 'doc', sourceWorkspace, t('common.untitled'), true)
+    : [];
+  if (!data || !view || denied || (rowRelationScope && !scopeProperty))
     return (
       <div className="qdb-loading">
-        {error ? (
+        {fixedViewId && (denied || data) ? (
+          <p role="status">{t('dbx.row.tabs.unavailable')}</p>
+        ) : error ? (
           <>
             <p role="alert">{error}</p>
             <button type="button" onClick={() => window.location.reload()}>
@@ -436,7 +822,7 @@ function DatabasePanel({
         )}
       </div>
     );
-  const displayData = { ...data, relationOptions: choices };
+  const displayData = { ...scopeRows(data), relationOptions: choices };
   function clearViewDraft(id: string) {
     setViewDrafts((current) => {
       const next = { ...current };
@@ -449,20 +835,23 @@ function DatabasePanel({
     setViewDrafts((current) => ({ ...current, [view.id]: { ...current[view.id], ...patch } }));
   const shownFilters = draftFilters ?? view.filters;
   const titleProperty = data.schema.properties.find((property) => property.type === 'title');
-  const grouping =
-    view.type === 'table'
-      ? data.schema.properties.find((property) => property.id === view.groupBy)
-      : undefined;
-  const titleFilters = shownFilters.filter((filter) => filter.propertyId === titleProperty?.id);
+  const discussionName = titleProperty && commentRow ? String(commentRow.cells[titleProperty.id] ?? '').trim() : '';
+  const grouping = view.type === 'board' ? undefined : getGroupProperty(data, view);
+  const titleFilters = shownFilters.filter(
+    (filter): filter is DbFilter => !isFilterGroup(filter) && filter.propertyId === titleProperty?.id,
+  );
+  const activeFilterCount = filterConditions(view.filters).length;
   const titleSort = viewDraft?.sorts?.find((sort) => sort.propertyId === titleProperty?.id);
   const draftChanged =
     !!viewDraft &&
     (JSON.stringify(view.filters) !== JSON.stringify(savedView?.filters) ||
       JSON.stringify(view.sorts) !== JSON.stringify(savedView?.sorts));
   const selectTitleFilter = (property: DbProperty) => {
-    let filter = shownFilters.find((filter) => filter.propertyId === property.id);
+    let filter = shownFilters.find(
+      (filter): filter is DbFilter => !isFilterGroup(filter) && filter.propertyId === property.id,
+    );
     if (!filter) {
-      if (shownFilters.length >= 50) {
+      if (shownFilters.some(isFilterGroup) || countFilterExpressions(shownFilters) >= DATABASE_FILTER_LIMIT) {
         editView('filters');
         return;
       }
@@ -508,6 +897,14 @@ function DatabasePanel({
   };
   const content = (
     <>
+      {rowOpenError && (
+        <div className="qdb-error-banner" role="alert">
+          <span>{rowOpenError}</span>
+          <button type="button" onClick={() => setRowOpenError('')}>
+            {t('dbx.close')}
+          </button>
+        </div>
+      )}
       {error && (
         <div className="qdb-error-banner" role="alert">
           <span>{error}</span>
@@ -529,47 +926,51 @@ function DatabasePanel({
         </div>
       )}
       <div className="qdb-toolbar">
-        <div className="qdb-view-tabs" role="tablist" aria-label={t('dbx.views')}>
-          {data.views.map((entry) => {
-            const Icon = icons[entry.type];
-            return (
+        {!fixedViewId && <DatabaseViewTabs
+          views={data.views}
+          activeId={view.id}
+          label={viewLabel}
+          display={viewDisplay}
+          onSelect={setView}
+          onAdd={canConfigure ? addView : undefined}
+          onEdit={canConfigure ? (entry) => {
+            if (entry.id === view.id) editView('layout');
+            else setViewDialog({ view: entry, savedView: entry, tab: 'layout' });
+          } : undefined}
+          onRename={canConfigure ? (entry) => {
+            setViewAction({ id: entry.id, label: viewLabel(entry), mode: 'rename' });
+          } : undefined}
+          onDuplicate={canConfigure ? (entry) => void duplicateView(entry) : undefined}
+          onDelete={canConfigure && data.views.length > 1 ? (entry) => {
+            setViewAction({ id: entry.id, label: viewLabel(entry), mode: 'delete' });
+          } : undefined}
+          onMove={canConfigure ? (id, beforeId) => perform({ type: 'view.move', id, beforeId }) : undefined}
+          onCopy={(entry) => void copyViewLink(entry)}
+          onDisplay={changeViewDisplay}
+        />}
+        <div className="qdb-tools">
+          {!fixedViewId && !structureLocked && (
+            <>
               <button
                 type="button"
-                role="tab"
-                key={entry.id}
-                aria-selected={entry.id === view.id}
-                onClick={() => setView(entry.id)}
+                className={activeFilterCount || view.chartSlices?.length ? 'active' : ''}
+                onClick={() => editView('filters')}
               >
-                <Icon size={15} />
-                {viewLabel(entry)}
+                <Filter size={14} />
+                {t('dbx.filters')}
+                {activeFilterCount ? ` ${activeFilterCount}` : ''}
               </button>
-            );
-          })}
-          {canEdit && (
-            <button type="button" aria-label={t('dbx.newView')} onClick={addView}>
-              <Plus size={16} />
-            </button>
+              <button
+                type="button"
+                className={view.sorts.length ? 'active' : ''}
+                onClick={() => editView('sorts')}
+              >
+                <ArrowDownUp size={14} />
+                {t('dbx.sorts')}
+                {view.sorts.length ? ` ${view.sorts.length}` : ''}
+              </button>
+            </>
           )}
-        </div>
-        <div className="qdb-tools">
-          <button
-            type="button"
-            className={view.filters.length ? 'active' : ''}
-            onClick={() => editView('filters')}
-          >
-            <Filter size={14} />
-            {t('dbx.filters')}
-            {view.filters.length ? ` ${view.filters.length}` : ''}
-          </button>
-          <button
-            type="button"
-            className={view.sorts.length ? 'active' : ''}
-            onClick={() => editView('sorts')}
-          >
-            <ArrowDownUp size={14} />
-            {t('dbx.sorts')}
-            {view.sorts.length ? ` ${view.sorts.length}` : ''}
-          </button>
           <label className="qdb-search">
             <Search size={14} />
             <input
@@ -579,22 +980,49 @@ function DatabasePanel({
               onChange={(event) => setQuery(event.target.value)}
             />
           </label>
-          <button
-            type="button"
-            aria-label={t('dbx.viewSettings')}
-            onClick={() => editView('layout')}
-          >
-            <MoreHorizontal size={17} />
-          </button>
-          {canEdit && (
-            <button type="button" className="qdb-primary" onClick={() => void addRow({}, 'page')}>
-              <Plus size={14} />
-              {t('dbx.newRow')}
+          {canConfigure && (
+            <button
+              type="button"
+              aria-label={t('dbx.row.layoutSettings')}
+              title={t('dbx.row.layoutSettings')}
+              data-row-layout-open=""
+              aria-haspopup="dialog"
+              onClick={() => setShowRowLayout(true)}
+            >
+              <PanelsTopLeft size={16} aria-hidden="true" />
             </button>
+          )}
+          {!fixedViewId && !structureLocked && (
+            <button
+              type="button"
+              aria-label={t('dbx.viewSettings')}
+              onClick={() => editView('layout')}
+            >
+              <MoreHorizontal size={17} />
+            </button>
+          )}
+          {!fixedViewId && <DatabaseLockControl
+            locked={!!data.structureLock}
+            unlockedForMe={!structureLocked}
+            canEdit={canEdit}
+            onChange={(scope, locked) => perform({ type: 'database.lock', scope, locked })}
+          />}
+          {canEdit && view.type !== 'chart' && (
+            <DatabaseNewRow
+              data={data}
+              view={view}
+              onCreate={(templateId) => void addRow({}, 'page', { templateId })}
+              onEdit={canConfigure ? editTemplate : undefined}
+              onRepeat={canConfigure ? (template) => void editTemplateRepeat(template) : undefined}
+              onMutate={canConfigure ? perform : undefined}
+            />
           )}
         </div>
       </div>
-      {canEdit && (grouping || titleFilters.length > 0 || !!titleSort || draftChanged) && (
+      {copiedViewLink && (
+        <p className="qdb-view-link-status" role="status">{t('dbx.viewMenu.copied')}</p>
+      )}
+      {canConfigure && (grouping || titleFilters.length > 0 || !!titleSort || draftChanged) && (
         <div className="qdb-quick-view" aria-label={t('dbx.header.quickSettings')}>
           {grouping && (
             <div className="qdb-group-setting">
@@ -605,7 +1033,11 @@ function DatabasePanel({
                 aria-label={t('dbx.header.ungroup')}
                 title={t('dbx.header.ungroup')}
                 onClick={() =>
-                  perform({ type: 'view.update', id: view.id, patch: { groupBy: '' } })
+                  perform({
+                    type: 'view.update',
+                    id: view.id,
+                    patch: { groupBy: '', groupSettings: null },
+                  })
                 }
               >
                 <X size={14} aria-hidden="true" />
@@ -673,38 +1105,111 @@ function DatabasePanel({
         readOnly={!canEdit}
         choices={choices}
         onOpenRow={showRow}
+        propertyComments={tableCommentsEnabled ? {
+          counts: discussionCounts.properties, canComment: canCommentOnDatabase,
+          onOpen: (row, property) => void openDiscussion(row, property),
+        } : undefined}
+        rowDiscussions={rowDiscussionsEnabled ? {
+          counts: discussionCounts.rows, canComment: canCommentOnDatabase,
+          onOpen: (row) => void openDiscussion(row),
+        } : undefined}
         onUpdate={updateCell}
-        onAdd={addRow}
-        onProperty={(property) => {
-          setPlacement(undefined);
-          setPropertyDialog(property);
-        }}
-        titleActions={{
-          updateProperty: (property, patch) =>
-            perform({ type: 'property.update', id: property.id, patch }),
-          updateView: (patch) => perform({ type: 'view.update', id: view.id, patch }),
-          filter: selectTitleFilter,
-          sort: (sorts) => updateViewDraft({ sorts }),
-          insert: (property, side, anchor) =>
-            setPropertyPicker({ viewId: view.id, propertyId: property.id, side, anchor }),
-        }}
-        onUpload={upload}
-        onCreateOption={createOption}
-        onResize={(property, width) =>
-          mutate({ type: 'view.column.resize', id: view.id, propertyId: property.id, width })
+        onUpdateCells={(row, cells) => perform({ type: 'row.update', id: row.id, cells })}
+        onChangeGroups={
+          canConfigure
+            ? (axis, settings) =>
+                perform({
+                  type: 'view.update',
+                  id: view.id,
+                  patch: axis === 'group' ? { groupSettings: settings } : { subGroupSettings: settings },
+                })
+            : undefined
         }
-        onDelete={(row) => perform({ type: 'row.delete', id: row.id })}
+        onMoveBoardRow={
+          canConfigure && !view.sorts.length && !savedView?.sorts.length
+            ? (rowId, beforeId) => perform({ type: 'view.row.move', id: view.id, rowId, beforeId })
+            : undefined
+        }
+        onDependencyChange={canEdit && data.dependencies ? changeDependency : undefined}
+        onTimelineTableVisibility={
+          canConfigure
+            ? (visible) =>
+                perform({ type: 'view.update', id: view.id, patch: { timelineTableVisible: visible } })
+            : undefined
+        }
+        onMoveTimelineRow={
+          !canConfigure || view.sorts.length || savedView?.sorts.length
+            ? undefined
+            : (rowId, beforeId) => perform({ type: 'view.row.move', id: view.id, rowId, beforeId })
+        }
+        onMoveTimelineColumn={
+          canConfigure
+            ? (propertyId, targetId, side) =>
+                perform({ type: 'view.timeline.column.move', id: view.id, propertyId, targetId, side })
+            : undefined
+        }
+        onTimelineAggregate={
+          canConfigure
+            ? (propertyId, aggregation) =>
+                perform({ type: 'view.timeline.column.aggregate', id: view.id, propertyId, aggregation })
+            : undefined
+        }
+        onSetChartGroupVisibility={
+          canConfigure
+            ? (change) => perform({ type: 'view.chart.group.visibility', id: view.id, ...change })
+            : undefined
+        }
+        onSaveChartDrilldown={canConfigure ? saveChartDrilldown : undefined}
+        chartDestinations={chartDestinations}
+        onSaveChartDrilldownToPage={chartDestinations.length ? saveChartDrilldownToPage : undefined}
+        onAdd={addRow}
+        onAddSubItem={canEdit && data.subItemsEnabled ? addSubItem : undefined}
+        onSetParent={canEdit && data.subItemsEnabled ? setParent : undefined}
+        onProperty={
+          canConfigure
+            ? (property) => {
+                setPlacement(undefined);
+                setPropertyDialog(property);
+              }
+            : undefined
+        }
+        titleActions={
+          canConfigure
+            ? {
+                updateProperty: (property, patch) =>
+                  perform({ type: 'property.update', id: property.id, patch }),
+                updateView: (patch) => perform({ type: 'view.update', id: view.id, patch }),
+                filter: selectTitleFilter,
+                sort: (sorts) => updateViewDraft({ sorts }),
+                insert: (property, side, anchor) =>
+                  setPropertyPicker({ viewId: view.id, propertyId: property.id, side, anchor }),
+              }
+            : undefined
+        }
+        onUpload={upload}
+        onCreateOption={canConfigure ? createOption : undefined}
+        onResize={
+          canConfigure
+            ? (property, width) =>
+                mutate({ type: 'view.column.resize', id: view.id, propertyId: property.id, width })
+            : undefined
+        }
+        onDelete={deleteRow}
         onDuplicate={(row) =>
           perform({ type: 'row.duplicate', id: row.id, newId: crypto.randomUUID() })
         }
-        onAggregate={(property, operation) => {
-          const aggregations = { ...view.aggregations };
-          if (operation) aggregations[property.id] = operation;
-          else delete aggregations[property.id];
-          perform({ type: 'view.update', id: view.id, patch: { aggregations } });
-        }}
+        onAggregate={
+          canConfigure
+            ? (property, operation) => {
+                const aggregations = { ...view.aggregations };
+                if (operation) aggregations[property.id] = operation;
+                else delete aggregations[property.id];
+                perform({ type: 'view.update', id: view.id, patch: { aggregations } });
+              }
+            : undefined
+        }
       />
-      {canEdit && view.type !== 'table' && (
+      {canConfigure && view.type !== 'table' && view.type !== 'chart' && (
         <div className="qdb-bottom">
           <button type="button" onClick={() => setPropertyDialog('new')}>
             <Plus size={14} />
@@ -739,6 +1244,19 @@ function DatabasePanel({
               saving={saving}
               readOnly={!canEdit}
             />
+            {hasPageDiscussion && (
+              <button
+                type="button"
+                className={`page-toolbar-btn${pageDiscussion.open ? ' active-comment' : ''}`}
+                aria-label={t('editor.comments')}
+                aria-description={hasUnreadComments ? t('comments.unreadAvailable') : undefined}
+                aria-expanded={pageDiscussion.open}
+                onClick={pageDiscussion.toggle}
+              >
+                <MessageCircle size={16} aria-hidden="true" />
+                {hasUnreadComments && <span className="comment-unread-dot" data-comment-unread-indicator="" aria-hidden="true" />}
+              </button>
+            )}
             <button
               ref={shareButton}
               className="document-share-trigger"
@@ -759,6 +1277,7 @@ function DatabasePanel({
         />
       )}
       <section
+        ref={databaseSection}
         className={`qdb-page${embedded ? ' qdb-embedded' : ''}`}
         data-theme={theme}
         aria-busy={saving}
@@ -813,7 +1332,17 @@ function DatabasePanel({
         )}
         {content}
       </section>
-      {canEdit && propertyPicker?.viewId === view.id && (
+      {hasPageDiscussion && (
+        <Comments
+          pageId={pageId}
+          open={pageDiscussion.open}
+          onClose={pageDiscussion.close}
+          targetCommentId={pageDiscussion.targetCommentId}
+          readOnly={!canCommentOnDatabase}
+          onLocate={() => databaseSection.current?.querySelector('.page-title')?.scrollIntoView({ block: 'center' })}
+        />
+      )}
+      {canConfigure && propertyPicker?.viewId === view.id && (
         <PropertyTypePicker
           anchor={propertyPicker.anchor}
           side={propertyPicker.side}
@@ -836,7 +1365,12 @@ function DatabasePanel({
             } else {
               perform({
                 type: 'property.add',
-                property: { id: crypto.randomUUID(), type, name },
+                property: {
+                  id: crypto.randomUUID(),
+                  type,
+                  name,
+                  ...(type === 'status' && { options: defaultStatusOptions(locale) }),
+                },
                 placement: position,
               });
               propertyPicker.anchor.focus({ preventScroll: true });
@@ -844,7 +1378,7 @@ function DatabasePanel({
           }}
         />
       )}
-      {propertyDialog && (
+      {canConfigure && propertyDialog && (
         <PropertyEditor
           initialType={propertyInitial?.type}
           initialName={propertyInitial?.name}
@@ -879,24 +1413,63 @@ function DatabasePanel({
           }}
         />
       )}
-      {viewDialog && (
+      {!structureLocked && viewDialog && (
         <ViewSettings
           key={viewDialog.view.id}
-          data={data}
+          data={displayData}
           view={viewDialog.view}
           creating={viewDialog.creating}
           initialTab={viewDialog.tab}
           readOnly={!canEdit}
+          canConfigureDatabase={canConfigure}
           onSave={saveView}
           onDelete={
-            canEdit && !viewDialog.creating && data.views.length > 1
-              ? async () => {
-                  const next = await mutate({ type: 'view.delete', id: viewDialog.view.id });
-                  setView(next.defaultViewId);
-                }
+            canConfigure && !viewDialog.creating && data.views.length > 1
+              ? () => deleteView(viewDialog.view.id)
               : undefined
           }
           onClose={() => setViewDialog(null)}
+        />
+      )}
+      {canConfigure && showRowLayout && (
+        <RowLayoutDialog sourceId={pageId} data={data} theme={theme} onMutation={mutate} onClose={() => setShowRowLayout(false)} />
+      )}
+      {canConfigure && viewAction && (
+        <DatabaseViewActionDialog
+          key={`${viewAction.id}:${viewAction.mode}`}
+          mode={viewAction.mode}
+          label={viewAction.label}
+          onConfirm={(name) =>
+            viewAction.mode === 'delete'
+              ? deleteView(viewAction.id)
+              : mutate({ type: 'view.update', id: viewAction.id, patch: { name } })
+          }
+          onClose={() => setViewAction(undefined)}
+        />
+      )}
+      {canConfigure && templateDialog && (
+        <DatabaseTemplateEditor
+          key={templateDialog.template.id}
+          data={data}
+          template={templateDialog.template}
+          creating={templateDialog.creating}
+          choices={choices}
+          theme={theme}
+          onUpload={upload}
+          onSave={saveTemplate}
+          onClose={() => setTemplateDialog(undefined)}
+        />
+      )}
+      {canConfigure && repeatDialog && (
+        <DatabaseTemplateRepeatDialog
+          key={repeatDialog.template.id}
+          templateName={repeatDialog.template.name}
+          repeat={repeatDialog.repeat}
+          theme={theme}
+          onSave={(settings) =>
+            api.saveDatabaseTemplateRepeat(pageId, repeatDialog.template.id, settings)
+          }
+          onClose={() => setRepeatDialog(undefined)}
         />
       )}
       {row && (
@@ -904,29 +1477,122 @@ function DatabasePanel({
           key={row.id}
           databaseId={pageId}
           row={row}
-          data={data}
-          readOnly={!canEdit}
+          data={publicLink ? { ...data, rowLayoutTabs: publicRowLayout } : data}
+          readOnly={!canEdit || view.type === 'chart'}
           publicLink={publicLink}
+          commentUser={publicLink ? publicCommentUser : undefined}
+          snapshotRow={readOnlyPublicRow}
+          renderLinkedView={publicLink ? (tab) => (
+            <PublicRowLayoutView hostId={pageId} tabId={tab.id} rowId={tab.relationPropertyId ? row.id : undefined} />
+          ) : undefined}
           theme={theme}
+          mode={openMode === 'center' ? 'center' : 'side'}
+          registerNavigationFlush={registerRowFlush}
           choices={choices}
           onUpload={upload}
-          onCreateOption={createOption}
+          onCreateOption={canConfigure ? createOption : undefined}
+          onVisibilityChange={
+            canConfigure && view.type !== 'chart'
+              ? (propertyId, visibility) => mutate({ type: 'database.propertyVisibility', propertyId, visibility })
+              : undefined
+          }
+          onMoveProperty={
+            canConfigure && view.type !== 'chart'
+              ? (propertyId, targetId, position, scope) =>
+                  mutate({ type: 'database.rowProperty.move', propertyId, targetId, position, scope })
+              : undefined
+          }
+          onPinProperty={
+            canConfigure && view.type !== 'chart'
+              ? (propertyId, pinned) => mutate({ type: 'database.rowProperty.pin', propertyId, pinned })
+              : undefined
+          }
+          onPropertySectionChange={
+            canConfigure && view.type !== 'chart'
+              ? (operation) => mutate({ type: 'database.rowProperty.section', operation })
+              : undefined
+          }
+          onPropertyPlacementChange={
+            canConfigure && view.type !== 'chart'
+              ? (placement) => mutate({ type: 'database.rowProperty.placement', placement })
+              : undefined
+          }
+          onRowPageOptionsChange={
+            canConfigure && view.type !== 'chart'
+              ? (patch) => mutate({ type: 'database.rowPage.options', patch })
+              : undefined
+          }
+          onRowPageWidthChange={
+            canEdit && view.type !== 'chart'
+              ? (rowFullWidth) => mutate({ type: 'row.pageWidth', id: row.id, rowFullWidth })
+              : undefined
+          }
+          onPropertyModuleChange={
+            canConfigure && view.type !== 'chart'
+              ? (operation) => mutate({ type: 'database.rowProperty.module', operation })
+              : undefined
+          }
+          onResetRowLayout={
+            canConfigure && view.type !== 'chart' ? () => mutate({ type: 'database.rowLayout.reset' }) : undefined
+          }
+          onOpenRelatedRow={showRow}
+          onDependencyChange={canEdit && data.dependencies ? changeDependency : undefined}
+          onAddSubItem={canEdit && data.subItemsEnabled ? addSubItem : undefined}
+          onSetParent={canEdit && data.subItemsEnabled ? setParent : undefined}
           onChange={(propertyId, value) =>
             perform({ type: 'row.update', id: row.id, cells: { [propertyId]: value } })
           }
           onClose={closeRow}
-          onOpenPage={(pageId) => {
-            closeRow();
-            void (async () => {
-              await context.refreshPages();
-              navigate(`${publicLink ? '/l' : ''}/${pageId}`);
-            })();
-          }}
+          onOpenPage={(childId) => void navigateToRow(childId)}
+        />
+      )}
+      {activeDiscussion && commentRow && commentProperty && supportsPropertyComments(commentProperty, 'table') && (
+        <PropertyCommentDialog
+          key={`${activeDiscussion.childId}:${commentProperty.id}`}
+          pageId={activeDiscussion.childId}
+          propertyId={commentProperty.id}
+          propertyName={commentProperty.name}
+          canComment={canCommentOnDatabase}
+          allowNewThread={canCommentOnProperty(commentRow, commentProperty, 'table')}
+          publicLink={publicLink}
+          currentUser={publicLink ? publicCommentUser : undefined}
+          theme={theme}
+          onClose={() => setDiscussion(undefined)}
+        />
+      )}
+      {activeDiscussion && commentRow && !activeDiscussion.propertyId && (
+        <RowDiscussionDialog
+          key={activeDiscussion.childId}
+          pageId={activeDiscussion.childId}
+          pageName={discussionName || t('common.untitled')}
+          canComment={canCommentOnDatabase}
+          publicLink={publicLink}
+          currentUser={publicLink ? publicCommentUser : undefined}
+          theme={theme}
+          onClose={() => setDiscussion(undefined)}
+        />
+      )}
+      {canEdit && data.subItemsEnabled && hierarchyDialog && hierarchyRow && (
+        <RowHierarchyDialog
+          key={`${hierarchyRow.id}:${hierarchyDialog.mode}`}
+          data={data}
+          row={hierarchyRow}
+          mode={hierarchyDialog.mode}
+          descendants={databaseRowDescendants(data.rows, hierarchyRow.id)}
+          onSave={(parentRowId) =>
+            mutate(
+              hierarchyDialog.mode === 'delete'
+                ? { type: 'row.delete', id: hierarchyRow.id }
+                : { type: 'row.reparent', id: hierarchyRow.id, parentRowId },
+            )
+          }
+          onClose={() => setHierarchyDialog(undefined)}
         />
       )}
       {share && (
         <PublishDialog
           pageId={pageId}
+          database
           title={metadata?.title || data.title || t('common.untitled')}
           getContent={() => JSON.stringify(data)}
           onClose={() => setShare(false)}

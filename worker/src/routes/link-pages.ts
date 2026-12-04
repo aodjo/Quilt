@@ -4,8 +4,11 @@ import { attachUser } from '../middleware/auth';
 import { getPage, getPageContent } from '../db/pages';
 import { linkPermission, pagePermission } from '../db/permissions';
 import { linkVisitor } from '../lib/link-visitor';
+import { chartSafeDatabaseContent } from '../lib/database';
+import { databaseLinkTabRouter, linkRowDatabaseId } from './databases';
 
 export const linkPagesRouter = new Hono<AppEnv>();
+linkPagesRouter.route('/', databaseLinkTabRouter);
 linkPagesRouter.get('/:id', attachUser(), async (c) => {
   c.header('Cache-Control', 'no-store');
   c.header('X-Robots-Tag', 'noindex, nofollow');
@@ -16,13 +19,17 @@ linkPagesRouter.get('/:id', attachUser(), async (c) => {
   const content = await getPageContent(c.env.DB, page.id),
     user = c.get('user');
   const visitor = user ? null : await linkVisitor(c, true);
+  const databaseId = await linkRowDatabaseId(c.env.DB, page);
   return c.json({
     id: page.id,
     title: page.title,
     type: page.type,
+    databaseId,
     icon: page.icon,
     cover: page.cover,
-    content: content?.content ?? '',
+    content: content?.type === 'database'
+      ? chartSafeDatabaseContent(content.content)
+      : content?.content ?? '',
     permission: user
       ? await pagePermission(c.env.DB, user.id, page)
       : await linkPermission(c.env.DB, page),

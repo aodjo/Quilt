@@ -104,7 +104,7 @@ async function fixture(origin = 'http://localhost:8788') {
 test('direct database creation seeds all layouts without sample rows and validates before inserting', async () => {
   const f = await fixture();
   try {
-    for (const layout of ['table', 'board', 'gallery', 'list', 'calendar']) {
+    for (const layout of ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart']) {
       const page = await f.create({
         type: 'database',
         title: 'Named ' + layout,
@@ -120,14 +120,14 @@ test('direct database creation seeds all layouts without sample rows and validat
         assert.equal(data.views[0]?.groupBy, 'status');
         assert.equal(data.schema.properties.find((p) => p.id === 'status')?.options?.length, 3);
       }
-      if (layout === 'calendar') {
+      if (layout === 'calendar' || layout === 'timeline') {
         assert.equal(data.views[0]?.dateProperty, 'date');
         assert.equal(data.schema.properties.find((p) => p.id === 'date')?.type, 'date');
       }
     }
     const before = f.db.sqlite.prepare('SELECT COUNT(*) AS n FROM pages_meta').get()!.n;
     for (const body of [
-      { type: 'database', databaseView: 'timeline' },
+      { type: 'database', databaseView: 'unsupported' },
       { type: 'doc', databaseView: 'board' },
       { creationId: 'not-uuid' },
       { type: 'database', wrappedKey: 'opaque' },
@@ -330,7 +330,7 @@ test('conversion refuses malformed, nonempty, encrypted, child-bearing and datab
     };
     assert.equal((await f.convert(row.pageId)).status, 409);
     assert.equal(f.content(row.pageId).type, 'doc');
-    for (const body of [{ view: 'timeline' }, { view: null }, null, []])
+    for (const body of [{ view: 'unsupported' }, { view: null }, null, []])
       assert.equal((await f.req(`/api/pages/${child.id}/database`, 'POST', body)).status, 400);
     const legacy = await f.create();
     f.db.sqlite
@@ -562,7 +562,7 @@ test('conversion CAS retains a racing document save; stale saves and late child 
 
 test('a sidebar move validated before conversion cannot introduce an untracked database child', async () => {
   const f = await fixture(),
-    original = f.db.prepare.bind(f.db);
+    original = f.db.batch.bind(f.db);
   let resume!: () => void, entered!: () => void;
   const stopped = new Promise<void>((resolve) => {
       entered = resolve;
@@ -573,21 +573,13 @@ test('a sidebar move validated before conversion cannot introduce an untracked d
   try {
     const parent = await f.create(),
       moved = await f.create();
-    f.db.prepare = (sql) => {
-      const statement = original(sql);
-      if (!sql.includes('UPDATE pages_meta SET parent_id=?,sort_order=?')) return statement;
-      const bind = statement.bind.bind(statement);
-      statement.bind = (...values: unknown[]) => {
-        const bound = bind(...values),
-          run = bound.run.bind(bound);
-        bound.run = async <T>() => {
-          entered();
-          await released;
-          return run<T>();
-        };
-        return bound;
-      };
-      return statement;
+    f.db.batch = async (statements) => {
+      const first = statements[0] as unknown as { sql: string } | undefined;
+      if (first?.sql.includes('UPDATE pages_meta SET parent_id=?,sort_order=?')) {
+        entered();
+        await released;
+      }
+      return original(statements);
     };
     const moving = f.req(`/api/pages/${moved.id}/reorder`, 'PUT', {
       parentId: parent.id,
@@ -602,8 +594,9 @@ test('a sidebar move validated before conversion cannot introduce an untracked d
       null,
     );
     assert.equal(f.content(parent.id).type, 'database');
+    assert.equal(f.db.sqlite.prepare("SELECT 1 FROM workspace_activity WHERE page_id=? AND kind='pageMoved'").get(moved.id), undefined);
   } finally {
-    f.db.prepare = original;
+    f.db.batch = original;
     resume?.();
     await f.close();
   }

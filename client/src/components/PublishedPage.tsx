@@ -1,14 +1,21 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import type { CollaborationClient } from '../lib/editor/collaboration';
 import { useParams } from 'react-router-dom';
+import { parseDatabaseSnapshot, scopePublishedDatabaseView } from '../lib/databaseSnapshot';
+import { rowOpenMode } from '../lib/databaseView';
 import type { Block, InlineContent } from '../lib/editor/types';
 import { InlineContentRenderer } from '../lib/editor/InlineContent';
+import { ReadOnlyTextCommentSelection } from '../lib/editor/ReadOnlyTextCommentSelection';
 import { useI18n } from '../i18n';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import '../lib/editor/editor.css';
 import { COLOR_MAP, BG_COLOR_MAP } from '../lib/editor/colors';
-import { DatabaseSnapshot } from './database/DatabaseSurface';
+import { DatabaseSnapshot, DatabaseSurface } from './database/DatabaseSurface';
+import { LinkedDatabaseBlock } from './database/LinkedDatabaseBlock';
+import { RowBlockComments } from './database/RowBlockComments';
+import { RowTextCommentHighlights } from './database/RowTextCommentHighlights';
+import { RowDetail } from './database/RowDetail';
 
 function safeHref(value: string) {
   try {
@@ -31,25 +38,36 @@ function safeContent(content: InlineContent[]): InlineContent[] {
       : { ...item, id: '' },
   );
 }
-function PublishedBlock({ block, ordinal }: { block: Block; ordinal: number }) {
+function readPublishedBlocks(content: string): Block[] | undefined {
+  try {
+    const blocks: unknown = JSON.parse(content);
+    return Array.isArray(blocks) ? blocks : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function PublishedBlock({ block, ordinal, liveLinkedViews }: {
+  block: Block; ordinal: number; liveLinkedViews: boolean;
+}) {
+  const { t } = useI18n();
   const content = <InlineContentRenderer content={safeContent(block.content)} />;
   let view;
   switch (block.type) {
     case 'heading':
       view =
         block.props.level === 1 ? (
-          <h2>{content}</h2>
+          <h2 data-row-comment-text-surface="">{content}</h2>
         ) : block.props.level === 2 ? (
-          <h3>{content}</h3>
+          <h3 data-row-comment-text-surface="">{content}</h3>
         ) : (
-          <h4>{content}</h4>
+          <h4 data-row-comment-text-surface="">{content}</h4>
         );
       break;
     case 'bulletListItem':
       view = (
         <div className="published-list-item">
           <span>•</span>
-          <div>{content}</div>
+          <div data-row-comment-text-surface="">{content}</div>
         </div>
       );
       break;
@@ -57,7 +75,7 @@ function PublishedBlock({ block, ordinal }: { block: Block; ordinal: number }) {
       view = (
         <div className="published-list-item">
           <span>{ordinal}.</span>
-          <div>{content}</div>
+          <div data-row-comment-text-surface="">{content}</div>
         </div>
       );
       break;
@@ -65,7 +83,7 @@ function PublishedBlock({ block, ordinal }: { block: Block; ordinal: number }) {
       view = (
         <div className="published-list-item">
           <input type="checkbox" checked={!!block.props.checked} disabled aria-label="Checkbox" />
-          <div>{content}</div>
+          <div data-row-comment-text-surface="">{content}</div>
         </div>
       );
       break;
@@ -79,7 +97,7 @@ function PublishedBlock({ block, ordinal }: { block: Block; ordinal: number }) {
       );
       break;
     case 'quote':
-      view = <blockquote>{content}</blockquote>;
+      view = <blockquote data-row-comment-text-surface="">{content}</blockquote>;
       break;
     case 'urlEmbed':
       view = (
@@ -89,6 +107,13 @@ function PublishedBlock({ block, ordinal }: { block: Block; ordinal: number }) {
           </a>
         </p>
       );
+      break;
+    case 'linkedDatabase':
+      view = liveLinkedViews
+        ? <LinkedDatabaseBlock linkId={block.props.linkedViewId} readOnly />
+        : block.props.linkedSnapshot
+          ? <PublishedDatabaseSnapshot content={block.props.linkedSnapshot} />
+          : <p className="quilt-linked-database-unavailable">{t('dbx.link.unavailable')}</p>;
       break;
     case 'mathBlock': {
       let html = '';
@@ -109,7 +134,7 @@ function PublishedBlock({ block, ordinal }: { block: Block; ordinal: number }) {
       break;
     }
     default:
-      view = <p>{content}</p>;
+      view = <p data-row-comment-text-surface="">{content}</p>;
   }
   const style: CSSProperties = {
     textAlign: block.props.textAlignment,
@@ -117,19 +142,20 @@ function PublishedBlock({ block, ordinal }: { block: Block; ordinal: number }) {
     backgroundColor: BG_COLOR_MAP[block.props.backgroundColor ?? 'default'],
   };
   return (
-    <section className="published-block" style={style}>
+    <section className="published-block" data-block-id={block.id} style={style}>
       {view}
+      <RowBlockComments blockId={block.id} />
       {block.children.length > 0 && (
-        <div className="published-children">{renderBlocks(block.children)}</div>
+        <div className="published-children">{renderBlocks(block.children, liveLinkedViews)}</div>
       )}
     </section>
   );
 }
-function renderBlocks(blocks: Block[]) {
+function renderBlocks(blocks: Block[], liveLinkedViews = false) {
   let ordinal = 0;
   return blocks.map((block) => {
     ordinal = block.type === 'numberedListItem' ? ordinal + 1 : 0;
-    return <PublishedBlock key={block.id} block={block} ordinal={ordinal} />;
+    return <PublishedBlock key={block.id} block={block} ordinal={ordinal} liveLinkedViews={liveLinkedViews} />;
   });
 }
 function readOnlyBlockStore(blocks: Block[], collaboration?: CollaborationClient | null) {
@@ -151,14 +177,83 @@ function readOnlyBlockStore(blocks: Block[], collaboration?: CollaborationClient
 export function ReadOnlyBlocks({
   blocks,
   collaboration,
+  liveLinkedViews = false,
 }: {
   blocks: Block[];
   collaboration?: CollaborationClient | null;
+  liveLinkedViews?: boolean;
 }) {
   const store = useMemo(() => readOnlyBlockStore(blocks, collaboration), [blocks, collaboration]);
   const live = useSyncExternalStore(store.subscribe, store.snapshot);
-  return <div className="document-readonly">{renderBlocks(live)}</div>;
+  const root = useRef<HTMLDivElement>(null);
+  return (
+    <div ref={root} className="document-readonly">
+      {renderBlocks(live, liveLinkedViews)}
+      <RowTextCommentHighlights rootRef={root} collaboration={collaboration} />
+      <ReadOnlyTextCommentSelection rootRef={root} collaboration={collaboration} />
+    </div>
+  );
 }
+
+function PublishedRowBody({ content }: { content: string }) {
+  const blocks = useMemo(() => readPublishedBlocks(content), [content]);
+  if (!blocks) return null;
+  return <div data-published-row-body=""><ReadOnlyBlocks blocks={blocks} /></div>;
+}
+
+function PublishedDatabaseSnapshot({ content, shareView = false }: { content: string; shareView?: boolean }) {
+  const { t } = useI18n();
+  const data = useMemo(() => parseDatabaseSnapshot(content), [content]);
+  if (!data) return <p role="alert">{t('db.loadFailed')}</p>;
+
+  const layout = data.publishedRowLayout;
+  const byTab = new Map(Object.entries(layout?.views ?? {}));
+  const bodies = new Map(Object.entries(layout?.bodies ?? {}));
+  const rowScopes = new Map(Object.entries(layout?.rowScopes ?? {}));
+  const rowLayoutTabs = data.rowLayoutTabs && {
+    ...data.rowLayoutTabs,
+    tabs: data.rowLayoutTabs.tabs.filter((tab) =>
+      byTab.get(tab.id)?.views[0]?.id === tab.viewId && (!tab.relationPropertyId || rowScopes.has(tab.id))),
+  };
+  const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  return (
+    <DatabaseSnapshot
+      snapshot={data}
+      shareView={shareView}
+      renderRowDetail={shareView || layout ? (snapshot, row, view, close) => {
+        const body = bodies.get(row.id);
+        return (
+          <RowDetail
+            key={row.id}
+            row={row}
+            data={{ ...snapshot, rowLayoutTabs }}
+            choices={snapshot.relationOptions}
+            readOnly
+            published
+            theme={theme}
+            mode={shareView && rowOpenMode(view) !== 'center' ? 'side' : 'center'}
+            publishedBody={body === undefined ? undefined : <PublishedRowBody content={body} />}
+            renderLinkedView={(tab) => {
+              const linked = byTab.get(tab.id);
+              if (!linked || linked.views[0]?.id !== tab.viewId) return null;
+              const scope = tab.relationPropertyId ? rowScopes.get(tab.id) : undefined;
+              if (tab.relationPropertyId && !scope) return null;
+              const scoped = scope ? scopePublishedDatabaseView(linked, Object.hasOwn(scope, row.id) ? scope[row.id] : []) : linked;
+              return (
+                <section data-published-row-layout-view="">
+                  <DatabaseSurface data={scoped} view={scoped.views[0]} readOnly />
+                </section>
+              );
+            }}
+            onChange={() => {}}
+            onClose={close}
+          />
+        );
+      } : undefined}
+    />
+  );
+}
+
 export function PublishedPage() {
   const { slug = '' } = useParams();
   return <PublishedContent key={slug} slug={slug} />;
@@ -174,12 +269,12 @@ function PublishedContent({ slug }: { slug: string }) {
     fetch(`/api/public/${encodeURIComponent(slug ?? '')}`, { credentials: 'omit' })
       .then(async (response) => {
         if (!response.ok) throw new Error('Missing publication');
-        const result = await response.json(),
-          blocks = JSON.parse(result.content);
+        const result = await response.json();
         if (result.type === 'database') {
           if (active) setPage({ title: result.title, database: result.content });
         } else {
-          if (!Array.isArray(blocks)) throw new Error('Invalid publication');
+          const blocks = readPublishedBlocks(result.content);
+          if (!blocks) throw new Error('Invalid publication');
           if (active) setPage({ title: result.title, blocks });
         }
       })
@@ -207,7 +302,7 @@ function PublishedContent({ slug }: { slug: string }) {
         <article className={page.database ? 'published-database' : undefined}>
           <h1>{page.title || t('common.untitled')}</h1>
           {page.database ? (
-            <DatabaseSnapshot content={page.database} />
+            <PublishedDatabaseSnapshot content={page.database} shareView />
           ) : (
             renderBlocks(page.blocks ?? [])
           )}

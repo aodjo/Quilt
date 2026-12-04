@@ -4,7 +4,7 @@
  * Handles parsing of JSON block data, markdown content,
  * and serialization back to JSON for storage.
  */
-import type { Block, InlineContent } from './types';
+import type { Block, InlineContent } from './block-types';
 import { createBlock } from './utils';
 
 /**
@@ -28,7 +28,7 @@ export const PARSE_ERROR_BLOCK_ID = '__quilt-parse-error__';
  * @returns True when the stored document failed to parse
  */
 export function isParseError(blocks: Block[]): boolean {
-  return blocks.length === 1 && blocks[0].id === PARSE_ERROR_BLOCK_ID;
+  return blocks.length === 1 && blocks[0]?.id === PARSE_ERROR_BLOCK_ID;
 }
 
 /**
@@ -108,7 +108,7 @@ export function parseContent(raw: string): Block[] {
 
   let blocks: Block[];
   if (!looksLikeJson) {
-    blocks = parseMarkdownToBlocks(raw);
+    blocks = parseLegacyMarkdown(raw);
   } else {
     let parsed: unknown;
     try {
@@ -121,10 +121,10 @@ export function parseContent(raw: string): Block[] {
 
     const wrapper = parsed as { format?: string; content?: string } | null;
     if (wrapper && wrapper.format === 'markdown') {
-      blocks = parseMarkdownToBlocks(wrapper.content || '');
+      blocks = parseLegacyMarkdown(wrapper.content || '');
     } else if (Array.isArray(parsed)) {
       try {
-        blocks = normalizeBlocks(parsed);
+        blocks = normalizeBlocks(parsed, legacyBlockIds(raw));
       } catch {
         // Valid JSON, but the block array is malformed beyond normalization.
         return [createParseErrorBlock(raw)];
@@ -139,6 +139,27 @@ export function parseContent(raw: string): Block[] {
   }
 
   return blocks;
+}
+
+// The same stored legacy document must have the same block IDs on every read.
+// Scope the fallback IDs to its source so a replaced document cannot reuse them.
+function legacyBlockIds(source: string) {
+  let prefix: string | undefined;
+  let index = 0;
+  return () => {
+    if (!prefix) {
+      let hash = 2166136261;
+      for (let offset = 0; offset < source.length; offset++)
+        hash = Math.imul(hash ^ source.charCodeAt(offset), 16777619);
+      prefix = `legacy-${source.length}-${(hash >>> 0).toString(36)}`;
+    }
+    return `${prefix}-${index++}`;
+  };
+}
+
+function parseLegacyMarkdown(source: string) {
+  const nextId = legacyBlockIds(source);
+  return parseMarkdownToBlocks(source).map((block) => ({ ...block, id: nextId() }));
 }
 
 /**
@@ -164,7 +185,7 @@ export function parseContent(raw: string): Block[] {
  * @param raw - Array of raw block-like objects
  * @returns Array of properly structured Block objects
  */
-function normalizeBlocks(raw: any[]): Block[] {
+function normalizeBlocks(raw: any[], nextId: () => string): Block[] {
   const result: Block[] = [];
 
   for (const b of raw) {
@@ -177,15 +198,18 @@ function normalizeBlocks(raw: any[]): Block[] {
       checked: b.props?.checked,
       ...(b.props?.latex ? { latex: b.props.latex } : {}),
       ...(b.props?.url ? { url: b.props.url } : {}),
+      ...(blockType === 'linkedDatabase' && typeof b.props?.linkedViewId === 'string'
+        ? { linkedViewId: b.props.linkedViewId }
+        : {}),
       ...(b.props?.language ? { language: b.props.language } : {}),
     };
 
     result.push({
-      id: b.id || crypto.randomUUID?.() || String(Math.random()),
+      id: b.id || nextId(),
       type: blockType,
       props: baseProps,
       content: normalizeContent(b.content),
-      children: b.children ? normalizeBlocks(b.children) : [],
+      children: b.children ? normalizeBlocks(b.children, nextId) : [],
     });
   }
 
@@ -212,6 +236,7 @@ function mapBlockType(type: string): Block['type'] {
     quote: 'quote',
     mathBlock: 'mathBlock',
     urlEmbed: 'urlEmbed',
+    linkedDatabase: 'linkedDatabase',
   };
   return typeMap[type] || 'paragraph';
 }
@@ -379,8 +404,9 @@ function parseMarkdownToBlocks(markdown: string): Block[] {
  * @returns JSON string representation of the blocks
  */
 export function serializeBlocks(blocks: Block[]): string {
-  if (isParseError(blocks)) {
-    return blocks[0].content.map((c) => (c.type === 'text' ? c.text : '')).join('');
+  const [first] = blocks;
+  if (first && isParseError(blocks)) {
+    return first.content.map((c) => (c.type === 'text' ? c.text : '')).join('');
   }
   return JSON.stringify(blocks);
 }

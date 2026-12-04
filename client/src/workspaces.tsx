@@ -349,7 +349,10 @@ export function WorkspaceProvider({ user, children }: { user: User; children: Re
           /* Use first workspace. */
         }
       const next =
-        data.workspaces.find((w) => w.id === previous)?.id ?? data.workspaces[0]?.id ?? null;
+        data.workspaces.find((w) => w.id === previous)?.id ??
+        data.workspaces.find((w) => w.id === selection.current)?.id ??
+        data.workspaces[0]?.id ??
+        null;
       setWorkspaces(data.workspaces);
       setInvitations(data.invitations);
       applySelection(next);

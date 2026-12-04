@@ -10,6 +10,7 @@
   "compatibility_flags": ["nodejs_compat"],
 
   "observability": { "enabled": true },
+  "triggers": { "crons": ["* * * * *"] },
 
   // Custom domains. Cloudflare creates and manages the DNS records for these,
   // so no A or CNAME is set by hand.

@@ -1,0 +1,55 @@
+.qdb-row-tab-layout {
+  min-width: 0;
+}
+
+.qdb-row-tab-heading {
+  font-size: 13px;
+}
+
+.qdb-row-tab-list {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  margin-block: 6px 14px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.qdb-row-tab-list button {
+  flex: 0 0 auto;
+  max-width: min(240px, 75vw);
+  overflow: hidden;
+  padding: 7px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--text-secondary);
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.qdb-row-tab-list button:hover {
+  background: var(--bg-hover);
+}
+
+.qdb-row-tab-list button[aria-selected='true'] {
+  border-bottom-color: var(--accent);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.qdb-row-tab-list button:focus-visible,
+.qdb-row-tab-layout > [role='tabpanel']:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.qdb-row-tab-layout > [hidden] {
+  display: none;
+}
+
+.qdb-row-tab-layout > [role='tabpanel'] > .qdb-page.qdb-embedded {
+  max-width: none;
+}

@@ -1,0 +1,423 @@
+import { useId, useRef, useState } from 'react';
+import { ChevronDown, ListTree, Plus, X } from 'lucide-react';
+import {
+  DATABASE_FILTER_DEPTH,
+  DATABASE_FILTER_LIMIT,
+  DATABASE_FILTER_OPERATORS,
+  type DbFilter,
+  type DbFilterExpression,
+  type DbFilterGroup,
+  type DbFilterMode,
+  type DbProperty,
+  type DbStatusFilterTarget,
+} from '../../../../worker/src/lib/database-types';
+import {
+  countFilterExpressions,
+  filterUsesValue,
+  isFilterGroup,
+} from '../../../../worker/src/lib/database-filters';
+import {
+  DATABASE_STATUS_CATEGORIES,
+  MAX_DATABASE_STATUS_FILTER_TARGETS,
+} from '../../../../worker/src/lib/database-status';
+import { useI18n } from '../../i18n';
+import { normalizeSearch } from '../../lib/searchText';
+
+interface Props {
+  filters: DbFilterExpression[];
+  mode: DbFilterMode;
+  properties: DbProperty[];
+  onChange: (filters: DbFilterExpression[], mode: DbFilterMode) => void;
+}
+
+interface GroupProps extends Props {
+  depth: number;
+  capacity: number;
+  onRemove?: () => void;
+}
+
+function newGroup(filters: DbFilterExpression[] = []): DbFilterGroup {
+  return { type: 'group', id: crypto.randomUUID(), mode: 'and', filters };
+}
+
+const isStatusEquality = (operator: DbFilter['operator']) =>
+  operator === 'equals' || operator === 'not_equals';
+const statusTargetKey = (target: DbStatusFilterTarget) => `${target.type}:${target.value}`;
+
+function StatusFilterValue({
+  filter,
+  property,
+  update,
+}: {
+  filter: DbFilter;
+  property?: DbProperty;
+  update: (patch: Partial<DbFilter>) => void;
+}) {
+  const { t } = useI18n();
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [query, setQuery] = useState('');
+  const statusProperty = property?.type === 'status' ? property : undefined;
+  const groups: Array<{
+    type: string;
+    title: string;
+    entries: Array<{ target: DbStatusFilterTarget; label: string }>;
+  }> = statusProperty ? [
+    {
+      type: 'category',
+      title: t('dbx.filter.statusCategories'),
+      entries: DATABASE_STATUS_CATEGORIES.map((category) => ({
+        target: { type: 'category', value: category },
+        label: t(`dbx.statusCategory.${category}`),
+      })),
+    },
+    {
+      type: 'option',
+      title: t('dbx.filter.statusOptions'),
+      entries: (statusProperty.options ?? []).map((option) => ({
+        target: { type: 'option', value: option.id },
+        label: option.name,
+      })),
+    },
+  ] : [];
+  const choices = new Map(groups.flatMap(({ entries }) => entries.map(({ target, label }) => (
+    [statusTargetKey(target), label] as const
+  ))));
+  const legacyValue = typeof filter.value === 'string' ? filter.value : '';
+  const legacyOption: DbStatusFilterTarget = { type: 'option', value: legacyValue };
+  const selected = filter.statusTargets ?? (choices.has(statusTargetKey(legacyOption)) ? [legacyOption] : []);
+  const selectedKeys = new Set(selected.map(statusTargetKey));
+  const unavailable = t('dbx.filter.statusUnavailable');
+  const stale = selected.filter((target) => !choices.has(statusTargetKey(target)));
+  if (stale.length) {
+    groups.push({
+      type: 'unavailable',
+      title: unavailable,
+      entries: stale.map((target) => ({ target, label: unavailable })),
+    });
+  }
+  const shown = selected.map((target) => choices.get(statusTargetKey(target)) ?? unavailable).join(', ') ||
+    (filter.statusTargets ? '' : legacyValue) || t('dbx.choose');
+  const search = normalizeSearch(query);
+  const displayedGroups = search ? groups.map((group) => ({
+    ...group,
+    entries: group.entries.filter(({ label }) => normalizeSearch(label).includes(search)),
+  })) : groups;
+  const toggle = (target: DbStatusFilterTarget) => {
+    const key = statusTargetKey(target);
+    const next = selectedKeys.has(key)
+      ? selected.filter((item) => statusTargetKey(item) !== key)
+      : [...selected, target];
+    update({ statusTargets: next, value: undefined });
+  };
+  return (
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        className="qdb-status-filter-trigger"
+        data-status-filter-trigger=""
+        popoverTarget={id}
+        aria-haspopup="dialog"
+        aria-label={t('dbx.filterValue')}
+        aria-describedby={`${id}-selection`}
+      >
+        <span id={`${id}-selection`} title={shown}>{shown}</span>
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>
+      <div
+        id={id}
+        className="qdb-quick-filter-popover qdb-status-filter-popover"
+        data-status-filter-popover=""
+        popover="auto"
+        role="dialog"
+        aria-label={t('dbx.filterValue')}
+        onToggle={(event) => {
+          const popup = event.currentTarget;
+          if (!popup.matches(':popover-open')) {
+            setQuery('');
+            return;
+          }
+          if (!trigger.current) return;
+          const rect = trigger.current.getBoundingClientRect();
+          const { width, height } = popup.getBoundingClientRect();
+          popup.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - width - 8))}px`;
+          popup.style.top = `${Math.max(8, rect.bottom + height + 12 <= innerHeight
+            ? rect.bottom + 4
+            : rect.top - height - 4)}px`;
+          (popup.querySelector<HTMLInputElement>('input[type="search"]') ??
+            popup.querySelector<HTMLInputElement>('input:checked') ??
+            popup.querySelector<HTMLInputElement>('input'))?.focus();
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+          event.stopPropagation();
+          event.currentTarget.hidePopover();
+          trigger.current?.focus();
+        }}
+      >
+        {(statusProperty?.options?.length ?? 0) > 8 && (
+          <input
+            type="search"
+            aria-label={t('dbx.cell.searchChoices')}
+            placeholder={t('dbx.cell.searchChoices')}
+            value={query}
+            onChange={(event) => setQuery(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.preventDefault();
+            }}
+          />
+        )}
+        {displayedGroups.every(({ entries }) => !entries.length) && (
+          <p className="qdb-empty">{t('dbx.cell.noChoices')}</p>
+        )}
+        {displayedGroups.map(({ type, title, entries }) => entries.length > 0 && (
+          <fieldset key={type}>
+            <legend>{title}</legend>
+            {entries.map(({ target, label }) => {
+              const key = statusTargetKey(target);
+              return (
+                <label key={key}>
+                  <input
+                    type="checkbox"
+                    data-status-filter-target={key}
+                    checked={selectedKeys.has(key)}
+                    disabled={!selectedKeys.has(key) && selected.length >= MAX_DATABASE_STATUS_FILTER_TARGETS}
+                    onChange={() => toggle(target)}
+                  />
+                  <span>{label}</span>
+                </label>
+              );
+            })}
+          </fieldset>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function FilterRule({
+  filter,
+  properties,
+  update,
+  wrap,
+  remove,
+}: {
+  filter: DbFilter;
+  properties: DbProperty[];
+  update: (patch: Partial<DbFilter>) => void;
+  wrap?: () => void;
+  remove: () => void;
+}) {
+  const { t } = useI18n();
+  const property = properties.find((candidate) => candidate.id === filter.propertyId);
+  const statusEquality = isStatusEquality(filter.operator) &&
+    (property?.type === 'status' || filter.statusTargets !== undefined);
+  return (
+    <div className="qdb-rule qdb-filter-rule">
+      <select
+        aria-label={t('dbx.filterProperty')}
+        value={filter.propertyId}
+        onChange={(event) => {
+          const propertyId = event.currentTarget.value;
+          const next = properties.find((candidate) => candidate.id === propertyId);
+          update({
+            propertyId,
+            operator: next?.type === 'status' && !isStatusEquality(filter.operator)
+              ? 'equals'
+              : filter.operator,
+            value: next?.type === 'status' ? undefined : '',
+            statusTargets: next?.type === 'status' ? [] : undefined,
+          });
+        }}
+      >
+        {!property && (
+          <option value={filter.propertyId}>{t('dbx.filter.propertyUnavailable')}</option>
+        )}
+        {properties.map(({ id, name }) => (
+          <option key={id} value={id}>
+            {name}
+          </option>
+        ))}
+      </select>
+      <select
+        aria-label={t('dbx.condition')}
+        value={filter.operator}
+        onChange={(event) => {
+          const operator = event.currentTarget.value as DbFilter['operator'];
+          update(filter.statusTargets && !isStatusEquality(operator)
+            ? { operator, statusTargets: undefined, value: undefined }
+            : { operator });
+        }}
+      >
+        {DATABASE_FILTER_OPERATORS.map((operator) => (
+          <option key={operator} value={operator}>
+            {t(`dbx.operator.${operator}`)}
+          </option>
+        ))}
+      </select>
+      {filterUsesValue(filter.operator) &&
+        (statusEquality ? (
+          <StatusFilterValue filter={filter} property={property} update={update} />
+        ) : property?.options?.length ? (
+          <select
+            aria-label={t('dbx.filterValue')}
+            value={String(filter.value ?? '')}
+            onChange={(event) => update({ value: event.target.value, statusTargets: undefined })}
+          >
+            <option value="">{t('dbx.choose')}</option>
+            {property.options.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.name}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input
+            aria-label={t('dbx.filterValue')}
+            type={filter.operator === 'before' || filter.operator === 'after' ? 'date' : 'text'}
+            value={String(filter.value ?? '')}
+            onChange={(event) => update({ value: event.target.value, statusTargets: undefined })}
+          />
+        ))}
+      <span className="qdb-filter-rule-actions">
+        {wrap && (
+          <button
+            type="button"
+            aria-label={t('dbx.filter.wrapGroup')}
+            title={t('dbx.filter.wrapGroup')}
+            onClick={wrap}
+          >
+            <ListTree size={15} aria-hidden="true" />
+          </button>
+        )}
+        <button type="button" aria-label={t('dbx.removeFilter')} onClick={remove}>
+          <X size={14} aria-hidden="true" />
+        </button>
+      </span>
+    </div>
+  );
+}
+
+function FilterGroup({
+  filters,
+  mode,
+  properties,
+  onChange,
+  depth,
+  capacity,
+  onRemove,
+}: GroupProps) {
+  const { t } = useI18n();
+  const nested = depth > 1;
+  const canGroup = depth < DATABASE_FILTER_DEPTH && capacity > 0;
+  const replace = (id: string, replacement: DbFilterExpression) =>
+    onChange(
+      filters.map((entry) => (entry.id === id ? replacement : entry)),
+      mode,
+    );
+  const remove = (id: string) =>
+    onChange(
+      filters.filter((entry) => entry.id !== id),
+      mode,
+    );
+  const addFilter = () => {
+    const property = properties[0];
+    if (!property || capacity <= 0) return;
+    onChange(
+      [
+        ...filters,
+        {
+          id: crypto.randomUUID(),
+          propertyId: property.id,
+          operator: property.type === 'status' ? 'equals' : 'contains',
+          ...(property.type === 'status' ? { statusTargets: [] } : { value: '' }),
+        },
+      ],
+      mode,
+    );
+  };
+
+  return (
+    <div
+      className={nested ? 'qdb-filter-group' : 'qdb-filter-root'}
+      role={nested ? 'group' : undefined}
+      aria-label={nested ? t('dbx.filter.group') : undefined}
+    >
+      <header className="qdb-filter-mode">
+        <label>
+          {t(nested ? 'dbx.filter.group' : 'dbx.match')}
+          <select
+            aria-label={t('dbx.match')}
+            value={mode}
+            onChange={(event) => onChange(filters, event.target.value as DbFilterMode)}
+          >
+            <option value="and">{t('dbx.matchAll')}</option>
+            <option value="or">{t('dbx.matchAny')}</option>
+          </select>
+        </label>
+        {onRemove && (
+          <button type="button" aria-label={t('dbx.filter.removeGroup')} onClick={onRemove}>
+            <X size={15} aria-hidden="true" />
+          </button>
+        )}
+      </header>
+      {filters.map((expression) =>
+        isFilterGroup(expression) ? (
+          <FilterGroup
+            key={expression.id}
+            filters={expression.filters}
+            mode={expression.mode}
+            properties={properties}
+            depth={depth + 1}
+            capacity={capacity}
+            onChange={(filters, mode) => replace(expression.id, { ...expression, filters, mode })}
+            onRemove={() => remove(expression.id)}
+          />
+        ) : (
+          <FilterRule
+            key={expression.id}
+            filter={expression}
+            properties={properties}
+            update={(patch) => replace(expression.id, { ...expression, ...patch })}
+            wrap={canGroup ? () => replace(expression.id, newGroup([expression])) : undefined}
+            remove={() => remove(expression.id)}
+          />
+        ),
+      )}
+      <div className="qdb-filter-actions">
+        <button
+          type="button"
+          className="qdb-text-button"
+          disabled={capacity <= 0 || !properties.length}
+          onClick={addFilter}
+        >
+          <Plus size={14} aria-hidden="true" />
+          {t('dbx.addFilter')}
+        </button>
+        {depth < DATABASE_FILTER_DEPTH && (
+          <button
+            type="button"
+            className="qdb-text-button"
+            disabled={!canGroup}
+            onClick={() => onChange([...filters, newGroup()], mode)}
+          >
+            <ListTree size={14} aria-hidden="true" />
+            {t('dbx.filter.addGroup')}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function DatabaseFilterSettings(props: Props) {
+  return (
+    <FilterGroup
+      {...props}
+      depth={1}
+      capacity={DATABASE_FILTER_LIMIT - countFilterExpressions(props.filters)}
+    />
+  );
+}

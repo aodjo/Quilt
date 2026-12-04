@@ -10,13 +10,16 @@
  * 2. We must temporarily re-enable it per block to apply execCommand
  * 3. Selection must be restored after each operation
  */
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo, useContext, type RefObject } from 'react';
 import { useEditorContext } from './EditorContext';
 import { TEXT_COLORS, BG_COLORS, COLOR_MAP, BG_COLOR_MAP, BG_COLOR_MAP_DARK } from './colors';
 import { BLOCK_TYPES } from './ContextMenu';
 import { AiToolbarPanel } from './AiToolbarPanel';
 import { contentToText, splitContentAt, mergeContent } from './inline';
 import type { InlineContent, TextStyle } from './types';
+import type { CollaborationClient } from './collaboration';
+import { commentSelectionInRoot, commentTargetForRange } from './rowTextCommentSelection';
+import { RowCommentContext } from '../../components/database/rowCommentContext';
 import {
   Bold,
   Italic,
@@ -24,6 +27,7 @@ import {
   Strikethrough,
   Code2,
   Link2,
+  MessageSquarePlus,
   Type,
   Sparkles,
   Highlighter,
@@ -287,9 +291,15 @@ function detectActiveStyles(): {
   return { bold, italic, underline, strikethrough, code };
 }
 
-export function FormatToolbar() {
+export function FormatToolbar({ editorRef, collaboration }: {
+  editorRef: RefObject<HTMLElement | null>;
+  collaboration?: CollaborationClient;
+}) {
   const { t } = useI18n();
   const { state, formatToolbar, closeFormatToolbar, dispatch } = useEditorContext();
+  const comments = useContext(RowCommentContext);
+  const canComment = comments?.canComment === true;
+  const [commentTarget, setCommentTarget] = useState<ReturnType<typeof commentTargetForRange>>();
   const [dropdown, setDropdown] = useState<'type' | 'textColor' | 'bgColor' | null>(null);
   const [showAiPanel, setShowAiPanel] = useState(false);
   const [showTooltips, setShowTooltips] = useState(false);
@@ -310,6 +320,21 @@ export function FormatToolbar() {
     endCharOffset?: number;
   } | null>(null);
   const readyRef = useRef(false);
+
+  useEffect(() => {
+    const root = editorRef.current;
+    if (!root || !formatToolbar || !canComment) {
+      setCommentTarget(undefined);
+      return;
+    }
+    const capture = () => {
+      const range = commentSelectionInRoot(root);
+      setCommentTarget(range && !range.collapsed ? commentTargetForRange(range, root, collaboration) : undefined);
+    };
+    capture();
+    document.addEventListener('selectionchange', capture);
+    return () => document.removeEventListener('selectionchange', capture);
+  }, [editorRef, collaboration, formatToolbar, canComment]);
 
   // Get current background color map based on theme
   const currentBgColorMap = useMemo(() => {
@@ -398,10 +423,19 @@ export function FormatToolbar() {
   // Typing right after selection should keep tooltips hidden until mouse moves on toolbar.
   useEffect(() => {
     if (!formatToolbar) return;
-    const handleKeyDown = () => setShowTooltips(false);
+    const handleKeyDown = (event: KeyboardEvent) => {
+      setShowTooltips(false);
+      const target = event.target;
+      if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented && commentTarget?.textAnchor &&
+        !showAiPanel && !document.querySelector('dialog[open]') &&
+        (target === document.body || (target instanceof Node && editorRef.current?.contains(target)))) {
+        event.preventDefault();
+        closeFormatToolbar();
+      }
+    };
     document.addEventListener('keydown', handleKeyDown, true);
     return () => document.removeEventListener('keydown', handleKeyDown, true);
-  }, [formatToolbar]);
+  }, [formatToolbar, commentTarget, editorRef, showAiPanel, closeFormatToolbar]);
 
   // Close on outside mousedown - but not when AI panel is open (it handles its own)
   useEffect(() => {
@@ -1051,6 +1085,27 @@ export function FormatToolbar() {
       >
         <Link2 {...ICON} />
       </button>
+      {comments?.canComment && commentTarget?.textAnchor && (
+        <button
+          type="button"
+          className="quilt-format-btn"
+          data-row-text-comment-action=""
+          data-tooltip={t('comments.selectionAction')}
+          aria-label={t('comments.selectionAction')}
+          aria-keyshortcuts="Control+Shift+M Meta+Shift+M"
+          onMouseEnter={() => setDropdown(null)}
+          onClick={() => {
+            const root = editorRef.current;
+            const range = root ? commentSelectionInRoot(root) : undefined;
+            const target = root && range && !range.collapsed
+              ? commentTargetForRange(range, root, collaboration) : commentTarget;
+            closeFormatToolbar();
+            if (target?.textAnchor) comments.open(target.blockId, target.textAnchor);
+          }}
+        >
+          <MessageSquarePlus {...ICON} aria-hidden="true" />
+        </button>
+      )}
 
       <div className="quilt-format-separator" />
 

@@ -272,9 +272,11 @@ test('history uses stored timestamps across legacy and collaborative filenames a
       );
     const result = (await (await req('doc')).json()) as {
       updatedAt: number;
+      contentUpdatedAt: number;
       versions: Array<{ filename: string; createdAt: number; date: string }>;
     };
     assert.equal(result.updatedAt, 1);
+    assert.equal(result.contentUpdatedAt, 1);
     assert.deepEqual(
       result.versions.map((version) => version.createdAt),
       [recent, old],
@@ -289,8 +291,148 @@ test('history uses stored timestamps across legacy and collaborative filenames a
     assert.equal((await req('doc', '')).status, 401);
     assert.equal((await req('doc', await cookie(host.bindings, 'other'))).status, 403);
     assert.equal((await req('doc/version/missing.json')).status, 404);
+    const restore = (contentUpdatedAt: number) => host.fetch(new Request(
+      'http://localhost/api/history/doc/version/2020-01-01T00-00-00-000Z.md/restore', {
+        method: 'POST', headers: { cookie: session, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contentUpdatedAt }),
+      },
+    ));
+    const restoreResponse = await restore(result.contentUpdatedAt);
+    assert.equal(restoreResponse.status, 200, await restoreResponse.clone().text());
+    const restored = await restoreResponse.json() as { restored: boolean; updatedAt: number };
+    assert.equal(restored.restored, true);
+    assert.ok(restored.updatedAt > result.contentUpdatedAt);
+    const stored = f.db.sqlite.prepare("SELECT content FROM page_content WHERE page_id='doc'").get()!;
+    assert.equal(stored.content, 'old document');
+    const noChange = await restore(restored.updatedAt);
+    assert.equal(noChange.status, 200);
+    assert.deepEqual(await noChange.json(), { restored: false, updatedAt: restored.updatedAt });
   } finally {
     await host.rooms.close();
+    f.clean();
+  }
+});
+
+test('history restore checks the saved revision and permission, saves an undo version, and updates open peers', async () => {
+  const f = fixture(), server = createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const host = createHost(f.db, f.bucket, { SESSION_SECRET: SECRET, PUBLIC_ORIGIN: origin }, '/nonexistent');
+  server.on('request', getRequestListener(host.fetch));
+  host.rooms.attach(server, origin);
+  const clients: Client[] = [];
+  try {
+    const archiveFilename = '2020-01-01T00-00-00-000Z.md';
+    const archiveText = 'Recovered Markdown paragraph';
+    const archiveContent = `# Archived heading\n\n${archiveText}`;
+    f.db.sqlite.prepare('INSERT INTO page_history VALUES (?,?,?,?)')
+      .run('doc', archiveFilename, archiveContent, Date.UTC(2020, 0, 1));
+    const owner = await cookie(host.bindings, 'owner'), member = await cookie(host.bindings, 'member'),
+      other = await cookie(host.bindings, 'other');
+    const request = (path: string, session = owner, method = 'GET', body?: unknown) => host.fetch(
+      new Request(`${origin}${path}`, {
+        method,
+        headers: { cookie: session, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
+    const historyPath = '/api/history/doc';
+    const listHistory = async () => {
+      const response = await request(historyPath);
+      assert.equal(response.status, 200);
+      return await response.json() as { contentUpdatedAt: number; versions: Array<{ filename: string }> };
+    };
+    const readContent = async (path: string) => {
+      const response = await request(path);
+      assert.equal(response.status, 200);
+      return (await response.json() as { content: string }).content;
+    };
+    const restore = (filename: string, contentUpdatedAt: number, session = owner) =>
+      request(`${historyPath}/version/${filename}/restore`, session, 'POST', { contentUpdatedAt });
+    const editorUrl = `${origin.replace('http:', 'ws:')}/api/collaboration/doc`;
+    const first = new Client(editorUrl, origin, owner), second = new Client(editorUrl, origin, member);
+    clients.push(first, second);
+    await Promise.all([first.synced, second.synced]);
+    const previousRevision = (await listHistory()).contentUpdatedAt;
+    assert.equal(previousRevision, 1);
+    assert.equal(await readContent(`${historyPath}/version/${archiveFilename}`), archiveContent);
+    const newText = 'Latest saved edit, retained even when restored a second later';
+    const snapshot = captureDocument(first.doc);
+    applyBlocks(first.doc, snapshot, [
+      { ...snapshot.blocks[0], content: [{ type: 'text', text: newText, styles: {} }] },
+    ]);
+    first.send(1);
+    await first.ack(1);
+    const waitForText = async (client: Client, expected: string) => {
+      const deadline = Date.now() + 5000;
+      while (!readBlocks(client.doc).some(({ content }) => content.some((part) => 'text' in part && part.text === expected))) {
+        if (Date.now() > deadline) assert.fail(`Open peer did not receive ${expected}`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(client.socket.readyState, WebSocket.OPEN);
+    };
+    await waitForText(second, newText);
+    const latestContent = await readContent('/api/pages/doc');
+    const beforeRestore = await listHistory();
+    assert.ok(beforeRestore.contentUpdatedAt > previousRevision);
+    assert.equal((await restore(archiveFilename, previousRevision)).status, 409);
+    assert.equal((await restore('missing-version.json', beforeRestore.contentUpdatedAt)).status, 404);
+    assert.equal((await restore(archiveFilename, beforeRestore.contentUpdatedAt, '')).status, 401);
+    const sharingPath = '/api/pages/doc/sharing';
+    const peoplePath = `${sharingPath}/people`;
+    assert.equal((await request(peoplePath, owner, 'POST', { email: 'member@example.test', permission: 'edit' })).status, 200);
+    assert.equal((await request(sharingPath, owner, 'PUT', { access: 'link', permission: 'edit' })).status, 200);
+    const openViaLink = await request('/api/pages/doc', other);
+    assert.equal(openViaLink.status, 200);
+    assert.equal((await openViaLink.json() as { permission: string }).permission, 'edit');
+    assert.equal((await request(historyPath, other)).status, 403);
+    assert.equal((await request(`${historyPath}/version/${archiveFilename}`, other)).status, 403);
+    assert.equal((await restore(archiveFilename, beforeRestore.contentUpdatedAt, other)).status, 403);
+    assert.equal((await request(sharingPath, owner, 'PUT', { access: 'restricted', permission: 'view' })).status, 200);
+    assert.equal((await request(peoplePath, owner, 'POST', { email: 'other@example.test', permission: 'view' })).status, 200);
+    assert.equal((await restore(archiveFilename, beforeRestore.contentUpdatedAt, other)).status, 403);
+    assert.equal((await request(`${peoplePath}/other`, owner, 'PUT', { permission: 'comment' })).status, 200);
+    assert.equal((await restore(archiveFilename, beforeRestore.contentUpdatedAt, other)).status, 403);
+    assert.equal(await readContent('/api/pages/doc'), latestContent);
+    assert.deepEqual(await listHistory(), beforeRestore);
+
+    const response = await restore(archiveFilename, beforeRestore.contentUpdatedAt);
+    assert.equal(response.status, 200, await response.clone().text());
+    const restored = await response.json() as { restored: boolean; updatedAt: number };
+    assert.equal(restored.restored, true);
+    assert.ok(restored.updatedAt > beforeRestore.contentUpdatedAt);
+    await Promise.all([waitForText(first, archiveText), waitForText(second, archiveText)]);
+    assert.equal(readBlocks(second.doc)[0].type, 'heading');
+    const postRestoreHistory = await listHistory();
+    assert.equal(postRestoreHistory.contentUpdatedAt, restored.updatedAt);
+    const undoVersion = postRestoreHistory.versions.find(({ filename }) =>
+      !beforeRestore.versions.some((previous) => previous.filename === filename));
+    assert.ok(undoVersion);
+    assert.equal(await readContent(`${historyPath}/version/${undoVersion.filename}`), latestContent);
+    assert.ok((await readContent('/api/pages/doc')).includes(archiveText));
+    assert.equal((await restore(archiveFilename, beforeRestore.contentUpdatedAt)).status, 409);
+
+    const undo = await restore(undoVersion.filename, postRestoreHistory.contentUpdatedAt, member);
+    assert.equal(undo.status, 200, await undo.clone().text());
+    const undone = await undo.json() as { restored: boolean; updatedAt: number };
+    assert.equal(undone.restored, true);
+    assert.ok(undone.updatedAt > restored.updatedAt);
+    await Promise.all([waitForText(first, newText), waitForText(second, newText)]);
+    const undoneContent = JSON.parse(await readContent('/api/pages/doc')) as typeof blocks;
+    assert.equal(undoneContent[0].id, snapshot.blocks[0].id);
+    assert.equal(undoneContent[0].content[0].text, newText);
+    const reconnected = new Client(editorUrl, origin, owner);
+    clients.push(reconnected);
+    await reconnected.synced;
+    await waitForText(reconnected, newText);
+  } finally {
+    for (const client of clients) {
+      client.socket.terminate();
+      client.doc.destroy();
+    }
+    await host.rooms.close();
+    await new Promise<void>((done) => server.close(() => done()));
     f.clean();
   }
 });

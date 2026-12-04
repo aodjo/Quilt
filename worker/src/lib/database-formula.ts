@@ -1,4 +1,5 @@
 import type { DbAggregation, DbData, DbProperty, DbRow, DbValue } from './database-types';
+import { splitDatabaseDate } from './database-date';
 
 type Scalar = string | number | boolean | null;
 type Expr =
@@ -61,6 +62,9 @@ const ARITY: Record<string, [number, number]> = {
   dateAdd: [3, 3],
   dateSubtract: [3, 3],
   dateBetween: [3, 3],
+  dateStart: [1, 1],
+  dateEnd: [1, 1],
+  dateRange: [2, 2],
   formatDate: [2, 2],
   now: [0, 0],
   today: [0, 0],
@@ -451,6 +455,13 @@ function date(value: unknown): Date {
   if (!Number.isFinite(result.getTime())) fail('Invalid date-time.');
   return result;
 }
+function dateEndpoint(value: unknown, useEnd: boolean) {
+  const source = text(value);
+  const [start, end] = splitDatabaseDate(source);
+  const from = date(start);
+  if (source.includes('/') && date(end).getTime() < from.getTime()) fail('Invalid date range.');
+  return useEnd && end ? end : start;
+}
 function dateUnit(value: unknown): string {
   const unit = text(value).toLowerCase().replace(/s$/, '');
   if (!['second', 'minute', 'hour', 'day', 'week', 'month', 'year'].includes(unit))
@@ -656,7 +667,10 @@ export function evaluateDatabase(
       case 'earliest_date':
       case 'latest_date': {
         const dates = present
-          .map((value) => ({ value: text(value), at: date(value).getTime() }))
+          .map((value) => {
+            const endpoint = dateEndpoint(value, aggregation === 'latest_date');
+            return { value: endpoint, at: date(endpoint).getTime() };
+          })
           .sort((a, b) => a.at - b.at);
         return dates.length
           ? dates[aggregation === 'earliest_date' ? 0 : dates.length - 1]!.value
@@ -936,6 +950,12 @@ export function evaluateDatabase(
             return dateAdd(a, integer(b) * (name === 'dateSubtract' ? -1 : 1), dateUnit(values[2]));
           case 'dateBetween':
             return dateBetween(a, b, dateUnit(values[2]));
+          case 'dateStart':
+          case 'dateEnd':
+            return a === null ? null : dateEndpoint(a, name === 'dateEnd');
+          case 'dateRange':
+            if (date(b).getTime() < date(a).getTime()) return fail('Invalid date range.');
+            return `${text(a)}/${text(b)}`;
           case 'formatDate':
             return formatDate(a, b);
           case 'now':

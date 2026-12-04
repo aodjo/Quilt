@@ -1,0 +1,111 @@
+.quilt-linked-database {
+  min-width: 0;
+  margin-block: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.quilt-linked-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 12px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.quilt-linked-toolbar a {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-secondary);
+}
+
+.quilt-linked-toolbar input,
+.qdb-linked-destination input,
+.quilt-linked-picker input {
+  min-width: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  padding: 5px 8px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.quilt-linked-toolbar input {
+  margin-inline-start: auto;
+  width: min(170px, 100%);
+}
+
+.quilt-linked-toolbar > button {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.quilt-linked-toolbar > button:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.quilt-linked-picker input {
+  width: 100%;
+  font-size: 13px;
+}
+
+.quilt-linked-picker-options {
+  display: grid;
+  gap: 3px;
+  max-height: min(340px, 50dvh);
+  overflow-y: auto;
+  margin-top: 8px;
+}
+
+.quilt-linked-picker-options button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.quilt-linked-picker-options button svg {
+  flex: none;
+}
+
+.quilt-linked-database-unavailable,
+.quilt-linked-database > p {
+  padding: 9px 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.qdb-linked-destination {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+
+.qdb-linked-destination div {
+  display: grid;
+  max-height: min(220px, 35dvh);
+  overflow: auto;
+}
+
+.qdb-linked-destination div button {
+  justify-content: flex-start;
+  text-align: start;
+  overflow-wrap: anywhere;
+}

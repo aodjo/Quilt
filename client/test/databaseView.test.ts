@@ -6,8 +6,10 @@ import {
   viewProperties,
   aggregate,
   rowValue,
+  seedNewRowStatus,
   valueText,
 } from '../src/lib/databaseView';
+import type { DbFilter, DbView } from '../../worker/src/lib/database-types';
 
 function fixture() {
   const data = normalizeDatabase({
@@ -117,6 +119,53 @@ test('saved filters combine AND/OR with typed numbers, dates, checkboxes and opt
     visibleRows(data, view).map((row) => row.id),
     ['a'],
   );
+});
+test('adding a row uses required status filters without overriding supplied or template values', () => {
+  const { data, view } = fixture();
+  data.schema.properties.push({
+    id: 'status', name: '상태', type: 'status', options: [
+      { id: 'todo', name: '시작 전', color: 'gray', statusCategory: 'todo' },
+      { id: 'develop', name: '개발 중', color: 'blue', statusCategory: 'inProgress' },
+      { id: 'review', name: '검토 중', color: 'blue', statusCategory: 'inProgress' },
+    ],
+  });
+  const category: DbFilter = {
+    id: 'category', propertyId: 'status', operator: 'equals',
+    statusTargets: [{ type: 'category', value: 'inProgress' }],
+  };
+  const filtered: DbView = {
+    ...view, filters: [{
+      type: 'group', id: 'and_group', mode: 'and', filters: [
+        category,
+        { id: 'exception', propertyId: 'status', operator: 'not_equals', value: 'develop' },
+      ],
+    }],
+  };
+  assert.deepEqual(seedNewRowStatus(data, filtered, { name: '새 항목' }), {
+    name: '새 항목', status: 'review',
+  });
+  assert.deepEqual(seedNewRowStatus(data, filtered, { status: null }), { status: null });
+  assert.deepEqual(seedNewRowStatus(data, {
+    ...view, filterMode: 'or', filters: [category],
+  }, {}), { status: 'develop' });
+  assert.deepEqual(seedNewRowStatus(data, {
+    ...view, filters: [{
+      ...category,
+      statusTargets: [
+        { type: 'category', value: 'inProgress' },
+        { type: 'option', value: 'todo' },
+      ],
+    }],
+  }, {}), { status: 'develop' });
+  assert.deepEqual(seedNewRowStatus(data, {
+    ...view, filterMode: 'or', filters: [
+      category, { id: 'any_name', propertyId: 'name', operator: 'contains', value: '업무' },
+    ],
+  }, {}), {});
+  data.templates = [{ id: 'template', name: '템플릿', cells: { status: 'todo' }, content: '[]' }];
+  data.defaultTemplateId = 'template';
+  assert.deepEqual(seedNewRowStatus(data, filtered, {}), {});
+  assert.deepEqual(seedNewRowStatus(data, filtered, {}, null), { status: 'review' });
 });
 test('multiple sorts keep nulls last and preserve stored row order; visibility preserves title', () => {
   const { data, view } = fixture();

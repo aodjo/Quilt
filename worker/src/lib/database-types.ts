@@ -31,10 +31,12 @@ export type DbColor =
   | 'purple'
   | 'pink'
   | 'red';
+export type DbStatusCategory = 'todo' | 'inProgress' | 'complete';
 export interface DbOption {
   id: string;
   name: string;
   color: DbColor;
+  statusCategory?: DbStatusCategory;
 }
 export type DbAggregation =
   | 'show_original'
@@ -66,6 +68,7 @@ export interface DbProperty {
   relation?: { databaseId: string };
   rollup?: { relationPropertyId: string; propertyId: string; aggregation: DbAggregation };
   numberFormat?: 'number' | 'percent' | 'currency';
+  personNotifications?: 'users' | 'none';
 }
 export interface DbRow {
   id: string;
@@ -75,50 +78,221 @@ export interface DbRow {
   createdBy?: string;
   updatedBy?: string;
   pageId?: string;
+  /** Omit to inherit the database's row page width. */
+  pageFullWidth?: boolean;
+  parentRowId?: string;
+  dependsOn?: string[];
+  /** Server-side receipt for retrying creation from a template. */
+  templateRequestHash?: string;
 }
+
+export interface DbTemplate {
+  id: string;
+  name: string;
+  cells: Record<string, DbValue>;
+  content: string;
+}
+export interface DbDependencySettings {
+  mode: 'overlap' | 'preserve' | 'none';
+  avoidWeekends: boolean;
+  startPropertyId?: string;
+  endPropertyId?: string;
+}
+export const DATABASE_FILTER_OPERATORS = [
+  'contains', 'not_contains', 'starts_with', 'ends_with', 'equals', 'not_equals',
+  'is_empty', 'is_not_empty', 'gt', 'gte', 'lt', 'lte', 'before', 'after',
+  'is_checked', 'is_unchecked',
+] as const;
+export const DATABASE_FILTER_DEPTH = 3;
+export const DATABASE_FILTER_LIMIT = 50;
+
+export type DbFilterMode = 'and' | 'or';
+export type DbStatusFilterTarget =
+  | { type: 'category'; value: DbStatusCategory }
+  | { type: 'option'; value: string };
 export interface DbFilter {
   id: string;
   propertyId: string;
-  operator:
-    | 'contains'
-    | 'not_contains'
-    | 'starts_with'
-    | 'ends_with'
-    | 'equals'
-    | 'not_equals'
-    | 'is_empty'
-    | 'is_not_empty'
-    | 'gt'
-    | 'gte'
-    | 'lt'
-    | 'lte'
-    | 'before'
-    | 'after'
-    | 'is_checked'
-    | 'is_unchecked';
+  operator: (typeof DATABASE_FILTER_OPERATORS)[number];
   value?: DbValue;
+  statusTargets?: DbStatusFilterTarget[];
 }
+export interface DbFilterGroup {
+  type: 'group';
+  id: string;
+  mode: DbFilterMode;
+  filters: DbFilterExpression[];
+}
+export type DbFilterExpression = DbFilter | DbFilterGroup;
 export interface DbSort {
   propertyId: string;
   direction: 'asc' | 'desc';
 }
+export type DbRowOpenMode = 'side' | 'center' | 'page';
+export type DbRowPropertyVisibility = 'show' | 'hideIfEmpty' | 'hide';
+export type DbRowPropertyMovePosition = 'before' | 'after';
+export type DbRowPropertyPlacement = 'main' | 'details';
+export interface DbRowPropertyModule {
+  propertyId: string;
+  area: DbRowPropertyPlacement;
+}
+export type DbRowPropertyModuleOperation =
+  | { type: 'set'; propertyId: string; area: DbRowPropertyPlacement | null }
+  | { type: 'move'; propertyId: string; targetId: string; position: DbRowPropertyMovePosition };
+export interface DbRowPageOptions {
+  fullWidth?: boolean;
+  hidePropertyIcons?: boolean;
+  pageDiscussions?: boolean;
+  inlineComments?: 'default' | 'minimal';
+}
+export interface DbRowLayoutTab {
+  id: string;
+  name: string;
+  sourceId: string;
+  viewId: string;
+  /** Relation on the source database whose rows must reference the current item. */
+  relationPropertyId?: string;
+}
+export interface DbRowLayoutTabs {
+  enabled: boolean;
+  tabs: DbRowLayoutTab[];
+}
+export type DbRowLayoutTabOperation =
+  | { type: 'mode'; tabbed: boolean }
+  | { type: 'add'; tab: DbRowLayoutTab }
+  | { type: 'rename'; id: string; name: string }
+  | { type: 'relation'; id: string; propertyId: string | null }
+  | { type: 'move'; id: string; targetId: string; position: DbRowPropertyMovePosition }
+  | { type: 'delete'; id: string };
+export const MAX_DATABASE_ROW_LAYOUT_TABS = 30;
+export const MAX_DATABASE_ROW_LAYOUT_TAB_NAME_LENGTH = 100;
+export interface DbRowPropertySection {
+  id: string;
+  name: string;
+  propertyIds: string[];
+}
+export type DbRowPropertySectionOperation =
+  | { type: 'add'; id: string; name: string }
+  | { type: 'rename'; id: string; name: string }
+  | { type: 'delete'; id: string }
+  | { type: 'move'; id: string; targetId: string; position: DbRowPropertyMovePosition }
+  | { type: 'assign'; propertyId: string; sectionId: string };
+export const MAX_ROW_PINNED_PROPERTIES = 15;
+export const DATABASE_VIEW_TYPES = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart'] as const;
+export const TIMELINE_LOAD_LIMITS = [10, 25, 50, 100, 250] as const;
+export const DATABASE_CHART_TYPES = ['vertical', 'horizontal', 'line', 'donut', 'number'] as const;
+export const DATABASE_CHART_AGGREGATIONS = [
+  'count', 'count_values', 'count_unique', 'sum', 'average', 'median', 'min', 'max',
+] as const;
+export const DATABASE_CHART_SORTS = ['labelAsc', 'labelDesc', 'valueAsc', 'valueDesc'] as const;
+export const DATABASE_CHART_DATE_BUCKETS = ['day', 'week', 'month', 'quarter', 'year'] as const;
+export const DATABASE_CHART_PALETTES = ['colorful', 'blue', 'teal', 'violet', 'orange'] as const;
+export const DATABASE_CHART_HEIGHTS = ['small', 'medium', 'large', 'extraLarge'] as const;
+export const DATABASE_CHART_DONUT_LABELS = ['none', 'value', 'percentage', 'category'] as const;
+export const DATABASE_CHART_GRID_DIRECTIONS = ['value', 'category', 'both'] as const;
+
+export interface DbChartConfig {
+  kind?: (typeof DATABASE_CHART_TYPES)[number];
+  aggregation?: (typeof DATABASE_CHART_AGGREGATIONS)[number];
+  sort?: (typeof DATABASE_CHART_SORTS)[number];
+  dateBucket?: (typeof DATABASE_CHART_DATE_BUCKETS)[number];
+  palette?: (typeof DATABASE_CHART_PALETTES)[number];
+  height?: (typeof DATABASE_CHART_HEIGHTS)[number];
+  donutLabels?: (typeof DATABASE_CHART_DONUT_LABELS)[number];
+  gridDirection?: (typeof DATABASE_CHART_GRID_DIRECTIONS)[number];
+  categoryProperty?: string;
+  valueProperty?: string;
+  seriesProperty?: string;
+  omitZero?: boolean;
+  cumulative?: boolean;
+  showLabels?: boolean;
+  showGrid?: boolean;
+  showLegend?: boolean;
+  showCategoryName?: boolean;
+  showValueName?: boolean;
+  smoothLine?: boolean;
+  gradientArea?: boolean;
+  showDonutTotal?: boolean;
+  colorByValue?: boolean;
+  hiddenCategories?: DbChartGroupScope;
+  hiddenSeries?: DbChartGroupScope;
+}
+
+export interface DbChartGroupScope {
+  propertyId: string;
+  dateBucket?: DbChartConfig['dateBucket'];
+  keys: string[];
+}
+
+export interface DbChartSlice {
+  category?: DbChartGroupScope;
+  series?: DbChartGroupScope;
+  measure?: { propertyId: string; aggregation: NonNullable<DbChartConfig['aggregation']> };
+  search?: string;
+  empty?: boolean;
+}
+
+export interface DbTimelineColumn {
+  propertyId: string;
+  visible: boolean;
+  width?: number;
+  aggregation?: DbViewAggregation;
+}
+
+export type DbGroupMode =
+  | 'exact' | 'initial' | 'day' | 'week' | 'month' | 'year' | 'relative' | 'numberRange'
+  | 'statusCategory';
+
+export interface DbGroupRange {
+  min: number;
+  max: number;
+  step: number;
+}
+
+export interface DbGroupSettings {
+  propertyId: string;
+  mode?: DbGroupMode;
+  range?: DbGroupRange;
+  timeZone?: string;
+  sort?: 'manual' | 'asc' | 'desc';
+  order?: string[];
+  hidden?: string[];
+  hideEmpty?: boolean;
+}
+
 export interface DbView {
   id: string;
   name: string;
-  type: 'table' | 'board' | 'gallery' | 'list' | 'calendar';
-  filters: DbFilter[];
-  filterMode: 'and' | 'or';
+  type: (typeof DATABASE_VIEW_TYPES)[number];
+  filters: DbFilterExpression[];
+  filterMode: DbFilterMode;
   sorts: DbSort[];
   hiddenProperties: string[];
   propertyOrder: string[];
   widths: Record<string, number>;
+  statusDisplay?: Record<string, 'checkbox'>;
   groupBy?: string;
+  groupSettings?: DbGroupSettings | null;
+  subGroupBy?: string;
+  subGroupSettings?: DbGroupSettings | null;
   dateProperty?: string;
+  timelineEndProperty?: string;
+  timelineTableVisible?: boolean;
+  timelineColumns?: DbTimelineColumn[];
+  timelineLoadLimit?: number;
+  rowOrder?: string[];
+  chart?: DbChartConfig;
+  chartSlices?: DbChartSlice[];
   aggregations?: Record<string, DbViewAggregation>;
   compactCounts?: string[];
   showPageIcons?: boolean;
   wrappedProperties?: string[];
   frozenThrough?: string;
+  rowOpenMode?: DbRowOpenMode | null;
+  subItemsDisplay?: 'nested' | 'flat' | 'cards';
+  subItemsFilter?: 'parents' | 'all' | 'children';
+  /** Omit to inherit the database default. Null selects a blank page. */
+  defaultTemplateId?: string | null;
 }
 export interface DbData {
   version: 2;
@@ -128,6 +302,34 @@ export interface DbData {
   rows: DbRow[];
   views: DbView[];
   defaultViewId: string;
+  templates?: DbTemplate[];
+  defaultTemplateId?: string;
+  subItemsEnabled?: true;
+  dependencies?: DbDependencySettings;
+  /** Database-wide presentation on row pages. Omit a property to always show it. */
+  rowPropertyVisibility?: Record<string, Exclude<DbRowPropertyVisibility, 'show'>>;
+  /** Database-wide row page sequence. Omit to use the non-title schema order. */
+  rowPropertyOrder?: string[];
+  /** Ordered properties displayed in the row page header. */
+  rowPinnedProperties?: string[];
+  /** Ordered groups and their member properties in a row page. */
+  rowPropertySections?: DbRowPropertySection[];
+  /** Omit to display the regular properties in the main article. */
+  rowPropertyPlacement?: 'details';
+  /** Ordered standalone property modules on the row page. */
+  rowPropertyModules?: DbRowPropertyModule[];
+  /** Sparse row page defaults. */
+  rowPageOptions?: { fullWidth?: true; hidePropertyIcons?: true; pageDiscussions?: false; inlineComments?: 'minimal' };
+  /** Shared item page layout. Custom tabs can remain configured while disabled. */
+  rowLayoutTabs?: DbRowLayoutTabs;
+  /** Read-only data embedded when publishing a database. */
+  publishedRowLayout?: {
+    views: Record<string, DbData>;
+    bodies?: Record<string, string>;
+    rowScopes?: Record<string, Record<string, string[]>>;
+  };
+  /** A shared lock with per-editor exceptions. Responses expose at most the caller's exception. */
+  structureLock?: { unlockedFor?: string[] };
   /** Response-only fields; authorization is applied before resolving relations. */
   computed?: Record<string, Record<string, DbValue>>;
   errors?: Record<string, Record<string, string>>;
@@ -135,12 +337,48 @@ export interface DbData {
   rowIcons?: Record<string, string>;
   permission?: 'full' | 'edit' | 'comment' | 'view';
 }
+export const DATABASE_ROW_LAYOUT_FIELDS = [
+  'rowPropertyVisibility',
+  'rowPropertyOrder',
+  'rowPinnedProperties',
+  'rowPropertySections',
+  'rowPropertyPlacement',
+  'rowPropertyModules',
+  'rowPageOptions',
+  'rowLayoutTabs',
+] as const satisfies readonly (keyof DbData)[];
 export type DbMutation =
-  | { type: 'row.add'; row: DbRow }
+  | { type: 'database.lock'; scope: 'everyone' | 'personal'; locked: boolean }
+  | { type: 'database.rowLayout.reset' }
+  | { type: 'database.rowLayout.tabs'; operation: DbRowLayoutTabOperation }
+  | { type: 'database.subItems'; enabled: boolean }
+  | { type: 'database.dependencies'; config: DbDependencySettings | null }
+  | { type: 'database.propertyVisibility'; propertyId: string; visibility: DbRowPropertyVisibility }
+  | { type: 'database.rowProperty.pin'; propertyId: string; pinned: boolean }
+  | { type: 'database.rowProperty.section'; operation: DbRowPropertySectionOperation }
+  | { type: 'database.rowProperty.placement'; placement: DbRowPropertyPlacement }
+  | { type: 'database.rowProperty.module'; operation: DbRowPropertyModuleOperation }
+  | { type: 'database.rowPage.options'; patch: DbRowPageOptions }
+  | {
+      type: 'database.rowProperty.move';
+      propertyId: string;
+      targetId: string;
+      position: DbRowPropertyMovePosition;
+      scope?: 'pinned' | 'section';
+    }
+  | { type: 'row.add'; row: DbRow; templateId?: string | null; viewId?: string }
   | { type: 'row.update'; id: string; cells: Record<string, DbValue> }
+  | { type: 'row.pageWidth'; id: string; rowFullWidth: boolean | null }
+  | { type: 'row.reparent'; id: string; parentRowId: string | null }
+  | { type: 'row.dependency'; id: string; predecessorId: string; enabled: boolean }
   | { type: 'row.delete'; id: string }
   | { type: 'row.duplicate'; id: string; newId: string }
   | { type: 'row.move'; id: string; beforeId: string | null }
+  | { type: 'template.add'; template: DbTemplate }
+  | { type: 'template.update'; id: string; patch: Partial<Omit<DbTemplate, 'id'>> }
+  | { type: 'template.delete'; id: string }
+  | { type: 'template.duplicate'; id: string; newId: string; name?: string }
+  | { type: 'template.default'; id: string | null; viewId?: string; inherit?: boolean }
   | {
       type: 'property.add';
       property: DbProperty;
@@ -150,7 +388,32 @@ export type DbMutation =
   | { type: 'property.option.add'; id: string; option: DbOption }
   | { type: 'property.delete'; id: string }
   | { type: 'property.reorder'; ids: string[] }
-  | { type: 'view.add'; view: DbView }
-  | { type: 'view.update'; id: string; patch: Partial<DbView> }
+  | {
+      type: 'view.add';
+      view: DbView;
+      subItemsEnabled?: boolean;
+      dependencies?: DbDependencySettings | null;
+    }
+  | {
+      type: 'view.update';
+      id: string;
+      patch: Partial<DbView>;
+      subItemsEnabled?: boolean;
+      dependencies?: DbDependencySettings | null;
+    }
+  | {
+      type: 'view.chart.group.visibility';
+      id: string;
+      axis: 'category' | 'series';
+      propertyId: string;
+      dateBucket?: DbChartGroupScope['dateBucket'];
+      key: string;
+      hidden: boolean;
+    }
+  | { type: 'view.row.move'; id: string; rowId: string; beforeId: string | null }
+  | { type: 'view.timeline.column.move'; id: string; propertyId: string; targetId: string; side: 'before' | 'after' }
+  | { type: 'view.timeline.column.aggregate'; id: string; propertyId: string; aggregation: DbViewAggregation | '' }
   | { type: 'view.column.resize'; id: string; propertyId: string; width: number }
+  | { type: 'view.duplicate'; id: string; newId: string; name?: string }
+  | { type: 'view.move'; id: string; beforeId: string | null }
   | { type: 'view.delete'; id: string };

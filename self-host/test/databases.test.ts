@@ -4,13 +4,44 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Hono } from 'hono';
-import type { AppEnv, Page, Workspace } from '../../worker/src/types';
-import type { DbData, DbMutation } from '../../worker/src/lib/database-types';
-import { normalizeDatabase, applyDatabaseMutation } from '../../worker/src/lib/database';
+import type { AppEnv, Comment, Page, Workspace } from '../../worker/src/types';
+import type {
+  DbData, DbFilter, DbFilterExpression, DbMutation, DbRowPageOptions, DbRowPropertyPlacement,
+  DbRowLayoutTabOperation, DbRowPropertyModuleOperation, DbRowPropertySectionOperation, DbTemplate,
+} from '../../worker/src/lib/database-types';
+import {
+  DATABASE_ROW_LAYOUT_FIELDS, MAX_DATABASE_ROW_LAYOUT_TABS, MAX_ROW_PINNED_PROPERTIES,
+} from '../../worker/src/lib/database-types';
+import { visibleRows } from '../../client/src/lib/databaseView';
+import { subItemViewRows } from '../../client/src/lib/databaseSubItems';
+import { normalizeDatabase, applyDatabaseMutation, databaseRowPropertyOrder } from '../../worker/src/lib/database';
+import { chartValueKey } from '../../worker/src/lib/database-chart';
+import { canCommentOnProperty, supportsPropertyComments } from '../../worker/src/lib/database-property-comments';
+import type { DbTemplateRepeat } from '../../worker/src/lib/database-recurrence';
+import { runDueDatabaseTemplates } from '../../worker/src/routes/databases';
 import { restoreFromTrash, DatabaseRowRestoreConflict } from '../../worker/src/db/trash';
 import { startSession } from '../../worker/src/lib/session';
 import { createHost } from '../src/app';
 import { SqliteDatabase, FileBucket } from '../src/storage';
+import { captureDocument, initializeDocument, Y } from '../shared/document';
+
+const templateBody = (value: string) => JSON.stringify([{
+  id: 'heading',
+  type: 'heading',
+  props: { level: 2 },
+  content: [
+    { type: 'text', text: value, styles: { bold: true, link: '#check' } },
+    { type: 'text', text: 'External guide', styles: { link: 'https://example.test/guide' } },
+    { type: 'text', text: 'Local attachment', styles: { link: '/uploads/brief.pdf' } },
+  ],
+  children: [{
+    id: 'check',
+    type: 'checkListItem',
+    props: { checked: true },
+    content: [{ type: 'text', text: 'Checklist', styles: {} }],
+    children: [],
+  }],
+}]);
 
 async function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'quilt-databases-'));
@@ -105,6 +136,198 @@ async function fixture() {
   };
 }
 
+test('whole-database replacement preserves silent Person fields and delivers a committed new assignment once', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    }, headers)).status, 200);
+    await f.mutate({ type: 'property.add', property: { id: 'assignee', type: 'person', name: 'Assignee' } });
+    await f.mutate({ type: 'property.add', property: { id: 'quiet', type: 'person', name: 'Quiet', personNotifications: 'none' } });
+    await f.addRow('task', 'Project task');
+    const current = await f.get();
+    const replacement = {
+      ...current,
+      schema: { ...current.schema, properties: current.schema.properties.map(({ personNotifications, ...property }) => property) },
+      rows: current.rows.map((row) => ({ ...row, cells: { ...row.cells, assignee: ['member'], quiet: ['member'] } })),
+    };
+    f.db.batch = async (statements) => {
+      const results = await batch(statements);
+      const first = statements[0] as unknown as { sql: string } | undefined;
+      if (first?.sql.includes("UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database'"))
+        results[0]!.meta.changes += 2;
+      return results;
+    };
+    const saved = await f.req('owner', f.endpoint, 'PUT', replacement, { ...headers, 'If-Match': `"db-${current.revision}"` });
+    assert.equal(saved.status, 200, await saved.text());
+    const stored = await f.get();
+    assert.equal(stored.revision, current.revision + 1);
+    assert.equal(stored.schema.properties.find(({ id }) => id === 'quiet')?.personNotifications, 'none');
+    f.db.batch = batch;
+    await f.mutate({ type: 'property.update', id: 'quiet', patch: { personNotifications: 'users' } });
+    const inbox = await f.req('member', '/api/inbox?kind=mention', 'GET', undefined, headers);
+    assert.equal(inbox.status, 200);
+    const { items } = await inbox.json() as { items: Array<{ rowId: string; propertyId: string }> };
+    assert.deepEqual(items.map(({ rowId, propertyId }) => [rowId, propertyId]), [['task', 'assignee']]);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});
+
+test('view copies preserve the saved definition and view order is shared without changing the default', async () => {
+  const f = await fixture();
+  try {
+    const initial = await f.get();
+    const id = initial.defaultViewId;
+    const original = await f.mutate({
+      type: 'view.update',
+      id,
+      patch: {
+        name: 'Plans',
+        filters: [{ id: 'plan_title', propertyId: 'title', operator: 'contains', value: 'Plan' }],
+        sorts: [{ propertyId: 'title', direction: 'desc' }],
+        groupBy: 'title',
+        widths: { title: 420 },
+        rowOpenMode: 'center',
+      },
+    });
+    const copy: DbMutation = { type: 'view.duplicate', id, newId: 'plan_copy', name: 'Copy of Plans' };
+    await Promise.all([f.mutate(copy), f.mutate(copy)]);
+    const copied = await f.get();
+    assert.equal(copied.revision, original.revision + 1);
+    assert.deepEqual(copied.views, [
+      original.views[0],
+      { ...original.views[0], id: 'plan_copy', name: 'Copy of Plans' },
+    ]);
+
+    const moved = await f.mutate({ type: 'view.move', id: 'plan_copy', beforeId: id });
+    assert.deepEqual(moved.views.map((view) => view.id), ['plan_copy', id]);
+    assert.equal(moved.defaultViewId, id);
+    const repeated = await f.mutate({ type: 'view.move', id: 'plan_copy', beforeId: id });
+    assert.equal(repeated.revision, moved.revision);
+    const index = await f.req('owner', `${f.endpoint}/views`);
+    assert.equal(index.status, 200);
+    assert.deepEqual(await index.json(), {
+      views: moved.views.map(({ id, name, type }) => ({ id, name, type })),
+      defaultViewId: id,
+    });
+    const hiddenIndex = await f.req('other', `${f.endpoint}/views`);
+    assert.equal(hiddenIndex.status, 403);
+
+    await f.mutate({ type: 'view.update', id: 'plan_copy', patch: { name: 'Secondary plan' } });
+    assert.equal((await f.get()).views.find((view) => view.id === id)?.name, 'Plans');
+    const invalid = await f.req('owner', `${f.endpoint}/mutate`, 'POST', {
+      type: 'view.move', id: 'plan_copy', beforeId: 'missing',
+    });
+    assert.equal(invalid.status, 400);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    const lockedCopy = await f.req('owner', `${f.endpoint}/mutate`, 'POST', {
+      type: 'view.duplicate', id, newId: 'locked_copy',
+    });
+    assert.equal(lockedCopy.status, 409);
+  } finally {
+    await f.close();
+  }
+});
+
+test('repeating database templates atomically create one independent row and resume after a missed run', async () => {
+  const f = await fixture();
+  try {
+    const template = {
+      id: 'repeat-plan', name: 'Planning', cells: { title: 'Weekly plan' },
+      content: templateBody('Prepare the schedule'),
+    };
+    await f.mutate({ type: 'template.add', template });
+    const url = `${f.endpoint}/templates/${template.id}/repeat`;
+    const startDate = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
+    const settings = { frequency: 'daily', interval: 1, startDate, time: '09:30', timeZone: 'UTC' };
+    const occurrence = Date.parse(`${startDate}T09:30:00Z`);
+    assert.equal((await f.req('other', url)).status, 403);
+    assert.equal((await f.req('owner', url, 'PUT', { settings: { ...settings, interval: 0 } })).status, 400);
+    const save = async () => {
+      const response = await f.req('owner', url, 'PUT', { settings });
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json()) as { repeat: DbTemplateRepeat };
+    };
+    assert.deepEqual(await save(), { repeat: { settings, nextRunAt: occurrence } });
+    assert.deepEqual(await save(), { repeat: { settings, nextRunAt: occurrence } });
+    assert.equal(await runDueDatabaseTemplates(f.host.bindings, occurrence - 1), 0);
+
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await f.req('owner', url, 'PUT', { settings: null })).status, 409);
+    const result = await Promise.all([
+      runDueDatabaseTemplates(f.host.bindings, occurrence),
+      runDueDatabaseTemplates(f.host.bindings, occurrence),
+    ]);
+    assert.deepEqual(result.sort(), [0, 1]);
+    assert.equal(await runDueDatabaseTemplates(f.host.bindings, occurrence), 0);
+
+    const afterFirst = await f.get();
+    assert.equal(afterFirst.rows.length, 1);
+    const first = afterFirst.rows[0]!;
+    assert.equal(first.createdBy, 'owner');
+    assert.equal(first.cells.title, 'Weekly plan');
+    assert.ok(first.pageId);
+    const readBody = (id: string) => JSON.parse((f.db.sqlite.prepare(
+      'SELECT content FROM page_content WHERE page_id=?',
+    ).get(id) as { content: string }).content);
+    const firstContent = readBody(first.pageId);
+    assert.equal(firstContent[0].content[0].text, 'Prepare the schedule');
+    assert.equal(firstContent[0].content[0].styles.link, `#${firstContent[0].children[0].id}`);
+
+    const lateRun = occurrence + 7 * 86_400_000 + 60_000;
+    assert.equal(await runDueDatabaseTemplates(f.host.bindings, lateRun), 1);
+    assert.equal(await runDueDatabaseTemplates(f.host.bindings, lateRun), 0);
+    const afterDowntime = await f.get();
+    assert.equal(afterDowntime.rows.length, 2);
+    assert.ok(afterDowntime.rows[1]?.pageId);
+    assert.notEqual(first.pageId, afterDowntime.rows[1].pageId);
+    assert.notEqual(firstContent[0].id, readBody(afterDowntime.rows[1].pageId)[0].id);
+    assert.deepEqual(await (await f.req('owner', url)).json(), {
+      repeat: { settings, nextRunAt: occurrence + 8 * 86_400_000 },
+    });
+
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+    assert.deepEqual(await (await f.req('owner', url, 'PUT', { settings: null })).json(), { repeat: null });
+    assert.equal(await runDueDatabaseTemplates(f.host.bindings, occurrence + 8 * 86_400_000), 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('repeating database templates stop at permission revocation or source template deletion', async () => {
+  const f = await fixture();
+  try {
+    for (const id of ['editor-repeat', 'deleted-repeat'])
+      await f.mutate({ type: 'template.add', template: { id, name: id, cells: {}, content: '' } });
+    const startDate = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
+    const settings = { frequency: 'daily', interval: 1, startDate, time: '09:30', timeZone: 'UTC' };
+    const occurrence = Date.parse(`${startDate}T09:30:00Z`);
+    const editorUrl = `${f.endpoint}/templates/editor-repeat/repeat`;
+    const deletedUrl = `${f.endpoint}/templates/deleted-repeat/repeat`;
+    f.db.sqlite.prepare(
+      "INSERT INTO page_permissions(page_id,user_id,permission,created_at) VALUES (?,?,'edit',1)",
+    ).run(f.page.id, 'member');
+    assert.equal((await f.req('member', editorUrl, 'PUT', { settings })).status, 200);
+    assert.equal((await f.req('owner', deletedUrl, 'PUT', { settings })).status, 200);
+    await f.mutate({ type: 'template.delete', id: 'deleted-repeat' });
+    assert.equal(
+      (f.db.sqlite.prepare('SELECT count(*) AS count FROM database_template_repeats').get() as { count: number }).count, 1,
+    );
+    f.db.sqlite.prepare('DELETE FROM page_permissions WHERE page_id=? AND user_id=?')
+      .run(f.page.id, 'member');
+    assert.equal(await runDueDatabaseTemplates(f.host.bindings, occurrence), 0);
+    assert.deepEqual(await (await f.req('owner', editorUrl)).json(), { repeat: null });
+    assert.equal((await f.get()).rows.length, 0);
+  } finally {
+    await f.close();
+  }
+});
+
 test('legacy database normalization preserves option labels and stable IDs; malformed writes and document type confusion are rejected', async () => {
   const f = await fixture();
   try {
@@ -168,6 +391,1557 @@ test('legacy database normalization preserves option labels and stable IDs; malf
       .prepare('UPDATE pages_meta SET wrapped_key=? WHERE id=?')
       .run('encrypted', f.page.id);
     assert.equal((await f.req('owner', f.endpoint, 'PUT', data)).status, 409);
+  } finally {
+    await f.close();
+  }
+});
+
+test('advanced view filters validate a bounded expression tree and apply through publication', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'cost', name: 'Cost', type: 'number' } });
+    await f.addRow('alpha', 'Alpha', { cost: 100 });
+    await f.addRow('beta_pass', 'Beta fits', { cost: 75 });
+    await f.addRow('beta_low', 'Beta low', { cost: 30 });
+    await f.addRow('beta_high', 'Beta high', { cost: 120 });
+    await f.addRow('other_match', 'Gamma', { cost: 75 });
+    const id = (await f.get()).defaultViewId;
+    const filters: DbFilterExpression[] = [
+      { type: 'group', mode: 'or', id: 'either', filters: [
+        { id: 'alpha_name', propertyId: 'title', operator: 'contains', value: 'Alpha' },
+        { type: 'group', mode: 'and', id: 'beta_range', filters: [
+          { id: 'beta_name', propertyId: 'title', operator: 'contains', value: 'Beta' },
+          { id: 'min_cost', propertyId: 'cost', operator: 'gte', value: 60 },
+        ] },
+      ] },
+      { id: 'max_cost', propertyId: 'cost', operator: 'lt', value: 101 },
+    ];
+    const saved = await f.mutate({ type: 'view.update', id, patch: { filters } });
+    const view = saved.views[0];
+    assert.deepEqual(view.filters, filters);
+    assert.deepEqual(visibleRows(saved, view).map((row) => row.id), ['alpha', 'beta_pass']);
+    assert.deepEqual(visibleRows(saved, view, 'fits').map((row) => row.id), ['beta_pass']);
+
+    const condition = { id: 'terminal', propertyId: 'title', operator: 'contains', value: 'Alpha' };
+    const group = (id: string, filters: unknown[], mode = 'and') => ({ type: 'group', id, mode, filters });
+    for (const invalid of [
+      [group('first', [group('second', [group('third', [condition])])])],
+      [group('wrong_mode', [condition], 'xor')],
+      [group('duplicate_group', [{ ...condition, id: 'duplicate_group' }])],
+      [group('unknown_property', [{ ...condition, propertyId: 'missing' }])],
+      Array.from({ length: 51 }, (_, index) => ({ ...condition, id: `filter_${index}` })),
+    ]) {
+      const response = await f.req('owner', `${f.endpoint}/mutate`, 'POST', {
+        type: 'view.update', id, patch: { filters: invalid },
+      });
+      assert.equal(response.status, 400);
+    }
+    assert.equal((await f.get()).revision, saved.revision);
+
+    const publication = await f.req('owner', `/api/hosting/pages/${f.page.id}/publication`, 'PUT', {
+      title: 'Public filtered view', content: '{}',
+    });
+    assert.equal(publication.status, 200, await publication.clone().text());
+    const { publication: { slug } } = await publication.json() as { publication: { slug: string } };
+    const publicResponse = await f.host.fetch(new Request(`http://localhost/api/public/${slug}`));
+    const frozen = JSON.parse((await publicResponse.json() as { content: string }).content) as DbData;
+    assert.deepEqual(visibleRows(frozen, frozen.views[0]).map((row) => row.id), ['alpha', 'beta_pass']);
+
+    const empty = await f.mutate({
+      type: 'view.update', id,
+      patch: { filters: [...filters, { type: 'group', id: 'empty', mode: 'and', filters: [] }] },
+    });
+    assert.deepEqual(empty.views[0].filters, filters);
+    const pruned = await f.mutate({ type: 'property.delete', id: 'cost' });
+    assert.deepEqual(visibleRows(pruned, pruned.views[0]).map((row) => row.id),
+      ['alpha', 'beta_pass', 'beta_low', 'beta_high']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('database row page property settings preserve rows, concurrent visibility, and linked snapshots', async () => {
+  const f = await fixture();
+  try {
+    for (const id of ['note', 'details'])
+      await f.mutate({ type: 'property.add', property: { id, name: id, type: 'text' } });
+    const original = await f.addRow('working', 'Working', { note: 'Existing note', details: 'Existing details' });
+    const change = (propertyId: string, visibility: 'show' | 'hideIfEmpty' | 'hide'): DbMutation => ({
+      type: 'database.propertyVisibility', propertyId, visibility,
+    });
+    const target = `/api/pages/${f.page.id}/sharing/people`;
+    assert.equal((await f.req('owner', target, 'POST', { email: 'member@example.test', permission: 'edit' })).status, 200);
+    assert.equal((await f.req('owner', target, 'POST', { email: 'other@example.test', permission: 'view' })).status, 200);
+    assert.equal((await f.req('other', f.endpoint + '/mutate', 'POST', change('note', 'hide'))).status, 403);
+    await Promise.all([
+      f.mutate(change('note', 'hide'), 'member'),
+      f.mutate(change('details', 'hideIfEmpty')),
+    ]);
+    const expected = { note: 'hide', details: 'hideIfEmpty' };
+    const configured = await f.get();
+    assert.deepEqual(configured.rowPropertyVisibility, expected);
+    assert.deepEqual(configured.rows, original.rows);
+    assert.deepEqual(configured.views, original.views);
+    assert.deepEqual((await f.get('other')).rowPropertyVisibility, expected);
+    assert.equal((await f.mutate(change('note', 'hide'))).revision, configured.revision);
+    for (const invalid of [change('title', 'hide'), change('missing', 'hide'), {
+      type: 'database.propertyVisibility', propertyId: 'note', visibility: 'sometimes',
+    }]) {
+      const response = await f.req('owner', f.endpoint + '/mutate', 'POST', invalid);
+      assert.equal(response.status, 400, await response.clone().text());
+    }
+    assert.equal((await f.get()).revision, configured.revision);
+    const previousClient = await f.req('owner', f.endpoint, 'PUT', { ...configured, rowPropertyVisibility: undefined });
+    assert.equal(previousClient.status, 200, await previousClient.clone().text());
+    assert.deepEqual((await f.get()).rowPropertyVisibility, expected);
+    const invalidReplacement = await f.req('owner', f.endpoint, 'PUT', {
+      ...await f.get(), rowPropertyVisibility: { title: 'hide' },
+    });
+    assert.equal(invalidReplacement.status, 400);
+    const ordered = await f.mutate({
+      type: 'database.rowProperty.move', propertyId: 'note', targetId: 'details', position: 'after',
+    });
+    assert.deepEqual(ordered.rowPropertyOrder, ['details', 'note']);
+    assert.deepEqual(ordered.rowPropertyVisibility, expected);
+    for (const propertyId of ['note', 'details'])
+      await f.mutate({ type: 'database.rowProperty.pin', propertyId, pinned: true });
+    const sectioned = await f.mutate({
+      type: 'database.rowProperty.section', operation: { type: 'add', id: 'shared', name: 'Shared layout' },
+    });
+    const sections = [{ id: 'shared', name: 'Shared layout', propertyIds: ['details', 'note'] }];
+    assert.deepEqual(sectioned.rowPropertySections, sections);
+    await f.mutate({ type: 'database.rowProperty.placement', placement: 'details' });
+    const pageOptions = { fullWidth: true, hidePropertyIcons: true };
+    await f.mutate({ type: 'database.rowPage.options', patch: pageOptions });
+    await f.mutate({ type: 'row.pageWidth', id: 'working', rowFullWidth: false });
+    const modules = [{ propertyId: 'note', area: 'main' }];
+    await f.mutate({
+      type: 'database.rowProperty.module', operation: { type: 'set', propertyId: 'note', area: 'main' },
+    });
+
+    const destination = await f.create('Linked row page presentation', 'doc');
+    const linkId = crypto.randomUUID();
+    const link = await f.req('owner', f.endpoint + '/linked', 'POST', {
+      id: linkId, pageId: destination.id, view: { ...configured.views[0], id: linkId },
+    });
+    assert.equal(link.status, 200, await link.clone().text());
+    const linked = await (await f.req('owner', `/api/database/linked/${linkId}`)).json() as { data: DbData };
+    assert.deepEqual(linked.data.rowPropertyVisibility, expected);
+    assert.deepEqual(linked.data.rowPropertyOrder, ['details', 'note']);
+    assert.deepEqual(linked.data.rowPinnedProperties, ['details']);
+    assert.deepEqual(linked.data.rowPropertySections, sections);
+    assert.equal(linked.data.rowPropertyPlacement, 'details');
+    assert.deepEqual(linked.data.rowPageOptions, pageOptions);
+    assert.equal(linked.data.rows[0].pageFullWidth, false);
+    assert.deepEqual(linked.data.rowPropertyModules, modules);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing`, 'PUT', {
+      access: 'link', permission: 'view',
+    })).status, 200);
+    const visitor = await f.req('', `/api/link-pages/${f.page.id}`);
+    assert.equal(visitor.status, 200);
+    const publicData = JSON.parse((await visitor.json() as { content: string }).content) as DbData;
+    assert.deepEqual(publicData.rowPropertyVisibility, expected);
+    assert.deepEqual(publicData.rowPropertyOrder, ['details', 'note']);
+    assert.deepEqual(publicData.rowPinnedProperties, ['details']);
+    assert.deepEqual(publicData.rowPropertySections, sections);
+    assert.equal(publicData.rowPropertyPlacement, 'details');
+    assert.deepEqual(publicData.rowPageOptions, pageOptions);
+    assert.equal(publicData.rows[0].pageFullWidth, false);
+    assert.deepEqual(publicData.rowPropertyModules, modules);
+    const { content } = await (await f.req('owner', `/api/pages/${destination.id}`)).json() as { content: string };
+    const publication = await f.req('owner', `/api/hosting/pages/${destination.id}/publication`, 'PUT', {
+      title: destination.title, content,
+    });
+    assert.equal(publication.status, 200, await publication.clone().text());
+    const { publication: { slug } } = await publication.json() as { publication: { slug: string } };
+    const response = await f.host.fetch(new Request(`http://localhost/api/public/${slug}`));
+    const payload = await response.json() as { content: string };
+    const blocks = JSON.parse(payload.content) as { type: string; props: { linkedSnapshot: string } }[];
+    const snapshot = JSON.parse(blocks.find(({ type }) => type === 'linkedDatabase')!.props.linkedSnapshot) as DbData;
+    assert.deepEqual(snapshot.rowPropertyVisibility, expected);
+    assert.deepEqual(snapshot.rowPropertyOrder, ['details', 'note']);
+    assert.deepEqual(snapshot.rowPinnedProperties, ['details']);
+    assert.deepEqual(snapshot.rowPropertySections, sections);
+    assert.equal(snapshot.rowPropertyPlacement, 'details');
+    assert.deepEqual(snapshot.rowPageOptions, pageOptions);
+    assert.equal(snapshot.rows[0].pageFullWidth, false);
+    assert.deepEqual(snapshot.rowPropertyModules, modules);
+    assert.equal(snapshot.rows[0].cells.note, 'Existing note');
+
+    const removed = await f.mutate({ type: 'property.delete', id: 'note' });
+    assert.deepEqual(removed.rowPropertyVisibility, { details: 'hideIfEmpty' });
+    assert.deepEqual(removed.rowPropertyOrder, ['details']);
+    assert.deepEqual(removed.rowPinnedProperties, ['details']);
+    assert.equal(removed.rowPropertyModules, undefined);
+    assert.deepEqual(removed.rowPropertySections, [{ ...sections[0], propertyIds: ['details'] }]);
+    assert.equal((await f.mutate(change('details', 'show'))).rowPropertyVisibility, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('row page property moves keep an independent order and replay against current schema', async () => {
+  const f = await fixture();
+  try {
+    for (const id of ['alpha', 'beta', 'gamma', 'delta'])
+      await f.mutate({ type: 'property.add', property: { id, name: id, type: 'text' } });
+    await f.mutate({ type: 'database.propertyVisibility', propertyId: 'beta', visibility: 'hide' });
+    const original = await f.addRow('working', 'Working', { alpha: 'A', beta: 'B' });
+    assert.equal(original.rowPropertyOrder, undefined);
+    assert.deepEqual(databaseRowPropertyOrder(original), ['alpha', 'beta', 'gamma', 'delta']);
+    const move = (propertyId: string, targetId: string, position: 'before' | 'after'): DbMutation => ({
+      type: 'database.rowProperty.move', propertyId, targetId, position,
+    });
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'edit',
+    })).status, 200);
+    const first = move('alpha', 'beta', 'after');
+    const second = move('delta', 'gamma', 'before');
+    await Promise.all([f.mutate(first), f.mutate(second, 'member')]);
+    const configured = await f.get();
+    assert.deepEqual(configured.rowPropertyOrder, ['beta', 'alpha', 'delta', 'gamma']);
+    assert.deepEqual(configured.rows, original.rows);
+    assert.deepEqual(configured.views, original.views);
+    assert.deepEqual(configured.schema, original.schema);
+    assert.deepEqual(configured.rowPropertyVisibility, { beta: 'hide' });
+    assert.equal((await f.mutate(first)).revision, configured.revision);
+    assert.equal((await f.mutate(move('gamma', 'gamma', 'after'))).revision, configured.revision);
+    for (const invalid of [
+      move('alpha', 'title', 'after'), move('title', 'alpha', 'before'), move('missing', 'alpha', 'before'),
+      { ...first, position: 'invalid' },
+    ]) assert.equal((await f.req('owner', f.endpoint + '/mutate', 'POST', invalid)).status, 400);
+
+    const locked = await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await f.req('member', f.endpoint + '/mutate', 'POST', move('alpha', 'beta', 'before'))).status, 409);
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', { ...locked, rowPropertyOrder: [] })).status, 409);
+    assert.deepEqual((await f.get()).rowPropertyOrder, configured.rowPropertyOrder);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+    const added = await f.mutate({ type: 'property.add', property: { id: 'new', type: 'text', name: 'New' } });
+    assert.deepEqual(added.rowPropertyOrder, ['beta', 'alpha', 'delta', 'gamma', 'new']);
+    const removed = await f.mutate({ type: 'property.delete', id: 'alpha' });
+    assert.deepEqual(removed.rowPropertyOrder, ['beta', 'delta', 'gamma', 'new']);
+    const schema = await f.mutate({ type: 'property.reorder', ids: ['title', 'new', 'gamma', 'delta', 'beta'] });
+    assert.deepEqual(schema.schema.properties.map(({ id }) => id), ['title', 'new', 'gamma', 'delta', 'beta']);
+    assert.deepEqual(schema.rowPropertyOrder, removed.rowPropertyOrder);
+
+    const legacyPut = await f.req('owner', f.endpoint, 'PUT', { ...schema, rowPropertyOrder: undefined });
+    assert.equal(legacyPut.status, 200, await legacyPut.clone().text());
+    const retained = await f.get();
+    assert.deepEqual(retained.rowPropertyOrder, schema.rowPropertyOrder);
+    for (const invalid of [{}, ['title'], ['missing'], ['gamma', 'gamma']]) {
+      const response = await f.req('owner', f.endpoint, 'PUT', { ...retained, rowPropertyOrder: invalid });
+      assert.equal(response.status, 400, await response.clone().text());
+    }
+    const reset = await f.req('owner', f.endpoint, 'PUT', { ...retained, rowPropertyOrder: [] });
+    assert.equal(reset.status, 200, await reset.clone().text());
+    const final = await f.get();
+    assert.equal(final.rowPropertyOrder, undefined);
+    assert.deepEqual(databaseRowPropertyOrder(final), ['new', 'gamma', 'delta', 'beta']);
+    assert.deepEqual(final.rowPropertyVisibility, { beta: 'hide' });
+  } finally {
+    await f.close();
+  }
+});
+
+test('pinned row properties have a separate order and enforce the header limit atomically', async () => {
+  const f = await fixture();
+  try {
+    const ids = Array.from({ length: MAX_ROW_PINNED_PROPERTIES + 1 }, (_, index) => `field_${index}`);
+    const [first, second, third] = ids;
+    for (const id of ids) await f.mutate({ type: 'property.add', property: { id, name: id, type: 'text' } });
+    await f.mutate({ type: 'database.propertyVisibility', propertyId: first, visibility: 'hide' });
+    await f.mutate({ type: 'database.rowProperty.move', propertyId: third, targetId: first, position: 'before' });
+    const original = await f.addRow('working', 'Working', { [first]: 'A', [second]: 'B' });
+    assert.equal(original.rowPinnedProperties, undefined);
+    const pin = (propertyId: string, pinned = true): DbMutation => ({
+      type: 'database.rowProperty.pin', propertyId, pinned,
+    });
+    const move = (propertyId: string, targetId: string): DbMutation => ({
+      type: 'database.rowProperty.move', propertyId, targetId, position: 'before', scope: 'pinned',
+    });
+    assert.equal((await f.mutate(pin(first, false))).revision, original.revision);
+    await f.mutate(pin(first));
+    const pinned = await f.mutate(pin(second));
+    assert.deepEqual(pinned.rowPinnedProperties, [first, second]);
+    assert.deepEqual(pinned.rowPropertyVisibility, original.rowPropertyVisibility);
+    assert.deepEqual(pinned.rowPropertyOrder, original.rowPropertyOrder);
+    assert.deepEqual(pinned.rows, original.rows);
+    assert.deepEqual(pinned.views, original.views);
+    assert.deepEqual(pinned.schema, original.schema);
+    assert.equal((await f.mutate(pin(first))).revision, pinned.revision);
+    const reordered = await f.mutate(move(second, first));
+    assert.deepEqual(reordered.rowPinnedProperties, [second, first]);
+    assert.deepEqual(reordered.rowPropertyOrder, original.rowPropertyOrder);
+    assert.equal((await f.mutate(move(second, first))).revision, reordered.revision);
+    const movedMain = await f.mutate({
+      type: 'database.rowProperty.move', propertyId: second, targetId: third, position: 'before',
+    });
+    assert.deepEqual(movedMain.rowPinnedProperties, reordered.rowPinnedProperties);
+    for (const invalid of [
+      pin('title'), pin('missing'), { ...pin(first), pinned: 'true' },
+      move(first, third), move(third, third), { ...move(second, first), scope: 'unknown' },
+    ]) assert.equal((await f.req('owner', f.endpoint + '/mutate', 'POST', invalid)).status, 400);
+
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'edit',
+    })).status, 200);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'other@example.test', permission: 'view',
+    })).status, 200);
+    assert.deepEqual((await f.get('other')).rowPinnedProperties, reordered.rowPinnedProperties);
+    assert.equal((await f.req('other', f.endpoint + '/mutate', 'POST', pin(third))).status, 403);
+    for (const id of ids.slice(2, -2)) await f.mutate(pin(id));
+    const contenders = await Promise.all(ids.slice(-2).map((id, index) =>
+      f.req(index ? 'member' : 'owner', f.endpoint + '/mutate', 'POST', pin(id)),
+    ));
+    assert.deepEqual(contenders.map(({ status }) => status).sort(), [200, 400]);
+    const full = await f.get();
+    assert.equal(full.rowPinnedProperties?.length, MAX_ROW_PINNED_PROPERTIES);
+    assert.deepEqual(full.rowPinnedProperties?.slice(0, 2), [second, first]);
+    assert.equal((await f.mutate(pin(first))).revision, full.revision);
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', { ...full, rowPinnedProperties: ids })).status, 400);
+
+    const locked = await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    for (const action of [pin(first, false), move(first, second)])
+      assert.equal((await f.req('member', f.endpoint + '/mutate', 'POST', action)).status, 409);
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', { ...locked, rowPinnedProperties: [] })).status, 409);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+    const removed = await f.mutate({ type: 'property.delete', id: second });
+    assert.deepEqual(removed.rowPinnedProperties, full.rowPinnedProperties?.filter((id) => id !== second));
+    const unpinned = await f.mutate(pin(first, false));
+    assert.deepEqual(unpinned.rowPinnedProperties, removed.rowPinnedProperties?.filter((id) => id !== first));
+    const legacyPut = await f.req('owner', f.endpoint, 'PUT', { ...unpinned, rowPinnedProperties: undefined });
+    assert.equal(legacyPut.status, 200, await legacyPut.clone().text());
+    const retained = await f.get();
+    assert.deepEqual(retained.rowPinnedProperties, unpinned.rowPinnedProperties);
+    for (const invalid of [{}, ['title'], ['missing'], [third, third]]) {
+      const response = await f.req('owner', f.endpoint, 'PUT', { ...retained, rowPinnedProperties: invalid });
+      assert.equal(response.status, 400, await response.clone().text());
+    }
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', { ...retained, rowPinnedProperties: [] })).status, 200);
+    const reset = await f.get();
+    assert.equal(reset.rowPinnedProperties, undefined);
+    assert.deepEqual(reset.rowPropertyVisibility, { [first]: 'hide' });
+    assert.deepEqual(reset.rowPropertyOrder, retained.rowPropertyOrder);
+  } finally {
+    await f.close();
+  }
+});
+
+test('row property sections order members and preserve the flat layout until the last section is removed', async () => {
+  const f = await fixture();
+  try {
+    for (const id of ['alpha', 'beta', 'gamma', 'delta'])
+      await f.mutate({ type: 'property.add', property: { id, name: id, type: 'text' } });
+    await f.mutate({ type: 'database.propertyVisibility', propertyId: 'alpha', visibility: 'hide' });
+    await f.mutate({ type: 'database.rowProperty.pin', propertyId: 'beta', pinned: true });
+    await f.mutate({ type: 'database.rowProperty.move', propertyId: 'gamma', targetId: 'alpha', position: 'before' });
+    const flat = await f.addRow('working', 'Working', { alpha: 'A', beta: 'B' });
+    const moveProperty = (propertyId: string, targetId: string, position: 'before' | 'after'): DbMutation => ({
+      type: 'database.rowProperty.move', scope: 'section', propertyId, targetId, position,
+    });
+    const noSection = await f.req('owner', f.endpoint + '/mutate', 'POST', moveProperty('alpha', 'beta', 'after'));
+    assert.equal(noSection.status, 400);
+    const action = (operation: DbRowPropertySectionOperation): DbMutation => ({
+      type: 'database.rowProperty.section', operation,
+    });
+    const add = action({ type: 'add', id: 'main', name: ' Main ' });
+    const main = await f.mutate(add);
+    assert.deepEqual(main.rowPropertySections, [
+      { id: 'main', name: 'Main', propertyIds: ['gamma', 'alpha', 'beta', 'delta'] },
+    ]);
+    assert.equal((await f.mutate(add)).revision, main.revision);
+    const added = await f.mutate(action({ type: 'add', id: 'extras', name: 'Extras' }));
+    assert.deepEqual(added.rowPropertySections?.at(-1), { id: 'extras', name: 'Extras', propertyIds: [] });
+    await f.mutate(action({ type: 'assign', propertyId: 'beta', sectionId: 'extras' }));
+    const assigned = await f.mutate(action({ type: 'assign', propertyId: 'delta', sectionId: 'extras' }));
+    assert.equal((await f.mutate(action({ type: 'assign', propertyId: 'delta', sectionId: 'extras' }))).revision,
+      assigned.revision);
+    assert.deepEqual(assigned.rowPinnedProperties, ['beta']);
+    await f.mutate({
+      type: 'database.rowProperty.move', scope: 'section', propertyId: 'delta', targetId: 'beta', position: 'before',
+    });
+    await f.mutate(action({ type: 'rename', id: 'extras', name: 'Side' }));
+    const reordered = await f.mutate(action({ type: 'move', id: 'extras', targetId: 'main', position: 'before' }));
+    assert.deepEqual(reordered.rowPropertySections, [
+      { id: 'extras', name: 'Side', propertyIds: ['delta', 'beta'] },
+      { id: 'main', name: 'Main', propertyIds: ['gamma', 'alpha'] },
+    ]);
+    assert.deepEqual(reordered.rowPropertyOrder, flat.rowPropertyOrder);
+    assert.deepEqual(reordered.rowPropertyVisibility, flat.rowPropertyVisibility);
+    assert.deepEqual(reordered.rows, flat.rows);
+    assert.deepEqual(reordered.views, flat.views);
+    const cross = moveProperty('alpha', 'beta', 'before');
+    const crossed = await f.mutate(cross);
+    assert.deepEqual(crossed.rowPropertySections, [
+      { id: 'extras', name: 'Side', propertyIds: ['delta', 'alpha', 'beta'] },
+      { id: 'main', name: 'Main', propertyIds: ['gamma'] },
+    ]);
+    assert.deepEqual(crossed.rowPinnedProperties, reordered.rowPinnedProperties);
+    assert.deepEqual(crossed.rowPropertyOrder, reordered.rowPropertyOrder);
+    assert.equal((await f.mutate(cross)).revision, crossed.revision);
+    const restoredOrder = await f.mutate(moveProperty('alpha', 'gamma', 'after'));
+    assert.deepEqual(restoredOrder.rowPropertySections, reordered.rowPropertySections);
+    for (const invalid of [
+      action({ type: 'add', id: 'main', name: 'Different' }),
+      action({ type: 'rename', id: 'main', name: '   ' }),
+      action({ type: 'rename', id: 'main', name: 'a'.repeat(101) }),
+      action({ type: 'assign', propertyId: 'title', sectionId: 'main' }),
+      action({ type: 'assign', propertyId: 'alpha', sectionId: 'missing' }),
+      { type: 'database.rowProperty.section', operation: { type: 'assign', propertyId: 'alpha', sectionId: null } },
+      moveProperty('alpha', 'missing', 'after'),
+      moveProperty('alpha', 'title', 'after'),
+    ]) assert.equal((await f.req('owner', f.endpoint + '/mutate', 'POST', invalid)).status, 400);
+    for (const invalid of [
+      {},
+      [{ id: 'same', name: 'One', propertyIds: [] }, { id: 'same', name: 'Two', propertyIds: [] }],
+      [{ id: 'a', name: 'One', propertyIds: ['beta'] }, { id: 'b', name: 'Two', propertyIds: ['beta'] }],
+      [{ id: 'a', name: 'One', propertyIds: ['title'] }],
+    ]) {
+      const replacement = await f.req('owner', f.endpoint, 'PUT', { ...restoredOrder, rowPropertySections: invalid });
+      assert.equal(replacement.status, 400, await replacement.clone().text());
+    }
+    const locked = await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await f.req('owner', f.endpoint + '/mutate', 'POST', action({
+      type: 'rename', id: 'main', name: 'Locked',
+    }))).status, 409);
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', { ...locked, rowPropertySections: [] })).status, 409);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+
+    const newProperty = await f.mutate({ type: 'property.add', property: { id: 'late', name: 'Late', type: 'text' } });
+    assert.deepEqual(newProperty.rowPropertySections?.at(-1)?.propertyIds, ['gamma', 'alpha', 'late']);
+    const priorClient = await f.req('owner', f.endpoint, 'PUT', { ...newProperty, rowPropertySections: undefined });
+    assert.equal(priorClient.status, 200);
+    assert.deepEqual((await f.get()).rowPropertySections, newProperty.rowPropertySections);
+    const deletedFirst = await f.mutate(action({ type: 'delete', id: 'extras' }));
+    assert.deepEqual(deletedFirst.rowPropertySections?.[0].propertyIds, ['delta', 'beta', 'gamma', 'alpha', 'late']);
+    await f.mutate(action({ type: 'add', id: 'later', name: 'Later' }));
+    await f.mutate(action({ type: 'assign', propertyId: 'alpha', sectionId: 'later' }));
+    const deletedLater = await f.mutate(action({ type: 'delete', id: 'later' }));
+    const priorSectionOrder = ['delta', 'beta', 'gamma', 'late', 'alpha'];
+    assert.deepEqual(deletedLater.rowPropertySections?.[0].propertyIds, priorSectionOrder);
+    assert.equal((await f.mutate(action({ type: 'delete', id: 'later' }))).revision, deletedLater.revision);
+    const reset = await f.req('owner', f.endpoint, 'PUT', { ...deletedLater, rowPropertySections: [] });
+    assert.equal(reset.status, 200);
+    const resetLayout = await f.get();
+    assert.equal(resetLayout.rowPropertySections, undefined);
+    assert.deepEqual(resetLayout.rowPropertyOrder, deletedLater.rowPropertyOrder);
+    const restored = await f.req('owner', f.endpoint, 'PUT', {
+      ...resetLayout, rowPropertySections: deletedLater.rowPropertySections,
+    });
+    assert.equal(restored.status, 200);
+    const flattened = await f.mutate(action({ type: 'delete', id: 'main' }));
+    assert.equal(flattened.rowPropertySections, undefined);
+    assert.deepEqual(flattened.rowPropertyOrder, priorSectionOrder);
+    assert.deepEqual(flattened.rowPinnedProperties, ['beta']);
+    assert.deepEqual(flattened.rowPropertyVisibility, { alpha: 'hide' });
+  } finally {
+    await f.close();
+  }
+});
+
+test('row property placement is sparse, locked with the layout, and independent of property storage', async () => {
+  const f = await fixture();
+  try {
+    for (const id of ['note', 'details'])
+      await f.mutate({ type: 'property.add', property: { id, name: id, type: 'text' } });
+    await f.mutate({ type: 'database.rowProperty.pin', propertyId: 'note', pinned: true });
+    await f.mutate({ type: 'database.propertyVisibility', propertyId: 'details', visibility: 'hideIfEmpty' });
+    await f.mutate({ type: 'database.rowProperty.move', propertyId: 'details', targetId: 'note', position: 'before' });
+    await f.mutate({
+      type: 'database.rowProperty.section',
+      operation: { type: 'add', id: 'summary', name: 'Summary' },
+    });
+    const before = await f.addRow('work', 'Work', { note: 'Note', details: 'Details' });
+    const place = (placement: DbRowPropertyPlacement): DbMutation => ({
+      type: 'database.rowProperty.placement', placement,
+    });
+    assert.equal(before.rowPropertyPlacement, undefined);
+    assert.equal((await f.mutate(place('main'))).revision, before.revision);
+    const moved = await f.mutate(place('details'));
+    assert.deepEqual(moved, { ...before, revision: before.revision + 1, rowPropertyPlacement: 'details' });
+    assert.equal((await f.mutate(place('details'))).revision, moved.revision);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'other@example.test', permission: 'view',
+    })).status, 200);
+    assert.equal((await f.get('other')).rowPropertyPlacement, 'details');
+    assert.equal((await f.req('other', f.endpoint + '/mutate', 'POST', place('main'))).status, 403);
+    assert.equal((await f.req('owner', f.endpoint + '/mutate', 'POST', {
+      type: 'database.rowProperty.placement', placement: 'sidebar',
+    })).status, 400);
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', { ...moved, rowPropertyPlacement: null })).status, 400);
+    const legacy = await f.req('owner', f.endpoint, 'PUT', { ...moved, rowPropertyPlacement: undefined });
+    assert.equal(legacy.status, 200);
+    assert.equal((await f.get()).rowPropertyPlacement, 'details');
+    const locked = await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await f.req('owner', f.endpoint + '/mutate', 'POST', place('main'))).status, 409);
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', { ...locked, rowPropertyPlacement: 'main' })).status, 409);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+
+    assert.equal((await f.mutate(place('main'))).rowPropertyPlacement, undefined);
+    const restored = await f.mutate(place('details'));
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', { ...restored, rowPropertyPlacement: 'main' })).status, 200);
+    const main = await f.get();
+    assert.deepEqual(main, { ...before, revision: main.revision });
+  } finally {
+    await f.close();
+  }
+});
+
+test('row page defaults merge concurrently while per-row width remains editable under lock', async () => {
+  const f = await fixture();
+  try {
+    const original = await f.addRow('work', 'Work');
+    await f.addRow('other', 'Other');
+    const options = (patch: DbRowPageOptions): DbMutation => ({ type: 'database.rowPage.options', patch });
+    const width = (rowFullWidth: boolean | null): DbMutation => ({ type: 'row.pageWidth', id: 'work', rowFullWidth });
+    for (const [email, permission] of [['member@example.test', 'edit'], ['other@example.test', 'view']]) {
+      const response = await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', { email, permission });
+      assert.equal(response.status, 200);
+    }
+    assert.equal(original.rowPageOptions, undefined);
+    assert.equal(original.rows[0].pageFullWidth, undefined);
+    await Promise.all([
+      f.mutate(options({ fullWidth: true })),
+      f.mutate(options({ hidePropertyIcons: true }), 'member'),
+      f.mutate(options({ pageDiscussions: false })),
+      f.mutate(options({ inlineComments: 'minimal' }), 'member'),
+    ]);
+    const defaults = await f.get();
+    const expected = { fullWidth: true, hidePropertyIcons: true, pageDiscussions: false, inlineComments: 'minimal' };
+    assert.deepEqual(defaults.rowPageOptions, expected);
+    assert.deepEqual(defaults.schema, original.schema);
+    assert.deepEqual(defaults.views, original.views);
+    assert.deepEqual(defaults.rows[0], original.rows[0]);
+    assert.equal((await f.mutate(options({ fullWidth: true }))).revision, defaults.revision);
+    const mutatePath = f.endpoint + '/mutate';
+    for (const action of [options({ fullWidth: false }), options({ pageDiscussions: true }), width(false)])
+      assert.equal((await f.req('other', mutatePath, 'POST', action)).status, 403);
+    assert.deepEqual((await f.get('other')).rowPageOptions, expected);
+    for (const invalid of [
+      { type: 'database.rowPage.options', patch: { arbitrary: true } },
+      { type: 'database.rowPage.options', patch: { fullWidth: 'true' } },
+      { type: 'database.rowPage.options', patch: { pageDiscussions: 'false' } },
+      { type: 'database.rowPage.options', patch: { inlineComments: 'off' } },
+      { type: 'database.rowPage.options', patch: [] },
+      { type: 'row.pageWidth', id: 'work', rowFullWidth: 'false' },
+      { type: 'row.pageWidth', id: 'missing', rowFullWidth: true },
+    ]) assert.equal((await f.req('owner', mutatePath, 'POST', invalid)).status, 400);
+    assert.equal((await f.get()).revision, defaults.revision);
+    const fullOptionsInvalid = await f.req('owner', f.endpoint, 'PUT', { ...defaults, rowPageOptions: { unsupported: true } });
+    assert.equal(fullOptionsInvalid.status, 400);
+    const fullRowInvalid = await f.req('owner', f.endpoint, 'PUT', {
+      ...defaults, rows: defaults.rows.map((row) => ({ ...row, pageFullWidth: 1 })),
+    });
+    assert.equal(fullRowInvalid.status, 400);
+
+    const locked = await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await f.req('member', mutatePath, 'POST', options({ fullWidth: false }))).status, 409);
+    assert.equal((await f.req('member', mutatePath, 'POST', options({ inlineComments: 'default' }))).status, 409);
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', { ...locked, rowPageOptions: {} })).status, 409);
+    const narrowed = await f.mutate(width(false), 'member');
+    assert.deepEqual(narrowed.rows[0], { ...original.rows[0], pageFullWidth: false });
+    assert.equal(narrowed.rows[1].pageFullWidth, undefined);
+    assert.equal((await f.mutate(width(false), 'member')).revision, narrowed.revision);
+    const priorClient = await f.req('member', f.endpoint, 'PUT', {
+      ...narrowed,
+      rowPageOptions: undefined,
+      rows: narrowed.rows.map((row) => ({ ...row, pageFullWidth: undefined })),
+    });
+    assert.equal(priorClient.status, 200, await priorClient.clone().text());
+    const preserved = await f.get();
+    assert.deepEqual(preserved.rowPageOptions, expected);
+    assert.equal(preserved.rows[0].pageFullWidth, false);
+    const duplicated = await f.mutate({ type: 'row.duplicate', id: 'work', newId: 'copy' }, 'member');
+    assert.equal(duplicated.rows.find(({ id }) => id === 'copy')?.pageFullWidth, false);
+    const resetOnPut = await f.req('member', f.endpoint, 'PUT', {
+      ...duplicated,
+      rows: duplicated.rows.map((row) => row.id === 'work' ? { ...row, pageFullWidth: null } : row),
+    });
+    assert.equal(resetOnPut.status, 200);
+    assert.equal((await f.get()).rows[0].pageFullWidth, undefined);
+    assert.equal((await f.mutate(width(true), 'member')).rows[0].pageFullWidth, true);
+    assert.equal((await f.mutate(width(null), 'member')).rows[0].pageFullWidth, undefined);
+    assert.deepEqual((await f.get()).rowPageOptions, expected);
+
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+    assert.deepEqual((await f.mutate(options({ fullWidth: false, hidePropertyIcons: false }))).rowPageOptions,
+      { pageDiscussions: false, inlineComments: 'minimal' });
+    assert.equal((await f.mutate(options({ pageDiscussions: true, inlineComments: 'default' }))).rowPageOptions, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('standalone row property modules use independent area order and replace heading pins atomically', async () => {
+  const f = await fixture();
+  try {
+    for (const id of ['note', 'summary', 'info'])
+      await f.mutate({ type: 'property.add', property: { id, type: 'text', name: id } });
+    const related = await f.create('Related');
+    await f.mutate({
+      type: 'property.add',
+      property: { id: 'related', name: 'Related', type: 'relation', relation: { databaseId: related.id } },
+    });
+    await f.mutate({ type: 'database.rowProperty.pin', propertyId: 'note', pinned: true });
+    await f.mutate({ type: 'database.propertyVisibility', propertyId: 'note', visibility: 'hide' });
+    await f.mutate({ type: 'database.rowProperty.move', propertyId: 'summary', targetId: 'note', position: 'before' });
+    await f.mutate({
+      type: 'database.rowProperty.section', operation: { type: 'add', id: 'section', name: 'Section' },
+    });
+    const original = await f.addRow('work', 'Work', { note: 'Keep note', summary: 'Keep summary' });
+    const module = (operation: DbRowPropertyModuleOperation): DbMutation => ({
+      type: 'database.rowProperty.module', operation,
+    });
+    const set = (propertyId: string, area: 'main' | 'details' | null) => module({ type: 'set', propertyId, area });
+    const move = (propertyId: string, targetId: string) => module({ type: 'move', propertyId, targetId, position: 'before' });
+    const promoted = await f.mutate(set('note', 'main'));
+    assert.equal(promoted.rowPinnedProperties, undefined);
+    assert.deepEqual(promoted.rowPropertyModules, [{ propertyId: 'note', area: 'main' }]);
+    await f.mutate(set('info', 'details'));
+    await f.mutate(set('summary', 'main'));
+    const interleaved = await f.mutate(set('related', 'details'));
+    assert.equal((await f.mutate(move('note', 'summary'))).revision, interleaved.revision);
+    const reordered = await f.mutate(move('summary', 'note'));
+    assert.deepEqual(reordered.rowPropertyModules, [
+      { propertyId: 'summary', area: 'main' }, { propertyId: 'info', area: 'details' },
+      { propertyId: 'note', area: 'main' }, { propertyId: 'related', area: 'details' },
+    ]);
+    const relocated = await f.mutate(set('note', 'details'));
+    assert.deepEqual(relocated.rowPropertyModules?.filter(({ area }) => area === 'details').map(({ propertyId }) => propertyId),
+      ['info', 'related', 'note']);
+    assert.equal((await f.mutate(set('note', 'details'))).revision, relocated.revision);
+    const pinned = await f.mutate({ type: 'database.rowProperty.pin', propertyId: 'note', pinned: true });
+    assert.deepEqual(pinned.rowPinnedProperties, ['note']);
+    assert.ok(pinned.rowPropertyModules?.every(({ propertyId }) => propertyId !== 'note'));
+    assert.deepEqual(pinned.rowPropertyVisibility, original.rowPropertyVisibility);
+    assert.deepEqual(pinned.rowPropertyOrder, original.rowPropertyOrder);
+    assert.deepEqual(pinned.rowPropertySections, original.rowPropertySections);
+    assert.deepEqual(pinned.rows, original.rows);
+    assert.deepEqual(pinned.views, original.views);
+    assert.deepEqual(pinned.schema, original.schema);
+    const demoted = await f.mutate(set('info', null));
+    assert.ok(demoted.rowPropertyModules?.every(({ propertyId }) => propertyId !== 'info'));
+    assert.deepEqual(demoted.rowPropertySections, original.rowPropertySections);
+    assert.equal((await f.mutate(set('info', null))).revision, demoted.revision);
+    for (const invalid of [
+      set('title', 'main'), set('missing', 'details'), move('summary', 'related'),
+      { type: 'database.rowProperty.module', operation: { type: 'set', propertyId: 'summary', area: 'elsewhere' } },
+    ]) assert.equal((await f.req('owner', f.endpoint + '/mutate', 'POST', invalid)).status, 400);
+    for (const invalid of [
+      {}, [{ propertyId: 'title', area: 'main' }], [{ propertyId: 'missing', area: 'details' }],
+      [{ propertyId: 'note', area: 'main' }, { propertyId: 'note', area: 'details' }],
+      [{ propertyId: 'note', area: 'main' }],
+    ]) assert.equal((await f.req('owner', f.endpoint, 'PUT', { ...demoted, rowPropertyModules: invalid })).status, 400);
+
+    const locked = await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await f.req('owner', f.endpoint + '/mutate', 'POST', set('summary', null))).status, 409);
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', { ...locked, rowPropertyModules: [] })).status, 409);
+    const editable = await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', { ...editable, rowPropertyModules: undefined })).status, 200);
+    const retained = await f.get();
+    assert.deepEqual(retained.rowPropertyModules, editable.rowPropertyModules);
+    const overridden = await f.req('owner', f.endpoint, 'PUT', {
+      ...retained, rowPinnedProperties: undefined,
+      rowPropertyModules: [...retained.rowPropertyModules!, { propertyId: 'note', area: 'details' }],
+    });
+    assert.equal(overridden.status, 200);
+    const modulesOnly = await f.get();
+    assert.equal(modulesOnly.rowPinnedProperties, undefined);
+    assert.ok(modulesOnly.rowPropertyModules?.some(({ propertyId }) => propertyId === 'note'));
+    const pinsOverride = await f.req('owner', f.endpoint, 'PUT', {
+      ...modulesOnly, rowPinnedProperties: ['note'], rowPropertyModules: undefined,
+    });
+    assert.equal(pinsOverride.status, 200);
+    const restoredPins = await f.get();
+    assert.deepEqual(restoredPins.rowPinnedProperties, ['note']);
+    assert.ok(restoredPins.rowPropertyModules?.every(({ propertyId }) => propertyId !== 'note'));
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', { ...restoredPins, rowPropertyModules: [] })).status, 200);
+    assert.equal((await f.get()).rowPropertyModules, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('resetting the row layout clears database presentation atomically and preserves item widths and content', async () => {
+  const f = await fixture();
+  try {
+    for (const id of ['note', 'details'])
+      await f.mutate({ type: 'property.add', property: { id, name: id, type: 'text' } });
+    await f.addRow('work', 'Work', { note: 'Keep note', details: 'Keep details' });
+    await f.addRow('wide', 'Wide');
+    const tab = { id: 'layout-tab', name: 'Projects', sourceId: f.page.id, viewId: (await f.get()).defaultViewId };
+    const setup: DbMutation[] = [
+      { type: 'row.pageWidth', id: 'work', rowFullWidth: false },
+      { type: 'row.pageWidth', id: 'wide', rowFullWidth: true },
+      { type: 'template.add', template: { id: 'plan', name: 'Plan', cells: { note: 'Template note' }, content: '' } },
+      { type: 'template.default', id: 'plan' },
+      { type: 'database.propertyVisibility', propertyId: 'note', visibility: 'hide' },
+      { type: 'database.rowProperty.move', propertyId: 'details', targetId: 'note', position: 'before' },
+      { type: 'database.rowProperty.pin', propertyId: 'note', pinned: true },
+      { type: 'database.rowProperty.section', operation: { type: 'add', id: 'custom', name: 'Custom' } },
+      { type: 'database.rowProperty.placement', placement: 'details' },
+      { type: 'database.rowProperty.module', operation: { type: 'set', propertyId: 'details', area: 'main' } },
+      { type: 'database.rowPage.options', patch: { fullWidth: true, hidePropertyIcons: true, pageDiscussions: false, inlineComments: 'minimal' } },
+      { type: 'database.rowLayout.tabs', operation: { type: 'mode', tabbed: true } },
+      { type: 'database.rowLayout.tabs', operation: { type: 'add', tab } },
+    ];
+    for (const action of setup) await f.mutate(action);
+    const configured = await f.get();
+    const layout = {
+      rowPropertyVisibility: { note: 'hide' },
+      rowPropertyOrder: ['details', 'note'],
+      rowPinnedProperties: ['note'],
+      rowPropertySections: [{ id: 'custom', name: 'Custom', propertyIds: ['details', 'note'] }],
+      rowPropertyPlacement: 'details',
+      rowPropertyModules: [{ propertyId: 'details', area: 'main' }],
+      rowPageOptions: { fullWidth: true, hidePropertyIcons: true, pageDiscussions: false, inlineComments: 'minimal' },
+      rowLayoutTabs: { enabled: true, tabs: [tab] },
+    } satisfies Required<Pick<DbData, (typeof DATABASE_ROW_LAYOUT_FIELDS)[number]>>;
+    const assertLayout = (data: DbData) => {
+      for (const field of DATABASE_ROW_LAYOUT_FIELDS) assert.deepEqual(data[field], layout[field]);
+    };
+    const assertDefault = (data: DbData) => {
+      for (const field of DATABASE_ROW_LAYOUT_FIELDS) assert.equal(Object.hasOwn(data, field), false);
+      assert.equal(data.rows[0].pageFullWidth, false);
+      assert.equal(data.rows.find(({ id }) => id === 'wide')?.pageFullWidth, true);
+      assert.equal(data.rows[0].cells.note, 'Keep note');
+    };
+    assertLayout(configured);
+    const legacy = { ...configured };
+    for (const field of DATABASE_ROW_LAYOUT_FIELDS) delete legacy[field];
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', legacy)).status, 200);
+    assertLayout(await f.get());
+
+    const target = await f.create('Linked row layout', 'doc');
+    const linkedId = crypto.randomUUID();
+    const linked = await f.req('owner', f.endpoint + '/linked', 'POST', {
+      id: linkedId, pageId: target.id, view: { ...configured.views[0], id: linkedId },
+    });
+    assert.equal(linked.status, 200);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing`, 'PUT', {
+      access: 'link', permission: 'view',
+    })).status, 200);
+    const publish = async () => {
+      const response = await f.req('owner', `/api/hosting/pages/${f.page.id}/publication`, 'PUT', {
+        title: 'Row layout snapshot', content: '{}',
+      });
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as { publication: { slug: string } }).publication.slug;
+    };
+    const readPublication = async (slug: string) => {
+      const response = await f.host.fetch(new Request(`http://localhost/api/public/${slug}`));
+      assert.equal(response.status, 200);
+      return JSON.parse((await response.json() as { content: string }).content) as DbData;
+    };
+    const originalSlug = await publish();
+    assertLayout(await readPublication(originalSlug));
+
+    const reset: DbMutation = { type: 'database.rowLayout.reset' };
+    assert.equal((await f.req('other', f.endpoint + '/mutate', 'POST', reset)).status, 403);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await f.req('owner', f.endpoint + '/mutate', 'POST', reset)).status, 409);
+    const beforeReset = await f.mutate({ type: 'database.lock', scope: 'personal', locked: false });
+    const cleared = await f.mutate(reset);
+    const expected = { ...beforeReset, revision: beforeReset.revision + 1 };
+    for (const field of DATABASE_ROW_LAYOUT_FIELDS) delete expected[field];
+    assert.deepEqual(cleared, expected);
+    assertDefault(cleared);
+    assert.equal((await f.mutate(reset)).revision, cleared.revision);
+    const updatedLinked = await f.req('owner', `/api/database/linked/${linkedId}`);
+    assert.equal(updatedLinked.status, 200);
+    assertDefault((await updatedLinked.json() as { data: DbData }).data);
+    const publicLink = await f.req('', `/api/link-pages/${f.page.id}`);
+    assert.equal(publicLink.status, 200);
+    assertDefault(JSON.parse((await publicLink.json() as { content: string }).content) as DbData);
+    assertLayout(await readPublication(originalSlug));
+    assertDefault(await readPublication(await publish()));
+  } finally {
+    await f.close();
+  }
+});
+
+test('item page tabs persist independently and enforce database and saved view access on writes and reads', async () => {
+  const f = await fixture();
+  try {
+    const tabsAction = (operation: DbRowLayoutTabOperation): DbMutation => ({ type: 'database.rowLayout.tabs', operation });
+    const tabs = (operation: DbRowLayoutTabOperation, actor = 'owner') => f.mutate(tabsAction(operation), actor);
+    const request = (operation: unknown, actor = 'owner') =>
+      f.req(actor, `${f.endpoint}/mutate`, 'POST', { type: 'database.rowLayout.tabs', operation });
+    const source = await f.create('Private source');
+    const sourceEndpoint = `/api/database/${source.id}`;
+    const original = (await (await f.req('owner', sourceEndpoint)).json()) as DbData;
+    const sourceMutation = await f.req('owner', `${sourceEndpoint}/mutate`, 'POST', {
+      type: 'view.duplicate', id: original.defaultViewId, newId: 'filtered', name: 'Filtered',
+    });
+    assert.equal(sourceMutation.status, 200);
+    const local = { id: 'local', name: 'Projects', sourceId: f.page.id, viewId: (await f.get()).defaultViewId };
+    const remote = { id: 'remote', name: '  Private tab title  ', sourceId: source.id, viewId: 'filtered' };
+    const savedRemote = { ...remote, name: remote.name.trim() };
+    const enabled = await tabs({ type: 'mode', tabbed: true });
+    assert.deepEqual(enabled.rowLayoutTabs, { enabled: true, tabs: [] });
+    assert.equal((await request({ type: 'mode', tabbed: 'true' })).status, 400);
+    const share = async (id: string, permission: 'view' | 'edit') => {
+      const response = await f.req('owner', `/api/pages/${id}/sharing/people`, 'POST', {
+        email: 'member@example.test', permission,
+      });
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    await share(f.page.id, 'edit');
+    assert.equal((await request({ type: 'add', tab: remote }, 'member')).status, 403);
+    const otherWorkspace = await f.req('owner', '/api/workspaces', 'POST', { name: 'Other workspace' });
+    assert.equal(otherWorkspace.status, 201);
+    const { workspace } = await otherWorkspace.json() as { workspace: Workspace };
+    const outside = await f.create('Outside source', 'database', workspace.id);
+    assert.equal((await request({ type: 'add', tab: { ...local, sourceId: outside.id } })).status, 403);
+    assert.equal((await request({ type: 'add', tab: { ...remote, viewId: 'missing' } })).status, 400);
+    assert.equal((await request({ type: 'add', tab: { ...remote, name: ' '.repeat(5) } })).status, 400);
+    assert.equal((await request({ type: 'add', tab: { ...remote, name: 'x'.repeat(101) } })).status, 400);
+    await tabs({ type: 'add', tab: local });
+    const added = await tabs({ type: 'add', tab: remote });
+    assert.deepEqual(added.rowLayoutTabs, { enabled: true, tabs: [local, savedRemote] });
+    assert.equal((await tabs({ type: 'add', tab: remote })).revision, added.revision);
+    assert.equal((await request({ type: 'add', tab: { ...remote, name: 'Duplicate ID' } })).status, 400);
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', {
+      ...added, rowLayoutTabs: { enabled: true, tabs: [local, local] },
+    })).status, 400);
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', {
+      ...added, rowLayoutTabs: { enabled: true, tabs: Array.from(
+        { length: MAX_DATABASE_ROW_LAYOUT_TABS + 1 }, (_, index) => ({ ...local, id: `tab${index}` }),
+      ) },
+    })).status, 400);
+    const moved = await tabs({ type: 'move', id: remote.id, targetId: local.id, position: 'before' });
+    assert.deepEqual(moved.rowLayoutTabs?.tabs, [savedRemote, local]);
+    assert.equal((await tabs({ type: 'move', id: remote.id, targetId: local.id, position: 'before' })).revision, moved.revision);
+    await tabs({ type: 'rename', id: local.id, name: 'Local view' });
+    const disabled = await tabs({ type: 'mode', tabbed: false });
+    assert.deepEqual(disabled.rowLayoutTabs, { enabled: false, tabs: [savedRemote, { ...local, name: 'Local view' }] });
+    assert.deepEqual((await tabs({ type: 'mode', tabbed: true })).rowLayoutTabs?.tabs, disabled.rowLayoutTabs?.tabs);
+    assert.deepEqual((await f.get('member')).rowLayoutTabs, { enabled: true, tabs: [{ ...local, name: 'Local view' }] });
+
+    await share(source.id, 'view');
+    const shared = await f.get('member');
+    assert.deepEqual(shared.rowLayoutTabs?.tabs, disabled.rowLayoutTabs?.tabs);
+    await f.db.prepare('DELETE FROM page_permissions WHERE page_id=? AND user_id=?').bind(source.id, 'member').run();
+    const viewer = await f.get('member');
+    assert.ok(!JSON.stringify(viewer).includes(savedRemote.name));
+    assert.ok(!JSON.stringify(viewer.rowLayoutTabs).includes(source.id));
+    assert.equal((await f.req('member', f.endpoint, 'PUT', viewer)).status, 200);
+    assert.deepEqual((await f.get()).rowLayoutTabs?.tabs, disabled.rowLayoutTabs?.tabs);
+    await tabs({ type: 'rename', id: local.id, name: 'Renamed local tab' }, 'member');
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await request({ type: 'mode', tabbed: false })).status, 409);
+    const lockedProjection = await f.get('member');
+    assert.equal((await f.req('member', f.endpoint, 'PUT', lockedProjection)).status, 200);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+
+    const publication = async () => {
+      const published = await f.req('owner', `/api/hosting/pages/${f.page.id}/publication`, 'PUT', {
+        title: 'Tabs', content: '{}',
+      });
+      assert.equal(published.status, 200);
+      const { publication: { slug } } = await published.json() as { publication: { slug: string } };
+      const response = await f.req('', `/api/public/${slug}`);
+      assert.equal(response.status, 200);
+      return JSON.parse((await response.json() as { content: string }).content) as DbData;
+    };
+    await f.req('owner', `/api/pages/${f.page.id}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+    assert.deepEqual((await publication()).rowLayoutTabs?.tabs?.map(({ id }) => id), [local.id]);
+    await f.req('owner', `/api/pages/${source.id}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+    assert.deepEqual((await publication()).rowLayoutTabs?.tabs?.map(({ id }) => id), [remote.id, local.id]);
+    const link = await f.req('', `/api/link-pages/${f.page.id}`);
+    assert.equal(link.status, 200);
+    assert.deepEqual(JSON.parse((await link.json() as { content: string }).content).rowLayoutTabs, { enabled: true, tabs: [] });
+
+    const deleted = await f.req('owner', `${sourceEndpoint}/mutate`, 'POST', { type: 'view.delete', id: remote.viewId });
+    assert.equal(deleted.status, 200);
+    assert.deepEqual((await f.get()).rowLayoutTabs?.tabs.map(({ id }) => id), [local.id]);
+    await f.addRow('after-view-deletion');
+    await tabs({ type: 'delete', id: local.id });
+    assert.deepEqual((await f.get()).rowLayoutTabs, { enabled: true, tabs: [] });
+    const empty = await tabs({ type: 'delete', id: remote.id });
+    assert.equal((await tabs({ type: 'delete', id: remote.id })).revision, empty.revision);
+    assert.equal((await tabs({ type: 'mode', tabbed: false })).rowLayoutTabs, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('live link row tabs return only the configured public saved view and revoke access immediately', async () => {
+  const f = await fixture();
+  try {
+    const source = await f.create('External source');
+    const privateRelation = await f.create('Private related source');
+    const sourceEndpoint = `/api/database/${source.id}`;
+    const tabsEndpoint = `/api/link-pages/${f.page.id}/database-tabs`;
+    const readTab = (tab: string, actor = '') => f.req(actor, `${tabsEndpoint}/${tab}`);
+    const readTabs = (actor = '') => f.req(actor, tabsEndpoint);
+    const readLayout = async (actor = '') => {
+      const result = await readTabs(actor);
+      assert.equal(result.status, 200, await result.clone().text());
+      assert.equal(result.headers.get('Cache-Control'), 'no-store');
+      return (await result.json() as Pick<DbData, 'rowLayoutTabs'>).rowLayoutTabs;
+    };
+    const share = async (id: string, access: 'restricted' | 'link', permission = 'view') => {
+      const result = await f.req('owner', `/api/pages/${id}/sharing`, 'PUT', { access, permission });
+      assert.equal(result.status, 200, await result.clone().text());
+    };
+    const change = async (id: string, action: DbMutation) => {
+      const response = await f.req('owner', `/api/database/${id}/mutate`, 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as DbData;
+    };
+    const addRow = (id: string, databaseId: string, cells: Record<string, string | string[]>) => {
+      const now = new Date().toISOString();
+      return change(databaseId, { type: 'row.add', row: { id, cells, createdAt: now, updatedAt: now } });
+    };
+    const initial = await change(source.id, {
+      type: 'property.add', property: { id: 'relation', name: 'Private relationship', type: 'relation', relation: { databaseId: privateRelation.id } },
+    });
+    await change(source.id, { type: 'view.duplicate', id: initial.defaultViewId, newId: 'filtered', name: 'Filtered view' });
+    await change(source.id, { type: 'view.update', id: 'filtered', patch: {
+      filters: [{ id: 'match', propertyId: 'title', operator: 'contains', value: 'Included' }],
+    } });
+    await addRow('private-related-row', privateRelation.id, { title: 'Private row label' });
+    await addRow('matching', source.id, { title: 'Included row', relation: ['private-related-row'] });
+    await addRow('not-matching', source.id, { title: 'Excluded row' });
+    await f.addRow('host-row', 'Standalone item');
+    const materialized = await f.req('owner', `${f.endpoint}/row/host-row/page`);
+    assert.equal(materialized.status, 200);
+    const { pageId: rowPageId } = await materialized.json() as { pageId: string };
+    await share(rowPageId, 'link');
+    const readRowLink = async () => {
+      const response = await f.req('', `/api/link-pages/${rowPageId}`);
+      assert.equal(response.status, 200);
+      return await response.json() as { databaseId?: string };
+    };
+    assert.equal((await readRowLink()).databaseId, undefined);
+    const host = await f.mutate({ type: 'database.rowLayout.tabs', operation: { type: 'mode', tabbed: true } });
+    const remote = { id: 'remote', name: 'Live source tab', sourceId: source.id, viewId: 'filtered' };
+    const same = { id: 'same', name: 'Host table', sourceId: f.page.id, viewId: host.defaultViewId };
+    for (const tab of [remote, same])
+      await f.mutate({ type: 'database.rowLayout.tabs', operation: { type: 'add', tab } });
+
+    assert.equal((await readTabs()).status, 404);
+    assert.equal((await readTab(same.id, 'owner')).status, 404);
+    await share(f.page.id, 'link');
+    assert.equal((await readRowLink()).databaseId, f.page.id);
+    assert.deepEqual(await readLayout(), { enabled: true, tabs: [same] });
+    assert.deepEqual(await readLayout('owner'), { enabled: true, tabs: [same] });
+    assert.equal((await readTab(remote.id)).status, 404);
+    assert.equal((await readTab(remote.id, 'owner')).status, 404);
+    const local = await readTab(same.id);
+    assert.equal(local.status, 200);
+    assert.equal((await local.json() as { sourceId: string }).sourceId, f.page.id);
+
+    await share(source.id, 'link', 'edit');
+    assert.deepEqual(await readLayout(), { enabled: true, tabs: [remote, same] });
+    assert.equal((await readTab(initial.defaultViewId)).status, 404);
+    const arbitraryArguments = await f.req('', `${tabsEndpoint}/${remote.id}?view=${initial.defaultViewId}&sourceId=${privateRelation.id}`);
+    assert.equal(arbitraryArguments.status, 200);
+    assert.equal(arbitraryArguments.headers.get('Cache-Control'), 'no-store');
+    const text = await arbitraryArguments.text();
+    const { data, sourceId } = JSON.parse(text) as { data: DbData; sourceId: string };
+    assert.equal(sourceId, source.id);
+    assert.equal(data.permission, 'view');
+    assert.equal(data.defaultViewId, 'filtered');
+    assert.deepEqual(data.views.map(({ id }) => id), ['filtered']);
+    assert.deepEqual(data.rows.map(({ id }) => id), ['matching']);
+    assert.deepEqual(data.views[0].filters, [{ id: 'match', propertyId: 'title', operator: 'contains', value: 'Included' }]);
+    assert.equal(data.rowLayoutTabs, undefined);
+    for (const privateValue of [privateRelation.id, 'private-related-row', 'Private row label', 'Excluded row']) {
+      assert.equal(text.includes(privateValue), false);
+    }
+    assert.equal((await f.req('', sourceEndpoint)).status, 401);
+
+    await change(source.id, { type: 'row.update', id: 'not-matching', cells: { title: 'Included later' } });
+    const updated = await readTab(remote.id);
+    assert.equal(updated.status, 200);
+    assert.deepEqual((await updated.json() as { data: DbData }).data.rows.map(({ id }) => id), ['matching', 'not-matching']);
+    await share(source.id, 'restricted');
+    assert.deepEqual(await readLayout(), { enabled: true, tabs: [same] });
+    const revokedSource = await readTab(remote.id);
+    assert.equal(revokedSource.status, 404);
+    assert.equal(revokedSource.headers.get('Cache-Control'), 'no-store');
+    assert.equal((await readTab(remote.id, 'owner')).status, 404);
+    await share(source.id, 'link');
+    await change(source.id, { type: 'view.delete', id: remote.viewId });
+    assert.deepEqual(await readLayout(), { enabled: true, tabs: [same] });
+    assert.equal((await readTab(remote.id)).status, 404);
+
+    await f.mutate({ type: 'database.rowLayout.tabs', operation: { type: 'mode', tabbed: false } });
+    assert.equal(await readLayout(), undefined);
+    assert.equal((await readTab(same.id)).status, 404);
+    await f.mutate({ type: 'database.rowLayout.tabs', operation: { type: 'mode', tabbed: true } });
+    await share(f.page.id, 'restricted');
+    const revokedHost = await readTabs();
+    assert.equal(revokedHost.status, 404);
+    assert.equal(revokedHost.headers.get('Cache-Control'), 'no-store');
+    assert.equal((await readTab(same.id)).status, 404);
+    assert.equal((await readRowLink()).databaseId, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('contextual row tabs scope saved views to direct relations on real host rows in live and frozen reads', async () => {
+  const f = await fixture();
+  try {
+    const source = await f.create('Related work');
+    const other = await f.create('Other source');
+    const sourcePath = `/api/database/${source.id}`;
+    const tabsPath = `/api/link-pages/${f.page.id}/database-tabs`;
+    const setSource = async (action: DbMutation) => {
+      const response = await f.req('owner', `${sourcePath}/mutate`, 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as DbData;
+    };
+    for (const [id, target] of [['connection', f.page], ['other-connection', other]] as const)
+      await setSource({ type: 'property.add', property: { id, name: id, type: 'relation', relation: { databaseId: target.id } } });
+    const relationList = async (actor: string, hostId = f.page.id) => {
+      const response = await f.req(actor, `${sourcePath}/views?relatedTo=${hostId}`);
+      assert.equal(response.status, 200);
+      return (await response.json() as { relations: Array<{ id: string; name: string }> }).relations;
+    };
+    await f.req('owner', `/api/pages/${source.id}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'view' });
+    assert.deepEqual(await relationList('member'), []);
+    assert.deepEqual(await relationList('owner'), [{ id: 'connection', name: 'connection' }]);
+    assert.deepEqual(await relationList('owner', other.id), [{ id: 'other-connection', name: 'other-connection' }]);
+
+    for (const id of ['row-a', 'row-b', 'row-empty']) await f.addRow(id);
+    const prepared = await setSource({ type: 'database.subItems', enabled: true });
+    await setSource({ type: 'view.duplicate', id: prepared.defaultViewId, newId: 'work', name: 'Selected work' });
+    await setSource({ type: 'view.update', id: 'work', patch: {
+      subItemsDisplay: 'nested', subItemsFilter: 'parents',
+      filters: [{ id: 'title', propertyId: 'title', operator: 'starts_with', value: 'Included' }],
+    } });
+    const addSource = (id: string, title: string, connection: string[]) => {
+      const now = new Date().toISOString();
+      return setSource({ type: 'row.add', row: { id, cells: { title, connection }, createdAt: now, updatedAt: now } });
+    };
+    await addSource('both-parent', 'Included shared parent', ['row-a', 'row-b']);
+    await addSource('related-child', 'Nested row a', ['row-a']);
+    await addSource('only-b-parent', 'Included row b', ['row-b']);
+    await addSource('outside-context-child', 'Child of the other context', ['row-a']);
+    await addSource('not-passed', 'Excluded by the view', ['row-a']);
+    await addSource('unrelated', 'Included but unrelated', []);
+    await setSource({ type: 'row.reparent', id: 'related-child', parentRowId: 'both-parent' });
+    await setSource({ type: 'row.reparent', id: 'outside-context-child', parentRowId: 'only-b-parent' });
+
+    const action = (operation: DbRowLayoutTabOperation): DbMutation => ({ type: 'database.rowLayout.tabs', operation });
+    const request = (operation: DbRowLayoutTabOperation) => f.req('owner', `${f.endpoint}/mutate`, 'POST', action(operation));
+    await f.mutate(action({ type: 'mode', tabbed: true }));
+    const tab = { id: 'work', name: 'Related work', sourceId: source.id, viewId: 'work', relationPropertyId: 'connection' };
+    assert.equal((await request({ type: 'add', tab: { ...tab, relationPropertyId: 'other-connection' } })).status, 400);
+    const configured = await f.mutate(action({ type: 'add', tab }));
+    assert.deepEqual(configured.rowLayoutTabs, { enabled: true, tabs: [tab] });
+    assert.equal((await f.mutate(action({ type: 'relation', id: tab.id, propertyId: 'connection' }))).revision, configured.revision);
+    assert.equal((await request({ type: 'relation', id: tab.id, propertyId: 'title' })).status, 400);
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', {
+      ...configured, rowLayoutTabs: { enabled: true, tabs: [{ ...tab, relationPropertyId: 'other-connection' }] },
+    })).status, 400);
+
+    const setSharing = async (id: string, access: 'link' | 'restricted') => {
+      const response = await f.req('owner', `/api/pages/${id}/sharing`, 'PUT', { access, permission: 'view' });
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    await setSharing(source.id, 'link');
+    const publish = async () => {
+      const response = await f.req('owner', `/api/hosting/pages/${f.page.id}/publication`, 'PUT', {
+        title: 'Context snapshot', content: '{}',
+      });
+      assert.equal(response.status, 200, await response.clone().text());
+      const { publication } = await response.json() as { publication: { slug: string } };
+      return publication.slug;
+    };
+    const snapshot = async (slug: string) => {
+      const response = await f.req('', `/api/public/${slug}`);
+      assert.equal(response.status, 200);
+      const { content } = await response.json() as { content: string };
+      return { content, data: JSON.parse(content) as DbData };
+    };
+    const slug = await publish();
+    const frozen = await snapshot(slug);
+    const layout = frozen.data.publishedRowLayout;
+    assert.ok(layout);
+    assert.deepEqual(layout.rowScopes, { work: { 'row-a': ['both-parent', 'related-child'], 'row-b': ['both-parent', 'only-b-parent'] } });
+    assert.deepEqual(layout.views.work.rows.map(({ id }) => id), ['both-parent', 'related-child', 'only-b-parent']);
+    assert.ok(layout.views.work.rows.every((row) => row.cells.connection === undefined));
+    for (const omitted of ['Child of the other context', 'Excluded by the view', 'Included but unrelated'])
+      assert.equal(frozen.content.includes(omitted), false, omitted);
+
+    await setSharing(f.page.id, 'link');
+    assert.deepEqual(await relationList('member'), [{ id: 'connection', name: 'connection' }]);
+    const read = (suffix = '') => f.req('', `${tabsPath}/${tab.id}${suffix}`);
+    assert.equal((await read()).status, 404);
+    assert.equal((await read('?row=outside-context-child')).status, 404);
+    const ids = async (rowId: string) => {
+      const response = await read(`?row=${rowId}`);
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as { data: DbData }).data.rows.map(({ id }) => id);
+    };
+    assert.deepEqual(await ids('row-a'), ['both-parent', 'related-child']);
+    assert.deepEqual(await ids('row-b'), ['both-parent', 'only-b-parent']);
+    assert.deepEqual(await ids('row-empty'), []);
+
+    await setSource({ type: 'property.delete', id: 'connection' });
+    await setSource({ type: 'property.add', property: {
+      id: 'connection', name: 'Repointed relation', type: 'relation', relation: { databaseId: other.id },
+    } });
+    assert.deepEqual(await relationList('owner'), []);
+    assert.equal((await read('?row=row-a')).status, 404);
+    assert.deepEqual((await (await f.req('', tabsPath)).json() as Pick<DbData, 'rowLayoutTabs'>).rowLayoutTabs,
+      { enabled: true, tabs: [] });
+    assert.deepEqual((await f.get('member')).rowLayoutTabs, { enabled: true, tabs: [] });
+    assert.deepEqual((await f.get()).rowLayoutTabs?.tabs, [tab]);
+    assert.equal((await snapshot(slug)).content, frozen.content);
+    assert.equal(await publish(), slug);
+    assert.deepEqual((await snapshot(slug)).data.rowLayoutTabs, { enabled: true, tabs: [] });
+    const repaired = await f.mutate(action({ type: 'relation', id: tab.id, propertyId: null }));
+    assert.equal(repaired.rowLayoutTabs?.tabs[0].relationPropertyId, undefined);
+    assert.equal((await read()).status, 200);
+  } finally {
+    await f.close();
+  }
+});
+
+test('database structure lock preserves row edits and scopes personal overrides to each editor', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({
+      type: 'property.add',
+      property: { id: 'status', name: 'Status', type: 'select', options: [
+        { id: 'open', name: 'Open', color: 'blue' },
+        { id: 'closed', name: 'Closed', color: 'gray' },
+      ] },
+    });
+    await f.addRow('existing', 'Existing', { status: 'open' });
+    for (const [email, permission] of [
+      ['member@example.test', 'edit'],
+      ['other@example.test', 'view'],
+    ]) {
+      const shared = await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+        email, permission,
+      });
+      assert.equal(shared.status, 200, await shared.clone().text());
+    }
+
+    const mutatePath = `${f.endpoint}/mutate`;
+    const lock = (scope: 'everyone' | 'personal', locked: boolean, user = 'owner') =>
+      f.mutate({ type: 'database.lock', scope, locked }, user);
+    const locked = await lock('everyone', true);
+    assert.deepEqual(locked.structureLock, {});
+    const updateView: DbMutation = { type: 'view.update', id: locked.defaultViewId, patch: { name: 'Renamed view' } };
+    const changeVisibility: DbMutation = {
+      type: 'database.propertyVisibility', propertyId: 'status', visibility: 'hideIfEmpty',
+    };
+    for (const action of [
+      updateView,
+      changeVisibility,
+      { type: 'property.add', property: { id: 'cost', name: 'Cost', type: 'number' } },
+      { type: 'property.option.add', id: 'status', option: { id: 'new', name: 'New', color: 'green' } },
+    ]) {
+      const blocked = await f.req('member', mutatePath, 'POST', action);
+      assert.equal(blocked.status, 409, await blocked.clone().text());
+    }
+    const replacement = {
+      ...locked,
+      structureLock: undefined,
+      views: [{ ...locked.views[0], name: 'Bulk rename' }, ...locked.views.slice(1)],
+    };
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', replacement)).status, 409);
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', {
+      ...locked, rowPropertyVisibility: { status: 'hide' },
+    })).status, 409);
+    assert.equal((await f.get()).revision, locked.revision);
+    assert.equal((await f.req('other', mutatePath, 'POST', {
+      type: 'database.lock', scope: 'personal', locked: false,
+    })).status, 403);
+
+    const edited = await f.mutate({ type: 'row.update', id: 'existing', cells: { status: 'closed' } }, 'member');
+    assert.equal(edited.rows[0].cells.status, 'closed');
+    const created = await f.req('member', `${f.endpoint}/row`, 'POST', { cells: { title: 'Added while locked' } });
+    assert.equal(created.status, 200, await created.clone().text());
+    const memberData = await f.get('member');
+    assert.deepEqual(memberData.structureLock, {});
+    assert.equal(memberData.rows.length, 2);
+    const replaceCells = await f.req('member', f.endpoint, 'PUT', {
+      ...memberData,
+      structureLock: undefined,
+      rows: memberData.rows.map((row) => row.id === 'existing'
+        ? { ...row, cells: { ...row.cells, status: 'open' } }
+        : row),
+    });
+    assert.equal(replaceCells.status, 200, await replaceCells.clone().text());
+    const stillLocked = await f.get('member');
+    assert.deepEqual(stillLocked.structureLock, {});
+    assert.equal(stillLocked.rows[0].cells.status, 'open');
+
+    const override = await lock('personal', false);
+    assert.deepEqual(override.structureLock, { unlockedFor: ['owner'] });
+    assert.deepEqual((await f.get('member')).structureLock, {});
+    assert.deepEqual((await f.get('other')).structureLock, {});
+    assert.equal((await f.req('member', mutatePath, 'POST', updateView)).status, 409);
+    assert.equal((await f.mutate(updateView)).views[0].name, 'Renamed view');
+    assert.deepEqual((await f.mutate(changeVisibility)).rowPropertyVisibility, { status: 'hideIfEmpty' });
+
+    const memberOverride = await lock('personal', false, 'member');
+    assert.deepEqual(memberOverride.structureLock, { unlockedFor: ['member'] });
+    assert.deepEqual((await f.get()).structureLock, { unlockedFor: ['owner'] });
+    assert.deepEqual((await f.get('other')).structureLock, {});
+    const replaced = await f.req('owner', f.endpoint, 'PUT', {
+      ...memberOverride,
+      structureLock: undefined,
+      views: [{ ...memberOverride.views[0], name: 'Editor bulk rename' }, ...memberOverride.views.slice(1)],
+    });
+    assert.equal(replaced.status, 200, await replaced.clone().text());
+    assert.equal((await f.get()).views[0].name, 'Editor bulk rename');
+    assert.deepEqual((await f.get()).structureLock, { unlockedFor: ['owner'] });
+    assert.deepEqual((await f.get('member')).structureLock, { unlockedFor: ['member'] });
+
+    const page = await f.req('other', `/api/pages/${f.page.id}`);
+    assert.equal(page.status, 200);
+    const pageContent = JSON.parse((await page.json() as { content: string }).content) as DbData;
+    assert.equal(pageContent.structureLock?.unlockedFor, undefined);
+
+    const publication = await f.req('owner', `/api/hosting/pages/${f.page.id}/publication`, 'PUT', {
+      title: 'Published locked database', content: '{}',
+    });
+    assert.equal(publication.status, 200, await publication.clone().text());
+    const { publication: { slug } } = await publication.json() as { publication: { slug: string } };
+    const publicResponse = await f.host.fetch(new Request(`http://localhost/api/public/${slug}`));
+    assert.equal(publicResponse.status, 200);
+    const snapshot = JSON.parse((await publicResponse.json() as { content: string }).content) as DbData;
+    assert.equal(snapshot.structureLock?.unlockedFor, undefined);
+    assert.deepEqual(snapshot.rows.map((row) => row.cells.title), ['Existing', 'Added while locked']);
+
+    assert.deepEqual((await lock('personal', true)).structureLock, {});
+    assert.equal((await f.req('owner', mutatePath, 'POST', updateView)).status, 409);
+    assert.deepEqual((await f.get('member')).structureLock, { unlockedFor: ['member'] });
+    assert.equal((await lock('everyone', false, 'member')).structureLock, undefined);
+    assert.equal((await f.get()).structureLock, undefined);
+    assert.equal((await f.mutate(updateView, 'member')).views[0].name, 'Renamed view');
+  } finally {
+    await f.close();
+  }
+});
+
+test('database templates configure defaults and atomically materialize independent documents', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: {
+      id: 'status', name: 'Status', type: 'select', options: [
+        { id: 'planned', name: 'Planned', color: 'blue' },
+        { id: 'active', name: 'Active', color: 'green' },
+      ],
+    } });
+    const first: DbTemplate = {
+      id: 'brief',
+      name: 'Release brief',
+      cells: { status: 'planned' },
+      content: templateBody('Original plan'),
+    };
+    const second: DbTemplate = {
+      id: 'followup',
+      name: 'Follow-up',
+      cells: { title: '' },
+      content: templateBody('Follow-up body'),
+    };
+    await f.mutate({ type: 'template.add', template: first });
+    await f.mutate({ type: 'template.add', template: second });
+    const copied = await f.mutate({
+      type: 'template.duplicate', id: first.id, newId: 'brief-copy', name: 'Brief copy',
+    });
+    assert.deepEqual(copied.templates?.[1], { ...first, id: 'brief-copy', name: 'Brief copy' });
+    const primary = copied.defaultViewId;
+    await f.mutate({ type: 'view.add', view: {
+      ...copied.views[0], id: 'followup-view', name: 'Follow-ups',
+    } });
+    await f.mutate({ type: 'template.default', id: first.id });
+    await f.mutate({ type: 'template.default', id: second.id, viewId: 'followup-view' });
+    await f.mutate({ type: 'template.default', id: null, viewId: primary });
+
+    const row = (id: string, options: Partial<Extract<DbMutation, { type: 'row.add' }>> = {}) => ({
+      type: 'row.add' as const,
+      row: {
+        id, cells: {}, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      },
+      ...options,
+    });
+    assert.equal((await f.mutate(row('blank', { viewId: primary }))).rows[0].pageId, undefined);
+    const viewSpecific = (await f.mutate(row('view-specific', { viewId: 'followup-view' })))
+      .rows.find((entry) => entry.id === 'view-specific')!;
+    assert.equal(viewSpecific.cells.title, null);
+    const childBody = (pageId: string) =>
+      String(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(pageId)?.content);
+    const assertCopy = (pageId: string, expected: string) => {
+      const body = JSON.parse(childBody(pageId));
+      const checkId = body[0].children[0].id;
+      const headingId = body[0].id;
+      assert.notEqual(headingId, 'heading');
+      assert.notEqual(checkId, 'check');
+      assert.equal(body[0].content[0].styles.link, `#${checkId}`);
+      body[0].id = 'heading';
+      body[0].children[0].id = 'check';
+      body[0].content[0].styles.link = '#check';
+      assert.deepEqual(body, JSON.parse(expected));
+      return [headingId, checkId];
+    };
+    assertCopy(viewSpecific.pageId!, second.content);
+    await f.mutate({ type: 'template.default', id: null, viewId: primary, inherit: true });
+    const inherited = row('inherited', { viewId: primary });
+    const [one, retry] = await Promise.all([f.mutate(inherited), f.mutate(inherited)]);
+    const created = one.rows.find((entry) => entry.id === 'inherited')!;
+    assert.equal(retry.rows.find((entry) => entry.id === 'inherited')!.pageId, created.pageId);
+    assert.equal(one.revision, retry.revision);
+    assert.deepEqual(created.cells, { title: 'Release brief', status: 'planned' });
+    assert.equal(created.templateRequestHash, undefined);
+    const explicit = row('explicit', { templateId: first.id, viewId: 'followup-view' });
+    explicit.row.cells = { title: 'Not the default', status: 'active' };
+    const another = (await f.mutate(explicit)).rows.find((entry) => entry.id === 'explicit')!;
+    assert.notEqual(another.pageId, created.pageId);
+    assert.deepEqual(another.cells, explicit.row.cells);
+    assert.notDeepEqual(assertCopy(created.pageId!, first.content), assertCopy(another.pageId!, first.content));
+
+    await f.mutate({ type: 'template.update', id: first.id, patch: { content: templateBody('Revised plan') } });
+    await f.mutate({ type: 'row.update', id: 'inherited', cells: { title: 'Edited instance' } });
+    const revised = await f.mutate(row('revised'));
+    assertCopy(revised.rows.find((entry) => entry.id === 'revised')!.pageId!, templateBody('Revised plan'));
+    assertCopy(created.pageId!, first.content);
+    await f.mutate({ type: 'template.delete', id: first.id });
+    assert.equal((await f.get()).defaultTemplateId, undefined);
+    const replayAfterDeletion = await f.mutate(inherited);
+    assert.equal(replayAfterDeletion.rows.find((entry) => entry.id === 'inherited')?.cells.title, 'Edited instance');
+    assert.equal((await f.req('owner', `${f.endpoint}/mutate`, 'POST', {
+      ...inherited, templateId: second.id,
+    })).status, 409);
+
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await f.req('owner', `${f.endpoint}/mutate`, 'POST', {
+      type: 'template.delete', id: second.id,
+    })).status, 409);
+    const lockedCreate = await f.req('owner', `${f.endpoint}/row`, 'POST', {
+      templateId: second.id, cells: { title: '' },
+    });
+    assert.equal(lockedCreate.status, 200, await lockedCreate.clone().text());
+    const lockedRow = (await lockedCreate.json() as { row: DbData['rows'][number] }).row;
+    assert.equal(lockedRow.cells.title, null);
+    assert.equal(lockedRow.templateRequestHash, undefined);
+    assertCopy(lockedRow.pageId!, second.content);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+    const reduced = await f.mutate({ type: 'property.delete', id: 'status' });
+    assert.deepEqual(reduced.templates?.find((entry) => entry.id === 'brief-copy')?.cells, {});
+    assert.equal(reduced.rows.filter((entry) => entry.id === 'inherited').length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test('database template drafts are absent from read-only, link, history, and publication responses', async () => {
+  const f = await fixture();
+  try {
+    const secret = 'Private template body';
+    const template = { id: 'private-draft', name: 'Private draft', cells: {}, content: templateBody(secret) };
+    await f.mutate({ type: 'template.add', template });
+    const configured = await f.mutate({
+      type: 'template.default', id: template.id, viewId: (await f.get()).defaultViewId,
+    });
+    const invalidMath = JSON.parse(template.content);
+    invalidMath[0].type = 'mathBlock';
+    invalidMath[0].props.latex = { not: 'a string' };
+    const invalidLink = JSON.parse(template.content);
+    invalidLink[0].content[0].styles.link = 'urn:quilt:unsupported';
+    for (const content of ['{"not":"blocks"}', JSON.stringify(invalidMath), JSON.stringify(invalidLink)]) {
+      const invalid = await f.req('owner', `${f.endpoint}/mutate`, 'POST', {
+        type: 'template.update', id: template.id, patch: { content },
+      });
+      assert.equal(invalid.status, 400);
+    }
+    assert.equal((await f.get()).templates?.[0].content, template.content);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    })).status, 200);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing`, 'PUT', {
+      access: 'link', permission: 'view',
+    })).status, 200);
+    const assertRedacted = (data: DbData) => {
+      assert.equal(data.templates, undefined);
+      assert.equal(data.defaultTemplateId, undefined);
+      assert(data.views.every((view) => view.defaultTemplateId === undefined));
+      assert(!JSON.stringify(data).includes(secret));
+    };
+    assertRedacted(await f.get('member'));
+    const direct = await f.req('member', `/api/pages/${f.page.id}`);
+    assertRedacted(JSON.parse((await direct.json() as { content: string }).content));
+    const sharedLink = await f.req('other', `/api/link-pages/${f.page.id}`);
+    assert.equal(sharedLink.status, 200, await sharedLink.clone().text());
+    assertRedacted(JSON.parse((await sharedLink.json() as { content: string }).content));
+
+    const destination = await f.create('Linked draft', 'doc');
+    await f.req('owner', `/api/pages/${destination.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'edit',
+    });
+    const linkId = crypto.randomUUID();
+    const link = await f.req('owner', `${f.endpoint}/linked`, 'POST', {
+      id: linkId, pageId: destination.id, view: { ...configured.views[0], id: linkId },
+    });
+    assert.equal(link.status, 200, await link.clone().text());
+    const live = await f.req('member', `/api/database/linked/${linkId}`);
+    assert.equal(live.status, 200, await live.clone().text());
+    const linked = await live.json() as { data: DbData; viewRevision: string };
+    assertRedacted(linked.data);
+    const localEdit = await f.req('member', `/api/database/linked/${linkId}`, 'PATCH', {
+      viewRevision: linked.viewRevision,
+      view: { ...linked.data.views[0], name: 'Local view', defaultTemplateId: 'nonexistent-template' },
+    });
+    assert.equal(localEdit.status, 200, await localEdit.clone().text());
+    const ownerView = (await (await f.req('owner', `/api/database/linked/${linkId}`)).json() as {
+      data: DbData;
+    }).data.views[0];
+    assert.equal(ownerView.name, 'Local view');
+    assert.equal(ownerView.defaultTemplateId, template.id);
+
+    const sourcePublication = await f.req('owner', `/api/hosting/pages/${f.page.id}/publication`, 'PUT', {
+      title: 'Public database', content: '{}',
+    });
+    assert.equal(sourcePublication.status, 200, await sourcePublication.clone().text());
+    const { publication } = await sourcePublication.json() as { publication: { slug: string } };
+    const published = await f.host.fetch(new Request(`http://localhost/api/public/${publication.slug}`));
+    assert.equal(published.status, 200);
+    assertRedacted(JSON.parse((await published.json() as { content: string }).content));
+
+    const current = await f.get();
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', {
+      ...current,
+      templates: undefined,
+      views: current.views.map((view) => ({ ...view, defaultTemplateId: undefined })),
+    })).status, 200);
+    assert.deepEqual((await f.get()).templates, [template]);
+    await f.mutate({ type: 'template.delete', id: template.id });
+    const snapshot = f.db.sqlite.prepare(
+      'SELECT filename FROM page_history WHERE page_id=? AND content LIKE ? ORDER BY created_at DESC',
+    ).get(f.page.id, `%${secret}%`)!;
+    assert.ok(snapshot.filename);
+    const historyPath = `/api/history/${f.page.id}/version/${snapshot.filename}`;
+    assert.equal((await f.req('member', historyPath)).status, 403);
+    const history = await f.req('owner', historyPath);
+    assert.equal(history.status, 200);
+    assertRedacted(JSON.parse((await history.json() as { content: string }).content));
+  } finally {
+    await f.close();
+  }
+});
+
+test('linked chart views append once and require access to both live pages', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Target', 'doc');
+    await f.addRow('linked_row', 'Linked row');
+    const initial = await f.get();
+    const id = crypto.randomUUID();
+    const view = { ...initial.views[0], id, name: 'Chart rows', chartSlices: [
+      { category: { propertyId: 'title', keys: ['value:"Linked row"'] } },
+    ] };
+    const endpoint = `${f.endpoint}/linked`;
+    const request = { id, pageId: target.id, view };
+    for (const response of await Promise.all([
+      f.req('owner', endpoint, 'POST', request),
+      f.req('owner', endpoint, 'POST', request),
+    ])) assert.equal(response.status, 200, await response.clone().text());
+    const stored = (await (await f.req('owner', `/api/pages/${target.id}`)).json()) as { content: string };
+    const blocks = JSON.parse(stored.content);
+    assert.equal(blocks.filter((block: { type: string }) => block.type === 'linkedDatabase').length, 1);
+    assert.deepEqual(blocks[0].props.linkedViewId, id);
+    assert.equal(stored.content.includes('Linked row'), false);
+    assert.deepEqual((await f.get()).views, initial.views);
+    assert.equal((await f.req('owner', endpoint, 'POST', { ...request, view: { ...view, name: 'Conflict' } })).status, 409);
+    assert.equal((await f.req('owner', endpoint, 'POST', { ...request, pageId: f.page.id })).status, 403);
+
+    const live = `/api/database/linked/${id}`;
+    await f.req('owner', `/api/pages/${target.id}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'edit' });
+    assert.equal((await f.req('member', live)).status, 403);
+    await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', { email: 'other@example.test', permission: 'view' });
+    assert.equal((await f.req('other', live)).status, 404);
+    await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'view' });
+    const resolved = await f.req('member', live);
+    assert.equal(resolved.status, 200);
+    const result = await resolved.json() as {
+      sourceId: string; data: DbData; viewRevision: string; canConfigure: boolean;
+    };
+    assert.equal(result.sourceId, f.page.id);
+    assert.equal(result.data.permission, 'view');
+    assert.equal(result.canConfigure, true);
+    assert.equal(result.data.views[0].id, id);
+    assert.deepEqual(result.data.views[0].chartSlices, view.chartSlices);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    const sorted = { ...result.data.views[0], sorts: [{ propertyId: 'title', direction: 'desc' as const }] };
+    const updated = await f.req('member', live, 'PATCH', { view: sorted, viewRevision: result.viewRevision });
+    assert.equal(updated.status, 200, await updated.clone().text());
+    assert.deepEqual((await f.get()).views[0].sorts, initial.views[0].sorts);
+    assert.deepEqual((await f.get()).structureLock, {});
+    const replay = await f.req('member', live, 'PATCH', { view: sorted, viewRevision: result.viewRevision });
+    assert.equal(replay.status, 200);
+    const conflict = await f.req('member', live, 'PATCH', {
+      view: { ...sorted, name: 'Stale name' },
+      viewRevision: result.viewRevision,
+    });
+    assert.equal(conflict.status, 409);
+    await f.req('owner', `/api/pages/${target.id}/sharing/people`, 'POST', { email: 'other@example.test', permission: 'view' });
+    const viewer = await (await f.req('other', live)).json() as { canConfigure: boolean; viewRevision: string };
+    assert.equal(viewer.canConfigure, false);
+    assert.equal((await f.req('other', live, 'PATCH', {
+      view: { ...sorted, name: 'Forbidden' },
+      viewRevision: viewer.viewRevision,
+    })).status, 403);
+
+    const secondId = crypto.randomUUID();
+    const second = { id: secondId, pageId: target.id, view: { ...view, id: secondId } };
+    assert.equal((await f.req('member', endpoint, 'POST', second)).status, 200);
+    await f.req('owner', `/api/pages/${f.page.id}/sharing/people/member`, 'DELETE');
+    assert.equal((await f.req('member', live)).status, 403);
+
+    const publish = async () => {
+      const published = await f.req('owner', `/api/hosting/pages/${target.id}/publication`, 'PUT', {
+        title: target.title, content: stored.content,
+      });
+      assert.equal(published.status, 200, await published.clone().text());
+      const { publication } = await published.json() as { publication: { slug: string } };
+      const response = await f.host.fetch(new Request(`http://localhost/api/public/${publication.slug}`));
+      return await response.json() as { content: string };
+    };
+    const privateSource = await publish();
+    assert.equal(privateSource.content.includes(id), false);
+    assert.equal(privateSource.content.includes('Linked row'), false);
+    await f.addRow('nonmatching', 'Excluded row');
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing`, 'PUT', {
+      access: 'link', permission: 'view',
+    })).status, 200);
+    const publicSource = await publish();
+    assert.equal(publicSource.content.includes(id), false);
+    const snapshot = JSON.parse(JSON.parse(publicSource.content)[0].props.linkedSnapshot) as DbData;
+    assert.deepEqual(snapshot.rows.map((row) => row.id), ['linked_row']);
+
+    const legacy = await f.create('Legacy', 'doc');
+    const legacyContent = '# Headline\n\nSaved markdown';
+    await f.req('owner', `/api/pages/${legacy.id}/content`, 'PUT', { content: legacyContent });
+    const inEditorId = crypto.randomUUID();
+    const inEditor = { id: inEditorId, pageId: legacy.id, view: { ...initial.views[0], id: inEditorId }, insertInEditor: true };
+    assert.equal((await f.req('owner', endpoint, 'POST', inEditor)).status, 200);
+    assert.equal((await f.req('owner', endpoint, 'POST', inEditor)).status, 200);
+    assert.equal((await f.req('owner', `/api/database/linked/${inEditorId}`)).status, 404);
+    const draft = await (await f.req('owner', `/api/pages/${legacy.id}`)).json() as { content: string };
+    assert.equal(draft.content, legacyContent);
+    f.host.bindings.APPEND_LINKED_DATABASE_VIEW = undefined;
+    const edgeId = crypto.randomUUID();
+    const edge = await f.req('owner', endpoint, 'POST', {
+      id: edgeId, pageId: legacy.id, view: { ...view, id: edgeId },
+    });
+    assert.equal(edge.status, 200, await edge.clone().text());
+    const edgeContent = (await (await f.req('owner', `/api/pages/${legacy.id}`)).json()) as { content: string };
+    assert.deepEqual(JSON.parse(edgeContent.content).map((block: { type: string }) => block.type),
+      ['heading', 'paragraph', 'paragraph', 'linkedDatabase', 'paragraph']);
+    assert.match(edgeContent.content, /Headline/);
+    assert.match(edgeContent.content, /Saved markdown/);
   } finally {
     await f.close();
   }
@@ -310,6 +2084,22 @@ test('formulas and relation rollups use only accessible databases in the same wo
     assert.equal(result.computed?.local?.double, 6);
     assert.equal(result.computed?.local?.total, 21);
     assert.equal(result.relationOptions?.related?.[0]?.title, 'Secret target label');
+    await f.mutate({
+      type: 'property.add',
+      property: { id: 'relationMetric', name: 'Relation metric', type: 'formula', formula: 'prop("Total") + 1' },
+    });
+    const chartScope = { propertyId: 'relationMetric', keys: ['value:22'] };
+    await f.mutate({ type: 'view.update', id: result.defaultViewId, patch: {
+      type: 'chart',
+      chart: { categoryProperty: 'relationMetric', hiddenCategories: chartScope },
+    } });
+    await f.mutate({ type: 'view.add', view: {
+      ...result.views[0],
+      id: 'drilldown',
+      name: 'Chart rows',
+      chartSlices: [{ category: chartScope }],
+    } });
+    assert.deepEqual((await f.get()).views[0].chart?.hiddenCategories, chartScope);
     assert.equal(
       (
         await f.req('owner', f.endpoint + '/mutate', 'POST', {
@@ -328,6 +2118,10 @@ test('formulas and relation rollups use only accessible databases in the same wo
     assert.equal(member.relationOptions?.related, undefined);
     assert.equal(JSON.stringify(member).includes('Secret target label'), false);
     assert.equal(JSON.stringify(member).includes('"total":21'), false);
+    assert.deepEqual(member.views[0].chart?.hiddenCategories?.keys, []);
+    assert.deepEqual(member.views.find((view) => view.id === 'drilldown')?.chartSlices?.[0]?.category?.keys, []);
+    const memberPage = await (await f.req('member', `/api/pages/${f.page.id}`)).json() as { content: string };
+    assert.doesNotMatch(memberPage.content, /value:22/);
     const spaceB = (
       (await (await f.req('owner', '/api/workspaces', 'POST', { name: 'Other space' })).json()) as {
         workspace: Workspace;
@@ -730,6 +2524,1097 @@ test('granular column resizing merges concurrent columns, retries idempotently a
       permission: 'view',
     });
     assert.equal((await f.req('member', f.endpoint + '/mutate', 'POST', action)).status, 403);
+  } finally {
+    await f.close();
+  }
+});
+
+test('timeline ordering and column operations are view-local, atomic and validated', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'price', type: 'number', name: 'Price' } });
+    await f.addRow('first', 'First', { price: 25 });
+    await f.addRow('second', 'Second', { price: 50 });
+    const initial = await f.get();
+    const id = 'timeline';
+    await f.mutate({
+      type: 'view.add',
+      view: {
+        ...initial.views[0]!,
+        id,
+        name: 'Timeline',
+        type: 'timeline',
+        timelineColumns: [
+          { propertyId: 'title', visible: true },
+          { propertyId: 'price', visible: true },
+        ],
+      },
+    });
+    const move = { type: 'view.row.move', id, rowId: 'second', beforeId: 'first' } as const;
+    const calculate = {
+      type: 'view.timeline.column.aggregate', id, propertyId: 'price', aggregation: 'sum',
+    } as const;
+    await Promise.all([f.mutate(move), f.mutate(calculate)]);
+    const getTimeline = (data: DbData) => data.views.find((entry) => entry.id === id)!;
+    const saved = await f.get();
+    assert.deepEqual(saved.rows.map((row) => row.id), ['first', 'second']);
+    assert.deepEqual(getTimeline(saved).rowOrder, ['second', 'first']);
+    assert.equal(getTimeline(saved).timelineColumns?.[1]?.aggregation, 'sum');
+    assert.equal((await f.mutate(move)).revision, saved.revision);
+    await f.mutate({ type: 'view.update', id, patch: { sorts: [{ propertyId: 'price', direction: 'asc' }] } });
+    const sorted = await f.get();
+    assert.equal((await f.req('owner', f.endpoint + '/mutate', 'POST', move)).status, 400);
+    assert.equal((await f.get()).revision, sorted.revision);
+    await f.mutate({ type: 'row.delete', id: 'second' });
+    await f.mutate({ type: 'property.delete', id: 'price' });
+    const cleaned = getTimeline(await f.get());
+    assert.deepEqual(cleaned.rowOrder, ['first']);
+    assert.deepEqual(cleaned.timelineColumns, [{ propertyId: 'title', visible: true }]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('chart settings merge per field and reject invalid axis properties and calculations', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'amount', name: 'Amount', type: 'number' } });
+    await f.mutate({ type: 'property.add', property: { id: 'date', name: 'Date', type: 'date' } });
+    await f.mutate({ type: 'property.add', property: { id: 'file', name: 'Files', type: 'file' } });
+    const initial = await f.get(), id = initial.defaultViewId;
+    await f.mutate({
+      type: 'view.update',
+      id,
+      patch: { type: 'chart', chart: {
+        kind: 'line', valueProperty: 'amount', categoryProperty: 'date', aggregation: 'sum',
+      } },
+    });
+    await Promise.all([
+      f.mutate({ type: 'view.update', id, patch: { chart: { dateBucket: 'week' } } }),
+      f.mutate({ type: 'view.update', id, patch: { chart: { showGrid: false, height: 'large', smoothLine: true } } }),
+    ]);
+    const saved = await f.get();
+    assert.deepEqual(saved.views[0]?.chart, {
+      kind: 'line', aggregation: 'sum', dateBucket: 'week',
+      showGrid: false, categoryProperty: 'date', valueProperty: 'amount',
+      height: 'large', smoothLine: true,
+    });
+    for (const chart of [
+      { kind: 'scatter' },
+      { height: 'auto' },
+      { donutLabels: 'frequency' },
+      { gradientArea: 'yes' },
+      { categoryProperty: 'file' },
+      { seriesProperty: 'amount' },
+      { valueProperty: 'date', aggregation: 'sum' },
+    ]) {
+      const response = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+        type: 'view.update', id, patch: { chart },
+      });
+      assert.equal(response.status, 400);
+    }
+    assert.equal((await f.get()).revision, saved.revision);
+    await f.mutate({ type: 'property.delete', id: 'amount' });
+    const updated = (await f.get()).views[0]?.chart;
+    assert.equal(updated?.valueProperty, undefined);
+    assert.equal(updated?.aggregation, undefined);
+    assert.equal(updated?.categoryProperty, 'date');
+  } finally {
+    await f.close();
+  }
+});
+
+test('chart group visibility merges concurrent keys and validates axis changes and saved row constraints', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({
+      type: 'property.add',
+      property: { id: 'stage', name: 'Stage', type: 'status', options: [
+        { id: 'active', name: 'Active', color: 'blue' },
+        { id: 'done', name: 'Done', color: 'green' },
+      ] },
+    });
+    const current = await f.get();
+    const original = current.views[0];
+    const id = original.id;
+    await f.mutate({ type: 'view.update', id, patch: { type: 'chart', chart: { categoryProperty: 'stage' } } });
+    const toggle = (key: string, hidden: boolean): DbMutation => ({
+      type: 'view.chart.group.visibility', id, axis: 'category', propertyId: 'stage', key, hidden,
+    });
+    await Promise.all([
+      f.mutate(toggle('value:"active"', true)),
+      f.mutate(toggle('value:"done"', true)),
+      f.mutate({ type: 'view.update', id, patch: { chart: { height: 'large' } } }),
+    ]);
+    const saved = await f.get();
+    assert.deepEqual(saved.views[0].chart?.hiddenCategories, {
+      propertyId: 'stage',
+      keys: ['value:"active"', 'value:"done"'],
+    });
+    assert.equal(saved.views[0].chart?.height, 'large');
+    assert.equal((await f.mutate(toggle('value:"done"', true))).revision, saved.revision);
+    const reveal = await f.mutate(toggle('value:"done"', false));
+    assert.deepEqual(reveal.views[0].chart?.hiddenCategories?.keys, ['value:"active"']);
+    const invalid = await f.req('owner', f.endpoint + '/mutate', 'POST', toggle('value:[]', true));
+    assert.equal(invalid.status, 400);
+    await f.mutate({
+      type: 'view.update', id, patch: { chart: { categoryProperty: 'title' } },
+    });
+    const stale = await f.req('owner', f.endpoint + '/mutate', 'POST', toggle('value:"done"', true));
+    assert.equal(stale.status, 400);
+    const drilldown: DbMutation = { type: 'view.add', view: {
+      ...original, id: 'drilldown', name: 'Chart rows', type: 'table',
+      chartSlices: [{
+        category: { propertyId: 'stage', keys: ['value:"done"'] },
+      }],
+    } };
+    const created = await f.mutate(drilldown);
+    assert.equal((await f.mutate(drilldown)).revision, created.revision);
+    await f.mutate({ type: 'property.delete', id: 'stage' });
+    const final = await f.get();
+    assert.equal(final.views[0].chart?.hiddenCategories, undefined);
+    assert.deepEqual(final.views.find((view) => view.id === 'drilldown')?.chartSlices, [{ empty: true }]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('sub-items persist and validate their hierarchy, duplicate row documents, and trash a subtree atomically', async () => {
+  const f = await fixture();
+  try {
+    await f.addRow('parent', 'Parent');
+    await f.addRow('unrelated', 'Unrelated');
+    const attach = (id: string, parentRowId: string | null) => ({
+      type: 'row.reparent', id, parentRowId,
+    }) as const;
+    const rejected = (action: DbMutation) =>
+      f.req('owner', f.endpoint + '/mutate', 'POST', action);
+    assert.equal((await rejected(attach('unrelated', 'parent'))).status, 400);
+    const { defaultViewId } = await f.get();
+    const enabled = await f.mutate({
+      type: 'view.update',
+      id: defaultViewId,
+      patch: { subItemsDisplay: 'nested', subItemsFilter: 'children' },
+      subItemsEnabled: true,
+    });
+    assert.equal(enabled.subItemsEnabled, true);
+    assert.equal(enabled.views[0]?.subItemsDisplay, 'nested');
+    assert.equal(enabled.views[0]?.subItemsFilter, 'children');
+    const childResponse = await f.req('owner', f.endpoint + '/row', 'POST', {
+      cells: { title: 'Child' }, parentRowId: 'parent',
+    });
+    assert.equal(childResponse.status, 200, await childResponse.clone().text());
+    const { row: child } = await childResponse.json() as { row: DbData['rows'][number] };
+    assert.equal(child.parentRowId, 'parent');
+    await f.addRow('grandchild', 'Grandchild');
+    const nested = await f.mutate(attach('grandchild', child.id));
+    assert.equal((await rejected(attach('parent', 'grandchild'))).status, 400);
+    assert.equal((await rejected(attach(child.id, child.id))).status, 400);
+    assert.equal((await rejected(attach(child.id, 'missing'))).status, 400);
+    assert.equal(
+      (await f.req('owner', f.endpoint, 'PUT', {
+        ...nested,
+        rows: nested.rows.map((row) => row.id === 'grandchild' ? { ...row, parentRowId: 'missing' } : row),
+      })).status,
+      400,
+    );
+    assert.equal((await f.get()).revision, nested.revision);
+
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await rejected({ type: 'database.subItems', enabled: false })).status, 409);
+    assert.equal((await rejected({
+      type: 'view.update', id: defaultViewId, patch: {}, subItemsEnabled: false,
+    })).status, 409);
+    const locked = await f.get();
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', {
+      ...locked, subItemsEnabled: false,
+    })).status, 409);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+
+    const materialize = async (rowId: string) => {
+      const response = await f.req('owner', `${f.endpoint}/row/${rowId}/page`);
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as { pageId: string }).pageId;
+    };
+    const originalPages = new Map<string, { pageId: string; body: string }>();
+    for (const rowId of ['parent', 'grandchild', child.id]) {
+      const pageId = await materialize(rowId);
+      const body = JSON.stringify([{
+        id: 'text', type: 'paragraph', props: {}, children: [],
+        content: [{ type: 'text', text: `Body of ${rowId}`, styles: {} }],
+      }]);
+      assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content: body })).status, 200);
+      originalPages.set(rowId, { pageId, body });
+    }
+
+    const duplicate = { type: 'row.duplicate', id: 'parent', newId: 'parent_copy' } as const;
+    const [copy, replay] = await Promise.all([f.mutate(duplicate), f.mutate(duplicate)]);
+    assert.equal(copy.revision, replay.revision);
+    assert.equal(copy.rows.length, 7);
+    const copiedParent = copy.rows.find((row) => row.id === 'parent_copy')!;
+    const copiedChild = copy.rows.find((row) => row.parentRowId === copiedParent.id)!;
+    const copiedGrandchild = copy.rows.find((row) => row.parentRowId === copiedChild.id)!;
+    for (const [originalId, duplicate] of [
+      ['parent', copiedParent], [child.id, copiedChild], ['grandchild', copiedGrandchild],
+    ] as const) {
+      const original = originalPages.get(originalId)!;
+      assert.ok(duplicate.pageId && duplicate.pageId !== original.pageId);
+      assert.equal(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(duplicate.pageId)?.content, original.body);
+    }
+
+    const afterDelete = await f.mutate({ type: 'row.delete', id: copiedParent.id });
+    assert.deepEqual(afterDelete.rows.map((row) => row.id), ['parent', 'unrelated', child.id, 'grandchild']);
+    for (const row of [copiedParent, copiedChild, copiedGrandchild]) {
+      assert.equal((await f.req('owner', `/api/pages/${row.pageId}`)).status, 404);
+      assert.ok(f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(row.pageId!));
+    }
+    const trashId = f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(copiedChild.pageId!)?.trash_id as string;
+    await restoreFromTrash(f.db.binding(), trashId);
+    assert.equal((await f.get()).rows.find((row) => row.id === copiedChild.id)?.parentRowId, undefined);
+
+    const disabled = await f.mutate({ type: 'database.subItems', enabled: false });
+    assert.equal(disabled.subItemsEnabled, undefined);
+    assert.equal(disabled.rows.find((row) => row.id === child.id)?.parentRowId, 'parent');
+    assert.equal((await rejected(attach(child.id, null))).status, 400);
+    const disabledDeletion = await f.mutate({ type: 'row.delete', id: 'parent' });
+    assert.equal(disabledDeletion.rows.find((row) => row.id === child.id)?.parentRowId, undefined);
+    assert.equal(disabledDeletion.rows.find((row) => row.id === 'grandchild')?.parentRowId, child.id);
+  } finally {
+    await f.close();
+  }
+});
+
+test('dependencies cascade through dated tasks, with competing blockers and atomic validation', async () => {
+  const f = await fixture();
+  try {
+    for (const id of ['starts', 'finishes'])
+      await f.mutate({ type: 'property.add', property: { id, name: id, type: 'date' } });
+    for (const [id, starts, finishes] of [
+      ['design', '2026-03-02', '2026-03-03'],
+      ['build', '2026-03-05', '2026-03-06'],
+      ['ship', '2026-03-09', '2026-03-10'],
+      ['signoff', '2026-03-06', '2026-03-08'],
+    ])
+      await f.addRow(id, id, { starts, finishes });
+    const { views } = await f.get();
+    const dependencies = {
+      mode: 'preserve',
+      avoidWeekends: false,
+      startPropertyId: 'starts',
+      endPropertyId: 'finishes',
+    } as const;
+    const configured = await f.mutate({
+      type: 'view.update', id: views[0].id, patch: { name: 'Project plan' }, dependencies,
+    });
+    assert.equal(configured.views[0].name, 'Project plan');
+    assert.deepEqual(configured.dependencies, dependencies);
+    const link = (id: string, predecessorId: string): DbMutation =>
+      ({ type: 'row.dependency', id, predecessorId, enabled: true });
+    await f.mutate(link('build', 'design'));
+    await f.mutate(link('ship', 'build'));
+    const linked = await f.mutate(link('ship', 'signoff'));
+    const replayed = await f.mutate(link('ship', 'signoff'));
+    assert.equal(replayed.revision, linked.revision);
+
+    for (const invalid of [link('design', 'ship'), link('design', 'design'), link('design', 'missing')])
+      assert.equal((await f.req('owner', `${f.endpoint}/mutate`, 'POST', invalid)).status, 400);
+    assert.equal((await f.get()).revision, linked.revision);
+    const schedule = (data: DbData, id: string) => {
+      const { starts, finishes } = data.rows.find((row) => row.id === id)!.cells;
+      return [starts, finishes];
+    };
+    const later = await f.mutate({
+      type: 'row.update', id: 'design',
+      cells: { starts: '2026-03-05', finishes: '2026-03-06' },
+    });
+    assert.deepEqual(schedule(later, 'build'), ['2026-03-08', '2026-03-09']);
+    assert.deepEqual(schedule(later, 'ship'), ['2026-03-12', '2026-03-13']);
+    const earlier = await f.mutate({
+      type: 'row.update', id: 'design',
+      cells: { starts: '2026-02-27', finishes: '2026-02-28' },
+    });
+    assert.deepEqual(schedule(earlier, 'build'), ['2026-03-02', '2026-03-03']);
+    assert.deepEqual(schedule(earlier, 'ship'), ['2026-03-09', '2026-03-10']);
+
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    const cannotDisable = await f.req('owner', `${f.endpoint}/mutate`, 'POST', {
+      type: 'database.dependencies', config: null,
+    });
+    assert.equal(cannotDisable.status, 409);
+    await f.mutate({ ...link('ship', 'build'), enabled: false } as DbMutation);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+    const disabled = await f.mutate({ type: 'database.dependencies', config: null });
+    assert.equal(disabled.dependencies, undefined);
+    assert.deepEqual(disabled.rows.find((row) => row.id === 'ship')?.dependsOn, ['signoff']);
+    assert.equal(
+      (await f.req('owner', `${f.endpoint}/mutate`, 'POST', link('ship', 'design'))).status, 400,
+    );
+    const removed = await f.mutate({ type: 'row.delete', id: 'signoff' });
+    assert.equal(removed.rows.find((row) => row.id === 'ship')?.dependsOn, undefined);
+    await f.mutate({ type: 'database.dependencies', config: dependencies });
+    const propertyRemoved = await f.mutate({ type: 'property.delete', id: 'finishes' });
+    assert.deepEqual(propertyRemoved.dependencies, {
+      mode: 'preserve', avoidWeekends: false, startPropertyId: 'starts',
+    });
+  } finally {
+    await f.close();
+  }
+});
+
+test('overlap scheduling preserves date ranges, avoids weekend endpoints, and can be disabled', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'dates', name: 'Schedule', type: 'date' } });
+    const config = { mode: 'overlap', avoidWeekends: true, startPropertyId: 'dates' } as const;
+    await f.mutate({ type: 'database.dependencies', config });
+    await f.addRow('first', 'Friday task', { dates: '2026-03-05/2026-03-06' });
+    await f.addRow('next', 'Overlapping task', { dates: '2026-03-06/2026-03-07' });
+    const linked = await f.mutate({
+      type: 'row.dependency', id: 'next', predecessorId: 'first', enabled: true,
+    });
+    const value = (data: DbData, id: string) => data.rows.find((row) => row.id === id)?.cells.dates;
+    assert.equal(value(linked, 'next'), '2026-03-09/2026-03-10');
+    const movedEarlier = await f.mutate({
+      type: 'row.update', id: 'first', cells: { dates: '2026-03-02/2026-03-03' },
+    });
+    assert.equal(value(movedEarlier, 'next'), '2026-03-09/2026-03-10');
+
+    await f.addRow('timed_first', 'Timed task', {
+      dates: '2026-03-04T08:00+09:00/2026-03-04T10:00+09:00',
+    });
+    await f.addRow('timed_next', 'Timed successor', {
+      dates: '2026-03-04T10:00+09:00/2026-03-04T11:30+09:00',
+    });
+    const touching = await f.mutate({
+      type: 'row.dependency', id: 'timed_next', predecessorId: 'timed_first', enabled: true,
+    });
+    assert.equal(value(touching, 'timed_next'), '2026-03-04T10:00+09:00/2026-03-04T11:30+09:00');
+    const timedShift = await f.mutate({
+      type: 'row.update', id: 'timed_first',
+      cells: { dates: '2026-03-04T08:00+09:00/2026-03-04T12:15+09:00' },
+    });
+    assert.equal(value(timedShift, 'timed_next'), '2026-03-04T12:15+09:00/2026-03-04T13:45+09:00');
+    await f.mutate({ type: 'database.dependencies', config: { ...config, mode: 'none' } });
+    const noShift = await f.mutate({
+      type: 'row.update', id: 'timed_first',
+      cells: { dates: '2026-03-04T08:00+09:00/2026-03-04T14:00+09:00' },
+    });
+    assert.equal(value(noShift, 'timed_next'), value(timedShift, 'timed_next'));
+  } finally {
+    await f.close();
+  }
+});
+
+test('status categories persist through API option changes without changing logical row selections', async () => {
+  const f = await fixture();
+  try {
+    const data = await f.mutate({
+      type: 'property.add', property: { id: 'progress', type: 'status', name: 'Progress' },
+    });
+    const option = { id: 'published', name: 'Published', color: 'gray', statusCategory: 'complete' } as const;
+    await f.mutate({ type: 'property.option.add', id: 'progress', option });
+    await f.addRow('published', 'Published row', { progress: option.id });
+    const view = data.views[0].id;
+    await f.mutate({
+      type: 'view.update', id: view, patch: {
+        groupBy: 'progress',
+        groupSettings: { propertyId: 'progress', mode: 'statusCategory', hidden: ['statusCategory:todo'] },
+      },
+    });
+    const saved = await f.get();
+    const property = saved.schema.properties.find(({ id }) => id === 'progress')!;
+    await f.mutate({
+      type: 'property.update', id: property.id,
+      patch: { options: property.options?.map((entry) =>
+        entry.id === option.id ? { ...entry, statusCategory: 'inProgress' } : entry) },
+    });
+    const updated = await f.get();
+    assert.equal(updated.rows[0].cells.progress, option.id);
+    assert.equal(updated.schema.properties.find(({ id }) => id === property.id)
+      ?.options?.find(({ id }) => id === option.id)?.statusCategory, 'inProgress');
+    assert.deepEqual(updated.views[0].groupSettings, {
+      propertyId: 'progress', mode: 'statusCategory', hidden: ['statusCategory:todo'],
+    });
+    const invalid = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+      type: 'property.option.add', id: 'progress', option: { ...option, statusCategory: 'other' },
+    });
+    assert.equal(invalid.status, 400);
+    assert.equal((await f.get()).revision, updated.revision);
+  } finally {
+    await f.close();
+  }
+});
+
+test('checkbox status display is view-scoped, validated, and repaired in linked and published views', async () => {
+  const f = await fixture();
+  try {
+    for (const id of ['progress', 'review'])
+      await f.mutate({ type: 'property.add', property: { id, type: 'status', name: id } });
+    const initial = await f.addRow('working', 'Working', { progress: 'status_in_progress' });
+    const id = initial.defaultViewId;
+    const statusDisplay = { progress: 'checkbox', review: 'checkbox' } as const;
+    const saved = await f.mutate({ type: 'view.update', id, patch: { statusDisplay } });
+    assert.deepEqual(saved.views[0].statusDisplay, statusDisplay);
+    assert.equal(saved.rows[0].cells.progress, 'status_in_progress');
+    const copy = await f.mutate({ type: 'view.duplicate', id, newId: 'copy' });
+    assert.deepEqual(copy.views.find(({ id }) => id === 'copy')?.statusDisplay, statusDisplay);
+    const reset = await f.mutate({ type: 'view.update', id: 'copy', patch: { statusDisplay: {} } });
+    assert.equal(reset.views.find(({ id }) => id === 'copy')?.statusDisplay, undefined);
+    assert.deepEqual((await f.get()).views[0].statusDisplay, statusDisplay);
+    for (const invalid of [
+      null, [], 'checkbox', { title: 'checkbox' }, { missing: 'checkbox' },
+      { progress: 'label' }, { progress: true },
+    ]) {
+      const response = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+        type: 'view.update', id, patch: { statusDisplay: invalid },
+      });
+      assert.equal(response.status, 400, await response.clone().text());
+    }
+    assert.equal((await f.get()).revision, reset.revision);
+
+    const destination = await f.create('Status display copy', 'doc');
+    const linkId = crypto.randomUUID();
+    const link = await f.req('owner', f.endpoint + '/linked', 'POST', {
+      id: linkId, pageId: destination.id, view: { ...saved.views[0], id: linkId },
+    });
+    assert.equal(link.status, 200, await link.clone().text());
+    const endpoint = `/api/database/linked/${linkId}`;
+    const linked = (await (await f.req('owner', endpoint)).json()) as { data: DbData; viewRevision: string };
+    assert.deepEqual(linked.data.views[0].statusDisplay, statusDisplay);
+    const rejected = await f.req('owner', endpoint, 'PATCH', {
+      viewRevision: linked.viewRevision, view: { ...linked.data.views[0], statusDisplay: { title: 'checkbox' } },
+    });
+    assert.equal(rejected.status, 400);
+
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing`, 'PUT', {
+      access: 'link', permission: 'view',
+    })).status, 200);
+    const { content } = await (await f.req('owner', `/api/pages/${destination.id}`)).json() as { content: string };
+    const publication = await f.req('owner', `/api/hosting/pages/${destination.id}/publication`, 'PUT', {
+      title: destination.title, content,
+    });
+    assert.equal(publication.status, 200, await publication.clone().text());
+    const { publication: { slug } } = await publication.json() as { publication: { slug: string } };
+    const response = await f.host.fetch(new Request(`http://localhost/api/public/${slug}`));
+    const published = await response.json() as { content: string };
+    const blocks = JSON.parse(published.content) as { type: string; props: { linkedSnapshot: string } }[];
+    const snapshot = JSON.parse(blocks.find(({ type }) => type === 'linkedDatabase')!.props.linkedSnapshot) as DbData;
+    assert.deepEqual(snapshot.views[0].statusDisplay, statusDisplay);
+    assert.equal(snapshot.rows[0].cells.progress, 'status_in_progress');
+
+    const retyped = await f.mutate({ type: 'property.update', id: 'progress', patch: { type: 'select' } });
+    assert.deepEqual(retyped.views[0].statusDisplay, { review: 'checkbox' });
+    const repaired = await (await f.req('owner', endpoint)).json() as { data: DbData };
+    assert.deepEqual(repaired.data.views[0].statusDisplay, { review: 'checkbox' });
+    const removed = await f.mutate({ type: 'property.delete', id: 'review' });
+    assert.equal(removed.views[0].statusDisplay, undefined);
+    const pruned = await (await f.req('owner', endpoint)).json() as { data: DbData };
+    assert.equal(pruned.data.views[0].statusDisplay, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('status filters match mixed targets and keep stale exclusions closed in linked publication', async () => {
+  const f = await fixture();
+  try {
+    const initial = await f.mutate({
+      type: 'property.add',
+      property: { id: 'progress', type: 'status', name: 'Progress', options: [
+        { id: 'queued', name: 'Queued', color: 'gray', statusCategory: 'todo' },
+        { id: 'ongoing', name: 'Ongoing', color: 'blue', statusCategory: 'inProgress' },
+        { id: 'review', name: 'Review', color: 'orange', statusCategory: 'todo' },
+        { id: 'shipped', name: 'Shipped', color: 'green', statusCategory: 'complete' },
+        { id: 'custom', name: 'Custom', color: 'orange', statusCategory: 'todo' },
+      ] },
+    });
+    for (const [id, progress] of [
+      ['planning', 'queued'], ['working', 'ongoing'], ['reviewing', 'review'],
+      ['completed', 'shipped'], ['reclassified', 'custom'],
+    ]) await f.addRow(id, id, { progress });
+    await f.addRow('manual', 'Manual include');
+    await f.addRow('blank', 'Blank');
+    const positives: DbFilter = {
+      id: 'mixed', propertyId: 'progress', operator: 'equals',
+      statusTargets: [{ type: 'category', value: 'inProgress' }, { type: 'option', value: 'review' }],
+    };
+    const negatives: DbFilter = {
+      id: 'excluded', propertyId: 'progress', operator: 'not_equals',
+      statusTargets: [{ type: 'category', value: 'complete' }, { type: 'option', value: 'review' }],
+    };
+    const nest = (filter: DbFilter): DbFilterExpression[] => [{
+      id: 'either', type: 'group', mode: 'or', filters: [
+        filter, { id: 'include', propertyId: 'title', operator: 'equals', value: 'Manual include' },
+      ],
+    }];
+    const viewId = initial.defaultViewId;
+    const saved = await f.mutate({ type: 'view.update', id: viewId, patch: { filters: nest(positives) } });
+    assert.deepEqual(saved.views[0].filters, nest(positives));
+    assert.deepEqual(visibleRows(saved, saved.views[0]).map(({ id }) => id), ['working', 'reviewing', 'manual']);
+    const legacy = {
+      ...saved.views[0], filters: [{ id: 'legacy', propertyId: 'progress', operator: 'equals', value: 'Review' }] as DbFilter[],
+    };
+    assert.deepEqual(visibleRows(saved, legacy).map(({ id }) => id), ['reviewing']);
+    for (const malformed of [
+      { ...positives, operator: 'contains' },
+      { ...positives, propertyId: 'title' },
+      { ...positives, propertyId: 'missing' },
+      { ...positives, statusTargets: [] },
+      { ...positives, statusTargets: [{ type: 'category', value: 'other' }] },
+      { ...positives, statusTargets: [{ type: 'option', value: 'missing' }] },
+      { ...positives, statusTargets: [{ type: 'option', value: 'review' }, { type: 'option', value: 'review' }] },
+      { ...positives, value: 'review' },
+    ]) {
+      const response = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+        type: 'view.update', id: viewId,
+        patch: { filters: [{ id: 'either', type: 'group', mode: 'or', filters: [malformed] }] },
+      });
+      assert.equal(response.status, 400, await response.clone().text());
+    }
+    assert.equal((await f.get()).revision, saved.revision);
+
+    const destination = await f.create('Status filtered copies', 'doc');
+    const createLinked = async (name: string, filters: DbFilterExpression[]) => {
+      const id = crypto.randomUUID();
+      const response = await f.req('owner', f.endpoint + '/linked', 'POST', {
+        id, pageId: destination.id, view: { ...saved.views[0], id, name, filters },
+      });
+      assert.equal(response.status, 200, await response.clone().text());
+      return `/api/database/linked/${id}`;
+    };
+    await createLinked('Included status', nest(positives));
+    const negativeLink = await createLinked('Excluded status', [negatives]);
+    const readLinked = async (endpoint: string) => {
+      const response = await f.req('owner', endpoint);
+      assert.equal(response.status, 200);
+      return (await response.json()) as { data: DbData; viewRevision: string };
+    };
+    const negative = await readLinked(negativeLink);
+    assert.deepEqual(visibleRows(negative.data, negative.data.views[0]).map(({ id }) => id),
+      ['planning', 'working', 'reclassified', 'manual', 'blank']);
+    const status = saved.schema.properties.find(({ id }) => id === 'progress')!;
+    const changed = await f.mutate({
+      type: 'property.update', id: status.id, patch: {
+        options: status.options?.filter(({ id }) => id !== 'review').map((option) =>
+          option.id === 'custom' ? { ...option, statusCategory: 'inProgress' } : option,
+        ),
+      },
+    });
+    assert.deepEqual(visibleRows(changed, changed.views[0]).map(({ id }) => id), ['working', 'reclassified', 'manual']);
+    const stale = await readLinked(negativeLink);
+    assert.deepEqual(stale.data.views[0].filters, [negatives]);
+    assert.deepEqual(visibleRows(stale.data, stale.data.views[0]), []);
+    const staleUpdate = await f.req('owner', negativeLink, 'PATCH', {
+      viewRevision: stale.viewRevision, view: { ...stale.data.views[0], name: 'Still excluded' },
+    });
+    assert.equal(staleUpdate.status, 200, await staleUpdate.clone().text());
+    assert.equal((await readLinked(negativeLink)).data.views[0].name, 'Still excluded');
+
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing`, 'PUT', {
+      access: 'link', permission: 'view',
+    })).status, 200);
+    const { content } = await (await f.req('owner', `/api/pages/${destination.id}`)).json() as { content: string };
+    const publication = await f.req('owner', `/api/hosting/pages/${destination.id}/publication`, 'PUT', {
+      title: destination.title, content,
+    });
+    assert.equal(publication.status, 200, await publication.clone().text());
+    const { publication: { slug } } = await publication.json() as { publication: { slug: string } };
+    const publicResponse = await f.host.fetch(new Request(`http://localhost/api/public/${slug}`));
+    const published = (await publicResponse.json()) as { content: string };
+    const snapshots = (JSON.parse(published.content) as { type: string; props: { linkedSnapshot: string } }[])
+      .filter((block) => block.type === 'linkedDatabase')
+      .map((block) => JSON.parse(block.props.linkedSnapshot) as DbData);
+    assert.deepEqual(snapshots.map(({ rows }) => rows.map(({ id }) => id)), [
+      ['working', 'reclassified', 'manual'], [],
+    ]);
+
+    const retyped = await f.mutate({ type: 'property.update', id: 'progress', patch: { type: 'select' } });
+    assert.deepEqual(retyped.views[0].filters, nest(positives));
+    assert.deepEqual(visibleRows(retyped, retyped.views[0]).map(({ id }) => id), ['manual']);
+    const retypedLink = await readLinked(negativeLink);
+    assert.deepEqual(visibleRows(retypedLink.data, retypedLink.data.views[0]), []);
+    const removed = await f.mutate({ type: 'property.delete', id: 'progress' });
+    assert.deepEqual(removed.views[0].filters, nest(positives));
+    assert.deepEqual(visibleRows(removed, removed.views[0]).map(({ id }) => id), ['manual']);
+    const renamed = await f.mutate({ type: 'view.update', id: viewId, patch: { name: 'Renamed' } });
+    assert.deepEqual(renamed.views[0].filters, nest(positives));
+  } finally {
+    await f.close();
+  }
+});
+
+test('person group settings resolve names only within the viewer workspace access', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({
+      type: 'property.add', property: { id: 'person', type: 'person', name: 'Person' },
+    });
+    await f.mutate({
+      type: 'row.add',
+      row: {
+        id: 'assigned', cells: { title: 'Work', person: ['owner'] },
+        createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+      },
+    });
+    const data = await f.get();
+    const hidden = [chartValueKey('owner')];
+    const saved = await f.mutate({
+      type: 'view.update', id: data.defaultViewId,
+      patch: { groupBy: 'person', groupSettings: { propertyId: 'person', hidden: ['list:["owner"]'] } },
+    });
+    assert.deepEqual(saved.views[0].groupSettings?.hidden, hidden);
+    assert.deepEqual(saved.relationOptions?.person, [{ id: 'owner', title: 'Owner' }]);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'other@example.test', permission: 'view',
+    })).status, 200);
+    const shared = await f.get('other');
+    assert.deepEqual(shared.views[0].groupSettings?.hidden, []);
+    assert.deepEqual(shared.relationOptions?.person, [{ id: 'other', title: 'Other' }]);
+    assert.deepEqual((await f.get()).views[0].groupSettings?.hidden, hidden);
+  } finally {
+    await f.close();
+  }
+});
+
+test('published linked sub-items and dependencies only contain allowed rows', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Published sub-items', 'doc');
+    await f.addRow('parent', 'Parent');
+    await f.addRow('child', 'Child');
+    await f.addRow('unrelated', 'Filtered out');
+    await f.mutate({ type: 'database.subItems', enabled: true });
+    await f.mutate({ type: 'row.reparent', id: 'child', parentRowId: 'parent' });
+    await f.mutate({ type: 'database.dependencies', config: { mode: 'none', avoidWeekends: false } });
+    const data = await f.mutate({
+      type: 'row.dependency', id: 'child', predecessorId: 'parent', enabled: true,
+    });
+    for (const [selection, value] of [['parents', 'Parent'], ['children', 'Child']] as const) {
+      const id = crypto.randomUUID();
+      const result = await f.req('owner', `${f.endpoint}/linked`, 'POST', {
+        id, pageId: target.id, view: {
+          ...data.views[0], id, name: selection, type: selection === 'parents' ? 'table' : 'timeline',
+          filters: [{ id: 'title_filter', propertyId: 'title', operator: 'equals', value }],
+          groupBy: 'title',
+          groupSettings: {
+            propertyId: 'title', order: ['Parent', 'Child', 'Filtered out'].map(chartValueKey),
+          },
+          subItemsDisplay: 'nested',
+          subItemsFilter: selection,
+        },
+      });
+      assert.equal(result.status, 200, await result.clone().text());
+      if (selection === 'children') {
+        const endpoint = `/api/database/linked/${id}`;
+        const linked = await f.req('owner', endpoint);
+        assert.equal(linked.status, 200);
+        const { data, viewRevision } = await linked.json() as { data: DbData; viewRevision: string };
+        const view = data.views[0];
+        assert.equal(view.type, 'timeline');
+        assert.deepEqual(view.groupSettings?.order, ['Parent', 'Child', 'Filtered out'].map(chartValueKey));
+        const updated = await f.req('owner', endpoint, 'PATCH', {
+          viewRevision,
+          view: { ...view, groupSettings: { ...view.groupSettings, hideEmpty: true } },
+        });
+        assert.equal(updated.status, 200, await updated.clone().text());
+      }
+    }
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing`, 'PUT', {
+      access: 'link', permission: 'view',
+    })).status, 200);
+    const { content } = await (await f.req('owner', `/api/pages/${target.id}`)).json() as { content: string };
+    const publish = await f.req('owner', `/api/hosting/pages/${target.id}/publication`, 'PUT', {
+      title: target.title, content,
+    });
+    assert.equal(publish.status, 200, await publish.clone().text());
+    const { publication } = await publish.json() as { publication: { slug: string } };
+    const response = await f.host.fetch(new Request(`http://localhost/api/public/${publication.slug}`));
+    const published = await response.json() as { content: string };
+    assert.equal(published.content.includes('Filtered out'), false);
+    const links = (JSON.parse(published.content) as { type: string; props: { linkedSnapshot: string } }[])
+      .filter((block) => block.type === 'linkedDatabase')
+      .map((block) => normalizeDatabase(JSON.parse(block.props.linkedSnapshot)));
+    assert.equal(links.length, 2);
+    const [parents, children] = links;
+    assert.deepEqual(parents.views[0].groupSettings?.order, ['Parent', 'Child'].map(chartValueKey));
+    assert.deepEqual(children.views[0].groupSettings?.order, [chartValueKey('Child')]);
+    assert.equal(children.views[0].groupSettings?.hideEmpty, true);
+    assert.equal(parents.subItemsEnabled, true);
+    assert.deepEqual(parents.rows.find((row) => row.id === 'child')?.dependsOn, ['parent']);
+    assert.equal(children.rows.find((row) => row.id === 'child')?.dependsOn, undefined);
+    assert.deepEqual(subItemViewRows(parents, parents.views[0]).map(({ id, parentRowId }) => ({ id, parentRowId })), [
+      { id: 'parent', parentRowId: undefined }, { id: 'child', parentRowId: 'parent' },
+    ]);
+    assert.deepEqual(subItemViewRows(children, children.views[0]).map(({ id, parentRowId }) => ({ id, parentRowId })), [
+      { id: 'child', parentRowId: undefined },
+    ]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('item discussions preserve root block anchors through permissions and trash without publishing comments', async () => {
+  const f = await fixture();
+  try {
+    for (const id of ['discussed', 'other-row']) await f.addRow(id);
+    const open = async (id: string) => {
+      const response = await f.req('owner', `${f.endpoint}/row/${id}/page`);
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as { pageId: string }).pageId;
+    };
+    const pageId = await open('discussed');
+    const otherPage = await open('other-row');
+    const beforeSelection = 'Published row body. ';
+    const quote = 'Picked 🙂\ufffc';
+    const blocks = [{
+      id: 'body-anchor', type: 'paragraph' as const, props: {}, children: [],
+      content: [
+        { type: 'text' as const, text: `${beforeSelection}Picked 🙂`, styles: {} },
+        { type: 'mention' as const, mentionType: 'user' as const, id: 'member', name: 'Member' },
+        { type: 'text' as const, text: ' after.', styles: {} },
+      ],
+    }, {
+      id: 'next-block', type: 'paragraph' as const, props: {}, children: [],
+      content: [{ type: 'text' as const, text: '두 번째 블록.', styles: {} }],
+    }];
+    const body = JSON.stringify(blocks);
+    const doc = new Y.Doc();
+    initializeDocument(doc, blocks);
+    const leaf = captureDocument(doc).leaves.get('body-anchor')!.text;
+    const encode = (index: number) =>
+      Buffer.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(leaf, index))).toString('base64');
+    const start = beforeSelection.length;
+    const end = start + quote.length;
+    const range = { blockId: 'body-anchor', start, end, quote, prefix: beforeSelection, suffix: ' after.',
+      relativeStart: encode(start), relativeEnd: encode(end) };
+    doc.destroy();
+    const textAnchor = { ranges: [range, { blockId: 'next-block', start: 0, end: 4, quote: '두 번째' }] };
+    assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content: body })).status, 200);
+    for (const [email, permission] of [['member@example.test', 'comment'], ['other@example.test', 'view']]) {
+      const response = await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', { email, permission });
+      assert.equal(response.status, 200);
+    }
+    const path = `/api/comments/${pageId}`;
+    const anchoredText = 'Internal anchored review';
+    const anchored = { text: anchoredText, blockId: 'body-anchor' };
+    const selected = { ...anchored, text: 'Internal selected-text review', textAnchor };
+    assert.equal((await f.req('other', path, 'POST', anchored)).status, 403);
+    assert.equal((await f.req('other', path, 'POST', selected)).status, 403);
+    for (const blockId of [123, '', 'a'.repeat(129), 'two blocks', 'with#hash'])
+      assert.equal((await f.req('member', path, 'POST', { text: 'Invalid anchor', blockId })).status, 400);
+    assert.equal((await f.req('owner', `/api/comments/${f.page.id}`, 'POST', anchored)).status, 400);
+    assert.equal((await f.req('owner', `/api/comments/${f.page.id}`, 'POST', selected)).status, 400);
+    for (const invalid of [
+      { text: selected.text, textAnchor },
+      { ...selected, blockId: 'next-block' },
+      { ...selected, textAnchor: { ranges: [] } },
+      { ...selected, textAnchor: { ranges: [range, range] } },
+      { ...selected, textAnchor: { ranges: [range, ...Array.from({ length: 32 }, (_, index) => ({
+        blockId: `block-${index}`, start: 0, end: 1, quote: 'x',
+      }))] } },
+      { ...selected, textAnchor: { ranges: [{ ...range, start: -1 }] } },
+      { ...selected, textAnchor: { ranges: [{ ...range, end: start }] } },
+      { ...selected, textAnchor: { ranges: [{ ...range, end: end + 0.5 }] } },
+      { ...selected, textAnchor: { ranges: [{ ...range, quote: 'too short' }] } },
+      { ...selected, textAnchor: { ranges: [{ ...range, prefix: '가'.repeat(33) }] } },
+      { ...selected, textAnchor: { ranges: [{ ...range, suffix: 12 }] } },
+      { ...selected, textAnchor: { ranges: [{ ...range, relativeEnd: undefined }] } },
+      { ...selected, textAnchor: { ranges: [{ ...range, relativeEnd: 'not valid base64' }] } },
+      { ...selected, textAnchor: { ranges: [{ ...range, relativeEnd: 'A'.repeat(260) }] } },
+      { ...selected, textAnchor: { ranges: [range, { blockId: 'next-block', start: 0, end: 12_000, quote: 'x'.repeat(12_000) }] } },
+    ]) assert.equal((await f.req('member', path, 'POST', invalid)).status, 400);
+    const comment = async (response: Response) => {
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as { comment: Comment }).comment;
+    };
+    const root = await comment(await f.req('member', path, 'POST', anchored));
+    assert.equal(root.parentId, null);
+    assert.equal(root.blockId, 'body-anchor');
+    assert.equal(Object.hasOwn(root, 'textAnchor'), false);
+    const general = await comment(await f.req('owner', path, 'POST', { text: 'General discussion', blockId: null }));
+    assert.equal(Object.hasOwn(general, 'blockId'), false);
+    assert.equal((await f.req('member', path, 'POST', { ...anchored, parentId: root.id })).status, 400);
+    assert.equal((await f.req('owner', `/api/comments/${otherPage}`, 'POST', { text: 'Wrong page', parentId: root.id })).status, 404);
+    const reply = await comment(await f.req('owner', path, 'POST', { text: 'Internal anchored reply', parentId: root.id }));
+    assert.equal(reply.parentId, root.id);
+    assert.equal(Object.hasOwn(reply, 'blockId'), false);
+    assert.equal((await f.req('member', path, 'POST', { ...selected, parentId: root.id })).status, 400);
+    const selection = await comment(await f.req('member', path, 'POST', selected));
+    assert.deepEqual(selection.textAnchor, textAnchor);
+    assert.deepEqual((await comment(await f.req('member', `${path}/${selection.id}/resolve`, 'PUT'))).textAnchor, textAnchor);
+    assert.equal((await f.req('other', `${path}/${root.id}/resolve`, 'PUT')).status, 403);
+    assert.equal((await comment(await f.req('member', `${path}/${root.id}/react`, 'PUT', { emoji: '👍' }))).blockId, 'body-anchor');
+    const resolved = await comment(await f.req('member', `${path}/${root.id}/resolve`, 'PUT'));
+    assert.equal(resolved.blockId, 'body-anchor');
+    assert.equal(resolved.resolved, true);
+
+    const list = async (id: string, user = 'owner') => {
+      const response = await f.req(user, `/api/comments/${id}`);
+      assert.equal(response.status, 200, await response.clone().text());
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      return (await response.json() as { comments: Comment[] }).comments;
+    };
+    assert.deepEqual((await list(pageId, 'other')).map(({ id, parentId, blockId }) => ({ id, parentId, blockId })), [
+      { id: root.id, parentId: null, blockId: 'body-anchor' },
+      { id: general.id, parentId: null, blockId: undefined },
+      { id: reply.id, parentId: root.id, blockId: undefined },
+      { id: selection.id, parentId: null, blockId: 'body-anchor' },
+    ]);
+    const duplicated = await f.mutate({ type: 'row.duplicate', id: 'discussed', newId: 'copy' });
+    const copiedPage = duplicated.rows.find(({ id }) => id === 'copy')?.pageId;
+    assert.ok(copiedPage);
+    assert.deepEqual(await list(copiedPage), []);
+
+    const shared = await f.req('owner', `/api/pages/${f.page.id}/sharing`, 'PUT', { access: 'link', permission: 'comment' });
+    assert.equal(shared.status, 200);
+    const visit = await f.req('', `/api/link-pages/${f.page.id}`);
+    assert.equal(visit.status, 200);
+    const cookie = visit.headers.get('set-cookie')!.split(';')[0];
+    assert.equal((await f.req('', path, 'POST', anchored, { cookie, 'X-Link-Page-Id': f.page.id })).status, 401);
+    const visitorComment = await comment(await f.req('', path, 'POST', {
+      ...selected, text: 'Anonymous anchored comment',
+    }, { cookie, 'X-Link-Page-Id': pageId }));
+    assert.equal(visitorComment.blockId, 'body-anchor');
+    assert.deepEqual(visitorComment.textAnchor, textAnchor);
+
+    const publication = await f.req('owner', `/api/hosting/pages/${f.page.id}/publication`, 'PUT', { title: 'Published row', content: '{}' });
+    assert.equal(publication.status, 200, await publication.clone().text());
+    const { publication: { slug } } = await publication.json() as { publication: { slug: string } };
+    const published = await f.req('', `/api/public/${slug}`);
+    const { content } = await published.json() as { content: string };
+    assert.ok(content.includes('Published row body'));
+    for (const privateValue of [root.id, selection.id, 'textAnchor', anchoredText, reply.text, general.text, visitorComment.text])
+      assert.equal(content.includes(privateValue), false);
+
+    await f.mutate({ type: 'row.delete', id: 'discussed' });
+    assert.equal((await f.req('owner', path)).status, 404);
+    const restore = async (id: string) => {
+      const deleted = await f.db.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').bind(id).first<{ trash_id: string }>();
+      assert.ok(deleted);
+      const response = await f.req('owner', `/api/trash/${deleted.trash_id}/restore`, 'POST');
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    await restore(pageId);
+    const restored = new Map((await list(pageId)).map((entry) => [entry.id, entry]));
+    assert.equal(restored.get(root.id)?.blockId, 'body-anchor');
+    assert.equal(restored.get(root.id)?.resolved, true);
+    assert.equal(restored.get(root.id)?.reactions[0]?.emoji, '👍');
+    assert.equal(restored.get(reply.id)?.parentId, root.id);
+    assert.equal(restored.get(reply.id)?.blockId, undefined);
+    assert.equal(restored.get(visitorComment.id)?.blockId, 'body-anchor');
+    assert.deepEqual(restored.get(visitorComment.id)?.textAnchor, textAnchor);
+    assert.deepEqual(restored.get(selection.id)?.textAnchor, textAnchor);
+
+    const regular = await f.create('Regular document', 'doc');
+    await f.req('owner', `/api/pages/${regular.id}/content`, 'PUT', { content: body });
+    const regularRoot = await comment(await f.req('owner', `/api/comments/${regular.id}`, 'POST', selected));
+    assert.equal((await f.req('owner', `/api/pages/${regular.id}`, 'DELETE')).status, 200);
+    await restore(regular.id);
+    assert.deepEqual(await list(regular.id), [regularRoot]);
+
+    const encrypted = await f.create('Encrypted document', 'doc');
+    assert.equal((await f.req('owner', `/api/pages/${encrypted.id}`, 'PUT', { wrappedKey: 'wrapped-page-key' })).status, 200);
+    const encryptedPath = `/api/comments/${encrypted.id}`;
+    assert.equal((await f.req('owner', encryptedPath, 'POST', selected)).status, 400);
+    const encryptedThread = await comment(await f.req('owner', encryptedPath, 'POST', anchored));
+    const encryptedGeneral = await comment(await f.req('owner', encryptedPath, 'POST', { text: 'Page discussion' }));
+    const encryptedReply = await comment(await f.req('owner', encryptedPath, 'POST', { text: 'Reply', parentId: encryptedThread.id }));
+    assert.deepEqual(await list(encrypted.id), [encryptedThread, encryptedGeneral, encryptedReply]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('property comments are scoped to assigned row properties and expose only unresolved thread counts', async () => {
+  const f = await fixture();
+  try {
+    const source = await f.create('Related database');
+    for (const property of [
+      { id: 'note', name: 'Note', type: 'text' as const },
+      { id: 'blank', name: 'Blank', type: 'text' as const },
+      { id: 'zero', name: 'Zero', type: 'number' as const },
+      { id: 'checked', name: 'Checked', type: 'checkbox' as const },
+      { id: 'empty-list', name: 'No files', type: 'file' as const },
+      { id: 'computed', name: 'Computed', type: 'formula' as const, formula: '123' },
+      { id: 'created', name: 'Created', type: 'created_time' as const },
+      { id: 'author', name: 'Author', type: 'created_by' as const },
+      { id: 'edited', name: 'Edited', type: 'last_edited_time' as const },
+      { id: 'editor', name: 'Editor', type: 'last_edited_by' as const },
+      { id: 'relation', name: 'Relation', type: 'relation' as const, relation: { databaseId: source.id } },
+      { id: 'rollup', name: 'Rollup', type: 'rollup' as const, rollup: {
+        relationPropertyId: 'relation', propertyId: 'title', aggregation: 'count' as const,
+      } },
+    ]) await f.mutate({ type: 'property.add', property });
+    const stamp = new Date().toISOString();
+    const data = await f.mutate({ type: 'row.add', row: {
+      id: 'commented', createdAt: stamp, updatedAt: stamp,
+      cells: { title: 'Property thread row', note: 'Assigned note', blank: '   ', zero: 0, checked: false, 'empty-list': [] },
+    } });
+    const row = data.rows[0];
+    const checkbox = data.schema.properties.find(({ id }) => id === 'checked')!;
+    assert.equal(supportsPropertyComments(checkbox, 'table'), false);
+    assert.equal(canCommentOnProperty(row, checkbox, 'table'), false);
+    assert.equal(canCommentOnProperty(row, checkbox), true);
+    assert.equal(canCommentOnProperty(row, data.schema.properties.find(({ id }) => id === 'zero')!, 'table'), true);
+
+    const opening = await f.req('owner', `${f.endpoint}/row/${row.id}/page`);
+    assert.equal(opening.status, 200);
+    const { pageId } = await opening.json() as { pageId: string };
+    const path = `/api/comments/${pageId}`;
+    const summaryPath = `${f.endpoint}/property-comments`;
+    const plainDoc = await f.create('Unrelated document', 'doc');
+    const shareUser = async (id: string, user: string, permission: 'view' | 'comment') => {
+      const response = await f.req('owner', `/api/pages/${id}/sharing/people`, 'POST', {
+        email: `${user}@example.test`, permission,
+      });
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    assert.equal((await f.req('owner', `/api/comments/${plainDoc.id}`, 'POST', { text: 'Invalid', propertyId: 'note' })).status, 400);
+    await shareUser(pageId, 'member', 'comment');
+    assert.equal((await f.req('member', path, 'POST', { text: 'Private parent', propertyId: 'note' })).status, 400);
+    assert.equal((await f.req('member', summaryPath)).status, 403);
+    assert.equal((await f.req('member', `${summaryPath}?scope=page`)).status, 403);
+    await shareUser(f.page.id, 'member', 'comment');
+    await shareUser(f.page.id, 'other', 'view');
+    assert.equal((await f.req('other', path, 'POST', { text: 'Forbidden', propertyId: 'note' })).status, 403);
+    for (const propertyId of ['title', 'blank', 'empty-list', 'computed', 'created', 'author', 'edited', 'editor', 'rollup', 'not-a-property']) {
+      assert.equal((await f.req('member', path, 'POST', { text: 'Invalid property', propertyId })).status, 400, propertyId);
+    }
+    assert.equal((await f.req('member', path, 'POST', { text: 'Mixed anchors', propertyId: 'note', blockId: 'body' })).status, 400);
+    assert.equal((await f.req('member', path, 'POST', { text: 'Mixed selection', propertyId: 'note', blockId: 'body', textAnchor: {
+      ranges: [{ blockId: 'body', start: 0, end: 1, quote: 'a' }],
+    } })).status, 400);
+    const comment = async (response: Response) => {
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as { comment: Comment }).comment;
+    };
+    const note = await comment(await f.req('member', path, 'POST', { text: 'Internal property thread', propertyId: 'note' }));
+    assert.equal(note.propertyId, 'note');
+    assert.equal(note.blockId, undefined);
+    const zero = await comment(await f.req('member', path, 'POST', { text: 'Internal zero discussion', propertyId: 'zero' }));
+    const unchecked = await comment(await f.req('member', path, 'POST', { text: 'Internal false discussion', propertyId: 'checked' }));
+    assert.equal((await f.req('member', path, 'POST', { text: 'Invalid reply', propertyId: 'note', parentId: note.id })).status, 400);
+    const reply = await comment(await f.req('member', path, 'POST', { text: 'Internal property reply', parentId: note.id }));
+    assert.equal(reply.propertyId, undefined);
+    const list = async () => {
+      const response = await f.req('other', path);
+      assert.equal(response.status, 200);
+      return (await response.json() as { comments: Comment[] }).comments;
+    };
+    assert.deepEqual(await list(), [note, zero, unchecked, reply]);
+    const summary = async (response = f.req('other', summaryPath)) => {
+      const result = await response;
+      assert.equal(result.status, 200, await result.clone().text());
+      assert.equal(result.headers.get('Cache-Control'), 'no-store');
+      return result.json();
+    };
+    const expected = { items: ['checked', 'note', 'zero'].map((propertyId) => ({ rowId: 'commented', propertyId, count: 1 })) };
+    assert.deepEqual(await summary(), expected);
+    assert.equal((await f.req('member', `${path}/${note.id}/resolve`, 'PUT')).status, 200);
+    assert.deepEqual(await summary(), { items: expected.items.filter(({ propertyId }) => propertyId !== 'note') });
+    assert.equal((await f.req('member', `${path}/${note.id}/resolve`, 'PUT')).status, 200);
+    const prepare = f.db.prepare.bind(f.db), batch = f.db.batch.bind(f.db);
+    const guardedWrites = new WeakSet<ReturnType<typeof prepare>>();
+    let cleared = false;
+    f.db.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (!sql.includes('INSERT INTO comments(') || !sql.includes('JOIN pages_meta row_page')) return statement;
+      const bind = statement.bind.bind(statement);
+      statement.bind = (...values: unknown[]) => {
+        const bound = bind(...values);
+        guardedWrites.add(bound);
+        return bound;
+      };
+      return statement;
+    };
+    f.db.batch = async (statements) => {
+      if (!cleared && statements.some((statement) => guardedWrites.has(statement))) {
+        cleared = true;
+        await f.mutate({ type: 'row.update', id: row.id, cells: { note: null } });
+      }
+      return batch(statements);
+    };
+    try {
+      assert.equal((await f.req('member', path, 'POST', { text: 'Racing root', propertyId: 'note' })).status, 409);
+      assert.equal(cleared, true);
+    } finally {
+      f.db.prepare = prepare;
+      f.db.batch = batch;
+    }
+    assert.equal((await f.req('member', path, 'POST', { text: 'Empty note root', propertyId: 'note' })).status, 400);
+    assert.equal((await f.req('member', path, 'POST', { text: 'Reply after clearing', parentId: note.id })).status, 200);
+    assert.deepEqual(await summary(), expected);
+
+    const share = await f.req('owner', `/api/pages/${f.page.id}/sharing`, 'PUT', { access: 'link', permission: 'comment' });
+    assert.equal(share.status, 200);
+    const visit = await f.req('', `/api/link-pages/${f.page.id}`);
+    const cookie = visit.headers.get('set-cookie')!.split(';')[0];
+    const headers = { cookie, 'X-Link-Page-Id': f.page.id };
+    assert.deepEqual(await summary(f.req('', summaryPath, 'GET', undefined, headers)), expected);
+    assert.equal((await f.req('', summaryPath, 'GET', undefined, { ...headers, 'X-Link-Page-Id': pageId })).status, 401);
+    const visitor = await comment(await f.req('', path, 'POST', { text: 'Internal scoped property comment', propertyId: 'zero' }, {
+      ...headers, 'X-Link-Page-Id': pageId,
+    }));
+    assert.equal(visitor.propertyId, 'zero');
+    const withVisitor = { items: expected.items.map((item) => item.propertyId === 'zero' ? { ...item, count: 2 } : item) };
+    assert.deepEqual(await summary(), withVisitor);
+
+    const scopeSummary = (scope: 'page' | 'all') => summary(f.req('other', `${summaryPath}?scope=${scope}`));
+    assert.deepEqual(await scopeSummary('page'), { items: [], rows: [] });
+    const pageThread = await comment(await f.req('member', path, 'POST', { text: 'Internal page discussion' }));
+    const resolvedPageThread = await comment(await f.req('member', path, 'POST', { text: 'Resolved page discussion' }));
+    const pageReply = await comment(await f.req('member', path, 'POST', { text: 'Internal page reply', parentId: pageThread.id }));
+    const nestedPageReply = await comment(await f.req('member', path, 'POST', { text: 'Internal nested reply', parentId: pageReply.id }));
+    const resolvedPageReply = await comment(await f.req('member', path, 'POST', { text: 'Resolved page reply', parentId: resolvedPageThread.id }));
+    const deletedPageReply = await comment(await f.req('member', path, 'POST', { text: 'Deleted page reply', parentId: pageThread.id }));
+    const blockThread = await comment(await f.req('member', path, 'POST', { text: 'Internal block discussion', blockId: 'body' }));
+    const selectedThread = await comment(await f.req('member', path, 'POST', {
+      text: 'Internal selected discussion', blockId: 'body', textAnchor: { ranges: [{ blockId: 'body', start: 0, end: 1, quote: 'P' }] },
+    }));
+    const toggle = (commentId: string) => f.req('member', `${path}/${commentId}/resolve`, 'PUT');
+    assert.equal((await toggle(resolvedPageThread.id)).status, 200);
+    assert.deepEqual(await scopeSummary('page'), { items: [], rows: [{ rowId: 'commented', count: 4 }] });
+    assert.equal((await f.req('member', `${path}/${deletedPageReply.id}`, 'DELETE')).status, 200);
+    const pageCounts = [{ rowId: 'commented', count: 3 }];
+    assert.deepEqual(await scopeSummary('page'), { items: [], rows: pageCounts });
+    assert.deepEqual(await scopeSummary('all'), { ...withVisitor, rows: pageCounts });
+    assert.deepEqual(await summary(), withVisitor);
+    assert.equal((await toggle(pageThread.id)).status, 200);
+    assert.deepEqual(await scopeSummary('all'), { ...withVisitor, rows: [] });
+    assert.equal((await toggle(pageThread.id)).status, 200);
+    assert.deepEqual(await summary(f.req('', `${summaryPath}?scope=page`, 'GET', undefined, headers)), { items: [], rows: pageCounts });
+    assert.deepEqual(await summary(f.req('', `${summaryPath}?scope=all`, 'GET', undefined, headers)), { ...withVisitor, rows: pageCounts });
+    assert.equal((await f.req('', `${summaryPath}?scope=all`, 'GET', undefined, { ...headers, 'X-Link-Page-Id': pageId })).status, 401);
+    assert.equal((await f.req('other', `${summaryPath}?scope=invalid`)).status, 400);
+
+    const editedNote = await comment(await f.req('member', `${path}/${note.id}`, 'PATCH', {
+      text: 'Edited internal property thread', expectedText: note.text,
+    }));
+    assert.ok(editedNote.editedAt !== undefined && editedNote.editedAt >= note.createdAt);
+    assert.deepEqual(editedNote, { ...note, text: 'Edited internal property thread', editedAt: editedNote.editedAt });
+    assert.deepEqual(await summary(), withVisitor);
+    const publishing = await f.req('owner', `/api/hosting/pages/${f.page.id}/publication`, 'PUT', { title: 'Public database', content: '{}' });
+    assert.equal(publishing.status, 200, await publishing.clone().text());
+    const { publication: { slug } } = await publishing.json() as { publication: { slug: string } };
+    const { content } = await (await f.req('', `/api/public/${slug}`)).json() as { content: string };
+    assert.ok(content.includes('Property thread row'));
+    for (const anchor of [editedNote, zero, reply, visitor, pageThread, pageReply, nestedPageReply, resolvedPageReply, blockThread, selectedThread]) {
+      assert.equal(content.includes(anchor.id), false);
+      assert.equal(content.includes(anchor.text), false);
+    }
+
+    await f.mutate({ type: 'row.delete', id: row.id });
+    assert.deepEqual(await summary(), { items: [] });
+    assert.deepEqual(await scopeSummary('all'), { items: [], rows: [] });
+    const deleted = await f.db.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').bind(pageId).first<{ trash_id: string }>();
+    assert.ok(deleted);
+    assert.equal((await f.req('owner', `/api/trash/${deleted.trash_id}/restore`, 'POST')).status, 200);
+    assert.deepEqual((await list()).find(({ id }) => id === note.id), editedNote);
+    assert.deepEqual(await summary(), withVisitor);
+    assert.deepEqual(await scopeSummary('all'), { ...withVisitor, rows: pageCounts });
+    await f.mutate({ type: 'property.delete', id: 'note' });
+    assert.deepEqual(await summary(), { items: withVisitor.items.filter(({ propertyId }) => propertyId !== 'note') });
+    assert.equal((await f.req('member', path, 'POST', { text: 'Reply after deletion', parentId: note.id })).status, 200);
   } finally {
     await f.close();
   }

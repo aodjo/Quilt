@@ -67,10 +67,13 @@ function flushContent(pageId: string, content: string, onFailure: (e: unknown) =
 export function useDocument(pageId: string) {
   const [content, setContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [pending, setPending] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingContentRef = useRef<string | null>(null);
+  const inFlightSaves = useRef(0);
+  const editSequence = useRef(0);
   const pageIdRef = useRef(pageId);
   // Bumped by reload() so an in-flight save cannot re-queue superseded markdown.
   const reloadSeqRef = useRef(0);
@@ -91,6 +94,7 @@ export function useDocument(pageId: string) {
     }
     const pending = pendingContentRef.current;
     pendingContentRef.current = null;
+    setPending(false);
     return pending;
   }, []);
 
@@ -135,12 +139,16 @@ export function useDocument(pageId: string) {
 
   const save = useCallback(
     (markdown: string) => {
+      const edit = ++editSequence.current;
       pendingContentRef.current = markdown;
+      setPending(true);
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
       saveTimeoutRef.current = setTimeout(async () => {
         saveTimeoutRef.current = null;
         pendingContentRef.current = null;
+        setPending(false);
         const seq = reloadSeqRef.current;
+        inFlightSaves.current++;
         setSaving(true);
         try {
           await api.saveContent(pageIdRef.current, markdown);
@@ -149,12 +157,14 @@ export function useDocument(pageId: string) {
           // Re-queue the unsaved markdown so the next save/flush retries it
           // instead of dropping the user's work on the floor — unless a reload
           // has since replaced the document with a newer server copy.
-          if (seq === reloadSeqRef.current && pendingContentRef.current === null) {
+          if (seq === reloadSeqRef.current && edit === editSequence.current) {
             pendingContentRef.current = markdown;
+            setPending(true);
           }
           reportSaveFailure(e);
         } finally {
-          setSaving(false);
+          inFlightSaves.current--;
+          setSaving(inFlightSaves.current > 0);
         }
       }, SAVE_DEBOUNCE_MS);
     },
@@ -191,5 +201,31 @@ export function useDocument(pageId: string) {
     }
   }, [cancelPendingSave]);
 
-  return { content, loading, saving, save, reload, saveError };
+  const hasUnsavedChanges = useCallback(
+    () => pendingContentRef.current !== null || inFlightSaves.current > 0,
+    [],
+  );
+
+  const reloadWhenClean = useCallback(async () => {
+    const id = pageIdRef.current;
+    if (!id || hasUnsavedChanges()) return false;
+    const edit = editSequence.current;
+    const reload = reloadSeqRef.current;
+    try {
+      const data = await api.fetchPage(id);
+      if (
+        id !== pageIdRef.current ||
+        edit !== editSequence.current ||
+        reload !== reloadSeqRef.current ||
+        hasUnsavedChanges()
+      ) return false;
+      setContent(data.content);
+      setSaveError(null);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [hasUnsavedChanges]);
+
+  return { content, loading, pending, saving, save, reload, reloadWhenClean, hasUnsavedChanges, saveError };
 }

@@ -1,13 +1,74 @@
 import { Hono, type Context } from 'hono';
 import { customAlphabet } from 'nanoid';
 import type { AppEnv, Page } from '../types';
-import type { DbData, DbMutation, DbProperty, DbRow } from '../lib/database-types';
-import { normalizeDatabase, applyDatabaseMutation, DatabaseValidationError } from '../lib/database';
+import {
+  DATABASE_ROW_LAYOUT_FIELDS,
+  DATABASE_VIEW_TYPES,
+  type DbData,
+  type DbMutation,
+  type DbProperty,
+  type DbRow,
+  type DbRowLayoutTab,
+  type DbView,
+} from '../lib/database-types';
+import {
+  normalizeDatabase,
+  applyDatabaseMutation,
+  databaseRowCopies,
+  DatabaseStructureLockedError,
+  dependencySettingsForSchema,
+  DatabaseValidationError,
+  materializeTemplateContent,
+  projectDatabaseRowLayoutTabs,
+  projectDatabaseStructureLock,
+  projectDatabaseTemplates,
+  projectTemplateRow,
+  resolveDatabaseRowTemplate,
+  structureLockedFor,
+  validateLinkedDatabaseView,
+  validateTemplateContent,
+} from '../lib/database';
+import { pruneDependencyLinks } from '../lib/database-dependencies';
+import { projectPublicDatabaseView } from '../lib/database-public-view';
+import {
+  canCommentOnProperty, supportsPropertyComments, type DatabaseRowPropertyCommentTarget,
+} from '../lib/database-property-comments';
+import { databaseRowLayoutTabRelation, databaseRowLayoutTabRows } from '../lib/database-row-layout';
 import { evaluateDatabase } from '../lib/database-formula';
+import { projectChartGroupScopes } from '../lib/database-chart';
+import { projectDatabaseGroupSettings } from '../lib/database-grouping';
 import { getPage, getPageContent } from '../db/pages';
-import { pagePermission, permissionRank } from '../db/permissions';
+import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
+import { recordPersonAssignments } from '../db/inbox';
+import { getUserById } from '../db/users';
+import { linkPermission, pagePermission, permissionRank } from '../db/permissions';
+import { appendLinkedViewToDocument } from '../db/linked-views';
+import {
+  getTemplateRepeat,
+  projectTemplateRepeat,
+  removeTemplateRepeatSlot,
+  templateRepeatSlot,
+  templateRepeatSlotValues,
+  templateRepeatSourceGate,
+  templateRepeatSourceValues,
+  type StoredTemplateRepeat,
+} from '../db/database-template-repeats';
+import {
+  containsLinkedView,
+  isLinkedViewId,
+  linkedViewForCurrentSchema,
+  LINKED_VIEW_INSERT,
+  linkedViewInsertValues,
+} from '../lib/database-linked';
+import { parseContent } from '../../../client/src/lib/editor/serialization';
+import {
+  nextTemplateOccurrence,
+  normalizeTemplateRepeatSettings,
+  type DbTemplateRepeatSettings,
+} from '../lib/database-recurrence';
 
 export const databaseRouter = new Hono<AppEnv>();
+export const databaseLinkTabRouter = new Hono<AppEnv>();
 const newId = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 22);
 class HttpError extends Error {
   constructor(
@@ -43,8 +104,8 @@ async function allowed(c: Context<AppEnv>, databaseId: string, write = false): P
   if (page.wrappedKey) return deny('Encrypted databases cannot be edited by the server', 409);
   return page;
 }
-async function stored(c: Context<AppEnv>, page: Page) {
-  const content = await getPageContent(c.env.DB, page.id);
+async function stored(db: D1Database, page: Page, resolveTitles = true) {
+  const content = await getPageContent(db, page.id);
   if (!content || content.type !== 'database') return deny('Database content not found', 404);
   let parsed: unknown;
   try {
@@ -55,8 +116,8 @@ async function stored(c: Context<AppEnv>, page: Page) {
   try {
     const data = { ...normalizeDatabase(parsed), title: page.title };
     const ids = data.rows.flatMap((row) => (row.pageId ? [row.pageId] : []));
-    if (ids.length) {
-      const children = await c.env.DB.prepare(
+    if (resolveTitles && ids.length) {
+      const children = await db.prepare(
         "SELECT id,title FROM pages_meta WHERE parent_id=? AND workspace_id IS ? AND type='doc' AND wrapped_key IS NULL AND id IN(SELECT value FROM json_each(?))",
       )
         .bind(page.id, page.workspaceId ?? null, JSON.stringify(ids))
@@ -71,27 +132,188 @@ async function stored(c: Context<AppEnv>, page: Page) {
     return deny(error instanceof Error ? error.message : 'Stored database is invalid', 409);
   }
 }
+
+/** The row page's comment role is checked by its caller. Resolve its property without exposing its parent. */
+export async function databaseRowPropertyCommentTarget(
+  db: D1Database,
+  page: Page,
+  actorId: string,
+  propertyId: string,
+): Promise<DatabaseRowPropertyCommentTarget | undefined> {
+  if (page.type !== 'doc' || !page.parentId || page.wrappedKey) return;
+  const database = await getPage(db, page.parentId);
+  if (database?.type !== 'database' || database.wrappedKey || database.workspaceId !== page.workspaceId ||
+      !(await pagePermission(db, actorId, database))) return;
+  try {
+    const { data } = await stored(db, database, false);
+    const row = data.rows.find(({ pageId }) => pageId === page.id);
+    const property = data.schema.properties.find(({ id }) => id === propertyId);
+    if (row && property && canCommentOnProperty(row, property))
+      return { databaseId: database.id, revision: data.revision };
+  } catch (error) {
+    if (error instanceof HttpError) return;
+    throw error;
+  }
+}
 async function relatedDatabase(
-  c: Context<AppEnv>,
+  db: D1Database,
+  actorId: string,
   page: Page,
   targetId: string,
 ): Promise<DbData | null> {
-  const target = await getPage(c.env.DB, targetId);
+  const target = await getPage(db, targetId);
   if (
     !target ||
     target.type !== 'database' ||
     target.wrappedKey ||
     target.workspaceId !== page.workspaceId ||
-    !(await pagePermission(c.env.DB, c.get('userId'), target))
+    !(await pagePermission(db, actorId, target))
   )
     return null;
   try {
-    return (await stored(c, target)).data;
+    return (await stored(db, target)).data;
   } catch {
     return null;
   }
 }
-async function decorate(c: Context<AppEnv>, page: Page, data: DbData): Promise<DbData> {
+
+async function readableRowLayoutTabIds(
+  hostId: string,
+  tabs: DbRowLayoutTab[],
+  resolve: (id: string) => Promise<DbData | null>,
+  includeInvalidRelations = false,
+): Promise<Set<string>> {
+  const sources = new Map<string, Promise<DbData | null>>();
+  const ids = await Promise.all(tabs.map(async (tab) => {
+    if (!sources.has(tab.sourceId)) sources.set(tab.sourceId, resolve(tab.sourceId));
+    const source = await sources.get(tab.sourceId);
+    return source?.views.some(({ id }) => id === tab.viewId) &&
+      (includeInvalidRelations || !tab.relationPropertyId || databaseRowLayoutTabRelation(source, hostId, tab.relationPropertyId))
+      ? [tab.id]
+      : [];
+  }));
+  return new Set(ids.flat());
+}
+
+async function linkReadableDatabase(db: D1Database, id: string, host?: Page): Promise<Page | null> {
+  const page = await getPage(db, id);
+  return page?.type === 'database' && !page.wrappedKey &&
+    (!host || host.workspaceId === page.workspaceId) && await linkPermission(db, page)
+    ? page
+    : null;
+}
+
+async function readLinkTabSource(db: D1Database, host: Page, id: string, resolveTitles = true) {
+  const page = id === host.id ? host : await linkReadableDatabase(db, id, host);
+  if (!page) return null;
+  try {
+    return { page, data: (await stored(db, page, resolveTitles)).data };
+  } catch (error) {
+    if (error instanceof HttpError) return null;
+    throw error;
+  }
+}
+
+export async function linkRowDatabaseId(db: D1Database, page: Page): Promise<string | undefined> {
+  if (page.type !== 'doc' || page.wrappedKey || !page.parentId) return;
+  const host = await linkReadableDatabase(db, page.parentId, page);
+  const loaded = host && (await readLinkTabSource(db, host, host.id, false));
+  if (loaded?.data.rows.some(({ pageId }) => pageId === page.id)) return loaded.page.id;
+}
+
+databaseLinkTabRouter.use('/:id/database-tabs/*', async (c, next) => {
+  c.header('Cache-Control', 'no-store');
+  c.header('X-Robots-Tag', 'noindex, nofollow');
+  return next();
+});
+
+databaseLinkTabRouter.get('/:id/database-tabs', async (c) => {
+  try {
+    const db = c.env.DB;
+    const host = await linkReadableDatabase(db, c.req.param('id'));
+    const loaded = host && await readLinkTabSource(db, host, host.id, false);
+    if (!host || !loaded) return deny('Database link not found', 404);
+    const { data } = loaded;
+    if (!data.rowLayoutTabs?.enabled) return c.json({});
+    const readable = await readableRowLayoutTabIds(host.id, data.rowLayoutTabs.tabs, async (id) =>
+      id === host.id ? data : (await readLinkTabSource(db, host, id, false))?.data ?? null);
+    const { rowLayoutTabs } = projectDatabaseRowLayoutTabs(data, ({ id }) => readable.has(id));
+    return c.json({ rowLayoutTabs });
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+databaseLinkTabRouter.get('/:id/database-tabs/:tabId', async (c) => {
+  try {
+    const db = c.env.DB;
+    const host = await linkReadableDatabase(db, c.req.param('id'));
+    const loaded = host && await readLinkTabSource(db, host, host.id);
+    const tab = loaded?.data.rowLayoutTabs?.enabled
+      ? loaded.data.rowLayoutTabs.tabs.find(({ id }) => id === c.req.param('tabId'))
+      : undefined;
+    if (!host || !loaded || !tab) return deny('Database tab link not found', 404);
+    const source = tab.sourceId === host.id ? loaded : await readLinkTabSource(db, host, tab.sourceId);
+    const view = source?.data.views.find(({ id }) => id === tab.viewId);
+    if (!source || !view) return deny('Database tab link not found', 404);
+    let selection: Map<string, string[]> | undefined;
+    if (tab.relationPropertyId) {
+      const rowId = c.req.query('row');
+      const property = databaseRowLayoutTabRelation(source.data, host.id, tab.relationPropertyId);
+      if (!rowId || !loaded.data.rows.some(({ id }) => id === rowId) || !property)
+        return deny('Database tab link not found', 404);
+      const matches = databaseRowLayoutTabRows(source.data, property.id, rowId);
+      selection = new Map([[rowId, matches.map(({ id }) => id)]]);
+    }
+    const { data } = await projectPublicDatabaseView(source.page.id, source.data, view, async (id) =>
+      id === host.id ? loaded.data : (await readLinkTabSource(db, source.page, id))?.data ?? null, selection);
+    return c.json({ sourceId: source.page.id, data });
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+async function preserveUnreadableRowLayoutTabs(
+  db: D1Database,
+  actorId: string,
+  page: Page,
+  previous: DbData,
+  requested: DbData,
+): Promise<void> {
+  const old = previous.rowLayoutTabs?.tabs ?? [];
+  if (!old.length) return;
+  const readable = await readableRowLayoutTabIds(page.id, old, async (id) =>
+    id === page.id ? previous : relatedDatabase(db, actorId, page, id), true);
+  if (readable.size === old.length) return;
+
+  const omitted = new Map(old.filter(({ id }) => !readable.has(id)).map((tab) => [tab.id, tab]));
+  const replacements = (requested.rowLayoutTabs?.tabs ?? []).filter((tab) => {
+    const stored = omitted.get(tab.id);
+    if (!stored) return true;
+    if (!equal(stored, tab)) deny('Row layout tab is not accessible', 403);
+    return false;
+  });
+  let replacement = 0;
+  const tabs = old.flatMap((tab) => {
+    if (omitted.has(tab.id)) return [tab];
+    const entry = replacements[replacement];
+    if (!entry) return [];
+    replacement++;
+    return [entry];
+  });
+  requested.rowLayoutTabs = {
+    enabled: requested.rowLayoutTabs?.enabled ?? false,
+    tabs: [...tabs, ...replacements.slice(replacement)],
+  };
+}
+
+async function decorate(
+  c: Context<AppEnv>,
+  page: Page,
+  data: DbData,
+  includeTemplates = true,
+  source = data,
+): Promise<DbData> {
   const related: Record<string, DbData> = { [page.id]: data };
   const options: NonNullable<DbData['relationOptions']> = {};
   const queue = [data],
@@ -104,7 +326,7 @@ async function decorate(c: Context<AppEnv>, page: Page, data: DbData): Promise<D
         const targetId = prop.relation.databaseId;
         if (attempted.has(targetId) || attempted.size >= 32) continue;
         attempted.add(targetId);
-        const target = await relatedDatabase(c, page, targetId);
+        const target = await relatedDatabase(c.env.DB, c.get('userId'), page, targetId);
         if (target) {
           related[targetId] = target;
           queue.push(target);
@@ -119,6 +341,26 @@ async function decorate(c: Context<AppEnv>, page: Page, data: DbData): Promise<D
     }
   const permission = await pagePermission(c.env.DB, c.get('userId'), page);
   if (!permission) deny('Access denied', 403);
+  const groupIds = new Set(data.views.flatMap((view) => [
+    view.groupSettings?.propertyId,
+    view.subGroupSettings?.propertyId,
+  ]));
+  const peopleProperties = data.schema.properties.filter((property) =>
+    groupIds.has(property.id) && ['person', 'created_by', 'last_edited_by'].includes(property.type),
+  );
+  if (peopleProperties.length) {
+    const actorId = c.get('userId');
+    const workspaceId = page.workspaceId ?? null;
+    const people = await c.env.DB.prepare(
+      `SELECT u.id, COALESCE(NULLIF(u.name,''), u.username) AS title FROM users u
+       WHERE u.id=? OR (
+         EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=?) AND
+         EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=u.id)
+       )`,
+    ).bind(actorId, workspaceId, actorId, workspaceId).all<{ id: string; title: string }>();
+    for (const property of peopleProperties) options[property.id] = people.results;
+  }
+  const editor = permissionRank(permission) >= 3;
   const rowIcons: Record<string, string> = {};
   const childIds = data.rows.flatMap((row) => (row.pageId ? [row.pageId] : []));
   if (
@@ -136,44 +378,71 @@ async function decorate(c: Context<AppEnv>, page: Page, data: DbData): Promise<D
       if (icon) rowIcons[row.id] = icon;
     }
   }
-  return {
-    ...data,
+  const readableTabs = await readableRowLayoutTabIds(page.id, data.rowLayoutTabs?.tabs ?? [], async (id) => {
+    if (id === page.id) return source;
+    return related[id] ?? (attempted.has(id) ? null : relatedDatabase(c.env.DB, c.get('userId'), page, id));
+  }, editor);
+  return projectDatabaseGroupSettings(projectChartGroupScopes({
+    ...projectDatabaseTemplates(
+      projectDatabaseStructureLock(projectDatabaseRowLayoutTabs(data, ({ id }) => readableTabs.has(id)), editor ? c.get('userId') : undefined),
+      includeTemplates && editor,
+    ),
     ...evaluateDatabase(data, related),
     relationOptions: options,
     rowIcons,
     permission: permission!,
-  };
+  }));
 }
-async function validateReferences(c: Context<AppEnv>, page: Page, next: DbData, previous: DbData) {
+async function validateReferences(
+  db: D1Database,
+  actorId: string,
+  page: Page,
+  next: DbData,
+  previous: DbData,
+  rows = next.rows,
+) {
+  const oldRows = new Map(previous.rows.map((row) => [row.id, row]));
+  const oldTemplates = new Map(previous.templates?.map((entry) => [entry.id, entry]));
+  const cells = [
+    ...rows.map((row) => ({ current: row.cells, previous: oldRows.get(row.id)?.cells })),
+    ...(next.templates ?? []).map((template) => ({
+      current: template.cells,
+      previous: oldTemplates.get(template.id)?.cells,
+    })),
+  ];
+  for (const template of next.templates ?? [])
+    if (oldTemplates.get(template.id)?.content !== template.content)
+      validateTemplateContent(template.content);
   const targets = new Map<string, DbData | null>();
-  const resolve = async (property: DbProperty) => {
-    const targetId = property.relation!.databaseId;
-    if (!targets.has(targetId)) targets.set(targetId, await relatedDatabase(c, page, targetId));
+  const resolveTarget = async (targetId: string) => {
+    if (!targets.has(targetId)) targets.set(targetId, await relatedDatabase(db, actorId, page, targetId));
     return targets.get(targetId)!;
   };
+  const previousTabs = new Map(previous.rowLayoutTabs?.tabs.map((tab) => [tab.id, tab]));
+  for (const tab of next.rowLayoutTabs?.tabs ?? []) {
+    const existing = previousTabs.get(tab.id);
+    if (existing?.sourceId === tab.sourceId && existing.viewId === tab.viewId &&
+        existing.relationPropertyId === tab.relationPropertyId) continue;
+    const target = (tab.sourceId === page.id ? next : await resolveTarget(tab.sourceId)) ??
+      deny('Row layout tab source is not accessible', 403);
+    if (!target.views.some(({ id }) => id === tab.viewId)) deny('Row layout tab source view not found');
+    if (tab.relationPropertyId && !databaseRowLayoutTabRelation(target, page.id, tab.relationPropertyId))
+      deny('Row layout tab relation must point to the host database');
+  }
+  const resolve = (property: DbProperty) => resolveTarget(property.relation!.databaseId);
   for (const prop of next.schema.properties) {
     const old = previous.schema.properties.find((entry) => entry.id === prop.id);
     if (prop.relation) {
       const changed = !equal(old?.relation, prop.relation);
-      const target = await resolve(prop);
-      const changedRows = next.rows.filter(
-        (row) =>
-          changed ||
-          !equal(
-            previous.rows.find((entry) => entry.id === row.id)?.cells[prop.id],
-            row.cells[prop.id],
-          ),
+      const changedCells = cells.filter(
+        ({ current, previous }) => changed || !equal(previous?.[prop.id], current[prop.id]),
       );
-      if (
-        !target &&
-        (changed || changedRows.some((row) => (row.cells[prop.id] as string[] | undefined)?.length))
-      )
-        deny('Related database is not accessible', 403);
-      if (target) {
-        const rows = new Set(target.rows.map((row) => row.id));
-        for (const row of changedRows)
-          for (const reference of (row.cells[prop.id] as string[]) ?? [])
-            if (!rows.has(reference)) deny('Related row not found');
+      if (changed || changedCells.some(({ current }) => (current[prop.id] as string[] | undefined)?.length)) {
+        const target = (await resolve(prop)) ?? deny('Related database is not accessible', 403);
+        const ids = new Set(target.rows.map((row) => row.id));
+        for (const { current } of changedCells)
+          for (const reference of (current[prop.id] as string[]) ?? [])
+            if (!ids.has(reference)) deny('Related row not found');
       }
     }
     const oldRelation = old?.rollup
@@ -194,17 +463,11 @@ async function validateReferences(c: Context<AppEnv>, page: Page, next: DbData, 
         deny('Rollup property not found');
     }
     if (prop.type === 'person' || prop.type === 'file')
-      for (const row of next.rows) {
-        if (
-          equal(
-            previous.rows.find((entry) => entry.id === row.id)?.cells[prop.id],
-            row.cells[prop.id],
-          )
-        )
-          continue;
-        for (const value of (row.cells[prop.id] as string[]) ?? []) {
+      for (const { current, previous } of cells) {
+        if (equal(previous?.[prop.id], current[prop.id])) continue;
+        for (const value of (current[prop.id] as string[]) ?? []) {
           if (prop.type === 'person') {
-            const user = await c.env.DB.prepare(
+            const user = await db.prepare(
               `SELECT u.id FROM users u WHERE u.id=? AND (? IS NULL OR EXISTS(SELECT 1 FROM workspace_members WHERE user_id=u.id AND workspace_id=?) OR EXISTS(SELECT 1 FROM page_permissions WHERE user_id=u.id AND page_id=?) OR u.id=?)`,
             )
               .bind(
@@ -217,7 +480,7 @@ async function validateReferences(c: Context<AppEnv>, page: Page, next: DbData, 
               .first();
             if (!user) deny('Person is not available in this workspace');
           } else if (value.startsWith('/uploads/')) {
-            const asset = await c.env.DB.prepare(
+            const asset = await db.prepare(
               'SELECT workspace_id FROM uploaded_assets WHERE asset_key=?',
             )
               .bind(value.slice('/uploads/'.length))
@@ -228,11 +491,11 @@ async function validateReferences(c: Context<AppEnv>, page: Page, next: DbData, 
         }
       }
   }
-  for (const row of next.rows)
+  for (const row of rows)
     if (row.pageId) {
-      const old = previous.rows.find((entry) => entry.id === row.id);
+      const old = oldRows.get(row.id);
       if (old?.pageId !== row.pageId) deny('Row page references are assigned by the server');
-      const child = await getPage(c.env.DB, row.pageId);
+      const child = await getPage(db, row.pageId);
       if (
         child &&
         (child.parentId !== page.id ||
@@ -249,36 +512,66 @@ interface Child {
   content: string;
   title?: string;
 }
+interface RepeatCreation {
+  repeat: StoredTemplateRepeat;
+  nextRunAt: number;
+  processedAt: number;
+}
+
+function newPersonAssignments(before: DbData, after: DbData) {
+  const properties = after.schema.properties.filter(({ type, personNotifications }) =>
+    type === 'person' && personNotifications !== 'none');
+  if (!properties.length) return [];
+  const oldRows = new Map(before.rows.map((row) => [row.id, row]));
+  const result: { rowId: string; propertyId: string; recipientId: string }[] = [];
+  for (const row of after.rows) {
+    const old = oldRows.get(row.id);
+    for (const { id: propertyId } of properties) {
+      const assigned = row.cells[propertyId];
+      if (!Array.isArray(assigned) || !assigned.length) continue;
+      const oldValue = old?.cells[propertyId];
+      const previous = new Set(Array.isArray(oldValue) ? oldValue : []);
+      for (const recipientId of assigned) {
+        if (typeof recipientId === 'string' && !previous.has(recipientId))
+          result.push({ rowId: row.id, propertyId, recipientId });
+      }
+    }
+  }
+  return result;
+}
 
 /** Every side effect is gated on this exact CAS commit, including trash snapshots. */
 async function commit(
-  c: Context<AppEnv>,
+  db: D1Database,
   page: Page,
   old: Awaited<ReturnType<typeof stored>>,
   next: DbData,
   children: Child[] = [],
   recordEdit = true,
+  repeatCreation?: RepeatCreation,
+  activityActor?: ReturnType<typeof workspaceActivityActor>,
 ): Promise<boolean> {
-  const now = Date.now(),
+  const now = repeatCreation?.processedAt ?? Date.now(),
     token = crypto.randomUUID(),
     serialized = JSON.stringify({ ...next, _commit: token });
   if (new TextEncoder().encode(serialized).byteLength > 4 * 1024 * 1024)
     deny('Database is too large');
-  const db = c.env.DB;
   const condition = [page.id, serialized];
-  const removedRows = old.data.rows.filter(
-    (row) => !next.rows.some((entry) => entry.id === row.id),
-  );
+  const nextIds = new Set(next.rows.map((row) => row.id));
+  const removedRows = old.data.rows.filter((row) => !nextIds.has(row.id));
   for (const row of removedRows)
     if (!row.pageId) {
       row.pageId = newId();
       children.push({ pageId: row.pageId, row, content: '', title: rowTitle(old.data, row) });
     }
+  const templateIds = new Set(next.templates?.map(({ id }) => id));
+  const removedTemplates = old.data.templates?.filter(({ id }) => !templateIds.has(id)) ?? [];
   const destructive =
     removedRows.length > 0 ||
     old.data.schema.properties.some(
       (prop) => next.schema.properties.find((entry) => entry.id === prop.id)?.type !== prop.type,
     ) ||
+    removedTemplates.length > 0 ||
     old.data.views.some((view) => !next.views.some((entry) => entry.id === view.id));
   const titleChanges = next.rows.filter(
     (row) =>
@@ -295,13 +588,39 @@ async function commit(
     page.id,
     rowTitle(old.data, old.data.rows.find((entry) => entry.id === row.id)!),
   ]);
+  const repeat = repeatCreation?.repeat;
+  const repeatPreconditions = repeat
+    ? `AND EXISTS(SELECT 1 FROM database_template_repeats WHERE ${templateRepeatSlot})
+       AND ${templateRepeatSourceGate}`
+    : '';
+  const repeatValues = repeat
+    ? [...templateRepeatSlotValues(repeat), ...templateRepeatSourceValues(page, repeat.actor_id)]
+    : [];
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
-        `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=? ${childPreconditions}`,
+        `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=? ${childPreconditions} ${repeatPreconditions}`,
       )
-      .bind(serialized, recordEdit ? now : old.content.updatedAt, page.id, old.raw, ...childValues),
+      .bind(
+        serialized, recordEdit ? now : old.content.updatedAt, page.id, old.raw,
+        ...childValues, ...repeatValues,
+      ),
   ];
+  if (recordEdit && activityActor) {
+    statements.push(recordWorkspaceActivity(db, {
+      ...activityActor, pageId: page.id, kind: 'databaseEdited', createdAt: now, requireChange: true,
+    }));
+    const assignments = newPersonAssignments(old.data, next);
+    for (let index = 0; index < assignments.length; index += 500) {
+      statements.push(recordPersonAssignments(db, {
+        pageId: page.id,
+        commitToken: token,
+        ...activityActor,
+        createdAt: now,
+        assignments: assignments.slice(index, index + 500),
+      }));
+    }
+  }
   if (recordEdit) {
     statements.push(
       db
@@ -382,8 +701,29 @@ async function commit(
     statements.push(
       ...trashChildren(db, page.id, serialized, removed, old.data.schema.properties, token, now),
     );
-  const results = await db.batch(statements);
-  return Number(results[0]!.meta.changes) === 1;
+  if (removedTemplates.length)
+    statements.push(db
+      .prepare(
+        `DELETE FROM database_template_repeats
+         WHERE page_id=? AND template_id IN (SELECT value FROM json_each(?)) AND ${gate}`,
+      )
+      .bind(page.id, JSON.stringify(removedTemplates.map(({ id }) => id)), ...condition));
+  if (repeatCreation)
+    statements.push(db
+      .prepare(
+        `UPDATE database_template_repeats SET next_run_at=?,available_at=?
+         WHERE ${templateRepeatSlot} AND ${gate}`,
+      )
+      .bind(
+        repeatCreation.nextRunAt, repeatCreation.nextRunAt,
+        ...templateRepeatSlotValues(repeatCreation.repeat), ...condition,
+      ));
+  // D1 can count trigger writes in its mutation metadata. Check this commit's own token.
+  statements.push(db.prepare(`SELECT EXISTS (
+    SELECT 1 FROM page_content WHERE page_id = ? AND content ->> '_commit' = ?
+  ) AS committed`).bind(page.id, token));
+  const results = await db.batch<{ committed: number }>(statements);
+  return results.at(-1)?.results[0]?.committed === 1;
 }
 function trashChildren(
   db: D1Database,
@@ -405,7 +745,7 @@ function trashChildren(
       .prepare(
         `INSERT INTO trash_meta(trash_id,page_id,page_meta_json,comments_json,reactions_json,favorites_json,history_json,deleted_at)
       SELECT lower(hex(randomblob(11))),p.id,${metadata},
-      (SELECT json_group_array(json_object('pageId',page_id,'id',comment_id,'text',text,'authorId',author_id,'authorName',author_name,'createdAt',created_at,'parentId',parent_id,'resolved',resolved,'reactions',json('[]'))) FROM comments WHERE page_id=p.id),
+      (SELECT json_group_array(json_object('pageId',page_id,'id',comment_id,'text',text,'authorId',author_id,'authorName',author_name,'createdAt',created_at,'editedAt',edited_at,'parentId',parent_id,'blockId',block_id,'textAnchor',json(text_anchor_json),'propertyId',property_id,'resolved',resolved,'reactions',json('[]'))) FROM comments WHERE page_id=p.id),
       (SELECT json_group_array(json_object('pageId',page_id,'commentId',comment_id,'emoji',emoji,'userId',user_id,'userName',user_name)) FROM comment_reactions WHERE page_id=p.id),
       (SELECT json_group_array(json_object('pageId',page_id,'userId',user_id,'position',position,'createdAt',created_at)) FROM favorites WHERE page_id=p.id),
       (SELECT json_group_array(json_object('filename',filename,'content',content,'createdAt',created_at)) FROM page_history WHERE page_id=p.id),?
@@ -440,13 +780,425 @@ function trashChildren(
 }
 function errorResponse(c: Context<AppEnv>, error: unknown) {
   if (error instanceof HttpError) return c.json({ error: error.message }, error.status);
+  if (error instanceof DatabaseStructureLockedError) return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseValidationError) return c.json({ error: error.message }, 400);
   throw error;
 }
+
+type StoredLinkedView = {
+  source_id: string;
+  page_id: string;
+  view_json: string;
+  request_hash: string;
+};
+const linkedView = (db: D1Database, id: string) => db.prepare(
+  'SELECT source_id,page_id,view_json,request_hash FROM linked_database_views WHERE id=?',
+).bind(id).first<StoredLinkedView>();
+
+async function requestFingerprint(input: string) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function templateCreationReceipt(action: Extract<DbMutation, { type: 'row.add' }>, actorId: string) {
+  const { row, templateId, viewId } = action;
+  const cells = Object.fromEntries(Object.entries(row.cells ?? {}).sort(([a], [b]) => a.localeCompare(b)));
+  return requestFingerprint(JSON.stringify({
+    actorId,
+    rowId: row.id,
+    cells,
+    parentRowId: row.parentRowId,
+    dependsOn: row.dependsOn,
+    pageFullWidth: row.pageFullWidth ?? undefined,
+    templateId,
+    viewId,
+  }));
+}
+
+async function materializeTemplateRow(
+  previous: DbData,
+  next: DbData,
+  action: Extract<DbMutation, { type: 'row.add' }>,
+  actorId: string,
+): Promise<Child | undefined> {
+  const template = resolveDatabaseRowTemplate(previous, action);
+  if (!template) return undefined;
+  const row = next.rows.find((entry) => entry.id === action.row.id)!;
+  row.pageId = newId();
+  row.templateRequestHash = await templateCreationReceipt(action, actorId);
+  return { pageId: row.pageId, row, content: materializeTemplateContent(template.content) };
+}
+
+function ensureRepeatTemplate(data: DbData, templateId: string) {
+  if (!data.templates?.some((template) => template.id === templateId))
+    deny('Template not found', 404);
+}
+
+databaseRouter.get('/:id/templates/:templateId/repeat', async (c) => {
+  try {
+    const db = c.env.DB;
+    const page = await allowed(c, c.req.param('id'), true);
+    const { data } = await stored(db, page);
+    const templateId = c.req.param('templateId');
+    ensureRepeatTemplate(data, templateId);
+    const repeat = await getTemplateRepeat(db, page.id, templateId);
+    c.header('Cache-Control', 'no-store');
+    return c.json({ repeat: projectTemplateRepeat(repeat, page) });
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+function repeatSettings(body: unknown): DbTemplateRepeatSettings | null {
+  if (!body || typeof body !== 'object' || !('settings' in body))
+    return deny('Invalid template repeat settings');
+  try {
+    return body.settings === null ? null : normalizeTemplateRepeatSettings(body.settings);
+  } catch (cause) {
+    return deny(cause instanceof Error ? cause.message : 'Invalid template repeat settings');
+  }
+}
+
+databaseRouter.put('/:id/templates/:templateId/repeat', async (c) => {
+  try {
+    const settings = repeatSettings(await readBody(c));
+    const actor = c.get('userId');
+    const db = c.env.DB;
+    const templateId = c.req.param('templateId');
+    const settingsJson = settings && JSON.stringify(settings);
+    c.header('Cache-Control', 'no-store');
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const page = await allowed(c, c.req.param('id'), true);
+      const old = await stored(db, page);
+      ensureRepeatTemplate(old.data, templateId);
+      if (structureLockedFor(old.data, actor)) throw new DatabaseStructureLockedError();
+      const guard = [page.id, old.raw, ...templateRepeatSourceValues(page, actor)];
+      if (settings) {
+        let due: number;
+        try {
+          due = nextTemplateOccurrence(settings, Date.now());
+        } catch (cause) {
+          return deny(cause instanceof Error ? cause.message : 'Invalid repeat occurrence');
+        }
+        await db.prepare(
+          `INSERT INTO database_template_repeats
+             (page_id,template_id,actor_id,workspace_id,settings_json,version,next_run_at,available_at)
+           SELECT ?,?,?,?,?,?,?,? WHERE ${gate} AND ${templateRepeatSourceGate}
+           ON CONFLICT(page_id,template_id) DO UPDATE SET actor_id=excluded.actor_id,
+             workspace_id=excluded.workspace_id,settings_json=excluded.settings_json,
+             version=excluded.version,next_run_at=excluded.next_run_at,available_at=excluded.available_at
+           WHERE actor_id<>excluded.actor_id OR workspace_id IS NOT excluded.workspace_id
+             OR settings_json<>excluded.settings_json`,
+        ).bind(
+          page.id, templateId, actor, page.workspaceId ?? null, settingsJson,
+          crypto.randomUUID(), due, due, ...guard,
+        ).run();
+        const saved = await getTemplateRepeat(db, page.id, templateId);
+        if (saved && saved.actor_id === actor && saved.settings_json === settingsJson &&
+            saved.workspace_id === (page.workspaceId ?? null))
+          return c.json({ repeat: projectTemplateRepeat(saved, page) });
+      } else {
+        await db.prepare(
+          `DELETE FROM database_template_repeats WHERE page_id=? AND template_id=?
+           AND ${gate} AND ${templateRepeatSourceGate}`,
+        ).bind(page.id, templateId, ...guard).run();
+        if (!(await getTemplateRepeat(db, page.id, templateId))) return c.json({ repeat: null });
+      }
+    }
+    return deny('The database changed repeatedly. Please retry.', 409);
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+async function runTemplateRepeat(db: D1Database, repeat: StoredTemplateRepeat, now: number) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const page = await getPage(db, repeat.page_id);
+    if (
+      page?.type !== 'database' ||
+      page.wrappedKey ||
+      (page.workspaceId ?? null) !== repeat.workspace_id ||
+      permissionRank(await pagePermission(db, repeat.actor_id, page)) < 3
+    ) {
+      await removeTemplateRepeatSlot(db, repeat);
+      return false;
+    }
+    const old = await stored(db, page);
+    if (!old.data.templates?.some((template) => template.id === repeat.template_id)) {
+      await removeTemplateRepeatSlot(db, repeat);
+      return false;
+    }
+    const settings = normalizeTemplateRepeatSettings(JSON.parse(repeat.settings_json));
+    const nextRunAt = nextTemplateOccurrence(settings, now + 1);
+    const stamp = new Date(now);
+    const rowId = (await requestFingerprint(JSON.stringify(templateRepeatSlotValues(repeat)))).slice(0, 32);
+    if (old.data.rows.some((row) => row.id === rowId)) {
+      const latest = await getTemplateRepeat(db, page.id, repeat.template_id);
+      if (latest?.version !== repeat.version || latest.next_run_at !== repeat.next_run_at) return false;
+      throw new DatabaseValidationError('Scheduled row identifier is already in use');
+    }
+    const action: Extract<DbMutation, { type: 'row.add' }> = {
+      type: 'row.add',
+      templateId: repeat.template_id,
+      row: {
+        id: rowId,
+        cells: {},
+        createdAt: stamp.toISOString(),
+        updatedAt: stamp.toISOString(),
+      },
+    };
+    const next = applyDatabaseMutation(old.data, action, repeat.actor_id, stamp);
+    const row = next.rows.find((entry) => entry.id === action.row.id)!;
+    await validateReferences(db, repeat.actor_id, page, next, old.data, [row]);
+    const child = await materializeTemplateRow(old.data, next, action, repeat.actor_id);
+    if (!child) return false;
+    const actor = await getUserById(db, repeat.actor_id);
+    if (await commit(db, page, old, next, [child], true, {
+      repeat, nextRunAt, processedAt: now,
+    }, actor ? workspaceActivityActor(actor) : undefined)) return true;
+    const latest = await getTemplateRepeat(db, page.id, repeat.template_id);
+    if (latest?.version !== repeat.version || latest.next_run_at !== repeat.next_run_at) break;
+  }
+  return false;
+}
+
+/** Processes an indexed due batch from the server clock, independently of requests. */
+export async function runDueDatabaseTemplates(env: AppEnv['Bindings'], now = Date.now()) {
+  const db = env.DB;
+  const { results } = await db.prepare(
+    'SELECT * FROM database_template_repeats WHERE available_at<=? ORDER BY available_at,page_id,template_id LIMIT 8',
+  ).bind(now).all<StoredTemplateRepeat>();
+  let created = 0;
+  for (const repeat of results) {
+    try {
+      if (await runTemplateRepeat(db, repeat, now)) created++;
+    } catch (cause) {
+      console.error('Database template repeat failed', repeat.page_id, repeat.template_id, cause);
+      // Leave this occurrence due, with a delay so an invalid template cannot starve later jobs.
+      await db.prepare(
+        `UPDATE database_template_repeats SET available_at=? WHERE ${templateRepeatSlot}`,
+      ).bind(now + 300_000, ...templateRepeatSlotValues(repeat)).run();
+    }
+  }
+  return created;
+}
+
+async function linkedSettingsWithTemplateAccess(
+  c: Context<AppEnv>,
+  source: Page,
+  raw: unknown,
+  previous?: DbView,
+): Promise<unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+      permissionRank(await pagePermission(c.env.DB, c.get('userId'), source)) >= 3) return raw;
+  return { ...raw, defaultTemplateId: previous?.defaultTemplateId };
+}
+
+async function openLinkedView(c: Context<AppEnv>, id: string) {
+  const link = (isLinkedViewId(id) ? await linkedView(c.env.DB, id) : null)
+    ?? deny('Linked database view not found', 404);
+  const source = await allowed(c, link.source_id);
+  const page = (await getPage(c.env.DB, link.page_id)) ?? deny('Linked database view not found', 404);
+  const permission = await pagePermission(c.env.DB, c.get('userId'), page);
+  if (page.type !== 'doc' || page.wrappedKey || page.workspaceId !== source.workspaceId || !permission)
+    return deny('Linked database view not found', 404);
+  const content = await getPageContent(c.env.DB, page.id);
+  if (!content?.content.includes(id) || !containsLinkedView(parseContent(content.content), id))
+    return deny('Linked database view not found', 404);
+  return { source, link, canConfigure: permissionRank(permission) >= 3 };
+}
+
+databaseRouter.get('/linked/:linkId', async (c) => {
+  try {
+    const { source, link, canConfigure } = await openLinkedView(c, c.req.param('linkId'));
+    const { data } = await stored(c.env.DB, source);
+    const view = linkedViewForCurrentSchema(JSON.parse(link.view_json) as DbView, data);
+    c.header('Cache-Control', 'no-store');
+    return c.json({
+      sourceId: source.id,
+      data: await decorate(c, source, { ...data, views: [view], defaultViewId: view.id }, canConfigure, data),
+      viewRevision: await requestFingerprint(link.view_json),
+      canConfigure,
+    });
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+databaseRouter.patch('/linked/:linkId', async (c) => {
+  try {
+    const id = c.req.param('linkId');
+    const { source, link, canConfigure } = await openLinkedView(c, id);
+    if (!canConfigure) return deny('Destination document is read-only', 403);
+    const body = (await readBody(c)) as { view?: unknown; viewRevision?: unknown } | null;
+    if (!body || typeof body.viewRevision !== 'string') return deny('Invalid linked database settings');
+    const { data } = await stored(c.env.DB, source);
+    const previous = linkedViewForCurrentSchema(JSON.parse(link.view_json) as DbView, data);
+    const view = validateLinkedDatabaseView(
+      await linkedSettingsWithTemplateAccess(c, source, body.view, previous),
+      data,
+      previous,
+    );
+    if (view.id !== id) return deny('Invalid linked database view ID');
+    const serialized = JSON.stringify(view);
+    if (serialized === link.view_json) return c.json({ success: true });
+    if (body.viewRevision !== await requestFingerprint(link.view_json))
+      return deny('Linked view settings changed. Reopen the settings to edit the latest version.', 409);
+    const update = await c.env.DB
+      .prepare('UPDATE linked_database_views SET view_json=? WHERE id=? AND view_json=?')
+      .bind(serialized, id, link.view_json).run();
+    if (!update.meta.changes) return deny('Linked view settings changed. Reopen the settings to edit the latest version.', 409);
+    return c.json({ success: true });
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+databaseRouter.post('/:id/linked', async (c) => {
+  try {
+    const source = await allowed(c, c.req.param('id'));
+    const body = (await readBody(c)) as {
+      id?: unknown; pageId?: unknown; view?: unknown; insertInEditor?: unknown;
+    } | null;
+    if (!body || !isLinkedViewId(body.id) || typeof body.pageId !== 'string' ||
+        (body.insertInEditor !== undefined && typeof body.insertInEditor !== 'boolean'))
+      return deny('Invalid linked database view');
+    const page = await getPage(c.env.DB, body.pageId);
+    if (!page || page.type !== 'doc' || page.wrappedKey || source.workspaceId !== page.workspaceId ||
+        permissionRank(await pagePermission(c.env.DB, c.get('userId'), page)) < 3)
+      return deny('Destination is not an editable document in this workspace', 403);
+    const id = body.id;
+    const requestHash = await requestFingerprint(
+      (body.insertInEditor ? 'editor:' : '') + JSON.stringify(body.view ?? null),
+    );
+    const matches = (link: StoredLinkedView) =>
+      link.source_id === source.id && link.page_id === page.id && link.request_hash === requestHash;
+    const initial = await linkedView(c.env.DB, id);
+    if (initial) {
+      if (!matches(initial)) return deny('Linked database view ID already used', 409);
+      return c.json({ id, pageId: page.id });
+    }
+    const { data } = await stored(c.env.DB, source);
+    const view = validateLinkedDatabaseView(
+      await linkedSettingsWithTemplateAccess(c, source, body.view),
+      data,
+    );
+    if (view.id !== id) return deny('Invalid linked database view ID');
+    const write = { id, sourceId: source.id, pageId: page.id, viewJson: JSON.stringify(view), requestHash };
+    try {
+      if (body.insertInEditor)
+        await c.env.DB.prepare(LINKED_VIEW_INSERT).bind(...linkedViewInsertValues(write)).run();
+      else if (c.env.APPEND_LINKED_DATABASE_VIEW) c.env.APPEND_LINKED_DATABASE_VIEW(write);
+      else await appendLinkedViewToDocument(c.env.DB, write);
+    } catch (error) {
+      const committed = await linkedView(c.env.DB, id);
+      if (!committed || !matches(committed))
+        return deny(error instanceof Error ? error.message : 'Could not save linked database view', 409);
+    }
+    return c.json({ id, pageId: page.id });
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+databaseRouter.get('/:id/views', async (c) => {
+  try {
+    const page = await allowed(c, c.req.param('id'));
+    const relatedTo = c.req.query('relatedTo');
+    const host = relatedTo && (relatedTo === page.id ? page : await getPage(c.env.DB, relatedTo));
+    const relationHost = host && host.type === 'database' && !host.wrappedKey &&
+      host.workspaceId === page.workspaceId && (host.id === page.id || await pagePermission(c.env.DB, c.get('userId'), host));
+    const stored = await c.env.DB.prepare(
+      `SELECT CASE WHEN json_valid(content)
+         THEN CASE WHEN ? THEN json_extract(content, '$.views', '$.defaultViewId', '$.schema.properties')
+           ELSE json_extract(content, '$.views', '$.defaultViewId') END
+       END AS view_index
+       FROM page_content WHERE page_id=? AND type='database'`,
+    ).bind(relationHost ? 1 : 0, page.id).first<{ view_index: string | null }>();
+    if (!stored) return deny('Database content not found', 404);
+    if (!stored.view_index) return deny('Stored database is invalid', 409);
+    const [rawViews, defaultViewId, properties] = JSON.parse(stored.view_index) as [unknown, unknown, unknown];
+    const entries = rawViews ?? [{ id: 'default', name: 'Table', type: 'table' }];
+    if (!Array.isArray(entries) || !entries.length || entries.length > 30)
+      return deny('Stored database views are invalid', 409);
+    const views = entries.map((raw: unknown) => {
+      if (!raw || typeof raw !== 'object')
+        return deny('Stored database views are invalid', 409);
+      const view = raw as { id?: unknown; name?: unknown; type?: unknown };
+      const type = DATABASE_VIEW_TYPES.find((entry) => entry === (view.type ?? 'table'));
+      if (typeof view.id !== 'string' || typeof view.name !== 'string' || !type)
+        return deny('Stored database views are invalid', 409);
+      return { id: view.id, name: view.name, type };
+    });
+    const relations = relationHost && Array.isArray(properties)
+      ? properties.flatMap((raw: Partial<DbProperty> | null) =>
+        raw?.type === 'relation' && raw.relation?.databaseId === relatedTo &&
+        typeof raw.id === 'string' && typeof raw.name === 'string'
+          ? [{ id: raw.id, name: raw.name }] : [])
+      : [];
+    c.header('Cache-Control', 'no-store');
+    return c.json({
+      views,
+      defaultViewId: views.find(({ id }) => id === defaultViewId)?.id ?? views[0]!.id,
+      ...(relatedTo !== undefined && { relations }),
+    });
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+databaseRouter.get('/:id/property-comments', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  try {
+    const db = c.env.DB;
+    const page = await allowed(c, c.req.param('id'));
+    const scope = c.req.query('scope');
+    if (scope !== undefined && scope !== 'page' && scope !== 'all') return deny('Invalid discussion scope');
+    const includePage = scope !== undefined;
+    const { data } = await stored(db, page, false);
+    const rows = data.rows.flatMap(({ id, pageId }) => pageId ? [[id, pageId]] : []);
+    const properties = scope === 'page' ? [] : data.schema.properties.filter((property) => supportsPropertyComments(property));
+    if (!rows.length || (!includePage && !properties.length))
+      return c.json({ items: [], ...(includePage && { rows: [] }) });
+    const pageFilter = 'c.property_id IS NULL AND c.block_id IS NULL AND c.text_anchor_json IS NULL';
+    const propertyFilter = 'c.property_id IS NOT NULL AND c.property_id IN (SELECT value FROM json_each(?))';
+    const filter = scope === 'page' ? pageFilter
+      : scope === 'all' ? `(${pageFilter} OR ${propertyFilter})` : propertyFilter;
+    const { results } = await db.prepare(`
+      WITH RECURSIVE discussion_messages(row_id, page_id, comment_id, property_id) AS (
+        SELECT r.key, p.id, c.comment_id, c.property_id
+        FROM json_each(?) r
+        JOIN pages_meta p ON p.id = r.value
+          AND p.parent_id = ? AND p.workspace_id IS ? AND p.type = 'doc'
+          AND p.wrapped_key IS NULL AND p.scope IN ('personal', 'team')
+        JOIN comments c ON c.page_id = p.id
+        WHERE c.parent_id IS NULL AND c.resolved = 0
+          AND ${filter}
+
+        UNION ALL
+
+        SELECT thread.row_id, reply.page_id, reply.comment_id, NULL
+        FROM discussion_messages thread
+        JOIN comments reply ON reply.page_id = thread.page_id AND reply.parent_id = thread.comment_id
+        WHERE thread.property_id IS NULL
+      )
+      SELECT row_id AS rowId, property_id AS propertyId, COUNT(*) AS count
+      FROM discussion_messages
+      GROUP BY row_id, property_id
+      ORDER BY row_id, property_id
+    `).bind(JSON.stringify(Object.fromEntries(rows)), page.id, page.workspaceId ?? null,
+      ...(scope === 'page' ? [] : [JSON.stringify(properties.map(({ id }) => id))]),
+    ).all<{ rowId: string; propertyId: string | null; count: number }>();
+    const items = results.flatMap(({ rowId, propertyId, count }) => propertyId === null ? [] : [{ rowId, propertyId, count }]);
+    const pageCounts = results.flatMap(({ rowId, propertyId, count }) => propertyId === null ? [{ rowId, count }] : []);
+    return c.json({ items, ...(includePage && { rows: pageCounts }) });
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
 databaseRouter.get('/:id', async (c) => {
   try {
     const page = await allowed(c, c.req.param('id'));
-    const { data } = await stored(c, page);
+    const { data } = await stored(c.env.DB, page);
     c.header('ETag', `"db-${data.revision}"`);
     c.header('Cache-Control', 'no-store');
     return c.json(await decorate(c, page, data));
@@ -457,33 +1209,52 @@ databaseRouter.get('/:id', async (c) => {
 async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req.param('id')!) {
   for (let attempt = 0; attempt < 8; attempt++) {
     const page = await allowed(c, databaseId, true),
-      old = await stored(c, page);
-    const next = applyDatabaseMutation(old.data, action, c.get('userId'));
+      old = await stored(c.env.DB, page);
+    const actorId = c.get('userId');
+    if (action?.type === 'row.add' && action.row?.id) {
+      if (action.row.pageId !== undefined || action.row.templateRequestHash !== undefined)
+        deny('Row pages are assigned by the server');
+      const existing = old.data.rows.find((row) => row.id === action.row.id);
+      if (existing?.templateRequestHash) {
+        if (existing.templateRequestHash === await templateCreationReceipt(action, actorId))
+          return { page, data: old.data };
+        return deny('Row already exists', 409);
+      }
+    }
+    const next = applyDatabaseMutation(old.data, action, actorId);
     if (next.revision === old.data.revision) return { page, data: old.data };
-    await validateReferences(c, page, next, old.data);
+    await validateReferences(c.env.DB, actorId, page, next, old.data);
     const children: Child[] = [];
+    if (action.type === 'row.add') {
+      const child = await materializeTemplateRow(old.data, next, action, actorId);
+      if (child) children.push(child);
+    }
     if (action.type === 'row.duplicate') {
       const source = old.data.rows.find((row) => row.id === action.id)!;
-      if (source.pageId) {
-        const child = await getPage(c.env.DB, source.pageId);
+      const nextRows = new Map(next.rows.map((row) => [row.id, row]));
+      for (const { row: original, copyId } of databaseRowCopies(old.data, source, action.newId)) {
+        if (!original.pageId) continue;
+        const child = await getPage(c.env.DB, original.pageId);
         if (
           !child ||
           child.parentId !== page.id ||
           child.workspaceId !== page.workspaceId ||
+          child.type !== 'doc' ||
           child.wrappedKey ||
           !(await pagePermission(c.env.DB, c.get('userId'), child))
         )
           deny('Row page is not available', 409);
-        const row = next.rows.find((row) => row.id === action.newId)!;
+        const row = nextRows.get(copyId)!;
         row.pageId = newId();
         children.push({
           pageId: row.pageId,
           row,
-          content: (await getPageContent(c.env.DB, source.pageId))?.content ?? '',
+          content: (await getPageContent(c.env.DB, original.pageId))?.content ?? '',
         });
       }
     }
-    if (await commit(c, page, old, next, children)) return { page, data: next };
+    if (await commit(c.env.DB, page, old, next, children, true, undefined, workspaceActivityActor(c.get('user'))))
+      return { page, data: next };
   }
   return deny('The database changed repeatedly. Please retry.', 409);
 }
@@ -554,21 +1325,74 @@ databaseRouter.post('/:id/mutate', async (c) => {
 databaseRouter.put('/:id', async (c) => {
   try {
     const page = await allowed(c, c.req.param('id'), true);
-    const body = await readBody(c),
-      normalized = normalizeDatabase(body);
+    const body = await readBody(c);
+    const old = await stored(c.env.DB, page);
+    const normalized = normalizeDatabase(body, old.data);
     const raw = body as Record<string, unknown>;
     const expected = c.req.header('If-Match')?.replace(/^"db-|"$/g, '') ?? raw.revision ?? 0;
-    const old = await stored(c, page);
     if (Number(expected) !== old.data.revision)
       deny('The database changed. Reload before replacing it.', 409);
-    for (const row of normalized.rows)
-      if (!old.data.rows.some((oldRow) => oldRow.id === row.id) && row.pageId)
+    if (raw.rowLayoutTabs !== undefined && !equal(normalized.rowLayoutTabs, old.data.rowLayoutTabs))
+      await preserveUnreadableRowLayoutTabs(c.env.DB, c.get('userId'), page, old.data, normalized);
+    const subItemsEnabled = raw.subItemsEnabled === undefined
+      ? old.data.subItemsEnabled
+      : normalized.subItemsEnabled;
+    const dependencies = raw.dependencies === undefined
+      ? dependencySettingsForSchema(old.data.dependencies, normalized.schema.properties)
+      : normalized.dependencies;
+    const rowIds = new Set(normalized.rows.map((row) => row.id));
+    if (structureLockedFor(old.data, c.get('userId'))) {
+      const previousViews = old.data.views.map((view) => ({
+        ...view,
+        rowOrder: view.rowOrder?.filter((rowId) => rowIds.has(rowId)),
+      }));
+      if (
+        !equal(normalized.schema, old.data.schema) ||
+        !equal(normalized.views, previousViews) ||
+        subItemsEnabled !== old.data.subItemsEnabled ||
+        !equal(dependencies, old.data.dependencies) ||
+        DATABASE_ROW_LAYOUT_FIELDS.some((field) => !equal(normalized[field], old.data[field])) ||
+        !equal(normalized.templates, old.data.templates) ||
+        normalized.defaultTemplateId !== old.data.defaultTemplateId ||
+        normalized.defaultViewId !== old.data.defaultViewId
+      ) throw new DatabaseStructureLockedError();
+    }
+    const previousRows = new Map(old.data.rows.map((row) => [row.id, row]));
+    const requestedRows = raw.rows as Array<Record<string, unknown>>;
+    for (const [index, row] of normalized.rows.entries()) {
+      const oldRow = previousRows.get(row.id);
+      if (!oldRow && row.pageId)
         deny('Row page references are assigned by the server');
+      if (row.templateRequestHash !== undefined)
+        deny('Row creation receipts are assigned by the server');
+      if (oldRow?.templateRequestHash) {
+        row.templateRequestHash = oldRow.templateRequestHash;
+        row.pageId ??= oldRow.pageId;
+      }
+      if (requestedRows[index]?.pageFullWidth === undefined && oldRow?.pageFullWidth !== undefined)
+        row.pageFullWidth = oldRow.pageFullWidth;
+      const oldParentId = oldRow?.parentRowId;
+      if (!subItemsEnabled && row.parentRowId !== (oldParentId && rowIds.has(oldParentId) ? oldParentId : undefined))
+        deny('Sub-items are disabled');
+      const previousLinks = oldRow && pruneDependencyLinks(oldRow, rowIds).dependsOn;
+      if (requestedRows[index]?.dependsOn === undefined && previousLinks)
+        row.dependsOn = previousLinks;
+      if (!dependencies && !equal(row.dependsOn, previousLinks))
+        deny('Dependencies are disabled');
+    }
     if (titleProperty(normalized).id !== titleProperty(old.data).id)
       deny('The title property identifier is immutable');
-    const next = { ...normalized, title: page.title, revision: old.data.revision + 1 };
-    await validateReferences(c, page, next, old.data);
-    if (!(await commit(c, page, old, next)))
+    const next = normalizeDatabase({
+      ...normalized,
+      title: page.title,
+      revision: old.data.revision + 1,
+      subItemsEnabled,
+      dependencies,
+      structureLock: old.data.structureLock,
+    });
+    await validateReferences(c.env.DB, c.get('userId'), page, next, old.data);
+    const changed = !equal({ ...next, revision: old.data.revision }, old.data);
+    if (!(await commit(c.env.DB, page, old, next, [], true, undefined, changed ? workspaceActivityActor(c.get('user')) : undefined)))
       deny('The database changed. Reload before replacing it.', 409);
     return c.json({ success: true, revision: next.revision });
   } catch (error) {
@@ -577,13 +1401,28 @@ databaseRouter.put('/:id', async (c) => {
 });
 databaseRouter.post('/:id/row', async (c) => {
   try {
-    const body = (await readBody(c)) as { cells?: DbRow['cells'] };
+    const body = (await readBody(c)) as {
+      cells?: DbRow['cells'];
+      parentRowId?: string;
+      dependsOn?: string[];
+      templateId?: string | null;
+      viewId?: string;
+    };
     const now = new Date().toISOString(),
-      row: DbRow = { id: newId(), cells: body?.cells ?? {}, createdAt: now, updatedAt: now };
-    const result = await mutate(c, { type: 'row.add', row });
+      row: DbRow = {
+        id: newId(),
+        cells: body?.cells ?? {},
+        createdAt: now,
+        updatedAt: now,
+        parentRowId: body?.parentRowId,
+        dependsOn: body?.dependsOn,
+      };
+    const result = await mutate(c, {
+      type: 'row.add', row, templateId: body?.templateId, viewId: body?.viewId,
+    });
     return c.json({
       success: true,
-      row: result.data.rows.find((entry) => entry.id === row.id),
+      row: projectTemplateRow(result.data.rows.find((entry) => entry.id === row.id)!),
       revision: result.data.revision,
     });
   } catch (error) {
@@ -600,7 +1439,7 @@ databaseRouter.put('/:id/row/:rowId', async (c) => {
     });
     return c.json({
       success: true,
-      row: result.data.rows.find((row) => row.id === c.req.param('rowId')),
+      row: projectTemplateRow(result.data.rows.find((row) => row.id === c.req.param('rowId'))!),
       revision: result.data.revision,
     });
   } catch (error) {
@@ -619,7 +1458,7 @@ databaseRouter.get('/:id/row/:rowId/page', async (c) => {
   try {
     for (let attempt = 0; attempt < 8; attempt++) {
       const page = await allowed(c, c.req.param('id')),
-        old = await stored(c, page),
+        old = await stored(c.env.DB, page),
         row = old.data.rows.find((row) => row.id === c.req.param('rowId'));
       if (!row) deny('Row not found', 404);
       if (row!.pageId) {
@@ -640,7 +1479,7 @@ databaseRouter.get('/:id/row/:rowId/page', async (c) => {
       next.revision++;
       if (
         await commit(
-          c,
+          c.env.DB,
           page,
           old,
           next,

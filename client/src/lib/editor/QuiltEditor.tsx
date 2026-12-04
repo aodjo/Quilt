@@ -4,7 +4,7 @@
  * Wraps all editor functionality including the block list, menus,
  * and format toolbar. Provides context for all child components.
  */
-import { useCallback, useRef, useEffect } from 'react';
+import { useCallback, useRef, useEffect, useState } from 'react';
 import { EditorProvider, useEditorContext } from './EditorContext';
 import { BlockList } from './BlockList';
 import { ContextMenu } from './ContextMenu';
@@ -12,6 +12,11 @@ import { SlashMenu } from './SlashMenu';
 import { MentionMenu } from './MentionMenu';
 import { FormatToolbar } from './FormatToolbar';
 import type { QuiltEditorProps } from './types';
+import { LinkedDatabasePicker } from '../../components/database/LinkedDatabasePicker';
+import { RowTextCommentHighlights } from '../../components/database/RowTextCommentHighlights';
+import { createBlock } from './utils';
+import { useRowTextCommentShortcut } from './rowTextCommentSelection';
+import { focusBlock } from './selection';
 import 'katex/dist/katex.min.css';
 import './editor.css';
 
@@ -24,9 +29,19 @@ import './editor.css';
  * @param props.theme - Color theme ('light' or 'dark')
  * @returns Editor UI with block list and overlay menus
  */
-function EditorInner({ theme }: { theme: string }) {
-  const { openFormatToolbar, closeFormatToolbar, formatToolbar, undo, redo } = useEditorContext();
+function EditorInner({ theme, linkedDatabasePageId, collaboration }: {
+  theme: string;
+  linkedDatabasePageId?: string;
+  collaboration?: QuiltEditorProps['collaboration'];
+}) {
+  const { openFormatToolbar, closeFormatToolbar, formatToolbar, undo, redo, dispatch } = useEditorContext();
+  const [linkedAnchor, setLinkedAnchor] = useState<string>();
   const editorRef = useRef<HTMLDivElement>(null);
+  useRowTextCommentShortcut(editorRef, collaboration, closeFormatToolbar);
+  const dismissPicker = () => {
+    setLinkedAnchor(undefined);
+    if (linkedAnchor) requestAnimationFrame(() => focusBlock(linkedAnchor, 'end'));
+  };
 
   /**
    * Handles mouse up to show format toolbar on text selection.
@@ -173,9 +188,25 @@ function EditorInner({ theme }: { theme: string }) {
     <div ref={editorRef} className="quilt-editor" data-theme={theme} onMouseUp={handleMouseUp}>
       <BlockList />
       <ContextMenu />
-      <SlashMenu />
+      <SlashMenu onLinkedDatabase={linkedDatabasePageId ? setLinkedAnchor : undefined} />
+      {linkedDatabasePageId && linkedAnchor && (
+        <LinkedDatabasePicker
+          pageId={linkedDatabasePageId}
+          onClose={dismissPicker}
+          onInsert={(id) => {
+            dispatch({
+              type: 'INSERT_LINKED_VIEW',
+              beforeId: linkedAnchor,
+              block: { ...createBlock('linkedDatabase', { props: { linkedViewId: id } }), id: `linked_${id}` },
+              trailing: createBlock('paragraph'),
+            });
+            dismissPicker();
+          }}
+        />
+      )}
       <MentionMenu />
-      <FormatToolbar />
+      <FormatToolbar editorRef={editorRef} collaboration={collaboration} />
+      <RowTextCommentHighlights rootRef={editorRef} collaboration={collaboration} />
     </div>
   );
 }
@@ -191,6 +222,7 @@ function EditorInner({ theme }: { theme: string }) {
  */
 export function QuiltEditor({
   initialBlocks,
+  linkedDatabasePageId,
   collaboration,
   onChange,
   theme = 'light',
@@ -205,7 +237,7 @@ export function QuiltEditor({
       customBlockRenderers={customBlockRenderers}
       mentionPages={mentionPages}
     >
-      <EditorInner theme={theme} />
+      <EditorInner theme={theme} linkedDatabasePageId={linkedDatabasePageId} collaboration={collaboration} />
     </EditorProvider>
   );
 }

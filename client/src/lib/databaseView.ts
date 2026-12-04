@@ -1,31 +1,130 @@
 import type {
   DbData,
   DbFilter,
+  DbFilterExpression,
+  DbFilterMode,
+  DbMutation,
+  DbOption,
   DbProperty,
   DbRow,
   DbValue,
   DbView,
   DbViewAggregation,
-} from './api';
+} from '../../../worker/src/lib/database-types';
 import { normalizeSearch } from './searchText';
+import { DATABASE_DATE_TYPES, splitDatabaseDate } from '../../../worker/src/lib/database-date';
+import {
+  compileFilterExpressions,
+  filterUsesValue,
+  isFilterGroup,
+} from '../../../worker/src/lib/database-filters';
+import { databaseStatusFilterMatch } from '../../../worker/src/lib/database-status';
+import {
+  chartAuthorizedGroupValues,
+  chartGroupMembers,
+  databaseRowValue as rowValue,
+  isChartMeasureRow,
+} from '../../../worker/src/lib/database-chart';
 
-export function isCompleteTitleFilter(filter: DbFilter) {
+export { rowValue };
+
+export function databaseViewPath(pageId: string, viewId: string, publicLink = false) {
+  return `${publicLink ? '/l' : ''}/${encodeURIComponent(pageId)}?view=${encodeURIComponent(viewId)}`;
+}
+
+export function databaseViewPreferenceKey(
+  pageId: string,
+  actorId?: string,
+  workspaceId?: string | null,
+) {
+  return `quilt.database.view:${actorId ?? 'link'}:${workspaceId ?? 'link'}:${pageId}`;
+}
+
+export function rowOpenMode(view: Pick<DbView, 'type' | 'rowOpenMode'>) {
+  return view.rowOpenMode ?? (view.type === 'gallery' || view.type === 'calendar' ? 'center' : 'side');
+}
+
+export function viewDateProperty(data: DbData, view: DbView) {
   return (
-    filter.operator === 'is_empty' ||
-    filter.operator === 'is_not_empty' ||
-    String(filter.value ?? '').trim() !== ''
+    data.schema.properties.find((property) => property.id === view.dateProperty) ??
+    data.schema.properties.find((property) =>
+      DATABASE_DATE_TYPES.some((type) => type === property.type),
+    )
   );
 }
 
-export function rowValue(data: DbData, row: DbRow, property: DbProperty): DbValue {
-  if (property.type === 'created_time') return row.createdAt;
-  if (property.type === 'last_edited_time') return row.updatedAt;
-  if (property.type === 'created_by') return row.createdBy ?? null;
-  if (property.type === 'last_edited_by') return row.updatedBy ?? null;
-  if (property.type === 'formula' || property.type === 'rollup')
-    return data.computed?.[row.id]?.[property.id] ?? null;
-  return row.cells[property.id] ?? null;
+export async function createDatabaseOption(
+  mutate: (action: DbMutation) => Promise<DbData>,
+  property: DbProperty,
+  name: string,
+  errorMessage: string,
+): Promise<DbOption> {
+  const option: DbOption = { id: crypto.randomUUID(), name: name.trim(), color: 'gray' };
+  const next = await mutate({ type: 'property.option.add', id: property.id, option });
+  const saved = next.schema.properties
+    .find((entry) => entry.id === property.id)
+    ?.options?.find((entry) => entry.name === option.name);
+  if (!saved) throw new Error(errorMessage);
+  return saved;
 }
+
+export function isCompleteDatabaseFilter(filter: DbFilter) {
+  if (filter.statusTargets) return filter.statusTargets.length > 0;
+  return !filterUsesValue(filter.operator) || String(filter.value ?? '').trim() !== '';
+}
+
+function requiredFilters(filters: DbFilterExpression[], mode: DbFilterMode): DbFilter[] {
+  if (mode !== 'and' && filters.length > 1) return [];
+  return filters.flatMap((filter) =>
+    isFilterGroup(filter)
+      ? requiredFilters(filter.filters, filter.mode)
+      : [filter],
+  );
+}
+
+export function seedNewRowStatus(
+  data: DbData,
+  view: DbView,
+  cells: Record<string, DbValue>,
+  templateId?: string | null,
+): Record<string, DbValue> {
+  const filters = requiredFilters(view.filters, view.filterMode);
+  if (!filters.some((filter) => filter.operator === 'equals' && filter.statusTargets?.length))
+    return cells;
+
+  const selectedTemplate =
+    templateId !== undefined
+      ? templateId
+      : view.defaultTemplateId !== undefined
+        ? view.defaultTemplateId
+        : data.defaultTemplateId;
+  const template = selectedTemplate
+    ? data.templates?.find(({ id }) => id === selectedTemplate)
+    : undefined;
+  const defaults: Record<string, DbValue> = {};
+  for (const property of data.schema.properties) {
+    if (property.type !== 'status' ||
+        Object.hasOwn(cells, property.id) || Object.hasOwn(template?.cells ?? {}, property.id))
+      continue;
+    const constraints = filters.filter(({ propertyId }) => propertyId === property.id);
+    const preferred = constraints.find((filter) => filter.operator === 'equals' && filter.statusTargets?.length);
+    if (!preferred?.statusTargets) continue;
+    const candidates = property.options?.filter((option) =>
+      constraints.every((filter) => matchesDatabaseFilter(data, property, option.id, filter)),
+    );
+    for (const target of preferred.statusTargets) {
+      const candidate = candidates?.find((option) => databaseStatusFilterMatch(
+        property, option.id, { ...preferred, statusTargets: [target] },
+      ));
+      if (candidate) {
+        defaults[property.id] = candidate.id;
+        break;
+      }
+    }
+  }
+  return Object.keys(defaults).length ? { ...defaults, ...cells } : cells;
+}
+
 export function valueText(data: DbData, property: DbProperty, value: DbValue): string {
   const labels = new Map([
     ...(property.options ?? []).map((option) => [option.id, option.name] as const),
@@ -42,66 +141,90 @@ export function valueText(data: DbData, property: DbProperty, value: DbValue): s
           : String(value)));
   return Array.isArray(value) ? value.map(scalar).join(', ') : scalar(value);
 }
+function matchesDatabaseFilter(
+  data: DbData,
+  property: DbProperty,
+  actual: DbValue,
+  filter: DbFilter,
+): boolean {
+  const statusMatch = databaseStatusFilterMatch(property, actual, filter);
+  if (statusMatch !== undefined) return statusMatch;
+  const expected = filter.value ?? null;
+  const empty = actual === null || actual === '' || (Array.isArray(actual) && actual.length === 0);
+  const raw = normalizeSearch(Array.isArray(actual) ? actual.join(' ') : String(actual ?? ''));
+  const label = normalizeSearch(valueText(data, property, actual));
+  const needle = normalizeSearch(String(expected ?? ''));
+  switch (filter.operator) {
+    case 'is_empty':
+      return empty;
+    case 'is_not_empty':
+      return !empty;
+    case 'is_checked':
+      return actual === true;
+    case 'is_unchecked':
+      return actual !== true;
+    case 'contains':
+      return raw.includes(needle) || label.includes(needle);
+    case 'not_contains':
+      return !raw.includes(needle) && !label.includes(needle);
+    case 'starts_with':
+      return raw.startsWith(needle) || label.startsWith(needle);
+    case 'ends_with':
+      return raw.endsWith(needle) || label.endsWith(needle);
+    case 'equals':
+      return Array.isArray(actual)
+        ? actual.some((value) => String(value) === String(expected))
+        : raw === needle || label === needle;
+    case 'not_equals':
+      return Array.isArray(actual)
+        ? !actual.some((value) => String(value) === String(expected))
+        : raw !== needle && label !== needle;
+    case 'gt':
+      return !empty && Number(actual) > Number(expected);
+    case 'gte':
+      return !empty && Number(actual) >= Number(expected);
+    case 'lt':
+      return !empty && Number(actual) < Number(expected);
+    case 'lte':
+      return !empty && Number(actual) <= Number(expected);
+    case 'before':
+      return !empty && Date.parse(splitDatabaseDate(actual)[0]) < Date.parse(String(expected));
+    case 'after':
+      return !empty && Date.parse(splitDatabaseDate(actual)[0]) > Date.parse(String(expected));
+  }
+}
+
 export function visibleRows(data: DbData, view: DbView, query = ''): DbRow[] {
   const properties = new Map(data.schema.properties.map((property) => [property.id, property]));
-  const test = (row: DbRow, filter: DbView['filters'][number]) => {
+  const slices = view.chartSlices ?? [];
+  if (slices.some((slice) => slice.empty)) return [];
+  const groupTests = slices.flatMap((slice) => [slice.category, slice.series]).flatMap((scope) => {
+    if (!scope) return [];
+    const property = properties.get(scope.propertyId);
+    const keys = new Set(scope.keys);
+    const available = property && chartAuthorizedGroupValues(data, property);
+    return [(row: DbRow) => !!property && chartGroupMembers(
+      property, rowValue(data, row, property), scope.dateBucket, available,
+    ).some((group) => keys.has(group.key))];
+  });
+  const measureTests = slices.flatMap(({ measure }) => {
+    if (!measure) return [];
+    const property = properties.get(measure.propertyId);
+    return [(row: DbRow) => !!property && isChartMeasureRow(
+      property, rowValue(data, row, property), measure.aggregation,
+    )];
+  });
+  const test = (row: DbRow, filter: DbFilter) => {
     const property = properties.get(filter.propertyId);
-    if (!property) return false;
-    const actual = rowValue(data, row, property),
-      expected = filter.value ?? null;
-    const empty =
-      actual === null || actual === '' || (Array.isArray(actual) && actual.length === 0);
-    const raw = normalizeSearch(Array.isArray(actual) ? actual.join(' ') : String(actual ?? ''));
-    const label = normalizeSearch(valueText(data, property, actual));
-    const needle = normalizeSearch(String(expected ?? ''));
-    switch (filter.operator) {
-      case 'is_empty':
-        return empty;
-      case 'is_not_empty':
-        return !empty;
-      case 'is_checked':
-        return actual === true;
-      case 'is_unchecked':
-        return actual !== true;
-      case 'contains':
-        return raw.includes(needle) || label.includes(needle);
-      case 'not_contains':
-        return !raw.includes(needle) && !label.includes(needle);
-      case 'starts_with':
-        return raw.startsWith(needle) || label.startsWith(needle);
-      case 'ends_with':
-        return raw.endsWith(needle) || label.endsWith(needle);
-      case 'equals':
-        return Array.isArray(actual)
-          ? actual.some((value) => String(value) === String(expected))
-          : raw === needle || label === needle;
-      case 'not_equals':
-        return Array.isArray(actual)
-          ? !actual.some((value) => String(value) === String(expected))
-          : raw !== needle && label !== needle;
-      case 'gt':
-        return !empty && Number(actual) > Number(expected);
-      case 'gte':
-        return !empty && Number(actual) >= Number(expected);
-      case 'lt':
-        return !empty && Number(actual) < Number(expected);
-      case 'lte':
-        return !empty && Number(actual) <= Number(expected);
-      case 'before':
-        return !empty && Date.parse(String(actual)) < Date.parse(String(expected));
-      case 'after':
-        return !empty && Date.parse(String(actual)) > Date.parse(String(expected));
-    }
+    return !!property && matchesDatabaseFilter(data, property, rowValue(data, row, property), filter);
   };
-  const terms = normalizeSearch(query).split(' ').filter(Boolean);
+  const matchesFilters = compileFilterExpressions(view.filters, view.filterMode, test);
+  const terms = normalizeSearch([...slices.map((slice) => slice.search ?? ''), query].join(' ')).split(' ').filter(Boolean);
   const rows = data.rows.filter((row) => {
-    if (
-      view.filters.length &&
-      !(view.filterMode === 'or'
-        ? view.filters.some((filter) => test(row, filter))
-        : view.filters.every((filter) => test(row, filter)))
-    )
-      return false;
+    if (groupTests.some((testGroup) => !testGroup(row))) return false;
+    if (measureTests.some((testMeasure) => !testMeasure(row))) return false;
+    if (matchesFilters && !matchesFilters(row)) return false;
+    if (!terms.length) return true;
     const text = normalizeSearch(
       data.schema.properties
         .map((property) => valueText(data, property, rowValue(data, row, property)))
@@ -109,6 +232,12 @@ export function visibleRows(data: DbData, view: DbView, query = ''): DbRow[] {
     );
     return terms.every((term) => text.includes(term));
   });
+  if (view.rowOrder?.length) {
+    const order = new Map(view.rowOrder.map((id, index) => [id, index]));
+    rows.sort((left, right) =>
+      (order.get(left.id) ?? order.size) - (order.get(right.id) ?? order.size),
+    );
+  }
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
   return rows.sort((a, b) => {
     for (const sort of view.sorts) {
@@ -186,12 +315,14 @@ export function aggregate(values: DbValue[], operation: DbViewAggregation): DbVa
     case 'earliest_date':
     case 'latest_date': {
       const dates = present
-        .map((value) => Date.parse(String(value)))
+        .map((value) => {
+          const [start, end] = splitDatabaseDate(value);
+          return Date.parse(operation === 'latest_date' ? end || start : start);
+        })
         .filter(Number.isFinite)
         .sort((a, b) => a - b);
-      return dates.length
-        ? new Date(operation === 'earliest_date' ? dates[0] : dates[dates.length - 1]).toISOString()
-        : null;
+      const date = operation === 'earliest_date' ? dates[0] : dates.at(-1);
+      return date === undefined ? null : new Date(date).toISOString();
     }
     default:
       return present;

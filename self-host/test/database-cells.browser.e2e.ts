@@ -239,6 +239,22 @@ try {
   stage = 'single column geometry';
   await current.goto(`${origin}/${narrowSchema.id}`);
   await current.locator('td[data-property-id="title"]').waitFor();
+  const pageBounds = await current.locator('.qdb-page').evaluate((element) => {
+    const page = element.getBoundingClientRect();
+    const heading = element.querySelector('.qdb-page-heading')!.getBoundingClientRect();
+    const table = element.querySelector('.qdb-table-scroll')!.getBoundingClientRect();
+    return {
+      width: element.clientWidth,
+      available: element.closest('main')!.clientWidth,
+      leftGutter: table.left - page.left,
+      rightGutter: page.right - table.right,
+      headingOffset: heading.left - table.left,
+    };
+  });
+  assert.equal(pageBounds.width, pageBounds.available, 'Database must fill the main pane');
+  assert.equal(pageBounds.leftGutter, 104, 'Wide tables must keep the desktop page inset');
+  assert.equal(pageBounds.rightGutter, pageBounds.leftGutter);
+  assert.equal(pageBounds.headingOffset, 0, 'Heading and table must share the same left edge');
   const geometry = await current
     .locator('.qdb-table tbody tr[data-row-id="single"]')
     .evaluate((element) =>
@@ -271,19 +287,21 @@ try {
         height: rect.height,
         color: style.backgroundColor,
         font: style.fontSize,
-        radius: style.borderRadius,
+        radius: style.borderStartStartRadius,
         padding: style.paddingInline,
       };
     });
-    const add = await current.locator('.qdb-tools .qdb-primary').evaluate((element) => {
+    const add = await current.locator('.qdb-tools .qdb-new-split').evaluate((element) => {
+      const primary = element.querySelector('.qdb-primary');
+      if (!primary) throw new Error('New row button is missing');
       const rect = element.getBoundingClientRect(),
-        style = getComputedStyle(element);
+        style = getComputedStyle(primary);
       return {
         right: rect.right,
         height: rect.height,
         color: style.backgroundColor,
         font: style.fontSize,
-        radius: style.borderRadius,
+        radius: style.borderStartStartRadius,
         padding: style.paddingInline,
       };
     });
@@ -714,6 +732,20 @@ try {
     await cell('alpha', 'due').locator('.qdb-cell-date-label').innerText(),
     '2026. 3. 1.',
   );
+  await open('alpha', 'due');
+  const endDate = popup().getByLabel(t('dbx.cell.endDate'), { exact: true });
+  await endDate.fill('2026-02-27');
+  await popup().getByText(t('dbx.cell.invalidDateRange'), { exact: true }).waitFor();
+  assert.equal((await get()).rows.find((row) => row.id === 'alpha')?.cells.due, '2026-03-01');
+  await endDate.fill('2026-03-05');
+  await waitValue('alpha', 'due', '2026-03-01/2026-03-05');
+  await current.keyboard.press('Escape');
+  await current.reload();
+  await open('alpha', 'due');
+  assert.equal(await endDate.inputValue(), '2026-03-05');
+  await endDate.fill('');
+  await waitValue('alpha', 'due', '2026-03-01');
+  await current.keyboard.press('Escape');
 
   stage = 'outside popup click preserves search focus and popup transition';
   await open('alpha', 'priority');

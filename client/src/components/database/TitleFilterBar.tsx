@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { ChevronDown, Filter, X } from 'lucide-react';
 import type { DbFilter, DbProperty } from '../../lib/api';
-import { isCompleteTitleFilter } from '../../lib/databaseView';
+import { isCompleteDatabaseFilter } from '../../lib/databaseView';
 import { useI18n } from '../../i18n';
 
 const operators: DbFilter['operator'][] = [
@@ -63,7 +63,7 @@ export function TitleFilterChip({
       >
         <Filter size={13} aria-hidden="true" />
         {property.name}
-        {isCompleteTitleFilter(filter) && (
+        {isCompleteDatabaseFilter(filter) && (
           <span>{noValue ? t(`dbx.operator.${filter.operator}`) : String(filter.value)}</span>
         )}
         <ChevronDown size={13} aria-hidden="true" />

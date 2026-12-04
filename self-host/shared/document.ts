@@ -1,19 +1,12 @@
 import * as Y from 'yjs';
 import type { Block, InlineContent, TextStyle } from '../../client/src/lib/editor/types';
+import { isLinkedViewId } from '../../worker/src/lib/database-linked';
+import {
+  DOCUMENT_BLOCK_TYPES, flattenDocumentBlocks, isSafeDocumentLink,
+} from '../../worker/src/lib/document-blocks';
 export { Y };
 
 export const LOCAL_EDIT = Symbol('quilt-local-edit');
-const TYPES = new Set([
-  'paragraph',
-  'heading',
-  'bulletListItem',
-  'numberedListItem',
-  'checkListItem',
-  'codeBlock',
-  'quote',
-  'mathBlock',
-  'urlEmbed',
-]);
 const STYLE_KEYS = new Set([
   'bold',
   'italic',
@@ -66,8 +59,7 @@ function safeStyles(attributes: Record<string, unknown>): TextStyle {
       ([key, value]) =>
         STYLE_KEYS.has(key) &&
         (typeof value === 'boolean' || typeof value === 'string') &&
-        (key !== 'link' ||
-          (typeof value === 'string' && /^(https?:\/\/|mailto:|\/(?!\/)|#)/i.test(value))),
+        (key !== 'link' || isSafeDocumentLink(value)),
     ),
   ) as TextStyle;
 }
@@ -94,54 +86,8 @@ function inline(text: Y.Text): InlineContent[] {
   }
   return result;
 }
-function flat(
-  blocks: Block[],
-  parent = '',
-): Map<string, { block: Block; parent: string; index: number }> {
-  const map = new Map<string, { block: Block; parent: string; index: number }>();
-  function visit(list: Block[], parent: string, depth: number) {
-    if (depth > 64) throw new Error('Document nesting exceeds 64 levels');
-    list.forEach((block, index) => {
-      if (
-        !block ||
-        typeof block.id !== 'string' ||
-        !/^[a-zA-Z0-9_-]{1,128}$/.test(block.id) ||
-        map.has(block.id) ||
-        !TYPES.has(block.type) ||
-        !Array.isArray(block.content) ||
-        !Array.isArray(block.children) ||
-        !block.props ||
-        typeof block.props !== 'object' ||
-        Array.isArray(block.props)
-      )
-        throw new Error('Invalid document block');
-      for (const item of block.content) {
-        if (item.type === 'text') {
-          if (
-            typeof item.text !== 'string' ||
-            !item.styles ||
-            typeof item.styles !== 'object' ||
-            Array.isArray(item.styles)
-          )
-            throw new Error('Invalid inline text');
-        } else if (
-          item.type !== 'mention' ||
-          !['user', 'page'].includes(item.mentionType) ||
-          typeof item.id !== 'string' ||
-          typeof item.name !== 'string'
-        )
-          throw new Error('Invalid inline mention');
-      }
-      map.set(block.id, { block, parent, index });
-      if (map.size > 10000) throw new Error('Document exceeds 10000 blocks');
-      visit(block.children, block.id, depth + 1);
-    });
-  }
-  visit(blocks, parent, 0);
-  return map;
-}
 export function validateBlocks(blocks: Block[]) {
-  flat(blocks);
+  flattenDocumentBlocks(blocks);
 }
 export function readBlocks(doc: Y.Doc): Block[] {
   const nodes = doc.getMap<Y.Map<unknown>>('blocks');
@@ -151,7 +97,7 @@ export function readBlocks(doc: Y.Doc): Block[] {
     if (
       !(node instanceof Y.Map) ||
       !(node.get('text') instanceof Y.Text) ||
-      !TYPES.has(node.get('type') as string)
+      !DOCUMENT_BLOCK_TYPES.has(node.get('type') as string)
     )
       throw new Error('Invalid shared block');
     const parent = node.get('parent');
@@ -176,6 +122,8 @@ export function readBlocks(doc: Y.Doc): Block[] {
       content: inline(node.get('text') as Y.Text),
       children: [],
     };
+    if (block.type === 'linkedDatabase' && !isLinkedViewId(block.props.linkedViewId))
+      throw new Error('Invalid linked database block');
     const key = nodes.has(parent) ? parent : '';
     const list = children.get(key) ?? [];
     list.push({ block, order: node.get('order') as number });
@@ -270,8 +218,8 @@ export function applyBlocks(
   next: Block[],
   origin: unknown = LOCAL_EDIT,
 ) {
-  const before = flat(previous.blocks),
-    after = flat(next),
+  const before = flattenDocumentBlocks(previous.blocks),
+    after = flattenDocumentBlocks(next),
     nodes = doc.getMap<Y.Map<unknown>>('blocks');
   doc.transact(() => {
     for (const id of before.keys()) if (!after.has(id)) nodes.delete(id);

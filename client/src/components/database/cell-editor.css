@@ -231,10 +231,20 @@
   border-radius: 2px;
   vertical-align: middle;
 }
-.qdb-cell-checkbox.checked {
+.qdb-cell-checkbox.checked,
+.qdb-cell-checkbox.mixed {
   border-color: var(--accent);
   background: var(--accent);
   color: #fff;
+}
+.qdb-cell-status-checkbox-readonly {
+  display: inline-flex;
+  align-items: center;
+}
+.qdb-table .qdb-cell-status-checkbox-readonly {
+  box-sizing: border-box;
+  min-height: 34px;
+  padding: 6px 10px;
 }
 .qdb-cell-popover {
   box-sizing: border-box;
@@ -291,6 +301,16 @@
   overflow: auto;
   padding: 5px 4px;
   overscroll-behavior: contain;
+}
+.qdb-cell-status-options + .qdb-cell-status-options {
+  margin-top: 4px;
+  border-top: 1px solid var(--border-color);
+}
+.qdb-cell-status-heading {
+  padding: 6px 8px 3px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
 }
 .qdb-cell-option {
   display: flex;

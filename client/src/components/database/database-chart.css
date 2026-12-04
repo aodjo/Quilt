@@ -1,0 +1,403 @@
+.qdb-chart {
+  min-width: 0;
+  margin-top: 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+}
+
+.qdb-chart-caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 14px;
+  padding: 12px 16px 2px;
+  font-size: 13px;
+}
+
+.qdb-chart-caption span,
+.qdb-chart-empty,
+.qdb-chart-note {
+  color: var(--text-secondary);
+}
+
+.qdb-chart-actions {
+  display: flex;
+  flex-wrap: wrap;
+  margin-inline-start: auto;
+}
+
+.qdb-chart-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.qdb-chart-scroll {
+  max-height: 480px;
+  overflow-y: auto;
+}
+
+.qdb-chart-plot {
+  position: relative;
+  height: clamp(274px, 32vw, 370px);
+}
+
+.qdb-chart-plot canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+}
+
+.qdb-chart-tooltip {
+  position: absolute;
+  max-width: min(210px, 70%);
+  padding: 7px 9px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: 0 4px 12px var(--shadow-color);
+  font-size: 12px;
+  pointer-events: none;
+  overflow-wrap: anywhere;
+}
+
+.qdb-chart-tooltip strong {
+  margin-inline-start: 4px;
+}
+
+.qdb-chart-metric {
+  display: block;
+  width: fit-content;
+  margin: 28px 16px 36px;
+  padding: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: clamp(36px, 6vw, 68px);
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.qdb-chart-metric:disabled {
+  cursor: default;
+}
+
+.qdb-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 8px;
+  margin: 0 14px 12px;
+}
+
+.qdb-chart-legend button,
+.qdb-chart-data td button,
+.qdb-chart-drilldown button {
+  border: 0;
+  border-radius: 4px;
+  padding: 5px 7px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.qdb-chart-legend button,
+.qdb-chart-drilldown header button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.qdb-chart-legend button[aria-pressed='false'] {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.qdb-chart-legend button span {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+}
+
+.qdb-chart :is(button, summary):hover:not(:disabled),
+.qdb-chart-drilldown button:hover {
+  background: var(--bg-hover);
+}
+
+.qdb-chart-empty,
+.qdb-chart-note {
+  padding: 14px 16px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.qdb-chart-empty {
+  display: grid;
+  place-items: center;
+  min-height: 155px;
+}
+
+.qdb-chart-data {
+  border-top: 1px solid var(--border-color);
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+.qdb-chart-data > summary {
+  width: fit-content;
+  padding: 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.qdb-chart-data > div {
+  overflow: auto;
+  max-height: 360px;
+}
+
+.qdb-chart-data table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.qdb-chart-data :is(th, td) {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border-color);
+  text-align: left;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.qdb-chart-data thead th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+}
+
+.qdb-chart-drilldown {
+  padding: 0;
+  margin: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  width: min(460px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: 0 12px 40px var(--shadow-color);
+}
+
+.qdb-chart-drilldown::backdrop {
+  background: #0005;
+}
+
+.qdb-chart-drilldown-card {
+  padding: 16px;
+}
+
+.qdb-chart-drilldown header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 14px;
+  margin-bottom: 8px;
+}
+
+.qdb-chart-drilldown h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.qdb-chart-drilldown p {
+  margin: 4px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.qdb-chart-rows-dialog {
+  width: min(880px, calc(100vw - 32px));
+}
+
+.qdb-chart-rows-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.qdb-chart-rows-actions button:first-child:not(:last-child) {
+  border: 1px solid var(--border-color);
+}
+
+.qdb-chart-rows-scroll {
+  max-height: min(460px, 60dvh);
+  overflow: auto;
+}
+
+.qdb-chart-rows-scroll table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+}
+
+.qdb-chart-rows-scroll :is(th, td) {
+  min-width: 95px;
+  max-width: 320px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-color);
+  text-align: start;
+  font-weight: 500;
+}
+
+.qdb-chart-rows-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  color: var(--text-secondary);
+  background: var(--bg-primary);
+}
+
+.qdb-chart-rows-scroll th[scope='row'] {
+  min-width: 152px;
+}
+
+.qdb-chart-rows-scroll th[scope='row'] button {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qdb-chart-group-dialog fieldset {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px;
+  margin: 8px 0 0;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.qdb-chart-group-dialog legend {
+  padding-inline: 5px;
+  color: var(--text-secondary);
+}
+
+.qdb-chart-group-dialog label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 5px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.qdb-chart-group-dialog label:hover {
+  background: var(--bg-hover);
+}
+
+.qdb-chart-group-search {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+
+.qdb-chart-saved-filter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.qdb-chart-saved-filter button {
+  border: none;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.qdb-settings-content > .qdb-chart-toggle {
+  flex-direction: row;
+  align-items: center;
+}
+
+.qdb-chart-export {
+  width: min(660px, calc(100vw - 32px));
+}
+
+.qdb-chart-export label,
+.qdb-chart-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.qdb-chart-export label {
+  font-size: 13px;
+}
+
+.qdb-chart-export select {
+  padding: 4px 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.qdb-chart-export-preview {
+  display: grid;
+  place-items: center;
+  min-height: 112px;
+  max-height: min(480px, 55dvh);
+  overflow: auto;
+  margin-block: 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: repeating-conic-gradient(var(--bg-hover) 0 25%, var(--bg-primary) 0 50%)
+    0 0 / 16px 16px;
+}
+
+.qdb-chart-export-preview img {
+  display: block;
+  width: 100%;
+}
+
+.qdb-chart-export-actions {
+  justify-content: flex-end;
+}
+
+.qdb-chart-export-actions button {
+  border: 1px solid var(--border-color);
+}

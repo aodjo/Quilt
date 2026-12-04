@@ -3,6 +3,7 @@ import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { User } from '../../worker/src/types';
 import type { PagePermission } from '../../worker/src/db/permissions';
+import { recordWorkspaceActivity, workspaceActivityActor } from '../../worker/src/db/workspace-activity';
 import { parseContent, isParseError } from '../../client/src/lib/editor/serialization';
 import {
   Y,
@@ -12,6 +13,10 @@ import {
   captureDocument,
 } from '../shared/document';
 import type { SqliteDatabase } from './storage';
+import type { Block } from '../../client/src/lib/editor/types';
+import {
+  appendLinkedViewBlock, LINKED_VIEW_INSERT, linkedViewInsertValues, type LinkedDatabaseViewWrite,
+} from '../../worker/src/lib/database-linked';
 
 const MAX_UPDATE = 1024 * 1024;
 type AuthorizedUser = User & { pagePermission?: PagePermission };
@@ -26,6 +31,11 @@ interface Room {
   peers: Set<Peer>;
   pending: number;
   idle?: ReturnType<typeof setTimeout>;
+}
+interface DocumentWrite {
+  additionalWrite?: () => void;
+  actor?: User;
+  retainPrevious?: boolean;
 }
 export class Rooms {
   private closed = false;
@@ -124,17 +134,23 @@ export class Rooms {
     this.rooms.set(pageId, room);
     return room;
   }
-  private persist(pageId: string, doc: Y.Doc, recordEdit = true) {
+  private persist(
+    pageId: string,
+    doc: Y.Doc,
+    recordEdit = true,
+    { additionalWrite, actor, retainPrevious }: DocumentWrite = {},
+  ) {
     // Two users can each delete a different last block from the same baseline.
     // Keep the merged document editable even when their deletions remove all roots.
     if (!readBlocks(doc).length) initializeDocument(doc, parseContent(''));
-    const content = JSON.stringify(readBlocks(doc)),
-      state = Y.encodeStateAsUpdate(doc),
-      now = Date.now();
+    const content = JSON.stringify(readBlocks(doc));
+    const state = Y.encodeStateAsUpdate(doc);
     const previous = this.db.sqlite
       .prepare('SELECT content, updated_at FROM page_content WHERE page_id=?')
       .get(pageId);
     const changed = previous?.content !== content;
+    const now = Math.max(Date.now(), Number(previous?.updated_at ?? 0) + 1);
+    const contentUpdatedAt = changed && recordEdit ? now : Number(previous?.updated_at ?? now);
     if (state.byteLength > 8 * 1024 * 1024 || content.length > 4 * 1024 * 1024)
       throw new Error('Collaborative document size limit exceeded');
     this.db.atomic(() => {
@@ -143,6 +159,7 @@ export class Rooms {
         .get(pageId);
       if (!page || page.type !== 'doc' || page.wrapped_key)
         throw new Error('The page is no longer an editable document');
+      additionalWrite?.();
       this.db.sqlite
         .prepare(
           'INSERT INTO collaborative_documents VALUES (?,?,?) ON CONFLICT(page_id) DO UPDATE SET state=excluded.state, updated_at=excluded.updated_at',
@@ -153,35 +170,85 @@ export class Rooms {
           .prepare(
             "INSERT INTO page_content VALUES (?,'doc',?,?) ON CONFLICT(page_id) DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at",
           )
-          .run(pageId, content, recordEdit ? now : (previous?.updated_at ?? now));
-        if (recordEdit)
-          this.db.sqlite.prepare('UPDATE pages_meta SET updated_at=? WHERE id=?').run(now, pageId);
+          .run(pageId, content, contentUpdatedAt);
+        if (recordEdit) {
+          this.db.sqlite.prepare('UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=?').run(now, pageId);
+          if (actor) recordWorkspaceActivity(this.db, {
+            ...workspaceActivityActor(actor), pageId, kind: 'pageEdited', createdAt: now,
+          }).execute();
+        }
       }
       const last = this.db.sqlite
         .prepare('SELECT MAX(created_at) AS created FROM page_history WHERE page_id=?')
         .get(pageId);
-      if (!last?.created || (changed && now - Number(last.created) >= 30000)) {
+      const automaticSnapshot = !last?.created || (changed && now - Number(last.created) >= 30000);
+      // Restore keeps the displaced content, even during the normal snapshot cooldown.
+      const snapshot = retainPrevious
+        ? (changed && previous ? String(previous.content) : null)
+        : (automaticSnapshot ? content : null);
+      if (snapshot !== null) {
         this.db.sqlite
           .prepare('INSERT INTO page_history VALUES (?,?,?,?)')
-          .run(pageId, `${now}.json`, content, now);
+          .run(pageId, `${now}-${crypto.randomUUID()}.json`, snapshot, now);
         this.db.sqlite
           .prepare(
-            'DELETE FROM page_history WHERE page_id=? AND filename NOT IN (SELECT filename FROM page_history WHERE page_id=? ORDER BY created_at DESC LIMIT 20)',
+            'DELETE FROM page_history WHERE page_id=? AND filename NOT IN (SELECT filename FROM page_history WHERE page_id=? ORDER BY created_at DESC, filename DESC LIMIT 20)',
           )
           .run(pageId, pageId);
       }
     });
+    return contentUpdatedAt;
   }
   /** Called only after the REST revision precondition has passed. */
-  replace(pageId: string, content: string) {
-    const room = this.open(pageId),
-      blocks = parseContent(content);
+  replace(pageId: string, content: string, actor: User) {
+    const blocks = parseContent(content);
     if (isParseError(blocks)) throw new Error('Invalid document');
+    this.writeBlocks(this.open(pageId), blocks, { actor });
+  }
+  restoreVersion(pageId: string, content: string, expected: number, actor: User) {
+    if (this.conversions.has(pageId)) return { status: 'conflict' } as const;
+    if (!this.has(pageId)) return null;
+    const current = this.db.sqlite
+      .prepare("SELECT updated_at FROM page_content WHERE page_id=? AND type='doc'")
+      .get(pageId);
+    if (current?.updated_at !== expected) return { status: 'conflict' } as const;
+    const updatedAt = this.writeBlocks(this.open(pageId), parseContent(content), {
+      actor,
+      retainPrevious: true,
+    });
+    return { status: 'complete', restored: updatedAt !== expected, updatedAt } as const;
+  }
+  appendLinkedView(write: LinkedDatabaseViewWrite) {
+    if (this.conversions.has(write.pageId)) throw new Error('The destination is changing type');
+    const room = this.open(write.pageId);
+    this.writeBlocks(room, appendLinkedViewBlock(readBlocks(room.doc), write.id), {
+      additionalWrite: () => {
+        const source = this.db.sqlite.prepare(
+          "SELECT 1 FROM pages_meta source JOIN pages_meta dest ON dest.id=? AND source.workspace_id IS dest.workspace_id WHERE source.id=? AND source.type='database' AND source.wrapped_key IS NULL",
+        ).get(write.pageId, write.sourceId);
+        if (!source) throw new Error('The source database is unavailable');
+        this.db.sqlite.prepare(LINKED_VIEW_INSERT).run(...linkedViewInsertValues(write));
+      },
+    });
+  }
+  private scheduleIdle(room: Room) {
+    if (room.peers.size) return;
+    clearTimeout(room.idle);
+    room.idle = setTimeout(() => {
+      if (!room.peers.size && this.rooms.get(room.pageId) === room) {
+        this.rooms.delete(room.pageId);
+        room.doc.destroy();
+      }
+    }, 30000);
+    room.idle.unref();
+  }
+  private writeBlocks(room: Room, blocks: Block[], options: DocumentWrite) {
+    const { pageId } = room;
     const candidate = new Y.Doc();
     try {
       Y.applyUpdate(candidate, Y.encodeStateAsUpdate(room.doc));
       applyBlocks(candidate, captureDocument(candidate), blocks, 'rest');
-      this.persist(pageId, candidate);
+      const contentUpdatedAt = this.persist(pageId, candidate, true, options);
       const updatedAt = this.editedAt(pageId);
       const update = Y.encodeStateAsUpdate(candidate, Y.encodeStateVector(room.doc));
       Y.applyUpdate(room.doc, update, 'rest');
@@ -200,8 +267,10 @@ export class Rooms {
               );
           });
         }
+      return contentUpdatedAt;
     } finally {
       candidate.destroy();
+      this.scheduleIdle(room);
     }
   }
   attach(server: Server, origin: string) {
@@ -275,7 +344,7 @@ export class Rooms {
               try {
                 Y.applyUpdate(candidate, Y.encodeStateAsUpdate(room.doc));
                 Y.applyUpdate(candidate, update);
-                this.persist(pageId, candidate);
+                this.persist(pageId, candidate, true, { actor: currentUser });
                 accepted = Y.encodeStateAsUpdate(candidate, Y.encodeStateVector(room.doc));
                 Y.applyUpdate(room.doc, accepted, ws);
               } finally {
@@ -314,15 +383,7 @@ export class Rooms {
         ws.on('close', () => {
           room.peers.delete(peer);
           this.presence(room);
-          if (!room.peers.size) {
-            room.idle = setTimeout(() => {
-              if (!room.peers.size) {
-                this.rooms.delete(pageId);
-                room.doc.destroy();
-              }
-            }, 30000);
-            room.idle.unref();
-          }
+          this.scheduleIdle(room);
         });
       });
     } catch {

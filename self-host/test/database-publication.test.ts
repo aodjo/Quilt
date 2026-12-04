@@ -30,11 +30,11 @@ async function fixture() {
   const cookie = (await auth.request('http://localhost/', undefined, host.bindings)).headers
     .get('set-cookie')!
     .split(';')[0];
-  const req = (path: string, method = 'GET', body?: unknown) =>
+  const req = (path: string, method = 'GET', body?: unknown, headers?: Record<string, string>) =>
     host.fetch(
       new Request(`http://localhost${path}`, {
         method,
-        headers: { cookie, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        headers: { cookie, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       }),
     );
@@ -159,6 +159,30 @@ test('database publication freezes local formulas and exposes relation/rollup va
     assert.equal(owner.computed?.local?.derived, secretAmount + 1);
     assert.equal(owner.computed?.local?.relatedText, targetRow);
     assert.equal(owner.relationOptions?.related?.[0]?.title, secretLabel);
+    const relationScope = { propertyId: 'related', keys: [`value:${JSON.stringify(targetRow)}`] };
+    await f.mutate(source, { type: 'view.update', id: owner.defaultViewId, patch: {
+      type: 'chart',
+      chart: { categoryProperty: 'related', hiddenCategories: relationScope },
+    } });
+    await f.mutate(source, { type: 'view.add', view: {
+      ...owner.views[0],
+      id: 'drilldown',
+      name: 'Chart rows',
+      chartSlices: [{ category: relationScope }, {
+        category: { propertyId: 'derived', keys: [`value:${secretAmount + 1}`] },
+      }],
+    } });
+    const relatedGroupKey = `value:${JSON.stringify(targetRow)}`;
+    await f.mutate(source, { type: 'view.add', view: {
+      ...owner.views[0],
+      id: 'grouped',
+      name: 'Grouped rows',
+      type: 'list',
+      groupBy: 'related',
+      groupSettings: { propertyId: 'related', hidden: [`list:${JSON.stringify([targetRow])}`] },
+    } });
+    assert.deepEqual((await f.get(source)).views.find(({ id }) => id === 'grouped')
+      ?.groupSettings?.hidden, [relatedGroupKey]);
 
     const slug = await f.publish(source),
       privateSnapshot = await f.readPublic(slug);
@@ -169,6 +193,11 @@ test('database publication freezes local formulas and exposes relation/rollup va
     assert.equal(privateSnapshot.data.computed?.local?.double, 6);
     assert.deepEqual(privateSnapshot.data.rows[0]?.cells.related, []);
     assert.equal(privateSnapshot.data.relationOptions?.related, undefined);
+    assert.deepEqual(privateSnapshot.data.views[0]?.chart?.hiddenCategories?.keys, []);
+    assert.deepEqual(privateSnapshot.data.views.find(({ id }) => id === 'grouped')
+      ?.groupSettings?.hidden, []);
+    assert.deepEqual(privateSnapshot.data.views.find((view) => view.id === 'drilldown')?.chartSlices
+      ?.map((slice) => slice.category?.keys), [[], []]);
     for (const hidden of [targetRow, secretLabel, String(secretAmount), String(secretAmount + 1)])
       assert.equal(privateSnapshot.content.includes(hidden), false, hidden);
     assert.notEqual(privateSnapshot.data.computed?.local?.total, secretAmount);
@@ -199,6 +228,11 @@ test('database publication freezes local formulas and exposes relation/rollup va
     assert.equal(publicSnapshot.data.computed?.local?.total, secretAmount);
     assert.equal(publicSnapshot.data.computed?.local?.derived, secretAmount + 1);
     assert.equal(publicSnapshot.data.relationOptions?.related?.[0]?.title, secretLabel);
+    assert.deepEqual(publicSnapshot.data.views[0]?.chart?.hiddenCategories, relationScope);
+    assert.deepEqual(publicSnapshot.data.views.find(({ id }) => id === 'grouped')
+      ?.groupSettings?.hidden, [relatedGroupKey]);
+    assert.deepEqual(publicSnapshot.data.views.find((view) => view.id === 'drilldown')?.chartSlices
+      ?.map((slice) => slice.category?.keys), [relationScope.keys, [`value:${secretAmount + 1}`]]);
 
     await f.mutate(source, { type: 'row.update', id: 'local', cells: { cost: 9 } });
     await f.mutate(target, { type: 'row.update', id: targetRow, cells: { amount: 1234 } });
@@ -221,6 +255,149 @@ test('database publication freezes local formulas and exposes relation/rollup va
       (await f.host.fetch(new Request(`http://localhost/api/public/${slug}`))).status,
       404,
     );
+  } finally {
+    await f.close();
+  }
+});
+
+test('database publication freezes accessible row bodies and exact tab views until republishing', async () => {
+  const f = await fixture();
+  try {
+    const root = await f.create('Host projects');
+    const external = await f.create('Link-shared tasks');
+    const privateTarget = await f.create('Independently published but private');
+    const setAccess = async (id: string, access: 'link' | 'restricted') => {
+      const response = await f.req(`/api/pages/${id}/sharing`, 'PUT', { access, permission: 'view' });
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    const addRow = (page: Page, id: string, cells: Record<string, string | string[]>) => {
+      const now = new Date().toISOString();
+      return f.mutate(page, { type: 'row.add', row: { id, cells, createdAt: now, updatedAt: now } });
+    };
+    const materialize = async (id: string) => {
+      const response = await f.req(`/api/database/${root.id}/row/${id}/page`);
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as { pageId: string }).pageId;
+    };
+    const saveBody = async (id: string, text: string) => {
+      const content = JSON.stringify([{
+        id: 'row-body', type: 'paragraph', props: {}, children: [], content: [{ type: 'text', text, styles: {} }],
+      }]);
+      const current = await f.req(`/api/pages/${id}`);
+      assert.equal(current.status, 200);
+      const response = await f.req(`/api/pages/${id}/content`, 'PUT', { content }, {
+        'If-Match': current.headers.get('ETag')!,
+      });
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    await addRow(root, 'one', { title: 'Host item' });
+    await addRow(root, 'two', { title: 'Other host item' });
+    const firstPage = await materialize('one');
+    const secondPage = await materialize('two');
+    await saveBody(firstPage, 'Initial shared item body');
+    await saveBody(secondPage, 'Unshared item body');
+    await setAccess(firstPage, 'link');
+
+    await addRow(privateTarget, 'hidden-relation-row', { title: 'Private lookup value' });
+    const privateData = await f.get(privateTarget);
+    const privateSlug = await f.publish(privateTarget);
+    assert.equal((await f.readPublic(privateSlug)).data.rows[0].cells.title, 'Private lookup value');
+    const externalData = await f.mutate(external, {
+      type: 'property.add', property: { id: 'private', name: 'Private lookup', type: 'relation', relation: { databaseId: privateTarget.id } },
+    });
+    await f.mutate(external, {
+      type: 'property.add', property: { id: 'person', name: 'Person', type: 'person' },
+    });
+    await addRow(external, 'included', { title: 'Included in saved view', private: ['hidden-relation-row'], person: ['owner'] });
+    await addRow(external, 'excluded', { title: 'Omitted by saved view' });
+    await f.mutate(external, { type: 'view.duplicate', id: externalData.defaultViewId, newId: 'filtered', name: 'Selected saved view' });
+    const prepared = await f.mutate(external, {
+      type: 'view.update', id: 'filtered', patch: { filters: [{ id: 'title-filter', propertyId: 'title', operator: 'starts_with', value: 'Included' }] },
+    });
+    await setAccess(external.id, 'link');
+    await f.mutate(external, { type: 'database.rowLayout.tabs', operation: { type: 'mode', tabbed: true } });
+    await f.mutate(external, { type: 'database.rowLayout.tabs', operation: { type: 'add', tab: {
+      id: 'nested', name: 'Nested tab should not be expanded', sourceId: external.id, viewId: 'filtered',
+    } } });
+    const blockId = crypto.randomUUID();
+    const linked = await f.req(`/api/database/${external.id}/linked`, 'POST', {
+      id: blockId, pageId: firstPage, view: { ...prepared.views.find(({ id }) => id === 'filtered'), id: blockId },
+    });
+    assert.equal(linked.status, 200, await linked.clone().text());
+
+    const host = await f.mutate(root, { type: 'database.rowLayout.tabs', operation: { type: 'mode', tabbed: true } });
+    const localTab = { id: 'local', name: 'Own table', sourceId: root.id, viewId: host.defaultViewId };
+    const externalTab = { id: 'external', name: 'External saved view', sourceId: external.id, viewId: 'filtered' };
+    const privateTab = { id: 'private', name: 'Unshared title', sourceId: privateTarget.id, viewId: privateData.defaultViewId };
+    for (const tab of [localTab, externalTab, privateTab])
+      await f.mutate(root, { type: 'database.rowLayout.tabs', operation: { type: 'add', tab } });
+
+    const publish = async () => {
+      const response = await f.req(`/api/hosting/pages/${root.id}/publication`, 'PUT', {
+        title: 'Host layout', content: JSON.stringify({ publishedRowLayout: { views: {}, bodies: { two: 'Fake client body' } } }),
+      });
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as { publication: { slug: string } }).publication.slug;
+    };
+    const slug = await publish();
+    const frozen = await f.readPublic(slug);
+    assert.deepEqual(frozen.data.rowLayoutTabs, { enabled: true, tabs: [localTab, externalTab] });
+    const layout = frozen.data.publishedRowLayout;
+    assert.ok(layout);
+    assert.deepEqual(Object.keys(layout.views), ['local', 'external']);
+    assert.deepEqual(layout.views.local.rows.map(({ id }) => id), ['one', 'two']);
+    const exact = layout.views.external;
+    assert.deepEqual(exact.views.map(({ id }) => id), ['filtered']);
+    assert.deepEqual(exact.rows.map(({ id }) => id), ['included']);
+    assert.equal(exact.permission, 'view');
+    assert.equal(exact.rowLayoutTabs, undefined);
+    assert.equal(exact.publishedRowLayout, undefined);
+    assert.equal(exact.rows[0].cells.person, undefined);
+    assert.equal(exact.rows[0].createdBy, undefined);
+    const serializedView = JSON.stringify(exact);
+    for (const privateValue of [privateTarget.id, 'hidden-relation-row', 'Private lookup value', 'Omitted by saved view'])
+      assert.equal(serializedView.includes(privateValue), false, privateValue);
+    assert.deepEqual(Object.keys(layout.bodies ?? {}), ['one']);
+    const blocks = JSON.parse(layout.bodies!.one) as Array<{ type: string; props: Record<string, string>; content?: Array<{ text?: string }> }>;
+    assert.ok(blocks.some((block) => block.content?.some(({ text }) => text === 'Initial shared item body')));
+    const embedded = blocks.find(({ type }) => type === 'linkedDatabase');
+    assert.ok(embedded);
+    assert.equal(embedded.props.linkedViewId, undefined);
+    const embeddedData = JSON.parse(embedded.props.linkedSnapshot) as DbData;
+    assert.deepEqual(embeddedData.rows.map(({ id }) => id), ['included']);
+    assert.equal(embeddedData.rowLayoutTabs, undefined);
+    assert.equal(embeddedData.publishedRowLayout, undefined);
+    for (const privateValue of ['Unshared item body', 'Fake client body', 'Unshared title', 'Nested tab should not be expanded'])
+      assert.equal(frozen.content.includes(privateValue), false, privateValue);
+
+    await saveBody(firstPage, 'Changed shared item body');
+    await f.mutate(external, { type: 'row.update', id: 'included', cells: { title: 'Changed source title' } });
+    await setAccess(external.id, 'restricted');
+    await setAccess(firstPage, 'restricted');
+    assert.equal((await f.readPublic(slug)).content, frozen.content);
+    assert.equal(await publish(), slug);
+    const revoked = (await f.readPublic(slug)).data;
+    assert.deepEqual(revoked.rowLayoutTabs, { enabled: true, tabs: [localTab] });
+    assert.deepEqual(Object.keys(revoked.publishedRowLayout?.views ?? {}), ['local']);
+    assert.equal(revoked.publishedRowLayout?.bodies, undefined);
+
+    await setAccess(root.id, 'link');
+    await setAccess(external.id, 'link');
+    assert.equal(await publish(), slug);
+    const refreshed = (await f.readPublic(slug)).data;
+    assert.deepEqual(refreshed.publishedRowLayout?.views.external.rows, []);
+    assert.ok(refreshed.publishedRowLayout?.bodies?.one.includes('Changed shared item body'));
+    assert.ok(refreshed.publishedRowLayout?.bodies?.two.includes('Unshared item body'));
+
+    const beforeOversize = (await f.readPublic(slug)).content;
+    for (const id of ['large-one', 'large-two']) {
+      await addRow(root, id, { title: 'Large item' });
+      await saveBody(await materialize(id), '한'.repeat(700_000));
+    }
+    const oversized = await f.req(`/api/hosting/pages/${root.id}/publication`, 'PUT', { title: 'Oversized', content: '{}' });
+    assert.equal(oversized.status, 400);
+    assert.deepEqual(await oversized.json(), { error: 'Publication is too large' });
+    assert.equal((await f.readPublic(slug)).content, beforeOversize);
   } finally {
     await f.close();
   }

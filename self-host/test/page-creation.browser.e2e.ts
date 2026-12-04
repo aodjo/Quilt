@@ -160,10 +160,16 @@ try {
     await page.locator('.home-welcome').waitFor();
   };
   const menu = page.locator('dialog.page-creation-menu');
-  const choose = (type: 'doc' | 'database') =>
-    menu
-      .getByRole('button', { name: t(type === 'doc' ? 'creation.page' : 'creation.database') })
-      .click();
+  const sidebarCreate = page.locator('.sidebar-new-page');
+  const newPageButton = sidebarCreate.getByRole('button', { name: t('sidebar.newPage'), exact: true });
+  const newDatabaseButton = sidebarCreate.getByRole('button', { name: t('creation.newDatabase'), exact: true });
+  const documentBody = page.locator('.document-page .quilt-editable[contenteditable="true"]').first();
+  const assertNoDocumentCreationOptions = async () => {
+    const document = page.locator('.document-page');
+    assert.equal(await document.locator('.page-starter').count(), 0);
+    for (const name of ['빈 페이지', '데이터베이스'])
+      assert.equal(await document.getByRole('button', { name, exact: true }).count(), 0);
+  };
   const createdBy = async (action: () => Promise<unknown>, type: 'doc' | 'database') => {
     const before = count(),
       response = page.waitForResponse(
@@ -174,14 +180,20 @@ try {
     const saved = await response;
     assert.equal(saved.status(), 200);
     const created = (await saved.json()) as Page;
+    assert.equal(saved.request().postDataJSON().type, type);
     await page.waitForURL(`${origin}/${created.id}`);
-    await page.locator(type === 'database' ? '.qdb-table' : '.page-starter').waitFor();
+    await (type === 'database' ? page.locator('.qdb-table') : documentBody).waitFor();
+    if (type === 'doc') await assertNoDocumentCreationOptions();
+    assert.equal(await menu.count(), 0);
     assert.equal(count(), before + 1, 'One activation must create exactly one page');
     return created;
   };
-  const openNested = async (parent: Page) => {
-    await page.locator(`.nav-row:has(a[href="/${parent.id}"]) .nav-row-add`).click();
-    await menu.waitFor();
+  const addNested = (parent: Page) =>
+    page.locator(`.nav-row:has(a[href="/${parent.id}"]) .nav-row-add`).click();
+  const chooseWorkspace = async (name: string) => {
+    await page.locator('.sidebar-header-btn').click();
+    await page.locator('.workspace-account-menu').getByRole('button', { name, exact: true }).click();
+    await page.waitForFunction((expected) => document.querySelector('.sidebar-title')?.textContent === expected, name);
   };
   mkdirSync(join(root, '.playwright-mcp'), { recursive: true });
   const screenshot = (name: string) =>
@@ -190,34 +202,31 @@ try {
       fullPage: true,
     });
 
-  stage = 'discoverable menu and cancel';
+  stage = 'distinct sidebar actions for new page and database';
   await home();
-  const options = page.getByRole('button', { name: t('creation.options'), exact: true });
-  const beforeCancel = count();
-  await options.click();
-  await menu.waitFor();
-  await screenshot('menu-light');
-  await page.keyboard.press('Escape');
-  await menu.waitFor({ state: 'hidden' });
-  assert.equal(count(), beforeCancel);
-  assert.equal(await options.evaluate((element) => document.activeElement === element), true);
+  await newPageButton.waitFor();
+  await newDatabaseButton.waitFor();
+  assert.equal(await menu.count(), 0);
+  await screenshot('sidebar-actions-light');
   const personalAdd = page.getByRole('button', {
     name: t('creation.addTo', { location: t('sidebar.personalPages') }),
     exact: true,
   });
-  await personalAdd.click();
-  await menu.getByRole('button', { name: t('creation.close'), exact: true }).click();
-  assert.equal(count(), beforeCancel);
-  assert.equal(await personalAdd.evaluate((element) => document.activeElement === element), true);
-  console.log(
-    'Verified: accessible creation menus are discoverable; cancel/Escape create nothing and restore focus',
-  );
 
-  stage = 'private and team database entry points';
-  const privateDb = await createdBy(async () => {
-    await personalAdd.click();
-    await choose('database');
-  }, 'database');
+  stage = 'direct personal and empty-section page creation';
+  const personalDoc = await createdBy(() => personalAdd.click(), 'doc');
+  assertPage(personalDoc, { type: 'doc' });
+  await chooseWorkspace(second.name);
+  const emptyPersonalSection = page.locator('.sidebar-section').filter({
+    has: page.getByText(t('sidebar.personalPages'), { exact: true }),
+  });
+  const emptyDoc = await createdBy(() => emptyPersonalSection.locator(':scope > button.sidebar-empty-add').click(), 'doc');
+  assertPage(emptyDoc, { type: 'doc', workspaceId: second.id });
+  await chooseWorkspace(workspace.name);
+  await page.locator('.home-welcome').waitFor();
+
+  stage = 'explicit database creation and team section document permissions';
+  const privateDb = await createdBy(() => newDatabaseButton.click(), 'database');
   assertPage(privateDb, { type: 'database' });
   const initial = await req<DbData>(`/api/database/${privateDb.id}`);
   assert.equal(initial.views[0].type, 'table');
@@ -227,54 +236,55 @@ try {
   const teamName = String(
     db.sqlite.prepare('SELECT name FROM teams WHERE id=?').get(workspace.defaultTeamId)!.name,
   );
-  await page
-    .getByRole('button', { name: t('creation.addTo', { location: teamName }), exact: true })
-    .click();
+  const teamAdd = page.getByRole('button', { name: t('creation.addTo', { location: teamName }), exact: true });
+  await teamAdd.waitFor();
   const beforeDenied = count();
   db.sqlite
     .prepare("DELETE FROM team_members WHERE team_id=? AND user_id='owner'")
     .run(workspace.defaultTeamId);
-  await choose('database');
-  await menu.getByRole('alert').waitFor();
+  const [deniedTeamDoc] = await Promise.all([
+    page.waitForResponse((response) => response.url() === `${origin}/api/pages` && response.request().method() === 'POST'),
+    teamAdd.click(),
+  ]);
+  assert.equal(deniedTeamDoc.status(), 403);
+  assert.equal(deniedTeamDoc.request().postDataJSON().type, 'doc');
+  const sidebarCreationError = page.locator('.sidebar-creation-error[role="alert"]');
+  await sidebarCreationError.waitFor();
   assert.equal(count(), beforeDenied);
-  assert.equal(
-    await menu.isVisible(),
-    true,
-    'Failed creation must retain its menu and destination',
-  );
+  assert.equal(await menu.count(), 0);
   db.sqlite
     .prepare("INSERT INTO team_members(team_id,user_id,joined_at) VALUES (?,'owner',1)")
     .run(workspace.defaultTeamId);
-  const teamDb = await createdBy(() => choose('database'), 'database');
+  const teamDoc = await createdBy(() =>
+    sidebarCreationError.getByRole('button', { name: t('creation.retry'), exact: true }).click(), 'doc');
+  assertPage(teamDoc, { type: 'doc', scope: 'team', teamId: workspace.defaultTeamId });
+  const teamDb = await req<Page>('/api/pages', 'POST', {
+    type: 'database', scope: 'team', teamId: workspace.defaultTeamId, creationId: crypto.randomUUID(),
+  });
   assertPage(teamDb, { type: 'database', scope: 'team', teamId: workspace.defaultTeamId });
-  await page.reload();
+  await page.goto(`${origin}/${teamDb.id}`);
   await page.locator('.qdb-table').waitFor();
   assert.equal(await page.locator(`.sidebar a[href="/${teamDb.id}"]`).count(), 1);
   console.log(
-    'Verified: private/team sidebar entry points create real initialized databases in the correct scope/workspace',
+    'Verified: sidebar section and empty-state actions create documents directly in the correct scope, and the separate database action creates an initialized table',
   );
 
   stage = 'database parent creates a real row';
   await home();
   const beforeRow = count();
-  await openNested(privateDb);
-  assert.equal(await menu.locator('.page-creation-options button').count(), 1);
   const materializedRow = page.waitForResponse(
     (response) =>
       response.url().startsWith(`${origin}/api/database/${privateDb.id}/row/`) &&
       response.url().endsWith('/page'),
   );
-  await menu.getByRole('button', { name: t('creation.row') }).click();
+  await addNested(privateDb);
   const rowPageResponse = await materializedRow;
   assert.equal(rowPageResponse.status(), 200);
   const rowPageId = ((await rowPageResponse.json()) as { pageId: string }).pageId;
   await page.waitForURL(`${origin}/${rowPageId}`);
-  await page.locator('.quilt-editable').first().waitFor();
-  assert.equal(
-    await page.locator('.page-starter').count(),
-    0,
-    'A database row document cannot offer database conversion',
-  );
+  await documentBody.waitFor();
+  await assertNoDocumentCreationOptions();
+  assert.equal(await menu.count(), 0);
   const rowData = await req<DbData>(`/api/database/${privateDb.id}`);
   assert.equal(rowData.rows.length, 1);
   assert.equal(rowData.rows[0].pageId, rowPageId);
@@ -288,15 +298,12 @@ try {
   assert.equal(rowConversion.status(), 409);
   assert.match(((await rowConversion.json()) as { error: string }).error, /row pages/);
   console.log(
-    'Verified: database-parent add creates one real database row and its matching child document, with no orphan page or starter',
+    'Verified: database-parent add creates one real database row and its matching child document with the normal editor',
   );
 
-  stage = 'nested creation and same-page starter conversion';
+  stage = 'nested creation and same-page API conversion';
   await home();
-  const nestedDoc = await createdBy(async () => {
-    await openNested(personalParent);
-    await choose('doc');
-  }, 'doc');
+  const nestedDoc = await createdBy(() => addNested(personalParent), 'doc');
   assertPage(nestedDoc, { type: 'doc', parentId: personalParent.id });
   await req(`/api/pages/${nestedDoc.id}`, 'PUT', {
     title: '이름을 유지할 하위 페이지',
@@ -304,19 +311,12 @@ try {
     cover: 'linear-gradient(90deg,red,blue)',
   });
   await page.reload();
-  const starter = page.locator('.page-starter');
-  await starter.waitFor();
-  await screenshot('starter-light');
+  await documentBody.waitFor();
+  await assertNoDocumentCreationOptions();
+  await home();
   const beforeConvert = count();
-  await starter.locator('.page-starter-database-trigger').click();
-  assert.equal(await starter.getByRole('menuitem').count(), 5);
-  const conversion = page.waitForResponse(
-    (response) =>
-      response.url() === `${origin}/api/pages/${nestedDoc.id}/database` &&
-      response.request().method() === 'POST',
-  );
-  await starter.getByRole('menuitem', { name: '보드', exact: true }).click();
-  assert.equal((await conversion).status(), 200);
+  await req(`/api/pages/${nestedDoc.id}/database`, 'POST', { view: 'board' });
+  await page.goto(`${origin}/${nestedDoc.id}`);
   await page.locator('.qdb-board').waitFor();
   assert.equal(new URL(page.url()).pathname, `/${nestedDoc.id}`);
   assert.equal(count(), beforeConvert);
@@ -328,18 +328,15 @@ try {
   await page.reload();
   await page.locator('.qdb-board').waitFor();
   await home();
-  const nestedTeam = await createdBy(async () => {
-    await openNested(teamParent);
-    await choose('database');
-  }, 'database');
+  const nestedTeam = await createdBy(() => addNested(teamParent), 'doc');
   assertPage(nestedTeam, {
-    type: 'database',
+    type: 'doc',
     parentId: teamParent.id,
     scope: 'team',
     teamId: workspace.defaultTeamId,
   });
   console.log(
-    'Verified: nested creation preserves parent/team/workspace; blank-page starter converts the same named page without a duplicate',
+    'Verified: nested creation preserves parent/team/workspace; the API converts the same named page to Board without a duplicate',
   );
 
   stage = 'home and fast-page creation plus writing';
@@ -363,7 +360,7 @@ try {
     'doc',
   );
   assertPage(homeDoc, { type: 'doc' });
-  stage = 'starter conversion error and retry with a real connected editor';
+  stage = 'API conversion rejects a real connected editor and succeeds after close';
   await req(`/api/pages/${homeDoc.id}/sharing/people`, 'POST', {
     email: 'member@example.test',
     permission: 'edit',
@@ -375,57 +372,40 @@ try {
   await page.waitForFunction(
     () => document.querySelector('.document-presence[data-count="2"]') !== null,
   );
-  const liveStarter = page.locator('.page-starter');
-  await liveStarter.locator('.page-starter-database-trigger').click();
-  const rejectedConversion = page.waitForResponse(
-    (response) =>
-      response.url() === `${origin}/api/pages/${homeDoc.id}/database` &&
-      response.request().method() === 'POST',
-  );
-  await liveStarter.getByRole('menuitem', { name: '표', exact: true }).click();
-  assert.equal((await rejectedConversion).status(), 409);
-  await liveStarter.getByRole('alert').waitFor();
-  assert.equal(metadata(homeDoc.id).type, 'doc');
-  await screenshot('starter-retry');
-  const conversionRetry = liveStarter.getByRole('button', {
-    name: t('pageStarter.retry'),
-    exact: true,
+  await home();
+  await peer.locator('.document-presence[data-count="1"]').waitFor();
+  const rejectedConversion = await owner.request.post(`${origin}/api/pages/${homeDoc.id}/database`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { view: 'table' },
   });
-  await page.waitForFunction(() => document.activeElement?.closest('.page-starter-error') !== null);
+  assert.equal(rejectedConversion.status(), 409);
+  assert.match(((await rejectedConversion.json()) as { error: string }).error, /Other editors are still connected/);
+  assert.equal(metadata(homeDoc.id).type, 'doc');
   await peer.close();
-  const beforeRetryConversion = count(),
-    retriedConversion = page.waitForResponse(
-      (response) =>
-        response.url() === `${origin}/api/pages/${homeDoc.id}/database` &&
-        response.request().method() === 'POST',
-    );
-  await conversionRetry.click();
-  assert.equal((await retriedConversion).status(), 200);
+  const beforeRetryConversion = count();
+  await req(`/api/pages/${homeDoc.id}/database`, 'POST', { view: 'table' });
+  await page.goto(`${origin}/${homeDoc.id}`);
   await page.locator('.qdb-table').waitFor();
   assert.equal(count(), beforeRetryConversion);
   assert.equal(new URL(page.url()).pathname, `/${homeDoc.id}`);
   assertPage(homeDoc, { type: 'database' });
   console.log(
-    'Verified: a real connected peer blocks conversion, starter shows focused retry, and retry after peer closes converts the same page',
+    'Verified: the API rejects conversion with a real connected peer and converts the same page after the peer closes',
   );
 
   stage = 'fast-page writing';
   await home();
-  const fastDoc = await createdBy(
-    () =>
-      page
-        .locator('.sidebar-new-page')
-        .getByRole('button', { name: t('app.newPage'), exact: true })
-        .click(),
-    'doc',
-  );
+  const fastDoc = await createdBy(() => newPageButton.click(), 'doc');
   assertPage(fastDoc, { type: 'doc' });
-  await page.locator('.page-starter-writing').click();
-  const editable = page.locator('.quilt-editable').first();
-  await editable.waitFor();
-  await editable.click();
+  assert.equal((await documentBody.innerText()).trim(), '');
+  await screenshot('blank-document-light');
+  await page.getByRole('button', { name: t('sidebar.darkMode'), exact: true }).click();
+  await page.locator('html[data-theme="dark"]').waitFor({ state: 'attached' });
+  await screenshot('blank-document-dark');
+  await page.getByRole('button', { name: t('sidebar.lightMode'), exact: true }).click();
+  await documentBody.click();
   await page.keyboard.insertText('작성한 내용은 데이터베이스로 바꾸면 안 됩니다');
-  await page.locator('.page-starter').waitFor({ state: 'hidden' });
+  await page.getByText('작성한 내용은 데이터베이스로 바꾸면 안 됩니다', { exact: true }).waitFor();
   await page.waitForFunction(
     () => document.querySelector('.document-presence[data-state="saved"]') !== null,
   );
@@ -439,9 +419,9 @@ try {
   assert.equal(metadata(fastDoc.id).type, 'doc');
   await page.goto(`${origin}/${fastDoc.id}`);
   await page.getByText('작성한 내용은 데이터베이스로 바꾸면 안 됩니다', { exact: true }).waitFor();
-  assert.equal(await page.locator('.page-starter').count(), 0);
+  await assertNoDocumentCreationOptions();
   console.log(
-    'Verified: home and fast-page actions work, body typing hides the starter and unsafe conversion preserves real document content',
+    'Verified: a blank document opens directly in the editor with no duplicate creation controls, and real typed content survives reload',
   );
 
   stage = 'existing-child conversion protection';
@@ -466,7 +446,7 @@ try {
   );
 
   stage = 'initial layouts via real API';
-  for (const view of ['table', 'board', 'gallery', 'list', 'calendar'] as const) {
+  for (const view of ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart'] as const) {
     const before = count(),
       created = await req<Page>('/api/pages', 'POST', {
         title: `초기 ${view}`,
@@ -636,20 +616,48 @@ try {
     403,
   );
   console.log(
-    'Verified: read-only pages expose no starter/child creation, guests expose no workspace creation controls, and APIs enforce the same permissions',
+    'Verified: read-only pages cannot edit or create children, guests have no workspace creation controls, and APIs enforce the same permissions',
   );
 
-  stage = 'creation menu dark and narrow screenshots';
+  stage = 'sidebar actions dark and narrow screenshots';
   await home();
   await page.evaluate(() => localStorage.setItem('theme', 'dark'));
   await page.reload();
-  await options.click();
-  await screenshot('menu-dark');
-  await page.keyboard.press('Escape');
+  await newDatabaseButton.waitFor();
+  await screenshot('sidebar-actions-dark');
+  stage = 'sidebar toolbar remains visible when its page list scrolls';
+  await page.setViewportSize({ width: 1360, height: 408 });
+  const workspaceButton = page.locator('.sidebar-header-btn');
+  const beforeScroll = (await workspaceButton.boundingBox())!;
+  const actionPosition = (await newPageButton.boundingBox())!;
+  const databasePosition = (await newDatabaseButton.boundingBox())!;
+  assert.ok(beforeScroll.y >= 8);
+  assert.equal(actionPosition.y, databasePosition.y);
+  assert.equal(actionPosition.height, databasePosition.height);
+  assert.ok(actionPosition.x + actionPosition.width <= databasePosition.x);
+  const sidebarList = page.locator('.sidebar-nav');
+  await sidebarList.hover();
+  await page.mouse.wheel(0, 360);
+  await page.waitForFunction(() => (document.querySelector('.sidebar-nav')?.scrollTop ?? 0) > 0);
+  assert.deepEqual(await workspaceButton.boundingBox(), beforeScroll);
+  assert.deepEqual(await newPageButton.boundingBox(), actionPosition);
+  assert.deepEqual(await newDatabaseButton.boundingBox(), databasePosition);
+  assert.equal(await page.locator('.sidebar').evaluate((element) => element.scrollTop), 0);
+  await newDatabaseButton.blur();
+  await page.locator('.sidebar').screenshot({
+    path: join(root, '.playwright-mcp/sidebar-toolbar-dark.png'),
+  });
+  const keyboardDatabase = await createdBy(() => newDatabaseButton.press('Enter'), 'database');
+  assertPage(keyboardDatabase, { type: 'database' });
+  console.log('Verified: the page list scrolls while both sidebar header controls stay fixed and keyboard database creation works');
+
+  stage = 'sidebar actions narrow screenshot';
+  await home();
   await page.setViewportSize({ width: 390, height: 844 });
-  await options.click();
-  await screenshot('menu-narrow');
-  await page.keyboard.press('Escape');
+  await newPageButton.waitFor();
+  const narrowDatabasePosition = (await newDatabaseButton.boundingBox())!;
+  assert.ok(narrowDatabasePosition.x >= 0 && narrowDatabasePosition.x + narrowDatabasePosition.width <= 390);
+  await screenshot('sidebar-actions-narrow');
   assert.deepEqual(errors, []);
   rmSync(join(root, '.playwright-mcp/page-creation-failure.png'), { force: true });
   console.log(

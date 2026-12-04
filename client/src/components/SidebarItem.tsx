@@ -1,12 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useState, useId } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import type { TreeNode } from '../lib/api';
 import { useI18n } from '../i18n';
+import { SidebarDatabaseViews } from './SidebarDatabaseViews';
 
 interface Props {
   item: TreeNode;
   depth: number;
-  onContextMenu: (e: React.MouseEvent, item: TreeNode) => void;
+  onContextMenu?: (e: React.MouseEvent, item: TreeNode) => void;
   onDragStart?: (e: React.DragEvent, item: TreeNode) => void;
   onDropItem?: (
     draggedId: string,
@@ -20,14 +21,19 @@ const STORAGE_KEY = 'sidebar-open-pages';
 
 function getOpenPages(): string[] {
   try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+    const saved: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+    return Array.isArray(saved) ? saved.filter((id) => typeof id === 'string') : [];
   } catch {
     return [];
   }
 }
 
 function saveOpenPages(ids: string[]) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(ids));
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(ids));
+  } catch {
+    // The branch still expands when storage is unavailable.
+  }
 }
 
 function isDescendantActive(node: TreeNode, activeId: string): boolean {
@@ -82,25 +88,34 @@ export function SidebarItem({
   const location = useLocation();
   const indent = 12 + depth * 12;
   const currentPageId = location.pathname.slice(1);
-  const hasChildren = item.children && item.children.length > 0;
+  const hasChildren = item.children.length > 0;
   const isActive = currentPageId === item.id;
   const isDb = item.type === 'database';
+  const canEdit = item.permission !== 'view' && item.permission !== 'comment';
+  const canExpand = isDb || hasChildren || (canEdit && !!onNewSubPage);
+  const activeBranch = !isDb && hasChildren && isDescendantActive(item, currentPageId);
+  const title = item.title || t(isDb ? 'sidebar.untitledDatabase' : 'common.untitled');
+  const childrenId = useId();
 
-  const savedOpen = getOpenPages();
-  const defaultOpen =
-    savedOpen.includes(item.id) || (hasChildren && isDescendantActive(item, currentPageId));
-  const [open, setOpen] = useState(defaultOpen);
+  const [branch, setBranch] = useState(() => ({
+    path: location.pathname,
+    active: activeBranch,
+    explicitlyOpen: getOpenPages().includes(item.id),
+    automaticallyOpen: activeBranch,
+  }));
   const [dropPosition, setDropPosition] = useState<'before' | 'after' | 'inside' | null>(null);
 
-  useEffect(() => {
-    if (hasChildren && isDescendantActive(item, location.pathname.slice(1)) && !open) setOpen(true);
-  }, [location.pathname]);
+  const destinationChanged = branch.path !== location.pathname || branch.active !== activeBranch;
+  const automaticallyOpen = !isDb && (branch.automaticallyOpen || (destinationChanged && activeBranch));
+  if (destinationChanged)
+    setBranch({ ...branch, path: location.pathname, active: activeBranch, automaticallyOpen });
+  const open = branch.explicitlyOpen || automaticallyOpen;
 
   const toggle = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     const next = !open;
-    setOpen(next);
+    setBranch({ ...branch, explicitlyOpen: next, automaticallyOpen: false });
     const saved = getOpenPages().filter((id) => id !== item.id);
     if (next) saved.push(item.id);
     saveOpenPages(saved);
@@ -147,8 +162,6 @@ export function SidebarItem({
     setDropPosition(null);
   };
 
-  const iconAreaClasses = ['nav-icon-area', 'has-toggle'].filter(Boolean).join(' ');
-
   const renderIcon = () => {
     if (item.icon) return <span className="nav-emoji-icon">{item.icon}</span>;
     if (isDb) return <DatabaseIcon />;
@@ -156,29 +169,30 @@ export function SidebarItem({
   };
 
   const dropClass = dropPosition ? `drop-${dropPosition}` : '';
+  const activeViewId = isActive && isDb ? new URLSearchParams(location.search).get('view') : null;
+  const currentRow = isActive && (!open || !activeViewId);
 
   return (
     <li>
       <div
-        className={`nav-row ${isActive ? 'active' : ''} ${dropClass}`}
+        className={`nav-row ${currentRow ? 'active' : ''} ${dropClass}`}
         style={{ paddingLeft: indent }}
-        draggable={item.permission !== 'view' && item.permission !== 'comment'}
+        draggable={canEdit && Boolean(onDropItem || onDragStart)}
         onDragStart={handleDragStart}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
+        onDragOver={onDropItem ? handleDragOver : undefined}
+        onDragLeave={onDropItem ? handleDragLeave : undefined}
+        onDrop={onDropItem ? handleDrop : undefined}
       >
-        <Link
-          to={`/${item.id}`}
-          className="nav-row-link"
-          draggable={false}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            if (item.permission !== 'view' && item.permission !== 'comment') onContextMenu(e, item);
-          }}
-        >
-          <div className={iconAreaClasses} onClick={toggle}>
-            <span className="nav-chevron-icon">
+        {canExpand ? (
+          <button
+            type="button"
+            className="sidebar-toggle nav-icon-area has-toggle"
+            aria-label={t(open ? 'sidebar.collapsePage' : 'sidebar.expandPage', { title })}
+            aria-expanded={open}
+            aria-controls={open ? childrenId : undefined}
+            onClick={toggle}
+          >
+            <span className="nav-chevron-icon" aria-hidden="true">
               <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
                 <path
                   d={open ? 'M2 3.5L5 6.5L8 3.5' : 'M3.5 2L6.5 5L3.5 8'}
@@ -189,17 +203,36 @@ export function SidebarItem({
                 />
               </svg>
             </span>
-            <span className="nav-page-icon">{renderIcon()}</span>
-          </div>
-          <span className={`nav-label ${!item.title ? 'untitled' : ''}`}>
-            {item.title || t('common.untitled')}
+            <span className="nav-page-icon" aria-hidden="true">
+              {renderIcon()}
+            </span>
+          </button>
+        ) : (
+          <span className="nav-icon-area" aria-hidden="true">
+            {renderIcon()}
           </span>
+        )}
+        <Link
+          to={`/${item.id}`}
+          className="nav-row-link"
+          draggable={false}
+          aria-current={currentRow ? 'page' : undefined}
+          onContextMenu={
+            onContextMenu
+              ? (e) => {
+                  e.preventDefault();
+                  if (canEdit) onContextMenu(e, item);
+                }
+              : undefined
+          }
+        >
+          <span className={`nav-label ${!item.title ? 'untitled' : ''}`}>{title}</span>
         </Link>
-        {onNewSubPage && item.permission !== 'view' && item.permission !== 'comment' && (
+        {onNewSubPage && canEdit && (
           <button
             type="button"
             className="nav-row-add"
-            aria-label={t('creation.addTo', { location: item.title || t('common.untitled') })}
+            aria-label={t('creation.addTo', { location: title })}
             onClick={(e) => {
               e.stopPropagation();
               onNewSubPage(item.id, e.currentTarget);
@@ -209,30 +242,35 @@ export function SidebarItem({
           </button>
         )}
       </div>
-      {open && (
-        <ul>
-          {hasChildren &&
-            item.children!.map((child) => (
-              <SidebarItem
-                key={child.id}
-                item={child}
-                depth={depth + 1}
-                onContextMenu={onContextMenu}
-                onDragStart={onDragStart}
-                onDropItem={onDropItem}
-                onNewSubPage={onNewSubPage}
-              />
-            ))}
-          {onNewSubPage && item.permission !== 'view' && item.permission !== 'comment' && (
-            <li>
-              <button
-                className="sidebar-empty-add"
-                style={{ paddingLeft: 12 + (depth + 1) * 12 }}
-                onClick={(event) => onNewSubPage(item.id, event.currentTarget)}
-              >
-                {t('app.newPage')}
-              </button>
-            </li>
+      {open && canExpand && (
+        <ul id={childrenId}>
+          {isDb ? (
+            <SidebarDatabaseViews id={item.id} indent={indent + 12} isActive={isActive} activeViewId={activeViewId} />
+          ) : (
+            <>
+              {item.children.map((child) => (
+                <SidebarItem
+                  key={child.id}
+                  item={child}
+                  depth={depth + 1}
+                  onContextMenu={onContextMenu}
+                  onDragStart={onDragStart}
+                  onDropItem={onDropItem}
+                  onNewSubPage={onNewSubPage}
+                />
+              ))}
+              {onNewSubPage && canEdit && (
+                <li>
+                  <button
+                    className="sidebar-empty-add"
+                    style={{ paddingLeft: 12 + (depth + 1) * 12 }}
+                    onClick={(event) => onNewSubPage(item.id, event.currentTarget)}
+                  >
+                    {t('app.newPage')}
+                  </button>
+                </li>
+              )}
+            </>
           )}
         </ul>
       )}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import * as api from '../lib/api';
@@ -9,7 +9,15 @@ import { ReadOnlyBlocks } from './PublishedPage';
 import { useI18n } from '../i18n';
 import { DatabaseSnapshot } from './database/DatabaseSurface';
 
-function HistoryPreview({ pageId, filename }: { pageId: string; filename: string | null }) {
+function HistoryPreview({
+  pageId,
+  filename,
+  restoreAction,
+}: {
+  pageId: string;
+  filename: string | null;
+  restoreAction?: ReactNode;
+}) {
   const { t } = useI18n();
   const [content, setContent] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -33,31 +41,58 @@ function HistoryPreview({ pageId, filename }: { pageId: string; filename: string
     const candidate = JSON.parse(content);
     if (candidate?.schema && Array.isArray(candidate.rows))
       return <DatabaseSnapshot content={content} />;
+    if (content.trimStart().startsWith('{') &&
+        (candidate?.format !== 'markdown' || typeof candidate.content !== 'string'))
+      return <pre>{content}</pre>;
   } catch {
     /* Normal document content. */
   }
   const blocks = parseContent(content);
-  return isParseError(blocks) ? <pre>{content}</pre> : <ReadOnlyBlocks blocks={blocks} />;
+  return isParseError(blocks) ? (
+    <pre>{content}</pre>
+  ) : (
+    <>
+      {restoreAction}
+      <ReadOnlyBlocks blocks={blocks} />
+    </>
+  );
 }
+
+type RestoreDocument = {
+  canStart: () => boolean;
+  onRestored: () => Promise<boolean>;
+};
 
 function HistoryDialog({
   pageId,
-  versions,
-  updatedAt,
+  data,
   loaded,
   failed,
+  busySaving,
+  restore,
+  onRefresh,
   onClose,
 }: {
   pageId: string;
-  versions: api.HistoryVersion[];
-  updatedAt: number;
+  data: api.DocumentHistoryData;
   loaded: boolean;
   failed: boolean;
+  busySaving: boolean;
+  restore?: RestoreDocument;
+  onRefresh: () => void;
   onClose: () => void;
 }) {
   const { t, locale } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const restoreButton = useRef<HTMLButtonElement>(null);
+  const currentButton = useRef<HTMLButtonElement>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<{ filename: string; revision: number } | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [refreshCount, setRefreshCount] = useState(0);
+  const [notice, setNotice] = useState<{ message: string; error?: boolean } | null>(null);
+  const { versions, updatedAt, contentUpdatedAt } = data;
   const selectedVersion = versions.find((version) => version.filename === selected);
   const date = (value: number) =>
     new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }).format(value);
@@ -66,6 +101,67 @@ function HistoryDialog({
     element.showModal();
     return () => element.close();
   }, []);
+  useEffect(() => {
+    if (confirmation) cancelButton.current?.focus();
+  }, [confirmation]);
+  const cancel = () => {
+    setConfirmation(null);
+    requestAnimationFrame(() => {
+      if (restoreButton.current && !restoreButton.current.disabled) restoreButton.current.focus();
+      else currentButton.current?.focus();
+    });
+  };
+  const dismiss = () => {
+    if (restoring) return;
+    if (confirmation) cancel();
+    else onClose();
+  };
+  const startRestore = () => {
+    if (!selected || typeof contentUpdatedAt !== 'number' || !restore || !loaded || failed) return;
+    if (!restore.canStart()) {
+      setNotice({ message: t('history.restoreBlocked'), error: true });
+      return;
+    }
+    setNotice(null);
+    setConfirmation({ filename: selected, revision: contentUpdatedAt });
+  };
+  const confirmRestore = async () => {
+    if (!restore || !confirmation || restoring) return;
+    if (!restore.canStart()) {
+      setNotice({ message: t('history.restoreBlocked'), error: true });
+      return;
+    }
+    setNotice(null);
+    setRestoring(true);
+    try {
+      const result = await api.restoreHistoryVersion(pageId, confirmation.filename, confirmation.revision);
+      const synced = !result.restored || await restore.onRestored().catch(() => false);
+      setConfirmation(null);
+      setSelected(null);
+      setRefreshCount((count) => count + 1);
+      setNotice({
+        message: t(!synced ? 'history.restoreReload' : result.restored ? 'history.restoreSucceeded' : 'history.restoreUnchanged'),
+      });
+      onRefresh();
+      requestAnimationFrame(() => currentButton.current?.focus());
+    } catch (error) {
+      if (error instanceof api.ApiError && error.status === 409) {
+        setNotice({ message: t('history.restoreConflict'), error: true });
+        setConfirmation(null);
+        onRefresh();
+        requestAnimationFrame(() => currentButton.current?.focus());
+      } else {
+        setNotice({ message: t('history.restoreFailed'), error: true });
+      }
+    } finally {
+      setRestoring(false);
+    }
+  };
+  const feedback = notice && (
+    <p className="document-history-feedback" role={notice.error ? 'alert' : 'status'}>
+      {notice.message}
+    </p>
+  );
   return createPortal(
     <dialog
       ref={dialog}
@@ -73,21 +169,21 @@ function HistoryDialog({
       aria-labelledby="document-history-title"
       onCancel={(event) => {
         event.preventDefault();
-        onClose();
+        dismiss();
       }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) dismiss();
       }}
     >
       <header>
         <h2 id="document-history-title">{t('history.title')}</h2>
-        <button type="button" autoFocus onClick={onClose} aria-label={t('history.close')}>
+        <button type="button" autoFocus onClick={dismiss} disabled={restoring} aria-label={t('history.close')}>
           <X size={18} />
         </button>
       </header>
-      <div className="document-history-body">
+      <div className="document-history-body" inert={!!confirmation}>
         <nav aria-label={t('history.versions')}>
-          <button type="button" aria-pressed={selected === null} onClick={() => setSelected(null)}>
+          <button ref={currentButton} type="button" aria-pressed={selected === null} onClick={() => setSelected(null)}>
             {t('history.current')}
           </button>
           <p>{t('history.versions')}</p>
@@ -118,13 +214,60 @@ function HistoryDialog({
                 : t('history.preview')
               : t('history.current')}
           </h3>
+          {!confirmation && feedback}
           <HistoryPreview
-            key={selected ?? `current-${updatedAt}`}
+            key={selected ?? `current-${updatedAt}-${contentUpdatedAt}-${refreshCount}`}
             pageId={pageId}
             filename={selected}
+            restoreAction={restore && selectedVersion && typeof contentUpdatedAt === 'number' ? (
+              <div className="document-history-restore">
+                <button
+                  ref={restoreButton}
+                  type="button"
+                  data-history-restore
+                  disabled={busySaving || !loaded || failed}
+                  onClick={startRestore}
+                >
+                  {t('history.restore')}
+                </button>
+                {busySaving && <span role="status">{t('history.restoreBlocked')}</span>}
+              </div>
+            ) : undefined}
           />
         </article>
       </div>
+      {confirmation && (
+        <div className="document-history-confirm-layer">
+          <section
+            className="document-history-confirm"
+            role="alertdialog"
+            aria-labelledby="document-history-confirm-title"
+            aria-describedby="document-history-confirm-description"
+            aria-busy={restoring}
+          >
+            <h3 id="document-history-confirm-title">{t('history.restoreTitle')}</h3>
+            <p id="document-history-confirm-description">
+              {t('history.restoreDescription', { date: date(selectedVersion?.createdAt ?? updatedAt) })}
+            </p>
+            {feedback}
+            {busySaving && !restoring && <p role="status">{t('history.restoreBlocked')}</p>}
+            <div className="document-history-confirm-actions">
+              <button ref={cancelButton} type="button" data-history-restore-cancel onClick={cancel} disabled={restoring}>
+                {t('common.cancel')}
+              </button>
+              <button
+                className="document-primary-button"
+                type="button"
+                data-history-restore-confirm
+                onClick={() => void confirmRestore()}
+                disabled={busySaving || restoring}
+              >
+                {t(restoring ? 'history.restoring' : 'history.restoreConfirm')}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </dialog>,
     document.body,
   );
@@ -137,6 +280,7 @@ export function DocumentHistory({
   pending,
   saving,
   readOnly,
+  restore,
 }: {
   pageId: string;
   updatedAt: number;
@@ -144,16 +288,19 @@ export function DocumentHistory({
   pending: boolean;
   saving: boolean;
   readOnly: boolean;
+  restore?: RestoreDocument;
 }) {
   const { t, locale } = useI18n();
   const [now, setNow] = useState(Date.now);
   const [open, setOpen] = useState(false);
-  const [data, setData] = useState<{ versions: api.HistoryVersion[]; updatedAt: number }>({
+  const [data, setData] = useState<api.DocumentHistoryData>({
     versions: [],
     updatedAt,
   });
   const [failed, setFailed] = useState(false);
+  const [denied, setDenied] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [refreshCount, setRefreshCount] = useState(0);
   const trigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -162,17 +309,26 @@ export function DocumentHistory({
   useEffect(() => {
     if (readOnly) return;
     let active = true;
+    let requestSequence = 0;
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
+      const sequence = ++requestSequence;
       try {
         const result = await api.fetchHistory(pageId);
-        if (active) {
+        if (active && sequence === requestSequence) {
           setData(result);
+          setDenied(false);
           setFailed(false);
           setLoaded(true);
         }
-      } catch {
-        if (active) setFailed(true);
+      } catch (error) {
+        if (active && sequence === requestSequence) {
+          setFailed(true);
+          if (error instanceof api.ApiError && error.status === 403) {
+            setDenied(true);
+            setOpen(false);
+          }
+        }
       }
     };
     const schedule = () => {
@@ -190,7 +346,7 @@ export function DocumentHistory({
       unsubscribe?.();
       window.removeEventListener('focus', schedule);
     };
-  }, [pageId, client, pending, saving, readOnly, updatedAt, open]);
+  }, [pageId, client, pending, saving, readOnly, updatedAt, open, refreshCount]);
   const editedAt = Math.max(updatedAt, data.updatedAt);
   const label = t('history.edited', { time: editedTime(editedAt, now, locale) });
   const tooltip = new Intl.DateTimeFormat(locale, {
@@ -203,7 +359,7 @@ export function DocumentHistory({
   };
   return (
     <>
-      {readOnly ? (
+      {readOnly || denied ? (
         <span className="document-edited-time" title={tooltip}>
           {label}
         </span>
@@ -221,13 +377,18 @@ export function DocumentHistory({
           {label}
         </button>
       )}
-      {open && !readOnly && (
+      {open && !readOnly && !denied && (
         <HistoryDialog
           pageId={pageId}
-          versions={data.versions}
-          updatedAt={data.updatedAt}
+          data={data}
           loaded={loaded}
           failed={failed}
+          busySaving={pending || saving}
+          restore={restore}
+          onRefresh={() => {
+            setLoaded(false);
+            setRefreshCount((count) => count + 1);
+          }}
           onClose={close}
         />
       )}

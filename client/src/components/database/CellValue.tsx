@@ -1,13 +1,21 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ChangeEvent, KeyboardEvent, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, FileText, LoaderCircle, Paperclip, Plus, Search, X } from 'lucide-react';
+import { Check, FileText, LoaderCircle, Minus, Paperclip, Plus, Search, X } from 'lucide-react';
 import type {
   DbColor,
   DbOption,
   DbProperty,
+  DbStatusCategory,
   DbValue,
 } from '../../../../worker/src/lib/database-types';
+import { splitDatabaseDate } from '../../../../worker/src/lib/database-date';
+import {
+  DATABASE_STATUS_CATEGORIES,
+  databaseStatusCheckboxState,
+  nextDatabaseStatusCheckboxValue,
+  statusCategoryForOption,
+} from '../../../../worker/src/lib/database-status';
 import { useI18n } from '../../i18n';
 import './cell-editor.css';
 
@@ -16,11 +24,13 @@ export interface CellChoice {
   title: string;
   color?: DbColor;
 }
+type PickerChoice = CellChoice & { statusCategory?: DbStatusCategory };
 interface DisplayProps {
   property: DbProperty;
   value: DbValue | undefined;
   error?: string;
   choices?: CellChoice[];
+  statusDisplay?: 'checkbox';
 }
 type Direction = 'next' | 'previous' | 'down' | 'up';
 export interface CellEditorProps extends DisplayProps {
@@ -85,7 +95,22 @@ function localDate(value: string) {
   return result;
 }
 
-export function CellDisplay({ property, value, error, choices = [] }: DisplayProps) {
+function statusCheckboxLabel(property: DbProperty, value: DbValue | undefined, t: ReturnType<typeof useI18n>['t']) {
+  const option = property.options?.find(({ id, name }) => id === value || name === value);
+  const status = option?.name ?? t(listValue(value).length ? 'dbx.cell.unknownChoice' : 'dbx.cell.empty');
+  return t('dbx.cell.statusCheckboxLabel', { name: property.name, status });
+}
+
+function StatusCheckboxMark({ checked }: { checked: boolean | 'mixed' }) {
+  const state = checked === 'mixed' ? ' mixed' : checked ? ' checked' : '';
+  return (
+    <span className={`qdb-cell-checkbox${state}`} aria-hidden="true">
+      {checked === 'mixed' ? <Minus size={13} /> : checked && <Check size={13} />}
+    </span>
+  );
+}
+
+export function CellDisplay({ property, value, error, choices = [], statusDisplay }: DisplayProps) {
   const { t, locale } = useI18n();
   if (error)
     return (
@@ -102,6 +127,22 @@ export function CellDisplay({ property, value, error, choices = [] }: DisplayPro
         {value ? <Check size={13} /> : null}
       </span>
     );
+  if (property.type === 'status' && statusDisplay === 'checkbox') {
+    const checked = databaseStatusCheckboxState(property, value ?? null);
+    const label = statusCheckboxLabel(property, value, t);
+    return (
+      <span
+        className="qdb-cell-status-checkbox qdb-cell-status-checkbox-readonly"
+        role="checkbox"
+        aria-checked={checked}
+        aria-readonly="true"
+        aria-label={label}
+        title={label}
+      >
+        <StatusCheckboxMark checked={checked} />
+      </span>
+    );
+  }
   if (value === null || value === undefined || value === '')
     return property.type === 'title' ? (
       <span className="qdb-cell-text qdb-cell-untitled">{t('common.untitled')}</span>
@@ -176,17 +217,21 @@ export function CellDisplay({ property, value, error, choices = [] }: DisplayPro
     );
   }
   if (['date', 'created_time', 'last_edited_time'].includes(property.type)) {
-    const date = localDate(textValue(value));
+    const format = (source: string) => {
+      const date = localDate(source);
+      return Number.isNaN(date.getTime())
+        ? source
+        : new Intl.DateTimeFormat(
+            locale,
+            source.includes('T')
+              ? { dateStyle: 'medium', timeStyle: 'short' }
+              : { dateStyle: 'medium' },
+          ).format(date);
+    };
+    const [start, end] = splitDatabaseDate(value);
     return (
       <span className="qdb-cell-date-label">
-        {Number.isNaN(date.getTime())
-          ? textValue(value)
-          : new Intl.DateTimeFormat(
-              locale,
-              property.type === 'date' && !textValue(value).includes('T')
-                ? { dateStyle: 'medium' }
-                : { dateStyle: 'medium', timeStyle: 'short' },
-            ).format(date)}
+        {end ? `${format(start)} – ${format(end)}` : format(start)}
       </span>
     );
   }
@@ -514,11 +559,17 @@ function ChoiceEditor({
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   const multiple = !['select', 'status'].includes(property.type);
-  const options: CellChoice[] = OPTIONS.has(property.type)
+  const status = property.type === 'status';
+  const options: PickerChoice[] = OPTIONS.has(property.type)
     ? [
         ...(property.options ?? []),
         ...created.filter((option) => !property.options?.some((entry) => entry.id === option.id)),
-      ].map((option) => ({ id: option.id, title: option.name, color: option.color }))
+      ].map((option) => ({
+        id: option.id,
+        title: option.name,
+        color: option.color,
+        ...(status && { statusCategory: statusCategoryForOption(option) }),
+      }))
     : choices;
   const filtered = options.filter((option) =>
     option.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
@@ -536,7 +587,15 @@ function ChoiceEditor({
           color: 'gray' as const,
         }))
     : [];
-  const visible = [...filtered, ...unavailable];
+  const sections = status
+    ? DATABASE_STATUS_CATEGORIES.map((category) => ({
+        category,
+        options: filtered.filter((option) => option.statusCategory === category),
+      })).filter(({ options }) => options.length)
+    : [];
+  const ungrouped = status ? unavailable : [...filtered, ...unavailable];
+  const visible = [...sections.flatMap((section) => section.options), ...ungrouped];
+  const positions = new Map(visible.map((option, index) => [option.id, index]));
   const canCreate =
     OPTIONS.has(property.type) &&
     !!onCreateOption &&
@@ -618,6 +677,28 @@ function ChoiceEditor({
       finish(false, event.shiftKey ? 'previous' : 'next');
     }
   };
+  const renderOption = (option: CellChoice) => {
+    const index = positions.get(option.id);
+    return (
+      <button
+        type="button"
+        role="option"
+        id={`${id}-${index}`}
+        key={option.id}
+        aria-selected={selected.includes(option.id)}
+        className={`qdb-cell-option${at === index ? ' active' : ''}`}
+        disabled={busy}
+        onMouseEnter={() => setHighlight(index ?? 0)}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => choose(option.id)}
+      >
+        <span className={`qdb-cell-chip qdb-color-${option.color ?? 'gray'}`}>
+          {option.title || t('common.untitled')}
+        </span>
+        {selected.includes(option.id) && <Check size={15} />}
+      </button>
+    );
+  };
   return (
     <>
       <div className="qdb-cell-popover-search">
@@ -648,25 +729,22 @@ function ChoiceEditor({
         aria-label={property.name}
         aria-multiselectable={multiple || undefined}
       >
-        {visible.map((option, index) => (
-          <button
-            type="button"
-            role="option"
-            id={`${id}-${index}`}
-            key={option.id}
-            aria-selected={selected.includes(option.id)}
-            className={`qdb-cell-option${at === index ? ' active' : ''}`}
-            disabled={busy}
-            onMouseEnter={() => setHighlight(index)}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => choose(option.id)}
-          >
-            <span className={`qdb-cell-chip qdb-color-${option.color ?? 'gray'}`}>
-              {option.title || t('common.untitled')}
-            </span>
-            {selected.includes(option.id) && <Check size={15} />}
-          </button>
-        ))}
+        {sections.map(({ category, options }) => {
+          const label = t(`dbx.statusCategory.${category}`);
+          return (
+            <div
+              key={category}
+              className="qdb-cell-status-options"
+              data-status-category={category}
+              role="group"
+              aria-label={label}
+            >
+              <div className="qdb-cell-status-heading" aria-hidden="true">{label}</div>
+              {options.map(renderOption)}
+            </div>
+          );
+        })}
+        {ungrouped.map(renderOption)}
         {canCreate && (
           <button
             type="button"
@@ -710,15 +788,28 @@ function ChoiceEditor({
 
 function DateEditor({ property, value, onChange, finish }: CellEditorProps & { finish: Finish }) {
   const { t } = useI18n();
-  const [date, setDate] = useState(() => textValue(value).slice(0, 10));
-  const [suffix, setSuffix] = useState(() => textValue(value).split('T')[1] ?? '');
-  const [includeTime, setIncludeTime] = useState(() => textValue(value).includes('T'));
+  const [initialStart, initialEnd] = splitDatabaseDate(value);
+  const [date, setDate] = useState(() => initialStart.slice(0, 10));
+  const [endDate, setEndDate] = useState(() => initialEnd.slice(0, 10));
+  const [suffix, setSuffix] = useState(() => initialStart.split('T')[1] ?? '');
+  const [endSuffix, setEndSuffix] = useState(() => initialEnd.split('T')[1] ?? '');
+  const [includeTime, setIncludeTime] = useState(() => initialStart.includes('T') || initialEnd.includes('T'));
   const [timeDraft, setTimeDraft] = useState(
     () =>
-      (textValue(value).split('T')[1] ?? '').match(/^\d{2}:\d{2}(?::\d{2})?/)?.[0] ?? '00:00:00',
+      initialStart.split('T')[1]?.match(/^\d{2}:\d{2}(?::\d{2})?/)?.[0] ?? '00:00:00',
   );
   const [error, setError] = useState('');
   const zone = suffix.match(/(?:Z|[+-]\d{2}:?\d{2})$/)?.[0] ?? '';
+  const save = (first: string, time: string, last = endDate, endTime = endSuffix) => {
+    const start = first && (time ? `${first}T${time}` : first);
+    const end = last && (endTime ? `${last}T${endTime}` : last);
+    if (start && end && Date.parse(end) < Date.parse(start)) {
+      setError(t('dbx.cell.invalidDateRange'));
+      return;
+    }
+    setError('');
+    onChange(start ? (end ? `${start}/${end}` : start) : null);
+  };
   const keyboard = (event: KeyboardEvent<HTMLInputElement>) => {
     if (composing(event)) return;
     if (event.key === 'Enter') {
@@ -735,7 +826,8 @@ function DateEditor({ property, value, onChange, finish }: CellEditorProps & { f
     setError('');
     if (!date) return;
     if (!enabled) {
-      onChange(date);
+      setEndSuffix('');
+      save(date, '', endDate, '');
       return;
     }
     let nextSuffix = suffix;
@@ -747,7 +839,9 @@ function DateEditor({ property, value, onChange, finish }: CellEditorProps & { f
       setTimeDraft('00:00:00');
     }
     setTimeDraft(nextSuffix.match(/^\d{2}:\d{2}(?::\d{2})?/)?.[0] ?? '00:00:00');
-    onChange(`${date}T${nextSuffix}`);
+    const nextEndSuffix = endSuffix || nextSuffix;
+    if (endDate) setEndSuffix(nextEndSuffix);
+    save(date, nextSuffix, endDate, nextEndSuffix);
   };
   return (
     <div className="qdb-cell-date-editor">
@@ -761,9 +855,26 @@ function DateEditor({ property, value, onChange, finish }: CellEditorProps & { f
           onChange={(event) => {
             const next = event.target.value;
             setDate(next);
-            onChange(next ? (includeTime ? `${next}T${suffix}` : next) : null);
+            save(next, includeTime ? suffix : '', endDate, includeTime ? endSuffix : '');
           }}
           onKeyDown={keyboard}
+        />
+      </label>
+      <label>
+        {t('dbx.cell.endDate')}
+        <input
+          type="date"
+          aria-label={t('dbx.cell.endDate')}
+          value={endDate}
+          disabled={!date}
+          onKeyDown={keyboard}
+          onChange={(event) => {
+            const nextEnd = event.target.value;
+            const nextEndSuffix = includeTime ? endSuffix || suffix : '';
+            setEndDate(nextEnd);
+            setEndSuffix(nextEndSuffix);
+            save(date, includeTime ? suffix : '', nextEnd, nextEndSuffix);
+          }}
         />
       </label>
       <label className="qdb-cell-time-toggle">
@@ -795,10 +906,29 @@ function DateEditor({ property, value, onChange, finish }: CellEditorProps & { f
                 setError('');
                 const nextSuffix = `${next.length === 5 ? `${next}:00` : next}${zone}`;
                 setSuffix(nextSuffix);
-                if (date) onChange(`${date}T${nextSuffix}`);
+                if (date) save(date, nextSuffix);
               }}
             />
           </label>
+          {endDate && (
+            <label>
+              {t('dbx.cell.endTime')}
+              <input
+                type="time"
+                step="1"
+                aria-label={t('dbx.cell.endTime')}
+                value={endSuffix.match(/^\d{2}:\d{2}(?::\d{2})?/)?.[0] ?? ''}
+                onKeyDown={keyboard}
+                onChange={(event) => {
+                  const time = event.target.value;
+                  const endZone = endSuffix.match(/(?:Z|[+-]\d{2}:?\d{2})$/)?.[0] ?? zone;
+                  const next = time ? `${time.length === 5 ? `${time}:00` : time}${endZone}` : '';
+                  setEndSuffix(next);
+                  save(date, suffix, endDate, next);
+                }}
+              />
+            </label>
+          )}
           <p className="qdb-cell-timezone">
             {t('dbx.cell.timezone', {
               zone: zone === 'Z' ? 'UTC' : zone || t('dbx.cell.localTimezone'),
@@ -948,6 +1078,7 @@ export function CellEditor(props: CellEditorProps) {
     value,
     error,
     choices = [],
+    statusDisplay,
     readOnly = false,
     onChange,
     editing,
@@ -957,6 +1088,7 @@ export function CellEditor(props: CellEditorProps) {
   const { t } = useI18n(),
     host = useRef<HTMLDivElement>(null),
     trigger = useRef<HTMLDivElement>(null);
+  const statusTrigger = useRef<HTMLButtonElement>(null);
   const pageIcon =
     props.pageIcon === undefined ? null : (
       <span className="qdb-cell-page-icon" aria-hidden="true">
@@ -980,13 +1112,15 @@ export function CellEditor(props: CellEditorProps) {
     }
     if (restore)
       requestAnimationFrame(() => {
+        const control = trigger.current ?? statusTrigger.current;
         const target = controlled
-          ? (host.current?.closest<HTMLElement>('[role="gridcell"]') ?? trigger.current)
-          : trigger.current;
+          ? (host.current?.closest<HTMLElement>('[role="gridcell"]') ?? control)
+          : control;
         target?.focus({ preventScroll: true });
       });
     else if (direction) {
-      const focused = host.current?.querySelector<HTMLElement>('input,textarea') ?? trigger.current;
+      const focused = host.current?.querySelector<HTMLElement>('input,textarea') ??
+        trigger.current ?? statusTrigger.current;
       const elements = [
         ...document.querySelectorAll<HTMLElement>(
           'button:not([disabled]),a[href],input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[contenteditable="true"],[tabindex="0"]',
@@ -1005,7 +1139,7 @@ export function CellEditor(props: CellEditorProps) {
     return (
       <>
         {pageIcon}
-        <CellDisplay property={property} value={value} error={error} choices={choices} />
+        <CellDisplay property={property} value={value} error={error} choices={choices} statusDisplay={statusDisplay} />
       </>
     );
   if (property.type === 'checkbox')
@@ -1037,6 +1171,61 @@ export function CellEditor(props: CellEditorProps) {
         {active && <CheckboxActivation value={value} onChange={onChange} finish={finish} />}
       </div>
     );
+  if (property.type === 'status' && statusDisplay === 'checkbox') {
+    const checked = databaseStatusCheckboxState(property, value ?? null);
+    const label = statusCheckboxLabel(property, value, t);
+    const toggle = () => {
+      const next = nextDatabaseStatusCheckboxValue(property, value ?? null);
+      if (next !== undefined) {
+        onChange(next);
+        finish(true);
+      }
+    };
+    return (
+      <div ref={host} className="qdb-cell-editor qdb-cell-checkbox-editor">
+        <button
+          ref={statusTrigger}
+          type="button"
+          className="qdb-cell-checkbox-button qdb-cell-status-checkbox"
+          role="checkbox"
+          aria-checked={checked}
+          aria-label={label}
+          aria-haspopup="dialog"
+          aria-expanded={active}
+          aria-keyshortcuts="Space Enter F2 Alt+ArrowDown"
+          title={`${label} · ${t('dbx.cell.statusCheckboxHint')}`}
+          tabIndex={controlled ? -1 : 0}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (event.altKey) changeEditing(true);
+            else toggle();
+          }}
+          onKeyDown={(event) => {
+            if (composing(event)) return;
+            const choose = event.key === 'Enter' || event.key === 'F2' ||
+              (event.altKey && event.key === 'ArrowDown');
+            if (!choose && event.key !== ' ') return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (choose) changeEditing(true);
+            else if (!event.repeat) toggle();
+          }}
+        >
+          <StatusCheckboxMark checked={checked} />
+        </button>
+        {active && (
+          <CellPopover
+            anchor={host}
+            name={property.name}
+            onClose={(restore) => finish(restore)}
+            onNavigate={(direction) => finish(false, direction)}
+          >
+            <ChoiceEditor {...props} finish={finish} />
+          </CellPopover>
+        )}
+      </div>
+    );
+  }
   return (
     <div
       ref={host}

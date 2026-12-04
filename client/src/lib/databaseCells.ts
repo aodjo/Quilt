@@ -1,4 +1,25 @@
-import type { DbViewAggregation, DbProperty, DbPropertyType, DbValue } from './api';
+import type { DbView, DbViewAggregation, DbProperty, DbPropertyType, DbValue } from './api';
+
+const PROPERTY_TYPE_ICONS: Record<string, string> = {
+  title: 'Aa',
+  text: 'Aa',
+  number: '#',
+  select: '⌄',
+  multi_select: '☷',
+  status: '◉',
+  date: '▦',
+  checkbox: '☑',
+  formula: '∑',
+  relation: '↗',
+  rollup: '∑',
+  url: '↗',
+  person: '♙',
+  file: '↗',
+};
+
+export function propertyTypeIcon(type: string) {
+  return PROPERTY_TYPE_ICONS[type] ?? '◷';
+}
 
 export const PROPERTY_TYPES: DbPropertyType[] = [
   'text',
@@ -90,11 +111,26 @@ function equal(left: unknown, right: unknown): boolean {
 }
 
 /** Send only intentional changes so stale dialogs preserve concurrent options. */
-export function changedPropertyPatch(previous: DbProperty, next: DbProperty): Partial<DbProperty> {
-  const patch: Partial<DbProperty> = {};
-  const keys = new Set([...Object.keys(previous), ...Object.keys(next)] as Array<keyof DbProperty>);
+function changedPatch<T extends { id: string }>(previous: T, next: T): Partial<T> {
+  const patch: Partial<T> = {};
+  const keys = new Set([...Object.keys(previous), ...Object.keys(next)] as Array<keyof T>);
   for (const key of keys)
     if (key !== 'id' && !equal(previous[key], next[key]))
       Object.assign(patch, { [key]: structuredClone(next[key]) });
+  return patch;
+}
+
+export function changedPropertyPatch(previous: DbProperty, next: DbProperty) {
+  return changedPatch(previous, next);
+}
+
+export function changedViewPatch(previous: DbView, next: DbView) {
+  const patch = changedPatch(previous, next);
+  if (patch.chart && previous.chart) {
+    const baseline = previous.chart;
+    patch.chart = Object.fromEntries(
+      Object.entries(patch.chart).filter(([key, value]) => !equal(value, baseline[key as keyof typeof baseline])),
+    );
+  }
   return patch;
 }

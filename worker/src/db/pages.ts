@@ -372,7 +372,12 @@ export const pageStatements = {
  * @param fields Partial patch; absent keys are left untouched.
  * @return Nothing.
  */
-export async function updatePage(db: D1Database, id: string, fields: Partial<Page>): Promise<void> {
+export async function updatePage(
+  db: D1Database,
+  id: string,
+  fields: Partial<Page>,
+  activity?: D1PreparedStatement,
+): Promise<void> {
   const patch: Partial<Page> = { ...fields };
   if (patch.updatedAt === undefined) patch.updatedAt = Date.now();
 
@@ -383,10 +388,11 @@ export async function updatePage(db: D1Database, id: string, fields: Partial<Pag
   );
   if (!sql) return;
 
-  await db
+  const write = db
     .prepare(`UPDATE pages_meta SET ${sql} WHERE id = ?`)
-    .bind(...values, id)
-    .run();
+    .bind(...values, id);
+  if (activity) await db.batch([write, activity]);
+  else await write.run();
 }
 
 /**

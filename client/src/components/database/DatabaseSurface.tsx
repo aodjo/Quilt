@@ -1,5 +1,16 @@
-import { useState, useRef, useId } from 'react';
-import { ChevronLeft, ChevronRight, MoreHorizontal, Plus, Trash2, Copy } from 'lucide-react';
+import { useState, useRef, useId, useMemo, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  CornerDownRight,
+  GitFork,
+  MessageCircle,
+  MoreHorizontal,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import type {
   DbViewAggregation,
   DbData,
@@ -9,13 +20,34 @@ import type {
   DbValue,
   DbView,
 } from '../../lib/api';
-import { rowValue, visibleRows, viewProperties } from '../../lib/databaseView';
-import { normalizeDatabase } from '../../../../worker/src/lib/database';
+import { rowValue, viewDateProperty, viewProperties } from '../../lib/databaseView';
+import { propertyTypeIcon } from '../../lib/databaseCells';
+import { databaseGroupLabel, linearDatabaseGroups } from '../../lib/databaseGrouping';
+import { parseDatabaseSnapshot } from '../../lib/databaseSnapshot';
+import {
+  subItemDisplay,
+  subItemTree,
+  subItemViewRows,
+  walkSubItems,
+  type SubItemOutline,
+} from '../../lib/databaseSubItems';
+import type { DbChartSlice, DbGroupSettings } from '../../../../worker/src/lib/database-types';
+import { splitDatabaseDate } from '../../../../worker/src/lib/database-date';
 import { CellDisplay, CellEditor, type CellChoice } from './CellValue';
 import { useI18n } from '../../i18n';
 import './database.css';
-import { TableGrid } from './TableGrid';
+import { TableGrid, type TablePropertyComments } from './TableGrid';
+import { TimelineGrid } from './TimelineGrid';
+import { DatabaseChart, type ChartGroupVisibilityChange } from './DatabaseChart';
+import type { LinkedDestination } from './ChartDrilldown';
 import type { TitleColumnActions } from './TitleColumnMenu';
+import { SubItemToggle } from './SubItemToggle';
+import { BoardGrid } from './BoardGrid';
+import { DatabaseCardGroups, type DatabaseCardRowDrag } from './DatabaseCardGroups';
+import { RowDiscussionMarker } from './RowDiscussionMarker';
+import { openRowDiscussionMenu, rowDiscussionCount, type DatabaseRowDiscussions } from './rowDiscussions';
+
+export type { DatabaseRowDiscussions } from './rowDiscussions';
 
 interface Props {
   data: DbData;
@@ -25,42 +57,60 @@ interface Props {
   choices?: Record<string, CellChoice[]>;
   titleActions?: TitleColumnActions;
   onOpenRow?: (row: DbRow) => void;
+  propertyComments?: TablePropertyComments;
+  rowDiscussions?: DatabaseRowDiscussions;
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
+  onUpdateCells?: (row: DbRow, cells: Record<string, DbValue>) => void;
+  onDependencyChange?: (predecessorId: string, successorId: string, enabled: boolean) => Promise<unknown>;
+  onTimelineTableVisibility?: (visible: boolean) => void;
+  onMoveTimelineRow?: (rowId: string, beforeId: string | null) => void;
+  onMoveBoardRow?: (rowId: string, beforeId: string | null) => void;
+  onChangeGroups?: (axis: 'group' | 'subgroup', settings: DbGroupSettings) => void;
+  onMoveTimelineColumn?: (propertyId: string, targetId: string, side: 'before' | 'after') => void;
+  onTimelineAggregate?: (propertyId: string, operation: DbViewAggregation | '') => void;
+  onSetChartGroupVisibility?: (change: ChartGroupVisibilityChange) => void;
+  onSaveChartDrilldown?: (id: string, slice: DbChartSlice) => Promise<void>;
+  chartDestinations?: LinkedDestination[];
+  onSaveChartDrilldownToPage?: (id: string, pageId: string, slice: DbChartSlice) => Promise<void>;
   onAdd?: (cells?: Record<string, DbValue>, mode?: 'inline' | 'page') => Promise<DbRow | undefined>;
   onProperty?: (property: DbProperty | 'new') => void;
   onDelete?: (row: DbRow) => void;
   onDuplicate?: (row: DbRow) => void;
+  onAddSubItem?: (row: DbRow) => void;
+  onSetParent?: (row: DbRow) => void;
   onAggregate?: (property: DbProperty, operation: DbViewAggregation | '') => void;
   onResize?: (property: DbProperty, width: number) => Promise<unknown>;
   onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
   onUpload?: (files: File[]) => Promise<string[]>;
 }
-const propertyIcon = (type: string) =>
-  (
-    ({
-      title: 'Aa',
-      text: 'Aa',
-      number: '#',
-      select: '⌄',
-      multi_select: '☷',
-      status: '◉',
-      date: '▦',
-      checkbox: '☑',
-      formula: '∑',
-      relation: '↗',
-      rollup: '∑',
-      url: '↗',
-      person: '♙',
-      file: '↗',
-    }) as Record<string, string>
-  )[type] ?? '◷';
 const dayKey = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-function RowActions({ onDuplicate, onDelete }: { onDuplicate: () => void; onDelete: () => void }) {
+function RowActions({
+  rowId,
+  onDiscuss,
+  onDuplicate,
+  onDelete,
+  onAddSubItem,
+  onSetParent,
+}: {
+  rowId: string;
+  onDiscuss?: () => void;
+  onDuplicate?: () => void;
+  onDelete?: () => void;
+  onAddSubItem?: () => void;
+  onSetParent?: () => void;
+}) {
   const { t } = useI18n(),
     id = useId(),
     button = useRef<HTMLButtonElement>(null),
     menu = useRef<HTMLDivElement>(null);
+  const commands = [
+    { text: 'comments.rowDiscussionAdd', Icon: MessageCircle, action: onDiscuss, discuss: true },
+    { text: 'dbx.subItems.add', Icon: CornerDownRight, action: onAddSubItem },
+    { text: 'dbx.subItems.setParent', Icon: GitFork, action: onSetParent },
+    { text: 'dbx.duplicate', Icon: Copy, action: onDuplicate },
+    { text: 'dbx.deleteRow', Icon: Trash2, action: onDelete, danger: true },
+  ];
   return (
     <>
       <button
@@ -69,6 +119,8 @@ function RowActions({ onDuplicate, onDelete }: { onDuplicate: () => void; onDele
         ref={button}
         popoverTarget={id}
         aria-label={t('dbx.rowActions')}
+        aria-haspopup="menu"
+        data-row-discussion-trigger={onDiscuss ? rowId : undefined}
       >
         <MoreHorizontal size={16} />
       </button>
@@ -80,34 +132,33 @@ function RowActions({ onDuplicate, onDelete }: { onDuplicate: () => void; onDele
         className="qdb-row-menu"
         onToggle={(event) => {
           if (!event.currentTarget.matches(':popover-open')) return;
-          const rect = button.current!.getBoundingClientRect();
-          event.currentTarget.style.top = `${Math.min(innerHeight - 90, rect.bottom + 4)}px`;
-          event.currentTarget.style.left = `${Math.max(8, Math.min(innerWidth - 168, rect.right - 160))}px`;
+          const popover = event.currentTarget;
+          const rect = button.current?.getBoundingClientRect();
+          if (!rect) return;
+          const { width, height } = popover.getBoundingClientRect();
+          popover.style.top = `${Math.max(8, Math.min(innerHeight - height - 8, rect.bottom + 4))}px`;
+          popover.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, rect.right - width))}px`;
         }}
       >
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => {
-            menu.current?.hidePopover();
-            onDuplicate();
-          }}
-        >
-          <Copy size={14} />
-          {t('dbx.duplicate')}
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          className="qdb-danger"
-          onClick={() => {
-            menu.current?.hidePopover();
-            onDelete();
-          }}
-        >
-          <Trash2 size={14} />
-          {t('dbx.deleteRow')}
-        </button>
+        {commands.map(
+          ({ text, Icon, action, danger, discuss }) =>
+            action && (
+              <button
+                type="button"
+                role="menuitem"
+                className={danger ? 'qdb-danger' : undefined}
+                data-row-discussion-action={discuss ? rowId : undefined}
+                key={text}
+                onClick={() => {
+                  menu.current?.hidePopover();
+                  action();
+                }}
+              >
+                <Icon size={14} aria-hidden="true" />
+                {t(text)}
+              </button>
+            ),
+        )}
       </div>
     </>
   );
@@ -121,11 +172,27 @@ export function DatabaseSurface({
   choices = {},
   titleActions,
   onOpenRow,
+  propertyComments,
+  rowDiscussions,
   onUpdate,
+  onUpdateCells,
+  onDependencyChange,
+  onTimelineTableVisibility,
+  onMoveTimelineRow,
+  onMoveBoardRow,
+  onChangeGroups,
+  onMoveTimelineColumn,
+  onTimelineAggregate,
+  onSetChartGroupVisibility,
+  onSaveChartDrilldown,
+  chartDestinations,
+  onSaveChartDrilldownToPage,
   onAdd,
   onProperty,
   onDelete,
   onDuplicate,
+  onAddSubItem,
+  onSetParent,
   onAggregate,
   onResize,
   onCreateOption,
@@ -136,41 +203,126 @@ export function DatabaseSurface({
     [month, setMonth] = useState(
       () => new Date(new Date().getFullYear(), new Date().getMonth(), 1),
     );
-  const rows = visibleRows(
-      { ...data, relationOptions: { ...choices, ...data.relationOptions } },
-      view,
-      query,
-    ),
+  const [folded, setFolded] = useState<{ query: string; ids: Set<string> }>();
+  const displayData = { ...data, relationOptions: { ...choices, ...data.relationOptions } };
+  const matches = subItemViewRows(displayData, view, query),
     properties = viewProperties(data, view),
     title = data.schema.properties.find((property) => property.type === 'title')!;
   const rowTitle = (row: DbRow) => String(rowValue(data, row, title) ?? '') || t('common.untitled');
+  const display = data.subItemsEnabled ? subItemDisplay(view) : 'flat';
+  const tree = display === 'flat' ? undefined : subItemTree(matches);
+  const allEntries = display === 'nested' && tree ? walkSubItems(tree.roots, tree.children) : undefined;
+  const collapsed = folded?.query === query ? folded.ids : new Set<string>();
+  const outline: SubItemOutline | undefined = allEntries
+    ? {
+        entries: new Map(allEntries.map((entry) => [entry.row.id, entry])),
+        collapsed,
+        toggle: (id) =>
+          setFolded((current) => {
+            const ids = new Set(current?.query === query ? current.ids : []);
+            if (ids.has(id)) ids.delete(id);
+            else ids.add(id);
+            return { query, ids };
+          }),
+      }
+    : undefined;
+  const rows =
+    display === 'cards' && tree
+      ? tree.roots
+      : display === 'nested' && tree
+        ? walkSubItems(tree.roots, tree.children, collapsed).map(({ row }) => row)
+        : matches;
+  const summaryRows = allEntries?.map(({ row }) => row) ?? rows;
   const propertyChoices = (property: DbProperty) =>
     data.relationOptions?.[property.id] ?? choices[property.id] ?? [];
+  const statusDisplay = (property: DbProperty) =>
+    property.type === 'status' ? view.statusDisplay?.[property.id] : undefined;
   const cell = (row: DbRow, property: DbProperty, editable = true) => (
     <CellEditor
       property={property}
       value={rowValue(data, row, property)}
       error={data.errors?.[row.id]?.[property.id]}
       choices={propertyChoices(property)}
+      statusDisplay={statusDisplay(property)}
       readOnly={readOnly || !editable}
       onUpload={onUpload}
       onChange={(value) => onUpdate?.(row, property, value)}
       onCreateOption={onCreateOption ? (name) => onCreateOption(property, name) : undefined}
     />
   );
-  const actions = (row: DbRow) =>
-    !readOnly && (
-      <RowActions onDuplicate={() => onDuplicate?.(row)} onDelete={() => onDelete?.(row)} />
+  const actions = (row: DbRow, showDiscussion = true) => {
+    const addSubItem = !readOnly && data.subItemsEnabled && onAddSubItem;
+    const setParent = !readOnly && data.subItemsEnabled && onSetParent;
+    const canDiscuss = showDiscussion && rowDiscussions?.canComment;
+    if (!canDiscuss && !addSubItem && !setParent && (readOnly || (!onDuplicate && !onDelete))) return null;
+    return (
+      <RowActions
+        rowId={row.id}
+        onDiscuss={canDiscuss ? () => rowDiscussions.onOpen(row) : undefined}
+        onDuplicate={!readOnly && onDuplicate ? () => onDuplicate(row) : undefined}
+        onDelete={!readOnly && onDelete ? () => onDelete(row) : undefined}
+        onAddSubItem={
+          addSubItem
+            ? () => {
+                if (outline?.collapsed.has(row.id)) outline.toggle(row.id);
+                addSubItem(row);
+              }
+            : undefined
+        }
+        onSetParent={setParent ? () => setParent(row) : undefined}
+      />
     );
-  const card = (row: DbRow, draggable = false) => (
+  };
+  const discussion = (row: DbRow, name = rowTitle(row)) => (
+    <RowDiscussionMarker discussions={rowDiscussions} row={row} name={name} />
+  );
+  const discussOnContextMenu = rowDiscussions?.canComment ? openRowDiscussionMenu : undefined;
+  const cardSubItems = (row: DbRow) => {
+    const children = display === 'cards' ? tree?.children : undefined;
+    const top = children?.get(row.id);
+    if (!children || !top?.length) return null;
+    const descendants = walkSubItems(top, children);
+    return (
+      <>
+        <ul className="qdb-card-subitems" aria-label={t('dbx.subItems.label')}>
+          {descendants.slice(0, limit).map(({ row: subItem, depth }) => (
+            <li
+              key={subItem.id}
+              data-row-id={subItem.id}
+              onContextMenu={discussOnContextMenu}
+              style={{ paddingInlineStart: Math.min(depth, 4) * 10 }}
+            >
+              {onOpenRow ? (
+                <button type="button" onClick={() => onOpenRow(subItem)}>
+                  {rowTitle(subItem)}
+                </button>
+              ) : (
+                <span>{rowTitle(subItem)}</span>
+              )}
+              {discussion(subItem)}
+              {actions(subItem)}
+            </li>
+          ))}
+        </ul>
+        {descendants.length > limit && (
+          <button
+            type="button"
+            className="qdb-load-more"
+            onClick={() => setLimit((value) => value + 100)}
+          >
+            {t('dbx.loadMore', { count: descendants.length - limit })}
+          </button>
+        )}
+      </>
+    );
+  };
+  const card = (row: DbRow, drag?: DatabaseCardRowDrag) => (
     <article
       className="qdb-card"
       key={row.id}
-      draggable={draggable && !readOnly}
-      onDragStart={(event) => {
-        event.dataTransfer.setData('application/x-quilt-row', row.id);
-        event.dataTransfer.effectAllowed = 'move';
-      }}
+      data-row-id={row.id}
+      onContextMenu={discussOnContextMenu}
+      {...drag}
     >
       <div className="qdb-card-heading">
         <button type="button" disabled={!onOpenRow} onClick={() => onOpenRow?.(row)}>
@@ -184,144 +336,211 @@ export function DatabaseSurface({
         .map((property) => (
           <div className="qdb-card-property" key={property.id}>
             <span>{property.name}</span>
-            <CellDisplay
-              property={property}
-              value={rowValue(data, row, property)}
-              choices={propertyChoices(property)}
-              error={data.errors?.[row.id]?.[property.id]}
-            />
+            {statusDisplay(property) === 'checkbox' ? (
+              cell(row, property)
+            ) : (
+              <CellDisplay
+                property={property}
+                value={rowValue(data, row, property)}
+                choices={propertyChoices(property)}
+                error={data.errors?.[row.id]?.[property.id]}
+              />
+            )}
           </div>
         ))}
+      {cardSubItems(row)}
+      {rowDiscussionCount(row, rowDiscussions) > 0 && (
+        <footer className="qdb-card-discussion">{discussion(row)}</footer>
+      )}
     </article>
   );
+  const loadMore = () => setLimit((value) => value + 100);
+  const addInGroup = !readOnly && onAdd
+    ? (cells: Record<string, DbValue>) => void onAdd(cells, 'page')
+    : undefined;
   const more = rows.length > limit && (
     <button
       type="button"
       className="qdb-load-more"
-      onClick={() => setLimit((value) => value + 100)}
+      onClick={loadMore}
     >
       {t('dbx.loadMore', { count: rows.length - limit })}
     </button>
   );
   if (view.type === 'board') {
-    const group =
-      data.schema.properties.find((property) => property.id === view.groupBy) ??
-      data.schema.properties.find((property) =>
-        ['select', 'status', 'checkbox'].includes(property.type),
+    return (
+      <BoardGrid
+        data={displayData}
+        view={view}
+        rows={rows}
+        limit={limit}
+        readOnly={readOnly}
+        renderCard={card}
+        onLoadMore={loadMore}
+        onAdd={onAdd}
+        onUpdateCells={onUpdateCells}
+        onChangeGroups={onChangeGroups}
+        onMoveRow={onMoveBoardRow}
+      />
+    );
+  }
+  if (view.type === 'gallery' || view.type === 'list') {
+    const cardProperties = properties.filter((property) => property.type !== 'title').slice(0, 3);
+    const listRow = (row: DbRow, drag?: DatabaseCardRowDrag) => {
+      const entry = outline?.entries.get(row.id);
+      const name = rowTitle(row);
+      return (
+        <div
+          className="qdb-list-row"
+          key={row.id}
+          data-row-id={row.id}
+          data-subitem-depth={entry?.depth}
+          onContextMenu={discussOnContextMenu}
+          {...drag}
+        >
+          {entry && outline && (
+            <SubItemToggle
+              name={name}
+              depth={entry.depth}
+              count={entry.childCount}
+              expanded={!outline.collapsed.has(row.id)}
+              onToggle={() => outline.toggle(row.id)}
+            />
+          )}
+          <button
+            type="button"
+            className="qdb-list-title"
+            disabled={!onOpenRow}
+            onClick={() => onOpenRow?.(row)}
+          >
+            {name}
+          </button>
+          {discussion(row, name)}
+          {cardProperties.map((property) => (
+            <div className="qdb-list-value" key={property.id}>
+              {cell(row, property, statusDisplay(property) === 'checkbox')}
+            </div>
+          ))}
+          {actions(row)}
+        </div>
       );
-    const groups =
-      group?.type === 'checkbox'
-        ? [
-            { id: 'true', name: t('dbx.checked') },
-            { id: 'false', name: t('dbx.unchecked') },
-          ]
-        : [...(group?.options ?? []), { id: '__empty', name: t('dbx.noGroup') }];
+    };
+    const renderRow = view.type === 'gallery' ? card : listRow;
+    const grouping = linearDatabaseGroups(displayData, view, rows, {
+      summaryRows,
+      rowForGroup: (row) => {
+        const rootId = outline?.entries.get(row.id)?.rootId;
+        return (rootId && outline?.entries.get(rootId)?.row) || row;
+      },
+      label: (property, value, member) => databaseGroupLabel(displayData, property, value, t, locale, member),
+      locale,
+    });
+    if (grouping) {
+      return (
+        <DatabaseCardGroups
+          key={`${view.id}:${view.type}:${grouping.property.id}`}
+          layout={view.type}
+          {...grouping}
+          limit={limit}
+          renderRow={renderRow}
+          onLoadMore={loadMore}
+          onAdd={addInGroup}
+          groupValue={(row) => rowValue(data, row, grouping.property)}
+          canDragRow={(row) => !outline?.entries.get(row.id)?.depth}
+          onUpdate={readOnly ? undefined : onUpdateCells}
+        />
+      );
+    }
     return (
       <>
-        <div className="qdb-board">
-          {groups.map((option) => {
-            const grouped = rows.filter((row) =>
-              group
-                ? group.type === 'checkbox'
-                  ? String(!!row.cells[group.id]) === option.id
-                  : (row.cells[group.id] || '__empty') === option.id
-                : option.id === '__empty',
-            );
-            const value =
-              option.id === '__empty'
-                ? null
-                : group?.type === 'checkbox'
-                  ? option.id === 'true'
-                  : option.id;
-            return (
-              <section
-                className="qdb-board-column"
-                key={option.id}
-                aria-label={option.name}
-                onDragOver={(event) => {
-                  if (!readOnly && group) event.preventDefault();
-                }}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  const row = data.rows.find(
-                    (row) => row.id === event.dataTransfer.getData('application/x-quilt-row'),
-                  );
-                  if (row && group && !readOnly) onUpdate?.(row, group, value);
-                }}
-              >
-                <header>
-                  <span>{option.name}</span>
-                  <small>{grouped.length}</small>
-                  {!readOnly && (
-                    <button
-                      type="button"
-                      aria-label={t('dbx.addInGroup', { name: option.name })}
-                      onClick={() => onAdd?.(group ? { [group.id]: value } : {}, 'page')}
-                    >
-                      <Plus size={15} />
-                    </button>
-                  )}
-                </header>
-                {grouped.slice(0, limit).map((row) => card(row, !!group))}
-              </section>
-            );
-          })}
+        <div className={view.type === 'gallery' ? 'qdb-gallery' : 'qdb-list'}>
+          {rows.slice(0, limit).map((row) => renderRow(row))}
         </div>
         {more}
+        {!rows.length && <p className="qdb-empty">{t('dbx.noRows')}</p>}
       </>
     );
   }
-  if (view.type === 'gallery')
+  if (view.type === 'chart') {
+    return <DatabaseChart
+      data={displayData}
+      view={view}
+      rows={rows}
+      query={query}
+      rowTitle={rowTitle}
+      onOpenRow={onOpenRow}
+      onSetGroupVisibility={readOnly ? undefined : onSetChartGroupVisibility}
+      onSaveDrilldown={readOnly ? undefined : onSaveChartDrilldown}
+      destinations={chartDestinations}
+      onSaveDrilldownToPage={onSaveChartDrilldownToPage}
+    />;
+  }
+  if (view.type === 'timeline') {
     return (
-      <>
-        <div className="qdb-gallery">{rows.slice(0, limit).map((row) => card(row))}</div>
-        {more}
-        {!rows.length && <p className="qdb-empty">{t('dbx.noRows')}</p>}
-      </>
+      <TimelineGrid
+        data={displayData}
+        view={view}
+        rows={rows}
+        summaryRows={summaryRows}
+        outline={outline}
+        actions={data.subItemsEnabled && (onAddSubItem || onSetParent) ? (row) => actions(row, false) : undefined}
+        discussionActions={rowDiscussions?.canComment ? actions : undefined}
+        rowDiscussions={rowDiscussions}
+        rowTitle={rowTitle}
+        renderCell={cell}
+        onOpenRow={onOpenRow}
+        onAddInGroup={addInGroup}
+        onUpdate={readOnly ? undefined : onUpdateCells}
+        onDependencyChange={readOnly ? undefined : onDependencyChange}
+        onTableVisibility={readOnly ? undefined : onTimelineTableVisibility}
+        onMoveRow={readOnly ? undefined : onMoveTimelineRow}
+        onMoveColumn={readOnly ? undefined : onMoveTimelineColumn}
+        onAggregate={readOnly ? undefined : onTimelineAggregate}
+      />
     );
-  if (view.type === 'list')
-    return (
-      <>
-        <div className="qdb-list">
-          {rows.slice(0, limit).map((row) => (
-            <div className="qdb-list-row" key={row.id}>
-              <button
-                type="button"
-                className="qdb-list-title"
-                disabled={!onOpenRow}
-                onClick={() => onOpenRow?.(row)}
-              >
-                {rowTitle(row)}
-              </button>
-              {properties
-                .filter((property) => property.type !== 'title')
-                .slice(0, 3)
-                .map((property) => (
-                  <div className="qdb-list-value" key={property.id}>
-                    {cell(row, property, false)}
-                  </div>
-                ))}
-              {actions(row)}
-            </div>
-          ))}
-        </div>
-        {more}
-        {!rows.length && <p className="qdb-empty">{t('dbx.noRows')}</p>}
-      </>
-    );
+  }
   if (view.type === 'calendar') {
-    const date =
-      data.schema.properties.find((property) => property.id === view.dateProperty) ??
-      data.schema.properties.find((property) =>
-        ['date', 'created_time', 'last_edited_time'].includes(property.type),
-      );
+    const date = viewDateProperty(data, view);
     const start = new Date(month.getFullYear(), month.getMonth(), 1 - ((month.getDay() + 6) % 7));
     const days = Array.from(
       { length: 42 },
       (_, index) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + index),
     );
-    const rowDate = (row: DbRow) =>
-      date ? String(rowValue(data, row, date) ?? '').slice(0, 10) : '';
+    const dated = rows.map((row) => {
+      const [start, end] = splitDatabaseDate(date ? rowValue(data, row, date) : null);
+      return { row, start: start.slice(0, 10), end: (end || start).slice(0, 10) };
+    });
+    const unscheduled = dated.filter(({ start }) => !start);
+    const calendarRow = (row: DbRow, scheduled = true) => {
+      const open = (
+        <button
+          type="button"
+          className={scheduled ? 'qdb-calendar-row' : undefined}
+          disabled={!onOpenRow}
+          key={row.id}
+          onClick={() => onOpenRow?.(row)}
+        >
+          {rowTitle(row)}
+        </button>
+      );
+      if (!data.subItemsEnabled && !rowDiscussions?.canComment && rowDiscussionCount(row, rowDiscussions) <= 0)
+        return open;
+      return (
+        <div
+          className="qdb-calendar-card"
+          key={row.id}
+          data-row-id={row.id}
+          onContextMenu={discussOnContextMenu}
+        >
+          <div className="qdb-calendar-card-heading">
+            {open}
+            {discussion(row)}
+            {actions(row)}
+          </div>
+          {cardSubItems(row)}
+        </div>
+      );
+    };
     return (
       <div className="qdb-calendar">
         <header>
@@ -378,36 +597,20 @@ export function DatabaseSurface({
                       </button>
                     )}
                   </header>
-                  {rows
-                    .filter((row) => rowDate(row) === dayKey(day))
-                    .map((row) => (
-                      <button
-                        type="button"
-                        className="qdb-calendar-row"
-                        disabled={!onOpenRow}
-                        key={row.id}
-                        onClick={() => onOpenRow?.(row)}
-                      >
-                        {rowTitle(row)}
-                      </button>
-                    ))}
+                  {dated
+                    .filter(({ start, end }) => start <= dayKey(day) && dayKey(day) <= end)
+                    .map(({ row }) => calendarRow(row))}
                 </div>
               ))}
             </div>
           </>
         )}
-        {!!rows.filter((row) => !rowDate(row)).length && (
+        {!!unscheduled.length && (
           <details className="qdb-unscheduled">
             <summary>
-              {t('dbx.noDate')} ({rows.filter((row) => !rowDate(row)).length})
+              {t('dbx.noDate')} ({unscheduled.length})
             </summary>
-            {rows
-              .filter((row) => !rowDate(row))
-              .map((row) => (
-                <button type="button" key={row.id} onClick={() => onOpenRow?.(row)}>
-                  {rowTitle(row)}
-                </button>
-              ))}
+            {unscheduled.map(({ row }) => calendarRow(row, false))}
           </details>
         )}
       </div>
@@ -419,14 +622,17 @@ export function DatabaseSurface({
         data={data}
         view={view}
         rows={rows.slice(0, limit)}
-        summaryRows={rows}
+        summaryRows={summaryRows}
+        outline={outline}
         properties={properties}
         readOnly={readOnly}
         choices={propertyChoices}
-        propertyIcon={propertyIcon}
+        propertyIcon={propertyTypeIcon}
         actions={actions}
         titleActions={titleActions}
         onOpenRow={onOpenRow}
+        propertyComments={propertyComments}
+        rowDiscussions={rowDiscussions}
         onUpdate={onUpdate}
         onProperty={onProperty}
         onAggregate={onAggregate}
@@ -447,38 +653,62 @@ export function DatabaseSurface({
   );
 }
 
-export function DatabaseSnapshot({ content }: { content: string }) {
+type SnapshotProps = ({ content: string; snapshot?: never } | { content?: never; snapshot: DbData }) & {
+  shareView?: boolean;
+  renderRowDetail?: (data: DbData, row: DbRow, view: DbView, close: () => void) => ReactNode;
+};
+
+export function DatabaseSnapshot({
+  content,
+  snapshot,
+  shareView = false,
+  renderRowDetail,
+}: SnapshotProps) {
   const { t } = useI18n();
+  const [params, setParams] = useSearchParams();
   const [selected, setSelected] = useState(''),
     [query, setQuery] = useState('');
-  let data: DbData;
-  try {
-    const raw = JSON.parse(content);
-    data = {
-      ...normalizeDatabase(raw),
-      computed: raw.computed,
-      errors: raw.errors,
-      relationOptions: raw.relationOptions,
-    };
-  } catch {
-    return <p role="alert">{t('db.loadFailed')}</p>;
-  }
+  const [localRowId, setLocalRowId] = useState<string>();
+  const data = useMemo(() => content === undefined ? snapshot : parseDatabaseSnapshot(content), [content, snapshot]);
+  if (!data) return <p role="alert">{t('db.loadFailed')}</p>;
+  const selectedId = (shareView ? params.get('view') : null) ?? selected;
   const view =
-    data.views.find((view) => view.id === selected) ??
+    data.views.find((view) => view.id === selectedId) ??
     data.views.find((view) => view.id === data.defaultViewId) ??
     data.views[0];
+  const rowId = shareView ? params.get('row') : localRowId;
+  const row = renderRowDetail && data.rows.find(({ id }) => id === rowId);
+  const setRow = (id?: string) => {
+    if (!shareView) {
+      setLocalRowId(id);
+      return;
+    }
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      if (id) next.set('row', id);
+      else next.delete('row');
+      return next;
+    }, { replace: true });
+  };
   return (
     <section className="qdb-snapshot">
       <div className="qdb-toolbar">
         <div className="qdb-view-tabs">
-          {data.views.map((view) => (
+          {data.views.map((entry) => (
             <button
               type="button"
-              key={view.id}
-              aria-pressed={view.id === (selected || data.defaultViewId)}
-              onClick={() => setSelected(view.id)}
+              key={entry.id}
+              aria-pressed={entry.id === view.id}
+              onClick={() => {
+                if (!shareView) setSelected(entry.id);
+                else setParams((current) => {
+                  const next = new URLSearchParams(current);
+                  next.set('view', entry.id);
+                  return next;
+                }, { replace: true });
+              }}
             >
-              {view.id === 'default' && view.name === 'Table' ? t('dbx.layout.table') : view.name}
+              {entry.id === 'default' && entry.name === 'Table' ? t('dbx.layout.table') : entry.name}
             </button>
           ))}
         </div>
@@ -489,7 +719,15 @@ export function DatabaseSnapshot({ content }: { content: string }) {
           onChange={(event) => setQuery(event.target.value)}
         />
       </div>
-      <DatabaseSurface key={view.id} data={data} view={view} query={query} readOnly />
+      <DatabaseSurface
+        key={view.id}
+        data={data}
+        view={view}
+        query={query}
+        readOnly
+        onOpenRow={renderRowDetail ? (entry) => setRow(entry.id) : undefined}
+      />
+      {row && renderRowDetail?.(data, row, view, () => setRow())}
     </section>
   );
 }

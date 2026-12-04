@@ -1,4 +1,6 @@
 import { getPreferredLocale } from '../i18n/locale';
+import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
+export type { CommentTextAnchor, CommentTextRange } from '../../../worker/src/lib/comment-text-anchor';
 
 const BASE = '/api';
 const contentRevisions = new Map<string, string>();
@@ -26,7 +28,8 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const headers = new Headers(options?.headers || undefined);
   if (selectedWorkspaceId && !headers.has('X-Workspace-Id'))
     headers.set('X-Workspace-Id', selectedWorkspaceId);
-  if (selectedLinkPageId) headers.set('X-Link-Page-Id', selectedLinkPageId);
+  if (selectedLinkPageId && !headers.has('X-Link-Page-Id'))
+    headers.set('X-Link-Page-Id', selectedLinkPageId);
   headers.set('x-app-locale', locale);
   if (!headers.has('accept-language')) {
     headers.set('accept-language', locale);
@@ -38,7 +41,7 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     const message = body.error || 'Unauthorized';
     const isLoginRequest = url.includes('/auth/login');
     const isOnLoginPage = typeof window !== 'undefined' && window.location.pathname === '/login';
-    if (!isLoginRequest && !isOnLoginPage && !selectedLinkPageId) {
+    if (!isLoginRequest && !isOnLoginPage && !headers.has('X-Link-Page-Id')) {
       window.location.href = '/login';
     }
     throw new ApiError(message, res.status);
@@ -71,6 +74,74 @@ export interface User {
   updatedAt: number;
 }
 
+export type InboxStatus = 'active' | 'unread' | 'archived';
+export type InboxKind = 'all' | 'discussion' | 'mention' | 'access';
+export type InboxBulkAction = 'archiveRead' | 'archiveAll' | 'markAllRead';
+
+interface InboxItemBase {
+  id: string;
+  pageId: string;
+  pageTitle: string;
+  authorName: string;
+  createdAt: number;
+  read: boolean;
+  archived: boolean;
+}
+
+export type InboxRequestStatus = 'pending' | 'approved' | 'declined';
+export type InboxRequestPermission = 'view' | 'comment' | 'edit';
+export type InboxRequestDecision = { decision: 'approve'; permission: InboxRequestPermission } | { decision: 'decline' };
+
+export type InboxItem = InboxItemBase & (
+  | { kind: 'mention' | 'reply' | 'comment' | 'reaction'; rootId: string; commentId: string; text: string; emoji?: string }
+  | { kind: 'pageShare'; rootId: null; commentId: null; text: string | null }
+  | { kind: 'pageEditAccessGranted'; rootId: null; commentId: null; text: null }
+  | {
+      kind: 'personAssigned';
+      rowId: string;
+      propertyId: string;
+      rowTitle?: string;
+      propertyName?: string;
+      rootId: null;
+      commentId: null;
+      text: null;
+    }
+  | {
+      kind: 'pageAccessRequest';
+      rootId: null;
+      commentId: null;
+      text: string | null;
+      requestId: string;
+      requestStatus: InboxRequestStatus;
+      requestedPermission?: 'edit';
+    }
+);
+
+export type InboxUpdate = Partial<Pick<InboxItem, 'read' | 'archived'>>;
+
+export interface InboxResult {
+  items: InboxItem[];
+  unreadCount: number;
+  nextCursor?: string | null;
+  asOf?: string | null;
+}
+
+export interface WorkspaceUpdate {
+  id: string;
+  pageId: string;
+  pageTitle: string;
+  kind: 'pageCreated' | 'pageEdited' | 'databaseEdited' | 'commentPosted' | 'pageMoved' | 'pageSharingChanged';
+  authorName: string;
+  createdAt: number;
+  commentId?: string;
+  rootId?: string;
+}
+
+export interface WorkspaceUpdatesResult {
+  items: WorkspaceUpdate[];
+  nextCursor: string | null;
+  unreadCount: number;
+}
 export interface AdminUser {
   id: string;
   username: string;
@@ -185,6 +256,12 @@ export interface HistoryVersion {
   createdAt: number;
 }
 
+export interface DocumentHistoryData {
+  versions: HistoryVersion[];
+  updatedAt: number;
+  contentUpdatedAt?: number;
+}
+
 export interface Reaction {
   emoji: string;
   userId: string;
@@ -198,7 +275,13 @@ export interface Comment {
   authorId: string;
   createdAt: number;
   parentId: string | null;
+  blockId?: string;
+  propertyId?: string;
+  textAnchor?: CommentTextAnchor;
   resolved: boolean;
+  unread?: boolean;
+  muted?: boolean;
+  editedAt?: number;
   reactions: Reaction[];
 }
 
@@ -601,6 +684,29 @@ export function fetchPage(id: string, workspaceId?: string | null) {
   );
 }
 
+export type PageAccessRequestStatus = 'available' | 'pending' | 'approved' | 'declined' | 'accessible';
+export type PageAccessRequestIntent = 'view' | 'edit';
+type PageAccessRequestState = { status: PageAccessRequestStatus; requestId: string | null };
+
+function pageAccessRequestPath(pageId: string, intent: PageAccessRequestIntent) {
+  return `${BASE}/pages/${encodeURIComponent(pageId)}/access-request${intent === 'edit' ? '?intent=edit' : ''}`;
+}
+
+export function fetchPageAccessRequest(pageId: string, intent: PageAccessRequestIntent, signal?: AbortSignal) {
+  return request<PageAccessRequestState>(pageAccessRequestPath(pageId, intent), {
+    signal,
+    cache: 'no-store',
+  });
+}
+
+export function requestPageAccess(pageId: string, intent: PageAccessRequestIntent, message?: string) {
+  return request<PageAccessRequestState>(pageAccessRequestPath(pageId, intent), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message }),
+  });
+}
+
 export function createPage(opts: {
   parentId?: string | null;
   type?: string;
@@ -719,6 +825,44 @@ export function fetchDatabase(id: string, signal?: AbortSignal) {
   return request<DbData>(`${BASE}/database/${id}`, { signal });
 }
 
+export interface DatabaseViewIndex {
+  views: Pick<DbView, 'id' | 'name' | 'type'>[];
+  defaultViewId: string;
+  relations?: { id: string; name: string }[];
+}
+
+export function fetchDatabaseViewIndex(id: string, signal?: AbortSignal, relatedTo?: string) {
+  const context = relatedTo ? `?${new URLSearchParams({ relatedTo })}` : '';
+  return request<DatabaseViewIndex>(`${BASE}/database/${encodeURIComponent(id)}/views${context}`, { signal });
+}
+
+export function fetchLinkedDatabaseView(id: string, signal?: AbortSignal) {
+  return request<import('../../../worker/src/lib/database-linked').LinkedDatabaseViewData>(
+    `${BASE}/database/linked/${encodeURIComponent(id)}`, { signal },
+  );
+}
+
+export function saveLinkedDatabaseView(
+  sourceId: string, pageId: string, view: DbView, workspaceId?: string | null, insertInEditor = false,
+) {
+  return request<{ id: string; pageId: string }>(`${BASE}/database/${sourceId}/linked`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(workspaceId ? { 'X-Workspace-Id': workspaceId } : {}),
+    },
+    body: JSON.stringify({ id: view.id, pageId, view, ...(insertInEditor && { insertInEditor }) }),
+  });
+}
+
+export function updateLinkedDatabaseView(id: string, view: DbView, viewRevision: string) {
+  return request<{ success: boolean }>(`${BASE}/database/linked/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ view, viewRevision }),
+  });
+}
+
 export function saveDatabase(id: string, data: DbData) {
   return request<{ success: boolean }>(`${BASE}/database/${id}`, {
     method: 'PUT',
@@ -759,6 +903,27 @@ export function mutateDatabase(id: string, action: DbMutation, workspaceId?: str
     body: JSON.stringify(action),
   });
 }
+export function fetchDatabaseTemplateRepeat(id: string, templateId: string, signal?: AbortSignal) {
+  return request<{ repeat: import('../../../worker/src/lib/database-recurrence').DbTemplateRepeat | null }>(
+    `${BASE}/database/${encodeURIComponent(id)}/templates/${encodeURIComponent(templateId)}/repeat`,
+    { signal },
+  );
+}
+
+export function saveDatabaseTemplateRepeat(
+  id: string,
+  templateId: string,
+  settings: import('../../../worker/src/lib/database-recurrence').DbTemplateRepeatSettings | null,
+) {
+  return request<{ repeat: import('../../../worker/src/lib/database-recurrence').DbTemplateRepeat | null }>(
+    `${BASE}/database/${encodeURIComponent(id)}/templates/${encodeURIComponent(templateId)}/repeat`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings }),
+    },
+  );
+}
 export function databaseRowPage(id: string, rowId: string, workspaceId?: string | null) {
   return request<{ pageId: string }>(
     `${BASE}/database/${id}/row/${rowId}/page`,
@@ -789,7 +954,7 @@ export function emptyTrash() {
 // ── History ──
 
 export function fetchHistory(pageId: string) {
-  return request<{ versions: HistoryVersion[]; updatedAt: number }>(`${BASE}/history/${pageId}`);
+  return request<DocumentHistoryData>(`${BASE}/history/${pageId}`);
 }
 
 export function fetchHistoryVersion(pageId: string, filename: string) {
@@ -798,42 +963,214 @@ export function fetchHistoryVersion(pageId: string, filename: string) {
   );
 }
 
-// ── Comments ──
-
-export function fetchComments(pageId: string) {
-  return request<{ comments: Comment[] }>(`${BASE}/comments/${pageId}`);
+export function restoreHistoryVersion(pageId: string, filename: string, contentUpdatedAt: number) {
+  return request<{ restored: boolean; updatedAt: number }>(
+    `${BASE}/history/${encodeURIComponent(pageId)}/version/${encodeURIComponent(filename)}/restore`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contentUpdatedAt }),
+    },
+  );
 }
 
-export function addComment(pageId: string, text: string, parentId?: string | null) {
-  return request<{ success: boolean; comment: Comment }>(`${BASE}/comments/${pageId}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, parentId: parentId || null }),
+// ── Comments ──
+
+export interface CommentRequestOptions {
+  publicLink?: boolean;
+  workspaceId?: string;
+  signal?: AbortSignal;
+}
+
+export type CommentNotificationMode = 'replies' | 'all';
+
+export interface DatabasePropertyCommentSummary {
+  rowId: string;
+  propertyId: string;
+  count: number;
+}
+
+export type DatabaseDiscussionScope = 'page' | 'all';
+
+function commentRequestOptions(pageId: string, options?: CommentRequestOptions, json = false): RequestInit {
+  return {
+    signal: options?.signal,
+    headers: {
+      ...(json && { 'Content-Type': 'application/json' }),
+      ...(options?.publicLink && { 'X-Link-Page-Id': pageId }),
+      ...(options?.workspaceId && { 'X-Workspace-Id': options.workspaceId }),
+    },
+  };
+}
+
+export function fetchComments(pageId: string, options?: CommentRequestOptions & { readState?: boolean }) {
+  return request<{ comments: Comment[]; notificationMode?: CommentNotificationMode }>(
+    `${BASE}/comments/${pageId}${options?.readState ? '?readState=1' : ''}`,
+    commentRequestOptions(pageId, options),
+  );
+}
+
+export function fetchDatabaseDiscussionSummary(databaseId: string, scope: DatabaseDiscussionScope, options?: CommentRequestOptions) {
+  return request<{ items: DatabasePropertyCommentSummary[]; rows: Array<{ rowId: string; count: number }> }>(
+    `${BASE}/database/${encodeURIComponent(databaseId)}/property-comments?scope=${scope}`,
+    commentRequestOptions(databaseId, options),
+  );
+}
+
+export function fetchInbox(
+  workspaceId: string,
+  { status, kind, cursor, summary, signal }: {
+    status: InboxStatus;
+    kind?: InboxKind;
+    cursor?: string;
+    summary?: boolean;
+    signal?: AbortSignal;
+  },
+) {
+  const params = new URLSearchParams({ status });
+  if (kind) params.set('kind', kind);
+  if (cursor) params.set('cursor', cursor);
+  if (summary) params.set('summary', '1');
+  return request<InboxResult>(`${BASE}/inbox?${params}`, {
+    headers: { 'X-Workspace-Id': workspaceId },
+    cache: 'no-store',
+    signal,
   });
 }
 
-export function reactComment(pageId: string, commentId: string, emoji: string) {
+export function fetchWorkspaceUpdates(workspaceId: string, cursor?: string, signal?: AbortSignal) {
+  const query = cursor ? `?${new URLSearchParams({ cursor })}` : '';
+  return request<WorkspaceUpdatesResult>(`${BASE}/inbox/workspace-updates${query}`, {
+    headers: { 'X-Workspace-Id': workspaceId },
+    cache: 'no-store',
+    signal,
+  });
+}
+
+export function updateInboxItem(workspaceId: string, id: string, patch: InboxUpdate, signal?: AbortSignal) {
+  return request<{ success: boolean }>(`${BASE}/inbox/${encodeURIComponent(id)}`, {
+    headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+    signal,
+  });
+}
+
+export function updateInboxBatch(
+  workspaceId: string,
+  patch: { action: InboxBulkAction; kind: InboxKind; status: Exclude<InboxStatus, 'archived'>; asOf: string | null },
+  signal?: AbortSignal,
+) {
+  return request<{ success: boolean; updated: number }>(`${BASE}/inbox`, {
+    headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+    signal,
+  });
+}
+
+export function decideInboxAccessRequest(
+  workspaceId: string,
+  requestId: string,
+  decision: InboxRequestDecision,
+  signal?: AbortSignal,
+) {
+  return request<{ success: true; status: Exclude<InboxRequestStatus, 'pending'> }>(
+    `${BASE}/access-requests/${encodeURIComponent(requestId)}`,
+    {
+      headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+      method: 'PATCH',
+      body: JSON.stringify(decision),
+      signal,
+    },
+  );
+}
+
+export function fetchCommentNotificationMode(pageId: string, options?: CommentRequestOptions) {
+  return request<{ notificationMode: CommentNotificationMode }>(
+    `${BASE}/comments/${encodeURIComponent(pageId)}/preferences`, commentRequestOptions(pageId, options),
+  );
+}
+
+export function setCommentNotificationMode(pageId: string, mode: CommentNotificationMode, options?: CommentRequestOptions) {
+  return request<{ success: boolean }>(`${BASE}/comments/${pageId}/preferences`, {
+    ...commentRequestOptions(pageId, options, true),
+    method: 'PUT',
+    body: JSON.stringify({ mode }),
+  });
+}
+
+export function setCommentThreadMute(pageId: string, threadId: string, muted: boolean, options?: CommentRequestOptions) {
+  return request<{ success: boolean }>(`${BASE}/comments/${pageId}/${threadId}/mute`, {
+    ...commentRequestOptions(pageId, options, true),
+    method: 'PUT',
+    body: JSON.stringify({ muted }),
+  });
+}
+
+export function markCommentsRead(pageId: string, threadId: string, commentIds: string[], options?: CommentRequestOptions) {
+  return request<{ success: boolean }>(`${BASE}/comments/${pageId}/${threadId}/read`, {
+    ...commentRequestOptions(pageId, options, true),
+    method: 'PUT',
+    body: JSON.stringify({ commentIds }),
+  });
+}
+
+export function markCommentsUnread(pageId: string, threadId: string, options?: CommentRequestOptions) {
+  return request<{ success: boolean }>(`${BASE}/comments/${pageId}/${threadId}/read`, {
+    ...commentRequestOptions(pageId, options),
+    method: 'DELETE',
+  });
+}
+
+export function addComment(
+  pageId: string,
+  text: string,
+  parentId?: string | null,
+  blockId?: string | null,
+  options?: CommentRequestOptions,
+  textAnchor?: CommentTextAnchor,
+  propertyId?: string,
+) {
+  return request<{ success: boolean; comment: Comment }>(`${BASE}/comments/${pageId}`, {
+    ...commentRequestOptions(pageId, options, true),
+    method: 'POST',
+    body: JSON.stringify({ text, parentId: parentId || null, blockId, textAnchor, propertyId }),
+  });
+}
+
+export function reactComment(pageId: string, commentId: string, emoji: string, options?: CommentRequestOptions) {
   return request<{ success: boolean; comment: Comment }>(
     `${BASE}/comments/${pageId}/${commentId}/react`,
     {
+      ...commentRequestOptions(pageId, options, true),
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ emoji }),
     },
   );
 }
 
-export function resolveComment(pageId: string, commentId: string) {
+export function editComment(pageId: string, commentId: string, text: string, expectedText: string, options?: CommentRequestOptions) {
+  return request<{ success: boolean; comment: Comment }>(`${BASE}/comments/${pageId}/${commentId}`, {
+    ...commentRequestOptions(pageId, options, true),
+    method: 'PATCH',
+    body: JSON.stringify({ text, expectedText }),
+  });
+}
+
+export function resolveComment(pageId: string, commentId: string, options?: CommentRequestOptions) {
   return request<{ success: boolean; comment: Comment }>(
     `${BASE}/comments/${pageId}/${commentId}/resolve`,
     {
+      ...commentRequestOptions(pageId, options),
       method: 'PUT',
     },
   );
 }
 
-export function deleteComment(pageId: string, commentId: string) {
+export function deleteComment(pageId: string, commentId: string, options?: CommentRequestOptions) {
   return request<{ success: boolean }>(`${BASE}/comments/${pageId}/${commentId}`, {
+    ...commentRequestOptions(pageId, options),
     method: 'DELETE',
   });
 }
@@ -929,11 +1266,11 @@ export const changePageSharing = (
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-export const invitePagePerson = (id: string, email: string, permission: PagePermission) =>
+export const invitePagePerson = (id: string, email: string, permission: PagePermission, message?: string) =>
   request<PageSharing>(`${BASE}/pages/${encodeURIComponent(id)}/sharing/people`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, permission }),
+    body: JSON.stringify({ email, permission, message }),
   });
 export const changePagePerson = (
   id: string,
@@ -948,18 +1285,3 @@ export const changePagePerson = (
       ...(permission === 'remove' ? {} : { body: JSON.stringify({ permission }) }),
     },
   );
-
-export function convertPageToDatabase(
-  id: string,
-  view: DbView['type'],
-  workspaceId?: string | null,
-) {
-  return request<Page>(`${BASE}/pages/${encodeURIComponent(id)}/database`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(workspaceId ? { 'X-Workspace-Id': workspaceId } : {}),
-    },
-    body: JSON.stringify({ view }),
-  });
-}
