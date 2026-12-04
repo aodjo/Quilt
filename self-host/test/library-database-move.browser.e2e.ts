@@ -1,0 +1,228 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getRequestListener } from '@hono/node-server';
+import { Hono } from 'hono';
+import { chromium } from 'playwright';
+import { parseContent } from '../../client/src/lib/editor/serialization';
+import { createWorkspace } from '../../worker/src/db/workspaces';
+import type { DbData, DbMutation } from '../../worker/src/lib/database-types';
+import type { LibraryMoveResult } from '../../worker/src/lib/library-move-types';
+import { startSession } from '../../worker/src/lib/session';
+import type { AppEnv, Page } from '../../worker/src/types';
+import { createHost } from '../src/app';
+import { FileBucket, SqliteDatabase } from '../src/storage';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const directory = mkdtempSync(join(tmpdir(), 'quilt-library-database-move-browser-'));
+const screenshots = join(root, '.playwright-mcp');
+mkdirSync(screenshots, { recursive: true });
+const database = new SqliteDatabase(join(directory, 'quilt.sqlite'), join(root, 'worker/migrations'));
+database.sqlite.exec(`INSERT INTO users(id,username,name,email,email_verified,created_at,updated_at) VALUES
+  ('owner','owner','문서 이동 소유자','owner@example.test',1,1,1),
+  ('member','member','문서 이동 멤버','member@example.test',1,1,1)`);
+const workspace = await createWorkspace(database.binding(), 'owner', '문서의 데이터베이스 이동 검증');
+const otherWorkspace = await createWorkspace(database.binding(), 'owner', '외부 데이터베이스 워크스페이스');
+database.sqlite.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at) VALUES (?,?,'member',1)")
+  .run(workspace.id, 'member');
+
+const server = createServer();
+server.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+const host = createHost(database, new FileBucket(join(directory, 'uploads')), {
+  SESSION_SECRET: 'library-database-move-browser-fixture-secret', PUBLIC_ORIGIN: origin,
+}, join(root, 'client/dist'));
+server.on('request', getRequestListener(host.fetch));
+host.rooms.attach(server, origin);
+const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || undefined, headless: true });
+
+type ContentPage = Page & { content: string; permission?: string };
+const runtimeErrors: string[] = [];
+let stage = 'fixture';
+
+try {
+  const auth = new Hono<AppEnv>();
+  auth.get('/:id', async (context) => {
+    await startSession(context, { userId: context.req.param('id'), createdAt: Date.now() });
+    return context.text('ok');
+  });
+  const signIn = async (id: string) => {
+    const response = await auth.request(`http://localhost/${id}`, undefined, host.bindings);
+    const pair = response.headers.get('set-cookie')!.split(';')[0];
+    const separator = pair.indexOf('=');
+    const context = await browser.newContext({ locale: 'ko-KR', timezoneId: 'Asia/Seoul', viewport: { width: 1440, height: 900 } });
+    await context.addCookies([{ name: pair.slice(0, separator), value: decodeURIComponent(pair.slice(separator + 1)), url: origin }]);
+    await context.addInitScript(({ id, workspaceId }) => {
+      localStorage.setItem('quilt.locale', 'ko');
+      const key = `quilt.workspace.${id}`;
+      if (!localStorage.getItem(key)) localStorage.setItem(key, workspaceId);
+    }, { id, workspaceId: workspace.id });
+    return context;
+  };
+  const [owner, member] = await Promise.all([signIn('owner'), signIn('member')]);
+  const request = async <T>(path: string, method = 'GET', body?: unknown, context = owner, workspaceId = workspace.id) => {
+    const response = await context.request.fetch(`${origin}${path}`, {
+      method, headers: { 'X-Workspace-Id': workspaceId }, ...(body === undefined ? {} : { data: body }),
+    });
+    assert.ok(response.ok(), `${method} ${path}: ${response.status()} ${await response.text()}`);
+    return response.json() as Promise<T>;
+  };
+  const makePage = (title: string, fields: Partial<Page> = {}, context = owner, workspaceId = workspace.id) =>
+    request<Page>('/api/pages', 'POST', { title, type: 'doc', scope: 'personal', ...fields }, context, workspaceId);
+  const pageApi = (id: string) => `/api/pages/${id}`;
+  const body = (text: string) => JSON.stringify([{
+    id: 'library-database-move-heading', type: 'heading', props: { level: 2 }, children: [],
+    content: [{ type: 'text', text: '보존된 문서 구조', styles: {} }],
+  }, {
+    id: 'library-database-move-text', type: 'paragraph', props: {}, children: [],
+    content: [{ type: 'text', text, styles: { bold: true } }],
+  }]);
+  const saveBody = (entry: Page, text: string) => request(`${pageApi(entry.id)}/content`, 'PUT', { content: body(text) });
+  const readBody = async (entry: Page, text: string) => {
+    const current = await request<ContentPage>(pageApi(entry.id));
+    assert.equal(current.id, entry.id);
+    assert.equal(current.title, entry.title);
+    assert.equal(current.createdAt, entry.createdAt);
+    assert.deepEqual(parseContent(current.content), parseContent(body(text)));
+    return current;
+  };
+
+  const source = await makePage('데이터베이스로 옮길 원본 문서');
+  const child = await makePage('원본 문서에 남아야 할 하위 문서', { parentId: source.id });
+  const directSource = await makePage('페이지 메뉴에서 옮길 문서');
+  const target = await makePage('문서를 추가할 데이터베이스', { type: 'database' });
+  const readOnlyTarget = await makePage('읽기만 가능한 데이터베이스', { type: 'database' }, member);
+  const foreignTarget = await makePage('다른 워크스페이스의 이동 후보 데이터베이스', { type: 'database' }, owner, otherWorkspace.id);
+  const sourceBody = '옮긴 뒤에도 같은 주소에서 읽는 원래 본문';
+  const childBody = '상위 문서와 같이 이동하는 독립 하위 본문';
+  const directSourceBody = '페이지 작업 메뉴를 거쳐도 바뀌지 않는 본문';
+  await saveBody(source, sourceBody);
+  await saveBody(child, childBody);
+  await saveBody(directSource, directSourceBody);
+  await request(`${pageApi(readOnlyTarget.id)}/sharing/people`, 'POST', { email: 'owner@example.test', permission: 'view' }, member);
+  assert.equal((await request<ContentPage>(pageApi(readOnlyTarget.id))).permission, 'view');
+
+  const databaseApi = `/api/database/${target.id}`;
+  const mutate = (operation: DbMutation) => request<DbData>(`${databaseApi}/mutate`, 'POST', operation);
+  await mutate({ type: 'property.add', property: { id: 'quantity', name: '기존 숫자 속성', type: 'number' } });
+  const now = new Date().toISOString();
+  await mutate({ type: 'row.add', row: {
+    id: directSource.id, cells: { title: '기존 데이터베이스 항목', quantity: 14 }, createdAt: now, updatedAt: now,
+  } });
+  const before = await request<DbData>(databaseApi);
+  const titleProperty = before.schema.properties.find(({ type }) => type === 'title');
+  assert.ok(titleProperty);
+
+  const page = await owner.newPage();
+  page.setDefaultTimeout(15_000);
+  page.on('pageerror', (error) => runtimeErrors.push(error.message));
+  const libraryRow = (record: Page) => page.locator(`[data-library-row="${record.id}"]`);
+  const select = (record: Page) => libraryRow(record).locator(`input[data-library-select="${record.id}"]`);
+  const search = page.locator('[data-library-move-search]');
+  const option = (record: Page) => page.locator(`[data-library-move-database="${record.id}"]`);
+  const screenshot = (name: string) => page.screenshot({ path: join(screenshots, `library-database-move-${name}.png`), fullPage: true });
+  const applyMove = async (documents: Page[], name?: string) => {
+    await search.fill(target.title);
+    await option(target).click();
+    if (name) await screenshot(name);
+    const [response] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === '/api/library/move' && entry.request().method() === 'POST'),
+      page.locator('button[data-library-bulk-confirm]:visible').click(),
+    ]);
+    assert.ok(response.ok(), await response.text());
+    const sent = response.request().postDataJSON() as { ids: string[]; destination: unknown };
+    assert.equal(sent.ids.length, documents.length);
+    assert.deepEqual(new Set(sent.ids), new Set(documents.map(({ id }) => id)));
+    assert.deepEqual(sent.destination, { kind: 'database', databaseId: target.id });
+    return response.json() as Promise<LibraryMoveResult>;
+  };
+  const verifyRow = async (result: LibraryMoveResult, document: Page) => {
+    assert.deepEqual(result.movedIds, [document.id]);
+    assert.equal(result.rows?.length, 1);
+    const record = result.rows?.[0];
+    assert.ok(record?.rowId);
+    assert.equal(record.pageId, document.id);
+    const saved = await request<DbData>(databaseApi);
+    const row = saved.rows.find(({ id }) => id === record.rowId);
+    assert.ok(row);
+    assert.equal(row.pageId, document.id);
+    assert.equal(row.cells[titleProperty.id], document.title);
+    assert.equal(row.cells.quantity ?? null, null);
+    assert.equal((await request<{ pageId: string }>(`${databaseApi}/row/${encodeURIComponent(record.rowId)}/page`)).pageId, document.id);
+    return { record, saved };
+  };
+
+  stage = 'move a selected parent and child from Library to an editable database';
+  await page.goto(`${origin}/library/private`);
+  await libraryRow(source).locator(`button[data-library-expand="${source.id}"]`).click();
+  await select(source).check();
+  await select(child).check();
+  await page.locator('button[data-library-bulk-move]').click();
+  for (const unavailable of [readOnlyTarget, foreignTarget]) {
+    await search.fill(unavailable.title);
+    assert.equal(await option(unavailable).count(), 0, `${unavailable.title} is not a valid destination`);
+  }
+  const { record: moved, saved: after } = await verifyRow(await applyMove([source, child], 'dialog'), source);
+  await libraryRow(source).waitFor({ state: 'hidden' });
+  await libraryRow(child).waitFor({ state: 'hidden' });
+  await libraryRow(target).waitFor();
+  assert.equal(after.rows.length, before.rows.length + 1);
+  assert.deepEqual(after.rows.filter(({ id }) => id !== moved.rowId), before.rows);
+  assert.deepEqual(after.schema, before.schema);
+  assert.deepEqual(after.views, before.views);
+  assert.equal((await readBody(source, sourceBody)).parentId, target.id);
+  assert.equal((await readBody(child, childBody)).parentId, source.id);
+
+  stage = 'original URLs and the database row peek show the same underlying documents';
+  await page.goto(`${origin}/${source.id}`);
+  await page.getByRole('heading', { name: source.title, exact: true }).waitFor();
+  await page.locator('.document-page').getByText(sourceBody, { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, `/${source.id}`);
+  await page.goto(`${origin}/${child.id}`);
+  await page.locator('.document-page').getByText(childBody, { exact: true }).waitFor();
+  await page.goto(`${origin}/${target.id}`);
+  const movedRow = page.locator(`.qdb-table tr[data-row-id="${moved.rowId}"]`);
+  await movedRow.getByText(source.title, { exact: true }).waitFor();
+  await movedRow.locator('.qdb-open-row').click();
+  await page.waitForURL((url) => url.pathname === `/${target.id}` && url.searchParams.get('row') === moved.rowId);
+  await page.locator('.qdb-row-detail').getByText(sourceBody, { exact: true }).waitFor();
+  await screenshot('row');
+
+  stage = 'the original document action menu can move an independent page into the same database';
+  await page.goto(`${origin}/${directSource.id}`);
+  const menu = page.locator('.document-page-menu');
+  await menu.locator('[data-page-action-menu-trigger]').click();
+  await menu.locator('[data-page-action="move"]:visible').click();
+  const { record: directlyMoved, saved: finalDb } = await verifyRow(await applyMove([directSource], 'page-menu'), directSource);
+  assert.notEqual(directlyMoved.rowId, directSource.id, 'The existing row ID must remain occupied by the original record');
+  assert.equal(finalDb.rows.length, after.rows.length + 1);
+  assert.deepEqual(finalDb.rows.filter(({ pageId }) => pageId !== directSource.id), after.rows);
+  assert.equal((await readBody(directSource, directSourceBody)).parentId, target.id);
+  await page.locator('.document-page').getByText(directSourceBody, { exact: true }).waitFor();
+  await page.locator('.document-page').getByRole('button', { name: '기존 숫자 속성의 속성 메뉴', exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, `/${directSource.id}`);
+  await page.reload();
+  await page.locator('.document-page').getByText(directSourceBody, { exact: true }).waitFor();
+  assert.deepEqual(runtimeErrors, []);
+
+  console.log('Verified database destinations from Library and page actions, canonical row identity, saved document bodies and nested pages.');
+} catch (error) {
+  console.error('Library database move browser failure stage:', stage, '\nBrowser runtime errors:', runtimeErrors);
+  const page = browser.contexts().flatMap((context) => context.pages()).at(-1);
+  if (page) {
+    console.error('Page:', page.url(), await page.locator('body').innerText().catch(() => ''));
+    await page.screenshot({ path: join(screenshots, 'library-database-move-browser-failure.png'), fullPage: true }).catch(() => {});
+  }
+  throw error;
+} finally {
+  await browser.close();
+  await host.rooms.close();
+  await new Promise<void>((done) => server.close(() => done()));
+  database.close();
+  rmSync(directory, { recursive: true, force: true });
+}
