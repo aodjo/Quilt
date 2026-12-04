@@ -898,7 +898,7 @@ function trashChildren(
   const rowSnapshots = JSON.stringify(Object.fromEntries(rows.map((row) => [row.pageId!, row])));
   const subtree = `WITH RECURSIVE subtree(id) AS(SELECT id FROM pages_meta WHERE id IN(SELECT value FROM json_each(?)) AND parent_id=? UNION SELECT p.id FROM pages_meta p JOIN subtree s ON p.parent_id=s.id) SELECT id FROM subtree`;
   const selected = `json_extract(page_meta_json,'$._databaseDeletion')=?`;
-  const metadata = `json_object('id',p.id,'title',p.title,'parentId',p.parent_id,'type',p.type,'icon',p.icon,'cover',p.cover,'scope',p.scope,'ownerId',p.owner_id,'teamId',p.team_id,'workspaceId',p.workspace_id,'order',p.sort_order,'wrappedKey',p.wrapped_key,'createdAt',p.created_at,'updatedAt',p.updated_at,'_databaseDeletion',?,'_databaseId',?,'_databaseCreatedAt',?,'_databaseProperties',json(?),'_databaseRow',json(COALESCE((SELECT value FROM json_each(?) WHERE key=p.id),'null'))${bulkDeleteReceipt ? ",'_databaseBulkDelete',?" : ''})`;
+  const metadata = `json_object('id',p.id,'title',p.title,'parentId',p.parent_id,'type',p.type,'icon',p.icon,'cover',p.cover,'scope',p.scope,'ownerId',p.owner_id,'teamId',p.team_id,'workspaceId',p.workspace_id,'order',p.sort_order,'wrappedKey',p.wrapped_key,'createdAt',p.created_at,'updatedAt',p.updated_at,'_trashContentUpdatedAt',(SELECT c.updated_at FROM page_content c WHERE c.page_id=p.id),'_databaseDeletion',?,'_databaseId',?,'_databaseCreatedAt',?,'_databaseProperties',json(?),'_databaseRow',json(COALESCE((SELECT value FROM json_each(?) WHERE key=p.id),'null'))${bulkDeleteReceipt ? ",'_databaseBulkDelete',?" : ''})`;
   return [
     db
       .prepare(

@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { Hono } from 'hono';
-import type { AppEnv, Comment, Workspace, Page } from '../../worker/src/types';
+import type { AppEnv, Comment, Workspace, Page, TrashListItem, TrashPreview } from '../../worker/src/types';
 import { getSsoConfig } from '../../worker/src/db/config';
 import { getUserByEmail, getUserByGoogleSub, getUserByUsername, updateUser } from '../../worker/src/db/users';
 import { recordWorkspaceActivity, type WorkspaceActivityKind } from '../../worker/src/db/workspace-activity';
@@ -1697,6 +1697,127 @@ test('workspace activity records comments once and does not retain deleted comme
       f.db.sqlite.prepare('UPDATE pages_meta SET title = title WHERE id = ?').run(f.child.id);
       assert.equal(guarded().meta.changes, 1);
     });
+  } finally {
+    f.close();
+  }
+});
+
+test('Trash returns scoped archive previews and only shows parent captions the reader can access', async () => {
+  const f = await fixture();
+  try {
+    const scope = f.w.id;
+    const otherWorkspace = (await (await f.req('owner', '/api/workspaces', 'POST', { name: 'Other workspace' })).json() as {
+      workspace: Workspace;
+    }).workspace.id;
+    const create = async (actor: string, fields: { title: string; parentId?: string; wrappedKey?: string; scope?: 'team'; teamId?: string | null }) => {
+      const response = await f.req(actor, '/api/pages', 'POST', fields, scope);
+      assert.ok(response.ok, await response.clone().text());
+      return await response.json() as Page;
+    };
+    const write = (actor: string, page: Page, content: string) =>
+      f.req(actor, `/api/pages/${page.id}/content`, 'PUT', { content }, scope);
+    const remove = (actor: string, page: Page) => f.req(actor, `/api/pages/${page.id}`, 'DELETE', undefined, scope);
+    const list = async (actor: string) => {
+      const response = await f.req(actor, '/api/trash', 'GET', undefined, scope);
+      assert.ok(response.ok, await response.clone().text());
+      return (await response.json() as { items: TrashListItem[] }).items;
+    };
+    const itemOf = async (actor: string, title: string) => {
+      const item = (await list(actor)).find((candidate) => candidate.title === title);
+      assert.ok(item, title);
+      return item;
+    };
+
+    const content = JSON.stringify([
+      { id: 'heading', type: 'heading', props: { level: 2 },
+        content: [{ type: 'text', text: '보관 시점의 본문', styles: { bold: true, link: 'file:///not-a-service-link' } }], children: [] },
+      { id: 'linked', type: 'linkedDatabase',
+        props: { linkedViewId: '11f62763-b69d-4b3e-adad-7a9387a6793b', linkedSnapshot: 'never expose stored embed payload' },
+        content: [], children: [] },
+    ]);
+    assert.equal((await write('owner', f.child, content)).status, 200);
+    const contentTimestamp = Number(f.db.sqlite.prepare('SELECT updated_at FROM page_content WHERE page_id=?').get(f.child.id)!.updated_at);
+    assert.equal((await remove('owner', f.root)).status, 200);
+    const item = await itemOf('owner', f.child.title);
+    assert.deepEqual(item.parentPath, [{ id: f.root.id, title: f.root.title }]);
+    assert.equal(item.updatedAt, contentTimestamp);
+    assert.equal(item.scope, 'personal');
+    assert.equal(item.lastEditor, undefined);
+    const itemPath = `/api/trash/${item.trashId}`;
+    assert.equal((await f.req('guest', itemPath)).status, 404);
+    assert.equal((await f.req('anonymous', itemPath)).status, 401);
+    assert.equal((await f.req('owner', itemPath, 'GET', undefined, otherWorkspace)).status, 404);
+    assert.equal((await f.req('owner', itemPath + '/restore', 'POST', undefined, otherWorkspace)).status, 404);
+    assert.equal((await f.req('owner', itemPath, 'DELETE', undefined, otherWorkspace)).status, 404);
+
+    const response = await f.req('owner', itemPath, 'GET', undefined, scope);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('Cache-Control') ?? '', /no-store/);
+    const saved = await response.json() as TrashPreview;
+    assert.deepEqual(saved.item, item);
+    assert.equal(saved.preview.type, 'doc');
+    assert.match(saved.preview.content, /보관 시점의 본문/);
+    assert.doesNotMatch(saved.preview.content, /linkedViewId|linkedSnapshot|not-a-service-link/);
+    assert.equal((await f.req('owner', `/api/pages/${f.child.id}`)).status, 404);
+    assert.equal((await f.req('owner', itemPath + '/restore', 'POST')).status, 200);
+    assert.equal((await f.req('owner', itemPath, 'GET', undefined, scope)).status, 404);
+
+    const protectedPage = await create('owner', { title: '잠긴 문서', wrappedKey: 'wrapped-secret' });
+    assert.equal((await write('owner', protectedPage, 'encrypted-content-not-for-preview')).status, 200);
+    assert.equal((await remove('owner', protectedPage)).status, 200);
+    const encrypted = await itemOf('owner', protectedPage.title);
+    const protectedResponse = await f.req('owner', `/api/trash/${encrypted.trashId}`, 'GET', undefined, scope);
+    const protectedText = await protectedResponse.text();
+    assert.doesNotMatch(protectedText, /wrapped-secret|encrypted-content-not-for-preview/);
+    assert.deepEqual((JSON.parse(protectedText) as TrashPreview).preview, { type: 'unavailable', reason: 'protected' });
+
+    const teamId = f.w.defaultTeamId;
+    assert.ok(teamId);
+    f.db.sqlite.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at) VALUES(?,'guest','member',?)").run(scope, Date.now());
+    f.db.sqlite.prepare("INSERT INTO team_members(team_id,user_id,joined_at) VALUES(?,'guest',?)").run(teamId, Date.now());
+    const parent = await create('owner', { title: 'Hidden team ancestor', scope: 'team', teamId });
+    const sharing = `/api/pages/${parent.id}/sharing`;
+    assert.equal((await f.req('owner', sharing, 'PUT', { access: 'restricted', permission: 'view' }, scope)).status, 200);
+    assert.equal((await f.req('owner', sharing + '/people', 'POST', { email: 'guest@example.test', permission: 'edit' }, scope)).status, 200);
+    const teamChild = await create('guest', { title: 'Team child owned by actor', parentId: parent.id, scope: 'team', teamId });
+    const coDeleted = await create('guest', { title: 'Co-deleted team child', parentId: parent.id, scope: 'team', teamId });
+    assert.equal((await f.req('owner', sharing + '/people/guest', 'DELETE', undefined, scope)).status, 200);
+    assert.equal((await f.req('guest', `/api/pages/${parent.id}`, 'GET', undefined, scope)).status, 403);
+    assert.equal((await remove('guest', teamChild)).status, 200);
+    const restricted = await itemOf('guest', teamChild.title);
+    assert.deepEqual(restricted.parentPath, []);
+    assert.equal(restricted.scope, 'team');
+    assert.equal(restricted.teamspace?.id, teamId);
+    assert.ok(restricted.teamspace?.name);
+    const restrictedResponse = await f.req('guest', `/api/trash/${restricted.trashId}`, 'GET', undefined, scope);
+    assert.equal(restrictedResponse.status, 200);
+    assert.doesNotMatch(await restrictedResponse.text(), /Hidden team ancestor/);
+    assert.equal((await remove('owner', parent)).status, 200);
+    const archivedChild = await itemOf('guest', coDeleted.title);
+    assert.deepEqual(archivedChild.parentPath, []);
+    const childPreview = await f.req('guest', `/api/trash/${archivedChild.trashId}`, 'GET', undefined, scope);
+    assert.equal(childPreview.status, 200);
+    assert.doesNotMatch(await childPreview.text(), /Hidden team ancestor/);
+
+    const doomedTeam = (await (await f.req('owner', '/api/teams', 'POST', { name: 'Decommissioned team' }, scope)).json()) as { id: string };
+    const fallbackPage = await create('owner', { title: 'Personal fallback', scope: 'team', teamId: doomedTeam.id });
+    assert.equal((await f.req('owner', `/api/teams/${doomedTeam.id}`, 'DELETE', undefined, scope)).status, 200);
+    const fallback = await itemOf('owner', fallbackPage.title);
+    assert.equal(fallback.restorePlacement, 'personal');
+    assert.equal(fallback.teamspace, undefined);
+    const restored = await f.req('owner', `/api/trash/${fallback.trashId}/restore`, 'POST', undefined, scope);
+    assert.equal(restored.status, 200);
+    assert.equal((await restored.json() as { page: Page }).page.scope, 'personal');
+
+    f.db.sqlite.prepare('INSERT INTO trash_meta(trash_id,page_id,page_meta_json,deleted_at) VALUES(?,?,?,?)')
+      .run('legacy-entry', 'legacy-page', JSON.stringify({ title: 'Legacy page', ownerId: 'owner' }), contentTimestamp);
+    f.db.sqlite.prepare('INSERT INTO trash_content (trash_id,type,content,deleted_at) VALUES(?,?,?,?)')
+      .run('legacy-entry', 'doc', '{Legacy raw payload', contentTimestamp);
+    const legacy = await f.req('owner', '/api/trash/legacy-entry');
+    assert.equal(legacy.status, 200);
+    const legacyPayload = await legacy.text();
+    assert.doesNotMatch(legacyPayload, /Legacy raw payload/);
+    assert.deepEqual((JSON.parse(legacyPayload) as TrashPreview).preview, { type: 'unavailable', reason: 'unsupported' });
   } finally {
     f.close();
   }

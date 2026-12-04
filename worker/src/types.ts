@@ -10,6 +10,7 @@
 import type { LinkedDatabaseViewWrite } from './lib/database-linked';
 import type { DatabaseBlockWrite } from './db/database-blocks';
 import type { CommentTextAnchor } from './lib/comment-text-anchor';
+import type { DbData } from './lib/database-types';
 export type { CommentTextAnchor, CommentTextRange } from './lib/comment-text-anchor';
 
 // ── Cloudflare bindings ──
@@ -224,6 +225,27 @@ export interface TrashItem {
   reactions: Array<Reaction & { pageId: string; commentId: string }>;
   favorites: Array<{ userId: string; pageId: string; position: number; createdAt: number }>;
   history: Array<{ filename: string; content: string; createdAt: number }>;
+}
+
+/** The metadata a reader may use to browse or filter authenticated Trash. */
+export interface TrashListItem {
+  trashId: string;
+  title: string;
+  type: PageType;
+  icon: string;
+  updatedAt: number;
+  deletedAt: number;
+  scope: PageScope | null;
+  teamspace?: { id: string; name: string };
+  parentPath: Array<{ id: string; title: string }>;
+  lastEditor?: { id: string; name: string };
+  restorePlacement?: 'personal' | 'workspace-root';
+}
+
+export interface TrashPreview {
+  item: TrashListItem;
+  preview: { type: 'doc'; content: string } | { type: 'database'; data: DbData }
+    | { type: 'unavailable'; reason: 'protected' | 'unsupported' | 'missing' };
 }
 
 /** Session payload stored as JSON in sessions.sess. */

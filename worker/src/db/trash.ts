@@ -51,8 +51,20 @@ interface TrashContentRow {
   content: string;
 }
 
-/** A trashed page as the trash list needs it: no snapshot payloads. */
-export type TrashListEntry = Omit<TrashItem, 'comments' | 'reactions' | 'favorites' | 'history'>;
+/** Internal metadata for listing the trashed page and reconstructing its path. */
+export interface TrashListEntry extends Omit<TrashItem, 'comments' | 'reactions' | 'favorites' | 'history'> {
+  deletion?: { field: '_pageTreeDeletion' | '_databaseDeletion'; id: string };
+  parentCreatedAt?: number;
+  contentUpdatedAt: number;
+  databaseRow: boolean;
+}
+
+interface TrashPreviewRow extends TrashMetaRow {
+  content_type: string | null;
+  content: string | null;
+}
+
+const browseMetadataJson = "CASE WHEN json_valid(page_meta_json) THEN page_meta_json ELSE '{}' END";
 
 /** Reaction as stored in the flat snapshot array. */
 type SnapshotReaction = Reaction & { pageId: string; commentId: string };
@@ -119,19 +131,23 @@ export async function listTrashForUser(
   teamIds: readonly string[] = [],
   workspaceId?: string,
 ): Promise<TrashListEntry[]> {
-  if (!userId) return [];
+  return readTrashList(db, userId, teamIds, workspaceId);
+}
 
+async function readTrashList(db: D1Database, userId: string, teamIds: readonly string[], workspaceId?: string,
+  extra = '', values: unknown[] = []): Promise<TrashListEntry[]> {
+  if (!userId) return [];
   const statements = accessPredicates(userId, teamIds, workspaceId).map((predicate) =>
     db
       .prepare(
         `
         SELECT trash_id, page_id, page_meta_json, deleted_at
         FROM trash_meta
-        WHERE ${predicate.sql}
+        WHERE ${predicate.sql} ${extra}
         ORDER BY deleted_at ASC, trash_id ASC
       `,
       )
-      .bind(...predicate.values),
+      .bind(...predicate.values, ...values),
   );
 
   const batches = await db.batch<TrashMetaRow>(statements);
@@ -141,15 +157,52 @@ export async function listTrashForUser(
     for (const row of result.results ?? []) {
       if (seen.has(row.trash_id)) continue;
       seen.add(row.trash_id);
-      items.push({
-        trashId: row.trash_id,
-        pageId: row.page_id,
-        pageMeta: normalizePageMeta(parseJsonSafe<unknown>(row.page_meta_json, {}), row.page_id),
-        deletedAt: toInt(row.deleted_at, 0),
-      });
+      items.push(trashListEntry(row));
     }
   }
   return items;
+}
+
+function trashListEntry(row: TrashMetaRow): TrashListEntry {
+  const meta = parseJsonSafe<Record<string, unknown>>(row.page_meta_json, {});
+  const pageMeta = normalizePageMeta(meta, row.page_id);
+  const field = typeof meta._pageTreeDeletion === 'string' ? '_pageTreeDeletion' : '_databaseDeletion';
+  const deletionId = meta[field];
+  const parentCreatedAt = meta._pageTreeParentCreatedAt ?? (meta._databaseId === pageMeta.parentId ? meta._databaseCreatedAt : undefined);
+  return {
+    trashId: row.trash_id,
+    pageId: row.page_id,
+    pageMeta,
+    deletedAt: toInt(row.deleted_at, 0),
+    contentUpdatedAt: toInt(meta._trashContentUpdatedAt, 0),
+    databaseRow: meta._databaseRow != null,
+    ...(typeof deletionId === 'string' && deletionId && { deletion: { field, id: deletionId } }),
+    ...(typeof parentCreatedAt === 'number' && Number.isSafeInteger(parentCreatedAt) && { parentCreatedAt }),
+  };
+}
+
+export function listTrashDeletion(db: D1Database, userId: string, teamIds: readonly string[], workspaceId: string | undefined,
+  entry: TrashListEntry): Promise<TrashListEntry[]> {
+  if (!entry.deletion) return Promise.resolve([]);
+  return readTrashList(db, userId, teamIds, workspaceId,
+    `AND deleted_at=? AND json_extract(${browseMetadataJson},'$.${entry.deletion.field}')=?
+      AND json_extract(${browseMetadataJson},'$.workspaceId') IS ?`,
+    [entry.deletedAt, entry.deletion.id, entry.pageMeta.workspaceId ?? null]);
+}
+
+/** Read one permitted snapshot without touching comments/history or loading protected content. */
+export async function readTrashPreviewSnapshot(db: D1Database, userId: string, teamIds: readonly string[],
+  workspaceId: string | undefined, id: string) {
+  if (!userId || !id) return null;
+  const rows = await db.batch<TrashPreviewRow>(accessPredicates(userId, teamIds, workspaceId).map((predicate) =>
+    db.prepare(`SELECT trash_meta.trash_id,page_id,page_meta_json,trash_meta.deleted_at,c.type AS content_type,
+        CASE WHEN NULLIF(json_extract(${browseMetadataJson},'$.wrappedKey'),'') IS NULL THEN c.content END AS content
+      FROM trash_meta LEFT JOIN trash_content c ON c.trash_id=trash_meta.trash_id
+      WHERE ${predicate.sql} AND trash_meta.trash_id=?`).bind(...predicate.values, id),
+  ));
+  const row = rows.flatMap((batch) => batch.results)[0];
+  if (!row) return null;
+  return { entry: trashListEntry(row), contentType: row.content_type, content: row.content };
 }
 
 /**
@@ -169,23 +222,23 @@ function accessPredicates(
   workspaceId?: string,
 ): Array<{ sql: string; values: unknown[] }> {
   const ownerFallback = `(
-    NOT EXISTS (SELECT 1 FROM teams WHERE id = json_extract(page_meta_json, '$.teamId'))
-    AND json_extract(page_meta_json, '$.ownerId') = ?
+    NOT EXISTS (SELECT 1 FROM teams WHERE id = json_extract(${browseMetadataJson}, '$.teamId'))
+    AND json_extract(${browseMetadataJson}, '$.ownerId') = ?
   )`;
 
   const build = (ids: readonly string[]): { sql: string; values: unknown[] } => {
     const teamMatch = ids.length
-      ? `json_extract(page_meta_json, '$.teamId') IN (${placeholders(ids.length)}) OR `
+      ? `json_extract(${browseMetadataJson}, '$.teamId') IN (${placeholders(ids.length)}) OR `
       : '';
     return {
       sql: `
-        (CASE json_extract(page_meta_json, '$.scope')
+        (CASE json_extract(${browseMetadataJson}, '$.scope')
           WHEN 'team' THEN (${teamMatch}${ownerFallback})
-          ELSE json_extract(page_meta_json, '$.ownerId') = ?
+          ELSE json_extract(${browseMetadataJson}, '$.ownerId') = ?
         END)
-        AND (json_extract(page_meta_json,'$.workspaceId') IS NULL OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=json_extract(page_meta_json,'$.workspaceId') AND wm.user_id=?))
-        AND (? IS NULL OR json_extract(page_meta_json,'$.workspaceId')=?)
-        AND (json_extract(page_meta_json,'$.ownerId')=? OR
+        AND (json_extract(${browseMetadataJson},'$.workspaceId') IS NULL OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=json_extract(${browseMetadataJson},'$.workspaceId') AND wm.user_id=?))
+        AND (? IS NULL OR json_extract(${browseMetadataJson},'$.workspaceId')=?)
+        AND (json_extract(${browseMetadataJson},'$.ownerId')=? OR
           (NOT EXISTS(SELECT 1 FROM page_access_settings s WHERE s.page_id=trash_meta.page_id)
            AND NOT EXISTS(SELECT 1 FROM page_permissions g WHERE g.page_id=trash_meta.page_id)))
       `,
@@ -242,7 +295,7 @@ interface PageSnapshot {
   reactions: SnapshotReaction[];
   favorites: SnapshotFavorite[];
   history: SnapshotHistory[];
-  content: { type: string; content: string } | null;
+  content: { type: string; content: string; updatedAt: number } | null;
 }
 
 /**
@@ -320,6 +373,7 @@ export async function trashPage(db: D1Database, pageId: string): Promise<string 
           id,
           page.id,
           JSON.stringify({ ...page, _pageTreeDeletion: deletion,
+            ...(snapshot.content && { _trashContentUpdatedAt: snapshot.content.updatedAt }),
             ...(page.id === root.id && parentGeneration !== undefined && { _pageTreeParentCreatedAt: parentGeneration }),
           }),
           JSON.stringify(snapshot.comments),
@@ -454,7 +508,7 @@ async function readPageSnapshots(
       db
         .prepare(
           `
-          SELECT page_id, type, content
+          SELECT page_id, type, content, updated_at
           FROM page_content
           WHERE page_id IN (${list})
         `,
@@ -537,6 +591,7 @@ async function readPageSnapshots(
       snapshot.content = {
         type: row.type === 'database' ? 'database' : 'doc',
         content: String(row.content ?? ''),
+        updatedAt: toInt(row.updated_at, 0),
       };
     }
   }

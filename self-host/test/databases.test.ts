@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Hono } from 'hono';
-import type { AppEnv, Comment, Page, Workspace } from '../../worker/src/types';
+import type { AppEnv, Comment, Page, Workspace, TrashPreview } from '../../worker/src/types';
 import type {
   DbConditionalColorOperation, DbConditionalColorRule, DbData, DbDeletedProperty, DbFilter, DbFilterExpression,
   DbLinkedPropertyOperation, DbMutation, DbRowPageOptions, DbRowPropertyPlacement,
@@ -5589,4 +5589,49 @@ test('pure replay rejects computed-cell writes and retains legacy option identit
   assert.throws(() =>
     applyDatabaseMutation(formula, { type: 'row.update', id: 'a', cells: { calculated: 3 } }),
   );
+});
+
+test('database Trash preview uses its frozen default view and omits live relation data and row pages', async () => {
+  const f = await fixture();
+  try {
+    const related = await f.create('Live related database');
+    const storedAt = new Date().toISOString();
+    const target = await f.req('owner', `/api/database/${related.id}/mutate`, 'POST', {
+      type: 'row.add', row: { id: 'private-row', cells: { title: 'Private live related title' }, createdAt: storedAt, updatedAt: storedAt },
+    });
+    assert.equal(target.status, 200);
+    await f.mutate({ type: 'property.add', property: { id: 'relation', name: 'External relationship', type: 'relation', relation: { databaseId: related.id } } });
+    await f.mutate({ type: 'property.add', property: { id: 'people', name: 'Private people', type: 'person' } });
+    await f.mutate({ type: 'row.add', row: { id: 'visible', cells: {
+      title: 'Included archived row', relation: ['private-row'], people: ['owner'],
+    }, createdAt: storedAt, updatedAt: storedAt } });
+    await f.addRow('filtered', 'Filtered archived row');
+    const { defaultViewId } = await f.get();
+    await f.mutate({ type: 'view.update', id: defaultViewId, patch: {
+      filters: [{ id: 'keep', propertyId: 'title', operator: 'contains', value: 'Included' }],
+    } });
+    const child = await f.req('owner', f.endpoint + '/row/visible/page');
+    assert.equal(child.status, 200);
+    const { pageId } = await child.json() as { pageId: string };
+    assert.ok(pageId);
+    assert.equal((await f.req('owner', '/api/pages/' + f.page.id, 'DELETE')).status, 200);
+    const id = String(f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(f.page.id)!.trash_id);
+    const response = await f.req('owner', '/api/trash/' + id, 'GET', undefined, { 'X-Workspace-Id': f.workspace.id });
+    assert.equal(response.status, 200);
+    const { item, preview } = await response.json() as TrashPreview;
+    assert.equal(item.title, f.page.title);
+    assert.equal(preview.type, 'database');
+    assert.equal(preview.data.permission, 'view');
+    assert.deepEqual(preview.data.views.map(({ id }) => id), [defaultViewId]);
+    assert.deepEqual(preview.data.rows.map((row) => row.cells), [{ title: 'Included archived row' }]);
+    assert.equal(preview.data.rows[0]?.pageId, undefined);
+    assert.equal(preview.data.schema.properties.find((property) => property.id === 'relation')?.relation, undefined);
+    const raw = JSON.stringify(preview.data);
+    assert.ok(!raw.includes(pageId) && !raw.includes(related.id) && !raw.includes('Private live related title') &&
+      !raw.includes('Filtered archived row') && !raw.includes('private-row'));
+    assert.equal((await f.req('owner', '/api/pages/' + f.page.id)).status, 404);
+    assert.equal((await f.req('owner', '/api/pages/' + pageId)).status, 404);
+  } finally {
+    f.close();
+  }
 });

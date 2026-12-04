@@ -78,8 +78,8 @@ import {
   touchWrapper,
   isWrapperMethod,
 } from '../db/vault-wrappers';
+import { listTrashMetadata, previewTrash } from '../db/trash-browse';
 import {
-  listTrashForUser,
   getTrashItem,
   trashPage,
   restoreFromTrash,
@@ -987,25 +987,21 @@ apiRouter.route('/database', databaseRouter);
 
 apiRouter.get('/trash', async (c) => {
   const userId = c.get('userId');
-  const entries = await listTrashForUser(
+  const items = await listTrashMetadata(
     c.env.DB,
     userId,
     await userTeamIds(c.env.DB, userId),
     c.get('workspaceId'),
   );
-  entries.sort((a, b) => b.deletedAt - a.deletedAt);
-  // Flattened to the shape TrashView renders. The storage layer returns the
-  // whole page snapshot; handing that to the client verbatim would leave the
-  // list blank, since it reads title/type/icon off the top level.
-  return c.json({
-    items: entries.map((e) => ({
-      trashId: e.trashId,
-      title: e.pageMeta.title,
-      type: e.pageMeta.type,
-      icon: e.pageMeta.icon || '',
-      deletedAt: e.deletedAt,
-    })),
-  });
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({ items });
+});
+
+apiRouter.get('/trash/:id', async (c) => {
+  const userId = c.get('userId');
+  const snapshot = await previewTrash(c.env.DB, userId, await userTeamIds(c.env.DB, userId), c.get('workspaceId'), c.req.param('id'));
+  c.header('Cache-Control', 'private, no-store');
+  return snapshot ? c.json(snapshot) : c.json({ error: c.get('t')('errors.notFound') }, 404);
 });
 
 /**
@@ -1019,6 +1015,8 @@ async function accessTrash(c: Context<AppEnv>, id: string): Promise<Response | n
   const t = c.get('t');
   const item = await getTrashItem(c.env.DB, id);
   if (!item) return c.json({ error: t('errors.notFound') }, 404);
+  const workspace = c.get('workspaceId');
+  if (workspace && item.pageMeta.workspaceId !== workspace) return c.json({ error: t('errors.notFound') }, 404);
 
   const userId = c.get('userId');
   const teamIds = await userTeamIds(c.env.DB, userId);
