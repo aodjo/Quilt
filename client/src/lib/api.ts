@@ -676,8 +676,11 @@ export function answerWorkspaceInvitation(id: string, accept: boolean) {
   );
 }
 
-export function fetchPages() {
-  return request<FetchPagesResult>(`${BASE}/pages`);
+export function fetchPages({ workspaceId, signal }: { workspaceId?: string | null; signal?: AbortSignal } = {}) {
+  return request<FetchPagesResult>(`${BASE}/pages`, {
+    headers: workspaceId ? { 'X-Workspace-Id': workspaceId } : undefined,
+    signal,
+  });
 }
 
 export function fetchPage(id: string, workspaceId?: string | null) {
@@ -826,6 +829,17 @@ export function toggleFavorite(pageId: string) {
 }
 
 // ── Database ──
+
+export function moveDatabase(id: string, parentId: string | null, workspaceId: string | null) {
+  return request<Page>(`${BASE}/database/${encodeURIComponent(id)}/move`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(workspaceId ? { 'X-Workspace-Id': workspaceId } : {}),
+    },
+    body: JSON.stringify({ parentId }),
+  });
+}
 
 export function duplicateDatabase(id: string, withContent: boolean, requestId: string, workspaceId?: string | null) {
   return request<Page>(`${BASE}/database/${encodeURIComponent(id)}/duplicate`, {

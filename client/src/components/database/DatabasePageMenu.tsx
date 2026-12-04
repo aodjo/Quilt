@@ -1,14 +1,69 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Copy, History, Link2, LockKeyhole, Redo2, Star, Trash2, Undo2 } from 'lucide-react';
+import { Copy, History, Link2, LockKeyhole, MoveRight, Redo2, Star, Trash2, Undo2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
 import * as api from '../../lib/api';
+import { recentPages } from '../../lib/recentPages';
 import { PageActionMenu, type PageActionMenuItem } from '../PageActionMenu';
+import { DatabaseMoveDialog, type DatabaseMoveDestination } from './DatabaseMoveDialog';
 
-type DialogMode = 'trash' | 'duplicate';
-type Operation = 'favorite' | DialogMode;
+type ActionDialogMode = 'trash' | 'duplicate';
+type DialogMode = ActionDialogMode | 'move';
+type Operation = 'favorite' | ActionDialogMode;
+
+interface MoveLocations {
+  candidates: DatabaseMoveDestination[];
+  currentParentId: string | null;
+  topLevelLabel?: string;
+}
+
+const editable = (page: api.Page | undefined) => page?.permission === 'edit' || page?.permission === 'full';
+
+function moveLocations(pages: api.FetchPagesResult, source: api.Page, actorId: string,
+  untitled: string, privateLabel: string, recentIds: readonly string[]): MoveLocations | undefined {
+  let currentSource: api.Page | undefined;
+  const candidates: DatabaseMoveDestination[] = [];
+  const editableIds = new Set<string>();
+  const walk = (nodes: readonly api.TreeNode[], path: readonly string[]) => {
+    for (const node of nodes) {
+      if (node.id === source.id) {
+        currentSource = node;
+        continue;
+      }
+      const title = node.title || untitled;
+      if (editable(node)) editableIds.add(node.id);
+      if (node.type === 'doc' && !node.wrappedKey && editableIds.has(node.id) &&
+          (node.workspaceId ?? null) === (source.workspaceId ?? null) && node.scope === source.scope &&
+          (source.scope === 'team' ? node.teamId === source.teamId : node.ownerId === source.ownerId)) {
+        candidates.push({ id: node.id, title, icon: node.icon, path: path.join(' / ') });
+      }
+      walk(node.children, [...path, title]);
+    }
+  };
+  walk(pages.tree.personal, []);
+  walk(pages.tree.shared ?? [], []);
+  for (const nodes of Object.values(pages.tree.teams)) walk(nodes, []);
+  if (currentSource?.permission !== 'full') return;
+
+  const currentParentId = currentSource.parentId;
+  if (currentParentId && !editableIds.has(currentParentId)) return;
+  const parents = candidates.filter(({ id }) => id !== currentParentId);
+  const byId = new Map(parents.map((item) => [item.id, item]));
+  const recent = recentIds.map((id) => byId.get(id)).filter((item) => item !== undefined).slice(0, 3);
+  const recentSet = new Set(recent.map(({ id }) => id));
+  const team = pages.teams.find(({ id }) => id === source.teamId);
+  const topLevelLabel = currentSource.scope === 'team'
+    ? team?.name
+    : (currentSource.ownerId === actorId ? privateLabel : undefined);
+
+  return {
+    candidates: [...recent, ...parents.filter(({ id }) => !recentSet.has(id))],
+    currentParentId,
+    topLevelLabel,
+  };
+}
 
 interface Props {
   pageId: string;
@@ -26,7 +81,7 @@ interface Props {
 }
 
 function DatabasePageActionDialog({ mode, title, busy, error, onClose, onTrash, onDuplicate }: {
-  mode: DialogMode;
+  mode: ActionDialogMode;
   title: string;
   busy: boolean;
   error?: string;
@@ -91,9 +146,12 @@ export function DatabasePageMenu({
   const area = useRef<HTMLDivElement>(null);
   const mounted = useRef(false);
   const busy = useRef(false);
+  const moveRequest = useRef<AbortController>(null);
   const duplicateRequests = useRef(new Map<boolean, string>());
   const [operation, setOperation] = useState<Operation>();
   const [mode, setMode] = useState<DialogMode>();
+  const [locations, setLocations] = useState<MoveLocations>();
+  const [moveLoadError, setMoveLoadError] = useState<string>();
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
   const [compact, setCompact] = useState(() => window.matchMedia(compactQuery).matches);
   useEffect(() => {
@@ -103,6 +161,7 @@ export function DatabasePageMenu({
     media.addEventListener('change', resize);
     return () => {
       mounted.current = false;
+      moveRequest.current?.abort();
       media.removeEventListener('change', resize);
     };
   }, []);
@@ -114,6 +173,7 @@ export function DatabasePageMenu({
 
   const invoker = () => area.current?.querySelector<HTMLButtonElement>('[data-page-action-menu-trigger]') ?? undefined;
   const closeDialog = () => {
+    moveRequest.current?.abort();
     setMode(undefined);
     requestAnimationFrame(() => invoker()?.focus({ preventScroll: true }));
   };
@@ -167,6 +227,37 @@ export function DatabasePageMenu({
     await refreshPages();
     if (isCurrent()) navigate(`/${encodeURIComponent(page.id)}`);
   });
+  const source = pages[pageId];
+  const canMove = canEdit && !!user && source?.permission === 'full' && !source.wrappedKey &&
+    (!source.parentId || editable(pages[source.parentId]));
+  const openMove = async () => {
+    if (!canMove || !isCurrent()) return;
+    const controller = new AbortController();
+    moveRequest.current?.abort();
+    moveRequest.current = controller;
+    setNotice(undefined);
+    setLocations(undefined);
+    setMoveLoadError(undefined);
+    setMode('move');
+    try {
+      const fresh = await api.fetchPages({ workspaceId, signal: controller.signal });
+      if (controller.signal.aborted || !isCurrent()) return;
+      const recent = workspaceId ? recentPages(user.id, workspaceId).map(({ id }) => id) : [];
+      const next = moveLocations(fresh, source, user.id, t('common.untitled'), t('sidebar.personalPages'), recent);
+      if (next) setLocations(next);
+      else setMoveLoadError(t('page.actions.failed'));
+    } catch (cause) {
+      if (!controller.signal.aborted && isCurrent())
+        setMoveLoadError(cause instanceof Error ? cause.message : t('page.actions.failed'));
+    }
+  };
+  const move = async (parentId: string | null) => {
+    if (!isCurrent()) throw new Error(t('page.actions.failed'));
+    await api.moveDatabase(pageId, parentId, workspaceId);
+    if (!isCurrent()) return;
+    await refreshPages();
+    if (isCurrent()) setNotice({ text: t('page.actions.moved'), error: false });
+  };
 
   const groups: PageActionMenuItem[][] = [[
     { id: 'copy-link', label: t('page.actions.copyLink'), icon: <Link2 size={16} />, run: () => { void copy(); } },
@@ -188,19 +279,30 @@ export function DatabasePageMenu({
     if (compact && canRedo) actions.splice(canUndo ? 1 : 0, 0, { id: 'redo', label: t('page.actions.redo'),
       icon: <Redo2 size={16} />, disabled: historyBusy, run: () => onRedo(invoker()) });
     groups.push(actions);
-    groups.push([
+    const placement: PageActionMenuItem[] = [
       { id: 'duplicate', label: t('page.actions.duplicate'), icon: <Copy size={16} />,
         disabled: !!operation, run: () => { setNotice(undefined); setMode('duplicate'); } },
       { id: 'trash', label: t('page.actions.trash'), icon: <Trash2 size={16} />,
         danger: true, disabled: !!operation, run: () => { setNotice(undefined); setMode('trash'); } },
-    ]);
+    ];
+    if (canMove) placement.splice(1, 0, { id: 'move', label: t('page.actions.move'), icon: <MoveRight size={16} />,
+      disabled: !!operation, run: () => { void openMove(); } });
+    groups.push(placement);
   }
   return (
     <div ref={area} className="database-page-menu">
       <PageActionMenu label={t('page.actions.label')} groups={groups} />
       {notice && !mode && <p className={`qdb-view-link-status${notice.error ? ' qdb-history-error' : ''}`}
         data-page-action-feedback="" role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}
-      {mode && canEdit && (
+      {mode === 'move' && canEdit && (
+        <DatabaseMoveDialog
+          candidates={locations?.candidates ?? []} currentParentId={locations?.currentParentId ?? null}
+          allowTopLevel={!!locations?.topLevelLabel} topLevelLabel={locations?.topLevelLabel ?? ''}
+          loading={!locations && !moveLoadError} loadError={moveLoadError}
+          onMove={move} onClose={closeDialog}
+        />
+      )}
+      {mode && mode !== 'move' && canEdit && (
         <DatabasePageActionDialog mode={mode} title={title} busy={!!operation} error={notice?.error ? notice.text : undefined} onClose={closeDialog}
           onTrash={() => { void trash(); }} onDuplicate={(withContent) => { void duplicate(withContent); }} />
       )}
