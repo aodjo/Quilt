@@ -1,5 +1,5 @@
 import { MAX_UPLOAD_BYTES, uploadExtension } from '../../../worker/src/lib/upload-format';
-import { ApiError, fetchDatabase, fetchLinkedDatabaseView, fetchPage, fetchPages, type DbData, type TreeNode } from './api';
+import { ApiError, fetchComments, fetchDatabase, fetchLinkedDatabaseView, fetchPage, fetchPages, type DbData, type TreeNode } from './api';
 
 const unreadable = (cause: unknown) => cause instanceof ApiError && (cause.status === 403 || cause.status === 404);
 
@@ -48,6 +48,18 @@ export async function databaseExportLinkedView(pageId: string, linkId: string, w
     return projection && { ...projection, sourceId };
   } catch (cause) {
     if (unreadable(cause)) return null;
+    throw cause;
+  }
+}
+
+export async function databaseExportComments(
+  pageId: string, workspaceId: string | null, signal: AbortSignal, allowMissing: boolean,
+) {
+  try {
+    const { comments } = await fetchComments(pageId, { workspaceId: workspaceId ?? undefined, signal });
+    return comments;
+  } catch (cause) {
+    if (allowMissing && unreadable(cause)) return [];
     throw cause;
   }
 }

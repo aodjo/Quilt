@@ -9,6 +9,7 @@ export interface DatabaseExportOptions {
   includeSubpages: boolean;
   createFolders?: boolean;
   includeFiles?: boolean;
+  includeComments?: boolean;
 }
 
 interface Props {
@@ -40,6 +41,7 @@ export function DatabaseExportDialog({ actorId, supportsFolders, onExport, onClo
   const [format, setFormat] = useState(() => preferredFormat(formatPreference));
   const [scope, setScope] = useState<DatabaseExportOptions['scope']>('current');
   const [includeFiles, setIncludeFiles] = useState(true);
+  const [includeComments, setIncludeComments] = useState(false);
   const [includeSubpages, setIncludeSubpages] = useState(false);
   const [createFolders, setCreateFolders] = useState(defaultFolders);
   const [pending, setPending] = useState(false);
@@ -69,7 +71,10 @@ export function DatabaseExportDialog({ actorId, supportsFolders, onExport, onClo
         scope: compact ? 'current' : scope,
         includeSubpages,
         ...(supportsFolders ? { createFolders: includeSubpages && (compact ? defaultFolders : createFolders) } : {}),
-        ...(format === 'html' ? { includeFiles: compact || includeFiles } : {}),
+        ...(format === 'html' ? {
+          includeFiles: compact || includeFiles,
+          includeComments: !compact && includeComments,
+        } : {}),
       });
       onClose();
     } catch (cause) {
@@ -161,6 +166,18 @@ export function DatabaseExportDialog({ actorId, supportsFolders, onExport, onClo
                 checked={createFolders}
                 disabled={!includeSubpages || pending}
                 onChange={(event) => setCreateFolders(event.target.checked)}
+              />
+            </label>
+          )}
+          {format === 'html' && (
+            <label className="qdb-export-row qdb-export-desktop">
+              <span>{t('dbx.exportDialog.comments')}</span>
+              <input
+                type="checkbox"
+                data-database-export-comments=""
+                checked={includeComments}
+                disabled={pending}
+                onChange={(event) => setIncludeComments(event.target.checked)}
               />
             </label>
           )}

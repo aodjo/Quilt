@@ -619,6 +619,7 @@
   "dbx.exportDialog.noFiles": "No files or images",
   "dbx.exportDialog.subpages": "Include subpages",
   "dbx.exportDialog.folders": "Create folders for subpages",
+  "dbx.exportDialog.comments": "Export comments",
   "dbx.exportDialog.export": "Export",
   "dbx.exportDialog.exporting": "Preparing export…",
   "dbx.exportDialog.failed": "Couldn't export the database.",

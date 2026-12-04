@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
 import * as api from '../../lib/api';
-import { databaseExportAsset, databaseExportLinkedView, databaseExportPageLoader } from '../../lib/databaseExportPages';
+import { databaseExportAsset, databaseExportComments, databaseExportLinkedView, databaseExportPageLoader } from '../../lib/databaseExportPages';
 import { downloadFile } from '../../lib/downloadFile';
 import { recentPages } from '../../lib/recentPages';
 import { useWorkspaces } from '../../workspaces';
@@ -290,6 +290,7 @@ export function DatabasePageMenu({
       const view = data.views.find(({ id }) => id === viewId);
       if (!view) throw new Error(t('dbx.exportDialog.viewChanged'));
       const html = options.format === 'html';
+      const includeComments = html && options.includeComments;
       const loadPage = options.includeSubpages
         ? await databaseExportPageLoader(workspaceId, source.workspaceId ?? null, signal, html)
         : undefined;
@@ -300,6 +301,10 @@ export function DatabasePageMenu({
         loadLinkedView: html && options.includeSubpages
           ? (host, id) => databaseExportLinkedView(host, id, workspaceId, signal) : undefined,
         loadAsset: html && options.includeFiles !== false ? (url) => databaseExportAsset(url, signal) : undefined,
+        ...(includeComments && {
+          loadComments: (id: string) => databaseExportComments(id, workspaceId, signal, id !== pageId),
+          commentLabels: { title: t('comments.title'), anonymous: t('comments.anonymous'), edited: t('comments.edited') },
+        }),
         loadPage, choices: exportChoices, signal,
       });
       if (!isCurrent() || signal.aborted) return;

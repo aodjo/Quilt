@@ -619,6 +619,7 @@
   "dbx.exportDialog.noFiles": "파일 및 이미지 제외",
   "dbx.exportDialog.subpages": "하위 페이지 포함",
   "dbx.exportDialog.folders": "하위 페이지용 폴더 생성",
+  "dbx.exportDialog.comments": "댓글 내보내기",
   "dbx.exportDialog.export": "내보내기",
   "dbx.exportDialog.exporting": "내보내기 준비 중…",
   "dbx.exportDialog.failed": "데이터베이스를 내보내지 못했어요.",
