@@ -190,6 +190,27 @@ export function normalizeBulkDatabaseRowIds(value: unknown): string[] {
   if (!selected.length || selected.length > 10000) fail('Invalid number of selected rows');
   return unique(selected.map(id), 'selected rows');
 }
+
+export function normalizeDatabasePaste(value: unknown) {
+  const action = object(value, 'table paste'), requestId = id(action.requestId);
+  const updates = array(action.updates, 'table paste updates');
+  const appended = action.append === undefined ? [] : array(action.append, 'table paste rows');
+  if ((!updates.length && !appended.length) || updates.length + appended.length > 10000)
+    fail('Invalid number of table paste rows');
+  const parse = (raw: unknown) => {
+    const row = object(raw, 'table paste row');
+    const cells = Object.fromEntries(Object.entries(object(row.cells, 'cells')).sort(([left], [right]) =>
+      left < right ? -1 : left > right ? 1 : 0)) as Record<string, DbValue>;
+    return { id: id(row.id), cells };
+  };
+  const edits = updates.map(parse).sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
+  const append = appended.map(parse);
+  unique([...edits, ...append].map((row) => row.id), 'table paste rows');
+  return {
+    type: 'row.paste' as const, requestId, updates: edits, append,
+    ...(action.viewId !== undefined && { viewId: id(action.viewId) }),
+  };
+}
 const rowPropertySectionName = (value: unknown) =>
   text(value, 'row property section name', 100).trim() || fail('Row property section names cannot be empty');
 
@@ -1745,6 +1766,52 @@ export function applyDatabaseMutation(
     if (next) data.dependencies = next;
     else delete data.dependencies;
   };
+  const normalizeCellEdits = (raw: unknown, mode: 'replace' | 'add' | 'remove') =>
+    Object.entries(object(raw, 'cells')).map(([key, value]) => {
+      const prop = findProperty(key);
+      if (DERIVED.has(prop.type)) fail('Computed properties are read-only');
+      const normalized = cell(prop, value)!;
+      if (mode !== 'replace' && (!Array.isArray(value) || !Array.isArray(normalized)))
+        fail('Adding or removing values requires an array property and array values');
+      return [key, normalized] as const;
+    });
+  const applyRowEdits = (
+    edits: Array<{ row: DbRow; cells: ReturnType<typeof normalizeCellEdits> }>,
+    mode: 'replace' | 'add' | 'remove',
+  ) => {
+    const schedule = data.dependencies;
+    const previousSchedules = new Map<DbRow, DbRow['cells']>();
+    let anyChanged = false;
+    for (const { row, cells } of edits) {
+      if (schedule?.startPropertyId && cells.some(([key]) =>
+        key === schedule.startPropertyId || key === schedule.endPropertyId))
+        previousSchedules.set(row, { ...row.cells });
+      let changed = false;
+      for (const [key, value] of cells) {
+        const previous = row.cells[key];
+        let next = value;
+        if (mode !== 'replace') {
+          const current = Array.isArray(previous) ? previous : [];
+          const patch = value as Extract<DbValue, unknown[]>;
+          if (!current.length && (mode === 'remove' || !patch.length)) continue;
+          if (mode === 'add') next = [...new Set([...current, ...patch])];
+          else {
+            const removed = new Set(patch);
+            next = current.filter((member) => !removed.has(member));
+          }
+        }
+        if (JSON.stringify(previous) === JSON.stringify(next)) continue;
+        row.cells[key] = next;
+        changed = true;
+      }
+      if (!changed) continue;
+      row.updatedAt = stamp;
+      if (actorId) row.updatedBy = actorId;
+      anyChanged = true;
+    }
+    if (anyChanged && previousSchedules.size) rescheduleDatabaseRows(data, previousSchedules, stamp, actorId, fail);
+    return anyChanged;
+  };
 
   switch (action.type) {
     case 'database.rowLayout.reset': {
@@ -2103,48 +2170,29 @@ export function applyDatabaseMutation(
       const selected = action.type === 'row.bulkUpdate'
         ? normalizeBulkDatabaseRowIds(action.ids).map((key) => rowsById!.get(key) ?? fail('Row not found'))
         : [findRow(action.id)];
-      const cells = object(action.cells, 'cells');
-      const values = Object.entries(cells).map(([key, raw]) => {
-        const prop = findProperty(key);
-        if (DERIVED.has(prop.type)) fail('Computed properties are read-only');
-        const normalized = cell(prop, raw)!;
-        if (mode !== 'replace' && (!Array.isArray(raw) || !Array.isArray(normalized)))
-          fail('Adding or removing values requires an array property and array values');
-        return [key, normalized] as const;
+      const cells = normalizeCellEdits(action.cells, mode);
+      if (!applyRowEdits(selected.map((row) => ({ row, cells })), mode)) return data;
+      break;
+    }
+    case 'row.paste': {
+      const paste = normalizeDatabasePaste(action);
+      if (paste.viewId !== undefined && findView(paste.viewId).type !== 'table') fail('Table view required');
+      if (data.rows.length + paste.append.length > 10000) fail('Too many rows');
+      const rows = new Map(data.rows.map((row) => [row.id, row]));
+      const edits = paste.updates.map(({ id, cells }) => ({
+        row: rows.get(id) ?? fail('Row not found'), cells: normalizeCellEdits(cells, 'replace'),
+      }));
+      const appended = paste.append.map<DbRow>(({ id, cells }) => {
+        if (rows.has(id)) fail('Row already exists');
+        return {
+          id,
+          cells: Object.fromEntries(normalizeCellEdits(cells, 'replace')),
+          createdAt: stamp, updatedAt: stamp,
+          ...(actorId && { createdBy: actorId, updatedBy: actorId }),
+        };
       });
-      const dependencySchedule = data.dependencies;
-      const affectsSchedule = dependencySchedule?.startPropertyId &&
-        (Object.hasOwn(cells, dependencySchedule.startPropertyId) ||
-          (dependencySchedule.endPropertyId && Object.hasOwn(cells, dependencySchedule.endPropertyId)));
-      const previousSchedules = new Map<DbRow, DbRow['cells']>();
-      let anyChanged = false;
-      for (const row of selected) {
-        if (affectsSchedule) previousSchedules.set(row, { ...row.cells });
-        let changed = false;
-        for (const [key, value] of values) {
-          const previous = row.cells[key];
-          let next = value;
-          if (mode !== 'replace') {
-            const current = Array.isArray(previous) ? previous : [];
-            const patch = value as Extract<DbValue, unknown[]>;
-            if (!current.length && (mode === 'remove' || !patch.length)) continue;
-            if (mode === 'add') next = [...new Set([...current, ...patch])];
-            else {
-              const removed = new Set(patch);
-              next = current.filter((member) => !removed.has(member));
-            }
-          }
-          if (JSON.stringify(previous) === JSON.stringify(next)) continue;
-          row.cells[key] = next;
-          changed = true;
-        }
-        if (!changed) continue;
-        row.updatedAt = stamp;
-        if (actorId) row.updatedBy = actorId;
-        anyChanged = true;
-      }
-      if (!anyChanged) return data;
-      if (previousSchedules.size) rescheduleDatabaseRows(data, previousSchedules, stamp, actorId, fail);
+      if (!applyRowEdits(edits, 'replace') && !appended.length) return data;
+      data.rows.push(...appended);
       break;
     }
     case 'row.pageWidth': {

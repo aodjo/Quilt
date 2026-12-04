@@ -408,6 +408,13 @@ export type DbMutation =
   | { type: 'row.add'; row: DbRow; templateId?: string | null; viewId?: string }
   | { type: 'row.update'; id: string; cells: Record<string, DbValue> }
   | { type: 'row.bulkUpdate'; ids: string[]; cells: Record<string, DbValue>; mode?: 'replace' | 'add' | 'remove' }
+  | {
+      type: 'row.paste';
+      requestId: string;
+      updates: Array<{ id: string; cells: Record<string, DbValue> }>;
+      append?: Array<{ id: string; cells: Record<string, DbValue> }>;
+      viewId?: string;
+    }
   | { type: 'row.pageWidth'; id: string; rowFullWidth: boolean | null }
   | { type: 'row.reparent'; id: string; parentRowId: string | null }
   | { type: 'row.dependency'; id: string; predecessorId: string; enabled: boolean }
@@ -463,5 +470,5 @@ export type DbMutation =
   | { type: 'view.delete'; id: string };
 
 export type DbBulkRowMutation = Extract<DbMutation, {
-  type: 'row.bulkUpdate' | 'row.bulkDelete' | 'row.bulkDuplicate';
+  type: 'row.bulkUpdate' | 'row.bulkDelete' | 'row.bulkDuplicate' | 'row.paste';
 }>;

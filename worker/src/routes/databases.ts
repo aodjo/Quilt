@@ -24,6 +24,7 @@ import {
   DatabaseValidationError,
   materializeTemplateContent,
   normalizeBulkDatabaseRowIds,
+  normalizeDatabasePaste,
   projectDatabaseRowLayoutTabs,
   projectDatabaseStructureLock,
   projectDatabaseTemplates,
@@ -551,6 +552,7 @@ interface DatabaseCommitOptions {
   linkedProperty?: LinkedPropertyCommit;
   bulkActorId?: string;
   bulkDeleteReceipt?: string;
+  pasteReceipt?: { id: string; actorId: string; hash: string };
 }
 
 function rowCopySourcesAvailable(page: Page, sourceIds: string[], actorId: string) {
@@ -617,7 +619,7 @@ async function commit(
   recordEdit = true,
   repeatCreation?: RepeatCreation,
   activityActor?: ReturnType<typeof workspaceActivityActor>,
-  { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt }: DatabaseCommitOptions = {},
+  { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt }: DatabaseCommitOptions = {},
 ): Promise<boolean> {
   const now = repeatCreation?.processedAt ?? Date.now(),
     token = crypto.randomUUID(),
@@ -680,19 +682,26 @@ async function commit(
     ? [...templateRepeatSlotValues(repeat), ...templateRepeatSourceValues(page, repeat.actor_id)]
     : [];
   const linkedPrecondition = linkedPropertyPreconditions(page, linkedProperty);
+  const pastePrecondition = pasteReceipt ? `AND NOT EXISTS(SELECT 1 FROM database_paste_receipts
+    WHERE page_id=? AND page_created_at=? AND request_id=?)` : '';
+  const pasteKey = pasteReceipt ? [page.id, page.createdAt, pasteReceipt.id] : [];
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
         `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=?
-        ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql} ${linkedPrecondition.sql} ${bulkPermission}
+        ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql} ${linkedPrecondition.sql} ${bulkPermission} ${pastePrecondition}
         ${copyPreconditions ? `AND ${copyPreconditions.sql}` : ''}`,
       )
       .bind(
         serialized, recordEdit ? now : old.content.updatedAt, page.id, old.raw,
         ...childValues, ...repeatValues, ...archivePrecondition.values, ...linkedPrecondition.values,
-        ...bulkPermissionValues, ...(copyPreconditions?.values ?? []),
+        ...bulkPermissionValues, ...pasteKey, ...(copyPreconditions?.values ?? []),
       ),
   ];
+  if (pasteReceipt) statements.push(db.prepare(
+    `INSERT INTO database_paste_receipts(page_id,page_created_at,request_id,actor_id,request_hash)
+      SELECT ?,?,?,?,? WHERE ${gate}`,
+  ).bind(...pasteKey, pasteReceipt.actorId, pasteReceipt.hash, ...condition));
   if (linkedProperty) {
     statements.push(db.prepare(
       `UPDATE linked_database_views SET view_json=?
@@ -1451,10 +1460,30 @@ databaseRouter.get('/:id', async (c) => {
 });
 async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req.param('id')!) {
   let bulkDeleteReceipt: string | undefined;
+  let pasteReceipt: DatabaseCommitOptions['pasteReceipt'];
+  let pasteDatabaseGeneration: number | undefined;
   for (let attempt = 0; attempt < 8; attempt++) {
-    const page = await allowed(c, databaseId, true),
-      old = await stored(c.env.DB, page);
+    const page = await allowed(c, databaseId, true);
     const actorId = c.get('userId');
+    const old = await stored(c.env.DB, page);
+    if (action?.type === 'row.paste') {
+      if (!pasteReceipt) {
+        const payload = normalizeDatabasePaste(action);
+        pasteReceipt = { id: payload.requestId, hash: await requestFingerprint(JSON.stringify(payload)), actorId };
+        pasteDatabaseGeneration = page.createdAt;
+      }
+      if (page.createdAt !== pasteDatabaseGeneration) return deny('The database changed. Try pasting again.', 409);
+      const existing = await c.env.DB.prepare(`SELECT actor_id,request_hash FROM database_paste_receipts
+        WHERE page_id=? AND page_created_at=? AND request_id=?`).bind(page.id, page.createdAt, pasteReceipt.id)
+        .first<{ actor_id: string; request_hash: string }>();
+      if (existing) {
+        if (existing.actor_id !== actorId || existing.request_hash !== pasteReceipt.hash)
+          return deny('This paste request was already used', 409);
+        const current = await allowed(c, databaseId, true);
+        if (current.createdAt !== pasteDatabaseGeneration) return deny('The database changed. Try pasting again.', 409);
+        return { page: current, data: (await stored(c.env.DB, current)).data };
+      }
+    }
     if (action?.type === 'row.bulkDelete') {
       const ids = normalizeBulkDatabaseRowIds(action.ids).sort();
       bulkDeleteReceipt ??= await requestFingerprint(JSON.stringify([actorId, ids]));
@@ -1479,8 +1508,9 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
       }
     }
     const next = applyDatabaseMutation(old.data, action, actorId);
-    if (next.revision === old.data.revision) return { page, data: old.data };
-    await validateReferences(c.env.DB, actorId, page, next, old.data);
+    const changed = next.revision !== old.data.revision;
+    if (!changed && !pasteReceipt) return { page, data: old.data };
+    if (changed) await validateReferences(c.env.DB, actorId, page, next, old.data);
     const children: Child[] = [];
     if (action.type === 'row.add') {
       const child = await materializeTemplateRow(old.data, next, action, actorId);
@@ -1520,9 +1550,10 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
         children.push({ pageId: row.pageId, row, content: '', sourcePageId: original.pageId });
       }
     }
-    const isBulk = action.type === 'row.bulkUpdate' || action.type === 'row.bulkDelete' || action.type === 'row.bulkDuplicate';
-    if (await commit(c.env.DB, page, old, next, children, true, undefined,
-      workspaceActivityActor(c.get('user')), { bulkActorId: isBulk ? actorId : undefined, bulkDeleteReceipt }))
+    const isBulk = action.type === 'row.bulkUpdate' || action.type === 'row.bulkDelete' ||
+      action.type === 'row.bulkDuplicate' || action.type === 'row.paste';
+    if (await commit(c.env.DB, page, old, next, children, changed, undefined,
+      workspaceActivityActor(c.get('user')), { bulkActorId: isBulk ? actorId : undefined, bulkDeleteReceipt, pasteReceipt }))
       return { page, data: next };
   }
   return deny('The database changed repeatedly. Please retry.', 409);

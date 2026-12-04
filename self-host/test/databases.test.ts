@@ -3683,6 +3683,172 @@ test('bulk row mutations handle more than 100 materialized or lazy rows in one g
   }
 });
 
+test('table paste and cut atomically apply heterogeneous typed cells and append seeded blank pages', async () => {
+  const f = await fixture();
+  try {
+    const related = await f.create('Related');
+    for (const property of [
+      { id: 'score', name: 'Score', type: 'number' }, { id: 'done', name: 'Done', type: 'checkbox' },
+      { id: 'state', name: 'State', type: 'status', options: [{ id: 'active', name: 'Active', color: 'green' }] },
+      { id: 'labels', name: 'Labels', type: 'multi_select', options: [{ id: 'warm', name: 'Warm', color: 'orange' }] },
+      { id: 'relation', name: 'Related', type: 'relation', relation: { databaseId: related.id } },
+      { id: 'formula', name: 'Calculated', type: 'formula', formula: '1' },
+    ] satisfies Extract<DbMutation, { type: 'property.add' }>['property'][])
+      await f.mutate({ type: 'property.add', property });
+    await f.addRow('alpha', 'Alpha', { score: 1 });
+    await f.addRow('beta', 'Beta', { score: 2 });
+    const { pageId } = await (await f.req('owner', `${f.endpoint}/row/alpha/page`)).json() as { pageId: string };
+    await f.mutate({ type: 'template.add', template: {
+      id: 'fixture', name: 'Default template', cells: { score: 99 }, content: templateBody('Default body'),
+    } });
+    await f.mutate({ type: 'template.default', id: 'fixture' });
+    const before = await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    const sharing = `/api/pages/${f.page.id}/sharing/people`;
+    for (const [email, permission] of [['member@example.test', 'edit'], ['other@example.test', 'view']])
+      assert.equal((await f.req('owner', sharing, 'POST', { email, permission })).status, 200);
+    const operation: Extract<DbMutation, { type: 'row.paste' }> = {
+      type: 'row.paste', requestId: 'paste_fixture', viewId: 'default', updates: [
+        { id: 'alpha', cells: { title: 'Pasted alpha', score: 7, done: false, state: 'active' } },
+        { id: 'beta', cells: { score: 0, done: true, labels: ['warm'] } },
+      ], append: [{ id: 'added_first', cells: { title: 'First', state: 'active' } }, { id: 'added_second', cells: {} }],
+    };
+    const send = (action: DbMutation, user = 'member') => f.req(user, `${f.endpoint}/mutate`, 'POST', action);
+    assert.equal((await send(operation, 'other')).status, 403);
+    assert.equal((await send({ ...operation, viewId: 'missing' })).status, 400);
+    assert.equal((await send({ ...operation, updates: [...operation.updates, { id: 'missing', cells: {} }] })).status, 400);
+    assert.equal((await send({ ...operation, append: [...operation.append!, { id: 'alpha', cells: {} }] })).status, 400);
+    assert.equal((await send({ ...operation, append: [...operation.append!, { id: 'blank', cells: { formula: null } }] })).status, 400);
+    assert.equal((await send({ ...operation, append: [{ id: 'added_first', cells: { relation: ['nonexistent'] } }] })).status, 403);
+    assert.equal((await f.get()).revision, before.revision);
+    assert.equal(f.db.sqlite.prepare('SELECT count(*) AS count FROM database_paste_receipts').get()?.count, 0);
+
+    const [applied, replay] = await Promise.all([f.mutate(operation, 'member'), f.mutate(operation, 'member')]);
+    assert.equal(applied.revision, before.revision + 1);
+    assert.equal(replay.revision, applied.revision);
+    assert.deepEqual(applied.rows.map(({ id, cells }) => ({ id, cells })), [
+      { id: 'alpha', cells: { title: 'Pasted alpha', score: 7, done: false, state: 'active' } },
+      { id: 'beta', cells: { title: 'Beta', score: 0, done: true, labels: ['warm'] } },
+      { id: 'added_first', cells: { title: 'First', state: 'active' } },
+      { id: 'added_second', cells: {} },
+    ]);
+    assert.equal(applied.rows[2].pageId, undefined);
+    assert.equal(applied.rows[3].pageId, undefined);
+    assert.equal(f.db.sqlite.prepare('SELECT title FROM pages_meta WHERE id=?').get(pageId)?.title, 'Pasted alpha');
+    const cut = await f.mutate({ type: 'row.paste', requestId: 'cut_fixture', updates: [
+      { id: 'alpha', cells: { score: null, state: null } }, { id: 'beta', cells: { done: null, labels: null } },
+    ] }, 'member');
+    assert.deepEqual(cut.rows[0].cells, { title: 'Pasted alpha', score: null, done: false, state: null });
+    assert.deepEqual(cut.rows[1].cells, { title: 'Beta', score: 0, done: false, labels: [] });
+    assert.equal((await send(operation, 'owner')).status, 409);
+    assert.equal((await send({ ...operation, append: [...operation.append!].reverse() })).status, 409);
+    const canonicalReplay = await f.mutate({ ...operation, updates: [
+      { id: 'beta', cells: { labels: ['warm'], done: true, score: 0 } },
+      { id: 'alpha', cells: { state: 'active', done: false, score: 7, title: 'Pasted alpha' } },
+    ] }, 'member');
+    assert.equal(canonicalReplay.revision, cut.revision);
+    assert.deepEqual(canonicalReplay.rows[0].cells, cut.rows[0].cells);
+  } finally {
+    await f.close();
+  }
+});
+
+test('table paste receipts cover no-ops and survive row and database trash until permanent removal', async () => {
+  const f = await fixture();
+  try {
+    const initial = await f.addRow('target', 'Before');
+    const noOp: DbMutation = {
+      type: 'row.paste', requestId: 'already_same', updates: [{ id: 'target', cells: { title: 'Before' } }],
+    };
+    const apply: DbMutation = { ...noOp, requestId: 'paste_and_append', append: [{ id: 'removed_append', cells: {} }] };
+    assert.equal((await f.mutate(noOp)).revision, initial.revision);
+    await f.mutate(apply);
+    const edited = await f.mutate({ type: 'row.update', id: 'target', cells: { title: 'Later edit' } });
+    assert.equal((await f.mutate(noOp)).revision, edited.revision);
+    assert.equal((await f.get()).rows[0].cells.title, 'Later edit');
+    const deleted = await f.mutate({ type: 'row.delete', id: 'removed_append' });
+    const appendedTrash = f.db.sqlite.prepare("SELECT trash_id FROM trash_meta WHERE page_meta_json ->> '$._databaseRow.id'=?")
+      .get('removed_append')!.trash_id;
+    assert.equal((await f.req('owner', `/api/trash/${appendedTrash}`, 'DELETE')).status, 200);
+    assert.equal((await f.mutate(apply)).revision, deleted.revision);
+    assert.deepEqual((await f.get()).rows.map(({ id, cells }) => ({ id, cells })), [{ id: 'target', cells: { title: 'Later edit' } }]);
+    const trashDb = async () => {
+      assert.equal((await f.req('owner', `/api/pages/${f.page.id}`, 'DELETE')).status, 200);
+      return f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(f.page.id)!.trash_id;
+    };
+    const receipts = () => f.db.sqlite.prepare('SELECT count(*) AS count FROM database_paste_receipts WHERE page_id=?')
+      .get(f.page.id)?.count;
+    const firstTrash = await trashDb();
+    assert.equal(receipts(), 2);
+    assert.equal((await f.req('owner', `/api/trash/${firstTrash}/restore`, 'POST')).status, 200);
+    assert.equal((await f.mutate(apply)).revision, deleted.revision);
+    assert.equal((await f.get()).rows[0].cells.title, 'Later edit');
+    const finalTrash = await trashDb();
+    assert.equal((await f.req('owner', `/api/trash/${finalTrash}`, 'DELETE')).status, 200);
+    assert.equal(receipts(), 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('table paste request identifiers stay isolated when a trashed database ID is reused', async () => {
+  const f = await fixture();
+  try {
+    const id = crypto.randomUUID();
+    const create = async (actor: string, title: string) => {
+      const response = await f.req(actor, '/api/pages', 'POST', { type: 'database', title, creationId: id });
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as Page;
+    };
+    const paste = async (actor: string, title: string) => {
+      const response = await f.req(actor, `/api/database/${id}/mutate`, 'POST', {
+        type: 'row.paste', requestId: 'same_request', updates: [], append: [{ id: 'same_row', cells: { title } }],
+      } satisfies DbMutation);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as DbData;
+    };
+    const original = await create('owner', 'Original');
+    await paste('owner', 'Original row');
+    assert.equal((await f.req('owner', `/api/pages/${id}`, 'DELETE')).status, 200);
+    const trash = f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(id)!;
+    const replacement = await create('other', 'Replacement');
+    assert.notEqual(replacement.createdAt, original.createdAt);
+    assert.equal((await paste('other', 'Replacement row')).rows[0].cells.title, 'Replacement row');
+    assert.equal((await f.req('owner', `/api/trash/${trash.trash_id}`, 'DELETE')).status, 200);
+    const receipts = f.db.sqlite.prepare('SELECT page_created_at FROM database_paste_receipts WHERE page_id=?').all(id);
+    assert.deepEqual(receipts.map(({ page_created_at }) => page_created_at), [replacement.createdAt]);
+    assert.equal((await paste('other', 'Replacement row')).rows.length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test('table paste updates a large materialized range and appends in the same revision', async () => {
+  const f = await fixture();
+  try {
+    const ids = Array.from({ length: 105 }, (_, index) => `existing_${index}`);
+    for (const id of ids) await f.addRow(id, id);
+    const pages = new Map<string, string>();
+    for (const id of ids) {
+      const response = await f.req('owner', `${f.endpoint}/row/${id}/page`);
+      assert.equal(response.status, 200);
+      pages.set(id, (await response.json() as { pageId: string }).pageId);
+    }
+    const before = await f.get();
+    const after = await f.mutate({ type: 'row.paste', requestId: 'large_range',
+      updates: ids.map((id, index) => ({ id, cells: { title: `Updated ${index}` } })),
+      append: ids.map((_, index) => ({ id: `appended_${index}`, cells: { title: `Added ${index}` } })),
+    });
+    assert.equal(after.revision, before.revision + 1);
+    assert.equal(after.rows.length, 210);
+    for (const [index, id] of ids.entries()) {
+      assert.equal(f.db.sqlite.prepare('SELECT title FROM pages_meta WHERE id=?').get(pages.get(id)!)?.title, `Updated ${index}`);
+      assert.equal(after.rows[ids.length + index].id, `appended_${index}`);
+    }
+  } finally {
+    await f.close();
+  }
+});
+
 test('dependencies cascade through dated tasks, with competing blockers and atomic validation', async () => {
   const f = await fixture();
   try {
