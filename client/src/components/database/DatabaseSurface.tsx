@@ -45,7 +45,7 @@ import { TableGrid, type TablePropertyComments } from './TableGrid';
 import { TimelineGrid } from './TimelineGrid';
 import { DatabaseChart, type ChartGroupVisibilityChange } from './DatabaseChart';
 import type { LinkedDestination } from './ChartDrilldown';
-import type { TitleColumnActions } from './TitleColumnMenu';
+import type { TableColumnActions } from './TableColumnMenu';
 import { SubItemToggle } from './SubItemToggle';
 import { BoardGrid } from './BoardGrid';
 import { DatabaseCardGroups, type DatabaseCardRowDrag } from './DatabaseCardGroups';
@@ -60,7 +60,7 @@ interface Props {
   query?: string;
   readOnly: boolean;
   choices?: Record<string, CellChoice[]>;
-  titleActions?: TitleColumnActions;
+  columnActions?: TableColumnActions;
   onOpenRow?: (row: DbRow) => void;
   propertyComments?: TablePropertyComments;
   rowDiscussions?: DatabaseRowDiscussions;
@@ -175,7 +175,7 @@ export function DatabaseSurface({
   query = '',
   readOnly,
   choices = {},
-  titleActions,
+  columnActions,
   onOpenRow,
   propertyComments,
   rowDiscussions,
@@ -648,7 +648,7 @@ export function DatabaseSurface({
         choices={propertyChoices}
         propertyIcon={propertyTypeIcon}
         actions={actions}
-        titleActions={titleActions}
+        columnActions={columnActions}
         onOpenRow={onOpenRow}
         propertyComments={propertyComments}
         rowDiscussions={rowDiscussions}

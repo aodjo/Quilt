@@ -2178,7 +2178,14 @@ export function applyDatabaseMutation(
         const anchor = target.propertyOrder.indexOf(findProperty(id(placement.anchorId)).id);
         if (anchor < 0 || (placement.side !== 'left' && placement.side !== 'right'))
           fail('Invalid property placement');
+        const titleId = data.schema.properties.find(({ type }) => type === 'title')!.id;
+        const hidden = new Set(target.hiddenProperties);
+        const visible = () => target.propertyOrder.filter((key) => key === titleId || !hidden.has(key));
+        const frozenIndex = target.type === 'table' && target.frozenThrough
+          ? visible().indexOf(target.frozenThrough) : -1;
         target.propertyOrder.splice(anchor + (placement.side === 'right' ? 1 : 0), 0, prop.id);
+        // An insert retains the frozen column count; duplicate can grow it.
+        if (frozenIndex >= 0) target.frozenThrough = visible()[frozenIndex];
       }
       data.schema.properties.push(prop);
       break;

@@ -5,33 +5,82 @@ import {
   ArrowUp,
   ChevronRight,
   Columns3,
+  Copy,
+  EyeOff,
   Filter,
   Info,
+  Pencil,
   Pin,
   PinOff,
   Smile,
   SquareSplitHorizontal,
   Sigma,
+  Trash2,
   WrapText,
 } from 'lucide-react';
 import type { DbViewAggregation, DbProperty, DbSort, DbView } from '../../lib/api';
+import {
+  databaseGroupModes,
+  isDatabaseGroupTimeZone,
+} from '../../../../worker/src/lib/database-grouping';
 import { useI18n } from '../../i18n';
 import { EmojiPicker } from '../EmojiPicker';
 
-export interface TitleColumnActions {
-  updateProperty: (property: DbProperty, patch: Partial<DbProperty>) => void;
+export interface TableColumnActions {
   updateView: (patch: Partial<DbView>) => void;
   filter: (property: DbProperty) => void;
   sort: (sorts: DbSort[]) => void;
-  insert: (property: DbProperty, side: 'left' | 'right', anchor: HTMLElement) => void;
+  updateProperty?: (property: DbProperty, patch: Partial<DbProperty>) => void;
+  edit?: (property: DbProperty) => void;
+  insert?: (property: DbProperty, side: 'left' | 'right', anchor: HTMLElement) => void;
+  duplicate?: (property: DbProperty) => void;
+  remove?: (property: DbProperty) => void;
 }
 
 interface Props {
   property: DbProperty;
+  propertyIcon: string;
   view: DbView;
-  actions: TitleColumnActions;
+  actions: TableColumnActions;
   calculations: DbViewAggregation[];
   canFreeze: () => boolean;
+}
+
+type CalculationGroup = 'count' | 'percent' | 'number' | 'date';
+const calculationGroups: Record<CalculationGroup, DbViewAggregation[]> = {
+  count: ['count', 'count_values', 'count_unique', 'count_empty', 'count_not_empty'],
+  percent: ['percent_empty', 'percent_not_empty', 'percent_checked'],
+  number: ['sum', 'average', 'min', 'max'],
+  date: ['earliest_date', 'latest_date'],
+};
+const calculationGroupKeys = Object.keys(calculationGroups) as CalculationGroup[];
+
+function changeGrouping(view: DbView, property: DbProperty): Partial<DbView> {
+  if (view.groupBy === property.id) return { groupBy: '', groupSettings: null };
+  if (!databaseGroupModes(property).includes('relative')) {
+    return { groupBy: property.id, groupSettings: null };
+  }
+  const browserTimeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return {
+    groupBy: property.id,
+    groupSettings: {
+      propertyId: property.id,
+      mode: 'relative',
+      sort: 'asc',
+      timeZone: isDatabaseGroupTimeZone(browserTimeZone) ? browserTimeZone : 'UTC',
+    },
+  };
+}
+
+function hideColumn(view: DbView, propertyId: string): Partial<DbView> {
+  const hiddenProperties = [...new Set([...view.hiddenProperties, propertyId])];
+  if (view.frozenThrough !== propertyId) return { hiddenProperties };
+  const index = view.propertyOrder.indexOf(propertyId);
+  const previousVisible = view.propertyOrder
+    .slice(0, Math.max(0, index))
+    .filter((id) => !hiddenProperties.includes(id))
+    .at(-1);
+  return { hiddenProperties, frozenThrough: previousVisible ?? '' };
 }
 
 function SideMenu({
@@ -85,8 +134,26 @@ function SideMenu({
   );
 }
 
-export function TitleColumnMenu({ property, view, actions, calculations, canFreeze }: Props) {
+export function TableColumnMenu({
+  property,
+  propertyIcon,
+  view,
+  actions,
+  calculations,
+  canFreeze,
+}: Props) {
   const { t } = useI18n();
+  const { updateProperty, edit, insert, duplicate, remove } = actions;
+  const title = property.type === 'title';
+  const icon = property.icon || propertyIcon;
+  const canGroup = property.type !== 'file' &&
+    (property.type !== 'formula' || !!property.formula) &&
+    (property.type !== 'rollup' || !!property.rollup);
+  const canWrap = property.type !== 'checkbox';
+  const canDuplicate = !title && property.type !== 'relation' && !!duplicate;
+  const visibleCalculationGroups = calculationGroupKeys.filter((key) =>
+    calculations.some((operation) => calculationGroups[key].includes(operation)),
+  );
   const id = useId(),
     trigger = useRef<HTMLButtonElement>(null),
     popup = useRef<HTMLDivElement>(null);
@@ -99,7 +166,7 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
     anchor: HTMLButtonElement;
   } | null>(null);
   const [category, setCategory] = useState<{
-    kind: 'count' | 'percent';
+    kind: CalculationGroup;
     anchor: HTMLButtonElement;
   } | null>(null);
   const submenu = section?.kind;
@@ -120,13 +187,13 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
   const apply = (patch: Partial<DbView>) => actions.updateView(patch);
   const saveName = (value: string) => {
     const name = value.trim();
-    if (name && name !== property.name) actions.updateProperty(property, { name });
+    if (name && name !== property.name) updateProperty?.(property, { name });
     setDraftName(name || property.name);
   };
   const saveDescription = (value: string) => {
     const description = value.trim();
     if (description !== (property.description ?? ''))
-      actions.updateProperty(property, { description });
+      updateProperty?.(property, { description });
   };
   const changeSort = (direction?: 'asc' | 'desc') => {
     actions.sort(direction ? [{ propertyId: property.id, direction }] : []);
@@ -163,7 +230,7 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
         aria-haspopup="dialog"
         aria-label={t('dbx.editProperty', { name: property.name })}
       >
-        <span className="qdb-property-icon">{property.icon || 'Aa'}</span>
+        <span className="qdb-property-icon">{icon}</span>
         <span>{property.name}</span>
       </button>
       <div
@@ -219,48 +286,55 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
           }
         }}
       >
-        <div className="qdb-column-menu-name">
-          <button
-            type="button"
-            aria-expanded={showPropertyIcon}
-            aria-label={t('dbx.header.propertyIcon')}
-            onClick={() => setShowPropertyIcon((value) => !value)}
-          >
-            {property.icon || 'Aa'}
-          </button>
-          <input
-            aria-label={t('dbx.property.name')}
-            maxLength={200}
-            value={draftName}
-            onChange={(event) => setDraftName(event.target.value)}
-            onBlur={(event) => saveName(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229)
-                event.currentTarget.blur();
-            }}
-          />
-          <button
-            type="button"
-            aria-expanded={showDescription}
-            aria-label={t('dbx.header.description')}
-            title={property.description || t('dbx.header.description')}
-            onClick={() => setShowDescription((value) => !value)}
-          >
-            <Info size={16} />
-          </button>
-        </div>
-        {showPropertyIcon && (
+        {updateProperty ? (
+          <div className="qdb-column-menu-name">
+            <button
+              type="button"
+              aria-expanded={showPropertyIcon}
+              aria-label={t('dbx.header.propertyIcon')}
+              onClick={() => setShowPropertyIcon((value) => !value)}
+            >
+              {icon}
+            </button>
+            <input
+              aria-label={t('dbx.property.name')}
+              maxLength={200}
+              value={draftName}
+              onChange={(event) => setDraftName(event.target.value)}
+              onBlur={(event) => saveName(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229)
+                  event.currentTarget.blur();
+              }}
+            />
+            <button
+              type="button"
+              aria-expanded={showDescription}
+              aria-label={t('dbx.header.description')}
+              title={property.description || t('dbx.header.description')}
+              onClick={() => setShowDescription((value) => !value)}
+            >
+              <Info size={16} />
+            </button>
+          </div>
+        ) : (
+          <div className="qdb-column-menu-name">
+            <span aria-hidden="true">{icon}</span>
+            <strong>{property.name}</strong>
+          </div>
+        )}
+        {showPropertyIcon && updateProperty && (
           <div className="qdb-column-icon-picker">
             <EmojiPicker
-              onSelect={(icon) => actions.updateProperty(property, { icon })}
+              onSelect={(icon) => updateProperty(property, { icon })}
               onRemove={
-                property.icon ? () => actions.updateProperty(property, { icon: '' }) : undefined
+                property.icon ? () => updateProperty(property, { icon: '' }) : undefined
               }
               onClose={() => setShowPropertyIcon(false)}
             />
           </div>
         )}
-        {showDescription && (
+        {showDescription && updateProperty && (
           <textarea
             aria-label={t('dbx.header.description')}
             placeholder={t('dbx.header.description')}
@@ -270,17 +344,32 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
             onBlur={(event) => saveDescription(event.currentTarget.value)}
           />
         )}
-        <button
-          type="button"
-          className="qdb-column-action"
-          role="switch"
-          aria-checked={view.showPageIcons !== false}
-          onClick={() => apply({ showPageIcons: view.showPageIcons === false })}
-        >
-          <Smile size={16} />
-          {t('dbx.header.pageIcons')}
-          <span className="qdb-column-switch" aria-hidden="true" />
-        </button>
+        {title && (
+          <button
+            type="button"
+            className="qdb-column-action"
+            role="switch"
+            aria-checked={view.showPageIcons !== false}
+            onClick={() => apply({ showPageIcons: view.showPageIcons === false })}
+          >
+            <Smile size={16} />
+            {t('dbx.header.pageIcons')}
+            <span className="qdb-column-switch" aria-hidden="true" />
+          </button>
+        )}
+        {!title && edit && (
+          <button
+            type="button"
+            className="qdb-column-action"
+            onClick={() => {
+              close();
+              edit(property);
+            }}
+          >
+            <Pencil size={16} />
+            {t('dbx.header.editColumn')}
+          </button>
+        )}
         <hr />
         <button
           type="button"
@@ -307,31 +396,35 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
           {t('dbx.sorts')}
           <ChevronRight size={14} className="qdb-column-chevron" />
         </button>
-        <button
-          type="button"
-          className="qdb-column-action"
-          onClick={() => {
-            apply({ groupBy: grouped ? '' : property.id });
-            close();
-          }}
-        >
-          <Columns3 size={16} />
-          {t(grouped ? 'dbx.header.ungroup' : 'dbx.header.group')}
-        </button>
-        <button
-          type="button"
-          className="qdb-column-action"
-          data-submenu
-          aria-expanded={submenu === 'calculate'}
-          onPointerEnter={(event) => {
-            if (event.pointerType === 'mouse') openSubmenu('calculate', event.currentTarget);
-          }}
-          onClick={(event) => openSubmenu('calculate', event.currentTarget)}
-        >
-          <Sigma size={16} />
-          {t('dbx.calculate')}
-          <ChevronRight size={14} className="qdb-column-chevron" />
-        </button>
+        {(canGroup || grouped) && (
+          <button
+            type="button"
+            className="qdb-column-action"
+            onClick={() => {
+              apply(changeGrouping(view, property));
+              close();
+            }}
+          >
+            <Columns3 size={16} />
+            {t(grouped ? 'dbx.header.ungroup' : 'dbx.header.group')}
+          </button>
+        )}
+        {(visibleCalculationGroups.length > 0 || view.aggregations?.[property.id]) && (
+          <button
+            type="button"
+            className="qdb-column-action"
+            data-submenu
+            aria-expanded={submenu === 'calculate'}
+            onPointerEnter={(event) => {
+              if (event.pointerType === 'mouse') openSubmenu('calculate', event.currentTarget);
+            }}
+            onClick={(event) => openSubmenu('calculate', event.currentTarget)}
+          >
+            <Sigma size={16} />
+            {t('dbx.calculate')}
+            <ChevronRight size={14} className="qdb-column-chevron" />
+          </button>
+        )}
         <button
           type="button"
           className="qdb-column-action"
@@ -345,36 +438,77 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
           {frozen ? <PinOff size={16} /> : <Pin size={16} />}
           {t(frozen ? 'dbx.header.unfreeze' : 'dbx.header.freeze')}
         </button>
-        <button
-          type="button"
-          className="qdb-column-action"
-          onClick={() => {
-            apply({
-              wrappedProperties: wrapped
-                ? view.wrappedProperties?.filter((id) => id !== property.id)
-                : [...(view.wrappedProperties ?? []), property.id],
-            });
-            close();
-          }}
-        >
-          <WrapText size={16} />
-          {t(wrapped ? 'dbx.header.unwrap' : 'dbx.header.wrap')}
-        </button>
-        <hr />
-        {(['left', 'right'] as const).map((side) => (
+        {!title && (
+          <button
+            type="button"
+            className="qdb-column-action"
+            onClick={() => {
+              close();
+              apply(hideColumn(view, property.id));
+            }}
+          >
+            <EyeOff size={16} />
+            {t('dbx.header.hideColumn')}
+          </button>
+        )}
+        {canWrap && (
+          <button
+            type="button"
+            className="qdb-column-action"
+            onClick={() => {
+              apply({
+                wrappedProperties: wrapped
+                  ? view.wrappedProperties?.filter((id) => id !== property.id)
+                  : [...(view.wrappedProperties ?? []), property.id],
+              });
+              close();
+            }}
+          >
+            <WrapText size={16} />
+            {t(wrapped ? 'dbx.header.unwrap' : 'dbx.header.wrap')}
+          </button>
+        )}
+        {(insert || canDuplicate || (!title && remove)) && <hr />}
+        {insert && (['left', 'right'] as const).map((side) => (
           <button
             type="button"
             key={side}
             className="qdb-column-action"
             onClick={() => {
               close();
-              if (trigger.current) actions.insert(property, side, trigger.current);
+              if (trigger.current) insert(property, side, trigger.current);
             }}
           >
             <SquareSplitHorizontal size={16} />
             {t(side === 'left' ? 'dbx.header.insertLeft' : 'dbx.header.insertRight')}
           </button>
         ))}
+        {canDuplicate && (
+          <button
+            type="button"
+            className="qdb-column-action"
+            onClick={() => {
+              close();
+              duplicate(property);
+            }}
+          >
+            <Copy size={16} />
+            {t('dbx.property.duplicate')}
+          </button>
+        )}
+        {!title && remove && (
+          <button
+            type="button"
+            className="qdb-column-action qdb-column-action-danger"
+            onClick={() => {
+              close();
+              remove(property);
+            }}
+          >
+            <Trash2 size={16} />
+            {t('dbx.property.delete')}
+          </button>
+        )}
         {submenu === 'sort' && (
           <SideMenu anchor={section?.anchor ?? null} label={t('dbx.sorts')}>
             <button
@@ -408,7 +542,7 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
             >
               {t('dbx.noCalculation')}
             </button>
-            {(['count', 'percent'] as const).map((category) => {
+            {visibleCalculationGroups.map((category) => {
               const show = (button: HTMLButtonElement) => {
                 setCategory({ kind: category, anchor: button });
               };
@@ -454,7 +588,7 @@ export function TitleColumnMenu({ property, view, actions, calculations, canFree
                   </button>
                 )}
                 {calculations
-                  .filter((operation) => operation.startsWith(calculationMenu))
+                  .filter((operation) => calculationGroups[calculationMenu].includes(operation))
                   .map((operation) => (
                     <button
                       type="button"

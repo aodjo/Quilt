@@ -1464,6 +1464,13 @@
 .qdb-column-menu-name > span {
   color: var(--text-secondary);
 }
+.qdb-column-menu-name > strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.qdb-column-menu .qdb-column-action-danger {
+  color: var(--danger);
+}
 .qdb-column-menu-name input,
 .qdb-column-menu textarea {
   min-width: 0;

@@ -366,12 +366,10 @@ try {
 
   stage = 'title column menu, view settings and adjacent columns';
   const narrowData = () => request<DbData>(owner, `/api/database/${narrowSchema.id}`);
-  const titleHeader = () =>
-    current
-      .locator('.qdb-table .qdb-property-row th')
-      .filter({ has: current.locator('.qdb-column-menu') })
-      .locator('button')
-      .first();
+  let titleColumnName = (await narrowData()).schema.properties.find(({ type }) => type === 'title')!.name;
+  const titleHeader = () => current.getByRole('button', {
+    name: t('dbx.editProperty', { name: titleColumnName }), exact: true,
+  }).first();
   const titleMenu = current.locator('.qdb-column-menu:popover-open');
   const menuAction = (key: string) => titleMenu.getByRole('button', { name: t(key), exact: true });
   const openTitleMenu = async () => {
@@ -388,6 +386,7 @@ try {
   await titleMenu.getByRole('switch', { name: t('dbx.header.pageIcons') }).click();
   await settled();
   assert.equal((await narrowData()).schema.properties[0].name, '새 이름');
+  titleColumnName = '새 이름';
   assert.equal((await narrowData()).views[0].showPageIcons, false);
   assert.equal(await current.locator('.qdb-cell-page-icon').count(), 0);
   await menuAction('dbx.header.propertyIcon').click();
@@ -532,6 +531,210 @@ try {
   await settled();
   assert.equal((await narrowData()).views[0].groupBy, undefined);
   assert.equal(await groupedTable.count(), 0);
+
+  stage = 'ordinary column menu drafts typed view commands and keeps source schema actions separate';
+  const columnSource = await create('열 메뉴 검증');
+  const columnEndpoint = `/api/database/${columnSource.id}`;
+  const columnData = () => request<DbData>(owner, columnEndpoint);
+  const points: DbProperty = { id: 'command-points', name: '검증 점수', type: 'number' };
+  const progress: DbProperty = {
+    id: 'command-progress', name: '검증 단계', type: 'select',
+    options: [{ id: 'command-ready', name: '대기', color: 'gray' }, { id: 'command-done', name: '완료', color: 'green' }],
+  };
+  const extra: DbProperty = { id: 'command-note', name: '검증 메모', type: 'text' };
+  for (const property of [points, progress, extra]) {
+    await mutate({ type: 'property.add', property }, columnSource.id);
+  }
+  for (const sample of [
+    row('command-low', '다섯 점 미만', { [points.id]: 4, [progress.id]: 'command-ready', [extra.id]: '보존할 값' }),
+    row('command-high', '열두 점', { [points.id]: 12, [progress.id]: 'command-done' }),
+    row('command-mid', '여덟 점', { [points.id]: 8, [progress.id]: 'command-ready' }),
+  ]) await mutate({ type: 'row.add', row: sample }, columnSource.id);
+  const columnView = (await columnData()).views[0];
+  const originalColumnSorts = [{ propertyId: 'title', direction: 'asc' as const }, { propertyId: progress.id, direction: 'asc' as const }];
+  await mutate({ type: 'view.update', id: columnView.id, patch: { sorts: originalColumnSorts } }, columnSource.id);
+  const otherColumnView = { ...columnView, id: 'column-menu-other-view', name: '독립된 표' };
+  await mutate({ type: 'view.add', view: otherColumnView }, columnSource.id);
+  await current.goto(`${origin}/${columnSource.id}?view=${encodeURIComponent(columnView.id)}`);
+
+  const commandHeader = (name: string, page = current) => page.getByRole('button', {
+    name: t('dbx.editProperty', { name }), exact: true,
+  }).first();
+  const commandMenu = (page = current) => page.locator('.qdb-column-menu:popover-open');
+  const openCommandMenu = async (name: string, page = current) => {
+    await commandHeader(name, page).click();
+    await commandMenu(page).waitFor();
+  };
+  const columnCommand = (key: string, page = current) => commandMenu(page).getByRole('button', { name: t(key), exact: true });
+  const commitColumnCommand = async (type: DbMutation['type'], change: () => Promise<void>) => {
+    const [response] = await Promise.all([
+      current.waitForResponse((entry) => entry.url() === `${origin}${columnEndpoint}/mutate` &&
+        entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === type),
+      change(),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    await settled();
+    return { data: await response.json() as DbData, action: response.request().postDataJSON() as DbMutation };
+  };
+  const commandRows = () => current.locator('.qdb-table tbody tr[data-row-id]').evaluateAll((rows) =>
+    rows.map((entry) => entry.getAttribute('data-row-id')));
+  const shareColumnDraft = () => commitColumnCommand('view.update', () => current.getByRole('button', {
+    name: t('dbx.header.saveForEveryone'), exact: true,
+  }).click());
+
+  await openCommandMenu(points.name);
+  assert.equal(await current.locator('dialog.qdb-property-dialog[open]').count(), 0);
+  assert.equal(await columnCommand('dbx.header.editColumn').isEnabled(), true);
+  await screenshot('ordinary-column-menu');
+  await columnCommand('dbx.sorts').hover();
+  await commandMenu().getByRole('group', { name: t('dbx.sorts'), exact: true }).waitFor();
+  await columnCommand('dbx.descending').click();
+  await commandMenu().waitFor({ state: 'hidden' });
+  assert.deepEqual(await commandRows(), ['command-high', 'command-mid', 'command-low']);
+  assert.deepEqual((await columnData()).views.find(({ id }) => id === columnView.id)?.sorts, originalColumnSorts);
+  const savedColumnSort = await shareColumnDraft();
+  assert.deepEqual(savedColumnSort.data.views.find(({ id }) => id === columnView.id)?.sorts,
+    [{ propertyId: points.id, direction: 'desc' }]);
+
+  await openCommandMenu(points.name);
+  await columnCommand('dbx.filters').click();
+  const numberQuickFilter = current.locator('.qdb-quick-filter-popover:popover-open');
+  await numberQuickFilter.waitFor();
+  await numberQuickFilter.getByLabel(t('dbx.condition'), { exact: true }).selectOption('gte');
+  const pointOperand = numberQuickFilter.getByRole('spinbutton', { name: t('dbx.filterValue'), exact: true });
+  await pointOperand.fill('8');
+  await current.locator('.qdb-table tr[data-row-id="command-low"]').waitFor({ state: 'hidden' });
+  assert.deepEqual(await commandRows(), ['command-high', 'command-mid']);
+  assert.deepEqual((await columnData()).views.find(({ id }) => id === columnView.id)?.filters, []);
+  assert.equal(await current.locator('dialog.qdb-settings[open]').count(), 0);
+  await screenshot('ordinary-column-number-filter');
+  await current.keyboard.press('Escape');
+  await numberQuickFilter.waitFor({ state: 'hidden' });
+  const savedColumnFilter = await shareColumnDraft();
+  const savedPointsFilter = savedColumnFilter.data.views.find(({ id }) => id === columnView.id)?.filters[0];
+  assert.ok(savedPointsFilter && !('filters' in savedPointsFilter));
+  assert.equal(savedPointsFilter.propertyId, points.id);
+  assert.equal(savedPointsFilter.operator, 'gte');
+  assert.equal(Number(savedPointsFilter.value), 8);
+
+  await openCommandMenu(points.name);
+  const wrappedColumn = await commitColumnCommand('view.update', () => columnCommand('dbx.header.wrap').click());
+  assert.deepEqual(wrappedColumn.data.views.find(({ id }) => id === columnView.id)?.wrappedProperties, [points.id]);
+  await openCommandMenu(points.name);
+  const frozenColumn = await commitColumnCommand('view.update', () => columnCommand('dbx.header.freeze').click());
+  assert.equal(frozenColumn.data.views.find(({ id }) => id === columnView.id)?.frozenThrough, points.id);
+  assert.equal(await commandHeader(points.name).evaluate((button) => button.closest('th')?.classList.contains('qdb-frozen-column')), true);
+  await openCommandMenu(points.name);
+  await columnCommand('dbx.calculate').hover();
+  await columnCommand('dbx.header.calculate.number').hover();
+  const calculatedColumn = await commitColumnCommand('view.update', () => columnCommand('dbx.property.aggregate.sum').click());
+  assert.equal(calculatedColumn.data.views.find(({ id }) => id === columnView.id)?.aggregations?.[points.id], 'sum');
+  await openCommandMenu(progress.name);
+  const groupedColumn = await commitColumnCommand('view.update', () => columnCommand('dbx.header.group').click());
+  assert.equal(groupedColumn.data.views.find(({ id }) => id === columnView.id)?.groupBy, progress.id);
+  assert.equal(await current.locator('.qdb-table-group tr[data-row-id]').count(), 2);
+  await commitColumnCommand('view.update', () => current.getByRole('button', { name: t('dbx.header.ungroup'), exact: true }).click());
+
+  await openCommandMenu(extra.name);
+  const hiddenColumn = await commitColumnCommand('view.update', () => columnCommand('dbx.header.hideColumn').click());
+  assert.ok(hiddenColumn.data.views.find(({ id }) => id === columnView.id)?.hiddenProperties.includes(extra.id));
+  assert.deepEqual(hiddenColumn.data.views.find(({ id }) => id === otherColumnView.id)?.hiddenProperties, []);
+  assert.ok(hiddenColumn.data.schema.properties.some(({ id }) => id === extra.id));
+  assert.equal(hiddenColumn.data.rows.find(({ id }) => id === 'command-low')?.cells[extra.id], '보존할 값');
+  await commandHeader(extra.name).waitFor({ state: 'hidden' });
+
+  await openCommandMenu(points.name);
+  await columnCommand('dbx.header.insertRight').click();
+  const commandPicker = current.locator('.qdb-property-type-picker:popover-open');
+  const insertedColumn = await commitColumnCommand('property.add', () => commandPicker.getByRole('button', {
+    name: t('dbx.property.type.text'), exact: true,
+  }).click());
+  assert.ok(insertedColumn.action.type === 'property.add');
+  assert.deepEqual(insertedColumn.action.placement, { viewId: columnView.id, anchorId: points.id, side: 'right' });
+  const insertedOrder = insertedColumn.data.views.find(({ id }) => id === columnView.id)!.propertyOrder;
+  assert.equal(insertedOrder[insertedOrder.indexOf(points.id) + 1], insertedColumn.action.property.id);
+  await openCommandMenu(points.name);
+  const duplicateColumn = await commitColumnCommand('property.duplicate', () => columnCommand('dbx.property.duplicate').click());
+  assert.ok(duplicateColumn.action.type === 'property.duplicate');
+  assert.equal(duplicateColumn.action.id, points.id);
+  assert.equal(duplicateColumn.action.viewId, columnView.id);
+  const duplicateColumnId = duplicateColumn.action.newId;
+  const copyName = `${points.name} (1)`;
+  assert.deepEqual(duplicateColumn.data.schema.properties.find(({ id }) => id === duplicateColumnId), {
+    ...points, id: duplicateColumnId, name: copyName,
+  });
+  assert.ok(duplicateColumn.data.rows.every(({ cells }) => !(duplicateColumnId in cells)));
+  await openCommandMenu(copyName);
+  await columnCommand('dbx.property.delete').click();
+  const confirmColumnDelete = current.getByRole('dialog', { name: t('dbx.property.delete'), exact: true });
+  await confirmColumnDelete.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+  await confirmColumnDelete.waitFor({ state: 'hidden' });
+  assert.ok((await columnData()).schema.properties.some(({ id }) => id === duplicateColumnId));
+  await openCommandMenu(copyName);
+  await columnCommand('dbx.property.delete').click();
+  const removedColumn = await commitColumnCommand('property.delete', () => confirmColumnDelete.getByRole('button', {
+    name: t('dbx.property.deleteConfirm'), exact: true,
+  }).click());
+  assert.deepEqual(removedColumn.action, { type: 'property.delete', id: duplicateColumnId });
+  const archivedColumn = await request<{ properties: Array<{ id: string }> }>(owner, `${columnEndpoint}/deleted-properties`);
+  assert.deepEqual(archivedColumn.properties.map(({ id }) => id), [duplicateColumnId]);
+  await current.reload();
+  await commandHeader(points.name).waitFor();
+  assert.equal(await commandHeader(copyName).count(), 0);
+  assert.equal(await commandHeader(extra.name).count(), 0);
+  assert.deepEqual(await commandRows(), ['command-high', 'command-mid']);
+
+  stage = 'linked column menus separate view access from source schema access';
+  const columnDoc = await request<Page>(owner, '/api/pages', 'POST', { title: '열 메뉴 연결 검증', type: 'doc', scope: 'personal' });
+  const linkedColumnId = crypto.randomUUID();
+  await request(owner, `${columnEndpoint}/linked`, 'POST', {
+    id: linkedColumnId, pageId: columnDoc.id, view: { ...otherColumnView, id: linkedColumnId },
+  });
+  for (const [pageId, permission] of [[columnSource.id, 'view'], [columnDoc.id, 'edit']] as const) {
+    await request(owner, `/api/pages/${pageId}/sharing/people`, 'POST', { email: 'viewer@example.test', permission });
+  }
+  const columnViewerPage = await viewer.newPage();
+  columnViewerPage.setDefaultTimeout(15000);
+  columnViewerPage.on('pageerror', (error) => errors.push(error.message));
+  await columnViewerPage.goto(`${origin}/${columnDoc.id}`);
+  await columnViewerPage.locator('.quilt-linked-database .qdb-table').waitFor();
+  await openCommandMenu(progress.name, columnViewerPage);
+  for (const schemaAction of ['dbx.header.editColumn', 'dbx.header.insertLeft', 'dbx.header.insertRight', 'dbx.property.duplicate', 'dbx.property.delete']) {
+    assert.equal(await columnCommand(schemaAction, columnViewerPage).count(), 0);
+  }
+  const linkedColumnPath = `/api/database/linked/${linkedColumnId}`;
+  const [savedLinkedColumn] = await Promise.all([
+    columnViewerPage.waitForResponse((entry) => entry.url() === `${origin}${linkedColumnPath}` && entry.request().method() === 'PATCH'),
+    columnCommand('dbx.header.hideColumn', columnViewerPage).click(),
+  ]);
+  assert.equal(savedLinkedColumn.ok(), true, await savedLinkedColumn.text());
+  await commandHeader(progress.name, columnViewerPage).waitFor({ state: 'hidden' });
+  assert.deepEqual((await request<{ data: DbData }>(viewer, linkedColumnPath)).data.views[0].hiddenProperties, [progress.id]);
+  assert.ok((await columnData()).views.every(({ hiddenProperties }) => !hiddenProperties.includes(progress.id)));
+  assert.ok((await columnData()).schema.properties.some(({ id }) => id === progress.id));
+  await columnViewerPage.goto(`${origin}/${columnSource.id}`);
+  await columnViewerPage.locator('.qdb-table').waitFor();
+  assert.equal(await columnViewerPage.getByRole('button', { name: t('dbx.editProperty', { name: progress.name }), exact: true })
+    .and(columnViewerPage.locator('button:enabled')).count(), 0);
+  await columnViewerPage.close();
+
+  await current.goto(`${origin}/${columnDoc.id}`);
+  await current.locator('.quilt-linked-database .qdb-table').waitFor();
+  await openCommandMenu(points.name);
+  const [linkedDuplicateResponse] = await Promise.all([
+    current.waitForResponse((entry) => entry.url() === `${origin}${linkedColumnPath}/properties` && entry.request().method() === 'POST'),
+    columnCommand('dbx.property.duplicate').click(),
+  ]);
+  assert.equal(linkedDuplicateResponse.ok(), true, await linkedDuplicateResponse.text());
+  const { propertyId: linkedDuplicateId } = await linkedDuplicateResponse.json() as { propertyId: string };
+  const linkedOrder = (await request<{ data: DbData }>(owner, linkedColumnPath)).data.views[0].propertyOrder;
+  assert.equal(linkedOrder[linkedOrder.indexOf(points.id) + 1], linkedDuplicateId);
+  const afterLinkedDuplicate = await columnData();
+  assert.ok(afterLinkedDuplicate.schema.properties.some(({ id }) => id === linkedDuplicateId));
+  const mainOrder = afterLinkedDuplicate.views.find(({ id }) => id === columnView.id)!.propertyOrder;
+  assert.notEqual(mainOrder[mainOrder.indexOf(points.id) + 1], linkedDuplicateId);
+  assert.ok(afterLinkedDuplicate.rows.every(({ cells }) => !(linkedDuplicateId in cells)));
+  console.log('Verified: ordinary header menus handle view-only drafts and commands, schema duplication and deletion, and linked destination permissions independently');
 
   stage = 'twelve-column geometry and quiet display cells';
   await current.goto(`${origin}/${source.id}`);

@@ -7,7 +7,7 @@ import { Hono } from 'hono';
 import type { AppEnv, Comment, Page, Workspace } from '../../worker/src/types';
 import type {
   DbConditionalColorOperation, DbConditionalColorRule, DbData, DbDeletedProperty, DbFilter, DbFilterExpression,
-  DbMutation, DbRowPageOptions, DbRowPropertyPlacement,
+  DbLinkedPropertyOperation, DbMutation, DbRowPageOptions, DbRowPropertyPlacement,
   DbRowLayoutTabOperation, DbRowPropertyModuleOperation, DbRowPropertySectionOperation, DbTemplate,
 } from '../../worker/src/lib/database-types';
 import {
@@ -366,6 +366,23 @@ test('linked and published conditional colors retain approved relation operands 
     assert.ok(!JSON.parse(String(savedLinked.view_json)).conditionalColors.some(
       ({ condition }: DbConditionalColorRule) => condition.id === 'safe',
     ));
+  } finally {
+    await f.close();
+  }
+});
+
+test('inserting adjacent to a frozen source column preserves the visible frozen column count', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'frozen', name: 'Frozen', type: 'text' } });
+    await f.mutate({ type: 'view.update', id: 'default', patch: { frozenThrough: 'frozen', widths: { frozen: 240 } } });
+    const after = await f.mutate({
+      type: 'property.add', property: { id: 'inserted', name: 'Inserted', type: 'text' },
+      placement: { viewId: 'default', anchorId: 'frozen', side: 'left' },
+    });
+    assert.deepEqual(after.views[0].propertyOrder, ['title', 'inserted', 'frozen']);
+    assert.equal(after.views[0].frozenThrough, 'inserted');
+    assert.deepEqual(after.views[0].widths, { frozen: 240 });
   } finally {
     await f.close();
   }
@@ -2379,6 +2396,161 @@ test('database template drafts are absent from read-only, link, history, and pub
     assert.equal(history.status, 200);
     assertRedacted(JSON.parse((await history.json() as { content: string }).content));
   } finally {
+    await f.close();
+  }
+});
+
+test('linked table property operations update the source schema and only the targeted linked placement', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Linked tables', 'doc');
+    await f.mutate({ type: 'property.add', property: { id: 'state', name: 'State', type: 'select', options: [
+      { id: 'ready', name: 'Ready', color: 'green' },
+    ] } });
+    await f.mutate({ type: 'property.add', property: { id: 'amount', name: 'Amount', type: 'number' } });
+    await f.addRow('filled', 'Filled', { state: 'ready', amount: 9 });
+    await f.mutate({ type: 'template.add', template: {
+      id: 'fixture', name: 'Template', content: '', cells: { state: 'ready' },
+    } });
+    const source = await f.mutate({ type: 'view.update', id: 'default', patch: {
+      propertyOrder: ['title', 'amount', 'state'], widths: { state: 111 }, frozenThrough: 'state',
+    } });
+    const linkedId = crypto.randomUUID(), secondId = crypto.randomUUID();
+    for (const view of [
+      { ...source.views[0], id: linkedId, propertyOrder: ['title', 'state', 'amount'], widths: { state: 333, amount: 414 } },
+      { ...source.views[0], id: secondId, widths: { state: 222 } },
+    ]) {
+      const response = await f.req('owner', `${f.endpoint}/linked`, 'POST', { id: view.id, pageId: target.id, view });
+      assert.equal(response.status, 200, await response.clone().text());
+    }
+    const endpoint = `/api/database/linked/${linkedId}`;
+    const linked = async (id = linkedId) => {
+      const response = await f.req('owner', `/api/database/linked/${id}`);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as { data: DbData; viewRevision: string };
+    };
+    const submit = (viewRevision: string, operation: DbLinkedPropertyOperation) =>
+      f.req('owner', `${endpoint}/properties`, 'POST', { viewRevision, operation });
+    const initial = await linked();
+    const duplicate: DbLinkedPropertyOperation = { type: 'property.duplicate', id: 'state', newId: 'state_copy' };
+    const duplicated = await submit(initial.viewRevision, duplicate);
+    assert.equal(duplicated.status, 200, await duplicated.clone().text());
+    const duplicateResult = await duplicated.json() as { propertyId: string; revision: number; viewRevision: string };
+    assert.equal(duplicateResult.propertyId, 'state_copy');
+    const [afterDuplicate] = (await linked()).data.views;
+    assert.deepEqual(afterDuplicate.propertyOrder, ['title', 'state', 'state_copy', 'amount']);
+    assert.equal(afterDuplicate.widths.state_copy, 333);
+    assert.equal(afterDuplicate.frozenThrough, 'state_copy');
+
+    const insert: DbLinkedPropertyOperation = {
+      type: 'property.add', property: { id: 'inserted', name: 'Inserted', type: 'text' }, anchorId: 'state', side: 'left',
+    };
+    const inserted = await submit(duplicateResult.viewRevision, insert);
+    assert.equal(inserted.status, 200, await inserted.clone().text());
+    const afterInsert = await linked();
+    assert.deepEqual(afterInsert.data.views[0].propertyOrder, ['title', 'inserted', 'state', 'state_copy', 'amount']);
+    assert.equal(afterInsert.data.views[0].widths.inserted, undefined);
+    assert.equal(afterInsert.data.views[0].frozenThrough, 'state');
+    const replay = await submit(initial.viewRevision, duplicate);
+    assert.equal(replay.status, 200, await replay.clone().text());
+    assert.deepEqual(await replay.json(), {
+      propertyId: 'state_copy', revision: afterInsert.data.revision, viewRevision: afterInsert.viewRevision,
+    });
+
+    const append: DbLinkedPropertyOperation = { type: 'property.add', property: { id: 'appended', name: 'Appended', type: 'text' } };
+    assert.equal((await submit(initial.viewRevision, append)).status, 409);
+    assert.equal((await f.get()).schema.properties.some(({ id }) => id === 'appended'), false);
+    const appended = await submit(afterInsert.viewRevision, append);
+    assert.equal(appended.status, 200, await appended.clone().text());
+    assert.equal((await linked()).data.views[0].propertyOrder.at(-1), 'appended');
+    const result = await f.get();
+    assert.deepEqual(result.views[0].propertyOrder, ['title', 'amount', 'state', 'state_copy', 'inserted', 'appended']);
+    assert.deepEqual(result.views[0].widths, { state: 111 });
+    assert.equal(result.views[0].frozenThrough, 'state');
+    const [otherView] = (await linked(secondId)).data.views;
+    assert.deepEqual(otherView.propertyOrder, result.views[0].propertyOrder);
+    assert.deepEqual(otherView.widths, { state: 222 });
+    assert.deepEqual(result.schema.properties.find(({ id }) => id === 'state_copy'), {
+      id: 'state_copy', name: 'State (1)', type: 'select', options: [{ id: 'ready', name: 'Ready', color: 'green' }],
+    });
+    assert.deepEqual(result.rows[0].cells, { title: 'Filled', state: 'ready', amount: 9 });
+    assert.deepEqual(result.templates?.[0].cells, { state: 'ready' });
+
+    await f.mutate({ type: 'property.delete', id: 'inserted' });
+    const latest = await linked();
+    assert.equal((await submit(latest.viewRevision, insert)).status, 409);
+    assert.equal((await f.get()).schema.properties.some(({ id }) => id === 'inserted'), false);
+    assert.equal((await linked()).viewRevision, latest.viewRevision);
+  } finally {
+    await f.close();
+  }
+});
+
+test('linked property edits require both grants, honor the structure lock, and reject concurrent placement safely', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const target = await f.create('Linked table', 'doc');
+    const source = await f.get();
+    const id = crypto.randomUUID();
+    const created = await f.req('owner', `${f.endpoint}/linked`, 'POST', {
+      id, pageId: target.id, view: { ...source.views[0], id },
+    });
+    assert.equal(created.status, 200, await created.clone().text());
+    const linked = `/api/database/linked/${id}`;
+    const { viewRevision } = await (await f.req('owner', linked)).json() as { viewRevision: string };
+    const operation: DbLinkedPropertyOperation = {
+      type: 'property.add', property: { id: 'linked_column', name: 'Linked column', type: 'text' }, anchorId: 'title', side: 'right',
+    };
+    const submit = (actor: string, revision = viewRevision) => f.req(actor, `${linked}/properties`, 'POST', {
+      viewRevision: revision, operation,
+    });
+    const grant = async (page: Page, permission: 'edit' | 'view', create = false) => {
+      const people = `/api/pages/${page.id}/sharing/people`;
+      const response = create
+        ? await f.req('owner', people, 'POST', { email: 'member@example.test', permission })
+        : await f.req('owner', `${people}/member`, 'PUT', { permission });
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    await grant(f.page, 'view', true);
+    await grant(target, 'edit', true);
+    assert.equal((await submit('member')).status, 403);
+    await grant(f.page, 'edit');
+    await grant(target, 'view');
+    assert.equal((await submit('member')).status, 403);
+    await grant(target, 'edit');
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await submit('member')).status, 409);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+    for (const page of [f.page, target]) {
+      const shared = await f.req('owner', `/api/pages/${page.id}/sharing`, 'PUT', { access: 'link', permission: 'edit' });
+      assert.equal(shared.status, 200, await shared.clone().text());
+    }
+    assert.equal((await f.req('other', linked)).status, 200);
+    assert.equal((await submit('other')).status, 403);
+
+    const before = await f.get();
+    let raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced) {
+        raced = true;
+        f.db.sqlite.prepare("UPDATE linked_database_views SET view_json=json_set(view_json,'$.name','Concurrent rename') WHERE id=?").run(id);
+      }
+      return batch(statements);
+    };
+    assert.equal((await submit('member')).status, 409);
+    assert.equal(raced, true);
+    f.db.batch = batch;
+    assert.equal((await f.get()).revision, before.revision);
+    assert.equal((await f.get()).schema.properties.some(({ id: propertyId }) => propertyId === 'linked_column'), false);
+    const after = await (await f.req('member', linked)).json() as { data: DbData; viewRevision: string };
+    assert.equal(after.data.views[0].name, 'Concurrent rename');
+    assert.notEqual(after.viewRevision, viewRevision);
+    const saved = await submit('member', after.viewRevision);
+    assert.equal(saved.status, 200, await saved.clone().text());
+    assert.equal((await f.get()).schema.properties.at(-1)?.id, 'linked_column');
+  } finally {
+    f.db.batch = batch;
     await f.close();
   }
 });

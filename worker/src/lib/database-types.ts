@@ -382,6 +382,10 @@ export const DATABASE_ROW_LAYOUT_FIELDS = [
   'rowPageOptions',
   'rowLayoutTabs',
 ] as const satisfies readonly (keyof DbData)[];
+export type DbLinkedPropertyOperation =
+  | { type: 'property.add'; property: DbProperty; anchorId?: string | null; side?: 'left' | 'right' }
+  | { type: 'property.duplicate'; id: string; newId: string };
+
 export type DbMutation =
   | { type: 'database.lock'; scope: 'everyone' | 'personal'; locked: boolean }
   | { type: 'database.rowLayout.reset' }

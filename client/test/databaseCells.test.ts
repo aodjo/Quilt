@@ -5,7 +5,7 @@ import { allowedCellAggregations, changedPropertyPatch } from '../src/lib/databa
 import { aggregate } from '../src/lib/databaseView';
 import { applyDatabaseMutation, normalizeDatabase } from '../../worker/src/lib/database';
 
-const base = ['count', 'count_values'];
+const base = ['count', 'count_values', 'count_unique', 'count_empty', 'count_not_empty', 'percent_empty', 'percent_not_empty'];
 const numeric = [...base, 'sum', 'average', 'min', 'max'];
 const dates = [...base, 'earliest_date', 'latest_date'];
 const property = (type: DbProperty['type']): DbProperty => ({ id: 'value', name: 'Value', type });
@@ -36,14 +36,7 @@ test('footer calculations respect declared types rather than numeric or date-loo
 
 test('title calculations distinguish duplicate, empty, and filled rows', () => {
   const values = ['same title', '', 'same title', null];
-  assert.deepEqual(allowedCellAggregations(property('title'), values), [
-    ...base,
-    'count_unique',
-    'count_empty',
-    'count_not_empty',
-    'percent_empty',
-    'percent_not_empty',
-  ]);
+  assert.deepEqual(allowedCellAggregations(property('title'), values), base);
   assert.equal(aggregate(values, 'count_unique'), 1);
   assert.equal(aggregate(values, 'count_empty'), 2);
   assert.equal(aggregate(values, 'count_not_empty'), 2);

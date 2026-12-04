@@ -1,22 +1,34 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Menu, SlidersHorizontal, Table2 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { databaseRowDescendants, structureLockedFor } from '../../../../worker/src/lib/database';
+import { DATABASE_FILTER_LIMIT, type DbLinkedPropertyOperation } from '../../../../worker/src/lib/database-types';
+import { countFilterExpressions, isFilterGroup, pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
+import { defaultStatusOptions } from '../../../../worker/src/lib/database-status';
 import { useAppContext } from '../../App';
 import { Breadcrumb } from '../Breadcrumb';
 import { PageHeader } from '../PageHeader';
 import * as api from '../../lib/api';
-import type { DbRow, DbValue } from '../../lib/api';
-import { createDatabaseOption, linkedDatabaseViewPath, seedNewRowStatus } from '../../lib/databaseView';
+import type { DbFilter, DbProperty, DbPropertyType, DbRow, DbValue, DbView } from '../../lib/api';
+import { createDatabaseOption, isCompleteDatabaseFilter, linkedDatabaseViewPath, seedNewRowStatus } from '../../lib/databaseView';
+import { canDuplicateDatabaseProperty, changedPropertyPatch, unusedDatabasePropertyName } from '../../lib/databaseCells';
+import { newColumnFilter } from '../../lib/databaseColumnFilters';
+import { computedDatabaseDateProperties } from '../../lib/databaseDateFilters';
 import { useI18n } from '../../i18n';
 import { DatabaseNewRow } from './DatabaseNewRow';
 import { DatabaseSurface } from './DatabaseSurface';
+import { ColumnQuickSettings } from './ColumnQuickSettings';
+import { DatabaseViewActionDialog } from './DatabaseViewActionDialog';
+import { PropertyEditor } from './PropertyEditor';
+import { PropertyTypePicker } from './PropertyTypePicker';
 import { RowHierarchyDialog } from './RowHierarchyDialog';
 import { ViewSettings } from './ViewSettings';
 import { useDatabaseChoices } from './useDatabaseChoices';
 import './linked-database.css';
 
 type LinkedResult = Awaited<ReturnType<typeof api.fetchLinkedDatabaseView>>;
+type ColumnDraft = Partial<Pick<DbView, 'filters' | 'sorts'>>;
+type PropertyPlacement = { anchorId: string; side: 'left' | 'right' };
 
 export function LinkedDatabasePage({ pageId, linkId, readOnly }: {
   pageId: string;
@@ -82,8 +94,9 @@ export function LinkedDatabaseBlock({
   readOnly?: boolean;
   live?: boolean;
 }) {
-  const { t } = useI18n();
-  const actorId = useAppContext().user?.id;
+  const { t, locale } = useI18n();
+  const context = useAppContext();
+  const actorId = context.user?.id;
   const { hash } = useLocation();
   const navigate = useNavigate();
   const element = useRef<HTMLElement>(null);
@@ -93,10 +106,19 @@ export function LinkedDatabaseBlock({
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
-  const [settings, setSettings] = useState<LinkedResult>();
+  const [settings, setSettings] = useState<LinkedResult & { tab?: string }>();
+  const [columnDraft, setColumnDraft] = useState<{ linkId: string; change: ColumnDraft }>();
+  const [openFilter, setOpenFilter] = useState<{ linkId: string; filterId: string; request: string }>();
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [propertyPicker, setPropertyPicker] = useState<PropertyPlacement & { anchor: HTMLElement }>();
+  const [propertyEditor, setPropertyEditor] = useState<{ property?: DbProperty; type?: DbPropertyType; name?: string; placement?: PropertyPlacement }>();
+  const [propertyToDelete, setPropertyToDelete] = useState<DbProperty>();
   const [hierarchyRowId, setHierarchyRowId] = useState<string>();
   const refresh = useRef<() => Promise<void>>(async () => {});
   const choices = useDatabaseChoices(display === 'page' ? null : result?.data ?? null, workspaceId.current);
+  const schema = result?.data.schema;
+  const computed = result?.data.computed;
+  const computedDates = useMemo(() => schema ? computedDatabaseDateProperties({ schema, computed }) : new Set<string>(), [schema, computed]);
 
   useEffect(() => {
     if (!linkId || !live) return;
@@ -172,6 +194,8 @@ export function LinkedDatabaseBlock({
     );
   }
   const canEdit = !readOnly && (data.permission === 'edit' || data.permission === 'full');
+  const canConfigure = !readOnly && result.canConfigure;
+  const canEditSchema = canConfigure && canEdit && !structureLockedFor(data, actorId);
   const canEditHierarchy = canEdit && !!data.subItemsEnabled;
   const hierarchyRow = data.rows.find((row) => row.id === hierarchyRowId);
   const mutate = (action: api.DbMutation) =>
@@ -187,16 +211,77 @@ export function LinkedDatabaseBlock({
     }
   };
   const openRow = (row: DbRow) => navigate(`/${sourceId}?row=${encodeURIComponent(row.id)}`);
-  const selectedView = data.views[0];
-  const changeLinkedView = async (changes: Partial<typeof selectedView>) => {
+  const sharedView = data.views[0];
+  const draft = canConfigure && columnDraft?.linkId === linkId ? columnDraft.change : undefined;
+  const shownFilters = draft?.filters ?? sharedView.filters;
+  const selectedView = draft ? {
+    ...sharedView, ...draft, filters: draft.filters ? pruneFilterExpressions(draft.filters, isCompleteDatabaseFilter) : sharedView.filters,
+  } : sharedView;
+  const changed = !!draft && (JSON.stringify(selectedView.filters) !== JSON.stringify(sharedView.filters) ||
+    JSON.stringify(selectedView.sorts) !== JSON.stringify(sharedView.sorts));
+  const changeLinkedView = async (changes: Partial<DbView>) => {
     try {
       setError('');
-      await api.updateLinkedDatabaseView(linkId, { ...selectedView, ...changes }, result.viewRevision);
+      const settings = { ...sharedView, ...changes };
+      delete settings.conditionalColors;
+      await api.updateLinkedDatabaseView(linkId, settings, result.viewRevision);
       await refresh.current();
+      return true;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('dbx.saveFailed'));
       await refresh.current();
+      return false;
     }
+  };
+  const updateDraft = (change: ColumnDraft) => setColumnDraft((current) => ({
+    linkId, change: { ...(current?.linkId === linkId ? current.change : undefined), ...change },
+  }));
+  const editView = (tab: string) => setSettings({ ...result, tab });
+  const selectFilter = (property: DbProperty) => {
+    let filter = shownFilters.find((filter): filter is DbFilter => !isFilterGroup(filter) && filter.propertyId === property.id);
+    if (!filter) {
+      if (shownFilters.some(isFilterGroup) || countFilterExpressions(shownFilters) >= DATABASE_FILTER_LIMIT) {
+        editView('filters');
+        return;
+      }
+      filter = newColumnFilter(property, computedDates.has(property.id));
+      updateDraft({ filters: [...shownFilters, filter] });
+    }
+    setOpenFilter({ linkId, filterId: filter.id, request: crypto.randomUUID() });
+  };
+  const updateFilter = (next: DbFilter) => {
+    updateDraft({ filters: shownFilters.map((filter) => filter.id === next.id ? next : filter) });
+    setOpenFilter(undefined);
+  };
+  const resetDraft = () => {
+    setColumnDraft(undefined);
+    setOpenFilter(undefined);
+  };
+  const saveDraft = async () => {
+    if (savingDraft || !changed) return;
+    setSavingDraft(true);
+    try {
+      if (await changeLinkedView({ ...(draft?.filters && { filters: selectedView.filters }), ...(draft?.sorts && { sorts: selectedView.sorts }) })) {
+        setColumnDraft((current) => current === columnDraft ? undefined : current);
+      }
+    } finally {
+      setSavingDraft(false);
+    }
+  };
+  const changeTableProperty = async (operation: DbLinkedPropertyOperation) => {
+    await api.changeLinkedTableProperty(linkId, operation, result.viewRevision);
+    await refresh.current();
+  };
+  const editSourceProperty = async (action: api.DbMutation) => {
+    await mutate(action);
+    await refresh.current();
+  };
+  const runColumnAction = (work: () => Promise<unknown>) => {
+    setError('');
+    void work().catch(async (cause) => {
+      setError(cause instanceof Error ? cause.message : t('dbx.saveFailed'));
+      await refresh.current();
+    });
   };
   const reorderLinkedRow = (rowId: string, beforeId: string | null) => {
     const order = [...new Set([...(selectedView.rowOrder ?? []), ...data.rows.map(({ id }) => id)])]
@@ -257,11 +342,11 @@ export function LinkedDatabaseBlock({
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        {!readOnly && result.canConfigure && (
+        {canConfigure && (
           <button
             type="button"
             aria-label={t('dbx.viewSettings')}
-            onClick={() => setSettings(result)}
+            onClick={() => editView('layout')}
           >
             <SlidersHorizontal size={16} aria-hidden="true" />
           </button>
@@ -275,12 +360,42 @@ export function LinkedDatabaseBlock({
         )}
       </header>
       {(error || failed) && <p role="alert">{error || t('db.loadFailed')}</p>}
+      {canConfigure && (shownFilters.some((filter) => !isFilterGroup(filter)) || !!draft?.sorts?.length || changed) && (
+        <div className="qdb-quick-view" aria-label={t('dbx.header.quickSettings')}>
+          <ColumnQuickSettings filters={shownFilters} sorts={draft?.sorts} properties={data.schema.properties}
+            computedDates={computedDates} choices={choices} openFilter={openFilter?.linkId === linkId ? openFilter : undefined}
+            changed={changed} saving={savingDraft} onFilter={updateFilter} onRemoveFilter={(id) => {
+              updateDraft({ filters: shownFilters.filter((filter) => filter.id !== id) });
+              setOpenFilter(undefined);
+            }} onSortSettings={() => editView('sorts')} onReset={resetDraft} onSave={() => void saveDraft()} />
+        </div>
+      )}
       <DatabaseSurface
         data={data}
         view={selectedView}
         query={query}
         readOnly={!canEdit}
         choices={choices}
+        columnActions={canConfigure ? {
+          filter: selectFilter,
+          sort: (sorts) => updateDraft({ sorts }),
+          updateView: (patch) => { void changeLinkedView(patch); },
+          ...canEditSchema && {
+            updateProperty: (property, patch) => runColumnAction(() => editSourceProperty({ type: 'property.update', id: property.id, patch })),
+            edit: (property) => setPropertyEditor({ property }),
+            insert: (property, side, anchor) => setPropertyPicker({ anchorId: property.id, side, anchor }),
+            duplicate: (property) => runColumnAction(() => changeTableProperty({ type: 'property.duplicate', id: property.id, newId: crypto.randomUUID() })),
+            remove: setPropertyToDelete,
+          },
+        } : undefined}
+        onProperty={canEditSchema ? (property) => setPropertyEditor(property === 'new' ? {} : { property }) : undefined}
+        onResize={canConfigure ? (property, width) => changeLinkedView({ widths: { ...sharedView.widths, [property.id]: width } }) : undefined}
+        onAggregate={canConfigure ? (property, operation) => {
+          const aggregations = { ...sharedView.aggregations };
+          if (operation) aggregations[property.id] = operation;
+          else delete aggregations[property.id];
+          void changeLinkedView({ aggregations });
+        } : undefined}
         onOpenRow={openRow}
         onAdd={canEdit ? addRow : undefined}
         onAddSubItem={
@@ -320,6 +435,38 @@ export function LinkedDatabaseBlock({
             : undefined
         }
       />
+      {canEditSchema && propertyPicker && (
+        <PropertyTypePicker anchor={propertyPicker.anchor} side={propertyPicker.side}
+          onClose={() => setPropertyPicker(undefined)} onSelect={(type) => {
+            const { anchorId, side } = propertyPicker;
+            const name = unusedDatabasePropertyName(data.schema.properties, t(`dbx.property.type.${type}`));
+            setPropertyPicker(undefined);
+            if (type === 'formula' || type === 'relation' || type === 'rollup') {
+              setPropertyEditor({ type, name, placement: { anchorId, side } });
+              return;
+            }
+            const property = { id: crypto.randomUUID(), type, name, ...(type === 'status' && { options: defaultStatusOptions(locale) }) };
+            runColumnAction(() => changeTableProperty({ type: 'property.add', property, anchorId, side }));
+          }} />
+      )}
+      {canEditSchema && propertyEditor && (
+        <PropertyEditor property={propertyEditor.property} initialType={propertyEditor.type} initialName={propertyEditor.name}
+          data={data} databases={Object.values(context.pages).filter((page) => page.type === 'database' && !page.wrappedKey)
+            .map((page) => ({ id: page.id, title: page.title || t('common.untitled') }))} loadDatabase={api.fetchDatabase}
+          onSave={(property) => propertyEditor.property
+            ? editSourceProperty({ type: 'property.update', id: property.id, patch: changedPropertyPatch(propertyEditor.property, property) })
+            : changeTableProperty({ type: 'property.add', property, ...propertyEditor.placement })}
+          onDuplicate={propertyEditor.property && canDuplicateDatabaseProperty(propertyEditor.property) ? () =>
+            changeTableProperty({ type: 'property.duplicate', id: propertyEditor.property!.id, newId: crypto.randomUUID() }) : undefined}
+          onDelete={propertyEditor.property && propertyEditor.property.type !== 'title' ? () =>
+            editSourceProperty({ type: 'property.delete', id: propertyEditor.property!.id }) : undefined}
+          onClose={() => setPropertyEditor(undefined)} />
+      )}
+      {canEditSchema && propertyToDelete && (
+        <DatabaseViewActionDialog mode="deleteProperty" label={propertyToDelete.name}
+          onConfirm={() => editSourceProperty({ type: 'property.delete', id: propertyToDelete.id })}
+          onClose={() => setPropertyToDelete(undefined)} />
+      )}
       {canEditHierarchy && hierarchyRow && (
         <RowHierarchyDialog
           key={hierarchyRow.id}
@@ -334,10 +481,11 @@ export function LinkedDatabaseBlock({
           onClose={() => setHierarchyRowId(undefined)}
         />
       )}
-      {settings && !readOnly && result.canConfigure && (
+      {settings && canConfigure && (
         <ViewSettings
           data={{ ...settings.data, relationOptions: { ...choices, ...settings.data.relationOptions } }}
-          view={settings.data.views[0]}
+          view={draft ? selectedView : settings.data.views[0]}
+          initialTab={settings.tab}
           showRowOpenMode={false}
           showTemplateDefault={
             canEdit &&
@@ -367,6 +515,7 @@ export function LinkedDatabaseBlock({
             delete layout.conditionalColors;
             await api.updateLinkedDatabaseView(linkId, layout, settings.viewRevision);
             await refresh.current();
+            resetDraft();
           }}
           onClose={() => setSettings(undefined)}
         />

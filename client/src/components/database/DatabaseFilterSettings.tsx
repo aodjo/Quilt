@@ -208,7 +208,7 @@ function StatusFilterValue({
   );
 }
 
-export function DatabaseFilterValue({ filter, property, update, choices, disabled, inputType, commitOnBlur, computedDate }: {
+export function DatabaseFilterValue({ filter, property, update, choices, disabled, inputType, commitOnBlur, computedDate, placeholder, maxLength }: {
   filter: DbFilter;
   property?: DbProperty;
   update: (patch: Partial<DbFilter>) => void;
@@ -217,6 +217,8 @@ export function DatabaseFilterValue({ filter, property, update, choices, disable
   inputType?: 'number' | 'date';
   commitOnBlur?: boolean;
   computedDate?: boolean;
+  placeholder?: string;
+  maxLength?: number;
 }) {
   const { t } = useI18n();
   if (!filterUsesValue(filter.operator)) return null;
@@ -248,6 +250,8 @@ export function DatabaseFilterValue({ filter, property, update, choices, disable
       type={inputType ?? (filter.operator === 'before' || filter.operator === 'after' ? 'date' : 'text')}
       step={inputType === 'number' ? 'any' : undefined}
       disabled={disabled}
+      placeholder={placeholder}
+      maxLength={maxLength}
       {...(commitOnBlur ? {
         defaultValue: value,
         onBlur: (event: React.FocusEvent<HTMLInputElement>) => {

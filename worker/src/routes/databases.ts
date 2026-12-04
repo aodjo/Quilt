@@ -5,6 +5,7 @@ import {
   DATABASE_ROW_LAYOUT_FIELDS,
   DATABASE_VIEW_TYPES,
   type DbData,
+  type DbLinkedPropertyOperation,
   type DbMutation,
   type DbProperty,
   type DbRow,
@@ -58,7 +59,7 @@ import {
 } from '../db/database-deleted-properties';
 import { restoreDatabaseProperty } from '../lib/database-deleted-properties';
 import { getUserById } from '../db/users';
-import { linkPermission, pagePermission, permissionRank } from '../db/permissions';
+import { linkPermission, pagePermission, pagePermissionRankQuery, permissionRank } from '../db/permissions';
 import { appendLinkedViewToDocument } from '../db/linked-views';
 import {
   getTemplateRepeat,
@@ -544,6 +545,35 @@ interface RepeatCreation {
   processedAt: number;
 }
 
+interface LinkedPropertyCommit {
+  id: string;
+  oldViewJson: string;
+  viewJson: string;
+  destination: Page;
+  destinationContent: string;
+  actorId: string;
+}
+
+function linkedPropertyPreconditions(page: Page, linked?: LinkedPropertyCommit) {
+  if (!linked) return { sql: '', values: [] };
+  const { actorId, destination, destinationContent, id, oldViewJson } = linked;
+  const editor = permissionRank('edit');
+  const access = (pageId: string) => [pageId, actorId, actorId, actorId, actorId, editor];
+  return {
+    sql: `AND EXISTS(SELECT 1 FROM linked_database_views WHERE id=? AND source_id=? AND page_id=? AND view_json=?)
+      AND EXISTS(SELECT 1 FROM pages_meta AS source JOIN pages_meta AS destination
+        ON source.workspace_id IS destination.workspace_id
+        WHERE source.id=? AND source.created_at=? AND source.type='database' AND NULLIF(source.wrapped_key,'') IS NULL
+        AND destination.id=? AND destination.created_at=? AND destination.type='doc' AND NULLIF(destination.wrapped_key,'') IS NULL)
+      AND EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND type='doc' AND content=?)
+      AND (${pagePermissionRankQuery(false)})>=?
+      AND (${pagePermissionRankQuery(false)})>=?`,
+    values: [id, page.id, destination.id, oldViewJson,
+      page.id, page.createdAt, destination.id, destination.createdAt, destination.id, destinationContent,
+      ...access(page.id), ...access(destination.id)],
+  };
+}
+
 function newPersonAssignments(before: DbData, after: DbData) {
   const properties = after.schema.properties.filter(({ type, personNotifications }) =>
     type === 'person' && personNotifications !== 'none');
@@ -577,6 +607,7 @@ async function commit(
   repeatCreation?: RepeatCreation,
   activityActor?: ReturnType<typeof workspaceActivityActor>,
   restoredProperty?: { propertyId: string; deletionId: string; actorId: string },
+  linkedProperty?: LinkedPropertyCommit,
 ): Promise<boolean> {
   const now = repeatCreation?.processedAt ?? Date.now(),
     token = crypto.randomUUID(),
@@ -634,16 +665,28 @@ async function commit(
   const repeatValues = repeat
     ? [...templateRepeatSlotValues(repeat), ...templateRepeatSourceValues(page, repeat.actor_id)]
     : [];
+  const linkedPrecondition = linkedPropertyPreconditions(page, linkedProperty);
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
-        `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=? ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql}`,
+        `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=? ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql} ${linkedPrecondition.sql}`,
       )
       .bind(
         serialized, recordEdit ? now : old.content.updatedAt, page.id, old.raw,
-        ...childValues, ...repeatValues, ...archivePrecondition.values,
+        ...childValues, ...repeatValues, ...archivePrecondition.values, ...linkedPrecondition.values,
       ),
   ];
+  if (linkedProperty) {
+    statements.push(db.prepare(
+      `UPDATE linked_database_views SET view_json=?
+        WHERE id=? AND source_id=? AND page_id=? AND view_json=? AND ${gate}`,
+    ).bind(linkedProperty.viewJson, linkedProperty.id, page.id, linkedProperty.destination.id,
+      linkedProperty.oldViewJson, ...condition));
+    // A successful source CAS must never leave the linked order uncommitted.
+    statements.push(db.prepare(
+      `SELECT CASE WHEN NOT (${gate}) OR changes()=1 THEN 1 ELSE json('linked_property_conflict') END`,
+    ).bind(...condition));
+  }
   if (recordEdit && activityActor) {
     statements.push(recordWorkspaceActivity(db, {
       ...activityActor, pageId: page.id, kind: 'databaseEdited', createdAt: now, requireChange: true,
@@ -1065,8 +1108,90 @@ async function openLinkedView(c: Context<AppEnv>, id: string) {
   const content = await getPageContent(c.env.DB, page.id);
   if (!content?.content.includes(id) || !containsLinkedView(parseContent(content.content), id))
     return deny('Linked database view not found', 404);
-  return { source, link, canConfigure: permissionRank(permission) >= 3 };
+  return {
+    source, link, destination: page, destinationContent: content.content,
+    canConfigure: permissionRank(permission) >= 3,
+  };
 }
+
+databaseRouter.post('/linked/:linkId/properties', async (c) => {
+  try {
+    const db = c.env.DB,
+      actorId = c.get('userId'),
+      linkId = c.req.param('linkId'),
+      body = await readBody(c) as { viewRevision?: unknown; operation?: DbLinkedPropertyOperation } | null;
+    const operation = body?.operation;
+    if (!operation || typeof body?.viewRevision !== 'string' ||
+        (operation.type !== 'property.add' && operation.type !== 'property.duplicate'))
+      return deny('Invalid linked property operation');
+    if (operation.type === 'property.add' &&
+        (!operation.property || typeof operation.property.id !== 'string' ||
+         (operation.anchorId != null && typeof operation.anchorId !== 'string') ||
+         (operation.side !== undefined && operation.side !== 'left' && operation.side !== 'right') ||
+         (operation.anchorId != null && operation.side === undefined)))
+      return deny('Invalid linked property placement');
+    if (operation.type === 'property.duplicate' &&
+        (typeof operation.id !== 'string' || typeof operation.newId !== 'string'))
+      return deny('Invalid linked property duplicate');
+
+    const propertyId = operation.type === 'property.add' ? operation.property.id : operation.newId;
+    const anchorId = operation.type === 'property.add' ? operation.anchorId ?? null : operation.id;
+    const side = operation.type === 'property.add' ? operation.side ?? 'right' : 'right';
+    const stale = () => deny('The linked table changed. Reload before editing its properties.', 409);
+
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const { source, link, destination, destinationContent, canConfigure } = await openLinkedView(c, linkId);
+      if (!canConfigure) return deny('Destination document is read-only', 403);
+      const workspaceId = c.get('workspaceId');
+      if (workspaceId && workspaceId !== source.workspaceId) return deny('Access denied', 403);
+      const [sourcePermission, destinationPermission] = await Promise.all([
+        pagePermission(db, actorId, source, false), pagePermission(db, actorId, destination, false),
+      ]);
+      if (permissionRank(sourcePermission) < permissionRank('edit')) return deny('Source database is read-only', 403);
+      if (permissionRank(destinationPermission) < permissionRank('edit')) return deny('Destination document is read-only', 403);
+
+      const old = await stored(db, source);
+      const rawView = JSON.parse(link.view_json) as DbView;
+      const view = linkedViewForCurrentSchema(rawView, old.data);
+      if (view.type !== 'table') return deny('This operation requires a linked table', 409);
+      const viewRevision = await requestFingerprint(link.view_json);
+      const existing = old.data.schema.properties.some(({ id }) => id === propertyId);
+      if (!existing && viewRevision !== body.viewRevision) return stale();
+      const action: DbMutation = operation.type === 'property.duplicate'
+        ? { type: operation.type, id: operation.id, newId: propertyId, viewId: view.id }
+        : {
+            type: operation.type,
+            property: operation.property,
+            ...(anchorId !== null && { placement: { viewId: view.id, anchorId, side } }),
+          };
+      // Reuse the same schema and placement rules as a source table, but
+      // give them the linked view alone. The source's saved views keep their order.
+      const applied = applyDatabaseMutation({ ...old.data, views: [view], defaultViewId: view.id }, action, actorId);
+      if (applied.revision === old.data.revision) {
+        const index = view.propertyOrder.indexOf(propertyId);
+        const anchorIndex = anchorId === null ? -1 : view.propertyOrder.indexOf(anchorId);
+        const alreadyPlaced = anchorId === null ? index === view.propertyOrder.length - 1
+          : anchorIndex >= 0 && index === anchorIndex + (side === 'right' ? 1 : -1);
+        const matchingWidth = operation.type !== 'property.duplicate' || view.widths[propertyId] === view.widths[operation.id];
+        if (rawView.propertyOrder?.includes(propertyId) && alreadyPlaced && matchingWidth &&
+            !view.hiddenProperties.includes(propertyId))
+          return c.json({ propertyId, revision: old.data.revision, viewRevision });
+        return stale();
+      }
+      if (viewRevision !== body.viewRevision) return stale();
+
+      const next = normalizeDatabase({ ...applied, views: old.data.views, defaultViewId: old.data.defaultViewId });
+      await validateReferences(db, actorId, source, next, old.data);
+      const viewJson = JSON.stringify(applied.views[0]);
+      if (await commit(db, source, old, next, [], true, undefined, workspaceActivityActor(c.get('user')), undefined, {
+        id: linkId, oldViewJson: link.view_json, viewJson, destination, destinationContent, actorId,
+      })) return c.json({ propertyId, revision: next.revision, viewRevision: await requestFingerprint(viewJson) });
+    }
+    return stale();
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
 
 databaseRouter.get('/linked/:linkId', async (c) => {
   try {

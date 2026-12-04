@@ -23,7 +23,7 @@ import type { SubItemOutline } from '../../lib/databaseSubItems';
 import { allowedCellAggregations } from '../../lib/databaseCells';
 import { CellEditor, type CellChoice } from './CellValue';
 import { useI18n } from '../../i18n';
-import { TitleColumnMenu, type TitleColumnActions } from './TitleColumnMenu';
+import { TableColumnMenu, type TableColumnActions } from './TableColumnMenu';
 import { SubItemToggle } from './SubItemToggle';
 import { RowDiscussionMarker } from './RowDiscussionMarker';
 import type { DatabaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
@@ -48,7 +48,7 @@ interface Props {
   choices: (property: DbProperty) => CellChoice[];
   propertyIcon: (type: string) => string;
   actions: (row: DbRow) => ReactNode;
-  titleActions?: TitleColumnActions;
+  columnActions?: TableColumnActions;
   onOpenRow?: (row: DbRow) => void;
   propertyComments?: TablePropertyComments;
   rowDiscussions?: DatabaseRowDiscussions;
@@ -205,7 +205,7 @@ export function TableGrid({
   choices,
   propertyIcon,
   actions,
-  titleActions,
+  columnActions,
   onOpenRow,
   propertyComments,
   rowDiscussions,
@@ -396,11 +396,12 @@ export function TableGrid({
           className={sticky(index) ? 'qdb-frozen-column' : undefined}
           style={sticky(index)}
         >
-          {property.type === 'title' && titleActions && !readOnly ? (
-            <TitleColumnMenu
+          {columnActions ? (
+            <TableColumnMenu
               property={property}
               view={view}
-              actions={titleActions}
+              actions={columnActions}
+              propertyIcon={propertyIcon(property.type)}
               calculations={allowedCellAggregations(
                 property,
                 summaryRows.map((row) => rowValue(data, row, property)),
@@ -420,7 +421,7 @@ export function TableGrid({
               <span>{property.name}</span>
             </button>
           )}
-          {!readOnly && onResize && (
+          {onResize && (
             <div
               role="separator"
               aria-orientation="vertical"
@@ -784,7 +785,7 @@ export function TableGrid({
               operation={view.aggregations?.[property.id]}
               compactCount={view.compactCounts?.includes(property.id)}
               onChange={
-                !readOnly && onAggregate
+                onAggregate
                   ? (operation) => onAggregate(property, operation)
                   : undefined
               }

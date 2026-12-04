@@ -227,6 +227,16 @@ try {
       path: join(root, `.playwright-mcp/database-${name}.png`),
       fullPage: true,
     });
+  const openColumnMenu = async (current: BrowserPage, name: string) => {
+    await current.getByRole('button', { name: t('dbx.editProperty', { name }), exact: true }).first().click();
+    const menu = current.locator('.qdb-column-menu:popover-open');
+    await menu.waitFor();
+    return menu;
+  };
+  const openColumnPropertyEditor = async (current: BrowserPage, name: string) => {
+    const menu = await openColumnMenu(current, name);
+    await menu.getByRole('button', { name: t('dbx.header.editColumn'), exact: true }).click();
+  };
 
   stage = 'database page opens resolved discussion permalinks without changing the selected view';
   const databaseCommentsPath = `/api/comments/${source.id}`;
@@ -263,9 +273,7 @@ try {
   await screenshot('property-light');
   await propertyDialog.getByRole('button', { name: t('dbx.property.save'), exact: true }).click();
   await propertyDialog.waitFor({ state: 'hidden' });
-  await page
-    .getByRole('button', { name: t('dbx.editProperty', { name: '설명' }), exact: true })
-    .click();
+  await openColumnPropertyEditor(page, '설명');
   await propertyDialog.getByLabel(t('dbx.property.name'), { exact: true }).fill('메모');
   await propertyDialog.getByRole('button', { name: t('dbx.property.save'), exact: true }).click();
   await propertyDialog.waitFor({ state: 'hidden' });
@@ -1640,9 +1648,7 @@ try {
   const statusAction = (type: DbMutation['type'], change: () => Promise<void>) =>
     groupAction(type, change, statusPage, statusEndpoint);
   const statusPropertyDialog = statusPage.locator('dialog.qdb-property-dialog');
-  const openStatusProperty = () => statusPage.getByRole('button', {
-    name: t('dbx.editProperty', { name: workflowStatus.name }), exact: true,
-  }).click();
+  const openStatusProperty = () => openColumnPropertyEditor(statusPage, workflowStatus.name);
   const saveStatusProperty = async () => {
     const saved = await statusAction('property.update', () =>
       statusPropertyDialog.getByRole('button', { name: t('dbx.property.save'), exact: true }).click(),
@@ -1773,9 +1779,9 @@ try {
 
   stage = 'fast-add status property gets categorized defaults';
   await statusPage.getByRole('tab', { name: t('dbx.layout.table'), exact: true }).click();
-  await statusPage.locator('.qdb-table .qdb-property-row th')
-    .filter({ has: statusPage.locator('.qdb-column-menu') }).locator('button').first().click();
-  await statusPage.locator('.qdb-column-menu:popover-open').getByRole('button', {
+  const statusTitleName = (await statusGet()).schema.properties.find(({ type }) => type === 'title')!.name;
+  const statusTitleMenu = await openColumnMenu(statusPage, statusTitleName);
+  await statusTitleMenu.getByRole('button', {
     name: t('dbx.header.insertRight'), exact: true,
   }).click();
   const quickStatusPicker = statusPage.locator('.qdb-property-type-picker:popover-open');
@@ -1808,7 +1814,7 @@ try {
   const statusRule = statusViewSettings.locator('.qdb-filter-root > .qdb-filter-rule');
   const statusFilterOperator = statusRule.getByLabel(t('dbx.condition'), { exact: true });
   const statusFilterTrigger = statusRule.locator('[data-status-filter-trigger]');
-  const statusFilterPopover = statusPage.locator('[data-status-filter-popover]');
+  const statusFilterPopover = statusRule.locator('[data-status-filter-popover]');
   const statusTargetCheckbox = (key: string) =>
     statusFilterPopover.locator(`input[data-status-filter-target="${key}"]`);
   const updateWorkflowTargets = async (changes: Array<[key: string, selected: boolean]>) => {
@@ -4834,9 +4840,7 @@ try {
   assert.deepEqual(personNotices(await assignmentInbox(member, 'discussion')), []);
   assert.deepEqual(personNotices(await assignmentInbox(member, 'access')), []);
 
-  await assignmentOwnerPage.getByRole('button', {
-    name: t('dbx.editProperty', { name: quietPersonProperty.name }), exact: true,
-  }).click();
+  await openColumnPropertyEditor(assignmentOwnerPage, quietPersonProperty.name);
   const assignmentPropertyDialog = assignmentOwnerPage.locator('dialog.qdb-property-dialog');
   const personNotifications = assignmentPropertyDialog.locator('select[data-person-notifications]');
   assert.equal(await personNotifications.inputValue(), 'users');
@@ -4963,7 +4967,7 @@ try {
 
   stage = 'database property deletion and recovery';
   const removeRecoveryProperty = async () => {
-    await activeRecoveryProperty.click();
+    await openColumnPropertyEditor(recoveryPage, recoverableProperty.name);
     await recoveryPropertyDialog.getByRole('button', { name: t('dbx.property.delete'), exact: true }).click();
     const deletePrompt = recoveryPropertyDialog.locator('.qdb-property-delete-confirm');
     const removed = await groupAction('property.delete', () => deletePrompt.getByRole('button', {
@@ -5159,7 +5163,7 @@ try {
   const closeDuplicationEditor = () => duplicationEditor.locator('footer').getByRole('button', {
     name: t('dbx.property.cancel'), exact: true,
   }).click();
-  await duplicateColumnEdit(duplicateRelationProperty.name).click();
+  await openColumnPropertyEditor(duplicationPage, duplicateRelationProperty.name);
   await duplicationEditor.waitFor();
   assert.equal(await duplicationAction.count(), 0);
   await closeDuplicationEditor();
@@ -5176,7 +5180,7 @@ try {
   await closeDuplicationEditor();
   await duplicateViewSettings.locator('header').getByRole('button', { name: t('dbx.close'), exact: true }).click();
 
-  await duplicateColumnEdit(duplicateSourceProperty.name).click();
+  await openColumnPropertyEditor(duplicationPage, duplicateSourceProperty.name);
   await duplicationAction.waitFor();
   await screenshot('property-duplicate-editor', duplicationPage);
   const tableDuplicate = await groupAction('property.duplicate', () => duplicationAction.click(), duplicationPage, duplicationEndpoint);

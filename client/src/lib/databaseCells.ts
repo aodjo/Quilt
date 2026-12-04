@@ -25,6 +25,13 @@ export function canDuplicateDatabaseProperty(property: DbProperty): boolean {
   return property.type !== 'title' && property.type !== 'relation';
 }
 
+export function unusedDatabasePropertyName(properties: readonly DbProperty[], label: string): string {
+  const names = new Set(properties.map(({ name }) => name));
+  let name = label;
+  for (let index = 2; names.has(name); index++) name = `${label} ${index}`;
+  return name;
+}
+
 export const PROPERTY_TYPES: DbPropertyType[] = [
   'text',
   'number',
@@ -68,16 +75,9 @@ export function allowedCellAggregations(
   property: DbProperty,
   values: DbValue[],
 ): DbViewAggregation[] {
-  const result: DbViewAggregation[] = ['count', 'count_values'];
-  if (property.type === 'title')
-    return [
-      ...result,
-      'count_unique',
-      'count_empty',
-      'count_not_empty',
-      'percent_empty',
-      'percent_not_empty',
-    ];
+  const result: DbViewAggregation[] = [
+    'count', 'count_values', 'count_unique', 'count_empty', 'count_not_empty', 'percent_empty', 'percent_not_empty',
+  ];
   const present = values.filter(
     (value) => value !== null && value !== '' && (!Array.isArray(value) || value.length > 0),
   );
