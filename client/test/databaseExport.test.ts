@@ -88,3 +88,22 @@ test('ZIP revalidates parentage before including Markdown and safely allocates n
   const flat = await entries((await exportDatabase({ ...options, createFolders: false })).blob);
   assert.deepEqual(Object.keys(flat), ['업무.csv', '같은 이름.md', '_CON.md', '같은 이름 (2).md']);
 });
+
+test('a saved view that only shows sub-items exports those rows and their pages', async () => {
+  const data = normalizeDatabase({
+    title: '작업', subItemsEnabled: true,
+    schema: { properties: [{ id: 'title', type: 'title', name: '제목' }] },
+    rows: [
+      { id: 'parent', cells: { title: '상위 작업' } },
+      { id: 'child', parentRowId: 'parent', cells: { title: '하위 작업' } },
+      { id: 'other', cells: { title: '다른 작업' } },
+    ],
+    views: [{ id: 'children', name: '하위 작업', type: 'table', subItemsFilter: 'children' }],
+  });
+  const { blob } = await exportDatabase({
+    data, view: data.views[0], databaseId: 'source', includeSubpages: true, createFolders: false,
+  });
+  const files = await entries(blob);
+  assert.deepEqual(Object.keys(files), ['작업.csv', '하위 작업.md']);
+  assert.equal(files['작업.csv'].split('\r\n')[1], '하위 작업');
+});

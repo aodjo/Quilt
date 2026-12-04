@@ -1,7 +1,8 @@
 import { zipSync, type Zippable } from 'fflate';
 import type { DbData, DbProperty, DbRow, DbValue, DbView } from '../../../worker/src/lib/database-types';
 import { isSafeDocumentLink } from '../../../worker/src/lib/document-blocks';
-import { rowValue, valueText, viewProperties, visibleRows } from './databaseView';
+import { subItemViewRows } from './databaseSubItems';
+import { rowValue, valueText, viewProperties } from './databaseView';
 import type { Block, InlineContent } from './editor/block-types';
 import { isParseError, parseContent } from './editor/serialization';
 
@@ -23,8 +24,6 @@ export interface DatabaseExportOptions {
   createFolders: boolean;
   loadPage?: (id: string) => Promise<DatabaseExportPage | null>;
   choices?: Record<string, readonly { id: string; title: string }[]>;
-  rows?: readonly DbRow[];
-  properties?: readonly DbProperty[];
   signal?: AbortSignal;
 }
 
@@ -156,10 +155,18 @@ function documentMarkdown(content: string) {
 }
 
 export async function exportDatabase({
-  data, view, databaseId, titleFallback = 'Untitled', includeSubpages, createFolders, loadPage, choices,
-  rows = visibleRows(data, view), properties = viewProperties(data, view), signal,
+  data, view, databaseId, titleFallback = 'Untitled', includeSubpages, createFolders, loadPage, choices, signal,
 }: DatabaseExportOptions): Promise<{ blob: Blob; filename: string }> {
   signal?.throwIfAborted();
+  const relationOptions = Object.assign(
+    Object.create(null) as NonNullable<DbData['relationOptions']>, data.relationOptions,
+  );
+  for (const property of data.schema.properties) {
+    const people = choices?.[property.id];
+    if (people && personTypes.has(property.type)) relationOptions[property.id] = [...people];
+  }
+  const rows = subItemViewRows({ ...data, relationOptions }, view);
+  const properties = viewProperties(data, view);
   const fallback = safeName(titleFallback) || 'Untitled';
   const base = safeName(data.title) || fallback;
   const entries: Zippable = Object.create(null);
