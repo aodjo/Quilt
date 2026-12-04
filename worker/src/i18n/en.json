@@ -86,6 +86,8 @@
     "invalidLibraryMove": "Choose pages and a destination in this workspace.",
     "libraryMoveDestinationUnavailable": "This move destination is unavailable.",
     "libraryMoveProtected": "A selected page or its contents cannot be moved here.",
+    "libraryMoveDatabaseChanged": "The destination database changed. Reload and try again.",
+    "libraryMoveDatabaseCapacity": "The destination database does not have room for these pages.",
     "libraryMoveOwnership": "You can move pages into Private when you own all the pages being moved.",
     "libraryWorkspaceRequired": "Select a workspace to open Library.",
     "invalidLibraryPreferences": "Check your Library settings and try again.",

@@ -2,13 +2,17 @@ import {
   MAX_LIBRARY_MOVE_PAGES,
   type LibraryMoveRequest,
   type LibraryMoveResult,
+  type LibraryMovedRow,
 } from '../lib/library-move-types';
+import { normalizeDatabase } from '../lib/database';
+import type { DbData, DbRow } from '../lib/database-types';
 import type { User } from '../types';
 import { pageArchiveExistsSql } from './page-archives';
 import { pagePermissionRankQuery } from './permissions';
-import { workspaceActivityActor } from './workspace-activity';
+import { recordPageEditor } from './page-editors';
+import { recordWorkspaceActivity, workspaceActivityActor } from './workspace-activity';
 
-type MoveFault = 'forbidden' | 'notFound' | 'destinationUnavailable' | 'invalidTree' | 'protected' | 'ownership';
+type MoveFault = 'forbidden' | 'notFound' | 'destinationUnavailable' | 'invalidTree' | 'protected' | 'ownership' | 'databaseChanged' | 'databaseCapacity';
 interface MovePlan { fault: MoveFault | null; movedIds: string }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -27,6 +31,8 @@ export function parseLibraryMove(value: unknown): LibraryMoveRequest | null {
     return { ids: uniqueIds, destination: { kind: 'teamspace', teamId: destination.teamId } };
   if (destination.kind === 'page' && isId(destination.pageId))
     return { ids: uniqueIds, destination: { kind: 'page', pageId: destination.pageId } };
+  if (destination.kind === 'database' && isId(destination.databaseId))
+    return { ids: uniqueIds, destination: { kind: 'database', databaseId: destination.databaseId } };
   return null;
 }
 
@@ -83,8 +89,9 @@ const moveQuery = `WITH RECURSIVE
     UNION ALL
     SELECT parent.id,parent.scope,parent.team_id FROM pages_meta parent CROSS JOIN request
       LEFT JOIN pages_meta grandparent ON grandparent.id=parent.parent_id
-      WHERE request.kind='page' AND parent.id=request.target_id AND parent.workspace_id=request.workspace_id
-        AND parent.type='doc' AND NULLIF(parent.wrapped_key,'') IS NULL AND grandparent.type IS NOT 'database'
+      WHERE request.kind IN ('page','database') AND parent.id=request.target_id AND parent.workspace_id=request.workspace_id
+        AND parent.type=CASE request.kind WHEN 'database' THEN 'database' ELSE 'doc' END
+        AND NULLIF(parent.wrapped_key,'') IS NULL AND grandparent.type IS NOT 'database'
         AND ${actorRank('parent.id')}>=3 AND NOT ${pageArchiveExistsSql('parent.id')}
         AND ((parent.scope='personal' AND parent.owner_id=request.actor_id)
           OR (parent.scope='team' AND ${isTeamMember('parent.team_id')}))
@@ -131,8 +138,11 @@ const moveQuery = `WITH RECURSIVE
         SELECT 1 FROM ancestors WHERE root_id=page.id AND parent_id IS NULL)) THEN 'invalidTree'
       WHEN EXISTS (SELECT 1 FROM roots root JOIN destination_path path ON root.id=path.id) THEN 'invalidTree'
       WHEN EXISTS (SELECT 1 FROM roots root LEFT JOIN pages_meta parent ON parent.id=root.parent_id
-        WHERE ${actorRank('root.id')}<4 OR (root.parent_id IS NOT NULL AND (
-          parent.id IS NULL OR parent.workspace_id IS NOT request.workspace_id OR ${actorRank('parent.id')}<3))) THEN 'forbidden'
+        WHERE (request.kind<>'database' OR root.parent_id IS NOT request.target_id) AND
+          (${actorRank('root.id')}<4 OR (root.parent_id IS NOT NULL AND (
+            parent.id IS NULL OR parent.workspace_id IS NOT request.workspace_id OR ${actorRank('parent.id')}<3)))) THEN 'forbidden'
+      WHEN request.kind='database' AND EXISTS (SELECT 1 FROM roots root
+        WHERE root.type<>'doc' OR NULLIF(root.wrapped_key,'') IS NOT NULL) THEN 'protected'
       WHEN EXISTS (SELECT 1 FROM root_moves root LEFT JOIN pages_meta parent ON parent.id=root.parent_id WHERE
         parent.type='database' OR ${pageArchiveExistsSql('root.id')} OR (root.type='database' AND ${hasInlinePlacement})) THEN 'protected'
       WHEN EXISTS (SELECT 1 FROM subtree branch JOIN pages_meta page ON page.id=branch.id
@@ -185,6 +195,177 @@ const privatizedSubtree = `WITH RECURSIVE
       AND page.scope='personal' AND page.owner_id=request.actor_id
   )`;
 
+type MoveParameters = [
+  actorId: string, workspaceId: string, kind: LibraryMoveRequest['destination']['kind'], target: string | null,
+  items: string, stamp: number, actorName: string,
+];
+type MoveCommit = { databaseId: string; token: string };
+const didCommit = "EXISTS(SELECT 1 FROM page_content committed WHERE page_id=? AND content ->> '_commit'=?)";
+
+function moveStatements(db: D1Database, parameters: MoveParameters, commit?: MoveCommit) {
+  const guard = commit ? `AND ${didCommit}` : '';
+  const bindings = commit ? [commit.databaseId, commit.token] : [];
+  const activity = db.prepare(`${moveQuery}
+    INSERT INTO workspace_activity(id,workspace_id,page_id,kind,actor_id,author_name,created_at)
+    SELECT root.activity_id,request.workspace_id,root.id,'pageMoved',request.actor_id,request.actor_name,request.stamp
+    FROM root_moves root CROSS JOIN request WHERE (SELECT fault FROM decision) IS NULL ${guard}`)
+    .bind(...parameters, ...bindings);
+  const update = db.prepare(`${moveQuery}
+    UPDATE pages_meta AS page SET parent_id=next.next_parent_id,scope=next.next_scope,team_id=next.next_team_id,
+      sort_order=next.next_position,updated_at=MAX(page.updated_at,(SELECT stamp FROM request))
+    FROM updates next WHERE page.id=next.id ${guard}`)
+    .bind(...parameters, ...bindings);
+  return [activity, update];
+}
+
+interface DatabaseMoveSeed {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  parentId: string | null;
+  scope: string;
+  teamId: string | null;
+  ownerId: string | null;
+  creatorId: string | null;
+}
+interface DatabaseMovePlan {
+  fault: MoveFault | null;
+  target: string | null;
+  roots: string;
+  selectedGenerations: string;
+  updates: number;
+  raw: string | null;
+}
+
+const databaseMoveQuery = `${moveQuery},
+  database_move_plan AS MATERIALIZED (
+    SELECT decision.fault,
+      (SELECT json_object('generation',page.created_at,'title',page.title,'scope',page.scope,'teamId',page.team_id,
+        'ownerId',page.owner_id,'parentId',page.parent_id)
+        FROM destination JOIN pages_meta page ON page.id=destination.parent_id) AS target,
+      (SELECT json_group_array(json_object(
+        'id',source.id,'title',source.title,'createdAt',source.created_at,'updatedAt',source.updated_at,
+        'parentId',source.parent_id,'scope',source.scope,'teamId',source.team_id,'ownerId',source.owner_id,'creatorId',creator.user_id))
+        FROM (SELECT * FROM roots ORDER BY position) source
+        LEFT JOIN page_creators creator ON creator.page_id=source.id AND creator.page_created_at=source.created_at) AS roots,
+      (SELECT json_group_array(json_array(id,created_at)) FROM (SELECT id,created_at FROM selected ORDER BY position)) AS selectedGenerations,
+      (SELECT COUNT(*) FROM updates) AS updates
+    FROM decision
+  )`;
+
+function databaseMoveRows(data: DbData, roots: readonly DatabaseMoveSeed[], databaseId: string, actorId: string, stamp: number) {
+  const titleProperty = data.schema.properties.find(({ type }) => type === 'title')!.id;
+  const rowIds = new Set(data.rows.map(({ id }) => id));
+  const oldPlacements = new Map(data.rows.flatMap((row) => row.pageId ? [[row.pageId, row.id]] as const : []));
+  const appended: DbRow[] = [];
+  const placements: LibraryMovedRow[] = [];
+  for (const page of roots) {
+    const existing = oldPlacements.get(page.id);
+    if (page.parentId === databaseId) {
+      if (!existing) throw new LibraryMoveError('protected');
+      placements.push({ pageId: page.id, rowId: existing });
+      continue;
+    }
+    if (existing) throw new LibraryMoveError('protected');
+    let id = page.id;
+    while (rowIds.has(id)) id = crypto.randomUUID();
+    rowIds.add(id);
+    appended.push({
+      id, pageId: page.id, cells: { [titleProperty]: page.title },
+      createdAt: new Date(page.createdAt).toISOString(), updatedAt: new Date(Math.max(page.updatedAt, stamp)).toISOString(),
+      ...(page.creatorId !== null && { createdBy: page.creatorId }), updatedBy: actorId,
+    });
+    placements.push({ pageId: page.id, rowId: id });
+  }
+  return { appended, placements };
+}
+
+async function moveIntoDatabase(db: D1Database, parameters: MoveParameters, databaseId: string): Promise<LibraryMoveResult> {
+  const [actorId, workspaceId, , , , stamp, authorName] = parameters;
+  let originalSelection: string | undefined;
+  let originalPlacement: string | undefined;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const plan = await db.prepare(`${databaseMoveQuery}
+      SELECT plan.*,content.content AS raw FROM database_move_plan plan
+      LEFT JOIN page_content content ON plan.fault IS NULL AND content.page_id=? AND content.type='database'`)
+      .bind(...parameters, databaseId).first<DatabaseMovePlan>();
+    if (!plan || plan.fault) throw new LibraryMoveError(plan?.fault ?? 'invalidTree');
+    if (!plan.target || !plan.raw) throw new LibraryMoveError('databaseChanged');
+    const { title, ...placement } = JSON.parse(plan.target) as {
+      generation: number; title: string; scope: string; teamId: string | null; ownerId: string | null; parentId: string | null;
+    };
+    const placementKey = JSON.stringify(placement);
+    originalPlacement ??= placementKey;
+    originalSelection ??= plan.selectedGenerations;
+    if (placementKey !== originalPlacement || plan.selectedGenerations !== originalSelection)
+      throw new LibraryMoveError('databaseChanged');
+
+    let data: DbData;
+    try {
+      data = normalizeDatabase(JSON.parse(plan.raw));
+    } catch {
+      throw new LibraryMoveError('databaseChanged');
+    }
+    const roots = JSON.parse(plan.roots) as DatabaseMoveSeed[];
+    const { appended, placements } = databaseMoveRows(data, roots, databaseId, actorId, stamp);
+    if (!appended.length) return { movedIds: [], rows: placements };
+    if (data.rows.length + appended.length > 10000) throw new LibraryMoveError('databaseCapacity');
+
+    const token = crypto.randomUUID();
+    const movedIds = appended.map(({ pageId }) => pageId!);
+    let serialized: string;
+    try {
+      const next = normalizeDatabase({
+        ...data, title, revision: data.revision + 1, rows: [...data.rows, ...appended],
+      });
+      serialized = JSON.stringify({ ...next, _commit: token });
+    } catch {
+      throw new LibraryMoveError('databaseCapacity');
+    }
+    if (new TextEncoder().encode(serialized).byteLength > 4 * 1024 * 1024)
+      throw new LibraryMoveError('databaseCapacity');
+
+    const committed = [databaseId, token];
+    const persist = db.prepare(`${databaseMoveQuery}
+      UPDATE page_content SET content=?,updated_at=MAX(updated_at,?)
+      WHERE page_id=? AND type='database' AND content=? AND EXISTS(SELECT 1 FROM database_move_plan plan
+        WHERE plan.fault IS NULL AND plan.target=? AND plan.roots=? AND plan.selectedGenerations=? AND plan.updates=?)
+      RETURNING page_id`)
+      .bind(...parameters, serialized, stamp, databaseId, plan.raw, plan.target, plan.roots, plan.selectedGenerations, plan.updates);
+    try {
+      const [write] = await db.batch<{ page_id: string }>([
+        persist,
+        recordWorkspaceActivity(db, { pageId: databaseId, kind: 'databaseEdited', actorId, authorName,
+          createdAt: stamp, requireChange: true }),
+        ...moveStatements(db, parameters, { databaseId, token }),
+        db.prepare(`SELECT CASE WHEN NOT (${didCommit}) OR changes()=? THEN 1 ELSE json('library_database_move_conflict') END`)
+          .bind(...committed, plan.updates),
+        db.prepare(`UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=? AND ${didCommit}`)
+          .bind(stamp, databaseId, ...committed),
+        recordPageEditor(db, databaseId, actorId, stamp, true),
+        db.prepare(`INSERT INTO page_last_editors(page_id,user_id,edited_at)
+          SELECT page.id,actor.id,? FROM json_each(?) input JOIN pages_meta page ON page.id=input.value
+            JOIN users actor ON actor.id=? WHERE page.parent_id=? AND page.workspace_id=? AND ${didCommit}
+          ON CONFLICT(page_id) DO UPDATE SET user_id=excluded.user_id,
+            edited_at=MAX(page_last_editors.edited_at,excluded.edited_at)`)
+          .bind(stamp, JSON.stringify(movedIds), actorId, databaseId, workspaceId, ...committed),
+        db.prepare(`INSERT INTO page_history(page_id,filename,content,created_at)
+          SELECT ?,?,?,? WHERE ${didCommit}
+            AND NOT EXISTS(SELECT 1 FROM page_history WHERE page_id=? AND created_at>?)`)
+          .bind(databaseId, `${stamp}-${token}.json`, plan.raw, stamp, ...committed, databaseId, stamp - 30_000),
+        db.prepare(`DELETE FROM page_history WHERE page_id=? AND ${didCommit} AND filename NOT IN(
+          SELECT filename FROM page_history WHERE page_id=? ORDER BY created_at DESC,filename DESC LIMIT 20)`)
+          .bind(databaseId, ...committed, databaseId),
+      ]);
+      if (write?.results[0]?.page_id === databaseId) return { movedIds, rows: placements };
+    } catch (error) {
+      if (!String(error).includes('malformed JSON')) throw error;
+    }
+  }
+  throw new LibraryMoveError('databaseChanged');
+}
+
 export async function moveLibraryPages(
   db: D1Database,
   workspaceId: string,
@@ -192,23 +373,15 @@ export async function moveLibraryPages(
   { ids, destination }: LibraryMoveRequest,
 ): Promise<LibraryMoveResult> {
   const { actorId, authorName } = workspaceActivityActor(user);
-  const target = destination.kind === 'page' ? destination.pageId : destination.kind === 'teamspace' ? destination.teamId : null;
+  const target = destination.kind === 'page' ? destination.pageId : destination.kind === 'teamspace' ? destination.teamId
+    : destination.kind === 'database' ? destination.databaseId : null;
   const items = JSON.stringify(ids.map((id) => ({ id, activityId: crypto.randomUUID().replaceAll('-', '') })));
-  const parameters = [actorId, workspaceId, destination.kind, target, items, Date.now(), authorName];
+  const parameters: MoveParameters = [actorId, workspaceId, destination.kind, target, items, Date.now(), authorName];
+  if (destination.kind === 'database') return moveIntoDatabase(db, parameters, destination.databaseId);
   const plan = db.prepare(`${moveQuery}
     SELECT fault,(SELECT json_group_array(id) FROM (SELECT id FROM root_moves ORDER BY position)) AS movedIds FROM decision`)
     .bind(...parameters);
-  const activity = db.prepare(`${moveQuery}
-    INSERT INTO workspace_activity(id,workspace_id,page_id,kind,actor_id,author_name,created_at)
-    SELECT root.activity_id,request.workspace_id,root.id,'pageMoved',request.actor_id,request.actor_name,request.stamp
-    FROM root_moves root CROSS JOIN request WHERE (SELECT fault FROM decision) IS NULL`)
-    .bind(...parameters);
-  const update = db.prepare(`${moveQuery}
-    UPDATE pages_meta AS page SET parent_id=next.next_parent_id,scope=next.next_scope,team_id=next.next_team_id,
-      sort_order=next.next_position,updated_at=MAX(page.updated_at,(SELECT stamp FROM request))
-    FROM updates next WHERE page.id=next.id`)
-    .bind(...parameters);
-  const statements = [plan, activity, update];
+  const statements = [plan, ...moveStatements(db, parameters)];
   if (destination.kind === 'private') statements.push(
     db.prepare(`${privatizedSubtree} DELETE FROM page_permissions WHERE page_id IN (SELECT id FROM privatized)
       AND user_id<>(SELECT actor_id FROM private_request)`).bind(actorId, workspaceId, items),

@@ -251,3 +251,147 @@ test('after a Library move, Trash restores ordinary children to their original s
     assert.deepEqual([originalRow.parentId, originalRow.scope, originalRow.content], [database.id, 'personal', '# Item content']);
   } finally { f.db.batch = originalBatch; await f.close(); }
 });
+
+test('moving documents into a database appends real rows once with the original bodies, direct shares and subtree', async () => {
+  const f = await fixture();
+  try {
+    const parent = await f.page('Original page title', undefined, 'member');
+    const child = await f.page('Original child', { parentId: parent.id }, 'member');
+    const peer = await f.page('Second document');
+    const target = await f.page('Destination database', { type: 'database', scope: 'team', teamId: f.team.teamId });
+    const destination = { kind: 'database', databaseId: target.id } as const;
+    await f.json('member', `/api/pages/${parent.id}/sharing/people`, 'POST', { email: 'owner@move.test', permission: 'full' });
+    await f.json('member', `/api/pages/${parent.id}/sharing/people`, 'POST', { email: 'guest@move.test', permission: 'view' });
+    await f.json('member', `/api/pages/${parent.id}/content`, 'PUT', { content: '# Original document body' });
+    await f.json('member', `/api/pages/${child.id}/content`, 'PUT', { content: '# Original child body' });
+    const createdAt = new Date().toISOString();
+    const before = await f.json<DbData>('owner', `/api/database/${target.id}/mutate`, 'POST', {
+      type: 'row.add', row: { id: parent.id, cells: { title: 'Already using matching id' }, createdAt, updatedAt: createdAt },
+    });
+    const result = await f.moved([child.id, parent.id, peer.id, parent.id], destination);
+    assert.deepEqual(result.movedIds, [parent.id, peer.id]);
+    assert.deepEqual(result.rows?.map(({ pageId }) => pageId), [parent.id, peer.id]);
+    assert.notEqual(result.rows?.[0]?.rowId, parent.id);
+    const importedId = result.rows?.[0]?.rowId;
+    const data = await f.json<DbData>('owner', `/api/database/${target.id}`);
+    assert.equal(data.revision, before.revision + 1);
+    assert.deepEqual(data.rows.map(({ cells }) => cells.title),
+      ['Already using matching id', parent.title, peer.title]);
+    assert.deepEqual(data.rows.slice(1).map(({ pageId }) => pageId), [parent.id, peer.id]);
+    assert.equal(data.rows[1]?.createdBy, 'member');
+    assert.equal(data.rows[1]?.createdAt, new Date(parent.createdAt).toISOString());
+    assert.equal(data.rows[1]?.updatedBy, 'owner');
+    const original = await f.read(parent.id, 'guest');
+    assert.equal(original.createdAt, parent.createdAt);
+    assert.equal(original.ownerId, 'member');
+    assert.equal(original.parentId, target.id);
+    assert.equal(original.content, '# Original document body');
+    assert.equal((await f.read(child.id, 'guest')).parentId, parent.id);
+    assert.equal((await f.read(child.id, 'guest')).content, '# Original child body');
+    assert.equal((await f.request('guest', `/api/database/${target.id}`)).status, 403);
+    const canonical = await f.json<{ pageId: string }>('owner', `/api/database/${target.id}/row/${importedId}/page`);
+    assert.equal(canonical.pageId, parent.id);
+    assert.deepEqual(await f.moved([child.id, parent.id, peer.id], destination), { movedIds: [], rows: result.rows });
+    assert.equal((await f.json<DbData>('owner', `/api/database/${target.id}`)).revision, data.revision);
+    assert.deepEqual(f.activity(), [parent.id, peer.id]);
+    const editor = f.db.sqlite.prepare('SELECT user_id FROM page_last_editors WHERE page_id=?');
+    assert.equal(editor.get(parent.id)?.user_id, 'owner');
+    assert.equal(editor.get(child.id)?.user_id, 'member');
+    assert.equal(editor.get(target.id)?.user_id, 'owner');
+    assert.equal(f.db.sqlite.prepare('SELECT user_id FROM page_creators WHERE page_id=?').get(parent.id)?.user_id, 'member');
+  } finally { await f.close(); }
+});
+
+test('database move rejects unsupported or unauthorized roots atomically and retries competing row writes', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const source = await f.page('Allowed document');
+    const wrongType = await f.page('Cannot import this database as a row', { type: 'database' });
+    const target = await f.page('Destination database', { type: 'database' });
+    const destination = { kind: 'database', databaseId: target.id } as const;
+    const hidden = await f.page('Another workspace database', { type: 'database' }, 'owner', f.alternate.id);
+    const memberSource = await f.page('Member source', undefined, 'member');
+    await f.addGrant(target.id, 'member');
+    assert.equal((await f.move([source.id, wrongType.id], destination)).status, 409);
+    assert.equal((await f.move([memberSource.id], destination, 'member')).status, 404);
+    assert.equal((await f.move([source.id], { kind: 'database', databaseId: hidden.id })).status, 404);
+    assert.equal((await f.read(source.id)).parentId, null);
+    assert.deepEqual((await f.json<DbData>('owner', `/api/database/${target.id}`)).rows, []);
+    assert.deepEqual(f.activity(), []);
+
+    let raced = false;
+    f.db.batch = async (statements) => {
+      const first = statements[0] as unknown as { sql?: string } | undefined;
+      if (!raced && first?.sql?.includes('UPDATE page_content SET content=?,updated_at=MAX(updated_at,?)')) {
+        raced = true;
+        await f.addRow(target.id, 'Concurrent row');
+      }
+      return batch(statements);
+    };
+    const applied = await f.moved([source.id], destination);
+    f.db.batch = batch;
+    assert.equal(raced, true);
+    assert.deepEqual(applied.movedIds, [source.id]);
+    const data = await f.json<DbData>('owner', `/api/database/${target.id}`);
+    assert.deepEqual(data.rows.map(({ cells }) => cells.title), ['Concurrent row', source.title]);
+    assert.equal(data.rows[1]?.pageId, source.id);
+    assert.deepEqual(f.activity(), [source.id]);
+    assert.equal((await f.move([source.id, memberSource.id], { kind: 'database', databaseId: wrongType.id })).status, 404);
+    assert.equal((await f.move([source.id], { kind: 'database', databaseId: wrongType.id })).status, 409);
+    assert.equal((await f.read(source.id)).parentId, target.id);
+    assert.deepEqual((await f.json<DbData>('owner', `/api/database/${wrongType.id}`)).rows, []);
+  } finally { f.db.batch = batch; await f.close(); }
+});
+
+test('database move does not broaden a selected destination scope during retry and rolls back every partial write', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const source = await f.page('Private source');
+    const target = await f.page('Private destination', { type: 'database' });
+    const destination = { kind: 'database', databaseId: target.id } as const;
+    const databaseCommit = (statements: Parameters<typeof f.db.batch>[0]) =>
+      (statements[0] as unknown as { sql?: string } | undefined)?.sql?.includes(
+        'UPDATE page_content SET content=?,updated_at=MAX(updated_at,?)',
+      );
+    let changedScope = false;
+    f.db.batch = async (statements) => {
+      if (!changedScope && databaseCommit(statements)) {
+        changedScope = true;
+        await f.moved([target.id], f.team);
+      }
+      return batch(statements);
+    };
+    const displaced = await f.move([source.id], destination);
+    f.db.batch = batch;
+    assert.equal(changedScope, true);
+    assert.equal(displaced.status, 409);
+    assert.equal((await displaced.json() as { code: string }).code, 'databaseChanged');
+    assert.equal((await f.read(source.id)).parentId, null);
+    const original = await f.json<DbData>('owner', `/api/database/${target.id}`);
+    assert.deepEqual(original.rows, []);
+    assert.deepEqual(f.activity(), [target.id]);
+
+    let rollbacks = 0;
+    f.db.batch = async (statements) => {
+      if (!databaseCommit(statements)) return batch(statements);
+      rollbacks++;
+      // The content CAS and activity writes have run when the asserted page update fails.
+      const [persist, editActivity, moveActivity, , ...remaining] = statements;
+      return batch([persist!, editActivity!, moveActivity!,
+        f.db.prepare('UPDATE pages_meta SET updated_at=updated_at WHERE 0'), ...remaining]);
+    };
+    const aborted = await f.move([source.id], destination);
+    f.db.batch = batch;
+    assert.equal(aborted.status, 409);
+    assert.ok(rollbacks > 0);
+    const unchanged = await f.json<DbData>('owner', `/api/database/${target.id}`);
+    assert.equal(unchanged.revision, original.revision);
+    assert.deepEqual(unchanged.rows, []);
+    assert.equal((await f.read(source.id)).parentId, null);
+    assert.deepEqual(f.activity(), [target.id]);
+    assert.equal(f.db.sqlite.prepare("SELECT COUNT(*) AS count FROM workspace_activity WHERE page_id=? AND kind='databaseEdited'")
+      .get(target.id)?.count, 0);
+  } finally { f.db.batch = batch; await f.close(); }
+});

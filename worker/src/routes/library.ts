@@ -116,6 +116,8 @@ libraryRouter.post('/move', async (c) => {
       case 'invalidTree': return c.json({ error: t('api.invalidParentMove'), code: error.code }, 409);
       case 'protected': return c.json({ error: t('api.libraryMoveProtected'), code: error.code }, 409);
       case 'ownership': return c.json({ error: t('api.libraryMoveOwnership'), code: error.code }, 409);
+      case 'databaseChanged': return c.json({ error: t('api.libraryMoveDatabaseChanged'), code: error.code }, 409);
+      case 'databaseCapacity': return c.json({ error: t('api.libraryMoveDatabaseCapacity'), code: error.code }, 409);
     }
   }
 });
