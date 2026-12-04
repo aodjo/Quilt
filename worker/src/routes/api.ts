@@ -12,6 +12,7 @@ import { databaseRowPropertyCommentTarget, databaseRouter, deleteDatabaseRowPage
 import { initialDatabaseData, isDatabaseView } from '../lib/page-creation';
 import { convertPageToDatabase } from '../lib/page-conversion';
 import { DatabaseBlockConflict, databaseBlockResult } from '../lib/database-block';
+import { DatabaseMoveError, moveDatabase } from '../db/database-move';
 import { committedDatabaseBlock, planDatabaseBlock, saveDatabaseBlockToDocument } from '../db/database-blocks';
 import { isLinkedViewId } from '../lib/database-linked';
 import { chartSafeDatabaseContent, normalizeDatabase } from '../lib/database';
@@ -624,6 +625,17 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
 
   const page = got.page;
   const nextParentId = body.parentId ?? null;
+  if (page.type === 'database') {
+    if (nextParentId !== null && (typeof nextParentId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(nextParentId)))
+      return c.json({ error: t('api.invalidParentMove') }, 400);
+    try {
+      await moveDatabase(c.env.DB, page, nextParentId, c.get('user'), c.get('workspaceId'), Number(body.order));
+      return c.json({ success: true });
+    } catch (error) {
+      if (error instanceof DatabaseMoveError) return c.json({ error: t(error.message) }, error.status);
+      throw error;
+    }
+  }
   const rowMove = await rejectDatabaseRowPageMove(c, page, nextParentId);
   if (rowMove) return rowMove;
 
@@ -669,17 +681,26 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
   }
 
   const move = c.env.DB.prepare(
-    `UPDATE pages_meta SET parent_id=?,sort_order=?,updated_at=? WHERE id=?
-    AND (? IS NULL OR EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type=?))`,
+    `WITH RECURSIVE ancestors(id,parent_id) AS (
+      SELECT id,parent_id FROM pages_meta WHERE id=?
+      UNION SELECT p.id,p.parent_id FROM pages_meta p JOIN ancestors a ON p.id=a.parent_id
+    ) UPDATE pages_meta SET parent_id=?,sort_order=?,updated_at=? WHERE id=? AND created_at=? AND parent_id IS ?
+      AND (? IS NULL OR (EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type=?)
+        AND EXISTS(SELECT 1 FROM ancestors WHERE parent_id IS NULL)
+        AND NOT EXISTS(SELECT 1 FROM ancestors WHERE id=?)))`,
   )
     .bind(
+      nextParentId,
       nextParentId,
       Number(body.order),
       Date.now(),
       page.id,
+      page.createdAt,
+      page.parentId,
       nextParentId,
       nextParentId,
       destinationType,
+      page.id,
     );
   const changed = page.parentId !== nextParentId || page.order !== Number(body.order);
   const moved = changed ? (await c.env.DB.batch([move, recordWorkspaceActivity(c.env.DB, {
@@ -699,7 +720,7 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
   });
   await setPageOrders(
     c.env.DB,
-    siblings.map((s, i) => ({ id: s.id, order: i })),
+    siblings.map((sibling, order) => ({ page: sibling, order })),
   );
 
   return c.json({ success: true });

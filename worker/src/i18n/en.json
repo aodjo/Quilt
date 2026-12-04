@@ -10,6 +10,16 @@
     "anonymous": "Anonymous",
     "unknown": "(Unknown)"
   },
+  "databaseMove": {
+    "invalidDestination": "Choose a destination page.",
+    "invalidOrder": "The database position is invalid.",
+    "currentParentReadOnly": "You need edit access to the current parent page.",
+    "inline": "An inline database cannot be moved independently.",
+    "invalidScope": "Choose a document in the same private or team space.",
+    "destinationReadOnly": "You need edit access to the destination page.",
+    "rootDenied": "You cannot move a database to this workspace root.",
+    "conflict": "The database or destination changed. Reload before moving it."
+  },
   "errors": {
     "unauthorized": "Authentication required.",
     "forbidden": "Forbidden.",

@@ -402,20 +402,21 @@ export async function updatePage(
  * rows; each row is still its own single-row UPDATE.
  *
  * @param db D1 binding.
- * @param orders Page id and its new position.
+ * @param orders Observed page placement and its new position.
  * @return Nothing.
  */
 export async function setPageOrders(
   db: D1Database,
-  orders: ReadonlyArray<{ id: string; order: number }>,
+  orders: ReadonlyArray<{ page: Page; order: number }>,
 ): Promise<void> {
   if (orders.length === 0) return;
   const now = Date.now();
   await db.batch(
-    orders.map((entry) =>
+    orders.map(({ page, order }) =>
       db
-        .prepare('UPDATE pages_meta SET sort_order = ?, updated_at = ? WHERE id = ?')
-        .bind(entry.order, now, entry.id),
+        .prepare(`UPDATE pages_meta SET sort_order=?,updated_at=MAX(updated_at,?)
+          WHERE id=? AND created_at=? AND parent_id IS ? AND workspace_id IS ? AND sort_order=?`)
+        .bind(order, now, page.id, page.createdAt, page.parentId, page.workspaceId ?? null, page.order),
     ),
   );
 }

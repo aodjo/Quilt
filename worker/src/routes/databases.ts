@@ -66,6 +66,7 @@ import {
   type DatabaseDuplicateRequest,
 } from '../db/database-duplicate';
 import { workspaceRole } from '../db/workspaces';
+import { DatabaseMoveError, moveDatabase } from '../db/database-move';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPersonAssignments } from '../db/inbox';
 import {
@@ -1482,6 +1483,22 @@ databaseRouter.get('/:id', async (c) => {
     c.header('Cache-Control', 'no-store');
     return c.json(await decorate(c, page, data));
   } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+databaseRouter.post('/:id/move', async (c) => {
+  const t = c.get('t');
+  try {
+    const input = await readBody(c) as { parentId?: string | null } | null;
+    if (!input || (input.parentId !== null &&
+      (typeof input.parentId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(input.parentId))))
+      return c.json({ error: t('databaseMove.invalidDestination') }, 400);
+    const page = await getPage(c.env.DB, c.req.param('id'));
+    if (page?.type !== 'database') return c.json({ error: t('errors.notFound') }, 404);
+    return c.json(await moveDatabase(c.env.DB, page, input.parentId, c.get('user'), c.get('workspaceId')));
+  } catch (error) {
+    if (error instanceof DatabaseMoveError) return c.json({ error: t(error.message) }, error.status);
     return errorResponse(c, error);
   }
 });
