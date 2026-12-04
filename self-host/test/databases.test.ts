@@ -5195,6 +5195,97 @@ test('row pages materialize once, inherit database permissions, retain renamed t
   }
 });
 
+test('restoring a full database restores its co-deleted row bodies and descendants without restoring earlier deleted rows', async () => {
+  const f = await fixture();
+  try {
+    for (const id of ['with_body', 'lazy', 'earlier']) await f.addRow(id, id);
+    const open = async (id: string) => {
+      const response = await f.req('owner', `${f.endpoint}/row/${id}/page`);
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as { pageId: string }).pageId;
+    };
+    const row = await open('with_body'), earlier = await open('earlier');
+    const child = await (await f.req('owner', '/api/pages', 'POST', { title: 'Child page', parentId: row }, {
+      'X-Workspace-Id': f.workspace.id,
+    })).json() as Page;
+    assert.equal(child.parentId, row);
+    const rowBody = templateBody('Original row text'), childBody = templateBody('Original nested text');
+    for (const [pageId, content] of [[row, rowBody], [child.id, childBody]])
+      assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content })).status, 200);
+    const comments = await f.req('owner', `/api/comments/${row}`, 'POST', { text: 'Original discussion' });
+    assert.equal(comments.status, 200, await comments.clone().text());
+    assert.equal((await f.req('owner', `/api/pages/${row}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    })).status, 200);
+    await f.mutate({ type: 'row.delete', id: 'earlier' });
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}`, 'DELETE')).status, 200);
+    const root = f.db.sqlite.prepare('SELECT trash_id,deleted_at FROM trash_meta WHERE page_id=?').get(f.page.id)!;
+    // An unrelated deletion can have the same timestamp. Its row-type marker
+    // and different tree receipt must keep it outside the restore.
+    f.db.sqlite.prepare('UPDATE trash_meta SET deleted_at=? WHERE page_id=?').run(root.deleted_at, earlier);
+    assert.equal((await f.req('owner', `/api/trash/${root.trash_id}/restore`, 'POST')).status, 200);
+    const data = await f.get();
+    assert.deepEqual(data.rows.map(({ id, pageId }) => [id, pageId]), [['with_body', row], ['lazy', undefined]]);
+    assert.equal((await f.req('owner', `/api/pages/${earlier}`)).status, 404);
+    assert.ok(f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(earlier));
+    for (const [pageId, parentId, content] of [[row, f.page.id, rowBody], [child.id, row, childBody]]) {
+      const restored = await f.req('owner', `/api/pages/${pageId}`);
+      assert.equal(restored.status, 200, await restored.clone().text());
+      const page = await restored.json() as Page & { content: string };
+      assert.equal(page.parentId, parentId);
+      assert.equal(page.content, content);
+      assert.equal(f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(pageId), undefined);
+    }
+    assert.equal((await f.req('member', `/api/pages/${row}`)).status, 200);
+    assert.equal((await f.req('other', `/api/pages/${row}`)).status, 403);
+    assert.equal(f.db.sqlite.prepare('SELECT text FROM comments WHERE page_id=?').get(row)?.text, 'Original discussion');
+  } finally {
+    await f.close();
+  }
+});
+
+test('legacy full database Trash restores direct row documents and rolls back when a snapshot is concurrently purged', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    await f.addRow('retained', 'Retained', {});
+    await f.addRow('purged', 'Purged body', {});
+    const pages = await Promise.all(['retained', 'purged'].map(async (id) =>
+      (await (await f.req('owner', `${f.endpoint}/row/${id}/page`)).json() as { pageId: string }).pageId));
+    const content = templateBody('Preserved legacy body');
+    assert.equal((await f.req('owner', `/api/pages/${pages[0]}/content`, 'PUT', { content })).status, 200);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}`, 'DELETE')).status, 200);
+    for (const id of [f.page.id, ...pages]) f.db.sqlite.prepare(
+      "UPDATE trash_meta SET page_meta_json=json_remove(page_meta_json,'$._pageTreeDeletion') WHERE page_id=?",
+    ).run(id);
+    const root = f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(f.page.id)!;
+    const purged = f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(pages[1])!;
+    const restore = () => f.req('owner', `/api/trash/${root.trash_id}/restore`, 'POST');
+    let raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) => (statement as unknown as { sql: string }).sql.includes('database_tree_restore_conflict'))) {
+        raced = true;
+        f.db.sqlite.prepare('DELETE FROM trash_meta WHERE trash_id=?').run(purged.trash_id);
+      }
+      return batch(statements);
+    };
+    assert.equal((await restore()).status, 409);
+    assert.equal(raced, true);
+    f.db.batch = batch;
+    assert.equal((await f.req('owner', f.endpoint)).status, 404);
+    assert.equal((await f.req('owner', `/api/pages/${pages[0]}`)).status, 404);
+    assert.equal((await restore()).status, 200);
+    assert.deepEqual((await f.get()).rows.map(({ id, pageId, cells }) => [id, pageId, cells.title]), [
+      ['retained', pages[0], 'Retained'], ['purged', undefined, 'Purged body'],
+    ]);
+    assert.equal((await (await f.req('owner', `/api/pages/${pages[0]}`)).json() as { content: string }).content, content);
+    assert.equal((await f.req('owner', `/api/pages/${pages[1]}`)).status, 404);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});
+
 test('generic row page deletion removes the database row atomically and rejects orphaning moves', async () => {
   const f = await fixture();
   try {
