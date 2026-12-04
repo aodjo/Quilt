@@ -42,6 +42,15 @@ interface Props {
 
 type Preview = { url: string } & ({ data: OgData } | { error: string });
 
+function parseBookmark(value: string | undefined) {
+  if (!isSafeDocumentLink(value)) return;
+  try {
+    return new URL(value, window.location.origin);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Renders a URL embed with input form or OG preview card.
  *
@@ -60,7 +69,8 @@ export function UrlEmbedBlock({ block, onPropsChange }: Props) {
   const [preview, setPreview] = useState<Preview | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const storedUrl = block.props.url;
-  const href = isSafeDocumentLink(storedUrl) && URL.canParse(storedUrl, window.location.origin) ? storedUrl : undefined;
+  const bookmark = parseBookmark(storedUrl);
+  const href = bookmark ? storedUrl : undefined;
   const webUrl = href && /^https?:\/\//i.test(href) ? href : undefined;
 
   useEffect(() => {
@@ -98,7 +108,7 @@ export function UrlEmbedBlock({ block, onPropsChange }: Props) {
     if (!isSafeDocumentLink(finalUrl)) {
       finalUrl = 'https://' + finalUrl;
     }
-    if (isSafeDocumentLink(finalUrl) && URL.canParse(finalUrl, window.location.origin)) onPropsChange({ url: finalUrl });
+    if (parseBookmark(finalUrl)) onPropsChange({ url: finalUrl });
   }, [url, onPropsChange]);
 
   // URL input form
@@ -165,7 +175,7 @@ export function UrlEmbedBlock({ block, onPropsChange }: Props) {
           {ogData?.favicon && (
             <img className="quilt-url-card-favicon" src={ogData.favicon} alt="" />
           )}
-          <span>{ogData?.siteName || new URL(webUrl).hostname}</span>
+          <span>{ogData?.siteName || bookmark?.hostname}</span>
         </div>
       </div>
       {ogData?.image && (
