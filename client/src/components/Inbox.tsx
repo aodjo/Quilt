@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useEffectEvent, useId, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
-import { Archive, ArchiveRestore, Check, ChevronLeft, ChevronRight, Circle, Inbox as InboxIcon, Menu, MoreHorizontal, Pin, PinOff, X } from 'lucide-react';
+import { Archive, ArchiveRestore, Check, ChevronLeft, ChevronRight, Circle, Inbox as InboxIcon, MoreHorizontal, Pin, PinOff, X } from 'lucide-react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   ApiError, decideInboxAccessRequest, fetchInbox, fetchWorkspaceUpdates, updateInboxBatch, updateInboxItem,
@@ -8,6 +8,7 @@ import {
   type WorkspaceUpdate, type WorkspaceUpdatesResult,
 } from '../lib/api';
 import { useI18n } from '../i18n';
+import { WorkspaceNavigationButton } from './WorkspaceNavigation';
 import { useWorkspaces } from '../workspaces';
 import { InboxPageSection } from './InboxPageSection';
 import './inbox.css';
@@ -545,23 +546,9 @@ export function InboxPage({ pane = false }: { pane?: boolean }) {
   const { t, locale } = useI18n();
   const location = useLocation();
   const navigate = useNavigate();
-  const [navEntry, setNavEntry] = useState<string>();
-  const navOpen = !pane && navEntry === location.key;
-  const navButton = useRef<HTMLButtonElement>(null);
   const bulkTrigger = useRef<HTMLButtonElement>(null);
   const bulkPopover = useRef<HTMLDivElement>(null);
   const bulkId = useId();
-  useEffect(() => {
-    if (!navOpen) return;
-    const escape = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.key !== 'Escape') return;
-      event.preventDefault();
-      setNavEntry(undefined);
-      navButton.current?.focus({ preventScroll: true });
-    };
-    window.addEventListener('keydown', escape);
-    return () => window.removeEventListener('keydown', escape);
-  }, [navOpen]);
   if (!inbox) return null;
   const {
     status, kind, cursor, previousCursors, data, workspaceData, error, pending, canBulk, bulkResult, canDock, pinned,
@@ -591,16 +578,7 @@ export function InboxPage({ pane = false }: { pane?: boolean }) {
   return (
     <section className={`inbox-page${pane ? ' inbox-page--pane' : ''}`} data-inbox-page="">
       <header className="inbox-heading">
-        {!pane && <button
-          type="button"
-          ref={navButton}
-          className="qdb-mobile-nav"
-          aria-label={t('dbx.navigation')}
-          aria-expanded={navOpen}
-          onClick={() => setNavEntry(navOpen ? undefined : location.key)}
-        >
-          <Menu size={18} aria-hidden="true" />
-        </button>}
+        {!pane && <WorkspaceNavigationButton />}
         <h1>{t('inbox.title')}</h1>
         {canDock && (
           <div className="inbox-heading-actions">
@@ -630,17 +608,6 @@ export function InboxPage({ pane = false }: { pane?: boolean }) {
           </div>
         )}
       </header>
-      {navOpen && (
-        <button
-          type="button"
-          className="qdb-mobile-backdrop"
-          aria-label={t('dbx.closeNavigation')}
-          onClick={() => {
-            setNavEntry(undefined);
-            navButton.current?.focus({ preventScroll: true });
-          }}
-        />
-      )}
       <div className="inbox-toolbar">
         <nav className="inbox-filters" aria-label={t('inbox.filters')}>
           {statuses.map((entry) => (

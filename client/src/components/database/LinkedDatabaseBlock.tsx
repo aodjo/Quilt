@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Menu, SlidersHorizontal, Table2 } from 'lucide-react';
+import { ArrowUpRight, SlidersHorizontal, Table2 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { databaseRowDescendants, structureLockedFor } from '../../../../worker/src/lib/database';
 import { DATABASE_FILTER_LIMIT, type DbLinkedPropertyOperation } from '../../../../worker/src/lib/database-types';
@@ -8,6 +8,7 @@ import { defaultStatusOptions } from '../../../../worker/src/lib/database-status
 import { useAppContext } from '../../App';
 import { Breadcrumb } from '../Breadcrumb';
 import { PageHeader } from '../PageHeader';
+import { WorkspaceNavigationButton } from '../WorkspaceNavigation';
 import * as api from '../../lib/api';
 import type { DbFilter, DbProperty, DbPropertyType, DbRow, DbValue, DbView } from '../../lib/api';
 import { createDatabaseOption, isCompleteDatabaseFilter, linkedDatabaseViewPath, seedNewRowStatus } from '../../lib/databaseView';
@@ -37,44 +38,13 @@ export function LinkedDatabasePage({ pageId, linkId, readOnly }: {
   linkId: string;
   readOnly: boolean;
 }) {
-  const { t } = useI18n();
   const { theme } = useAppContext();
-  const [mobileNav, setMobileNav] = useState(false);
-  const navButton = useRef<HTMLButtonElement>(null);
-  const closeNavigation = () => {
-    setMobileNav(false);
-    navButton.current?.focus();
-  };
-  useEffect(() => {
-    if (!mobileNav) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) {
-        event.preventDefault();
-        setMobileNav(false);
-        navButton.current?.focus();
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [mobileNav]);
   return (
     <>
       <header className="document-topbar">
-        <button
-          ref={navButton}
-          type="button"
-          className="qdb-mobile-nav"
-          aria-label={t('dbx.navigation')}
-          aria-expanded={mobileNav}
-          onClick={() => setMobileNav((open) => !open)}
-        >
-          <Menu size={18} aria-hidden="true" />
-        </button>
+        <WorkspaceNavigationButton />
         <div className="document-topbar-breadcrumb"><Breadcrumb pageId={pageId} inline /></div>
       </header>
-      {mobileNav && (
-        <button type="button" className="qdb-mobile-backdrop" aria-label={t('dbx.closeNavigation')} onClick={closeNavigation} />
-      )}
       <section className="qdb-page" data-theme={theme}>
         <div className="qdb-page-heading"><PageHeader pageId={pageId} readOnly /></div>
         <LinkedDatabaseBlock linkId={linkId} expectedSourceId={pageId} readOnly={readOnly} />

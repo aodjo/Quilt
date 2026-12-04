@@ -29,6 +29,8 @@ import { PageAccessRequest } from './components/PageAccessRequest';
 import { WorkspaceProvider, useWorkspaces } from './workspaces';
 import { visitPage } from './lib/recentPages';
 import { usePageCreation } from './hooks/usePageCreation';
+import { WorkspaceNavigationButton } from './components/WorkspaceNavigation';
+import { WorkspaceNavigationContext, useWorkspaceNavigation } from './hooks/useWorkspaceNavigation';
 import './App.css';
 
 // Context
@@ -232,6 +234,10 @@ function AuthenticatedApp({
     finishPageUpdate,
   } = usePages();
   const location = useLocation();
+  const { t } = useI18n();
+  const { active: workspace } = useWorkspaces();
+  const navigation = useWorkspaceNavigation(location.key, workspace.id);
+  const closeNavigation = navigation.close;
   const pageUpdates = useRef(new Map<string, { pending: Partial<Page>; done: Promise<void> }>());
 
   const updatePage = useCallback(
@@ -285,12 +291,13 @@ function AuthenticatedApp({
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
         e.preventDefault();
+        closeNavigation(false);
         setSearchOpen((v) => !v);
       }
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, []);
+  }, [closeNavigation]);
 
   const closeSearch = useCallback(() => setSearchOpen(false), []);
 
@@ -309,34 +316,44 @@ function AuthenticatedApp({
       }}
     >
       <InboxProvider userId={user.id}>
-        <div className="app-layout">
-          <Sidebar
-            sharedTree={sharedTree}
-            personalTree={personalTree}
-            teamTrees={teamTrees}
-            onRefresh={refresh}
-            user={user}
-            onSearchOpen={() => setSearchOpen(true)}
-            theme={theme}
-            onToggleTheme={toggleTheme}
-          />
-          <InboxPane />
-          <main className="main">
-            {/* Keyed by path so navigating away clears a captured error. */}
-            <ErrorBoundary key={location.pathname}>
-              <Routes>
-                <Route path="/inbox" element={<InboxPage />} />
-                <Route path="/trash" element={<TrashView onRestored={refresh} />} />
-                <Route
-                  path="/:pageId"
-                  element={<PageContent pages={pages} pagesLoading={pagesLoading} />}
-                />
-                <Route path="/" element={<HomePage />} />
-              </Routes>
-            </ErrorBoundary>
-          </main>
-          <SearchDialog open={searchOpen} onClose={closeSearch} />
-        </div>
+        <WorkspaceNavigationContext.Provider value={navigation}>
+          <div className="app-layout" data-workspace-navigation-open={navigation.open || undefined}>
+            <Sidebar
+              sharedTree={sharedTree}
+              personalTree={personalTree}
+              teamTrees={teamTrees}
+              onRefresh={refresh}
+              user={user}
+              onSearchOpen={() => { closeNavigation(false); setSearchOpen(true); }}
+              theme={theme}
+              onToggleTheme={toggleTheme}
+              navigationRef={navigation.sidebar}
+              inert={navigation.compact && !navigation.open}
+              onCloseNavigation={navigation.open ? closeNavigation : undefined}
+            />
+            <InboxPane />
+            <main ref={navigation.main} className="main" tabIndex={-1} inert={navigation.open}>
+              <div className="workspace-nav-fallback"><WorkspaceNavigationButton fallback /></div>
+              {/* Keyed by path so navigating away clears a captured error. */}
+              <ErrorBoundary key={location.pathname}>
+                <Routes>
+                  <Route path="/inbox" element={<InboxPage />} />
+                  <Route path="/trash" element={<TrashView onRestored={refresh} />} />
+                  <Route
+                    path="/:pageId"
+                    element={<PageContent pages={pages} pagesLoading={pagesLoading} />}
+                  />
+                  <Route path="/" element={<HomePage />} />
+                </Routes>
+              </ErrorBoundary>
+            </main>
+            {navigation.open && (
+              <button type="button" className="qdb-mobile-backdrop" data-workspace-navigation-backdrop=""
+                tabIndex={-1} aria-label={t('dbx.closeNavigation')} onClick={() => closeNavigation()} />
+            )}
+            <SearchDialog open={searchOpen} onClose={closeSearch} />
+          </div>
+        </WorkspaceNavigationContext.Provider>
       </InboxProvider>
     </AppContext.Provider>
   );

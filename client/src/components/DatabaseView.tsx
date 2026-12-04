@@ -7,7 +7,6 @@ import {
   Search,
   MoreHorizontal,
   Columns3,
-  Menu,
   MessageCircle,
   PanelsTopLeft,
   X,
@@ -61,6 +60,7 @@ import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
 import { PageHeader } from './PageHeader';
 import { Breadcrumb } from './Breadcrumb';
+import { WorkspaceNavigationButton } from './WorkspaceNavigation';
 import { EmojiPicker } from './EmojiPicker';
 import { PublishDialog } from './PublishDialog';
 import { Comments } from './Comments';
@@ -273,7 +273,6 @@ function DatabasePanel({
     id: string;
     mode: 'parent' | 'delete';
   }>();
-  const [mobileNav, setMobileNav] = useState(false);
   const [showRowLayout, setShowRowLayout] = useState(false);
   const [rowOpenError, setRowOpenError] = useState('');
   const [discussion, setDiscussion] = useState<{ rowId: string; propertyId?: string; childId: string; viewId: string }>();
@@ -371,17 +370,6 @@ function DatabasePanel({
       window.removeEventListener('focus', refresh);
     };
   }, [pageId, accept, t]);
-  useEffect(() => {
-    if (!mobileNav) return;
-    const close = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setMobileNav(false);
-      }
-    };
-    document.addEventListener('keydown', close);
-    return () => document.removeEventListener('keydown', close);
-  }, [mobileNav]);
   useEffect(() => {
     if (!iconPicker) return;
     const close = (event: MouseEvent) => {
@@ -1231,15 +1219,7 @@ function DatabasePanel({
       {!embedded && (
         <header className="document-topbar" data-database-history-surface=""
           onKeyDownCapture={historyShortcuts.onKeyDownCapture}>
-          <button
-            type="button"
-            className="qdb-mobile-nav"
-            aria-label={t('dbx.navigation')}
-            aria-expanded={mobileNav}
-            onClick={() => setMobileNav((value) => !value)}
-          >
-            <Menu size={18} />
-          </button>
+          <WorkspaceNavigationButton />
           <div className="document-topbar-breadcrumb">
             <Breadcrumb pageId={pageId} inline />
           </div>
@@ -1289,14 +1269,6 @@ function DatabasePanel({
             )}
           </div>
         </header>
-      )}
-      {mobileNav && (
-        <button
-          type="button"
-          className="qdb-mobile-backdrop"
-          aria-label={t('dbx.closeNavigation')}
-          onClick={() => setMobileNav(false)}
-        />
       )}
       <section
         ref={databaseSection}

@@ -1071,6 +1071,16 @@ button.document-edited-time:hover {
     display: none;
   }
 }
+@media (max-width: 800px) {
+  .app-layout .document-topbar {
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .app-layout .document-topbar-breadcrumb {
+    display: block;
+    flex: 1;
+  }
+}
 @media (max-width: 440px) {
   .document-topbar {
     padding: 0 4px;

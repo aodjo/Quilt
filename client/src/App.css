@@ -45,6 +45,102 @@
   height: 100vh;
 }
 
+.qdb-mobile-nav,
+.qdb-mobile-backdrop,
+.workspace-nav-fallback,
+.workspace-nav-close,
+.sidebar-action-btn.sidebar-home-link {
+  display: none;
+}
+
+@media (max-width: 800px) {
+  .app-layout {
+    --sidebar-width: 0px;
+    --workspace-drawer-width: min(280px, 85vw);
+    height: 100dvh;
+  }
+  .app-layout > .main {
+    min-width: 0;
+  }
+  .app-layout > .sidebar {
+    position: fixed;
+    inset-block: 0;
+    inset-inline-start: calc(-1 * var(--workspace-drawer-width));
+    z-index: 1000;
+    width: var(--workspace-drawer-width);
+    min-width: 0;
+    visibility: hidden;
+    overscroll-behavior: contain;
+  }
+  .app-layout[data-workspace-navigation-open] > .sidebar {
+    inset-inline-start: 0;
+    visibility: visible;
+    box-shadow: 0 0 24px var(--shadow-color);
+  }
+  .qdb-mobile-nav,
+  .workspace-nav-close {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border: 0;
+    border-radius: 6px;
+    color: var(--text-primary);
+    background: transparent;
+    cursor: pointer;
+  }
+  .workspace-nav-close {
+    width: 36px;
+    height: 36px;
+  }
+  .qdb-mobile-nav:hover,
+  .workspace-nav-close:hover {
+    background: var(--bg-hover);
+  }
+  .qdb-mobile-nav:focus-visible,
+  .workspace-nav-close:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .sidebar-workspace-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .sidebar-workspace-row > .sidebar-header-btn {
+    min-width: 0;
+  }
+  .sidebar-action-btn.sidebar-home-link {
+    display: flex;
+    text-decoration: none;
+  }
+  .sidebar-home-link[aria-current='page'] {
+    background: var(--bg-active);
+  }
+  .qdb-mobile-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 990;
+    border: 0;
+    background: rgb(0 0 0 / 35%);
+  }
+  .app-layout > .main:not(:has([data-workspace-navigation-primary])) {
+    padding-top: 44px;
+  }
+  .app-layout > .main:not(:has([data-workspace-navigation-primary])) > .workspace-nav-fallback {
+    display: flex;
+    align-items: center;
+    position: fixed;
+    inset: 0 0 auto;
+    height: 44px;
+    padding: 0 4px;
+    z-index: 20;
+    background: var(--bg-primary);
+  }
+}
+
 /* ── Sidebar ── */
 .sidebar {
   width: var(--sidebar-width);

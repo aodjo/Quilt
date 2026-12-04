@@ -1,5 +1,4 @@
 import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
-import { Menu } from 'lucide-react';
 import { useDocument } from '../hooks/useDocument';
 import { useCollaboration } from '../hooks/useCollaboration';
 import { commentNotificationIds, usePageComments } from '../hooks/usePageComments';
@@ -23,6 +22,7 @@ import { PublishDialog } from './PublishDialog';
 import { DocumentPresence } from './DocumentPresence';
 import { DocumentHistory } from './DocumentHistory';
 import { DocumentPageMenu } from './DocumentPageMenu';
+import { WorkspaceNavigationButton } from './WorkspaceNavigation';
 import { ReadOnlyBlocks } from './PublishedPage';
 import './document-chrome.css';
 import { DatabaseRowPageProperties } from './database/DatabaseRowPageProperties';
@@ -56,7 +56,6 @@ export function Editor({ pageId }: Props) {
   const [showCoverPicker, setShowCoverPicker] = useState(false);
   const [showAiChat, setShowAiChat] = useState(false);
   const [showPublish, setShowPublish] = useState(false);
-  const [mobileNav, setMobileNav] = useState(false);
   const [databaseBusy, setDatabaseBusy] = useState(false);
   const [databaseError, setDatabaseError] = useState('');
   const databaseInFlight = useRef(false);
@@ -101,16 +100,6 @@ export function Editor({ pageId }: Props) {
     };
   }, [comments.open, showAiChat, aiChatMode]);
 
-  useEffect(() => {
-    if (!databaseId || !mobileNav) return;
-    const close = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      event.preventDefault();
-      setMobileNav(false);
-    };
-    document.addEventListener('keydown', close);
-    return () => document.removeEventListener('keydown', close);
-  }, [databaseId, mobileNav]);
   const readOnly = permission === 'view' || permission === 'comment';
   const { comments: commentItems } = usePageComments(page && permission ? pageId : undefined);
   const unreadComments = commentNotificationIds(commentItems).size > 0;
@@ -332,17 +321,7 @@ export function Editor({ pageId }: Props) {
   return (
     <>
       <header className="document-topbar">
-        {databaseId && (
-          <button
-            type="button"
-            className="qdb-mobile-nav"
-            aria-label={t('dbx.navigation')}
-            aria-expanded={mobileNav}
-            onClick={() => setMobileNav((open) => !open)}
-          >
-            <Menu size={18} aria-hidden="true" />
-          </button>
-        )}
+        <WorkspaceNavigationButton />
         <div className="document-topbar-breadcrumb">
           <Breadcrumb pageId={pageId} inline />
         </div>
@@ -374,14 +353,6 @@ export function Editor({ pageId }: Props) {
           )}
         </div>
       </header>
-      {databaseId && mobileNav && (
-        <button
-          type="button"
-          className="qdb-mobile-backdrop"
-          aria-label={t('dbx.closeNavigation')}
-          onClick={() => setMobileNav(false)}
-        />
-      )}
       <div ref={pageRoot} className="page-wrapper document-page" data-readonly={readOnly}>
         {/* Cover — full width */}
         {cover && coverStyle && (

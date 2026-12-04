@@ -4,10 +4,10 @@ import { InputModal, ConfirmModal } from './Modal';
 import { SettingsModal } from './SettingsModal';
 import type { TreeNode, User } from '../lib/api';
 
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback, useRef, useEffect, type Ref } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronsUpDown, SquarePen } from 'lucide-react';
-import { useNavigate, Link } from 'react-router-dom';
+import { ChevronsUpDown, House, SquarePen, X } from 'lucide-react';
+import { useNavigate, Link, NavLink } from 'react-router-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
 import { useI18n } from '../i18n';
@@ -15,6 +15,7 @@ import { useWorkspaces } from '../workspaces';
 import { WorkspaceMenu } from './WorkspaceMenu';
 import { InboxNav } from './Inbox';
 import { usePageCreation, type PageDestination } from '../hooks/usePageCreation';
+import { workspaceNavigationId } from '../hooks/useWorkspaceNavigation';
 import './page-creation.css';
 
 interface Props {
@@ -26,6 +27,9 @@ interface Props {
   onSearchOpen?: () => void;
   theme?: 'light' | 'dark';
   onToggleTheme?: () => void;
+  navigationRef?: Ref<HTMLElement>;
+  inert?: boolean;
+  onCloseNavigation?: () => void;
 }
 
 interface MenuState {
@@ -49,12 +53,21 @@ export function Sidebar({
   onSearchOpen,
   theme,
   onToggleTheme,
+  navigationRef,
+  inert = false,
+  onCloseNavigation,
 }: Props) {
   const { t } = useI18n();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [userMenu, setUserMenu] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  if (inert && (menu || modal || userMenu || showSettings)) {
+    setMenu(null);
+    setModal(null);
+    setUserMenu(false);
+    setShowSettings(false);
+  }
   const [sectionOpen, setSectionOpen] = useState<Record<string, boolean>>({ personal: true });
   const userMenuRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -91,7 +104,8 @@ export function Sidebar({
     document.addEventListener('mousedown', handler);
     const close = () => setUserMenu(false);
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault();
         setUserMenu(false);
         userMenuRef.current?.focus();
       }
@@ -237,26 +251,34 @@ export function Sidebar({
 
   const toolbar = (
     <div className="sidebar-toolbar">
-      <button
-        type="button"
-        className="sidebar-header-btn"
-        aria-label={t('workspace.switcher')}
-        aria-haspopup="dialog"
-        aria-expanded={userMenu}
-        onClick={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect();
-          setMenuAnchor({ top: rect.bottom + 6, left: rect.left });
-          setUserMenu((v) => !v);
-          void workspace.refresh().catch(() => {});
-        }}
-        ref={userMenuRef}
-      >
-        <span className="sidebar-icon" aria-hidden="true">
-          {Array.from(workspace.active.name)[0]}
-        </span>
-        <span className="sidebar-title">{workspace.active.name}</span>
-        <ChevronsUpDown size={14} aria-hidden="true" />
-      </button>
+      <div className="sidebar-workspace-row">
+        <button
+          type="button"
+          className="sidebar-header-btn"
+          aria-label={t('workspace.switcher')}
+          aria-haspopup="dialog"
+          aria-expanded={userMenu}
+          onClick={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            setMenuAnchor({ top: rect.bottom + 6, left: rect.left });
+            setUserMenu((v) => !v);
+            void workspace.refresh().catch(() => {});
+          }}
+          ref={userMenuRef}
+        >
+          <span className="sidebar-icon" aria-hidden="true">
+            {Array.from(workspace.active.name)[0]}
+          </span>
+          <span className="sidebar-title">{workspace.active.name}</span>
+          <ChevronsUpDown size={14} aria-hidden="true" />
+        </button>
+        {onCloseNavigation && (
+          <button type="button" className="workspace-nav-close" data-workspace-navigation-close=""
+            aria-label={t('sidebar.dismissNavigation')} onClick={() => onCloseNavigation()}>
+            <X size={18} aria-hidden="true" />
+          </button>
+        )}
+      </div>
       {userMenu &&
         user &&
         createPortal(
@@ -300,6 +322,10 @@ export function Sidebar({
         </div>
       )}
       <div className="sidebar-actions">
+        <NavLink to="/" end className="sidebar-action-btn sidebar-home-link">
+          <House size={16} aria-hidden="true" />
+          {t('sidebar.home')}
+        </NavLink>
         <button className="sidebar-action-btn" onClick={onSearchOpen}>
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
             <path
@@ -535,7 +561,7 @@ export function Sidebar({
   );
 
   return (
-    <nav className="sidebar">
+    <nav id={workspaceNavigationId} className="sidebar" ref={navigationRef} inert={inert} aria-label={t('sidebar.navigation')}>
       {toolbar}
       {navigation}
 
