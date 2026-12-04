@@ -53,7 +53,7 @@ const encoder = new TextEncoder();
 const personTypes = new Set(['person', 'created_by', 'last_edited_by']);
 const windowsDevice = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)(?:\.|$)/i;
 
-function safeName(name: string) {
+export function databaseExportSafeName(name: string) {
   const cleaned = name.normalize('NFC').replace(/[<>:"/\\|?*\p{Cc}\p{Bidi_Control}]/gu, '_')
     .trim().replace(/^[. ]+|[. ]+$/g, '');
   let length = 0;
@@ -176,7 +176,7 @@ function documentMarkdown(content: string) {
   }
 }
 
-function projectDatabase({ data, view }: DatabaseExportData, choices: DatabaseExportOptions['choices']) {
+export function projectDatabaseExport({ data, view }: DatabaseExportData, choices?: DatabaseExportOptions['choices']) {
   const relationOptions = Object.assign(
     Object.create(null) as NonNullable<DbData['relationOptions']>, data.relationOptions,
   );
@@ -205,7 +205,7 @@ function archivePaths(fallback: string, reservedName?: string) {
   return (folder: string, title: string, extension: string) => {
     const used = usedNames.get(folder) ?? new Set<string>();
     usedNames.set(folder, used);
-    const stem = safeName(title) || fallback;
+    const stem = databaseExportSafeName(title) || fallback;
     let name = stem, suffix = 2;
     while (used.has(archiveNameKey(name)) || used.has(archiveNameKey(`${name}.${extension}`)))
       name = `${stem} (${suffix++})`;
@@ -222,7 +222,7 @@ function fileUrls(value: DbValue): string[] {
 }
 
 async function htmlArchive(
-  options: DatabaseExportOptions, projected: ReturnType<typeof projectDatabase>, base: string, fallback: string,
+  options: DatabaseExportOptions, projected: ReturnType<typeof projectDatabaseExport>, base: string, fallback: string,
   add: (path: string, contents: string | Uint8Array) => void,
 ) {
   const { databaseId, includeSubpages, createFolders, loadPage, loadLinkedView, loadAsset,
@@ -309,7 +309,7 @@ async function htmlArchive(
       const content = await loadLinkedView(page.id, id);
       signal?.throwIfAborted();
       if (!content) continue;
-      const projection = projectDatabase(content, choices);
+      const projection = projectDatabaseExport(content, choices);
       await prepareAssets(projection);
       const title = projection.data.title || titleFallback;
       views.set(id, { title, sourceId: content.sourceId, table: exportHtmlTable(title,
@@ -346,7 +346,7 @@ async function htmlArchive(
         const childTitle = child.title || titleFallback;
         const childStem = allocate(nextFolder, childTitle, 'html');
         const childEntry = { path: `${childStem}.html`, title: childTitle };
-        await addDatabase(projectDatabase(child.database, choices), child.id, childEntry, createFolders ? childStem : '', entry);
+        await addDatabase(projectDatabaseExport(child.database, choices), child.id, childEntry, createFolders ? childStem : '', entry);
         children.push(localLink(entry, childEntry));
       }
     }
@@ -415,10 +415,10 @@ async function htmlArchive(
 export async function exportDatabase(options: DatabaseExportOptions): Promise<{ blob: Blob; filename: string }> {
   const { data, databaseId, titleFallback = 'Untitled', includeSubpages, createFolders, loadPage, choices, signal } = options;
   signal?.throwIfAborted();
-  const projected = projectDatabase(options, choices);
+  const projected = projectDatabaseExport(options, choices);
   const { rows, properties, titleProperty, getCell } = projected;
-  const fallback = safeName(titleFallback) || 'Untitled';
-  const base = safeName(data.title) || fallback;
+  const fallback = databaseExportSafeName(titleFallback) || 'Untitled';
+  const base = databaseExportSafeName(data.title) || fallback;
   const entries: Zippable = Object.create(null);
   let byteLength = 22, fileCount = 0;
   const add = (path: string, contents: string | Uint8Array) => {
