@@ -8,6 +8,7 @@ import {
   type MoveParameters,
 } from './library-move';
 import { rowMoveRawFingerprint, storeRowMoveUndo, undoRowsFingerprint, type MoveUndoSnapshot } from './database-row-move-undo-receipt';
+import { guardRowMoveRedo, readRowMoveRedo, rowMoveSourceLinks, type MoveRedoSnapshot } from './database-row-move-redo-receipt';
 import { pageArchiveExistsSql } from './page-archives';
 import { recordPageEditor } from './page-editors';
 import { getPage, getPageContent } from './pages';
@@ -247,9 +248,53 @@ function layoutBeforeRowMove({ rows: _rows, revision: _revision, title: _title, 
   return layout;
 }
 
+interface RedoMove { id: string; databaseCreatedAt: number; snapshot: MoveRedoSnapshot }
+const redoConflict = (): never => { throw new DatabaseRowMoveError('moveChanged'); };
+
+function preservesProperties(properties: DbProperty[], expected: MoveRedoSnapshot['sourceProperties']) {
+  const byId = new Map(properties.map((property) => [property.id, property]));
+  return expected.every((required) => {
+    const actual = byId.get(required.id);
+    return actual?.type === required.type && actual.relation?.databaseId === required.relation?.databaseId;
+  });
+}
+
+function replayDestination(
+  target: DatabaseSnapshot | null, replay: MoveRedoSnapshot, pages: PlannedPage[], actorId: string, stamp: number,
+) {
+  if (!replay.target) {
+    if (target) return redoConflict();
+    return { properties: [] as DbProperty[], added: [] as DbRow[], subItemsEnabled: undefined };
+  }
+  if (!target || replay.target.rows.length !== pages.length) return redoConflict();
+  const original = replay.target;
+  const properties = [...target.data.schema.properties];
+  const canConfigure = !structureLockedFor(target.data, actorId);
+  if (properties.find(({ type }) => type === 'title')?.id !== original.titleId) return redoConflict();
+  for (const property of original.addedProperties) {
+    const existing = properties.find(({ id }) => id === property.id);
+    if (existing) {
+      if (JSON.stringify(existing) !== JSON.stringify(property)) return redoConflict();
+    } else {
+      if (!canConfigure) return redoConflict();
+      properties.push(property);
+    }
+  }
+  if (!preservesProperties(properties, original.properties)) return redoConflict();
+  if (original.needsSubItems && !target.data.subItemsEnabled && !canConfigure) return redoConflict();
+  const presentIds = new Set(target.data.rows.map(({ id }) => id));
+  const presentPages = new Set(target.data.rows.map(({ pageId }) => pageId));
+  const added = original.rows.map((row, index) => {
+    const page = pages[index]!;
+    if (row.pageId !== page.id || presentIds.has(row.id) || presentPages.has(page.id)) return redoConflict();
+    return { ...row, cells: { ...row.cells, [original.titleId]: page.title }, updatedAt: new Date(stamp).toISOString(), updatedBy: actorId };
+  });
+  return { properties, added, subItemsEnabled: target.data.subItemsEnabled || (original.needsSubItems ? true as const : undefined) };
+}
+
 export async function moveDatabaseRows(
   db: D1Database, workspaceId: string, user: Pick<User, 'id' | 'name' | 'username'>,
-  databaseId: string, request: DatabaseRowMoveRequest,
+  databaseId: string, request: DatabaseRowMoveRequest, replay?: RedoMove,
 ): Promise<DatabaseRowMoveResult> {
   const { actorId, authorName } = workspaceActivityActor(user);
   const { rowIds, destination } = request;
@@ -257,14 +302,17 @@ export async function moveDatabaseRows(
     : destination.kind === 'database' ? destination.databaseId : null;
   if (targetId === databaseId) throw new DatabaseRowMoveError('destinationUnavailable');
   const source = await snapshot(db, databaseId, workspaceId, actorId);
+  if (replay && source.page.createdAt !== replay.databaseCreatedAt) return redoConflict();
   const stamp = Date.now();
   const requestHash = await fingerprint([rowIds, destination]);
   const guard: MoveParameters = [actorId, workspaceId, destination.kind, targetId, '[]', stamp, authorName, databaseId];
   const destinationPlacement = await readLibraryDestination(db, guard);
   if (!destinationPlacement) throw new DatabaseRowMoveError('destinationUnavailable');
+  if (replay && JSON.stringify(destinationPlacement) !== JSON.stringify(replay.snapshot.placement)) return redoConflict();
   const target = destination.kind === 'database' ? await snapshot(db, destination.databaseId, workspaceId, actorId) : null;
   const byId = new Map(source.data.rows.map((row) => [row.id, row]));
   if (rowIds.some((id) => !byId.has(id))) {
+    if (replay) return redoConflict();
     const prior = await db.prepare(`WITH actor(id) AS (VALUES (?))
       SELECT receipt.result_json AS result FROM database_row_move_receipts receipt CROSS JOIN actor
       WHERE receipt.database_id=? AND receipt.database_created_at=? AND receipt.actor_id=actor.id AND receipt.request_hash=?
@@ -286,7 +334,7 @@ export async function moveDatabaseRows(
     throw new DatabaseRowMoveError('notFound');
   }
   const explicit = rowIds.map((id) => byId.get(id)!);
-  const expand = !!target && !!source.data.subItemsEnabled;
+  const expand = !replay && !!target && !!source.data.subItemsEnabled;
   const candidates = expand ? [...explicit, ...databaseRowDescendantRows(source.data.rows, rowIds)] : explicit;
   const eligible = await sourcePages(db, actorId, source, candidates, expand && destinationPlacement.scope === 'personal');
   if (rowIds.some((id) => !eligible.has(id))) throw new DatabaseRowMoveError('forbidden');
@@ -298,37 +346,60 @@ export async function moveDatabaseRows(
   const movedRows = selected.map(({ id }) => id);
   const canConfigureTarget = !!target && !structureLockedFor(target.data, actorId);
   const topology = rowTransferTopology(source.data, target?.data ?? null, new Set(movedRows), canConfigureTarget);
-  const { properties, mappings } = rowTransferProperties(source.data, target?.data ?? null, selected, canConfigureTarget);
-  const references = target ? await referenceValues(db, actorId, workspaceId, databaseId, target, selected, mappings)
-    : { relations: new Map(), people: new Set<string>(), invalidFiles: new Set<string>() };
-  const { cellsByRow, losses } = rowTransferCells(source.data, selected, mappings, references);
-  const structure = topology.losses.hierarchy || topology.losses.dependencies ? topology.losses : undefined;
-  if (losses.length || structure) {
-    const confirmation = await fingerprint([actorId, workspaceId, databaseId, source.page.createdAt, source.raw,
-      destination, destinationPlacement, target?.raw, rowIds, movedRows, losses, structure,
-      topology.subItemsEnabled, [...topology.parents], [...cellsByRow]]);
-    if (confirmation !== request.confirmation) throw new DatabaseRowMoveError('propertyLoss', losses, confirmation, structure);
-  }
+  const sourceTitleId = source.data.schema.properties.find(({ type }) => type === 'title')!.id;
+  if (replay && (
+    (replay.snapshot.needsSourceSubItems && !source.data.subItemsEnabled) ||
+    (replay.snapshot.needsSourceDependencies && !source.data.dependencies) ||
+    !preservesProperties(source.data.schema.properties, replay.snapshot.sourceProperties) ||
+    await undoRowsFingerprint(selected, sourceTitleId) !== replay.snapshot.sourceFingerprint ||
+    rowMoveSourceLinks(databaseId, source.data, new Set(movedRows)) !== replay.snapshot.sourceLinks ||
+    pages.some((page, index) => {
+      const former = replay.snapshot.moved[index];
+      return !former || page.source.id !== former.sourceRowId || page.id !== former.pageId || page.createdAt !== former.pageCreatedAt;
+    })
+  )) return redoConflict();
 
-  const placed = new Set(target?.data.rows.map(({ id }) => id));
-  const targetRowIds = new Map<string, string>();
-  if (target) for (const sourceId of movedRows) {
-    let id = sourceId;
-    while (placed.has(id)) id = crypto.randomUUID();
-    placed.add(id);
-    targetRowIds.set(sourceId, id);
+  let properties: DbProperty[];
+  let added: DbRow[];
+  let subItemsEnabled: true | undefined;
+  let propertyChanges: Array<[string, string]> = [];
+  if (replay) {
+    ({ properties, added, subItemsEnabled } = replayDestination(target, replay.snapshot, pages, actorId, stamp));
+  } else {
+    const transfer = rowTransferProperties(source.data, target?.data ?? null, selected, canConfigureTarget);
+    properties = transfer.properties;
+    subItemsEnabled = topology.subItemsEnabled;
+    const references = target ? await referenceValues(db, actorId, workspaceId, databaseId, target, selected, transfer.mappings)
+      : { relations: new Map(), people: new Set<string>(), invalidFiles: new Set<string>() };
+    const { cellsByRow, losses } = rowTransferCells(source.data, selected, transfer.mappings, references);
+    const structure = topology.losses.hierarchy || topology.losses.dependencies ? topology.losses : undefined;
+    if (losses.length || structure) {
+      const confirmation = await fingerprint([actorId, workspaceId, databaseId, source.page.createdAt, source.raw,
+        destination, destinationPlacement, target?.raw, rowIds, movedRows, losses, structure,
+        topology.subItemsEnabled, [...topology.parents], [...cellsByRow]]);
+      if (confirmation !== request.confirmation) throw new DatabaseRowMoveError('propertyLoss', losses, confirmation, structure);
+    }
+    const placed = new Set(target?.data.rows.map(({ id }) => id));
+    const targetRowIds = new Map<string, string>();
+    if (target) for (const sourceId of movedRows) {
+      let id = sourceId;
+      while (placed.has(id)) id = crypto.randomUUID();
+      placed.add(id);
+      targetRowIds.set(sourceId, id);
+    }
+    const titleId = target?.data.schema.properties.find(({ type }) => type === 'title')?.id;
+    added = target ? pages.map<DbRow>((page) => {
+      const parent = topology.parents.get(page.source.id);
+      return {
+        id: targetRowIds.get(page.source.id)!, pageId: page.id, cells: { ...cellsByRow.get(page.source.id), [titleId!]: page.title },
+        ...(parent !== undefined && { parentRowId: targetRowIds.get(parent)! }),
+        createdAt: page.source.createdAt, updatedAt: new Date(stamp).toISOString(), updatedBy: actorId,
+        ...(page.source.createdBy !== undefined && { createdBy: page.source.createdBy }),
+        ...(page.source.pageFullWidth !== undefined && { pageFullWidth: page.source.pageFullWidth }),
+      };
+    }) : [];
+    if (target) propertyChanges = [...transfer.mappings].flatMap(([from, to]) => from === to.id ? [] : [[from, to.id]]);
   }
-  const destinationTitle = target?.data.schema.properties.find(({ type }) => type === 'title')?.id;
-  const added = target ? pages.map<DbRow>((page) => {
-    const parent = topology.parents.get(page.source.id);
-    return {
-      id: targetRowIds.get(page.source.id)!, pageId: page.id, cells: { ...cellsByRow.get(page.source.id), [destinationTitle!]: page.title },
-      ...(parent !== undefined && { parentRowId: targetRowIds.get(parent)! }),
-      createdAt: page.source.createdAt, updatedAt: new Date(stamp).toISOString(), updatedBy: actorId,
-      ...(page.source.createdBy !== undefined && { createdBy: page.source.createdBy }),
-      ...(page.source.pageFullWidth !== undefined && { pageFullWidth: page.source.pageFullWidth }),
-    };
-  }) : [];
   const result: DatabaseRowMoveResult = { movedIds: pages.map(({ id }) => id), rows: pages.map((page, index) => ({
     sourceRowId: page.source.id, pageId: page.id, ...(added[index] && { rowId: added[index].id }),
   })) };
@@ -342,13 +413,23 @@ export async function moveDatabaseRows(
   // so any failed database or placement guard rolls back their creation.
   const statements = [
     saveSnapshot(db, source, { ...source.data, rows: topology.rows }, sourceToken, stamp, actorId),
+    ...(replay ? [guardRowMoveRedo(db, source.page, actorId, replay.id, sourceToken, replay.snapshot,
+      pages.map(({ id, title }) => ({ id, title })))] : []),
     ...materializeForMove(db, source.page, sourceToken, pages, stamp),
     rowPlacementGuard(db, guard, commit, destinationPlacement, selectedPages),
   ];
   const targetToken = target ? crypto.randomUUID() : undefined;
   const nextTarget: DbData | null = target ? { ...target.data, schema: { ...target.data.schema, properties },
-    rows: [...target.data.rows, ...added], subItemsEnabled: topology.subItemsEnabled } : null;
+    rows: [...target.data.rows, ...added], subItemsEnabled } : null;
   if (target && targetToken && nextTarget) {
+    if (replay) {
+      let normalized: DbData;
+      try { normalized = normalizeDatabase(nextTarget); } catch { return redoConflict(); }
+      const normalizedRows = new Map(normalized.rows.map((row) => [row.id, row]));
+      const titleId = replay.snapshot.target!.titleId;
+      if (await undoRowsFingerprint(added.map((row) => normalizedRows.get(row.id)!), titleId) !==
+          await undoRowsFingerprint(added, titleId)) return redoConflict();
+    }
     statements.push(
       ...verifyTransferReferences(db, target.page, added, properties, actorId, guardKey),
       saveSnapshot(db, target, nextTarget, targetToken, stamp, actorId, guardKey),
@@ -371,15 +452,13 @@ export async function moveDatabaseRows(
     WHERE ${wasSaved} ON CONFLICT(page_id) DO UPDATE SET user_id=excluded.user_id,
       edited_at=MAX(page_last_editors.edited_at,excluded.edited_at)`)
     .bind(stamp, JSON.stringify(result.movedIds), actorId, ...guardKey));
-  const propertyChanges: Array<[string, string]> = target
-    ? [...mappings].flatMap(([from, to]) => from === to.id ? [] : [[from, to.id]]) : [];
   const undoId = destination.kind === 'private' ? undefined : crypto.randomUUID();
   let undoStatement = -1;
   if (undoId) {
     const moved = new Set(movedRows);
     const usedProperties = new Set(selected.flatMap(({ cells }) => Object.keys(cells)));
     const priorTargetLayout = target && (properties.length > target.data.schema.properties.length ||
-      (!target.data.subItemsEnabled && topology.subItemsEnabled)) ? layoutBeforeRowMove(target.data) : undefined;
+      (!target.data.subItemsEnabled && subItemsEnabled)) ? layoutBeforeRowMove(target.data) : undefined;
     const undo: MoveUndoSnapshot = {
       destination, placement: destinationPlacement,
       moved: pages.map(({ source, id, createdAt, sortOrder, hydrate }, index) => ({
@@ -400,16 +479,20 @@ export async function moveDatabaseRows(
       }),
       ...(target && targetToken && nextTarget && { target: {
         afterFingerprint: await rowMoveRawFingerprint(encodeSnapshot(target, nextTarget, targetToken)),
-        rowFingerprint: await undoRowsFingerprint(added, destinationTitle!),
+        rowFingerprint: await undoRowsFingerprint(added, target.data.schema.properties.find(({ type }) => type === 'title')!.id),
         ...(priorTargetLayout && { previousLayout: priorTargetLayout }),
       } }),
     };
     // A large transfer can still succeed without retaining its full Undo delta.
     if (new TextEncoder().encode(JSON.stringify(undo)).byteLength <= 512 * 1024) {
       undoStatement = statements.length;
-      statements.push(storeRowMoveUndo(db, source.page, actorId, undoId, sourceToken, undo, propertyChanges));
+      statements.push(storeRowMoveUndo(db, source.page, actorId, undoId, sourceToken, undo, propertyChanges, replay?.snapshot.comments));
     }
   }
+  if (replay?.snapshot.comments.length) statements.push(db.prepare(`UPDATE comments SET property_id=change.value ->> '$[4]'
+    FROM json_each(?) change WHERE comments.page_id=change.value ->> '$[0]' AND comments.comment_id=change.value ->> '$[1]'
+      AND comments.created_at=change.value ->> '$[2]' AND comments.property_id=change.value ->> '$[3]' AND ${wasSaved}`)
+    .bind(JSON.stringify(replay.snapshot.comments), ...guardKey));
   if (propertyChanges.length) statements.push(db.prepare(`UPDATE comments SET property_id=changes.value ->> '$[1]'
     FROM json_each(?) changes WHERE comments.property_id=changes.value ->> '$[0]'
       AND comments.page_id IN (SELECT value FROM json_each(?)) AND ${wasSaved}`)
@@ -417,23 +500,57 @@ export async function moveDatabaseRows(
   for (const table of ['database_row_creators', 'database_row_last_editors'] as const)
     statements.push(db.prepare(`DELETE FROM ${table} WHERE database_id=?
       AND row_id IN (SELECT value FROM json_each(?)) AND ${wasSaved}`).bind(databaseId, JSON.stringify(movedRows), ...guardKey));
-  const receipt = { ...result, rows: result.rows.map((row, index) => ({ ...row, pageCreatedAt: pages[index]!.createdAt })) };
-  statements.push(db.prepare(`INSERT INTO database_row_move_receipts(database_id,database_created_at,actor_id,request_hash,result_json)
-    SELECT ?,?,?,?,? WHERE ${wasSaved}
-    ON CONFLICT(database_id,database_created_at,actor_id,request_hash) DO UPDATE SET result_json=excluded.result_json`)
-    .bind(databaseId, source.page.createdAt, actorId, requestHash, JSON.stringify(receipt), ...guardKey));
-  if (undoId && undoStatement >= 0) statements.push(db.prepare(`UPDATE database_row_move_receipts
-    SET result_json=json_set(result_json,'$.undoId',?)
-    WHERE database_id=? AND database_created_at=? AND actor_id=? AND request_hash=?
-      AND EXISTS(SELECT 1 FROM database_row_move_undo WHERE id=?) AND ${wasSaved}`)
-    .bind(undoId, databaseId, source.page.createdAt, actorId, requestHash, undoId, ...guardKey));
+  if (replay) {
+    const serialized = JSON.stringify(result);
+    statements.push(db.prepare(`UPDATE database_row_move_redo SET
+      result_json=CASE WHEN EXISTS(SELECT 1 FROM database_row_move_undo WHERE id=?)
+        THEN json_set(?, '$.undoId', ?) ELSE ? END,snapshot_json='{}'
+      WHERE id=? AND result_json IS NULL AND ${wasSaved} RETURNING result_json AS result`)
+      .bind(undoId ?? null, serialized, undoId ?? null, serialized, replay.id, ...guardKey));
+  } else {
+    const receipt = { ...result, rows: result.rows.map((row, index) => ({ ...row, pageCreatedAt: pages[index]!.createdAt })) };
+    statements.push(db.prepare(`INSERT INTO database_row_move_receipts(database_id,database_created_at,actor_id,request_hash,result_json)
+      SELECT ?,?,?,?,? WHERE ${wasSaved}
+      ON CONFLICT(database_id,database_created_at,actor_id,request_hash) DO UPDATE SET result_json=excluded.result_json`)
+      .bind(databaseId, source.page.createdAt, actorId, requestHash, JSON.stringify(receipt), ...guardKey));
+    if (undoId && undoStatement >= 0) statements.push(db.prepare(`UPDATE database_row_move_receipts
+      SET result_json=json_set(result_json,'$.undoId',?)
+      WHERE database_id=? AND database_created_at=? AND actor_id=? AND request_hash=?
+        AND EXISTS(SELECT 1 FROM database_row_move_undo WHERE id=?) AND ${wasSaved}`)
+      .bind(undoId, databaseId, source.page.createdAt, actorId, requestHash, undoId, ...guardKey));
+  }
   try {
-    const writes = await db.batch<{ page_id?: string; id?: string }>(statements);
-    if (writes[0]?.results[0]?.page_id === databaseId)
+    const writes = await db.batch<{ page_id?: string; id?: string; result?: string }>(statements);
+    if (writes[0]?.results[0]?.page_id === databaseId) {
+      if (replay) {
+        const acknowledged = writes.at(-1)?.results[0]?.result;
+        if (!acknowledged) return redoConflict();
+        return JSON.parse(acknowledged) as DatabaseRowMoveResult;
+      }
       return undoId && writes[undoStatement]?.results[0]?.id === undoId ? { ...result, undoId } : result;
+    }
   } catch (cause) {
     if (!String(cause).includes('malformed JSON') && !String(cause).includes('UNIQUE constraint failed: database_row_move_receipts'))
       throw cause;
   }
   throw new DatabaseRowMoveError('moveChanged');
+}
+
+export async function redoDatabaseRowMove(
+  db: D1Database, workspaceId: string, user: Pick<User, 'id' | 'name' | 'username'>, databaseId: string, redoId: string,
+): Promise<DatabaseRowMoveResult> {
+  const source = await snapshot(db, databaseId, workspaceId, user.id);
+  const receipt = await readRowMoveRedo(db, source.page, user.id, redoId);
+  if (!receipt) throw new DatabaseRowMoveError('notFound');
+  if (receipt.result) return JSON.parse(receipt.result) as DatabaseRowMoveResult;
+  const plan = JSON.parse(receipt.snapshot) as MoveRedoSnapshot;
+  try {
+    return await moveDatabaseRows(db, workspaceId, user, databaseId,
+      { rowIds: plan.moved.map(({ sourceRowId }) => sourceRowId), destination: plan.destination },
+      { id: redoId, databaseCreatedAt: source.page.createdAt, snapshot: plan });
+  } catch (error) {
+    const settled = await readRowMoveRedo(db, source.page, user.id, redoId);
+    if (settled?.result) return JSON.parse(settled.result) as DatabaseRowMoveResult;
+    throw error;
+  }
 }

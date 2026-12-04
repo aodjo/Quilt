@@ -9,6 +9,7 @@ import {
 import {
   rowMoveUndoImpact, rowUndoImpactBindings, undoRowsFingerprint, rowMoveRawFingerprint, type StoredMoveUndo,
 } from './database-row-move-undo-receipt';
+import { rowMoveSourceLinks, storeRowMoveRedo, type MoveRedoSnapshot } from './database-row-move-redo-receipt';
 import { moveStatements, readLibraryDestination, rowPlacementGuard, type MoveParameters } from './library-move';
 import { workspaceActivityActor } from './workspace-activity';
 
@@ -136,9 +137,10 @@ async function removeFromDestination(target: DatabaseSnapshot, undo: StoredMoveU
     }))) conflict();
 
   const pristine = await rowMoveRawFingerprint(target.raw) === expected.afterFingerprint;
-  return pristine && expected.previousLayout
+  const data = pristine && expected.previousLayout
     ? { ...expected.previousLayout, title: target.data.title, revision: target.data.revision, rows }
     : { ...target.data, rows };
+  return { data, removed, titleId };
 }
 
 export async function undoDatabaseRowMove(
@@ -194,7 +196,7 @@ export async function undoDatabaseRowMove(
   if (target && nextDestination) {
     const token = crypto.randomUUID();
     statements.push(
-      saveSnapshot(db, target, nextDestination, token, stamp, actorId, sourceGuard),
+      saveSnapshot(db, target, nextDestination.data, token, stamp, actorId, sourceGuard),
       db.prepare(`SELECT CASE WHEN NOT (${wasSaved}) OR (${wasSaved}) THEN 1 ELSE json('database_row_move_undo_target') END`)
         .bind(...sourceGuard, target.page.id, token),
       ...snapshotSideEffects(db, target, token, stamp, actorId, authorName),
@@ -226,12 +228,40 @@ export async function undoDatabaseRowMove(
       AND comments.created_at=entry.value ->> '$[2]' AND comments.property_id=entry.value ->> '$[4]' AND ${wasSaved}`)
     .bind(JSON.stringify(undo.comments), ...sourceGuard));
   const result = { restoredIds: restored.map(({ id }) => id) };
-  statements.push(db.prepare(`UPDATE database_row_move_undo SET result_json=?,snapshot_json='{}'
-    WHERE id=? AND result_json IS NULL AND ${wasSaved} RETURNING id`)
-    .bind(JSON.stringify(result), undoId, ...sourceGuard));
+  const redoId = crypto.randomUUID();
+  const sourceTitleId = sourceData.schema.properties.find(({ type }) => type === 'title')!.id;
+  const targetPropertyIds = new Set(nextDestination?.removed.flatMap(({ cells }) => Object.keys(cells)));
+  const keptTargetProperties = new Set(nextDestination?.data.schema.properties.map(({ id }) => id));
+  const redo: MoveRedoSnapshot = {
+    destination, placement,
+    moved: undo.moved.map(({ source, pageId, pageCreatedAt }) => ({ sourceRowId: source.id, pageId, pageCreatedAt })),
+    sourceFingerprint: await undoRowsFingerprint(restored, sourceTitleId),
+    sourceProperties: undo.sourceProperties,
+    sourceLinks: rowMoveSourceLinks(databaseId, sourceData, new Set(result.restoredIds)),
+    needsSourceSubItems: restored.some(({ parentRowId }) => parentRowId !== undefined) ||
+      undo.sourceLinks.some(({ parentRowId }) => parentRowId !== undefined),
+    needsSourceDependencies: restored.some(({ dependsOn }) => !!dependsOn?.length) ||
+      undo.sourceLinks.some(({ dependsOn }) => dependsOn.length > 0),
+    comments: undo.comments,
+    ...(target && nextDestination && { target: {
+      rows: nextDestination.removed, titleId: nextDestination.titleId,
+      properties: target.data.schema.properties.filter(({ id }) => targetPropertyIds.has(id))
+        .map(({ id, type, relation }) => ({ id, type, relation })),
+      addedProperties: target.data.schema.properties.filter(({ id }) => !keptTargetProperties.has(id)),
+      needsSubItems: nextDestination.removed.some(({ parentRowId }) => parentRowId !== undefined),
+    } }),
+  };
+  if (new TextEncoder().encode(JSON.stringify(redo)).byteLength <= 512 * 1024)
+    statements.push(storeRowMoveRedo(db, source.page, actorId, redoId, sourceToken, redo));
+  const serialized = JSON.stringify(result);
+  statements.push(db.prepare(`UPDATE database_row_move_undo SET
+    result_json=CASE WHEN EXISTS(SELECT 1 FROM database_row_move_redo WHERE id=?) THEN json_set(?, '$.redoId', ?) ELSE ? END,
+    snapshot_json='{}' WHERE id=? AND result_json IS NULL AND ${wasSaved} RETURNING result_json AS result`)
+    .bind(redoId, serialized, redoId, serialized, undoId, ...sourceGuard));
   try {
-    const writes = await db.batch<{ id?: string }>(statements);
-    if (writes.at(-1)?.results[0]?.id === undoId) return result;
+    const writes = await db.batch<{ result?: string }>(statements);
+    const acknowledged = writes.at(-1)?.results[0]?.result;
+    if (acknowledged) return JSON.parse(acknowledged) as DatabaseRowMoveUndoResult;
   } catch (error) {
     if (!String(error).includes('malformed JSON')) throw error;
   }

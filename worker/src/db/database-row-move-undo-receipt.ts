@@ -74,21 +74,29 @@ export const rowMoveUndoImpact = `
     ) AS signature
   )`;
 
-export function rowUndoImpactBindings(workspaceId: string, databaseId: string, snapshot: MoveUndoSnapshot) {
+export function rowUndoImpactBindings(
+  workspaceId: string, databaseId: string,
+  snapshot: { placement: LibraryDestinationPlacement; moved: ReadonlyArray<{ pageId: string }> },
+) {
   return [workspaceId, databaseId, snapshot.placement.id, JSON.stringify(snapshot.moved.map(({ pageId }) => pageId))];
 }
 
 export function storeRowMoveUndo(
   db: D1Database, page: Page, actorId: string, undoId: string, token: string, snapshot: MoveUndoSnapshot,
-  propertyChanges: Array<[string, string]>,
+  propertyChanges: Array<[string, string]>, replayedComments?: StoredMoveUndo['comments'],
 ) {
+  const comments = replayedComments === undefined
+    ? `SELECT json_group_array(json_array(c.page_id,c.comment_id,c.created_at,c.property_id,change.value ->> '$[1]'))
+        FROM json_each(?) change JOIN comments c ON c.property_id=change.value ->> '$[0]'
+        JOIN undo_scope scope WHERE c.page_id IN (SELECT value FROM json_each(scope.root_ids))`
+    : `SELECT json_group_array(json(change.value)) FROM json_each(?) change JOIN comments c
+        ON c.page_id=change.value ->> '$[0]' AND c.comment_id=change.value ->> '$[1]'
+        AND c.created_at=change.value ->> '$[2]' AND c.property_id=change.value ->> '$[3]'`;
   return db.prepare(`WITH RECURSIVE ${rowMoveUndoImpact}, undo_actor(id) AS (VALUES (?)),
     undo_payload(value) AS MATERIALIZED (
       SELECT json_set(json(?),
         '$.impact',json((SELECT signature FROM undo_impact)),
-        '$.comments',json((SELECT json_group_array(json_array(c.page_id,c.comment_id,c.created_at,c.property_id,change.value ->> '$[1]'))
-          FROM json_each(?) change JOIN comments c ON c.property_id=change.value ->> '$[0]'
-          JOIN undo_scope scope WHERE c.page_id IN (SELECT value FROM json_each(scope.root_ids))))
+        '$.comments',json((${comments}))
       )
     )
     INSERT INTO database_row_move_undo(id,database_id,database_created_at,workspace_id,actor_id,snapshot_json)
@@ -101,7 +109,7 @@ export function storeRowMoveUndo(
         WHERE (p.scope='personal' AND p.owner_id=actor.id) OR (p.scope='team' AND EXISTS(
           SELECT 1 FROM team_members member WHERE member.team_id=p.team_id AND member.user_id=actor.id)))
     RETURNING id`).bind(...rowUndoImpactBindings(page.workspaceId!, page.id, snapshot), actorId,
-    JSON.stringify(snapshot), JSON.stringify(propertyChanges), undoId, page.id, page.createdAt, page.workspaceId, actorId,
+    JSON.stringify(snapshot), JSON.stringify(replayedComments ?? propertyChanges), undoId, page.id, page.createdAt, page.workspaceId, actorId,
     page.id, token);
 }
 

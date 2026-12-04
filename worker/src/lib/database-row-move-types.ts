@@ -33,4 +33,5 @@ export interface DatabaseRowMovePropertyLoss {
 
 export interface DatabaseRowMoveUndoResult {
   restoredIds: string[];
+  redoId?: string;
 }

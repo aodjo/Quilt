@@ -737,8 +737,10 @@ test('row move Undo restores source hierarchy, view order, remapped comment anch
     const reverse = () => f.request('owner', from + '/rows/move/undo', 'POST', { undoId }, f.workspace.id);
     const undone = await reverse();
     assert.equal(undone.status, 200, await undone.clone().text());
-    assert.deepEqual(await undone.json(), { restoredIds: [parent, child] });
-    assert.deepEqual(await (await reverse()).json(), { restoredIds: [parent, child] });
+    const outcome = await undone.json() as { restoredIds: string[]; redoId?: string };
+    assert.deepEqual(outcome.restoredIds, [parent, child]);
+    assert.ok(outcome.redoId);
+    assert.deepEqual(await (await reverse()).json(), outcome);
     const restored = await f.json<DbData>('owner', from);
     assert.deepEqual(restored.rows.map(({ id }) => id), [first, parent, child, last, newSourceRow]);
     assert.deepEqual(restored.views[0]?.rowOrder, [child, parent]);
@@ -820,5 +822,114 @@ test('Undo to a database preserves ordinary-page edits, rechecks disclosure and 
     assert.equal((await f.read(pageId)).content, '# New standalone body');
     const irreversible = await move(row, { kind: 'private' });
     assert.equal(irreversible.undoId, undefined);
+  } finally { await f.close(); }
+});
+
+test('named redo carries the same hierarchy and stable destination row IDs across alternating undo history', async () => {
+  const f = await fixture();
+  try {
+    const source = await f.page('Redo source', { type: 'database' });
+    const target = await f.page('Redo destination', { type: 'database' });
+    const from = `/api/database/${source.id}`, to = `/api/database/${target.id}`;
+    const mutate = (path: string, operation: unknown) => f.json<DbData>('owner', path + '/mutate', 'POST', operation);
+    const parent = await f.addRow(source.id, 'Parent item');
+    const child = await f.addRow(source.id, 'Child item');
+    await mutate(from, { type: 'database.subItems', enabled: true });
+    await mutate(from, { type: 'row.reparent', id: child, parentRowId: parent });
+    await mutate(from, { type: 'property.add', property: { id: 'old_note', name: 'Common note', type: 'text' } });
+    await mutate(from, { type: 'property.add', property: { id: 'automatic', name: 'Additional field', type: 'number' } });
+    await mutate(to, { type: 'property.add', property: { id: 'new_note', name: 'Common note', type: 'text' } });
+    await mutate(from, { type: 'row.update', id: child, cells: { old_note: 'Original note', automatic: 42 } });
+    const occupiedAt = new Date().toISOString();
+    await mutate(to, { type: 'row.add', row: { id: parent, cells: { title: 'Collision already here' },
+      createdAt: occupiedAt, updatedAt: occupiedAt } });
+    const { pageId } = await f.json<{ pageId: string }>('owner', from + `/row/${child}/page`);
+    await f.json('owner', `/api/comments/${pageId}`, 'POST', { text: 'Original thread', propertyId: 'old_note' });
+    const move = await f.json<{ undoId: string; rows: Array<{ sourceRowId: string; rowId: string; pageId: string }> }>(
+      'owner', from + '/rows/move', 'POST', { rowIds: [parent], destination: { kind: 'database', databaseId: target.id } }, f.workspace.id);
+    assert.notEqual(move.rows[0]?.rowId, parent);
+    const undo = (undoId: string) => f.json<{ restoredIds: string[]; redoId: string }>(
+      'owner', from + '/rows/move/undo', 'POST', { undoId }, f.workspace.id);
+    const undone = await undo(move.undoId);
+    assert.deepEqual(undone.restoredIds, [parent, child]);
+    assert.ok(undone.redoId);
+    assert.equal((await f.json<DbData>('owner', to)).schema.properties.some(({ id }) => id === 'automatic'), false);
+    await f.json('owner', `/api/pages/${pageId}/content`, 'PUT', { content: '# Edit between undo and redo' });
+    await f.json('owner', `/api/comments/${pageId}`, 'POST', { text: 'New source thread', propertyId: 'old_note' });
+    const newSource = await f.addRow(source.id, 'Unrelated source edit');
+    const newTarget = await f.addRow(target.id, 'Unrelated target edit');
+    const redo = () => f.json<typeof move>('owner', from + '/rows/move/redo', 'POST', { redoId: undone.redoId }, f.workspace.id);
+    await mutate(from, { type: 'database.subItems', enabled: false });
+    assert.equal((await f.request('owner', from + '/rows/move/redo', 'POST',
+      { redoId: undone.redoId }, f.workspace.id)).status, 409);
+    await mutate(from, { type: 'database.subItems', enabled: true });
+    const repeated = await Promise.all([redo(), redo()]);
+    const redone = repeated[0]!;
+    assert.deepEqual(repeated[1], redone);
+    assert.deepEqual(redone.rows, move.rows);
+    assert.notEqual(redone.undoId, move.undoId);
+    assert.equal((await f.read(pageId)).content, '# Edit between undo and redo');
+    const reached = await f.json<DbData>('owner', to);
+    assert.deepEqual(reached.rows.slice(0, 2).map(({ id }) => id), [parent, newTarget]);
+    assert.equal(reached.subItemsEnabled, true);
+    assert.equal(reached.rows.find(({ id }) => id === redone.rows[1]?.rowId)?.parentRowId, redone.rows[0]?.rowId);
+    assert.equal(reached.rows.find(({ id }) => id === redone.rows[1]?.rowId)?.cells.automatic, 42);
+    const comments = await f.json<{ comments: Array<{ text: string; propertyId: string }> }>('owner', `/api/comments/${pageId}`);
+    assert.deepEqual(Object.fromEntries(comments.comments.map(({ text, propertyId }) => [text, propertyId])),
+      { 'Original thread': 'new_note', 'New source thread': 'old_note' });
+    const again = await undo(redone.undoId);
+    assert.deepEqual(again.restoredIds, [parent, child]);
+    assert.notEqual(again.redoId, undone.redoId);
+    assert.deepEqual((await f.json<DbData>('owner', from)).rows.map(({ id }) => id), [parent, child, newSource]);
+    assert.deepEqual((await f.json<DbData>('owner', to)).rows.map(({ id }) => id), [parent, newTarget]);
+    assert.equal((await f.read(pageId)).parentId, source.id);
+  } finally { await f.close(); }
+});
+
+test('redo declines new sub-items, new source cells and affected permissions before repeating a confirmed ordinary detach', async () => {
+  const f = await fixture();
+  try {
+    const source = await f.page('Source restored history', { type: 'database' });
+    const destination = await f.page('Destination page');
+    const from = `/api/database/${source.id}`;
+    const mutate = (operation: unknown) => f.json<DbData>('owner', from + '/mutate', 'POST', operation);
+    const row = await f.addRow(source.id, 'Detached original');
+    await mutate({ type: 'database.subItems', enabled: true });
+    await mutate({ type: 'property.add', property: { id: 'note', name: 'Private note', type: 'text' } });
+    await mutate({ type: 'row.update', id: row, cells: { note: 'Old value' } });
+    const destinationInfo = { kind: 'page', pageId: destination.id };
+    const transfer = (confirmation?: string) =>
+      f.request('owner', from + '/rows/move', 'POST', { rowIds: [row], destination: destinationInfo, confirmation }, f.workspace.id);
+    const warning = await transfer();
+    assert.equal(warning.status, 409);
+    const { confirmation } = await warning.json() as { confirmation: string };
+    const moved = await transfer(confirmation);
+    const { movedIds, undoId } = await moved.json() as { movedIds: string[]; undoId: string };
+    const detachedPage = movedIds[0]!;
+    const { redoId } = await f.json<{ redoId: string }>('owner', from + '/rows/move/undo', 'POST', { undoId }, f.workspace.id);
+    assert.ok(redoId);
+    await f.addGrant(source.id, 'member', 'edit');
+    const redo = (actor = 'owner') => f.request(actor, from + '/rows/move/redo', 'POST', { redoId }, f.workspace.id);
+    assert.equal((await redo('member')).status, 404);
+    assert.equal((await redo()).status, 409);
+    await f.json('owner', `/api/pages/${source.id}/sharing/people/member`, 'DELETE');
+
+    const child = await f.addRow(source.id, 'Newly attached row');
+    await mutate({ type: 'row.reparent', id: child, parentRowId: row });
+    assert.equal((await redo()).status, 409);
+    assert.equal((await f.read(detachedPage)).parentId, source.id);
+    assert.equal((await f.json<DbData>('owner', from)).rows.find(({ id }) => id === child)?.parentRowId, row);
+    await mutate({ type: 'row.reparent', id: child, parentRowId: null });
+    await mutate({ type: 'row.update', id: row, cells: { note: 'New value after undo' } });
+    assert.equal((await redo()).status, 409);
+    assert.equal((await f.json<DbData>('owner', from)).rows.find(({ id }) => id === row)?.cells.note, 'New value after undo');
+    await mutate({ type: 'row.update', id: row, cells: { note: 'Old value' } });
+    await f.json('owner', `/api/pages/${detachedPage}/content`, 'PUT', { content: '# Keep latest body' });
+    const repeated = await redo();
+    assert.equal(repeated.status, 200, await repeated.clone().text());
+    assert.equal((await f.read(detachedPage)).parentId, destination.id);
+    assert.equal((await f.read(detachedPage)).content, '# Keep latest body');
+    assert.deepEqual((await f.json<DbData>('owner', from)).rows.map(({ id }) => id), [child]);
+    assert.equal(f.db.sqlite.prepare('SELECT snapshot_json FROM database_row_move_redo WHERE id=?').get(redoId)?.snapshot_json, '{}');
   } finally { await f.close(); }
 });
