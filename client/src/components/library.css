@@ -207,7 +207,8 @@
 .library-move-options label > span { min-width: 0; overflow-wrap: anywhere; }
 .library-move-options label small { display: block; color: var(--text-secondary); }
 .library-action-detail { padding-top: 10px; color: var(--text-secondary); font-size: 13px; }
-.library-action-dialog > .modal-actions { margin-top: 15px; }
+.library-action-dialog > .modal-actions,
+.library-action-dialog > form > .modal-actions { margin-top: 15px; }
 .library-icon-options .emoji-picker { position: static; width: auto; margin-block-start: 8px; box-shadow: none; border: 0; }
 
 .library-group + .library-group { margin-block-start: 10px; }

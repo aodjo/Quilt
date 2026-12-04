@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Archive, Download } from 'lucide-react';
+import { Archive, Download, FolderInput } from 'lucide-react';
+import type { LibraryMoveDestination } from '../../../worker/src/lib/library-move-types';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
 import * as api from '../lib/api';
@@ -9,6 +10,7 @@ import { useWorkspaces } from '../workspaces';
 import type { PageArchiveControls } from '../hooks/usePageArchive';
 import { DatabaseExportDialog, type DatabaseExportOptions } from './database/DatabaseExportDialog';
 import { PageActionMenu, type PageActionMenuItem } from './PageActionMenu';
+import { PageMoveDialog } from './PageMoveDialog';
 
 interface Props {
   page: api.Page;
@@ -18,39 +20,47 @@ interface Props {
 }
 
 export function DocumentPageMenu({ page, permission, archive, hasPendingEdits }: Props) {
-  const { user } = useAppContext();
+  const { user, pages } = useAppContext();
   const { active: workspace } = useWorkspaces();
   const workspaceId = api.getWorkspaceId();
   const guest = workspace.role === 'guest';
   if (!user || !permission) return null;
   const canExport = !page.wrappedKey && (!guest || permission === 'full');
   const canArchive = (permission === 'edit' || permission === 'full') && archive.archive === null;
-  if (!canExport && !canArchive) return null;
-  return <DocumentExportAction key={JSON.stringify([user.id, workspaceId, page.id, guest])}
+  const parent = page.parentId ? pages[page.parentId] : undefined;
+  const canMove = !guest && permission === 'full' && !page.wrappedKey && !page.archived && archive.archive === null &&
+    (!page.parentId || (!!parent && parent.type === 'doc' && (parent.permission === 'edit' || parent.permission === 'full')));
+  if (!canExport && !canArchive && !canMove) return null;
+  return <DocumentPageActions key={JSON.stringify([user.id, workspace.id, page.id, guest])}
     page={page} actorId={user.id} workspaceId={workspaceId} guest={guest} hasPendingEdits={hasPendingEdits}
-    canExport={canExport} archive={canArchive ? archive : undefined} />;
+    canExport={canExport} canMove={canMove} archive={canArchive ? archive : undefined} />;
 }
 
-function DocumentExportAction({ page, actorId, workspaceId, guest, hasPendingEdits, canExport, archive }: {
+function DocumentPageActions({ page, actorId, workspaceId, guest, hasPendingEdits, canExport, canMove, archive }: {
   page: api.Page;
   actorId: string;
   workspaceId: string | null;
   guest: boolean;
   canExport: boolean;
+  canMove: boolean;
   archive?: PageArchiveControls;
   hasPendingEdits: () => boolean;
 }) {
   const { t, locale } = useI18n();
+  const { refreshPages } = useAppContext();
+  const { active: workspace } = useWorkspaces();
   const request = useRef<AbortController>(null);
-  const [open, setOpen] = useState(false);
-  const [exported, setExported] = useState(false);
+  const [dialog, setDialog] = useState<'export' | 'move'>();
+  const [notice, setNotice] = useState('');
+  const [moveError, setMoveError] = useState('');
+  const [moving, setMoving] = useState(false);
 
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
-    if (!exported) return;
-    const timer = window.setTimeout(() => setExported(false), 3500);
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(''), 3500);
     return () => window.clearTimeout(timer);
-  }, [exported]);
+  }, [notice]);
 
   const prepareExport = async (options: DatabaseExportOptions) => {
     const accessChanged = t('page.exportDialog.accessChanged');
@@ -90,7 +100,7 @@ function DocumentExportAction({ page, actorId, workspaceId, guest, hasPendingEdi
         });
       if (signal.aborted || api.getWorkspaceId() !== workspaceId) return;
       downloadFile(result.blob, result.filename);
-      setExported(true);
+      setNotice(t('page.actions.exported'));
     } catch (cause) {
       if (cause instanceof api.ApiError && (cause.status === 403 || cause.status === 404)) throw new Error(accessChanged);
       throw cause;
@@ -99,18 +109,42 @@ function DocumentExportAction({ page, actorId, workspaceId, guest, hasPendingEdi
     }
   };
 
+  const move = async (destination: LibraryMoveDestination) => {
+    if (moving || !canMove || api.getWorkspaceId() !== workspaceId) return;
+    if (hasPendingEdits()) {
+      setMoveError(t('page.actions.moveWaitForSave'));
+      return;
+    }
+    setMoving(true);
+    setMoveError('');
+    try {
+      const { movedIds } = await api.moveLibraryPages(workspace.id, [page.id], destination);
+      setDialog(undefined);
+      setNotice(t(movedIds.length ? 'page.actions.documentMoved' : 'page.actions.documentSameLocation'));
+      await refreshPages();
+    } catch (cause) {
+      setMoveError(cause instanceof api.ApiError ? cause.message : t('page.actions.moveFailed'));
+    } finally {
+      setMoving(false);
+    }
+  };
+
   const actions: PageActionMenuItem[] = [];
+  if (canMove) actions.push({ id: 'move', label: t('page.actions.move'), icon: <FolderInput size={16} />,
+    disabled: moving || archive?.pending, run: () => { setMoveError(''); setNotice(''); setDialog('move'); } });
   if (archive) actions.push({ id: 'archive', label: t('page.archive.action'), icon: <Archive size={16} />,
     disabled: archive.pending, run: () => { void archive.change(true); } });
   if (canExport) actions.push({ id: 'export', label: t('page.actions.export'), icon: <Download size={16} />,
-    run: () => { setExported(false); setOpen(true); } });
+    run: () => { setNotice(''); setDialog('export'); } });
   return (
     <div className="document-page-menu">
       <PageActionMenu label={t('page.actions.label')} groups={[actions]} />
-      {canExport && open && <DatabaseExportDialog kind="document" supportsFolders actorId={actorId}
-        onExport={prepareExport} onClose={() => setOpen(false)} />}
-      {exported && !open && <p className="qdb-view-link-status" data-page-action-feedback="" role="status">
-        {t('page.actions.exported')}
+      {canExport && dialog === 'export' && <DatabaseExportDialog kind="document" supportsFolders actorId={actorId}
+        onExport={prepareExport} onClose={() => setDialog(undefined)} />}
+      {dialog === 'move' && <PageMoveDialog selected={[page]} busy={moving} error={moveError}
+        onClose={() => setDialog(undefined)} onMove={(target) => void move(target)} />}
+      {notice && !dialog && <p className="qdb-view-link-status" data-page-action-feedback="" role="status">
+        {notice}
       </p>}
     </div>
   );
