@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
 import { chromium, type BrowserContext, type Page as BrowserPage } from 'playwright';
 import { Hono } from 'hono';
 import { getRequestListener } from '@hono/node-server';
@@ -1914,14 +1915,14 @@ try {
     await databasePageAction('move').click();
     await moveSearch.and(current.locator(':focus')).waitFor();
   };
-  const assertMoveDialogGeometry = async () => {
-    const fitsViewport = await moveDatabaseDialog.evaluate((dialog) => {
+  const assertCenteredPageDialog = async (modal: ReturnType<BrowserPage['locator']>) => {
+    const fitsViewport = await modal.evaluate((dialog) => {
       const bounds = dialog.getBoundingClientRect();
       return bounds.left >= 0 && bounds.top >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight &&
         Math.abs(bounds.left + bounds.width / 2 - innerWidth / 2) < 8 &&
         Math.abs(bounds.top + bounds.height / 2 - innerHeight / 2) < 8;
     });
-    assert.equal(fitsViewport, true, 'Move dialog should be centered inside the viewport');
+    assert.equal(fitsViewport, true, 'Page dialog should be centered inside the viewport');
   };
   const readMovedDatabasePage = () => request<Page>(owner, `/api/pages/${historySource.id}`);
   const moveDatabase = async (parentId: string | null, confirm: () => Promise<void>) => {
@@ -1967,7 +1968,7 @@ try {
   await moveOption(moveParent.id).waitFor({ state: 'hidden' });
   await moveSearch.press('ArrowDown');
   assert.equal(await selectedDestination.getAttribute('aria-selected'), 'true');
-  await assertMoveDialogGeometry();
+  await assertCenteredPageDialog(moveDatabaseDialog);
   await screenshot('database-page-move-destination');
   await moveDatabase(moveDestination.id, () => moveSearch.press('Enter'));
   await pageMoveBreadcrumb.locator(`a[href="/${moveDestination.id}"]`).waitFor();
@@ -2000,13 +2001,177 @@ try {
   await current.setViewportSize({ width: 390, height: 844 });
   await openDatabaseMove();
   await moveOption(moveDestination.id).waitFor();
-  await assertMoveDialogGeometry();
+  await assertCenteredPageDialog(moveDatabaseDialog);
   await screenshot('database-page-move-compact');
   await moveSearch.press('Escape');
   await moveDatabaseDialog.waitFor({ state: 'hidden' });
   await current.setViewportSize({ width: 1910, height: 1080 });
   assert.deepEqual(moveWrites, [moveDestination.id, null]);
   console.log('Verified: searchable database Move to changes the breadcrumb and sidebar while keeping the page URL, rows, and saved views intact');
+
+  stage = 'database Markdown and CSV export respects the current and default views';
+  const exportText: DbProperty = { id: 'export-text', name: '내보내기 기록', type: 'text' };
+  const materializedExportText = '첫 "인용", 기록\n다음 줄';
+  const lazyExportText = '한글, 메모';
+  const defaultOnlyRowTitle = '기본 보기에만 있는 항목';
+  const defaultOnlyBody = '기본 보기에서만 내보낼 실제 행 문서 본문';
+  await mutate({ type: 'property.add', property: exportText }, historySource.id);
+  await mutate({ type: 'row.update', id: 'history-first', cells: { [exportText.id]: materializedExportText } }, historySource.id);
+  await mutate({ type: 'row.update', id: 'history-last', cells: { [exportText.id]: lazyExportText } }, historySource.id);
+  await mutate({ type: 'row.update', id: pastedHistoryRowId, cells: { title: defaultOnlyRowTitle } }, historySource.id);
+  const { pageId: defaultOnlyPageId } = await request<{ pageId: string }>(owner, `${historyEndpoint}/row/history-second/page`);
+  await request(owner, `/api/pages/${defaultOnlyPageId}/content`, 'PUT', { content: JSON.stringify([{
+    id: 'export-body-paragraph', type: 'paragraph', props: {}, children: [],
+    content: [{ type: 'text', text: defaultOnlyBody, styles: { bold: true } }],
+  }]) });
+  await mutate({ type: 'view.update', id: pageActionView.id, patch: {
+    filters: [{ id: 'export-view-filter', propertyId: historyAmount.id, operator: 'gte', value: 77 }],
+    sorts: [{ propertyId: historyAmount.id, direction: 'asc' }],
+    hiddenProperties: [historyAmount.id],
+    propertyOrder: ['title', exportText.id, historyMemo.id, historyAmount.id],
+  } }, historySource.id);
+  const sourceBeforeExport = await historyData();
+  await current.reload();
+  await clipboardCell('history-last', exportText).getByText(lazyExportText, { exact: true }).waitFor();
+  assert.deepEqual(await current.locator('.qdb-table tr[data-row-id]').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-row-id'))),
+    ['history-last', 'history-first']);
+
+  const readExportZip = (path: string) => {
+    const zip = readFileSync(path);
+    const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    assert.ok(end >= 0, 'ZIP end of central directory is missing');
+    let offset = zip.readUInt32LE(end + 16);
+    const entries = new Map<string, Buffer>();
+    for (let index = 0; index < zip.readUInt16LE(end + 10); index++) {
+      assert.equal(zip.readUInt32LE(offset), 0x02014b50);
+      const method = zip.readUInt16LE(offset + 10);
+      const nameLength = zip.readUInt16LE(offset + 28);
+      const name = zip.toString('utf8', offset + 46, offset + 46 + nameLength);
+      const entryOffset = zip.readUInt32LE(offset + 42);
+      assert.equal(zip.readUInt32LE(entryOffset), 0x04034b50);
+      const start = entryOffset + 30 + zip.readUInt16LE(entryOffset + 26) + zip.readUInt16LE(entryOffset + 28);
+      const data = zip.subarray(start, start + zip.readUInt32LE(offset + 20));
+      assert.ok(method === 0 || method === 8);
+      const contents = method === 0 ? data : inflateRawSync(data);
+      assert.equal(contents.length, zip.readUInt32LE(offset + 24));
+      assert.equal(entries.has(name), false, `Duplicate ZIP entry ${name}`);
+      entries.set(name, contents);
+      offset += 46 + nameLength + zip.readUInt16LE(offset + 30) + zip.readUInt16LE(offset + 32);
+    }
+    return entries;
+  };
+  const csvRows = (bytes: Buffer | undefined) => {
+    assert.ok(bytes);
+    assert.equal(bytes.subarray(0, 3).toString('hex'), 'efbbbf');
+    const text = bytes.toString('utf8', 3);
+    const field = /(?:"((?:[^"]|"")*)"|([^",\r\n]*))(,|\r\n|$)/gy;
+    const rows: string[][] = [];
+    let row: string[] = [];
+    while (field.lastIndex < text.length) {
+      const match = field.exec(text);
+      assert.ok(match, 'Invalid CSV value');
+      row.push(match[1]?.replaceAll('""', '"') ?? match[2]);
+      if (match[3] !== ',') {
+        rows.push(row);
+        row = [];
+      }
+    }
+    assert.deepEqual(row, []);
+    return rows;
+  };
+  const exportDialogFor = (tablePage = current) => tablePage.locator('dialog[data-database-export-dialog][open]');
+  const databaseExportDialog = exportDialogFor();
+  const databaseExportScope = databaseExportDialog.locator('select[data-database-export-scope]');
+  const exportSubpages = databaseExportDialog.locator('input[data-database-export-subpages]');
+  const exportFolders = databaseExportDialog.locator('input[data-database-export-folders]');
+  const openDatabaseExport = async (tablePage = current) => {
+    await pageActionTrigger(tablePage).click();
+    await databasePageAction('export', tablePage).click();
+    const dialog = exportDialogFor(tablePage);
+    await dialog.waitFor();
+    await assertCenteredPageDialog(dialog);
+  };
+  const downloadDatabaseExport = async (tablePage = current) => {
+    const dialog = exportDialogFor(tablePage);
+    const [download] = await Promise.all([
+      tablePage.waitForEvent('download'),
+      dialog.locator('button[data-database-export-confirm]').click(),
+    ]);
+    assert.equal(await download.failure(), null);
+    assert.equal(download.suggestedFilename(), `${historySource.title}.zip`);
+    const path = await download.path();
+    assert.ok(path);
+    await dialog.waitFor({ state: 'hidden' });
+    return readExportZip(path);
+  };
+  const exportCsvName = `${historySource.title}.csv`;
+  const expectedCurrentCsv = [
+    ['제목', exportText.name, historyMemo.name],
+    ['마지막 메모', lazyExportText, '붙여넣은 메모'],
+    ['첫 메모', materializedExportText, '연결 표 첫 메모'],
+  ];
+  await openDatabaseExport();
+  assert.equal(await databaseExportScope.inputValue(), 'current');
+  assert.equal(await exportSubpages.isChecked(), false);
+  assert.equal(await exportFolders.isEnabled(), false);
+  await screenshot('database-export-current-view');
+  const currentCsvArchive = await downloadDatabaseExport();
+  assert.deepEqual([...currentCsvArchive.keys()], [exportCsvName]);
+  assert.deepEqual(csvRows(currentCsvArchive.get(exportCsvName)), expectedCurrentCsv);
+
+  await openDatabaseExport();
+  await exportSubpages.check();
+  await exportFolders.check();
+  const currentWithPages = await downloadDatabaseExport();
+  const currentMarkdownFirst = `${historySource.title}/첫 메모.md`;
+  const currentMarkdownLast = `${historySource.title}/마지막 메모.md`;
+  assert.deepEqual([...currentWithPages.keys()].sort(), [exportCsvName, currentMarkdownFirst, currentMarkdownLast].sort());
+  assert.deepEqual(csvRows(currentWithPages.get(exportCsvName)), expectedCurrentCsv);
+  assert.ok(currentWithPages.get(currentMarkdownFirst)?.toString('utf8').includes(materializedHistoryBody));
+  const lazyRowMarkdown = currentWithPages.get(currentMarkdownLast)?.toString('utf8') ?? '';
+  assert.match(lazyRowMarkdown, /^# 마지막 메모\n/);
+  assert.ok(lazyRowMarkdown.includes(`${exportText.name}: ${lazyExportText}`));
+  for (const excluded of [historyAmount.name, materializedHistoryBody, defaultOnlyBody])
+    assert.equal(lazyRowMarkdown.includes(excluded), false);
+
+  await openDatabaseExport();
+  await databaseExportScope.selectOption('default');
+  await exportSubpages.check();
+  await exportFolders.uncheck();
+  const defaultWithPages = await downloadDatabaseExport();
+  assert.deepEqual([...defaultWithPages.keys()].sort(),
+    [exportCsvName, '첫 메모.md', '둘째 메모.md', '마지막 메모.md', `${defaultOnlyRowTitle}.md`].sort());
+  assert.deepEqual(csvRows(defaultWithPages.get(exportCsvName)), [
+    ['제목', historyAmount.name, historyMemo.name, exportText.name],
+    ['첫 메모', '94', '연결 표 첫 메모', materializedExportText],
+    ['둘째 메모', '0', '연결 표 둘째 메모', ''],
+    ['마지막 메모', '77', '붙여넣은 메모', lazyExportText],
+    [defaultOnlyRowTitle, '0', '붙여넣어 새로 만든 행', ''],
+  ]);
+  assert.ok(defaultWithPages.get('둘째 메모.md')?.toString('utf8').includes(`**${defaultOnlyBody}**`));
+  assert.deepEqual((await historyData()).rows, sourceBeforeExport.rows);
+
+  const exportReader = await viewer.newPage();
+  exportReader.setDefaultTimeout(15000);
+  exportReader.on('pageerror', (error) => errors.push(error.message));
+  await exportReader.goto(pageActionUrl);
+  assert.equal(await historyCell('history-last', historyMemo, exportReader).getAttribute('aria-readonly'), 'true');
+  await openDatabaseExport(exportReader);
+  const viewOnlyArchive = await downloadDatabaseExport(exportReader);
+  assert.deepEqual([...viewOnlyArchive.keys()], [exportCsvName]);
+  assert.deepEqual(csvRows(viewOnlyArchive.get(exportCsvName)), expectedCurrentCsv);
+  await exportReader.close();
+
+  await current.setViewportSize({ width: 390, height: 844 });
+  await openDatabaseExport();
+  assert.equal(await databaseExportScope.isVisible(), false);
+  assert.equal(await exportFolders.isVisible(), false);
+  await exportSubpages.waitFor();
+  await screenshot('database-export-compact');
+  await current.keyboard.press('Escape');
+  await databaseExportDialog.waitFor({ state: 'hidden' });
+  await current.setViewportSize({ width: 1910, height: 1080 });
+  console.log('Verified: actual ZIP downloads contain scoped RFC 4180 CSV and the correct materialized and lazy row Markdown');
 
   stage = 'page action Trash waits for confirmation and restores the database with its original rows';
   const beforePageTrash = await historyData();
@@ -2045,7 +2210,7 @@ try {
   assert.equal(restoredDatabasePage.ok(), true, await restoredDatabasePage.text());
   assert.equal((await restoredDatabasePage.json() as { page: Page }).page.id, historySource.id);
   await current.goto(pageActionUrl);
-  await firstHistoryCell.getByText('94', { exact: true }).waitFor();
+  await clipboardCell('history-last', exportText).getByText(lazyExportText, { exact: true }).waitFor();
   const restoredDatabaseData = await historyData();
   assert.deepEqual(restoredDatabaseData.rows, beforePageTrash.rows);
   assert.deepEqual(restoredDatabaseData.schema, beforePageTrash.schema);

@@ -618,6 +618,29 @@ try {
     'Verified: read-only pages cannot edit or create children, guests have no workspace creation controls, and APIs enforce the same permissions',
   );
 
+  stage = 'guests need full database access to export';
+  const guestShare = `/api/pages/${privateDb.id}/sharing/people`;
+  await req(guestShare, 'POST', { email: 'guest@example.test', permission: 'view' });
+  await visitor.goto(`${origin}/${privateDb.id}`);
+  const guestDatabaseMenu = visitor.locator('.database-page-menu');
+  const guestMenuTrigger = guestDatabaseMenu.locator('[data-page-action-menu-trigger]');
+  const guestExport = guestDatabaseMenu.locator('[data-page-action="export"]');
+  await guestMenuTrigger.click();
+  await guestDatabaseMenu.getByRole('menu').waitFor();
+  assert.equal(await guestExport.count(), 0);
+
+  await req(`${guestShare}/guest`, 'PUT', { permission: 'full' });
+  await visitor.reload();
+  await guestMenuTrigger.click();
+  await guestExport.click();
+  const [guestDownload] = await Promise.all([
+    visitor.waitForEvent('download'),
+    visitor.locator('[data-database-export-confirm]').click(),
+  ]);
+  assert.match(guestDownload.suggestedFilename(), /\.zip$/);
+  assert.equal(readFileSync(await guestDownload.path()).subarray(0, 4).toString('hex'), '504b0304');
+  console.log('Verified: guests can download a database export after receiving full access');
+
   stage = 'sidebar actions dark and narrow screenshots';
   await home();
   await page.evaluate(() => localStorage.setItem('theme', 'dark'));
