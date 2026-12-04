@@ -30,13 +30,16 @@
   pointer-events: auto;
 }
 
-.qdb-table td[data-table-fill-range]::after {
+.qdb-table td[data-table-cell-range]::after {
   content: '';
   position: absolute;
   inset: 0;
   background: color-mix(in srgb, var(--accent) 14%, transparent);
-  box-shadow: inset 1px 0 var(--accent), inset -1px 0 var(--accent);
   pointer-events: none;
+}
+
+.qdb-table td[data-table-fill-range]::after {
+  box-shadow: inset 1px 0 var(--accent), inset -1px 0 var(--accent);
 }
 
 .qdb-table-fill-error {

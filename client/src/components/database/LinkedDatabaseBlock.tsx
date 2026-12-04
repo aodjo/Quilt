@@ -371,6 +371,7 @@ export function LinkedDatabaseBlock({
         </div>
       )}
       <DatabaseSurface
+        databaseId={sourceId}
         data={data}
         view={selectedView}
         query={query}

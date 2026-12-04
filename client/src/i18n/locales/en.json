@@ -1180,6 +1180,7 @@
   "dbx.cell.attach": "Attach",
   "dbx.cell.empty": "Empty",
   "dbx.cell.fillDrag": "Drag up or down to fill cells",
+  "dbx.cell.copyFailed": "Could not copy the selected cells.",
   "dbx.property.type.title": "Title",
   "dbx.property.type.text": "Text",
   "dbx.property.type.number": "Number",

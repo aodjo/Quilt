@@ -1192,6 +1192,284 @@ try {
   await fillViewer.close();
   console.log('Verified: table fill copies raw values through filtered ranges, mirrors grouped rows, cancels safely, and respects read-only access');
 
+  stage = 'rectangular copy and typed paste preserve different values by row';
+  const clipboardSource = await create('표 범위 복사 붙여넣기 검증');
+  const clipboardEndpoint = `/api/database/${clipboardSource.id}`;
+  const readClipboardDatabase = () => request<DbData>(owner, clipboardEndpoint);
+  const clipStatus: DbProperty = { id: 'clip-status', name: '복사 상태', type: 'status', options: [
+    { id: 'clip-ready', name: '복사 대기', color: 'gray', statusCategory: 'todo' },
+    { id: 'clip-done', name: '복사 완료', color: 'green', statusCategory: 'complete' },
+  ] };
+  const clipAmount: DbProperty = { id: 'clip-amount', name: '복사 금액', type: 'number' };
+  const clipChecked: DbProperty = { id: 'clip-checked', name: '복사 확인', type: 'checkbox' };
+  const clipFormula: DbProperty = { id: 'clip-formula', name: '자동 계산 값', type: 'formula', formula: 'prop("복사 금액") * 2' };
+  const clipNote: DbProperty = { id: 'clip-note', name: '복사 메모', type: 'text' };
+  const clipVisible: DbProperty = { ...bulkVisibleProperty, id: 'clip-visible', name: '복사 대상 표시' };
+  const clipGroup: DbProperty = { ...bulkGroupProperty, id: 'clip-group', name: '복사 범위 분류' };
+  for (const property of [clipStatus, clipAmount, clipChecked, clipFormula, clipNote, clipVisible, clipGroup]) {
+    await mutate({ type: 'property.add', property }, clipboardSource.id);
+  }
+  const quotedClipboardNote = '원본 "인용"\t메모\n두 줄';
+  const pastedCells = (status: string | null, amount: number | null, checked: boolean | null, note: string | null) => ({
+    [clipStatus.id]: status, [clipAmount.id]: amount, [clipChecked.id]: checked, [clipNote.id]: note,
+  });
+  for (const entry of [
+    row('clip-source-first', '첫 번째 복사 원본', { ...pastedCells('clip-ready', 0, false, quotedClipboardNote),
+      [clipVisible.id]: true, [clipGroup.id]: ['bulk-group-a'] }),
+    row('clip-source-last', '두 번째 복사 원본', { ...pastedCells('clip-done', 64, true, '다른 원본 값'),
+      [clipVisible.id]: true, [clipGroup.id]: ['bulk-group-a'] }),
+    row('clip-target-first', '첫 번째 붙여넣기 대상', { ...pastedCells('clip-done', 83, true, '이전 첫 값'),
+      [clipVisible.id]: true, [clipGroup.id]: ['bulk-group-a'] }),
+    row('clip-hidden', '붙여넣기에서 제외된 행', { ...pastedCells('clip-ready', 82, false, '이 값은 보존'),
+      [clipVisible.id]: false, [clipGroup.id]: ['bulk-group-a'] }),
+    row('clip-target-last', '두 번째 붙여넣기 대상', { ...pastedCells('clip-ready', 72, false, '이전 둘째 값'),
+      [clipVisible.id]: true, [clipGroup.id]: ['bulk-group-a', 'bulk-group-b'] }),
+    row('clip-other-group', '별도 그룹의 행', { ...pastedCells('clip-ready', 76, false, '다른 그룹 메모'),
+      [clipVisible.id]: true, [clipGroup.id]: ['bulk-group-b'] }),
+  ]) await mutate({ type: 'row.add', row: entry }, clipboardSource.id);
+  const clipboardDefaultView = (await readClipboardDatabase()).views[0];
+  const clipboardFilters = [{ id: 'clip-filter', propertyId: clipVisible.id, operator: 'is_checked' as const }];
+  await mutate({ type: 'view.update', id: clipboardDefaultView.id, patch: { filters: clipboardFilters } }, clipboardSource.id);
+  const clipboardGroupView = { ...clipboardDefaultView, id: 'clip-grouped-view', name: '분류별 붙여넣기', filters: clipboardFilters,
+    groupBy: clipGroup.id, groupSettings: { propertyId: clipGroup.id, mode: 'exact' as const, sort: 'asc' as const, hideEmpty: true } };
+  await mutate({ type: 'view.add', view: clipboardGroupView }, clipboardSource.id);
+  const clipboardUrl = (viewId = clipboardDefaultView.id) => `${origin}/${clipboardSource.id}?view=${encodeURIComponent(viewId)}`;
+  const clipboardCell = (id: string, property: DbProperty, container = current.locator('.qdb-table')) =>
+    container.locator(`tr[data-row-id="${id}"] td[data-property-id="${property.id}"]`);
+  const selectedClipboardCells = current.locator('td[data-table-cell-range]');
+  const chooseRectangle = async (start: ReturnType<typeof clipboardCell>, horizontal: number, vertical: number, tablePage = current) => {
+    await start.focus();
+    for (let column = 0; column < horizontal; column++) await tablePage.keyboard.press('Shift+ArrowRight');
+    for (let row = 0; row < vertical; row++) await tablePage.keyboard.press('Shift+ArrowDown');
+  };
+  const dispatchClipboard = (start: ReturnType<typeof clipboardCell>, operation: 'copy' | 'cut' | 'paste', payload: Record<string, string> = {}) =>
+    start.evaluate((element, { operation, payload }) => {
+      const transfer = new DataTransfer();
+      for (const [type, data] of Object.entries(payload)) transfer.setData(type, data);
+      const event = new ClipboardEvent(operation, { bubbles: true, cancelable: true, clipboardData: transfer });
+      element.dispatchEvent(event);
+      return { handled: event.defaultPrevented, payload: Object.fromEntries(transfer.types.map((type) => [type, transfer.getData(type)])) };
+    }, { operation, payload });
+  const clipboardWrites: DbMutation[] = [];
+  current.on('request', (entry) => {
+    if (entry.url() === `${origin}${clipboardEndpoint}/mutate` && entry.method() === 'POST') clipboardWrites.push(entry.postDataJSON() as DbMutation);
+  });
+  const commitClipboardOperation = async <T,>(action: () => Promise<T>) => {
+    const [response, observed] = await Promise.all([
+      current.waitForResponse((entry) => entry.url() === `${origin}${clipboardEndpoint}/mutate` &&
+        entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'row.paste'),
+      action(),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    const mutation = response.request().postDataJSON() as DbMutation;
+    assert.ok(mutation.type === 'row.paste' && mutation.requestId);
+    await settled();
+    return { mutation, observed, data: await response.json() as DbData };
+  };
+  const typedClipboardMime = 'application/x-quilt-database-cells+json';
+  const firstClipboardTarget = clipboardCell('clip-target-first', clipStatus);
+  const pasteUpdates = (first: DbRow['cells'], last: DbRow['cells']) => [
+    { id: 'clip-target-first', cells: first }, { id: 'clip-target-last', cells: last },
+  ];
+  const pasteInto = async (start: ReturnType<typeof clipboardCell>, payload: Record<string, string>) => {
+    await start.focus();
+    const saved = await commitClipboardOperation(() => dispatchClipboard(start, 'paste', payload));
+    assert.equal(saved.observed.handled, true);
+    return saved;
+  };
+
+  await current.goto(clipboardUrl());
+  const firstClipboardSource = clipboardCell('clip-source-first', clipStatus);
+  const lastClipboardSource = clipboardCell('clip-source-last', clipNote);
+  await firstClipboardSource.focus();
+  await lastClipboardSource.click({ modifiers: ['Shift'], position: { x: 16, y: 12 } });
+  assert.equal(await selectedClipboardCells.count(), 10);
+  await current.keyboard.press('Escape');
+  const dragStart = await firstClipboardSource.boundingBox();
+  const dragEnd = await lastClipboardSource.boundingBox();
+  assert.ok(dragStart && dragEnd);
+  await current.mouse.move(dragStart.x + 16, dragStart.y + 12);
+  await current.mouse.down();
+  await current.mouse.move(dragEnd.x + 16, dragEnd.y + 12, { steps: 8 });
+  await current.mouse.up();
+  assert.equal(await selectedClipboardCells.count(), 10);
+  await current.keyboard.press('Escape');
+  await chooseRectangle(firstClipboardSource, 4, 1);
+  await lastClipboardSource.and(selectedClipboardCells).waitFor();
+  assert.equal(await selectedClipboardCells.count(), 10);
+  await screenshot('table-cell-clipboard-rectangle');
+  const copiedRectangle = await dispatchClipboard(firstClipboardSource, 'copy');
+  assert.equal(copiedRectangle.handled, true);
+  assert.ok(copiedRectangle.payload[typedClipboardMime]);
+  assert.ok(copiedRectangle.payload['text/plain'].includes('"원본 ""인용""\t메모\n두 줄"'));
+  await owner.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await current.bringToFront();
+  await current.evaluate(() => navigator.clipboard.writeText('clipboard pending'));
+  await current.keyboard.press('ControlOrMeta+C');
+  await current.waitForFunction(async (expected) => await navigator.clipboard.readText() === expected,
+    copiedRectangle.payload['text/plain']);
+  assert.deepEqual(clipboardWrites, []);
+  const internallyPasted = await pasteInto(firstClipboardTarget, {
+    [typedClipboardMime]: copiedRectangle.payload[typedClipboardMime],
+    'text/plain': '복사 완료\t999\tTRUE',
+    'text/html': '<table><tr><td>복사 완료</td><td>998</td><td>TRUE</td></tr></table>',
+  });
+  assert.deepEqual(internallyPasted.mutation.updates, pasteUpdates(
+    pastedCells('clip-ready', 0, false, quotedClipboardNote), pastedCells('clip-done', 64, true, '다른 원본 값'),
+  ));
+  assert.deepEqual(internallyPasted.mutation.append ?? [], []);
+  assert.equal(internallyPasted.data.rows.find(({ id }) => id === 'clip-hidden')?.cells[clipNote.id], '이 값은 보존');
+  await current.reload();
+  await clipboardCell('clip-target-first', clipAmount).getByText('0', { exact: true }).waitFor();
+  assert.deepEqual((await readClipboardDatabase()).rows.find(({ id }) => id === 'clip-target-first')?.cells, {
+    title: '첫 번째 붙여넣기 대상', ...pastedCells('clip-ready', 0, false, quotedClipboardNote),
+    [clipVisible.id]: true, [clipGroup.id]: ['bulk-group-a'],
+  });
+
+  stage = 'TSV and HTML clipboard formats convert typed values without overwriting computed cells';
+  const tsvPaste = await pasteInto(firstClipboardTarget, { 'text/plain':
+    '복사 완료\t23.5\tTRUE\t9999\t"외부 ""메모""\n줄"\n복사 대기\t0\tFALSE\t9998\t두 번째 외부 값',
+  });
+  assert.deepEqual(tsvPaste.mutation.updates, pasteUpdates(
+    pastedCells('clip-done', 23.5, true, '외부 "메모"\n줄'), pastedCells('clip-ready', 0, false, '두 번째 외부 값'),
+  ));
+  await clipboardCell('clip-target-first', clipFormula).getByText('47', { exact: true }).waitFor();
+  const htmlPaste = await pasteInto(firstClipboardTarget, {
+    'text/html': '<table><tr><td>복사 대기</td><td><b>12</b></td><td>FALSE</td><td>884</td><td><em>HTML 첫 값</em></td></tr>' +
+      '<tr><td>복사 완료</td><td>21</td><td>TRUE</td><td>882</td><td>HTML 둘째 값</td></tr></table>',
+    'text/plain': '복사 완료\t999\tTRUE\n복사 대기\t999\tFALSE',
+  });
+  assert.deepEqual(htmlPaste.mutation.updates, pasteUpdates(
+    pastedCells('clip-ready', 12, false, 'HTML 첫 값'), pastedCells('clip-done', 21, true, 'HTML 둘째 값'),
+  ));
+  await clipboardCell('clip-target-last', clipFormula).getByText('42', { exact: true }).waitFor();
+  const ordinaryClipboardCell = clipboardCell('clip-source-last', clipNote);
+  await ordinaryClipboardCell.press('F2');
+  const ordinaryClipboardInput = ordinaryClipboardCell.getByRole('textbox', { name: clipNote.name, exact: true });
+  await ordinaryClipboardInput.waitFor();
+  const ordinaryClipboardPaste = await dispatchClipboard(ordinaryClipboardInput, 'paste', { 'text/plain': '편집기 안에 붙여넣을 값' });
+  assert.equal(ordinaryClipboardPaste.handled, false);
+  assert.equal(clipboardWrites.length, 3);
+  await ordinaryClipboardInput.press('Escape');
+
+  stage = 'cut and Delete clear selected values atomically';
+  const cutStart = clipboardCell('clip-source-last', clipStatus);
+  await chooseRectangle(cutStart, 2, 0);
+  const cutRectangle = await commitClipboardOperation(() => dispatchClipboard(cutStart, 'cut'));
+  assert.equal(cutRectangle.observed.handled, true);
+  assert.ok(cutRectangle.observed.payload[typedClipboardMime]);
+  assert.deepEqual(cutRectangle.mutation.updates, [{ id: 'clip-source-last', cells: {
+    [clipStatus.id]: null, [clipAmount.id]: null, [clipChecked.id]: null,
+  } }]);
+  const clearedCutRow = cutRectangle.data.rows.find(({ id }) => id === 'clip-source-last');
+  assert.equal(clearedCutRow?.cells[clipStatus.id], null);
+  assert.equal(clearedCutRow?.cells[clipAmount.id], null);
+  assert.equal(clearedCutRow?.cells[clipChecked.id], false);
+  assert.equal(clearedCutRow?.cells[clipNote.id], '다른 원본 값');
+  await chooseRectangle(firstClipboardTarget, 1, 1);
+  const deletedRange = await commitClipboardOperation(() => current.keyboard.press('Delete'));
+  assert.deepEqual(deletedRange.mutation.updates, pasteUpdates(
+    { [clipStatus.id]: null, [clipAmount.id]: null }, { [clipStatus.id]: null, [clipAmount.id]: null },
+  ));
+  assert.equal(deletedRange.data.rows.find(({ id }) => id === 'clip-target-first')?.cells[clipNote.id], 'HTML 첫 값');
+
+  stage = 'clipboard ranges stop at a group boundary and can append inside the selected group';
+  await current.goto(clipboardUrl(clipboardGroupView.id));
+  const clipboardGroupA = current.locator('tbody.qdb-table-group[aria-label="분류 A"]');
+  const clipboardGroupB = current.locator('tbody.qdb-table-group[aria-label="분류 B"]');
+  const groupClipboardStart = clipboardCell('clip-target-last', clipStatus, clipboardGroupA);
+  await chooseRectangle(groupClipboardStart, 1, 1);
+  assert.equal(await clipboardGroupB.locator('td[data-table-cell-range]').count(), 0);
+  await current.keyboard.press('Escape');
+  const scopedAppend = await pasteInto(groupClipboardStart, { 'text/plain':
+    '복사 대기\t7\tFALSE\t901\t그룹 마지막 행 수정\n복사 완료\t0\tTRUE\t902\t그룹에 추가한 새 행',
+  });
+  assert.deepEqual(scopedAppend.mutation.updates, [{ id: 'clip-target-last', cells: pastedCells('clip-ready', 7, false, '그룹 마지막 행 수정') }]);
+  assert.equal(scopedAppend.mutation.append?.length, 1);
+  const appendedClipboardRow = scopedAppend.mutation.append![0];
+  assert.equal(scopedAppend.mutation.viewId, clipboardGroupView.id);
+  assert.deepEqual(appendedClipboardRow.cells, {
+    ...pastedCells('clip-done', 0, true, '그룹에 추가한 새 행'), [clipVisible.id]: true, [clipGroup.id]: ['bulk-group-a'],
+  });
+  assert.equal(scopedAppend.data.rows.find(({ id }) => id === 'clip-other-group')?.cells[clipAmount.id], 76);
+  assert.equal(scopedAppend.data.rows.find(({ id }) => id === 'clip-hidden')?.cells[clipAmount.id], 82);
+  await clipboardCell(appendedClipboardRow.id, clipNote, clipboardGroupA).getByText('그룹에 추가한 새 행', { exact: true }).waitFor();
+  assert.equal(await clipboardCell(appendedClipboardRow.id, clipNote, clipboardGroupB).count(), 0);
+  assert.equal(clipboardWrites.length, 6);
+
+  stage = 'read-only table clipboard allows copy but cannot cut or paste';
+  await request(owner, `/api/pages/${clipboardSource.id}/sharing/people`, 'POST', { email: 'viewer@example.test', permission: 'view' });
+  const clipboardViewer = await viewer.newPage();
+  clipboardViewer.setDefaultTimeout(15000);
+  clipboardViewer.on('pageerror', (error) => errors.push(error.message));
+  const viewerClipboardWrites: string[] = [];
+  clipboardViewer.on('request', (entry) => {
+    if (entry.url() === `${origin}${clipboardEndpoint}/mutate` && entry.method() === 'POST') viewerClipboardWrites.push(entry.url());
+  });
+  await clipboardViewer.goto(clipboardUrl());
+  const viewerCopyStart = clipboardCell('clip-source-first', clipStatus, clipboardViewer.locator('.qdb-table'));
+  await chooseRectangle(viewerCopyStart, 2, 0, clipboardViewer);
+  assert.equal(await viewerCopyStart.getAttribute('aria-readonly'), 'true');
+  const viewerCopy = await dispatchClipboard(viewerCopyStart, 'copy');
+  assert.equal(viewerCopy.handled, true);
+  assert.ok(viewerCopy.payload['text/plain'].includes('복사 대기'));
+  const beforeDeniedClipboard = await readClipboardDatabase();
+  await dispatchClipboard(viewerCopyStart, 'cut');
+  await dispatchClipboard(viewerCopyStart, 'paste', copiedRectangle.payload);
+  assert.deepEqual(await readClipboardDatabase(), beforeDeniedClipboard);
+  assert.deepEqual(viewerClipboardWrites, []);
+  const deniedClipboardPaste = await clipboardViewer.request.post(`${origin}${clipboardEndpoint}/mutate`, {
+    headers: { 'X-Workspace-Id': workspace.id }, data: {
+      type: 'row.paste', requestId: crypto.randomUUID(), updates: [{ id: 'clip-source-first', cells: { [clipAmount.id]: 512 } }],
+    },
+  });
+  assert.equal(deniedClipboardPaste.status(), 403);
+
+  stage = 'linked clipboard writes to the source only with source edit permission';
+  const clipboardHost = await request<Page>(owner, '/api/pages', 'POST', {
+    title: '연결 표 범위 붙여넣기 검증', type: 'doc', scope: 'personal',
+  });
+  const clipboardLinkId = crypto.randomUUID();
+  await request(owner, `${clipboardEndpoint}/linked`, 'POST', {
+    id: clipboardLinkId, pageId: clipboardHost.id,
+    view: { ...clipboardDefaultView, id: clipboardLinkId, filters: clipboardFilters },
+  });
+  await request(owner, `/api/pages/${clipboardHost.id}/sharing/people`, 'POST', { email: 'viewer@example.test', permission: 'edit' });
+  const clipboardHostUrl = `${origin}/${clipboardHost.id}`;
+  const linkedClipboardGrid = (page: BrowserPage) => page.locator('.quilt-linked-database .qdb-table');
+  await current.goto(clipboardHostUrl);
+  const linkedClipboardTarget = clipboardCell('clip-target-first', clipStatus, linkedClipboardGrid(current));
+  await linkedClipboardTarget.focus();
+  const linkedClipboardPayload = { 'text/plain': '복사 완료\t103\n복사 대기\t0' };
+  const [linkedClipboardWrite, linkedClipboardPaste] = await Promise.all([
+    current.waitForResponse((entry) => entry.url() === `${origin}${clipboardEndpoint}/mutate` &&
+      entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'row.paste'),
+    dispatchClipboard(linkedClipboardTarget, 'paste', linkedClipboardPayload),
+  ]);
+  assert.equal(linkedClipboardPaste.handled, true);
+  assert.equal(linkedClipboardWrite.ok(), true, await linkedClipboardWrite.text());
+  const linkedClipboardMutation = linkedClipboardWrite.request().postDataJSON() as DbMutation;
+  assert.ok(linkedClipboardMutation.type === 'row.paste' && linkedClipboardMutation.requestId);
+  assert.equal(linkedClipboardMutation.viewId, undefined);
+  assert.deepEqual(linkedClipboardMutation.updates, pasteUpdates(
+    { [clipStatus.id]: 'clip-done', [clipAmount.id]: 103 }, { [clipStatus.id]: 'clip-ready', [clipAmount.id]: 0 },
+  ));
+  await current.reload();
+  await clipboardCell('clip-target-first', clipAmount, linkedClipboardGrid(current)).getByText('103', { exact: true }).waitFor();
+  await clipboardViewer.goto(clipboardHostUrl);
+  const linkedViewerTarget = clipboardCell('clip-target-first', clipAmount, linkedClipboardGrid(clipboardViewer));
+  await linkedViewerTarget.focus();
+  assert.equal(await linkedViewerTarget.getAttribute('aria-readonly'), 'true');
+  const linkedViewerPaste = await dispatchClipboard(linkedViewerTarget, 'paste', { 'text/plain': '999\tTRUE\n998\tFALSE' });
+  assert.equal(linkedViewerPaste.handled, false);
+  assert.deepEqual(viewerClipboardWrites, []);
+  const linkedClipboardRows = (await readClipboardDatabase()).rows;
+  assert.equal(linkedClipboardRows.find(({ id }) => id === 'clip-target-first')?.cells[clipAmount.id], 103);
+  assert.equal(linkedClipboardRows.find(({ id }) => id === 'clip-target-last')?.cells[clipAmount.id], 0);
+  assert.equal(linkedClipboardRows.find(({ id }) => id === 'clip-hidden')?.cells[clipAmount.id], 82);
+  await clipboardViewer.close();
+  console.log('Verified: rectangular table copy, cut, Delete and paste preserve typed values, view scope, and linked source permissions');
+
   stage = 'twelve-column geometry and quiet display cells';
   await current.goto(`${origin}/${source.id}`);
   await cell('alpha', 'title').waitFor();

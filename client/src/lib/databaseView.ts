@@ -141,6 +141,29 @@ export function seedNewRowStatus(
   return Object.keys(defaults).length ? { ...defaults, ...cells } : cells;
 }
 
+export function seedNewTablePasteRow(data: DbData, view: DbView, cells: Record<string, DbValue>) {
+  const seeded = { ...seedNewRowStatus(data, view, cells, null) };
+  const filters = requiredFilters(view.filters, view.filterMode);
+  for (const property of data.schema.properties) {
+    if (Object.hasOwn(seeded, property.id)) continue;
+    const constraints = filters.filter(({ propertyId }) => propertyId === property.id);
+    const exact = constraints.find(({ operator }) => operator === 'equals');
+    let value: DbValue | undefined;
+    if (property.type === 'checkbox') {
+      if (constraints.some(({ operator }) => operator === 'is_checked')) value = true;
+      else if (constraints.some(({ operator }) => operator === 'is_unchecked')) value = false;
+    } else if (exact?.value !== undefined && exact.value !== null) {
+      if (property.type === 'select') {
+        value = property.options?.find((option) => option.id === exact.value || option.name === exact.value)?.id;
+      } else if (property.type === 'number' && typeof exact.value === 'number') value = exact.value;
+      else if (['title', 'text'].includes(property.type) && typeof exact.value === 'string') value = exact.value;
+    }
+    if (value !== undefined && constraints.every((filter) => matchesDatabaseFilter(data, property, value!, filter)))
+      seeded[property.id] = value;
+  }
+  return seeded;
+}
+
 export function valueText(data: DbData, property: DbProperty, value: DbValue): string {
   const labels = new Map([
     ...(property.options ?? []).map((option) => [option.id, option.name] as const),

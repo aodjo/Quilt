@@ -7,8 +7,9 @@ export interface TableCellPosition {
   propertyId: string;
 }
 
-type Placement = { key: string; row: DbRow; groupKey?: string };
-type Range = { context: string; source: TableCellPosition; endKey: string; dragging?: boolean };
+export type TableCellPlacement = { key: string; row: DbRow; groupKey?: string };
+type Placement = TableCellPlacement;
+type Range = { context: string; source: TableCellPosition; end: TableCellPosition; dragging?: boolean };
 type Drag = {
   pointerId: number;
   handle: HTMLButtonElement;
@@ -30,9 +31,10 @@ const span = (rows: readonly Placement[], start: string, end: string) => {
   return rows.slice(Math.min(first, last), Math.max(first, last) + 1);
 };
 
-export function useTableCellFill(
+export function useTableCellSelection(
   context: string,
   enabled: boolean,
+  writable: boolean,
   placements: readonly Placement[],
   properties: readonly DbProperty[],
   onMutate: ((action: DbBulkRowMutation) => Promise<unknown>) | undefined,
@@ -42,12 +44,17 @@ export function useTableCellFill(
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const drag = useRef<Drag | undefined>(undefined);
-  const canFill = (property: DbProperty) => enabled && fillable.has(property.type);
+  const canFill = (property: DbProperty) => writable && fillable.has(property.type);
   const validProperty = (id: string) => properties.some((property) => property.id === id && canFill(property));
-  const range = stored?.context === context && validProperty(stored.source.propertyId) ? stored : undefined;
-  const rows = range ? span(placements, range.source.placementKey, range.endKey) : [];
-  if (stored && !rows.length) setRange(undefined);
+  const range = enabled && stored?.context === context ? stored : undefined;
+  const rows = range ? span(placements, range.source.placementKey, range.end.placementKey) : [];
+  const firstColumn = range ? properties.findIndex(({ id }) => id === range.source.propertyId) : -1;
+  const lastColumn = range ? properties.findIndex(({ id }) => id === range.end.propertyId) : -1;
+  const columns = firstColumn < 0 || lastColumn < 0 ? [] :
+    properties.slice(Math.min(firstColumn, lastColumn), Math.max(firstColumn, lastColumn) + 1);
+  if (stored && (!rows.length || !columns.length)) setRange(undefined);
   const keys = new Set(rows.map(({ key }) => key));
+  const propertyIds = new Set(columns.map(({ id }) => id));
 
   const endDrag = () => {
     const active = drag.current;
@@ -77,23 +84,32 @@ export function useTableCellFill(
     }
   };
 
-  const selectTo = (source: TableCellPosition, endKey: string) => {
-    if (!validProperty(source.propertyId) || busyRef.current || !span(placements, source.placementKey, endKey).length) return false;
-    setRange({ context, source, endKey });
+  const selectTo = (source: TableCellPosition, end: TableCellPosition) => {
+    if (!enabled || busyRef.current || !properties.some(({ id }) => id === source.propertyId) ||
+        !properties.some(({ id }) => id === end.propertyId) || !span(placements, source.placementKey, end.placementKey).length) return false;
+    setRange({ context, source, end });
     return true;
   };
 
-  const extend = (source: TableCellPosition, delta: -1 | 1) => {
-    if (!validProperty(source.propertyId) || busyRef.current) return;
-    const endKey = range?.source.placementKey === source.placementKey && range.source.propertyId === source.propertyId
-      ? range.endKey : source.placementKey;
-    const index = placements.findIndex(({ key }) => key === endKey);
-    const target = index >= 0 ? placements[index + delta] : undefined;
-    if (target && selectTo(source, target.key)) return target.key;
+  const extend = (source: TableCellPosition, rowDelta: number, columnDelta: number, toEdge = false) => {
+    if (!enabled || busyRef.current) return;
+    const end = range?.source.placementKey === source.placementKey && range.source.propertyId === source.propertyId
+      ? range.end : source;
+    const row = placements.findIndex(({ key }) => key === end.placementKey);
+    const column = properties.findIndex(({ id }) => id === end.propertyId);
+    if (row < 0 || column < 0) return;
+    const group = placements[row].groupKey;
+    const groupRows = toEdge && rowDelta !== 0 ? placements.filter(({ groupKey }) => groupKey === group) : undefined;
+    const target = groupRows ? groupRows[rowDelta < 0 ? 0 : groupRows.length - 1] : placements[row + rowDelta];
+    const nextColumn = toEdge && columnDelta !== 0 ? (columnDelta < 0 ? 0 : properties.length - 1) : column + columnDelta;
+    const property = properties[nextColumn];
+    if (!target || !property) return;
+    const next = { placementKey: target.key, propertyId: property.id };
+    if (selectTo(source, next)) return next;
   };
 
   const duplicate = () => {
-    if (!range || range.dragging || rows.length < 2) return false;
+    if (!range || range.dragging || rows.length < 2 || columns.length !== 1 || !validProperty(range.source.propertyId)) return false;
     const source = rows.find(({ key }) => key === range.source.placementKey);
     if (!source) return false;
     void apply(range.source.propertyId, source.row.id, source.row.cells[range.source.propertyId] ?? null, rows);
@@ -105,7 +121,7 @@ export function useTableCellFill(
     const table = handle.closest('table');
     const origin = placements.find(({ key }) => key === source.placementKey);
     if (!table || !origin || !event.isPrimary || event.button !== 0 || !validProperty(source.propertyId) || busyRef.current || drag.current) return;
-    const next = { context, source, endKey: source.placementKey, dragging: true };
+    const next = { context, source, end: source, dragging: true };
     drag.current = {
       pointerId: event.pointerId, handle, table, range: next,
       groupRows: placements.filter(({ groupKey }) => groupKey === origin.groupKey).map(({ key }) => key),
@@ -132,7 +148,9 @@ export function useTableCellFill(
       return;
     }
     const endKey = targetAt(event, active);
-    if (endKey) setRange((current) => current?.endKey === endKey ? current : { ...active.range, endKey });
+    if (endKey) setRange((current) => current?.end.placementKey === endKey ? current : {
+      ...active.range, end: { ...active.range.source, placementKey: endKey },
+    });
   };
 
   const finish = (event: PointerEvent<HTMLButtonElement>) => {
@@ -153,7 +171,7 @@ export function useTableCellFill(
       setRange(undefined);
       return;
     }
-    setRange({ context, source, endKey });
+    setRange({ context, source, end: { ...source, placementKey: endKey } });
     void apply(source.propertyId, origin.row.id, active.value, targets);
   };
 
@@ -161,5 +179,5 @@ export function useTableCellFill(
     if (drag.current?.pointerId === event.pointerId) clear();
   };
 
-  return { canFill, range, keys, error, busy, clear, selectTo, extend, duplicate, begin, move, finish, cancel };
+  return { canFill, range, rows, columns, keys, propertyIds, error, busy, clear, selectTo, extend, duplicate, begin, move, finish, cancel };
 }

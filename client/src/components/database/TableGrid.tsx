@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, MessageCircle, Minus, Plus } from 'lucide-react';
 import type {
   DbViewAggregation,
@@ -12,7 +12,8 @@ import type {
 import { nextDatabaseStatusCheckboxValue } from '../../../../worker/src/lib/database-status';
 import type { DbBulkRowMutation } from '../../../../worker/src/lib/database-types';
 import { canCommentOnProperty, supportsPropertyComments } from '../../../../worker/src/lib/database-property-comments';
-import { aggregate, rowValue, valueText } from '../../lib/databaseView';
+import { aggregate, rowValue, seedNewTablePasteRow, valueText } from '../../lib/databaseView';
+import { readTableClipboard, writeTableClipboard } from '../../lib/databaseTableClipboard';
 import {
   databaseGroupLabel,
   databaseGroupMultiMode,
@@ -27,7 +28,8 @@ import { useI18n } from '../../i18n';
 import { TableColumnMenu, type TableColumnActions } from './TableColumnMenu';
 import { TableBulkRowActions } from './TableBulkRowActions';
 import { useTableRowSelection } from './useTableRowSelection';
-import { useTableCellFill, type TableCellPosition as Position } from './useTableCellFill';
+import { useTableCellSelection, type TableCellPosition as Position } from './useTableCellSelection';
+import { planTableClipboardPaste } from './tableClipboardPaste';
 import { SubItemToggle } from './SubItemToggle';
 import { RowDiscussionMarker } from './RowDiscussionMarker';
 import type { DatabaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
@@ -43,6 +45,7 @@ export interface TablePropertyComments {
 }
 
 interface Props {
+  databaseId?: string;
   data: DbData;
   view: DbView;
   rows: DbRow[];
@@ -61,7 +64,8 @@ interface Props {
   propertyComments?: TablePropertyComments;
   rowDiscussions?: DatabaseRowDiscussions;
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
-  onBulkMutate?: (action: DbBulkRowMutation) => Promise<unknown>;
+  onBulkMutate?: (action: DbBulkRowMutation) => Promise<DbData>;
+  onRevealPasteRows?: (ids: string[], appended: number) => void;
   onAdd?: (cells?: Record<string, DbValue>) => Promise<DbRow | undefined>;
   onProperty?: (property: DbProperty | 'new') => void;
   onAggregate?: (property: DbProperty, operation: DbViewAggregation | '') => void;
@@ -78,6 +82,23 @@ interface CellInteraction {
   position: Position;
   editing: boolean;
   seed?: string;
+}
+interface PasteSelection {
+  context: string;
+  revision: number;
+  origin: Position;
+  groupKey?: string;
+  rowIds: string[];
+  firstPropertyId: string;
+  lastPropertyId: string;
+}
+interface CellSelectionPointer {
+  id: number;
+  x: number;
+  y: number;
+  anchor: Position;
+  context: string;
+  dragging?: boolean;
 }
 const derived = new Set([
   'formula',
@@ -199,6 +220,7 @@ export function ColumnCalculation({
 }
 
 export function TableGrid({
+  databaseId,
   data,
   view,
   rows: visible,
@@ -218,6 +240,7 @@ export function TableGrid({
   rowDiscussions,
   onUpdate,
   onBulkMutate,
+  onRevealPasteRows,
   onAdd,
   onProperty,
   onAggregate,
@@ -226,6 +249,7 @@ export function TableGrid({
   onUpload,
 }: Props) {
   const { t, locale } = useI18n();
+  const snapshotId = useId();
   const [interaction, setInteraction] = useState<CellInteraction | null>(null);
   const [newRow, setNewRow] = useState<{ id: string; scope: string; groupKey?: string } | null>(null);
   const [widths, setWidths] = useState<Record<string, number>>({}),
@@ -241,6 +265,12 @@ export function TableGrid({
   const [bulkEditRequest, setBulkEditRequest] = useState<string>();
   const [bulkDeleteRequest, setBulkDeleteRequest] = useState<string>();
   const [hoveredCell, setHoveredCell] = useState<Position>();
+  const [clipboardBusy, setClipboardBusy] = useState(false);
+  const [clipboardError, setClipboardError] = useState('');
+  const [pasteSelection, setPasteSelection] = useState<PasteSelection>();
+  const clipboardPending = useRef(false);
+  const rangePointer = useRef<CellSelectionPointer | undefined>(undefined);
+  const suppressPointerClick = useRef(false);
   const titleProperty = data.schema.properties.find(({ type }) => type === 'title');
   const groupProperty = getGroupProperty(data, view);
   const groupSettings = view.groupSettings?.propertyId === groupProperty?.id
@@ -290,8 +320,9 @@ export function TableGrid({
   }
   const selection = useTableRowSelection(`${scope}:${selectionContext}`, canBulkMutate, selectionCandidates, placements);
   const selectedRows = selection.ids.size ? data.rows.filter(({ id }) => selection.ids.has(id)) : [];
-  const fill = useTableCellFill(JSON.stringify([scope, selectionContext, view.sorts]),
-    selection.enabled && !selectedRows.length, placements, properties, onBulkMutate);
+  const cellSelectionContext = JSON.stringify([scope, selectionContext, view.sorts]);
+  const fill = useTableCellSelection(cellSelectionContext, selection.desktop && !selectedRows.length,
+    selection.enabled && !selectedRows.length && !clipboardBusy, placements, properties, onBulkMutate);
   const placementIndexes = new Map(placements.map(({ key }, index) => [key, index]));
   const activeInteraction = interaction &&
     placementIndexes.has(interaction.position.placementKey) &&
@@ -415,26 +446,180 @@ export function TableGrid({
   const hasRowActions = !readOnly || !!rowDiscussions?.canComment;
   const columnCount = properties.length + (hasRowActions ? 2 : 1);
   const hasSummary = properties.some((property) => view.aggregations?.[property.id]);
+  const positionFrom = (target: EventTarget | null): Position | undefined => {
+    if (!(target instanceof Element)) return;
+    const cell = target.closest<HTMLTableCellElement>('td[data-property-id]');
+    const placementKey = cell?.closest('tr')?.dataset.tablePlacementKey;
+    const propertyId = cell?.dataset.propertyId;
+    if (placementKey && propertyId && cell?.closest('table') === grid.current) return { placementKey, propertyId };
+  };
+  const clipboardRectangle = (position: Position) => {
+    if (fill.range && fill.keys.has(position.placementKey) && fill.propertyIds.has(position.propertyId))
+      return { rows: fill.rows, columns: fill.columns };
+    return {
+      rows: placements.filter(({ key }) => key === position.placementKey),
+      columns: properties.filter(({ id }) => id === position.propertyId),
+    };
+  };
+  const writeClipboardChange = async (action: DbBulkRowMutation) => {
+    if (!onBulkMutate || !selection.enabled || clipboardPending.current || fill.busy) return;
+    clipboardPending.current = true;
+    setClipboardBusy(true);
+    setClipboardError('');
+    try {
+      return await onBulkMutate(action);
+    } catch (error) {
+      setClipboardError(error instanceof Error && error.message ? error.message : t('dbx.saveFailed'));
+    } finally {
+      clipboardPending.current = false;
+      setClipboardBusy(false);
+    }
+  };
+  const clearClipboardCells = (rectangle: ReturnType<typeof clipboardRectangle>) => {
+    const cells = Object.fromEntries(rectangle.columns.filter(({ type }) => !derived.has(type)).map(({ id }) => [id, null]));
+    if (!Object.keys(cells).length) return;
+    const ids = new Set(rectangle.rows.map(({ row }) => row.id));
+    const updates = [...ids].map((id) => ({ id, cells }));
+    if (updates.length) void writeClipboardChange({ type: 'row.paste', requestId: crypto.randomUUID(), updates });
+  };
+  const copyCells = (event: ClipboardEvent<HTMLDivElement>, cut = false) => {
+    if (!selection.desktop || selectedRows.length || currentInteraction.current?.editing || fill.range?.dragging ||
+        (cut && (!selection.enabled || clipboardPending.current || fill.busy))) return;
+    const position = positionFrom(event.target);
+    if (!position) return;
+    const rectangle = clipboardRectangle(position);
+    if (!rectangle.rows.length || !rectangle.columns.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    try {
+      writeTableClipboard(event.clipboardData, databaseId ?? snapshotId, rectangle.rows.map(({ row }) => row), rectangle.columns, data, choices);
+      if (cut) clearClipboardCells(rectangle);
+    } catch (error) {
+      setClipboardError(error instanceof Error && error.message ? error.message : t('dbx.cell.copyFailed'));
+    }
+  };
+  const pasteCells = (event: ClipboardEvent<HTMLDivElement>) => {
+    if (!selection.enabled || selectedRows.length || currentInteraction.current?.editing || fill.range?.dragging ||
+        clipboardPending.current || fill.busy) return;
+    const position = positionFrom(event.target);
+    if (!position) return;
+    const rectangle = clipboardRectangle(position);
+    if (!rectangle.rows.length || !rectangle.columns.length) return;
+    const text = event.clipboardData.getData('text/plain');
+    const matrix = readTableClipboard(event.clipboardData) ??
+      (text.trim() && (rectangle.rows.length > 1 || rectangle.columns.length > 1) ? [[{ display: text }]] : undefined);
+    if (!matrix) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const first = rectangle.rows[0];
+    const group = grouped ? sortedGroups.find(({ key }) => key === first.groupKey) : undefined;
+    const selectable = new Set(selectableRows.map(({ id }) => id));
+    const groupRows = group ? group.rows.filter(({ id }) => selectable.has(id)) : selectableRows;
+    const startRow = groupRows.findIndex(({ id }) => id === first.row.id);
+    const startColumn = properties.findIndex(({ id }) => id === rectangle.columns[0].id);
+    if (startRow < 0 || startColumn < 0) return;
+    const groupValue = group && groupProperty ? groupBucketCellValue(groupProperty, group) : undefined;
+    const canAppend = !!onAdd && (!grouped || groupValue !== undefined) && view.subItemsFilter !== 'children';
+    const result = planTableClipboardPaste({
+      matrix, targetHeight: rectangle.rows.length, targetWidth: rectangle.columns.length,
+      rows: groupRows.slice(startRow), columns: properties.slice(startColumn),
+      prepareAppend: canAppend ? (cells) => seedNewTablePasteRow(data, view,
+        groupProperty && groupValue !== undefined ? { [groupProperty.id]: groupValue, ...cells } : cells) : undefined,
+      databaseId: databaseId ?? snapshotId, data, choices,
+    });
+    if (!result) return;
+    void writeClipboardChange(result.action).then((saved) => {
+      if (!saved) return;
+      onRevealPasteRows?.(result.rowIds, result.appendCount);
+      setPasteSelection({ context: cellSelectionContext, revision: saved.revision, origin: position, groupKey: first.groupKey,
+        rowIds: result.rowIds, firstPropertyId: result.firstPropertyId, lastPropertyId: result.lastPropertyId });
+    });
+  };
+  const selectPastedCells = useEffectEvent(({ context, origin, groupKey, rowIds, firstPropertyId, lastPropertyId }: PasteSelection) => {
+    if (context !== cellSelectionContext || currentInteraction.current?.editing ||
+        !same(currentInteraction.current?.position, origin)) return;
+    const ids = new Set(rowIds);
+    const rows = placements.filter(({ row, groupKey: group }) => group === groupKey && ids.has(row.id));
+    if (!rows.length) return;
+    const position = { placementKey: rows[0].key, propertyId: firstPropertyId };
+    if (fill.selectTo(position, { placementKey: rows[rows.length - 1].key, propertyId: lastPropertyId })) {
+      setCellInteraction({ position, editing: false }, true);
+      focus(position);
+    }
+  });
+  useLayoutEffect(() => {
+    if (!pasteSelection || (pasteSelection.context === cellSelectionContext && pasteSelection.revision > data.revision)) return;
+    setPasteSelection(undefined);
+    selectPastedCells(pasteSelection);
+  }, [pasteSelection, cellSelectionContext, data.revision]);
+  const startCellRange = (event: ReactPointerEvent<HTMLDivElement>) => {
+    suppressPointerClick.current = false;
+    if (!selection.desktop || selectedRows.length || currentInteraction.current?.editing || fill.busy || clipboardPending.current ||
+        !event.isPrimary || event.pointerType !== 'mouse' || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey ||
+        !(event.target instanceof Element) || event.target.closest('button,input,textarea,select,a,[contenteditable=true],[popover]')) return;
+    const position = positionFrom(event.target);
+    if (!position) return;
+    const anchor = currentInteraction.current?.position;
+    if (event.shiftKey && anchor && fill.selectTo(anchor, position)) {
+      suppressPointerClick.current = true;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    rangePointer.current = { id: event.pointerId, x: event.clientX, y: event.clientY, anchor: position, context: cellSelectionContext };
+  };
+  const moveCellRange = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const pointer = rangePointer.current;
+    if (!pointer || pointer.id !== event.pointerId || pointer.context !== cellSelectionContext || !(event.buttons & 1)) return;
+    if (!pointer.dragging && Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 5) return;
+    const end = positionFrom(document.elementFromPoint(event.clientX, event.clientY));
+    if (!end || (!pointer.dragging && same(pointer.anchor, end)) || !fill.selectTo(pointer.anchor, end)) return;
+    if (!pointer.dragging) {
+      pointer.dragging = true;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      window.getSelection()?.removeAllRanges();
+      setCellInteraction({ position: pointer.anchor, editing: false }, true);
+      focus(pointer.anchor);
+    }
+    event.preventDefault();
+  };
+  const finishCellRange = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const pointer = rangePointer.current;
+    if (!pointer || pointer.id !== event.pointerId) return;
+    rangePointer.current = undefined;
+    if (!pointer.dragging) return;
+    suppressPointerClick.current = true;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    if (event.type === 'pointercancel') fill.clear();
+  };
   const handleTableKeys = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!selection.enabled || event.nativeEvent.isComposing || event.defaultPrevented || currentInteraction.current?.editing) return;
+    if (!selection.desktop || event.nativeEvent.isComposing || event.defaultPrevented || currentInteraction.current?.editing) return;
     const target = event.target;
     if (!(target instanceof HTMLElement) || target.closest('input,textarea,select,[contenteditable=true],dialog,[popover]')) return;
     const modifier = event.metaKey || event.ctrlKey;
     const position = currentInteraction.current?.position;
-    const property = position && properties.find(({ id }) => id === position.propertyId);
     if (fill.range && event.key === 'Escape') {
+      rangePointer.current = undefined;
       fill.clear();
       event.preventDefault();
       event.stopPropagation();
     } else if (modifier && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'd' && fill.duplicate()) {
       event.preventDefault();
       event.stopPropagation();
-    } else if (position && property && fill.canFill(property) && !fill.range?.dragging && event.shiftKey && !modifier &&
-        !event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+    } else if (position && positionFrom(target) && !selectedRows.length && !fill.range?.dragging && event.shiftKey &&
+        !event.altKey && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
       event.preventDefault();
       event.stopPropagation();
-      const end = fill.extend(position, event.key === 'ArrowUp' ? -1 : 1);
-      if (end) cellElement({ placementKey: end, propertyId: position.propertyId })?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const end = fill.extend(position, Number(event.key === 'ArrowDown') - Number(event.key === 'ArrowUp'),
+        Number(event.key === 'ArrowRight') - Number(event.key === 'ArrowLeft'), modifier);
+      if (end) cellElement(end)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } else if (selection.enabled && fill.range && !modifier && !event.altKey &&
+        (event.key === 'Delete' || event.key === 'Backspace')) {
+      event.preventDefault();
+      event.stopPropagation();
+      clearClipboardCells({ rows: fill.rows, columns: fill.columns });
+    } else if (!selection.enabled) {
+      return;
     } else if (modifier && !event.altKey && event.key.toLowerCase() === 'a') {
       if (!selectionCandidates.get(null)?.length) return;
       event.preventDefault();
@@ -598,7 +783,7 @@ export function TableGrid({
     return <tr
       key={key}
       data-row-id={row.id}
-      data-table-placement-key={selection.enabled ? key : undefined}
+      data-table-placement-key={selection.desktop ? key : undefined}
       data-table-row-selected={selected || undefined}
       aria-selected={selection.enabled ? selected : undefined}
       data-conditional-color={colors?.row}
@@ -611,7 +796,8 @@ export function TableGrid({
           editing = active && activeInteraction?.editing,
           editable = !readOnly && !derived.has(property.type),
           title = property.type === 'title';
-        const inFillRange = fill.range?.source.propertyId === property.id && fill.keys.has(key);
+        const inCellRange = fill.keys.has(key) && fill.propertyIds.has(property.id);
+        const inFillRange = inCellRange && fill.columns.length === 1;
         const fillHandle = fill.canFill(property) && !activeInteraction?.editing &&
           (active || same(hoveredCell, position));
         const statusDisplay = property.type === 'status' ? view.statusDisplay?.[property.id] : undefined;
@@ -628,7 +814,8 @@ export function TableGrid({
           ((commentCount > 0 && !!row.pageId) || (propertyComments.canComment && canCommentOnProperty(row, property, 'table')));
         const shortcuts = [
           selection.enabled && 'Shift+Space',
-          fill.canFill(property) && 'Shift+ArrowUp Shift+ArrowDown Control+D Meta+D',
+          selection.desktop && 'Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight',
+          fill.canFill(property) && 'Control+D Meta+D',
           expandable && 'Alt+ArrowRight Alt+ArrowLeft',
           statusCheckbox && editable && 'Space Enter F2 Alt+ArrowDown',
           canOpenComment && 'Control+Shift+M Meta+Shift+M',
@@ -638,13 +825,14 @@ export function TableGrid({
             key={property.id}
             role="gridcell"
             data-property-id={property.id}
+            data-table-cell-range={inCellRange || undefined}
             data-table-fill-range={inFillRange || undefined}
             data-conditional-color={color}
             data-conditional-color-scope={color ? (propertyColor ? 'property' : 'row') : undefined}
             tabIndex={
               active || (!activeInteraction && key === placements[0]?.key && columnIndex === 0) ? 0 : -1
             }
-            aria-selected={active || inFillRange}
+            aria-selected={active || inCellRange}
             aria-readonly={!editable}
             aria-label={`${property.name}: ${valueText(data, property, value) || t('dbx.cell.empty')}`}
             aria-keyshortcuts={shortcuts}
@@ -942,8 +1130,19 @@ export function TableGrid({
         onUpload={onUpload} onCreateOption={onCreateOption}
         editRequest={bulkEditRequest} deleteRequest={bulkDeleteRequest} />
     )}
-    {fill.error && <p role="alert" className="qdb-table-fill-error">{fill.error.message || t('dbx.saveFailed')}</p>}
-    <div ref={scroller} className="qdb-table-scroll" onKeyDownCapture={handleTableKeys}>
+    {(clipboardError || fill.error) && (
+      <p role="alert" className="qdb-table-fill-error">{clipboardError || fill.error?.message || t('dbx.saveFailed')}</p>
+    )}
+    <div ref={scroller} className="qdb-table-scroll" onKeyDownCapture={handleTableKeys}
+      onCopyCapture={copyCells} onCutCapture={(event) => copyCells(event, true)} onPasteCapture={pasteCells}
+      onPointerDownCapture={startCellRange} onPointerMoveCapture={moveCellRange}
+      onPointerUpCapture={finishCellRange} onPointerCancelCapture={finishCellRange}
+      onClickCapture={(event) => {
+        if (!suppressPointerClick.current) return;
+        suppressPointerClick.current = false;
+        event.preventDefault();
+        event.stopPropagation();
+      }}>
       <table
         ref={grid}
         className={`qdb-table${selection.enabled ? ' qdb-table-selectable' : ''}${selection.ids.size ? ' qdb-table-has-selection' : ''}`}
@@ -951,9 +1150,9 @@ export function TableGrid({
         aria-label={data.title || t('dbx.layout.table')}
         aria-rowcount={rowCount}
         aria-colcount={properties.length}
-        aria-multiselectable={selection.enabled || undefined}
-        aria-busy={fill.busy || undefined}
-        data-table-fill-expanded={(fill.keys.size > 1 && !fill.range?.dragging) || undefined}
+        aria-multiselectable={selection.desktop || undefined}
+        aria-busy={(fill.busy || clipboardBusy) || undefined}
+        data-table-fill-expanded={((fill.keys.size > 1 || fill.columns.length > 1) && !fill.range?.dragging) || undefined}
         style={{
           width: properties.reduce(
             (sum, property) => sum + (widths[property.id] ?? widthFor(view, property)),

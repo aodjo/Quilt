@@ -55,6 +55,7 @@ import { openRowDiscussionMenu, rowDiscussionCount, type DatabaseRowDiscussions 
 export type { DatabaseRowDiscussions } from './rowDiscussions';
 
 interface Props {
+  databaseId?: string;
   data: DbData;
   view: DbView;
   query?: string;
@@ -66,7 +67,7 @@ interface Props {
   rowDiscussions?: DatabaseRowDiscussions;
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
   onUpdateCells?: (row: DbRow, cells: Record<string, DbValue>) => void;
-  onBulkMutate?: (action: DbBulkRowMutation) => Promise<unknown>;
+  onBulkMutate?: (action: DbBulkRowMutation) => Promise<DbData>;
   onDependencyChange?: (predecessorId: string, successorId: string, enabled: boolean) => Promise<unknown>;
   onTimelineTableVisibility?: (visible: boolean) => void;
   onMoveTimelineRow?: (rowId: string, beforeId: string | null) => void;
@@ -171,6 +172,7 @@ function RowActions({
 }
 
 export function DatabaseSurface({
+  databaseId,
   data,
   view,
   query = '',
@@ -639,6 +641,7 @@ export function DatabaseSurface({
   return (
     <>
       <TableGrid
+        databaseId={databaseId}
         data={data}
         view={view}
         rows={rows.slice(0, limit)}
@@ -658,6 +661,11 @@ export function DatabaseSurface({
         rowDiscussions={rowDiscussions}
         onUpdate={onUpdate}
         onBulkMutate={onBulkMutate}
+        onRevealPasteRows={(ids, appended) => {
+          const visibleIds = new Set(ids);
+          const last = rows.reduce((index, { id }, offset) => visibleIds.has(id) ? offset : index, -1);
+          setLimit((current) => Math.max(current, last + 1, appended ? rows.length + appended : 0));
+        }}
         onProperty={onProperty}
         onAggregate={onAggregate}
         onResize={onResize}

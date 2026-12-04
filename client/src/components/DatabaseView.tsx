@@ -149,6 +149,7 @@ function mutationIdentity(action: DbMutation) {
     case 'row.bulkUpdate': target = JSON.stringify([[...action.ids].sort(), Object.keys(action.cells).sort(), action.mode]); break;
     case 'row.bulkDelete': target = JSON.stringify([...action.ids].sort()); break;
     case 'row.bulkDuplicate': target = JSON.stringify(action.rows.map(({ newId }) => newId).sort()); break;
+    case 'row.paste': id = action.requestId; break;
     case 'view.conditionalColor': {
       const operation = action.operation;
       target = `${operation.type}:${operation.type === 'add' ? operation.rule.condition.id : operation.id}`;
@@ -1063,6 +1064,7 @@ function DatabasePanel({
       )}
       <DatabaseSurface
         key={view.id}
+        databaseId={pageId}
         data={displayData}
         view={view}
         query={query}
@@ -1079,7 +1081,17 @@ function DatabasePanel({
         } : undefined}
         onUpdate={updateCell}
         onUpdateCells={(row, cells) => perform({ type: 'row.update', id: row.id, cells })}
-        onBulkMutate={canEdit && actorId && !publicLink && !readOnly ? mutate : undefined}
+        onBulkMutate={canEdit && actorId && !publicLink && !readOnly ? (action) => {
+          if (action.type !== 'row.paste' || !action.append?.length) return mutate(action);
+          if (!rowRelationScope || !scopeProperty) return mutate({ ...action, viewId: view.id });
+          const append = action.append.map(({ id, cells }) => {
+            const relation = cells[scopeProperty.id];
+            return { id, cells: { ...cells, [scopeProperty.id]: [...new Set([
+              rowRelationScope.rowId, ...(Array.isArray(relation) ? relation : []),
+            ])] } };
+          });
+          return mutate({ ...action, viewId: view.id, append });
+        } : undefined}
         onChangeGroups={
           canConfigure
             ? (axis, settings) =>
