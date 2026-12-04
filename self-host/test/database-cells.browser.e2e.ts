@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -2094,19 +2095,21 @@ try {
     await dialog.waitFor();
     await assertCenteredPageDialog(dialog);
   };
-  const downloadDatabaseExport = async (tablePage = current) => {
+  const downloadExportFile = async (filename: string, tablePage = current) => {
     const dialog = exportDialogFor(tablePage);
     const [download] = await Promise.all([
       tablePage.waitForEvent('download'),
       dialog.locator('button[data-database-export-confirm]').click(),
     ]);
     assert.equal(await download.failure(), null);
-    assert.equal(download.suggestedFilename(), `${historySource.title}.zip`);
+    assert.equal(download.suggestedFilename(), filename);
     const path = await download.path();
     assert.ok(path);
     await dialog.waitFor({ state: 'hidden' });
-    return readExportZip(path);
+    return path;
   };
+  const downloadDatabaseExport = async (tablePage = current) =>
+    readExportZip(await downloadExportFile(`${historySource.title}.zip`, tablePage));
   const exportCsvName = `${historySource.title}.csv`;
   const expectedCurrentCsv = [
     ['제목', exportText.name, historyMemo.name],
@@ -2171,7 +2174,7 @@ try {
   await openDatabaseExport();
   await databaseExportFormat.waitFor();
   assert.deepEqual(await databaseExportFormat.locator('option').evaluateAll((options) =>
-    options.map((option) => (option as HTMLOptionElement).value)), ['markdown', 'html']);
+    options.map((option) => (option as HTMLOptionElement).value).sort()), ['html', 'markdown', 'pdf']);
   await databaseExportFormat.selectOption('html');
   assert.equal(await databaseExportContent.isVisible(), false);
   assert.equal(await exportComments.isVisible(), false);
@@ -2423,6 +2426,138 @@ try {
   assert.deepEqual(commentWrites, []);
   assert.deepEqual(await readExportDiscussionState(), discussionStateBeforeExport);
   console.log('Verified: HTML comment export is opt-in, keeps resolved threads and replies with block navigation, and preserves permissions and read state');
+
+  stage = 'database PDF export downloads searchable multipage A4 and Letter documents';
+  const pdfSource = await create('한글 PDF 검증');
+  const pdfEndpoint = `/api/database/${pdfSource.id}`;
+  const pdfMemo: DbProperty = { id: 'pdf-memo', name: '검증 메모', type: 'text' };
+  const pdfHidden: DbProperty = { id: 'pdf-hidden', name: '숨긴 열', type: 'text' };
+  const pdfAttachment: DbProperty = { id: 'pdf-file', name: '첨부 파일', type: 'file' };
+  for (const property of [pdfMemo, pdfHidden, pdfAttachment]) await mutate({ type: 'property.add', property }, pdfSource.id);
+  const pdfHiddenValue = '숨긴 열 값의 출력 검증';
+  const pdfRows = Array.from({ length: 76 }, (_, index) => {
+    const number = String(index + 1).padStart(3, '0');
+    return row(`pdf-${number}`, `${index < 3 ? '기본행' : '현재행'} ${number}`, {
+      [pdfMemo.id]: `한글 메모 ${number}`,
+      ...(index === 75 ? { [pdfHidden.id]: pdfHiddenValue, [pdfAttachment.id]: [uploadedHtmlFile, externalHtmlFile] } : {}),
+    });
+  });
+  const pdfData = await request<DbData>(owner, pdfEndpoint);
+  await request<DbData>(owner, pdfEndpoint, 'PUT', { ...pdfData, rows: pdfRows });
+  const pdfCurrentView = { ...pdfData.views[0], id: 'pdf-current-view', name: 'PDF 현재 보기',
+    filters: [{ id: 'pdf-current-filter', propertyId: 'title', operator: 'contains' as const, value: '현재행' }],
+    sorts: [{ propertyId: 'title', direction: 'desc' as const }], hiddenProperties: [pdfHidden.id],
+  };
+  await mutate({ type: 'view.add', view: pdfCurrentView }, pdfSource.id);
+  await current.goto(`${origin}/${pdfSource.id}?view=${pdfCurrentView.id}`);
+  await clipboardCell('pdf-076', pdfMemo).getByText('한글 메모 076', { exact: true }).waitFor();
+  assert.equal(await current.locator('.qdb-table tr[data-row-id]').count(), 73);
+  assert.equal(await current.locator(`.qdb-table td[data-property-id="${pdfHidden.id}"]`).count(), 0);
+
+  const pdfPageSize = databaseExportDialog.locator('select[data-database-export-page-size]');
+  const pdfScale = databaseExportDialog.locator('input[data-database-export-scale]');
+  const downloadPdf = async () => {
+    const path = await downloadExportFile(`${pdfSource.title}.pdf`);
+    assert.equal(readFileSync(path).subarray(0, 5).toString('ascii'), '%PDF-');
+    return path;
+  };
+  await openDatabaseExport();
+  await databaseExportFormat.selectOption('pdf');
+  assert.equal(await pdfPageSize.inputValue(), 'a4');
+  assert.equal(await pdfScale.inputValue(), '100');
+  assert.equal(await databaseExportScope.inputValue(), 'current');
+  assert.equal(await databaseExportContent.inputValue(), 'everything');
+  assert.equal(await exportSubpages.isVisible(), false);
+  assert.equal(await exportFolders.isVisible(), false);
+  assert.equal(await exportComments.isVisible(), false);
+  await pdfScale.fill('200');
+  assert.equal(await databaseExportDialog.locator('[data-database-export-confirm]').isEnabled(), false);
+  await pdfScale.fill('100');
+  await screenshot('database-export-pdf-settings');
+  const currentPdf = await downloadPdf();
+
+  await openDatabaseExport();
+  assert.equal(await databaseExportFormat.inputValue(), 'pdf');
+  await databaseExportScope.selectOption('default');
+  await pdfPageSize.selectOption('letter');
+  await databaseExportContent.selectOption('no_files');
+  const defaultPdf = await downloadPdf();
+
+  const poppler = (program: 'pdfinfo' | 'pdftotext' | 'pdftoppm', args: string[]) => {
+    const result = spawnSync(program, args, { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+    if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return undefined;
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  const currentPdfInfo = poppler('pdfinfo', [currentPdf]);
+  const currentPdfText = poppler('pdftotext', ['-layout', '-enc', 'UTF-8', currentPdf, '-']);
+  if (currentPdfInfo !== undefined && currentPdfText !== undefined) {
+    const verifyPrintedPages = (info: string, text: string, dimensions: [number, number]) => {
+      const pageCount = Number(/^Pages:\s+(\d+)/m.exec(info)?.[1]);
+      assert.ok(pageCount >= 2, `Expected a multipage export (pdfinfo reports ${pageCount})`);
+      const size = /^Page size:\s+([\d.]+) x ([\d.]+) pts/m.exec(info);
+      assert.ok(size, 'Exported paper dimensions missing from PDF metadata');
+      assert.ok(Math.abs(Number(size[1]) - dimensions[0]) < 0.5 && Math.abs(Number(size[2]) - dimensions[1]) < 0.5);
+      const pages = text.split('\f').map((page) => page.replace(/\s+/gu, ' ').trim()).filter(Boolean);
+      assert.equal(pages.length, pageCount);
+      for (const page of pages) {
+        assert.ok(page.includes(pdfSource.title), 'Expected Korean database title on every page');
+        assert.ok(page.includes('제목') && page.includes(pdfMemo.name), 'Expected the table header on every page');
+      }
+      return pages.join(' ');
+    };
+    const scopedText = verifyPrintedPages(currentPdfInfo, currentPdfText, [595.28, 841.89]);
+    assert.deepEqual(scopedText.match(/현재행 \d{3}/g), pdfRows.slice(3).reverse().map(({ cells }) => cells.title));
+    assert.ok(scopedText.includes('한글 메모 076') && scopedText.includes('한글 메모 004'));
+    for (const excluded of ['기본행 001', pdfHidden.name, pdfHiddenValue]) assert.equal(scopedText.includes(excluded), false);
+    const currentPdfLinks = poppler('pdfinfo', ['-url', currentPdf]);
+    assert.ok(currentPdfLinks !== undefined);
+    assert.ok(currentPdfLinks.includes(new URL(uploadedHtmlFile, origin).href));
+    assert.ok(currentPdfLinks.includes(externalHtmlFile));
+    const firstPdfPageBoxes = poppler('pdftotext', ['-f', '1', '-l', '1', '-bbox-layout', currentPdf, '-']);
+    assert.ok(firstPdfPageBoxes);
+    const rightmostColumnStart = Number(/<word xMin="([\d.]+)"[^>]*>\/uploads\//u.exec(firstPdfPageBoxes)?.[1]);
+    assert.ok(rightmostColumnStart > 0, 'Expected the linked upload to appear in the rightmost column');
+    const fileColumnLines = [...firstPdfPageBoxes.matchAll(/<line xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)"/gu)]
+      .filter(([, left, top]) => Number(left) >= rightmostColumnStart && Number(top) < 790);
+    assert.ok(fileColumnLines.length >= 3, 'Expected the file column header and wrapped link text');
+    for (const [, , , right] of fileColumnLines) {
+      assert.ok(Number(right) <= 557.78, `File column text exceeds the printable cell interior at ${right}pt`);
+    }
+
+    const defaultPdfInfo = poppler('pdfinfo', [defaultPdf]);
+    const defaultPdfText = poppler('pdftotext', ['-layout', '-enc', 'UTF-8', defaultPdf, '-']);
+    assert.ok(defaultPdfInfo && defaultPdfText);
+    const basicText = verifyPrintedPages(defaultPdfInfo, defaultPdfText, [612, 792]);
+    assert.deepEqual(basicText.match(/(?:기본행|현재행) \d{3}/g), pdfRows.map(({ cells }) => cells.title));
+    assert.ok(basicText.includes(pdfHidden.name) && basicText.includes(pdfHiddenValue));
+    assert.equal(basicText.includes(uploadedHtmlFile.split('/').at(-1)!), false);
+    const defaultPdfLinks = poppler('pdfinfo', ['-url', defaultPdf]);
+    assert.ok(defaultPdfLinks !== undefined);
+    assert.equal(defaultPdfLinks.includes(new URL(uploadedHtmlFile, origin).href), false);
+    assert.equal(defaultPdfLinks.includes(externalHtmlFile), false);
+    console.log('Verified: Poppler PDF dimensions, repeated table headers, searchable Korean, saved view scope, and file links inside the column');
+  } else {
+    console.log('Poppler unavailable in this environment: checked the actual browser PDF downloads and their file signatures');
+  }
+  const pdfArtifact = join(root, '.playwright-mcp/database-cells-database-export-a4.pdf');
+  writeFileSync(pdfArtifact, readFileSync(currentPdf));
+  poppler('pdftoppm', ['-png', '-scale-to', '1150', pdfArtifact, join(root, '.playwright-mcp/database-cells-database-export-pdf')]);
+
+  await current.setViewportSize({ width: 390, height: 844 });
+  await openDatabaseExport();
+  assert.equal(await databaseExportFormat.inputValue(), 'pdf');
+  await pdfPageSize.waitFor();
+  assert.equal(await pdfPageSize.inputValue(), 'letter');
+  assert.equal(await pdfScale.isVisible(), false);
+  assert.equal(await databaseExportScope.isVisible(), false);
+  assert.equal(await databaseExportContent.isVisible(), false);
+  await screenshot('database-export-pdf-compact');
+  await current.keyboard.press('Escape');
+  await databaseExportDialog.waitFor({ state: 'hidden' });
+  await current.setViewportSize({ width: 1910, height: 1080 });
+  await current.goto(pageActionUrl);
 
   stage = 'page action Trash waits for confirmation and restores the database with its original rows';
   const beforePageTrash = await historyData();
