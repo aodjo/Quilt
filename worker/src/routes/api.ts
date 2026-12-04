@@ -26,6 +26,7 @@ import { normalizeCommentTextAnchor } from '../lib/comment-text-anchor';
 import { isDatabasePropertyCommentId } from '../lib/database-property-comments';
 import { inboxRouter } from './inbox';
 import { libraryRouter } from './library';
+import { sidebarRouter } from './sidebar';
 import { pageAccessRequestsRouter } from './page-access-requests';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPageEditor } from '../db/page-editors';
@@ -133,6 +134,7 @@ apiRouter.route('/', pagePermissionsRouter);
 apiRouter.route('/', pageAccessRequestsRouter);
 apiRouter.route('/inbox', inboxRouter);
 apiRouter.route('/library', libraryRouter);
+apiRouter.route('/sidebar', sidebarRouter);
 
 // ── Helpers ──
 
