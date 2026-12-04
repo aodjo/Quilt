@@ -194,10 +194,11 @@ function encodeSnapshot(original: DatabaseSnapshot, data: DbData, token: string)
 
 export function saveSnapshot(
   db: D1Database, original: DatabaseSnapshot, data: DbData, token: string, stamp: number, actorId: string,
-  prior?: [string, string],
+  prior?: [string, string] | { sql: string; values: string[] },
 ) {
   const { page } = original;
   const content = encodeSnapshot(original, data, token);
+  const guard = Array.isArray(prior) ? { sql: wasSaved, values: prior } : prior;
   return db.prepare(`WITH actor(id) AS (VALUES (?))
     UPDATE page_content SET content=?,updated_at=MAX(updated_at,?)
     WHERE page_id=? AND type='database' AND content=?
@@ -205,9 +206,9 @@ export function saveSnapshot(
         AND live.created_at=? AND live.workspace_id IS ? AND live.parent_id IS ? AND live.scope IS ?
         AND live.team_id IS ? AND live.owner_id IS ? AND live.title=? AND NULLIF(live.wrapped_key,'') IS NULL
         AND NOT ${pageArchiveExistsSql('live.id')} AND (${pagePermissionRankQuery(false, 'live.id', 'actor.id')})>=3)
-      ${prior ? `AND ${wasSaved}` : ''} RETURNING page_id`)
+      ${guard ? `AND (${guard.sql})` : ''} RETURNING page_id`)
     .bind(actorId, content, stamp, page.id, original.raw, page.id, page.createdAt, page.workspaceId, page.parentId,
-      page.scope, page.teamId, page.ownerId, page.title, ...(prior ?? []));
+      page.scope, page.teamId, page.ownerId, page.title, ...(guard?.values ?? []));
 }
 
 export function snapshotSideEffects(db: D1Database, source: DatabaseSnapshot, token: string, stamp: number, actorId: string, authorName: string) {

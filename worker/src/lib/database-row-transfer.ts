@@ -64,13 +64,15 @@ interface TransferReferences {
   relations: ReadonlyMap<string, ReadonlySet<string>>;
   people: ReadonlySet<string>;
   invalidFiles: ReadonlySet<string>;
+  statusFallback?: boolean;
 }
 
 function convertValue(from: DbProperty, to: DbProperty, value: DbValue, references: TransferReferences) {
   if ((to.type === 'select' || to.type === 'status') && typeof value === 'string') {
     const mapped = mappedOption(from, to, value);
     return {
-      value: mapped ?? (to.type === 'status' ? defaultStatusOption(to, 'todo')?.id ?? to.options?.[0]?.id : undefined),
+      value: mapped ?? (to.type === 'status' && references.statusFallback !== false
+        ? defaultStatusOption(to, 'todo')?.id ?? to.options?.[0]?.id : undefined),
       lost: mapped === undefined,
     };
   }

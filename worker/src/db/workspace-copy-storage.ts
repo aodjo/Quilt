@@ -1,5 +1,10 @@
+import type { DbRow } from '../lib/database-types';
 import type { WorkspaceCopyResult } from '../lib/workspace-copy-types';
 import type { User } from '../types';
+import {
+  DatabaseRowMoveError, saveSnapshot, snapshotSideEffects, verifyTransferReferences, wasSaved, type DatabaseSnapshot,
+} from './database-row-move';
+import type { WorkspaceCopyRowParent } from './workspace-copy-rows';
 import { assertLibraryDestination, type LibraryDestinationPlacement, type MoveParameters } from './library-move';
 import { pageArchiveExistsSql } from './page-archives';
 import { pagePermissionRankQuery } from './permissions';
@@ -17,6 +22,7 @@ export interface WorkspaceCopySource {
   id: string;
   title: string;
   parentId: string | null;
+  parentType: 'doc' | 'database' | null;
   type: 'doc' | 'database';
   scope: 'personal' | 'team';
   ownerId: string | null;
@@ -51,7 +57,11 @@ export interface WorkspaceCopyLink {
   requestHash: string;
 }
 
-export type CopyCommitResult = WorkspaceCopyResult['copies'][number] & { pageCreatedAt: number };
+export type CopyCommitResult = WorkspaceCopyResult['copies'][number] & {
+  pageCreatedAt: number;
+  databaseId?: string;
+  databaseCreatedAt?: number;
+};
 export interface WorkspaceCopyReceipt { requestHash: string; copies: string; targetWorkspaceId: string }
 
 const actorRank = (pageId: string) => `COALESCE((${pagePermissionRankQuery(false, pageId, 'source_request.actor_id')}),0)`;
@@ -86,10 +96,11 @@ const sourceQuery = `
   ),
   cohort AS MATERIALIZED (
     SELECT tree.root_id AS rootId,root.position AS rootPosition,(tree.root_id=tree.id) AS isRoot,
-      p.id,p.title,p.parent_id AS parentId,p.type,p.scope,p.owner_id AS ownerId,p.team_id AS teamId,
+      p.id,p.title,p.parent_id AS parentId,parent.type AS parentType,p.type,p.scope,p.owner_id AS ownerId,p.team_id AS teamId,
       p.icon,p.cover,p.sort_order AS sortOrder,p.created_at AS createdAt,
       body.type AS bodyType,body.content AS body,archive.archived_at AS archivedAt
     FROM tree JOIN roots root ON root.id=tree.root_id JOIN pages_meta p ON p.id=tree.id
+      LEFT JOIN pages_meta parent ON parent.id=p.parent_id
       LEFT JOIN page_content body ON body.page_id=p.id
       LEFT JOIN page_archives archive ON archive.page_id=p.id AND archive.page_created_at=p.created_at
   ),
@@ -142,6 +153,10 @@ export function readWorkspaceCopyReceipt(db: D1Database, actorId: string, worksp
     .bind(actorId, workspaceId, requestId).first<WorkspaceCopyReceipt>();
 }
 
+export const workspaceCopyResult = (copies: readonly CopyCommitResult[]): WorkspaceCopyResult => ({
+  copies: copies.map(({ sourceId, pageId, rowId }) => ({ sourceId, pageId, ...(rowId !== undefined && { rowId }) })),
+});
+
 export async function replayWorkspaceCopy(db: D1Database, actorId: string, requestHash: string, receipt: WorkspaceCopyReceipt) {
   if (receipt.requestHash !== requestHash) throw new WorkspaceCopyError('changed');
   const copies = JSON.parse(receipt.copies) as CopyCommitResult[];
@@ -149,10 +164,18 @@ export async function replayWorkspaceCopy(db: D1Database, actorId: string, reque
     SELECT COUNT(*) AS count FROM json_each(?) expected JOIN pages_meta p
       ON p.id=expected.value ->> '$.pageId' AND p.created_at=expected.value ->> '$.pageCreatedAt'
       CROSS JOIN actor WHERE p.workspace_id=? AND (${pagePermissionRankQuery(false, 'p.id', 'actor.id')})>=1
-      AND EXISTS(SELECT 1 FROM workspace_members membership WHERE membership.workspace_id=p.workspace_id AND membership.user_id=actor.id)`)
+      AND EXISTS(SELECT 1 FROM workspace_members membership WHERE membership.workspace_id=p.workspace_id AND membership.user_id=actor.id)
+      AND (expected.value ->> '$.rowId' IS NULL OR EXISTS(
+        SELECT 1 FROM pages_meta destination JOIN page_content body ON body.page_id=destination.id AND body.type='database'
+        JOIN json_each(CASE WHEN json_valid(body.content) THEN body.content ELSE '{}' END,'$.rows') row
+        WHERE destination.id=expected.value ->> '$.databaseId' AND destination.created_at=expected.value ->> '$.databaseCreatedAt'
+          AND destination.workspace_id=p.workspace_id AND destination.type='database' AND NULLIF(destination.wrapped_key,'') IS NULL
+          AND destination.id=p.parent_id AND (${pagePermissionRankQuery(false, 'destination.id', 'actor.id')})>=1
+          AND row.value ->> '$.id'=expected.value ->> '$.rowId' AND row.value ->> '$.pageId'=p.id
+      ))`)
     .bind(actorId, receipt.copies, receipt.targetWorkspaceId).first<{ count: number }>();
   if (!copies.length || live?.count !== copies.length) throw new WorkspaceCopyError('changed');
-  return { copies: copies.map(({ sourceId, pageId }) => ({ sourceId, pageId })) };
+  return workspaceCopyResult(copies);
 }
 
 const chunkBytes = 384 * 1024;
@@ -186,6 +209,8 @@ interface CommitRequest {
   target: LibraryDestinationPlacement;
   targetParameters: MoveParameters;
   source: WorkspaceCopySource[];
+  sourceRowParents: WorkspaceCopyRowParent[];
+  targetRows?: { snapshot: DatabaseSnapshot; rows: DbRow[] };
   entries: WorkspaceCopyEntry[];
   sourceLinks: WorkspaceCopyLink[];
   links: WorkspaceCopyLink[];
@@ -224,17 +249,27 @@ export async function commitWorkspaceCopy(db: D1Database, user: User, request: C
   for (const chunk of jsonChunks(request.source)) statements.push(db.prepare(`
     SELECT CASE WHEN NOT (${committed}) OR NOT EXISTS(
       SELECT 1 FROM json_each(?) wanted LEFT JOIN pages_meta p ON p.id=wanted.value ->> '$.id'
+      LEFT JOIN pages_meta parent ON parent.id=p.parent_id
       LEFT JOIN page_content body ON body.page_id=p.id
       LEFT JOIN page_archives archive ON archive.page_id=p.id AND archive.page_created_at=p.created_at
       WHERE p.id IS NULL OR p.workspace_id IS NOT ?
         OR p.created_at IS NOT wanted.value ->> '$.createdAt' OR p.parent_id IS NOT wanted.value ->> '$.parentId'
         OR p.scope IS NOT wanted.value ->> '$.scope' OR p.team_id IS NOT wanted.value ->> '$.teamId'
+        OR parent.type IS NOT wanted.value ->> '$.parentType'
         OR p.owner_id IS NOT wanted.value ->> '$.ownerId' OR p.type IS NOT wanted.value ->> '$.type'
         OR p.title IS NOT wanted.value ->> '$.title' OR p.icon IS NOT wanted.value ->> '$.icon'
         OR p.cover IS NOT wanted.value ->> '$.cover' OR p.sort_order IS NOT wanted.value ->> '$.sortOrder'
         OR body.type IS NOT wanted.value ->> '$.bodyType' OR body.content IS NOT wanted.value ->> '$.body'
         OR archive.archived_at IS NOT wanted.value ->> '$.archivedAt' OR NULLIF(p.wrapped_key,'') IS NOT NULL
     ) THEN 1 ELSE json('workspace_copy_source_changed') END`).bind(...scoped, chunk, request.sourceWorkspace));
+
+  for (const parent of request.sourceRowParents) statements.push(db.prepare(`
+    SELECT CASE WHEN NOT (${committed}) OR EXISTS(
+      SELECT 1 FROM pages_meta p JOIN page_content body ON body.page_id=p.id AND body.type='database'
+      WHERE p.id=? AND p.created_at=? AND p.workspace_id=? AND p.type='database'
+        AND NULLIF(p.wrapped_key,'') IS NULL AND body.content=?
+    ) THEN 1 ELSE json('workspace_copy_source_row_changed') END`)
+    .bind(...scoped, parent.id, parent.createdAt, request.sourceWorkspace, parent.body));
 
   for (const chunk of jsonChunks(request.sourceLinks)) statements.push(db.prepare(`
     SELECT CASE WHEN NOT (${committed}) OR NOT EXISTS(
@@ -260,6 +295,23 @@ export async function commitWorkspaceCopy(db: D1Database, user: User, request: C
         OR NOT EXISTS(SELECT 1 FROM workspace_members m WHERE m.workspace_id=? AND m.user_id=member.value)
     ) THEN 1 ELSE json('workspace_copy_member_changed') END`)
     .bind(...scoped, JSON.stringify(request.referencedMembers), request.sourceWorkspace, targetWorkspace));
+
+  if (request.targetRows) {
+    const { snapshot, rows } = request.targetRows;
+    if (snapshot.data.rows.length + rows.length > 10_000) throw new WorkspaceCopyError('capacity');
+    const token = crypto.randomUUID();
+    try {
+      statements.push(saveSnapshot(db, snapshot, { ...snapshot.data, rows: [...snapshot.data.rows, ...rows] },
+        token, request.stamp, actorId, { sql: committed, values: scoped }));
+    } catch (error) {
+      if (error instanceof DatabaseRowMoveError && error.code === 'databaseCapacity') throw new WorkspaceCopyError('capacity');
+      throw error;
+    }
+    statements.push(db.prepare(`SELECT CASE WHEN NOT (${committed}) OR (${wasSaved})
+      THEN 1 ELSE json('workspace_copy_target_database_changed') END`).bind(...scoped, snapshot.page.id, token),
+      ...verifyTransferReferences(db, snapshot.page, rows, snapshot.data.schema.properties, actorId, [snapshot.page.id, token]),
+      ...snapshotSideEffects(db, snapshot, token, request.stamp, actorId, authorName));
+  }
 
   for (const chunk of jsonChunks(request.entries.map(({ body: _body, ...entry }) => entry))) statements.push(db.prepare(`
     INSERT INTO pages_meta(id,title,parent_id,type,icon,cover,scope,owner_id,team_id,workspace_id,sort_order,wrapped_key,created_at,updated_at)

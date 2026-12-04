@@ -8,12 +8,14 @@ import {
 import type { WorkspaceCopyRequest, WorkspaceCopyResult } from '../lib/workspace-copy-types';
 import { parseContent } from '../../../client/src/lib/editor/serialization';
 import type { User } from '../types';
+import { DatabaseRowMoveError, snapshot, type DatabaseSnapshot } from './database-row-move';
 import { parseLibraryMove, readLibraryDestination, type MoveParameters } from './library-move';
 import { copyWorkspaceAssets, discardWorkspaceCopyAssets, usedWorkspaceCopyAssets, workspaceCopyAssetMap } from './workspace-copy-assets';
 import {
   commitWorkspaceCopy, readWorkspaceCopyLinks, readWorkspaceCopyReceipt, readWorkspaceCopySource, replayWorkspaceCopy, WorkspaceCopyError,
-  type CopyCommitResult, type WorkspaceCopyEntry, type WorkspaceCopyLink, type WorkspaceCopyReceipt, type WorkspaceCopySource,
+  workspaceCopyResult, type CopyCommitResult, type WorkspaceCopyEntry, type WorkspaceCopyLink, type WorkspaceCopyReceipt, type WorkspaceCopySource,
 } from './workspace-copy-storage';
+import { planWorkspaceCopyDestinationRows, readWorkspaceCopySourceRows } from './workspace-copy-rows';
 import { workspaceActivityActor } from './workspace-activity';
 
 export { WorkspaceCopyError } from './workspace-copy-storage';
@@ -111,12 +113,31 @@ function transformWorkspaceCopy(
   return { entries, links: copiedLinks };
 }
 
+async function destinationSnapshot(db: D1Database, workspaceId: string, actorId: string, id: string) {
+  try {
+    return await snapshot(db, id, workspaceId, actorId);
+  } catch (error) {
+    if (error instanceof DatabaseRowMoveError)
+      throw new WorkspaceCopyError(error.code === 'notFound' || error.code === 'forbidden' ? 'invalidDestination' : 'changed');
+    throw error;
+  }
+}
+
+function compatibleTarget(previous: DatabaseSnapshot, fresh: DatabaseSnapshot) {
+  const old = previous.page;
+  const current = fresh.page;
+  return current.createdAt === old.createdAt && current.parentId === old.parentId &&
+    current.scope === old.scope && current.teamId === old.teamId && current.ownerId === old.ownerId &&
+    (current.title !== old.title || fresh.raw !== previous.raw) &&
+    JSON.stringify(fresh.data.schema) === JSON.stringify(previous.data.schema);
+}
+
 export async function copyWorkspacePages(
   db: D1Database, bucket: R2Bucket, sourceWorkspace: string, user: User, request: WorkspaceCopyRequest, webOrigin?: string,
 ): Promise<WorkspaceCopyResult> {
   const { actorId, authorName } = workspaceActivityActor(user);
   const { targetWorkspaceId, destination } = request;
-  if (sourceWorkspace === targetWorkspaceId || destination.kind === 'database') throw new WorkspaceCopyError('invalidDestination');
+  if (sourceWorkspace === targetWorkspaceId) throw new WorkspaceCopyError('invalidDestination');
   const activeSource = await db.prepare('SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=?')
     .bind(sourceWorkspace, actorId).first();
   if (!activeSource) throw new WorkspaceCopyError('forbidden');
@@ -124,7 +145,8 @@ export async function copyWorkspacePages(
   const prior = await readWorkspaceCopyReceipt(db, actorId, sourceWorkspace, request.requestId);
   if (prior) return replayWorkspaceCopy(db, actorId, hash, prior);
   const stamp = Date.now();
-  const placementId = destination.kind === 'page' ? destination.pageId : destination.kind === 'teamspace' ? destination.teamId : null;
+  const placementId = destination.kind === 'page' ? destination.pageId : destination.kind === 'teamspace' ? destination.teamId
+    : destination.kind === 'database' ? destination.databaseId : null;
   const targetParameters: MoveParameters = [actorId, targetWorkspaceId, destination.kind, placementId, '[]', stamp, authorName, null];
   const [target, active] = await Promise.all([
     readLibraryDestination(db, targetParameters),
@@ -132,12 +154,24 @@ export async function copyWorkspacePages(
   ]);
   if (!target || !active) throw new WorkspaceCopyError('invalidDestination');
   const source = await readWorkspaceCopySource(db, sourceWorkspace, actorId, request.ids);
+  const roots = source.filter(({ isRoot }) => isRoot === 1);
+  const requestedIds = new Set(request.ids);
+  if (destination.kind === 'database' && source.some(({ id, type }) => requestedIds.has(id) && type === 'database'))
+    throw new WorkspaceCopyError('invalidDestination');
+  const [targetDatabase, rowSources] = await Promise.all([
+    destination.kind === 'database' ? destinationSnapshot(db, targetWorkspaceId, actorId, destination.databaseId) : undefined,
+    destination.kind === 'database' ? readWorkspaceCopySourceRows(db, sourceWorkspace, actorId, roots) : undefined,
+  ]);
+  if (targetDatabase && targetDatabase.page.createdAt !== target.createdAt) throw new WorkspaceCopyError('changed');
   const databases = databaseSnapshots(source);
   const [sourceLinks, membership, assetIds] = await Promise.all([
     readWorkspaceCopyLinks(db, source.map(({ id }) => id)),
     db.prepare(`SELECT a.user_id FROM workspace_members a JOIN workspace_members b ON b.user_id=a.user_id
       WHERE a.workspace_id=? AND b.workspace_id=?`).bind(sourceWorkspace, targetWorkspaceId).all<{ user_id: string }>(),
-    workspaceCopyAssetMap(db, sourceWorkspace, source.flatMap(({ body, icon, cover }) => [body ?? '', icon ?? '', cover ?? ''])),
+    workspaceCopyAssetMap(db, sourceWorkspace, [
+      ...source.flatMap(({ body, icon, cover }) => [body ?? '', icon ?? '', cover ?? '']),
+      ...[...(rowSources?.sourceRows.values() ?? [])].map(({ row }) => JSON.stringify(row.cells)),
+    ]),
   ]);
   const links = retainedWorkspaceLinks(source, sourceLinks, databases);
   const pageIds = new Map(source.map(({ id }) => [id, crypto.randomUUID()]));
@@ -151,18 +185,27 @@ export async function copyWorkspacePages(
   try { transformed = transformWorkspaceCopy(source, links, target.id, databases, maps, actorId, stamp); } catch {
     throw new WorkspaceCopyError('protected');
   }
+  const targetRows = targetDatabase ? planWorkspaceCopyDestinationRows(
+    targetDatabase.data, roots, rowSources!.sourceRows, maps, actorId, stamp,
+  ) : undefined;
   const freshAssets = new Map([...assetIds].map(([old, fresh]) => [fresh, old]));
   const references = [
     ...transformed.entries.flatMap(({ body, icon, cover }) => [body, icon, cover]),
     ...transformed.links.map(({ viewJson }) => viewJson),
+    ...(targetRows?.map(({ cells }) => JSON.stringify(cells)) ?? []),
   ];
   const used = new Set(references.flatMap((text) => [...usedWorkspaceCopyAssets(text, freshAssets)]));
   const referencedMembers = membership.results.flatMap(({ user_id }) =>
     user_id !== actorId && references.some((text) => text.includes(JSON.stringify(user_id))) ? [user_id] : [],
   );
   const assets = new Map([...used].map((freshKey) => [freshAssets.get(freshKey)!, freshKey]));
-  const copies: CopyCommitResult[] = source.filter(({ isRoot }) => isRoot === 1)
-    .map(({ id }) => ({ sourceId: id, pageId: pageIds.get(id)!, pageCreatedAt: stamp }));
+  const copies: CopyCommitResult[] = roots.map(({ id }, index) => ({
+    sourceId: id, pageId: pageIds.get(id)!, pageCreatedAt: stamp,
+    ...(targetDatabase && { rowId: targetRows![index]!.id, databaseId: targetDatabase.page.id,
+      databaseCreatedAt: targetDatabase.page.createdAt }),
+  }));
+  const newRows = new Set(targetRows?.map(({ id }) => id));
+  const newPages = new Set(targetRows?.map(({ pageId }) => pageId));
 
   let committed = false;
   let safeToDiscard = true;
@@ -170,30 +213,45 @@ export async function copyWorkspacePages(
     try { await copyWorkspaceAssets(db, bucket, actorId, targetWorkspaceId, assets); } catch {
       throw new WorkspaceCopyError('attachment');
     }
-    try {
-      committed = await commitWorkspaceCopy(db, user, {
-        ids: request.ids, requestId: request.requestId, requestHash: hash, sourceWorkspace,
-        target, targetParameters, source, sourceLinks: links, entries: transformed.entries, links: transformed.links,
-        assets, copies, stamp, referencedMembers,
-      });
-    } catch (error) {
-      // The binding may fail after an acknowledged database commit. Never remove
-      // a blob unless a receipt read confirms another attempt won or none exist.
-      let observed: WorkspaceCopyReceipt | null;
-      try { observed = await readWorkspaceCopyReceipt(db, actorId, sourceWorkspace, request.requestId); } catch {
-        safeToDiscard = false;
-        throw error;
+    let destinationDatabase = targetDatabase;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        if (destinationDatabase?.data.rows.some(({ id, pageId }) => newRows.has(id) || newPages.has(pageId)))
+          throw new WorkspaceCopyError('changed');
+        committed = await commitWorkspaceCopy(db, user, {
+          ids: request.ids, requestId: request.requestId, requestHash: hash, sourceWorkspace,
+          target, targetParameters, source, sourceRowParents: rowSources?.parents ?? [],
+          ...(destinationDatabase && { targetRows: { snapshot: destinationDatabase, rows: targetRows! } }),
+          sourceLinks: links, entries: transformed.entries, links: transformed.links,
+          assets, copies, stamp, referencedMembers,
+        });
+      } catch (error) {
+        // A binding failure can follow a successful commit. Keep the assets if
+        // a receipt cannot confirm which copy was registered.
+        let observed: WorkspaceCopyReceipt | null;
+        try { observed = await readWorkspaceCopyReceipt(db, actorId, sourceWorkspace, request.requestId); } catch {
+          safeToDiscard = false;
+          throw error;
+        }
+        if (observed) {
+          committed = (JSON.parse(observed.copies) as CopyCommitResult[])[0]?.pageId === copies[0]?.pageId;
+          return replayWorkspaceCopy(db, actorId, hash, observed);
+        }
+        if (!String(error).includes('malformed JSON')) throw error;
+        if (destinationDatabase) {
+          const current = await destinationSnapshot(db, targetWorkspaceId, actorId, destinationDatabase.page.id);
+          if (compatibleTarget(destinationDatabase, current)) {
+            destinationDatabase = current;
+            continue;
+          }
+        }
+        throw new WorkspaceCopyError('changed');
       }
-      if (observed) {
-        committed = (JSON.parse(observed.copies) as CopyCommitResult[])[0]?.pageId === copies[0]?.pageId;
-        return replayWorkspaceCopy(db, actorId, hash, observed);
-      }
-      if (String(error).includes('malformed JSON')) throw new WorkspaceCopyError('changed');
-      throw error;
+      if (committed) return workspaceCopyResult(copies);
+      const receipt = await readWorkspaceCopyReceipt(db, actorId, sourceWorkspace, request.requestId);
+      if (receipt) return replayWorkspaceCopy(db, actorId, hash, receipt);
+      throw new WorkspaceCopyError('changed');
     }
-    if (committed) return { copies: copies.map(({ sourceId, pageId }) => ({ sourceId, pageId })) };
-    const receipt = await readWorkspaceCopyReceipt(db, actorId, sourceWorkspace, request.requestId);
-    if (receipt) return replayWorkspaceCopy(db, actorId, hash, receipt);
     throw new WorkspaceCopyError('changed');
   } finally {
     if (!committed && safeToDiscard && assets.size) {

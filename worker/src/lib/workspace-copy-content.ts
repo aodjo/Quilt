@@ -229,6 +229,12 @@ function copyOperand(
   return typeof value === 'string' && value ? mapper(value) : value;
 }
 
+export function copyWorkspacePropertyValue(property: DbProperty, value: DbValue, maps: WorkspaceCopyContentMaps) {
+  const mapper = operandMapper(property, maps);
+  const copied = mapper ? copyOperand(value, mapper, true) : value;
+  return property.type === 'url' && typeof copied === 'string' && !/^https?:\/\//i.test(copied) ? undefined : copied;
+}
+
 function copyCells(
   cells: Record<string, DbValue>,
   originalProperties: ReadonlyMap<string, DbProperty>,
@@ -237,11 +243,8 @@ function copyCells(
 ): Record<string, DbValue> {
   return Object.fromEntries(Object.entries(cells).flatMap(([id, value]) => {
     if (!activeIds.has(id)) return [];
-    const property = originalProperties.get(id)!;
-    const mapper = operandMapper(property, maps);
-    const copied = mapper ? copyOperand(value, mapper, true) : value;
-    if (copied === undefined || (property.type === 'url' && typeof copied === 'string' &&
-      !/^https?:\/\//i.test(copied))) return [];
+    const copied = copyWorkspacePropertyValue(originalProperties.get(id)!, value, maps);
+    if (copied === undefined) return [];
     return [[id, copied]];
   }));
 }

@@ -8,5 +8,5 @@ export interface WorkspaceCopyRequest {
 }
 
 export interface WorkspaceCopyResult {
-  copies: Array<{ sourceId: string; pageId: string }>;
+  copies: Array<{ sourceId: string; pageId: string; rowId?: string }>;
 }
