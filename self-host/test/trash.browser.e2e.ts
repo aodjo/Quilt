@@ -191,12 +191,18 @@ try {
   interface ListedTrashItem {
     trashId: string;
     title: string;
+    expiresAt: number;
     parentPath?: Array<{ id: string; title: string }>;
     teamspace?: { id: string; name: string };
     lastEditor?: { id: string; name: string };
   }
   const listTrash = (actor = owner, workspaceId = workspace.id) =>
     request<{ items: ListedTrashItem[] }>('/api/trash', 'GET', undefined, actor, workspaceId);
+  const archiveSnapshot = (trashId: string) => database.sqlite.prepare(`
+    SELECT m.page_id AS pageId, m.deleted_at AS deletedAt, m.trash_expires_at AS overrideAt,
+      m.visible_until AS visibleUntil, c.content
+    FROM trash_meta m LEFT JOIN trash_content c USING (trash_id) WHERE m.trash_id=?
+  `).get(trashId);
 
   stage = 'sidebar popup, current editor default, search and location filters';
   await page.goto(origin);
@@ -323,10 +329,76 @@ try {
   assert.deepEqual(parseContent(restoredRowDoc.content), parseContent(content(rowBody)));
   console.log('Verified: read-only archived document/database previews and original data restored on their live routes');
 
+  stage = 'natural expiry hides both legacy and explicitly expiring items while retaining their snapshots';
+  const legacyExpiry = await makePage('기본 보존 기간이 지난 예전 문서');
+  const newExpiry = await makePage('별도 보존 기한이 있는 최근 문서');
+  const retentionText = '휴지통 표시 기간이 지나도 남는 원래 본문';
+  for (const document of [legacyExpiry, newExpiry]) {
+    await saveBody(document.id, retentionText);
+    await request(`/api/pages/${document.id}`, 'DELETE');
+  }
+  const unexpired = (await listTrash()).items;
+  const findTrashId = (document: Page) => {
+    const archived = unexpired.find(({ title }) => title === document.title);
+    assert.ok(archived, `Expected a newly archived item for ${document.title}`);
+    return archived.trashId;
+  };
+  const legacyExpiryId = findTrashId(legacyExpiry), newExpiryId = findTrashId(newExpiry);
+  const dayMs = 24 * 60 * 60 * 1000;
+  const olderDeletion = Date.now() - 59 * dayMs;
+  database.sqlite.prepare('UPDATE trash_meta SET deleted_at=?, trash_expires_at=NULL WHERE trash_id=?').run(olderDeletion, legacyExpiryId);
+  database.sqlite.prepare('UPDATE trash_content SET deleted_at=? WHERE trash_id=?').run(olderDeletion, legacyExpiryId);
+  assert.equal(archiveSnapshot(legacyExpiryId)?.visibleUntil, olderDeletion + 30 * dayMs);
+
+  const setArchiveCutoff = database.sqlite.prepare('UPDATE trash_meta SET trash_expires_at=? WHERE trash_id=?');
+  const shortCutoff = Date.now() + dayMs - 120_000;
+  assert.equal(setArchiveCutoff.run(shortCutoff, newExpiryId).changes, 1);
+  assert.equal(archiveSnapshot(newExpiryId)?.visibleUntil, shortCutoff);
+  await openTrashList();
+  await item(newExpiry.title).waitFor();
+  assert.equal(await item(legacyExpiry.title).count(), 0);
+  assert.equal((await listTrash()).items.find(({ trashId }) => trashId === newExpiryId)?.expiresAt, shortCutoff);
+  await openPreview(newExpiry.title, newExpiryId);
+  await preview.getByText(retentionText, { exact: true }).waitFor();
+  const expirationNotice = preview.locator('time[data-trash-expiration]');
+  await expirationNotice.waitFor();
+  assert.equal(await expirationNotice.getAttribute('datetime'), new Date(shortCutoff).toISOString());
+  assert.match(await expirationNotice.innerText(), /시간|일|휴지통/u);
+  await screenshot('expiration-notice');
+
+  const expiredCutoff = Date.now() - 1;
+  assert.equal(setArchiveCutoff.run(expiredCutoff, newExpiryId).changes, 1);
+  assert.equal(archiveSnapshot(newExpiryId)?.visibleUntil, expiredCutoff);
+  await openTrashList();
+  await item(discard.title).waitFor();
+  assert.equal(await item(legacyExpiry.title).count(), 0);
+  assert.equal(await item(newExpiry.title).count(), 0);
+  const ordinaryTrashIds = new Set((await listTrash()).items.map(({ trashId }) => trashId));
+  for (const [document, trashId] of [[legacyExpiry, legacyExpiryId], [newExpiry, newExpiryId]] as const) {
+    assert.equal(ordinaryTrashIds.has(trashId), false);
+    const [hidden] = await Promise.all([
+      page.waitForResponse((entry) => entry.url() === `${origin}/api/trash/${trashId}` && entry.request().method() === 'GET'),
+      page.goto(`${trashUrl}?preview=${trashId}`),
+    ]);
+    assert.equal(hidden.status(), 404);
+    await preview.getByRole('alert').waitFor();
+    assert.equal(await preview.locator('[data-trash-restore], [data-trash-delete]').count(), 0);
+    assert.equal(await preview.getByText(retentionText, { exact: true }).count(), 0);
+    assert.equal((await fetch(`/api/trash/${trashId}/restore`, 'POST')).status(), 404);
+    assert.equal((await fetch(`/api/trash/${trashId}`, 'DELETE')).status(), 404);
+    const retained = archiveSnapshot(trashId);
+    assert.equal(retained?.pageId, document.id);
+    assert.ok(typeof retained?.content === 'string');
+    assert.deepEqual(parseContent(retained.content), parseContent(content(retentionText)));
+  }
+  console.log('Verified: both expired items are absent from the ordinary UI and APIs, with their archived content retained internally');
+
   stage = 'permanent deletion requires confirmation and affects only the selected item';
   await openTrashList();
   await showAllEditors();
   const discardEntry = item(discard.title);
+  const siblingSnapshot = archiveSnapshot(teamTrashId);
+  assert.ok(siblingSnapshot?.content);
   const purgeUrl = `${origin}/api/trash/${discardTrashId}`;
   const deleteRequests: string[] = [];
   page.on('request', (entry) => { if (entry.method() === 'DELETE' && entry.url() === purgeUrl) deleteRequests.push(entry.url()); });
@@ -339,6 +411,7 @@ try {
   await discardEntry.waitFor();
   assert.deepEqual(deleteRequests, []);
   assert.equal((await fetch(`/api/trash/${discardTrashId}`)).ok(), true);
+  assert.ok(archiveSnapshot(discardTrashId)?.content);
   await discardEntry.locator('[data-trash-delete]').click();
   const [purged] = await Promise.all([
     page.waitForResponse((entry) => entry.request().method() === 'DELETE' && entry.url() === purgeUrl),
@@ -348,6 +421,9 @@ try {
   await discardEntry.waitFor({ state: 'hidden' });
   assert.equal(deleteRequests.length, 1);
   assert.equal((await fetch(`/api/trash/${discardTrashId}`)).status(), 404);
+  assert.equal(archiveSnapshot(discardTrashId), undefined);
+  assert.equal(database.sqlite.prepare('SELECT content FROM trash_content WHERE trash_id=?').get(discardTrashId), undefined);
+  assert.deepEqual(archiveSnapshot(teamTrashId), siblingSnapshot);
   await item(teamDoc.title).waitFor();
   console.log('Verified: cancel leaves the snapshot intact and confirmed purge deletes only the fixture item');
 
