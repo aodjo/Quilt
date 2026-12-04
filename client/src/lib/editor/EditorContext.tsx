@@ -58,6 +58,24 @@ type EditorAction =
   | { type: 'DUPLICATE_BLOCK'; id: string }
   | { type: 'TURN_INTO'; id: string; blockType: BlockType; props?: Partial<BlockProps> };
 
+function updateBlockProps(blocks: Block[], id: string, props: Partial<BlockProps>): Block[] {
+  for (const [index, block] of blocks.entries()) {
+    if (block.id === id) {
+      const updated = blocks.slice();
+      updated[index] = { ...block, props: { ...block.props, ...props } };
+      return updated;
+    }
+    if (!block.children.length) continue;
+    const children = updateBlockProps(block.children, id, props);
+    if (children !== block.children) {
+      const updated = blocks.slice();
+      updated[index] = { ...block, children };
+      return updated;
+    }
+  }
+  return blocks;
+}
+
 /**
  * Reducer for editor state transitions.
  *
@@ -89,10 +107,8 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
     }
 
     case 'UPDATE_BLOCK_PROPS': {
-      const blocks = state.blocks.map((b) =>
-        b.id === action.id ? { ...b, props: { ...b.props, ...action.props } } : b,
-      );
-      return { ...state, blocks };
+      const blocks = updateBlockProps(state.blocks, action.id, action.props);
+      return blocks === state.blocks ? state : { ...state, blocks };
     }
 
     case 'INSERT_BLOCK_AFTER': {

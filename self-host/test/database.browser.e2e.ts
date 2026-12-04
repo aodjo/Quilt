@@ -6430,13 +6430,15 @@ try {
     assert.equal(parent.workspaceId, workspace.id);
     return JSON.parse(parent.content) as SlashDocumentBlock[];
   };
-  const assertSlashPlacement = (blocks: SlashDocumentBlock[], database: InsertedDatabase, mode: 'inline' | 'page') => {
-    const prefix = mode === 'inline' ? 'inline' : 'full';
+  const assertSlashPlacement = (
+    blocks: SlashDocumentBlock[], database: InsertedDatabase, mode: 'inline' | 'page',
+    anchorPrefix = mode === 'inline' ? 'inline' : 'full',
+  ) => {
     const index = blocks.findIndex(({ id }) => id === database.blockId);
     assert.ok(index > 0);
-    assert.equal(blocks[index - 1].id, `${prefix}-before`);
-    assert.equal(blocks[index + 1]?.id, `${prefix}-after`);
-    assert.ok(!blocks.some(({ id }) => id === `${prefix}-anchor`));
+    assert.equal(blocks[index - 1].id, `${anchorPrefix}-before`);
+    assert.equal(blocks[index + 1]?.id, `${anchorPrefix}-after`);
+    assert.ok(!blocks.some(({ id }) => id === `${anchorPrefix}-anchor`));
     assert.equal(blocks[index].type, 'linkedDatabase');
     assert.equal(blocks[index].props.linkedViewId, database.linkId);
     assert.equal(blocks[index].props.linkedDisplay, mode === 'page' ? 'page' : undefined);
@@ -6471,7 +6473,8 @@ try {
   await screenshot('slash-new-inline-database', slashAuthor);
 
   const { database: newFullPage } = await insertSlashDatabase('full-anchor', 'page', '데이터베이스 - 전체 페이지');
-  await slashAuthor.waitForURL((url) => url.pathname === `/${newFullPage.sourceId}`);
+  const fullDatabaseDisplayPath = `/${newFullPage.sourceId}?linkedView=${encodeURIComponent(newFullPage.linkId)}`;
+  await slashAuthor.waitForURL(`${origin}${fullDatabaseDisplayPath}`);
   await slashAuthor.locator('.qdb-page .qdb-table').waitFor();
   assert.equal(await slashAuthor.locator('.document-page').count(), 0);
   const parentContent = await readSlashParent();
@@ -6479,7 +6482,7 @@ try {
   assertSlashPlacement(parentContent, newFullPage, 'page');
   const fullPageReference = (current = slashAuthor) =>
     current.locator(`[data-block-id="${newFullPage.blockId}"]`).locator(
-      `a[data-database-page-link][href="/${newFullPage.sourceId}"], [data-database-page-link] a[href="/${newFullPage.sourceId}"]`,
+      `a[data-database-page-link][href="${fullDatabaseDisplayPath}"], [data-database-page-link] a[href="${fullDatabaseDisplayPath}"]`,
     );
   await fullPageReference(slashPeer).waitFor();
   await slashAuthor.goto(`${origin}${slashParentPath}`);
@@ -6488,10 +6491,123 @@ try {
   await inlineTitleCell.getByText(inlineSavedText, { exact: true }).waitFor();
   await screenshot('slash-full-page-database-link', slashAuthor);
   await fullPageReference().click();
-  await slashAuthor.waitForURL((url) => url.pathname === `/${newFullPage.sourceId}`);
+  await slashAuthor.waitForURL(`${origin}${fullDatabaseDisplayPath}`);
   await slashAuthor.locator('.qdb-page .qdb-table').waitFor();
-  await Promise.all([slashAuthor.close(), slashPeer.close()]);
   console.log('Verified: slash database commands create in-place inline tables and open a real linked child, preserving neighboring text and live parent peers');
+
+  stage = 'block handle changes the display of an existing database without moving or recreating it';
+  const displaySourceApi = `/api/database/${newFullPage.sourceId}`;
+  const displayLinkApi = `/api/database/linked/${newFullPage.linkId}`;
+  const savedDisplayViewName = '전환 후에도 유지되는 보기';
+  const displayRows = [
+    row('display-alpha', 'Alpha 유지 항목'),
+    row('display-zulu', 'Zulu 유지 항목'),
+  ];
+  for (const entry of displayRows) await mutate({ type: 'row.add', row: entry }, newFullPage.sourceId);
+  const readDisplayView = () => request<{ sourceId: string; data: DbData; viewRevision: string }>(owner, displayLinkApi);
+  const initialDisplayView = await readDisplayView();
+  const displayTitleProperty = initialDisplayView.data.schema.properties.find(({ type }) => type === 'title');
+  assert.ok(displayTitleProperty);
+  await request(owner, displayLinkApi, 'PATCH', {
+    view: { ...initialDisplayView.data.views[0], name: savedDisplayViewName,
+      sorts: [{ propertyId: displayTitleProperty.id, direction: 'desc' }] },
+    viewRevision: initialDisplayView.viewRevision,
+  });
+  const configuredDisplayView = await readDisplayView();
+  const configuredSource = await request<DbData>(owner, displaySourceApi);
+  const childIds = () => db.sqlite.prepare('SELECT id FROM pages_meta WHERE parent_id=? ORDER BY id')
+    .all(slashCreatedDoc.id).map(({ id }) => id);
+  const originalChildIds = childIds();
+  const originalParentBlocks = await readSlashParent();
+  const sameDisplayBlock = (current = slashAuthor) => current.locator(`[data-block-id="${newFullPage.blockId}"]`);
+  const convertedTable = (current = slashAuthor) => sameDisplayBlock(current).locator('.quilt-linked-database');
+  const chooseBlockDisplay = async (name: string) => {
+    await slashAuthor.bringToFront();
+    await sameDisplayBlock().hover({ position: { x: 12, y: 12 } });
+    await sameDisplayBlock().locator('.quilt-drag-handle.visible').click();
+    const contextMenu = slashAuthor.locator('.quilt-context-menu');
+    await contextMenu.getByRole('button', { name, exact: true }).click();
+    await contextMenu.waitFor({ state: 'hidden' });
+    assert.equal(new URL(slashAuthor.url()).pathname, slashParentPath);
+  };
+  const assertConvertedTable = async (current = slashAuthor) => {
+    const table = convertedTable(current);
+    await table.getByText(savedDisplayViewName, { exact: true }).waitFor();
+    await table.locator('tr[data-row-id="display-alpha"]').getByText('Alpha 유지 항목', { exact: true }).waitFor();
+    await table.locator('tr[data-row-id="display-zulu"]').getByText('Zulu 유지 항목', { exact: true }).waitFor();
+    assert.deepEqual(await table.locator('tr[data-row-id]').evaluateAll((entries) => entries.map((entry) => entry.getAttribute('data-row-id'))),
+      ['display-zulu', 'display-alpha']);
+    assert.equal(await table.getByRole('link', { name: t('dbx.link.openSource'), exact: true }).getAttribute('href'),
+      `/${newFullPage.sourceId}`);
+    await fullPageReference(current).waitFor({ state: 'hidden' });
+  };
+  const assertUnchangedDatabase = async (display: 'inline' | 'page') => {
+    const savedBlocks = await readSlashParent();
+    assertSlashPlacement(savedBlocks, newInline, 'inline');
+    assertSlashPlacement(savedBlocks, newFullPage, display, 'full');
+    assert.deepEqual(savedBlocks.map(({ id }) => id), originalParentBlocks.map(({ id }) => id));
+    assert.deepEqual(childIds(), originalChildIds);
+    const linked = await readDisplayView();
+    assert.equal(linked.sourceId, newFullPage.sourceId);
+    assert.equal(linked.viewRevision, configuredDisplayView.viewRevision);
+    assert.deepEqual(linked.data.views, configuredDisplayView.data.views);
+    const sourceData = await request<DbData>(owner, displaySourceApi);
+    assert.deepEqual(sourceData.rows, configuredSource.rows);
+    assert.deepEqual(sourceData.views, configuredSource.views);
+  };
+
+  await slashAuthor.goto(`${origin}${slashParentPath}`);
+  await fullPageReference().waitFor();
+  await chooseBlockDisplay('인라인 데이터베이스로 전환');
+  await assertConvertedTable();
+  await assertConvertedTable(slashPeer);
+  await assertUnchangedDatabase('inline');
+  await slashAuthor.reload();
+  await assertConvertedTable();
+  await slashAuthor.locator('.document-presence[data-state="saved"]').waitFor();
+  await screenshot('block-display-converted-inline', slashAuthor);
+  await chooseBlockDisplay('페이지로 전환');
+  await fullPageReference().waitFor();
+  await fullPageReference(slashPeer).waitFor();
+  assert.equal(await convertedTable().count(), 0);
+  assert.equal(await convertedTable(slashPeer).count(), 0);
+  await assertUnchangedDatabase('page');
+  await slashAuthor.reload();
+  await fullPageReference().waitFor();
+  await slashAuthor.locator('.document-presence[data-state="saved"]').waitFor();
+  await screenshot('block-display-converted-page', slashAuthor);
+  await fullPageReference().click();
+  await slashAuthor.waitForURL(`${origin}${fullDatabaseDisplayPath}`);
+  const fullDisplay = slashAuthor.locator('.qdb-page');
+  await fullDisplay.getByText(savedDisplayViewName, { exact: true }).waitFor();
+  await fullDisplay.locator('tr[data-row-id="display-alpha"]').getByText('Alpha 유지 항목', { exact: true }).waitFor();
+  await fullDisplay.locator('tr[data-row-id="display-zulu"]').getByText('Zulu 유지 항목', { exact: true }).waitFor();
+  assert.deepEqual(await fullDisplay.locator('tr[data-row-id]').evaluateAll((entries) => entries.map((entry) => entry.getAttribute('data-row-id'))),
+    ['display-zulu', 'display-alpha']);
+  const linkedPageViewport = slashAuthor.viewportSize();
+  assert.ok(linkedPageViewport);
+  await slashAuthor.setViewportSize({ width: 390, height: 844 });
+  const linkedPageNavigation = slashAuthor.getByRole('button', { name: t('dbx.navigation'), exact: true });
+  const waitForLinkedSidebar = (open: boolean) => slashAuthor.waitForFunction((expectedOpen) => {
+    const bounds = document.querySelector('.sidebar')?.getBoundingClientRect();
+    return !!bounds && (expectedOpen ? bounds.left >= 0 : bounds.right <= 1);
+  }, open);
+  await waitForLinkedSidebar(false);
+  assert.ok((await fullDisplay.boundingBox())!.width >= 380);
+  assert.equal(await linkedPageNavigation.getAttribute('aria-expanded'), 'false');
+  await linkedPageNavigation.click();
+  await waitForLinkedSidebar(true);
+  assert.equal(await linkedPageNavigation.getAttribute('aria-expanded'), 'true');
+  await slashAuthor.keyboard.press('Escape');
+  await waitForLinkedSidebar(false);
+  assert.equal(await linkedPageNavigation.getAttribute('aria-expanded'), 'false');
+  await screenshot('block-display-linked-page-narrow', slashAuthor);
+  await slashAuthor.setViewportSize(linkedPageViewport);
+  await slashAuthor.goto(`${origin}${slashParentPath}`);
+  await fullPageReference().waitFor();
+  await assertUnchangedDatabase('page');
+  await Promise.all([slashAuthor.close(), slashPeer.close()]);
+  console.log('Verified: block handle changes existing database display both ways, retaining linked view, rows, document order, live peers and reload');
 
   await page.goto(`${origin}/${source.id}`);
   await page.getByRole('tab', { name: t('dbx.layout.table'), exact: true }).click();

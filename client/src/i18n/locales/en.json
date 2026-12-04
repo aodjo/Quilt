@@ -323,6 +323,8 @@
   "slash.ai.table": "Create AI table",
   "slash.ai.flowchart": "Create AI flowchart",
   "contextMenu.convert": "Turn into",
+  "contextMenu.databaseInline": "Turn into inline database",
+  "contextMenu.databasePage": "Turn into page",
   "contextMenu.colors": "Colors",
   "contextMenu.duplicate": "Duplicate",
   "contextMenu.delete": "Delete",

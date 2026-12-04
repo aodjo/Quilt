@@ -32,6 +32,10 @@ export function databaseViewPath(pageId: string, viewId: string, publicLink = fa
   return `${publicLink ? '/l' : ''}/${encodeURIComponent(pageId)}?view=${encodeURIComponent(viewId)}`;
 }
 
+export function linkedDatabaseViewPath(sourceId: string, linkId: string) {
+  return `/${encodeURIComponent(sourceId)}?linkedView=${encodeURIComponent(linkId)}`;
+}
+
 export function databaseViewPreferenceKey(
   pageId: string,
   actorId?: string,

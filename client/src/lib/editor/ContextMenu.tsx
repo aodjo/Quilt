@@ -5,8 +5,10 @@
  * and deletion. Includes submenus for block types and colors.
  */
 import { useState, useEffect, useRef } from 'react';
-import { useEditorContext } from './EditorContext';
+import { useEditorContext, type ContextMenuState } from './EditorContext';
 import type { BlockType, BlockProps } from './types';
+import { flattenBlocks } from './utils';
+import { fetchLinkedDatabaseView } from '../api';
 import {
   Type,
   Heading1,
@@ -19,6 +21,8 @@ import {
   TextQuote,
   Sigma,
   Globe,
+  FileText,
+  Table2,
 } from 'lucide-react';
 import { TEXT_COLORS, BG_COLORS, COLOR_MAP, BG_COLOR_MAP } from './colors';
 import { useI18n } from '../../i18n';
@@ -78,9 +82,15 @@ const BLOCK_TYPES: {
  */
 export function ContextMenu() {
   const { t } = useI18n();
-  const { dispatch, contextMenu: menu, closeContextMenu: onClose } = useEditorContext();
-  const [sub, setSub] = useState<'turnInto' | 'colors' | null>(null);
+  const { state, dispatch, contextMenu: menu, closeContextMenu: onClose } = useEditorContext();
+  const [submenu, setSubmenu] = useState<{ menu: ContextMenuState; type: 'turnInto' | 'colors' }>();
+  const [displayAccess, setDisplayAccess] = useState<{ menu: ContextMenuState; linkId: string }>();
   const menuRef = useRef<HTMLDivElement>(null);
+  const block = menu && flattenBlocks(state.blocks).find(({ id }) => id === menu.blockId);
+  const database = block && block.type === 'linkedDatabase' ? block : undefined;
+  const linkId = database?.props.linkedViewId;
+  const sub = submenu?.menu === menu ? submenu?.type : null;
+  const setSub = (type: 'turnInto' | 'colors' | null) => setSubmenu(type && menu ? { menu, type } : undefined);
 
   useEffect(() => {
     if (!menu) return;
@@ -94,12 +104,29 @@ export function ContextMenu() {
   }, [menu, onClose]);
 
   useEffect(() => {
-    setSub(null);
-  }, [menu]);
+    if (!menu || !linkId) return;
+    const controller = new AbortController();
+    void fetchLinkedDatabaseView(linkId, controller.signal).then(({ canConfigure, data }) => {
+      if (!controller.signal.aborted && canConfigure && (data.permission === 'edit' || data.permission === 'full'))
+        setDisplayAccess({ menu, linkId });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [menu, linkId]);
 
   if (!menu) return null;
 
   const { blockId, x, y } = menu;
+  const displayAsPage = database?.props.linkedDisplay === 'page';
+  const canChangeDisplay = displayAccess?.menu === menu && displayAccess.linkId === linkId;
+
+  const changeDatabaseDisplay = () => {
+    dispatch({
+      type: 'UPDATE_BLOCK_PROPS',
+      id: blockId,
+      props: { linkedDisplay: displayAsPage ? undefined : 'page' },
+    });
+    onClose();
+  };
 
   const handleTurnInto = (type: BlockType, props?: Partial<BlockProps>) => {
     dispatch({ type: 'TURN_INTO', id: blockId, blockType: type, props });
@@ -107,12 +134,12 @@ export function ContextMenu() {
   };
 
   const handleTextColor = (color: string) => {
-    dispatch({ type: 'UPDATE_BLOCK_PROPS', id: blockId, props: { textColor: color as any } });
+    dispatch({ type: 'UPDATE_BLOCK_PROPS', id: blockId, props: { textColor: color as BlockProps['textColor'] } });
     onClose();
   };
 
   const handleBgColor = (color: string) => {
-    dispatch({ type: 'UPDATE_BLOCK_PROPS', id: blockId, props: { backgroundColor: color as any } });
+    dispatch({ type: 'UPDATE_BLOCK_PROPS', id: blockId, props: { backgroundColor: color as BlockProps['backgroundColor'] } });
     onClose();
   };
 
@@ -128,27 +155,39 @@ export function ContextMenu() {
 
   return (
     <div ref={menuRef} className="quilt-context-menu" style={{ top: y, left: x }}>
-      {/* Turn Into */}
-      <div className="quilt-menu-item has-sub" onMouseEnter={() => setSub('turnInto')}>
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-          <path
-            d="M12.5 5.5H5M12.5 5.5L10 3M12.5 5.5L10 8"
-            stroke="currentColor"
-            strokeWidth="1.25"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M3.5 10.5H11M3.5 10.5L6 8M3.5 10.5L6 13"
-            stroke="currentColor"
-            strokeWidth="1.25"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-        <span>{t('contextMenu.convert')}</span>
-        <span className="quilt-menu-arrow">›</span>
-      </div>
+      {database ? canChangeDisplay && (
+        <button
+          type="button"
+          className="quilt-menu-item quilt-menu-button"
+          onMouseEnter={() => setSub(null)}
+          onFocus={() => setSub(null)}
+          onClick={changeDatabaseDisplay}
+        >
+          {displayAsPage ? <Table2 {...ICON_PROPS} /> : <FileText {...ICON_PROPS} />}
+          <span>{t(displayAsPage ? 'contextMenu.databaseInline' : 'contextMenu.databasePage')}</span>
+        </button>
+      ) : (
+        <div className="quilt-menu-item has-sub" onMouseEnter={() => setSub('turnInto')}>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <path
+              d="M12.5 5.5H5M12.5 5.5L10 3M12.5 5.5L10 8"
+              stroke="currentColor"
+              strokeWidth="1.25"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M3.5 10.5H11M3.5 10.5L6 8M3.5 10.5L6 13"
+              stroke="currentColor"
+              strokeWidth="1.25"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span>{t('contextMenu.convert')}</span>
+          <span className="quilt-menu-arrow">›</span>
+        </div>
+      )}
 
       {/* Colors */}
       <div className="quilt-menu-item has-sub" onMouseEnter={() => setSub('colors')}>
@@ -215,7 +254,7 @@ export function ContextMenu() {
       </div>
 
       {/* Submenu: Turn Into */}
-      {sub === 'turnInto' && (
+      {!database && sub === 'turnInto' && (
         <div className="quilt-submenu" style={{ top: 0 }}>
           {BLOCK_TYPES.map((item) => (
             <div

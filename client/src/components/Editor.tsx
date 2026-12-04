@@ -15,6 +15,7 @@ import { AiChat } from './AiChat';
 import { QuiltEditor, parseContent, serializeBlocks, isParseError } from '../lib/editor';
 import type { Block } from '../lib/editor';
 import { ApiError, createDatabaseBlock } from '../lib/api';
+import { linkedDatabaseViewPath } from '../lib/databaseView';
 import { focusBlock } from '../lib/editor/selection';
 import { useNavigate } from 'react-router-dom';
 import { useI18n } from '../i18n';
@@ -233,7 +234,7 @@ export function Editor({ pageId }: Props) {
       void refreshPages().catch(() => {});
       if (!mounted.current) return;
       if (mode === 'page') {
-        navigate(`/${result.sourceId}`);
+        navigate(linkedDatabaseViewPath(result.sourceId, result.linkId));
       } else if (collaboration.mode === 'legacy') {
         if (await reloadWhenClean()) {
           currentBlocksRef.current = [];

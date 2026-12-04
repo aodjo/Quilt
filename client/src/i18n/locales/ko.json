@@ -323,6 +323,8 @@
   "slash.ai.table": "AI 표 만들기",
   "slash.ai.flowchart": "AI 플로우차트",
   "contextMenu.convert": "전환",
+  "contextMenu.databaseInline": "인라인 데이터베이스로 전환",
+  "contextMenu.databasePage": "페이지로 전환",
   "contextMenu.colors": "색",
   "contextMenu.duplicate": "복제",
   "contextMenu.delete": "삭제",

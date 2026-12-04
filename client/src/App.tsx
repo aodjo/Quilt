@@ -11,6 +11,7 @@ import {
 import { Sidebar } from './components/Sidebar';
 import { Editor } from './components/Editor';
 import { DatabaseView } from './components/DatabaseView';
+import { LinkedDatabasePage } from './components/database/LinkedDatabaseBlock';
 import { TrashView } from './components/TrashView';
 import { LoginPage } from './components/LoginPage';
 import { AdminDashboardPage } from './components/AdminDashboardPage';
@@ -65,6 +66,7 @@ function PageContent({
   pagesLoading: boolean;
 }) {
   const { pageId } = useParams<{ pageId: string }>();
+  const { search } = useLocation();
   const { t } = useI18n();
   const workspace = useWorkspaces();
   const { user, refreshPages } = useAppContext();
@@ -133,12 +135,11 @@ function PageContent({
   }
 
   if (page.type === 'database') {
-    return (
-      <DatabaseView
-        pageId={pageId}
-        readOnly={page.permission === 'view' || page.permission === 'comment'}
-      />
-    );
+    const linkedView = new URLSearchParams(search).get('linkedView');
+    const readOnly = page.permission === 'view' || page.permission === 'comment';
+    return linkedView
+      ? <LinkedDatabasePage key={linkedView} pageId={pageId} linkId={linkedView} readOnly={readOnly} />
+      : <DatabaseView pageId={pageId} readOnly={readOnly} />;
   }
 
   return <Editor key={pageId} pageId={pageId} />;

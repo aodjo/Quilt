@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, SlidersHorizontal, Table2 } from 'lucide-react';
+import { ArrowUpRight, Menu, SlidersHorizontal, Table2 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { databaseRowDescendants, structureLockedFor } from '../../../../worker/src/lib/database';
 import { useAppContext } from '../../App';
+import { Breadcrumb } from '../Breadcrumb';
+import { PageHeader } from '../PageHeader';
 import * as api from '../../lib/api';
 import type { DbRow, DbValue } from '../../lib/api';
-import { createDatabaseOption, seedNewRowStatus } from '../../lib/databaseView';
+import { createDatabaseOption, linkedDatabaseViewPath, seedNewRowStatus } from '../../lib/databaseView';
 import { useI18n } from '../../i18n';
 import { DatabaseNewRow } from './DatabaseNewRow';
 import { DatabaseSurface } from './DatabaseSurface';
@@ -16,14 +18,67 @@ import './linked-database.css';
 
 type LinkedResult = Awaited<ReturnType<typeof api.fetchLinkedDatabaseView>>;
 
+export function LinkedDatabasePage({ pageId, linkId, readOnly }: {
+  pageId: string;
+  linkId: string;
+  readOnly: boolean;
+}) {
+  const { t } = useI18n();
+  const { theme } = useAppContext();
+  const [mobileNav, setMobileNav] = useState(false);
+  const navButton = useRef<HTMLButtonElement>(null);
+  const closeNavigation = () => {
+    setMobileNav(false);
+    navButton.current?.focus();
+  };
+  useEffect(() => {
+    if (!mobileNav) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault();
+        setMobileNav(false);
+        navButton.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [mobileNav]);
+  return (
+    <>
+      <header className="document-topbar">
+        <button
+          ref={navButton}
+          type="button"
+          className="qdb-mobile-nav"
+          aria-label={t('dbx.navigation')}
+          aria-expanded={mobileNav}
+          onClick={() => setMobileNav((open) => !open)}
+        >
+          <Menu size={18} aria-hidden="true" />
+        </button>
+        <div className="document-topbar-breadcrumb"><Breadcrumb pageId={pageId} inline /></div>
+      </header>
+      {mobileNav && (
+        <button type="button" className="qdb-mobile-backdrop" aria-label={t('dbx.closeNavigation')} onClick={closeNavigation} />
+      )}
+      <section className="qdb-page" data-theme={theme}>
+        <div className="qdb-page-heading"><PageHeader pageId={pageId} readOnly /></div>
+        <LinkedDatabaseBlock linkId={linkId} expectedSourceId={pageId} readOnly={readOnly} />
+      </section>
+    </>
+  );
+}
+
 export function LinkedDatabaseBlock({
   linkId,
   display,
+  expectedSourceId,
   readOnly = false,
   live = true,
 }: {
   linkId?: string;
   display?: 'page';
+  expectedSourceId?: string;
   readOnly?: boolean;
   live?: boolean;
 }) {
@@ -55,6 +110,11 @@ export function LinkedDatabaseBlock({
       try {
         const next = await api.fetchLinkedDatabaseView(linkId, controller.signal);
         if (controller.signal.aborted || sequence !== request) return;
+        if (expectedSourceId && next.sourceId !== expectedSourceId) {
+          setResult(undefined);
+          setFailed(true);
+          return;
+        }
         setResult((previous) =>
           !previous || next.data.revision >= previous.data.revision ? next : previous,
         );
@@ -87,7 +147,7 @@ export function LinkedDatabaseBlock({
       window.clearInterval(timer);
       window.removeEventListener('focus', load);
     };
-  }, [linkId, live]);
+  }, [linkId, live, expectedSourceId]);
 
   useEffect(() => {
     if (!result || scrolled.current || hash !== `#linked-${linkId}`) return;
@@ -104,7 +164,7 @@ export function LinkedDatabaseBlock({
   if (display === 'page') {
     return (
       <section ref={element} data-database-page-link="" id={`linked-${linkId}`} contentEditable={false}>
-        <Link className="quilt-database-page-link" to={`/${sourceId}`}>
+        <Link className="quilt-database-page-link" to={linkedDatabaseViewPath(sourceId, linkId)}>
           <Table2 size={16} aria-hidden="true" />
           {data.title || t('sidebar.untitledDatabase')}
         </Link>
