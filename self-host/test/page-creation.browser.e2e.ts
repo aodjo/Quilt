@@ -162,7 +162,19 @@ try {
   const menu = page.locator('dialog.page-creation-menu');
   const sidebarCreate = page.locator('.sidebar-new-page');
   const newPageButton = sidebarCreate.getByRole('button', { name: t('sidebar.newPage'), exact: true });
-  const newDatabaseButton = sidebarCreate.getByRole('button', { name: t('creation.newDatabase'), exact: true });
+  const homeDatabase = page
+    .locator('.home-actions')
+    .getByRole('button', { name: t('creation.newDatabase'), exact: true });
+  const assertSingleSidebarCreateAction = async () => {
+    await newPageButton.waitFor();
+    assert.equal(await sidebarCreate.locator('button').count(), 1);
+    assert.equal(await page.locator('.sidebar').getByRole('button', {
+      name: t('creation.newDatabase'),
+      exact: true,
+      includeHidden: true,
+    }).count(), 0);
+    assert.equal(await page.locator('[data-sidebar-new-database]').count(), 0);
+  };
   const documentBody = page.locator('.document-page .quilt-editable[contenteditable="true"]').first();
   const assertNoDocumentCreationOptions = async () => {
     const document = page.locator('.document-page');
@@ -202,10 +214,10 @@ try {
       fullPage: true,
     });
 
-  stage = 'distinct sidebar actions for new page and database';
+  stage = 'only the new-page action is available in the sidebar toolbar';
   await home();
-  await newPageButton.waitFor();
-  await newDatabaseButton.waitFor();
+  await assertSingleSidebarCreateAction();
+  await homeDatabase.waitFor();
   assert.equal(await menu.count(), 0);
   await screenshot('sidebar-actions-light');
   const personalAdd = page.getByRole('button', {
@@ -226,7 +238,7 @@ try {
   await page.locator('.home-welcome').waitFor();
 
   stage = 'explicit database creation and team section document permissions';
-  const privateDb = await createdBy(() => newDatabaseButton.click(), 'database');
+  const privateDb = await createdBy(() => homeDatabase.click(), 'database');
   assertPage(privateDb, { type: 'database' });
   const initial = await req<DbData>(`/api/database/${privateDb.id}`);
   assert.equal(initial.views[0].type, 'table');
@@ -266,7 +278,7 @@ try {
   await page.locator('.qdb-table').waitFor();
   assert.equal(await page.locator(`.sidebar a[href="/${teamDb.id}"]`).count(), 1);
   console.log(
-    'Verified: sidebar section and empty-state actions create documents directly in the correct scope, and the separate database action creates an initialized table',
+    'Verified: sidebar section and empty-state actions create documents directly in the correct scope, and Home creates an initialized database',
   );
 
   stage = 'database parent creates a real row';
@@ -340,16 +352,6 @@ try {
   );
 
   stage = 'home and fast-page creation plus writing';
-  await home();
-  const homeDb = await createdBy(
-    () =>
-      page
-        .locator('.home-actions')
-        .getByRole('button', { name: t('creation.newDatabase'), exact: true })
-        .click(),
-    'database',
-  );
-  assertPage(homeDb, { type: 'database' });
   await home();
   const homeDoc = await createdBy(
     () =>
@@ -484,9 +486,6 @@ try {
     }
     await route.continue();
   });
-  const homeDatabase = page
-    .locator('.home-actions')
-    .getByRole('button', { name: t('creation.newDatabase'), exact: true });
   await homeDatabase.evaluate((element) => {
     (element as HTMLButtonElement).click();
     (element as HTMLButtonElement).click();
@@ -623,41 +622,37 @@ try {
   await home();
   await page.evaluate(() => localStorage.setItem('theme', 'dark'));
   await page.reload();
-  await newDatabaseButton.waitFor();
+  await assertSingleSidebarCreateAction();
   await screenshot('sidebar-actions-dark');
   stage = 'sidebar toolbar remains visible when its page list scrolls';
   await page.setViewportSize({ width: 1360, height: 408 });
   const workspaceButton = page.locator('.sidebar-header-btn');
   const beforeScroll = (await workspaceButton.boundingBox())!;
   const actionPosition = (await newPageButton.boundingBox())!;
-  const databasePosition = (await newDatabaseButton.boundingBox())!;
   assert.ok(beforeScroll.y >= 8);
-  assert.equal(actionPosition.y, databasePosition.y);
-  assert.equal(actionPosition.height, databasePosition.height);
-  assert.ok(actionPosition.x + actionPosition.width <= databasePosition.x);
   const sidebarList = page.locator('.sidebar-nav');
   await sidebarList.hover();
   await page.mouse.wheel(0, 360);
   await page.waitForFunction(() => (document.querySelector('.sidebar-nav')?.scrollTop ?? 0) > 0);
   assert.deepEqual(await workspaceButton.boundingBox(), beforeScroll);
   assert.deepEqual(await newPageButton.boundingBox(), actionPosition);
-  assert.deepEqual(await newDatabaseButton.boundingBox(), databasePosition);
   assert.equal(await page.locator('.sidebar').evaluate((element) => element.scrollTop), 0);
-  await newDatabaseButton.blur();
   await page.locator('.sidebar').screenshot({
     path: join(root, '.playwright-mcp/sidebar-toolbar-dark.png'),
   });
-  const keyboardDatabase = await createdBy(() => newDatabaseButton.press('Enter'), 'database');
-  assertPage(keyboardDatabase, { type: 'database' });
-  console.log('Verified: the page list scrolls while both sidebar header controls stay fixed and keyboard database creation works');
+  const keyboardDoc = await createdBy(() => newPageButton.press('Enter'), 'doc');
+  assertPage(keyboardDoc, { type: 'doc' });
+  console.log('Verified: the workspace switcher and New page stay fixed while the list scrolls, and Enter opens a blank document directly');
 
   stage = 'sidebar actions narrow screenshot';
   await home();
   await page.setViewportSize({ width: 390, height: 844 });
-  await newPageButton.waitFor();
-  const narrowDatabasePosition = (await newDatabaseButton.boundingBox())!;
-  assert.ok(narrowDatabasePosition.x >= 0 && narrowDatabasePosition.x + narrowDatabasePosition.width <= 390);
+  await assertSingleSidebarCreateAction();
+  const narrowActionPosition = (await newPageButton.boundingBox())!;
+  assert.ok(narrowActionPosition.x >= 0 && narrowActionPosition.x + narrowActionPosition.width <= 390);
   await screenshot('sidebar-actions-narrow');
+  const compactDoc = await createdBy(() => newPageButton.press('Space'), 'doc');
+  assertPage(compactDoc, { type: 'doc' });
   assert.deepEqual(errors, []);
   rmSync(join(root, '.playwright-mcp/page-creation-failure.png'), { force: true });
   console.log(

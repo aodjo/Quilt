@@ -2,21 +2,7 @@
   color: var(--danger);
 }
 .sidebar-new-page {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 32px;
   margin-top: 6px;
-}
-.sidebar-new-page > button:first-child {
-  color: var(--text-primary);
-  font-weight: 600;
-}
-.sidebar-new-page > .sidebar-new-database {
-  justify-content: center;
-  padding-inline: 0;
-}
-.sidebar-new-page > .sidebar-new-database svg {
-  width: 14px;
-  height: 14px;
 }
 .sidebar-new-page > button:disabled {
   background: transparent;

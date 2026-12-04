@@ -6,7 +6,7 @@ import type { TreeNode, User } from '../lib/api';
 
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronsUpDown, Database, SquarePen } from 'lucide-react';
+import { ChevronsUpDown, SquarePen } from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
@@ -63,14 +63,14 @@ export function Sidebar({
   const { pages, favorites, teams } = useAppContext();
   const workspace = useWorkspaces();
   const creation = usePageCreation();
-  const createPage = (type: 'doc' | 'database', destination: PageDestination = {}) => {
+  const createDocument = (destination: PageDestination = {}) => {
     if (creation.creating) return;
-    void creation.create(type, { ...destination, workspaceId: workspace.active.id }).catch(() => {});
+    void creation.create('doc', { ...destination, workspaceId: workspace.active.id }).catch(() => {});
   };
   const createChildDocument = (parentId: string) => {
     const parent = pages[parentId];
     if (parent)
-      createPage('doc', { parentId, scope: parent.scope ?? 'personal', teamId: parent.teamId });
+      createDocument({ parentId, scope: parent.scope ?? 'personal', teamId: parent.teamId });
   };
 
   const toggleSection = (key: string) => {
@@ -279,21 +279,10 @@ export function Sidebar({
             type="button"
             className="sidebar-action-btn"
             disabled={creation.creating}
-            onClick={() => createPage('doc')}
+            onClick={() => createDocument()}
           >
             <SquarePen size={16} aria-hidden="true" />
             {t('sidebar.newPage')}
-          </button>
-          <button
-            type="button"
-            className="sidebar-action-btn sidebar-new-database"
-            data-sidebar-new-database=""
-            disabled={creation.creating}
-            aria-label={t('creation.newDatabase')}
-            title={t('creation.newDatabase')}
-            onClick={() => createPage('database')}
-          >
-            <Database size={15} aria-hidden="true" />
           </button>
         </div>
       )}
@@ -451,7 +440,7 @@ export function Sidebar({
               aria-label={t('creation.addTo', { location: t('sidebar.personalPages') })}
               onClick={(e) => {
                 e.stopPropagation();
-                createPage('doc', { scope: 'personal' });
+                createDocument({ scope: 'personal' });
               }}
             >
               +
@@ -476,7 +465,7 @@ export function Sidebar({
                 type="button"
                 className="sidebar-empty-add"
                 disabled={creation.creating}
-                onClick={() => createPage('doc', { scope: 'personal' })}
+                onClick={() => createDocument({ scope: 'personal' })}
               >
                 {t('sidebar.createNewPage')}
               </button>
@@ -512,7 +501,7 @@ export function Sidebar({
               aria-label={t('creation.addTo', { location: team.name })}
               onClick={(e) => {
                 e.stopPropagation();
-                createPage('doc', { scope: 'team', teamId: team.id });
+                createDocument({ scope: 'team', teamId: team.id });
               }}
             >
               +
