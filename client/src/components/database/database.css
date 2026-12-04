@@ -100,7 +100,32 @@
   font-size: 13px;
   box-shadow: 0 5px 18px rgb(0 0 0 / 16%);
 }
-.qdb-row-move-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.qdb-row-move-status {
+  right: auto;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 950;
+  width: max-content;
+  max-width: calc(100vw - 28px);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.qdb-row-move-status > button {
+  display: inline-flex;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.qdb-row-move-status > button:hover:not(:disabled) { background: var(--bg-hover); }
+.qdb-row-move-status > p { flex-basis: 100%; margin: 0; color: var(--danger); }
+.qdb-row-move-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .qdb-lock-status {
   display: inline-flex;
   align-items: center;

@@ -146,11 +146,7 @@ function DocumentPageActions({ page, actorId, workspaceId, guest, hasPendingEdit
         onExport={prepareExport} onClose={() => setDialog(undefined)} />}
       {dialog === 'move' && databaseId && <DatabaseRowMoveDialog databaseId={databaseId}
         items={[{ pageId: page.id, ownerId: page.ownerId }]} beforeMove={() => !hasPendingEdits()}
-        onClose={() => setDialog(undefined)} onMoved={({ movedIds }) => {
-          setDialog(undefined);
-          setNotice(t(movedIds.length ? 'page.actions.documentMoved' : 'page.actions.documentSameLocation'));
-          void refreshPages();
-        }} />}
+        onClose={() => setDialog(undefined)} onMoved={() => setDialog(undefined)} />}
       {dialog === 'move' && !databaseId && <PageMoveDialog selected={[page]} busy={moving} error={moveError}
         onClose={() => setDialog(undefined)} onMove={(target) => void move(target)} />}
       {notice && !dialog && <p className="qdb-view-link-status" data-page-action-feedback="" role="status">

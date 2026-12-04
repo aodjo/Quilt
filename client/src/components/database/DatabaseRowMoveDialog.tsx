@@ -5,6 +5,7 @@ import { useI18n } from '../../i18n';
 import * as api from '../../lib/api';
 import { useWorkspaces } from '../../workspaces';
 import { PageMoveDialog } from '../PageMoveDialog';
+import { useDatabaseRowMoveNotice } from './DatabaseRowMoveNotice';
 
 export type DatabaseRowMoveItem = { rowId?: string; pageId?: string; ownerId: string | null };
 
@@ -40,6 +41,7 @@ export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, 
 }) {
   const { t, locale } = useI18n();
   const { active: workspace } = useWorkspaces();
+  const announce = useDatabaseRowMoveNotice();
   const [workspaceId] = useState(api.getWorkspaceId);
   const submitting = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -70,7 +72,10 @@ export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, 
       submitting.current = false;
       setBusy(false);
     }
-    if (result && api.getWorkspaceId() === workspaceId) onMoved(result);
+    if (result && api.getWorkspaceId() === workspaceId) {
+      announce({ sourceId: databaseId, targetId: destination.kind === 'database' ? destination.databaseId : undefined, result });
+      onMoved(result);
+    }
   };
 
   const warning = loss?.result;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Plus,
   Filter,
@@ -56,6 +56,7 @@ import { canDuplicateDatabaseProperty, changedPropertyPatch, changedViewPatch, u
 import { newColumnFilter } from '../lib/databaseColumnFilters';
 import { computedDatabaseDateProperties } from '../lib/databaseDateFilters';
 import { linkedDatabasePages } from '../lib/linkedDatabasePages';
+import { onDatabaseRowPlacement } from '../lib/databaseRowPlacement';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
 import { useOptionalWorkspaces } from '../workspaces';
@@ -285,7 +286,6 @@ function DatabasePanel({
   const [archivedOnly, setArchivedOnly] = useState(false);
   const [rowOpenError, setRowOpenError] = useState('');
   const [rowMove, setRowMove] = useState<{ items: DatabaseRowMoveItem[]; opened: boolean }>();
-  const [movedRows, setMovedRows] = useState<api.DatabaseRowMoveResult>();
   const [discussion, setDiscussion] = useState<{ rowId: string; propertyId?: string; childId: string; viewId: string }>();
   const openingDiscussion = useRef<symbol | undefined>(undefined);
   const navigatingRow = useRef(false);
@@ -352,7 +352,7 @@ function DatabasePanel({
     active.current = true;
     const controller = new AbortController();
     let fetching = false;
-    let refreshArchive = false;
+    let refreshAgain = false;
     const refresh = async () => {
       if (fetching) return;
       fetching = true;
@@ -369,14 +369,14 @@ function DatabasePanel({
         }
       } finally {
         fetching = false;
-        if (refreshArchive && !controller.signal.aborted) {
-          refreshArchive = false;
+        if (refreshAgain && !controller.signal.aborted) {
+          refreshAgain = false;
           void refresh();
         }
       }
     };
-    const onArchiveChanged = () => {
-      if (fetching) refreshArchive = true;
+    const requestRefresh = () => {
+      if (fetching) refreshAgain = true;
       else void refresh();
     };
     void refresh();
@@ -384,7 +384,8 @@ function DatabasePanel({
       if (document.visibilityState === 'visible') void refresh();
     }, 2000);
     window.addEventListener('focus', refresh);
-    if (!publicLink) window.addEventListener(pageArchiveChanged, onArchiveChanged);
+    if (!publicLink) window.addEventListener(pageArchiveChanged, requestRefresh);
+    const stopWatchingMoves = publicLink ? undefined : onDatabaseRowPlacement(workspaceId, pageId, requestRefresh);
     return () => {
       active.current = false;
       controller.abort();
@@ -393,9 +394,10 @@ function DatabasePanel({
       clearTimeout(copiedTimer.current);
       clearInterval(interval);
       window.removeEventListener('focus', refresh);
-      window.removeEventListener(pageArchiveChanged, onArchiveChanged);
+      window.removeEventListener(pageArchiveChanged, requestRefresh);
+      stopWatchingMoves?.();
     };
-  }, [pageId, accept, publicLink, t]);
+  }, [pageId, accept, publicLink, t, workspaceId]);
   useEffect(() => {
     if (!iconPicker) return;
     const close = (event: MouseEvent) => {
@@ -881,22 +883,12 @@ function DatabasePanel({
   const canMoveItem = (item: DbRow) => canMove && canMoveDatabaseRow(item, context.pages, pageId, permission);
   const openRowMove = (items: DbRow[], opened = false) => {
     if (!items.length || !items.every(canMoveItem)) return;
-    setMovedRows(undefined);
     setRowMove({ opened, items: items.map((item) => databaseRowMoveItem(item, context.pages, pageId)) });
   };
   const completeRowMove = (result: api.DatabaseRowMoveResult) => {
     const openMoved = rowMove?.opened && result.rows.find(({ sourceRowId }) => sourceRowId === rowId);
     setRowMove(undefined);
-    if (openMoved) {
-      void navigateToRow(openMoved.pageId);
-      return;
-    }
-    setMovedRows(result);
-    const request = api.fetchDatabase(pageId, undefined, workspaceId);
-    void request.then((next) => {
-      if (api.getWorkspaceId() === workspaceId) accept(next);
-    }).catch(() => {});
-    void context.refreshPages();
+    if (openMoved) void navigateToRow(openMoved.pageId);
   };
   const sourceWorkspace = metadata?.workspaceId ?? workspaceId;
   const chartDestinations = view?.type === 'chart' && context.user && !publicLink && !fixedViewId
@@ -986,11 +978,6 @@ function DatabasePanel({
   const content = (
     <>
       {historyShortcuts.feedback}
-      {movedRows && <div className="qdb-view-link-status qdb-row-move-status" role="status" data-database-row-moved="">
-        <span>{t('dbx.row.moved', { count: movedRows.movedIds.length })}</span>
-        {movedRows.rows.length === 1 && <Link to={`/${encodeURIComponent(movedRows.rows[0].pageId)}`}>{t('dbx.row.openPage')}</Link>}
-        <button type="button" onClick={() => setMovedRows(undefined)}>{t('dbx.close')}</button>
-      </div>}
       {rowOpenError && (
         <div className="qdb-error-banner" role="alert">
           <span>{rowOpenError}</span>

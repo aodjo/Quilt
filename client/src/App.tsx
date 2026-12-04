@@ -13,6 +13,7 @@ import { SidebarLayoutProvider } from './components/SidebarLayoutProvider';
 import { Editor } from './components/Editor';
 import { DatabaseView } from './components/DatabaseView';
 import { LinkedDatabasePage } from './components/database/LinkedDatabaseBlock';
+import { DatabaseRowMoveNoticeProvider } from './components/database/DatabaseRowMoveNotice';
 import { TrashPopup, TrashView } from './components/TrashView';
 import { LoginPage } from './components/LoginPage';
 import { AdminDashboardPage } from './components/AdminDashboardPage';
@@ -375,20 +376,22 @@ function AuthenticatedApp({
               <InboxPane />
               <main ref={navigation.main} className="main" tabIndex={-1} inert={navigation.open}>
                 <div className="workspace-nav-fallback"><WorkspaceNavigationButton fallback /></div>
-                {/* Keyed by path so navigating away clears a captured error. */}
-                <ErrorBoundary key={libraryRoute ? '/library' : location.pathname}>
-                  <Routes>
-                    <Route path="/inbox" element={<InboxPage />} />
-                    <Route path="/library/:libraryView?" element={<LibraryPage library={library} pagesLoading={pagesLoading}
-                      trees={{ personal: personalTree, shared: sharedTree, teams: teamTrees }} />} />
-                    <Route path="/trash" element={<TrashView onRestored={refresh} />} />
-                    <Route
-                      path="/:pageId"
-                      element={<PageContent pages={pages} pagesLoading={pagesLoading} onVisit={library.visit} />}
-                    />
-                    <Route path="/" element={<HomePage />} />
-                  </Routes>
-                </ErrorBoundary>
+                <DatabaseRowMoveNoticeProvider key={workspace.id} workspaceId={workspace.id} refreshPages={refresh}>
+                  {/* Keyed by path so navigating away clears a captured error. */}
+                  <ErrorBoundary key={libraryRoute ? '/library' : location.pathname}>
+                    <Routes>
+                      <Route path="/inbox" element={<InboxPage />} />
+                      <Route path="/library/:libraryView?" element={<LibraryPage library={library} pagesLoading={pagesLoading}
+                        trees={{ personal: personalTree, shared: sharedTree, teams: teamTrees }} />} />
+                      <Route path="/trash" element={<TrashView onRestored={refresh} />} />
+                      <Route
+                        path="/:pageId"
+                        element={<PageContent pages={pages} pagesLoading={pagesLoading} onVisit={library.visit} />}
+                      />
+                      <Route path="/" element={<HomePage />} />
+                    </Routes>
+                  </ErrorBoundary>
+                </DatabaseRowMoveNoticeProvider>
               </main>
               {navigation.open && (
                 <button type="button" className="qdb-mobile-backdrop" data-workspace-navigation-backdrop=""

@@ -84,6 +84,10 @@ export function PageMoveDialog({ selected, busy, error, sourceDatabaseId, confir
     return terms.every((term) => text.includes(term));
   });
   const destination = choices.find(({ value }) => JSON.stringify(value) === chosenKey)?.value;
+  const sourceDatabase = sourceDatabaseId ? pages[sourceDatabaseId] : undefined;
+  const sourceCanAcceptItems = !sourceDatabase || (sourceDatabase.scope === 'personal' ? sourceDatabase.ownerId === user?.id :
+    !!sourceDatabase.teamId && teamNames.has(sourceDatabase.teamId));
+  const undoUnavailable = !!sourceDatabaseId && (destination?.kind === 'private' || !sourceCanAcceptItems);
   const warning = destination && confirmation && chosenKey === JSON.stringify(confirmation.destination)
     ? confirmation.message : undefined;
 
@@ -107,6 +111,7 @@ export function PageMoveDialog({ selected, busy, error, sourceDatabaseId, confir
       </fieldset>
       {destination && <p className="library-action-detail">
         {t(destination.kind === 'private' ? 'library.privateAccess' : 'library.moveAccess')}
+        {undoUnavailable && ` ${t('dbx.row.moveUndoUnavailable')}`}
       </p>}
       {warning && <p className="library-feedback" role="alert" data-row-move-confirmation="">{warning}</p>}
       {error && <p className="library-feedback" role="alert">{error}</p>}

@@ -6,7 +6,7 @@ import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-typ
 import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
 import type { LibraryResult, LibraryPreferences, LibraryTrashResult } from '../../../worker/src/lib/library-types';
 import type { LibraryMoveDestination, LibraryMoveResult } from '../../../worker/src/lib/library-move-types';
-import type { DatabaseRowMoveResult } from '../../../worker/src/lib/database-row-move-types';
+import type { DatabaseRowMoveResult, DatabaseRowMoveUndoResult } from '../../../worker/src/lib/database-row-move-types';
 import type { SidebarChange, SidebarLayout } from '../../../worker/src/lib/sidebar-types';
 import type { WorkspaceContentFacets, WorkspaceContentFilters, WorkspaceContentManagementDetail, WorkspaceContentManagementRequest,
   WorkspaceContentManagementStatus, WorkspaceContentPermissions, WorkspaceContentRestoreResult, WorkspaceContentResults,
@@ -1241,6 +1241,13 @@ export function moveDatabaseRows(id: string, rowIds: string[], destination: Libr
   return request<DatabaseRowMoveResult>(`${BASE}/database/${encodeURIComponent(id)}/rows/move`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Workspace-Id': workspaceId },
     body: JSON.stringify({ rowIds, destination, confirmation }),
+  });
+}
+
+export function undoDatabaseRowMove(id: string, undoId: string, workspaceId: string) {
+  return request<DatabaseRowMoveUndoResult>(`${BASE}/database/${encodeURIComponent(id)}/rows/move/undo`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Workspace-Id': workspaceId },
+    body: JSON.stringify({ undoId }),
   });
 }
 
