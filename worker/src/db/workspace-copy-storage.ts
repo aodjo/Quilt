@@ -266,10 +266,13 @@ export async function commitWorkspaceCopy(db: D1Database, user: User, request: C
   for (const parent of request.sourceRowParents) statements.push(db.prepare(`
     SELECT CASE WHEN NOT (${committed}) OR EXISTS(
       SELECT 1 FROM pages_meta p JOIN page_content body ON body.page_id=p.id AND body.type='database'
+      CROSS JOIN (SELECT ? AS id) actor
       WHERE p.id=? AND p.created_at=? AND p.workspace_id=? AND p.type='database'
-        AND NULLIF(p.wrapped_key,'') IS NULL AND body.content=?
+        AND p.scope IN ('personal','team') AND NULLIF(p.wrapped_key,'') IS NULL AND body.content=?
+        AND NOT ${pageArchiveExistsSql('p.id')}
+        AND (${pagePermissionRankQuery(false, 'p.id', 'actor.id')})>=?
     ) THEN 1 ELSE json('workspace_copy_source_row_changed') END`)
-    .bind(...scoped, parent.id, parent.createdAt, request.sourceWorkspace, parent.body));
+    .bind(...scoped, actorId, parent.id, parent.createdAt, request.sourceWorkspace, parent.body, parent.minimumRank));
 
   for (const chunk of jsonChunks(request.sourceLinks)) statements.push(db.prepare(`
     SELECT CASE WHEN NOT (${committed}) OR NOT EXISTS(

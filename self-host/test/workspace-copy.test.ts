@@ -301,3 +301,145 @@ test('workspace duplication into a database rolls back if a materialized source 
     assert.equal((await f.copy(input)).status, 200);
   } finally { f.db.batch = batch; await f.close(); }
 });
+
+test('workspace duplication resolves mixed logical rows in request order and leaves unopened source rows untouched', async () => {
+  const f = await fixture();
+  try {
+    const source = await f.page('Source database', { type: 'database' });
+    const target = await f.page('Target database', { type: 'database' }, f.target.id);
+    const sourcePath = `/api/database/${source.id}`;
+    const targetPath = `/api/database/${target.id}`;
+    const mutate = (path: string, workspaceId: string, action: DbMutation) =>
+      f.json<DbData>('owner', `${path}/mutate`, 'POST', action, workspaceId);
+    const readSource = () => f.json<DbData>('owner', sourcePath, 'GET', undefined, f.source.id);
+    await mutate(sourcePath, f.source.id, { type: 'property.add', property: { id: 'estimate', name: 'Estimate', type: 'number' } });
+    await mutate(targetPath, f.target.id, { type: 'property.add', property: { id: 'newEstimate', name: 'Estimate', type: 'number' } });
+    const stamp = new Date().toISOString();
+    for (const [id, title, estimate] of [['opened', 'Opened item', 72], ['unopened', 'Unopened item', 0]] as const)
+      await mutate(sourcePath, f.source.id, { type: 'row.add', row: { id, cells: { title, estimate }, createdAt: stamp, updatedAt: stamp } });
+    const { pageId } = await f.json<{ pageId: string }>('owner', `${sourcePath}/row/opened/page`);
+    await f.json('owner', `/api/pages/${pageId}/content`, 'PUT', { content: 'Original opened item body' }, f.source.id);
+    const nested = await f.page('Nested opened content', { parentId: pageId });
+    await f.json('owner', `/api/pages/${nested.id}/content`, 'PUT', { content: 'Original nested opened item data' }, f.source.id);
+    const nestedDatabase = await f.page('Nested database with an independent identity', { parentId: pageId, type: 'database' });
+    await mutate(sourcePath, f.source.id, { type: 'row.add', row: {
+      id: nestedDatabase.id, cells: { title: 'Logical item sharing the nested database ID' }, createdAt: stamp, updatedAt: stamp,
+    } });
+    const before = await readSource();
+    const base = { sourceDatabaseId: source.id, targetWorkspaceId: f.target.id };
+    const request: WorkspaceCopyRequest = { ...base, ids: ['unopened', 'opened', nestedDatabase.id], requestId: crypto.randomUUID(),
+      destination: { kind: 'database', databaseId: target.id } };
+    const submit = async (body: WorkspaceCopyRequest) => {
+      const response = await f.copy(body);
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as WorkspaceCopyResult).copies;
+    };
+    const [copies, replay] = await Promise.all([submit(request), submit(request)]);
+    assert.deepEqual(copies, replay);
+    assert.deepEqual(copies.map(({ sourceId }) => sourceId), ['unopened', 'opened', nestedDatabase.id]);
+    const [unopened, opened, independent] = copies;
+    assert.ok(unopened?.rowId && opened?.rowId && independent?.rowId && opened.pageId !== pageId);
+    assert.equal((await f.readPage(unopened.pageId, f.target.id)).content, '');
+    assert.match((await f.readPage(opened.pageId, f.target.id)).content, /Original opened item body/);
+    const copiedChild = f.db.sqlite.prepare("SELECT id FROM pages_meta WHERE parent_id=? AND type='doc'").get(opened.pageId)?.id;
+    assert.ok(copiedChild && copiedChild !== nested.id);
+    assert.match((await f.readPage(String(copiedChild), f.target.id)).content, /Original nested opened item data/);
+    const data = await f.json<DbData>('owner', targetPath, 'GET', undefined, f.target.id);
+    assert.deepEqual(data.rows.map(({ id, pageId, cells }) => [id, pageId, cells]), [
+      [unopened.rowId, unopened.pageId, { title: 'Unopened item', newEstimate: 0 }],
+      [opened.rowId, opened.pageId, { title: 'Opened item', newEstimate: 72 }],
+      [independent.rowId, independent.pageId, { title: 'Logical item sharing the nested database ID' }],
+    ]);
+    const normalPage = await f.page('Target parent', {}, f.target.id);
+    for (const destination of [{ kind: 'private' }, { kind: 'teamspace', teamId: f.target.defaultTeamId! },
+      { kind: 'page', pageId: normalPage.id }] as const) {
+      const [ordinary] = await submit({ ...base, ids: ['unopened'], destination, requestId: crypto.randomUUID() });
+      assert.ok(ordinary);
+      assert.equal(ordinary.sourceId, 'unopened');
+      assert.equal(ordinary.rowId, undefined);
+      const page = await f.readPage(ordinary.pageId, f.target.id);
+      assert.equal(page.title, 'Unopened item');
+      assert.equal(page.parentId ?? null, destination.kind === 'page' ? normalPage.id : null);
+      assert.equal(page.scope, destination.kind === 'teamspace' ? 'team' : 'personal');
+    }
+    assert.deepEqual(await readSource(), before);
+    assert.equal(before.rows[1]?.pageId, undefined);
+    assert.equal((await f.copy({ ...request, sourceDatabaseId: undefined })).status, 409);
+    assert.equal((await f.copy({ ...request, ids: ['unknown'], requestId: crypto.randomUUID() })).status, 404);
+    assert.equal((await f.copy({ ...request, sourceDatabaseId: source.id + '/' })).status, 400);
+  } finally { await f.close(); }
+});
+
+test('an unopened row materializing during duplication invalidates the logical snapshot atomically', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const source = await f.page('Source database', { type: 'database' });
+    const target = await f.page('Target database', { type: 'database' }, f.target.id);
+    const sourcePath = `/api/database/${source.id}`;
+    const targetPath = `/api/database/${target.id}`;
+    const stamp = new Date().toISOString();
+    await f.json('owner', `${sourcePath}/mutate`, 'POST', { type: 'row.add', row: {
+      id: 'unopened', cells: { title: 'Unopened item' }, createdAt: stamp, updatedAt: stamp,
+    } }, f.source.id);
+    const initial = await f.json<DbData>('owner', targetPath, 'GET', undefined, f.target.id);
+    const input: WorkspaceCopyRequest = { sourceDatabaseId: source.id, ids: ['unopened'], targetWorkspaceId: f.target.id,
+      destination: { kind: 'database', databaseId: target.id }, requestId: crypto.randomUUID() };
+    let pageId: string | undefined;
+    f.db.batch = async (statements) => {
+      if (!pageId && (statements[0] as unknown as { sql: string } | undefined)?.sql.includes('INSERT INTO workspace_copy_requests')) {
+        ({ pageId } = await f.json<{ pageId: string }>('owner', `${sourcePath}/row/unopened/page`, 'GET', undefined, f.source.id));
+      }
+      return batch(statements);
+    };
+    const conflict = await f.copy(input);
+    assert.ok(pageId);
+    assert.equal(conflict.status, 409, await conflict.clone().text());
+    assert.deepEqual(await f.json<DbData>('owner', targetPath, 'GET', undefined, f.target.id), initial);
+    assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) AS count FROM pages_meta WHERE parent_id=?').get(target.id)?.count, 0);
+    assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) AS count FROM workspace_copy_requests').get()?.count, 0);
+    const retry = await f.copy(input);
+    assert.equal(retry.status, 200, await retry.clone().text());
+    assert.notEqual((await retry.json() as WorkspaceCopyResult).copies[0]?.pageId, pageId);
+  } finally { f.db.batch = batch; await f.close(); }
+});
+
+test('workspace duplication requires current Full access to the source database for an unopened logical row', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const source = await f.page('Source database', { type: 'database' });
+    const path = `/api/database/${source.id}`;
+    const stamp = new Date().toISOString();
+    const add = (id: string) => f.json('owner', `${path}/mutate`, 'POST', { type: 'row.add', row: {
+      id, cells: { title: id }, createdAt: stamp, updatedAt: stamp,
+    } }, f.source.id);
+    await add('opened');
+    await add('unopened');
+    const { pageId } = await f.json<{ pageId: string }>('owner', `${path}/row/opened/page`);
+    f.db.sqlite.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at) VALUES (?,'reader','member',1)").run(f.source.id);
+    const grant = (id: string, permission: string) => f.json('owner', `/api/pages/${id}/sharing/people`, 'POST',
+      { email: 'reader@copy.test', permission }, f.source.id);
+    await grant(source.id, 'edit');
+    await grant(pageId, 'full');
+    const { workspace } = await f.json<{ workspace: Workspace }>('reader', '/api/workspaces', 'POST', { name: 'Reader destination' });
+    const input = (id: string): WorkspaceCopyRequest => ({ sourceDatabaseId: source.id, ids: [id], targetWorkspaceId: workspace.id,
+      destination: { kind: 'private' }, requestId: crypto.randomUUID() });
+    const alreadyOpened = await f.copy(input('opened'), 'reader');
+    assert.equal(alreadyOpened.status, 200, await alreadyOpened.clone().text());
+    const lazy = input('unopened');
+    assert.equal((await f.copy(lazy, 'reader')).status, 403);
+    await grant(source.id, 'full');
+    let revoked = false;
+    f.db.batch = async (statements) => {
+      if (!revoked && (statements[0] as unknown as { sql: string } | undefined)?.sql.includes('INSERT INTO workspace_copy_requests')) {
+        revoked = true;
+        await grant(source.id, 'edit');
+      }
+      return batch(statements);
+    };
+    assert.equal((await f.copy(lazy, 'reader')).status, 409);
+    assert.equal(revoked, true);
+    assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) AS count FROM workspace_copy_requests').get()?.count, 1);
+  } finally { f.db.batch = batch; await f.close(); }
+});

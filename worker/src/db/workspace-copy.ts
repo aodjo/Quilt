@@ -15,18 +15,22 @@ import {
   commitWorkspaceCopy, readWorkspaceCopyLinks, readWorkspaceCopyReceipt, readWorkspaceCopySource, replayWorkspaceCopy, WorkspaceCopyError,
   workspaceCopyResult, type CopyCommitResult, type WorkspaceCopyEntry, type WorkspaceCopyLink, type WorkspaceCopyReceipt, type WorkspaceCopySource,
 } from './workspace-copy-storage';
-import { planWorkspaceCopyDestinationRows, readWorkspaceCopySourceRows } from './workspace-copy-rows';
+import {
+  planWorkspaceCopyDestinationRows, readWorkspaceCopyLogicalRows, readWorkspaceCopySourceRows, type WorkspaceCopyRoot,
+} from './workspace-copy-rows';
 import { workspaceActivityActor } from './workspace-activity';
 
 export { WorkspaceCopyError } from './workspace-copy-storage';
 
 export function parseWorkspaceCopy(raw: unknown): WorkspaceCopyRequest | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const { ids, targetWorkspaceId, destination, requestId } = raw as Record<string, unknown>;
+  const { ids, targetWorkspaceId, destination, requestId, sourceDatabaseId } = raw as Record<string, unknown>;
   const move = parseLibraryMove({ ids, destination });
   if (!move || typeof targetWorkspaceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(targetWorkspaceId) ||
-      typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(requestId)) return null;
-  return { ids: move.ids, destination: move.destination, targetWorkspaceId, requestId };
+      typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(requestId) ||
+      (sourceDatabaseId !== undefined && (typeof sourceDatabaseId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(sourceDatabaseId))))
+    return null;
+  return { ids: move.ids, destination: move.destination, targetWorkspaceId, requestId, ...(sourceDatabaseId !== undefined && { sourceDatabaseId }) };
 }
 
 async function requestFingerprint(request: WorkspaceCopyRequest) {
@@ -153,14 +157,20 @@ export async function copyWorkspacePages(
     db.prepare('SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=?').bind(targetWorkspaceId, actorId).first(),
   ]);
   if (!target || !active) throw new WorkspaceCopyError('invalidDestination');
-  const source = await readWorkspaceCopySource(db, sourceWorkspace, actorId, request.ids);
-  const roots = source.filter(({ isRoot }) => isRoot === 1);
+  const logical = request.sourceDatabaseId
+    ? await readWorkspaceCopyLogicalRows(db, sourceWorkspace, actorId, request.sourceDatabaseId, request.ids) : undefined;
+  const sourceIds = logical?.ids ?? request.ids;
+  const source = sourceIds.length ? await readWorkspaceCopySource(db, sourceWorkspace, actorId, sourceIds) : [];
+  const sourceRoots = source.filter(({ isRoot }) => isRoot === 1);
+  const rootsById = new Map(sourceRoots.map((page) => [page.id, page]));
+  if (logical && (sourceRoots.length !== sourceIds.length || sourceRoots.some(({ parentId, type }) =>
+    parentId !== request.sourceDatabaseId || type !== 'doc'))) throw new WorkspaceCopyError('changed');
   const requestedIds = new Set(request.ids);
-  if (destination.kind === 'database' && source.some(({ id, type }) => requestedIds.has(id) && type === 'database'))
+  if (!logical && destination.kind === 'database' && source.some(({ id, type }) => requestedIds.has(id) && type === 'database'))
     throw new WorkspaceCopyError('invalidDestination');
   const [targetDatabase, rowSources] = await Promise.all([
     destination.kind === 'database' ? destinationSnapshot(db, targetWorkspaceId, actorId, destination.databaseId) : undefined,
-    destination.kind === 'database' ? readWorkspaceCopySourceRows(db, sourceWorkspace, actorId, roots) : undefined,
+    logical ?? (destination.kind === 'database' ? readWorkspaceCopySourceRows(db, sourceWorkspace, actorId, sourceRoots) : undefined),
   ]);
   if (targetDatabase && targetDatabase.page.createdAt !== target.createdAt) throw new WorkspaceCopyError('changed');
   const databases = databaseSnapshots(source);
@@ -170,7 +180,7 @@ export async function copyWorkspacePages(
       WHERE a.workspace_id=? AND b.workspace_id=?`).bind(sourceWorkspace, targetWorkspaceId).all<{ user_id: string }>(),
     workspaceCopyAssetMap(db, sourceWorkspace, [
       ...source.flatMap(({ body, icon, cover }) => [body ?? '', icon ?? '', cover ?? '']),
-      ...[...(rowSources?.sourceRows.values() ?? [])].map(({ row }) => JSON.stringify(row.cells)),
+      ...(targetDatabase ? [...(rowSources?.sourceRows.values() ?? [])].map(({ row }) => JSON.stringify(row.cells)) : []),
     ]),
   ]);
   const links = retainedWorkspaceLinks(source, sourceLinks, databases);
@@ -184,6 +194,20 @@ export async function copyWorkspacePages(
   let transformed: ReturnType<typeof transformWorkspaceCopy>;
   try { transformed = transformWorkspaceCopy(source, links, target.id, databases, maps, actorId, stamp); } catch {
     throw new WorkspaceCopyError('protected');
+  }
+  const roots: WorkspaceCopyRoot[] = logical ? logical.rows.map((row) => ({
+    sourceId: row.id, pageId: row.pageId ? pageIds.get(row.pageId)! : crypto.randomUUID(),
+    title: row.pageId ? rootsById.get(row.pageId)!.title : String(row.cells[logical.titleId] ?? ''),
+  })) : sourceRoots.map(({ id, title }) => ({ sourceId: id, pageId: pageIds.get(id)!, title }));
+  if (logical) {
+    const orderByPage = new Map(roots.map(({ pageId }, index) => [pageId, index + 1]));
+    for (const entry of transformed.entries) if (entry.isRoot) entry.order = orderByPage.get(entry.id)!;
+    logical.rows.forEach(({ pageId }, index) => {
+      if (pageId) return;
+      const root = roots[index]!;
+      transformed.entries.push({ id: root.pageId, parentId: target.id, type: 'doc', title: root.title,
+        icon: '', cover: '', order: index + 1, isRoot: true, body: '', archivedAt: null });
+    });
   }
   const targetRows = targetDatabase ? planWorkspaceCopyDestinationRows(
     targetDatabase.data, roots, rowSources!.sourceRows, maps, actorId, stamp,
@@ -199,8 +223,8 @@ export async function copyWorkspacePages(
     user_id !== actorId && references.some((text) => text.includes(JSON.stringify(user_id))) ? [user_id] : [],
   );
   const assets = new Map([...used].map((freshKey) => [freshAssets.get(freshKey)!, freshKey]));
-  const copies: CopyCommitResult[] = roots.map(({ id }, index) => ({
-    sourceId: id, pageId: pageIds.get(id)!, pageCreatedAt: stamp,
+  const copies: CopyCommitResult[] = roots.map(({ sourceId, pageId }, index) => ({
+    sourceId, pageId, pageCreatedAt: stamp,
     ...(targetDatabase && { rowId: targetRows![index]!.id, databaseId: targetDatabase.page.id,
       databaseCreatedAt: targetDatabase.page.createdAt }),
   }));
@@ -219,7 +243,7 @@ export async function copyWorkspacePages(
         if (destinationDatabase?.data.rows.some(({ id, pageId }) => newRows.has(id) || newPages.has(pageId)))
           throw new WorkspaceCopyError('changed');
         committed = await commitWorkspaceCopy(db, user, {
-          ids: request.ids, requestId: request.requestId, requestHash: hash, sourceWorkspace,
+          ids: sourceIds, requestId: request.requestId, requestHash: hash, sourceWorkspace,
           target, targetParameters, source, sourceRowParents: rowSources?.parents ?? [],
           ...(destinationDatabase && { targetRows: { snapshot: destinationDatabase, rows: targetRows! } }),
           sourceLinks: links, entries: transformed.entries, links: transformed.links,
