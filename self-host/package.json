@@ -20,6 +20,7 @@
     "test:library:browser": "tsx test/library.browser.e2e.ts",
     "test:library-bulk:browser": "tsx test/library-bulk.browser.e2e.ts",
     "test:library-database-move:browser": "tsx test/library-database-move.browser.e2e.ts",
+    "test:workspace-copy:browser": "tsx test/workspace-copy.browser.e2e.ts",
     "test:database-row-move:browser": "tsx test/database-row-move.browser.e2e.ts",
     "test:sidebar-pins:browser": "tsx test/sidebar-pins.browser.e2e.ts",
     "test:workspace-content:browser": "tsx test/workspace-content-search.browser.e2e.ts",

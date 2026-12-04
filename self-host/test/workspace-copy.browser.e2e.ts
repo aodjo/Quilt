@@ -1,0 +1,325 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getRequestListener } from '@hono/node-server';
+import { Hono } from 'hono';
+import { chromium, type BrowserContext, type Page as BrowserPage } from 'playwright';
+import { parseContent } from '../../client/src/lib/editor/serialization';
+import { createWorkspace } from '../../worker/src/db/workspaces';
+import type { DbData, DbMutation } from '../../worker/src/lib/database-types';
+import { startSession } from '../../worker/src/lib/session';
+import type { WorkspaceCopyRequest, WorkspaceCopyResult } from '../../worker/src/lib/workspace-copy-types';
+import type { AppEnv, Page } from '../../worker/src/types';
+import { createHost } from '../src/app';
+import { FileBucket, SqliteDatabase } from '../src/storage';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const directory = mkdtempSync(join(tmpdir(), 'quilt-workspace-copy-browser-'));
+const screenshots = join(root, '.playwright-mcp');
+mkdirSync(screenshots, { recursive: true });
+const database = new SqliteDatabase(join(directory, 'quilt.sqlite'), join(root, 'worker/migrations'));
+database.sqlite.exec(`INSERT INTO users(id,username,name,email,email_verified,created_at,updated_at) VALUES
+  ('owner','owner','원본 워크스페이스 소유자','owner@example.test',1,1,1),
+  ('target-owner','target-owner','대상 워크스페이스 소유자','target-owner@example.test',1,1,1),
+  ('guest','guest','원본 열람 게스트','guest@example.test',1,1,1)`);
+const source = await createWorkspace(database.binding(), 'owner', '문서 복사 원본 공간');
+const target = await createWorkspace(database.binding(), 'target-owner', '문서 복사 대상 공간');
+const foreign = await createWorkspace(database.binding(), 'target-owner', '접근 권한 없는 공간');
+database.sqlite.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at) VALUES (?,?,'member',1)")
+  .run(target.id, 'owner');
+
+const server = createServer();
+server.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+const host = createHost(database, new FileBucket(join(directory, 'uploads')), {
+  SESSION_SECRET: 'workspace-copy-browser-fixture-secret', PUBLIC_ORIGIN: origin,
+}, join(root, 'client/dist'));
+server.on('request', getRequestListener(host.fetch));
+host.rooms.attach(server, origin);
+const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || undefined, headless: true });
+
+type ContentPage = Page & { content: string };
+type PageTreeEntry = Page & { children: PageTreeEntry[] };
+let stage = 'fixture';
+let diagnosticPage: BrowserPage | undefined;
+const runtimeErrors: string[] = [];
+
+try {
+  const auth = new Hono<AppEnv>();
+  auth.get('/:id', async (context) => {
+    await startSession(context, { userId: context.req.param('id'), createdAt: Date.now() });
+    return context.text('ok');
+  });
+  const signIn = async (id: string, selected: string) => {
+    const response = await auth.request(`http://localhost/${id}`, undefined, host.bindings);
+    const pair = response.headers.get('set-cookie')!.split(';')[0];
+    const separator = pair.indexOf('=');
+    const context = await browser.newContext({ locale: 'ko-KR', timezoneId: 'Asia/Seoul', viewport: { width: 1440, height: 900 } });
+    await context.addCookies([{ name: pair.slice(0, separator), value: decodeURIComponent(pair.slice(separator + 1)), url: origin }]);
+    await context.addInitScript(({ id, selected }) => {
+      localStorage.setItem('quilt.locale', 'ko');
+      const key = `quilt.workspace.${id}`;
+      if (!localStorage.getItem(key)) localStorage.setItem(key, selected);
+    }, { id, selected });
+    return context;
+  };
+  const [actor, targetActor, guest] = await Promise.all([
+    signIn('owner', source.id), signIn('owner', target.id), signIn('guest', source.id),
+  ]);
+  const fetch = (path: string, method = 'GET', data?: unknown, context = actor, workspaceId = source.id) =>
+    context.request.fetch(`${origin}${path}`, { method, headers: { 'X-Workspace-Id': workspaceId }, ...(data === undefined ? {} : { data }) });
+  const request = async <T>(...args: Parameters<typeof fetch>) => {
+    const response = await fetch(...args);
+    assert.ok(response.ok(), `${args[1] ?? 'GET'} ${args[0]}: ${response.status()} ${await response.text()}`);
+    return response.json() as Promise<T>;
+  };
+  const pageApi = (id: string) => `/api/pages/${id}`;
+  const databaseApi = (id: string) => `/api/database/${id}`;
+  const readPage = (id: string, workspaceId = source.id, context = actor) => request<ContentPage>(pageApi(id), 'GET', undefined, context, workspaceId);
+  const readDb = (id: string, workspaceId = source.id, context = actor) => request<DbData>(databaseApi(id), 'GET', undefined, context, workspaceId);
+  const makePage = (title: string, fields: Partial<Page> = {}, workspaceId = source.id, context = actor) =>
+    request<Page>('/api/pages', 'POST', { title, type: 'doc', scope: 'personal', ...fields }, context, workspaceId);
+  const body = (text: string) => JSON.stringify([{
+    id: 'workspace-copy-body', type: 'paragraph', props: {}, children: [], content: [{ type: 'text', text, styles: { bold: true } }],
+  }]);
+  const saveBody = (id: string, text: string, workspaceId = source.id, context = actor) =>
+    request(`${pageApi(id)}/content`, 'PUT', { content: body(text) }, context, workspaceId);
+  const mutate = (id: string, mutation: DbMutation) => request<DbData>(`${databaseApi(id)}/mutate`, 'POST', mutation);
+  const openTestPage = async (context: BrowserContext) => {
+    const page = await context.newPage();
+    page.setDefaultTimeout(15_000);
+    page.on('pageerror', (error) => runtimeErrors.push(error.message));
+    diagnosticPage = page;
+    return page;
+  };
+  const screenshot = (page: BrowserPage, name: string) => page.screenshot({ path: join(screenshots, `workspace-copy-${name}.png`), fullPage: true });
+
+  const destinationFolder = await makePage('기존 대상 공간 폴더', {}, target.id, targetActor);
+  const sourceRoot = await makePage('공간 사이에 복사할 작업 묶음');
+  const sourceChild = await makePage('작업 묶음의 하위 문서', { parentId: sourceRoot.id });
+  const sourceDatabase = await makePage('작업 묶음의 원본 데이터베이스', { type: 'database', parentId: sourceRoot.id });
+  const sourceBody = '원래 워크스페이스에 그대로 보존할 본문';
+  const childBody = '대상 공간에서 새 주소로 열리는 하위 문서 본문';
+  const rowBody = '복사 뒤에도 독립적으로 열리는 원래 데이터베이스 항목 본문';
+  await request(`${pageApi(sourceRoot.id)}/content`, 'PUT', { content: JSON.stringify([
+    ...parseContent(body(sourceBody)),
+    { id: 'workspace-copy-mention', type: 'paragraph', props: {}, children: [],
+      content: [{ type: 'mention', mentionType: 'page', id: sourceChild.id, name: sourceChild.title }] },
+  ]) });
+  await saveBody(sourceChild.id, childBody);
+  const scoreProperty = { id: 'workspace-copy-score', name: '복사할 점수', type: 'number' } as const;
+  await mutate(sourceDatabase.id, { type: 'property.add', property: scoreProperty });
+  const now = new Date().toISOString();
+  const materializedRow = { id: 'workspace-copy-row-materialized', title: '본문이 있는 데이터베이스 항목', score: 27 };
+  const lazyRow = { id: 'workspace-copy-row-lazy', title: '열어 보지 않은 항목', score: 0 };
+  for (const { id, title, score } of [materializedRow, lazyRow]) {
+    await mutate(sourceDatabase.id, { type: 'row.add', row: { id, cells: { title, [scoreProperty.id]: score }, createdAt: now, updatedAt: now } });
+  }
+  const { pageId: sourceRowPageId } = await request<{ pageId: string }>(`${databaseApi(sourceDatabase.id)}/row/${materializedRow.id}/page`);
+  await saveBody(sourceRowPageId, rowBody);
+  const sourceDbBefore = await readDb(sourceDatabase.id);
+  const sourceView = sourceDbBefore.views.find(({ id }) => id === sourceDbBefore.defaultViewId);
+  assert.ok(sourceView);
+  const linkId = crypto.randomUUID();
+  await request(`${databaseApi(sourceDatabase.id)}/linked`, 'POST', {
+    id: linkId, pageId: sourceRoot.id, view: { ...sourceView, id: linkId, name: '작업 묶음의 연결된 표' },
+  });
+  await request(`${pageApi(sourceRoot.id)}/sharing/people`, 'POST', { email: 'guest@example.test', permission: 'view' });
+  const sourceBefore = await Promise.all([readPage(sourceRoot.id), readPage(sourceChild.id), readPage(sourceRowPageId)]);
+
+  const page = await openTestPage(actor);
+  const targetWorkspace = page.locator('select[data-library-move-workspace]');
+  const moveSearch = page.locator('[data-library-move-search]');
+  const confirm = page.locator('button[data-library-bulk-confirm]:visible');
+  const copyConfirm = page.locator('button[data-workspace-copy-confirm]:visible');
+  const libraryRow = (entry: Page) => page.locator(`[data-library-row="${entry.id}"]`);
+  const openTargetWorkspace = async () => {
+    await targetWorkspace.waitFor();
+    assert.equal(await targetWorkspace.locator(`option[value="${foreign.id}"]`).count(), 0);
+    await targetWorkspace.selectOption({ value: target.id });
+    assert.equal(await targetWorkspace.inputValue(), target.id);
+  };
+  const copyThroughDialog = async (name: string) => {
+    await confirm.click();
+    await copyConfirm.waitFor();
+    await screenshot(page, name);
+    const [response] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === '/api/library/duplicate' && entry.request().method() === 'POST'),
+      copyConfirm.click(),
+    ]);
+    assert.ok(response.ok(), await response.text());
+    await copyConfirm.waitFor({ state: 'hidden' });
+    assert.equal(response.request().headers()['x-workspace-id'], source.id);
+    const sent = response.request().postDataJSON() as WorkspaceCopyRequest;
+    assert.equal(sent.targetWorkspaceId, target.id);
+    assert.match(sent.requestId, /^[0-9a-f-]{36}$/);
+    return { result: await response.json() as WorkspaceCopyResult, sent };
+  };
+
+  stage = 'library copy between workspaces keeps the original library and document tree';
+  const sourceLibraryUrl = `${origin}/library/private`;
+  await page.goto(sourceLibraryUrl);
+  await libraryRow(sourceRoot).waitFor();
+  await libraryRow(sourceRoot).locator(`input[data-library-select="${sourceRoot.id}"]`).check();
+  await page.locator('[data-library-bulk-move]').click();
+  await openTargetWorkspace();
+  await moveSearch.fill(destinationFolder.title);
+  await page.locator(`[data-library-move-page="${destinationFolder.id}"]`).click();
+  await screenshot(page, 'destination');
+  const copyRequests: string[] = [];
+  page.on('request', (entry) => {
+    const path = new URL(entry.url()).pathname;
+    if (path === '/api/library/duplicate' && entry.method() === 'POST') copyRequests.push(path);
+  });
+  await confirm.click();
+  await copyConfirm.waitFor();
+  await page.getByRole('dialog').getByRole('button', { name: '취소', exact: true }).click();
+  await copyConfirm.waitFor({ state: 'hidden' });
+  assert.deepEqual(copyRequests, []);
+  const { result: libraryCopy, sent } = await copyThroughDialog('confirmation');
+  assert.deepEqual(sent.ids, [sourceRoot.id]);
+  assert.deepEqual(sent.destination, { kind: 'page', pageId: destinationFolder.id });
+  assert.equal(libraryCopy.copies.length, 1);
+  assert.equal(libraryCopy.copies[0].sourceId, sourceRoot.id);
+  const copyId = libraryCopy.copies[0].pageId;
+  assert.notEqual(copyId, sourceRoot.id);
+  await libraryRow(sourceRoot).waitFor();
+  assert.equal(page.url(), sourceLibraryUrl);
+  await page.waitForFunction((name) => document.querySelector('.sidebar-title')?.textContent === name, source.name);
+  await page.locator('[data-workspace-copy-feedback]').filter({ hasText: `${target.name}에 페이지 1개를 복제했습니다.` }).waitFor();
+  assert.equal(await page.locator(`[data-library-row="${copyId}"]`).count(), 0);
+  assert.deepEqual(await readDb(sourceDatabase.id), sourceDbBefore);
+  for (const original of sourceBefore) {
+    const saved = await readPage(original.id);
+    assert.equal(saved.workspaceId, source.id);
+    assert.equal(saved.parentId, original.parentId);
+    assert.deepEqual(parseContent(saved.content), parseContent(original.content));
+  }
+
+  stage = 'copied document, child database, linked table, and row pages are usable in the target workspace';
+  const copied = await readPage(copyId, target.id, targetActor);
+  assert.equal(copied.workspaceId, target.id);
+  assert.equal(copied.parentId, destinationFolder.id);
+  const { tree: { personal: targetPages } } = await request<{ tree: { personal: PageTreeEntry[] } }>('/api/pages', 'GET', undefined, targetActor, target.id);
+  const copiedBranch = targetPages.find(({ id }) => id === destinationFolder.id)?.children.find(({ id }) => id === copyId);
+  const copiedChild = copiedBranch?.children.find(({ title }) => title === sourceChild.title);
+  const copiedDatabase = copiedBranch?.children.find(({ title }) => title === sourceDatabase.title);
+  assert.ok(copiedChild && copiedDatabase);
+  assert.notEqual(copiedChild.id, sourceChild.id);
+  assert.notEqual(copiedDatabase.id, sourceDatabase.id);
+  assert.equal(copiedDatabase.type, 'database');
+  const copiedBlocks = parseContent(copied.content);
+  const copiedMention = copiedBlocks.flatMap(({ content }) => content).find((item) => item.type === 'mention' && item.mentionType === 'page');
+  assert.ok(copiedMention?.type === 'mention');
+  assert.equal(copiedMention.id, copiedChild.id);
+  const copiedLinkId = copiedBlocks.find(({ type }) => type === 'linkedDatabase')?.props.linkedViewId;
+  assert.ok(copiedLinkId && copiedLinkId !== linkId);
+  assert.equal((await request<{ sourceId: string }>(`/api/database/linked/${copiedLinkId}?hostPageId=${encodeURIComponent(copyId)}`,
+    'GET', undefined, targetActor, target.id)).sourceId, copiedDatabase.id);
+  const copiedDb = await readDb(copiedDatabase.id, target.id, targetActor);
+  assert.equal(copiedDb.rows.length, 2);
+  const copiedScore = copiedDb.schema.properties.find(({ name, type }) => name === scoreProperty.name && type === 'number');
+  assert.ok(copiedScore);
+  const copiedMaterialized = copiedDb.rows.find(({ cells }) => cells.title === materializedRow.title);
+  const copiedLazy = copiedDb.rows.find(({ cells }) => cells.title === lazyRow.title);
+  assert.ok(copiedMaterialized?.pageId && copiedLazy);
+  assert.notEqual(copiedMaterialized.pageId, sourceRowPageId);
+  assert.equal(copiedMaterialized.cells[copiedScore.id], 27);
+  assert.equal(copiedLazy.cells[copiedScore.id], 0);
+  assert.equal((await readPage(copiedMaterialized.pageId, target.id, targetActor)).parentId, copiedDatabase.id);
+
+  const targetPage = await openTestPage(targetActor);
+  await targetPage.goto(`${origin}/${copyId}`);
+  const copiedDocument = targetPage.locator('.document-page');
+  await copiedDocument.getByText(sourceBody, { exact: true }).waitFor();
+  const copiedLinked = copiedDocument.locator('.quilt-linked-database .qdb-table');
+  await copiedLinked.getByText(materializedRow.title, { exact: true }).waitFor();
+  await screenshot(targetPage, 'copied-linked-document');
+  await targetPage.goto(`${origin}/${copiedChild.id}`);
+  await copiedDocument.getByText(childBody, { exact: true }).waitFor();
+  await targetPage.goto(`${origin}/${copiedDatabase.id}`);
+  const targetTable = targetPage.locator('.qdb-page .qdb-table');
+  await targetTable.getByText(lazyRow.title, { exact: true }).waitFor();
+  await targetTable.locator(`tr[data-row-id="${copiedMaterialized.id}"] .qdb-open-row`).click();
+  await targetPage.locator('.qdb-row-detail').getByText(rowBody, { exact: true }).waitFor();
+  await screenshot(targetPage, 'copied-row');
+
+  stage = 'original guest does not gain access to the copy or a foreign destination';
+  assert.equal((await fetch(pageApi(sourceRoot.id), 'GET', undefined, guest)).status(), 200);
+  for (const id of [copyId, copiedChild.id, copiedDatabase.id, copiedMaterialized.pageId]) {
+    const noAccess = await fetch(pageApi(id), 'GET', undefined, guest, target.id);
+    assert.ok([403, 404].includes(noAccess.status()), `${id}: ${noAccess.status()}`);
+  }
+  assert.ok([403, 404].includes((await fetch('/api/pages', 'GET', undefined, actor, foreign.id)).status()));
+
+  stage = 'page menus open the newly copied document, database, and item in the target workspace';
+  const directDocument = await makePage('문서 메뉴에서 직접 복사할 문서');
+  const directDatabase = await makePage('데이터베이스 메뉴에서 직접 복사할 표', { type: 'database' });
+  const directBody = '직접 복사한 문서 본문';
+  await saveBody(directDocument.id, directBody);
+  const directItems = [
+    { entry: directDocument, name: 'doc', expectedBody: directBody },
+    { entry: directDatabase, name: 'database' },
+    { entry: await readPage(sourceRowPageId), name: 'row', expectedBody: rowBody },
+  ];
+  for (const { entry, name, expectedBody } of directItems) {
+    diagnosticPage = page;
+    const originalUrl = `${origin}/${entry.id}`;
+    await page.goto(originalUrl);
+    const menu = entry.type === 'database' ? page.locator('.document-topbar') : page.locator('.document-page-menu');
+    await menu.locator('[data-page-action-menu-trigger]').click();
+    await menu.locator('[data-page-action="move"]').click();
+    await openTargetWorkspace();
+    await page.locator('input[data-library-move-private]').click();
+    const { sent, result } = await copyThroughDialog(`confirmation-${name}`);
+    assert.deepEqual(sent.ids, [entry.id]);
+    assert.deepEqual(sent.destination, { kind: 'private' });
+    assert.equal(result.copies.length, 1);
+    assert.equal(result.copies[0].sourceId, entry.id);
+    assert.notEqual(result.copies[0].pageId, entry.id);
+    const saved = await readPage(result.copies[0].pageId, target.id, targetActor);
+    assert.equal(saved.workspaceId, target.id);
+    assert.ok(!saved.parentId);
+    assert.equal(saved.type, entry.type);
+    await page.waitForURL(`${origin}/${saved.id}`);
+    await page.waitForFunction((name) => document.querySelector('.sidebar-title')?.textContent === name, target.name);
+    assert.equal((await readPage(entry.id)).workspaceId, source.id);
+    if (expectedBody) await page.locator('.document-page').getByText(expectedBody, { exact: true }).waitFor();
+    else await page.locator('.qdb-page .qdb-table').waitFor();
+    if (name === 'row') {
+      await page.locator('.document-page .qdb-row-properties').waitFor({ state: 'hidden' });
+      assert.equal((await readPage(entry.id)).parentId, sourceDatabase.id);
+      assert.deepEqual((await readDb(sourceDatabase.id)).rows, sourceDbBefore.rows);
+      await screenshot(page, 'copied-standalone-item');
+    } else {
+      await page.locator('.sidebar-header-btn').click();
+      await page.getByRole('dialog').getByRole('button', { name: source.name, exact: true }).click();
+      await page.waitForFunction((name) => document.querySelector('.sidebar-title')?.textContent === name, source.name);
+    }
+  }
+
+  assert.deepEqual(runtimeErrors, []);
+  console.log('Verified workspace copying from Library and page menus, linked database rebinding, copied row pages, and workspace isolation.');
+} catch (error) {
+  console.error('Workspace copy browser failure stage:', stage, '\nBrowser runtime errors:', runtimeErrors);
+  if (diagnosticPage) {
+    console.error('Page:', diagnosticPage.url(), await diagnosticPage.locator('body').innerText().catch(() => ''));
+    await screenshotFailure(diagnosticPage);
+  }
+  throw error;
+} finally {
+  await browser.close();
+  await host.rooms.close();
+  await new Promise<void>((done) => server.close(() => done()));
+  database.close();
+  rmSync(directory, { recursive: true, force: true });
+}
+
+async function screenshotFailure(page: BrowserPage) {
+  await page.screenshot({ path: join(screenshots, 'workspace-copy-browser-failure.png'), fullPage: true }).catch(() => {});
+}

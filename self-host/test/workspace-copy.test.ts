@@ -74,6 +74,11 @@ test('workspace duplication copies a real nested database and its saved attachme
     for (const id of ['materialized', 'lazy']) await f.json('owner', endpoint + '/mutate', 'POST', {
       type: 'row.add', row: { id, cells: { title: id }, createdAt, updatedAt: createdAt },
     }, f.source.id);
+    const originalLink = crypto.randomUUID();
+    const originalViews = await f.json<DbData>('owner', endpoint, 'GET', undefined, f.source.id);
+    await f.json('owner', endpoint + '/linked', 'POST', {
+      id: originalLink, pageId: root.id, view: { ...originalViews.views[0], id: originalLink, name: 'Saved linked view' },
+    }, f.source.id);
     const { pageId: originalRow } = await f.json<{ pageId: string }>('owner', endpoint + '/row/materialized/page');
     const nested = await f.page('Nested below the row', { parentId: originalRow });
     await f.json('owner', `/api/pages/${nested.id}/content`, 'PUT', { content: 'Original nested document' });
@@ -100,6 +105,13 @@ test('workspace duplication copies a real nested database and its saved attachme
     assert.notEqual(newRoot, root.id);
     const newDatabase = f.db.sqlite.prepare("SELECT id FROM pages_meta WHERE parent_id=? AND type='database'").get(newRoot)?.id;
     assert.ok(newDatabase);
+    const newLinkId = f.db.sqlite.prepare('SELECT id FROM linked_database_views WHERE page_id=? AND source_id=?')
+      .get(newRoot, newDatabase)?.id;
+    assert.ok(newLinkId && newLinkId !== originalLink);
+    assert.match((await f.readPage(newRoot, f.target.id)).content, new RegExp(String(newLinkId)));
+    const linked = await f.json<{ sourceId: string; data: DbData }>('owner', `/api/database/linked/${newLinkId}`, 'GET', undefined, f.target.id);
+    assert.equal(linked.sourceId, newDatabase);
+    assert.equal(linked.data.views[0]?.name, 'Saved linked view');
     const clone = await f.json<DbData>('owner', `/api/database/${newDatabase}`, 'GET', undefined, f.target.id);
     assert.deepEqual(clone.rows.map(({ cells }) => cells.title), ['materialized', 'lazy']);
     assert.notEqual(clone.rows[0]?.id, 'materialized');
