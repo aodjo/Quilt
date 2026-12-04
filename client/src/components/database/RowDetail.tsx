@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowUpRight, X } from 'lucide-react';
+import { Archive, ArrowUpRight, X } from 'lucide-react';
 import type {
   DbData,
   DbOption,
@@ -20,10 +20,13 @@ import * as api from '../../lib/api';
 import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
 import { useCollaboration } from '../../hooks/useCollaboration';
+import { usePageArchive } from '../../hooks/usePageArchive';
 import { QuiltEditor, isParseError, parseContent, serializeBlocks } from '../../lib/editor';
 import type { Block } from '../../lib/editor';
 import type { CollaborationClient } from '../../lib/editor/collaboration';
 import { ReadOnlyBlocks } from '../PublishedPage';
+import { PageActionMenu } from '../PageActionMenu';
+import { PageArchiveBanner } from '../PageArchiveBanner';
 import type { CellChoice } from './CellValue';
 import { RowLayoutTabs } from './RowLayoutTabs';
 import { RowCommentScope, RowPageDiscussion } from './RowComments';
@@ -70,7 +73,7 @@ export type RowDetailProps = RowDetailContentProps & (
   | { databaseId?: never; published: true; publishedBody?: ReactNode }
 );
 const EDITOR_POPUPS =
-  '.quilt-slash-menu,.quilt-context-menu,.quilt-mention-menu,.quilt-format-toolbar,.quilt-ai-prompt,dialog[open],.qdb-cell-popover:popover-open,.qdb-row-visibility-popover:popover-open,.qdb-row-property-menu:popover-open';
+  '.quilt-slash-menu,.quilt-context-menu,.quilt-mention-menu,.quilt-format-toolbar,.quilt-ai-prompt,dialog[open],.qdb-cell-popover:popover-open,.qdb-row-visibility-popover:popover-open,.qdb-row-property-menu:popover-open,[data-page-action-menu]:popover-open';
 const noopFlush = () => Promise.resolve(true);
 type RowDiscussionAccess = { pageId: string; permission?: api.PagePermission; visitor?: api.User };
 
@@ -587,6 +590,10 @@ function RowPanel({
   } | null>(null);
   const current = materialized?.key === requestKey ? materialized : null;
   const bodyPageId = snapshotRow ? row.pageId : current?.pageId;
+  const archive = usePageArchive(!published && !publicLink ? bodyPageId : undefined);
+  const changeArchive = async (archived: boolean) => {
+    if (await flush.current() && active.current) await archive.change(archived);
+  };
   const [discussionAccess, setDiscussionAccess] = useState<RowDiscussionAccess>();
   const discussion = discussionAccess?.pageId === bodyPageId ? discussionAccess : undefined;
   const discussionPermission = discussion?.permission;
@@ -801,8 +808,13 @@ function RowPanel({
             <ArrowUpRight size={15} />
             {t('dbx.row.openPage')}
           </button>}
+          {!readOnly && archive.archive === null && <PageActionMenu label={t('page.actions.label')} groups={[[{
+            id: 'archive', label: t('page.archive.action'), icon: <Archive size={16} />,
+            disabled: closing || archive.pending, run: () => void changeArchive(true),
+          }]]} />}
         </header>
         <div className="qdb-row-scroll">
+          {bodyPageId && <PageArchiveBanner status={archive} pageId={bodyPageId} onUnarchive={() => void changeArchive(false)} />}
           {titleProperty ? (
             <RowTitle
               property={titleProperty}

@@ -61,11 +61,13 @@ import { useI18n } from '../i18n';
 import { PageHeader } from './PageHeader';
 import { Breadcrumb } from './Breadcrumb';
 import { WorkspaceNavigationButton } from './WorkspaceNavigation';
+import { PageArchiveBanner } from './PageArchiveBanner';
 import { EmojiPicker } from './EmojiPicker';
 import { PublishDialog } from './PublishDialog';
 import { Comments } from './Comments';
 import { DocumentHistory, type DocumentHistoryHandle } from './DocumentHistory';
 import { useCommentPermalink } from '../hooks/useCommentPermalink';
+import { pageArchiveChanged, usePageArchive } from '../hooks/usePageArchive';
 import { commentNotificationIds, usePageComments } from '../hooks/usePageComments';
 import { DatabaseSurface } from './database/DatabaseSurface';
 import { DatabaseViewActionDialog } from './database/DatabaseViewActionDialog';
@@ -274,6 +276,7 @@ function DatabasePanel({
     mode: 'parent' | 'delete';
   }>();
   const [showRowLayout, setShowRowLayout] = useState(false);
+  const [archivedOnly, setArchivedOnly] = useState(false);
   const [rowOpenError, setRowOpenError] = useState('');
   const [discussion, setDiscussion] = useState<{ rowId: string; propertyId?: string; childId: string; viewId: string }>();
   const openingDiscussion = useRef<symbol | undefined>(undefined);
@@ -294,6 +297,9 @@ function DatabasePanel({
     active = useRef(true),
     failed = useRef<DbMutation[]>([]);
   const actorId = context.user?.id;
+  const showArchiveView = !!actorId && !publicLink && !fixedViewId;
+  const pageArchive = usePageArchive(!embedded && showArchiveView ? pageId : undefined, context.pages[pageId]?.archive);
+  const rowArchiveRequest = useRef<AbortController>(null);
   const publish = useCallback(() => {
     if (!active.current || !base.current) return;
     let snapshot = base.current;
@@ -338,6 +344,7 @@ function DatabasePanel({
     active.current = true;
     const controller = new AbortController();
     let fetching = false;
+    let refreshArchive = false;
     const refresh = async () => {
       if (fetching) return;
       fetching = true;
@@ -354,22 +361,33 @@ function DatabasePanel({
         }
       } finally {
         fetching = false;
+        if (refreshArchive && !controller.signal.aborted) {
+          refreshArchive = false;
+          void refresh();
+        }
       }
+    };
+    const onArchiveChanged = () => {
+      if (fetching) refreshArchive = true;
+      else void refresh();
     };
     void refresh();
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') void refresh();
     }, 2000);
     window.addEventListener('focus', refresh);
+    if (!publicLink) window.addEventListener(pageArchiveChanged, onArchiveChanged);
     return () => {
       active.current = false;
       controller.abort();
+      rowArchiveRequest.current?.abort();
       repeatRequest.current?.abort();
       clearTimeout(copiedTimer.current);
       clearInterval(interval);
       window.removeEventListener('focus', refresh);
+      window.removeEventListener(pageArchiveChanged, onArchiveChanged);
     };
-  }, [pageId, accept, t]);
+  }, [pageId, accept, publicLink, t]);
   useEffect(() => {
     if (!iconPicker) return;
     const close = (event: MouseEvent) => {
@@ -473,6 +491,25 @@ function DatabasePanel({
   }, [pageDiscussion.open]);
   const canEdit =
     !denied && (permission ? permission === 'full' || permission === 'edit' : !readOnly);
+  const archiveRow = async (row: DbRow) => {
+    if (rowArchiveRequest.current || !showArchiveView || !canEdit) return;
+    const controller = new AbortController();
+    rowArchiveRequest.current = controller;
+    setRowOpenError('');
+    try {
+      const child = row.pageId ?? (await api.databaseRowPage(pageId, row.id, workspaceId)).pageId;
+      if (controller.signal.aborted || api.getWorkspaceId() !== workspaceId) return;
+      await api.updatePageArchive(child, true, controller.signal);
+      if (controller.signal.aborted) return;
+      window.dispatchEvent(new Event(pageArchiveChanged));
+      void context.refreshPages().catch(() => undefined);
+    } catch (error) {
+      if (!controller.signal.aborted)
+        setRowOpenError(error instanceof api.ApiError ? error.message : t('page.archive.failed'));
+    } finally {
+      if (rowArchiveRequest.current === controller) rowArchiveRequest.current = null;
+    }
+  };
   const historyShortcuts = useDatabaseHistoryShortcuts(history, !!historyKey && canEdit);
   const runPageHistory = async (direction: 'undo' | 'redo', invoker?: HTMLElement) => {
     const surface = databaseSection.current;
@@ -1014,7 +1051,7 @@ function DatabasePanel({
               <PanelsTopLeft size={16} aria-hidden="true" />
             </button>
           )}
-          {!fixedViewId && !structureLocked && (
+          {!fixedViewId && (!structureLocked || showArchiveView) && (
             <button
               type="button"
               aria-label={t('dbx.viewSettings')}
@@ -1029,7 +1066,7 @@ function DatabasePanel({
             canEdit={canEdit}
             onChange={(scope, locked) => perform({ type: 'database.lock', scope, locked })}
           />}
-          {canEdit && view.type !== 'chart' && (
+          {canEdit && !archivedOnly && view.type !== 'chart' && (
             <DatabaseNewRow
               data={data}
               view={view}
@@ -1041,6 +1078,12 @@ function DatabasePanel({
           )}
         </div>
       </div>
+      {archivedOnly && <div className="qdb-archive-view-toolbar" data-database-archive-mode="">
+        <strong>{t('page.archive.databaseTitle')}</strong>
+        <button type="button" className="modal-btn" data-database-exit-archive="" onClick={() => setArchivedOnly(false)}>
+          {t('page.archive.exitDatabase')}
+        </button>
+      </div>}
       {copiedViewLink && (
         <p className="qdb-view-link-status" role="status">{t('dbx.viewMenu.copied')}</p>
       )}
@@ -1075,12 +1118,13 @@ function DatabasePanel({
         </div>
       )}
       <DatabaseSurface
-        key={view.id}
+        key={`${view.id}:${archivedOnly}`}
         databaseId={pageId}
         data={displayData}
-        view={view}
+        view={archivedOnly ? { ...view, filters: [], subItemsFilter: 'all', chartSlices: undefined } : view}
         query={query}
-        readOnly={!canEdit}
+        readOnly={!canEdit || archivedOnly}
+        archivedOnly={archivedOnly}
         choices={choices}
         onOpenRow={showRow}
         propertyComments={tableCommentsEnabled ? {
@@ -1151,7 +1195,7 @@ function DatabasePanel({
         onSaveChartDrilldown={canConfigure ? saveChartDrilldown : undefined}
         chartDestinations={chartDestinations}
         onSaveChartDrilldownToPage={chartDestinations.length ? saveChartDrilldownToPage : undefined}
-        onAdd={addRow}
+        onAdd={archivedOnly ? undefined : addRow}
         onAddSubItem={canEdit && data.subItemsEnabled ? addSubItem : undefined}
         onSetParent={canEdit && data.subItemsEnabled ? setParent : undefined}
         onProperty={
@@ -1190,6 +1234,7 @@ function DatabasePanel({
             : undefined
         }
         onDelete={deleteRow}
+        onArchive={showArchiveView ? (row) => void archiveRow(row) : undefined}
         onDuplicate={(row) =>
           perform({ type: 'row.duplicate', id: row.id, newId: crypto.randomUUID() })
         }
@@ -1258,6 +1303,7 @@ function DatabasePanel({
               <DatabasePageMenu pageId={pageId} workspaceId={workspaceId}
                 title={data.title || t('common.untitled')}
                 canEdit={canEdit && !readOnly && !!actorId}
+                archive={pageArchive}
                 canUndo={history.canUndo} canRedo={history.canRedo} historyBusy={history.busy}
                 locked={!!data.structureLock}
                 currentViewId={view.id} exportChoices={choices}
@@ -1270,6 +1316,7 @@ function DatabasePanel({
           </div>
         </header>
       )}
+      {!embedded && !publicLink && <PageArchiveBanner status={pageArchive} pageId={pageId} />}
       <section
         ref={databaseSection}
         className={`qdb-page${embedded ? ' qdb-embedded' : ''}`}
@@ -1417,15 +1464,16 @@ function DatabasePanel({
           onConfirm={() => mutate({ type: 'property.delete', id: propertyToDelete.id })}
           onClose={() => setPropertyToDelete(undefined)} />
       )}
-      {!structureLocked && viewDialog && (
+      {viewDialog && (!structureLocked || showArchiveView) && (
         <ViewSettings
           key={viewDialog.view.id}
           data={displayData}
           view={viewDialog.view}
           creating={viewDialog.creating}
           initialTab={viewDialog.tab}
-          readOnly={!canEdit}
+          readOnly={!canEdit || structureLocked}
           canConfigureDatabase={canConfigure}
+          onViewArchived={showArchiveView && !archivedOnly ? () => { setArchivedOnly(true); setViewDialog(null); } : undefined}
           propertyManagement={canConfigure && !publicLink && !fixedViewId ? {
             pageId,
             onEdit: setPropertyDialog,

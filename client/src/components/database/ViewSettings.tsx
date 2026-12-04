@@ -49,6 +49,7 @@ export function ViewSettings({
   showTemplateDefault = false,
   canConfigureDatabase = false,
   propertyManagement,
+  onViewArchived,
   onConditionalColorsChange,
   onSave,
   onDelete,
@@ -63,6 +64,7 @@ export function ViewSettings({
   showTemplateDefault?: boolean;
   canConfigureDatabase?: boolean;
   propertyManagement?: DatabasePropertyManagement;
+  onViewArchived?: () => void;
   onConditionalColorsChange?: (operation: DbConditionalColorOperation, rules: DbConditionalColorRule[]) => Promise<DbConditionalColorRule[]>;
   onSave: (view: DbView, settings: DatabaseViewSettingsChanges) => Promise<void>;
   onDelete?: () => Promise<void>;
@@ -202,6 +204,9 @@ export function ViewSettings({
             {t(`dbx.${name}`)}
           </button>
         ))}
+        {!creating && onViewArchived && <button type="button" data-database-view-archived="" disabled={busy} onClick={onViewArchived}>
+          {t('page.archive.viewDatabase')}
+        </button>}
       </nav>
       <section className="qdb-settings-content">
         {tab === 'color.settings' && showColorSettings && (

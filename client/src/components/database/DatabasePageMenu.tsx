@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Copy, Download, History, Link2, LockKeyhole, MoveRight, Redo2, Star, Trash2, Undo2 } from 'lucide-react';
+import { Archive, Copy, Download, History, Link2, LockKeyhole, MoveRight, Redo2, Star, Trash2, Undo2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
@@ -9,6 +9,7 @@ import { databaseExportAsset, databaseExportComments, databaseExportLinkedView, 
 import { downloadFile } from '../../lib/downloadFile';
 import { recentPages } from '../../lib/recentPages';
 import { useWorkspaces } from '../../workspaces';
+import type { PageArchiveControls } from '../../hooks/usePageArchive';
 import { PageActionMenu, type PageActionMenuItem } from '../PageActionMenu';
 import { DatabaseExportDialog, type DatabaseExportOptions } from './DatabaseExportDialog';
 import { DatabaseMoveDialog, type DatabaseMoveDestination } from './DatabaseMoveDialog';
@@ -74,6 +75,7 @@ interface Props {
   title: string;
   workspaceId: string | null;
   canEdit: boolean;
+  archive: PageArchiveControls;
   canUndo: boolean;
   canRedo: boolean;
   historyBusy: boolean;
@@ -143,7 +145,7 @@ function DatabasePageActionDialog({ mode, title, busy, error, onClose, onTrash, 
 const compactQuery = '(max-width: 700px)';
 
 export function DatabasePageMenu({
-  pageId, title, workspaceId, canEdit, canUndo, canRedo, historyBusy, locked,
+  pageId, title, workspaceId, canEdit, archive, canUndo, canRedo, historyBusy, locked,
   currentViewId, exportChoices,
   onUndo, onRedo, onHistory, onLock,
 }: Props) {
@@ -364,6 +366,10 @@ export function DatabasePageMenu({
     ];
     if (canMove) placement.splice(1, 0, { id: 'move', label: t('page.actions.move'), icon: <MoveRight size={16} />,
       disabled: !!operation, run: () => { void openMove(); } });
+    if (archive.archive === null) placement.splice(placement.length - 1, 0, {
+      id: 'archive', label: t('page.archive.action'), icon: <Archive size={16} />,
+      disabled: archive.pending || !!operation, run: () => void archive.change(true),
+    });
     groups.push(placement);
   }
   if (canExport) groups.push([{

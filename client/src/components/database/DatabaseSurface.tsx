@@ -1,6 +1,7 @@
 import { useState, useRef, useId, useMemo, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
+  Archive,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -60,6 +61,7 @@ interface Props {
   view: DbView;
   query?: string;
   readOnly: boolean;
+  archivedOnly?: boolean;
   choices?: Record<string, CellChoice[]>;
   columnActions?: TableColumnActions;
   onOpenRow?: (row: DbRow) => void;
@@ -82,6 +84,7 @@ interface Props {
   onAdd?: (cells?: Record<string, DbValue>, mode?: 'inline' | 'page') => Promise<DbRow | undefined>;
   onProperty?: (property: DbProperty | 'new') => void;
   onDelete?: (row: DbRow) => void;
+  onArchive?: (row: DbRow) => void;
   onDuplicate?: (row: DbRow) => void;
   onAddSubItem?: (row: DbRow) => void;
   onSetParent?: (row: DbRow) => void;
@@ -97,6 +100,7 @@ function RowActions({
   onDiscuss,
   onDuplicate,
   onDelete,
+  onArchive,
   onAddSubItem,
   onSetParent,
 }: {
@@ -104,6 +108,7 @@ function RowActions({
   onDiscuss?: () => void;
   onDuplicate?: () => void;
   onDelete?: () => void;
+  onArchive?: () => void;
   onAddSubItem?: () => void;
   onSetParent?: () => void;
 }) {
@@ -116,6 +121,7 @@ function RowActions({
     { text: 'dbx.subItems.add', Icon: CornerDownRight, action: onAddSubItem },
     { text: 'dbx.subItems.setParent', Icon: GitFork, action: onSetParent },
     { text: 'dbx.duplicate', Icon: Copy, action: onDuplicate },
+    { text: 'page.archive.action', Icon: Archive, action: onArchive, archive: true },
     { text: 'dbx.deleteRow', Icon: Trash2, action: onDelete, danger: true },
   ];
   return (
@@ -148,13 +154,14 @@ function RowActions({
         }}
       >
         {commands.map(
-          ({ text, Icon, action, danger, discuss }) =>
+          ({ text, Icon, action, danger, discuss, archive }) =>
             action && (
               <button
                 type="button"
                 role="menuitem"
                 className={danger ? 'qdb-danger' : undefined}
                 data-row-discussion-action={discuss ? rowId : undefined}
+                data-row-archive-action={archive ? rowId : undefined}
                 key={text}
                 onClick={() => {
                   menu.current?.hidePopover();
@@ -177,6 +184,7 @@ export function DatabaseSurface({
   view,
   query = '',
   readOnly,
+  archivedOnly = false,
   choices = {},
   columnActions,
   onOpenRow,
@@ -199,6 +207,7 @@ export function DatabaseSurface({
   onAdd,
   onProperty,
   onDelete,
+  onArchive,
   onDuplicate,
   onAddSubItem,
   onSetParent,
@@ -218,13 +227,18 @@ export function DatabaseSurface({
     !!view.conditionalColors?.some(({ condition }) => !!condition.relativeDate)));
   const dateContext = frozenDate ? createDatabaseDateFilterContext({ ...frozenDate, now: new Date(frozenDate.now) })
     : createReaderDatabaseDateFilterContext();
-  const displayData = { ...data, relationOptions: { ...choices, ...data.relationOptions } };
+  const archivedIds = new Set(data.archivedRowIds);
+  const displayedRows = archivedOnly || archivedIds.size ? data.rows
+    .filter(({ id }) => archivedIds.has(id) === archivedOnly)
+    .map((row) => row.parentRowId && (archivedOnly || archivedIds.has(row.parentRowId))
+      ? { ...row, parentRowId: undefined } : row) : data.rows;
+  const displayData = { ...data, relationOptions: { ...choices, ...data.relationOptions }, rows: displayedRows };
   const conditionalColor = databaseConditionalColorLookup(displayData, view, dateContext);
   const matches = subItemViewRows(displayData, view, query, dateContext),
     properties = viewProperties(data, view),
     title = data.schema.properties.find((property) => property.type === 'title')!;
   const rowTitle = (row: DbRow) => String(rowValue(data, row, title) ?? '') || t('common.untitled');
-  const display = data.subItemsEnabled ? subItemDisplay(view) : 'flat';
+  const display = data.subItemsEnabled && !archivedOnly ? subItemDisplay(view) : 'flat';
   const tree = display === 'flat' ? undefined : subItemTree(matches);
   const allEntries = display === 'nested' && tree ? walkSubItems(tree.roots, tree.children) : undefined;
   const collapsed = folded?.query === query ? folded.ids : new Set<string>();
@@ -269,13 +283,14 @@ export function DatabaseSurface({
     const addSubItem = !readOnly && data.subItemsEnabled && onAddSubItem;
     const setParent = !readOnly && data.subItemsEnabled && onSetParent;
     const canDiscuss = showDiscussion && rowDiscussions?.canComment;
-    if (!canDiscuss && !addSubItem && !setParent && (readOnly || (!onDuplicate && !onDelete))) return null;
+    if (!canDiscuss && !addSubItem && !setParent && (readOnly || (!onDuplicate && !onDelete && !onArchive))) return null;
     return (
       <RowActions
         rowId={row.id}
         onDiscuss={canDiscuss ? () => rowDiscussions.onOpen(row) : undefined}
         onDuplicate={!readOnly && onDuplicate ? () => onDuplicate(row) : undefined}
         onDelete={!readOnly && onDelete ? () => onDelete(row) : undefined}
+        onArchive={!readOnly && onArchive ? () => onArchive(row) : undefined}
         onAddSubItem={
           addSubItem
             ? () => {
