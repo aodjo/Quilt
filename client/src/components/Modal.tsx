@@ -12,7 +12,7 @@ export function Modal({ open, onClose, children }: ModalProps) {
   useEffect(() => {
     if (!open) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('dialog:modal')) {
         e.preventDefault();
         onClose();
       }
