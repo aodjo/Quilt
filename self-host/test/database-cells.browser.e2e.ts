@@ -1686,7 +1686,9 @@ try {
   const pageActionTrigger = (tablePage = current) => tablePage.locator('button[data-page-action-menu-trigger]');
   const databasePageActionMenu = current.locator('[data-page-action-menu]:popover-open');
   const databasePageAction = (action: string, tablePage = current) => tablePage.locator(`[data-page-action="${action}"]`);
-  assert.equal(await current.locator('.quilt-linked-database [data-page-action-menu-trigger]').count(), 0);
+  const linked = current.locator('.quilt-linked-database');
+  await linked.locator('[data-linked-sidebar-pin-menu] [data-page-action-menu-trigger]').waitFor();
+  assert.equal(await linked.locator('[data-page-action="copy-link"], [data-page-action="export"]').count(), 0);
   const pageActionView = { ...(await historyData()).views[0], id: 'page-action-view', name: '페이지 메뉴 검증 보기' };
   await mutate({ type: 'view.add', view: pageActionView }, historySource.id);
   const pageActionUrl = `${historyUrl}?view=${pageActionView.id}`;
@@ -1846,7 +1848,9 @@ try {
   const viewerLinkedActionCell = clipboardCell('history-first', historyAmount, linkedClipboardGrid(pageActionViewer));
   await viewerLinkedActionCell.waitFor();
   assert.equal(await viewerLinkedActionCell.getAttribute('aria-readonly'), 'true');
-  assert.equal(await pageActionViewer.locator('.quilt-linked-database [data-page-action-menu-trigger]').count(), 0);
+  const viewerLinked = pageActionViewer.locator('.quilt-linked-database');
+  await viewerLinked.locator('[data-linked-sidebar-pin-menu] [data-page-action-menu-trigger]').waitFor();
+  assert.equal(await viewerLinked.locator('[data-row-move-action], [data-table-bulk-move], [data-page-action="export"]').count(), 0);
   await pageActionViewer.close();
 
   stage = 'database page duplication copies the configured views with or without row content';
