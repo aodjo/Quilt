@@ -1,5 +1,7 @@
 {
   "workspaceContent": {
+    "permissionsStale": "This page changed while you were editing access. Reopen the permissions to continue.",
+    "permissionsRecipient": "Select a workspace member or someone already shared on this page.",
     "retentionInvalid": "Enter a whole number from 1 to 3,650 days for each period.",
     "retentionNameInvalid": "Enter the current workspace name to shorten a retention period.",
     "searchInvalid": "Check the search text and filters, then try again.",

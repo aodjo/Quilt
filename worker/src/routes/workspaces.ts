@@ -11,7 +11,9 @@ import { getWorkspaceTrashRetention, parseWorkspaceTrashRetention, updateWorkspa
 import { purgeWorkspaceContent, workspaceContentPermissions } from '../db/workspace-content';
 import { parseWorkspaceContentFilters, readWorkspaceContentCursor, searchWorkspaceContent, workspaceContentFacets } from '../db/workspace-content-search';
 import { DatabaseRowRestoreConflict, WorkspaceTrashRestoreConflict, restoreWorkspaceTrash } from '../db/trash';
-import { pagePermission } from '../db/permissions';
+import { isPermission, pagePermission } from '../db/permissions';
+import { readWorkspaceContentManagement, mutateWorkspaceContentManagement, WorkspaceContentManagementConflict } from '../db/workspace-content-management';
+import type { WorkspaceContentManagementRequest } from '../lib/workspace-content-types';
 
 export const workspaceRouter = new Hono<AppEnv>();
 
@@ -103,6 +105,52 @@ workspaceRouter.get('/workspaces/:id/content-search/export', async (c) => {
 workspaceRouter.get('/workspaces/:id/content-search/facets', async (c) => {
   const actor = { workspaceId: c.req.param('id'), actorId: c.get('userId') };
   return c.json(await workspaceContentFacets(c.env.DB, actor));
+});
+
+function readContentPermissionChange(raw: unknown): WorkspaceContentManagementRequest | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const { kind, access, permission, userId, generation } = raw as Record<string, unknown>;
+  if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 0) return null;
+  if (kind === 'unpublish') return { kind, generation };
+  if (kind === 'general' && (access === 'restricted' || access === 'workspace' || access === 'link') &&
+      isPermission(permission) && (access !== 'link' || permission !== 'full'))
+    return { kind, access, permission, generation };
+  if (typeof userId !== 'string' || !userId || userId.length > 100) return null;
+  if (kind === 'revoke') return { kind, userId, generation };
+  if (kind === 'grant' && isPermission(permission)) return { kind, userId, permission, generation };
+  return null;
+}
+
+workspaceRouter.get('/workspaces/:id/content-search/manage/:status/:recordId', async (c) => {
+  const status = c.req.param('status');
+  if (status !== 'active' && status !== 'trash') return c.json({ error: c.get('t')('errors.notFound') }, 404);
+  const actor = { workspaceId: c.req.param('id'), actorId: c.get('userId') };
+  const detail = await readWorkspaceContentManagement(c.env.DB, actor, status, c.req.param('recordId'));
+  return detail ? c.json(detail) : c.json({ error: c.get('t')('errors.notFound') }, 404);
+});
+
+workspaceRouter.patch('/workspaces/:id/content-search/manage/:status/:recordId', async (c) => {
+  const status = c.req.param('status');
+  const t = c.get('t');
+  if (status !== 'active' && status !== 'trash') return c.json({ error: t('errors.notFound') }, 404);
+  const request = readContentPermissionChange(await c.req.json<unknown>().catch(() => null));
+  if (!request || (request.kind === 'unpublish' && status !== 'active'))
+    return c.json({ error: t('sharing.invalid') }, 400);
+  const { generation, ...change } = request;
+  const actor = { workspaceId: c.req.param('id'), actorId: c.get('userId') };
+  try {
+    const detail = await mutateWorkspaceContentManagement(c.env.DB, actor, status, c.req.param('recordId'), change, generation);
+    return detail ? c.json(detail) : c.json({ error: t('errors.notFound') }, 404);
+  } catch (error) {
+    if (error instanceof WorkspaceContentManagementConflict) {
+      const message = {
+        stale: 'workspaceContent.permissionsStale', protected: 'sharing.encrypted',
+        ownerImmutable: 'sharing.ownerImmutable', invalidRecipient: 'workspaceContent.permissionsRecipient',
+      }[error.reason];
+      return c.json({ error: t(message) }, 409);
+    }
+    throw error;
+  }
 });
 
 workspaceRouter.get('/workspaces/:id/content-search/:trashId/permissions', async (c) => {

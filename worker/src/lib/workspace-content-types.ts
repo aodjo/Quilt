@@ -88,3 +88,28 @@ export interface WorkspaceContentRestoreResult {
   page: { id: string };
   canOpen: boolean;
 }
+
+export type WorkspaceContentManagementStatus = 'active' | 'trash';
+
+export interface WorkspaceContentManagementDetail {
+  pageId: string;
+  generation: number;
+  title: string;
+  protected: boolean;
+  ownerId?: string;
+  parentTitle?: string;
+  generalAccess: WorkspaceContentAccess;
+  permission: WorkspaceContentPermission;
+  people: Array<WorkspaceContentShare & { id: string; inherited?: boolean; inheritedPermission?: WorkspaceContentPermission }>;
+  inheritedAccess?: Array<{ access: WorkspaceContentAccess; permission: WorkspaceContentPermission }>;
+  members: Array<{ id: string; name: string }>;
+  published: boolean;
+}
+
+export type WorkspaceContentManagementChange =
+  | { kind: 'general'; access: Exclude<WorkspaceContentAccess, 'team'>; permission: WorkspaceContentPermission }
+  | { kind: 'grant'; userId: string; permission: WorkspaceContentPermission }
+  | { kind: 'revoke'; userId: string }
+  | { kind: 'unpublish' };
+
+export type WorkspaceContentManagementRequest = WorkspaceContentManagementChange & { generation: number };
