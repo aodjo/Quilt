@@ -472,7 +472,7 @@ function DatabasePanel({
       })();
     });
   const historyKey = actorId && !publicLink && !readOnly ? JSON.stringify([workspaceId, pageId, actorId]) : undefined;
-  const history = useDatabaseRowHistory(historyKey, sendMutation, { serializeWrites: false });
+  const history = useDatabaseRowHistory(historyKey, sendMutation, { databaseId: pageId, workspaceId, serializeWrites: false });
   const mutate = history.record;
   const perform = (action: DbMutation) => {
     void mutate(action).catch(() => {});

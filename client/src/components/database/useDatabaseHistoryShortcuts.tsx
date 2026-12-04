@@ -1,13 +1,27 @@
-import { useEffect, useState, type KeyboardEvent } from 'react';
+import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useI18n } from '../../i18n';
 import { ApiError } from '../../lib/api';
-import type { useDatabaseRowHistory } from './useDatabaseRowHistory';
+import type { DatabaseHistoryDirection as Direction } from '../../lib/databaseActionHistory';
 
-type Direction = 'undo' | 'redo';
 type Status = { direction: Direction; message: string; error: boolean };
 
+export function databaseHistoryShortcut(event: KeyboardEvent): Direction | undefined {
+  if (event.defaultPrevented || event.isComposing) return;
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || target.isContentEditable ||
+      target.closest('input,textarea,select,dialog,[role="dialog"],[popover]')) return;
+  const key = event.key.toLowerCase();
+  const z = key === 'z' || event.code === 'KeyZ';
+  const y = key === 'y' || event.code === 'KeyY';
+  const standard = (event.ctrlKey || event.metaKey) && !event.altKey;
+  const altUndo = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+    key === 'backspace' && navigator.userAgent.includes('Windows');
+  return altUndo ? 'undo' : standard && z ? (event.shiftKey ? 'redo' : 'undo')
+    : standard && y && !event.shiftKey ? 'redo' : undefined;
+}
+
 export function useDatabaseHistoryShortcuts(
-  history: ReturnType<typeof useDatabaseRowHistory>,
+  history: { run: (direction: Direction) => Promise<boolean>; busy: boolean; canUndo: boolean; canRedo: boolean },
   enabled: boolean,
   afterChange?: () => Promise<void>,
 ) {
@@ -37,20 +51,10 @@ export function useDatabaseHistoryShortcuts(
     }
   };
 
-  const onKeyDownCapture = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
-    const key = event.key.toLowerCase();
-    const z = key === 'z' || event.code === 'KeyZ';
-    const y = key === 'y' || event.code === 'KeyY';
-    const standard = (event.ctrlKey || event.metaKey) && !event.altKey;
-    const altUndo = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
-      key === 'backspace' && navigator.userAgent.includes('Windows');
-    const direction = altUndo ? 'undo' : standard && z ? (event.shiftKey ? 'redo' : 'undo')
-      : standard && y && !event.shiftKey ? 'redo' : undefined;
-    const target = event.target;
-    if (!direction || !(target instanceof HTMLElement) || target.isContentEditable ||
-        target.closest('input,textarea,select,dialog,[role="dialog"],[popover]') ||
-        target.closest('[data-database-history-surface]') !== event.currentTarget) return;
+  const onKeyDownCapture = (event: ReactKeyboardEvent<HTMLElement>) => {
+    const direction = databaseHistoryShortcut(event.nativeEvent);
+    if (!direction || !(event.target instanceof HTMLElement) ||
+        event.target.closest('[data-database-history-surface]') !== event.currentTarget) return;
     event.preventDefault();
     event.stopPropagation();
     if (!event.repeat && enabled && (history.busy || (direction === 'undo' ? history.canUndo : history.canRedo)))

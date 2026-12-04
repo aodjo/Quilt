@@ -5,6 +5,7 @@ import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
 import * as api from '../../lib/api';
 import type { Comment, DbData, DbMutation, DbRow } from '../../lib/api';
+import { onDatabaseRowPlacement } from '../../lib/databaseRowPlacement';
 import { createDatabaseOption } from '../../lib/databaseView';
 import { RowProperties } from './RowProperties';
 import { RowDependencyLinks } from './RowDependencyLinks';
@@ -13,6 +14,7 @@ import { RowLayoutTabs } from './RowLayoutTabs';
 import { RowCommentScope, RowPageDiscussion } from './RowComments';
 import { SubItemRowLinks } from './SubItemRowLinks';
 import { useDatabaseChoices } from './useDatabaseChoices';
+import { useDatabaseRowHistory } from './useDatabaseRowHistory';
 
 export function DatabaseRowPageProperties({
   databaseId,
@@ -97,27 +99,20 @@ export function DatabaseRowPageProperties({
       if (document.visibilityState === 'visible') void refresh();
     }, 2000);
     window.addEventListener('focus', refresh);
+    const stopWatchingMoves = onDatabaseRowPlacement(workspaceId, sourceId, () => void refresh());
     return () => {
       controller.abort();
       clearInterval(interval);
       window.removeEventListener('focus', refresh);
+      stopWatchingMoves();
     };
-  }, [accept, databaseId]);
+  }, [accept, databaseId, workspaceId]);
 
-  if (!databaseId || !data || !row) {
-    return withDiscussions(
-      <RowLayoutTabs layout={undefined} theme={theme}>
-        {body}
-      </RowLayoutTabs>
-    );
-  }
-  const canEdit = !readOnly && (data.permission === 'full' || data.permission === 'edit');
-  const canConfigure = canEdit && !structureLockedFor(data, actorId);
-  const canEditHierarchy = canEdit && !!data.subItemsEnabled;
-  const mutate = (action: DbMutation) => {
+  const canEdit = !readOnly && (data?.permission === 'full' || data?.permission === 'edit');
+  const sendMutation = (action: DbMutation) => {
     pending.current++;
     const result = queue.current.then(async () => {
-      if (currentDatabase.current !== databaseId) throw new DOMException('Database changed', 'AbortError');
+      if (!databaseId || currentDatabase.current !== databaseId) throw new DOMException('Database changed', 'AbortError');
       const next = await api.mutateDatabase(databaseId, action, workspaceId);
       accept(databaseId, next);
       if (currentDatabase.current === databaseId) setError(undefined);
@@ -126,12 +121,24 @@ export function DatabaseRowPageProperties({
     queue.current = result.then(
       () => {},
       (cause) => {
-        if (currentDatabase.current === databaseId)
+        if (databaseId && currentDatabase.current === databaseId && action.type !== 'row.history')
           setError({ id: databaseId, message: cause instanceof Error ? cause.message : t('dbx.saveFailed') });
       },
     ).finally(() => { pending.current--; });
     return result;
   };
+  const historyKey = canEdit && actorId && databaseId ? JSON.stringify([workspaceId, databaseId, actorId]) : undefined;
+  const { record: mutate } = useDatabaseRowHistory(historyKey, sendMutation, { databaseId: databaseId ?? undefined, workspaceId, serializeWrites: false });
+
+  if (!databaseId || !data || !row) {
+    return withDiscussions(
+      <RowLayoutTabs layout={undefined} theme={theme}>
+        {body}
+      </RowLayoutTabs>
+    );
+  }
+  const canConfigure = canEdit && !structureLockedFor(data, actorId);
+  const canEditHierarchy = canEdit && !!data.subItemsEnabled;
   const openRow = (target: DbRow) =>
     navigate(`/${databaseId}?row=${encodeURIComponent(target.id)}`);
   const addSubItem = async () => {

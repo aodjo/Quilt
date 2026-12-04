@@ -6,6 +6,7 @@ import * as api from '../../lib/api';
 import { useWorkspaces } from '../../workspaces';
 import { PageMoveDialog } from '../PageMoveDialog';
 import { useDatabaseRowMoveNotice } from './DatabaseRowMoveNotice';
+import { useDatabaseActionHistory } from './useDatabaseActionHistory';
 
 export type DatabaseRowMoveItem = { rowId?: string; pageId?: string; ownerId: string | null };
 
@@ -42,6 +43,7 @@ export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, 
   const { t, locale } = useI18n();
   const { active: workspace } = useWorkspaces();
   const announce = useDatabaseRowMoveNotice();
+  const history = useDatabaseActionHistory();
   const [workspaceId] = useState(api.getWorkspaceId);
   const submitting = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -55,12 +57,15 @@ export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, 
     setError('');
     let result: api.DatabaseRowMoveResult | undefined;
     try {
+      await history.writeBarrier();
       if (!await beforeMove()) throw new Error(t('page.actions.moveWaitForSave'));
       const source = items.some(({ rowId }) => !rowId) ? await api.fetchDatabase(databaseId, undefined, workspace.id) : undefined;
       const rowIds = items.map(({ rowId, pageId }) => rowId ?? source?.rows.find((row) => row.pageId === pageId)?.id);
       if (!rowIds.every((id): id is string => !!id)) throw new Error(t('dbx.row.moveChanged'));
       const confirmation = loss && JSON.stringify(loss.destination) === JSON.stringify(destination) ? loss.result.confirmation : undefined;
-      result = await api.moveDatabaseRows(databaseId, rowIds, destination, workspace.id, confirmation);
+      const write = api.moveDatabaseRows(databaseId, rowIds, destination, workspace.id, confirmation);
+      history.trackWrite(write);
+      result = await write;
     } catch (cause) {
       const warning = moveLoss(cause);
       if (warning) setLoss({ destination, result: warning });

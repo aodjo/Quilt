@@ -1251,6 +1251,13 @@ export function undoDatabaseRowMove(id: string, undoId: string, workspaceId: str
   });
 }
 
+export function redoDatabaseRowMove(id: string, redoId: string, workspaceId: string) {
+  return request<DatabaseRowMoveResult>(`${BASE}/database/${encodeURIComponent(id)}/rows/move/redo`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Workspace-Id': workspaceId },
+    body: JSON.stringify({ redoId }),
+  });
+}
+
 // ── Trash ──
 
 export function fetchTrash(workspaceId?: string, signal?: AbortSignal) {

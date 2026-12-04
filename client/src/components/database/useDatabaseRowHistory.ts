@@ -1,121 +1,76 @@
-import { useCallback, useLayoutEffect, useMemo, useState } from 'react';
-import type { DbData, DbMutation } from '../../lib/api';
+import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
+import type { DatabaseHistoryDirection } from '../../lib/databaseActionHistory';
+import { notifyDatabaseRowPlacement } from '../../lib/databaseRowPlacement';
+import { mutateDatabase, type DbData, type DbMutation } from '../../lib/api';
+import { useDatabaseActionHistory, useDatabaseActionHistoryState, useDatabaseHistoryScope } from './useDatabaseActionHistory';
 
-type Direction = 'undo' | 'redo';
-type Entry = { id: string; requestId?: string };
-
-type History = {
-  sourceKey: string | undefined;
-  active: boolean;
-  queue: Promise<unknown>;
-  pending: number;
-  deferred: number;
-  undo: Entry[];
-  redo: Entry[];
-  seen: Set<string>;
-};
-
-const emptyFlags = { canUndo: false, canRedo: false, busy: false };
-
-/** Keeps server-acknowledged operations for one mounted database and actor. */
+/** Records acknowledged cell mutations while keeping the surface's write ordering. */
 export function useDatabaseRowHistory(
   sourceKey: string | undefined,
   mutate: (action: DbMutation) => Promise<DbData>,
-  { serializeWrites = true }: { serializeWrites?: boolean } = {},
+  { databaseId, workspaceId, serializeWrites = true }: {
+    databaseId?: string; workspaceId: string | null; serializeWrites?: boolean;
+  },
 ) {
-  const history = useMemo<History>(() => ({
-    sourceKey,
-    active: false,
-    queue: Promise.resolve(),
-    pending: 0,
-    deferred: 0,
-    undo: [],
-    redo: [],
-    seen: new Set(),
-  }), [sourceKey]);
-  const [snapshot, setSnapshot] = useState<{ history: History; flags: typeof emptyFlags }>();
-
+  const history = useDatabaseActionHistory();
+  const flags = useDatabaseActionHistoryState(history);
+  const scope = useDatabaseHistoryScope();
+  const sender = useRef(mutate);
+  useLayoutEffect(() => { sender.current = mutate; }, [mutate]);
+  const session = useMemo(() => ({ active: false, queue: Promise.resolve(), pending: 0, seen: new Set<string>() }), [sourceKey]);
   useLayoutEffect(() => {
-    history.active = true;
-    return () => { history.active = false; };
-  }, [history]);
-
-  const publish = useCallback(() => {
-    if (!history.active) return;
-    setSnapshot({ history, flags: {
-      canUndo: history.undo.length > 0,
-      canRedo: history.redo.length > 0,
-      busy: history.pending > 0,
-    } });
-  }, [history]);
-
-  const schedule = useCallback(<Result,>(operation: () => Promise<Result>): Promise<Result> => {
-    history.pending += 1;
-    publish();
-    const next = history.queue.then(operation).finally(() => {
-      history.pending -= 1;
-      publish();
-    });
-    history.queue = next.catch(() => undefined);
-    return next;
-  }, [history, publish]);
+    session.active = true;
+    return () => { session.active = false; };
+  }, [session]);
 
   const record = useCallback((action: DbMutation): Promise<DbData> => {
-    if (!history.sourceKey || (action.type !== 'row.update' && action.type !== 'row.bulkUpdate' && action.type !== 'row.paste')) {
-      return mutate(action);
+    if (!sourceKey || !databaseId) return sender.current(action);
+    const barrier = history.writeBarrier();
+    if (action.type !== 'row.update' && action.type !== 'row.bulkUpdate' && action.type !== 'row.paste') {
+      const write = barrier ? barrier.then(() => {
+        if (!session.active) throw new DOMException('Database changed', 'AbortError');
+        return sender.current(action);
+      }) : sender.current(action);
+      history.trackWrite(write);
+      return write;
     }
-    const historyId = action.historyId ?? (action.type === 'row.paste' ? action.requestId : crypto.randomUUID());
-    const send = async () => {
-      if (!history.active) throw new DOMException('Database changed', 'AbortError');
-      return mutate({ ...action, historyId });
+    const id = action.historyId ?? (action.type === 'row.paste' ? action.requestId : crypto.randomUUID());
+    const send = () => {
+      if (!session.active) throw new DOMException('Database changed', 'AbortError');
+      return sender.current({ ...action, historyId: id });
     };
-    // The full database already orders accepted writes in its transport queue. Send to that
-    // queue immediately unless this edit needs to follow a reversal we have yet to dispatch.
-    const canSend = !history.deferred && (!serializeWrites || !history.pending);
-    const sent = canSend ? send() : undefined;
-    if (!sent) history.deferred += 1;
+    // Full database writes already share a transport queue. Linked views order writes here.
+    const sent = !barrier && (!serializeWrites || !session.pending) ? send() : undefined;
     void sent?.catch(() => {});
-    return schedule(async () => {
-      const inFlight = sent ?? send();
-      if (!sent) history.deferred -= 1;
-      const data = await inFlight;
-      const acknowledgment = data.rowHistory;
-      if (history.active && acknowledgment?.id === historyId && acknowledgment.state === 'applied'
-        && acknowledgment.changed && !history.seen.has(historyId)) {
-        history.seen.add(historyId);
-        history.undo.push({ id: historyId });
-        history.redo.length = 0;
+    session.pending++;
+    const write = session.queue.then(async () => {
+      await barrier;
+      const data = await (sent ?? send());
+      const ack = data.rowHistory;
+      if (session.active && ack?.id === id && ack.state === 'applied' && ack.changed && !session.seen.has(id)) {
+        session.seen.add(id);
+        let requestId: string | undefined;
+        history.record(scope, {
+          id: `${databaseId}:${id}`,
+          apply: async (direction) => {
+            requestId ??= crypto.randomUUID();
+            const action: DbMutation = { type: 'row.history', historyId: id, direction, requestId };
+            const next = await (session.active ? sender.current(action) : mutateDatabase(databaseId, action, workspaceId));
+            const ack = next.rowHistory;
+            if (ack?.id !== id || ack.state !== (direction === 'undo' ? 'undone' : 'applied'))
+              throw new Error('Database history response did not match the request');
+            requestId = undefined;
+            if (workspaceId) notifyDatabaseRowPlacement(workspaceId, [databaseId]);
+          },
+        });
       }
       return data;
-    });
-  }, [history, mutate, schedule, serializeWrites]);
+    }).finally(() => { session.pending--; });
+    session.queue = write.then(() => {}, () => {});
+    history.trackWrite(write);
+    return write;
+  }, [history, scope, databaseId, workspaceId, serializeWrites, session, sourceKey]);
 
-  const run = useCallback((direction: Direction): Promise<DbData | undefined> => {
-    if (!history.sourceKey || !history.active) return Promise.resolve(undefined);
-    history.deferred += 1;
-    return schedule(async () => {
-      try {
-        if (!history.active) return undefined;
-        const stack = history[direction];
-        const entry = stack.at(-1);
-        if (!entry) return undefined;
-        const requestId = entry.requestId ??= crypto.randomUUID();
-        const data = await mutate({ type: 'row.history', historyId: entry.id, direction, requestId });
-        if (!history.active) return data;
-        const acknowledgment = data.rowHistory;
-        if (acknowledgment?.id !== entry.id || acknowledgment.state !== (direction === 'undo' ? 'undone' : 'applied')) {
-          throw new Error('Database history response did not match the request');
-        }
-        stack.pop();
-        const opposite = direction === 'undo' ? 'redo' : 'undo';
-        history[opposite].push({ id: entry.id });
-        return data;
-      } finally {
-        history.deferred -= 1;
-      }
-    });
-  }, [history, mutate, schedule]);
-
-  const flags = snapshot?.history === history ? snapshot.flags : emptyFlags;
+  const run = (direction: DatabaseHistoryDirection) => sourceKey ? history.run(direction) : Promise.resolve(false);
   return { record, run, ...flags };
 }

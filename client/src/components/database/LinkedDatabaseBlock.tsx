@@ -103,7 +103,7 @@ export function LinkedDatabaseBlock({
   const history = useDatabaseRowHistory(historyKey, (action) => {
     if (!sourceId) return Promise.reject(new DOMException('Database changed', 'AbortError'));
     return api.mutateDatabase(sourceId, action, workspaceId.current);
-  });
+  }, { databaseId: sourceId, workspaceId: workspaceId.current });
   const historyShortcuts = useDatabaseHistoryShortcuts(history, !!historyKey && sourceEditable, () => refresh.current());
   const choices = useDatabaseChoices(display === 'page' ? null : result?.data ?? null, workspaceId.current);
   const schema = result?.data.schema;
