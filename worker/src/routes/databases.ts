@@ -68,6 +68,7 @@ import {
 import { workspaceRole } from '../db/workspaces';
 import { DatabaseMoveError, moveDatabase } from '../db/database-move';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
+import { recordPageEditor } from '../db/page-editors';
 import { recordPersonAssignments } from '../db/inbox';
 import {
   deletedDatabaseProperty,
@@ -548,6 +549,7 @@ async function validateReferences(
     deny('Invalid row page reference');
 }
 const gate = 'EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND content=?)';
+const editorCommitGate = "EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND content ->> '_commit'=?)";
 interface Child {
   pageId: string;
   row: DbRow;
@@ -577,6 +579,8 @@ interface DatabaseCommitOptions {
   bulkDeleteReceipt?: string;
   pasteReceipt?: { id: string; actorId: string; hash: string };
   rowHistory?: DatabaseRowHistoryWrite;
+  editorId?: string;
+  trackRowEdits?: boolean;
 }
 
 function rowCopySourcesAvailable(page: Page, sourceIds: string[], actorId: string) {
@@ -633,6 +637,80 @@ function newPersonAssignments(before: DbData, after: DbData) {
   return result;
 }
 
+function rowContentsChanged(before: DbRow, after: DbRow, properties?: ReadonlySet<string>) {
+  if (before.pageFullWidth !== after.pageFullWidth || before.parentRowId !== after.parentRowId ||
+      !equal(before.dependsOn, after.dependsOn)) return true;
+  const keys = new Set([...Object.keys(before.cells), ...Object.keys(after.cells)]);
+  for (const key of keys)
+    if ((!properties || properties.has(key)) && !equal(before.cells[key], after.cells[key])) return true;
+  return false;
+}
+
+function databaseContentsChanged(before: DbData, after: DbData) {
+  const { revision: _previousRevision, rows: previousRows, ...previous } = before;
+  const { revision: _currentRevision, rows, ...current } = after;
+  return !equal(previous, current) || previousRows.length !== rows.length || rows.some((row, index) => {
+    const previousRow = previousRows[index]!;
+    return row.id !== previousRow.id || rowContentsChanged(previousRow, row);
+  });
+}
+
+function databaseRowEditorStatements(
+  db: D1Database, page: Page, token: string, children: Child[], removedRows: DbRow[], edits: DbRow[],
+  editorId: string | undefined, now: number,
+) {
+  const statements: D1PreparedStatement[] = [];
+  const condition = [page.id, token];
+  const newlyMaterialized = children.map(({ row, pageId }) => ({ rowId: row.id, pageId }));
+  // Hydration and synthetic pages created for Trash inherit a verified prior edit.
+  // The person opening or deleting the row is not its editor.
+  if (newlyMaterialized.length) statements.push(db.prepare(`
+    INSERT INTO page_last_editors(page_id,user_id,edited_at)
+    SELECT row_map.value ->> '$.pageId', prior.user_id, prior.edited_at
+    FROM json_each(?) row_map JOIN database_row_last_editors prior ON
+      prior.database_id=? AND prior.row_id=row_map.value ->> '$.rowId'
+    WHERE ${editorCommitGate}
+    ON CONFLICT(page_id) DO NOTHING
+  `).bind(JSON.stringify(newlyMaterialized), page.id, ...condition));
+
+  const editedPages = edits.flatMap(({ pageId }) => pageId ? [pageId] : []);
+  const lazyRows = edits.filter(({ pageId }) => !pageId).map(({ id }) => id);
+  const clearedRowIds = [...new Set([
+    ...newlyMaterialized.map(({ rowId }) => rowId), ...removedRows.map(({ id }) => id), ...(!editorId ? lazyRows : []),
+  ])];
+  if (clearedRowIds.length) statements.push(db.prepare(`
+    DELETE FROM database_row_last_editors WHERE database_id=? AND row_id IN(SELECT value FROM json_each(?))
+      AND ${editorCommitGate}
+  `).bind(page.id, JSON.stringify(clearedRowIds), ...condition));
+
+  if (!editorId) {
+    if (editedPages.length) statements.push(db.prepare(`
+      DELETE FROM page_last_editors WHERE page_id IN (
+        SELECT child.id FROM pages_meta child WHERE child.parent_id=? AND child.workspace_id IS ?
+          AND child.type='doc' AND child.id IN(SELECT value FROM json_each(?))
+      ) AND ${editorCommitGate}
+    `).bind(page.id, page.workspaceId ?? null, JSON.stringify(editedPages), ...condition));
+    return statements;
+  }
+  if (editedPages.length) statements.push(db.prepare(`
+    INSERT INTO page_last_editors(page_id,user_id,edited_at)
+    SELECT child.id,actor.id,? FROM pages_meta child JOIN users actor ON actor.id=?
+    WHERE child.parent_id=? AND child.workspace_id IS ? AND child.type='doc' AND child.wrapped_key IS NULL
+      AND child.id IN(SELECT value FROM json_each(?)) AND ${editorCommitGate}
+    ON CONFLICT(page_id) DO UPDATE SET user_id=excluded.user_id,
+      edited_at=MAX(page_last_editors.edited_at,excluded.edited_at)
+  `).bind(now, editorId, page.id, page.workspaceId ?? null, JSON.stringify(editedPages), ...condition));
+
+  if (lazyRows.length) statements.push(db.prepare(`
+    INSERT INTO database_row_last_editors(database_id,row_id,user_id,edited_at)
+    SELECT ?,row_id.value,actor.id,? FROM json_each(?) row_id JOIN users actor ON actor.id=?
+    WHERE ${editorCommitGate}
+    ON CONFLICT(database_id,row_id) DO UPDATE SET user_id=excluded.user_id,
+      edited_at=MAX(database_row_last_editors.edited_at,excluded.edited_at)
+  `).bind(page.id, now, JSON.stringify(lazyRows), editorId, ...condition));
+  return statements;
+}
+
 /** Every side effect is gated on this exact CAS commit, including trash snapshots. */
 async function commit(
   db: D1Database,
@@ -643,8 +721,10 @@ async function commit(
   recordEdit = true,
   repeatCreation?: RepeatCreation,
   activityActor?: ReturnType<typeof workspaceActivityActor>,
-  { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory }: DatabaseCommitOptions = {},
+  { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
+    editorId, trackRowEdits }: DatabaseCommitOptions = {},
 ): Promise<boolean> {
+  const edited = recordEdit && databaseContentsChanged(old.data, next);
   const now = repeatCreation?.processedAt ?? Date.now(),
     token = crypto.randomUUID(),
     serialized = JSON.stringify({ ...next, _commit: token });
@@ -680,6 +760,13 @@ async function commit(
     removedTemplates.length > 0 ||
     old.data.views.some((view) => !next.views.some((entry) => entry.id === view.id));
   const oldRows = new Map(old.data.rows.map((row) => [row.id, row]));
+  const previousTypes = new Map(old.data.schema.properties.map(({ id, type }) => [id, type]));
+  const comparableProperties = trackRowEdits && new Set(next.schema.properties
+    .filter(({ id, type }) => previousTypes.get(id) === type).map(({ id }) => id));
+  const rowEdits = edited && comparableProperties ? next.rows.filter((row) => {
+    const previous = oldRows.get(row.id);
+    return !previous || rowContentsChanged(previous, row, comparableProperties);
+  }) : [];
   const newChildIds = new Set(children.map(({ pageId }) => pageId));
   const titleChanges = next.rows.flatMap((row) => {
     if (!row.pageId || newChildIds.has(row.pageId)) return [];
@@ -719,7 +806,7 @@ async function commit(
         ${historyPrecondition.sql} ${copyPreconditions ? `AND ${copyPreconditions.sql}` : ''}`,
       )
       .bind(
-        serialized, recordEdit ? now : old.content.updatedAt, page.id, old.raw,
+        serialized, edited ? now : old.content.updatedAt, page.id, old.raw,
         ...childValues, ...repeatValues, ...archivePrecondition.values, ...linkedPrecondition.values,
         ...bulkPermissionValues, ...pasteKey, ...historyPrecondition.values, ...(copyPreconditions?.values ?? []),
       ),
@@ -740,7 +827,7 @@ async function commit(
       `SELECT CASE WHEN NOT (${gate}) OR changes()=1 THEN 1 ELSE json('linked_property_conflict') END`,
     ).bind(...condition));
   }
-  if (recordEdit && activityActor) {
+  if (edited && activityActor) {
     statements.push(recordWorkspaceActivity(db, {
       ...activityActor, pageId: page.id, kind: 'databaseEdited', createdAt: now, requireChange: true,
     }));
@@ -755,12 +842,15 @@ async function commit(
       }));
     }
   }
-  if (recordEdit) {
+  if (edited) {
     statements.push(
       db
         .prepare(`UPDATE pages_meta SET updated_at=? WHERE id=? AND ${gate}`)
         .bind(now, page.id, ...condition),
     );
+    statements.push(editorId ? recordPageEditor(db, page.id, editorId, now, true) : db.prepare(
+      `DELETE FROM page_last_editors WHERE page_id=? AND ${editorCommitGate}`,
+    ).bind(page.id, page.id, token));
     statements.push(
       db
         .prepare(
@@ -785,6 +875,10 @@ async function commit(
         .bind(page.id, ...condition, page.id),
     );
   }
+  if (linkedProperty && editorId) statements.push(db.prepare(
+    `UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=? AND ${editorCommitGate}`,
+  ).bind(now, linkedProperty.destination.id, page.id, token),
+    recordPageEditor(db, linkedProperty.destination.id, editorId, now, true));
   if (children.length) {
     const nextIndex = new Map(next.rows.map((row, index) => [row.id, index]));
     const metadata = JSON.stringify(children.map((child) => ({
@@ -834,6 +928,7 @@ async function commit(
         .bind(now, titleChangesJson, page.id, ...condition),
     );
   }
+  statements.push(...databaseRowEditorStatements(db, page, token, children, removedRows, rowEdits, editorId, now));
   const removed = trashedRows.filter((row) => row.pageId);
   if (removed.length)
     statements.push(
@@ -898,7 +993,9 @@ function trashChildren(
   const rowSnapshots = JSON.stringify(Object.fromEntries(rows.map((row) => [row.pageId!, row])));
   const subtree = `WITH RECURSIVE subtree(id) AS(SELECT id FROM pages_meta WHERE id IN(SELECT value FROM json_each(?)) AND parent_id=? UNION SELECT p.id FROM pages_meta p JOIN subtree s ON p.parent_id=s.id) SELECT id FROM subtree`;
   const selected = `json_extract(page_meta_json,'$._databaseDeletion')=?`;
-  const metadata = `json_object('id',p.id,'title',p.title,'parentId',p.parent_id,'type',p.type,'icon',p.icon,'cover',p.cover,'scope',p.scope,'ownerId',p.owner_id,'teamId',p.team_id,'workspaceId',p.workspace_id,'order',p.sort_order,'wrappedKey',p.wrapped_key,'createdAt',p.created_at,'updatedAt',p.updated_at,'_trashContentUpdatedAt',(SELECT c.updated_at FROM page_content c WHERE c.page_id=p.id),'_databaseDeletion',?,'_databaseId',?,'_databaseCreatedAt',?,'_databaseProperties',json(?),'_databaseRow',json(COALESCE((SELECT value FROM json_each(?) WHERE key=p.id),'null'))${bulkDeleteReceipt ? ",'_databaseBulkDelete',?" : ''})`;
+  const nestedEditors = `CASE WHEN p.type='database' THEN (SELECT json_group_array(json_array(row_id,user_id,edited_at))
+    FROM database_row_last_editors WHERE database_id=p.id) END`;
+  const metadata = `json_object('id',p.id,'title',p.title,'parentId',p.parent_id,'type',p.type,'icon',p.icon,'cover',p.cover,'scope',p.scope,'ownerId',p.owner_id,'teamId',p.team_id,'workspaceId',p.workspace_id,'order',p.sort_order,'wrappedKey',p.wrapped_key,'createdAt',p.created_at,'updatedAt',p.updated_at,'_lastEditorId',editor.user_id,'_lastEditorAt',editor.edited_at,'_databaseRowEditors',json(${nestedEditors}),'_trashContentUpdatedAt',(SELECT c.updated_at FROM page_content c WHERE c.page_id=p.id),'_databaseDeletion',?,'_databaseId',?,'_databaseCreatedAt',?,'_databaseProperties',json(?),'_databaseRow',json(COALESCE((SELECT value FROM json_each(?) WHERE key=p.id),'null'))${bulkDeleteReceipt ? ",'_databaseBulkDelete',?" : ''})`;
   return [
     db
       .prepare(
@@ -908,7 +1005,8 @@ function trashChildren(
       (SELECT json_group_array(json_object('pageId',page_id,'commentId',comment_id,'emoji',emoji,'userId',user_id,'userName',user_name)) FROM comment_reactions WHERE page_id=p.id),
       (SELECT json_group_array(json_object('pageId',page_id,'userId',user_id,'position',position,'createdAt',created_at)) FROM favorites WHERE page_id=p.id),
       (SELECT json_group_array(json_object('filename',filename,'content',content,'createdAt',created_at)) FROM page_history WHERE page_id=p.id),?
-      FROM pages_meta p WHERE p.id IN(${subtree}) AND ${gate}`,
+      FROM pages_meta p LEFT JOIN page_last_editors editor ON editor.page_id=p.id
+      WHERE p.id IN(${subtree}) AND ${gate}`,
       )
       .bind(
         token,
@@ -1043,7 +1141,7 @@ databaseRouter.put('/:id/templates/:templateId/repeat', async (c) => {
         } catch (cause) {
           return deny(cause instanceof Error ? cause.message : 'Invalid repeat occurrence');
         }
-        await db.prepare(
+        const update = db.prepare(
           `INSERT INTO database_template_repeats
              (page_id,template_id,actor_id,workspace_id,settings_json,version,next_run_at,available_at)
            SELECT ?,?,?,?,?,?,?,? WHERE ${gate} AND ${templateRepeatSourceGate}
@@ -1055,16 +1153,18 @@ databaseRouter.put('/:id/templates/:templateId/repeat', async (c) => {
         ).bind(
           page.id, templateId, actor, page.workspaceId ?? null, settingsJson,
           crypto.randomUUID(), due, due, ...guard,
-        ).run();
+        );
+        await db.batch([update, recordPageEditor(db, page.id, actor, Date.now(), true)]);
         const saved = await getTemplateRepeat(db, page.id, templateId);
         if (saved && saved.actor_id === actor && saved.settings_json === settingsJson &&
             saved.workspace_id === (page.workspaceId ?? null))
           return c.json({ repeat: projectTemplateRepeat(saved, page) });
       } else {
-        await db.prepare(
+        const remove = db.prepare(
           `DELETE FROM database_template_repeats WHERE page_id=? AND template_id=?
            AND ${gate} AND ${templateRepeatSourceGate}`,
-        ).bind(page.id, templateId, ...guard).run();
+        ).bind(page.id, templateId, ...guard);
+        await db.batch([remove, recordPageEditor(db, page.id, actor, Date.now(), true)]);
         if (!(await getTemplateRepeat(db, page.id, templateId))) return c.json({ repeat: null });
       }
     }
@@ -1247,6 +1347,7 @@ databaseRouter.post('/linked/:linkId/properties', async (c) => {
       const viewJson = JSON.stringify(applied.views[0]);
       if (await commit(db, source, old, next, [], true, undefined, workspaceActivityActor(c.get('user')), {
         linkedProperty: { id: linkId, oldViewJson: link.view_json, viewJson, destination, destinationContent, actorId },
+        editorId: actorId,
       })) return c.json({ propertyId, revision: next.revision, viewRevision: await requestFingerprint(viewJson) });
     }
     return stale();
@@ -1275,7 +1376,7 @@ databaseRouter.get('/linked/:linkId', async (c) => {
 databaseRouter.patch('/linked/:linkId', async (c) => {
   try {
     const id = c.req.param('linkId');
-    const { source, link, canConfigure } = await openLinkedView(c, id);
+    const { source, link, canConfigure, destination, destinationContent } = await openLinkedView(c, id);
     if (!canConfigure) return deny('Destination document is read-only', 403);
     const body = (await readBody(c)) as { view?: unknown; colorOperation?: unknown; viewRevision?: unknown } | null;
     if (!body || typeof body.viewRevision !== 'string' ||
@@ -1320,16 +1421,25 @@ databaseRouter.patch('/linked/:linkId', async (c) => {
         );
     if (view.id !== id) return deny('Invalid linked database view ID');
     const serialized = JSON.stringify(view);
-    if (serialized === link.view_json)
-      return c.json({ success: true, viewRevision: await requestFingerprint(serialized) });
+    if (equal(view, previous))
+      return c.json({ success: true, viewRevision: await requestFingerprint(link.view_json) });
     if (body.viewRevision !== await requestFingerprint(link.view_json))
       return deny('Linked view settings changed. Reopen the settings to edit the latest version.', 409);
     const changedColors = body.colorOperation !== undefined || !equal(previous.conditionalColors, view.conditionalColors);
-    const update = await c.env.DB
-      .prepare(`UPDATE linked_database_views SET view_json=? WHERE id=? AND view_json=?
+    const db = c.env.DB, actorId = c.get('userId'), now = Date.now();
+    const update = db.prepare(`UPDATE linked_database_views SET view_json=? WHERE id=? AND view_json=?
+        AND EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND created_at=? AND type='doc' AND wrapped_key IS NULL)
+        AND EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND type='doc' AND content=?)
+        AND (${pagePermissionRankQuery(true)})>=?
         ${changedColors ? "AND EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND type='database' AND content=?)" : ''}`)
-      .bind(serialized, id, link.view_json, ...(changedColors ? [source.id, sourceRevision] : [])).run();
-    if (!update.meta.changes) return deny('Linked view settings changed. Reopen the settings to edit the latest version.', 409);
+      .bind(serialized, id, link.view_json, destination.id, destination.createdAt, destination.id, destinationContent,
+        destination.id, actorId, actorId, actorId, actorId, permissionRank('edit'),
+        ...(changedColors ? [source.id, sourceRevision] : []));
+    const [committed] = await db.batch([update,
+      db.prepare('UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=? AND changes()=1').bind(now, destination.id),
+      recordPageEditor(db, destination.id, actorId, now, true),
+    ]);
+    if (!committed?.meta.changes) return deny('Linked view settings changed. Reopen the settings to edit the latest version.', 409);
     return c.json({ success: true, viewRevision: await requestFingerprint(serialized) });
   } catch (error) {
     return errorResponse(c, error);
@@ -1683,7 +1793,7 @@ async function reversedRowHistory(
       type: 'transition', id, actorId, requestId, direction, sequence: entry.sequence, state, changed,
     };
     if (await commit(db, page, old, next, [], changed, undefined, workspaceActivityActor(c.get('user')), {
-      bulkActorId: actorId, rowHistory,
+      bulkActorId: actorId, rowHistory, editorId: c.get('sessionId') ? actorId : undefined, trackRowEdits: true,
     })) return { page, data: next, rowHistory: { id, state, changed } };
   }
   return deny('The database changed repeatedly. Please retry.', 409);
@@ -1803,10 +1913,12 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
     }
     const isBulk = action.type === 'row.bulkUpdate' || action.type === 'row.bulkDelete' ||
       action.type === 'row.bulkDuplicate' || action.type === 'row.paste';
+    const trackRowEdits = action.type.startsWith('row.') && action.type !== 'row.move' &&
+      action.type !== 'row.delete' && action.type !== 'row.bulkDelete';
     const rowHistory = historyIntent && { ...historyIntent, changed, ...(changed && { diff: databaseRowHistoryDiff(old.data, next) }) };
     if (await commit(c.env.DB, page, old, next, children, changed, undefined,
       workspaceActivityActor(c.get('user')), { bulkActorId: isBulk || rowHistory ? actorId : undefined,
-        bulkDeleteReceipt, pasteReceipt, rowHistory }))
+        bulkDeleteReceipt, pasteReceipt, rowHistory, editorId: c.get('sessionId') ? actorId : undefined, trackRowEdits }))
       return { page, data: next, ...(rowHistory && { rowHistory: { id: rowHistory.id, state: 'applied', changed } }) };
   }
   return deny('The database changed repeatedly. Please retry.', 409);
@@ -1914,6 +2026,7 @@ databaseRouter.post('/:id/deleted-properties/:deletionId/restore', async (c) => 
       await validateReferences(db, actorId, page, next, old.data);
       if (await commit(db, page, old, next, [], true, undefined, workspaceActivityActor(c.get('user')), {
         restoredProperty: { propertyId: deleted.id, deletionId, actorId },
+        editorId: actorId,
       })) {
         c.header('ETag', `"db-${next.revision}"`);
         return c.json(await decorate(c, page, next));
@@ -2034,8 +2147,9 @@ databaseRouter.put('/:id', async (c) => {
       structureLock: old.data.structureLock,
     });
     await validateReferences(c.env.DB, c.get('userId'), page, next, old.data);
-    const changed = !equal({ ...next, revision: old.data.revision }, old.data);
-    if (!(await commit(c.env.DB, page, old, next, [], true, undefined, changed ? workspaceActivityActor(c.get('user')) : undefined)))
+    if (!(await commit(c.env.DB, page, old, next, [], true, undefined, workspaceActivityActor(c.get('user')), {
+      editorId: c.get('sessionId') ? c.get('userId') : undefined, trackRowEdits: true,
+    })))
       deny('The database changed. Reload before replacing it.', 409);
     return c.json({ success: true, revision: next.revision });
   } catch (error) {

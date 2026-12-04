@@ -835,6 +835,8 @@ test('repeating database templates atomically create one independent row and res
     assert.equal(first.createdBy, 'owner');
     assert.equal(first.cells.title, 'Weekly plan');
     assert.ok(first.pageId);
+    assert.equal(f.db.sqlite.prepare('SELECT 1 FROM page_last_editors WHERE page_id IN (?,?)')
+      .get(f.page.id, first.pageId), undefined);
     const readBody = (id: string) => JSON.parse((f.db.sqlite.prepare(
       'SELECT content FROM page_content WHERE page_id=?',
     ).get(id) as { content: string }).content);
@@ -5631,6 +5633,160 @@ test('database Trash preview uses its frozen default view and omits live relatio
       !raw.includes('Filtered archived row') && !raw.includes('private-row'));
     assert.equal((await f.req('owner', '/api/pages/' + f.page.id)).status, 404);
     assert.equal((await f.req('owner', '/api/pages/' + pageId)).status, 404);
+  } finally {
+    f.close();
+  }
+});
+
+test('database editor provenance follows real row writes through materialization and Trash', async () => {
+  const f = await fixture();
+  const pageEditor = (id: string) => f.db.sqlite.prepare(
+    'SELECT user_id AS actor, edited_at AS stamp FROM page_last_editors WHERE page_id=?',
+  ).get(id);
+  const lazyEditor = (id: string) => f.db.sqlite.prepare(
+    'SELECT user_id AS actor, edited_at AS stamp FROM database_row_last_editors WHERE database_id=? AND row_id=?',
+  ).get(f.page.id, id);
+  try {
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'edit',
+    })).status, 200);
+    await f.addRow('open-later', 'Untouched');
+    await f.addRow('trash-lazy', 'Untouched');
+    const edit = { type: 'row.update', id: 'open-later', cells: { title: 'Changed by member' }, historyId: 'edit-a' } as const;
+    await f.mutate(edit, 'member');
+    await f.mutate({ type: 'row.update', id: 'trash-lazy', cells: { title: 'Changed by member' } }, 'member');
+    const writer = lazyEditor('open-later');
+    assert.equal(writer?.actor, 'member');
+    assert.equal(pageEditor(f.page.id)?.actor, 'member');
+
+    const replacement = await f.get();
+    replacement.rows.find(({ id }) => id === 'open-later')!.updatedBy = 'other';
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', replacement)).status, 200);
+    assert.deepEqual(lazyEditor('open-later'), writer);
+    assert.equal(pageEditor(f.page.id)?.actor, 'member');
+    assert.equal((await f.req('owner', f.endpoint, 'PUT', replacement)).status, 409);
+
+    const materialize = await f.req('owner', f.endpoint + '/row/open-later/page');
+    assert.equal(materialize.status, 200);
+    const { pageId } = await materialize.json() as { pageId: string };
+    assert.deepEqual(pageEditor(pageId), writer);
+    assert.equal(lazyEditor('open-later'), undefined);
+    assert.equal(pageEditor(f.page.id)?.actor, 'member');
+
+    await f.mutate({ type: 'row.pageWidth', id: 'open-later', rowFullWidth: true });
+    assert.equal(pageEditor(pageId)?.actor, 'owner');
+    await f.mutate(edit, 'member');
+    assert.equal(pageEditor(pageId)?.actor, 'owner');
+    await f.mutate({ type: 'row.history', historyId: 'edit-a', direction: 'undo', requestId: 'undo-a' }, 'member');
+    await f.mutate({ type: 'row.history', historyId: 'edit-a', direction: 'redo', requestId: 'redo-a' }, 'member');
+    assert.equal(pageEditor(pageId)?.actor, 'member');
+    assert.equal((await f.req('owner', `/api/pages/${pageId}`)).status, 200);
+    const lastByRow = { 'open-later': pageEditor(pageId), 'trash-lazy': lazyEditor('trash-lazy') };
+
+    await f.mutate({ type: 'row.bulkDelete', ids: ['open-later', 'trash-lazy'] });
+    assert.equal(pageEditor(f.page.id)?.actor, 'owner');
+    const archived = f.db.sqlite.prepare(`SELECT page_meta_json AS metadata FROM trash_meta
+      WHERE page_meta_json ->> '_databaseId'=? AND page_meta_json ->> '$._databaseRow.id' IS NOT NULL`).all(f.page.id);
+    assert.equal(archived.length, 2);
+    for (const { metadata } of archived) {
+      const item = JSON.parse(String(metadata)) as {
+        _lastEditorId: string; _lastEditorAt: number; _databaseRow: { id: keyof typeof lastByRow };
+      };
+      assert.equal(item._lastEditorId, 'member');
+      assert.equal(item._lastEditorAt, lastByRow[item._databaseRow.id]?.stamp);
+      assert.equal(lazyEditor(item._databaseRow.id), undefined);
+    }
+
+    await f.mutate({ type: 'property.add', property: { id: 'note', name: 'Note', type: 'text' } });
+    await f.addRow('guest-open');
+    await f.addRow('guest-lazy');
+    const guestRow = await (await f.req('owner', f.endpoint + '/row/guest-open/page')).json() as { pageId: string };
+    assert.equal(pageEditor(guestRow.pageId)?.actor, 'owner');
+    assert.equal(lazyEditor('guest-lazy')?.actor, 'owner');
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing`, 'PUT', {
+      access: 'link', permission: 'edit',
+    })).status, 200);
+    const visit = await f.req('', '/api/link-pages/' + f.page.id);
+    const cookie = visit.headers.get('set-cookie')?.split(';')[0] ?? '';
+    const response = await f.req('', f.endpoint + '/mutate', 'POST', {
+      type: 'row.bulkUpdate', ids: ['guest-open', 'guest-lazy'], cells: { note: 'Guest edit' },
+    }, { cookie, 'X-Link-Page-Id': f.page.id });
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.equal(pageEditor(f.page.id), undefined);
+    assert.equal(pageEditor(guestRow.pageId), undefined);
+    assert.equal(lazyEditor('guest-lazy'), undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('saving a linked view configuration records only its destination editor', async () => {
+  const f = await fixture();
+  const pageEditor = (id: string) => f.db.sqlite.prepare(
+    'SELECT user_id AS actor, edited_at AS stamp FROM page_last_editors WHERE page_id=?',
+  ).get(id);
+  try {
+    const host = await f.create('Linked view host', 'doc');
+    for (const [id, permission] of [[f.page.id, 'view'], [host.id, 'edit']]) {
+      assert.equal((await f.req('owner', `/api/pages/${id}/sharing/people`, 'POST', {
+        email: 'member@example.test', permission,
+      })).status, 200);
+    }
+    await f.addRow('initial');
+    const sourceEditor = pageEditor(f.page.id);
+    const id = crypto.randomUUID();
+    const link = `/api/database/linked/${id}`;
+    const view = { ...(await f.get()).views[0]!, id };
+    assert.equal((await f.req('owner', f.endpoint + '/linked', 'POST', { id, pageId: host.id, view })).status, 200);
+    const initial = await (await f.req('member', link)).json() as { viewRevision: string };
+    const updated = { view: { ...view, name: 'Member saved view' }, viewRevision: initial.viewRevision };
+    const save = await f.req('member', link, 'PATCH', updated);
+    assert.equal(save.status, 200, await save.clone().text());
+    const destinationEditor = pageEditor(host.id);
+    assert.equal(destinationEditor?.actor, 'member');
+    assert.deepEqual(pageEditor(f.page.id), sourceEditor);
+
+    assert.equal((await f.req('owner', link, 'PATCH', updated)).status, 200);
+    assert.deepEqual(pageEditor(host.id), destinationEditor);
+    assert.equal((await f.req('owner', link, 'PATCH', {
+      ...updated, view: { ...view, name: 'Lost stale edit' },
+    })).status, 409);
+    assert.deepEqual(pageEditor(host.id), destinationEditor);
+  } finally {
+    await f.close();
+  }
+});
+
+test('whole database Trash preserves trusted lazy row attribution without reviving stale rows or former users', async () => {
+  const f = await fixture();
+  try {
+    await f.addRow('attributed', 'Lazy row with editor');
+    await f.addRow('deleted-user-row', 'Lazy row by deleted account');
+    await f.addRow('materialized', 'Already materialized row');
+    const materialized = await f.req('owner', f.endpoint + '/row/materialized/page');
+    assert.ok(materialized.ok, await materialized.clone().text());
+    const editedAt = Date.now();
+    const trust = f.db.sqlite.prepare('INSERT OR REPLACE INTO database_row_last_editors(database_id,row_id,user_id,edited_at) VALUES(?,?,?,?)');
+    trust.run(f.page.id, 'attributed', 'owner', editedAt);
+    trust.run(f.page.id, 'deleted-user-row', 'other', editedAt);
+    trust.run(f.page.id, 'materialized', 'member', editedAt);
+    trust.run(f.page.id, 'stale-row', 'member', editedAt);
+    assert.equal((await f.req('owner', '/api/pages/' + f.page.id, 'DELETE')).status, 200);
+    const archived = f.db.sqlite.prepare('SELECT trash_id,page_meta_json FROM trash_meta WHERE page_id=?').get(f.page.id)!;
+    assert.deepEqual(JSON.parse(String(archived.page_meta_json))._databaseRowEditors, [
+      ['attributed', 'owner', editedAt], ['deleted-user-row', 'other', editedAt],
+    ]);
+    assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) AS count FROM database_row_last_editors WHERE database_id=?').get(f.page.id)?.count, 0);
+    const path = '/api/trash/' + archived.trash_id;
+    const view = await f.req('owner', path);
+    assert.equal(view.status, 200);
+    const body = await view.text();
+    assert.doesNotMatch(body, /_databaseRowEditors|lastEditorId|stale-row/);
+    f.db.sqlite.prepare("DELETE FROM users WHERE id='other'").run();
+    const restore = await f.req('owner', path + '/restore', 'POST');
+    assert.equal(restore.status, 200, await restore.clone().text());
+    const live = f.db.sqlite.prepare('SELECT row_id,user_id,edited_at FROM database_row_last_editors WHERE database_id=?').all(f.page.id);
+    assert.deepEqual(live.map((entry) => ({ ...entry })), [{ row_id: 'attributed', user_id: 'owner', edited_at: editedAt }]);
   } finally {
     f.close();
   }
