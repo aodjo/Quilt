@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, FileText, RotateCcw, Search, Table2, Trash2, X } from 'lucide-react';
+import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
 import * as api from '../lib/api';
 import type { TrashItem, TrashPreview } from '../lib/api';
@@ -20,7 +21,7 @@ interface Filters {
   query: string;
   parent: string;
   teamspace: string;
-  editor: string;
+  editor?: string;
 }
 
 type TrashAction = { kind: 'restore' | 'delete'; item: TrashItem; invoker: HTMLButtonElement };
@@ -32,7 +33,7 @@ function readFilters(params: URLSearchParams): Filters {
     query: params.get('q') ?? '',
     parent: params.get('parent') ?? '',
     teamspace: params.get('teamspace') ?? '',
-    editor: params.get('editor') ?? '',
+    editor: params.get('editor') ?? undefined,
   };
 }
 
@@ -41,7 +42,7 @@ function trashPath({ query, parent, teamspace, editor }: Filters, previewId?: st
   if (query) params.set('q', query);
   if (parent) params.set('parent', parent);
   if (teamspace) params.set('teamspace', teamspace);
-  if (editor) params.set('editor', editor);
+  if (editor !== undefined) params.set('editor', editor);
   if (previewId) params.set('preview', previewId);
   const search = params.toString();
   return search ? '/trash?' + search : '/trash';
@@ -135,6 +136,7 @@ function TrashList({ workspaceId, filters: initial, onAction, busy, deleted, pop
   popup: boolean;
 }) {
   const { t, locale } = useI18n();
+  const { user } = useAppContext();
   const [filters, setFilters] = useState(initial);
   const [limit, setLimit] = useState(pageSize);
   const more = useRef<HTMLButtonElement>(null);
@@ -142,8 +144,11 @@ function TrashList({ workspaceId, filters: initial, onAction, busy, deleted, pop
   const input = useRef<HTMLInputElement>(null);
   const load = useCallback((signal: AbortSignal) => api.fetchTrash(workspaceId, signal), [workspaceId]);
   const { state, retry } = useTrashRead(load);
+  const defaultEditor = user && state.state === 'ready' && state.value.items.some((item) => item.lastEditor?.id === user.id)
+    ? user.id : '';
+  const selection = { ...filters, editor: filters.editor ?? defaultEditor };
   const items = state.state === 'ready' ? state.value.items.filter(({ trashId }) => !deleted.has(trashId)) : [];
-  const matches = matchItems(items, filters, locale, t('common.untitled'));
+  const matches = matchItems(items, selection, locale, t('common.untitled'));
   const hasMore = matches.length > limit;
 
   useEffect(() => {
@@ -172,13 +177,13 @@ function TrashList({ workspaceId, filters: initial, onAction, busy, deleted, pop
     if (item.lastEditor) editors.set(item.lastEditor.id, item.lastEditor.name);
   }
   const filter = (kind: 'editor' | 'parent' | 'teamspace', label: string, options: Map<string, string>) =>
-    (options.size > 0 || filters[kind]) && (
+    (options.size > 0 || selection[kind]) && (
       <label className="trash-filter">
         <span>{label}</span>
-        <select data-trash-filter={kind} value={filters[kind]}
+        <select data-trash-filter={kind} value={selection[kind]}
           onChange={(event) => set(kind, event.target.value)}>
           <option value="">{t('trash.filterAll')}</option>
-          {!options.has(filters[kind]) && filters[kind] && <option value={filters[kind]}>{t('trash.filterUnavailable')}</option>}
+          {!options.has(selection[kind]) && selection[kind] && <option value={selection[kind]}>{t('trash.filterUnavailable')}</option>}
           {[...options].sort((a, b) => a[1].localeCompare(b[1], locale)).map(([id, name]) =>
             <option key={id} value={id}>{name}</option>)}
         </select>
@@ -208,12 +213,12 @@ function TrashList({ workspaceId, filters: initial, onAction, busy, deleted, pop
       <div className="trash-results" ref={results} aria-busy={state.state === 'loading'}>
         {state.state !== 'ready' ? <TrashReadState failed={state.state === 'error'} retry={retry} />
           : matches.length === 0 ? <p className="trash-message" role="status">
-            {t(items.length || Object.values(filters).some(Boolean) ? 'trash.noResults' : 'trash.empty')}
+            {t(items.length || Object.values(selection).some(Boolean) ? 'trash.noResults' : 'trash.empty')}
           </p> : (
             <ul className="trash-list">
               {matches.slice(0, limit).map((item) => (
                 <li className="trash-item" data-trash-id={item.trashId} key={item.trashId}>
-                  <Link className="trash-entry" data-trash-open="" to={trashPath(filters, item.trashId)}>
+                  <Link className="trash-entry" data-trash-open="" to={trashPath(selection, item.trashId)}>
                     <EntryIcon item={item} />
                     <span className="trash-entry-details">
                       <span className="trash-entry-title">{item.title || t('common.untitled')}</span>
