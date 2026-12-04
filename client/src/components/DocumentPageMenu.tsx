@@ -1,35 +1,43 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download } from 'lucide-react';
+import { Archive, Download } from 'lucide-react';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
 import * as api from '../lib/api';
 import { databaseExportAsset, databaseExportComments, databaseExportLinkedView, databaseExportPageLoader } from '../lib/databaseExportPages';
 import { downloadFile } from '../lib/downloadFile';
 import { useWorkspaces } from '../workspaces';
+import type { PageArchiveControls } from '../hooks/usePageArchive';
 import { DatabaseExportDialog, type DatabaseExportOptions } from './database/DatabaseExportDialog';
-import { PageActionMenu } from './PageActionMenu';
+import { PageActionMenu, type PageActionMenuItem } from './PageActionMenu';
 
 interface Props {
   page: api.Page;
   permission: api.Page['permission'];
+  archive: PageArchiveControls;
   hasPendingEdits: () => boolean;
 }
 
-export function DocumentPageMenu({ page, permission, hasPendingEdits }: Props) {
+export function DocumentPageMenu({ page, permission, archive, hasPendingEdits }: Props) {
   const { user } = useAppContext();
   const { active: workspace } = useWorkspaces();
   const workspaceId = api.getWorkspaceId();
   const guest = workspace.role === 'guest';
-  if (!user || !permission || page.wrappedKey || (guest && permission !== 'full')) return null;
+  if (!user || !permission) return null;
+  const canExport = !page.wrappedKey && (!guest || permission === 'full');
+  const canArchive = (permission === 'edit' || permission === 'full') && archive.archive === null;
+  if (!canExport && !canArchive) return null;
   return <DocumentExportAction key={JSON.stringify([user.id, workspaceId, page.id, guest])}
-    page={page} actorId={user.id} workspaceId={workspaceId} guest={guest} hasPendingEdits={hasPendingEdits} />;
+    page={page} actorId={user.id} workspaceId={workspaceId} guest={guest} hasPendingEdits={hasPendingEdits}
+    canExport={canExport} archive={canArchive ? archive : undefined} />;
 }
 
-function DocumentExportAction({ page, actorId, workspaceId, guest, hasPendingEdits }: {
+function DocumentExportAction({ page, actorId, workspaceId, guest, hasPendingEdits, canExport, archive }: {
   page: api.Page;
   actorId: string;
   workspaceId: string | null;
   guest: boolean;
+  canExport: boolean;
+  archive?: PageArchiveControls;
   hasPendingEdits: () => boolean;
 }) {
   const { t, locale } = useI18n();
@@ -91,13 +99,15 @@ function DocumentExportAction({ page, actorId, workspaceId, guest, hasPendingEdi
     }
   };
 
+  const actions: PageActionMenuItem[] = [];
+  if (archive) actions.push({ id: 'archive', label: t('page.archive.action'), icon: <Archive size={16} />,
+    disabled: archive.pending, run: () => { void archive.change(true); } });
+  if (canExport) actions.push({ id: 'export', label: t('page.actions.export'), icon: <Download size={16} />,
+    run: () => { setExported(false); setOpen(true); } });
   return (
     <div className="document-page-menu">
-      <PageActionMenu label={t('page.actions.label')} groups={[[{
-        id: 'export', label: t('page.actions.export'), icon: <Download size={16} />,
-        run: () => { setExported(false); setOpen(true); },
-      }]]} />
-      {open && <DatabaseExportDialog kind="document" supportsFolders actorId={actorId}
+      <PageActionMenu label={t('page.actions.label')} groups={[actions]} />
+      {canExport && open && <DatabaseExportDialog kind="document" supportsFolders actorId={actorId}
         onExport={prepareExport} onClose={() => setOpen(false)} />}
       {exported && !open && <p className="qdb-view-link-status" data-page-action-feedback="" role="status">
         {t('page.actions.exported')}

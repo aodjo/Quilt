@@ -3,6 +3,7 @@ import { useDocument } from '../hooks/useDocument';
 import { useCollaboration } from '../hooks/useCollaboration';
 import { commentNotificationIds, usePageComments } from '../hooks/usePageComments';
 import { useCommentPermalink, usePermalinkCommentLocation } from '../hooks/useCommentPermalink';
+import { usePageArchive } from '../hooks/usePageArchive';
 import { useAppContext } from '../App';
 import { Breadcrumb } from './Breadcrumb';
 import { PageHeader } from './PageHeader';
@@ -22,6 +23,7 @@ import { PublishDialog } from './PublishDialog';
 import { DocumentPresence } from './DocumentPresence';
 import { DocumentHistory } from './DocumentHistory';
 import { DocumentPageMenu } from './DocumentPageMenu';
+import { PageArchiveBanner } from './PageArchiveBanner';
 import { WorkspaceNavigationButton } from './WorkspaceNavigation';
 import { ReadOnlyBlocks } from './PublishedPage';
 import './document-chrome.css';
@@ -83,6 +85,7 @@ export function Editor({ pageId }: Props) {
     return () => { mounted.current = false; };
   }, []);
   const permission = collaboration.state?.permission ?? page?.permission;
+  const archive = usePageArchive(page?.type === 'doc' ? pageId : undefined, page?.archive);
   const comments = useCommentPermalink(pageId, !!page && !!permission);
   const locateComment = usePermalinkCommentLocation(pageId, comments.targetCommentId, pageRoot);
 
@@ -348,11 +351,12 @@ export function Editor({ pageId }: Props) {
             </button>
           )}
           {page?.type === 'doc' && (
-            <DocumentPageMenu page={page} permission={permission}
+            <DocumentPageMenu page={page} permission={permission} archive={archive}
               hasPendingEdits={() => hasUnsavedChanges() || !!collaboration.client?.state.pending} />
           )}
         </div>
       </header>
+      <PageArchiveBanner status={archive} pageId={pageId} />
       <div ref={pageRoot} className="page-wrapper document-page" data-readonly={readOnly}>
         {/* Cover — full width */}
         {cover && coverStyle && (

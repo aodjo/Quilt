@@ -2,11 +2,13 @@ import { getPreferredLocale } from '../i18n/locale';
 import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
 import type { DbConditionalColorOperation, DbConditionalColorRule, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
+import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-types';
 import type { WorkspaceContentFacets, WorkspaceContentFilters, WorkspaceContentManagementDetail, WorkspaceContentManagementRequest,
   WorkspaceContentManagementStatus, WorkspaceContentPermissions, WorkspaceContentRestoreResult, WorkspaceContentResults,
   WorkspaceContentStatus, WorkspaceRestoreDestination } from '../../../worker/src/lib/workspace-content-types';
 export type { CommentTextAnchor, CommentTextRange } from '../../../worker/src/lib/comment-text-anchor';
 export type { TrashItem, TrashPreview };
+export type { PageArchiveStatus };
 export type { WorkspaceArchivedContentItem, WorkspaceContentAudience, WorkspaceContentFacets, WorkspaceContentFilters,
   WorkspaceContentItem, WorkspaceContentManagementChange, WorkspaceContentManagementDetail, WorkspaceContentManagementStatus,
   WorkspaceContentPermissions, WorkspaceContentStatus, WorkspaceRestoreDestination }
@@ -213,6 +215,7 @@ export interface LoginBranding {
 export interface Page {
   workspaceId?: string | null;
   wrappedKey?: string | null;
+  archive?: PageArchiveStatus | null;
   id: string;
   title: string;
   parentId: string | null;
@@ -794,6 +797,18 @@ export function fetchPage(id: string, workspaceId?: string | null,
     { headers: workspaceId ? { 'X-Workspace-Id': workspaceId } : undefined, signal: options?.signal },
     options?.trackRevision,
   );
+}
+
+interface PageArchiveResponse { archive: PageArchiveStatus | null }
+
+export function fetchPageArchive(pageId: string, signal?: AbortSignal) {
+  return request<PageArchiveResponse>(`${BASE}/pages/${encodeURIComponent(pageId)}/archive`, { signal, cache: 'no-store' });
+}
+
+export function updatePageArchive(pageId: string, archived: boolean, signal?: AbortSignal) {
+  return request<PageArchiveResponse>(`${BASE}/pages/${encodeURIComponent(pageId)}/archive`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived }), signal,
+  });
 }
 
 export type PageAccessRequestStatus = 'available' | 'pending' | 'approved' | 'declined' | 'accessible';
