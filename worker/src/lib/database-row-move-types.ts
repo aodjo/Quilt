@@ -18,8 +18,14 @@ export interface DatabaseRowMoveResult {
   rows: DatabaseRowMovePlacement[];
 }
 
+export interface DatabaseRowMoveStructureLoss {
+  hierarchy: number;
+  dependencies: number;
+}
+
 export interface DatabaseRowMovePropertyLoss {
   code: 'propertyLoss';
   properties: string[];
   confirmation: string;
+  structure?: DatabaseRowMoveStructureLoss;
 }

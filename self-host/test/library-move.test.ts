@@ -478,7 +478,7 @@ test('moving database rows remaps compatible property values, expands unlocked s
   } finally { await f.close(); }
 });
 
-test('row transfer rejects logical sub-items and rolls back unopened pages if the destination body changes', async () => {
+test('row transfer rolls back unopened pages if the destination body changes', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);
   try {
@@ -494,9 +494,6 @@ test('row transfer rejects logical sub-items and rolls back unopened pages if th
     const move = (rowIds: string[]) => f.request('owner', path + '/rows/move', 'POST', {
       rowIds, destination: { kind: 'database', databaseId: target.id },
     }, f.workspace.id);
-    const protectedSelection = await move([parent, child, lazy]);
-    assert.equal(protectedSelection.status, 409);
-    assert.equal((await protectedSelection.json() as { code: string }).code, 'rowStructure');
     let raced = false;
     f.db.batch = async (statements) => {
       const first = statements[0] as unknown as { sql?: string } | undefined;
@@ -523,4 +520,178 @@ test('row transfer rejects logical sub-items and rolls back unopened pages if th
     const retried = await move([lazy]);
     assert.equal(retried.status, 200, await retried.clone().text());
   } finally { f.db.batch = batch; await f.close(); }
+});
+
+test('database move carries eligible descendants, remaps a colliding parent ID, and keeps an archived branch at the source', async () => {
+  const f = await fixture();
+  try {
+    const source = await f.page('Source hierarchy', { type: 'database' });
+    const target = await f.page('Destination hierarchy', { type: 'database' });
+    const from = `/api/database/${source.id}`, to = `/api/database/${target.id}`;
+    const mutate = (path: string, operation: unknown) => f.json<DbData>('owner', path + '/mutate', 'POST', operation);
+    const parent = await f.addRow(source.id, 'Parent item');
+    const child = await f.addRow(source.id, 'Child item');
+    const grandchild = await f.addRow(source.id, 'Grandchild item');
+    const archived = await f.addRow(source.id, 'Archived branch');
+    const skipped = await f.addRow(source.id, 'Under archived branch');
+    await mutate(from, { type: 'database.subItems', enabled: true });
+    for (const [id, parentRowId] of [[child, parent], [grandchild, child], [archived, parent], [skipped, archived]])
+      await mutate(from, { type: 'row.reparent', id, parentRowId });
+    const { pageId } = await f.json<{ pageId: string }>('owner', from + `/row/${child}/page`);
+    const archivedPage = await f.json<{ pageId: string }>('owner', from + `/row/${archived}/page`);
+    await f.json('owner', `/api/pages/${archivedPage.pageId}/archive`, 'PUT', { archived: true });
+    await f.json('owner', `/api/pages/${pageId}/content`, 'PUT', { content: '# Original child body' });
+    await f.json('owner', `/api/comments/${pageId}`, 'POST', { text: 'Original child discussion' });
+    const createdAt = new Date().toISOString();
+    await mutate(to, { type: 'row.add', row: { id: parent, cells: { title: 'Colliding target row' }, createdAt, updatedAt: createdAt } });
+    const original = await f.json<DbData>('owner', from);
+    await mutate(from, { type: 'view.row.move', id: original.views[0]!.id, rowId: parent, beforeId: archived });
+    const request = { rowIds: [parent, child], destination: { kind: 'database', databaseId: target.id } };
+    const move = (confirmation?: string) =>
+      f.request('owner', from + '/rows/move', 'POST', { ...request, confirmation }, f.workspace.id);
+    const first = await move();
+    assert.equal(first.status, 409, await first.clone().text());
+    const warning = await first.json() as { properties: string[]; structure: object; confirmation: string };
+    assert.deepEqual(warning.properties, []);
+    assert.deepEqual(warning.structure, { hierarchy: 1, dependencies: 0 });
+    assert.equal((await f.read(pageId)).parentId, source.id);
+    const response = await move(warning.confirmation);
+    assert.equal(response.status, 200, await response.clone().text());
+    const result = await response.json() as { rows: Array<{ sourceRowId: string; rowId: string; pageId: string }> };
+    assert.deepEqual(result.rows.map(({ sourceRowId }) => sourceRowId), [parent, child, grandchild]);
+    const [firstMoved, secondMoved, thirdMoved] = result.rows;
+    assert.notEqual(firstMoved?.rowId, parent);
+    assert.equal(secondMoved?.pageId, pageId);
+    const reached = await f.json<DbData>('owner', to);
+    assert.equal(reached.subItemsEnabled, true);
+    assert.equal(reached.rows.find(({ id }) => id === secondMoved?.rowId)?.parentRowId, firstMoved?.rowId);
+    assert.equal(reached.rows.find(({ id }) => id === thirdMoved?.rowId)?.parentRowId, secondMoved?.rowId);
+    const leftover = await f.json<DbData>('owner', from);
+    assert.deepEqual(leftover.rows.map(({ id, parentRowId }) => [id, parentRowId]),
+      [[archived, undefined], [skipped, archived]]);
+    assert.ok(leftover.views[0]?.rowOrder?.every((id) => id === archived || id === skipped));
+    assert.equal((await f.read(pageId)).content, '# Original child body');
+    assert.match(JSON.stringify(await f.json('owner', `/api/comments/${pageId}`)), /Original child discussion/);
+    assert.deepEqual(await (await move()).json(), result);
+  } finally { await f.close(); }
+});
+
+test('timeline dependencies detach on database transfer, without changing dates or unrelated source or target links', async () => {
+  const f = await fixture();
+  try {
+    const source = await f.page('Source dependencies', { type: 'database' });
+    const target = await f.page('Destination dependencies', { type: 'database' });
+    const from = `/api/database/${source.id}`, to = `/api/database/${target.id}`;
+    const mutate = (path: string, operation: unknown) => f.json<DbData>('owner', path + '/mutate', 'POST', operation);
+    const first = await f.addRow(source.id, 'First selected');
+    const second = await f.addRow(source.id, 'Second selected');
+    const third = await f.addRow(source.id, 'Third remains');
+    const fourth = await f.addRow(source.id, 'Fourth remains');
+    const targetLead = await f.addRow(target.id, 'Target predecessor');
+    const targetFollow = await f.addRow(target.id, 'Target successor');
+    for (const path of [from, to]) await mutate(path, { type: 'property.add', property: { id: 'date', name: 'Date', type: 'date' } });
+    const config = { mode: 'none', avoidWeekends: true, startPropertyId: 'date' };
+    await mutate(from, { type: 'database.dependencies', config: { ...config, avoidWeekends: false } });
+    await mutate(to, { type: 'database.dependencies', config });
+    await mutate(from, { type: 'row.update', id: first, cells: { date: '2026-01-10' } });
+    await mutate(from, { type: 'row.update', id: second, cells: { date: '2026-01-13' } });
+    for (const [id, predecessorId] of [[second, first], [third, second], [fourth, third]])
+      await mutate(from, { type: 'row.dependency', id, predecessorId, enabled: true });
+    await mutate(to, { type: 'row.dependency', id: targetFollow, predecessorId: targetLead, enabled: true });
+    const request = { rowIds: [first, second], destination: { kind: 'database', databaseId: target.id } };
+    const move = (confirmation?: string) =>
+      f.request('owner', from + '/rows/move', 'POST', { ...request, confirmation }, f.workspace.id);
+    const pending = await move();
+    assert.equal(pending.status, 409, await pending.clone().text());
+    const warning = await pending.json() as { structure: object; confirmation: string };
+    assert.deepEqual(warning.structure, { hierarchy: 0, dependencies: 2 });
+    const confirmed = await move(warning.confirmation);
+    assert.equal(confirmed.status, 200, await confirmed.clone().text());
+    const reached = await f.json<DbData>('owner', to);
+    assert.deepEqual(reached.dependencies, config);
+    assert.deepEqual(reached.rows.find(({ id }) => id === targetFollow)?.dependsOn, [targetLead]);
+    assert.deepEqual(reached.rows.slice(-2).map((row) => [row.cells.date, row.dependsOn]),
+      [['2026-01-10', undefined], ['2026-01-13', undefined]]);
+    const left = await f.json<DbData>('owner', from);
+    assert.deepEqual(left.rows.map((row) => [row.id, row.dependsOn]), [[third, undefined], [fourth, [third]]]);
+  } finally { await f.close(); }
+});
+
+test('moving into a locked hierarchy or an ordinary destination confirms flattening and only ordinary destinations leave descendants behind', async () => {
+  const f = await fixture();
+  try {
+    const database = await f.page('Source', { type: 'database' });
+    const locked = await f.page('Locked destination', { type: 'database' });
+    const normal = await f.page('Ordinary destination');
+    const from = `/api/database/${database.id}`, to = `/api/database/${locked.id}`;
+    const mutate = (path: string, operation: unknown) => f.json<DbData>('owner', path + '/mutate', 'POST', operation);
+    const first = await f.addRow(database.id, 'Parent for database');
+    const firstChild = await f.addRow(database.id, 'Child for database');
+    const second = await f.addRow(database.id, 'Parent for ordinary');
+    const secondChild = await f.addRow(database.id, 'Child remains in database');
+    await mutate(from, { type: 'database.subItems', enabled: true });
+    await mutate(from, { type: 'row.reparent', id: firstChild, parentRowId: first });
+    await mutate(from, { type: 'row.reparent', id: secondChild, parentRowId: second });
+    await mutate(to, { type: 'database.lock', scope: 'everyone', locked: true });
+    const move = (id: string, destination: LibraryMoveDestination, confirmation?: string) =>
+      f.request('owner', from + '/rows/move', 'POST', { rowIds: [id], destination, confirmation }, f.workspace.id);
+    const expectLoss = async (response: Response) => {
+      assert.equal(response.status, 409, await response.clone().text());
+      const warning = await response.json() as { structure: object; confirmation: string };
+      assert.deepEqual(warning.structure, { hierarchy: 1, dependencies: 0 });
+      return warning.confirmation;
+    };
+    const lockedDestination = { kind: 'database', databaseId: locked.id } as const;
+    const flatten = await expectLoss(await move(first, lockedDestination));
+    const flattened = await move(first, lockedDestination, flatten);
+    assert.equal(flattened.status, 200, await flattened.clone().text());
+    const target = await f.json<DbData>('owner', to);
+    assert.equal(target.subItemsEnabled, undefined);
+    assert.equal(target.rows.length, 2);
+    assert.ok(target.rows.every((row) => !row.parentRowId));
+    const ordinaryDestination = { kind: 'page', pageId: normal.id } as const;
+    const detach = await expectLoss(await move(second, ordinaryDestination));
+    const detached = await move(second, ordinaryDestination, detach);
+    assert.equal(detached.status, 200, await detached.clone().text());
+    const moved = await detached.json() as { movedIds: string[] };
+    assert.equal(moved.movedIds.length, 1);
+    assert.equal((await f.read(moved.movedIds[0]!)).parentId, normal.id);
+    assert.deepEqual((await f.json<DbData>('owner', from)).rows.map(({ id, parentRowId }) => [id, parentRowId]),
+      [[secondChild, undefined]]);
+  } finally { await f.close(); }
+});
+
+test('an implicit sub-item owned by another person stays in its team when its parent moves to a personal database', async () => {
+  const f = await fixture();
+  try {
+    const source = await f.page('Team database', { type: 'database', scope: 'team', teamId: f.team.teamId });
+    const target = await f.page('Personal destination', { type: 'database' });
+    const from = `/api/database/${source.id}`;
+    const parent = await f.addRow(source.id, 'Owner parent');
+    const memberPage = await f.page('Member document', undefined, 'member');
+    await f.json('member', `/api/pages/${memberPage.id}/sharing/people`, 'POST', {
+      email: 'owner@move.test', permission: 'full',
+    });
+    const imported = await f.moved([memberPage.id], { kind: 'database', databaseId: source.id });
+    const child = imported.rows?.[0]?.rowId;
+    assert.ok(child);
+    await f.json('owner', from + '/mutate', 'POST', { type: 'database.subItems', enabled: true });
+    await f.json('owner', from + '/mutate', 'POST', { type: 'row.reparent', id: child, parentRowId: parent });
+    const move = (confirmation?: string) => f.request('owner', from + '/rows/move', 'POST', {
+      rowIds: [parent], destination: { kind: 'database', databaseId: target.id }, confirmation,
+    }, f.workspace.id);
+    const pending = await move();
+    assert.equal(pending.status, 409, await pending.clone().text());
+    const warning = await pending.json() as { structure: object; confirmation: string };
+    assert.deepEqual(warning.structure, { hierarchy: 1, dependencies: 0 });
+    const moved = await move(warning.confirmation);
+    assert.equal(moved.status, 200, await moved.clone().text());
+    assert.deepEqual((await moved.json() as { rows: Array<{ sourceRowId: string }> }).rows
+      .map(({ sourceRowId }) => sourceRowId), [parent]);
+    const left = await f.json<DbData>('owner', from);
+    assert.deepEqual(left.rows.map(({ id, pageId, parentRowId }) => [id, pageId, parentRowId]),
+      [[child, memberPage.id, undefined]]);
+    assert.deepEqual(await f.read(memberPage.id, 'member').then(({ parentId, ownerId, scope }) => [parentId, ownerId, scope]),
+      [source.id, 'member', 'team']);
+  } finally { await f.close(); }
 });

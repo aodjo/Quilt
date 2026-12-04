@@ -1,3 +1,5 @@
+import { pruneDependencyLinks } from './database-dependencies';
+import type { DatabaseRowMoveStructureLoss } from './database-row-move-types';
 import { defaultStatusOption } from './database-status';
 import type { DbData, DbProperty, DbRow, DbValue } from './database-types';
 
@@ -108,4 +110,33 @@ export function rowTransferCells(
     return [row.id, cells] as const;
   }));
   return { cellsByRow, losses: [...losses].sort() };
+}
+
+/** Keep sub-item links only inside a destination that can represent them. */
+export function rowTransferTopology(
+  source: DbData, target: DbData | null, ids: ReadonlySet<string>, canConfigureTarget: boolean,
+) {
+  const bothMoving = (child: DbRow) => ids.has(child.id) && !!child.parentRowId && ids.has(child.parentRowId);
+  const hasSubItems = target?.subItemsEnabled || (
+    !!target && canConfigureTarget && !!source.subItemsEnabled && source.rows.some(bothMoving)
+  );
+  const parents = new Map<string, string>();
+  const losses: DatabaseRowMoveStructureLoss = { hierarchy: 0, dependencies: 0 };
+  const remaining = source.rows.filter((row) => !ids.has(row.id));
+  const retainedIds = new Set(remaining.map((row) => row.id));
+  for (const row of source.rows) {
+    if (row.parentRowId && (ids.has(row.id) || ids.has(row.parentRowId))) {
+      if (hasSubItems && bothMoving(row)) parents.set(row.id, row.parentRowId);
+      else losses.hierarchy++;
+    }
+    for (const predecessor of row.dependsOn ?? [])
+      if (ids.has(row.id) || ids.has(predecessor)) losses.dependencies++;
+  }
+  const rows = remaining.map((row) => {
+    const pruned = pruneDependencyLinks(row, retainedIds);
+    if (!row.parentRowId || retainedIds.has(row.parentRowId)) return pruned;
+    const { parentRowId: _formerParent, ...root } = pruned;
+    return root;
+  });
+  return { rows, parents, losses, subItemsEnabled: hasSubItems ? true as const : undefined };
 }

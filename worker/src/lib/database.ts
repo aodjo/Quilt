@@ -701,7 +701,9 @@ function databaseRowChildren(rows: readonly DbRow[]) {
   return children;
 }
 
-function rowDescendants(children: ReadonlyMap<string, DbRow[]>, rootIds: readonly string[]): DbRow[] {
+function rowDescendants(
+  children: ReadonlyMap<string, DbRow[]>, rootIds: readonly string[], eligible?: (row: DbRow) => boolean,
+): DbRow[] {
   const pending = rootIds.flatMap((rootId) => children.get(rootId) ?? []);
   const visited = new Set(rootIds);
   const result: DbRow[] = [];
@@ -709,6 +711,7 @@ function rowDescendants(children: ReadonlyMap<string, DbRow[]>, rootIds: readonl
     const child = pending[index]!;
     if (visited.has(child.id)) continue;
     visited.add(child.id);
+    if (eligible && !eligible(child)) continue;
     result.push(child);
     const direct = children.get(child.id);
     if (direct) for (const descendant of direct) pending.push(descendant);
@@ -716,8 +719,14 @@ function rowDescendants(children: ReadonlyMap<string, DbRow[]>, rootIds: readonl
   return result;
 }
 
+export function databaseRowDescendantRows(
+  rows: readonly DbRow[], rootIds: readonly string[], eligible?: (row: DbRow) => boolean,
+): DbRow[] {
+  return rowDescendants(databaseRowChildren(rows), rootIds, eligible);
+}
+
 export function databaseRowDescendants(rows: readonly DbRow[], id: string): Set<string> {
-  return new Set(rowDescendants(databaseRowChildren(rows), [id]).map((row) => row.id));
+  return new Set(databaseRowDescendantRows(rows, [id]).map((row) => row.id));
 }
 
 function databaseRowCopyId(rootCopyId: string, index: number) {

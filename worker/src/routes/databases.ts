@@ -2196,7 +2196,7 @@ databaseRouter.post('/:id/rows/move', async (c) => {
       case 'moveChanged': return c.json({ error: t('api.libraryMoveDatabaseChanged'), code: error.code }, 409);
       case 'databaseCapacity': return c.json({ error: t('api.libraryMoveDatabaseCapacity'), code: error.code }, 409);
       case 'propertyLoss': return c.json({ error: t('api.databaseRowMovePropertyLoss'), code: error.code,
-        properties: error.properties!, confirmation: error.confirmation! }, 409);
+        properties: error.properties!, confirmation: error.confirmation!, ...(error.structure && { structure: error.structure }) }, 409);
     }
   }
 });
