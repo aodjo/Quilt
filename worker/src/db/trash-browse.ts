@@ -22,6 +22,12 @@ interface TrashTeam {
   workspaceId: string | null;
 }
 
+interface TrashEditorName {
+  trashId: string;
+  id: string;
+  name: string | null;
+}
+
 const deletionKey = ({ deletion, pageMeta, deletedAt }: TrashListEntry) =>
   deletion ? JSON.stringify([deletion.field, deletion.id, pageMeta.workspaceId ?? null, deletedAt]) : undefined;
 
@@ -34,7 +40,9 @@ async function describeTrashEntries(
   if (!entries.length) return [];
   const parentIds = [...new Set(cohort.flatMap(({ pageMeta: { parentId } }) => parentId ? [parentId] : []))];
   const teamIds = [...new Set(entries.flatMap(({ pageMeta: { scope, teamId } }) => scope === 'team' && teamId ? [teamId] : []))];
-  const [parents, teams] = await Promise.all([
+  const editorRecords = entries.flatMap(({ trashId, pageId, pageMeta, lastEditor }) => lastEditor
+    ? [[trashId, pageId, pageMeta.workspaceId ?? null, lastEditor.id]] : []);
+  const [parents, teams, editors] = await Promise.all([
     parentIds.length ? db.prepare(`
       WITH RECURSIVE ancestors(id,title,parent_id,workspace_id,created_at) AS (
         SELECT id,title,parent_id,workspace_id,created_at FROM pages_meta WHERE id IN(SELECT value FROM json_each(?))
@@ -52,9 +60,19 @@ async function describeTrashEntries(
       FROM teams t LEFT JOIN team_members tm ON t.id=tm.team_id AND tm.user_id=?
       WHERE t.id IN(SELECT value FROM json_each(?))
     `).bind(userId, JSON.stringify(teamIds)).all<TrashTeam>() : undefined,
+    editorRecords.length ? db.prepare(`
+      WITH archived(trash_id,page_id,workspace_id,user_id) AS (
+        SELECT value ->> '$[0]',value ->> '$[1]',value ->> '$[2]',value ->> '$[3]' FROM json_each(?)
+      )
+      SELECT a.trash_id AS trashId,u.id,COALESCE(NULLIF(trim(u.name),''),NULLIF(trim(u.username),'')) AS name
+      FROM archived a JOIN users u ON u.id=a.user_id
+      WHERE u.id=? OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=a.workspace_id AND wm.user_id=u.id)
+        OR EXISTS(SELECT 1 FROM page_permissions g WHERE g.page_id=a.page_id AND g.user_id=u.id AND g.permission IN ('edit','full'))
+    `).bind(JSON.stringify(editorRecords), userId).all<TrashEditorName>() : undefined,
   ]);
   const liveById = new Map(parents?.results.map((page) => [page.id, page]));
   const teamById = new Map(teams?.results.map((team) => [team.id, team]));
+  const editorByTrash = new Map(editors?.results.map((editor) => [editor.trashId, editor]));
   const archivedByDeletion = new Map<string, Map<string, TrashListEntry>>();
   for (const entry of cohort) {
     const key = deletionKey(entry);
@@ -69,6 +87,8 @@ async function describeTrashEntries(
     const team = meta.scope === 'team' && meta.teamId ? teamById.get(meta.teamId) : undefined;
     const teamspace = team?.name != null && team.workspaceId === (meta.workspaceId ?? null) ? { id: team.id, name: team.name } : undefined;
     const restorePlacement = meta.scope === 'team' && meta.ownerId === userId && !team && !entry.databaseRow ? 'personal' as const : undefined;
+    const editor = editorByTrash.get(entry.trashId);
+    const lastEditor = editor?.name ? { id: editor.id, name: editor.name } : undefined;
     const key = deletionKey(entry);
     const group = key ? archivedByDeletion.get(key) : undefined;
     const parentPath: TrashListItem['parentPath'] = [];
@@ -93,8 +113,9 @@ async function describeTrashEntries(
     }
     return {
       trashId: entry.trashId, title: meta.title, type: meta.type, icon: meta.icon, scope: meta.scope,
-      updatedAt: Math.max(meta.updatedAt, entry.contentUpdatedAt) || entry.deletedAt, deletedAt: entry.deletedAt,
-      parentPath: parentPath.reverse(), ...(teamspace && { teamspace }), ...(restorePlacement && { restorePlacement }),
+      updatedAt: Math.max(meta.updatedAt, entry.contentUpdatedAt, entry.lastEditor?.editedAt ?? 0) || entry.deletedAt,
+      deletedAt: entry.deletedAt, parentPath: parentPath.reverse(),
+      ...(teamspace && { teamspace }), ...(restorePlacement && { restorePlacement }), ...(lastEditor && { lastEditor }),
     };
   });
 }

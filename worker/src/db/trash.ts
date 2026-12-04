@@ -23,6 +23,7 @@ import type { DbData } from '../lib/database-types';
 import { isDocumentBlockId } from '../lib/document-blocks';
 import { normalizeCommentTextAnchor, readCommentTextAnchor } from '../lib/comment-text-anchor';
 import { isDatabasePropertyCommentId } from '../lib/database-property-comments';
+import { recordPageEditor } from './page-editors';
 
 export { canAccessTrashMeta } from './access';
 
@@ -57,7 +58,12 @@ export interface TrashListEntry extends Omit<TrashItem, 'comments' | 'reactions'
   parentCreatedAt?: number;
   contentUpdatedAt: number;
   databaseRow: boolean;
+  lastEditor?: ArchivedEditor;
 }
+
+interface ArchivedEditor { id: string; editedAt: number }
+type DatabaseRowEditor = [rowId: string, userId: string, editedAt: number];
+type TrashSnapshot = TrashItem & { lastEditor?: ArchivedEditor; databaseRowEditors?: DatabaseRowEditor[] };
 
 interface TrashPreviewRow extends TrashMetaRow {
   content_type: string | null;
@@ -65,6 +71,29 @@ interface TrashPreviewRow extends TrashMetaRow {
 }
 
 const browseMetadataJson = "CASE WHEN json_valid(page_meta_json) THEN page_meta_json ELSE '{}' END";
+
+function readArchivedEditor(id: unknown, editedAt: unknown): ArchivedEditor | undefined {
+  if (typeof id === 'string' && id && typeof editedAt === 'number' && Number.isSafeInteger(editedAt) && editedAt > 0)
+    return { id, editedAt };
+}
+
+function readArchivedRowEditors(value: unknown): DatabaseRowEditor[] {
+  if (!Array.isArray(value)) return [];
+  const editors = new Map<string, DatabaseRowEditor>();
+  for (const candidate of value) {
+    if (!Array.isArray(candidate)) continue;
+    const [rowId, userId, editedAt] = candidate;
+    const editor = readArchivedEditor(userId, editedAt);
+    if (typeof rowId === 'string' && rowId && editor) editors.set(rowId, [rowId, editor.id, editor.editedAt]);
+  }
+  return [...editors.values()];
+}
+
+function lazyDatabaseRowIds(content: string): Set<string> {
+  const rows = parseJsonSafe<{ rows?: unknown }>(content, {}).rows;
+  if (!Array.isArray(rows)) return new Set();
+  return new Set(rows.flatMap((row) => typeof row?.id === 'string' && !row.pageId ? [row.id] : []));
+}
 
 /** Reaction as stored in the flat snapshot array. */
 type SnapshotReaction = Reaction & { pageId: string; commentId: string };
@@ -166,6 +195,7 @@ async function readTrashList(db: D1Database, userId: string, teamIds: readonly s
 function trashListEntry(row: TrashMetaRow): TrashListEntry {
   const meta = parseJsonSafe<Record<string, unknown>>(row.page_meta_json, {});
   const pageMeta = normalizePageMeta(meta, row.page_id);
+  const lastEditor = readArchivedEditor(meta._lastEditorId, meta._lastEditorAt);
   const field = typeof meta._pageTreeDeletion === 'string' ? '_pageTreeDeletion' : '_databaseDeletion';
   const deletionId = meta[field];
   const parentCreatedAt = meta._pageTreeParentCreatedAt ?? (meta._databaseId === pageMeta.parentId ? meta._databaseCreatedAt : undefined);
@@ -176,6 +206,7 @@ function trashListEntry(row: TrashMetaRow): TrashListEntry {
     deletedAt: toInt(row.deleted_at, 0),
     contentUpdatedAt: toInt(meta._trashContentUpdatedAt, 0),
     databaseRow: meta._databaseRow != null,
+    ...(lastEditor && { lastEditor }),
     ...(typeof deletionId === 'string' && deletionId && { deletion: { field, id: deletionId } }),
     ...(typeof parentCreatedAt === 'number' && Number.isSafeInteger(parentCreatedAt) && { parentCreatedAt }),
   };
@@ -257,7 +288,7 @@ function accessPredicates(
  * @param id Trash id.
  * @return The trash item, or null.
  */
-export async function getTrashItem(db: D1Database, id: string): Promise<TrashItem | null> {
+export async function getTrashItem(db: D1Database, id: string): Promise<TrashSnapshot | null> {
   if (!id) return null;
   const row = await db
     .prepare(
@@ -274,16 +305,21 @@ export async function getTrashItem(db: D1Database, id: string): Promise<TrashIte
   return snapshotFromTrashRow(row);
 }
 
-function snapshotFromTrashRow(row: TrashMetaFullRow): TrashItem {
+function snapshotFromTrashRow(row: TrashMetaFullRow): TrashSnapshot {
+  const meta = parseJsonSafe<Record<string, unknown>>(row.page_meta_json, {});
+  const lastEditor = readArchivedEditor(meta._lastEditorId, meta._lastEditorAt);
+  const databaseRowEditors = readArchivedRowEditors(meta._databaseRowEditors);
   return {
     trashId: row.trash_id,
     pageId: row.page_id,
-    pageMeta: normalizePageMeta(parseJsonSafe<unknown>(row.page_meta_json, {}), row.page_id),
+    pageMeta: normalizePageMeta(meta, row.page_id),
     deletedAt: toInt(row.deleted_at, 0),
     comments: parseJsonArray<Comment>(row.comments_json),
     reactions: parseJsonArray<SnapshotReaction>(row.reactions_json),
     favorites: parseJsonArray<SnapshotFavorite>(row.favorites_json),
     history: parseJsonArray<SnapshotHistory>(row.history_json),
+    ...(lastEditor && { lastEditor }),
+    ...(databaseRowEditors.length && { databaseRowEditors }),
   };
 }
 
@@ -296,6 +332,8 @@ interface PageSnapshot {
   favorites: SnapshotFavorite[];
   history: SnapshotHistory[];
   content: { type: string; content: string; updatedAt: number } | null;
+  lastEditor?: ArchivedEditor;
+  databaseRowEditors?: DatabaseRowEditor[];
 }
 
 /**
@@ -331,8 +369,7 @@ export async function trashPage(db: D1Database, pageId: string): Promise<string 
     .all<{ id: string }>();
   const managed = new Set(managedRows.results.map((row) => row.id));
 
-  const ids = tree.map((page) => page.id);
-  const snapshots = await readPageSnapshots(db, ids);
+  const snapshots = await readPageSnapshots(db, tree);
   const now = Date.now();
   const deletion = crypto.randomUUID();
   const parentGeneration = root.parentId ? (await getPage(db, root.parentId))?.createdAt : undefined;
@@ -374,6 +411,8 @@ export async function trashPage(db: D1Database, pageId: string): Promise<string 
           page.id,
           JSON.stringify({ ...page, _pageTreeDeletion: deletion,
             ...(snapshot.content && { _trashContentUpdatedAt: snapshot.content.updatedAt }),
+            ...(snapshot.lastEditor && { _lastEditorId: snapshot.lastEditor.id, _lastEditorAt: snapshot.lastEditor.editedAt }),
+            ...(snapshot.databaseRowEditors?.length && { _databaseRowEditors: snapshot.databaseRowEditors }),
             ...(page.id === root.id && parentGeneration !== undefined && { _pageTreeParentCreatedAt: parentGeneration }),
           }),
           JSON.stringify(snapshot.comments),
@@ -449,14 +488,16 @@ function emptySnapshot(): PageSnapshot {
  * per page.
  *
  * @param db D1 binding.
- * @param pageIds Pages to snapshot.
+ * @param pages Pages to snapshot.
  * @return Snapshot per page id.
  */
 async function readPageSnapshots(
   db: D1Database,
-  pageIds: readonly string[],
+  pages: readonly Page[],
 ): Promise<Map<string, PageSnapshot>> {
   const snapshots = new Map<string, PageSnapshot>();
+  const pageById = new Map(pages.map((page) => [page.id, page]));
+  const pageIds = [...pageById.keys()];
   for (const id of pageIds) snapshots.set(id, emptySnapshot());
   if (pageIds.length === 0) return snapshots;
 
@@ -508,9 +549,15 @@ async function readPageSnapshots(
       db
         .prepare(
           `
-          SELECT page_id, type, content, updated_at
-          FROM page_content
-          WHERE page_id IN (${list})
+          SELECT p.id AS page_id, p.created_at, p.title, p.icon, p.cover,
+                 content.type, content.content, content.updated_at, editor.user_id AS editor_id, editor.edited_at,
+                 CASE WHEN content.type='database' THEN (
+                   SELECT json_group_array(json_array(e.row_id,e.user_id,e.edited_at))
+                   FROM database_row_last_editors e WHERE e.database_id=p.id
+                 ) END AS row_editors
+          FROM pages_meta p LEFT JOIN page_content content ON content.page_id=p.id
+          LEFT JOIN page_last_editors editor ON editor.page_id=p.id
+          WHERE p.id IN (${list})
         `,
         )
         .bind(...ids),
@@ -588,11 +635,24 @@ async function readPageSnapshots(
       const pageIdValue = String(row.page_id);
       const snapshot = snapshots.get(pageIdValue);
       if (!snapshot) continue;
-      snapshot.content = {
+      if (typeof row.content === 'string') snapshot.content = {
         type: row.type === 'database' ? 'database' : 'doc',
-        content: String(row.content ?? ''),
+        content: row.content,
         updatedAt: toInt(row.updated_at, 0),
       };
+      if (snapshot.content?.type === 'database' && typeof row.row_editors === 'string' && row.row_editors !== '[]') {
+        const rowIds = lazyDatabaseRowIds(snapshot.content.content);
+        snapshot.databaseRowEditors = readArchivedRowEditors(parseJsonSafe<unknown>(row.row_editors, []))
+          .filter(([id]) => rowIds.has(id));
+      }
+      const page = pageById.get(pageIdValue);
+      // Match the metadata from the earlier tree read. A concurrent title/icon/cover
+      // change would otherwise attach its editor to the older archived metadata.
+      if (page && row.created_at === page.createdAt && row.title === page.title &&
+          (row.icon ?? '') === page.icon && (row.cover ?? '') === page.cover) {
+        const lastEditor = readArchivedEditor(row.editor_id, row.edited_at);
+        if (lastEditor) snapshot.lastEditor = lastEditor;
+      }
     }
   }
 
@@ -905,7 +965,7 @@ export async function restoreFromTrash(
 }
 
 function appendRestoredPageStatements(
-  db: D1Database, statements: D1PreparedStatement[], restored: Page, item: TrashItem,
+  db: D1Database, statements: D1PreparedStatement[], restored: Page, item: TrashSnapshot,
   contentRow: TrashContentRow | undefined, liveUserIds: ReadonlySet<string>,
 ) {
   const pageId = restored.id, id = item.trashId;
@@ -924,6 +984,17 @@ function appendRestoredPageStatements(
           restored.updatedAt,
         ),
     );
+  }
+
+  if (item.lastEditor) statements.push(recordPageEditor(db, pageId, item.lastEditor.id, item.lastEditor.editedAt));
+  if (contentRow?.type === 'database' && item.databaseRowEditors?.length) {
+    const rowIds = lazyDatabaseRowIds(contentRow.content);
+    const editors = item.databaseRowEditors.filter(([rowId]) => rowIds.has(rowId));
+    if (editors.length) statements.push(db.prepare(`
+      INSERT INTO database_row_last_editors(database_id,row_id,user_id,edited_at)
+      SELECT ?,entry.value ->> '$[0]',u.id,entry.value ->> '$[2]' FROM json_each(?) entry
+      JOIN users u ON u.id=entry.value ->> '$[1]'
+    `).bind(pageId, JSON.stringify(editors)));
   }
 
   const comments = orderCommentsParentsFirst(item.comments);
