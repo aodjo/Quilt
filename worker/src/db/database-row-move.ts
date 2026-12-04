@@ -1,0 +1,355 @@
+import { normalizeDatabase, structureLockedFor } from '../lib/database';
+import { rowTransferCells, rowTransferProperties } from '../lib/database-row-transfer';
+import type { DatabaseRowMoveRequest, DatabaseRowMoveResult } from '../lib/database-row-move-types';
+import type { DbData, DbProperty, DbRow } from '../lib/database-types';
+import type { Page, User } from '../types';
+import {
+  moveStatements, parseLibraryMove, privatizeMovedPages, readLibraryDestination, rowPlacementGuard,
+  type MoveParameters,
+} from './library-move';
+import { pageArchiveExistsSql } from './page-archives';
+import { recordPageEditor } from './page-editors';
+import { getPage, getPageContent } from './pages';
+import { pagePermission, pagePermissionRankQuery, permissionRank } from './permissions';
+import { recordWorkspaceActivity, workspaceActivityActor } from './workspace-activity';
+
+type MoveCode = 'notFound' | 'forbidden' | 'destinationUnavailable' | 'rowStructure' | 'propertyLoss' | 'moveChanged' | 'databaseCapacity';
+
+export class DatabaseRowMoveError extends Error {
+  constructor(readonly code: MoveCode, readonly properties?: string[], readonly confirmation?: string) { super(code); }
+}
+
+export function parseDatabaseRowMove(raw: unknown): DatabaseRowMoveRequest | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const { rowIds, destination, confirmation } = raw as Record<string, unknown>;
+  const move = parseLibraryMove({ ids: rowIds, destination });
+  if (!move || (confirmation !== undefined && (typeof confirmation !== 'string' || !/^[a-f0-9]{64}$/.test(confirmation))))
+    return null;
+  return { rowIds: move.ids, destination: move.destination, ...(confirmation !== undefined && { confirmation }) };
+}
+
+async function fingerprint(input: unknown) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(input)));
+  return Array.from(new Uint8Array(hash), (value) => value.toString(16).padStart(2, '0')).join('');
+}
+
+interface DatabaseSnapshot { page: Page; raw: string; data: DbData; rank: number }
+interface RowPage { id: string; createdAt: number; title: string }
+interface PlannedPage extends RowPage { source: DbRow; hydrate: boolean }
+
+async function snapshot(db: D1Database, id: string, workspaceId: string, actorId: string): Promise<DatabaseSnapshot> {
+  const page = await getPage(db, id);
+  if (!page || page.type !== 'database' || page.workspaceId !== workspaceId || page.wrappedKey)
+    throw new DatabaseRowMoveError('notFound');
+  const rank = permissionRank(await pagePermission(db, actorId, page, false));
+  if (rank < permissionRank('edit')) throw new DatabaseRowMoveError('forbidden');
+  const content = await getPageContent(db, id);
+  if (content?.type !== 'database') throw new DatabaseRowMoveError('moveChanged');
+  try {
+    return { page, raw: content.content, data: { ...normalizeDatabase(JSON.parse(content.content)), title: page.title }, rank };
+  } catch {
+    throw new DatabaseRowMoveError('moveChanged');
+  }
+}
+
+async function sourcePages(db: D1Database, actorId: string, source: DatabaseSnapshot, rows: DbRow[]) {
+  const wanted = rows.flatMap((row) => row.pageId ? [row.pageId] : []);
+  const { results } = await db.prepare(`WITH actor(id) AS (VALUES (?))
+    SELECT page.id,page.created_at AS createdAt,page.title FROM json_each(?) requested
+    JOIN pages_meta page ON page.id=requested.value CROSS JOIN actor
+    WHERE page.parent_id=? AND page.workspace_id=? AND page.type='doc' AND NULLIF(page.wrapped_key,'') IS NULL
+      AND NOT ${pageArchiveExistsSql('page.id')}
+      AND (${pagePermissionRankQuery(false, 'page.id', 'actor.id')})>=4`)
+    .bind(actorId, JSON.stringify(wanted), source.page.id, source.page.workspaceId).all<RowPage>();
+  const known = new Map(results.map((page) => [page.id, page]));
+  if (known.size !== wanted.length || (wanted.length < rows.length && source.rank < permissionRank('full')))
+    throw new DatabaseRowMoveError('forbidden');
+  const titleId = source.data.schema.properties.find((property) => property.type === 'title')!.id;
+  return rows.map<PlannedPage>((row) => {
+    if (row.pageId) return { ...known.get(row.pageId)!, source: row, hydrate: false };
+    return { id: crypto.randomUUID(), createdAt: Date.parse(row.createdAt) || 0,
+      title: String(row.cells[titleId] ?? ''), source: row, hydrate: true };
+  });
+}
+
+function collectReferences(rows: readonly DbRow[], mappings: ReadonlyMap<string, DbProperty>) {
+  const relationValues = new Map<string, Set<string>>();
+  const personIds = new Set<string>();
+  const uploadIds = new Set<string>();
+  for (const row of rows) for (const [propertyId, value] of Object.entries(row.cells)) {
+    const property = mappings.get(propertyId);
+    if (!property || !Array.isArray(value)) continue;
+    if (property.relation) {
+      const id = property.relation.databaseId;
+      let refs = relationValues.get(id);
+      if (!refs) relationValues.set(id, refs = new Set());
+      for (const ref of value as string[]) refs.add(ref);
+    } else if (property.type === 'person') {
+      for (const person of value as string[]) personIds.add(person);
+    } else if (property.type === 'file') {
+      for (const file of value as string[]) if (file.startsWith('/uploads/')) uploadIds.add(file.slice(9));
+    }
+  }
+  return { relationValues, personIds, uploadIds };
+}
+
+async function referenceValues(
+  db: D1Database, actorId: string, workspaceId: string, sourceId: string, target: DatabaseSnapshot,
+  rows: readonly DbRow[], mappings: ReadonlyMap<string, DbProperty>,
+) {
+  const { relationValues, personIds, uploadIds } = collectReferences(rows, mappings);
+  const related = relationValues.size ? db.prepare(`WITH actor(id) AS (VALUES (?)), refs AS (
+      SELECT key AS database_id,value AS row_ids FROM json_each(?)
+    ) SELECT p.id, item.value ->> '$.id' AS rowId FROM refs
+      JOIN pages_meta p ON p.id=refs.database_id JOIN page_content body ON body.page_id=p.id AND body.type='database'
+      JOIN json_each(CASE WHEN json_valid(body.content) THEN body.content ELSE '{}' END,'$.rows') item
+      CROSS JOIN actor WHERE p.workspace_id=? AND p.type='database' AND NULLIF(p.wrapped_key,'') IS NULL
+        AND (${pagePermissionRankQuery(false, 'p.id', 'actor.id')})>=1
+        AND item.value ->> '$.id' IN (SELECT value FROM json_each(refs.row_ids))`)
+      .bind(actorId, JSON.stringify(Object.fromEntries([...relationValues].map(([id, ids]) => [id, [...ids]]))), workspaceId)
+      .all<{ id: string; rowId: string }>() : null;
+  const people = personIds.size ? db.prepare(`SELECT u.id FROM json_each(?) item JOIN users u ON u.id=item.value
+      WHERE EXISTS (SELECT 1 FROM workspace_members m WHERE m.user_id=u.id AND m.workspace_id=?)
+      OR EXISTS (SELECT 1 FROM page_permissions p WHERE p.user_id=u.id AND p.page_id=?) OR u.id=?`)
+      .bind(JSON.stringify([...personIds]), workspaceId, target.page.id, target.page.ownerId).all<{ id: string }>() : null;
+  const files = uploadIds.size ? db.prepare(`SELECT asset_key AS id FROM uploaded_assets
+    WHERE asset_key IN (SELECT value FROM json_each(?)) AND workspace_id IS NOT NULL AND workspace_id IS NOT ?`)
+      .bind(JSON.stringify([...uploadIds]), workspaceId).all<{ id: string }>() : null;
+  const [existing, validPeople, invalidFiles] = await Promise.all([related, people, files]);
+  const movingIds = new Set(rows.map(({ id }) => id));
+  const relations = new Map<string, Set<string>>();
+  for (const { id, rowId } of existing?.results ?? []) {
+    if (id === sourceId && movingIds.has(rowId)) continue;
+    let valid = relations.get(id);
+    if (!valid) relations.set(id, valid = new Set());
+    valid.add(rowId);
+  }
+  return { relations, people: new Set(validPeople?.results.map(({ id }) => id)),
+    invalidFiles: new Set(invalidFiles?.results.map(({ id }) => `/uploads/${id}`)) };
+}
+
+const wasSaved = "EXISTS(SELECT 1 FROM page_content write WHERE write.page_id=? AND write.content ->> '_commit'=?)";
+
+function verifyTransferReferences(
+  db: D1Database, target: Page, rows: DbRow[], properties: DbProperty[], actorId: string, guard: [string, string],
+) {
+  const { relationValues, personIds, uploadIds } = collectReferences(rows,
+    new Map(properties.map((property) => [property.id, property])));
+  if (!relationValues.size && !personIds.size && !uploadIds.size) return [];
+  const related = JSON.stringify([...relationValues].flatMap(([id, ids]) => [...ids].map((rowId) => [id, rowId])));
+  return [db.prepare(`WITH actor(id) AS (VALUES (?))
+    SELECT CASE WHEN NOT (${wasSaved}) OR NOT EXISTS (
+      SELECT 1 FROM json_each(?) wanted CROSS JOIN actor WHERE NOT EXISTS (
+        SELECT 1 FROM pages_meta p JOIN page_content body ON body.page_id=p.id AND body.type='database'
+        JOIN json_each(CASE WHEN json_valid(body.content) THEN body.content ELSE '{}' END,'$.rows') row
+        WHERE p.id=wanted.value ->> '$[0]' AND p.workspace_id=? AND p.type='database'
+          AND NULLIF(p.wrapped_key,'') IS NULL AND (${pagePermissionRankQuery(false, 'p.id', 'actor.id')})>=1
+          AND row.value ->> '$.id'=wanted.value ->> '$[1]'
+      )
+      UNION ALL
+      SELECT 1 FROM json_each(?) wanted WHERE NOT EXISTS (
+        SELECT 1 FROM users u WHERE u.id=wanted.value AND (
+          EXISTS (SELECT 1 FROM workspace_members m WHERE m.user_id=u.id AND m.workspace_id=?)
+          OR EXISTS (SELECT 1 FROM page_permissions p WHERE p.user_id=u.id AND p.page_id=?) OR u.id=?)
+      )
+      UNION ALL
+      SELECT 1 FROM uploaded_assets asset WHERE asset.asset_key IN (SELECT value FROM json_each(?))
+        AND asset.workspace_id IS NOT NULL AND asset.workspace_id IS NOT ?
+    ) THEN 1 ELSE json('library_row_references_changed') END`)
+    .bind(actorId, ...guard, related, target.workspaceId, JSON.stringify([...personIds]), target.workspaceId,
+      target.id, target.ownerId, JSON.stringify([...uploadIds]), target.workspaceId)];
+}
+
+function saveSnapshot(
+  db: D1Database, original: DatabaseSnapshot, data: DbData, token: string, stamp: number, actorId: string,
+  prior?: [string, string],
+) {
+  const { page } = original;
+  let content: string;
+  try {
+    const next = normalizeDatabase({ ...data, title: page.title, revision: original.data.revision + 1 });
+    content = JSON.stringify({ ...next, _commit: token });
+  } catch {
+    throw new DatabaseRowMoveError('databaseCapacity');
+  }
+  if (new TextEncoder().encode(content).byteLength > 4 * 1024 * 1024)
+    throw new DatabaseRowMoveError('databaseCapacity');
+  return db.prepare(`WITH actor(id) AS (VALUES (?))
+    UPDATE page_content SET content=?,updated_at=MAX(updated_at,?)
+    WHERE page_id=? AND type='database' AND content=?
+      AND EXISTS(SELECT 1 FROM pages_meta live CROSS JOIN actor WHERE live.id=? AND live.type='database'
+        AND live.created_at=? AND live.workspace_id IS ? AND live.parent_id IS ? AND live.scope IS ?
+        AND live.team_id IS ? AND live.owner_id IS ? AND live.title=? AND NULLIF(live.wrapped_key,'') IS NULL
+        AND NOT ${pageArchiveExistsSql('live.id')} AND (${pagePermissionRankQuery(false, 'live.id', 'actor.id')})>=3)
+      ${prior ? `AND ${wasSaved}` : ''} RETURNING page_id`)
+    .bind(actorId, content, stamp, page.id, original.raw, page.id, page.createdAt, page.workspaceId, page.parentId,
+      page.scope, page.teamId, page.ownerId, page.title, ...(prior ?? []));
+}
+
+function snapshotSideEffects(db: D1Database, source: DatabaseSnapshot, token: string, stamp: number, actorId: string, authorName: string) {
+  const id = source.page.id;
+  return [
+    db.prepare(`UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=? AND ${wasSaved}`).bind(stamp, id, id, token),
+    recordPageEditor(db, id, actorId, stamp, true),
+    recordWorkspaceActivity(db, { pageId: id, kind: 'databaseEdited', actorId, authorName, createdAt: stamp, requireChange: true }),
+    db.prepare(`INSERT INTO page_history(page_id,filename,content,created_at) SELECT ?,?,?,? WHERE ${wasSaved}`)
+      .bind(id, `${stamp}-${token}.json`, source.raw, stamp, id, token),
+    db.prepare(`DELETE FROM page_history WHERE page_id=? AND ${wasSaved} AND filename NOT IN(
+      SELECT filename FROM page_history WHERE page_id=? ORDER BY created_at DESC,filename DESC LIMIT 20)`)
+      .bind(id, id, token, id),
+  ];
+}
+
+function materializeForMove(db: D1Database, source: Page, token: string, pages: PlannedPage[], stamp: number) {
+  const drafts = pages.filter((page) => page.hydrate);
+  if (!drafts.length) return [];
+  const input = JSON.stringify(drafts.map(({ id, title, createdAt, source }) => ({ id, title, createdAt, rowId: source.id })));
+  const guard = [source.id, token];
+  return [
+    db.prepare(`INSERT INTO pages_meta(id,title,parent_id,type,icon,cover,scope,owner_id,team_id,workspace_id,sort_order,wrapped_key,created_at,updated_at)
+      SELECT draft.value ->> '$.id',draft.value ->> '$.title',?,'doc','','',?,?,?,?,draft.key,NULL,draft.value ->> '$.createdAt',?
+      FROM json_each(?) draft WHERE ${wasSaved}`)
+      .bind(source.id, source.scope, source.ownerId, source.teamId, source.workspaceId, stamp, input, ...guard),
+    db.prepare(`INSERT INTO page_content(page_id,type,content,updated_at)
+      SELECT draft.value ->> '$.id','doc','',? FROM json_each(?) draft WHERE ${wasSaved}`).bind(stamp, input, ...guard),
+    db.prepare(`INSERT INTO page_creators(page_id,page_created_at,user_id)
+      SELECT draft.value ->> '$.id',draft.value ->> '$.createdAt',creator.user_id FROM json_each(?) draft
+      JOIN database_row_creators creator ON creator.database_id=? AND creator.database_created_at=?
+        AND creator.row_id=draft.value ->> '$.rowId' WHERE ${wasSaved}`)
+      .bind(input, source.id, source.createdAt, ...guard),
+  ];
+}
+
+export async function moveDatabaseRows(
+  db: D1Database, workspaceId: string, user: Pick<User, 'id' | 'name' | 'username'>,
+  databaseId: string, request: DatabaseRowMoveRequest,
+): Promise<DatabaseRowMoveResult> {
+  const { actorId, authorName } = workspaceActivityActor(user);
+  const { rowIds, destination } = request;
+  const targetId = destination.kind === 'page' ? destination.pageId : destination.kind === 'teamspace' ? destination.teamId
+    : destination.kind === 'database' ? destination.databaseId : null;
+  if (targetId === databaseId) throw new DatabaseRowMoveError('destinationUnavailable');
+  const source = await snapshot(db, databaseId, workspaceId, actorId);
+  const stamp = Date.now();
+  const requestHash = await fingerprint([rowIds, destination]);
+  const guard: MoveParameters = [actorId, workspaceId, destination.kind, targetId, '[]', stamp, authorName, databaseId];
+  const destinationPlacement = await readLibraryDestination(db, guard);
+  if (!destinationPlacement) throw new DatabaseRowMoveError('destinationUnavailable');
+  const target = destination.kind === 'database' ? await snapshot(db, destination.databaseId, workspaceId, actorId) : null;
+  const requested = new Set(rowIds);
+  const byId = new Map(source.data.rows.map((row) => [row.id, row]));
+  if (rowIds.some((id) => !byId.has(id))) {
+    const prior = await db.prepare(`WITH actor(id) AS (VALUES (?))
+      SELECT receipt.result_json AS result FROM database_row_move_receipts receipt CROSS JOIN actor
+      WHERE receipt.database_id=? AND receipt.database_created_at=? AND receipt.actor_id=actor.id AND receipt.request_hash=?
+        AND NOT EXISTS (SELECT 1 FROM json_each(receipt.result_json,'$.rows') item
+          LEFT JOIN pages_meta p ON p.id=item.value ->> '$.pageId'
+          WHERE p.id IS NULL OR p.created_at<>item.value ->> '$.pageCreatedAt'
+            OR p.workspace_id IS NOT ? OR p.parent_id IS NOT ? OR p.scope IS NOT ?
+            OR p.team_id IS NOT ? OR COALESCE((${pagePermissionRankQuery(false, 'p.id', 'actor.id')}),0)<1)`)
+      .bind(actorId, databaseId, source.page.createdAt, requestHash, workspaceId, destinationPlacement.id,
+        destinationPlacement.scope, destinationPlacement.teamId).first<{ result: string }>();
+    if (prior && rowIds.every((id) => !byId.has(id))) {
+      const recorded = JSON.parse(prior.result) as DatabaseRowMoveResult;
+      const rows = recorded.rows.map(({ sourceRowId, pageId, rowId }) => ({
+        sourceRowId, pageId, ...(rowId !== undefined && { rowId }),
+      }));
+      if (!target || rows.every(({ pageId, rowId }) => target.data.rows.some((row) => row.pageId === pageId && row.id === rowId)))
+        return { movedIds: recorded.movedIds, rows };
+    }
+    throw new DatabaseRowMoveError('notFound');
+  }
+  const selected = rowIds.map((id) => byId.get(id)!);
+  if (source.data.rows.some((row) => (requested.has(row.id) && (row.parentRowId || row.dependsOn?.length)) ||
+      (!!row.parentRowId && requested.has(row.parentRowId)) || row.dependsOn?.some((id) => requested.has(id))))
+    throw new DatabaseRowMoveError('rowStructure');
+  const pages = await sourcePages(db, actorId, source, selected);
+  const { properties, mappings } = rowTransferProperties(source.data, target?.data ?? null, selected,
+    !!target && !structureLockedFor(target.data, actorId));
+  const references = target ? await referenceValues(db, actorId, workspaceId, databaseId, target, selected, mappings)
+    : { relations: new Map(), people: new Set<string>(), invalidFiles: new Set<string>() };
+  const { cellsByRow, losses } = rowTransferCells(source.data, selected, mappings, references);
+  if (losses.length) {
+    const confirmation = await fingerprint([actorId, workspaceId, databaseId, source.page.createdAt, source.raw,
+      destination, destinationPlacement, target?.raw, rowIds, losses, [...cellsByRow]]);
+    if (confirmation !== request.confirmation) throw new DatabaseRowMoveError('propertyLoss', losses, confirmation);
+  }
+
+  const placed = new Set(target?.data.rows.map(({ id }) => id));
+  const destinationTitle = target?.data.schema.properties.find(({ type }) => type === 'title')?.id;
+  const added = target ? pages.map<DbRow>((page) => {
+    let id = page.source.id;
+    while (placed.has(id)) id = crypto.randomUUID();
+    placed.add(id);
+    return {
+      id, pageId: page.id, cells: { ...cellsByRow.get(page.source.id), [destinationTitle!]: page.title },
+      createdAt: page.source.createdAt, updatedAt: new Date(stamp).toISOString(), updatedBy: actorId,
+      ...(page.source.createdBy !== undefined && { createdBy: page.source.createdBy }),
+      ...(page.source.pageFullWidth !== undefined && { pageFullWidth: page.source.pageFullWidth }),
+    };
+  }) : [];
+  const result: DatabaseRowMoveResult = { movedIds: pages.map(({ id }) => id), rows: pages.map((page, index) => ({
+    sourceRowId: page.source.id, pageId: page.id, ...(added[index] && { rowId: added[index].id }),
+  })) };
+  const sourceToken = crypto.randomUUID();
+  const guardKey: [string, string] = [databaseId, sourceToken];
+  const commit = { databaseId, token: sourceToken };
+  const selectedPages = pages.map(({ id, createdAt }) => ({ id, createdAt }));
+  const items = JSON.stringify(selectedPages.map(({ id }) => ({ id, activityId: crypto.randomUUID().replaceAll('-', '') })));
+  guard[4] = items;
+  // Unopened rows become provisional source children only inside this batch,
+  // so any failed database or placement guard rolls back their creation.
+  const statements = [
+    saveSnapshot(db, source, { ...source.data, rows: source.data.rows.filter(({ id }) => !requested.has(id)) }, sourceToken, stamp, actorId),
+    ...materializeForMove(db, source.page, sourceToken, pages, stamp),
+    rowPlacementGuard(db, guard, commit, destinationPlacement, selectedPages),
+  ];
+  if (target) {
+    const targetToken = crypto.randomUUID();
+    statements.push(
+      ...verifyTransferReferences(db, target.page, added, properties, actorId, guardKey),
+      saveSnapshot(db, target, { ...target.data, schema: { ...target.data.schema, properties },
+        rows: [...target.data.rows, ...added] }, targetToken, stamp, actorId, guardKey),
+      db.prepare(`SELECT CASE WHEN NOT (${wasSaved}) OR (${wasSaved}) THEN 1 ELSE json('library_row_target_changed') END`)
+        .bind(...guardKey, target.page.id, targetToken),
+      ...snapshotSideEffects(db, target, targetToken, stamp, actorId, authorName),
+    );
+  }
+  statements.push(...moveStatements(db, guard, commit));
+  statements.push(db.prepare(`SELECT CASE WHEN NOT (${wasSaved}) OR NOT EXISTS(
+    SELECT 1 FROM json_each(?) expected LEFT JOIN pages_meta active ON active.id=expected.value ->> '$.id'
+    WHERE active.id IS NULL OR active.created_at<>expected.value ->> '$.createdAt' OR active.parent_id IS NOT ?
+      OR active.workspace_id IS NOT ? OR active.scope IS NOT ? OR active.team_id IS NOT ?
+  ) THEN 1 ELSE json('library_row_move_incomplete') END`).bind(...guardKey, JSON.stringify(selectedPages),
+    destinationPlacement.id, workspaceId, destinationPlacement.scope, destinationPlacement.teamId));
+  if (destination.kind === 'private') statements.push(...privatizeMovedPages(db, actorId, workspaceId, items));
+  statements.push(...snapshotSideEffects(db, source, sourceToken, stamp, actorId, authorName));
+  statements.push(db.prepare(`INSERT INTO page_last_editors(page_id,user_id,edited_at)
+    SELECT p.id,u.id,? FROM json_each(?) item JOIN pages_meta p ON p.id=item.value JOIN users u ON u.id=?
+    WHERE ${wasSaved} ON CONFLICT(page_id) DO UPDATE SET user_id=excluded.user_id,
+      edited_at=MAX(page_last_editors.edited_at,excluded.edited_at)`)
+    .bind(stamp, JSON.stringify(result.movedIds), actorId, ...guardKey));
+  if (target) {
+    const propertyChanges = [...mappings].flatMap(([from, to]) => from === to.id ? [] : [[from, to.id]]);
+    if (propertyChanges.length) statements.push(db.prepare(`UPDATE comments SET property_id=changes.value ->> '$[1]'
+      FROM json_each(?) changes WHERE comments.property_id=changes.value ->> '$[0]'
+        AND comments.page_id IN (SELECT value FROM json_each(?)) AND ${wasSaved}`)
+      .bind(JSON.stringify(propertyChanges), JSON.stringify(result.movedIds), ...guardKey));
+  }
+  for (const table of ['database_row_creators', 'database_row_last_editors'] as const)
+    statements.push(db.prepare(`DELETE FROM ${table} WHERE database_id=?
+      AND row_id IN (SELECT value FROM json_each(?)) AND ${wasSaved}`).bind(databaseId, JSON.stringify(rowIds), ...guardKey));
+  const receipt = { ...result, rows: result.rows.map((row, index) => ({ ...row, pageCreatedAt: pages[index]!.createdAt })) };
+  statements.push(db.prepare(`INSERT INTO database_row_move_receipts(database_id,database_created_at,actor_id,request_hash,result_json)
+    SELECT ?,?,?,?,? WHERE ${wasSaved}
+    ON CONFLICT(database_id,database_created_at,actor_id,request_hash) DO UPDATE SET result_json=excluded.result_json`)
+    .bind(databaseId, source.page.createdAt, actorId, requestHash, JSON.stringify(receipt), ...guardKey));
+  try {
+    const [write] = await db.batch<{ page_id: string }>(statements);
+    if (write?.results[0]?.page_id === databaseId) return result;
+  } catch (cause) {
+    if (!String(cause).includes('malformed JSON') && !String(cause).includes('UNIQUE constraint failed: database_row_move_receipts'))
+      throw cause;
+  }
+  throw new DatabaseRowMoveError('moveChanged');
+}

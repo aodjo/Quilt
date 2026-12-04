@@ -1,0 +1,25 @@
+import type { LibraryMoveDestination } from './library-move-types';
+
+export interface DatabaseRowMoveRequest {
+  rowIds: string[];
+  destination: LibraryMoveDestination;
+  confirmation?: string;
+}
+
+export interface DatabaseRowMovePlacement {
+  sourceRowId: string;
+  pageId: string;
+  /** Destination row ID when the page belongs to a different database. */
+  rowId?: string;
+}
+
+export interface DatabaseRowMoveResult {
+  movedIds: string[];
+  rows: DatabaseRowMovePlacement[];
+}
+
+export interface DatabaseRowMovePropertyLoss {
+  code: 'propertyLoss';
+  properties: string[];
+  confirmation: string;
+}

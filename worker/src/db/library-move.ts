@@ -60,7 +60,7 @@ const hasInlinePlacement = `EXISTS(
 // Every leg of the SQL batch evaluates the same policy in one transaction.
 // The materialized update set keeps its original ancestry while moving roots.
 const moveQuery = `WITH RECURSIVE
-  request(actor_id,workspace_id,kind,target_id,ids,stamp,actor_name) AS (VALUES (?,?,?,?,?,?,?)),
+  request(actor_id,workspace_id,kind,target_id,ids,stamp,actor_name,row_source_id) AS (VALUES (?,?,?,?,?,?,?,?)),
   wanted AS (SELECT CAST(item.key AS INTEGER) AS position,item.value ->> '$.id' AS id,
     item.value ->> '$.activityId' AS activity_id FROM request,json_each(request.ids) item),
   selected AS MATERIALIZED (
@@ -141,10 +141,14 @@ const moveQuery = `WITH RECURSIVE
         WHERE (request.kind<>'database' OR root.parent_id IS NOT request.target_id) AND
           (${actorRank('root.id')}<4 OR (root.parent_id IS NOT NULL AND (
             parent.id IS NULL OR parent.workspace_id IS NOT request.workspace_id OR ${actorRank('parent.id')}<3)))) THEN 'forbidden'
-      WHEN request.kind='database' AND EXISTS (SELECT 1 FROM roots root
+      WHEN (request.kind='database' OR request.row_source_id IS NOT NULL) AND EXISTS (SELECT 1 FROM roots root
         WHERE root.type<>'doc' OR NULLIF(root.wrapped_key,'') IS NOT NULL) THEN 'protected'
       WHEN EXISTS (SELECT 1 FROM root_moves root LEFT JOIN pages_meta parent ON parent.id=root.parent_id WHERE
-        parent.type='database' OR ${pageArchiveExistsSql('root.id')} OR (root.type='database' AND ${hasInlinePlacement})) THEN 'protected'
+        (parent.type='database' AND parent.id IS NOT request.row_source_id)
+        OR ${pageArchiveExistsSql('root.id')} OR (root.type='database' AND ${hasInlinePlacement})) THEN 'protected'
+      WHEN request.row_source_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM roots root WHERE root.parent_id IS NOT request.row_source_id
+      ) THEN 'protected'
       WHEN EXISTS (SELECT 1 FROM subtree branch JOIN pages_meta page ON page.id=branch.id
         JOIN root_moves root ON root.id=branch.root_id
         WHERE root.next_scope='personal' AND page.owner_id IS NOT request.actor_id) THEN 'ownership'
@@ -195,14 +199,14 @@ const privatizedSubtree = `WITH RECURSIVE
       AND page.scope='personal' AND page.owner_id=request.actor_id
   )`;
 
-type MoveParameters = [
+export type MoveParameters = [
   actorId: string, workspaceId: string, kind: LibraryMoveRequest['destination']['kind'], target: string | null,
-  items: string, stamp: number, actorName: string,
+  items: string, stamp: number, actorName: string, rowSourceId: string | null,
 ];
-type MoveCommit = { databaseId: string; token: string };
+export type MoveCommit = { databaseId: string; token: string };
 const didCommit = "EXISTS(SELECT 1 FROM page_content committed WHERE page_id=? AND content ->> '_commit'=?)";
 
-function moveStatements(db: D1Database, parameters: MoveParameters, commit?: MoveCommit) {
+export function moveStatements(db: D1Database, parameters: MoveParameters, commit?: MoveCommit) {
   const guard = commit ? `AND ${didCommit}` : '';
   const bindings = commit ? [commit.databaseId, commit.token] : [];
   const activity = db.prepare(`${moveQuery}
@@ -216,6 +220,52 @@ function moveStatements(db: D1Database, parameters: MoveParameters, commit?: Mov
     FROM updates next WHERE page.id=next.id ${guard}`)
     .bind(...parameters, ...bindings);
   return [activity, update];
+}
+
+export interface LibraryDestinationPlacement {
+  id: string | null;
+  scope: 'team' | 'personal';
+  teamId: string | null;
+  ownerId: string | null;
+  createdAt: number | null;
+  parentId: string | null;
+}
+const destinationPlacement = `SELECT destination.parent_id AS id,destination.scope,destination.team_id AS teamId,
+  page.owner_id AS ownerId,page.created_at AS createdAt,page.parent_id AS parentId
+  FROM destination LEFT JOIN pages_meta page ON page.id=destination.parent_id`;
+
+export function readLibraryDestination(db: D1Database, parameters: MoveParameters) {
+  return db.prepare(`${moveQuery} ${destinationPlacement}`).bind(...parameters).first<LibraryDestinationPlacement>();
+}
+
+export function rowPlacementGuard(
+  db: D1Database, parameters: MoveParameters, commit: MoveCommit, placement: LibraryDestinationPlacement,
+  pages: ReadonlyArray<{ id: string; createdAt: number }>,
+) {
+  return db.prepare(`${moveQuery}
+    SELECT CASE WHEN NOT (${didCommit}) OR (
+      (SELECT fault FROM decision) IS NULL
+      AND EXISTS(SELECT 1 FROM (${destinationPlacement}) actual
+        WHERE actual.id IS ? AND actual.scope IS ? AND actual.teamId IS ? AND actual.ownerId IS ?
+          AND actual.createdAt IS ? AND actual.parentId IS ?)
+      AND (SELECT COUNT(*) FROM root_moves)=?
+      AND NOT EXISTS(SELECT 1 FROM json_each(?) expected
+        LEFT JOIN root_moves root ON root.id=expected.value ->> '$.id'
+          AND root.created_at=expected.value ->> '$.createdAt' WHERE root.id IS NULL)
+    ) THEN 1 ELSE json('library_row_placement_changed') END`).bind(...parameters, commit.databaseId, commit.token,
+    placement.id, placement.scope, placement.teamId, placement.ownerId, placement.createdAt, placement.parentId,
+    pages.length, JSON.stringify(pages));
+}
+
+export function privatizeMovedPages(db: D1Database, actorId: string, workspaceId: string, items: string) {
+  return [
+    db.prepare(`${privatizedSubtree} DELETE FROM page_permissions WHERE page_id IN (SELECT id FROM privatized)
+      AND user_id<>(SELECT actor_id FROM private_request)`).bind(actorId, workspaceId, items),
+    db.prepare(`${privatizedSubtree} DELETE FROM page_shares WHERE page_id IN (SELECT id FROM privatized)
+      AND user_id<>(SELECT actor_id FROM private_request)`).bind(actorId, workspaceId, items),
+    db.prepare(`${privatizedSubtree} UPDATE page_access_settings SET general_access='restricted',permission='view'
+      WHERE page_id IN (SELECT id FROM privatized) AND general_access<>'restricted'`).bind(actorId, workspaceId, items),
+  ];
 }
 
 interface DatabaseMoveSeed {
@@ -376,20 +426,13 @@ export async function moveLibraryPages(
   const target = destination.kind === 'page' ? destination.pageId : destination.kind === 'teamspace' ? destination.teamId
     : destination.kind === 'database' ? destination.databaseId : null;
   const items = JSON.stringify(ids.map((id) => ({ id, activityId: crypto.randomUUID().replaceAll('-', '') })));
-  const parameters: MoveParameters = [actorId, workspaceId, destination.kind, target, items, Date.now(), authorName];
+  const parameters: MoveParameters = [actorId, workspaceId, destination.kind, target, items, Date.now(), authorName, null];
   if (destination.kind === 'database') return moveIntoDatabase(db, parameters, destination.databaseId);
   const plan = db.prepare(`${moveQuery}
     SELECT fault,(SELECT json_group_array(id) FROM (SELECT id FROM root_moves ORDER BY position)) AS movedIds FROM decision`)
     .bind(...parameters);
   const statements = [plan, ...moveStatements(db, parameters)];
-  if (destination.kind === 'private') statements.push(
-    db.prepare(`${privatizedSubtree} DELETE FROM page_permissions WHERE page_id IN (SELECT id FROM privatized)
-      AND user_id<>(SELECT actor_id FROM private_request)`).bind(actorId, workspaceId, items),
-    db.prepare(`${privatizedSubtree} DELETE FROM page_shares WHERE page_id IN (SELECT id FROM privatized)
-      AND user_id<>(SELECT actor_id FROM private_request)`).bind(actorId, workspaceId, items),
-    db.prepare(`${privatizedSubtree} UPDATE page_access_settings SET general_access='restricted',permission='view'
-      WHERE page_id IN (SELECT id FROM privatized) AND general_access<>'restricted'`).bind(actorId, workspaceId, items),
-  );
+  if (destination.kind === 'private') statements.push(...privatizeMovedPages(db, actorId, workspaceId, items));
   const [result] = await db.batch<MovePlan>(statements);
   const move = result?.results[0];
   if (!move || move.fault) throw new LibraryMoveError(move?.fault ?? 'invalidTree');

@@ -395,3 +395,132 @@ test('database move does not broaden a selected destination scope during retry a
       .get(target.id)?.count, 0);
   } finally { f.db.batch = batch; await f.close(); }
 });
+
+test('moving rows out keeps page identities, bodies, discussions, and rejects a stale loss confirmation', async () => {
+  const f = await fixture();
+  try {
+    const db = await f.page('Source rows', { type: 'database' });
+    const target = await f.page('Destination page');
+    const endpoint = `/api/database/${db.id}`;
+    const mutate = (operation: unknown) => f.json<DbData>('owner', endpoint + '/mutate', 'POST', operation);
+    const row = await f.addRow(db.id, 'Document row');
+    const lazy = await f.addRow(db.id, 'Unopened row');
+    const { pageId } = await f.json<{ pageId: string }>('owner', endpoint + `/row/${row}/page`);
+    const child = await f.page('Child of row', { parentId: pageId });
+    await f.json('owner', `/api/pages/${pageId}/content`, 'PUT', { content: '# Original body' });
+    await f.json('owner', `/api/comments/${pageId}`, 'POST', { text: 'Discussion to keep' });
+    await mutate({ type: 'property.add', property: { id: 'detail', name: 'Details', type: 'text' } });
+    await mutate({ type: 'row.update', id: row, cells: { detail: 'Original value' } });
+    const operation = { rowIds: [row, lazy], destination: { kind: 'page', pageId: target.id } };
+    const move = (confirmation?: string) => f.request('owner', endpoint + '/rows/move', 'POST',
+      { ...operation, confirmation }, f.workspace.id);
+    const loss = await move();
+    assert.equal(loss.status, 409, await loss.clone().text());
+    const warning = await loss.json() as { code: string; properties: string[]; confirmation: string };
+    assert.equal(warning.code, 'propertyLoss');
+    assert.deepEqual(warning.properties, ['Details']);
+    await mutate({ type: 'row.update', id: row, cells: { detail: 'Updated value' } });
+    const stale = await move(warning.confirmation);
+    assert.equal(stale.status, 409);
+    const renewed = await stale.json() as typeof warning;
+    assert.notEqual(renewed.confirmation, warning.confirmation);
+    const moved = await move(renewed.confirmation);
+    assert.equal(moved.status, 200, await moved.clone().text());
+    const result = await moved.json() as { movedIds: string[]; rows: { sourceRowId: string; pageId: string; rowId?: string }[] };
+    assert.equal(result.movedIds[0], pageId);
+    assert.deepEqual(result.rows.map(({ sourceRowId }) => sourceRowId), [row, lazy]);
+    assert.equal(result.rows[0]?.rowId, undefined);
+    assert.equal((await f.read(pageId)).content, '# Original body');
+    assert.equal((await f.read(pageId)).parentId, target.id);
+    assert.equal((await f.read(child.id)).parentId, pageId);
+    assert.equal((await f.read(result.movedIds[1]!)).parentId, target.id);
+    assert.match(JSON.stringify(await f.json('owner', `/api/comments/${pageId}`)), /Discussion to keep/);
+    assert.deepEqual((await f.json<DbData>('owner', endpoint)).rows, []);
+    assert.deepEqual(await (await move()).json(), result);
+  } finally { await f.close(); }
+});
+
+test('moving database rows remaps compatible property values, expands unlocked schema, and moves matching comment anchors', async () => {
+  const f = await fixture();
+  try {
+    const old = await f.page('Old database', { type: 'database' });
+    const target = await f.page('New database', { type: 'database' });
+    const from = `/api/database/${old.id}`, to = `/api/database/${target.id}`;
+    const mutate = (path: string, operation: unknown) => f.json<DbData>('owner', path + '/mutate', 'POST', operation);
+    const row = await f.addRow(old.id, 'Moved row');
+    const { pageId } = await f.json<{ pageId: string }>('owner', from + `/row/${row}/page`);
+    await mutate(from, { type: 'property.add', property: { id: 'old_note', name: 'Common notes', type: 'text' } });
+    await mutate(from, { type: 'property.add', property: { id: 'old_choice', name: 'Priority', type: 'select',
+      options: [{ id: 'old_high', name: 'High', color: 'red' }] } });
+    await mutate(from, { type: 'property.add', property: { id: 'weight', name: 'Weight', type: 'number' } });
+    const original = await mutate(from, { type: 'row.update', id: row, cells: {
+      old_note: 'Keep note', old_choice: 'old_high', weight: 0,
+    } });
+    await mutate(to, { type: 'property.add', property: { id: 'new_note', name: 'Common notes', type: 'text' } });
+    const before = await mutate(to, { type: 'property.add', property: { id: 'new_choice', name: 'Priority', type: 'select',
+      options: [{ id: 'new_high', name: 'High', color: 'red' }] } });
+    await f.json('owner', `/api/comments/${pageId}`, 'POST', { text: 'Note comment', propertyId: 'old_note' });
+    const response = await f.request('owner', from + '/rows/move', 'POST', {
+      rowIds: [row], destination: { kind: 'database', databaseId: target.id },
+    }, f.workspace.id);
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.deepEqual((await response.json() as { rows: unknown[] }).rows, [{ sourceRowId: row, pageId, rowId: row }]);
+    const transferred = await f.json<DbData>('owner', to);
+    assert.equal(transferred.revision, before.revision + 1);
+    assert.equal(transferred.rows[0]?.createdAt, original.rows[0]?.createdAt);
+    assert.equal(transferred.rows[0]?.createdBy, original.rows[0]?.createdBy);
+    assert.equal(transferred.schema.properties.find(({ id }) => id === 'weight')?.name, 'Weight');
+    assert.deepEqual(transferred.rows[0]?.cells, { title: 'Moved row', new_note: 'Keep note', new_choice: 'new_high', weight: 0 });
+    assert.equal((await f.read(pageId)).parentId, target.id);
+    const comments = await f.json<{ comments: { propertyId?: string }[] }>('owner', `/api/comments/${pageId}`);
+    assert.equal(comments.comments[0]?.propertyId, 'new_note');
+    assert.deepEqual((await f.json<DbData>('owner', from)).rows, []);
+  } finally { await f.close(); }
+});
+
+test('row transfer rejects logical sub-items and rolls back unopened pages if the destination body changes', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const source = await f.page('Source database', { type: 'database' });
+    const target = await f.page('Destination database', { type: 'database' });
+    const path = `/api/database/${source.id}`;
+    const parent = await f.addRow(source.id, 'Parent item');
+    const child = await f.addRow(source.id, 'Child item');
+    const lazy = await f.addRow(source.id, 'Unopened item');
+    const mutate = (operation: unknown) => f.json<DbData>('owner', path + '/mutate', 'POST', operation);
+    await mutate({ type: 'database.subItems', enabled: true });
+    await mutate({ type: 'row.reparent', id: child, parentRowId: parent });
+    const move = (rowIds: string[]) => f.request('owner', path + '/rows/move', 'POST', {
+      rowIds, destination: { kind: 'database', databaseId: target.id },
+    }, f.workspace.id);
+    const protectedSelection = await move([parent, child, lazy]);
+    assert.equal(protectedSelection.status, 409);
+    assert.equal((await protectedSelection.json() as { code: string }).code, 'rowStructure');
+    let raced = false;
+    f.db.batch = async (statements) => {
+      const first = statements[0] as unknown as { sql?: string } | undefined;
+      if (!raced && first?.sql?.includes('UPDATE page_content SET content=?,updated_at=MAX(updated_at,?)') &&
+          first.sql.includes('RETURNING page_id')) {
+        raced = true;
+        await f.addRow(target.id, 'Concurrent destination edit');
+      }
+      return batch(statements);
+    };
+    const failed = await move([lazy]);
+    f.db.batch = batch;
+    assert.equal(raced, true);
+    assert.equal(failed.status, 409);
+    assert.equal((await failed.json() as { code: string }).code, 'moveChanged');
+    const restoredSource = await f.json<DbData>('owner', path);
+    assert.deepEqual(restoredSource.rows.map(({ id }) => id), [parent, child, lazy]);
+    assert.equal(restoredSource.rows[2]?.pageId, undefined);
+    const targetData = await f.json<DbData>('owner', `/api/database/${target.id}`);
+    assert.deepEqual(targetData.rows.map(({ cells }) => cells.title), ['Concurrent destination edit']);
+    assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) AS total FROM pages_meta WHERE parent_id=? OR parent_id=?')
+      .get(source.id, target.id)?.total, 0);
+    assert.deepEqual(f.activity(), []);
+    const retried = await move([lazy]);
+    assert.equal(retried.status, 200, await retried.clone().text());
+  } finally { f.db.batch = batch; await f.close(); }
+});
