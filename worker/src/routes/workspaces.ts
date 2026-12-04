@@ -6,6 +6,7 @@ import { createWorkspace, listWorkspaces, workspaceRole } from '../db/workspaces
 import { getUserByEmail, insertUser } from '../db/users';
 import { getSsoConfig } from '../db/config';
 import { isBlockedIdentity } from '../lib/access-policy';
+import { workspaceContentCsv } from '../lib/workspace-content-csv';
 import { getWorkspaceTrashRetention, parseWorkspaceTrashRetention, updateWorkspaceTrashRetention } from '../db/trash-retention';
 import { purgeWorkspaceContent, workspaceContentPermissions } from '../db/workspace-content';
 import { parseWorkspaceContentFilters, readWorkspaceContentCursor, searchWorkspaceContent, workspaceContentFacets } from '../db/workspace-content-search';
@@ -69,16 +70,34 @@ workspaceRouter.put('/workspaces/:id/retention', async (c) => {
   return c.json({ error: c.get('t')('workspaceContent.retentionNameInvalid') }, 409);
 });
 
+function readContentSearchParameters(input: Record<string, string>) {
+  const status = input.status ?? 'trash';
+  const query = input.q ?? '';
+  const filters = parseWorkspaceContentFilters(input);
+  if ((status !== 'active' && status !== 'trash' && status !== 'deleted') || query.length > 150 || !filters) return null;
+  return { status, query, filters } as const;
+}
+
 workspaceRouter.get('/workspaces/:id/content-search', async (c) => {
-  const status = c.req.query('status') ?? 'trash';
-  const query = c.req.query('q') ?? '';
+  const search = readContentSearchParameters(c.req.query());
   const cursorValue = c.req.query('cursor');
   const cursor = cursorValue ? readWorkspaceContentCursor(cursorValue) : null;
-  const filters = parseWorkspaceContentFilters(c.req.query());
-  if ((status !== 'active' && status !== 'trash' && status !== 'deleted') || query.length > 150 || (cursorValue && !cursor) || !filters)
+  if (!search || (cursorValue && !cursor))
     return c.json({ error: c.get('t')('workspaceContent.searchInvalid') }, 400);
   const actor = { workspaceId: c.req.param('id'), actorId: c.get('userId') };
-  return c.json(await searchWorkspaceContent(c.env.DB, actor, status, query, cursor, filters));
+  return c.json(await searchWorkspaceContent(c.env.DB, actor, search.status, search.query, cursor, search.filters));
+});
+
+workspaceRouter.get('/workspaces/:id/content-search/export', async (c) => {
+  const search = readContentSearchParameters(c.req.query());
+  if (!search) return c.json({ error: c.get('t')('workspaceContent.searchInvalid') }, 400);
+  const actor = { workspaceId: c.req.param('id'), actorId: c.get('userId') };
+  const body = await workspaceContentCsv(c.env.DB, actor, search.status, search.query, search.filters, c.get('locale'), c.req.raw.signal);
+  return c.body(body, 200, {
+    'Content-Type': 'text/csv; charset=utf-8',
+    'Content-Disposition': 'attachment; filename="workspace-content.csv"',
+    'Cache-Control': 'private, no-store',
+  });
 });
 
 workspaceRouter.get('/workspaces/:id/content-search/facets', async (c) => {

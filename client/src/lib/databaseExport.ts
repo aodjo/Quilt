@@ -1,4 +1,5 @@
 import { zipSync, type Zippable } from 'fflate';
+import { csvField } from '../../../worker/src/lib/csv';
 import type { DbData, DbProperty, DbRow, DbValue, DbView } from '../../../worker/src/lib/database-types';
 import { isSafeDocumentLink } from '../../../worker/src/lib/document-blocks';
 import { isLinkedViewId } from '../../../worker/src/lib/database-linked';
@@ -80,13 +81,6 @@ export function databaseExportSafeName(name: string) {
   }
   const base = result.join('').replace(/[. ]+$/g, '');
   return windowsDevice.test(base) ? `_${base}` : base;
-}
-
-function csvField(text: string, numeric = false) {
-  // CSV quoting addresses delimiters, but does not stop spreadsheet formula evaluation.
-  const start = text.replace(/^[\p{White_Space}\p{Cf}\p{Cc}]*/u, '');
-  if (!numeric && (/^[=+\-@＝＋－＠]/u.test(start) || /^[\p{Cf} ]*[\t\r\n]/u.test(text))) text = `'${text}`;
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 function exportValueFormatter(data: DbData, property: DbProperty, choices: DatabaseExportOptions['choices']) {

@@ -1,11 +1,12 @@
 import { normalizeSearch } from '../../../client/src/lib/searchText';
 import { workspaceContentAudiences, type WorkspaceActiveContentItem, type WorkspaceArchivedContentItem,
   type WorkspaceContentAudience, type WorkspaceContentFacets, type WorkspaceContentFilters,
-  type WorkspaceContentItem, type WorkspaceContentResults, type WorkspaceContentStatus } from '../lib/workspace-content-types';
+  type WorkspaceContentItem, type WorkspaceContentPermission, type WorkspaceContentResults, type WorkspaceContentStatus } from '../lib/workspace-content-types';
 import { pagePermissionRankQuery } from './permissions';
 import { trashWindowSql } from './trash-retention';
 import { archiveMeta, workspaceTrashOriginalSql, type WorkspaceTrashActor } from './workspace-trash-access';
 import { refreshWorkspaceContentIndex } from './workspace-content-index';
+import { parseJsonArray } from './util';
 
 const pageSize = 50;
 const identifierFields = ['teamspaceId', 'creatorId', 'sharedWithId'] as const;
@@ -103,7 +104,19 @@ interface WorkspaceContentRow {
   audience: WorkspaceContentAudience;
   relevance: number;
   sortAt: number;
+  sharedWith?: string;
 }
+
+const sharingRank = ['view', 'comment', 'edit', 'full'] as const;
+
+const exportSharing = `, (SELECT json_group_array(json_array(name,rank)) FROM (
+    SELECT ${personLabel('recipient')} AS name,MAX(CASE grantAccess.permission
+      WHEN 'full' THEN 4 WHEN 'edit' THEN 3 WHEN 'comment' THEN 2 ELSE 1 END) AS rank
+    FROM ancestors a JOIN page_permissions grantAccess ON grantAccess.page_id=a.pageId
+    JOIN users recipient ON recipient.id=grantAccess.user_id
+    WHERE a.recordId=r.recordId AND recipient.id IS NOT r.ownerId
+    GROUP BY recipient.id ORDER BY name COLLATE NOCASE,recipient.id
+  )) AS sharedWith`;
 
 function contentItem(row: WorkspaceContentRow, status: WorkspaceContentStatus): WorkspaceContentItem {
   const common = { pageId: row.pageId, title: row.title, protected: !!row.protected, createdAt: row.createdAt,
@@ -112,6 +125,10 @@ function contentItem(row: WorkspaceContentRow, status: WorkspaceContentStatus): 
     ...(row.ownerName && { ownerName: row.ownerName }), ...(row.creatorName && { creatorName: row.creatorName }),
     ...(row.lastEditorName && { lastEditorName: row.lastEditorName }), ...(row.teamspaceName && { teamspaceName: row.teamspaceName }),
     ...(row.parentTitle && { parentTitle: row.parentTitle }),
+    ...(row.sharedWith && { sharedWith: parseJsonArray<[string, number]>(row.sharedWith).flatMap(([name, rank]) => {
+      const permission: WorkspaceContentPermission | undefined = sharingRank[rank - 1];
+      return permission ? [{ name, permission }] : [];
+    }) }),
   };
   if (status === 'active') return { ...common, status, canOpen: !!row.canOpen } satisfies WorkspaceActiveContentItem;
   return { ...common, status, trashId: row.recordId, deletedAt: row.deletedAt!, expiresAt: row.expiresAt! } satisfies WorkspaceArchivedContentItem;
@@ -119,11 +136,14 @@ function contentItem(row: WorkspaceContentRow, status: WorkspaceContentStatus): 
 
 export async function searchWorkspaceContent(db: D1Database, actor: WorkspaceTrashActor, status: WorkspaceContentStatus,
   query: string, cursor: Cursor | null, filters: WorkspaceContentFilters = {},
+  exportOptions?: { refreshIndex: boolean; signal?: AbortSignal },
 ): Promise<WorkspaceContentResults> {
   const terms = query.trim().split(/\s+/u).filter(Boolean).slice(0, 12);
   const hasQuery = terms.length > 0;
   const includeBody = status === 'active' && hasQuery;
-  if (includeBody) await refreshWorkspaceContentIndex(db, actor);
+  if (includeBody && exportOptions?.refreshIndex !== false) await refreshWorkspaceContentIndex(db, actor, exportOptions?.signal);
+  exportOptions?.signal?.throwIfAborted();
+  const limit = exportOptions ? 200 : pageSize;
 
   const where: string[] = [];
   const values: (string | number)[] = [];
@@ -199,18 +219,18 @@ export async function searchWorkspaceContent(db: D1Database, actor: WorkspaceTra
       FROM shortlist candidate JOIN audienceSources a ON a.recordId=candidate.recordId
     ) SELECT r.*,${personLabel('owner')} AS ownerName,${personLabel('creator')} AS creatorName,
       ${personLabel('editor')} AS lastEditorName,team.name AS teamspaceName,
-      CASE WHEN COALESCE(parent.wrapped_key,'')='' THEN parent.title END AS parentTitle
+      CASE WHEN COALESCE(parent.wrapped_key,'')='' THEN parent.title END AS parentTitle${exportOptions ? exportSharing : ''}
     FROM resolved r LEFT JOIN users owner ON owner.id=r.ownerId LEFT JOIN users creator ON creator.id=r.creatorId
     LEFT JOIN users editor ON editor.id=r.lastEditorId LEFT JOIN teams team ON team.id=r.teamId AND team.workspace_id=r.workspaceId
     LEFT JOIN pages_meta parent ON parent.id=r.effectiveParentId AND parent.workspace_id=r.workspaceId
     ${resultFilters.length ? `WHERE ${resultFilters.join(' AND ')}` : ''}
     ORDER BY relevance DESC,sortAt DESC,recordId DESC ${useEarlyLimit ? '' : 'LIMIT ?'}`)
     .bind(actor.workspaceId, actor.actorId, ...(hasQuery ? [query.trim(), query.trim(), query.trim()] : []),
-      ...values, ...(cursor ?? []), ...(useEarlyLimit ? [pageSize + 1] : [...resultValues, pageSize + 1]))
+      ...values, ...(cursor ?? []), ...(useEarlyLimit ? [limit + 1] : [...resultValues, limit + 1]))
     .all<WorkspaceContentRow>();
-  const items = results.slice(0, pageSize).map((row) => contentItem(row, status));
-  const last = results[pageSize - 1];
-  return { items, nextCursor: results.length > pageSize && last ? JSON.stringify([last.relevance, last.sortAt, last.recordId]) : null };
+  const items = results.slice(0, limit).map((row) => contentItem(row, status));
+  const last = results[limit - 1];
+  return { items, nextCursor: results.length > limit && last ? JSON.stringify([last.relevance, last.sortAt, last.recordId]) : null };
 }
 
 export async function workspaceContentFacets(db: D1Database, actor: WorkspaceTrashActor): Promise<WorkspaceContentFacets> {

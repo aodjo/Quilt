@@ -599,6 +599,64 @@ test('active workspace content search applies metadata filters and matches only 
   }
 });
 
+test('content search exports the complete filtered metadata inventory with safe CSV text', async () => {
+  const f = fixture();
+  try {
+    const owner = await f.cookie('owner'), member = await f.cookie('member');
+    const space = await f.create(owner, 'Export inventory');
+    const other = await f.create(owner, 'Foreign inventory');
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES(?,?,'member',1)").run(space.id, 'member');
+    const end = `/api/workspaces/${space.id}/content-search/export`;
+    assert.equal((await f.req(member, end)).status, 403);
+    assert.equal((await f.req(owner, `${end}?status=active&audience=invalid`)).status, 400);
+
+    const archived = f.db.sqlite.prepare('INSERT INTO trash_meta(trash_id,page_id,page_meta_json,deleted_at) VALUES(?,?,?,?)');
+    const archiveAt = Date.now() - 3_000;
+    for (let index = 0; index < 205; index++) {
+      const id = `csv-${String(index).padStart(3, '0')}`;
+      archived.run(id, id, JSON.stringify({ id, title: `Export corpus ${index}`, workspaceId: space.id }), archiveAt);
+    }
+    archived.run('unmatched', 'unmatched', JSON.stringify({ title: 'Different title', workspaceId: space.id }), archiveAt);
+    archived.run('foreign', 'foreign', JSON.stringify({ title: 'Export corpus foreign', workspaceId: other.id }), archiveAt);
+    const response = await f.req(owner, `${end}?status=trash&q=Export%20corpus&cursor=ignored&lang=en`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'text/csv; charset=utf-8');
+    assert.equal(response.headers.get('content-disposition'), 'attachment; filename="workspace-content.csv"');
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    const exported = new Uint8Array(await response.arrayBuffer());
+    assert.deepEqual([...exported.slice(0, 3)], [239, 187, 191]);
+    const [headers, ...lines] = new TextDecoder().decode(exported).trimEnd().split('\r\n');
+    assert.match(headers!, /^Page ID,Title,Type,Status,/);
+    assert.equal(lines.length, 205);
+    assert.match(lines[0]!, /^csv-204,Export corpus 204,Page,In Trash,/);
+    assert.match(lines.at(-1)!, /^csv-000,Export corpus 0,Page,In Trash,/);
+    assert.equal(new Set(lines.map((line) => line.split(',')[0])).size, 205);
+
+    const parent = await f.page(owner, space, 'Parent for access labels');
+    const suspiciousTitle = '=2+2, "Quoted"\nWrapped';
+    const childResponse = await f.req(owner, '/api/pages', 'POST', { title: suspiciousTitle, parentId: parent.id }, space.id);
+    assert.equal(childResponse.status, 200);
+    const child = await childResponse.json() as Page;
+    assert.equal((await f.req(owner, `/api/pages/${parent.id}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'view' })).status, 200);
+    assert.equal((await f.req(owner, `/api/pages/${child.id}/content`, 'PUT', { content: 'body-only export proof needle' })).status, 200);
+    const sealed = await f.req(member, '/api/pages', 'POST', { title: 'opaque-title', wrappedKey: 'opaque-key' }, space.id);
+    assert.equal(sealed.status, 200);
+    const sealedPage = await sealed.json() as Page;
+
+    const csv = await (await f.req(owner, `${end}?status=active&lang=en`)).text();
+    assert.ok(csv.includes(`${child.id},"'=2+2, ""Quoted""\nWrapped",Page,Active`));
+    assert.match(csv, /Member \(Can view\)/);
+    assert.ok(csv.includes(`${sealedPage.id},Protected content,Page,Active`));
+    assert.doesNotMatch(csv, /opaque-(?:title|key)|body-only export proof needle/);
+    const bodyFiltered = await (await f.req(owner, `${end}?status=active&lang=en&q=proof%20needle`)).text();
+    assert.ok(bodyFiltered.includes(child.id));
+    assert.ok(!bodyFiltered.includes(sealedPage.id));
+    assert.doesNotMatch(bodyFiltered, /body-only export proof needle/);
+  } finally {
+    f.close();
+  }
+});
+
 test('workspace migration preserves existing private pages, teams, contents, IDs and trash snapshots', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'quilt-workspace-migrate-')),
     old = join(directory, 'old');

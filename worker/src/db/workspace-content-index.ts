@@ -5,10 +5,11 @@ import { type WorkspaceTrashActor } from './workspace-trash-access';
 import { parseJsonArray } from './util';
 
 /** Index only bodies the searcher could already read through the page API. */
-export async function refreshWorkspaceContentIndex(db: D1Database, actor: WorkspaceTrashActor) {
+export async function refreshWorkspaceContentIndex(db: D1Database, actor: WorkspaceTrashActor, signal?: AbortSignal) {
   const chunkSize = 16;
   let cursor = '';
   for (;;) {
+    signal?.throwIfAborted();
     const { results } = await db.prepare(`WITH authority AS (
       SELECT workspace_id,user_id FROM workspace_members WHERE workspace_id=? AND user_id=? AND role='owner'
     ) SELECT p.id,p.type,p.created_at AS createdAt,s.search_generation AS generation,COALESCE(body.content,'') AS content,
@@ -20,6 +21,7 @@ export async function refreshWorkspaceContentIndex(db: D1Database, actor: Worksp
         AND (${pagePermissionRankQuery(false, 'p.id', 'a.user_id')})>0
       ORDER BY p.id LIMIT ?`).bind(actor.workspaceId, actor.actorId, cursor, chunkSize)
       .all<{ id: string; type: string; createdAt: number; generation: number; content: string; titles: string | null }>();
+    signal?.throwIfAborted();
     if (!results.length) return;
     const batch = results.map(({ id, type, createdAt, content, generation, titles }) => {
       const text = displayedPageText(id, type, content, new Map(parseJsonArray<[string, string]>(titles ?? '[]')));

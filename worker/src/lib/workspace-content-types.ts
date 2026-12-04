@@ -5,6 +5,11 @@ export type WorkspaceRestoreDestination = 'original' | 'private';
 export type WorkspaceContentPermission = 'view' | 'comment' | 'edit' | 'full';
 export type WorkspaceContentAccess = 'restricted' | 'team' | 'workspace' | 'link';
 
+export interface WorkspaceContentShare {
+  name: string;
+  permission: WorkspaceContentPermission;
+}
+
 interface WorkspaceContentMetadata {
   pageId: string;
   title: string;
@@ -19,6 +24,7 @@ interface WorkspaceContentMetadata {
   lastEditorName?: string;
   teamspaceName?: string;
   parentTitle?: string;
+  sharedWith?: WorkspaceContentShare[];
 }
 
 export interface WorkspaceActiveContentItem extends WorkspaceContentMetadata {
