@@ -1122,6 +1122,7 @@ export function CellEditor(props: CellEditorProps) {
     onEditingChange?.(next);
   };
   const finish: Finish = (restore = true, direction) => {
+    const previousFocus = document.activeElement;
     changeEditing(false);
     if (direction && onNavigate) {
       onNavigate(direction);
@@ -1133,7 +1134,9 @@ export function CellEditor(props: CellEditorProps) {
         const target = controlled
           ? (host.current?.closest<HTMLElement>('[role="gridcell"]') ?? control)
           : control;
-        target?.focus({ preventScroll: true });
+        const focused = document.activeElement;
+        if (!focused || focused === previousFocus || focused === document.body || target?.contains(focused))
+          target?.focus({ preventScroll: true });
       });
     else if (direction) {
       const focused = host.current?.querySelector<HTMLElement>('input,textarea') ??

@@ -1351,10 +1351,24 @@ try {
   assert.equal(ordinaryClipboardPaste.handled, false);
   assert.equal(clipboardWrites.length, 3);
   await ordinaryClipboardInput.press('Escape');
+  await ordinaryClipboardInput.waitFor({ state: 'detached' });
+  await ordinaryClipboardCell.and(current.locator(':focus')).waitFor();
 
   stage = 'cut and Delete clear selected values atomically';
   const cutStart = clipboardCell('clip-source-last', clipStatus);
+  await ordinaryClipboardCell.press('F2');
+  // Focus the next cell before the closing editor's scheduled focus restoration.
+  await ordinaryClipboardInput.evaluate((input, nextPropertyId) => {
+    const next = input.closest('tr')?.querySelector<HTMLElement>(`td[data-property-id="${nextPropertyId}"]`);
+    if (!next) throw new Error('The next cell is missing');
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+    next.focus();
+  }, clipStatus.id);
+  await ordinaryClipboardInput.waitFor({ state: 'detached' });
+  await current.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  assert.equal(await cutStart.evaluate((cell) => cell === document.activeElement), true);
   await chooseRectangle(cutStart, 2, 0);
+  await clipboardCell('clip-source-last', clipChecked).and(selectedClipboardCells).waitFor();
   const cutRectangle = await commitClipboardOperation(() => dispatchClipboard(cutStart, 'cut'));
   assert.equal(cutRectangle.observed.handled, true);
   assert.ok(cutRectangle.observed.payload[typedClipboardMime]);
@@ -1367,6 +1381,7 @@ try {
   assert.equal(clearedCutRow?.cells[clipChecked.id], false);
   assert.equal(clearedCutRow?.cells[clipNote.id], '다른 원본 값');
   await chooseRectangle(firstClipboardTarget, 1, 1);
+  await clipboardCell('clip-target-last', clipAmount).and(selectedClipboardCells).waitFor();
   const deletedRange = await commitClipboardOperation(() => current.keyboard.press('Delete'));
   assert.deepEqual(deletedRange.mutation.updates, pasteUpdates(
     { [clipStatus.id]: null, [clipAmount.id]: null }, { [clipStatus.id]: null, [clipAmount.id]: null },
