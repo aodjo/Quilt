@@ -5,10 +5,11 @@ import { librarySections, type LibrarySection, type SidebarLibrarySection } from
 import { useAppContext } from '../App';
 import type { LibraryState } from '../hooks/useLibrary';
 import { useI18n } from '../i18n';
-import { type Page, type TreeNode, removeLibraryFavorites } from '../lib/api';
+import type { Page, TreeNode } from '../lib/api';
 import { normalizeSearch } from '../lib/searchText';
 import { useWorkspaces } from '../workspaces';
 import { WorkspaceNavigationButton } from './WorkspaceNavigation';
+import { LibraryBulkActions } from './LibraryBulkActions';
 import './library.css';
 
 const workspaceSections = ['teamspaces', 'favorites', 'shared', 'private'] as const satisfies readonly SidebarLibrarySection[];
@@ -51,7 +52,7 @@ function LibraryView({ section, includeArchived, onArchiveChange, library, pages
   pagesLoading: boolean;
   trees: LibraryTrees;
 }) {
-  const { pages, teams, favorites, refreshPages } = useAppContext();
+  const { pages, teams, favorites } = useAppContext();
   const { active: workspace } = useWorkspaces();
   const { t, locale } = useI18n();
   const [query, setQuery] = useState('');
@@ -135,7 +136,9 @@ function LibraryView({ section, includeArchived, onArchiveChange, library, pages
     const entries = showTree(section === 'private' ? trees.personal : trees.shared);
     groups = [{ id: section, entries }];
   }
-  const selectedIds = groups.flatMap(({ entries }) => entries.filter(({ page }) => selected.has(page.id)).map(({ page }) => page.id));
+  const groupIsOpen = ({ id, expandable, defaultOpen }: LibraryGroup) => !expandable || (expanded[id] ?? defaultOpen ?? false);
+  const selectedPages = groups.filter(groupIsOpen).flatMap(({ entries }) =>
+    entries.filter(({ page }) => selected.has(page.id)).map(({ page }) => page));
   const busyLoading = pagesLoading || (isRecent && !library.data && !library.failed);
   const unavailable = isRecent && library.failed && !library.data;
 
@@ -147,22 +150,6 @@ function LibraryView({ section, includeArchived, onArchiveChange, library, pages
     } catch {
       setError(t('library.saveFailed'));
     } finally {
-      setBusy(false);
-    }
-  };
-
-  const unfavorite = async () => {
-    if (busy || !selectedIds.length) return;
-    setBusy(true);
-    setError('');
-    try {
-      for (let offset = 0; offset < selectedIds.length; offset += 200)
-        await removeLibraryFavorites(workspace.id, selectedIds.slice(offset, offset + 200));
-      setSelected(new Set());
-    } catch {
-      setError(t('library.saveFailed'));
-    } finally {
-      await refreshPages();
       setBusy(false);
     }
   };
@@ -225,17 +212,16 @@ function LibraryView({ section, includeArchived, onArchiveChange, library, pages
         {t('library.retrySettings')}
       </button>}
     </section>}
-    {selectedIds.length > 0 && <div className="library-selection">
-      <span role="status">{t('library.selected', { count: selectedIds.length })}</span>
-      <button className="library-control" type="button" data-library-remove-favorites="" disabled={busy}
-        onClick={() => void unfavorite()}>{t('page.actions.removeFavorite')}</button>
-    </div>}
+    <LibraryBulkActions section={section} selected={selectedPages} busy={busy} onBusyChange={setBusy}
+      onClear={() => setSelected(new Set())} refreshRecent={library.refresh} />
     {error && <p className="library-feedback" role="alert">{error}</p>}
     {busyLoading ? <p className="library-feedback" role="status">{t('common.loading')}</p> : unavailable ?
       <p className="library-feedback" role="alert">{t('library.loadFailed')} <button type="button" className="library-control"
         onClick={() => void library.refresh()}>{t('search.retry')}</button></p> :
-      groups.some(({ label, entries }) => label || entries.length) ? groups.map(({ id, label, expandable, defaultOpen, entries }) => {
-        const open = !expandable || (expanded[id] ?? defaultOpen ?? false);
+      groups.some(({ label, entries }) => label || entries.length) ? groups.map((group) => {
+        const { id, label, entries } = group;
+        const open = groupIsOpen(group);
+        const selectedCount = entries.filter(({ page }) => selected.has(page.id)).length;
         return <section key={id} className="library-group" aria-label={label || t(`library.${section}`)}>
           {label && <h2><button type="button" className="library-group-button" aria-expanded={open}
             data-library-teamspace={isTeamspace ? id : undefined}
@@ -243,10 +229,10 @@ function LibraryView({ section, includeArchived, onArchiveChange, library, pages
             {open ? <ChevronDown size={15} aria-hidden="true" /> : <ChevronRight size={15} aria-hidden="true" />}{label}
           </button></h2>}
           {open && (entries.length ? <table className="library-table">
-            <thead><tr>{isFavorite && <th scope="col" className="library-check-column">
+            <thead><tr><th scope="col" className="library-check-column">
                 <input type="checkbox" aria-label={t('library.selection')} disabled={busy}
-                  checked={selectedIds.length === entries.length} ref={(element) => {
-                    if (element) element.indeterminate = selectedIds.length > 0 && selectedIds.length < entries.length;
+                  checked={selectedCount === entries.length} ref={(element) => {
+                    if (element) element.indeterminate = selectedCount > 0 && selectedCount < entries.length;
                   }} onChange={(event) => {
                     const checked = event.currentTarget.checked;
                     setSelected((current) => {
@@ -258,7 +244,7 @@ function LibraryView({ section, includeArchived, onArchiveChange, library, pages
                       return next;
                     });
                   }} />
-              </th>}
+              </th>
               <th scope="col">{t('library.name')}</th>
               {showDate && <th scope="col" className="library-date-column">{t(isRecent ? 'library.lastViewed' : 'search.edited')}</th>}
             </tr></thead>
@@ -266,7 +252,7 @@ function LibraryView({ section, includeArchived, onArchiveChange, library, pages
               const title = pageTitle(page);
               const date = new Date(isRecent ? recent.get(page.id) ?? page.updatedAt : page.updatedAt);
               return <tr key={page.id} data-library-row={page.id} data-library-archived={page.archived ? '' : undefined}>
-                {isFavorite && <td><input type="checkbox" data-library-select={page.id} disabled={busy}
+                <td><input type="checkbox" data-library-select={page.id} disabled={busy}
                   aria-label={t('library.selectPage', { title })} checked={selected.has(page.id)} onChange={(event) => {
                     const checked = event.currentTarget.checked;
                     setSelected((current) => {
@@ -275,7 +261,7 @@ function LibraryView({ section, includeArchived, onArchiveChange, library, pages
                       else next.delete(page.id);
                       return next;
                     });
-                  }} /></td>}
+                  }} /></td>
                 <td><div className="library-name-cell" style={{ paddingInlineStart: Math.min(depth, 12) * 16 }}>
                   {expandable && <button type="button" className="library-row-expand" data-library-expand={page.id}
                     aria-expanded={!!expanded[page.id]} aria-label={t('library.expandPage', { title })}

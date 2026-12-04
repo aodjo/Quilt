@@ -34,3 +34,13 @@ export function visitPage(userId: string, workspaceId: string, pageId: string) {
     /* Optional navigation history. */
   }
 }
+
+export function forgetRecentPages(userId: string, workspaceId: string, ids: readonly string[]) {
+  const removed = new Set(ids);
+  try {
+    localStorage.setItem(key(userId, workspaceId), JSON.stringify(recentPages(userId, workspaceId)
+      .filter(({ id }) => !removed.has(id))));
+  } catch {
+    /* Optional navigation history. */
+  }
+}

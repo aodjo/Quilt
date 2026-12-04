@@ -4,7 +4,8 @@ import type { DbConditionalColorOperation, DbConditionalColorRule, DbLinkedPrope
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
 import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-types';
 import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
-import type { LibraryResult, LibraryPreferences } from '../../../worker/src/lib/library-types';
+import type { LibraryResult, LibraryPreferences, LibraryTrashResult } from '../../../worker/src/lib/library-types';
+import type { LibraryMoveDestination, LibraryMoveResult } from '../../../worker/src/lib/library-move-types';
 import type { SidebarChange, SidebarLayout } from '../../../worker/src/lib/sidebar-types';
 import type { WorkspaceContentFacets, WorkspaceContentFilters, WorkspaceContentManagementDetail, WorkspaceContentManagementRequest,
   WorkspaceContentManagementStatus, WorkspaceContentPermissions, WorkspaceContentRestoreResult, WorkspaceContentResults,
@@ -828,6 +829,48 @@ export function removeLibraryFavorites(workspaceId: string, ids: string[]) {
   return request<{ favorites: string[] }>(`${BASE}/library/favorites`, {
     method: 'DELETE', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
     body: JSON.stringify({ ids }),
+  });
+}
+
+export function addLibraryFavorites(workspaceId: string, ids: string[]) {
+  return request<{ success: boolean }>(`${BASE}/library/favorites`, {
+    method: 'POST', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids }),
+  });
+}
+
+export function removeLibraryVisits(workspaceId: string, ids: string[]) {
+  return request<{ success: boolean }>(`${BASE}/library/visits`, {
+    method: 'DELETE', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids }),
+  });
+}
+
+export function moveLibraryPages(workspaceId: string, ids: string[], destination: LibraryMoveDestination) {
+  return request<LibraryMoveResult>(`${BASE}/library/move`, {
+    method: 'POST', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids, destination }),
+  });
+}
+
+export function trashLibraryPages(workspaceId: string, ids: string[]) {
+  return request<LibraryTrashResult>(`${BASE}/library/trash`, {
+    method: 'POST', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids }),
+  });
+}
+
+export function restoreLibraryTrash(workspaceId: string, trashIds: string[]) {
+  return request<{ restoredIds: string[]; remainingTrashIds: string[] }>(`${BASE}/library/trash/restore`, {
+    method: 'POST', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ trashIds }),
+  });
+}
+
+export function updateLibraryPageIcons(workspaceId: string, ids: string[], icon: string) {
+  return request<{ updatedIds: string[] }>(`${BASE}/library/icons`, {
+    method: 'PATCH', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids, icon }),
   });
 }
 
