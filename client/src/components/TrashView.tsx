@@ -127,6 +127,25 @@ function TrashReadState({ failed, retry }: { failed: boolean; retry: () => void 
     : <p className="trash-message" role="status">{t('common.loading')}</p>;
 }
 
+function TrashExpiration({ expiresAt }: { expiresAt: number }) {
+  const { t, locale } = useI18n();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const date = new Date(expiresAt);
+  if (!Number.isFinite(date.getTime())) return null;
+  const minutes = Math.ceil((expiresAt - now) / 60_000);
+  const unit = minutes > 1440 ? 'day' : minutes > 60 ? 'hour' : 'minute';
+  const count = Math.ceil(minutes / { day: 1440, hour: 60, minute: 1 }[unit]);
+  const duration = new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'long' }).format(count);
+  const exact = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+  return <time data-trash-expiration="" dateTime={date.toISOString()} title={t('trash.expiresAt', { date: exact })}>
+    {minutes > 0 ? t('trash.expiresIn', { duration }) : t('trash.expiring')}
+  </time>;
+}
+
 function TrashList({ workspaceId, filters: initial, onAction, busy, deleted, popup }: {
   workspaceId: string;
   filters: Filters;
@@ -272,6 +291,7 @@ function TrashPreviewPage({ workspaceId, id, backTo, busy, onAction }: {
           <div className="trash-preview-banner">
             <div><strong>{t('trash.readOnly')}</strong>
               {deletedDate && <span>{deletedDate}</span>}
+              <TrashExpiration key={pane.item.expiresAt} expiresAt={pane.item.expiresAt} />
             </div>
             <EntryActions item={pane.item} busy={busy} onAction={onAction} labeled />
           </div>

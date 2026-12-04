@@ -263,7 +263,7 @@
 .trash-preview-banner strong {
   font-size: 13px;
 }
-.trash-preview-banner span {
+.trash-preview-banner > div:first-child :is(span, time) {
   color: var(--text-muted);
   font-size: 12px;
 }
