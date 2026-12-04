@@ -95,13 +95,19 @@ export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, 
     warning.structure?.dependencies ? t('dbx.row.moveDependencyLoss', { count: warning.structure.dependencies }) : '',
     t('dbx.row.moveConfirmLoss'),
   ].filter(Boolean).join(' ') : '';
+  const selectedRowIds = items.map(({ rowId }) => rowId);
+  const sourceRows = selectedRowIds.length > 0 && selectedRowIds.every((id): id is string => !!id)
+    ? { databaseId, rowIds: selectedRowIds } : undefined;
+  const canCopy = !!sourceRows || (items.length > 0 && items.every(({ pageId }) => !!pageId));
+  const openCopiedSource = sourceRows ? items.find(({ pageId }) => pageId && pageId === openCopyOf)?.rowId : openCopyOf;
 
   return <PageMoveDialog selected={items.map(({ pageId, ownerId }) => ({
     id: pageId ?? '', parentId: databaseId, ownerId, type: 'doc',
   }))} busy={busy} error={error} sourceDatabaseId={databaseId}
-    workspaceCopy={items.length > 0 && items.every(({ pageId }) => pageId) ? {
+    workspaceCopy={canCopy ? {
+      sourceRows,
       beforeCopy: async () => { await history.writeBarrier(); return beforeMove(); },
-      onCopied: (result, target) => { onClose(); completeWorkspaceCopy(result, target, openCopyOf); },
+      onCopied: (result, target) => { onClose(); completeWorkspaceCopy(result, target, openCopiedSource); },
     } : undefined}
     confirmation={loss && { destination: loss.destination, message }} onClose={onClose} onMove={(destination) => void move(destination)} />;
 }

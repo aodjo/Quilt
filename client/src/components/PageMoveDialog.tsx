@@ -12,6 +12,7 @@ import { useOptionalWorkspaces } from '../workspaces';
 interface Destination { value: LibraryMoveDestination; title: string; detail?: string }
 type MovePage = Pick<Page, 'id' | 'type' | 'ownerId' | 'parentId'>;
 export interface WorkspaceCopyAction {
+  sourceRows?: { databaseId: string; rowIds: string[] };
   beforeCopy?: () => boolean | Promise<boolean>;
   onCopied: (result: api.WorkspaceCopyResult, workspace: Workspace) => void;
 }
@@ -160,8 +161,9 @@ export function PageMoveDialog({ selected, busy, error, sourceDatabaseId, confir
     ? confirmation.message : undefined;
   const copy = async () => {
     if (!destination || !workspaceCopy || !sourceWorkspaceId || !targetWorkspace || copying.current) return;
-    const ids = selected.map(({ id }) => id);
-    const selection = JSON.stringify([ids, targetWorkspace.id, destination]);
+    const { sourceRows } = workspaceCopy;
+    const ids = sourceRows?.rowIds ?? selected.map(({ id }) => id);
+    const selection = JSON.stringify([sourceRows?.databaseId, ids, targetWorkspace.id, destination]);
     if (attempt.current?.selection !== selection) attempt.current = { selection, requestId: crypto.randomUUID() };
     const { requestId } = attempt.current;
     copying.current = true;
@@ -172,6 +174,7 @@ export function PageMoveDialog({ selected, busy, error, sourceDatabaseId, confir
       if (api.getWorkspaceId() !== sourceWorkspaceId) throw new Error(t('workspace.copy.failed'));
       const result = await api.duplicateWorkspacePages(sourceWorkspaceId, {
         ids, targetWorkspaceId: targetWorkspace.id, destination, requestId,
+        ...(sourceRows && { sourceDatabaseId: sourceRows.databaseId }),
       });
       if (api.getWorkspaceId() === sourceWorkspaceId) workspaceCopy.onCopied(result, targetWorkspace);
     } catch (cause) {
