@@ -11,7 +11,7 @@ import { chromium, type Locator } from 'playwright';
 import { parseContent } from '../../client/src/lib/editor/serialization';
 import { createWorkspace } from '../../worker/src/db/workspaces';
 import type { DbData, DbMutation } from '../../worker/src/lib/database-types';
-import type { DatabaseRowMovePropertyLoss, DatabaseRowMoveRequest, DatabaseRowMoveResult } from '../../worker/src/lib/database-row-move-types';
+import type { DatabaseRowMovePropertyLoss, DatabaseRowMoveRequest, DatabaseRowMoveResult, DatabaseRowMoveUndoResult } from '../../worker/src/lib/database-row-move-types';
 import type { LibraryMoveDestination } from '../../worker/src/lib/library-move-types';
 import { startSession } from '../../worker/src/lib/session';
 import type { AppEnv, Page } from '../../worker/src/types';
@@ -132,8 +132,9 @@ try {
   page.on('pageerror', (error) => runtimeErrors.push(error.message));
   const search = page.locator('[data-library-move-search]');
   const confirm = page.locator('button[data-library-bulk-confirm]:visible');
-  const row = (id: string) => page.locator(`.qdb-table tr[data-row-id="${id}"]`);
-  const screenshot = (name: string) => page.screenshot({ path: join(screenshots, `database-row-move-${name}.png`), fullPage: true });
+  const undoButton = page.locator('[data-database-row-moved] button[data-database-row-move-undo]');
+  const row = (id: string, browserPage = page) => browserPage.locator(`.qdb-table tr[data-row-id="${id}"]`);
+  const screenshot = (name: string, browserPage = page) => browserPage.screenshot({ path: join(screenshots, `database-row-move-${name}.png`), fullPage: true });
   const openMove = async (menu: Locator) => {
     await menu.locator('[data-page-action-menu-trigger]').click();
     await menu.locator('[data-page-action="move"]:visible').click();
@@ -150,6 +151,22 @@ try {
     assert.deepEqual(sent.destination, destination);
     assert.equal(sent.confirmation, confirmation);
     return response;
+  };
+  const undoMove = async (database: Page, receipt: DatabaseRowMoveResult) => {
+    const { undoId } = receipt;
+    assert.ok(undoId, 'Successful reversible moves must return an Undo receipt');
+    const [response] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === `${databaseApi(database)}/rows/move/undo` && entry.request().method() === 'POST'),
+      undoButton.click(),
+    ]);
+    assert.deepEqual(response.request().postDataJSON(), { undoId });
+    assert.ok(response.ok(), await response.text());
+    const { restoredIds } = await response.json() as DatabaseRowMoveUndoResult;
+    assert.deepEqual(new Set(restoredIds), new Set(receipt.rows.map(({ sourceRowId }) => sourceRowId)));
+    assert.equal(restoredIds.length, receipt.rows.length);
+    await page.locator('[data-database-row-moved]').waitFor({ state: 'hidden' });
+    await page.locator('.qdb-row-move-announcement[aria-live="polite"]')
+      .filter({ hasText: `항목 ${restoredIds.length}개를 원래 데이터베이스로 돌려놓았습니다.` }).waitFor({ state: 'attached' });
   };
 
   stage = 'existing database row moves from its side peek into a second database';
@@ -227,6 +244,7 @@ try {
   assert.deepEqual(out.movedIds, [pageId]);
   assert.deepEqual(out.rows, [{ sourceRowId: targetRowId, pageId }]);
   await confirm.waitFor({ state: 'hidden' });
+  await undoButton.focus();
   const final = await readBody(pageId, itemBody);
   assert.equal(final.parentId, folder.id);
   assert.equal(final.title, original.title);
@@ -237,6 +255,21 @@ try {
   await document.locator('.qdb-row-properties').waitFor({ state: 'hidden' });
   assert.equal(new URL(page.url()).pathname, `/${pageId}`);
   await screenshot('ordinary-page');
+
+  stage = 'Undo on the open ordinary page restores its database properties without changing its address';
+  const ordinaryPageUrl = page.url();
+  await undoMove(target, out);
+  await document.locator('.qdb-row-property[data-property-id="target-points"]').getByText('37', { exact: true }).waitFor();
+  await document.locator('.qdb-row-property[data-property-id="target-state"]').getByText('진행 중', { exact: true }).waitFor();
+  await document.getByText(itemBody, { exact: true }).waitFor();
+  assert.equal(page.url(), ordinaryPageUrl);
+  assert.equal((await readBody(pageId, itemBody)).parentId, target.id);
+  assert.equal((await readBody(child.id, childBody)).parentId, pageId);
+  const undoneOrdinaryRow = (await readDb(target)).rows.find(({ id }) => id === targetRowId);
+  assert.equal(undoneOrdinaryRow?.pageId, pageId);
+  assert.deepEqual(undoneOrdinaryRow.cells, targetRow.cells);
+  await screenshot('ordinary-page-undo');
+
   await page.goto(`${origin}/${child.id}`);
   await page.locator('.document-page').getByText(childBody, { exact: true }).waitFor();
 
@@ -359,6 +392,7 @@ try {
   assert.deepEqual(linkedResult.movedIds, [linkedRowPageId]);
   assert.deepEqual(linkedResult.rows, [{ sourceRowId: linkedRowId, rowId: linkedRowId, pageId: linkedRowPageId }]);
   await confirm.waitFor({ state: 'hidden' });
+  await undoButton.focus();
   await linkedRow.waitFor({ state: 'hidden' });
   await untouchedLinkedRow.getByText('원본에 남을 행', { exact: true }).waitFor();
   await document.getByText(linkedHostBody, { exact: true }).waitFor();
@@ -371,9 +405,17 @@ try {
   });
   assert.equal((await readBody(linkedRowPageId, linkedRowBody)).parentId, target.id);
   assert.deepEqual(parseContent((await request<ContentPage>(pageApi(linkedHost.id))).content), parseContent(linkedHostBefore.content));
+
+  stage = 'a linked database row can be restored in the same host document';
+  await undoMove(source, linkedResult);
+  await linkedRow.getByText(linkedRowTitle, { exact: true }).waitFor();
+  await document.getByText(linkedHostBody, { exact: true }).waitFor();
+  assert.equal(page.url(), linkedHostUrl);
+  assert.deepEqual((await readDb(target)).rows, linkedTargetBefore.rows);
+  assert.equal((await readBody(linkedRowPageId, linkedRowBody)).parentId, source.id);
   await page.reload();
   await untouchedLinkedRow.waitFor();
-  assert.equal(await linkedRow.count(), 0);
+  await linkedRow.getByText(linkedRowTitle, { exact: true }).waitFor();
 
   stage = 'a database sub-item branch retains its hierarchy and documents after confirmed dependency loss';
   const branchSource = await makePage('하위 항목 이동 원본', { type: 'database' });
@@ -382,14 +424,17 @@ try {
   for (const database of [branchSource, branchTarget]) {
     await mutate(database, { type: 'database.dependencies', config: { mode: 'none', avoidWeekends: false } });
   }
+  await mutate(branchSource, { type: 'property.add', property: { id: 'original-branch-score', name: '분기 점수', type: 'number' } });
+  await mutate(branchTarget, { type: 'property.add', property: { id: 'destination-branch-score', name: '분기 점수', type: 'number' } });
   const branchParent = { id: 'move-branch-parent', title: '함께 옮길 상위 항목' };
   const branchChild = { id: 'move-branch-child', title: '함께 옮길 하위 항목' };
   const branchGrandchild = { id: 'move-branch-grandchild', title: '함께 옮길 세 번째 단계' };
   const branchPeer = { id: 'move-branch-peer', title: '원본에 남은 독립 항목' };
   const otherSourceRow = { id: 'move-branch-unrelated', title: '원본에 남은 다른 항목' };
-  for (const { id, title } of [branchParent, branchChild, branchGrandchild, branchPeer, otherSourceRow]) {
+  for (const { id, title } of [branchPeer, branchParent, otherSourceRow, branchChild, branchGrandchild]) {
     await mutate(branchSource, { type: 'row.add', row: { id, cells: { title }, createdAt: now, updatedAt: now } });
   }
+  await mutate(branchSource, { type: 'row.update', id: branchGrandchild.id, cells: { 'original-branch-score': 46 } });
   const branchRows = [branchParent, branchChild, branchGrandchild];
   await mutate(branchSource, { type: 'row.reparent', id: branchChild.id, parentRowId: branchParent.id });
   await mutate(branchSource, { type: 'row.reparent', id: branchGrandchild.id, parentRowId: branchChild.id });
@@ -410,8 +455,8 @@ try {
   assert.equal(branchTargetBefore.subItemsEnabled, undefined);
   const branchSourceUrl = `${origin}/${branchSource.id}`;
   await page.goto(branchSourceUrl);
-  const expandRow = async (id: string) => {
-    const toggle = row(id).locator('button.qdb-subitem-toggle');
+  const expandRow = async (id: string, browserPage = page) => {
+    const toggle = row(id, browserPage).locator('button.qdb-subitem-toggle');
     if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
     assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
   };
@@ -444,6 +489,8 @@ try {
   assert.ok(branchMove.ok(), await branchMove.text());
   const branchResult = await branchMove.json() as DatabaseRowMoveResult;
   await confirm.waitFor({ state: 'hidden' });
+  await undoButton.focus();
+  const branchUndoFocusedAt = await page.evaluate(() => performance.now());
   await row(branchParent.id).waitFor({ state: 'hidden' });
   await row(branchPeer.id).getByText(branchPeer.title, { exact: true }).waitFor();
   assert.equal(page.url(), branchSourceUrl);
@@ -467,6 +514,7 @@ try {
   assert.equal(grandchildAfter.parentRowId, childAfter.id);
   assert.deepEqual(grandchildAfter.dependsOn ?? [], []);
   assert.equal(grandchildAfter.pageId, branchGrandchildPageId);
+  assert.equal(grandchildAfter.cells['destination-branch-score'], 46);
   assert.equal((await readBody(branchGrandchildPageId, branchBody)).parentId, branchTarget.id);
   assert.ok(parentAfter.pageId && childAfter.pageId);
   assert.deepEqual(new Set(branchResult.movedIds), new Set([parentAfter.pageId, childAfter.pageId, branchGrandchildPageId]));
@@ -476,26 +524,64 @@ try {
     [branchGrandchild.id, { rowId: grandchildAfter.id, pageId: branchGrandchildPageId }],
   ]));
 
-  await page.goto(`${origin}/${branchTarget.id}`);
-  await expandRow(parentAfter.id);
-  await expandRow(childAfter.id);
-  await row(grandchildAfter.id).getByText(branchGrandchild.title, { exact: true }).waitFor();
-  assert.equal(await row(childAfter.id).getAttribute('data-subitem-depth'), '1');
-  assert.equal(await row(grandchildAfter.id).getAttribute('data-subitem-depth'), '2');
-  await row(collisionBefore.id).getByText(collisionTitle, { exact: true }).waitFor();
-  await screenshot('moved-branch');
-  await row(grandchildAfter.id).locator('.qdb-open-row').click();
-  await peek.getByText(branchBody, { exact: true }).waitFor();
-  const remainingDependencyLinks = peek.locator('.qdb-row-dependencies');
+  const branchDestinationPage = await owner.newPage();
+  branchDestinationPage.setDefaultTimeout(15_000);
+  branchDestinationPage.on('pageerror', (error) => runtimeErrors.push(error.message));
+  await branchDestinationPage.goto(`${origin}/${branchTarget.id}`);
+  await expandRow(parentAfter.id, branchDestinationPage);
+  await expandRow(childAfter.id, branchDestinationPage);
+  await row(grandchildAfter.id, branchDestinationPage).getByText(branchGrandchild.title, { exact: true }).waitFor();
+  assert.equal(await row(childAfter.id, branchDestinationPage).getAttribute('data-subitem-depth'), '1');
+  assert.equal(await row(grandchildAfter.id, branchDestinationPage).getAttribute('data-subitem-depth'), '2');
+  await row(collisionBefore.id, branchDestinationPage).getByText(collisionTitle, { exact: true }).waitFor();
+  await screenshot('moved-branch', branchDestinationPage);
+  await row(grandchildAfter.id, branchDestinationPage).locator('.qdb-open-row').click();
+  const movedPeek = branchDestinationPage.locator('.qdb-row-detail');
+  await movedPeek.getByText(branchBody, { exact: true }).waitFor();
+  const remainingDependencyLinks = movedPeek.locator('.qdb-row-dependencies');
   await remainingDependencyLinks.waitFor();
   assert.equal(await remainingDependencyLinks.getByRole('button', { name: branchChild.title, exact: true }).count(), 0);
   const branchUrl = `${origin}/${branchGrandchildPageId}`;
-  await page.goto(branchUrl);
-  await document.getByText(branchBody, { exact: true }).waitFor();
-  assert.equal(page.url(), branchUrl);
+  await branchDestinationPage.goto(branchUrl);
+  const branchDocument = branchDestinationPage.locator('.document-page');
+  await branchDocument.getByText(branchBody, { exact: true }).waitFor();
+  assert.equal(branchDestinationPage.url(), branchUrl);
+
+  stage = 'Undo restores the full branch, original order, fields, and dependencies while preserving unrelated additions';
+  const sourceAddedId = 'branch-added-after-move-source';
+  const targetAddedId = 'branch-added-after-move-target';
+  const [laterSource, laterTarget] = await Promise.all([
+    mutate(branchSource, { type: 'row.add', row: { id: sourceAddedId, cells: { title: '이동 후 원본에 새로 작성한 항목' }, createdAt: now, updatedAt: now } }),
+    mutate(branchTarget, { type: 'row.add', row: { id: targetAddedId, cells: { title: '이동 후 대상에 새로 작성한 항목' }, createdAt: now, updatedAt: now } }),
+  ]);
+  await page.bringToFront();
+  await page.waitForFunction((focusedAt) => performance.now() - focusedAt > 5_200, branchUndoFocusedAt);
+  await undoButton.waitFor();
+  await screenshot('branch-undo-action');
+  await undoMove(branchSource, branchResult);
+  const [restoredSource, restoredTarget] = await Promise.all([readDb(branchSource), readDb(branchTarget)]);
+  const logicalRows = (rows: DbData['rows']) => rows.map(({ id, cells, parentRowId, dependsOn }) => ({ id, cells, parentRowId, dependsOn: dependsOn ?? [] }));
+  assert.deepEqual(logicalRows(restoredSource.rows.filter(({ id }) => id !== sourceAddedId)), logicalRows(branchBefore.rows));
+  assert.deepEqual(restoredSource.rows.find(({ id }) => id === sourceAddedId), laterSource.rows.find(({ id }) => id === sourceAddedId));
+  assert.deepEqual(restoredTarget.rows.filter(({ id }) => id !== targetAddedId), branchTargetBefore.rows);
+  assert.deepEqual(restoredTarget.rows.find(({ id }) => id === targetAddedId), laterTarget.rows.find(({ id }) => id === targetAddedId));
+  assert.equal(restoredTarget.subItemsEnabled, laterTarget.subItemsEnabled);
+  assert.equal(restoredSource.rows.find(({ id }) => id === branchGrandchild.id)?.pageId, branchGrandchildPageId);
+  assert.equal((await readBody(branchGrandchildPageId, branchBody)).parentId, branchSource.id);
+  assert.equal(page.url(), branchSourceUrl);
+  await expandRow(branchParent.id);
+  await expandRow(branchChild.id);
+  await row(branchGrandchild.id).locator('td[data-property-id="original-branch-score"]').getByText('46', { exact: true }).waitFor();
+  assert.equal(await row(branchGrandchild.id).getAttribute('data-subitem-depth'), '2');
+  await screenshot('restored-branch');
+  await branchDestinationPage.reload();
+  await branchDocument.getByText(branchBody, { exact: true }).waitFor();
+  await branchDocument.locator('.qdb-row-property[data-property-id="original-branch-score"]').getByText('46', { exact: true }).waitFor();
+  assert.equal(branchDestinationPage.url(), branchUrl);
+  await branchDestinationPage.close();
 
   assert.deepEqual(runtimeErrors, []);
-  console.log('Verified row moves from materialized pages and linked views, unopened bulk rows, nested branches, and confirmation for loss of properties or dependencies.');
+  console.log('Verified row moves from materialized pages and linked views, unopened bulk rows, nested branches, and Undo preserving canonical documents, dependencies, and concurrent additions.');
 } catch (error) {
   console.error('Database row move browser failure stage:', stage, '\nBrowser runtime errors:', runtimeErrors);
   const page = browser.contexts().flatMap((context) => context.pages()).at(-1);
