@@ -13,12 +13,12 @@ const PAPER_SIZES = {
   a4: PageSizes.A4, a3: PageSizes.A3, letter: PageSizes.Letter, legal: PageSizes.Legal, tabloid: PageSizes.Tabloid,
 };
 const FONT_URL = '/fonts/quilt-noto-sans-kr-regular.ttf';
-const TEXT = rgb(0.13, 0.16, 0.22);
-const MUTED = rgb(0.31, 0.36, 0.42);
+export const PDF_TEXT = rgb(0.13, 0.16, 0.22);
+export const PDF_MUTED = rgb(0.31, 0.36, 0.42);
 const GRID = rgb(0.81, 0.84, 0.88);
 const HEADER = rgb(0.93, 0.95, 0.97);
 const STRIPE = rgb(0.978, 0.983, 0.99);
-const LINK = rgb(0.09, 0.3, 0.61);
+export const PDF_LINK = rgb(0.09, 0.3, 0.61);
 
 export type DatabaseExportPdfPageSize = keyof typeof PAPER_SIZES;
 
@@ -41,9 +41,16 @@ interface Column {
   preferred: number;
 }
 
+export type DatabasePdfLink = { href: string } | { path: string };
+
 interface Line {
   text: string;
-  href?: string;
+  link?: DatabasePdfLink;
+}
+
+interface TableNavigation {
+  parent?: { title: string; path: string };
+  rows: ReadonlyMap<string, string>;
 }
 
 function columnBands(properties: DbProperty[], available: number, ratio: number, widths: Record<string, number>) {
@@ -75,7 +82,7 @@ function columnBands(properties: DbProperty[], available: number, ratio: number,
   return bands;
 }
 
-async function defaultFont(signal?: AbortSignal): Promise<ArrayBuffer> {
+export async function loadDatabasePdfFont(signal?: AbortSignal): Promise<ArrayBuffer> {
   const response = await fetch(FONT_URL, { signal });
   if (!response.ok) throw new Error();
   return response.arrayBuffer();
@@ -95,7 +102,7 @@ function textWrapper(font: PDFFont, locale?: string) {
     return width;
   };
 
-  return (raw: string, width: number, size: number): string[] => {
+  return (raw: string, width: number, size: number, preserveIndent = false): string[] => {
     const max = (width - 0.5) / size;
     const lines: string[] = [];
     const normalized = raw.normalize('NFC').replace(/\r\n?/g, '\n').replace(/\t/g, '    ');
@@ -112,10 +119,10 @@ function textWrapper(font: PDFFont, locale?: string) {
         used = 0;
       };
       const append = (part: string) => {
-        if (!line && !part.trim()) return;
+        if (!preserveIndent && !line && !part.trim()) return;
         const amount = measure(part);
         if (line && used + amount > max) next();
-        if (!line && !part.trim()) return;
+        if (!preserveIndent && !line && !part.trim()) return;
         line += part;
         used += amount;
       };
@@ -129,7 +136,7 @@ function textWrapper(font: PDFFont, locale?: string) {
   };
 }
 
-function fileHref(value: string, origin: string | undefined) {
+export function databasePdfFileHref(value: string, origin: string | undefined) {
   const external = externalFileHref(value);
   const local = origin && /^\/uploads\/[A-Za-z0-9_-]+\.(?:png|jpg|gif|webp)$/i.test(value);
   try {
@@ -140,23 +147,30 @@ function fileHref(value: string, origin: string | undefined) {
   }
 }
 
-function drawPdfLink(page: PDFPage, href: string, x: number, y: number, width: number, size: number) {
+export function drawDatabasePdfLink(page: PDFPage, link: DatabasePdfLink, x: number, y: number, width: number, size: number) {
   const context = page.doc.context;
-  const uri = Array.from(new TextEncoder().encode(href), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  const ascii = (value: string) => PDFHexString.of(Array.from(new TextEncoder().encode(value),
+    (byte) => byte.toString(16).padStart(2, '0')).join(''));
+  const action = 'href' in link
+    ? { Type: 'Action', S: 'URI', URI: ascii(link.href) }
+    : { Type: 'Action', S: 'GoToR', D: [0, 'Fit'], F: {
+      Type: 'Filespec', F: ascii(link.path.replace(/[^\x20-\x7E]/gu, encodeURIComponent)), UF: PDFHexString.fromText(link.path),
+    } };
   const annotation = context.register(context.obj({
     Type: 'Annot',
     Subtype: 'Link',
     Rect: [x, y - size * 0.2, x + width, y + size],
     Border: [0, 0, 0],
-    A: { Type: 'Action', S: 'URI', URI: PDFHexString.of(uri) },
+    A: action,
   }));
   page.node.addAnnot(annotation);
 }
 
-export async function exportDatabasePdf(options: DatabaseExportPdfOptions): Promise<{ blob: Blob; filename: string }> {
+export async function createDatabasePdfLayout(options: Pick<DatabaseExportPdfOptions, 'locale' | 'scale' | 'pageSize' | 'signal' | 'loadFont'>,
+  title: string) {
   const {
-    data, locale, choices, origin, includeFiles = true, scale = 100, signal, titleFallback = 'Untitled',
-    pageSize = /^(?:en|en-US|en-CA)$/i.test(locale ?? '') ? 'letter' : 'a4', loadFont = defaultFont,
+    locale, scale = 100, signal, loadFont = loadDatabasePdfFont,
+    pageSize = /^(?:en|en-US|en-CA)$/i.test(locale ?? '') ? 'letter' : 'a4',
   } = options;
   signal?.throwIfAborted();
   if (!Number.isFinite(scale) || scale <= 10 || scale >= 200 || !Object.hasOwn(PAPER_SIZES, pageSize)) throw new Error();
@@ -168,22 +182,40 @@ export async function exportDatabasePdf(options: DatabaseExportPdfOptions): Prom
   // and ligatures lack those widths, so readers otherwise fall back to a full em.
   // Subsetting this face can drop glyph contours even when text extraction succeeds.
   const font = await pdf.embedFont(fontBytes, { features: { calt: false, ccmp: false, liga: false, clig: false, locl: false } });
-  const title = data.title || titleFallback;
-  const filename = `${databaseExportSafeName(title) || databaseExportSafeName(titleFallback) || 'Untitled'}.pdf`;
   pdf.setTitle(title);
   pdf.setLanguage(locale || 'en');
-
-  const { rows, properties, getCell } = projectDatabaseExport(options, choices);
-  const ratio = scale / 100;
   const [pageWidth, pageHeight] = PAPER_SIZES[pageSize];
   const outer = 32;
   const available = pageWidth - 2 * outer;
+  const ratio = scale / 100;
+  const wrap = textWrapper(font, locale);
+  return { pdf, font, pageWidth, pageHeight, outer, available, ratio, wrap, finish };
+
+  async function finish() {
+    const pages = pdf.getPages();
+    for (let i = 0; i < pages.length; i++) {
+      const size = 8;
+      const number = `${i + 1} / ${pages.length}`;
+      pages[i].drawText(number, { x: pageWidth - outer - font.widthOfTextAtSize(number, size), y: outer,
+        font, size, color: PDF_MUTED });
+    }
+    signal?.throwIfAborted();
+    const bytes = await pdf.save();
+    signal?.throwIfAborted();
+    return bytes;
+  }
+}
+
+export async function renderDatabaseTablePdf(options: DatabaseExportPdfOptions, navigation?: TableNavigation) {
+  const { data, choices, origin, includeFiles = true, signal, titleFallback = 'Untitled' } = options;
+  const title = data.title || titleFallback;
+  const { pdf, font, pageWidth, pageHeight, outer, available, ratio, wrap, finish } = await createDatabasePdfLayout(options, title);
+  const { rows, properties, getCell } = projectDatabaseExport(options, choices);
   const bodySize = 10 * ratio;
   const bodyLine = 15 * ratio;
   const padding = 6 * ratio;
   const titleSize = 20 * ratio;
   const titleLine = 27 * ratio;
-  const wrap = textWrapper(font, locale);
   const titleLines = wrap(title, available, titleSize);
   if (titleLines.length > 3) {
     titleLines.length = 3;
@@ -193,7 +225,8 @@ export async function exportDatabasePdf(options: DatabaseExportPdfOptions): Prom
   const sheets = bands.length ? bands : [[]];
   for (const band of sheets) {
     const bottom = outer + 16;
-    const headerTop = pageHeight - outer - titleLines.length * titleLine - 10 * ratio;
+    const navigationHeight = navigation?.parent ? 20 * ratio : 0;
+    const headerTop = pageHeight - outer - titleLines.length * titleLine - 10 * ratio - navigationHeight;
     const maxHeaderHeight = (headerTop - bottom) / 2;
     let headerSize = bodySize;
     let headerLine = bodyLine;
@@ -229,11 +262,11 @@ export async function exportDatabasePdf(options: DatabaseExportPdfOptions): Prom
             borderColor: GRID, borderWidth: 0.45,
           });
           for (let i = 0; i < lines.length; i++) {
-            const { text, href } = lines[i];
+            const { text, link } = lines[i];
             if (!text) continue;
             const y = top - padding - bodySize - i * bodyLine;
-            page.drawText(text, { x: x + padding, y, font, size: bodySize, color: href ? LINK : TEXT });
-            if (href) drawPdfLink(page, href, x + padding, y, font.widthOfTextAtSize(text, bodySize), bodySize);
+            page.drawText(text, { x: x + padding, y, font, size: bodySize, color: link ? PDF_LINK : PDF_TEXT });
+            if (link) drawDatabasePdfLink(page, link, x + padding, y, font.widthOfTextAtSize(text, bodySize), bodySize);
           }
           x += width;
         }
@@ -253,8 +286,17 @@ export async function exportDatabasePdf(options: DatabaseExportPdfOptions): Prom
     function startPage() {
       const page = pdf.addPage([pageWidth, pageHeight]);
       let top = pageHeight - outer;
+      if (navigation?.parent) {
+        const { title, path } = navigation.parent;
+        const text = wrap(`‹ ${title}`, available, bodySize)[0];
+        if (text) {
+          page.drawText(text, { x: outer, y: top - bodySize, font, size: bodySize, color: PDF_LINK });
+          drawDatabasePdfLink(page, { path }, outer, top - bodySize, font.widthOfTextAtSize(text, bodySize), bodySize);
+        }
+        top -= navigationHeight;
+      }
       for (const text of titleLines) {
-        if (text) page.drawText(text, { x: outer, y: top - titleSize, font, size: titleSize, color: TEXT });
+        if (text) page.drawText(text, { x: outer, y: top - titleSize, font, size: titleSize, color: PDF_TEXT });
         top -= titleLine;
       }
       top -= 10 * ratio;
@@ -267,7 +309,7 @@ export async function exportDatabasePdf(options: DatabaseExportPdfOptions): Prom
         for (let line = 0; line < headers[i].length; line++) {
           const text = headers[i][line];
           if (text) page.drawText(text, {
-            x: x + padding, y: top - padding - headerSize - line * headerLine, font, size: headerSize, color: TEXT,
+            x: x + padding, y: top - padding - headerSize - line * headerLine, font, size: headerSize, color: PDF_TEXT,
           });
         }
         x += width;
@@ -279,26 +321,29 @@ export async function exportDatabasePdf(options: DatabaseExportPdfOptions): Prom
 
     function cellLines(row: DbRow, { property, width }: Column): Line[] {
       const cellWidth = width - 2 * padding;
-      if (property.type !== 'file') return wrap(getCell(row, property).text, cellWidth, bodySize).map((text) => ({ text }));
+      if (property.type !== 'file') {
+        const path = property.type === 'title' ? navigation?.rows.get(row.id) : undefined;
+        const link = path ? { path } : undefined;
+        const caption = getCell(row, property).text || (link ? titleFallback : '');
+        return wrap(caption, cellWidth, bodySize).map((text) => ({ text, link }));
+      }
       if (!includeFiles) return [{ text: '' }];
       const values = rowValue(data, row, property);
       const files = (Array.isArray(values) ? values : [values]).filter((value): value is string => typeof value === 'string' && !!value);
       if (!files.length) return [{ text: '' }];
       return files.flatMap((value) => {
-        const href = fileHref(value, origin);
-        return wrap(value, cellWidth, bodySize).map((text) => ({ text, href }));
+        const href = databasePdfFileHref(value, origin);
+        return wrap(value, cellWidth, bodySize).map((text) => ({ text, link: href ? { href } : undefined }));
       });
     }
   }
 
-  const pages = pdf.getPages();
-  for (let i = 0; i < pages.length; i++) {
-    const size = 8;
-    const number = `${i + 1} / ${pages.length}`;
-    pages[i].drawText(number, { x: pageWidth - outer - font.widthOfTextAtSize(number, size), y: outer, font, size, color: MUTED });
-  }
-  signal?.throwIfAborted();
-  const bytes = await pdf.save();
-  signal?.throwIfAborted();
+  return finish();
+}
+
+export async function exportDatabasePdf(options: DatabaseExportPdfOptions): Promise<{ blob: Blob; filename: string }> {
+  const { data, titleFallback = 'Untitled' } = options;
+  const filename = `${databaseExportSafeName(data.title) || databaseExportSafeName(titleFallback) || 'Untitled'}.pdf`;
+  const bytes = await renderDatabaseTablePdf(options);
   return { blob: new Blob([Uint8Array.from(bytes).buffer], { type: 'application/pdf' }), filename };
 }

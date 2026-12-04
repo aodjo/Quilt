@@ -199,7 +199,7 @@ export function projectDatabaseExport({ data, view }: DatabaseExportData, choice
 
 const archiveNameKey = (name: string) => name.normalize('NFKC').toLowerCase();
 
-function archivePaths(fallback: string, reservedName?: string) {
+export function databaseExportArchivePaths(fallback: string, reservedName?: string) {
   const usedNames = new Map<string, Set<string>>();
   if (reservedName) usedNames.set('', new Set([archiveNameKey(reservedName)]));
   return (folder: string, title: string, extension: string) => {
@@ -231,7 +231,7 @@ async function htmlArchive(
   const files = new Map<string, string | Uint8Array>();
   const pagePaths = new Map([[databaseId, root.path]]);
   const documents: Array<() => void> = [];
-  const allocate = archivePaths(fallback, root.path);
+  const allocate = databaseExportArchivePaths(fallback, root.path);
   const visited = new Set<string>([databaseId]);
   const assets = new Map<string, { name: string; path: string } | undefined>();
   type ArchivePage = typeof root;
@@ -444,7 +444,7 @@ export async function exportDatabase(options: DatabaseExportOptions): Promise<{ 
     add(`${base}.csv`, `\uFEFF${csv.join('\r\n')}\r\n`);
 
     if (includeSubpages) {
-      const allocate = archivePaths(fallback), visited = new Set<string>();
+      const allocate = databaseExportArchivePaths(fallback), visited = new Set<string>();
       const read = async (id: string, expectedParent: string) => {
         signal?.throwIfAborted();
         const page = await loadPage?.(id);
