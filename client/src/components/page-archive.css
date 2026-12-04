@@ -55,6 +55,28 @@
 .page-archive-error { color: var(--danger); font-size: 13px; }
 .page-archive-error[role="alert"]:not(.page-archive-text *) { padding: 8px 16px; }
 
+.main:has(> :is(.page-archive-banner, .page-archive-error)) {
+  flex-direction: column;
+  justify-content: flex-start;
+}
+
+.main > :is(.page-archive-banner, .page-archive-error) {
+  flex: none;
+  margin: 44px 0 0;
+}
+
+.main > :is(.page-archive-banner, .page-archive-error) ~ :is(.document-page, .qdb-page) {
+  flex: none;
+}
+
+.main > :is(.page-archive-banner, .page-archive-error) ~ .document-page {
+  padding-top: 0;
+}
+
+.main > :is(.page-archive-banner, .page-archive-error) ~ .qdb-page {
+  padding-top: 32px;
+}
+
 .qdb-archive-view-toolbar {
   display: flex;
   flex-wrap: wrap;

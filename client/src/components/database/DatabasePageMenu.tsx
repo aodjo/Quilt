@@ -76,6 +76,7 @@ interface Props {
   workspaceId: string | null;
   canEdit: boolean;
   archive: PageArchiveControls;
+  onViewArchived?: () => void;
   canUndo: boolean;
   canRedo: boolean;
   historyBusy: boolean;
@@ -145,7 +146,7 @@ function DatabasePageActionDialog({ mode, title, busy, error, onClose, onTrash, 
 const compactQuery = '(max-width: 700px)';
 
 export function DatabasePageMenu({
-  pageId, title, workspaceId, canEdit, archive, canUndo, canRedo, historyBusy, locked,
+  pageId, title, workspaceId, canEdit, archive, onViewArchived, canUndo, canRedo, historyBusy, locked,
   currentViewId, exportChoices,
   onUndo, onRedo, onHistory, onLock,
 }: Props) {
@@ -345,6 +346,8 @@ export function DatabasePageMenu({
     id: 'favorite', label: t(favorites.includes(pageId) ? 'page.actions.removeFavorite' : 'page.actions.addFavorite'),
     icon: <Star size={16} />, disabled: !!operation, run: () => { void favorite(); },
   });
+  if (onViewArchived) groups[0].push({ id: 'view-archived', label: t('page.archive.viewDatabase'),
+    icon: <Archive size={16} />, run: onViewArchived });
   if (canEdit) {
     const platform = navigator.userAgent.includes('Mac') ? '⌘' : 'Ctrl+';
     const actions: PageActionMenuItem[] = [

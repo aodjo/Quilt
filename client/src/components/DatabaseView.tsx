@@ -1051,7 +1051,7 @@ function DatabasePanel({
               <PanelsTopLeft size={16} aria-hidden="true" />
             </button>
           )}
-          {!fixedViewId && (!structureLocked || showArchiveView) && (
+          {!fixedViewId && !structureLocked && (
             <button
               type="button"
               aria-label={t('dbx.viewSettings')}
@@ -1304,6 +1304,7 @@ function DatabasePanel({
                 title={data.title || t('common.untitled')}
                 canEdit={canEdit && !readOnly && !!actorId}
                 archive={pageArchive}
+                onViewArchived={structureLocked && showArchiveView && !archivedOnly ? () => setArchivedOnly(true) : undefined}
                 canUndo={history.canUndo} canRedo={history.canRedo} historyBusy={history.busy}
                 locked={!!data.structureLock}
                 currentViewId={view.id} exportChoices={choices}
@@ -1464,14 +1465,14 @@ function DatabasePanel({
           onConfirm={() => mutate({ type: 'property.delete', id: propertyToDelete.id })}
           onClose={() => setPropertyToDelete(undefined)} />
       )}
-      {viewDialog && (!structureLocked || showArchiveView) && (
+      {!structureLocked && viewDialog && (
         <ViewSettings
           key={viewDialog.view.id}
           data={displayData}
           view={viewDialog.view}
           creating={viewDialog.creating}
           initialTab={viewDialog.tab}
-          readOnly={!canEdit || structureLocked}
+          readOnly={!canEdit}
           canConfigureDatabase={canConfigure}
           onViewArchived={showArchiveView && !archivedOnly ? () => { setArchivedOnly(true); setViewDialog(null); } : undefined}
           propertyManagement={canConfigure && !publicLink && !fixedViewId ? {
