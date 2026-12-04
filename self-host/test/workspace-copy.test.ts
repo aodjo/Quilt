@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { Hono } from 'hono';
-import type { DbData } from '../../worker/src/lib/database-types';
+import type { DbData, DbMutation } from '../../worker/src/lib/database-types';
 import { startSession } from '../../worker/src/lib/session';
 import type { WorkspaceCopyRequest, WorkspaceCopyResult } from '../../worker/src/lib/workspace-copy-types';
 import type { AppEnv, Page, Workspace } from '../../worker/src/types';
@@ -188,4 +188,116 @@ test('a full-access guest cannot duplicate another workspace’s document into a
     assert.equal(result.status, 403, await result.clone().text());
     assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) AS count FROM workspace_copy_requests').get()?.count, 0);
   } finally { await f.close(); }
+});
+
+test('workspace duplication into a database merges concurrent copies and preserves materialized row content and portable cells', async () => {
+  const f = await fixture();
+  try {
+    const document = await f.page('Ordinary page');
+    const databaseChild = await f.page('Database nested in ordinary page', { parentId: document.id, type: 'database' });
+    const original = await f.page('Source database', { type: 'database' });
+    const destination = await f.page('Destination database', { type: 'database' }, f.target.id);
+    const sourcePath = `/api/database/${original.id}`;
+    const targetPath = `/api/database/${destination.id}`;
+    const mutate = (path: string, workspaceId: string, mutation: DbMutation) =>
+      f.json<DbData>('owner', `${path}/mutate`, 'POST', mutation, workspaceId);
+    const readTarget = () => f.json<DbData>('owner', targetPath, 'GET', undefined, f.target.id);
+    for (const [path, workspaceId, prefix] of [[sourcePath, f.source.id, 'old'], [targetPath, f.target.id, 'new']] as const) {
+      await mutate(path, workspaceId, { type: 'property.add', property: { id: `${prefix}Number`, type: 'number', name: 'Estimate' } });
+      await mutate(path, workspaceId, { type: 'property.add', property: { id: `${prefix}File`, type: 'file', name: 'Evidence' } });
+      await mutate(path, workspaceId, { type: 'property.add', property: { id: `${prefix}State`, type: 'select', name: 'Phase',
+        options: [{ id: `${prefix}Ready`, name: 'Ready', color: 'blue' }] } });
+    }
+    const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const upload = await f.upload(bytes);
+    const stamp = new Date().toISOString();
+    const sourceCells = { title: 'Source item', oldNumber: 0, oldFile: [upload], oldState: 'oldReady' };
+    await mutate(sourcePath, f.source.id, { type: 'row.add', row: { id: 'source', cells: sourceCells, createdAt: stamp, updatedAt: stamp } });
+    const initial = await mutate(targetPath, f.target.id, { type: 'row.add', row: { id: 'existing', cells: { title: 'Existing target item' },
+      createdAt: stamp, updatedAt: stamp } });
+    const { pageId: rowPage } = await f.json<{ pageId: string }>('owner', `${sourcePath}/row/source/page`);
+    await f.json('owner', `/api/pages/${rowPage}/content`, 'PUT', { content: 'Source item body' }, f.source.id);
+    const leaf = await f.page('Document below item', { parentId: rowPage });
+    await f.json('owner', `/api/pages/${leaf.id}/content`, 'PUT', { content: 'Source item child body' }, f.source.id);
+    const request = (ids: string[]): WorkspaceCopyRequest => ({ ids, targetWorkspaceId: f.target.id,
+      destination: { kind: 'database', databaseId: destination.id }, requestId: crypto.randomUUID() });
+    const rowRequest = request([rowPage]);
+    const documentRequest = request([document.id]);
+    async function submit(input: WorkspaceCopyRequest) {
+      const response = await f.copy(input);
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as WorkspaceCopyResult).copies[0]!;
+    }
+    const [row, doc, retry] = await Promise.all([submit(rowRequest), submit(documentRequest), submit(rowRequest)]);
+    assert.deepEqual(row, retry);
+    for (const copy of [row, doc]) {
+      assert.ok(copy.rowId && copy.rowId !== copy.pageId && copy.pageId !== copy.sourceId);
+      assert.equal((await f.readPage(copy.pageId, f.target.id)).parentId, destination.id);
+      const canonical = await f.json<{ pageId: string }>('owner', `${targetPath}/row/${copy.rowId}/page`, 'GET', undefined, f.target.id);
+      assert.equal(canonical.pageId, copy.pageId);
+    }
+    const target = await readTarget();
+    assert.equal(target.revision, initial.revision! + 2);
+    assert.deepEqual(new Set(target.rows.map(({ id }) => id)), new Set(['existing', row.rowId, doc.rowId]));
+    assert.deepEqual(target.rows.find(({ id }) => id === doc.rowId)?.cells, { title: 'Ordinary page' });
+    const copiedCells = target.rows.find(({ id }) => id === row.rowId)?.cells;
+    assert.equal(copiedCells?.title, 'Source item');
+    assert.equal(copiedCells?.newNumber, 0);
+    assert.equal(copiedCells?.newState, 'newReady');
+    assert.ok(Array.isArray(copiedCells?.newFile));
+    const file = String(copiedCells.newFile[0]);
+    assert.match(file, /^\/uploads\//);
+    assert.notEqual(file, upload);
+    assert.deepEqual(new Uint8Array(await (await f.req('owner', file)).arrayBuffer()), bytes);
+    assert.equal((await f.req('', file)).status, 404);
+    assert.equal((await f.req('reader', file)).status, 404);
+    assert.match((await f.readPage(row.pageId, f.target.id)).content, /Source item body/);
+    const copiedChild = f.db.sqlite.prepare('SELECT id FROM pages_meta WHERE parent_id=?').get(row.pageId)?.id;
+    assert.ok(copiedChild && copiedChild !== leaf.id);
+    assert.match((await f.readPage(String(copiedChild), f.target.id)).content, /Source item child body/);
+    assert.equal(f.db.sqlite.prepare("SELECT COUNT(*) AS count FROM pages_meta WHERE parent_id=? AND type='database'").get(doc.pageId)?.count, 1);
+    const source = await f.json<DbData>('owner', sourcePath, 'GET', undefined, f.source.id);
+    assert.deepEqual(source.rows[0]?.cells, sourceCells);
+    assert.equal(source.rows[0]?.pageId, rowPage);
+    assert.equal((await f.readPage(rowPage, f.source.id)).content, 'Source item body');
+    assert.equal((await f.copy(request([document.id, databaseChild.id]))).status, 404);
+    assert.equal((await readTarget()).revision, target.revision);
+  } finally { await f.close(); }
+});
+
+test('workspace duplication into a database rolls back if a materialized source item changes during the copy', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const original = await f.page('Changing database', { type: 'database' });
+    const destination = await f.page('Untouched destination', { type: 'database' }, f.target.id);
+    const sourcePath = `/api/database/${original.id}`;
+    const targetPath = `/api/database/${destination.id}`;
+    const stamp = new Date().toISOString();
+    await f.json('owner', `${sourcePath}/mutate`, 'POST', {
+      type: 'property.add', property: { id: 'estimate', type: 'number', name: 'Estimate' },
+    }, f.source.id);
+    await f.json('owner', `${sourcePath}/mutate`, 'POST', { type: 'row.add', row: {
+      id: 'source', cells: { title: 'Changing item', estimate: 1 }, createdAt: stamp, updatedAt: stamp,
+    } }, f.source.id);
+    const { pageId } = await f.json<{ pageId: string }>('owner', `${sourcePath}/row/source/page`);
+    const initial = await f.json<DbData>('owner', targetPath, 'GET', undefined, f.target.id);
+    const input: WorkspaceCopyRequest = { ids: [pageId], targetWorkspaceId: f.target.id,
+      destination: { kind: 'database', databaseId: destination.id }, requestId: crypto.randomUUID() };
+    let changed = false;
+    f.db.batch = async (statements) => {
+      if (!changed && (statements[0] as unknown as { sql: string } | undefined)?.sql.includes('INSERT INTO workspace_copy_requests')) {
+        changed = true;
+        await f.json('owner', `${sourcePath}/mutate`, 'POST', { type: 'row.update', id: 'source', cells: { estimate: 2 } }, f.source.id);
+      }
+      return batch(statements);
+    };
+    const conflict = await f.copy(input);
+    assert.equal(changed, true);
+    assert.equal(conflict.status, 409, await conflict.clone().text());
+    assert.deepEqual(await f.json<DbData>('owner', targetPath, 'GET', undefined, f.target.id), initial);
+    assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) AS count FROM pages_meta WHERE parent_id=?').get(destination.id)?.count, 0);
+    assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) AS count FROM workspace_copy_requests').get()?.count, 0);
+    assert.equal((await f.copy(input)).status, 200);
+  } finally { f.db.batch = batch; await f.close(); }
 });

@@ -144,6 +144,11 @@ try {
     await targetWorkspace.selectOption({ value: target.id });
     assert.equal(await targetWorkspace.inputValue(), target.id);
   };
+  const switchToSourceWorkspace = async () => {
+    await page.locator('.sidebar-header-btn').click();
+    await page.getByRole('dialog').getByRole('button', { name: source.name, exact: true }).click();
+    await page.waitForFunction((name) => document.querySelector('.sidebar-title')?.textContent === name, source.name);
+  };
   const copyThroughDialog = async (name: string) => {
     await confirm.click();
     await copyConfirm.waitFor();
@@ -257,6 +262,130 @@ try {
   }
   assert.ok([403, 404].includes((await fetch('/api/pages', 'GET', undefined, actor, foreign.id)).status()));
 
+  stage = 'Library can copy a document into another workspace database as a new canonical row';
+  const rowDestination = await makePage('다른 공간의 행 복사 대상 표', { type: 'database' }, target.id, targetActor);
+  const copyRowInto = { kind: 'database', databaseId: rowDestination.id } as const;
+  const targetMutation = (change: DbMutation) => request<DbData>(`${databaseApi(rowDestination.id)}/mutate`, 'POST', change, targetActor, target.id);
+  const existingTargetScore = { id: 'preexisting-score', name: scoreProperty.name, type: 'number' } as const;
+  await targetMutation({ type: 'property.add', property: existingTargetScore });
+  await targetMutation({ type: 'row.add', row: {
+    id: 'preexisting-copy-target', cells: { title: '대상에 원래 있던 행', 'preexisting-score': 14 }, createdAt: now, updatedAt: now,
+  } });
+  const rowDestinationBefore = await readDb(rowDestination.id, target.id, targetActor);
+  const libraryRowSource = await makePage('라이브러리에서 다른 공간의 행으로 복사할 문서');
+  const libraryRowChild = await makePage('행으로 복사될 때 함께 보존되는 하위 문서', { parentId: libraryRowSource.id });
+  const libraryRowBody = '다른 공간에서도 원본 그대로 읽는 라이브러리 본문';
+  const libraryRowChildBody = '다른 공간의 새 행 아래에서 열리는 하위 본문';
+  await saveBody(libraryRowSource.id, libraryRowBody);
+  await saveBody(libraryRowChild.id, libraryRowChildBody);
+  const originalLibraryRowSource = await readPage(libraryRowSource.id);
+  const originalLibraryRowChild = await readPage(libraryRowChild.id);
+  diagnosticPage = page;
+  await page.goto(sourceLibraryUrl);
+  await libraryRow(libraryRowSource).locator(`input[data-library-select="${libraryRowSource.id}"]`).check();
+  await page.locator('[data-library-bulk-move]').click();
+  const chooseTargetTable = async () => {
+    await openTargetWorkspace();
+    await moveSearch.fill(rowDestination.title);
+    await page.locator(`input[data-library-move-database="${rowDestination.id}"]`).click();
+  };
+  await chooseTargetTable();
+  const copyCountBeforeCancel = copyRequests.length;
+  await confirm.click();
+  await copyConfirm.waitFor();
+  await page.getByRole('dialog').getByRole('button', { name: '취소', exact: true }).click();
+  await copyConfirm.waitFor({ state: 'hidden' });
+  assert.equal(copyRequests.length, copyCountBeforeCancel);
+  assert.deepEqual(await readDb(rowDestination.id, target.id, targetActor), rowDestinationBefore);
+
+  const assertCopiedRow = async (copy: WorkspaceCopyResult, original: ContentPage) => {
+    assert.equal(copy.copies.length, 1);
+    const { sourceId, pageId, rowId } = copy.copies[0];
+    assert.equal(sourceId, original.id);
+    assert.notEqual(pageId, original.id);
+    const [persisted, canonical, unchanged] = await Promise.all([
+      readDb(rowDestination.id, target.id, targetActor), readPage(pageId, target.id, targetActor), readPage(original.id),
+    ]);
+    const targetRow = persisted.rows.find((entry) => entry.pageId === pageId);
+    assert.ok(targetRow);
+    assert.equal(rowId, targetRow.id);
+    assert.notEqual(targetRow.id, pageId);
+    assert.equal(targetRow.cells.title, original.title);
+    assert.equal(canonical.workspaceId, target.id);
+    assert.equal(canonical.parentId, rowDestination.id);
+    assert.deepEqual(parseContent(canonical.content), parseContent(original.content));
+    assert.equal(unchanged.parentId, original.parentId);
+    assert.deepEqual(parseContent(unchanged.content), parseContent(original.content));
+    assert.deepEqual(persisted.rows.find(({ id }) => id === 'preexisting-copy-target'), rowDestinationBefore.rows[0]);
+    return { targetRow, canonical };
+  };
+  const tableCopy = await copyThroughDialog('confirmation-library-table');
+  assert.deepEqual(tableCopy.sent.ids, [libraryRowSource.id]);
+  assert.deepEqual(tableCopy.sent.destination, copyRowInto);
+  const { targetRow: libraryAddedRow, canonical: libraryCanonical } = await assertCopiedRow(tableCopy.result, originalLibraryRowSource);
+  assert.deepEqual(libraryAddedRow.cells, { title: libraryRowSource.title });
+  assert.equal(page.url(), sourceLibraryUrl);
+  await libraryRow(libraryRowSource).waitFor();
+  const { tree: { personal: pagesWithCopiedRow } } = await request<{ tree: { personal: PageTreeEntry[] } }>(
+    '/api/pages', 'GET', undefined, targetActor, target.id);
+  const copiedRowBranch = pagesWithCopiedRow.find(({ id }) => id === rowDestination.id)?.children.find(({ id }) => id === libraryCanonical.id);
+  const copiedRowChild = copiedRowBranch?.children.find(({ title }) => title === libraryRowChild.title);
+  assert.ok(copiedRowChild && copiedRowChild.id !== libraryRowChild.id);
+  assert.deepEqual(parseContent((await readPage(copiedRowChild.id, target.id, targetActor)).content), parseContent(originalLibraryRowChild.content));
+  assert.equal((await readPage(libraryRowChild.id)).parentId, libraryRowSource.id);
+
+  diagnosticPage = targetPage;
+  await targetPage.goto(`${origin}/${rowDestination.id}`);
+  const libraryCopiedRowElement = targetTable.locator(`tr[data-row-id="${libraryAddedRow.id}"]`);
+  await libraryCopiedRowElement.getByText(libraryRowSource.title, { exact: true }).waitFor();
+  await screenshot(targetPage, 'document-copied-into-table');
+  await libraryCopiedRowElement.locator('.qdb-open-row').click();
+  await targetPage.locator('.qdb-row-detail').getByText(libraryRowBody, { exact: true }).waitFor();
+  await targetPage.goto(`${origin}/${copiedRowChild.id}`);
+  await copiedDocument.getByText(libraryRowChildBody, { exact: true }).waitFor();
+
+  stage = 'a document menu can copy directly into another workspace database and open the new row page';
+  const documentRowSource = await makePage('문서 메뉴에서 다른 공간의 행으로 복사할 문서');
+  const documentRowBody = '대상 표의 행 페이지에서 바로 열린 복사 본문';
+  await saveBody(documentRowSource.id, documentRowBody);
+  const originalDocumentRowSource = await readPage(documentRowSource.id);
+  diagnosticPage = page;
+  await page.goto(`${origin}/${documentRowSource.id}`);
+  await page.locator('.document-page-menu [data-page-action-menu-trigger]').click();
+  await page.locator('.document-page-menu [data-page-action="move"]').click();
+  await chooseTargetTable();
+  const documentTableCopy = await copyThroughDialog('confirmation-document-table');
+  assert.deepEqual(documentTableCopy.sent.ids, [documentRowSource.id]);
+  assert.deepEqual(documentTableCopy.sent.destination, copyRowInto);
+  const { targetRow: directAddedRow, canonical: documentCanonical } = await assertCopiedRow(documentTableCopy.result, originalDocumentRowSource);
+  assert.deepEqual(directAddedRow.cells, { title: documentRowSource.title });
+  await page.waitForURL(`${origin}/${documentCanonical.id}`);
+  await page.waitForFunction((name) => document.querySelector('.sidebar-title')?.textContent === name, target.name);
+  const documentCopy = page.locator('.document-page');
+  await documentCopy.getByText(documentRowBody, { exact: true }).waitFor();
+  await documentCopy.locator('.qdb-row-property[data-property-id="preexisting-score"]').waitFor();
+  await screenshot(page, 'new-row-canonical-page');
+  await switchToSourceWorkspace();
+
+  stage = 'a materialized item copies its compatible numeric cell into the target database';
+  const originalItem = await readPage(sourceRowPageId);
+  await page.goto(`${origin}/${originalItem.id}`);
+  await page.locator('.document-page-menu [data-page-action-menu-trigger]').click();
+  await page.locator('.document-page-menu [data-page-action="move"]').click();
+  await chooseTargetTable();
+  const rowTableCopy = await copyThroughDialog('confirmation-item-table');
+  assert.deepEqual(rowTableCopy.sent.ids, [originalItem.id]);
+  assert.deepEqual(rowTableCopy.sent.destination, copyRowInto);
+  const { targetRow: copiedItemRow, canonical: copiedItem } = await assertCopiedRow(rowTableCopy.result, originalItem);
+  assert.notEqual(copiedItemRow.id, materializedRow.id);
+  assert.deepEqual(copiedItemRow.cells, { title: materializedRow.title, [existingTargetScore.id]: materializedRow.score });
+  assert.deepEqual((await readDb(sourceDatabase.id)).rows, sourceDbBefore.rows);
+  await page.waitForURL(`${origin}/${copiedItem.id}`);
+  await documentCopy.getByText(rowBody, { exact: true }).waitFor();
+  await documentCopy.locator(`.qdb-row-property[data-property-id="${existingTargetScore.id}"]`).getByText('27', { exact: true }).waitFor();
+  await screenshot(page, 'copied-item-value');
+  await switchToSourceWorkspace();
+
   stage = 'page menus open the newly copied document, database, and item in the target workspace';
   const directDocument = await makePage('문서 메뉴에서 직접 복사할 문서');
   const directDatabase = await makePage('데이터베이스 메뉴에서 직접 복사할 표', { type: 'database' });
@@ -275,7 +404,14 @@ try {
     await menu.locator('[data-page-action-menu-trigger]').click();
     await menu.locator('[data-page-action="move"]').click();
     await openTargetWorkspace();
-    await page.locator('input[data-library-move-private]').click();
+    const privateDestination = page.locator('input[data-library-move-private]');
+    await privateDestination.waitFor();
+    if (entry.type === 'database') {
+      await moveSearch.fill(rowDestination.title);
+      assert.equal(await page.locator(`input[data-library-move-database="${rowDestination.id}"]`).count(), 0);
+      await moveSearch.fill('');
+    }
+    await privateDestination.click();
     const { sent, result } = await copyThroughDialog(`confirmation-${name}`);
     assert.deepEqual(sent.ids, [entry.id]);
     assert.deepEqual(sent.destination, { kind: 'private' });
@@ -297,9 +433,7 @@ try {
       assert.deepEqual((await readDb(sourceDatabase.id)).rows, sourceDbBefore.rows);
       await screenshot(page, 'copied-standalone-item');
     } else {
-      await page.locator('.sidebar-header-btn').click();
-      await page.getByRole('dialog').getByRole('button', { name: source.name, exact: true }).click();
-      await page.waitForFunction((name) => document.querySelector('.sidebar-title')?.textContent === name, source.name);
+      await switchToSourceWorkspace();
     }
   }
 
