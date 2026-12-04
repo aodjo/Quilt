@@ -16,6 +16,7 @@ export interface ExportHtmlLinkedView {
 
 const htmlEntities: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const escaped = (text: string) => text.replace(/[&<>"']/g, (character) => htmlEntities[character]);
+export { escaped as exportHtmlText };
 
 type InternalHref = (url: string) => string | undefined;
 
@@ -51,9 +52,9 @@ export function exportHtmlTable(title: string, headings: readonly string[], rows
   return `<div class="table-wrap"><table aria-label="${escaped(title)}"><thead><tr>${headers}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
-export function exportHtmlMetadata(entries: ReadonlyArray<readonly [string, ExportHtmlValue]>) {
+export function exportHtmlMetadata(entries: ReadonlyArray<readonly [string, ExportHtmlValue, string?]>) {
   if (!entries.length) return '';
-  return `<dl>${entries.map(([key, value]) => `<dt>${escaped(key)}</dt><dd>${valueHtml(value)}</dd>`).join('')}</dl>`;
+  return `<dl>${entries.map(([key, value, id]) => `<dt${id ? ` id="${escaped(id)}"` : ''}>${escaped(key)}</dt><dd>${valueHtml(value)}</dd>`).join('')}</dl>`;
 }
 
 export function exportHtmlChildLinks(links: readonly ExportHtmlLink[]) {
@@ -80,8 +81,11 @@ const listKinds = new Set<Block['type']>(['bulletListItem', 'numberedListItem', 
 const blockId = (block: Block) => isDocumentBlockId(block.id) ? ` id="${escaped(block.id)}"` : '';
 
 export function exportHtmlBlocks(blocks: readonly Block[], linkedViews: ReadonlyMap<string, ExportHtmlLinkedView>,
-  resolveInternal?: InternalHref): string {
+  resolveInternal?: InternalHref, renderedIds?: Map<string, number>): string {
   const rendered: string[] = [];
+  const remember = (block: Block, id: string) => {
+    if (id && renderedIds) renderedIds.set(block.id, (renderedIds.get(block.id) ?? 0) + 1);
+  };
   for (let index = 0; index < blocks.length; index++) {
     const block = blocks[index]!;
     if (listKinds.has(block.type)) {
@@ -93,7 +97,9 @@ export function exportHtmlBlocks(blocks: readonly Block[], linkedViews: Readonly
         const item = blocks[index]!;
         const text = renderInline(item.content, resolveInternal);
         const value = tasks ? `<label><input type="checkbox" disabled${item.props.checked ? ' checked' : ''}> ${text}</label>` : text;
-        items.push(`<li${blockId(item)}>${value}${exportHtmlBlocks(item.children, linkedViews, resolveInternal)}</li>`);
+        const id = blockId(item);
+        remember(item, id);
+        items.push(`<li${id}>${value}${exportHtmlBlocks(item.children, linkedViews, resolveInternal, renderedIds)}</li>`);
       }
       index--;
       rendered.push(`<${tag}${tasks ? ' class="tasks"' : ''}>${items.join('')}</${tag}>`);
@@ -101,7 +107,7 @@ export function exportHtmlBlocks(blocks: readonly Block[], linkedViews: Readonly
     }
     const id = blockId(block), text = renderInline(block.content, resolveInternal);
     const raw = () => escaped(block.content.map((item) => item.type === 'text' ? item.text : item.name).join(''));
-    const children = exportHtmlBlocks(block.children, linkedViews, resolveInternal);
+    const children = exportHtmlBlocks(block.children, linkedViews, resolveInternal, renderedIds);
     let value: string;
     switch (block.type) {
       case 'heading': {
@@ -109,7 +115,7 @@ export function exportHtmlBlocks(blocks: readonly Block[], linkedViews: Readonly
         value = `<${level}${id}>${text}</${level}>`;
         break;
       }
-      case 'quote': rendered.push(`<blockquote${id}><p>${text}</p>${children}</blockquote>`); continue;
+      case 'quote': remember(block, id); rendered.push(`<blockquote${id}><p>${text}</p>${children}</blockquote>`); continue;
       case 'codeBlock': value = `<pre${id}><code>${raw()}</code></pre>`; break;
       case 'mathBlock': value = `<pre${id}><code>${block.props.latex ? escaped(block.props.latex) : raw()}</code></pre>`; break;
       case 'urlEmbed': {
@@ -127,6 +133,7 @@ export function exportHtmlBlocks(blocks: readonly Block[], linkedViews: Readonly
       }
       default: value = `<p${id}>${text}</p>`;
     }
+    if (value) remember(block, id);
     rendered.push(value, children);
   }
   return rendered.join('');

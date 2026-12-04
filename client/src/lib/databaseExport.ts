@@ -2,6 +2,8 @@ import { zipSync, type Zippable } from 'fflate';
 import type { DbData, DbProperty, DbRow, DbValue, DbView } from '../../../worker/src/lib/database-types';
 import { isSafeDocumentLink } from '../../../worker/src/lib/document-blocks';
 import { isLinkedViewId } from '../../../worker/src/lib/database-linked';
+import { supportsPropertyComments } from '../../../worker/src/lib/database-property-comments';
+import type { Comment } from './api';
 import { subItemViewRows } from './databaseSubItems';
 import { rowValue, valueText, viewProperties } from './databaseView';
 import type { Block, InlineContent } from './editor/block-types';
@@ -10,6 +12,9 @@ import {
   exportHtmlBlocks, exportHtmlChildLinks, exportHtmlDocument, exportHtmlMetadata, exportHtmlTable,
   exportRelativeHref, externalFileHref, type ExportHtmlLink, type ExportHtmlLinkedView, type ExportHtmlValue,
 } from './databaseExportHtml';
+import { exportHtmlComments, type DatabaseExportCommentLabels, type ExportCommentProperty } from './databaseExportComments';
+
+export type { DatabaseExportCommentLabels } from './databaseExportComments';
 
 export interface DatabaseExportData {
   data: DbData;
@@ -38,6 +43,8 @@ export interface DatabaseExportOptions extends DatabaseExportData {
   loadPage?: (id: string) => Promise<DatabaseExportPage | null>;
   loadLinkedView?: (pageId: string, linkId: string) => Promise<DatabaseExportData | null>;
   loadAsset?: (url: string) => Promise<{ name: string; bytes: Uint8Array } | null>;
+  loadComments?: (pageId: string) => Promise<readonly Comment[]>;
+  commentLabels?: Partial<DatabaseExportCommentLabels>;
   choices?: Record<string, readonly { id: string; title: string }[]>;
   signal?: AbortSignal;
 }
@@ -219,7 +226,7 @@ async function htmlArchive(
   add: (path: string, contents: string | Uint8Array) => void,
 ) {
   const { databaseId, includeSubpages, createFolders, loadPage, loadLinkedView, loadAsset,
-    includeFiles = true, choices, signal, locale = 'en', titleFallback = 'Untitled' } = options;
+    includeFiles = true, choices, signal, locale = 'en', titleFallback = 'Untitled', loadComments, commentLabels } = options;
   const root = { path: `${base}.html`, title: options.data.title || titleFallback };
   const files = new Map<string, string | Uint8Array>();
   const pagePaths = new Map([[databaseId, root.path]]);
@@ -228,12 +235,22 @@ async function htmlArchive(
   const visited = new Set<string>([databaseId]);
   const assets = new Map<string, { name: string; path: string } | undefined>();
   type ArchivePage = typeof root;
+  type RowMetadata = (page: ArchivePage, comments: readonly Comment[], existingBlockIds?: ReadonlyMap<string, number>) => {
+    html: string;
+    properties: ReadonlyMap<string, ExportCommentProperty>;
+  };
 
   const readPage = async (id: string, expectedParent: string) => {
     signal?.throwIfAborted();
     const page = await loadPage?.(id);
     signal?.throwIfAborted();
     return page?.id === id && page.parentId === expectedParent ? page : undefined;
+  };
+  const readComments = async (id: string) => {
+    signal?.throwIfAborted();
+    const comments = await loadComments?.(id);
+    signal?.throwIfAborted();
+    return comments ?? [];
   };
   const localLink = (from: ArchivePage, target: ArchivePage): ExportHtmlLink => ({
     text: target.title, href: exportRelativeHref(from.path, target.path),
@@ -303,7 +320,7 @@ async function htmlArchive(
   };
 
   async function addDocument(folder: string, title: string, parent: ArchivePage, page?: DatabaseExportPage,
-    metadata?: (page: ArchivePage) => string): Promise<ArchivePage | undefined> {
+    metadata?: RowMetadata): Promise<ArchivePage | undefined> {
     signal?.throwIfAborted();
     if (page && visited.has(page.id)) return;
     let blocks: Block[] = [];
@@ -334,9 +351,15 @@ async function htmlArchive(
       }
     }
     const linked = page ? await linkedTables(blocks, page, entry) : new Map<string, ExportHtmlLinkedView>();
-    documents.push(() => files.set(entry.path, exportHtmlDocument(title, locale,
-      (metadata?.(entry) ?? '') + exportHtmlBlocks(blocks, linked, (url) => authoredPageHref(entry, url)) + exportHtmlChildLinks(children),
-      localLink(entry, parent))));
+    const comments = page && loadComments ? await readComments(page.id) : [];
+    documents.push(() => {
+      const blockIds = comments.length ? new Map<string, number>() : undefined;
+      const body = exportHtmlBlocks(blocks, linked, (url) => authoredPageHref(entry, url), blockIds);
+      const row = metadata?.(entry, comments, blockIds);
+      const discussions = exportHtmlComments(comments, { locale, labels: commentLabels, blockIds, properties: row?.properties });
+      files.set(entry.path, exportHtmlDocument(title, locale,
+        (row?.html ?? '') + body + exportHtmlChildLinks(children) + discussions, localLink(entry, parent)));
+    });
     return entry;
   }
 
@@ -355,17 +378,32 @@ async function htmlArchive(
         const title = (projection.titleProperty ? projection.getCell(row, projection.titleProperty).text : row.id) || titleFallback;
         const readable = doc?.type === 'doc' ? doc : undefined;
         const child = includeSubpages && (!row.pageId || readable) ? await addDocument(folder, title, entry, readable,
-          (page) => exportHtmlMetadata(projection.properties.flatMap((property) => {
-            if (property.type === 'title') return [];
-            const value = cell(projection, row, property, page);
-            return value.length ? [[property.name, value] as const] : [];
-          }))) : undefined;
+          (page, comments, existingBlockIds) => {
+            const annotated = new Set(comments.flatMap((comment) => !comment.parentId && comment.propertyId ? [comment.propertyId] : []));
+            const properties = new Map<string, ExportCommentProperty>();
+            const entries = projection.properties.flatMap((property, index) => {
+              if (property.type === 'title') return [];
+              const value = cell(projection, row, property, page);
+              let anchor: string | undefined;
+              if (annotated.has(property.id) && supportsPropertyComments(property)) {
+                if (value.length) {
+                  anchor = `quilt-export-property-${index + 1}`;
+                  while (existingBlockIds?.has(anchor)) anchor += '-property';
+                }
+                properties.set(property.id, { name: property.name, anchor });
+              }
+              return value.length ? [[property.name, value, anchor] as const] : [];
+            });
+            return { html: exportHtmlMetadata(entries), properties };
+          }) : undefined;
         tableRows.push(projection.properties.map((property) => property.type === 'title' && child
           ? [localLink(entry, child)] : cell(projection, row, property, entry)));
       }
     }
+    const discussions = loadComments ? exportHtmlComments(await readComments(id), { locale, labels: commentLabels }) : '';
     files.set(entry.path, exportHtmlDocument(entry.title, locale,
-      exportHtmlTable(entry.title, projection.properties.map(({ name }) => name), tableRows), parent && localLink(entry, parent)));
+      exportHtmlTable(entry.title, projection.properties.map(({ name }) => name), tableRows) + discussions,
+      parent && localLink(entry, parent)));
   }
 
   const rootFolder = createFolders ? (archiveNameKey(base) === 'assets' ? `${base} (2)` : base) : '';
