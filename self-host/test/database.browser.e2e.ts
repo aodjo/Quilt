@@ -3015,13 +3015,21 @@ try {
     const input = module.getByRole('textbox', { name, exact: true });
     await input.fill(value);
     const saved = await visibilityAction('row.update', () => input.press('Enter'));
-    assert.deepEqual(saved.action, { type: 'row.update', id: 'visibility-empty', cells: { [propertyId]: value } });
+    assert.deepEqual(trackedRowUpdate(saved.action), { type: 'row.update', id: 'visibility-empty', cells: { [propertyId]: value } });
     await module.getByText(value, { exact: true }).waitFor();
   };
   const updatedStandaloneDetails = '본문 속성 모듈에서 수정한 내역';
   const updatedStandaloneNote = '세부 정보 속성 모듈에서 수정한 기록';
   await editModuleText('details', 'main', '작업 내역', updatedStandaloneDetails);
   await editModuleText('internalNote', 'details', '내부 기록', updatedStandaloneNote);
+  const noteModule = rowModule('internalNote', 'details');
+  await noteModule.locator('.qdb-cell-trigger').focus();
+  const undoStandalone = await visibilityAction('row.history', () => visibilityPage.keyboard.press('ControlOrMeta+z'));
+  assert.ok(undoStandalone.action.type === 'row.history' && undoStandalone.action.direction === 'undo');
+  await noteModule.getByText(updatedPinnedNote, { exact: true }).waitFor();
+  const redoStandalone = await visibilityAction('row.history', () => visibilityPage.keyboard.press('ControlOrMeta+Shift+z'));
+  assert.ok(redoStandalone.action.type === 'row.history' && redoStandalone.action.direction === 'redo');
+  await noteModule.getByText(updatedStandaloneNote, { exact: true }).waitFor();
   const relocatedModule = await setRowModule('budget', 'details');
   assert.deepEqual(relocatedModule.rowPropertyModules, [
     { propertyId: 'details', area: 'main' }, { propertyId: 'internalNote', area: 'details' },
@@ -3334,13 +3342,13 @@ try {
   };
   const samePinnedHeading = (marker: string) =>
     pinnedHeader().and(visibilityPage.locator(`[data-e2e-pin-heading="${marker}"]`)).waitFor();
-  const editPinnedNoteInTab = async (value: string, layout: 'peek' | 'full') => {
+  const editPinnedNoteInTab = async (value: string) => {
     const note = pinnedProperty('internalNote');
     await note.locator('.qdb-cell-trigger').click();
     const input = note.getByRole('textbox', { name: '내부 기록', exact: true });
     await input.fill(value);
     const saved = await visibilityAction('row.update', () => input.press('Enter'));
-    const update = layout === 'peek' ? trackedRowUpdate(saved.action) : saved.action;
+    const update = trackedRowUpdate(saved.action);
     assert.deepEqual(update, { type: 'row.update', id: 'visibility-empty', cells: { internalNote: value } });
     await note.getByText(value, { exact: true }).waitFor();
     await linkedRowTab().and(visibilityPage.locator('[aria-selected="true"]')).waitFor();
@@ -3366,7 +3374,7 @@ try {
     ['row-tab-visible']);
   await samePinnedHeading('peek');
   const savedPeekTabPin = '연결 탭에서 편집한 고정 기록';
-  await editPinnedNoteInTab(savedPeekTabPin, 'peek');
+  await editPinnedNoteInTab(savedPeekTabPin);
   await samePinnedHeading('peek');
   await screenshot('row-layout-linked-tab-peek', visibilityPage);
   await linkedRowTab().press('Home');
@@ -3387,7 +3395,7 @@ try {
   await linkedRowTabEntries().filter({ hasText: '탭에서 확인할 업무' }).waitFor();
   await samePinnedHeading('full');
   const savedFullTabPin = '전체 페이지 연결 탭에서 편집한 고정 기록';
-  await editPinnedNoteInTab(savedFullTabPin, 'full');
+  await editPinnedNoteInTab(savedFullTabPin);
   await samePinnedHeading('full');
   await screenshot('row-layout-linked-tab-full-page', visibilityPage);
   await contentTab().click();
