@@ -695,3 +695,130 @@ test('an implicit sub-item owned by another person stays in its team when its pa
       [source.id, 'member', 'team']);
   } finally { await f.close(); }
 });
+
+test('row move Undo restores source hierarchy, view order, remapped comment anchors and the original item pages', async () => {
+  const f = await fixture();
+  try {
+    const source = await f.page('Undo source', { type: 'database' });
+    const target = await f.page('Undo destination', { type: 'database' });
+    const from = `/api/database/${source.id}`, to = `/api/database/${target.id}`;
+    const mutate = (path: string, operation: unknown) => f.json<DbData>('owner', path + '/mutate', 'POST', operation);
+    const first = await f.addRow(source.id, 'Before');
+    const parent = await f.addRow(source.id, 'Parent');
+    const child = await f.addRow(source.id, 'Child');
+    const last = await f.addRow(source.id, 'After');
+    await mutate(from, { type: 'database.subItems', enabled: true });
+    await mutate(from, { type: 'row.reparent', id: child, parentRowId: parent });
+    await mutate(from, { type: 'database.dependencies', config: { mode: 'none', avoidWeekends: false } });
+    await mutate(from, { type: 'row.dependency', id: last, predecessorId: child, enabled: true });
+    await mutate(from, { type: 'property.add', property: { id: 'old_note', name: 'Common note', type: 'text' } });
+    await mutate(from, { type: 'property.add', property: { id: 'extra', name: 'Extra', type: 'text' } });
+    await mutate(to, { type: 'property.add', property: { id: 'new_note', name: 'Common note', type: 'text' } });
+    await mutate(from, { type: 'row.update', id: child, cells: { old_note: 'Original note', extra: 'Transferred field' } });
+    const before = await f.json<DbData>('owner', from);
+    const targetBefore = await f.json<DbData>('owner', to);
+    await f.json('owner', from, 'PUT', { ...before, views: before.views.map((view) => ({ ...view, rowOrder: [child, parent] })) });
+    const { pageId } = await f.json<{ pageId: string }>('owner', from + `/row/${child}/page`);
+    await f.json('owner', `/api/comments/${pageId}`, 'POST', { text: 'Existing property discussion', propertyId: 'old_note' });
+    const request = { rowIds: [parent], destination: { kind: 'database', databaseId: target.id } };
+    const move = (confirmation?: string) => f.request('owner', from + '/rows/move', 'POST', { ...request, confirmation }, f.workspace.id);
+    const warning = await move();
+    assert.equal(warning.status, 409, await warning.clone().text());
+    const { confirmation } = await warning.json() as { confirmation: string };
+    const moved = await move(confirmation);
+    assert.equal(moved.status, 200, await moved.clone().text());
+    const { undoId, movedIds } = await moved.json() as { undoId: string; movedIds: string[] };
+    assert.ok(undoId);
+    assert.equal(movedIds[1], pageId);
+    assert.deepEqual((await f.json<DbData>('owner', from)).views[0]?.rowOrder, []);
+    await f.json('owner', `/api/pages/${pageId}/content`, 'PUT', { content: '# Body edited after the move' });
+    await f.json('owner', `/api/comments/${pageId}`, 'POST', { text: 'New target discussion', propertyId: 'new_note' });
+    const newSourceRow = await f.addRow(source.id, 'Independent new source row');
+    const reverse = () => f.request('owner', from + '/rows/move/undo', 'POST', { undoId }, f.workspace.id);
+    const undone = await reverse();
+    assert.equal(undone.status, 200, await undone.clone().text());
+    assert.deepEqual(await undone.json(), { restoredIds: [parent, child] });
+    assert.deepEqual(await (await reverse()).json(), { restoredIds: [parent, child] });
+    const restored = await f.json<DbData>('owner', from);
+    assert.deepEqual(restored.rows.map(({ id }) => id), [first, parent, child, last, newSourceRow]);
+    assert.deepEqual(restored.views[0]?.rowOrder, [child, parent]);
+    assert.equal(restored.rows.find(({ id }) => id === child)?.parentRowId, parent);
+    assert.deepEqual(restored.rows.find(({ id }) => id === last)?.dependsOn, [child]);
+    assert.equal(restored.rows.find(({ id }) => id === child)?.cells.old_note, 'Original note');
+    assert.equal((await f.read(pageId)).content, '# Body edited after the move');
+    assert.equal((await f.read(pageId)).parentId, source.id);
+    const comments = await f.json<{ comments: Array<{ text: string; propertyId: string }> }>('owner', `/api/comments/${pageId}`);
+    assert.deepEqual(Object.fromEntries(comments.comments.map(({ text, propertyId }) => [text, propertyId])),
+      { 'Existing property discussion': 'old_note', 'New target discussion': 'new_note' });
+    const rolledBack = await f.json<DbData>('owner', to);
+    assert.deepEqual(rolledBack.schema, targetBefore.schema);
+    assert.equal(rolledBack.subItemsEnabled, undefined);
+    assert.deepEqual(rolledBack.rows, []);
+    assert.equal(f.db.sqlite.prepare('SELECT snapshot_json FROM database_row_move_undo WHERE id=?').get(undoId)?.snapshot_json, '{}');
+  } finally { await f.close(); }
+});
+
+test('Undo rejects modified moved cells, then retains destination definitions used by unrelated edits', async () => {
+  const f = await fixture();
+  try {
+    const source = await f.page('Source with notes', { type: 'database' });
+    const target = await f.page('Target with new work', { type: 'database' });
+    const from = `/api/database/${source.id}`, to = `/api/database/${target.id}`;
+    const mutate = (path: string, operation: unknown) => f.json<DbData>('owner', path + '/mutate', 'POST', operation);
+    const row = await f.addRow(source.id, 'Moved item');
+    await mutate(from, { type: 'property.add', property: { id: 'note', name: 'Notes', type: 'text' } });
+    await mutate(from, { type: 'row.update', id: row, cells: { note: 'Previous note' } });
+    const moved = await f.json<{ undoId: string; movedIds: string[]; rows: Array<{ rowId: string }> }>('owner', from + '/rows/move',
+      'POST', { rowIds: [row], destination: { kind: 'database', databaseId: target.id } }, f.workspace.id);
+    assert.ok(moved.undoId);
+    await mutate(to, { type: 'row.update', id: moved.rows[0]!.rowId, cells: { note: 'Changed after moving' } });
+    const undo = () => f.request('owner', from + '/rows/move/undo', 'POST', { undoId: moved.undoId }, f.workspace.id);
+    const rejected = await undo();
+    assert.equal(rejected.status, 409);
+    assert.deepEqual((await f.json<DbData>('owner', from)).rows, []);
+    const stillMoved = await f.json<DbData>('owner', to);
+    assert.equal(stillMoved.rows[0]?.cells.note, 'Changed after moving');
+    assert.equal((await f.read(moved.movedIds[0]!)).parentId, target.id);
+    await mutate(to, { type: 'row.update', id: moved.rows[0]!.rowId, cells: { note: 'Previous note' } });
+    const other = await f.addRow(target.id, 'Independent target row');
+    await mutate(to, { type: 'row.update', id: other, cells: { note: 'Retain this destination value' } });
+    const undone = await undo();
+    assert.equal(undone.status, 200, await undone.clone().text());
+    const after = await f.json<DbData>('owner', to);
+    assert.ok(after.schema.properties.some(({ id }) => id === 'note'));
+    assert.deepEqual(after.rows.map(({ id, cells }) => [id, cells.note]), [[other, 'Retain this destination value']]);
+  } finally { await f.close(); }
+});
+
+test('Undo to a database preserves ordinary-page edits, rechecks disclosure and scopes the receipt to the original mover', async () => {
+  const f = await fixture();
+  try {
+    const source = await f.page('Undo source', { type: 'database' });
+    const ordinary = await f.page('Ordinary destination');
+    const from = `/api/database/${source.id}`;
+    await f.addGrant(source.id, 'member', 'edit');
+    const row = await f.addRow(source.id, 'Detached page');
+    const { pageId } = await f.json<{ pageId: string }>('owner', from + `/row/${row}/page`);
+    const move = (id: string, destination: LibraryMoveDestination) =>
+      f.json<{ undoId?: string }>('owner', from + '/rows/move', 'POST', { rowIds: [id], destination }, f.workspace.id);
+    const detached = await move(row, { kind: 'page', pageId: ordinary.id });
+    assert.ok(detached.undoId);
+    const undo = (actor = 'owner') => f.request(actor, from + '/rows/move/undo', 'POST', { undoId: detached.undoId }, f.workspace.id);
+    assert.equal((await undo('member')).status, 404);
+    await f.json('owner', `/api/pages/${pageId}/content`, 'PUT', { content: '# New standalone body' });
+    await f.json('owner', `/api/pages/${pageId}`, 'PUT', { title: 'New standalone title' });
+    await f.addGrant(source.id, 'guest');
+    assert.equal((await undo()).status, 409);
+    assert.equal((await f.read(pageId)).parentId, ordinary.id);
+    assert.equal((await f.request('guest', `/api/pages/${pageId}`)).status, 403);
+    await f.json('owner', `/api/pages/${source.id}/sharing/people/guest`, 'DELETE');
+    const undone = await undo();
+    assert.equal(undone.status, 200, await undone.clone().text());
+    const restored = await f.json<DbData>('owner', from);
+    assert.equal(restored.rows[0]?.id, row);
+    assert.equal(restored.rows[0]?.cells.title, 'New standalone title');
+    assert.equal((await f.read(pageId)).content, '# New standalone body');
+    const irreversible = await move(row, { kind: 'private' });
+    assert.equal(irreversible.undoId, undefined);
+  } finally { await f.close(); }
+});

@@ -16,6 +16,7 @@ export interface DatabaseRowMovePlacement {
 export interface DatabaseRowMoveResult {
   movedIds: string[];
   rows: DatabaseRowMovePlacement[];
+  undoId?: string;
 }
 
 export interface DatabaseRowMoveStructureLoss {
@@ -28,4 +29,8 @@ export interface DatabaseRowMovePropertyLoss {
   properties: string[];
   confirmation: string;
   structure?: DatabaseRowMoveStructureLoss;
+}
+
+export interface DatabaseRowMoveUndoResult {
+  restoredIds: string[];
 }

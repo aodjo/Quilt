@@ -92,6 +92,7 @@
     "libraryMoveDestinationUnavailable": "이 위치로 이동할 수 없어요.",
     "libraryMoveProtected": "선택한 페이지 또는 하위 콘텐츠를 이 위치로 이동할 수 없어요.",
     "databaseRowMoveStructure": "같은 페이지를 참조하는 항목은 함께 이동할 수 없어요.",
+    "databaseRowMoveUndoChanged": "이동한 항목이나 접근 권한이 변경되어 이 이동을 취소할 수 없어요.",
     "databaseRowMovePropertyLoss": "일부 속성 값 또는 항목 연결을 이 위치로 옮길 수 없어요.",
     "libraryMoveDatabaseChanged": "대상 데이터베이스가 변경되었어요. 새로고침한 뒤 다시 시도하세요.",
     "libraryMoveDatabaseCapacity": "대상 데이터베이스에 이 페이지를 추가할 공간이 부족해요.",

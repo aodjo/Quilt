@@ -7,6 +7,7 @@ import {
   moveStatements, parseLibraryMove, privatizeMovedPages, readLibraryDestination, rowPlacementGuard,
   type MoveParameters,
 } from './library-move';
+import { rowMoveRawFingerprint, storeRowMoveUndo, undoRowsFingerprint, type MoveUndoSnapshot } from './database-row-move-undo-receipt';
 import { pageArchiveExistsSql } from './page-archives';
 import { recordPageEditor } from './page-editors';
 import { getPage, getPageContent } from './pages';
@@ -36,11 +37,11 @@ async function fingerprint(input: unknown) {
   return Array.from(new Uint8Array(hash), (value) => value.toString(16).padStart(2, '0')).join('');
 }
 
-interface DatabaseSnapshot { page: Page; raw: string; data: DbData; rank: number }
-interface RowPage { id: string; createdAt: number; title: string; ownsTree: 0 | 1 }
+export interface DatabaseSnapshot { page: Page; raw: string; data: DbData; rank: number }
+interface RowPage { id: string; createdAt: number; title: string; sortOrder: number; ownsTree: 0 | 1 }
 interface PlannedPage extends RowPage { source: DbRow; hydrate: boolean }
 
-async function snapshot(db: D1Database, id: string, workspaceId: string, actorId: string): Promise<DatabaseSnapshot> {
+export async function snapshot(db: D1Database, id: string, workspaceId: string, actorId: string): Promise<DatabaseSnapshot> {
   const page = await getPage(db, id);
   if (!page || page.type !== 'database' || page.workspaceId !== workspaceId || page.wrappedKey)
     throw new DatabaseRowMoveError('notFound');
@@ -68,7 +69,7 @@ async function sourcePages(
     WHERE descendant.owner_id IS NOT actor.id
   )` : '1';
   const { results } = await db.prepare(`WITH actor(id) AS (VALUES (?))
-    SELECT page.id,page.created_at AS createdAt,page.title,${ownsTree} AS ownsTree FROM json_each(?) requested
+    SELECT page.id,page.created_at AS createdAt,page.title,page.sort_order AS sortOrder,${ownsTree} AS ownsTree FROM json_each(?) requested
     JOIN pages_meta page ON page.id=requested.value CROSS JOIN actor
     WHERE page.parent_id=? AND page.workspace_id=? AND page.type='doc' AND NULLIF(page.wrapped_key,'') IS NULL
       AND NOT ${pageArchiveExistsSql('page.id')}
@@ -83,7 +84,7 @@ async function sourcePages(
     }
     if (source.rank < permissionRank('full')) return [];
     return [[row.id, { id: crypto.randomUUID(), createdAt: Date.parse(row.createdAt) || 0,
-      title: String(row.cells[titleId] ?? ''), source: row, hydrate: true,
+      title: String(row.cells[titleId] ?? ''), sortOrder: 0, source: row, hydrate: true,
       ownsTree: !checkPersonalOwnership || source.page.ownerId === actorId ? 1 : 0 }]];
   }));
 }
@@ -144,9 +145,9 @@ async function referenceValues(
     invalidFiles: new Set(invalidFiles?.results.map(({ id }) => `/uploads/${id}`)) };
 }
 
-const wasSaved = "EXISTS(SELECT 1 FROM page_content write WHERE write.page_id=? AND write.content ->> '_commit'=?)";
+export const wasSaved = "EXISTS(SELECT 1 FROM page_content write WHERE write.page_id=? AND write.content ->> '_commit'=?)";
 
-function verifyTransferReferences(
+export function verifyTransferReferences(
   db: D1Database, target: Page, rows: DbRow[], properties: DbProperty[], actorId: string, guard: [string, string],
 ) {
   const { relationValues, personIds, uploadIds } = collectReferences(rows,
@@ -176,10 +177,7 @@ function verifyTransferReferences(
       target.id, target.ownerId, JSON.stringify([...uploadIds]), target.workspaceId)];
 }
 
-function saveSnapshot(
-  db: D1Database, original: DatabaseSnapshot, data: DbData, token: string, stamp: number, actorId: string,
-  prior?: [string, string],
-) {
+function encodeSnapshot(original: DatabaseSnapshot, data: DbData, token: string) {
   const { page } = original;
   let content: string;
   try {
@@ -190,6 +188,15 @@ function saveSnapshot(
   }
   if (new TextEncoder().encode(content).byteLength > 4 * 1024 * 1024)
     throw new DatabaseRowMoveError('databaseCapacity');
+  return content;
+}
+
+export function saveSnapshot(
+  db: D1Database, original: DatabaseSnapshot, data: DbData, token: string, stamp: number, actorId: string,
+  prior?: [string, string],
+) {
+  const { page } = original;
+  const content = encodeSnapshot(original, data, token);
   return db.prepare(`WITH actor(id) AS (VALUES (?))
     UPDATE page_content SET content=?,updated_at=MAX(updated_at,?)
     WHERE page_id=? AND type='database' AND content=?
@@ -202,7 +209,7 @@ function saveSnapshot(
       page.scope, page.teamId, page.ownerId, page.title, ...(prior ?? []));
 }
 
-function snapshotSideEffects(db: D1Database, source: DatabaseSnapshot, token: string, stamp: number, actorId: string, authorName: string) {
+export function snapshotSideEffects(db: D1Database, source: DatabaseSnapshot, token: string, stamp: number, actorId: string, authorName: string) {
   const id = source.page.id;
   return [
     db.prepare(`UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=? AND ${wasSaved}`).bind(stamp, id, id, token),
@@ -234,6 +241,10 @@ function materializeForMove(db: D1Database, source: Page, token: string, pages: 
         AND creator.row_id=draft.value ->> '$.rowId' WHERE ${wasSaved}`)
       .bind(input, source.id, source.createdAt, ...guard),
   ];
+}
+
+function layoutBeforeRowMove({ rows: _rows, revision: _revision, title: _title, ...layout }: DbData) {
+  return layout;
 }
 
 export async function moveDatabaseRows(
@@ -270,7 +281,7 @@ export async function moveDatabaseRows(
         sourceRowId, pageId, ...(rowId !== undefined && { rowId }),
       }));
       if (!target || rows.every(({ pageId, rowId }) => target.data.rows.some((row) => row.pageId === pageId && row.id === rowId)))
-        return { movedIds: recorded.movedIds, rows };
+        return { movedIds: recorded.movedIds, rows, ...(recorded.undoId && { undoId: recorded.undoId }) };
     }
     throw new DatabaseRowMoveError('notFound');
   }
@@ -334,12 +345,13 @@ export async function moveDatabaseRows(
     ...materializeForMove(db, source.page, sourceToken, pages, stamp),
     rowPlacementGuard(db, guard, commit, destinationPlacement, selectedPages),
   ];
-  if (target) {
-    const targetToken = crypto.randomUUID();
+  const targetToken = target ? crypto.randomUUID() : undefined;
+  const nextTarget: DbData | null = target ? { ...target.data, schema: { ...target.data.schema, properties },
+    rows: [...target.data.rows, ...added], subItemsEnabled: topology.subItemsEnabled } : null;
+  if (target && targetToken && nextTarget) {
     statements.push(
       ...verifyTransferReferences(db, target.page, added, properties, actorId, guardKey),
-      saveSnapshot(db, target, { ...target.data, schema: { ...target.data.schema, properties },
-        rows: [...target.data.rows, ...added], subItemsEnabled: topology.subItemsEnabled }, targetToken, stamp, actorId, guardKey),
+      saveSnapshot(db, target, nextTarget, targetToken, stamp, actorId, guardKey),
       db.prepare(`SELECT CASE WHEN NOT (${wasSaved}) OR (${wasSaved}) THEN 1 ELSE json('library_row_target_changed') END`)
         .bind(...guardKey, target.page.id, targetToken),
       ...snapshotSideEffects(db, target, targetToken, stamp, actorId, authorName),
@@ -359,13 +371,49 @@ export async function moveDatabaseRows(
     WHERE ${wasSaved} ON CONFLICT(page_id) DO UPDATE SET user_id=excluded.user_id,
       edited_at=MAX(page_last_editors.edited_at,excluded.edited_at)`)
     .bind(stamp, JSON.stringify(result.movedIds), actorId, ...guardKey));
-  if (target) {
-    const propertyChanges = [...mappings].flatMap(([from, to]) => from === to.id ? [] : [[from, to.id]]);
-    if (propertyChanges.length) statements.push(db.prepare(`UPDATE comments SET property_id=changes.value ->> '$[1]'
-      FROM json_each(?) changes WHERE comments.property_id=changes.value ->> '$[0]'
-        AND comments.page_id IN (SELECT value FROM json_each(?)) AND ${wasSaved}`)
-      .bind(JSON.stringify(propertyChanges), JSON.stringify(result.movedIds), ...guardKey));
+  const propertyChanges: Array<[string, string]> = target
+    ? [...mappings].flatMap(([from, to]) => from === to.id ? [] : [[from, to.id]]) : [];
+  const undoId = destination.kind === 'private' ? undefined : crypto.randomUUID();
+  let undoStatement = -1;
+  if (undoId) {
+    const moved = new Set(movedRows);
+    const usedProperties = new Set(selected.flatMap(({ cells }) => Object.keys(cells)));
+    const priorTargetLayout = target && (properties.length > target.data.schema.properties.length ||
+      (!target.data.subItemsEnabled && topology.subItemsEnabled)) ? layoutBeforeRowMove(target.data) : undefined;
+    const undo: MoveUndoSnapshot = {
+      destination, placement: destinationPlacement,
+      moved: pages.map(({ source, id, createdAt, sortOrder, hydrate }, index) => ({
+        source, pageId: id, pageCreatedAt: createdAt,
+        sortOrder: hydrate ? index : sortOrder,
+        ...(added[index] && { targetRowId: added[index]!.id }),
+      })),
+      sourceOrder: source.data.rows.map(({ id }) => id),
+      sourceViews: source.data.views.flatMap(({ id, rowOrder }) =>
+        rowOrder?.some((rowId) => moved.has(rowId)) ? [{ id, order: rowOrder }] : []),
+      sourceProperties: source.data.schema.properties.filter(({ id }) => usedProperties.has(id))
+        .map(({ id, type, relation }) => ({ id, type, relation })),
+      sourceLinks: topology.rows.flatMap((row) => {
+        const original = byId.get(row.id)!;
+        const parentRowId = original.parentRowId && moved.has(original.parentRowId) ? original.parentRowId : undefined;
+        const dependsOn = original.dependsOn?.filter((id) => moved.has(id)) ?? [];
+        return parentRowId || dependsOn.length ? [{ id: row.id, createdAt: row.createdAt, parentRowId, dependsOn }] : [];
+      }),
+      ...(target && targetToken && nextTarget && { target: {
+        afterFingerprint: await rowMoveRawFingerprint(encodeSnapshot(target, nextTarget, targetToken)),
+        rowFingerprint: await undoRowsFingerprint(added, destinationTitle!),
+        ...(priorTargetLayout && { previousLayout: priorTargetLayout }),
+      } }),
+    };
+    // A large transfer can still succeed without retaining its full Undo delta.
+    if (new TextEncoder().encode(JSON.stringify(undo)).byteLength <= 512 * 1024) {
+      undoStatement = statements.length;
+      statements.push(storeRowMoveUndo(db, source.page, actorId, undoId, sourceToken, undo, propertyChanges));
+    }
   }
+  if (propertyChanges.length) statements.push(db.prepare(`UPDATE comments SET property_id=changes.value ->> '$[1]'
+    FROM json_each(?) changes WHERE comments.property_id=changes.value ->> '$[0]'
+      AND comments.page_id IN (SELECT value FROM json_each(?)) AND ${wasSaved}`)
+    .bind(JSON.stringify(propertyChanges), JSON.stringify(result.movedIds), ...guardKey));
   for (const table of ['database_row_creators', 'database_row_last_editors'] as const)
     statements.push(db.prepare(`DELETE FROM ${table} WHERE database_id=?
       AND row_id IN (SELECT value FROM json_each(?)) AND ${wasSaved}`).bind(databaseId, JSON.stringify(movedRows), ...guardKey));
@@ -374,9 +422,15 @@ export async function moveDatabaseRows(
     SELECT ?,?,?,?,? WHERE ${wasSaved}
     ON CONFLICT(database_id,database_created_at,actor_id,request_hash) DO UPDATE SET result_json=excluded.result_json`)
     .bind(databaseId, source.page.createdAt, actorId, requestHash, JSON.stringify(receipt), ...guardKey));
+  if (undoId && undoStatement >= 0) statements.push(db.prepare(`UPDATE database_row_move_receipts
+    SET result_json=json_set(result_json,'$.undoId',?)
+    WHERE database_id=? AND database_created_at=? AND actor_id=? AND request_hash=?
+      AND EXISTS(SELECT 1 FROM database_row_move_undo WHERE id=?) AND ${wasSaved}`)
+    .bind(undoId, databaseId, source.page.createdAt, actorId, requestHash, undoId, ...guardKey));
   try {
-    const [write] = await db.batch<{ page_id: string }>(statements);
-    if (write?.results[0]?.page_id === databaseId) return result;
+    const writes = await db.batch<{ page_id?: string; id?: string }>(statements);
+    if (writes[0]?.results[0]?.page_id === databaseId)
+      return undoId && writes[undoStatement]?.results[0]?.id === undoId ? { ...result, undoId } : result;
   } catch (cause) {
     if (!String(cause).includes('malformed JSON') && !String(cause).includes('UNIQUE constraint failed: database_row_move_receipts'))
       throw cause;

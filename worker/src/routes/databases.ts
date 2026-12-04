@@ -1,4 +1,5 @@
 import { DatabaseRowMoveError, moveDatabaseRows, parseDatabaseRowMove } from '../db/database-row-move';
+import { undoDatabaseRowMove } from '../db/database-row-move-undo';
 import { Hono, type Context } from 'hono';
 import { customAlphabet } from 'nanoid';
 import type { AppEnv, Page } from '../types';
@@ -2198,6 +2199,24 @@ databaseRouter.post('/:id/rows/move', async (c) => {
       case 'propertyLoss': return c.json({ error: t('api.databaseRowMovePropertyLoss'), code: error.code,
         properties: error.properties!, confirmation: error.confirmation!, ...(error.structure && { structure: error.structure }) }, 409);
     }
+  }
+});
+
+databaseRouter.post('/:id/rows/move/undo', async (c) => {
+  const t = c.get('t');
+  if (!c.get('sessionId')) return c.json({ error: t('errors.unauthorized') }, 401);
+  const workspace = c.get('workspaceId');
+  try {
+    const body = await readBody(c) as { undoId?: unknown };
+    if (!workspace || typeof body?.undoId !== 'string' ||
+        !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(body.undoId))
+      return c.json({ error: t('api.invalidLibraryMove') }, 400);
+    return c.json(await undoDatabaseRowMove(c.env.DB, workspace, c.get('user'), c.req.param('id'), body.undoId));
+  } catch (error) {
+    if (!(error instanceof DatabaseRowMoveError)) return errorResponse(c, error);
+    if (error.code === 'forbidden') return c.json({ error: t('errors.forbidden') }, 403);
+    if (error.code === 'notFound') return c.json({ error: t('errors.notFound') }, 404);
+    return c.json({ error: t('api.databaseRowMoveUndoChanged'), code: 'moveChanged' }, 409);
   }
 });
 
