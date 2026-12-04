@@ -407,11 +407,14 @@ export type DbMutation =
     }
   | { type: 'row.add'; row: DbRow; templateId?: string | null; viewId?: string }
   | { type: 'row.update'; id: string; cells: Record<string, DbValue> }
+  | { type: 'row.bulkUpdate'; ids: string[]; cells: Record<string, DbValue>; mode?: 'replace' | 'add' | 'remove' }
   | { type: 'row.pageWidth'; id: string; rowFullWidth: boolean | null }
   | { type: 'row.reparent'; id: string; parentRowId: string | null }
   | { type: 'row.dependency'; id: string; predecessorId: string; enabled: boolean }
   | { type: 'row.delete'; id: string }
+  | { type: 'row.bulkDelete'; ids: string[] }
   | { type: 'row.duplicate'; id: string; newId: string }
+  | { type: 'row.bulkDuplicate'; rows: Array<{ id: string; newId: string }> }
   | { type: 'row.move'; id: string; beforeId: string | null }
   | { type: 'template.add'; template: DbTemplate }
   | { type: 'template.update'; id: string; patch: Partial<Omit<DbTemplate, 'id'>> }
@@ -458,3 +461,7 @@ export type DbMutation =
   | { type: 'view.duplicate'; id: string; newId: string; name?: string }
   | { type: 'view.move'; id: string; beforeId: string | null }
   | { type: 'view.delete'; id: string };
+
+export type DbBulkRowMutation = Extract<DbMutation, {
+  type: 'row.bulkUpdate' | 'row.bulkDelete' | 'row.bulkDuplicate';
+}>;

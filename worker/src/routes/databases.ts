@@ -16,12 +16,14 @@ import {
   normalizeDatabase,
   applyDatabaseConditionalColorOperation,
   applyDatabaseMutation,
+  databaseBulkRowCopyGroups,
   databaseRowCopies,
   DatabaseConditionalColorConflictError,
   DatabaseStructureLockedError,
   dependencySettingsForSchema,
   DatabaseValidationError,
   materializeTemplateContent,
+  normalizeBulkDatabaseRowIds,
   projectDatabaseRowLayoutTabs,
   projectDatabaseStructureLock,
   projectDatabaseTemplates,
@@ -457,6 +459,7 @@ async function validateReferences(
       deny('Row layout tab relation must point to the host database');
   }
   const resolve = (property: DbProperty) => resolveTarget(property.relation!.databaseId);
+  const people = new Set<string>(), assets = new Set<string>();
   for (const prop of next.schema.properties) {
     const old = previous.schema.properties.find((entry) => entry.id === prop.id);
     if (prop.relation) {
@@ -493,44 +496,32 @@ async function validateReferences(
       for (const { current, previous } of cells) {
         if (equal(previous?.[prop.id], current[prop.id])) continue;
         for (const value of (current[prop.id] as string[]) ?? []) {
-          if (prop.type === 'person') {
-            const user = await db.prepare(
-              `SELECT u.id FROM users u WHERE u.id=? AND (? IS NULL OR EXISTS(SELECT 1 FROM workspace_members WHERE user_id=u.id AND workspace_id=?) OR EXISTS(SELECT 1 FROM page_permissions WHERE user_id=u.id AND page_id=?) OR u.id=?)`,
-            )
-              .bind(
-                value,
-                page.workspaceId ?? null,
-                page.workspaceId ?? null,
-                page.id,
-                page.ownerId,
-              )
-              .first();
-            if (!user) deny('Person is not available in this workspace');
-          } else if (value.startsWith('/uploads/')) {
-            const asset = await db.prepare(
-              'SELECT workspace_id FROM uploaded_assets WHERE asset_key=?',
-            )
-              .bind(value.slice('/uploads/'.length))
-              .first<{ workspace_id: string | null }>();
-            if (asset?.workspace_id && asset.workspace_id !== page.workspaceId)
-              deny('File belongs to another workspace', 403);
-          }
+          if (prop.type === 'person') people.add(value);
+          else if (value.startsWith('/uploads/')) assets.add(value.slice('/uploads/'.length));
         }
       }
   }
+  if (people.size && await db.prepare(`SELECT 1 AS invalid FROM json_each(?) selected
+    WHERE NOT EXISTS(SELECT 1 FROM users u WHERE u.id=selected.value AND (? IS NULL
+      OR EXISTS(SELECT 1 FROM workspace_members WHERE user_id=u.id AND workspace_id=?)
+      OR EXISTS(SELECT 1 FROM page_permissions WHERE user_id=u.id AND page_id=?) OR u.id=?)) LIMIT 1`)
+    .bind(JSON.stringify([...people]), page.workspaceId ?? null, page.workspaceId ?? null, page.id, page.ownerId).first())
+    deny('Person is not available in this workspace');
+  if (assets.size && await db.prepare(`SELECT 1 AS invalid FROM uploaded_assets
+    WHERE asset_key IN (SELECT value FROM json_each(?)) AND workspace_id IS NOT NULL AND workspace_id IS NOT ? LIMIT 1`)
+    .bind(JSON.stringify([...assets]), page.workspaceId ?? null).first())
+    deny('File belongs to another workspace', 403);
+  const childIds = new Set<string>();
   for (const row of rows)
     if (row.pageId) {
       const old = oldRows.get(row.id);
       if (old?.pageId !== row.pageId) deny('Row page references are assigned by the server');
-      const child = await getPage(db, row.pageId);
-      if (
-        child &&
-        (child.parentId !== page.id ||
-          child.workspaceId !== page.workspaceId ||
-          child.type !== 'doc')
-      )
-        deny('Invalid row page reference');
+      childIds.add(row.pageId);
     }
+  if (childIds.size && await db.prepare(`SELECT 1 AS invalid FROM pages_meta
+    WHERE id IN (SELECT value FROM json_each(?)) AND (parent_id IS NOT ? OR workspace_id IS NOT ? OR type<>'doc') LIMIT 1`)
+    .bind(JSON.stringify([...childIds]), page.id, page.workspaceId ?? null).first())
+    deny('Invalid row page reference');
 }
 const gate = 'EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND content=?)';
 interface Child {
@@ -538,6 +529,7 @@ interface Child {
   row: DbRow;
   content: string;
   title?: string;
+  sourcePageId?: string;
 }
 interface RepeatCreation {
   repeat: StoredTemplateRepeat;
@@ -552,6 +544,25 @@ interface LinkedPropertyCommit {
   destination: Page;
   destinationContent: string;
   actorId: string;
+}
+
+interface DatabaseCommitOptions {
+  restoredProperty?: { propertyId: string; deletionId: string; actorId: string };
+  linkedProperty?: LinkedPropertyCommit;
+  bulkActorId?: string;
+  bulkDeleteReceipt?: string;
+}
+
+function rowCopySourcesAvailable(page: Page, sourceIds: string[], actorId: string) {
+  return {
+    sql: `NOT EXISTS(SELECT 1 FROM json_each(?) AS copied
+      LEFT JOIN pages_meta original ON original.id=copied.value
+      WHERE original.id IS NULL OR original.parent_id IS NOT ? OR original.workspace_id IS NOT ?
+        OR original.type<>'doc' OR NULLIF(original.wrapped_key,'') IS NOT NULL
+        OR COALESCE(original.scope,'') NOT IN ('personal','team')
+        OR COALESCE((${pagePermissionRankQuery(true, 'original.id')}),0)<1)`,
+    values: [JSON.stringify(sourceIds), page.id, page.workspaceId ?? null, actorId, actorId, actorId, actorId],
+  };
 }
 
 function linkedPropertyPreconditions(page: Page, linked?: LinkedPropertyCommit) {
@@ -606,8 +617,7 @@ async function commit(
   recordEdit = true,
   repeatCreation?: RepeatCreation,
   activityActor?: ReturnType<typeof workspaceActivityActor>,
-  restoredProperty?: { propertyId: string; deletionId: string; actorId: string },
-  linkedProperty?: LinkedPropertyCommit,
+  { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt }: DatabaseCommitOptions = {},
 ): Promise<boolean> {
   const now = repeatCreation?.processedAt ?? Date.now(),
     token = crypto.randomUUID(),
@@ -642,21 +652,25 @@ async function commit(
     ) ||
     removedTemplates.length > 0 ||
     old.data.views.some((view) => !next.views.some((entry) => entry.id === view.id));
-  const titleChanges = next.rows.filter(
-    (row) =>
-      row.pageId &&
-      !children.some((child) => child.pageId === row.pageId) &&
-      rowTitle(next, row) !==
-        rowTitle(old.data, old.data.rows.find((entry) => entry.id === row.id) ?? row),
-  );
-  const childPreconditions = titleChanges
-    .map(() => 'AND NOT EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND parent_id=? AND title<>?)')
-    .join(' ');
-  const childValues = titleChanges.flatMap((row) => [
-    row.pageId!,
-    page.id,
-    rowTitle(old.data, old.data.rows.find((entry) => entry.id === row.id)!),
-  ]);
+  const oldRows = new Map(old.data.rows.map((row) => [row.id, row]));
+  const newChildIds = new Set(children.map(({ pageId }) => pageId));
+  const titleChanges = next.rows.flatMap((row) => {
+    if (!row.pageId || newChildIds.has(row.pageId)) return [];
+    const previous = rowTitle(old.data, oldRows.get(row.id) ?? row), title = rowTitle(next, row);
+    return previous === title ? [] : [[row.pageId, { previous, title }] as const];
+  });
+  const titleChangesJson = titleChanges.length ? JSON.stringify(Object.fromEntries(titleChanges)) : undefined;
+  const childPreconditions = titleChangesJson ? `AND NOT EXISTS(SELECT 1 FROM json_each(?) AS change
+    JOIN pages_meta child ON child.id=change.key WHERE child.parent_id=? AND child.title<>change.value ->> '$.previous')` : '';
+  const childValues = titleChangesJson ? [titleChangesJson, page.id] : [];
+  const copiedChildren = children.flatMap(({ sourcePageId }) => sourcePageId ? [sourcePageId] : []);
+  const copyPreconditions = copiedChildren.length ? rowCopySourcesAvailable(page, copiedChildren, bulkActorId!) : undefined;
+  if (copyPreconditions && !(await db.prepare(`SELECT 1 WHERE ${copyPreconditions.sql}`).bind(...copyPreconditions.values).first()))
+    deny('A source row page is no longer available', 409);
+  const bulkPermission = bulkActorId ? `AND (${pagePermissionRankQuery(true)})>=?
+    AND EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND created_at=? AND workspace_id IS ? AND type='database' AND NULLIF(wrapped_key,'') IS NULL)` : '';
+  const bulkPermissionValues = bulkActorId ? [page.id, bulkActorId, bulkActorId, bulkActorId, bulkActorId,
+    permissionRank('edit'), page.id, page.createdAt, page.workspaceId ?? null] : [];
   const repeat = repeatCreation?.repeat;
   const repeatPreconditions = repeat
     ? `AND EXISTS(SELECT 1 FROM database_template_repeats WHERE ${templateRepeatSlot})
@@ -669,11 +683,14 @@ async function commit(
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
-        `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=? ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql} ${linkedPrecondition.sql}`,
+        `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=?
+        ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql} ${linkedPrecondition.sql} ${bulkPermission}
+        ${copyPreconditions ? `AND ${copyPreconditions.sql}` : ''}`,
       )
       .bind(
         serialized, recordEdit ? now : old.content.updatedAt, page.id, old.raw,
         ...childValues, ...repeatValues, ...archivePrecondition.values, ...linkedPrecondition.values,
+        ...bulkPermissionValues, ...(copyPreconditions?.values ?? []),
       ),
   ];
   if (linkedProperty) {
@@ -732,55 +749,59 @@ async function commit(
         .bind(page.id, ...condition, page.id),
     );
   }
-  for (const child of children) {
+  if (children.length) {
+    const nextIndex = new Map(next.rows.map((row, index) => [row.id, index]));
+    const metadata = JSON.stringify(children.map((child) => ({
+      id: child.pageId, title: child.title ?? rowTitle(next, child.row),
+      order: nextIndex.get(child.row.id) ?? 0, created: Date.parse(child.row.createdAt) || now,
+      updated: Date.parse(child.row.updatedAt) || now, source: child.sourcePageId,
+    })));
     statements.push(
       db
         .prepare(
           `INSERT INTO pages_meta(id,title,parent_id,type,icon,cover,scope,owner_id,team_id,workspace_id,sort_order,wrapped_key,created_at,updated_at)
-      SELECT ?,?,?,'doc','','',?,?,?,?,?,NULL,?,? WHERE ${gate}`,
+      SELECT value ->> '$.id',value ->> '$.title',?,'doc','','',?,?,?,?,value ->> '$.order',NULL,
+        value ->> '$.created',value ->> '$.updated' FROM json_each(?) WHERE ${gate}`,
         )
-        .bind(
-          child.pageId,
-          child.title ?? rowTitle(next, child.row),
-          page.id,
-          page.scope,
-          page.ownerId,
-          page.teamId,
-          page.workspaceId ?? null,
-          Math.max(0, next.rows.indexOf(child.row)),
-          Date.parse(child.row.createdAt) || now,
-          Date.parse(child.row.updatedAt) || now,
-          ...condition,
-        ),
+        .bind(page.id, page.scope, page.ownerId, page.teamId, page.workspaceId ?? null, metadata, ...condition),
     );
     statements.push(
       db
         .prepare(
-          `INSERT INTO page_content(page_id,type,content,updated_at) SELECT ?,'doc',?,? WHERE ${gate}`,
+          `INSERT INTO page_content(page_id,type,content,updated_at)
+          SELECT item.value ->> '$.id','doc',COALESCE(original.content,''),item.value ->> '$.updated'
+          FROM json_each(?) item LEFT JOIN page_content original
+            ON original.page_id=item.value ->> '$.source' AND original.type='doc' WHERE ${gate}`,
         )
-        .bind(child.pageId, child.content, Date.parse(child.row.updatedAt) || now, ...condition),
+        .bind(metadata, ...condition),
     );
+    for (const child of children)
+      if (child.content) statements.push(db.prepare(
+        `UPDATE page_content SET content=? WHERE page_id=? AND type='doc' AND ${gate}`,
+      ).bind(child.content, child.pageId, ...condition));
     statements.push(
       db
         .prepare(
-          `INSERT INTO page_access_settings(page_id,general_access,permission) SELECT ?,'restricted','view' WHERE ${gate}`,
+          `INSERT INTO page_access_settings(page_id,general_access,permission)
+          SELECT value ->> '$.id','restricted','view' FROM json_each(?) WHERE ${gate}`,
         )
-        .bind(child.pageId, ...condition),
+        .bind(metadata, ...condition),
     );
   }
-  for (const row of titleChanges) {
+  if (titleChangesJson) {
     statements.push(
       db
         .prepare(
-          `UPDATE pages_meta SET title=?,updated_at=? WHERE id=? AND parent_id=? AND ${gate}`,
+          `UPDATE pages_meta SET title=change.value ->> '$.title',updated_at=? FROM json_each(?) AS change
+          WHERE pages_meta.id=change.key AND parent_id=? AND ${gate}`,
         )
-        .bind(rowTitle(next, row), now, row.pageId, page.id, ...condition),
+        .bind(now, titleChangesJson, page.id, ...condition),
     );
   }
   const removed = removedRows.filter((row) => row.pageId);
   if (removed.length)
     statements.push(
-      ...trashChildren(db, page, serialized, removed, old.data.schema.properties, token, now),
+      ...trashChildren(db, page, serialized, removed, old.data.schema.properties, token, now, bulkDeleteReceipt),
     );
   if (removedTemplates.length)
     statements.push(db
@@ -833,6 +854,7 @@ function trashChildren(
   properties: DbProperty[],
   token: string,
   now: number,
+  bulkDeleteReceipt?: string,
 ): D1PreparedStatement[] {
   const parentId = parent.id;
   const condition = [parentId, serialized],
@@ -840,7 +862,7 @@ function trashChildren(
   const rowSnapshots = JSON.stringify(Object.fromEntries(rows.map((row) => [row.pageId!, row])));
   const subtree = `WITH RECURSIVE subtree(id) AS(SELECT id FROM pages_meta WHERE id IN(SELECT value FROM json_each(?)) AND parent_id=? UNION SELECT p.id FROM pages_meta p JOIN subtree s ON p.parent_id=s.id) SELECT id FROM subtree`;
   const selected = `json_extract(page_meta_json,'$._databaseDeletion')=?`;
-  const metadata = `json_object('id',p.id,'title',p.title,'parentId',p.parent_id,'type',p.type,'icon',p.icon,'cover',p.cover,'scope',p.scope,'ownerId',p.owner_id,'teamId',p.team_id,'workspaceId',p.workspace_id,'order',p.sort_order,'wrappedKey',p.wrapped_key,'createdAt',p.created_at,'updatedAt',p.updated_at,'_databaseDeletion',?,'_databaseId',?,'_databaseCreatedAt',?,'_databaseProperties',json(?),'_databaseRow',json(COALESCE((SELECT value FROM json_each(?) WHERE key=p.id),'null')))`;
+  const metadata = `json_object('id',p.id,'title',p.title,'parentId',p.parent_id,'type',p.type,'icon',p.icon,'cover',p.cover,'scope',p.scope,'ownerId',p.owner_id,'teamId',p.team_id,'workspaceId',p.workspace_id,'order',p.sort_order,'wrappedKey',p.wrapped_key,'createdAt',p.created_at,'updatedAt',p.updated_at,'_databaseDeletion',?,'_databaseId',?,'_databaseCreatedAt',?,'_databaseProperties',json(?),'_databaseRow',json(COALESCE((SELECT value FROM json_each(?) WHERE key=p.id),'null'))${bulkDeleteReceipt ? ",'_databaseBulkDelete',?" : ''})`;
   return [
     db
       .prepare(
@@ -858,6 +880,7 @@ function trashChildren(
         parent.createdAt,
         JSON.stringify(properties),
         rowSnapshots,
+        ...(bulkDeleteReceipt ? [bulkDeleteReceipt] : []),
         now,
         JSON.stringify(roots),
         parentId,
@@ -1183,8 +1206,8 @@ databaseRouter.post('/linked/:linkId/properties', async (c) => {
       const next = normalizeDatabase({ ...applied, views: old.data.views, defaultViewId: old.data.defaultViewId });
       await validateReferences(db, actorId, source, next, old.data);
       const viewJson = JSON.stringify(applied.views[0]);
-      if (await commit(db, source, old, next, [], true, undefined, workspaceActivityActor(c.get('user')), undefined, {
-        id: linkId, oldViewJson: link.view_json, viewJson, destination, destinationContent, actorId,
+      if (await commit(db, source, old, next, [], true, undefined, workspaceActivityActor(c.get('user')), {
+        linkedProperty: { id: linkId, oldViewJson: link.view_json, viewJson, destination, destinationContent, actorId },
       })) return c.json({ propertyId, revision: next.revision, viewRevision: await requestFingerprint(viewJson) });
     }
     return stale();
@@ -1427,10 +1450,24 @@ databaseRouter.get('/:id', async (c) => {
   }
 });
 async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req.param('id')!) {
+  let bulkDeleteReceipt: string | undefined;
   for (let attempt = 0; attempt < 8; attempt++) {
     const page = await allowed(c, databaseId, true),
       old = await stored(c.env.DB, page);
     const actorId = c.get('userId');
+    if (action?.type === 'row.bulkDelete') {
+      const ids = normalizeBulkDatabaseRowIds(action.ids).sort();
+      bulkDeleteReceipt ??= await requestFingerprint(JSON.stringify([actorId, ids]));
+      const presentIds = new Set(old.data.rows.map(({ id }) => id));
+      const presentCount = ids.filter((rowId) => presentIds.has(rowId)).length;
+      if (presentCount < ids.length) {
+        if (!presentCount && await c.env.DB.prepare(`SELECT 1 FROM trash_meta
+          WHERE page_meta_json ->> '_databaseId'=? AND page_meta_json ->> '_databaseCreatedAt'=?
+            AND page_meta_json ->> '_databaseBulkDelete'=? LIMIT 1`)
+          .bind(page.id, page.createdAt, bulkDeleteReceipt).first()) return { page, data: old.data };
+        return deny('A selected row is no longer available', 409);
+      }
+    }
     if (action?.type === 'row.add' && action.row?.id) {
       if (action.row.pageId !== undefined || action.row.templateRequestHash !== undefined)
         deny('Row pages are assigned by the server');
@@ -1473,7 +1510,19 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
         });
       }
     }
-    if (await commit(c.env.DB, page, old, next, children, true, undefined, workspaceActivityActor(c.get('user'))))
+    if (action.type === 'row.bulkDuplicate') {
+      const copies = [...databaseBulkRowCopyGroups(old.data, action.rows).values()].flat();
+      const nextRows = new Map(next.rows.map((row) => [row.id, row]));
+      for (const { row: original, copyId } of copies) {
+        if (!original.pageId) continue;
+        const row = nextRows.get(copyId)!;
+        row.pageId = newId();
+        children.push({ pageId: row.pageId, row, content: '', sourcePageId: original.pageId });
+      }
+    }
+    const isBulk = action.type === 'row.bulkUpdate' || action.type === 'row.bulkDelete' || action.type === 'row.bulkDuplicate';
+    if (await commit(c.env.DB, page, old, next, children, true, undefined,
+      workspaceActivityActor(c.get('user')), { bulkActorId: isBulk ? actorId : undefined, bulkDeleteReceipt }))
       return { page, data: next };
   }
   return deny('The database changed repeatedly. Please retry.', 409);
@@ -1579,7 +1628,7 @@ databaseRouter.post('/:id/deleted-properties/:deletionId/restore', async (c) => 
       const next = restoreDatabaseProperty(old.data, deleted.archive);
       await validateReferences(db, actorId, page, next, old.data);
       if (await commit(db, page, old, next, [], true, undefined, workspaceActivityActor(c.get('user')), {
-        propertyId: deleted.id, deletionId, actorId,
+        restoredProperty: { propertyId: deleted.id, deletionId, actorId },
       })) {
         c.header('ETag', `"db-${next.revision}"`);
         return c.json(await decorate(c, page, next));

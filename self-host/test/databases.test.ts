@@ -8,7 +8,7 @@ import type { AppEnv, Comment, Page, Workspace } from '../../worker/src/types';
 import type {
   DbConditionalColorOperation, DbConditionalColorRule, DbData, DbDeletedProperty, DbFilter, DbFilterExpression,
   DbLinkedPropertyOperation, DbMutation, DbRowPageOptions, DbRowPropertyPlacement,
-  DbRowLayoutTabOperation, DbRowPropertyModuleOperation, DbRowPropertySectionOperation, DbTemplate,
+  DbRowLayoutTabOperation, DbRowPropertyModuleOperation, DbRowPropertySectionOperation, DbTemplate, DbValue,
 } from '../../worker/src/lib/database-types';
 import {
   DATABASE_ROW_LAYOUT_FIELDS, MAX_DATABASE_ROW_LAYOUT_TABS, MAX_ROW_PINNED_PROPERTIES,
@@ -3502,6 +3502,182 @@ test('sub-items persist and validate their hierarchy, duplicate row documents, a
     const disabledDeletion = await f.mutate({ type: 'row.delete', id: 'parent' });
     assert.equal(disabledDeletion.rows.find((row) => row.id === child.id)?.parentRowId, undefined);
     assert.equal(disabledDeletion.rows.find((row) => row.id === 'grandchild')?.parentRowId, child.id);
+  } finally {
+    await f.close();
+  }
+});
+
+test('bulk row updates replace, add, and remove atomically under the structure lock', async () => {
+  const f = await fixture();
+  try {
+    const related = await f.create('Related');
+    await f.mutate({ type: 'property.add', property: { id: 'tags', name: 'Tags', type: 'multi_select', options: [
+      { id: 'red', name: 'Red', color: 'red' }, { id: 'blue', name: 'Blue', color: 'blue' },
+      { id: 'yellow', name: 'Yellow', color: 'yellow' },
+    ] } });
+    await f.mutate({ type: 'property.add', property: { id: 'score', name: 'Score', type: 'number' } });
+    await f.mutate({ type: 'property.add', property: {
+      id: 'relation', name: 'Related', type: 'relation', relation: { databaseId: related.id },
+    } });
+    const now = new Date().toISOString();
+    for (const [id, tags] of [['first', ['yellow']], ['second', ['red', 'blue']], ['third', ['red']]] as const)
+      await f.mutate({ type: 'row.add', row: { id, cells: { title: id, tags: [...tags], score: 1 }, createdAt: now, updatedAt: now } });
+    const initial = await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    const ids = ['first', 'second'];
+    const update = (cells: Record<string, DbValue>, mode?: 'add' | 'remove'): DbMutation => ({ type: 'row.bulkUpdate', ids, cells, mode });
+    const reject = (action: DbMutation, user = 'owner') => f.req(user, `${f.endpoint}/mutate`, 'POST', action);
+    const add = update({ tags: ['blue'] }, 'add');
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    })).status, 200);
+    assert.equal((await reject(add, 'member')).status, 403);
+    for (const invalid of [
+      { type: 'row.bulkUpdate', ids: ['first', 'missing'], cells: { score: 2 } },
+      { type: 'row.bulkUpdate', ids: ['first', 'first'], cells: { score: 2 } },
+      { type: 'row.bulkUpdate', ids: [], cells: { score: 2 } },
+      update({ score: 2, relation: ['missing_related_row'] }),
+      update({ score: 2 }, 'add'),
+      update({ tags: ['invalid'] }, 'remove'),
+    ] satisfies DbMutation[]) assert.equal((await reject(invalid)).status, 400);
+    assert.equal((await f.get()).revision, initial.revision);
+    const added = await f.mutate(add);
+    assert.equal(added.revision, initial.revision + 1);
+    assert.deepEqual(added.rows.map(({ cells }) => cells.tags), [['yellow', 'blue'], ['red', 'blue'], ['red']]);
+    assert.equal((await f.mutate(add)).revision, added.revision);
+    const remove = update({ tags: ['blue'] }, 'remove');
+    const removed = await f.mutate(remove);
+    assert.deepEqual(removed.rows.map(({ cells }) => cells.tags), [['yellow'], ['red'], ['red']]);
+    assert.equal((await f.mutate(remove)).revision, removed.revision);
+    const replaced = await f.mutate(update({ tags: [], score: 0 }));
+    assert.deepEqual(replaced.rows.map(({ cells }) => cells), [
+      { title: 'first', tags: [], score: 0 }, { title: 'second', tags: [], score: 0 },
+      { title: 'third', tags: ['red'], score: 1 },
+    ]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('bulk row duplication copies selected subtrees once and links copies to their materialized documents', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'database.subItems', enabled: true });
+    await f.addRow('parent', 'Parent');
+    await f.addRow('child', 'Child');
+    await f.addRow('peer', 'Peer');
+    await f.mutate({ type: 'row.reparent', id: 'child', parentRowId: 'parent' });
+    const originalBodies = new Map<string, string>();
+    for (const id of ['parent', 'child', 'peer']) {
+      const opened = await f.req('owner', `${f.endpoint}/row/${id}/page`);
+      assert.equal(opened.status, 200, await opened.clone().text());
+      const { pageId } = await opened.json() as { pageId: string };
+      const content = templateBody(`${id} body`);
+      assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content })).status, 200);
+      originalBodies.set(`${id}_copy`, content);
+    }
+    const before = await f.get();
+    const duplicate: DbMutation = { type: 'row.bulkDuplicate', rows: [
+      { id: 'child', newId: 'child_copy' }, { id: 'parent', newId: 'parent_copy' }, { id: 'peer', newId: 'peer_copy' },
+    ] };
+    assert.equal((await f.req('owner', `${f.endpoint}/mutate`, 'POST', {
+      type: 'row.bulkDuplicate', rows: [{ id: 'missing', newId: 'bad_copy' }, ...duplicate.rows],
+    })).status, 400);
+    assert.equal((await f.get()).revision, before.revision);
+    const [after, replay] = await Promise.all([f.mutate(duplicate), f.mutate(duplicate)]);
+    assert.equal(after.revision, before.revision + 1);
+    assert.equal(replay.revision, after.revision);
+    assert.deepEqual(after.rows.map(({ id }) => id), ['parent', 'parent_copy', 'child_copy', 'child', 'peer', 'peer_copy']);
+    assert.equal(after.rows.find(({ id }) => id === 'child_copy')?.parentRowId, 'parent_copy');
+    for (const [id, content] of originalBodies) {
+      const copy = after.rows.find((row) => row.id === id)!;
+      const original = before.rows.find((row) => row.id === id.replace('_copy', ''))!;
+      assert.ok(copy.pageId && copy.pageId !== original.pageId);
+      assert.equal(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(copy.pageId)?.content, content);
+    }
+    assert.equal((await f.req('owner', `${f.endpoint}/mutate`, 'POST', {
+      type: 'row.bulkDuplicate', rows: [{ id: 'child', newId: 'child_copy' }, { id: 'peer', newId: 'uncommitted' }],
+    })).status, 400);
+    assert.equal((await f.get()).rows.some(({ id }) => id === 'uncommitted'), false);
+    const removed = await f.mutate({ type: 'row.bulkDelete', ids: ['child_copy', 'parent_copy', 'peer_copy'] });
+    assert.deepEqual(removed.rows.map(({ id }) => id), ['parent', 'child', 'peer']);
+    const retry = await f.mutate({ type: 'row.bulkDelete', ids: ['peer_copy', 'parent_copy', 'child_copy'] });
+    assert.equal(retry.revision, removed.revision);
+    for (const id of originalBodies.keys()) {
+      const copy = after.rows.find((row) => row.id === id)!;
+      assert.ok(f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(copy.pageId!));
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('bulk Trash makes unopened rows and sub-items recoverable with a scoped retry receipt', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'database.subItems', enabled: true });
+    await f.mutate({ type: 'property.add', property: { id: 'score', name: 'Score', type: 'number' } });
+    for (const [id, score] of [['parent', 0], ['child', 2], ['peer', 5]] as const)
+      await f.addRow(id, id, { score });
+    const initial = await f.mutate({ type: 'row.reparent', id: 'child', parentRowId: 'parent' });
+    assert.ok(initial.rows.every(({ pageId }) => pageId === undefined));
+    const sharing = `/api/pages/${f.page.id}/sharing/people`;
+    for (const [email, permission] of [['member@example.test', 'edit'], ['other@example.test', 'view']])
+      assert.equal((await f.req('owner', sharing, 'POST', { email, permission })).status, 200);
+    const operation: DbMutation = { type: 'row.bulkDelete', ids: ['parent', 'peer'] };
+    assert.equal((await f.req('other', `${f.endpoint}/mutate`, 'POST', operation)).status, 403);
+    assert.equal((await f.get()).revision, initial.revision);
+    const deleted = await f.mutate(operation, 'member');
+    assert.deepEqual(deleted.rows, []);
+    assert.equal(deleted.revision, initial.revision + 1);
+    assert.equal((await f.mutate({ ...operation, ids: ['peer', 'parent'] }, 'member')).revision, deleted.revision);
+    assert.equal((await f.req('owner', `${f.endpoint}/mutate`, 'POST', operation)).status, 409);
+
+    const trash = f.db.sqlite.prepare(`SELECT trash_meta.trash_id, page_id,
+      json_extract(page_meta_json,'$._databaseRow.id') AS row_id,
+      json_extract(page_meta_json,'$._databaseRow.pageId') AS row_page_id, content
+      FROM trash_meta JOIN trash_content ON trash_meta.trash_id=trash_content.trash_id
+      WHERE page_meta_json ->> '_databaseId'=?`).all(f.page.id);
+    assert.deepEqual(trash.map(({ row_id }) => row_id).sort(), ['child', 'parent', 'peer']);
+    assert.ok(trash.every(({ page_id, row_page_id, content }) => page_id === row_page_id && content === ''));
+    for (const id of ['parent', 'child']) {
+      const archived = trash.find(({ row_id }) => row_id === id)!;
+      assert.equal((await f.req('owner', `/api/trash/${archived.trash_id}/restore`, 'POST')).status, 200);
+      const restored = (await f.get()).rows.find((row) => row.id === id)!;
+      assert.equal(restored.pageId, archived.page_id);
+      assert.equal(restored.cells.score, id === 'parent' ? 0 : 2);
+      assert.equal(restored.parentRowId, id === 'child' ? 'parent' : undefined);
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('bulk row mutations handle more than 100 materialized or lazy rows in one generation', async () => {
+  const f = await fixture();
+  try {
+    const materialized = Array.from({ length: 110 }, (_, index) => `materialized_${index}`);
+    const lazy = Array.from({ length: 110 }, (_, index) => `lazy_${index}`);
+    const ids = [...materialized, ...lazy];
+    for (const id of ids) await f.addRow(id, id);
+    for (const id of materialized) assert.equal((await f.req('owner', `${f.endpoint}/row/${id}/page`)).status, 200);
+    const initial = await f.get();
+    const after = await f.mutate({ type: 'row.bulkUpdate', ids, cells: { title: 'Bulk title' } });
+    assert.equal(after.revision, initial.revision + 1);
+    assert.equal(f.db.sqlite.prepare('SELECT count(*) AS count FROM pages_meta WHERE parent_id=? AND title=?')
+      .get(f.page.id, 'Bulk title')?.count, materialized.length);
+    const bad = await f.req('owner', `${f.endpoint}/mutate`, 'POST', { type: 'row.bulkDelete', ids: [...ids, 'missing'] });
+    assert.equal(bad.status, 409);
+    assert.equal((await f.get()).rows.length, ids.length);
+    const deleted = await f.mutate({ type: 'row.bulkDelete', ids });
+    assert.equal(deleted.revision, initial.revision + 2);
+    assert.deepEqual(deleted.rows, []);
+    const archived = f.db.sqlite.prepare("SELECT trash_id FROM trash_meta WHERE page_meta_json ->> '_databaseId'=?")
+      .all(f.page.id);
+    assert.equal(archived.length, ids.length);
+    assert.equal((await f.mutate({ type: 'row.bulkDelete', ids })).revision, deleted.revision);
+    assert.equal((await f.req('owner', `${f.endpoint}/mutate`, 'POST', { type: 'row.bulkDelete', ids: [ids[0]] })).status, 409);
+    assert.equal((await f.req('owner', `/api/trash/${archived[0].trash_id}/restore`, 'POST')).status, 200);
+    assert.equal((await f.get()).rows[0]?.cells.title, 'Bulk title');
   } finally {
     await f.close();
   }

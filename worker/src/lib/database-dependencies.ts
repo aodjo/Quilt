@@ -110,13 +110,29 @@ export function rescheduleDependencies(
   actorId: string | undefined,
   fail: (message: string) => never,
 ) {
+  rescheduleDatabaseRows(data, new Map([[origin, previousCells]]), stamp, actorId, fail);
+}
+
+export function rescheduleDatabaseRows(
+  data: DbData,
+  origins: ReadonlyMap<DbRow, DbRow['cells'] | undefined>,
+  stamp: string,
+  actorId: string | undefined,
+  fail: (message: string) => never,
+) {
   const config = data.dependencies;
   if (!config?.startPropertyId || config.mode === 'none') return;
   const startPropertyId = config.startPropertyId;
-  const currentOrigin = readSpan(origin.cells, config);
-  if (!currentOrigin) return;
-  const previousOrigin = previousCells && readSpan(previousCells, config);
-  if (previousOrigin?.release === currentOrigin.release) return;
+  const previousReleases = new Map<DbRow, number | undefined>();
+  let hasScheduleChange = false;
+  for (const [origin, previous] of origins) {
+    const current = readSpan(origin.cells, config);
+    if (!current) continue;
+    const previousRelease = previous && readSpan(previous, config)?.release;
+    previousReleases.set(origin, previousRelease);
+    hasScheduleChange ||= previousRelease !== current.release;
+  }
+  if (!hasScheduleChange) return;
 
   const ordered = dependencyOrder(data.rows) ?? fail('Dependencies cannot contain a cycle');
   const releases = new Map<string, number>();
@@ -124,9 +140,12 @@ export function rescheduleDependencies(
   for (const row of ordered) {
     let current = readSpan(row.cells, config);
     if (!current) continue;
-    if (row === origin && previousCells) {
-      const delta = current.release - (previousOrigin?.release ?? current.release);
-      if (!previousOrigin || config.mode === 'preserve' || delta > 0) changed.set(row.id, delta);
+    const directlyEdited = previousReleases.has(row);
+    if (directlyEdited && origins.get(row)) {
+      const previousRelease = previousReleases.get(row);
+      const delta = current.release - (previousRelease ?? current.release);
+      if (previousRelease !== current.release && (previousRelease === undefined || config.mode === 'preserve' || delta > 0))
+        changed.set(row.id, delta);
     } else {
       let minimum = -Infinity;
       let leadShift = -Infinity;
@@ -136,8 +155,8 @@ export function rescheduleDependencies(
         const displacement = changed.get(predecessor);
         if (displacement !== undefined) leadShift = Math.max(leadShift, displacement);
       }
-      if (row === origin || leadShift !== -Infinity) {
-        let delta = Math.max(minimum, config.mode === 'preserve' && row !== origin ? leadShift : 0);
+      if (directlyEdited || leadShift !== -Infinity) {
+        let delta = Math.max(minimum, config.mode === 'preserve' && !directlyEdited ? leadShift : 0);
         const [, persistedRangeEnd] = splitDatabaseDate(current.startCell);
         const [, separateRangeEnd] = splitDatabaseDate(current.endCell);
         if ([current.start, current.end, persistedRangeEnd, separateRangeEnd].some(

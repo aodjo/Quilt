@@ -93,7 +93,7 @@ import {
   statusCategoryForOption,
 } from './database-status';
 import { timelineColumns } from './database-timeline';
-import { dependencyOrder, pruneDependencyLinks, rescheduleDependencies } from './database-dependencies';
+import { dependencyOrder, pruneDependencyLinks, rescheduleDatabaseRows, rescheduleDependencies } from './database-dependencies';
 import type { Block } from '../../../client/src/lib/editor/block-types';
 import { flattenDocumentBlocks, isSafeDocumentLink } from './document-blocks';
 
@@ -184,6 +184,12 @@ const unique = (values: string[], name: string) => {
   if (new Set(values).size !== values.length) fail(`Duplicate ${name}`);
   return values;
 };
+
+export function normalizeBulkDatabaseRowIds(value: unknown): string[] {
+  const selected = array(value, 'selected rows');
+  if (!selected.length || selected.length > 10000) fail('Invalid number of selected rows');
+  return unique(selected.map(id), 'selected rows');
+}
 const rowPropertySectionName = (value: unknown) =>
   text(value, 'row property section name', 100).trim() || fail('Row property section names cannot be empty');
 
@@ -658,7 +664,7 @@ function validateRowHierarchy(rows: DbRow[]) {
   }
 }
 
-function rowDescendants(rows: readonly DbRow[], rootId: string): DbRow[] {
+function databaseRowChildren(rows: readonly DbRow[]) {
   const children = new Map<string, DbRow[]>();
   for (const row of rows) {
     if (!row.parentRowId) continue;
@@ -666,8 +672,12 @@ function rowDescendants(rows: readonly DbRow[], rootId: string): DbRow[] {
     if (siblings) siblings.push(row);
     else children.set(row.parentRowId, [row]);
   }
-  const pending = [...(children.get(rootId) ?? [])];
-  const visited = new Set([rootId]);
+  return children;
+}
+
+function rowDescendants(children: ReadonlyMap<string, DbRow[]>, rootIds: readonly string[]): DbRow[] {
+  const pending = rootIds.flatMap((rootId) => children.get(rootId) ?? []);
+  const visited = new Set(rootIds);
   const result: DbRow[] = [];
   for (let index = 0; index < pending.length; index++) {
     const child = pending[index]!;
@@ -681,18 +691,68 @@ function rowDescendants(rows: readonly DbRow[], rootId: string): DbRow[] {
 }
 
 export function databaseRowDescendants(rows: readonly DbRow[], id: string): Set<string> {
-  return new Set(rowDescendants(rows, id).map((row) => row.id));
+  return new Set(rowDescendants(databaseRowChildren(rows), [id]).map((row) => row.id));
+}
+
+function databaseRowCopyId(rootCopyId: string, index: number) {
+  if (!index) return rootCopyId;
+  const prefix = `${rootCopyId.startsWith('0') ? '1' : '0'}${rootCopyId.slice(0, 109)}`;
+  return `${prefix}_sub_${index.toString(36)}`;
 }
 
 /** Reuses the same copy identifiers for shared optimistic and server mutations. */
 export function databaseRowCopies(data: DbData, root: DbRow, newId: string) {
   const sources = [root];
-  if (data.subItemsEnabled) sources.push(...rowDescendants(data.rows, root.id));
-  const childPrefix = `${newId.startsWith('0') ? '1' : '0'}${newId.slice(0, 109)}`;
-  return sources.map((row, index) => ({
-    row,
-    copyId: index === 0 ? newId : `${childPrefix}_sub_${index.toString(36)}`,
-  }));
+  if (data.subItemsEnabled) sources.push(...rowDescendants(databaseRowChildren(data.rows), [root.id]));
+  return sources.map((row, index) => ({ row, copyId: databaseRowCopyId(newId, index) }));
+}
+
+export function databaseBulkRowCopyGroups(data: DbData, raw: unknown) {
+  const requests = array(raw, 'selected rows').map((request) => object(request, 'row copy'));
+  const originalIds = normalizeBulkDatabaseRowIds(requests.map((request) => request.id));
+  const newIds = normalizeBulkDatabaseRowIds(requests.map((request) => request.newId));
+  const selected = new Map(originalIds.map((key, index) => [key, newIds[index]!]));
+  const originals = new Set(data.rows.map((row) => row.id));
+  if (originalIds.some((key) => !originals.has(key))) fail('Row not found');
+  if (newIds.some((key) => selected.has(key))) fail('Use different row identifiers for copies');
+
+  const children = databaseRowChildren(data.rows);
+  // Stop at a selected ancestor. Its selected descendants are included once
+  // in the same subtree and retain their explicitly requested copy IDs.
+  const pending = data.rows.filter((row) => !data.subItemsEnabled || !row.parentRowId);
+  const groups = new Map<string, ReturnType<typeof databaseRowCopies>>();
+  for (let index = 0; index < pending.length; index++) {
+    const root = pending[index]!;
+    const copyId = selected.get(root.id);
+    if (copyId) {
+      const sources = data.subItemsEnabled ? [root, ...rowDescendants(children, [root.id])] : [root];
+      groups.set(root.id, sources.map((row, position) => ({
+        row, copyId: selected.get(row.id) ?? databaseRowCopyId(copyId, position),
+      })));
+    } else if (data.subItemsEnabled) {
+      for (const child of children.get(root.id) ?? []) pending.push(child);
+    }
+  }
+  unique([...groups.values()].flatMap((copies) => copies.map((copy) => copy.copyId)), 'row copy identifiers');
+  return groups;
+}
+
+function copyDatabaseRow(data: DbData, source: DbRow, copyId: string, copyIds: Map<string, string>,
+  stamp: string, actorId?: string): DbRow {
+  const parent = data.subItemsEnabled && source.parentRowId
+    ? copyIds.get(source.parentRowId) ?? source.parentRowId : undefined;
+  const row: DbRow = {
+    id: copyId,
+    cells: structuredClone(source.cells),
+    createdAt: stamp,
+    updatedAt: stamp,
+    ...(source.pageFullWidth !== undefined && { pageFullWidth: source.pageFullWidth }),
+    ...(parent && { parentRowId: parent }),
+  };
+  if (data.dependencies && source.dependsOn)
+    row.dependsOn = source.dependsOn.map((key) => copyIds.get(key) ?? key);
+  if (actorId) row.createdBy = row.updatedBy = actorId;
+  return row;
 }
 /** Generic page previews lack authorization-scoped values. */
 export function chartSafeDatabaseContent(content: string): string {
@@ -2035,26 +2095,56 @@ export function applyDatabaseMutation(
       data.rows.push(row);
       break;
     }
-    case 'row.update': {
-      const row = findRow(action.id),
-        cells = object(action.cells, 'cells');
+    case 'row.update':
+    case 'row.bulkUpdate': {
+      const mode = action.type === 'row.update' || action.mode === undefined ? 'replace' : action.mode;
+      if (mode !== 'replace' && mode !== 'add' && mode !== 'remove') fail('Invalid bulk cell update mode');
+      const rowsById = action.type === 'row.bulkUpdate' ? new Map(data.rows.map((row) => [row.id, row])) : undefined;
+      const selected = action.type === 'row.bulkUpdate'
+        ? normalizeBulkDatabaseRowIds(action.ids).map((key) => rowsById!.get(key) ?? fail('Row not found'))
+        : [findRow(action.id)];
+      const cells = object(action.cells, 'cells');
+      const values = Object.entries(cells).map(([key, raw]) => {
+        const prop = findProperty(key);
+        if (DERIVED.has(prop.type)) fail('Computed properties are read-only');
+        const normalized = cell(prop, raw)!;
+        if (mode !== 'replace' && (!Array.isArray(raw) || !Array.isArray(normalized)))
+          fail('Adding or removing values requires an array property and array values');
+        return [key, normalized] as const;
+      });
       const dependencySchedule = data.dependencies;
       const affectsSchedule = dependencySchedule?.startPropertyId &&
         (Object.hasOwn(cells, dependencySchedule.startPropertyId) ||
           (dependencySchedule.endPropertyId && Object.hasOwn(cells, dependencySchedule.endPropertyId)));
-      const previousCells = affectsSchedule ? { ...row.cells } : undefined;
-      let changed = false;
-      for (const [key, value] of Object.entries(cells)) {
-        const prop = findProperty(key);
-        if (DERIVED.has(prop.type)) fail('Computed properties are read-only');
-        const normalized = cell(prop, value)!;
-        changed ||= JSON.stringify(row.cells[key]) !== JSON.stringify(normalized);
-        row.cells[key] = normalized;
+      const previousSchedules = new Map<DbRow, DbRow['cells']>();
+      let anyChanged = false;
+      for (const row of selected) {
+        if (affectsSchedule) previousSchedules.set(row, { ...row.cells });
+        let changed = false;
+        for (const [key, value] of values) {
+          const previous = row.cells[key];
+          let next = value;
+          if (mode !== 'replace') {
+            const current = Array.isArray(previous) ? previous : [];
+            const patch = value as Extract<DbValue, unknown[]>;
+            if (!current.length && (mode === 'remove' || !patch.length)) continue;
+            if (mode === 'add') next = [...new Set([...current, ...patch])];
+            else {
+              const removed = new Set(patch);
+              next = current.filter((member) => !removed.has(member));
+            }
+          }
+          if (JSON.stringify(previous) === JSON.stringify(next)) continue;
+          row.cells[key] = next;
+          changed = true;
+        }
+        if (!changed) continue;
+        row.updatedAt = stamp;
+        if (actorId) row.updatedBy = actorId;
+        anyChanged = true;
       }
-      if (!changed) return data;
-      row.updatedAt = stamp;
-      if (actorId) row.updatedBy = actorId;
-      if (previousCells) rescheduleDependencies(data, row, previousCells, stamp, actorId, fail);
+      if (!anyChanged) return data;
+      if (previousSchedules.size) rescheduleDatabaseRows(data, previousSchedules, stamp, actorId, fail);
       break;
     }
     case 'row.pageWidth': {
@@ -2097,18 +2187,21 @@ export function applyDatabaseMutation(
       if (actorId) row.updatedBy = actorId;
       break;
     }
-    case 'row.delete': {
-      const rowId = id(action.id);
-      const row = data.rows.find((entry) => entry.id === rowId);
-      if (!row) return data;
-      if (data.subItemsEnabled) {
-        const removed = databaseRowDescendants(data.rows, row.id);
-        removed.add(row.id);
-        data.rows = data.rows.filter((item) => !removed.has(item.id));
-      } else {
-        data.rows = data.rows.filter((item) => item !== row);
-        for (const item of data.rows) if (item.parentRowId === row.id) delete item.parentRowId;
+    case 'row.delete':
+    case 'row.bulkDelete': {
+      const selected = action.type === 'row.bulkDelete' ? normalizeBulkDatabaseRowIds(action.ids) : [id(action.id)];
+      const existing = new Set(data.rows.map(({ id }) => id));
+      if (selected.some((key) => !existing.has(key))) {
+        if (action.type === 'row.delete') return data;
+        return fail('Row not found');
       }
+      const removed = new Set(selected);
+      if (data.subItemsEnabled)
+        for (const child of rowDescendants(databaseRowChildren(data.rows), selected)) removed.add(child.id);
+      data.rows = data.rows.filter((row) => !removed.has(row.id));
+      if (!data.subItemsEnabled)
+        for (const row of data.rows)
+          if (row.parentRowId && removed.has(row.parentRowId)) delete row.parentRowId;
       const remainingIds = new Set(data.rows.map(({ id }) => id));
       data.rows = data.rows.map((row) => pruneDependencyLinks(row, remainingIds));
       break;
@@ -2129,24 +2222,34 @@ export function applyDatabaseMutation(
       const copyIds = new Map(copies.map(({ row, copyId }) => [row.id, copyId]));
       const existingIds = new Set(data.rows.map(({ id }) => id));
       if (copies.some(({ copyId }) => existingIds.has(copyId))) fail('Row already exists');
-      const duplicates = copies.map<DbRow>(({ row: source, copyId }) => {
-        const parent = source === row
-          ? parentRowId
-          : copyIds.get(source.parentRowId!);
-        const duplicate: DbRow = {
-          id: copyId,
-          cells: structuredClone(source.cells),
-          createdAt: stamp,
-          updatedAt: stamp,
-          ...(source.pageFullWidth !== undefined && { pageFullWidth: source.pageFullWidth }),
-          ...(parent && { parentRowId: parent }),
-        };
-        if (data.dependencies && source.dependsOn)
-          duplicate.dependsOn = source.dependsOn.map((id) => copyIds.get(id) ?? id);
-        if (actorId) duplicate.createdBy = duplicate.updatedBy = actorId;
-        return duplicate;
-      });
+      const duplicates = copies.map(({ row: source, copyId }) => copyDatabaseRow(data, source, copyId, copyIds, stamp, actorId));
       data.rows.splice(data.rows.indexOf(row) + 1, 0, ...duplicates);
+      break;
+    }
+    case 'row.bulkDuplicate': {
+      const groups = databaseBulkRowCopyGroups(data, action.rows);
+      const copies = [...groups.values()].flat();
+      const copyIds = new Map(copies.map(({ row, copyId }) => [row.id, copyId]));
+      const existing = new Map(data.rows.map((row) => [row.id, row]));
+      const matched = copies.filter(({ copyId }) => existing.has(copyId));
+      if (matched.length) {
+        if (matched.length === copies.length && matched.every(({ row: source, copyId }) => {
+          const current = existing.get(copyId)!;
+          const expected = copyDatabaseRow(data, source, copyId, copyIds, stamp, actorId);
+          return current.parentRowId === expected.parentRowId && current.pageFullWidth === expected.pageFullWidth &&
+            JSON.stringify(current.cells) === JSON.stringify(expected.cells) &&
+            JSON.stringify(current.dependsOn) === JSON.stringify(expected.dependsOn);
+        })) return data;
+        fail('Row already exists');
+      }
+      if (data.rows.length + copies.length > 10000) fail('Too many rows');
+      const updated: DbRow[] = [];
+      for (const row of data.rows) {
+        updated.push(row);
+        for (const { row: source, copyId } of groups.get(row.id) ?? [])
+          updated.push(copyDatabaseRow(data, source, copyId, copyIds, stamp, actorId));
+      }
+      data.rows = updated;
       break;
     }
     case 'row.move': {
