@@ -25,6 +25,7 @@ import { isParseError, parseContent } from '../../../client/src/lib/editor/seria
 import { normalizeCommentTextAnchor } from '../lib/comment-text-anchor';
 import { isDatabasePropertyCommentId } from '../lib/database-property-comments';
 import { inboxRouter } from './inbox';
+import { libraryRouter } from './library';
 import { pageAccessRequestsRouter } from './page-access-requests';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPageEditor } from '../db/page-editors';
@@ -131,6 +132,7 @@ apiRouter.route('/', workspaceRouter);
 apiRouter.route('/', pagePermissionsRouter);
 apiRouter.route('/', pageAccessRequestsRouter);
 apiRouter.route('/inbox', inboxRouter);
+apiRouter.route('/library', libraryRouter);
 
 // ── Helpers ──
 
