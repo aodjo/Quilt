@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Download, FileText, LockKeyhole, RotateCcw, Search, Shield, SlidersHorizontal, Table2, Trash2 } from 'lucide-react';
+import { Archive, ArrowUpRight, Download, FileText, LockKeyhole, RotateCcw, Search, Shield, SlidersHorizontal, Table2, Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
@@ -59,6 +59,7 @@ function ContentResultRow({ item, formatter, onOpen, onAction, onManage }: {
     : item.scope === 'personal' ? t('workspace.content.privatePages') : '');
   const info = [location, item.ownerName, t(`workspace.content.audience.${item.audience}`)].filter(Boolean).join(' · ');
   const Icon = item.protected ? LockKeyhole : item.type === 'database' ? Table2 : FileText;
+  const archived = item.status === 'active' && item.archived;
   const choose = (kind: ContentAction['kind']) => () => {
     if (item.status !== 'active') onAction({ kind, item, title });
   };
@@ -69,10 +70,13 @@ function ContentResultRow({ item, formatter, onOpen, onAction, onManage }: {
     },
   };
 
-  return <tr data-workspace-content-row={contentItemId(item)}>
+  return <tr data-workspace-content-row={contentItemId(item)} data-workspace-content-archived={archived ? '' : undefined}>
     <th scope="row"><span className="workspace-content-entry">
       <Icon size={17} aria-hidden="true" />
-      <span><span className="workspace-content-title">{title}</span>
+      <span><span className="workspace-content-title">{title}
+        {archived && <Archive className="search-archive-icon" size={13} role="img"
+          aria-label={t('search.archived')}><title>{t('search.archived')}</title></Archive>}
+      </span>
         {info && <span className="workspace-content-location">{info}</span>}</span>
     </span></th>
     {item.status === 'active' ? (
@@ -261,10 +265,13 @@ export function WorkspaceContentSearch({ workspaceId, workspaceName, onClose }: 
   const currentRequest = useRef<AbortController>(null);
   const exportRequest = useRef<AbortController>(null);
   const search = query.trim();
-  const { criteria, invalidCreated, invalidEdited } = useMemo(() => workspaceContentFilterQuery(draft), [draft]);
+  const showArchiveFilter = status === 'active';
+  const { criteria, invalidCreated, invalidEdited } = useMemo(
+    () => workspaceContentFilterQuery(draft, showArchiveFilter), [draft, showArchiveFilter],
+  );
   const invalidRange = invalidCreated || invalidEdited;
   const filterCount = [draft.teamspaceId, draft.creatorId, draft.sharedWithId, draft.audience,
-    draft.createdFrom || draft.createdTo, draft.editedFrom || draft.editedTo].filter(Boolean).length;
+    draft.createdFrom || draft.createdTo, draft.editedFrom || draft.editedTo, criteria.contentStatus].filter(Boolean).length;
   const queryKey = JSON.stringify([workspaceId, status, search, criteria, refresh]);
   const visibleResult = result?.key === queryKey ? result : undefined;
   const moreState = pagination?.key === queryKey ? pagination : undefined;
@@ -399,6 +406,7 @@ export function WorkspaceContentSearch({ workspaceId, workspaceName, onClose }: 
       </div>}
       {exportError && <p className="workspace-admin-feedback workspace-content-export-feedback" role="alert">{exportError}</p>}
       {filtersOpen && <WorkspaceContentFilters id={filterId} workspaceId={workspaceId} draft={draft}
+        hasFilters={filterCount > 0} showArchiveFilter={showArchiveFilter}
         invalidCreated={invalidCreated} invalidEdited={invalidEdited}
         onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))}
         onClear={() => setDraft(emptyWorkspaceContentFilters)} />}

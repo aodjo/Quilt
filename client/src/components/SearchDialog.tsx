@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
-import { Search, X, FileText, Table2, LoaderCircle } from 'lucide-react';
+import { Archive, Search, X, FileText, Table2, LoaderCircle } from 'lucide-react';
+import { searchContentStatuses, type SearchContentStatus } from '../../../worker/src/lib/search-content-status';
 import * as api from '../lib/api';
 import { useAppContext } from '../App';
 import { useWorkspaces } from '../workspaces';
@@ -19,6 +20,7 @@ const DEFAULT_FILTERS = {
   titleOnly: false,
   days: '',
   sort: 'relevance',
+  contentStatus: 'active' as SearchContentStatus,
 };
 
 function Highlight({ text, query }: { text: string; query: string }) {
@@ -68,7 +70,8 @@ function SearchPanel({ onClose }: { onClose: () => void }) {
   const current = data?.key === key ? data : null;
   const loading = !current || composing;
   const filtered =
-    filters.type !== 'all' || filters.titleOnly || !!filters.days || filters.sort !== 'relevance';
+    filters.type !== 'all' || filters.titleOnly || !!filters.days || filters.sort !== 'relevance' ||
+    filters.contentStatus !== 'active';
   const isStart = !query.trim() && !filtered;
   const response = current?.response;
   const recent = isStart ? (response?.recent ?? []) : [];
@@ -237,6 +240,12 @@ function SearchPanel({ onClose }: { onClose: () => void }) {
           <option value="doc">{t('search.documents')}</option>
           <option value="database">{t('search.databases')}</option>
         </select>
+        <select aria-label={t('search.archiveStatus')} data-search-content-status="" value={filters.contentStatus}
+          onChange={(event) => updateFilter('contentStatus', event.target.value as SearchContentStatus)}>
+          {searchContentStatuses.map((status) => <option key={status} value={status}>
+            {t(`search.archiveStatus.${status}`)}
+          </option>)}
+        </select>
         <select
           aria-label={t('search.edited')}
           value={filters.days}
@@ -312,6 +321,7 @@ function SearchPanel({ onClose }: { onClose: () => void }) {
                       tabIndex={-1}
                       key={page.id}
                       className={`search-result-item${index === selected ? ' selected' : ''}`}
+                      data-search-archived={page.archived ? '' : undefined}
                       onMouseEnter={() => select(index)}
                       onClick={(event) => {
                         if (!event.metaKey && !event.ctrlKey && !event.shiftKey) {
@@ -331,6 +341,8 @@ function SearchPanel({ onClose }: { onClose: () => void }) {
                       <span className="search-result-content">
                         <span className="search-result-name">
                           <Highlight text={page.title || t('common.untitled')} query={query} />
+                          {page.archived && <Archive className="search-archive-icon" size={13} role="img"
+                            aria-label={t('search.archived')}><title>{t('search.archived')}</title></Archive>}
                         </span>
                         <span className="search-result-path">{page.path || workspace.name}</span>
                         {page.snippet && (

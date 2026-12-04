@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { workspaceContentAudiences } from '../../../worker/src/lib/workspace-content-types';
+import { searchContentStatuses, type SearchContentStatus } from '../../../worker/src/lib/search-content-status';
 import { useI18n } from '../i18n';
 import * as api from '../lib/api';
 import type { WorkspaceContentFilterDraft } from '../lib/workspaceContentFilters';
@@ -27,10 +28,12 @@ function FacetSelect({ field, label, value, options, loading = false, onChange }
   </label>;
 }
 
-export function WorkspaceContentFilters({ id, workspaceId, draft, invalidCreated, invalidEdited, onChange, onClear }: {
+export function WorkspaceContentFilters({ id, workspaceId, draft, hasFilters, showArchiveFilter, invalidCreated, invalidEdited, onChange, onClear }: {
   id: string;
   workspaceId: string;
   draft: WorkspaceContentFilterDraft;
+  hasFilters: boolean;
+  showArchiveFilter: boolean;
   invalidCreated: boolean;
   invalidEdited: boolean;
   onChange: (patch: Partial<WorkspaceContentFilterDraft>) => void;
@@ -41,7 +44,6 @@ export function WorkspaceContentFilters({ id, workspaceId, draft, invalidCreated
   const [result, setResult] = useState<{ attempt: number; facets?: api.WorkspaceContentFacets; error?: string }>();
   const current = result?.attempt === attempt ? result : undefined;
   const facets = current?.facets;
-  const hasFilters = Object.values(draft).some(Boolean);
   useEffect(() => {
     const controller = new AbortController();
     void api.fetchWorkspaceContentFacets(workspaceId, controller.signal).then(
@@ -55,6 +57,13 @@ export function WorkspaceContentFilters({ id, workspaceId, draft, invalidCreated
 
   return <section id={id} className="workspace-content-filters" aria-label={t('workspace.content.filters')}>
     <div className="workspace-content-facets">
+      {showArchiveFilter && <label>
+        <span className="settings-label">{t('search.archiveStatus')}</span>
+        <select className="settings-input" data-workspace-content-archive-status="" value={draft.contentStatus}
+          onChange={(event) => onChange({ contentStatus: event.target.value as SearchContentStatus })}>
+          {searchContentStatuses.map((status) => <option key={status} value={status}>{t(`search.archiveStatus.${status}`)}</option>)}
+        </select>
+      </label>}
       <FacetSelect field="teamspaceId" label={t('workspace.content.teamspace')} value={draft.teamspaceId}
         options={facets?.teamspaces ?? []} loading={!facets} onChange={(teamspaceId) => onChange({ teamspaceId })} />
       <FacetSelect field="creatorId" label={t('workspace.content.creator')} value={draft.creatorId}

@@ -1997,6 +1997,12 @@
   flex-direction: column;
   gap: 3px;
 }
+.search-archive-icon {
+  margin-inline-start: 0.4em;
+  vertical-align: -0.12em;
+  color: var(--text-muted);
+}
+
 .search-result-name {
   font-size: 14px;
   line-height: 20px;

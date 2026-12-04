@@ -1,6 +1,8 @@
 import type { WorkspaceContentAudience, WorkspaceContentFilters } from '../../../worker/src/lib/workspace-content-types';
+import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
 
 export interface WorkspaceContentFilterDraft {
+  contentStatus: SearchContentStatus;
   teamspaceId: string;
   creatorId: string;
   createdFrom: string;
@@ -12,6 +14,7 @@ export interface WorkspaceContentFilterDraft {
 }
 
 export const emptyWorkspaceContentFilters: WorkspaceContentFilterDraft = {
+  contentStatus: 'all',
   teamspaceId: '', creatorId: '', createdFrom: '', createdTo: '', editedFrom: '', editedTo: '', audience: '', sharedWithId: '',
 };
 
@@ -25,7 +28,7 @@ function localDayBoundary(value: string, nextDay = false) {
   return Number.isFinite(time) ? time : undefined;
 }
 
-export function workspaceContentFilterQuery(draft: WorkspaceContentFilterDraft): {
+export function workspaceContentFilterQuery(draft: WorkspaceContentFilterDraft, includeArchiveFilter: boolean): {
   criteria: WorkspaceContentFilters;
   invalidCreated: boolean;
   invalidEdited: boolean;
@@ -37,6 +40,7 @@ export function workspaceContentFilterQuery(draft: WorkspaceContentFilterDraft):
 
   return {
     criteria: {
+      contentStatus: includeArchiveFilter && draft.contentStatus !== 'all' ? draft.contentStatus : undefined,
       teamspaceId: draft.teamspaceId || undefined,
       creatorId: draft.creatorId || undefined,
       createdFrom,

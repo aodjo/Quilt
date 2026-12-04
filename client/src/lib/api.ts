@@ -3,6 +3,7 @@ import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anc
 import type { DbConditionalColorOperation, DbConditionalColorRule, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
 import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-types';
+import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
 import type { WorkspaceContentFacets, WorkspaceContentFilters, WorkspaceContentManagementDetail, WorkspaceContentManagementRequest,
   WorkspaceContentManagementStatus, WorkspaceContentPermissions, WorkspaceContentRestoreResult, WorkspaceContentResults,
   WorkspaceContentStatus, WorkspaceRestoreDestination } from '../../../worker/src/lib/workspace-content-types';
@@ -216,6 +217,7 @@ export interface Page {
   workspaceId?: string | null;
   wrappedKey?: string | null;
   archive?: PageArchiveStatus | null;
+  archived?: boolean;
   id: string;
   title: string;
   parentId: string | null;
@@ -910,8 +912,10 @@ export interface SearchResult {
   path: string;
   updatedAt: number;
   createdAt: number;
+  archived?: true;
 }
 export interface SearchOptions {
+  contentStatus?: SearchContentStatus;
   type?: 'all' | 'doc' | 'database';
   titleOnly?: boolean;
   days?: string;
@@ -930,6 +934,7 @@ export function search(query: string, options: SearchOptions = {}, signal?: Abor
   if (options.days) params.set('days', options.days);
   if (options.sort && options.sort !== 'relevance') params.set('sort', options.sort);
   if (options.recentIds?.length) params.set('recent', options.recentIds.join(','));
+  if (options.contentStatus && options.contentStatus !== 'active') params.set('contentStatus', options.contentStatus);
   return request<SearchResponse>(`${BASE}/search?${params}`, { signal });
 }
 

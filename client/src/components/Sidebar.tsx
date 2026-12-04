@@ -249,7 +249,9 @@ export function Sidebar({
   };
 
   // Favorite pages
-  const favPages = favorites.map((id) => pages[id]).filter(Boolean);
+  const favPages = favorites.map((id) => pages[id]).filter((page) => page && !page.archived);
+  const sharedPages = sharedTree.filter((page) => !page.archived);
+  const personalPages = personalTree.filter((page) => !page.archived);
 
   const toolbar = (
     <div className="sidebar-toolbar">
@@ -425,11 +427,11 @@ export function Sidebar({
 
       {favPages.length > 0 && <div className="sidebar-divider" />}
 
-      {sharedTree.length > 0 && (
+      {sharedPages.length > 0 && (
         <div className="sidebar-section">
           <div className="sidebar-section-title">{t('sharing.sharedWithMe')}</div>
           <ul>
-            {sharedTree.map((item) =>
+            {sharedPages.map((item) =>
               item.type === 'database' ? (
                 <SidebarItem key={item.id} item={{ ...item, children: [] }} depth={0} />
               ) : (
@@ -480,9 +482,9 @@ export function Sidebar({
             </button>
           </div>
           {sectionOpen.personal !== false &&
-            (personalTree.length > 0 ? (
+            (personalPages.length > 0 ? (
               <ul>
-                {personalTree.map((item) => (
+                {personalPages.map((item) => (
                   <SidebarItem
                     key={item.id}
                     item={item}
@@ -543,7 +545,7 @@ export function Sidebar({
           {sectionOpen[team.id] !== false && (
             <>
               <ul>
-                {(teamTrees[team.id] || []).map((item) => (
+                {(teamTrees[team.id] || []).filter((page) => !page.archived).map((item) => (
                   <SidebarItem
                     key={item.id}
                     item={item}

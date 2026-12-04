@@ -37,6 +37,7 @@ function saveOpenPages(ids: string[]) {
 }
 
 function isDescendantActive(node: TreeNode, activeId: string): boolean {
+  if (node.archived) return false;
   if (node.id === activeId) return true;
   return (node.children || []).some((c) => isDescendantActive(c, activeId));
 }
@@ -88,7 +89,8 @@ export function SidebarItem({
   const location = useLocation();
   const indent = 12 + depth * 12;
   const currentPageId = location.pathname.slice(1);
-  const hasChildren = item.children.length > 0;
+  const children = item.children.filter((child) => !child.archived);
+  const hasChildren = children.length > 0;
   const isActive = currentPageId === item.id;
   const isDb = item.type === 'database';
   const canEdit = item.permission !== 'view' && item.permission !== 'comment';
@@ -248,7 +250,7 @@ export function SidebarItem({
             <SidebarDatabaseViews id={item.id} indent={indent + 12} isActive={isActive} activeViewId={activeViewId} />
           ) : (
             <>
-              {item.children.map((child) => (
+              {children.map((child) => (
                 <SidebarItem
                   key={child.id}
                   item={child}
