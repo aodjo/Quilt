@@ -22,6 +22,7 @@ import {
 } from '../../../../worker/src/lib/database-status';
 import { useI18n } from '../../i18n';
 import { normalizeSearch } from '../../lib/searchText';
+import type { CellChoice } from './CellValue';
 
 interface Props {
   filters: DbFilterExpression[];
@@ -48,10 +49,12 @@ function StatusFilterValue({
   filter,
   property,
   update,
+  disabled,
 }: {
   filter: DbFilter;
   property?: DbProperty;
   update: (patch: Partial<DbFilter>) => void;
+  disabled?: boolean;
 }) {
   const { t } = useI18n();
   const id = useId();
@@ -121,6 +124,7 @@ function StatusFilterValue({
         aria-haspopup="dialog"
         aria-label={t('dbx.filterValue')}
         aria-describedby={`${id}-selection`}
+        disabled={disabled}
       >
         <span id={`${id}-selection`} title={shown}>{shown}</span>
         <ChevronDown size={14} aria-hidden="true" />
@@ -183,7 +187,7 @@ function StatusFilterValue({
                     type="checkbox"
                     data-status-filter-target={key}
                     checked={selectedKeys.has(key)}
-                    disabled={!selectedKeys.has(key) && selected.length >= MAX_DATABASE_STATUS_FILTER_TARGETS}
+                    disabled={disabled || (!selectedKeys.has(key) && selected.length >= MAX_DATABASE_STATUS_FILTER_TARGETS)}
                     onChange={() => toggle(target)}
                   />
                   <span>{label}</span>
@@ -194,6 +198,58 @@ function StatusFilterValue({
         ))}
       </div>
     </>
+  );
+}
+
+export function DatabaseFilterValue({ filter, property, update, choices, disabled, inputType, commitOnBlur }: {
+  filter: DbFilter;
+  property?: DbProperty;
+  update: (patch: Partial<DbFilter>) => void;
+  choices?: CellChoice[];
+  disabled?: boolean;
+  inputType?: 'number' | 'date';
+  commitOnBlur?: boolean;
+}) {
+  const { t } = useI18n();
+  if (!filterUsesValue(filter.operator)) return null;
+  if (isStatusEquality(filter.operator) && (property?.type === 'status' || filter.statusTargets !== undefined))
+    return <StatusFilterValue filter={filter} property={property} update={update} disabled={disabled} />;
+  const options = property?.options?.length
+    ? property.options.map(({ id, name }) => ({ id, title: name }))
+    : choices;
+  const value = String(filter.value ?? '');
+  if (options) {
+    return (
+      <select aria-label={t('dbx.filterValue')} value={value} disabled={disabled}
+        onChange={(event) => update({ value: event.currentTarget.value, statusTargets: undefined })}>
+        <option value="">{t('dbx.choose')}</option>
+        {choices && value && !options.some(({ id }) => id === value) && (
+          <option value={value}>{t('dbx.color.valueUnavailable')}</option>
+        )}
+        {options.map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
+      </select>
+    );
+  }
+  const updateValue = (next: string) => update({ value: next, statusTargets: undefined });
+  return (
+    <input
+      key={commitOnBlur ? `${filter.id}:${filter.operator}:${value}` : undefined}
+      aria-label={t('dbx.filterValue')}
+      type={inputType ?? (filter.operator === 'before' || filter.operator === 'after' ? 'date' : 'text')}
+      step={inputType === 'number' ? 'any' : undefined}
+      disabled={disabled}
+      {...(commitOnBlur ? {
+        defaultValue: value,
+        onBlur: (event: React.FocusEvent<HTMLInputElement>) => {
+          if (event.currentTarget.value !== value) updateValue(event.currentTarget.value);
+        },
+        onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          event.currentTarget.blur();
+        },
+      } : { value, onChange: (event: React.ChangeEvent<HTMLInputElement>) => updateValue(event.currentTarget.value) })}
+    />
   );
 }
 
@@ -212,8 +268,6 @@ function FilterRule({
 }) {
   const { t } = useI18n();
   const property = properties.find((candidate) => candidate.id === filter.propertyId);
-  const statusEquality = isStatusEquality(filter.operator) &&
-    (property?.type === 'status' || filter.statusTargets !== undefined);
   return (
     <div className="qdb-rule qdb-filter-rule">
       <select
@@ -257,30 +311,7 @@ function FilterRule({
           </option>
         ))}
       </select>
-      {filterUsesValue(filter.operator) &&
-        (statusEquality ? (
-          <StatusFilterValue filter={filter} property={property} update={update} />
-        ) : property?.options?.length ? (
-          <select
-            aria-label={t('dbx.filterValue')}
-            value={String(filter.value ?? '')}
-            onChange={(event) => update({ value: event.target.value, statusTargets: undefined })}
-          >
-            <option value="">{t('dbx.choose')}</option>
-            {property.options.map((option) => (
-              <option key={option.id} value={option.id}>
-                {option.name}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <input
-            aria-label={t('dbx.filterValue')}
-            type={filter.operator === 'before' || filter.operator === 'after' ? 'date' : 'text'}
-            value={String(filter.value ?? '')}
-            onChange={(event) => update({ value: event.target.value, statusTargets: undefined })}
-          />
-        ))}
+      <DatabaseFilterValue filter={filter} property={property} update={update} />
       <span className="qdb-filter-rule-actions">
         {wrap && (
           <button

@@ -4,6 +4,7 @@ import { pruneDependencyLinks } from './database-dependencies';
 import { filterConditions } from './database-filters';
 import { evaluateDatabase } from './database-formula';
 import { projectDatabaseGroupSettings } from './database-grouping';
+import { projectDatabaseConditionalColors } from './database-conditional-colors';
 import { projectDatabaseTemplates } from './database';
 import type { DbData, DbView } from './database-types';
 
@@ -136,5 +137,5 @@ export async function projectPublicDatabaseView(
     const referenced = new Set(rows.flatMap((row) => (row.cells[id] as string[] | undefined) ?? []));
     relationOptions[id] = options.filter((option) => referenced.has(option.id));
   }
-  return { data: projected, rowScopes };
+  return { data: projectDatabaseConditionalColors(projected, { relatedRows: relationOptions }), rowScopes };
 }

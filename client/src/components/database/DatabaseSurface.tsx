@@ -21,6 +21,7 @@ import type {
   DbView,
 } from '../../lib/api';
 import { rowValue, viewDateProperty, viewProperties } from '../../lib/databaseView';
+import { databaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
 import { propertyTypeIcon } from '../../lib/databaseCells';
 import { databaseGroupLabel, linearDatabaseGroups } from '../../lib/databaseGrouping';
 import { parseDatabaseSnapshot } from '../../lib/databaseSnapshot';
@@ -36,6 +37,7 @@ import { splitDatabaseDate } from '../../../../worker/src/lib/database-date';
 import { CellDisplay, CellEditor, type CellChoice } from './CellValue';
 import { useI18n } from '../../i18n';
 import './database.css';
+import './conditional-color.css';
 import { TableGrid, type TablePropertyComments } from './TableGrid';
 import { TimelineGrid } from './TimelineGrid';
 import { DatabaseChart, type ChartGroupVisibilityChange } from './DatabaseChart';
@@ -205,6 +207,7 @@ export function DatabaseSurface({
     );
   const [folded, setFolded] = useState<{ query: string; ids: Set<string> }>();
   const displayData = { ...data, relationOptions: { ...choices, ...data.relationOptions } };
+  const conditionalColor = databaseConditionalColorLookup(displayData, view);
   const matches = subItemViewRows(displayData, view, query),
     properties = viewProperties(data, view),
     title = data.schema.properties.find((property) => property.type === 'title')!;
@@ -321,6 +324,7 @@ export function DatabaseSurface({
       className="qdb-card"
       key={row.id}
       data-row-id={row.id}
+      data-conditional-color={conditionalColor?.(row)?.row}
       onContextMenu={discussOnContextMenu}
       {...drag}
     >
@@ -394,6 +398,7 @@ export function DatabaseSurface({
           className="qdb-list-row"
           key={row.id}
           data-row-id={row.id}
+          data-conditional-color={conditionalColor?.(row)?.row}
           data-subitem-depth={entry?.depth}
           onContextMenu={discussOnContextMenu}
           {...drag}
@@ -488,6 +493,7 @@ export function DatabaseSurface({
         rowDiscussions={rowDiscussions}
         rowTitle={rowTitle}
         renderCell={cell}
+        conditionalColor={conditionalColor}
         onOpenRow={onOpenRow}
         onAddInGroup={addInGroup}
         onUpdate={readOnly ? undefined : onUpdateCells}
@@ -512,10 +518,14 @@ export function DatabaseSurface({
     });
     const unscheduled = dated.filter(({ start }) => !start);
     const calendarRow = (row: DbRow, scheduled = true) => {
+      const hasCard = data.subItemsEnabled || rowDiscussions?.canComment || rowDiscussionCount(row, rowDiscussions) > 0;
+      const color = conditionalColor?.(row)?.row;
       const open = (
         <button
           type="button"
           className={scheduled ? 'qdb-calendar-row' : undefined}
+          data-row-id={hasCard ? undefined : row.id}
+          data-conditional-color={hasCard ? undefined : color}
           disabled={!onOpenRow}
           key={row.id}
           onClick={() => onOpenRow?.(row)}
@@ -523,13 +533,13 @@ export function DatabaseSurface({
           {rowTitle(row)}
         </button>
       );
-      if (!data.subItemsEnabled && !rowDiscussions?.canComment && rowDiscussionCount(row, rowDiscussions) <= 0)
-        return open;
+      if (!hasCard) return open;
       return (
         <div
           className="qdb-calendar-card"
           key={row.id}
           data-row-id={row.id}
+          data-conditional-color={color}
           onContextMenu={discussOnContextMenu}
         >
           <div className="qdb-calendar-card-heading">
@@ -626,6 +636,7 @@ export function DatabaseSurface({
         outline={outline}
         properties={properties}
         readOnly={readOnly}
+        conditionalColor={conditionalColor}
         choices={propertyChoices}
         propertyIcon={propertyTypeIcon}
         actions={actions}

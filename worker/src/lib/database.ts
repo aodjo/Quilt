@@ -1,6 +1,7 @@
 import type {
   DbAggregation,
   DbChartConfig,
+  DbConditionalColorRule,
   DbChartGroupScope,
   DbChartSlice,
   DbViewAggregation,
@@ -47,7 +48,12 @@ import {
   DATABASE_CHART_DONUT_LABELS,
   DATABASE_CHART_GRID_DIRECTIONS,
 } from './database-types';
-import { filterConditions, pruneFilterExpressions } from './database-filters';
+import { filterConditions, filterUsesValue, pruneFilterExpressions } from './database-filters';
+import {
+  DATABASE_CONDITIONAL_COLORS,
+  databaseConditionalColorRuleAllowed,
+  projectDatabaseConditionalColors,
+} from './database-conditional-colors';
 import {
   chartAggregations,
   chartDateBucket,
@@ -89,6 +95,8 @@ export class DatabaseStructureLockedError extends DatabaseValidationError {
     super('Database structure is locked');
   }
 }
+
+export class DatabaseConditionalColorConflictError extends DatabaseValidationError {}
 
 export function structureLockedFor(data: Pick<DbData, 'structureLock'>, actorId?: string): boolean {
   return !!data.structureLock &&
@@ -683,7 +691,7 @@ export function chartSafeDatabaseContent(content: string): string {
   let redacted = content;
   try {
     const raw = object(JSON.parse(content), 'database') as unknown as DbData;
-    let projected = projectDatabaseTemplates(raw);
+    let projected = projectDatabaseConditionalColors(projectDatabaseTemplates(raw));
     if (raw.rowLayoutTabs !== undefined) {
       const enabled = raw.rowLayoutTabs?.enabled === true;
       projected = { ...projected };
@@ -847,6 +855,7 @@ function view(
   properties: DbProperty[],
   rowIds: Set<string>,
   previous?: DbView | 'stored',
+  changedConditionalProperties?: ReadonlySet<string>,
 ): DbView {
   const value = object(raw, 'view'),
     propertyIds = properties.map((prop) => prop.id),
@@ -865,6 +874,41 @@ function view(
     ? new Map(filterConditions(previousView.filters).filter((filter) => filter.statusTargets)
       .map((filter) => [filter.id, filter]))
     : undefined;
+  const readCondition = (entry: Record<string, unknown>, filterId: string, readStored = previous === 'stored'): DbFilter => {
+    const operator = entry.operator as DbFilter['operator'];
+    if (!DATABASE_FILTER_OPERATORS.includes(operator)) fail('Invalid filter operator');
+    if (entry.statusTargets !== undefined) {
+      if (operator !== 'equals' && operator !== 'not_equals') fail('Invalid status filter operator');
+      if (entry.value !== undefined) fail('Status filter targets cannot use a legacy value');
+      const propertyId = id(entry.propertyId);
+      const property = properties.find(({ id }) => id === propertyId);
+      const targets = array(entry.statusTargets, 'status filter targets');
+      if (!targets.length || targets.length > MAX_DATABASE_STATUS_FILTER_TARGETS)
+        fail('Invalid status filter target count');
+      const statusTargets = targets.map((raw): DbStatusFilterTarget => {
+        const target = object(raw, 'status filter target');
+        if (target.type === 'category' && isDatabaseStatusCategory(target.value))
+          return { type: 'category', value: target.value };
+        if (target.type === 'option') return { type: 'option', value: id(target.value) };
+        return fail('Invalid status filter target');
+      });
+      unique(statusTargets.map(({ type, value }) => `${type}:${value}`), 'status filter targets');
+      const previousFilter = previousStatus?.get(filterId);
+      if (!readStored && statusTargets.some((target) =>
+        !hasDatabaseStatusFilterTarget(property, target) &&
+        !(previousFilter?.propertyId === propertyId && previousFilter.statusTargets?.some((existing) =>
+          existing.type === target.type && existing.value === target.value,
+        )),
+      )) fail('Unknown status filter target');
+      return { id: filterId, propertyId, operator, statusTargets };
+    }
+    return {
+      id: filterId,
+      propertyId: requireProperty(entry.propertyId),
+      operator,
+      ...(entry.value !== undefined && { value: scalar(entry.value) }),
+    };
+  };
   const readFilters = (items: unknown, depth: number): DbFilterExpression[] =>
     array(items, 'filters').flatMap<DbFilterExpression>((raw) => {
       const entry = object(raw, 'filter');
@@ -880,39 +924,7 @@ function view(
         const filters = readFilters(entry.filters, depth + 1);
         return filters.length ? [{ type: 'group', id: filterId, mode, filters }] : [];
       }
-      const operator = entry.operator as DbFilter['operator'];
-      if (!DATABASE_FILTER_OPERATORS.includes(operator)) fail('Invalid filter operator');
-      if (entry.statusTargets !== undefined) {
-        if (operator !== 'equals' && operator !== 'not_equals') fail('Invalid status filter operator');
-        if (entry.value !== undefined) fail('Status filter targets cannot use a legacy value');
-        const propertyId = id(entry.propertyId);
-        const property = properties.find(({ id }) => id === propertyId);
-        const targets = array(entry.statusTargets, 'status filter targets');
-        if (!targets.length || targets.length > MAX_DATABASE_STATUS_FILTER_TARGETS)
-          fail('Invalid status filter target count');
-        const statusTargets = targets.map((raw): DbStatusFilterTarget => {
-          const target = object(raw, 'status filter target');
-          if (target.type === 'category' && isDatabaseStatusCategory(target.value))
-            return { type: 'category', value: target.value };
-          if (target.type === 'option') return { type: 'option', value: id(target.value) };
-          return fail('Invalid status filter target');
-        });
-        unique(statusTargets.map(({ type, value }) => `${type}:${value}`), 'status filter targets');
-        const previousFilter = previousStatus?.get(filterId);
-        if (previous !== 'stored' && statusTargets.some((target) =>
-          !hasDatabaseStatusFilterTarget(property, target) &&
-          !(previousFilter?.propertyId === propertyId && previousFilter.statusTargets?.some((existing) =>
-            existing.type === target.type && existing.value === target.value,
-          )),
-        )) fail('Unknown status filter target');
-        return [{ id: filterId, propertyId, operator, statusTargets }];
-      }
-      return [{
-        id: filterId,
-        propertyId: requireProperty(entry.propertyId),
-        operator,
-        ...(entry.value !== undefined && { value: scalar(entry.value) }),
-      }];
+      return [readCondition(entry, filterId)];
     });
   const filters = readFilters(value.filters === undefined ? [] : value.filters, 1);
   const sorts = (value.sorts === undefined ? [] : array(value.sorts, 'sorts')).map((raw) => {
@@ -959,6 +971,46 @@ function view(
     propertyOrder: [...order, ...propertyIds.filter((key) => !order.includes(key))],
     widths,
   };
+  const rawColors = value.conditionalColors === undefined ? previousView?.conditionalColors : value.conditionalColors;
+  if (rawColors !== undefined) {
+    const rules = array(rawColors, 'conditional colors');
+    if (rules.length > DATABASE_FILTER_LIMIT) fail('Too many conditional colors in this view');
+    const prior = new Map(previousView?.conditionalColors?.map((rule) => [rule.condition.id, rule]));
+    const ids = new Set<string>();
+    const colors = rules.flatMap<DbConditionalColorRule>((raw) => {
+      const entry = object(raw, 'conditional color');
+      const input = object(entry.condition, 'conditional color condition');
+      const ruleId = id(input.id);
+      if (ids.has(ruleId)) fail('Duplicate conditional color identifiers');
+      ids.add(ruleId);
+      if (input.type === 'group') return fail('Conditional colors require one property condition');
+      const color = entry.color as DbConditionalColorRule['color'];
+      if (color !== 'property' && !DATABASE_CONDITIONAL_COLORS.includes(color)) return fail('Invalid conditional color');
+      const applyTo = entry.applyTo;
+      if (applyTo !== 'row' && applyTo !== 'property') return fail('Invalid conditional color target');
+      const propertyId = id(input.propertyId);
+      const previousRule = prior.get(ruleId);
+      const unchanged = previousRule?.condition.propertyId === propertyId &&
+        previousRule.condition.operator === input.operator && previousRule.color === color &&
+        previousRule.applyTo === applyTo && JSON.stringify(previousRule.condition.value) === JSON.stringify(input.value) &&
+        JSON.stringify(previousRule.condition.statusTargets) === JSON.stringify(input.statusTargets);
+      const stale = previous === 'stored' || unchanged;
+      if (!allowed.has(propertyId) || (unchanged && changedConditionalProperties?.has(propertyId)))
+        return stale ? [] : fail('Unknown conditional color property');
+      const property = properties.find(({ id }) => id === propertyId)!;
+      const incompleteStatus = property.type === 'status' && input.value === undefined &&
+        Array.isArray(input.statusTargets) && input.statusTargets.length === 0;
+      const condition = readCondition(incompleteStatus ? { ...input, statusTargets: undefined } : input, ruleId, true);
+      if (!filterUsesValue(condition.operator)) delete condition.value;
+      const target = unchanged && previousView?.type !== result.type && result.type !== 'table'
+        ? 'row' : applyTo;
+      const rule: DbConditionalColorRule = { condition, applyTo: target, color };
+      if (!databaseConditionalColorRuleAllowed(result.type, property, rule))
+        return stale ? [] : fail('Unsupported conditional color for this view or property');
+      return [rule];
+    });
+    if (colors.length) result.conditionalColors = colors;
+  }
   if (
     !result.name.trim() ||
     !['and', 'or'].includes(result.filterMode) ||
@@ -1345,10 +1397,13 @@ export function normalizeDatabase(raw: unknown, previous?: DbData): DbData {
     fail('Invalid sub-item setting');
   const defaultView = { id: 'default', name: 'Table', type: 'table' };
   const rowIds = new Set(rows.map((row) => row.id));
+  const conditionalPropertyChanges = previous && new Set(previous.schema.properties
+    .filter((property) => properties.find(({ id }) => id === property.id)?.type !== property.type)
+    .map(({ id }) => id));
   const views = (value.views === undefined ? [defaultView] : array(value.views, 'views')).map((entry) => {
     if (!previous) return view(entry, properties, rowIds, 'stored');
     const input = object(entry, 'view');
-    return view(input, properties, rowIds, previous.views.find(({ id }) => id === input.id));
+    return view(input, properties, rowIds, previous.views.find(({ id }) => id === input.id), conditionalPropertyChanges);
   });
   if (!views.length || views.length > 30) fail('Invalid view count');
   unique(
@@ -1466,6 +1521,66 @@ function convertValue(
     return cell(next, next.type === 'multi_select' ? selected : (selected[0] ?? null));
   }
   return cell(next, value);
+}
+
+export function applyDatabaseConditionalColorOperation(
+  target: DbView, data: Pick<DbData, 'schema' | 'rows'>, rawOperation: unknown,
+): DbView {
+  const operation = object(rawOperation, 'conditional color operation');
+  const current = target.conditionalColors ?? [];
+  const parsedColors = (conditionalColors: unknown[]) =>
+    view({ ...target, conditionalColors }, data.schema.properties, new Set(data.rows.map(({ id }) => id)), target)
+      .conditionalColors ?? [];
+  let next: DbConditionalColorRule[];
+  if (operation.type === 'add') {
+    const rule = object(operation.rule, 'conditional color');
+    const ruleId = id(object(rule.condition, 'conditional color condition').id);
+    const existing = current.find(({ condition }) => condition.id === ruleId);
+    if (existing) {
+      const [comparison] = parsedColors([rule]);
+      if (JSON.stringify(existing) !== JSON.stringify(comparison))
+        throw new DatabaseConditionalColorConflictError('Conditional color identifier already exists');
+      return target;
+    }
+    next = parsedColors([...current, rule]);
+  } else {
+    if (operation.type !== 'remove' && operation.type !== 'update' && operation.type !== 'move')
+      return fail('Invalid conditional color operation');
+    const ruleId = id(operation.id);
+    const index = current.findIndex(({ condition }) => condition.id === ruleId);
+    if (index < 0) {
+      if (operation.type === 'remove') return target;
+      throw new DatabaseConditionalColorConflictError('The conditional color no longer exists');
+    }
+    if (operation.type === 'remove') {
+      next = current.filter(({ condition }) => condition.id !== ruleId);
+    } else if (operation.type === 'move') {
+      const beforeId = operation.beforeId === null ? null : id(operation.beforeId);
+      if (beforeId === ruleId) return target;
+      const others = current.filter(({ condition }) => condition.id !== ruleId);
+      const destination = beforeId === null ? others.length : others.findIndex(({ condition }) => condition.id === beforeId);
+      if (destination < 0) throw new DatabaseConditionalColorConflictError('The destination color no longer exists');
+      others.splice(destination, 0, current[index]!);
+      next = others;
+    } else {
+      const patch = object(operation.patch, 'conditional color patch');
+      const original = current[index]!;
+      const filter = patch.condition === undefined ? null : object(patch.condition, 'conditional color condition');
+      if (filter && (filter.id !== undefined || filter.propertyId !== undefined))
+        return fail('Conditional color property and identifier cannot be changed');
+      const newRule = {
+        ...original,
+        ...patch,
+        condition: filter ? { ...filter, id: ruleId, propertyId: original.condition.propertyId } : original.condition,
+      };
+      next = parsedColors(current.map((rule, position) => position === index ? newRule : rule));
+    }
+  }
+  if (JSON.stringify(current) === JSON.stringify(next)) return target;
+  const updated = { ...target };
+  if (next.length) updated.conditionalColors = next;
+  else delete updated.conditionalColors;
+  return updated;
 }
 
 /** Granular replay against the latest revision; also used for client optimism. */
@@ -2111,6 +2226,8 @@ export function applyDatabaseMutation(
       for (const view of data.views) {
         if (old.type !== next.type) {
           removeChartScopeProperty(view, old.id);
+          if (view.conditionalColors)
+            view.conditionalColors = view.conditionalColors.filter(({ condition }) => condition.propertyId !== old.id);
           if (view.groupSettings?.propertyId === old.id) delete view.groupSettings;
           if (view.subGroupSettings?.propertyId === old.id) delete view.subGroupSettings;
           if (view.subGroupBy === old.id && !isBoardGroupProperty(next)) delete view.subGroupBy;
@@ -2147,6 +2264,8 @@ export function applyDatabaseMutation(
       for (const template of data.templates ?? []) delete template.cells[prop.id];
       for (const view of data.views) {
         removeChartScopeProperty(view, prop.id);
+        if (view.conditionalColors)
+          view.conditionalColors = view.conditionalColors.filter(({ condition }) => condition.propertyId !== prop.id);
         view.filters = pruneFilterExpressions(
           view.filters, (filter) => filter.propertyId !== prop.id || filter.statusTargets !== undefined,
         );
@@ -2273,6 +2392,13 @@ export function applyDatabaseMutation(
       target.chart = { ...config, [field]: chartGroupScope({
         propertyId: chartProperty.id, dateBucket, keys: [...keys],
       }, properties, axis) };
+      break;
+    }
+    case 'view.conditionalColor': {
+      const target = findView(action.id);
+      const updated = applyDatabaseConditionalColorOperation(target, data, action.operation);
+      if (updated === target) return data;
+      data.views[data.views.indexOf(target)] = updated;
       break;
     }
     case 'view.row.move': {

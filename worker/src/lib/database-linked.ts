@@ -2,6 +2,7 @@ import type { DbChartGroupScope, DbData, DbGroupSettings, DbView } from './datab
 import type { Block } from '../../../client/src/lib/editor/block-types';
 import { chartAggregations, chartDateBucket, chartPropertyAllowed } from './database-chart';
 import { filterConditions, pruneFilterExpressions } from './database-filters';
+import { pruneViewConditionalColors } from './database-conditional-colors';
 import {
   databaseGroupKeyStatus,
   databaseGroupModes,
@@ -155,7 +156,7 @@ export function linkedViewForCurrentSchema(view: DbView, data: DbData): DbView {
         }
         return slice;
       });
-  return {
+  return pruneViewConditionalColors({
     ...view,
     defaultTemplateId:
       view.defaultTemplateId === null ||
@@ -186,5 +187,5 @@ export function linkedViewForCurrentSchema(view: DbView, data: DbData): DbView {
       Object.fromEntries(Object.entries(view.aggregations).filter(([id]) => properties.has(id))),
     chart,
     chartSlices,
-  };
+  }, data.schema.properties);
 }

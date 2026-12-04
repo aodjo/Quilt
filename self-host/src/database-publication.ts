@@ -12,6 +12,7 @@ import { getPage, getPageContent } from '../../worker/src/db/pages';
 import { linkPermission, pagePermission } from '../../worker/src/db/permissions';
 import { projectChartGroupScopes } from '../../worker/src/lib/database-chart';
 import { projectDatabaseGroupSettings } from '../../worker/src/lib/database-grouping';
+import { projectDatabaseConditionalColors } from '../../worker/src/lib/database-conditional-colors';
 import { isLinkedViewId, linkedViewForCurrentSchema } from '../../worker/src/lib/database-linked';
 import { projectPublicDatabaseView } from '../../worker/src/lib/database-public-view';
 import { databaseRowLayoutTabRelation, databaseRowLayoutTabRowIndex } from '../../worker/src/lib/database-row-layout';
@@ -95,13 +96,13 @@ export async function databasePublication(
       }));
     }
   }
-  const snapshot = projectDatabaseGroupSettings(projectChartGroupScopes({
+  const snapshot = projectDatabaseConditionalColors(projectDatabaseGroupSettings(projectChartGroupScopes({
     ...projectDatabaseTemplates(projectDatabaseStructureLock(
       projectDatabaseRowLayoutTabs(publicData, ({ id }) => readableTabs.has(id)),
     )),
     ...result,
     relationOptions,
-  }));
+  })), { relatedRows: relationOptions });
   if (!publisherId) return snapshot;
 
   const views: Record<string, DbData> = Object.create(null);
@@ -208,7 +209,7 @@ export async function freezeLinkedDatabaseBlocks(
       const views = data.subItemsEnabled && view.type !== 'chart'
         ? [{ ...data.views[0], filters: [], chartSlices: undefined, subItemsFilter: undefined }]
         : data.views;
-      serialized = JSON.stringify(projectDatabaseGroupSettings({
+      const snapshot = projectDatabaseGroupSettings({
         ...data,
         views,
         rows: rows.map((record) => {
@@ -220,7 +221,8 @@ export async function freezeLinkedDatabaseBlocks(
         }),
         computed: matched(data.computed),
         errors: matched(data.errors),
-      }, { includedRowsOnly: true }));
+      }, { includedRowsOnly: true });
+      serialized = JSON.stringify(projectDatabaseConditionalColors(snapshot, { relatedRows: snapshot.relationOptions }));
     }
     snapshots.set(id, serialized);
     return serialized;

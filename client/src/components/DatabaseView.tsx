@@ -144,6 +144,11 @@ function mutationIdentity(action: DbMutation) {
       target = action.operation.type;
       break;
     case 'row.update': target = Object.keys(action.cells).sort().join(','); break;
+    case 'view.conditionalColor': {
+      const operation = action.operation;
+      target = `${operation.type}:${operation.type === 'add' ? operation.rule.condition.id : operation.id}`;
+      break;
+    }
     case 'view.update':
       target = [
         ...Object.keys(action.patch).sort(),
@@ -738,6 +743,8 @@ function DatabasePanel({
     if (viewDialog.creating) await mutate({ type: 'view.add', view, ...settings });
     else {
       const patch = changedViewPatch(viewDialog.savedView ?? viewDialog.view, view);
+      // Conditional color controls persist independently of the rest of the view dialog.
+      delete patch.conditionalColors;
       if (
         Object.keys(patch).length ||
         settings.subItemsEnabled !== undefined ||
@@ -758,6 +765,7 @@ function DatabasePanel({
         name: t('dbx.newView'),
         filters: [],
         sorts: [],
+        conditionalColors: undefined,
         groupBy: undefined,
         groupSettings: undefined,
         subGroupBy: undefined,
@@ -1437,6 +1445,10 @@ function DatabasePanel({
               const restored = updated.schema.properties.find((property) => property.id === id);
               if (restored && active.current) setPropertyDialog(restored);
             },
+          } : undefined}
+          onConditionalColorsChange={canConfigure && !viewDialog.creating ? async (operation) => {
+            const updated = await mutate({ type: 'view.conditionalColor', id: viewDialog.view.id, operation });
+            return updated.views.find(({ id }) => id === viewDialog.view.id)?.conditionalColors ?? [];
           } : undefined}
           onSave={saveView}
           onDelete={

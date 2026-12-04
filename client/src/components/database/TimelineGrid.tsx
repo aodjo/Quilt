@@ -10,6 +10,7 @@ import {
 import { ChevronLeft, ChevronRight, List, MoveRight } from 'lucide-react';
 import type { DbData, DbProperty, DbRow, DbValue, DbView, DbViewAggregation } from '../../lib/api';
 import { rowValue, viewDateProperty } from '../../lib/databaseView';
+import type { DatabaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
 import type { SubItemOutline } from '../../lib/databaseSubItems';
 import {
   databaseGroupLabel,
@@ -127,6 +128,7 @@ interface Props {
   rowDiscussions?: DatabaseRowDiscussions;
   rowTitle: (row: DbRow) => string;
   renderCell: (row: DbRow, property: DbProperty) => ReactNode;
+  conditionalColor?: DatabaseConditionalColorLookup;
   onOpenRow?: (row: DbRow) => void;
   onAddInGroup?: (cells: Record<string, DbValue>) => void;
   onUpdate?: (row: DbRow, cells: Record<string, DbValue>) => void;
@@ -148,6 +150,7 @@ export function TimelineGrid({
   rowDiscussions,
   rowTitle,
   renderCell,
+  conditionalColor,
   onOpenRow,
   onAddInGroup,
   onUpdate,
@@ -607,6 +610,7 @@ export function TimelineGrid({
                 rowDiscussions={showRows ? rowDiscussions : undefined}
                 rowTitle={rowTitle}
                 renderCell={renderCell}
+                conditionalColor={conditionalColor}
                 onOpenRow={onOpenRow}
                 dropTarget={dropTarget}
                 onDropRow={dropRow}
@@ -800,6 +804,7 @@ export function TimelineGrid({
                             data-placement-id={placementId}
                             data-start={start}
                             data-end={end || undefined}
+                            data-conditional-color={conditionalColor?.(row)?.row}
                             data-draggable={(!selectingDependency && (editableMove || verticallyDraggable)) || undefined}
                             data-dependency-target={eligibleTarget ? (dependency.draft?.successor?.placementId === placementId ? 'active' : 'available') : undefined}
                             disabled={!onOpenRow && !eligibleTarget}

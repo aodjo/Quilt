@@ -1,5 +1,6 @@
 import { getPreferredLocale } from '../i18n/locale';
 import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
+import type { DbConditionalColorOperation, DbConditionalColorRule } from '../../../worker/src/lib/database-types';
 export type { CommentTextAnchor, CommentTextRange } from '../../../worker/src/lib/comment-text-anchor';
 
 const BASE = '/api';
@@ -876,6 +877,16 @@ export function updateLinkedDatabaseView(id: string, view: DbView, viewRevision:
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ view, viewRevision }),
   });
+}
+
+export function updateLinkedDatabaseColorRule(id: string, colorOperation: DbConditionalColorOperation, viewRevision: string) {
+  return request<{ success: boolean; viewRevision?: string; conditionalColors?: DbConditionalColorRule[] }>(
+    `${BASE}/database/linked/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ colorOperation, viewRevision }),
+    },
+  );
 }
 
 export function saveDatabase(id: string, data: DbData) {

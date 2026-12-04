@@ -131,6 +131,22 @@ export interface DbFilterGroup {
   filters: DbFilterExpression[];
 }
 export type DbFilterExpression = DbFilter | DbFilterGroup;
+export interface DbConditionalColorRule {
+  condition: DbFilter;
+  color: DbColor | 'default' | 'property';
+  applyTo: 'row' | 'property';
+}
+export type DbConditionalColorOperation =
+  | { type: 'add'; rule: DbConditionalColorRule }
+  | {
+      type: 'update';
+      id: string;
+      patch: Partial<Omit<DbConditionalColorRule, 'condition'>> & {
+        condition?: Omit<DbFilter, 'id' | 'propertyId'>;
+      };
+    }
+  | { type: 'remove'; id: string }
+  | { type: 'move'; id: string; beforeId: string | null };
 export interface DbSort {
   propertyId: string;
   direction: 'asc' | 'desc';
@@ -278,6 +294,7 @@ export interface DbView {
   propertyOrder: string[];
   widths: Record<string, number>;
   statusDisplay?: Record<string, 'checkbox'>;
+  conditionalColors?: DbConditionalColorRule[];
   groupBy?: string;
   groupSettings?: DbGroupSettings | null;
   subGroupBy?: string;
@@ -418,6 +435,7 @@ export type DbMutation =
       key: string;
       hidden: boolean;
     }
+  | { type: 'view.conditionalColor'; id: string; operation: DbConditionalColorOperation }
   | { type: 'view.row.move'; id: string; rowId: string; beforeId: string | null }
   | { type: 'view.timeline.column.move'; id: string; propertyId: string; targetId: string; side: 'before' | 'after' }
   | { type: 'view.timeline.column.aggregate'; id: string; propertyId: string; aggregation: DbViewAggregation | '' }

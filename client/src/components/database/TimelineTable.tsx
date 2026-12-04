@@ -5,6 +5,7 @@ import type { DbTimelineColumn } from '../../../../worker/src/lib/database-types
 import { timelineColumnWidth } from '../../../../worker/src/lib/database-timeline';
 import { useI18n } from '../../i18n';
 import { rowValue } from '../../lib/databaseView';
+import type { DatabaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
 import type { SubItemOutline } from '../../lib/databaseSubItems';
 import { ColumnCalculation } from './TableGrid';
 import { SubItemToggle } from './SubItemToggle';
@@ -35,6 +36,7 @@ interface Props {
   rowDiscussions?: DatabaseRowDiscussions;
   rowTitle: (row: DbRow) => string;
   renderCell: (row: DbRow, property: DbProperty) => ReactNode;
+  conditionalColor?: DatabaseConditionalColorLookup;
   dropTarget?: TimelineDrop;
   onOpenRow?: (row: DbRow) => void;
   onDropRow: (placementId: string, target: TimelineDrop) => void;
@@ -118,6 +120,7 @@ export function TimelineTable({
   rowDiscussions,
   rowTitle,
   renderCell,
+  conditionalColor,
   dropTarget,
   onOpenRow,
   onDropRow,
@@ -238,11 +241,13 @@ export function TimelineTable({
           const { row, groupKey, placementId } = line;
           const title = rowTitle(row);
           const entry = outline?.entries.get(row.id);
+          const color = conditionalColor?.(row)?.row;
           return (
             <div
               key={placementId}
               className="qdb-timeline-table-row"
               data-row-id={row.id}
+              data-conditional-color={color}
               data-group-key={groupKey}
               data-placement-id={placementId}
               data-subitem-depth={entry?.depth}
@@ -282,6 +287,7 @@ export function TimelineTable({
                   className="qdb-timeline-table-cell"
                   role="cell"
                   data-property-id={property.id}
+                  data-conditional-color={color}
                 >
                   {columnIndex === 0 && canDragRow(placementId) && (
                     <button

@@ -5,9 +5,12 @@ import type { DbData, DbView, DbViewAggregation } from '../../lib/api';
 import {
   DATABASE_VIEW_TYPES,
   TIMELINE_LOAD_LIMITS,
+  type DbConditionalColorOperation,
+  type DbConditionalColorRule,
   type DbDependencySettings,
 } from '../../../../worker/src/lib/database-types';
 import { DATABASE_DATE_TYPES } from '../../../../worker/src/lib/database-date';
+import { supportsDatabaseConditionalColor } from '../../../../worker/src/lib/database-conditional-colors';
 import { pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
 import {
   DEFAULT_DATABASE_GROUP_RANGE,
@@ -21,6 +24,7 @@ import { supportsDatabaseGrouping } from '../../lib/databaseGrouping';
 import { rowOpenMode, rowValue } from '../../lib/databaseView';
 import { subItemDisplay, subItemFilter } from '../../lib/databaseSubItems';
 import { ChartSettings } from './ChartSettings';
+import { DatabaseConditionalColorSettings } from './DatabaseConditionalColorSettings';
 import { DatabaseDependencySettings } from './DatabaseDependencySettings';
 import { DatabaseFilterSettings } from './DatabaseFilterSettings';
 import { DatabaseGroupSettings } from './DatabaseGroupSettings';
@@ -44,6 +48,7 @@ export function ViewSettings({
   showTemplateDefault = false,
   canConfigureDatabase = false,
   propertyManagement,
+  onConditionalColorsChange,
   onSave,
   onDelete,
   onClose,
@@ -57,6 +62,7 @@ export function ViewSettings({
   showTemplateDefault?: boolean;
   canConfigureDatabase?: boolean;
   propertyManagement?: DatabasePropertyManagement;
+  onConditionalColorsChange?: (operation: DbConditionalColorOperation, rules: DbConditionalColorRule[]) => Promise<DbConditionalColorRule[]>;
   onSave: (view: DbView, settings: DatabaseViewSettingsChanges) => Promise<void>;
   onDelete?: () => Promise<void>;
   onClose: () => void;
@@ -77,6 +83,9 @@ export function ViewSettings({
     DATABASE_DATE_TYPES.some((type) => type === property.type),
   );
   const subItemsEnabled = subItemsDraft ?? !!data.subItemsEnabled;
+  const immediateColors = !creating && !!onConditionalColorsChange;
+  const showColorSettings = !readOnly && supportsDatabaseConditionalColor(draft.type) &&
+    (!immediateColors || draft.type === view.type);
   const nestedSubItems = ['table', 'list', 'timeline'].includes(draft.type);
   const invalidGroupRange = (['group', 'subgroup'] as const).some((axis) => {
     const settings = axis === 'group' ? draft.groupSettings : draft.subGroupSettings;
@@ -87,6 +96,22 @@ export function ViewSettings({
     );
   });
   const patch = (fields: Partial<DbView>) => setDraft((current) => ({ ...current, ...fields }));
+  const changeConditionalColors = async (operation: DbConditionalColorOperation, rules: DbConditionalColorRule[]) => {
+    if (busy) return;
+    if (!immediateColors || !onConditionalColorsChange) {
+      patch({ conditionalColors: rules });
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      patch({ conditionalColors: await onConditionalColorsChange(operation, rules) });
+    } catch (error) {
+      setError(error instanceof Error ? error.message : t('dbx.saveFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
   useEffect(() => {
     const element = dialog.current!;
     const previous = origin.current;
@@ -107,7 +132,16 @@ export function ViewSettings({
       const filters = pruneFilterExpressions(draft.filters, (filter) =>
         filter.statusTargets === undefined || filter.statusTargets.length > 0,
       );
-      await onSave({ ...draft, filters }, {
+      const conditionalColors = draft.conditionalColors && (supportsDatabaseConditionalColor(draft.type)
+        ? draft.conditionalColors.map((rule) => {
+          const { condition } = rule;
+          return {
+            ...rule,
+            applyTo: draft.type === 'table' ? rule.applyTo : 'row' as const,
+            condition: condition.statusTargets?.length === 0 ? { ...condition, statusTargets: undefined } : condition,
+          };
+        }) : []);
+      await onSave({ ...draft, filters, conditionalColors }, {
         subItemsEnabled: changeSubItems,
         dependencies: canConfigureDatabase ? dependencyDraft : undefined,
       });
@@ -154,6 +188,7 @@ export function ViewSettings({
           'layout', 'filters', 'sorts', ...(draft.type === 'chart' ? [] : ['properties']),
           ...(propertyManagement && !creating ? ['editProperties'] : []),
           ...(supportsDatabaseGrouping(draft.type) ? ['group.settings'] : []),
+          ...(showColorSettings ? ['color.settings'] : []),
           ...(draft.type === 'timeline' ? ['timeline.tableColumns'] : []),
           ...(canConfigureDatabase || (subItemsEnabled && draft.type !== 'chart')
             ? ['subItems.settings']
@@ -166,6 +201,10 @@ export function ViewSettings({
         ))}
       </nav>
       <section className="qdb-settings-content">
+        {tab === 'color.settings' && showColorSettings && (
+          <DatabaseConditionalColorSettings data={data} view={draft} disabled={busy} immediate={immediateColors}
+            onChange={(operation, rules) => void changeConditionalColors(operation, rules)} />
+        )}
         {tab === 'group.settings' && (
           <DatabaseGroupSettings
             data={data}
@@ -633,9 +672,9 @@ export function ViewSettings({
           </p>
         )}
       </section>
-      {tab === 'editProperties' ? (
+      {tab === 'editProperties' || (tab === 'color.settings' && immediateColors) ? (
         <footer>
-          <button type="button" onClick={onClose}>{t('dbx.close')}</button>
+          <button type="button" onClick={onClose} disabled={busy}>{t('dbx.close')}</button>
         </footer>
       ) : (
         <footer>

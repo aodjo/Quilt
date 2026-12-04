@@ -145,7 +145,7 @@ export function valueText(data: DbData, property: DbProperty, value: DbValue): s
           : String(value)));
   return Array.isArray(value) ? value.map(scalar).join(', ') : scalar(value);
 }
-function matchesDatabaseFilter(
+export function matchesDatabaseFilter(
   data: DbData,
   property: DbProperty,
   actual: DbValue,

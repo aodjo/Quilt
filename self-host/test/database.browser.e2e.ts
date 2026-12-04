@@ -5264,6 +5264,212 @@ try {
   await duplicationPage.close();
   console.log('Verified: duplicating table and item properties preserves configuration, placement and original values without copying row values');
 
+  stage = 'conditional color settings, priority and persisted table cells';
+  const colorTitle = '조건부 색상 검증';
+  const colorDatabase = await create(colorTitle);
+  const colorEndpoint = `/api/database/${colorDatabase.id}`;
+  const colorProperties: DbProperty[] = [
+    { id: 'color-flag', name: '색상 제외', type: 'checkbox' },
+    { id: 'color-tags', name: '색상 태그', type: 'multi_select', options: [
+      { id: 'color-red', name: '빨간 태그', color: 'red' },
+      { id: 'color-green', name: '초록 태그', color: 'green' },
+    ] },
+    { id: 'color-score', name: '색상 점수', type: 'number' },
+    { id: 'color-date', name: '색상 날짜', type: 'date' },
+  ];
+  for (const property of colorProperties) await mutate({ type: 'property.add', property }, colorDatabase.id);
+  const colorRows = [
+    row('color-high', '점수가 높은 항목', {
+      'color-flag': false, 'color-tags': ['color-green', 'color-red'], 'color-score': 15, 'color-date': `${today}T09:00:00+09:00`,
+    }),
+    row('color-dated', '날짜 조건에 맞는 항목', {
+      'color-tags': ['color-red'], 'color-score': 2, 'color-date': `${today}T11:00:00+09:00`,
+    }),
+    row('color-neutral', '색상 없는 항목', { 'color-score': 0 }),
+    row('color-blocked', '색상에서 제외할 항목', { 'color-flag': true, 'color-score': 20 }),
+  ];
+  for (const entry of colorRows) await mutate({ type: 'row.add', row: entry }, colorDatabase.id);
+  const colorData = () => request<DbData>(owner, colorEndpoint);
+  const baseColorView = (await colorData()).views[0];
+  await mutate({ type: 'view.update', id: baseColorView.id, patch: {
+    frozenThrough: 'title', dateProperty: 'color-date',
+  } }, colorDatabase.id);
+  const colorPage = await newCommentBrowserPage(owner);
+  const colorUrl = `${origin}/${colorDatabase.id}`;
+  await colorPage.goto(colorUrl);
+  const colorSettings = colorPage.locator('dialog.qdb-settings');
+  const openColorSettings = async () => {
+    await colorPage.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+    await colorSettings.getByRole('button', { name: t('dbx.color.settings'), exact: true }).click();
+  };
+  const closeColorSettings = async () => {
+    await colorSettings.locator('header').getByRole('button', { name: t('dbx.close'), exact: true }).click();
+    await colorSettings.waitFor({ state: 'hidden' });
+  };
+  const colorAction = async (operation: 'add' | 'update' | 'remove' | 'move', change: () => Promise<void>) => {
+    const saved = await groupAction('view.conditionalColor', change, colorPage, colorEndpoint);
+    assert.ok(saved.action.type === 'view.conditionalColor');
+    assert.equal(saved.action.id, baseColorView.id);
+    assert.equal(saved.action.operation.type, operation);
+    return saved;
+  };
+  const colorRuleFields = colorSettings.locator('[data-conditional-color-rule]');
+  const addColorRule = async (propertyId: string) => {
+    const key = await colorRuleFields.count() ? 'dbx.color.addAnother' : 'dbx.color.add';
+    await colorSettings.getByRole('button', { name: t(key), exact: true }).click();
+    await colorAction('add', async () => {
+      await colorSettings.getByRole('combobox', { name: t('dbx.color.chooseProperty'), exact: true }).selectOption(propertyId);
+    });
+    return colorRuleFields.last();
+  };
+  const changeColorRule = async (rule: ReturnType<typeof colorRuleFields.last>, color: string) => {
+    const picker = rule.getByRole('combobox', { name: t('dbx.color.pageBackground'), exact: true });
+    if (await picker.inputValue() === color) return;
+    await colorAction('update', async () => { await picker.selectOption(color); });
+  };
+  const configureColorCondition = async (rule: ReturnType<typeof colorRuleFields.last>, operator: string, value?: string) => {
+    await colorAction('update', async () => {
+      await rule.getByRole('combobox', { name: t('dbx.condition'), exact: true }).selectOption(operator);
+    });
+    if (value !== undefined) {
+      const input = rule.getByLabel(t('dbx.filterValue'), { exact: true });
+      await input.fill(value);
+      await colorAction('update', () => input.press('Enter'));
+    }
+  };
+  const storedColorRules = async () => {
+    const rules = (await colorData()).views.find(({ id }) => id === baseColorView.id)?.conditionalColors;
+    assert.ok(rules);
+    return rules;
+  };
+  const colorCell = (rowId: string, propertyId: string, current = colorPage) => current.locator(
+    `.qdb-table tr[data-row-id="${rowId}"] td[data-property-id="${propertyId}"]`,
+  );
+  const assertColor = async (cell: ReturnType<typeof colorCell>, color?: string, scope?: string) => {
+    await cell.waitFor();
+    assert.equal(await cell.getAttribute('data-conditional-color'), color ?? null);
+    if (scope) assert.equal(await cell.getAttribute('data-conditional-color-scope'), scope);
+  };
+
+  await openColorSettings();
+  const defaultColorRule = await addColorRule('color-flag');
+  await changeColorRule(defaultColorRule, 'default');
+  const tagColorRule = await addColorRule('color-tags');
+  await colorAction('update', async () => {
+    await tagColorRule.getByRole('combobox', { name: t('dbx.color.applyTo'), exact: true }).selectOption('property');
+  });
+  await changeColorRule(tagColorRule, 'property');
+  const scoreColorRule = await addColorRule('color-score');
+  await configureColorCondition(scoreColorRule, 'gte', '10');
+  await changeColorRule(scoreColorRule, 'blue');
+  const dateColorRule = await addColorRule('color-date');
+  await configureColorCondition(dateColorRule, 'equals', today);
+  await changeColorRule(dateColorRule, 'orange');
+  const unusedColorRule = await addColorRule('title');
+  await colorAction('remove', () => unusedColorRule.getByRole('button', { name: t('dbx.color.remove'), exact: true }).click());
+  await screenshot('conditional-color-settings', colorPage);
+  const initialColors = await storedColorRules();
+  await closeColorSettings();
+  assert.deepEqual(initialColors.map(({ condition, color, applyTo }) => ({
+    field: condition.propertyId, operator: condition.operator, color, applyTo,
+  })), [
+    { field: 'color-flag', operator: 'equals', color: 'default', applyTo: 'row' },
+    { field: 'color-tags', operator: 'is_not_empty', color: 'property', applyTo: 'property' },
+    { field: 'color-score', operator: 'gte', color: 'blue', applyTo: 'row' },
+    { field: 'color-date', operator: 'equals', color: 'orange', applyTo: 'row' },
+  ]);
+  await assertColor(colorCell('color-high', 'color-tags'), 'green', 'property');
+  await assertColor(colorCell('color-high', 'title'), 'blue', 'row');
+  await assertColor(colorCell('color-dated', 'color-tags'), 'red', 'property');
+  await assertColor(colorCell('color-dated', 'title'), 'orange', 'row');
+  await assertColor(colorCell('color-neutral', 'title'));
+  await assertColor(colorCell('color-blocked', 'title'), 'blue', 'row');
+  assert.equal(await colorCell('color-high', 'title').evaluate((cell) => cell.classList.contains('qdb-frozen-column')), true);
+  const background = (cell: ReturnType<typeof colorCell>) => cell.evaluate((element) => getComputedStyle(element).backgroundColor);
+  assert.notEqual(await background(colorCell('color-high', 'title')), await background(colorCell('color-neutral', 'title')));
+  await screenshot('conditional-color-table', colorPage);
+
+  await openColorSettings();
+  await configureColorCondition(colorRuleFields.nth(0), 'is_checked');
+  const scoreRuleGrip = colorRuleFields.nth(2).locator('.qdb-conditional-color-grip[draggable="true"]');
+  await colorAction('move', () => scoreRuleGrip.dragTo(colorRuleFields.nth(1)));
+  await closeColorSettings();
+  const reorderedColors = await storedColorRules();
+  assert.deepEqual(reorderedColors.map(({ condition }) => condition.id), [0, 2, 1, 3].map((index) => initialColors[index].condition.id));
+  await colorPage.reload();
+  await assertColor(colorCell('color-high', 'color-tags'), 'blue', 'row');
+  await assertColor(colorCell('color-dated', 'color-tags'), 'red', 'property');
+  await assertColor(colorCell('color-blocked', 'title'));
+  const neutralScore = colorCell('color-neutral', 'color-score');
+  const neutralTitle = colorCell('color-neutral', 'title');
+  for (const score of [12, 0]) {
+    await neutralScore.focus();
+    await neutralScore.press('F2');
+    const input = neutralScore.getByRole('textbox', { name: '색상 점수', exact: true });
+    await input.fill(String(score));
+    const updated = await groupAction('row.update', () => input.press('Enter'), colorPage, colorEndpoint);
+    assert.deepEqual(updated.action, { type: 'row.update', id: 'color-neutral', cells: { 'color-score': score } });
+    await neutralTitle.and(colorPage.locator(score ? '[data-conditional-color="blue"]' : ':not([data-conditional-color])')).waitFor();
+  }
+  const lightTint = await background(colorCell('color-high', 'title'));
+  await colorPage.evaluate(() => localStorage.setItem('theme', 'dark'));
+  await colorPage.setViewportSize({ width: 390, height: 844 });
+  await colorPage.reload();
+  await colorPage.locator('.qdb-page[data-theme="dark"]').waitFor();
+  await assertColor(colorCell('color-high', 'title'), 'blue', 'row');
+  assert.notEqual(await background(colorCell('color-high', 'title')), lightTint);
+  assert.notEqual(await background(colorCell('color-high', 'title')), await background(colorCell('color-neutral', 'title')));
+  await screenshot('conditional-color-narrow-dark', colorPage);
+  await colorPage.evaluate(() => localStorage.setItem('theme', 'light'));
+  await colorPage.setViewportSize({ width: 1440, height: 1000 });
+
+  stage = 'conditional colors for cards, calendar, timeline and read-only linked data';
+  const colorLayoutSelectors = {
+    board: '.qdb-card[data-row-id="color-high"]',
+    gallery: '.qdb-card[data-row-id="color-high"]',
+    list: '.qdb-list-row[data-row-id="color-high"]',
+    calendar: '.qdb-calendar :is(.qdb-calendar-card, .qdb-calendar-row)[data-row-id="color-high"]',
+    timeline: '.qdb-timeline-row[data-row-id="color-high"] .qdb-timeline-bar',
+  };
+  for (const layout of ['board', 'gallery', 'list', 'calendar', 'timeline'] as const) {
+    const view = {
+      ...baseColorView, id: `conditional-color-${layout}`, name: `색상 ${layout}`, type: layout,
+      dateProperty: 'color-date', conditionalColors: [reorderedColors[1]],
+      ...(layout === 'timeline' && { timelineTableVisible: true }),
+    };
+    assert.deepEqual((await mutate({ type: 'view.add', view }, colorDatabase.id)).views.find(({ id }) => id === view.id)?.conditionalColors,
+      view.conditionalColors);
+    await colorPage.goto(`${colorUrl}?view=${encodeURIComponent(view.id)}`);
+    const colored = colorPage.locator(colorLayoutSelectors[layout]).first();
+    await assertColor(colored, 'blue');
+    assert.notEqual(await background(colored), 'rgba(0, 0, 0, 0)');
+    if (layout === 'timeline') {
+      await assertColor(colorPage.locator('.qdb-timeline-table-row[data-row-id="color-high"] [data-property-id="title"]').first(), 'blue');
+      await screenshot('conditional-color-timeline', colorPage);
+    }
+  }
+  const colorHost = await request<Page>(owner, '/api/pages', 'POST', { title: '색상 연결 문서', type: 'doc', scope: 'personal' });
+  const colorLinkedViewId = crypto.randomUUID();
+  await request(owner, `${colorEndpoint}/linked`, 'POST', {
+    id: colorLinkedViewId, pageId: colorHost.id,
+    view: { ...baseColorView, id: colorLinkedViewId, conditionalColors: reorderedColors },
+  });
+  await colorPage.goto(`${origin}/${colorHost.id}`);
+  const linkedColorTitle = colorPage.locator('.quilt-linked-database .qdb-table tr[data-row-id="color-high"] td[data-property-id="title"]');
+  await assertColor(linkedColorTitle, 'blue', 'row');
+  const colorPublication = await request<{ publication: { slug: string } }>(owner, `/api/hosting/pages/${colorDatabase.id}/publication`, 'PUT', {
+    title: colorTitle, content: JSON.stringify(await colorData()),
+  });
+  const colorReader = await browser.newContext({ locale: 'ko-KR', timezoneId: 'Asia/Seoul' });
+  const publishedColorPage = await newCommentBrowserPage(colorReader);
+  await publishedColorPage.goto(`${origin}/s/${colorPublication.publication.slug}`);
+  await assertColor(colorCell('color-high', 'title', publishedColorPage), 'blue', 'row');
+  await assertColor(colorCell('color-dated', 'color-tags', publishedColorPage), 'red', 'property');
+  assert.equal(await colorCell('color-high', 'title', publishedColorPage).getAttribute('aria-readonly'), 'true');
+  await colorReader.close();
+  await colorPage.close();
+  console.log('Verified: ordered conditional colors persist, respond to cell edits, and render in six supported layouts, dark narrow tables, linked documents, and publications');
+
   stage = 'database structure lock and personal override';
   const lockSource = await create('구조 잠금 검증');
   const lockEndpoint = `/api/database/${lockSource.id}`;

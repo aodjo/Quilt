@@ -1,0 +1,107 @@
+.qdb-conditional-color-settings,
+.qdb-conditional-color-picker {
+  display: grid;
+  gap: 12px;
+}
+
+.qdb-conditional-color-rule-property {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.qdb-conditional-color-rule-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.qdb-conditional-color-grip {
+  display: flex;
+  flex: none;
+  color: var(--text-secondary);
+  cursor: grab;
+}
+
+.qdb-conditional-color-rule[data-color-rule-drop] {
+  outline: 1px solid var(--accent);
+}
+
+.qdb-conditional-color-rule {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 7px;
+}
+
+.qdb-conditional-color-rule-head,
+.qdb-conditional-color-condition,
+.qdb-conditional-color-setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 8px;
+}
+
+.qdb-conditional-color-condition:has(> :nth-child(2)) {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.qdb-conditional-color-setting {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.qdb-conditional-color-rule-actions,
+.qdb-conditional-color-option {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.qdb-conditional-color-rule-actions button {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.qdb-conditional-color-rule-actions button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.qdb-conditional-color-rule-actions button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.qdb-conditional-color-option select {
+  max-width: min(195px, 45vw);
+}
+
+.qdb-conditional-color-swatch {
+  width: 13px;
+  height: 13px;
+  border: 1px solid var(--border-color);
+  border-radius: 3px;
+}
+
+.qdb-conditional-color-add {
+  justify-self: start;
+}
+
+@media (max-width: 440px) {
+  .qdb-conditional-color-condition:has(> :nth-child(2)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

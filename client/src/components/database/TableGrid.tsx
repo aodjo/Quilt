@@ -26,6 +26,7 @@ import { useI18n } from '../../i18n';
 import { TitleColumnMenu, type TitleColumnActions } from './TitleColumnMenu';
 import { SubItemToggle } from './SubItemToggle';
 import { RowDiscussionMarker } from './RowDiscussionMarker';
+import type { DatabaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
 import { openRowDiscussionMenu, type DatabaseRowDiscussions } from './rowDiscussions';
 import './table-property-comments.css';
 
@@ -42,6 +43,7 @@ interface Props {
   summaryRows: DbRow[];
   outline?: SubItemOutline;
   properties: DbProperty[];
+  conditionalColor?: DatabaseConditionalColorLookup;
   readOnly: boolean;
   choices: (property: DbProperty) => CellChoice[];
   propertyIcon: (type: string) => string;
@@ -198,6 +200,7 @@ export function TableGrid({
   summaryRows,
   outline,
   properties,
+  conditionalColor,
   readOnly,
   choices,
   propertyIcon,
@@ -502,10 +505,12 @@ export function TableGrid({
       <th className="qdb-table-spacer" />
     </tr>
   );
-  const renderRow = ({ row, key }: RowPlacement) => (
-    <tr
+  const renderRow = ({ row, key }: RowPlacement) => {
+    const colors = conditionalColor?.(row);
+    return <tr
       key={key}
       data-row-id={row.id}
+      data-conditional-color={colors?.row}
       data-subitem-depth={outline?.entries.get(row.id)?.depth}
       onContextMenu={rowDiscussions?.canComment ? openRowDiscussionMenu : undefined}
     >
@@ -522,6 +527,8 @@ export function TableGrid({
         const expandable = !!entry?.childCount;
         const expanded = !outline?.collapsed.has(row.id);
         const name = String(row.cells[property.id] ?? '') || t('common.untitled');
+        const propertyColor = colors?.properties.has(property.id);
+        const color = propertyColor ? colors?.properties.get(property.id) : colors?.row;
         const commentCount = propertyComments?.counts.get(row.id)?.get(property.id) ?? 0;
         const canOpenComment = !!propertyComments && !editing && supportsPropertyComments(property, 'table') &&
           ((commentCount > 0 && !!row.pageId) || (propertyComments.canComment && canCommentOnProperty(row, property, 'table')));
@@ -535,6 +542,8 @@ export function TableGrid({
             key={property.id}
             role="gridcell"
             data-property-id={property.id}
+            data-conditional-color={color}
+            data-conditional-color-scope={color ? (propertyColor ? 'property' : 'row') : undefined}
             tabIndex={
               active || (!activeInteraction && key === placements[0]?.key && columnIndex === 0) ? 0 : -1
             }
@@ -741,8 +750,8 @@ export function TableGrid({
       })}
       {hasRowActions && <td className="qdb-action-column">{actions(row)}</td>}
       <td className="qdb-table-spacer" />
-    </tr>
-  );
+    </tr>;
+  };
   const renderAddRow = (initialCells?: Record<string, DbValue>, groupKey?: string) =>
     !readOnly &&
     onAdd && (

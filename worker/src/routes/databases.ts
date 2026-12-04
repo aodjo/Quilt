@@ -13,8 +13,10 @@ import {
 } from '../lib/database-types';
 import {
   normalizeDatabase,
+  applyDatabaseConditionalColorOperation,
   applyDatabaseMutation,
   databaseRowCopies,
+  DatabaseConditionalColorConflictError,
   DatabaseStructureLockedError,
   dependencySettingsForSchema,
   DatabaseValidationError,
@@ -36,6 +38,7 @@ import {
 import { databaseRowLayoutTabRelation, databaseRowLayoutTabRows } from '../lib/database-row-layout';
 import { evaluateDatabase } from '../lib/database-formula';
 import { projectChartGroupScopes } from '../lib/database-chart';
+import { conditionalColorUsesPeople, projectDatabaseConditionalColors } from '../lib/database-conditional-colors';
 import { projectDatabaseGroupSettings } from '../lib/database-grouping';
 import { getPage, getPageContent } from '../db/pages';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
@@ -358,9 +361,13 @@ async function decorate(
     view.groupSettings?.propertyId,
     view.subGroupSettings?.propertyId,
   ]));
+  const colorIds = new Set(data.views.flatMap((view) =>
+    view.conditionalColors?.map(({ condition }) => condition.propertyId) ?? []));
   const peopleProperties = data.schema.properties.filter((property) =>
-    groupIds.has(property.id) && ['person', 'created_by', 'last_edited_by'].includes(property.type),
+    conditionalColorUsesPeople(property) && (groupIds.has(property.id) || colorIds.has(property.id)),
   );
+  const peopleIds = new Set<string>();
+  const authenticated = !!c.get('sessionId');
   if (peopleProperties.length) {
     const actorId = c.get('userId');
     const workspaceId = page.workspaceId ?? null;
@@ -372,6 +379,10 @@ async function decorate(
        )`,
     ).bind(actorId, workspaceId, actorId, workspaceId).all<{ id: string; title: string }>();
     for (const property of peopleProperties) options[property.id] = people.results;
+    if (authenticated) for (const { id, title } of people.results) {
+      peopleIds.add(id);
+      peopleIds.add(title);
+    }
   }
   const editor = permissionRank(permission) >= 3;
   const rowIcons: Record<string, string> = {};
@@ -395,7 +406,7 @@ async function decorate(
     if (id === page.id) return source;
     return related[id] ?? (attempted.has(id) ? null : relatedDatabase(c.env.DB, c.get('userId'), page, id));
   }, editor);
-  return projectDatabaseGroupSettings(projectChartGroupScopes({
+  return projectDatabaseConditionalColors(projectDatabaseGroupSettings(projectChartGroupScopes({
     ...projectDatabaseTemplates(
       projectDatabaseStructureLock(projectDatabaseRowLayoutTabs(data, ({ id }) => readableTabs.has(id)), editor ? c.get('userId') : undefined),
       includeTemplates && editor,
@@ -404,7 +415,7 @@ async function decorate(
     relationOptions: options,
     rowIcons,
     permission: permission!,
-  }));
+  })), { relatedRows: options, people: authenticated ? peopleIds : undefined });
 }
 async function validateReferences(
   db: D1Database,
@@ -747,6 +758,21 @@ async function commit(
     db, page, serialized, old.data, next, removedRows, removedTemplates.map(({ id }) => id),
     now, restoredProperty, archives,
   ));
+  const changedColorProperties = old.data.schema.properties.filter((property) =>
+    next.schema.properties.find(({ id }) => id === property.id)?.type !== property.type).map(({ id }) => id);
+  if (changedColorProperties.length) {
+    // A linked view has independent settings. Drop old type-bound color rules
+    // in the same transaction as the source schema change.
+    const affected = JSON.stringify(changedColorProperties);
+    const hasChangedType = "rule.value ->> '$.condition.propertyId' IN (SELECT value FROM json_each(?))";
+    statements.push(db.prepare(
+      `UPDATE linked_database_views SET view_json=json_set(view_json,'$.conditionalColors',(
+        SELECT json_group_array(json(rule.value)) FROM json_each(view_json,'$.conditionalColors') rule
+        WHERE NOT (${hasChangedType})
+      )) WHERE source_id=? AND ${gate}
+      AND EXISTS(SELECT 1 FROM json_each(view_json,'$.conditionalColors') rule WHERE ${hasChangedType})`,
+    ).bind(affected, page.id, ...condition, affected));
+  }
   // D1 can count trigger writes in its mutation metadata. Check this commit's own token.
   statements.push(db.prepare(`SELECT EXISTS (
     SELECT 1 FROM page_content WHERE page_id = ? AND content ->> '_commit' = ?
@@ -812,6 +838,7 @@ function trashChildren(
 function errorResponse(c: Context<AppEnv>, error: unknown) {
   if (error instanceof HttpError) return c.json({ error: error.message }, error.status);
   if (error instanceof DatabaseStructureLockedError) return c.json({ error: error.message }, 409);
+  if (error instanceof DatabaseConditionalColorConflictError) return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseValidationError) return c.json({ error: error.message }, 400);
   throw error;
 }
@@ -1061,25 +1088,60 @@ databaseRouter.patch('/linked/:linkId', async (c) => {
     const id = c.req.param('linkId');
     const { source, link, canConfigure } = await openLinkedView(c, id);
     if (!canConfigure) return deny('Destination document is read-only', 403);
-    const body = (await readBody(c)) as { view?: unknown; viewRevision?: unknown } | null;
-    if (!body || typeof body.viewRevision !== 'string') return deny('Invalid linked database settings');
-    const { data } = await stored(c.env.DB, source);
+    const body = (await readBody(c)) as { view?: unknown; colorOperation?: unknown; viewRevision?: unknown } | null;
+    if (!body || typeof body.viewRevision !== 'string' ||
+        (body.view === undefined) === (body.colorOperation === undefined))
+      return deny('Invalid linked database settings');
+    const { data, raw: sourceRevision } = await stored(c.env.DB, source);
     const previous = linkedViewForCurrentSchema(JSON.parse(link.view_json) as DbView, data);
-    const view = validateLinkedDatabaseView(
-      await linkedSettingsWithTemplateAccess(c, source, body.view, previous),
-      data,
-      previous,
-    );
+    let requestedView = body.view;
+    const colorOperation = body.colorOperation as { id?: string; beforeId?: string; rule?: { condition?: { id?: string } } } | undefined;
+    const submitted = requestedView as { conditionalColors?: unknown } | null | undefined;
+    const previousRules = previous.conditionalColors ?? [];
+    if ((colorOperation || Array.isArray(submitted?.conditionalColors)) && previousRules.some(({ condition }) => {
+      const property = data.schema.properties.find(({ id }) => id === condition.propertyId);
+      return property && (property.type === 'relation' || conditionalColorUsesPeople(property));
+    })) {
+      const projected = await decorate(c, source, { ...data, views: [previous], defaultViewId: id }, canConfigure, data);
+      const visible = new Set(projected.views[0]?.conditionalColors?.map(({ condition }) => condition.id));
+      const hidden = new Set(previousRules.filter(({ condition }) => !visible.has(condition.id))
+        .map(({ condition }) => condition.id));
+      const mentioned = [colorOperation?.id, colorOperation?.beforeId, colorOperation?.rule?.condition?.id];
+      if (mentioned.some((ruleId) => ruleId && hidden.has(ruleId)))
+        return deny('The conditional color no longer exists', 409);
+      if (hidden.size && Array.isArray(submitted?.conditionalColors)) {
+        const supplied = submitted.conditionalColors.filter((rule) => !hidden.has(rule?.condition?.id));
+        let next = 0;
+        requestedView = {
+          ...submitted,
+          conditionalColors: [
+            ...previousRules.flatMap((rule) => hidden.has(rule.condition.id) ? [rule]
+              : next < supplied.length ? [supplied[next++]] : []),
+            ...supplied.slice(next),
+          ],
+        };
+      }
+    }
+    const view = body.colorOperation !== undefined
+      ? applyDatabaseConditionalColorOperation(previous, data, body.colorOperation)
+      : validateLinkedDatabaseView(
+          await linkedSettingsWithTemplateAccess(c, source, requestedView, previous),
+          data,
+          previous,
+        );
     if (view.id !== id) return deny('Invalid linked database view ID');
     const serialized = JSON.stringify(view);
-    if (serialized === link.view_json) return c.json({ success: true });
+    if (serialized === link.view_json)
+      return c.json({ success: true, viewRevision: await requestFingerprint(serialized) });
     if (body.viewRevision !== await requestFingerprint(link.view_json))
       return deny('Linked view settings changed. Reopen the settings to edit the latest version.', 409);
+    const changedColors = body.colorOperation !== undefined || !equal(previous.conditionalColors, view.conditionalColors);
     const update = await c.env.DB
-      .prepare('UPDATE linked_database_views SET view_json=? WHERE id=? AND view_json=?')
-      .bind(serialized, id, link.view_json).run();
+      .prepare(`UPDATE linked_database_views SET view_json=? WHERE id=? AND view_json=?
+        ${changedColors ? "AND EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND type='database' AND content=?)" : ''}`)
+      .bind(serialized, id, link.view_json, ...(changedColors ? [source.id, sourceRevision] : [])).run();
     if (!update.meta.changes) return deny('Linked view settings changed. Reopen the settings to edit the latest version.', 409);
-    return c.json({ success: true });
+    return c.json({ success: true, viewRevision: await requestFingerprint(serialized) });
   } catch (error) {
     return errorResponse(c, error);
   }

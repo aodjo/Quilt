@@ -6,7 +6,8 @@ import { join, resolve } from 'node:path';
 import { Hono } from 'hono';
 import type { AppEnv, Comment, Page, Workspace } from '../../worker/src/types';
 import type {
-  DbData, DbDeletedProperty, DbFilter, DbFilterExpression, DbMutation, DbRowPageOptions, DbRowPropertyPlacement,
+  DbConditionalColorOperation, DbConditionalColorRule, DbData, DbDeletedProperty, DbFilter, DbFilterExpression,
+  DbMutation, DbRowPageOptions, DbRowPropertyPlacement,
   DbRowLayoutTabOperation, DbRowPropertyModuleOperation, DbRowPropertySectionOperation, DbTemplate,
 } from '../../worker/src/lib/database-types';
 import {
@@ -135,6 +136,182 @@ async function fixture() {
     },
   };
 }
+
+test('conditional color operations persist ordered per-view rules and protect concurrent changes', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'flag', name: 'Flag', type: 'checkbox' } });
+    await f.mutate({ type: 'property.add', property: { id: 'state', name: 'State', type: 'status', options: [
+      { id: 'ready', name: 'Ready', color: 'green', statusCategory: 'complete' },
+    ] } });
+    await f.mutate({ type: 'property.add', property: { id: 'url', name: 'Link', type: 'url' } });
+    await f.addRow('a', 'Highlighted row', { state: 'ready' });
+    const draft: DbConditionalColorRule = {
+      condition: { id: 'draft', propertyId: 'flag', operator: 'equals' }, color: 'yellow', applyTo: 'row',
+    };
+    const automatic: DbConditionalColorRule = {
+      condition: { id: 'auto', propertyId: 'state', operator: 'equals', statusTargets: [
+        { type: 'category', value: 'complete' }, { type: 'option', value: 'ready' },
+      ] },
+      color: 'property', applyTo: 'property',
+    };
+    const none: DbConditionalColorRule = {
+      condition: { id: 'none', propertyId: 'title', operator: 'contains', value: 'highlight' },
+      color: 'default', applyTo: 'row',
+    };
+    const action = (operation: DbConditionalColorOperation, viewId = 'default'): DbMutation =>
+      ({ type: 'view.conditionalColor', id: viewId, operation });
+    const mutate = (operation: DbConditionalColorOperation, viewId = 'default') => f.mutate(action(operation, viewId));
+    const post = (operation: DbConditionalColorOperation, viewId = 'default') =>
+      f.req('owner', f.endpoint + '/mutate', 'POST', action(operation, viewId));
+    const added = await mutate({ type: 'add', rule: draft });
+    assert.deepEqual(added.views[0].conditionalColors, [draft]);
+    assert.equal((await mutate({ type: 'add', rule: draft })).revision, added.revision);
+    assert.equal((await post({ type: 'add', rule: { ...draft, color: 'orange' } })).status, 409);
+    await Promise.all([
+      mutate({ type: 'add', rule: automatic }),
+      mutate({ type: 'add', rule: none }),
+    ]);
+    await Promise.all([
+      mutate({ type: 'update', id: 'draft', patch: { condition: { operator: 'equals', value: false } } }),
+      mutate({ type: 'update', id: 'none', patch: { color: 'red' } }),
+    ]);
+    await mutate({ type: 'move', id: 'none', beforeId: 'draft' });
+    await mutate({ type: 'move', id: 'auto', beforeId: null });
+    const current = await f.get();
+    assert.deepEqual(current.views[0].conditionalColors?.map(({ condition }) => condition.id), ['none', 'draft', 'auto']);
+    assert.equal(current.views[0].conditionalColors?.[0].color, 'red');
+    assert.equal(current.views[0].conditionalColors?.[1].condition.value, false);
+    assert.equal((await post({ type: 'move', id: 'auto', beforeId: 'missing' })).status, 409);
+    assert.equal((await post({ type: 'update', id: 'missing', patch: { color: 'red' } })).status, 409);
+    assert.equal((await mutate({ type: 'remove', id: 'missing' })).revision, current.revision);
+    assert.equal((await post({ type: 'add', rule: {
+      ...automatic, condition: { id: 'empty', propertyId: 'state', operator: 'is_empty' },
+    } })).status, 400);
+    assert.equal((await post({ type: 'add', rule: {
+      ...none, condition: { id: 'unavailable', propertyId: 'url', operator: 'is_not_empty' },
+    } })).status, 400);
+
+    await f.mutate({ type: 'view.duplicate', id: 'default', newId: 'copy' });
+    await f.mutate({ type: 'view.update', id: 'copy', patch: { type: 'gallery' } });
+    assert.equal((await f.get()).views[1].conditionalColors?.[2].applyTo, 'row');
+    assert.equal((await post({ type: 'add', rule: {
+      ...automatic, condition: { ...automatic.condition, id: 'gallery_cell' },
+    } }, 'copy')).status, 400);
+    await f.mutate({ type: 'view.update', id: 'copy', patch: { type: 'chart' } });
+    assert.equal((await f.get()).views[1].conditionalColors, undefined);
+    assert.equal((await post({ type: 'add', rule: none }, 'copy')).status, 400);
+
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await post({ type: 'remove', id: 'none' })).status, 409);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+    const oldClient = await f.get();
+    const viewWithoutColors = oldClient.views.map(({ conditionalColors: _conditionalColors, ...other }) => other);
+    const replaced = await f.req('owner', f.endpoint, 'PUT', { ...oldClient, views: viewWithoutColors });
+    assert.equal(replaced.status, 200, await replaced.clone().text());
+    assert.equal((await f.get()).views[0].conditionalColors?.length, 3);
+    await f.mutate({ type: 'property.update', id: 'state', patch: { options: [] } });
+    assert.deepEqual((await f.get()).views[0].conditionalColors?.map(({ condition }) => condition.id), ['none', 'draft']);
+    await f.mutate({ type: 'property.update', id: 'flag', patch: { type: 'text' } });
+    assert.deepEqual((await f.get()).views[0].conditionalColors?.map(({ condition }) => condition.id), ['none']);
+    await mutate({ type: 'remove', id: 'none' });
+    assert.equal((await f.get()).views[0].conditionalColors, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('linked and published conditional colors retain approved relation operands without leaking private identities', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Public related');
+    const restricted = await f.create('Restricted related');
+    const doc = await f.create('Linked conditional view', 'doc');
+    const setLink = (pageId: string) => f.req('owner', `/api/pages/${pageId}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+    for (const page of [f.page, target])
+      assert.equal((await setLink(page.id)).status, 200);
+    const stamp = new Date().toISOString();
+    for (const [page, row] of [[target, 'approved_row'], [restricted, 'restricted_secret_identity']] as const) {
+      const added = await f.req('owner', `/api/database/${page.id}/mutate`, 'POST', {
+        type: 'row.add', row: { id: row, cells: { title: row }, createdAt: stamp, updatedAt: stamp },
+      });
+      assert.equal(added.status, 200, await added.clone().text());
+    }
+    await f.mutate({ type: 'property.add', property: { id: 'person', name: 'Person', type: 'person' } });
+    await f.mutate({ type: 'property.add', property: { id: 'label', name: 'Label', type: 'text' } });
+    for (const [id, databaseId] of [['approved', target.id], ['private', restricted.id]])
+      await f.mutate({ type: 'property.add', property: { id, name: id, type: 'relation', relation: { databaseId } } });
+    const rules: DbConditionalColorRule[] = [
+      { condition: { id: 'assignee', propertyId: 'person', operator: 'equals', value: 'owner' }, applyTo: 'row', color: 'yellow' },
+      { condition: { id: 'private', propertyId: 'private', operator: 'equals', value: 'restricted_secret_identity' }, applyTo: 'row', color: 'red' },
+      { condition: { id: 'public', propertyId: 'approved', operator: 'equals', value: 'approved_row' }, applyTo: 'row', color: 'blue' },
+      { condition: { id: 'stale', propertyId: 'approved', operator: 'equals', value: 'stale_secret_identity' }, applyTo: 'row', color: 'purple' },
+      { condition: { id: 'safe', propertyId: 'label', operator: 'is_not_empty' }, applyTo: 'row', color: 'green' },
+    ];
+    await f.mutate({ type: 'view.update', id: 'default', patch: { conditionalColors: rules } });
+    const conditionalIds = (data: DbData) => data.views[0].conditionalColors?.map(({ condition }) => condition.id) ?? [];
+    assert.deepEqual(conditionalIds(await f.get()), ['assignee', 'private', 'public', 'safe']);
+    const raw = await f.req('', `/api/link-pages/${f.page.id}`);
+    assert.equal(raw.status, 200);
+    assert.deepEqual(conditionalIds(JSON.parse((await raw.json() as { content: string }).content)), ['safe']);
+    const publish = async (page: Page, content: string) => {
+      const written = await f.req('owner', `/api/hosting/pages/${page.id}/publication`, 'PUT', { title: page.title, content });
+      assert.equal(written.status, 200, await written.clone().text());
+      const { publication } = await written.json() as { publication: { slug: string } };
+      const response = await f.req('', `/api/public/${publication.slug}`);
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as { content: string }).content;
+    };
+    const publicData = await publish(f.page, '{}');
+    assert.deepEqual(conditionalIds(JSON.parse(publicData)), ['public', 'safe']);
+    assert.ok(!publicData.includes('restricted_secret_identity') && !publicData.includes('stale_secret_identity'));
+
+    const linkId = crypto.randomUUID();
+    const linked = await f.req('owner', f.endpoint + '/linked', 'POST', {
+      id: linkId, pageId: doc.id, view: { ...(await f.get()).views[0], id: linkId, conditionalColors: rules },
+    });
+    assert.equal(linked.status, 200, await linked.clone().text());
+    await f.req('owner', `/api/pages/${doc.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'edit',
+    });
+    const linkUrl = `/api/database/linked/${linkId}`;
+    const loadLinked = async (actor: string) => {
+      const response = await f.req(actor, linkUrl);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as { data: DbData; viewRevision: string };
+    };
+    const memberView = await loadLinked('member');
+    assert.deepEqual(conditionalIds(memberView.data), ['public', 'safe']);
+    const patch = (colorOperation: DbConditionalColorOperation, viewRevision: string) =>
+      f.req('member', linkUrl, 'PATCH', { viewRevision, colorOperation });
+    const updated = await patch({ type: 'update', id: 'safe', patch: { color: 'orange' } }, memberView.viewRevision);
+    assert.equal(updated.status, 200, await updated.clone().text());
+    const latestRevision = (await updated.json() as { viewRevision: string }).viewRevision;
+    assert.notEqual(latestRevision, memberView.viewRevision);
+    assert.equal((await patch({ type: 'update', id: 'safe', patch: { color: 'pink' } }, memberView.viewRevision)).status, 409);
+    assert.equal((await patch({ type: 'remove', id: 'private' }, latestRevision)).status, 409);
+    const settings = await f.req('member', linkUrl, 'PATCH', {
+      viewRevision: latestRevision, view: { ...memberView.data.views[0], name: 'Renamed', conditionalColors: [
+        { ...rules[2] }, { ...rules[4], color: 'orange' },
+      ] },
+    });
+    assert.equal(settings.status, 200, await settings.clone().text());
+    assert.deepEqual(conditionalIds((await loadLinked('owner')).data), ['assignee', 'private', 'public', 'safe']);
+    const currentContent = await f.req('owner', `/api/pages/${doc.id}`);
+    const publishedDoc = await publish(doc, (await currentContent.json() as { content: string }).content);
+    const embed = JSON.parse(publishedDoc).find(({ type }: { type: string }) => type === 'linkedDatabase');
+    assert.deepEqual(conditionalIds(JSON.parse(embed.props.linkedSnapshot)), ['public', 'safe']);
+    assert.ok(!publishedDoc.includes('restricted_secret_identity') && !publishedDoc.includes('stale_secret_identity'));
+    await f.mutate({ type: 'property.update', id: 'label', patch: { type: 'number' } });
+    assert.deepEqual(conditionalIds((await loadLinked('owner')).data), ['assignee', 'private', 'public']);
+    const savedLinked = f.db.sqlite.prepare('SELECT view_json FROM linked_database_views WHERE id=?').get(linkId)!;
+    assert.ok(!JSON.parse(String(savedLinked.view_json)).conditionalColors.some(
+      ({ condition }: DbConditionalColorRule) => condition.id === 'safe',
+    ));
+  } finally {
+    await f.close();
+  }
+});
 
 test('property duplication copies schema and column placement without copying stored cells or template defaults', async () => {
   const f = await fixture();

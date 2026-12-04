@@ -343,8 +343,29 @@ export function LinkedDatabaseBlock({
             canEdit &&
             (!!settings.data.templates?.length || settings.data.views[0].defaultTemplateId !== undefined)
           }
+          onConditionalColorsChange={async (operation, rules) => {
+            const updated = await api.updateLinkedDatabaseColorRule(linkId, operation, settings.viewRevision);
+            if (!updated.viewRevision) {
+              const refreshed = await api.fetchLinkedDatabaseView(linkId);
+              setSettings(refreshed);
+              setResult(refreshed);
+              return refreshed.data.views[0]?.conditionalColors ?? [];
+            }
+            const conditionalColors = updated.conditionalColors ?? rules;
+            const withColors = (snapshot: LinkedResult): LinkedResult => ({
+              ...snapshot,
+              viewRevision: updated.viewRevision!,
+              data: { ...snapshot.data, views: [{ ...snapshot.data.views[0]!, conditionalColors }] },
+            });
+            setSettings((current) => current?.viewRevision === settings.viewRevision ? withColors(current) : current);
+            setResult((current) => current?.viewRevision === settings.viewRevision ? withColors(current) : current);
+            void refresh.current();
+            return conditionalColors;
+          }}
           onSave={async (view) => {
-            await api.updateLinkedDatabaseView(linkId, view, settings.viewRevision);
+            const layout = { ...view };
+            delete layout.conditionalColors;
+            await api.updateLinkedDatabaseView(linkId, layout, settings.viewRevision);
             await refresh.current();
           }}
           onClose={() => setSettings(undefined)}
