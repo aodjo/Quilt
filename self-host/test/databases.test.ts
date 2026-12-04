@@ -2400,6 +2400,156 @@ test('database template drafts are absent from read-only, link, history, and pub
   }
 });
 
+test('duplicate database persists both content modes and remaps self relations and document identities', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'state', type: 'select', name: 'Status', options: [
+      { id: 'ready', name: 'Ready', color: 'green' }, { id: 'later', name: 'Later', color: 'gray' },
+    ] } });
+    await f.mutate({ type: 'property.add', property: {
+      id: 'related', type: 'relation', name: 'Peer', relation: { databaseId: f.page.id },
+    } });
+    await f.mutate({ type: 'property.add', property: { id: 'archive_me', type: 'text', name: 'Old property' } });
+    await f.mutate({ type: 'database.subItems', enabled: true });
+    await f.addRow('parent', 'Parent', { state: 'ready', archive_me: 'Old value' });
+    await f.addRow('child', 'Child', { state: 'later' });
+    await f.mutate({ type: 'row.reparent', id: 'child', parentRowId: 'parent' });
+    await f.mutate({ type: 'row.update', id: 'parent', cells: { related: ['child'] } });
+    await f.mutate({ type: 'template.add', template: {
+      id: 'starter', name: 'Starter template', cells: { state: 'ready', related: ['child'] }, content: templateBody('Template'),
+    } });
+    await f.mutate({ type: 'template.default', id: 'starter' });
+    const current = await f.mutate({ type: 'view.update', id: 'default', patch: {
+      name: 'Ready rows', widths: { state: 200 }, groupBy: 'state',
+      filters: [{ id: 'ready_only', propertyId: 'state', operator: 'equals', value: 'ready' }],
+      sorts: [{ propertyId: 'title', direction: 'asc' }], rowOrder: ['child', 'parent'],
+    } });
+    await f.mutate({ type: 'view.add', view: {
+      ...current.views[0], id: 'other', name: 'All items', filters: [], sorts: [], groupBy: undefined,
+    } });
+    await f.mutate({ type: 'property.delete', id: 'archive_me' });
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    const rowPage = await f.req('owner', `${f.endpoint}/row/parent/page`);
+    assert.equal(rowPage.status, 200);
+    const { pageId } = await rowPage.json() as { pageId: string };
+    const content = templateBody('Source row body');
+    assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content })).status, 200);
+    assert.equal((await f.req('owner', `/api/pages/${pageId}`, 'PUT', { icon: '📌' })).status, 200);
+    await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'view' });
+    await f.req('owner', `/api/pages/${f.page.id}/sharing`, 'PUT', { access: 'link', permission: 'edit' });
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'other','member',1)").run(f.workspace.id);
+    const source = await f.get();
+    const api = `${f.endpoint}/duplicate`;
+    const duplicate = (withContent: boolean, requestId: string, actor = 'owner') =>
+      f.req(actor, api, 'POST', { withContent, requestId });
+    assert.equal((await duplicate(true, 'reader', 'member')).status, 403);
+    assert.equal((await duplicate(false, 'link_editor', 'other')).status, 403);
+
+    const copies = await Promise.all([duplicate(true, 'same_request'), duplicate(true, 'same_request')]);
+    for (const response of copies) assert.equal(response.status, 201, await response.clone().text());
+    const [page, retry] = await Promise.all(copies.map((response) => response.json())) as Page[];
+    assert.equal(page.id, retry.id);
+    assert.notEqual(page.id, f.page.id);
+    assert.equal(page.parentId, f.page.parentId);
+    assert.equal(page.workspaceId, f.page.workspaceId);
+    assert.equal(page.ownerId, 'owner');
+    assert.notEqual(page.title, f.page.title);
+    const clonePath = `/api/database/${page.id}`;
+    assert.equal((await f.req('member', clonePath)).status, 403);
+    assert.equal((await f.req('other', clonePath)).status, 403);
+    assert.equal((await duplicate(false, 'same_request')).status, 409);
+    const full = await (await f.req('owner', clonePath)).json() as DbData;
+    assert.equal(full.revision, 0);
+    assert.equal(full.defaultViewId, source.defaultViewId);
+    assert.deepEqual(full.views, source.views);
+    assert.equal(full.structureLock, undefined);
+    assert.deepEqual(full.templates, source.templates);
+    assert.equal(full.defaultTemplateId, 'starter');
+    assert.deepEqual(full.rows.map(({ id, parentRowId, cells }) => [id, parentRowId, cells]),
+      source.rows.map(({ id, parentRowId, cells }) => [id, parentRowId, cells]));
+    assert.equal(full.schema.properties.find(({ id }) => id === 'related')?.relation?.databaseId, page.id);
+    assert.equal(full.relationOptions?.related.some(({ id, title }) => id === 'child' && title === 'Child'), true);
+    assert.equal(visibleRows(full, full.views[0]).map(({ id }) => id).join(','), 'parent');
+    assert.ok(full.rows[0].pageId && full.rows[0].pageId !== pageId);
+    assert.equal(full.rows[1].pageId, undefined);
+    const body = await (await f.req('owner', `/api/pages/${full.rows[0].pageId}`)).json() as { content: string; icon: string };
+    assert.equal(body.content, content);
+    assert.equal(body.icon, '📌');
+    for (const table of ['page_history', 'database_deleted_properties', 'database_template_repeats'])
+      assert.equal(f.db.sqlite.prepare(`SELECT count(*) AS count FROM ${table} WHERE page_id=?`).get(page.id)?.count, 0);
+
+    const without = await duplicate(false, 'schema_only');
+    assert.equal(without.status, 201, await without.clone().text());
+    const emptyPage = await without.json() as Page;
+    const empty = await (await f.req('owner', `/api/database/${emptyPage.id}`)).json() as DbData;
+    assert.deepEqual(empty.rows, []);
+    assert.deepEqual(empty.views.map(({ rowOrder, ...view }) => view), full.views.map(({ rowOrder, ...view }) => view));
+    assert.equal(empty.schema.properties.find(({ id }) => id === 'related')?.relation?.databaseId, emptyPage.id);
+    assert.deepEqual(empty.templates?.[0].cells, { state: 'ready', related: [] });
+    assert.equal(empty.defaultTemplateId, 'starter');
+    assert.equal(f.db.sqlite.prepare('SELECT count(*) AS count FROM pages_meta WHERE parent_id=?').get(emptyPage.id)?.count, 0);
+    assert.equal((await f.req('owner', `/api/pages/${emptyPage.id}`, 'DELETE')).status, 200);
+    assert.equal((await duplicate(false, 'schema_only')).status, 409);
+    assert.ok((await f.get()).rows[0].pageId === pageId);
+  } finally {
+    await f.close();
+  }
+});
+
+test('duplicate database checks the parent and rejects embedded row content without committing a partial page', async () => {
+  const f = await fixture();
+  try {
+    const parent = await f.create('Parent', 'doc');
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    const source = await (await f.req('owner', '/api/pages', 'POST', {
+      title: 'Nested source', type: 'database', parentId: parent.id,
+    }, headers)).json() as Page;
+    assert.equal(source.parentId, parent.id);
+    const api = `/api/database/${source.id}`;
+    const duplicate = (withContent: boolean, requestId: string, actor = 'owner') =>
+      f.req(actor, `${api}/duplicate`, 'POST', { withContent, requestId }, headers);
+    assert.equal((await f.req('owner', `/api/pages/${source.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'edit',
+    })).status, 200);
+    assert.equal((await duplicate(false, 'denied_parent', 'member')).status, 403);
+    assert.equal((await f.req('owner', `/api/pages/${parent.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'edit',
+    })).status, 200);
+    const asEditor = await duplicate(false, 'allowed_parent', 'member');
+    assert.equal(asEditor.status, 201, await asEditor.clone().text());
+    const copied = await asEditor.json() as Page;
+    assert.equal(copied.parentId, parent.id);
+    assert.equal(copied.ownerId, parent.ownerId);
+    assert.equal((await f.req('owner', `${api}/mutate`, 'POST', {
+      type: 'property.add', property: { id: 'private_relation', type: 'relation', name: 'Private', relation: { databaseId: f.page.id } },
+    } satisfies DbMutation)).status, 200);
+    assert.equal((await duplicate(false, 'inaccessible_relation', 'member')).status, 403);
+
+    const now = new Date().toISOString();
+    assert.equal((await f.req('owner', `${api}/mutate`, 'POST', {
+      type: 'row.add', row: { id: 'row', cells: { title: 'Row' }, createdAt: now, updatedAt: now },
+    })).status, 200);
+    const { pageId } = await (await f.req('owner', `${api}/row/row/page`)).json() as { pageId: string };
+    const allowedView = (await f.get()).views[0];
+    const linkId = crypto.randomUUID();
+    assert.equal((await f.req('owner', `${f.endpoint}/linked`, 'POST', {
+      id: linkId, pageId, view: { ...allowedView, id: linkId },
+    })).status, 200);
+    const count = () => f.db.sqlite.prepare('SELECT count(*) AS count FROM pages_meta WHERE parent_id=?').get(parent.id)?.count;
+    const before = count();
+    assert.equal((await duplicate(true, 'embedded')).status, 409);
+    assert.equal(count(), before);
+    assert.equal(f.db.sqlite.prepare('SELECT 1 FROM database_duplicate_requests WHERE source_id=? AND request_id=?')
+      .get(source.id, 'embedded'), undefined);
+    const without = await duplicate(false, 'embedded');
+    assert.equal(without.status, 201, await without.clone().text());
+    assert.equal(count(), Number(before) + 1);
+  } finally {
+    await f.close();
+  }
+});
+
 test('linked table property operations update the source schema and only the targeted linked placement', async () => {
   const f = await fixture();
   try {

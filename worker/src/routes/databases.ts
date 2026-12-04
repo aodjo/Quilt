@@ -57,6 +57,15 @@ import { projectChartGroupScopes } from '../lib/database-chart';
 import { conditionalColorUsesPeople, projectDatabaseConditionalColors } from '../lib/database-conditional-colors';
 import { projectDatabaseGroupSettings } from '../lib/database-grouping';
 import { getPage, getPageContent } from '../db/pages';
+import {
+  commitDatabaseDuplicate,
+  databaseDuplicateCanReadReferences,
+  databaseDuplicateReceipt,
+  databaseDuplicateSourceDocuments,
+  type DatabaseDuplicateDocument,
+  type DatabaseDuplicateRequest,
+} from '../db/database-duplicate';
+import { workspaceRole } from '../db/workspaces';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPersonAssignments } from '../db/inbox';
 import {
@@ -441,6 +450,7 @@ async function validateReferences(
   next: DbData,
   previous: DbData,
   rows = next.rows,
+  newDatabase = false,
 ) {
   const oldRows = new Map(previous.rows.map((row) => [row.id, row]));
   const oldTemplates = new Map(previous.templates?.map((entry) => [entry.id, entry]));
@@ -456,6 +466,7 @@ async function validateReferences(
       validateTemplateContent(template.content);
   const targets = new Map<string, DbData | null>();
   const resolveTarget = async (targetId: string) => {
+    if (newDatabase && targetId === page.id) return next;
     if (!targets.has(targetId)) targets.set(targetId, await relatedDatabase(db, actorId, page, targetId));
     return targets.get(targetId)!;
   };
@@ -1474,6 +1485,117 @@ databaseRouter.get('/:id', async (c) => {
     return errorResponse(c, error);
   }
 });
+
+async function allowedDatabaseDuplicate(c: Context<AppEnv>, id: string) {
+  const db = c.env.DB, actorId = c.get('userId'), source = await allowed(c, id, true);
+  const activeWorkspace = c.get('workspaceId');
+  if ((activeWorkspace && activeWorkspace !== source.workspaceId) ||
+      (source.workspaceId && !(await workspaceRole(db, source.workspaceId, actorId))) ||
+      permissionRank(await pagePermission(db, actorId, source, false)) < permissionRank('edit'))
+    return deny('Access denied', 403);
+  if (source.parentId) {
+    const parent = await getPage(db, source.parentId);
+    if (parent?.type !== 'doc' || parent.wrappedKey || parent.workspaceId !== source.workspaceId ||
+        parent.scope !== source.scope || parent.teamId !== source.teamId ||
+        (source.scope === 'personal' && parent.ownerId !== source.ownerId) ||
+        permissionRank(await pagePermission(db, actorId, parent, false)) < permissionRank('edit'))
+      return deny('The parent page is not editable', 403);
+    return { source, ownerId: parent.ownerId };
+  }
+  if (source.scope === 'team' && !(await db.prepare('SELECT 1 FROM team_members WHERE team_id=? AND user_id=?')
+    .bind(source.teamId, actorId).first())) return deny('Access denied', 403);
+  if (source.scope === 'personal' && source.ownerId !== actorId) return deny('Access denied', 403);
+  return { source, ownerId: actorId };
+}
+
+databaseRouter.post('/:id/duplicate', async (c) => {
+  try {
+    const raw = await readBody(c) as Partial<DatabaseDuplicateRequest> | null;
+    if (typeof raw?.withContent !== 'boolean' || typeof raw?.requestId !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,120}$/.test(raw.requestId)) return deny('Invalid database duplication request');
+    const request: DatabaseDuplicateRequest = { requestId: raw.requestId, withContent: raw.withContent };
+    const db = c.env.DB, actor = c.get('user'), sourceId = c.req.param('id');
+    let generation: number | undefined;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const { source, ownerId } = await allowedDatabaseDuplicate(c, sourceId);
+      generation ??= source.createdAt;
+      if (generation !== source.createdAt) return deny('The source database changed', 409);
+      const previous = await databaseDuplicateReceipt(db, source, request);
+      if (previous) {
+        if (previous.actor_id !== actor.id || previous.with_content !== Number(request.withContent))
+          return deny('This database duplication request was already used', 409);
+        const copy = await getPage(db, previous.duplicate_id);
+        if (copy?.type !== 'database' || copy.createdAt !== previous.duplicate_created_at ||
+            copy.workspaceId !== source.workspaceId || !await pagePermission(db, actor.id, copy, false))
+          return deny('The duplicated database is no longer available', 409);
+        return c.json(copy, 201);
+      }
+
+      const original = await stored(db, source, false);
+      const stamp = Date.now();
+      const baseTitle = source.title.trimEnd().slice(0, 996).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+      const title = `${baseTitle || (c.get('locale') === 'ko' ? '제목 없음' : 'Untitled')} (1)`;
+      const destination: Page = {
+        ...source, id: crypto.randomUUID(), title, ownerId, wrappedKey: null, createdAt: stamp, updatedAt: stamp,
+      };
+      const data = original.data;
+      const selfRelations = new Set(data.schema.properties.filter(({ relation }) => relation?.databaseId === source.id).map(({ id }) => id));
+      const rowTitles = titleProperty(data).id;
+      const sourceRows = request.withContent ? data.rows : [];
+      const documentIds = sourceRows.flatMap(({ pageId }) => pageId ? [pageId] : []);
+      const sourceDocuments = await databaseDuplicateSourceDocuments(db, source, documentIds, actor.id);
+      if (sourceDocuments.length !== documentIds.length) return deny('A row page is no longer available', 409);
+      if (sourceDocuments.some(({ unsupported }) => unsupported))
+        return deny('A row page contains a nested page or linked database that cannot be copied', 409);
+      const sourceById = new Map(sourceDocuments.map((doc) => [doc.sourceId, doc]));
+      const documents = new Map<string, DatabaseDuplicateDocument>();
+      const date = new Date(stamp).toISOString();
+      const rows = sourceRows.map((row, order) => {
+        const { pageId, templateRequestHash: _receipt, ...copy } = row;
+        const doc = pageId && sourceById.get(pageId);
+        if (doc) documents.set(row.id, { id: newId(), sourceId: doc.sourceId, generation: doc.generation, title: doc.title, order });
+        return { ...copy, cells: doc ? { ...copy.cells, [rowTitles]: doc.title } : copy.cells,
+          createdAt: date, updatedAt: date, createdBy: actor.id, updatedBy: actor.id };
+      });
+      const rowLayoutTabs = data.rowLayoutTabs && { ...data.rowLayoutTabs, tabs: data.rowLayoutTabs.tabs.flatMap((tab) => {
+        if (tab.sourceId === source.id) return [{ ...tab, sourceId: destination.id }];
+        // An external relation points to the original host database.
+        return tab.relationPropertyId ? [] : [tab];
+      }) };
+      const templates = data.templates?.map((template) => request.withContent ? template : {
+        ...template, cells: Object.fromEntries(Object.entries(template.cells).map(([id, cell]) => [id, selfRelations.has(id) ? [] : cell])),
+      });
+      const draft = normalizeDatabase({ ...data, title, revision: 0, rows, templates, rowLayoutTabs,
+        structureLock: undefined, dateFilterSnapshot: undefined, publishedRowLayout: undefined,
+        schema: { properties: data.schema.properties.map((prop) => selfRelations.has(prop.id)
+          ? { ...prop, relation: { databaseId: destination.id } } : prop) },
+      });
+      const externalIds = [...new Set([
+        ...draft.schema.properties.flatMap(({ relation }) => relation ? [relation.databaseId] : []),
+        ...(draft.rowLayoutTabs?.tabs.map(({ sourceId }) => sourceId) ?? []),
+      ])].filter((id) => id !== destination.id);
+      if (!await databaseDuplicateCanReadReferences(db, source, externalIds, actor.id))
+        return deny('A related database is not accessible', 403);
+      await validateReferences(db, actor.id, destination, draft, {
+        ...draft, schema: { properties: [] }, rows: [], templates: undefined, rowLayoutTabs: undefined,
+      }, draft.rows, true);
+      for (const row of draft.rows) {
+        const doc = documents.get(row.id);
+        if (doc) row.pageId = doc.id;
+      }
+      const content = JSON.stringify(draft);
+      if (new TextEncoder().encode(content).byteLength > 4 * 1024 * 1024) return deny('Database is too large');
+      if (await commitDatabaseDuplicate(db, source, destination, request, actor, original.raw, content, [...documents.values()], externalIds)) {
+        const committed = await getPage(db, destination.id);
+        if (committed) return c.json(committed, 201);
+      }
+    }
+    return deny('The source database changed repeatedly. Please retry.', 409);
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
 interface DatabaseMutationResult {
   page: Page;
   data: DbData;
