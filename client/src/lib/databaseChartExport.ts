@@ -1,5 +1,6 @@
 import { paintDatabaseChart, type ChartInk, type DrawOptions } from './databaseChartCanvas';
 import { fitChartText, svgChartDocument } from './databaseChartPaint';
+import { downloadFile } from './downloadFile';
 
 export type ChartExportBackground = 'light' | 'dark' | 'transparent';
 
@@ -103,12 +104,5 @@ export async function chartPng(svg: Blob) {
 }
 
 export function downloadChartImage(blob: Blob, name: string, extension: 'svg' | 'png') {
-  const link = document.createElement('a');
-  const url = URL.createObjectURL(blob);
-  link.href = url;
-  link.download = `${name.replaceAll(/[/\\:*?"<>|]/g, '-').trim() || 'chart'}.${extension}`;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadFile(blob, `${name.replaceAll(/[/\\:*?"<>|]/g, '-').trim() || 'chart'}.${extension}`);
 }

@@ -24,7 +24,7 @@ export function getWorkspaceId() {
   return selectedWorkspaceId;
 }
 
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
+async function request<T>(url: string, options?: RequestInit, trackPageRevision = true): Promise<T> {
   const locale = getPreferredLocale();
   const headers = new Headers(options?.headers || undefined);
   if (selectedWorkspaceId && !headers.has('X-Workspace-Id'))
@@ -58,7 +58,7 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     throw new ApiError(body.error || `HTTP ${res.status}`, res.status);
   }
   const pageMatch = /^\/api\/pages\/([^/]+)(?:\/content)?$/.exec(url);
-  if (pageMatch && res.headers.get('ETag'))
+  if (trackPageRevision && pageMatch && res.headers.get('ETag'))
     contentRevisions.set(pageMatch[1], res.headers.get('ETag')!);
   return res.json();
 }
@@ -683,10 +683,12 @@ export function fetchPages({ workspaceId, signal }: { workspaceId?: string | nul
   });
 }
 
-export function fetchPage(id: string, workspaceId?: string | null) {
+export function fetchPage(id: string, workspaceId?: string | null,
+  options?: { signal?: AbortSignal; trackRevision?: boolean }) {
   return request<Page & { content: string }>(
     `${BASE}/pages/${id}`,
-    workspaceId ? { headers: { 'X-Workspace-Id': workspaceId } } : undefined,
+    { headers: workspaceId ? { 'X-Workspace-Id': workspaceId } : undefined, signal: options?.signal },
+    options?.trackRevision,
   );
 }
 
@@ -852,8 +854,11 @@ export function duplicateDatabase(id: string, withContent: boolean, requestId: s
   });
 }
 
-export function fetchDatabase(id: string, signal?: AbortSignal) {
-  return request<DbData>(`${BASE}/database/${id}`, { signal });
+export function fetchDatabase(id: string, signal?: AbortSignal, workspaceId?: string | null) {
+  return request<DbData>(`${BASE}/database/${id}`, {
+    headers: workspaceId ? { 'X-Workspace-Id': workspaceId } : undefined,
+    signal,
+  });
 }
 
 export interface DatabaseViewIndex {

@@ -1280,6 +1280,7 @@ function DatabasePanel({
                 canEdit={canEdit && !readOnly && !!actorId}
                 canUndo={history.canUndo} canRedo={history.canRedo} historyBusy={history.busy}
                 locked={!!data.structureLock}
+                currentViewId={view.id} exportChoices={choices}
                 onUndo={(invoker) => { void runPageHistory('undo', invoker); }}
                 onRedo={(invoker) => { void runPageHistory('redo', invoker); }}
                 onHistory={(invoker) => documentHistory.current?.open(invoker) ?? false}

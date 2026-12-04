@@ -1,16 +1,20 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Copy, History, Link2, LockKeyhole, MoveRight, Redo2, Star, Trash2, Undo2 } from 'lucide-react';
+import { Copy, Download, History, Link2, LockKeyhole, MoveRight, Redo2, Star, Trash2, Undo2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
 import * as api from '../../lib/api';
+import { databaseExportPageLoader } from '../../lib/databaseExportPages';
+import { downloadFile } from '../../lib/downloadFile';
 import { recentPages } from '../../lib/recentPages';
+import { useWorkspaces } from '../../workspaces';
 import { PageActionMenu, type PageActionMenuItem } from '../PageActionMenu';
+import { DatabaseExportDialog, type DatabaseExportOptions } from './DatabaseExportDialog';
 import { DatabaseMoveDialog, type DatabaseMoveDestination } from './DatabaseMoveDialog';
 
 type ActionDialogMode = 'trash' | 'duplicate';
-type DialogMode = ActionDialogMode | 'move';
+type DialogMode = ActionDialogMode | 'move' | 'export';
 type Operation = 'favorite' | ActionDialogMode;
 
 interface MoveLocations {
@@ -74,6 +78,8 @@ interface Props {
   canRedo: boolean;
   historyBusy: boolean;
   locked: boolean;
+  currentViewId: string;
+  exportChoices: NonNullable<api.DbData['relationOptions']>;
   onUndo: (invoker?: HTMLElement) => void;
   onRedo: (invoker?: HTMLElement) => void;
   onHistory: (invoker?: HTMLElement) => boolean;
@@ -138,15 +144,19 @@ const compactQuery = '(max-width: 700px)';
 
 export function DatabasePageMenu({
   pageId, title, workspaceId, canEdit, canUndo, canRedo, historyBusy, locked,
+  currentViewId, exportChoices,
   onUndo, onRedo, onHistory, onLock,
 }: Props) {
   const { t } = useI18n();
   const { user, pages, favorites, refreshPages } = useAppContext();
+  const { active: workspace } = useWorkspaces();
   const navigate = useNavigate();
   const area = useRef<HTMLDivElement>(null);
   const mounted = useRef(false);
   const busy = useRef(false);
   const moveRequest = useRef<AbortController>(null);
+  const exportRequest = useRef<AbortController>(null);
+  const exportViewId = useRef(currentViewId);
   const duplicateRequests = useRef(new Map<boolean, string>());
   const [operation, setOperation] = useState<Operation>();
   const [mode, setMode] = useState<DialogMode>();
@@ -162,6 +172,7 @@ export function DatabasePageMenu({
     return () => {
       mounted.current = false;
       moveRequest.current?.abort();
+      exportRequest.current?.abort();
       media.removeEventListener('change', resize);
     };
   }, []);
@@ -174,6 +185,7 @@ export function DatabasePageMenu({
   const invoker = () => area.current?.querySelector<HTMLButtonElement>('[data-page-action-menu-trigger]') ?? undefined;
   const closeDialog = () => {
     moveRequest.current?.abort();
+    exportRequest.current?.abort();
     setMode(undefined);
     requestAnimationFrame(() => invoker()?.focus({ preventScroll: true }));
   };
@@ -230,6 +242,9 @@ export function DatabasePageMenu({
   const source = pages[pageId];
   const canMove = canEdit && !!user && source?.permission === 'full' && !source.wrappedKey &&
     (!source.parentId || editable(pages[source.parentId]));
+  const requiresFullExportAccess = workspace.role === 'guest';
+  const canExport = !!user && !!source?.permission && !source.wrappedKey &&
+    (!requiresFullExportAccess || source.permission === 'full');
   const openMove = async () => {
     if (!canMove || !isCurrent()) return;
     const controller = new AbortController();
@@ -257,6 +272,37 @@ export function DatabasePageMenu({
     if (!isCurrent()) return;
     await refreshPages();
     if (isCurrent()) setNotice({ text: t('page.actions.moved'), error: false });
+  };
+  const prepareExport = async (options: DatabaseExportOptions) => {
+    if (!canExport || !isCurrent()) throw new Error(t('dbx.exportDialog.accessChanged'));
+    const controller = new AbortController();
+    exportRequest.current?.abort();
+    exportRequest.current = controller;
+    const { signal } = controller;
+    try {
+      const [data, { exportDatabase }] = await Promise.all([
+        api.fetchDatabase(pageId, signal, workspaceId),
+        import('../../lib/databaseExport'),
+      ]);
+      if (!data.permission || (requiresFullExportAccess && data.permission !== 'full'))
+        throw new Error(t('dbx.exportDialog.accessChanged'));
+      const viewId = options.scope === 'current' ? exportViewId.current : data.defaultViewId;
+      const view = data.views.find(({ id }) => id === viewId);
+      if (!view) throw new Error(t('dbx.exportDialog.viewChanged'));
+      const loadPage = options.includeSubpages
+        ? await databaseExportPageLoader(workspaceId, source.workspaceId ?? null, signal)
+        : undefined;
+      const { blob, filename } = await exportDatabase({
+        data, view, databaseId: pageId, titleFallback: t('sidebar.untitledDatabase'),
+        includeSubpages: options.includeSubpages, createFolders: options.createFolders ?? false,
+        loadPage, choices: exportChoices, signal,
+      });
+      if (!isCurrent() || signal.aborted) return;
+      downloadFile(blob, filename);
+      setNotice({ text: t('page.actions.exported'), error: false });
+    } finally {
+      if (exportRequest.current === controller) exportRequest.current = null;
+    }
   };
 
   const groups: PageActionMenuItem[][] = [[
@@ -289,6 +335,10 @@ export function DatabasePageMenu({
       disabled: !!operation, run: () => { void openMove(); } });
     groups.push(placement);
   }
+  if (canExport) groups.push([{
+    id: 'export', label: t('page.actions.export'), icon: <Download size={16} />, disabled: !!operation,
+    run: () => { setNotice(undefined); exportViewId.current = currentViewId; setMode('export'); },
+  }]);
   return (
     <div ref={area} className="database-page-menu">
       <PageActionMenu label={t('page.actions.label')} groups={groups} />
@@ -302,7 +352,10 @@ export function DatabasePageMenu({
           onMove={move} onClose={closeDialog}
         />
       )}
-      {mode && mode !== 'move' && canEdit && (
+      {mode === 'export' && (
+        <DatabaseExportDialog supportsFolders onExport={prepareExport} onClose={closeDialog} />
+      )}
+      {(mode === 'trash' || mode === 'duplicate') && canEdit && (
         <DatabasePageActionDialog mode={mode} title={title} busy={!!operation} error={notice?.error ? notice.text : undefined} onClose={closeDialog}
           onTrash={() => { void trash(); }} onDuplicate={(withContent) => { void duplicate(withContent); }} />
       )}
