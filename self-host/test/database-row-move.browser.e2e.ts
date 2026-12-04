@@ -580,8 +580,138 @@ try {
   assert.equal(branchDestinationPage.url(), branchUrl);
   await branchDestinationPage.close();
 
+  stage = 'database keyboard history interleaves row moves and cell edits after the toast closes';
+  const keyboardSource = await makePage('키보드 실행 취소 원본', { type: 'database' });
+  const keyboardTarget = await makePage('키보드 다시 실행 대상', { type: 'database' });
+  const keyboardMovedId = 'keyboard-row-moved';
+  const keyboardSurvivorId = 'keyboard-row-survivor';
+  const keyboardMovedTitle = '키보드로 오가는 항목';
+  const keyboardOriginalText = '기존 메모';
+  const keyboardEditedText = '이동한 뒤 저장한 메모';
+  const keyboardBody = '실행 취소와 다시 실행 후 유지할 본문';
+  const keyboardProperty = { id: 'keyboard-notes', type: 'text', name: '키보드 메모' } as const;
+  await mutate(keyboardSource, { type: 'property.add', property: keyboardProperty });
+  await mutate(keyboardSource, { type: 'row.add', row: { id: keyboardMovedId, cells: { title: keyboardMovedTitle }, createdAt: now, updatedAt: now } });
+  await mutate(keyboardSource, { type: 'row.add', row: { id: keyboardSurvivorId,
+    cells: { title: '이동하지 않는 항목', [keyboardProperty.id]: keyboardOriginalText }, createdAt: now, updatedAt: now } });
+  const { pageId: keyboardPageId } = await request<{ pageId: string }>(`${databaseApi(keyboardSource)}/row/${keyboardMovedId}/page`);
+  await saveBody(keyboardPageId, keyboardBody);
+  const keyboardUrl = `${origin}/${keyboardSource.id}`;
+  await page.goto(keyboardUrl);
+  await row(keyboardMovedId).hover();
+  await row(keyboardMovedId).locator('button.qdb-row-actions').click();
+  await row(keyboardMovedId).locator(`[data-row-move-action="${keyboardMovedId}"]`).click();
+  await search.fill(keyboardTarget.title);
+  await page.locator(`[data-library-move-database="${keyboardTarget.id}"]`).click();
+  const keyboardMove = await applyMove(keyboardSource, [keyboardMovedId], { kind: 'database', databaseId: keyboardTarget.id });
+  assert.ok(keyboardMove.ok(), await keyboardMove.text());
+  const keyboardResult = await keyboardMove.json() as DatabaseRowMoveResult;
+  assert.ok(keyboardResult.undoId);
+  assert.deepEqual(keyboardResult.movedIds, [keyboardPageId]);
+  assert.deepEqual(keyboardResult.rows.map(({ sourceRowId, pageId }) => ({ sourceRowId, pageId })), [{ sourceRowId: keyboardMovedId, pageId: keyboardPageId }]);
+  await row(keyboardMovedId).waitFor({ state: 'hidden' });
+  const movedToast = page.locator('[data-database-row-moved]');
+  await movedToast.getByRole('button', { name: '닫기', exact: true }).click();
+  await movedToast.waitFor({ state: 'hidden' });
+
+  const keyboardCell = row(keyboardSurvivorId).locator(`td[data-property-id="${keyboardProperty.id}"]`);
+  const keyboardEditor = keyboardCell.getByRole('textbox', { name: keyboardProperty.name, exact: true });
+  const keyboardEndpoint = databaseApi(keyboardSource);
+  const keyboardWrites: string[] = [];
+  page.on('request', (entry) => {
+    const path = new URL(entry.url()).pathname;
+    if (path.startsWith(`${keyboardEndpoint}/`) && entry.method() === 'POST') keyboardWrites.push(path);
+  });
+  const keyboardReady = () => page.locator('section[data-database-history-surface][aria-busy="false"]').waitFor();
+  const keyboardWrite = async (path: string, action: () => Promise<void>, type?: string) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === `${keyboardEndpoint}/${path}` && entry.request().method() === 'POST' &&
+        (!type || entry.request().postDataJSON()?.type === type)),
+      action(),
+    ]);
+    assert.ok(response.ok(), await response.text());
+    return response;
+  };
+  const assertKeyboardPlacement = async (parent: Page, survivorText: string) => {
+    const [sourceData, targetData, rowDocument] = await Promise.all([
+      readDb(keyboardSource), readDb(keyboardTarget), readBody(keyboardPageId, keyboardBody),
+    ]);
+    assert.equal(rowDocument.parentId, parent.id);
+    const survivor = sourceData.rows.find(({ id }) => id === keyboardSurvivorId);
+    assert.equal(survivor?.cells[keyboardProperty.id], survivorText);
+    if (parent.id === keyboardSource.id) {
+      assert.deepEqual(sourceData.rows.map(({ id }) => id), [keyboardMovedId, keyboardSurvivorId]);
+      assert.equal(sourceData.rows[0].pageId, keyboardPageId);
+      assert.equal(targetData.rows.length, 0);
+      await row(keyboardMovedId).getByText(keyboardMovedTitle, { exact: true }).waitFor();
+    } else {
+      assert.deepEqual(sourceData.rows.map(({ id }) => id), [keyboardSurvivorId]);
+      assert.equal(targetData.rows.length, 1);
+      assert.equal(targetData.rows[0].pageId, keyboardPageId);
+      assert.equal(targetData.rows[0].cells.title, keyboardMovedTitle);
+      await row(keyboardMovedId).waitFor({ state: 'hidden' });
+    }
+    await keyboardCell.getByText(survivorText, { exact: true }).waitFor();
+    assert.equal(page.url(), keyboardUrl);
+    await keyboardReady();
+  };
+  await assertKeyboardPlacement(keyboardTarget, keyboardOriginalText);
+
+  await keyboardCell.press('F2');
+  await keyboardEditor.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(input.value.length, input.value.length));
+  await keyboardEditor.pressSequentially('X');
+  assert.equal(await keyboardEditor.inputValue(), `${keyboardOriginalText}X`);
+  await keyboardEditor.press('ControlOrMeta+z');
+  assert.equal(await keyboardEditor.inputValue(), keyboardOriginalText);
+  await keyboardEditor.press('Escape');
+  await keyboardEditor.waitFor({ state: 'hidden' });
+  assert.deepEqual(keyboardWrites, []);
+  await assertKeyboardPlacement(keyboardTarget, keyboardOriginalText);
+
+  await keyboardCell.press('F2');
+  await keyboardEditor.fill(keyboardEditedText);
+  const keyboardEdit = await keyboardWrite('mutate', () => keyboardEditor.press('Enter'), 'row.update');
+  const cellHistoryId = keyboardEdit.request().postDataJSON().historyId as string;
+  assert.ok(cellHistoryId);
+  await assertKeyboardPlacement(keyboardTarget, keyboardEditedText);
+
+  const keyboardHistory = async (direction: 'undo' | 'redo') => {
+    const response = await keyboardWrite('mutate', () => keyboardCell.press(direction === 'undo' ? 'ControlOrMeta+z' : 'ControlOrMeta+Shift+z'), 'row.history');
+    const { requestId } = response.request().postDataJSON();
+    assert.ok(requestId);
+    assert.deepEqual(response.request().postDataJSON(), { type: 'row.history', historyId: cellHistoryId, direction, requestId });
+  };
+  const keyboardUndoRow = async (undoId: string) => {
+    const response = await keyboardWrite('rows/move/undo', () => keyboardCell.press('ControlOrMeta+z'));
+    assert.deepEqual(response.request().postDataJSON(), { undoId });
+    const result = await response.json() as DatabaseRowMoveUndoResult;
+    assert.deepEqual(result.restoredIds, [keyboardMovedId]);
+    assert.ok(result.redoId);
+    return result.redoId;
+  };
+  await keyboardHistory('undo');
+  await assertKeyboardPlacement(keyboardTarget, keyboardOriginalText);
+  const redoId = await keyboardUndoRow(keyboardResult.undoId);
+  await assertKeyboardPlacement(keyboardSource, keyboardOriginalText);
+  await screenshot('keyboard-move-undo');
+
+  const keyboardRedo = await keyboardWrite('rows/move/redo', () => keyboardCell.press('ControlOrMeta+Shift+z'));
+  assert.deepEqual(keyboardRedo.request().postDataJSON(), { redoId });
+  const repeatedMove = await keyboardRedo.json() as DatabaseRowMoveResult;
+  assert.deepEqual(repeatedMove.movedIds, [keyboardPageId]);
+  assert.ok(repeatedMove.undoId);
+  await assertKeyboardPlacement(keyboardTarget, keyboardOriginalText);
+  await keyboardHistory('redo');
+  await assertKeyboardPlacement(keyboardTarget, keyboardEditedText);
+  await keyboardHistory('undo');
+  await assertKeyboardPlacement(keyboardTarget, keyboardOriginalText);
+  await keyboardUndoRow(repeatedMove.undoId);
+  await assertKeyboardPlacement(keyboardSource, keyboardOriginalText);
+  await page.goto(`${origin}/${keyboardPageId}`);
+  await document.getByText(keyboardBody, { exact: true }).waitFor();
+
   assert.deepEqual(runtimeErrors, []);
-  console.log('Verified row moves from materialized pages and linked views, unopened bulk rows, nested branches, and Undo preserving canonical documents, dependencies, and concurrent additions.');
+  console.log('Verified database row moves, Undo preserving concurrent additions, and keyboard Undo/Redo interleaving row moves and cell edits.');
 } catch (error) {
   console.error('Database row move browser failure stage:', stage, '\nBrowser runtime errors:', runtimeErrors);
   const page = browser.contexts().flatMap((context) => context.pages()).at(-1);
