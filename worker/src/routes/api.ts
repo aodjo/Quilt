@@ -29,6 +29,7 @@ import { pageAccessRequestsRouter } from './page-access-requests';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPageEditor } from '../db/page-editors';
 import { pageCreationTimestamp, recordPageCreator } from '../db/page-creators';
+import { readPageArchive, setPageArchive } from '../db/page-archives';
 import { canAccessPage } from '../db/access';
 import {
   getPage,
@@ -271,7 +272,27 @@ apiRouter.get('/pages/:id', async (c) => {
       ? chartSafeDatabaseContent(content.content)
       : content?.content ?? '',
     share,
+    archive: await readPageArchive(c.env.DB, got.page, userId),
   });
+});
+
+apiRouter.get('/pages/:id/archive', async (c) => {
+  const got = await accessPage(c, c.req.param('id'), 'view');
+  if ('response' in got) return got.response;
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({ archive: await readPageArchive(c.env.DB, got.page, c.get('userId')) });
+});
+
+apiRouter.put('/pages/:id/archive', async (c) => {
+  const got = await accessPage(c, c.req.param('id'), 'edit');
+  if ('response' in got) return got.response;
+  const body = await c.req.json<{ archived?: unknown }>().catch(() => null);
+  if (typeof body?.archived !== 'boolean') return c.json({ error: c.get('t')('api.invalidPageArchive') }, 400);
+  const userId = c.get('userId');
+  if (!await setPageArchive(c.env.DB, got.page, userId, body.archived))
+    return c.json({ error: c.get('t')('errors.forbidden') }, 403);
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({ archive: await readPageArchive(c.env.DB, got.page, userId) });
 });
 
 /** POST /api/pages */

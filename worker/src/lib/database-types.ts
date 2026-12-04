@@ -333,6 +333,8 @@ export interface DbData {
   title: string;
   schema: { properties: DbProperty[] };
   rows: DbRow[];
+  /** Direct archive state of materialized row pages, projected by the server. */
+  archivedRowIds?: string[];
   /** Included only in the response to a recorded or reversed cell edit. */
   rowHistory?: DbRowHistoryResult;
   views: DbView[];

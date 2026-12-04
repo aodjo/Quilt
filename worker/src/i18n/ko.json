@@ -81,6 +81,7 @@
     "invalidInboxKind": "알림 유형을 확인하세요.",
     "invalidInboxCursor": "받은 알림을 새로고침한 후 다시 시도하세요.",
     "invalidInboxPatch": "읽음 또는 보관 상태를 확인하세요.",
+    "invalidPageArchive": "페이지를 보관할지 보관을 해제할지 선택하세요.",
     "inboxSnapshotChanged": "받은 알림이 변경되었습니다. 새로고침한 후 다시 시도하세요.",
     "tooManyShares": "한 요청에 키가 너무 많습니다.",
     "urlRequired": "url 파라미터가 필요합니다.",

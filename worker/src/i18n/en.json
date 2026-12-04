@@ -81,6 +81,7 @@
     "invalidInboxKind": "Choose a valid notification type.",
     "invalidInboxCursor": "Reload the inbox to continue.",
     "invalidInboxPatch": "Choose a valid read or archive state.",
+    "invalidPageArchive": "Choose whether to archive or unarchive this page.",
     "inboxSnapshotChanged": "The inbox changed. Reload it and try again.",
     "tooManyShares": "Too many keys in one request.",
     "urlRequired": "url parameter is required.",

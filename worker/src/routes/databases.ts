@@ -70,6 +70,7 @@ import { DatabaseMoveError, moveDatabase } from '../db/database-move';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPageEditor } from '../db/page-editors';
 import { databaseRowCreatorStatements } from '../db/page-creators';
+import { databaseArchivedRowIds } from '../db/page-archives';
 import { recordPersonAssignments } from '../db/inbox';
 import {
   deletedDatabaseProperty,
@@ -251,7 +252,12 @@ async function readLinkTabSource(db: D1Database, host: Page, id: string, resolve
   const page = id === host.id ? host : await linkReadableDatabase(db, id, host);
   if (!page) return null;
   try {
-    return { page, data: (await stored(db, page, resolveTitles)).data };
+    const { data } = await stored(db, page, resolveTitles);
+    if (resolveTitles) {
+      const archivedRowIds = await databaseArchivedRowIds(db, page, data.rows);
+      if (archivedRowIds.length) data.archivedRowIds = archivedRowIds;
+    }
+    return { page, data };
   } catch (error) {
     if (error instanceof HttpError) return null;
     throw error;
@@ -435,12 +441,14 @@ async function decorate(
     if (id === page.id) return source;
     return related[id] ?? (attempted.has(id) ? null : relatedDatabase(c.env.DB, c.get('userId'), page, id));
   }, editor);
+  const archivedRowIds = await databaseArchivedRowIds(c.env.DB, page, data.rows);
   return projectDatabaseConditionalColors(projectDatabaseGroupSettings(projectChartGroupScopes({
     ...projectDatabaseTemplates(
       projectDatabaseStructureLock(projectDatabaseRowLayoutTabs(data, ({ id }) => readableTabs.has(id)), editor ? c.get('userId') : undefined),
       includeTemplates && editor,
     ),
     ...evaluateDatabase(data, related),
+    ...(archivedRowIds.length && { archivedRowIds }),
     relationOptions: options,
     rowIcons,
     permission: permission!,
