@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
 import { chromium, type BrowserContext, type Page as BrowserPage } from 'playwright';
 import { Hono } from 'hono';
@@ -2081,6 +2081,8 @@ try {
   };
   const exportDialogFor = (tablePage = current) => tablePage.locator('dialog[data-database-export-dialog][open]');
   const databaseExportDialog = exportDialogFor();
+  const databaseExportFormat = databaseExportDialog.locator('select[data-database-export-format]');
+  const databaseExportContent = databaseExportDialog.locator('select[data-database-export-content]');
   const databaseExportScope = databaseExportDialog.locator('select[data-database-export-scope]');
   const exportSubpages = databaseExportDialog.locator('input[data-database-export-subpages]');
   const exportFolders = databaseExportDialog.locator('input[data-database-export-folders]');
@@ -2111,6 +2113,7 @@ try {
     ['첫 메모', materializedExportText, '연결 표 첫 메모'],
   ];
   await openDatabaseExport();
+  assert.equal(await databaseExportFormat.inputValue(), 'markdown');
   assert.equal(await databaseExportScope.inputValue(), 'current');
   assert.equal(await exportSubpages.isChecked(), false);
   assert.equal(await exportFolders.isEnabled(), false);
@@ -2164,6 +2167,11 @@ try {
 
   await current.setViewportSize({ width: 390, height: 844 });
   await openDatabaseExport();
+  await databaseExportFormat.waitFor();
+  assert.deepEqual(await databaseExportFormat.locator('option').evaluateAll((options) =>
+    options.map((option) => (option as HTMLOptionElement).value)), ['markdown', 'html']);
+  await databaseExportFormat.selectOption('html');
+  assert.equal(await databaseExportContent.isVisible(), false);
   assert.equal(await databaseExportScope.isVisible(), false);
   assert.equal(await exportFolders.isVisible(), false);
   await exportSubpages.waitFor();
@@ -2172,6 +2180,139 @@ try {
   await databaseExportDialog.waitFor({ state: 'hidden' });
   await current.setViewportSize({ width: 1910, height: 1080 });
   console.log('Verified: actual ZIP downloads contain scoped RFC 4180 CSV and the correct materialized and lazy row Markdown');
+
+  stage = 'database HTML export opens offline with scoped rows and relative Korean archive links';
+  const htmlLiteral = '<em data-export-literal="cell">태그 그대로</em> & "확인"';
+  const nestedHtmlLiteral = '<i data-export-literal="body">문서 태그 그대로</i>';
+  const nestedHtmlBody = '오프라인 HTML에 포함할 실제 하위 페이지 본문';
+  const htmlAttachment: DbProperty = { id: 'export-html-file', name: '내보내기 첨부', type: 'file' };
+  const externalHtmlFile = 'https://example.invalid/linked-image.png';
+  const fixturePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64');
+  const imageUpload = await owner.request.post(`${origin}/api/upload`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    multipart: { file: { name: '한글 첨부.png', mimeType: 'image/png', buffer: fixturePng } },
+  });
+  assert.equal(imageUpload.ok(), true, await imageUpload.text());
+  const { url: uploadedHtmlFile } = await imageUpload.json() as { url: string };
+  assert.match(uploadedHtmlFile, /^\/uploads\/[\w-]+\.png$/);
+  const nestedHtmlPage = await createMoveDocument(owner, '한글 하위 문서', preservedHistoryRowId);
+  const nestedHtmlContent = JSON.stringify([{
+    id: 'html-export-child-paragraph', type: 'paragraph', props: {}, children: [],
+    content: [
+      { type: 'text', text: nestedHtmlBody, styles: { bold: true } },
+      { type: 'text', text: ` ${nestedHtmlLiteral} `, styles: {} },
+      { type: 'text', text: '일반 링크', styles: { link: 'https://example.invalid/guide' } },
+      { type: 'text', text: ' 일반 링크와 다른 텍스트', styles: {} },
+      { type: 'text', text: '지원하지 않는 링크', styles: { link: '/help' } },
+    ],
+  }]);
+  await request(owner, `/api/pages/${nestedHtmlPage.id}/content`, 'PUT', { content: nestedHtmlContent });
+  const nestedHtmlDatabase = await request<Page>(owner, '/api/pages', 'POST', {
+    title: '한글 하위 데이터베이스', type: 'database', scope: 'personal', parentId: nestedHtmlPage.id,
+  });
+  const nestedHtmlRowTitle = '하위 표의 실제 항목';
+  const nestedHtmlData = await mutate({ type: 'row.add', row: row('export-nested-row', nestedHtmlRowTitle) }, nestedHtmlDatabase.id);
+  const nestedHtmlLinkedId = crypto.randomUUID();
+  await request(owner, `/api/database/${nestedHtmlDatabase.id}/linked`, 'POST', {
+    id: nestedHtmlLinkedId, pageId: nestedHtmlPage.id, view: { ...nestedHtmlData.views[0], id: nestedHtmlLinkedId },
+  });
+  await mutate({ type: 'property.add', property: htmlAttachment }, historySource.id);
+  await mutate({ type: 'row.update', id: 'history-first', cells: {
+    [exportText.id]: htmlLiteral, [htmlAttachment.id]: [uploadedHtmlFile, externalHtmlFile],
+  } }, historySource.id);
+  const sourceBeforeHtmlExport = await historyData();
+  await current.reload();
+  await clipboardCell('history-first', exportText).getByText(htmlLiteral, { exact: true }).waitFor();
+  await openDatabaseExport();
+  assert.equal(await databaseExportFormat.inputValue(), 'html');
+  assert.equal(await databaseExportScope.inputValue(), 'current');
+  assert.equal(await databaseExportContent.inputValue(), 'everything');
+  await exportSubpages.check();
+  await exportFolders.check();
+  await screenshot('database-export-html');
+  const htmlArchive = await downloadDatabaseExport();
+  const htmlIndex = `${historySource.title}.html`;
+  const htmlFirst = `${historySource.title}/첫 메모.html`;
+  const htmlLast = `${historySource.title}/마지막 메모.html`;
+  const htmlNested = `${historySource.title}/첫 메모/${nestedHtmlPage.title}.html`;
+  const htmlNestedDatabase = `${historySource.title}/첫 메모/${nestedHtmlPage.title}/${nestedHtmlDatabase.title}.html`;
+  const htmlNestedRow = `${historySource.title}/첫 메모/${nestedHtmlPage.title}/${nestedHtmlDatabase.title}/${nestedHtmlRowTitle}.html`;
+  const htmlAssetFiles = [...htmlArchive.keys()].filter((name) => name.startsWith('assets/'));
+  assert.equal(htmlAssetFiles.length, 1);
+  const htmlPng = htmlAssetFiles[0];
+  assert.match(htmlPng, /^assets\/.+\.png$/);
+  assert.deepEqual(htmlArchive.get(htmlPng), fixturePng);
+  const expectedHtmlPaths = [htmlIndex, htmlFirst, htmlLast, htmlNested, htmlNestedDatabase, htmlNestedRow];
+  assert.deepEqual([...htmlArchive.keys()].sort(), [...expectedHtmlPaths, htmlPng].sort());
+
+  await openDatabaseExport();
+  await databaseExportContent.selectOption('no_files');
+  await exportSubpages.check();
+  await exportFolders.check();
+  const htmlWithoutFiles = await downloadDatabaseExport();
+  assert.deepEqual([...htmlWithoutFiles.keys()].sort(), expectedHtmlPaths.sort());
+  assert.deepEqual((await historyData()).rows, sourceBeforeHtmlExport.rows);
+
+  const extractedHtmlDirectory = mkdtempSync(join(directory, 'offline-database-export-'));
+  for (const [name, bytes] of htmlArchive) {
+    const path = resolve(extractedHtmlDirectory, name);
+    assert.ok(path.startsWith(`${extractedHtmlDirectory}${sep}`));
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, bytes);
+  }
+  const offlineArchive = await browser.newContext({ offline: true, locale: 'ko-KR' });
+  const offlineRequests: string[] = [];
+  await offlineArchive.route(/^https?:\/\//i, (route) => route.abort('internetdisconnected'));
+  offlineArchive.on('request', (entry) => {
+    if (/^https?:/i.test(entry.url())) offlineRequests.push(entry.url());
+  });
+  const offlinePage = await offlineArchive.newPage();
+  offlinePage.setDefaultTimeout(15000);
+  offlinePage.on('pageerror', (error) => errors.push(error.message));
+  const archiveUrl = (path: string) => pathToFileURL(join(extractedHtmlDirectory, path)).href;
+  const followArchiveLink = async (link: ReturnType<BrowserPage['locator']>, path: string) => {
+    const href = await link.getAttribute('href');
+    assert.ok(href && !/^(?:[a-z][a-z\d+.-]*:|\/)/i.test(href));
+    const url = archiveUrl(path);
+    assert.equal(new URL(href, offlinePage.url()).href, url);
+    await Promise.all([offlinePage.waitForURL(url), link.click()]);
+  };
+  await offlinePage.goto(archiveUrl(htmlIndex));
+  assert.equal(new URL(offlinePage.url()).protocol, 'file:');
+  const archiveTable = offlinePage.getByRole('table');
+  assert.deepEqual(await archiveTable.getByRole('columnheader').allTextContents(), [...expectedCurrentCsv[0], htmlAttachment.name]);
+  assert.deepEqual(await archiveTable.locator('tbody tr').evaluateAll((rows) =>
+    rows.map((row) => Array.from(row.querySelectorAll('td,th'), (cell) => cell.textContent?.trim()).slice(0, 3))), [
+    expectedCurrentCsv[1], ['첫 메모', htmlLiteral, '연결 표 첫 메모'],
+  ]);
+  assert.equal(await archiveTable.locator('[data-export-literal]').count(), 0);
+  assert.equal(await archiveTable.locator(`a[href="${externalHtmlFile}"]`).count(), 1);
+  await offlinePage.screenshot({ path: join(root, '.playwright-mcp/database-cells-export-html-offline.png'), fullPage: true });
+  await followArchiveLink(archiveTable.locator('a[href^="assets/"]'), htmlPng);
+  assert.deepEqual(await offlinePage.locator('img').evaluate(async (image: HTMLImageElement) => {
+    await image.decode();
+    return [image.naturalWidth, image.naturalHeight];
+  }), [1, 1]);
+  await offlinePage.goBack();
+  await followArchiveLink(archiveTable.getByRole('link', { name: '마지막 메모', exact: true }), htmlLast);
+  await offlinePage.getByRole('heading', { name: '마지막 메모', exact: true }).waitFor();
+  await offlinePage.goBack();
+  await followArchiveLink(archiveTable.getByRole('link', { name: '첫 메모', exact: true }), htmlFirst);
+  await offlinePage.getByText(materializedHistoryBody, { exact: true }).waitFor();
+  await followArchiveLink(offlinePage.getByRole('link', { name: nestedHtmlPage.title, exact: true }), htmlNested);
+  await offlinePage.locator('strong').getByText(nestedHtmlBody, { exact: true }).waitFor();
+  await offlinePage.getByText(nestedHtmlLiteral, { exact: false }).waitFor();
+  assert.equal(await offlinePage.locator('[data-export-literal]').count(), 0);
+  assert.equal(await offlinePage.getByRole('link', { name: '일반 링크', exact: true }).getAttribute('href'), 'https://example.invalid/guide');
+  assert.equal(await offlinePage.getByRole('link', { name: '지원하지 않는 링크', exact: true }).count(), 0);
+  await offlinePage.getByText('지원하지 않는 링크', { exact: false }).waitFor();
+  await offlinePage.getByRole('table').getByText(nestedHtmlRowTitle, { exact: true }).waitFor();
+  await followArchiveLink(offlinePage.getByRole('link', { name: nestedHtmlDatabase.title, exact: true }), htmlNestedDatabase);
+  await followArchiveLink(offlinePage.getByRole('table').getByRole('link', { name: nestedHtmlRowTitle, exact: true }), htmlNestedRow);
+  await followArchiveLink(offlinePage.getByRole('navigation').getByRole('link', { name: nestedHtmlDatabase.title, exact: true }), htmlNestedDatabase);
+  assert.deepEqual(offlineRequests, []);
+  await offlineArchive.close();
+  console.log('Verified: downloaded HTML archive opens offline with scoped, escaped cells and navigable relative links to Korean row and nested documents');
 
   stage = 'page action Trash waits for confirmation and restores the database with its original rows';
   const beforePageTrash = await historyData();
