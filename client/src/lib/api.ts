@@ -4,6 +4,7 @@ import type { DbConditionalColorOperation, DbConditionalColorRule, DbLinkedPrope
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
 import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-types';
 import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
+import type { LibraryResult, LibraryPreferences } from '../../../worker/src/lib/library-types';
 import type { WorkspaceContentFacets, WorkspaceContentFilters, WorkspaceContentManagementDetail, WorkspaceContentManagementRequest,
   WorkspaceContentManagementStatus, WorkspaceContentPermissions, WorkspaceContentRestoreResult, WorkspaceContentResults,
   WorkspaceContentStatus, WorkspaceRestoreDestination } from '../../../worker/src/lib/workspace-content-types';
@@ -789,6 +790,30 @@ export function fetchPages({ workspaceId, signal }: { workspaceId?: string | nul
   return request<FetchPagesResult>(`${BASE}/pages`, {
     headers: workspaceId ? { 'X-Workspace-Id': workspaceId } : undefined,
     signal,
+  });
+}
+
+export function fetchLibrary(workspaceId: string, signal?: AbortSignal) {
+  return request<LibraryResult>(`${BASE}/library`, { headers: { 'X-Workspace-Id': workspaceId }, signal, cache: 'no-store' });
+}
+
+export function saveLibraryPreferences(workspaceId: string, patch: LibraryPreferences, signal?: AbortSignal) {
+  return request<{ preferences: LibraryPreferences }>(`${BASE}/library/preferences`, {
+    method: 'PATCH', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch), signal,
+  });
+}
+
+export function recordLibraryVisit(workspaceId: string, id: string, signal?: AbortSignal) {
+  return request<{ success: boolean }>(`${BASE}/library/visits/${encodeURIComponent(id)}`, {
+    method: 'POST', headers: { 'X-Workspace-Id': workspaceId }, signal,
+  });
+}
+
+export function removeLibraryFavorites(workspaceId: string, ids: string[]) {
+  return request<{ favorites: string[] }>(`${BASE}/library/favorites`, {
+    method: 'DELETE', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids }),
   });
 }
 

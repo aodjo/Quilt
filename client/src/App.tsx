@@ -16,10 +16,12 @@ import { TrashPopup, TrashView } from './components/TrashView';
 import { LoginPage } from './components/LoginPage';
 import { AdminDashboardPage } from './components/AdminDashboardPage';
 import { SearchDialog } from './components/SearchDialog';
+import { LibraryPage } from './components/LibraryPage';
 import { InboxPage, InboxPane, InboxProvider } from './components/Inbox';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { usePages } from './hooks/usePages';
 import { useTheme } from './hooks/useTheme';
+import { useLibrary } from './hooks/useLibrary';
 import type { Page, User, Team } from './lib/api';
 import * as api from './lib/api';
 import { useI18n } from './i18n';
@@ -63,9 +65,11 @@ export const useAppContext = () => useContext(AppContext);
 function PageContent({
   pages,
   pagesLoading,
+  onVisit,
 }: {
   pages: Record<string, Page>;
   pagesLoading: boolean;
+  onVisit: (id: string) => void;
 }) {
   const { pageId } = useParams<{ pageId: string }>();
   const { search } = useLocation();
@@ -77,8 +81,10 @@ function PageContent({
   const [lookup, setLookup] = useState<{ pageId: string; denied: boolean }>();
   const reloadPage = useCallback(() => setLookup(undefined), []);
   useEffect(() => {
-    if (userId && pageId && pageExists) visitPage(userId, workspace.active.id, pageId);
-  }, [userId, pageId, pageExists, workspace.active.id]);
+    if (!userId || !pageId || !pageExists) return;
+    visitPage(userId, workspace.active.id, pageId);
+    onVisit(pageId);
+  }, [userId, pageId, pageExists, workspace.active.id, onVisit]);
 
   const syncAccessiblePage = useEffectEvent(async (page: Page) => {
     if (page.workspaceId && page.workspaceId !== workspace.active.id) {
@@ -239,6 +245,8 @@ function AuthenticatedApp({
   const location = useLocation();
   const { t } = useI18n();
   const { active: workspace } = useWorkspaces();
+  const library = useLibrary(workspace.id);
+  const libraryRoute = location.pathname === '/library' || location.pathname.startsWith('/library/');
   const navigate = useNavigate();
   if (trashPopup && (trashPopup.locationKey !== location.key || trashPopup.workspaceId !== workspace.id)) setTrashPopup(undefined);
   const navigation = useWorkspaceNavigation(location.key, workspace.id);
@@ -351,6 +359,7 @@ function AuthenticatedApp({
               sharedTree={sharedTree}
               personalTree={personalTree}
               teamTrees={teamTrees}
+              libraryPreferences={library.data?.preferences}
               onRefresh={refresh}
               user={user}
               onSearchOpen={() => { closeNavigation(false); setSearchOpen(true); }}
@@ -365,13 +374,15 @@ function AuthenticatedApp({
             <main ref={navigation.main} className="main" tabIndex={-1} inert={navigation.open}>
               <div className="workspace-nav-fallback"><WorkspaceNavigationButton fallback /></div>
               {/* Keyed by path so navigating away clears a captured error. */}
-              <ErrorBoundary key={location.pathname}>
+              <ErrorBoundary key={libraryRoute ? '/library' : location.pathname}>
                 <Routes>
                   <Route path="/inbox" element={<InboxPage />} />
+                  <Route path="/library/:libraryView?" element={<LibraryPage library={library} pagesLoading={pagesLoading}
+                    trees={{ personal: personalTree, shared: sharedTree, teams: teamTrees }} />} />
                   <Route path="/trash" element={<TrashView onRestored={refresh} />} />
                   <Route
                     path="/:pageId"
-                    element={<PageContent pages={pages} pagesLoading={pagesLoading} />}
+                    element={<PageContent pages={pages} pagesLoading={pagesLoading} onVisit={library.visit} />}
                   />
                   <Route path="/" element={<HomePage />} />
                 </Routes>
@@ -457,7 +468,7 @@ export default function App() {
             path="/*"
             element={
               user ? (
-                <WorkspaceProvider user={user}>
+                <WorkspaceProvider key={user.id} user={user}>
                   <AuthenticatedApp
                     user={user}
                     refreshUser={refreshUser}

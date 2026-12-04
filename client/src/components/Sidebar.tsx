@@ -3,10 +3,11 @@ import { ContextMenu } from './ContextMenu';
 import { InputModal, ConfirmModal } from './Modal';
 import { SettingsModal } from './SettingsModal';
 import type { TreeNode, User } from '../lib/api';
+import type { LibraryPreferences } from '../../../worker/src/lib/library-types';
 
 import { useState, useCallback, useRef, useEffect, type Ref } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronsUpDown, House, SquarePen, X } from 'lucide-react';
+import { ChevronsUpDown, House, LibraryBig, SquarePen, X } from 'lucide-react';
 import { useNavigate, Link, NavLink } from 'react-router-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
@@ -22,6 +23,7 @@ interface Props {
   sharedTree: TreeNode[];
   personalTree: TreeNode[];
   teamTrees: Record<string, TreeNode[]>;
+  libraryPreferences?: LibraryPreferences;
   onRefresh: () => void;
   user?: User | null;
   onSearchOpen?: () => void;
@@ -49,6 +51,7 @@ export function Sidebar({
   sharedTree,
   personalTree,
   teamTrees,
+  libraryPreferences,
   onRefresh,
   user,
   onSearchOpen,
@@ -249,7 +252,9 @@ export function Sidebar({
   };
 
   // Favorite pages
-  const favPages = favorites.map((id) => pages[id]).filter((page) => page && !page.archived);
+  const activeFavorites = favorites.map((id) => pages[id]).filter((page) => page && !page.archived);
+  const favPages = activeFavorites.slice(0, libraryPreferences?.favoriteLimit || 100);
+  const sidebarSections = libraryPreferences?.sidebarSections;
   const sharedPages = sharedTree.filter((page) => !page.archived);
   const personalPages = personalTree.filter((page) => !page.archived);
 
@@ -344,6 +349,9 @@ export function Sidebar({
           <span className="sidebar-action-kbd">Ctrl+K</span>
         </button>
         <InboxNav />
+        <NavLink to="/library" className="sidebar-action-btn sidebar-library-link" data-library-nav="">
+          <LibraryBig size={16} aria-hidden="true" />{t('library.title')}
+        </NavLink>
         <Link to="/trash" className="sidebar-action-btn" style={{ textDecoration: 'none' }} onClick={(event) => {
           if (!onTrashOpen || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
               event.shiftKey || event.altKey) return;
@@ -405,8 +413,8 @@ export function Sidebar({
   const navigation = (
     <div className="sidebar-nav">
       {/* Favorites */}
-      {favPages.length > 0 && (
-        <div className="sidebar-section">
+      {sidebarSections?.favorites !== false && favPages.length > 0 && (
+        <div className="sidebar-section" data-sidebar-library-section="favorites">
           <div className="sidebar-section-title">{t('sidebar.favorites')}</div>
           <ul>
             {favPages.map((p) =>
@@ -422,13 +430,15 @@ export function Sidebar({
               ),
             )}
           </ul>
+          {activeFavorites.length > favPages.length && <Link className="sidebar-item-link sidebar-library-more"
+            to="/library/favorites">{t('library.moreFavorites')}</Link>}
         </div>
       )}
 
-      {favPages.length > 0 && <div className="sidebar-divider" />}
+      {sidebarSections?.favorites !== false && favPages.length > 0 && <div className="sidebar-divider" />}
 
-      {sharedPages.length > 0 && (
-        <div className="sidebar-section">
+      {sidebarSections?.shared !== false && sharedPages.length > 0 && (
+        <div className="sidebar-section" data-sidebar-library-section="shared">
           <div className="sidebar-section-title">{t('sharing.sharedWithMe')}</div>
           <ul>
             {sharedPages.map((item) =>
@@ -447,8 +457,8 @@ export function Sidebar({
         </div>
       )}
       {/* Personal pages */}
-      {workspace.active.role !== 'guest' && (
-        <div className="sidebar-section">
+      {workspace.active.role !== 'guest' && sidebarSections?.private !== false && (
+        <div className="sidebar-section" data-sidebar-library-section="private">
           <div className="sidebar-section-title" onClick={() => toggleSection('personal')}>
             <span className="sidebar-section-left">
               {t('sidebar.personalPages')}
@@ -508,8 +518,8 @@ export function Sidebar({
         </div>
       )}
       {/* Team pages */}
-      {teams.map((team) => (
-        <div className="sidebar-section" key={team.id}>
+      {sidebarSections?.teamspaces !== false && teams.map((team) => (
+        <div className="sidebar-section" key={team.id} data-sidebar-library-section="teamspaces">
           <div className="sidebar-section-title" onClick={() => toggleSection(team.id)}>
             <span className="sidebar-section-left">
               {team.isDefault ? t('workspace.sharedPages') : team.name}
