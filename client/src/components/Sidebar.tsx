@@ -15,6 +15,9 @@ import { useI18n } from '../i18n';
 import { useWorkspaces } from '../workspaces';
 import { WorkspaceMenu } from './WorkspaceMenu';
 import { InboxNav } from './Inbox';
+import { SidebarTabsBar } from './SidebarTabsBar';
+import { SidebarPinnedViews } from './SidebarPinnedViews';
+import { useSidebarLayout } from '../hooks/useSidebarLayout';
 import { usePageCreation, type PageDestination } from '../hooks/usePageCreation';
 import { workspaceNavigationId } from '../hooks/useWorkspaceNavigation';
 import './page-creation.css';
@@ -63,6 +66,7 @@ export function Sidebar({
   onCloseNavigation,
 }: Props) {
   const { t } = useI18n();
+  const activeTab = useSidebarLayout()?.active.id ?? 'home';
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [userMenu, setUserMenu] = useState(false);
@@ -304,6 +308,8 @@ export function Sidebar({
           document.body,
         )}
 
+      <SidebarTabsBar />
+
       {workspace.active.role !== 'guest' && (
         <div className="sidebar-new-page">
           <button
@@ -333,7 +339,7 @@ export function Sidebar({
       <div className="sidebar-actions">
         <NavLink to="/" end className="sidebar-action-btn sidebar-home-link">
           <House size={16} aria-hidden="true" />
-          {t('sidebar.home')}
+          {t('sidebar.layout.workspaceHome')}
         </NavLink>
         <button className="sidebar-action-btn" onClick={onSearchOpen}>
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
@@ -411,7 +417,9 @@ export function Sidebar({
     </div>
   );
   const navigation = (
-    <div className="sidebar-nav">
+    <div className="sidebar-nav" id="workspace-side-tab-panel" role="tabpanel" aria-labelledby={`workspace-side-tab-${activeTab}`}>
+      <SidebarPinnedViews />
+      {activeTab === 'home' && <>
       {/* Favorites */}
       {sidebarSections?.favorites !== false && favPages.length > 0 && (
         <div className="sidebar-section" data-sidebar-library-section="favorites">
@@ -576,6 +584,7 @@ export function Sidebar({
           )}
         </div>
       ))}
+      </>}
     </div>
   );
 

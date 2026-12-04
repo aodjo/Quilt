@@ -5,6 +5,7 @@ import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/s
 import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-types';
 import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
 import type { LibraryResult, LibraryPreferences } from '../../../worker/src/lib/library-types';
+import type { SidebarChange, SidebarLayout } from '../../../worker/src/lib/sidebar-types';
 import type { WorkspaceContentFacets, WorkspaceContentFilters, WorkspaceContentManagementDetail, WorkspaceContentManagementRequest,
   WorkspaceContentManagementStatus, WorkspaceContentPermissions, WorkspaceContentRestoreResult, WorkspaceContentResults,
   WorkspaceContentStatus, WorkspaceRestoreDestination } from '../../../worker/src/lib/workspace-content-types';
@@ -795,6 +796,19 @@ export function fetchPages({ workspaceId, signal }: { workspaceId?: string | nul
 
 export function fetchLibrary(workspaceId: string, signal?: AbortSignal) {
   return request<LibraryResult>(`${BASE}/library`, { headers: { 'X-Workspace-Id': workspaceId }, signal, cache: 'no-store' });
+}
+
+export function fetchSidebarLayout(workspaceId: string, signal?: AbortSignal) {
+  return request<SidebarLayout>(`${BASE}/sidebar`, {
+    headers: { 'X-Workspace-Id': workspaceId }, signal, cache: 'no-store',
+  });
+}
+
+export function updateSidebarLayout(workspaceId: string, change: SidebarChange, signal?: AbortSignal) {
+  return request<SidebarLayout>(`${BASE}/sidebar`, {
+    method: 'PATCH', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+    body: JSON.stringify(change), signal,
+  });
 }
 
 export function saveLibraryPreferences(workspaceId: string, patch: LibraryPreferences, signal?: AbortSignal) {

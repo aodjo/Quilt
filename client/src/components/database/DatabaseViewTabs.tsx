@@ -12,6 +12,8 @@ import {
   Link2,
   List,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Settings2,
   Table2,
@@ -19,6 +21,7 @@ import {
 } from 'lucide-react';
 import type { DbView } from '../../lib/api';
 import { useI18n } from '../../i18n';
+import type { SidebarPinAction } from '../../hooks/useSidebarLayout';
 import './database-view-tabs.css';
 
 type ViewDisplay = 'both' | 'icon' | 'text';
@@ -37,6 +40,7 @@ interface Props {
   onDelete?: (view: DbView) => void;
   onMove?: (id: string, beforeId: string | null) => void;
   onCopy: (view: DbView) => void;
+  sidebarPin?: (view: DbView) => SidebarPinAction | undefined;
   onDisplay: (display: ViewDisplay) => void;
 }
 
@@ -84,6 +88,7 @@ export function DatabaseViewTabs({
   onDelete,
   onMove,
   onCopy,
+  sidebarPin,
   onDisplay,
 }: Props) {
   const { t } = useI18n();
@@ -267,6 +272,7 @@ export function DatabaseViewTabs({
     callback();
   };
 
+  const viewPin = menuView && sidebarPin?.(menuView);
   const menuActions = menuView && [
     onRename && { label: 'dbx.viewMenu.rename', icon: Pencil, run: () => onRename(menuView) },
     onEdit && { label: 'dbx.viewMenu.edit', icon: Settings2, run: () => onEdit(menuView) },
@@ -276,6 +282,9 @@ export function DatabaseViewTabs({
       run: () => onDuplicate(menuView),
     },
     { label: 'dbx.viewMenu.copyLink', icon: Link2, run: () => onCopy(menuView) },
+    viewPin && { label: viewPin.pinned ? 'sidebar.layout.removePin' : 'sidebar.layout.addPin',
+      icon: viewPin.pinned ? PinOff : Pin, run: viewPin.run, disabled: viewPin.disabled,
+      sidebarPin: viewPin.pinned ? 'delete' : 'add' },
     onMove &&
       views.length > 1 && {
         label: 'dbx.viewMenu.moveLeft',
@@ -475,6 +484,7 @@ export function DatabaseViewTabs({
                     role="menuitem"
                     tabIndex={-1}
                     className={item.destructive ? 'qdb-danger' : undefined}
+                    data-database-sidebar-pin={'sidebarPin' in item ? item.sidebarPin : undefined}
                     disabled={item.disabled}
                     onClick={() => action(item.run)}
                   >

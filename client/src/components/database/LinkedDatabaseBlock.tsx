@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, SlidersHorizontal, Table2 } from 'lucide-react';
+import { ArrowUpRight, Pin, PinOff, SlidersHorizontal, Table2 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { databaseRowDescendants, structureLockedFor } from '../../../../worker/src/lib/database';
 import { DATABASE_FILTER_LIMIT, type DbLinkedPropertyOperation } from '../../../../worker/src/lib/database-types';
 import { countFilterExpressions, isFilterGroup, pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
+import { canPinSidebarView } from '../../../../worker/src/lib/sidebar-types';
 import { defaultStatusOptions } from '../../../../worker/src/lib/database-status';
 import { useAppContext } from '../../App';
 import { Breadcrumb } from '../Breadcrumb';
@@ -16,6 +17,8 @@ import { canDuplicateDatabaseProperty, changedPropertyPatch, unusedDatabasePrope
 import { newColumnFilter } from '../../lib/databaseColumnFilters';
 import { computedDatabaseDateProperties } from '../../lib/databaseDateFilters';
 import { useI18n } from '../../i18n';
+import { sidebarPinAction, useSidebarLayout } from '../../hooks/useSidebarLayout';
+import { PageActionMenu } from '../PageActionMenu';
 import { DatabaseNewRow } from './DatabaseNewRow';
 import { DatabaseSurface } from './DatabaseSurface';
 import { useDatabaseRowHistory } from './useDatabaseRowHistory';
@@ -67,6 +70,7 @@ export function LinkedDatabaseBlock({
   live?: boolean;
 }) {
   const { t, locale } = useI18n();
+  const sidebarLayout = useSidebarLayout();
   const context = useAppContext();
   const actorId = context.user?.id;
   const { hash } = useLocation();
@@ -192,6 +196,7 @@ export function LinkedDatabaseBlock({
   };
   const openRow = (row: DbRow) => navigate(`/${loadedSourceId}?row=${encodeURIComponent(row.id)}`);
   const sharedView = data.views[0];
+  const pinAction = sidebarPinAction(sidebarLayout, { kind: 'linked', linkId });
   const draft = canConfigure && columnDraft?.linkId === linkId ? columnDraft.change : undefined;
   const shownFilters = draft?.filters ?? sharedView.filters;
   const selectedView = draft ? {
@@ -314,6 +319,12 @@ export function LinkedDatabaseBlock({
       <header className="quilt-linked-toolbar">
         <Table2 size={16} aria-hidden="true" />
         <strong>{selectedView.name}</strong>
+        {pinAction && (pinAction.pinned || canPinSidebarView(sharedView, data.schema.properties)) &&
+          <span data-linked-sidebar-pin-menu=""><PageActionMenu label={t('dbx.viewMenu.actions', { name: sharedView.name })}
+            groups={[[{ id: pinAction.pinned ? 'sidebar-pin-delete' : 'sidebar-pin-add',
+              label: t(pinAction.pinned ? 'sidebar.layout.removePin' : 'sidebar.layout.addPin'),
+              icon: pinAction.pinned ? <PinOff size={15} /> : <Pin size={15} />, disabled: pinAction.disabled,
+              run: pinAction.run }]]} /></span>}
         <Link to={`/${loadedSourceId}`} aria-label={t('dbx.link.openSource')}>
           {data.title || t('sidebar.untitledDatabase')}
           <ArrowUpRight size={14} aria-hidden="true" />

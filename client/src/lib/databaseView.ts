@@ -57,6 +57,14 @@ export function rowOpenMode(view: Pick<DbView, 'type' | 'rowOpenMode'>) {
   return view.rowOpenMode ?? (view.type === 'gallery' || view.type === 'calendar' ? 'center' : 'side');
 }
 
+/** An archive view flattens its rows, and a live view lifts children whose archived parent is hidden. */
+export function databaseRowsByArchive(data: Pick<DbData, 'rows' | 'archivedRowIds'>, archivedOnly = false) {
+  const archived = new Set(data.archivedRowIds);
+  if (!archivedOnly && !archived.size) return data.rows;
+  return data.rows.filter(({ id }) => archived.has(id) === archivedOnly).map((row) =>
+    row.parentRowId && (archivedOnly || archived.has(row.parentRowId)) ? { ...row, parentRowId: undefined } : row);
+}
+
 export function viewDateProperty(data: DbData, view: DbView) {
   return (
     data.schema.properties.find((property) => property.id === view.dateProperty) ??

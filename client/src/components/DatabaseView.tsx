@@ -72,6 +72,8 @@ import { commentNotificationIds, usePageComments } from '../hooks/usePageComment
 import { DatabaseSurface } from './database/DatabaseSurface';
 import { DatabaseViewActionDialog } from './database/DatabaseViewActionDialog';
 import { DatabaseViewTabs } from './database/DatabaseViewTabs';
+import { canPinSidebarView } from '../../../worker/src/lib/sidebar-types';
+import { sidebarPinAction, useSidebarLayout } from '../hooks/useSidebarLayout';
 import { DatabaseLockControl } from './database/DatabaseLockControl';
 import { DatabaseNewRow } from './database/DatabaseNewRow';
 import { DatabasePageMenu } from './database/DatabasePageMenu';
@@ -200,6 +202,7 @@ function DatabasePanel({
     context = useAppContext(),
     navigate = useNavigate();
   const theme = suppliedTheme ?? context.theme;
+  const sidebarLayout = useSidebarLayout();
   const [params, setParams] = useSearchParams();
   const [data, setData] = useState<DbData | null>(null),
     [error, setError] = useState(''),
@@ -1005,6 +1008,10 @@ function DatabasePanel({
           } : undefined}
           onMove={canConfigure ? (id, beforeId) => perform({ type: 'view.move', id, beforeId }) : undefined}
           onCopy={(entry) => void copyViewLink(entry)}
+          sidebarPin={publicLink ? undefined : (entry) => {
+            const option = sidebarPinAction(sidebarLayout, { kind: 'database', databaseId: pageId, viewId: entry.id });
+            return option?.pinned || canPinSidebarView(entry, data.schema.properties) ? option : undefined;
+          }}
           onDisplay={changeViewDisplay}
         />}
         <div className="qdb-tools">

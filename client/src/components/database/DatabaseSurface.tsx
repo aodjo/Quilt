@@ -21,7 +21,7 @@ import type {
   DbValue,
   DbView,
 } from '../../lib/api';
-import { createReaderDatabaseDateFilterContext, rowValue, viewDateProperty, viewProperties } from '../../lib/databaseView';
+import { createReaderDatabaseDateFilterContext, databaseRowsByArchive, rowValue, viewDateProperty, viewProperties } from '../../lib/databaseView';
 import { databaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
 import { propertyTypeIcon } from '../../lib/databaseCells';
 import { databaseGroupLabel, linearDatabaseGroups } from '../../lib/databaseGrouping';
@@ -227,11 +227,7 @@ export function DatabaseSurface({
     !!view.conditionalColors?.some(({ condition }) => !!condition.relativeDate)));
   const dateContext = frozenDate ? createDatabaseDateFilterContext({ ...frozenDate, now: new Date(frozenDate.now) })
     : createReaderDatabaseDateFilterContext();
-  const archivedIds = new Set(data.archivedRowIds);
-  const displayedRows = archivedOnly || archivedIds.size ? data.rows
-    .filter(({ id }) => archivedIds.has(id) === archivedOnly)
-    .map((row) => row.parentRowId && (archivedOnly || archivedIds.has(row.parentRowId))
-      ? { ...row, parentRowId: undefined } : row) : data.rows;
+  const displayedRows = databaseRowsByArchive(data, archivedOnly);
   const displayData = { ...data, relationOptions: { ...choices, ...data.relationOptions }, rows: displayedRows };
   const conditionalColor = databaseConditionalColorLookup(displayData, view, dateContext);
   const matches = subItemViewRows(displayData, view, query, dateContext),

@@ -9,6 +9,7 @@ import {
   useLocation,
 } from 'react-router-dom';
 import { Sidebar } from './components/Sidebar';
+import { SidebarLayoutProvider } from './components/SidebarLayoutProvider';
 import { Editor } from './components/Editor';
 import { DatabaseView } from './components/DatabaseView';
 import { LinkedDatabasePage } from './components/database/LinkedDatabaseBlock';
@@ -355,45 +356,47 @@ function AuthenticatedApp({
       <InboxProvider userId={user.id}>
         <WorkspaceNavigationContext.Provider value={navigation}>
           <div className="app-layout" data-workspace-navigation-open={navigation.open || undefined}>
-            <Sidebar
-              sharedTree={sharedTree}
-              personalTree={personalTree}
-              teamTrees={teamTrees}
-              libraryPreferences={library.data?.preferences}
-              onRefresh={refresh}
-              user={user}
-              onSearchOpen={() => { closeNavigation(false); setSearchOpen(true); }}
-              onTrashOpen={openTrash}
-              theme={theme}
-              onToggleTheme={toggleTheme}
-              navigationRef={navigation.sidebar}
-              inert={navigation.compact && !navigation.open}
-              onCloseNavigation={navigation.open ? closeNavigation : undefined}
-            />
-            <InboxPane />
-            <main ref={navigation.main} className="main" tabIndex={-1} inert={navigation.open}>
-              <div className="workspace-nav-fallback"><WorkspaceNavigationButton fallback /></div>
-              {/* Keyed by path so navigating away clears a captured error. */}
-              <ErrorBoundary key={libraryRoute ? '/library' : location.pathname}>
-                <Routes>
-                  <Route path="/inbox" element={<InboxPage />} />
-                  <Route path="/library/:libraryView?" element={<LibraryPage library={library} pagesLoading={pagesLoading}
-                    trees={{ personal: personalTree, shared: sharedTree, teams: teamTrees }} />} />
-                  <Route path="/trash" element={<TrashView onRestored={refresh} />} />
-                  <Route
-                    path="/:pageId"
-                    element={<PageContent pages={pages} pagesLoading={pagesLoading} onVisit={library.visit} />}
-                  />
-                  <Route path="/" element={<HomePage />} />
-                </Routes>
-              </ErrorBoundary>
-            </main>
-            {navigation.open && (
-              <button type="button" className="qdb-mobile-backdrop" data-workspace-navigation-backdrop=""
-                tabIndex={-1} aria-label={t('dbx.closeNavigation')} onClick={() => closeNavigation()} />
-            )}
-            <SearchDialog open={searchOpen} onClose={closeSearch} />
-            {trashPopup && <TrashPopup anchor={trashPopup.anchor} onClose={closeTrash} onRestored={refresh} />}
+            <SidebarLayoutProvider workspaceId={workspace.id} userId={user.id}>
+              <Sidebar
+                sharedTree={sharedTree}
+                personalTree={personalTree}
+                teamTrees={teamTrees}
+                libraryPreferences={library.data?.preferences}
+                onRefresh={refresh}
+                user={user}
+                onSearchOpen={() => { closeNavigation(false); setSearchOpen(true); }}
+                onTrashOpen={openTrash}
+                theme={theme}
+                onToggleTheme={toggleTheme}
+                navigationRef={navigation.sidebar}
+                inert={navigation.compact && !navigation.open}
+                onCloseNavigation={navigation.open ? closeNavigation : undefined}
+              />
+              <InboxPane />
+              <main ref={navigation.main} className="main" tabIndex={-1} inert={navigation.open}>
+                <div className="workspace-nav-fallback"><WorkspaceNavigationButton fallback /></div>
+                {/* Keyed by path so navigating away clears a captured error. */}
+                <ErrorBoundary key={libraryRoute ? '/library' : location.pathname}>
+                  <Routes>
+                    <Route path="/inbox" element={<InboxPage />} />
+                    <Route path="/library/:libraryView?" element={<LibraryPage library={library} pagesLoading={pagesLoading}
+                      trees={{ personal: personalTree, shared: sharedTree, teams: teamTrees }} />} />
+                    <Route path="/trash" element={<TrashView onRestored={refresh} />} />
+                    <Route
+                      path="/:pageId"
+                      element={<PageContent pages={pages} pagesLoading={pagesLoading} onVisit={library.visit} />}
+                    />
+                    <Route path="/" element={<HomePage />} />
+                  </Routes>
+                </ErrorBoundary>
+              </main>
+              {navigation.open && (
+                <button type="button" className="qdb-mobile-backdrop" data-workspace-navigation-backdrop=""
+                  tabIndex={-1} aria-label={t('dbx.closeNavigation')} onClick={() => closeNavigation()} />
+              )}
+              <SearchDialog open={searchOpen} onClose={closeSearch} />
+              {trashPopup && <TrashPopup anchor={trashPopup.anchor} onClose={closeTrash} onRestored={refresh} />}
+            </SidebarLayoutProvider>
           </div>
         </WorkspaceNavigationContext.Provider>
       </InboxProvider>
