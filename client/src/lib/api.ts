@@ -872,9 +872,13 @@ export function fetchDatabaseViewIndex(id: string, signal?: AbortSignal, related
   return request<DatabaseViewIndex>(`${BASE}/database/${encodeURIComponent(id)}/views${context}`, { signal });
 }
 
-export function fetchLinkedDatabaseView(id: string, signal?: AbortSignal) {
+export function fetchLinkedDatabaseView(id: string, signal?: AbortSignal,
+  options?: { workspaceId?: string | null; hostPageId?: string }) {
+  const context = options?.hostPageId ? `?${new URLSearchParams({ hostPageId: options.hostPageId })}` : '';
   return request<import('../../../worker/src/lib/database-linked').LinkedDatabaseViewData>(
-    `${BASE}/database/linked/${encodeURIComponent(id)}`, { signal },
+    `${BASE}/database/linked/${encodeURIComponent(id)}${context}`, {
+      signal, headers: options?.workspaceId ? { 'X-Workspace-Id': options.workspaceId } : undefined,
+    },
   );
 }
 

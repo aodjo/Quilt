@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
 import * as api from '../../lib/api';
-import { databaseExportPageLoader } from '../../lib/databaseExportPages';
+import { databaseExportAsset, databaseExportLinkedView, databaseExportPageLoader } from '../../lib/databaseExportPages';
 import { downloadFile } from '../../lib/downloadFile';
 import { recentPages } from '../../lib/recentPages';
 import { useWorkspaces } from '../../workspaces';
@@ -147,7 +147,7 @@ export function DatabasePageMenu({
   currentViewId, exportChoices,
   onUndo, onRedo, onHistory, onLock,
 }: Props) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { user, pages, favorites, refreshPages } = useAppContext();
   const { active: workspace } = useWorkspaces();
   const navigate = useNavigate();
@@ -289,12 +289,17 @@ export function DatabasePageMenu({
       const viewId = options.scope === 'current' ? exportViewId.current : data.defaultViewId;
       const view = data.views.find(({ id }) => id === viewId);
       if (!view) throw new Error(t('dbx.exportDialog.viewChanged'));
+      const html = options.format === 'html';
       const loadPage = options.includeSubpages
-        ? await databaseExportPageLoader(workspaceId, source.workspaceId ?? null, signal)
+        ? await databaseExportPageLoader(workspaceId, source.workspaceId ?? null, signal, html)
         : undefined;
       const { blob, filename } = await exportDatabase({
-        data, view, databaseId: pageId, titleFallback: t('sidebar.untitledDatabase'),
+        data, view, databaseId: pageId, titleFallback: t('sidebar.untitledDatabase'), format: options.format, locale,
         includeSubpages: options.includeSubpages, createFolders: options.createFolders ?? false,
+        includeFiles: options.includeFiles,
+        loadLinkedView: html && options.includeSubpages
+          ? (host, id) => databaseExportLinkedView(host, id, workspaceId, signal) : undefined,
+        loadAsset: html && options.includeFiles !== false ? (url) => databaseExportAsset(url, signal) : undefined,
         loadPage, choices: exportChoices, signal,
       });
       if (!isCurrent() || signal.aborted) return;
@@ -353,7 +358,7 @@ export function DatabasePageMenu({
         />
       )}
       {mode === 'export' && (
-        <DatabaseExportDialog supportsFolders onExport={prepareExport} onClose={closeDialog} />
+        <DatabaseExportDialog supportsFolders actorId={user?.id} onExport={prepareExport} onClose={closeDialog} />
       )}
       {(mode === 'trash' || mode === 'duplicate') && canEdit && (
         <DatabasePageActionDialog mode={mode} title={title} busy={!!operation} error={notice?.error ? notice.text : undefined} onClose={closeDialog}

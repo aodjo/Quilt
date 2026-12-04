@@ -4,12 +4,15 @@ import { useI18n } from '../../i18n';
 import './database-export-dialog.css';
 
 export interface DatabaseExportOptions {
+  format: 'markdown' | 'html';
   scope: 'current' | 'default';
   includeSubpages: boolean;
   createFolders?: boolean;
+  includeFiles?: boolean;
 }
 
 interface Props {
+  actorId?: string;
   supportsFolders?: boolean;
   onExport: (options: DatabaseExportOptions) => Promise<void>;
   onClose: () => void;
@@ -17,15 +20,26 @@ interface Props {
 
 const compactQuery = '(max-width: 700px)';
 
-export function DatabaseExportDialog({ supportsFolders, onExport, onClose }: Props) {
+function preferredFormat(key: string | undefined): DatabaseExportOptions['format'] {
+  try {
+    if (key && localStorage.getItem(key) === 'html') return 'html';
+  } catch {
+    // Browser storage is optional.
+  }
+  return 'markdown';
+}
+
+export function DatabaseExportDialog({ actorId, supportsFolders, onExport, onClose }: Props) {
   const { t } = useI18n();
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
-  const view = useRef<HTMLSelectElement>(null);
-  const subpages = useRef<HTMLInputElement>(null);
+  const formatField = useRef<HTMLSelectElement>(null);
   const submitting = useRef(false);
+  const formatPreference = actorId ? `quilt.database-export-format.${actorId}` : undefined;
   const defaultFolders = !/\bWindows\b/i.test(navigator.userAgent);
+  const [format, setFormat] = useState(() => preferredFormat(formatPreference));
   const [scope, setScope] = useState<DatabaseExportOptions['scope']>('current');
+  const [includeFiles, setIncludeFiles] = useState(true);
   const [includeSubpages, setIncludeSubpages] = useState(false);
   const [createFolders, setCreateFolders] = useState(defaultFolders);
   const [pending, setPending] = useState(false);
@@ -36,8 +50,7 @@ export function DatabaseExportDialog({ supportsFolders, onExport, onClose }: Pro
     if (!element) return;
     const previous = document.activeElement;
     element.showModal();
-    const initial = window.matchMedia(compactQuery).matches ? subpages.current : view.current;
-    initial?.focus();
+    formatField.current?.focus();
     return () => {
       element.close();
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
@@ -52,9 +65,11 @@ export function DatabaseExportDialog({ supportsFolders, onExport, onClose }: Pro
     try {
       const compact = window.matchMedia(compactQuery).matches;
       await onExport({
+        format,
         scope: compact ? 'current' : scope,
         includeSubpages,
         ...(supportsFolders ? { createFolders: includeSubpages && (compact ? defaultFolders : createFolders) } : {}),
+        ...(format === 'html' ? { includeFiles: compact || includeFiles } : {}),
       });
       onClose();
     } catch (cause) {
@@ -79,14 +94,31 @@ export function DatabaseExportDialog({ supportsFolders, onExport, onClose }: Pro
       <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <h2 id={`${id}-title`}>{t('dbx.exportDialog.title')}</h2>
         <div className="qdb-export-settings">
-          <div className="qdb-export-row">
+          <label className="qdb-export-row">
             <span>{t('dbx.exportDialog.format')}</span>
-            <span className="qdb-export-format">{t('dbx.exportDialog.markdownCsv')}</span>
-          </div>
+            <select
+              ref={formatField}
+              data-database-export-format=""
+              value={format}
+              disabled={pending}
+              onChange={(event) => {
+                const next = event.target.value === 'html' ? 'html' : 'markdown';
+                setFormat(next);
+                setError('');
+                try {
+                  if (formatPreference) localStorage.setItem(formatPreference, next);
+                } catch {
+                  // Browser storage is optional.
+                }
+              }}
+            >
+              <option value="markdown">{t('dbx.exportDialog.markdownCsv')}</option>
+              <option value="html">{t('dbx.exportDialog.html')}</option>
+            </select>
+          </label>
           <label className="qdb-export-row qdb-export-desktop">
             <span>{t('dbx.exportDialog.views')}</span>
             <select
-              ref={view}
               data-database-export-scope=""
               value={scope}
               disabled={pending}
@@ -96,10 +128,23 @@ export function DatabaseExportDialog({ supportsFolders, onExport, onClose }: Pro
               <option value="default">{t('dbx.exportDialog.default')}</option>
             </select>
           </label>
+          {format === 'html' && (
+            <label className="qdb-export-row qdb-export-desktop">
+              <span>{t('dbx.exportDialog.content')}</span>
+              <select
+                data-database-export-content=""
+                value={includeFiles ? 'everything' : 'no_files'}
+                disabled={pending}
+                onChange={(event) => setIncludeFiles(event.target.value !== 'no_files')}
+              >
+                <option value="everything">{t('dbx.exportDialog.everything')}</option>
+                <option value="no_files">{t('dbx.exportDialog.noFiles')}</option>
+              </select>
+            </label>
+          )}
           <label className="qdb-export-row">
             <span>{t('dbx.exportDialog.subpages')}</span>
             <input
-              ref={subpages}
               type="checkbox"
               data-database-export-subpages=""
               checked={includeSubpages}

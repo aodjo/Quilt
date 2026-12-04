@@ -43,8 +43,6 @@
 }
 
 .qdb-export-row + .qdb-export-row { border-top: 1px solid var(--border-color); }
-.qdb-export-format { color: var(--text-secondary); text-align: end; }
-
 .qdb-export-row select {
   max-width: 55%;
   min-height: 28px;
