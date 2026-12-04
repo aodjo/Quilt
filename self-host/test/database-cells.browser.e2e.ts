@@ -2193,6 +2193,8 @@ try {
   const nestedHtmlBody = '오프라인 HTML에 포함할 실제 하위 페이지 본문';
   const htmlAttachment: DbProperty = { id: 'export-html-file', name: '내보내기 첨부', type: 'file' };
   const externalHtmlFile = 'https://example.invalid/linked-image.png';
+  const wrappedPdfLink = 'https://example.invalid/long-document';
+  const sameLabelPdfLinks = ['https://example.invalid/first-link', 'https://example.invalid/second-link'];
   const fixturePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64');
   const imageUpload = await owner.request.post(`${origin}/api/upload`, {
     headers: { 'X-Workspace-Id': workspace.id },
@@ -2210,6 +2212,19 @@ try {
       { type: 'text', text: '일반 링크', styles: { link: 'https://example.invalid/guide' } },
       { type: 'text', text: ' 일반 링크와 다른 텍스트', styles: {} },
       { type: 'text', text: '지원하지 않는 링크', styles: { link: '/help' } },
+    ],
+  }, {
+    id: 'pdf-export-child-wrapped-link', type: 'paragraph', props: {}, children: [],
+    content: [
+      { type: 'text', text: `링크시작 ${'PDF로 내보낼 긴 한글 링크 '.repeat(12)}링크끝`, styles: { link: wrappedPdfLink } },
+    ],
+  }, {
+    id: 'pdf-export-child-same-link-labels', type: 'paragraph', props: {}, children: [],
+    content: [
+      { type: 'text', text: ' 같은 이름 ', styles: {} },
+      { type: 'text', text: '같은 이름', styles: { link: sameLabelPdfLinks[0] } },
+      { type: 'text', text: ' 다음 ', styles: {} },
+      { type: 'text', text: '같은 이름', styles: { link: sameLabelPdfLinks[1] } },
     ],
   }]);
   await request(owner, `/api/pages/${nestedHtmlPage.id}/content`, 'PUT', { content: nestedHtmlContent });
@@ -2259,7 +2274,7 @@ try {
   assert.deepEqual([...htmlWithoutFiles.keys()].sort(), expectedHtmlPaths.sort());
   assert.deepEqual((await historyData()).rows, sourceBeforeHtmlExport.rows);
 
-  const extractHtmlArchive = (entries: ReadonlyMap<string, Buffer>) => {
+  const extractExportArchive = (entries: ReadonlyMap<string, Buffer>) => {
     const extractedDirectory = mkdtempSync(join(directory, 'offline-database-export-'));
     for (const [name, bytes] of entries) {
       const path = resolve(extractedDirectory, name);
@@ -2269,7 +2284,7 @@ try {
     }
     return (path: string) => pathToFileURL(join(extractedDirectory, path)).href;
   };
-  const archiveUrl = extractHtmlArchive(htmlArchive);
+  const archiveUrl = extractExportArchive(htmlArchive);
   const offlineArchive = await browser.newContext({ offline: true, locale: 'ko-KR' });
   const offlineRequests: string[] = [];
   await offlineArchive.route(/^https?:\/\//i, (route) => route.abort('internetdisconnected'));
@@ -2400,7 +2415,7 @@ try {
   for (const bytes of htmlCommentsOn.values())
     for (const excluded of noArchiveComments) assert.equal(bytes.toString('utf8').includes(excluded), false);
 
-  const archiveCommentsUrl = extractHtmlArchive(htmlCommentsOn);
+  const archiveCommentsUrl = extractExportArchive(htmlCommentsOn);
   await offlinePage.goto(archiveCommentsUrl(htmlIndex));
   const pageExportComments = offlinePage.locator('[data-export-comments] [data-export-comment-group="page"]');
   await pageExportComments.getByText(archivePageDiscussion.text, { exact: true }).waitFor();
@@ -2467,8 +2482,9 @@ try {
   assert.equal(await pdfScale.inputValue(), '100');
   assert.equal(await databaseExportScope.inputValue(), 'current');
   assert.equal(await databaseExportContent.inputValue(), 'everything');
-  assert.equal(await exportSubpages.isVisible(), false);
-  assert.equal(await exportFolders.isVisible(), false);
+  await exportSubpages.waitFor();
+  assert.equal(await exportSubpages.isChecked(), false);
+  assert.equal(await exportFolders.isEnabled(), false);
   assert.equal(await exportComments.isVisible(), false);
   await pdfScale.fill('200');
   assert.equal(await databaseExportDialog.locator('[data-database-export-confirm]').isEnabled(), false);
@@ -2483,7 +2499,7 @@ try {
   await databaseExportContent.selectOption('no_files');
   const defaultPdf = await downloadPdf();
 
-  const poppler = (program: 'pdfinfo' | 'pdftotext' | 'pdftoppm', args: string[]) => {
+  const poppler = (program: 'pdfimages' | 'pdfinfo' | 'pdftotext' | 'pdftoppm', args: string[]) => {
     const result = spawnSync(program, args, { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
     if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return undefined;
     assert.ifError(result.error);
@@ -2553,11 +2569,120 @@ try {
   assert.equal(await pdfScale.isVisible(), false);
   assert.equal(await databaseExportScope.isVisible(), false);
   assert.equal(await databaseExportContent.isVisible(), false);
+  await exportSubpages.waitFor();
+  assert.equal(await exportSubpages.isChecked(), false);
+  assert.equal(await exportFolders.isVisible(), false);
   await screenshot('database-export-pdf-compact');
   await current.keyboard.press('Escape');
   await databaseExportDialog.waitFor({ state: 'hidden' });
   await current.setViewportSize({ width: 1910, height: 1080 });
   await current.goto(pageActionUrl);
+
+  stage = 'database PDF archive contains only visible rows and their accessible nested pages';
+  await clipboardCell('history-first', exportText).getByText(htmlLiteral, { exact: true }).waitFor();
+  const pdfArchiveRoot = `${historySource.title}.pdf`;
+  const pdfArchiveFirst = `${historySource.title}/첫 메모.pdf`;
+  const pdfArchiveLast = `${historySource.title}/마지막 메모.pdf`;
+  const pdfArchiveNested = `${historySource.title}/첫 메모/${nestedHtmlPage.title}.pdf`;
+  const pdfArchiveNestedDb = `${historySource.title}/첫 메모/${nestedHtmlPage.title}/${nestedHtmlDatabase.title}.pdf`;
+  const pdfArchiveNestedRow = `${historySource.title}/첫 메모/${nestedHtmlPage.title}/${nestedHtmlDatabase.title}/${nestedHtmlRowTitle}.pdf`;
+  const pdfArchiveDocuments = new Map([
+    [pdfArchiveRoot, [historySource.title, exportText.name, '첫 메모', '마지막 메모', '태그 그대로']],
+    [pdfArchiveFirst, ['첫 메모', materializedHistoryBody, nestedHtmlPage.title]],
+    [pdfArchiveLast, ['마지막 메모', lazyExportText]],
+    [pdfArchiveNested, [nestedHtmlPage.title, nestedHtmlBody, nestedHtmlDatabase.title, nestedHtmlRowTitle]],
+    [pdfArchiveNestedDb, [nestedHtmlDatabase.title, nestedHtmlRowTitle]],
+    [pdfArchiveNestedRow, [nestedHtmlRowTitle]],
+  ]);
+  await openDatabaseExport();
+  assert.equal(await databaseExportFormat.inputValue(), 'pdf');
+  assert.equal(await databaseExportScope.inputValue(), 'current');
+  assert.equal(await databaseExportContent.inputValue(), 'everything');
+  assert.equal(await exportSubpages.isChecked(), false);
+  await pdfPageSize.selectOption('a4');
+  await exportSubpages.check();
+  await exportFolders.check();
+  await screenshot('database-export-pdf-archive-settings');
+  const pdfArchiveDownload = await downloadExportFile(`${historySource.title}.zip`);
+  const pdfArchive = readExportZip(pdfArchiveDownload);
+  assert.deepEqual([...pdfArchive.keys()].sort(), [...pdfArchiveDocuments.keys()].sort());
+  const pdfArchiveUrl = extractExportArchive(pdfArchive);
+  const extractPdfText = (name: string, archivePath = pdfArchiveUrl) =>
+    poppler('pdftotext', ['-layout', '-enc', 'UTF-8', fileURLToPath(archivePath(name)), '-'])
+    ?.replace(/\s+/gu, ' ').trim();
+  for (const [name, phrases] of pdfArchiveDocuments) {
+    assert.equal(pdfArchive.get(name)?.subarray(0, 5).toString('ascii'), '%PDF-', name);
+    const content = extractPdfText(name);
+    if (content === undefined) continue;
+    for (const phrase of phrases) assert.ok(content.includes(phrase), `${name} PDF does not contain ${phrase}`);
+    for (const excluded of [historyAmount.name, defaultOnlyRowTitle, defaultOnlyBody]) {
+      assert.equal(content.includes(excluded), false, `${name} PDF contains ${excluded} outside the saved view`);
+    }
+  }
+  const archiveRootLinks = poppler('pdfinfo', ['-url', fileURLToPath(pdfArchiveUrl(pdfArchiveRoot))]);
+  if (archiveRootLinks !== undefined) {
+    assert.ok(archiveRootLinks.includes(new URL(uploadedHtmlFile, origin).href));
+    assert.ok(archiveRootLinks.includes(externalHtmlFile));
+  }
+  const archivedRowImages = poppler('pdfimages', ['-list', fileURLToPath(pdfArchiveUrl(pdfArchiveFirst))]);
+  if (archivedRowImages !== undefined) assert.match(archivedRowImages, /^\s+1\s+0\s+image\s+1\s+1\s/mu);
+  const nestedPdfLinks = poppler('pdfinfo', ['-url', fileURLToPath(pdfArchiveUrl(pdfArchiveNested))]);
+  if (nestedPdfLinks !== undefined) {
+    const targetUrls = nestedPdfLinks.split('\n').map((line) => line.trim().split(/\s+/u).at(-1));
+    const nestedLines = poppler('pdftotext', ['-layout', fileURLToPath(pdfArchiveUrl(pdfArchiveNested)), '-'])?.split('\n');
+    assert.ok(nestedLines);
+    const firstWrapped = nestedLines.findIndex((line) => line.includes('링크시작'));
+    const lastWrapped = nestedLines.findIndex((line) => line.includes('링크끝'));
+    assert.ok(firstWrapped >= 0 && lastWrapped > firstWrapped, 'Expected an actual multiline inline link');
+    assert.equal(targetUrls.filter((url) => url === wrappedPdfLink).length, lastWrapped - firstWrapped + 1,
+      'Every rendered line of an inline link should retain its target');
+    for (const url of sameLabelPdfLinks) assert.equal(targetUrls.filter((target) => target === url).length, 1);
+  }
+  writeFileSync(join(root, '.playwright-mcp/database-cells-database-export-pdf-archive.zip'), readFileSync(pdfArchiveDownload));
+  for (const [name, capture] of [[pdfArchiveRoot, 'root'], [pdfArchiveFirst, 'row'], [pdfArchiveNested, 'nested']]) {
+    poppler('pdftoppm', ['-png', '-singlefile', '-scale-to', '1150', fileURLToPath(pdfArchiveUrl(name)),
+      join(root, `.playwright-mcp/database-cells-database-export-pdf-archive-${capture}`)]);
+  }
+
+  const privatePdfSource = await create('비공개 참조 데이터베이스');
+  const privatePdfRow = '권한 없는 참조 데이터';
+  const privatePdfData = await mutate({ type: 'row.add', row: row('private-pdf-row', privatePdfRow) }, privatePdfSource.id);
+  const privatePdfLink = crypto.randomUUID();
+  await request(owner, `/api/database/${privatePdfSource.id}/linked`, 'POST', {
+    id: privatePdfLink, pageId: nestedHtmlPage.id, view: { ...privatePdfData.views[0], id: privatePdfLink },
+  });
+  const privatePdfLinkUrl = `${origin}/api/database/linked/${privatePdfLink}?hostPageId=${nestedHtmlPage.id}`;
+  const deniedPdfLink = await viewer.request.get(privatePdfLinkUrl, { headers: { 'X-Workspace-Id': workspace.id } });
+  assert.ok([403, 404].includes(deniedPdfLink.status()));
+  const pdfArchiveReader = await viewer.newPage();
+  pdfArchiveReader.setDefaultTimeout(15000);
+  pdfArchiveReader.on('pageerror', (error) => errors.push(error.message));
+  await pdfArchiveReader.goto(pageActionUrl);
+  await clipboardCell('history-first', exportText, pdfArchiveReader.locator('.qdb-table')).getByText(htmlLiteral, { exact: true }).waitFor();
+  await openDatabaseExport(pdfArchiveReader);
+  const readerExportDialog = exportDialogFor(pdfArchiveReader);
+  await readerExportDialog.locator('[data-database-export-format]').selectOption('pdf');
+  await readerExportDialog.locator('[data-database-export-content]').selectOption('no_files');
+  await readerExportDialog.locator('[data-database-export-subpages]').check();
+  await readerExportDialog.locator('[data-database-export-folders]').uncheck();
+  const flatPdfArchive = await downloadDatabaseExport(pdfArchiveReader);
+  const flatPdfPaths = [...pdfArchiveDocuments.keys()].map((name) => name.split('/').at(-1)!);
+  assert.deepEqual([...flatPdfArchive.keys()].sort(), flatPdfPaths.sort());
+  const flatArchivePath = extractExportArchive(flatPdfArchive);
+  const noFilesRowImages = poppler('pdfimages', ['-list', fileURLToPath(flatArchivePath('첫 메모.pdf'))]);
+  if (noFilesRowImages !== undefined) assert.doesNotMatch(noFilesRowImages, /^\s+\d+\s+\d+\s+image\s/mu);
+  const flatPdfNestedText = extractPdfText(`${nestedHtmlPage.title}.pdf`, flatArchivePath);
+  if (flatPdfNestedText !== undefined) {
+    assert.ok(flatPdfNestedText.includes(nestedHtmlBody));
+    assert.equal(flatPdfNestedText.includes(privatePdfSource.title), false);
+    assert.equal(flatPdfNestedText.includes(privatePdfRow), false);
+    const flatRootLinks = poppler('pdfinfo', ['-url', fileURLToPath(flatArchivePath(pdfArchiveRoot))]);
+    assert.ok(flatRootLinks !== undefined);
+    assert.equal(flatRootLinks.includes(uploadedHtmlFile), false);
+    assert.equal(flatRootLinks.includes(externalHtmlFile), false);
+  }
+  await pdfArchiveReader.close();
+  console.log('Verified: PDF archive includes searchable scoped rows, nested documents and databases, and respects folder, file and access controls');
 
   stage = 'page action Trash waits for confirmation and restores the database with its original rows';
   const beforePageTrash = await historyData();
