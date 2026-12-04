@@ -1,10 +1,21 @@
 import { zipSync, type Zippable } from 'fflate';
 import type { DbData, DbProperty, DbRow, DbValue, DbView } from '../../../worker/src/lib/database-types';
 import { isSafeDocumentLink } from '../../../worker/src/lib/document-blocks';
+import { isLinkedViewId } from '../../../worker/src/lib/database-linked';
 import { subItemViewRows } from './databaseSubItems';
 import { rowValue, valueText, viewProperties } from './databaseView';
 import type { Block, InlineContent } from './editor/block-types';
 import { isParseError, parseContent } from './editor/serialization';
+import {
+  exportHtmlBlocks, exportHtmlChildLinks, exportHtmlDocument, exportHtmlMetadata, exportHtmlTable,
+  exportRelativeHref, externalFileHref, type ExportHtmlLink, type ExportHtmlLinkedView, type ExportHtmlValue,
+} from './databaseExportHtml';
+
+export interface DatabaseExportData {
+  data: DbData;
+  view: DbView;
+  sourceId?: string;
+}
 
 export interface DatabaseExportPage {
   id: string;
@@ -13,16 +24,20 @@ export interface DatabaseExportPage {
   type: 'doc' | 'database';
   content: string;
   childIds?: readonly string[];
+  database?: DatabaseExportData;
 }
 
-export interface DatabaseExportOptions {
-  data: DbData;
-  view: DbView;
+export interface DatabaseExportOptions extends DatabaseExportData {
   databaseId: string;
   titleFallback?: string;
+  locale?: string;
+  format?: 'markdown' | 'html';
   includeSubpages: boolean;
   createFolders: boolean;
+  includeFiles?: boolean;
   loadPage?: (id: string) => Promise<DatabaseExportPage | null>;
+  loadLinkedView?: (pageId: string, linkId: string) => Promise<DatabaseExportData | null>;
+  loadAsset?: (url: string) => Promise<{ name: string; bytes: Uint8Array } | null>;
   choices?: Record<string, readonly { id: string; title: string }[]>;
   signal?: AbortSignal;
 }
@@ -154,10 +169,7 @@ function documentMarkdown(content: string) {
   }
 }
 
-export async function exportDatabase({
-  data, view, databaseId, titleFallback = 'Untitled', includeSubpages, createFolders, loadPage, choices, signal,
-}: DatabaseExportOptions): Promise<{ blob: Blob; filename: string }> {
-  signal?.throwIfAborted();
+function projectDatabase({ data, view }: DatabaseExportData, choices: DatabaseExportOptions['choices']) {
   const relationOptions = Object.assign(
     Object.create(null) as NonNullable<DbData['relationOptions']>, data.relationOptions,
   );
@@ -167,17 +179,6 @@ export async function exportDatabase({
   }
   const rows = subItemViewRows({ ...data, relationOptions }, view);
   const properties = viewProperties(data, view);
-  const fallback = safeName(titleFallback) || 'Untitled';
-  const base = safeName(data.title) || fallback;
-  const entries: Zippable = Object.create(null);
-  let byteLength = 22, fileCount = 0;
-  const add = (path: string, text: string) => {
-    const nameBytes = encoder.encode(path).length, content = encoder.encode(text);
-    byteLength += 76 + 2 * nameBytes + content.length;
-    if (++fileCount > 65_535 || nameBytes > 65_535 || byteLength > 0xffffffff)
-      throw new Error('The export is too large for a ZIP file.');
-    entries[path] = content;
-  };
   const titleProperty = data.schema.properties.find(({ type }) => type === 'title');
   const formattedProperties = new Map([
     ...properties, ...(titleProperty && !properties.includes(titleProperty) ? [titleProperty] : []),
@@ -186,67 +187,264 @@ export async function exportDatabase({
     const value = rowValue(data, row, property), text = formattedProperties.get(property.id)!(value);
     return { text, numeric: typeof value === 'number' && Number.isFinite(value) && text === String(value) };
   };
-  const csv = [properties.map(({ name }) => csvField(name)).join(',')];
-  for (const row of rows) csv.push(properties.map((property) => {
-    const { text, numeric } = getCell(row, property);
-    return csvField(text, numeric);
-  }).join(','));
-  add(`${base}.csv`, `\uFEFF${csv.join('\r\n')}\r\n`);
+  return { data, rows, properties, titleProperty, getCell };
+}
 
-  if (includeSubpages) {
-    const usedNames = new Map<string, Set<string>>(), visited = new Set<string>();
-    const allocate = (folder: string, title: string) => {
-      const used = usedNames.get(folder) ?? new Set<string>();
-      usedNames.set(folder, used);
-      const stem = safeName(title) || fallback;
-      let name = stem, suffix = 2;
-      while (used.has(name.normalize('NFKC').toLowerCase()) || used.has(`${name}.md`.normalize('NFKC').toLowerCase()))
-        name = `${stem} (${suffix++})`;
-      used.add(name.normalize('NFKC').toLowerCase());
-      used.add(`${name}.md`.normalize('NFKC').toLowerCase());
-      return folder ? `${folder}/${name}` : name;
-    };
-    const read = async (id: string, expectedParent: string) => {
+const archiveNameKey = (name: string) => name.normalize('NFKC').toLowerCase();
+
+function archivePaths(fallback: string, reservedName?: string) {
+  const usedNames = new Map<string, Set<string>>();
+  if (reservedName) usedNames.set('', new Set([archiveNameKey(reservedName)]));
+  return (folder: string, title: string, extension: string) => {
+    const used = usedNames.get(folder) ?? new Set<string>();
+    usedNames.set(folder, used);
+    const stem = safeName(title) || fallback;
+    let name = stem, suffix = 2;
+    while (used.has(archiveNameKey(name)) || used.has(archiveNameKey(`${name}.${extension}`)))
+      name = `${stem} (${suffix++})`;
+    used.add(archiveNameKey(name));
+    used.add(archiveNameKey(`${name}.${extension}`));
+    return folder ? `${folder}/${name}` : name;
+  };
+}
+
+const imageUpload = /^\/uploads\/([A-Za-z0-9_-]+)\.(gif|jpg|png|webp)$/i;
+
+function fileUrls(value: DbValue): string[] {
+  return (Array.isArray(value) ? value : [value]).filter((url): url is string => typeof url === 'string' && url !== '');
+}
+
+async function htmlArchive(
+  options: DatabaseExportOptions, projected: ReturnType<typeof projectDatabase>, base: string, fallback: string,
+  add: (path: string, contents: string | Uint8Array) => void,
+) {
+  const { databaseId, includeSubpages, createFolders, loadPage, loadLinkedView, loadAsset,
+    includeFiles = true, choices, signal, locale = 'en', titleFallback = 'Untitled' } = options;
+  const root = { path: `${base}.html`, title: options.data.title || titleFallback };
+  const files = new Map<string, string | Uint8Array>();
+  const pagePaths = new Map([[databaseId, root.path]]);
+  const documents: Array<() => void> = [];
+  const allocate = archivePaths(fallback, root.path);
+  const visited = new Set<string>([databaseId]);
+  const assets = new Map<string, { name: string; path: string } | undefined>();
+  type ArchivePage = typeof root;
+
+  const readPage = async (id: string, expectedParent: string) => {
+    signal?.throwIfAborted();
+    const page = await loadPage?.(id);
+    signal?.throwIfAborted();
+    return page?.id === id && page.parentId === expectedParent ? page : undefined;
+  };
+  const localLink = (from: ArchivePage, target: ArchivePage): ExportHtmlLink => ({
+    text: target.title, href: exportRelativeHref(from.path, target.path),
+  });
+  const authoredPageHref = (from: ArchivePage, url: string) => {
+    const match = /^\/([A-Za-z0-9_-]{1,128})(#[A-Za-z0-9_-]{1,128})?$/.exec(url);
+    const target = match && pagePaths.get(match[1]!);
+    return target ? exportRelativeHref(from.path, target) + (match?.[2] ?? '') : undefined;
+  };
+  const prepareAssets = async (projection: typeof projected) => {
+    if (!includeFiles || !loadAsset) return;
+    const properties = projection.properties.filter(({ type }) => type === 'file');
+    if (!properties.length) return;
+    const urls = new Set<string>();
+    for (const row of projection.rows) for (const property of properties)
+      for (const url of fileUrls(rowValue(projection.data, row, property)))
+        if (imageUpload.test(url) && !assets.has(url)) urls.add(url);
+    const inputs = [...urls];
+    for (let index = 0; index < inputs.length; index += 8) {
       signal?.throwIfAborted();
-      const page = await loadPage?.(id);
+      const group = inputs.slice(index, index + 8);
+      const loaded = await Promise.all(group.map((url) => loadAsset(url)));
       signal?.throwIfAborted();
-      return page?.id === id && page.type === 'doc' && page.parentId === expectedParent ? page : undefined;
-    };
-    const addPage = async (folder: string, title: string, page?: DatabaseExportPage, metadata = '') => {
-      signal?.throwIfAborted();
-      if (page && visited.has(page.id)) return;
-      const content = page ? documentMarkdown(page.content) : '';
-      if (content === undefined) return;
-      if (page) visited.add(page.id);
-      const path = allocate(folder, title);
-      add(`${path}.md`, [
-        `# ${markdownText(title.replace(/\s+/gu, ' ').trim() || titleFallback)}`, metadata, content,
-      ].filter(Boolean).join('\n\n') + '\n');
-      for (const childId of page?.childIds ?? []) {
-        if (visited.has(childId)) continue;
-        const child = await read(childId, page!.id);
-        if (child) await addPage(createFolders ? path : '', child.title, child);
-      }
-    };
-    const baseFolder = createFolders ? base : '';
-    for (let offset = 0; offset < rows.length; offset += 8) {
-      const batch = rows.slice(offset, offset + 8);
-      const pages = await Promise.all(batch.map((row) => row.pageId ? read(row.pageId, databaseId) : undefined));
-      for (const [index, row] of batch.entries()) {
-        const page = pages[index];
-        if (row.pageId && !page) continue;
-        const title = titleProperty ? getCell(row, titleProperty).text : row.id;
-        const metadata = properties.flatMap((property) => {
-          if (property.type === 'title') return [];
-          const { text } = getCell(row, property);
-          return text === '' ? [] : [`${markdownText(property.name)}: ${markdownText(text).replace(/\n/g, '\n  ')}`];
-        }).join('  \n');
-        await addPage(baseFolder, title || titleFallback, page, metadata);
+      for (const [position, url] of group.entries()) {
+        const asset = loaded[position], [, stem, suffix] = imageUpload.exec(url)!;
+        const extension = suffix!.toLowerCase();
+        const sourceName = asset?.name.replace(/\.[A-Za-z0-9]+$/, '') || stem!;
+        if (!asset) { assets.set(url, undefined); continue; }
+        const path = `${allocate('assets', sourceName, extension)}.${extension}`;
+        assets.set(url, { name: path.slice(path.lastIndexOf('/') + 1), path });
+        files.set(path, asset.bytes);
       }
     }
+  };
+  const cell = (projection: typeof projected, row: DbRow, property: DbProperty, from: ArchivePage): ExportHtmlValue => {
+    if (property.type !== 'file') return projection.getCell(row, property).text;
+    if (!includeFiles) return '';
+    return fileUrls(rowValue(projection.data, row, property)).map((url) => {
+      const asset = assets.get(url);
+      return asset ? { text: asset.name, href: exportRelativeHref(from.path, asset.path) }
+        : { text: url, href: externalFileHref(url) };
+    });
+  };
+
+  const linkedTables = async (blocks: readonly Block[], page: DatabaseExportPage, from: ArchivePage) => {
+    const views = new Map<string, ExportHtmlLinkedView>();
+    if (!loadLinkedView) return views;
+    const queue = [...blocks], ids = new Set<string>();
+    for (let index = 0; index < queue.length; index++) {
+      const block = queue[index]!;
+      if (block.type === 'linkedDatabase' && isLinkedViewId(block.props.linkedViewId)) ids.add(block.props.linkedViewId);
+      for (const child of block.children) queue.push(child);
+    }
+    for (const id of ids) {
+      signal?.throwIfAborted();
+      const content = await loadLinkedView(page.id, id);
+      signal?.throwIfAborted();
+      if (!content) continue;
+      const projection = projectDatabase(content, choices);
+      await prepareAssets(projection);
+      const title = projection.data.title || titleFallback;
+      views.set(id, { title, sourceId: content.sourceId, table: exportHtmlTable(title,
+        projection.properties.map(({ name }) => name),
+        projection.rows.map((row) => projection.properties.map((property) => cell(projection, row, property, from)))) });
+    }
+    return views;
+  };
+
+  async function addDocument(folder: string, title: string, parent: ArchivePage, page?: DatabaseExportPage,
+    metadata?: (page: ArchivePage) => string): Promise<ArchivePage | undefined> {
+    signal?.throwIfAborted();
+    if (page && visited.has(page.id)) return;
+    let blocks: Block[] = [];
+    if (page) {
+      try { blocks = parseContent(page.content); } catch { return; }
+      if (isParseError(blocks)) return;
+      visited.add(page.id);
+    }
+    const stem = allocate(folder, title, 'html'), entry = { path: `${stem}.html`, title };
+    if (page) pagePaths.set(page.id, entry.path);
+    files.set(entry.path, '');
+    const children: ExportHtmlLink[] = [];
+    const nextFolder = createFolders ? stem : '';
+    for (const id of page?.childIds ?? []) {
+      if (visited.has(id)) continue;
+      const child = await readPage(id, page!.id);
+      if (!child) continue;
+      if (child.type === 'doc') {
+        const added = await addDocument(nextFolder, child.title || titleFallback, entry, child);
+        if (added) children.push(localLink(entry, added));
+      } else if (child.database) {
+        visited.add(child.id);
+        const childTitle = child.title || titleFallback;
+        const childStem = allocate(nextFolder, childTitle, 'html');
+        const childEntry = { path: `${childStem}.html`, title: childTitle };
+        await addDatabase(projectDatabase(child.database, choices), child.id, childEntry, createFolders ? childStem : '', entry);
+        children.push(localLink(entry, childEntry));
+      }
+    }
+    const linked = page ? await linkedTables(blocks, page, entry) : new Map<string, ExportHtmlLinkedView>();
+    documents.push(() => files.set(entry.path, exportHtmlDocument(title, locale,
+      (metadata?.(entry) ?? '') + exportHtmlBlocks(blocks, linked, (url) => authoredPageHref(entry, url)) + exportHtmlChildLinks(children),
+      localLink(entry, parent))));
+    return entry;
   }
+
+  async function addDatabase(projection: typeof projected, id: string, entry: ArchivePage, folder: string, parent?: ArchivePage) {
+    pagePaths.set(id, entry.path);
+    files.set(entry.path, '');
+    await prepareAssets(projection);
+    const tableRows: ExportHtmlValue[][] = [];
+    for (let index = 0; index < projection.rows.length; index += 8) {
+      signal?.throwIfAborted();
+      const batch = projection.rows.slice(index, index + 8);
+      const documentPages = includeSubpages
+        ? await Promise.all(batch.map((row) => row.pageId ? readPage(row.pageId, id) : undefined)) : [];
+      for (const [position, row] of batch.entries()) {
+        const doc = documentPages[position];
+        const title = (projection.titleProperty ? projection.getCell(row, projection.titleProperty).text : row.id) || titleFallback;
+        const readable = doc?.type === 'doc' ? doc : undefined;
+        const child = includeSubpages && (!row.pageId || readable) ? await addDocument(folder, title, entry, readable,
+          (page) => exportHtmlMetadata(projection.properties.flatMap((property) => {
+            if (property.type === 'title') return [];
+            const value = cell(projection, row, property, page);
+            return value.length ? [[property.name, value] as const] : [];
+          }))) : undefined;
+        tableRows.push(projection.properties.map((property) => property.type === 'title' && child
+          ? [localLink(entry, child)] : cell(projection, row, property, entry)));
+      }
+    }
+    files.set(entry.path, exportHtmlDocument(entry.title, locale,
+      exportHtmlTable(entry.title, projection.properties.map(({ name }) => name), tableRows), parent && localLink(entry, parent)));
+  }
+
+  const rootFolder = createFolders ? (archiveNameKey(base) === 'assets' ? `${base} (2)` : base) : '';
+  await addDatabase(projected, databaseId, root, rootFolder);
+  for (const render of documents) render();
+  for (const [path, contents] of files) add(path, contents);
+}
+
+export async function exportDatabase(options: DatabaseExportOptions): Promise<{ blob: Blob; filename: string }> {
+  const { data, databaseId, titleFallback = 'Untitled', includeSubpages, createFolders, loadPage, choices, signal } = options;
+  signal?.throwIfAborted();
+  const projected = projectDatabase(options, choices);
+  const { rows, properties, titleProperty, getCell } = projected;
+  const fallback = safeName(titleFallback) || 'Untitled';
+  const base = safeName(data.title) || fallback;
+  const entries: Zippable = Object.create(null);
+  let byteLength = 22, fileCount = 0;
+  const add = (path: string, contents: string | Uint8Array) => {
+    const nameBytes = encoder.encode(path).length, content = typeof contents === 'string' ? encoder.encode(contents) : contents;
+    byteLength += 76 + 2 * nameBytes + content.length;
+    if (++fileCount > 65_535 || nameBytes > 65_535 || byteLength > 0xffffffff)
+      throw new Error('The export is too large for a ZIP file.');
+    entries[path] = content;
+  };
+  if (options.format === 'html') await htmlArchive(options, projected, base, fallback, add);
+  else await markdownArchive();
   signal?.throwIfAborted();
   // STORE avoids Blob-URL workers, which are unavailable under Quilt's CSP.
   const bytes = zipSync(entries, { level: 0, mtime: new Date(1980, 0, 1) });
   return { blob: new Blob([bytes], { type: 'application/zip' }), filename: `${base}.zip` };
+
+  async function markdownArchive() {
+    const csv = [properties.map(({ name }) => csvField(name)).join(',')];
+    for (const row of rows) csv.push(properties.map((property) => {
+      const { text, numeric } = getCell(row, property);
+      return csvField(text, numeric);
+    }).join(','));
+    add(`${base}.csv`, `\uFEFF${csv.join('\r\n')}\r\n`);
+
+    if (includeSubpages) {
+      const allocate = archivePaths(fallback), visited = new Set<string>();
+      const read = async (id: string, expectedParent: string) => {
+        signal?.throwIfAborted();
+        const page = await loadPage?.(id);
+        signal?.throwIfAborted();
+        return page?.id === id && page.type === 'doc' && page.parentId === expectedParent ? page : undefined;
+      };
+      const addPage = async (folder: string, title: string, page?: DatabaseExportPage, metadata = '') => {
+        signal?.throwIfAborted();
+        if (page && visited.has(page.id)) return;
+        const content = page ? documentMarkdown(page.content) : '';
+        if (content === undefined) return;
+        if (page) visited.add(page.id);
+        const path = allocate(folder, title, 'md');
+        add(`${path}.md`, [
+          `# ${markdownText(title.replace(/\s+/gu, ' ').trim() || titleFallback)}`, metadata, content,
+        ].filter(Boolean).join('\n\n') + '\n');
+        for (const childId of page?.childIds ?? []) {
+          if (visited.has(childId)) continue;
+          const child = await read(childId, page!.id);
+          if (child) await addPage(createFolders ? path : '', child.title, child);
+        }
+      };
+      const baseFolder = createFolders ? base : '';
+      for (let offset = 0; offset < rows.length; offset += 8) {
+        const batch = rows.slice(offset, offset + 8);
+        const pages = await Promise.all(batch.map((row) => row.pageId ? read(row.pageId, databaseId) : undefined));
+        for (const [index, row] of batch.entries()) {
+          const page = pages[index];
+          if (row.pageId && !page) continue;
+          const title = titleProperty ? getCell(row, titleProperty).text : row.id;
+          const metadata = properties.flatMap((property) => {
+            if (property.type === 'title') return [];
+            const { text } = getCell(row, property);
+            return text === '' ? [] : [`${markdownText(property.name)}: ${markdownText(text).replace(/\n/g, '\n  ')}`];
+          }).join('  \n');
+          await addPage(baseFolder, title || titleFallback, page, metadata);
+        }
+      }
+    }
+  }
 }
