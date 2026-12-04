@@ -613,7 +613,7 @@ try {
   await managedPage.reload();
   await activeManagedTab(copyView.name).waitFor();
   assert.deepEqual(
-    await managedPage.getByRole('tab').allTextContents(),
+    await managedPage.locator('.qdb-view-tabs').getByRole('tab').allTextContents(),
     movedOrder.map((id) =>
       id === managedDefault.id ? t('dbx.layout.table') : afterMove.views.find((view) => view.id === id)!.name,
     ),
