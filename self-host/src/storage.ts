@@ -1,7 +1,7 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
-import { readFile, writeFile, rename } from 'node:fs/promises';
+import { readFile, unlink, writeFile, rename } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 /** D1's used subset, backed by the same SQLite schema and atomic batches. */
@@ -159,6 +159,15 @@ export class FileBucket {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw error;
+    }
+  }
+  async delete(key: string | string[]) {
+    for (const item of Array.isArray(key) ? key : [key]) {
+      try {
+        await unlink(this.file(item));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
     }
   }
   binding(): R2Bucket {

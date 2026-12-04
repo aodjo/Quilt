@@ -238,6 +238,20 @@ export function readLibraryDestination(db: D1Database, parameters: MoveParameter
   return db.prepare(`${moveQuery} ${destinationPlacement}`).bind(...parameters).first<LibraryDestinationPlacement>();
 }
 
+export function assertLibraryDestination(
+  db: D1Database, parameters: MoveParameters, placement: LibraryDestinationPlacement,
+  active: { sql: string; values: string[] },
+) {
+  return db.prepare(`${moveQuery}
+    SELECT CASE WHEN NOT (${active.sql}) OR (
+      EXISTS(SELECT 1 FROM (${destinationPlacement}) actual
+        WHERE actual.id IS ? AND actual.scope IS ? AND actual.teamId IS ? AND actual.ownerId IS ?
+          AND actual.createdAt IS ? AND actual.parentId IS ?)
+      AND ((SELECT parent_id FROM destination) IS NULL OR EXISTS(SELECT 1 FROM destination_path WHERE parent_id IS NULL))
+    ) THEN 1 ELSE json('library_destination_changed') END`).bind(...parameters, ...active.values,
+    placement.id, placement.scope, placement.teamId, placement.ownerId, placement.createdAt, placement.parentId);
+}
+
 export function rowPlacementGuard(
   db: D1Database, parameters: MoveParameters, commit: MoveCommit, placement: LibraryDestinationPlacement,
   pages: ReadonlyArray<{ id: string; createdAt: number }>,

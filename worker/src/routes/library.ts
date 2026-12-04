@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { addLibraryFavorites, parseLibraryPreferences, patchLibraryPreferences, readLibrary, recordLibraryVisit,
   removeLibraryFavorites, removeLibraryVisits } from '../db/library';
 import { LibraryMoveError, moveLibraryPages, parseLibraryMove } from '../db/library-move';
+import { copyWorkspacePages, parseWorkspaceCopy, WorkspaceCopyError } from '../db/workspace-copy';
 import type { AppEnv } from '../types';
 import { changeLibraryPageIcons, LibraryPageActionError, restoreLibraryTrash, trashLibraryPages } from '../db/library-page-actions';
 import { MAX_LIBRARY_ACTION_PAGES } from '../lib/library-types';
@@ -118,6 +119,28 @@ libraryRouter.post('/move', async (c) => {
       case 'ownership': return c.json({ error: t('api.libraryMoveOwnership'), code: error.code }, 409);
       case 'databaseChanged': return c.json({ error: t('api.libraryMoveDatabaseChanged'), code: error.code }, 409);
       case 'databaseCapacity': return c.json({ error: t('api.libraryMoveDatabaseCapacity'), code: error.code }, 409);
+    }
+  }
+});
+
+
+libraryRouter.post('/duplicate', async (c) => {
+  const t = c.get('t');
+  const request = parseWorkspaceCopy(await c.req.json<unknown>().catch(() => null));
+  if (!request) return c.json({ error: t('api.workspaceCopyInvalid') }, 400);
+  try {
+    return c.json(await copyWorkspacePages(c.env.DB, c.env.BUCKET, c.get('workspaceId')!, c.get('user'), request,
+      new URL(c.req.url).origin));
+  } catch (error) {
+    if (!(error instanceof WorkspaceCopyError)) throw error;
+    switch (error.code) {
+      case 'notFound': return c.json({ error: t('errors.notFound') }, 404);
+      case 'forbidden': return c.json({ error: t('errors.forbidden') }, 403);
+      case 'invalidDestination': return c.json({ error: t('api.workspaceCopyDestination'), code: error.code }, 404);
+      case 'protected': return c.json({ error: t('api.workspaceCopyProtected'), code: error.code }, 409);
+      case 'capacity': return c.json({ error: t('api.workspaceCopyCapacity'), code: error.code }, 409);
+      case 'attachment': return c.json({ error: t('api.workspaceCopyAttachment'), code: error.code }, 409);
+      case 'changed': return c.json({ error: t('api.workspaceCopyChanged'), code: error.code }, 409);
     }
   }
 });
