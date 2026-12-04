@@ -78,6 +78,14 @@ import {
 } from './database-grouping';
 import { DATABASE_DATE_TYPES, splitDatabaseDate, validDatabaseDate } from './database-date';
 import {
+  databaseDateFilterPropertyAllowed,
+  isDatabaseDateFilterOperand,
+  isDatabaseDateFilterOperator,
+  isTypedDatabaseDateFilter,
+  normalizeDatabaseDateRange,
+  normalizeDatabaseRelativeDate,
+} from './database-date-filter';
+import {
   MAX_DATABASE_STATUS_FILTER_TARGETS,
   defaultStatusOptions,
   hasDatabaseStatusFilterTarget,
@@ -870,6 +878,9 @@ function view(
     fail('Unsupported view type');
   const filterIds = new Set<string>();
   const previousView = previous === 'stored' ? undefined : previous;
+  const previousFilters = previousView
+    ? new Map(filterConditions(previousView.filters).map((filter) => [filter.id, filter]))
+    : undefined;
   const previousStatus = previousView
     ? new Map(filterConditions(previousView.filters).filter((filter) => filter.statusTargets)
       .map((filter) => [filter.id, filter]))
@@ -877,6 +888,34 @@ function view(
   const readCondition = (entry: Record<string, unknown>, filterId: string, readStored = previous === 'stored'): DbFilter => {
     const operator = entry.operator as DbFilter['operator'];
     if (!DATABASE_FILTER_OPERATORS.includes(operator)) fail('Invalid filter operator');
+    if (isTypedDatabaseDateFilter({ ...entry, operator })) {
+      const propertyId = requireProperty(entry.propertyId);
+      const property = properties.find(({ id }) => id === propertyId)!;
+      if (!databaseDateFilterPropertyAllowed(property) || !isDatabaseDateFilterOperator(operator) ||
+          entry.statusTargets !== undefined)
+        return fail('Invalid date filter property or operator');
+      const { dateEndpoint } = entry;
+      if (dateEndpoint !== undefined && dateEndpoint !== 'start' && dateEndpoint !== 'end')
+        return fail('Invalid date filter endpoint');
+      const condition: DbFilter = { id: filterId, propertyId, operator, ...(dateEndpoint && { dateEndpoint }) };
+      if (entry.relativeDate !== undefined) {
+        const relativeDate = normalizeDatabaseRelativeDate(entry.relativeDate);
+        if (!relativeDate || entry.value !== undefined || entry.dateRange !== undefined || operator === 'is_between' ||
+            (operator === 'is_relative') === (relativeDate.kind === 'point'))
+          return fail('Invalid relative date filter');
+        return { ...condition, relativeDate };
+      }
+      if (entry.dateRange !== undefined) {
+        const dateRange = normalizeDatabaseDateRange(entry.dateRange);
+        if (!dateRange || operator !== 'is_between' || entry.value !== undefined)
+          return fail('Invalid date filter range');
+        return { ...condition, dateRange };
+      }
+      if (entry.value === undefined) return condition;
+      if (operator === 'is_relative' || operator === 'is_between' || !isDatabaseDateFilterOperand(entry.value))
+        return fail('Invalid date filter value');
+      return { ...condition, value: entry.value };
+    }
     if (entry.statusTargets !== undefined) {
       if (operator !== 'equals' && operator !== 'not_equals') fail('Invalid status filter operator');
       if (entry.value !== undefined) fail('Status filter targets cannot use a legacy value');
@@ -918,11 +957,24 @@ function view(
       if (filterIds.size > DATABASE_FILTER_LIMIT) fail('Too many filters in this view');
       if (entry.type === 'group') {
         if (entry.statusTargets !== undefined) fail('Invalid status filter targets');
+        if (entry.relativeDate !== undefined || entry.dateRange !== undefined || entry.dateEndpoint !== undefined)
+          fail('Date conditions require a single property');
         if (depth >= DATABASE_FILTER_DEPTH) fail('Filter groups are nested too deeply');
         const mode = entry.mode;
         if (mode !== 'and' && mode !== 'or') return fail('Invalid filter group mode');
         const filters = readFilters(entry.filters, depth + 1);
         return filters.length ? [{ type: 'group', id: filterId, mode, filters }] : [];
+      }
+      if (isTypedDatabaseDateFilter({ ...entry, operator: entry.operator as DbFilter['operator'] })) {
+        const property = properties.find(({ id }) => id === entry.propertyId);
+        const old = previousFilters?.get(filterId);
+        const unchanged = old?.propertyId === entry.propertyId && old?.operator === entry.operator &&
+          old?.dateEndpoint === entry.dateEndpoint &&
+          JSON.stringify(old?.relativeDate) === JSON.stringify(entry.relativeDate) &&
+          JSON.stringify(old?.dateRange) === JSON.stringify(entry.dateRange) &&
+          JSON.stringify(old?.value) === JSON.stringify(entry.value);
+        if ((previous === 'stored' || unchanged) &&
+            (!property || !databaseDateFilterPropertyAllowed(property))) return [];
       }
       return [readCondition(entry, filterId)];
     });
@@ -993,11 +1045,16 @@ function view(
       const unchanged = previousRule?.condition.propertyId === propertyId &&
         previousRule.condition.operator === input.operator && previousRule.color === color &&
         previousRule.applyTo === applyTo && JSON.stringify(previousRule.condition.value) === JSON.stringify(input.value) &&
-        JSON.stringify(previousRule.condition.statusTargets) === JSON.stringify(input.statusTargets);
+        JSON.stringify(previousRule.condition.statusTargets) === JSON.stringify(input.statusTargets) &&
+        JSON.stringify(previousRule.condition.relativeDate) === JSON.stringify(input.relativeDate) &&
+        JSON.stringify(previousRule.condition.dateRange) === JSON.stringify(input.dateRange) &&
+        previousRule.condition.dateEndpoint === input.dateEndpoint;
       const stale = previous === 'stored' || unchanged;
       if (!allowed.has(propertyId) || (unchanged && changedConditionalProperties?.has(propertyId)))
         return stale ? [] : fail('Unknown conditional color property');
       const property = properties.find(({ id }) => id === propertyId)!;
+      if (isTypedDatabaseDateFilter({ ...input, operator: input.operator as DbFilter['operator'] }) &&
+          !databaseDateFilterPropertyAllowed(property)) return stale ? [] : fail('Invalid date filter property');
       const incompleteStatus = property.type === 'status' && input.value === undefined &&
         Array.isArray(input.statusTargets) && input.statusTargets.length === 0;
       const condition = readCondition(incompleteStatus ? { ...input, statusTargets: undefined } : input, ruleId, true);
@@ -2226,6 +2283,9 @@ export function applyDatabaseMutation(
       for (const view of data.views) {
         if (old.type !== next.type) {
           removeChartScopeProperty(view, old.id);
+          if (!databaseDateFilterPropertyAllowed(next))
+            view.filters = pruneFilterExpressions(view.filters, (filter) =>
+              filter.propertyId !== old.id || !isTypedDatabaseDateFilter(filter));
           if (view.conditionalColors)
             view.conditionalColors = view.conditionalColors.filter(({ condition }) => condition.propertyId !== old.id);
           if (view.groupSettings?.propertyId === old.id) delete view.groupSettings;

@@ -5,6 +5,12 @@ import { filterConditions } from './database-filters';
 import { evaluateDatabase } from './database-formula';
 import { projectDatabaseGroupSettings } from './database-grouping';
 import { projectDatabaseConditionalColors } from './database-conditional-colors';
+import {
+  createDatabaseDateFilterContext,
+  snapshotDatabaseDateFilterContext,
+  viewHasDatabaseDateFilters,
+  type DatabaseDateFilterContext,
+} from './database-date-filter';
 import { projectDatabaseTemplates } from './database';
 import type { DbData, DbView } from './database-types';
 
@@ -15,7 +21,9 @@ export async function projectPublicDatabaseView(
   view: DbView,
   readRelated: (id: string) => Promise<DbData | null>,
   selection?: ReadonlyMap<string, readonly string[]>,
+  options: { dateContext?: DatabaseDateFilterContext; frozen?: boolean } = {},
 ): Promise<{ data: DbData; rowScopes?: Record<string, string[]> }> {
+  const dateContext = options.dateContext ?? createDatabaseDateFilterContext();
   const copyRows = (database: DbData): DbData => ({
     ...database,
     rows: database.rows.map((row) => ({ ...row, cells: { ...row.cells } })),
@@ -74,12 +82,12 @@ export async function projectPublicDatabaseView(
     views: [view],
     defaultViewId: view.id,
     relationOptions,
-    ...evaluateDatabase(data, related),
+    ...evaluateDatabase(data, related, dateContext.now),
   }));
   const savedView = scoped.views[0]!;
   const hierarchyFilter = data.subItemsEnabled && savedView.type !== 'chart';
   const scopedParents = hierarchyFilter && subItemFilter(savedView) === 'parents';
-  const visible = selection && scopedParents ? [] : subItemViewRows(scoped, savedView);
+  const visible = selection && scopedParents ? [] : subItemViewRows(scoped, savedView, '', dateContext);
   const rowScopes: Record<string, string[]> | undefined = selection && Object.create(null);
   let rows = visible;
   if (selection && rowScopes) {
@@ -88,7 +96,7 @@ export async function projectPublicDatabaseView(
     const included = new Set<string>();
     for (const [hostId, ids] of selection) {
       const matching = scopedParents
-        ? subItemViewRows({ ...scoped, rows: ids.flatMap((id) => byId.get(id) ?? []) }, savedView).map(({ id }) => id)
+        ? subItemViewRows({ ...scoped, rows: ids.flatMap((id) => byId.get(id) ?? []) }, savedView, '', dateContext).map(({ id }) => id)
         : ids.filter((id) => order.has(id)).sort((left, right) => order.get(left)! - order.get(right)!);
       if (!matching.length) continue;
       rowScopes[hostId] = matching;
@@ -100,6 +108,7 @@ export async function projectPublicDatabaseView(
   const match = <T>(values: Record<string, T> = {}) =>
     Object.fromEntries(Object.entries(values).filter(([id]) => ids.has(id)));
   const privateFilter = filterConditions(savedView.filters).some(({ propertyId }) => privateIds.has(propertyId));
+  const frozenDateFilter = options.frozen && viewHasDatabaseDateFilters(savedView, scoped.schema.properties);
   const projected = projectDatabaseGroupSettings({
     ...scoped,
     schema: {
@@ -115,7 +124,7 @@ export async function projectPublicDatabaseView(
     },
     views: [{
       ...savedView,
-      ...(privateFilter && { filters: [] }),
+      ...((privateFilter || frozenDateFilter) && { filters: [] }),
       ...(hierarchyFilter && { filters: [], chartSlices: undefined, subItemsFilter: undefined }),
       rowOrder: savedView.rowOrder?.filter((id) => ids.has(id)),
     }],
@@ -137,5 +146,7 @@ export async function projectPublicDatabaseView(
     const referenced = new Set(rows.flatMap((row) => (row.cells[id] as string[] | undefined) ?? []));
     relationOptions[id] = options.filter((option) => referenced.has(option.id));
   }
-  return { data: projectDatabaseConditionalColors(projected, { relatedRows: relationOptions }), rowScopes };
+  const safe = projectDatabaseConditionalColors(projected, { relatedRows: relationOptions });
+  const dateFilterSnapshot = options.frozen && snapshotDatabaseDateFilterContext(safe, dateContext);
+  return { data: dateFilterSnapshot ? { ...safe, dateFilterSnapshot } : safe, rowScopes };
 }

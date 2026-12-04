@@ -137,6 +137,64 @@ async function fixture() {
   };
 }
 
+test('date filter and conditional color predicates are validated, persist together, and freeze with the publisher clock', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'due', name: 'Due', type: 'date' } });
+    await f.mutate({ type: 'property.add', property: { id: 'note', name: 'Note', type: 'text' } });
+    const relative: DbFilter = {
+      id: 'date_window', propertyId: 'due', operator: 'is_relative', dateEndpoint: 'end',
+      relativeDate: { kind: 'window', direction: 'future', count: 1, unit: 'week' },
+    };
+    const point: DbFilter = {
+      id: 'date_point', propertyId: 'due', operator: 'on_or_after',
+      relativeDate: { kind: 'point', offset: -1, unit: 'month' },
+    };
+    const range: DbFilter = { id: 'date_range', propertyId: 'due', operator: 'is_between', dateRange: { end: '2026-12-31' } };
+    const color: DbConditionalColorRule = { color: 'blue', applyTo: 'row', condition: point };
+    const update = (filters: DbFilter[]) =>
+      f.req('owner', f.endpoint + '/mutate', 'POST', { type: 'view.update', id: 'default', patch: { filters } });
+    await f.mutate({ type: 'view.update', id: 'default', patch: { filters: [relative, range], conditionalColors: [color] } });
+    const data = await f.get();
+    assert.deepEqual(data.views[0].filters, [relative, range]);
+    assert.deepEqual(data.views[0].conditionalColors, [color]);
+    for (const stale of [
+      { ...relative, propertyId: 'note' },
+      { ...relative, operator: 'after' },
+      { ...relative, value: '2026-12-01' },
+      { ...relative, relativeDate: { kind: 'window', direction: 'future', count: 0, unit: 'day' } },
+      { ...range, dateRange: {} },
+      { ...range, dateRange: { start: '2026-12-31', end: '2026-12-01' } },
+    ] as DbFilter[]) {
+      assert.equal((await update([stale])).status, 400, JSON.stringify(stale));
+    }
+    assert.deepEqual((await f.get()).views[0].filters, [relative, range]);
+
+    const shared = await f.req('owner', `/api/pages/${f.page.id}/sharing`, 'PUT', {
+      access: 'link', permission: 'view',
+    });
+    assert.equal(shared.status, 200);
+    const published = await f.req('owner', `/api/hosting/pages/${f.page.id}/publication`, 'PUT',
+      { title: f.page.title, content: '{}' }, { 'X-Quilt-Time-Zone': 'Asia/Seoul', 'X-Quilt-Week-Starts-On': '0' });
+    assert.equal(published.status, 200, await published.clone().text());
+    const { publication: { slug } } = await published.json() as { publication: { slug: string } };
+    const publicRead = await f.req('', `/api/public/${slug}`);
+    const snapshot = JSON.parse((await publicRead.json() as { content: string }).content) as DbData;
+    assert.deepEqual(snapshot.views[0].filters, [relative, range]);
+    assert.deepEqual(snapshot.views[0].conditionalColors, [color]);
+    assert.equal(snapshot.dateFilterSnapshot?.timeZone, 'Asia/Seoul');
+    assert.equal(snapshot.dateFilterSnapshot?.weekStartsOn, 0);
+    assert.ok(Number.isFinite(Date.parse(snapshot.dateFilterSnapshot?.now ?? '')));
+    assert.equal((await f.get()).dateFilterSnapshot, undefined);
+
+    const changed = await f.mutate({ type: 'property.update', id: 'due', patch: { type: 'text' } });
+    assert.deepEqual(changed.views[0].filters, []);
+    assert.equal(changed.views[0].conditionalColors, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
 test('conditional color operations persist ordered per-view rules and protect concurrent changes', async () => {
   const f = await fixture();
   try {

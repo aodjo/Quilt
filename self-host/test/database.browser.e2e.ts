@@ -5470,6 +5470,213 @@ try {
   await colorPage.close();
   console.log('Verified: ordered conditional colors persist, respond to cell edits, and render in six supported layouts, dark narrow tables, linked documents, and publications');
 
+  stage = 'relative date filters use inclusive Seoul calendar bounds';
+  const relativeDateTitle = '상대 날짜 검증';
+  const relativeDateSource = await create(relativeDateTitle);
+  const relativeDateEndpoint = `/api/database/${relativeDateSource.id}`;
+  const relativeDateUrl = `${origin}/${relativeDateSource.id}`;
+  const dateFilterProperty: DbProperty = { id: 'relative-date', name: '기준 날짜', type: 'date' };
+  await mutate({ type: 'property.add', property: dateFilterProperty }, relativeDateSource.id);
+  const relativeDateRows = [
+    ['date-old', '이전 범위보다 오래된 항목', '2026-04-15T23:59:59.999+09:00'],
+    ['date-past', '어제 시작 경계', '2026-04-16T00:00:00+09:00'],
+    ['date-current', '오늘 종일 항목', '2026-04-17'],
+    ['date-late', '오늘 종료 경계', '2026-04-17T23:59:59.999+09:00'],
+    ['date-crossing', '자정을 넘는 날짜 범위', '2026-04-17T23:50:00+09:00/2026-04-18T00:10:00+09:00'],
+    ['date-next', '내일 종료 경계', '2026-04-18T23:59:59.999+09:00'],
+    ['date-future', '다음 범위 이후 항목', '2026-04-19T00:00:00+09:00'],
+    ['date-empty', '날짜 없는 항목', null],
+  ] as const;
+  for (const [id, name, date] of relativeDateRows) {
+    await mutate({ type: 'row.add', row: row(id, name, date ? { [dateFilterProperty.id]: date } : {}) }, relativeDateSource.id);
+  }
+  const getRelativeDates = () => request<DbData>(owner, relativeDateEndpoint);
+  const relativeFilterView = (await getRelativeDates()).views[0];
+  const relativeColorView = { ...relativeFilterView, id: 'relative-date-color-view', name: '상대 날짜 색상' };
+  await mutate({ type: 'view.add', view: relativeColorView }, relativeDateSource.id);
+
+  const relativeContext = await browser.newContext({ locale: 'ko-KR', timezoneId: 'Asia/Seoul', viewport: { width: 1440, height: 1000 } });
+  await relativeContext.addCookies(await owner.cookies(origin));
+  await relativeContext.addInitScript(() => localStorage.setItem('quilt.locale', 'ko'));
+  const relativeFilterPage = await newCommentBrowserPage(relativeContext);
+  const seoulMidnight = Date.parse('2026-04-17T15:00:00Z');
+  await relativeFilterPage.clock.install({ time: seoulMidnight - 5000 });
+  await relativeFilterPage.clock.pauseAt(seoulMidnight - 500);
+  await relativeFilterPage.goto(`${relativeDateUrl}?view=${encodeURIComponent(relativeFilterView.id)}`);
+  const relativeFilterSettings = relativeFilterPage.locator('dialog.qdb-settings');
+  const openRelativeDateSettings = async (current: BrowserPage, tab: 'filters' | 'color.settings') => {
+    await current.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+    const dialog = current.locator('dialog.qdb-settings');
+    await dialog.getByRole('button', { name: t(`dbx.${tab}`), exact: true }).click();
+    return dialog;
+  };
+  const relativeFilterRule = relativeFilterSettings.locator('.qdb-filter-rule');
+  const dateSettingsIn = (rule: ReturnType<BrowserPage['locator']>) => rule.locator('[data-database-date-filter]');
+  const dateOption = (rule: ReturnType<BrowserPage['locator']>, option: string) => dateSettingsIn(rule).getByRole('combobox', {
+    name: t(`dbx.dateFilter.${option}`), exact: true,
+  });
+  const dateFilterOperator = relativeFilterRule.getByRole('combobox', { name: t('dbx.condition'), exact: true });
+  const selectRelativeDays = async (direction: 'past' | 'this' | 'next', endpoint: 'start' | 'end' = 'start') => {
+    await dateFilterOperator.selectOption('is_relative');
+    await dateOption(relativeFilterRule, 'direction').selectOption(direction);
+    await dateOption(relativeFilterRule, 'unit').selectOption('day');
+    if (direction !== 'this') {
+      const count = dateSettingsIn(relativeFilterRule).getByRole('spinbutton', { name: t('dbx.dateFilter.count'), exact: true });
+      await count.fill('1');
+    }
+    await dateOption(relativeFilterRule, 'endpoint').selectOption(endpoint);
+  };
+  const saveRelativeFilter = async () => {
+    const changed = await groupAction('view.update', () => relativeFilterSettings.getByRole('button', {
+      name: t('dbx.save'), exact: true,
+    }).click(), relativeFilterPage, relativeDateEndpoint);
+    await relativeFilterSettings.waitFor({ state: 'hidden' });
+    const filter = changed.data.views.find(({ id }) => id === relativeFilterView.id)?.filters[0];
+    assert.ok(filter && !('filters' in filter));
+    return filter;
+  };
+  const assertRelativeRows = async (current: BrowserPage, expected: readonly string[], selector = '.qdb-table') => {
+    await current.locator(selector).waitFor();
+    const rendered = current.locator(`${selector} tbody tr[data-row-id]`);
+    if (expected.length) await rendered.first().waitFor();
+    assert.deepEqual(await rendered.evaluateAll((rows) => rows.map((entry) => entry.getAttribute('data-row-id'))), expected);
+  };
+  const relativePastIds = ['date-past', 'date-current', 'date-late', 'date-crossing'];
+  await openRelativeDateSettings(relativeFilterPage, 'filters');
+  await relativeFilterSettings.getByRole('button', { name: t('dbx.addFilter'), exact: true }).click();
+  await relativeFilterRule.getByRole('combobox', { name: t('dbx.filterProperty'), exact: true }).selectOption(dateFilterProperty.id);
+  await selectRelativeDays('past');
+  assert.deepEqual((await saveRelativeFilter()).relativeDate, { kind: 'window', unit: 'day', direction: 'past', count: 1 });
+  await assertRelativeRows(relativeFilterPage, relativePastIds);
+  await relativeFilterPage.reload();
+  await assertRelativeRows(relativeFilterPage, relativePastIds);
+
+  await openRelativeDateSettings(relativeFilterPage, 'filters');
+  assert.equal(await dateOption(relativeFilterRule, 'direction').inputValue(), 'past');
+  await selectRelativeDays('next');
+  await screenshot('relative-date-filter', relativeFilterPage);
+  assert.deepEqual((await saveRelativeFilter()).relativeDate, { kind: 'window', unit: 'day', direction: 'future', count: 1 });
+  await assertRelativeRows(relativeFilterPage, ['date-current', 'date-late', 'date-crossing', 'date-next']);
+
+  await openRelativeDateSettings(relativeFilterPage, 'filters');
+  await dateFilterOperator.selectOption('is_between');
+  const absoluteDates = { start: '2026-04-16', end: '2026-04-17' };
+  await dateSettingsIn(relativeFilterRule).getByLabel(t('dbx.dateFilter.start'), { exact: true }).fill(absoluteDates.start);
+  await dateSettingsIn(relativeFilterRule).getByLabel(t('dbx.dateFilter.end'), { exact: true }).fill(absoluteDates.end);
+  assert.deepEqual((await saveRelativeFilter()).dateRange, absoluteDates);
+  await assertRelativeRows(relativeFilterPage, relativePastIds);
+
+  await openRelativeDateSettings(relativeFilterPage, 'filters');
+  await selectRelativeDays('this', 'end');
+  const endDateFilter = await saveRelativeFilter();
+  assert.deepEqual(endDateFilter.relativeDate, { kind: 'current', unit: 'day' });
+  assert.equal(endDateFilter.dateEndpoint, 'end');
+  await assertRelativeRows(relativeFilterPage, ['date-current', 'date-late']);
+  await openRelativeDateSettings(relativeFilterPage, 'filters');
+  await selectRelativeDays('this');
+  const startDateFilter = await saveRelativeFilter();
+  assert.notEqual(startDateFilter.dateEndpoint, 'end');
+  await assertRelativeRows(relativeFilterPage, ['date-current', 'date-late', 'date-crossing']);
+
+  stage = 'relative date colors and filters advance at midnight without navigation';
+  const relativeColorPage = await newCommentBrowserPage(relativeContext);
+  await relativeColorPage.goto(`${relativeDateUrl}?view=${encodeURIComponent(relativeColorView.id)}`);
+  const relativeColorSettings = await openRelativeDateSettings(relativeColorPage, 'color.settings');
+  const relativeColorRule = relativeColorSettings.locator('[data-conditional-color-rule]');
+  const saveRelativeColor = (change: () => Promise<void>) => groupAction('view.conditionalColor', change, relativeColorPage, relativeDateEndpoint);
+  await relativeColorSettings.getByRole('button', { name: t('dbx.color.add'), exact: true }).click();
+  await saveRelativeColor(async () => {
+    await relativeColorSettings.getByRole('combobox', { name: t('dbx.color.chooseProperty'), exact: true }).selectOption(dateFilterProperty.id);
+  });
+  await saveRelativeColor(async () => {
+    await relativeColorRule.getByRole('combobox', { name: t('dbx.condition'), exact: true }).selectOption('equals');
+  });
+  const relativeColorPoint = dateOption(relativeColorRule, 'point');
+  if (await relativeColorPoint.inputValue() !== 'today') {
+    await saveRelativeColor(async () => { await relativeColorPoint.selectOption('today'); });
+  }
+  const savedRelativeColor = await saveRelativeColor(async () => { await dateOption(relativeColorRule, 'endpoint').selectOption('end'); });
+  const relativeColor = savedRelativeColor.data.views.find(({ id }) => id === relativeColorView.id)?.conditionalColors?.[0];
+  assert.ok(relativeColor);
+  assert.deepEqual(relativeColor.condition.relativeDate, { kind: 'point', unit: 'day', offset: 0 });
+  assert.equal(relativeColor.condition.dateEndpoint, 'end');
+  await screenshot('relative-date-conditional-color', relativeColorPage);
+  await relativeColorSettings.locator('header').getByRole('button', { name: t('dbx.close'), exact: true }).click();
+  const dateTintCells = (current: BrowserPage) => current.locator('.qdb-table td[data-property-id="title"][data-conditional-color]');
+  const tintedDates = (current: BrowserPage) => dateTintCells(current).evaluateAll((cells) => cells.map((cell) => cell.closest('[data-row-id]')?.getAttribute('data-row-id')));
+  assert.deepEqual(await tintedDates(relativeColorPage), ['date-current', 'date-late']);
+  let relativeNavigations = 0;
+  for (const current of [relativeFilterPage, relativeColorPage]) {
+    current.on('framenavigated', (frame) => { if (frame === current.mainFrame()) relativeNavigations++; });
+  }
+  await relativeColorPage.clock.runFor(2500);
+  await relativeFilterPage.locator('.qdb-table tr[data-row-id="date-next"]').waitFor();
+  await relativeColorPage.locator('.qdb-table tr[data-row-id="date-crossing"] td[data-property-id="title"][data-conditional-color]').waitFor();
+  assert.equal(relativeNavigations, 0);
+  await assertRelativeRows(relativeFilterPage, ['date-next']);
+  assert.deepEqual(await tintedDates(relativeColorPage), ['date-crossing', 'date-next']);
+  await screenshot('relative-date-midnight', relativeColorPage);
+
+  stage = 'relative date rules stay live in linked views and freeze when published';
+  const relativeHost = await request<Page>(owner, '/api/pages', 'POST', { title: '상대 날짜 연결 문서', type: 'doc', scope: 'personal' });
+  const relativeLinkedId = crypto.randomUUID();
+  const persistedRelativeDates = await getRelativeDates();
+  const activeRelativeView = persistedRelativeDates.views.find(({ id }) => id === relativeFilterView.id);
+  assert.ok(activeRelativeView);
+  await request(owner, `${relativeDateEndpoint}/linked`, 'POST', {
+    id: relativeLinkedId, pageId: relativeHost.id, view: { ...activeRelativeView, id: relativeLinkedId },
+  });
+  await relativeFilterPage.goto(`${origin}/${relativeHost.id}`);
+  await assertRelativeRows(relativeFilterPage, ['date-next'], '.quilt-linked-database .qdb-table');
+  await request(owner, `/api/pages/${relativeDateSource.id}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+
+  const publicRelativeTitle = '공개 상대 날짜 검증';
+  const publicRelativeSource = await create(publicRelativeTitle);
+  const publicRelativeEndpoint = `/api/database/${publicRelativeSource.id}`;
+  const publicSchema = await mutate({ type: 'property.add', property: dateFilterProperty }, publicRelativeSource.id);
+  await mutate({ type: 'view.update', id: publicSchema.views[0].id, patch: { filters: [startDateFilter] } }, publicRelativeSource.id);
+  const publicColorView = { ...relativeColorView, conditionalColors: [relativeColor] };
+  await mutate({ type: 'view.add', view: publicColorView }, publicRelativeSource.id);
+  const seoulDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', dateStyle: 'short' });
+  const todayAtUtcMidnight = Date.parse(`${seoulDate.format(new Date())}T00:00:00Z`);
+  const calendarDay = 86_400_000;
+  for (const offset of [-1, 0, 1]) {
+    const date = new Date(todayAtUtcMidnight + calendarDay * offset).toISOString().slice(0, 10);
+    await mutate({ type: 'row.add', row: row(`published-date-${date}`, date, {
+      [dateFilterProperty.id]: date,
+    }) }, publicRelativeSource.id);
+  }
+  const relativePublicationResponse = await owner.request.put(`${origin}/api/hosting/pages/${publicRelativeSource.id}/publication`, {
+    headers: { 'X-Workspace-Id': workspace.id, 'X-Quilt-Time-Zone': 'Asia/Seoul' },
+    data: { title: publicRelativeTitle, content: JSON.stringify(await request<DbData>(owner, publicRelativeEndpoint)) },
+  });
+  assert.equal(relativePublicationResponse.ok(), true, await relativePublicationResponse.text());
+  const { publication: relativePublication } = await relativePublicationResponse.json() as { publication: { slug: string } };
+  const { content: publicRelativeContent } = await request<{ content: string }>(owner, `/api/public/${relativePublication.slug}`);
+  const frozenDate = (JSON.parse(publicRelativeContent) as DbData).dateFilterSnapshot;
+  assert.ok(frozenDate && frozenDate.timeZone === 'Asia/Seoul');
+  const frozenRowId = `published-date-${seoulDate.format(new Date(frozenDate.now))}`;
+
+  for (const { timeZone, expectedLive } of [
+    { timeZone: 'Asia/Seoul', expectedLive: ['date-next'] },
+    { timeZone: 'UTC', expectedLive: ['date-current', 'date-late', 'date-crossing'] },
+  ]) {
+    const viewer = await browser.newContext({ locale: 'ko-KR', timezoneId: timeZone });
+    const viewerPage = await newCommentBrowserPage(viewer);
+    await viewerPage.clock.setFixedTime(seoulMidnight + 2000);
+    await viewerPage.goto(`${origin}/l/${relativeDateSource.id}?view=${encodeURIComponent(relativeFilterView.id)}`);
+    await assertRelativeRows(viewerPage, expectedLive);
+    await viewerPage.clock.setFixedTime(Date.parse(frozenDate.now) + 7 * calendarDay);
+    await viewerPage.goto(`${origin}/s/${relativePublication.slug}`);
+    await assertRelativeRows(viewerPage, [frozenRowId]);
+    await viewerPage.goto(`${origin}/s/${relativePublication.slug}?view=${encodeURIComponent(publicColorView.id)}`);
+    await dateTintCells(viewerPage).first().waitFor();
+    assert.deepEqual(await tintedDates(viewerPage), [frozenRowId]);
+    await viewer.close();
+  }
+  await relativeContext.close();
+  console.log('Verified: relative date filters and colors use calendar bounds and range endpoints, roll over live at Seoul midnight, and freeze using the publisher clock');
+
   stage = 'database structure lock and personal override';
   const lockSource = await create('구조 잠금 검증');
   const lockEndpoint = `/api/database/${lockSource.id}`;

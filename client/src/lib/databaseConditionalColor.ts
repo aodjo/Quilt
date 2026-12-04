@@ -5,8 +5,8 @@ import {
   supportsDatabaseConditionalColor,
   usesDatabaseOptionColors,
 } from '../../../worker/src/lib/database-conditional-colors';
-import { DATABASE_DATE_TYPES, splitDatabaseDate } from '../../../worker/src/lib/database-date';
-import { matchesDatabaseFilter, rowValue } from './databaseView';
+import type { DatabaseDateFilterContext } from '../../../worker/src/lib/database-date-filter';
+import { createReaderDatabaseDateFilterContext, matchesDatabaseFilter, rowValue } from './databaseView';
 
 type RowConditionalColors = {
   row?: DbColor;
@@ -24,18 +24,16 @@ function optionColor(property: DbProperty, value: DbValue): DbColor | undefined 
   return undefined;
 }
 
-export function databaseConditionalColorLookup(data: DbData, view: DbView): DatabaseConditionalColorLookup | undefined {
+export function databaseConditionalColorLookup(
+  data: DbData, view: DbView, dateContext: DatabaseDateFilterContext = createReaderDatabaseDateFilterContext(),
+): DatabaseConditionalColorLookup | undefined {
   if (!supportsDatabaseConditionalColor(view.type) || !view.conditionalColors?.length) return undefined;
   const properties = new Map(data.schema.properties.map((property) => [property.id, property]));
   const rules = view.conditionalColors.flatMap((rule) => {
     const property = properties.get(rule.condition.propertyId);
     if (!property || !databaseConditionalColorRuleAllowed(view.type, property, rule) ||
         !conditionalColorConditionReady(rule.condition)) return [];
-    const { operator, value } = rule.condition;
-    const dateOnly = DATABASE_DATE_TYPES.some((type) => type === property.type) &&
-      (operator === 'equals' || operator === 'not_equals') &&
-      typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
-    return [{ rule, property, dateOnly }];
+    return [{ rule, property }];
   });
   if (!rules.length) return undefined;
 
@@ -44,12 +42,11 @@ export function databaseConditionalColorLookup(data: DbData, view: DbView): Data
     if (cache.has(row)) return cache.get(row);
     const cellColors = new Map<string, DbColor | undefined>();
     let rowColor: DbColor | undefined;
-    for (const { rule, property, dateOnly } of rules) {
+    for (const { rule, property } of rules) {
       const cellOnly = view.type === 'table' && rule.applyTo === 'property';
       if (cellOnly && cellColors.has(property.id)) continue;
       const value = rowValue(data, row, property);
-      const comparable = dateOnly ? splitDatabaseDate(value)[0].slice(0, 10) || null : value;
-      if (!matchesDatabaseFilter(data, property, comparable, rule.condition)) continue;
+      if (!matchesDatabaseFilter(data, property, value, rule.condition, dateContext)) continue;
       const color = rule.color === 'property' ? optionColor(property, value) :
         rule.color === 'default' ? undefined : rule.color;
       // A matched rule without an option color still takes priority over later rules.

@@ -32,6 +32,7 @@ import {
 } from '../lib/database';
 import { pruneDependencyLinks } from '../lib/database-dependencies';
 import { projectPublicDatabaseView } from '../lib/database-public-view';
+import { databaseDateFilterContextFromHeaders } from '../lib/database-date-filter';
 import {
   canCommentOnProperty, supportsPropertyComments, type DatabaseRowPropertyCommentTarget,
 } from '../lib/database-property-comments';
@@ -262,6 +263,7 @@ databaseLinkTabRouter.get('/:id/database-tabs', async (c) => {
 
 databaseLinkTabRouter.get('/:id/database-tabs/:tabId', async (c) => {
   try {
+    const dateContext = databaseDateFilterContextFromHeaders(c.req.raw.headers);
     const db = c.env.DB;
     const host = await linkReadableDatabase(db, c.req.param('id'));
     const loaded = host && await readLinkTabSource(db, host, host.id);
@@ -282,7 +284,7 @@ databaseLinkTabRouter.get('/:id/database-tabs/:tabId', async (c) => {
       selection = new Map([[rowId, matches.map(({ id }) => id)]]);
     }
     const { data } = await projectPublicDatabaseView(source.page.id, source.data, view, async (id) =>
-      id === host.id ? loaded.data : (await readLinkTabSource(db, source.page, id))?.data ?? null, selection);
+      id === host.id ? loaded.data : (await readLinkTabSource(db, source.page, id))?.data ?? null, selection, { dateContext });
     return c.json({ sourceId: source.page.id, data });
   } catch (error) {
     return errorResponse(c, error);

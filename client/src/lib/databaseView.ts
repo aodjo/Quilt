@@ -12,11 +12,16 @@ import type {
   DbViewAggregation,
 } from '../../../worker/src/lib/database-types';
 import { normalizeSearch } from './searchText';
+import { databaseReaderTimeZone } from './databaseCalendar';
 import { DATABASE_DATE_TYPES, splitDatabaseDate } from '../../../worker/src/lib/database-date';
+import {
+  createDatabaseDateFilterContext, matchesDatabaseDateFilter, type DatabaseDateFilterContext,
+} from '../../../worker/src/lib/database-date-filter';
 import {
   compileFilterExpressions,
   filterUsesValue,
   isFilterGroup,
+  pruneFilterExpressions,
 } from '../../../worker/src/lib/database-filters';
 import { databaseStatusFilterMatch } from '../../../worker/src/lib/database-status';
 import {
@@ -27,6 +32,10 @@ import {
 } from '../../../worker/src/lib/database-chart';
 
 export { rowValue };
+
+export function createReaderDatabaseDateFilterContext(now = new Date()) {
+  return createDatabaseDateFilterContext({ now, timeZone: databaseReaderTimeZone() });
+}
 
 export function databaseViewPath(pageId: string, viewId: string, publicLink = false) {
   return `${publicLink ? '/l' : ''}/${encodeURIComponent(pageId)}?view=${encodeURIComponent(viewId)}`;
@@ -73,6 +82,9 @@ export async function createDatabaseOption(
 }
 
 export function isCompleteDatabaseFilter(filter: DbFilter) {
+  if (filter.operator === 'is_relative') return !!filter.relativeDate;
+  if (filter.operator === 'is_between') return !!(filter.dateRange?.start || filter.dateRange?.end);
+  if (filter.relativeDate) return true;
   if (filter.statusTargets) return filter.statusTargets.length > 0;
   return !filterUsesValue(filter.operator) || String(filter.value ?? '').trim() !== '';
 }
@@ -150,9 +162,12 @@ export function matchesDatabaseFilter(
   property: DbProperty,
   actual: DbValue,
   filter: DbFilter,
+  dateContext?: DatabaseDateFilterContext,
 ): boolean {
   const statusMatch = databaseStatusFilterMatch(property, actual, filter);
   if (statusMatch !== undefined) return statusMatch;
+  const dateMatch = matchesDatabaseDateFilter(property, actual, filter, dateContext);
+  if (dateMatch !== undefined) return dateMatch;
   const expected = filter.value ?? null;
   const empty = actual === null || actual === '' || (Array.isArray(actual) && actual.length === 0);
   const raw = normalizeSearch(Array.isArray(actual) ? actual.join(' ') : String(actual ?? ''));
@@ -195,10 +210,17 @@ export function matchesDatabaseFilter(
       return !empty && Date.parse(splitDatabaseDate(actual)[0]) < Date.parse(String(expected));
     case 'after':
       return !empty && Date.parse(splitDatabaseDate(actual)[0]) > Date.parse(String(expected));
+    case 'is_relative':
+    case 'is_between':
+    case 'on_or_before':
+    case 'on_or_after':
+      return false;
   }
 }
 
-export function visibleRows(data: DbData, view: DbView, query = ''): DbRow[] {
+export function visibleRows(
+  data: DbData, view: DbView, query = '', dateContext: DatabaseDateFilterContext = createReaderDatabaseDateFilterContext(),
+): DbRow[] {
   const properties = new Map(data.schema.properties.map((property) => [property.id, property]));
   const slices = view.chartSlices ?? [];
   if (slices.some((slice) => slice.empty)) return [];
@@ -220,9 +242,13 @@ export function visibleRows(data: DbData, view: DbView, query = ''): DbRow[] {
   });
   const test = (row: DbRow, filter: DbFilter) => {
     const property = properties.get(filter.propertyId);
-    return !!property && matchesDatabaseFilter(data, property, rowValue(data, row, property), filter);
+    return !!property && matchesDatabaseFilter(data, property, rowValue(data, row, property), filter, dateContext);
   };
-  const matchesFilters = compileFilterExpressions(view.filters, view.filterMode, test);
+  const filters = pruneFilterExpressions(view.filters, (filter) => {
+    if (filter.operator !== 'is_relative' && filter.operator !== 'is_between') return true;
+    return isCompleteDatabaseFilter(filter);
+  });
+  const matchesFilters = compileFilterExpressions(filters, view.filterMode, test);
   const terms = normalizeSearch([...slices.map((slice) => slice.search ?? ''), query].join(' ')).split(' ').filter(Boolean);
   const rows = data.rows.filter((row) => {
     if (groupTests.some((testGroup) => !testGroup(row))) return false;

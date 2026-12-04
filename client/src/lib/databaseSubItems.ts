@@ -1,5 +1,6 @@
 import type { DbData, DbRow, DbView } from '../../../worker/src/lib/database-types';
-import { visibleRows } from './databaseView';
+import type { DatabaseDateFilterContext } from '../../../worker/src/lib/database-date-filter';
+import { createReaderDatabaseDateFilterContext, visibleRows } from './databaseView';
 
 const cardViews = new Set<DbView['type']>(['board', 'gallery', 'calendar']);
 const nestedViews = new Set<DbView['type']>(['table', 'list', 'timeline']);
@@ -33,20 +34,22 @@ export function subItemTree(rows: DbRow[]) {
 }
 
 /** Returns the rows allowed by the current view before grouping or collapsing. */
-export function subItemViewRows(data: DbData, view: DbView, query = ''): DbRow[] {
-  if (!data.subItemsEnabled || view.type === 'chart') return visibleRows(data, view, query);
+export function subItemViewRows(
+  data: DbData, view: DbView, query = '', dateContext: DatabaseDateFilterContext = createReaderDatabaseDateFilterContext(),
+): DbRow[] {
+  if (!data.subItemsEnabled || view.type === 'chart') return visibleRows(data, view, query, dateContext);
 
   const filter = subItemFilter(view);
-  if (filter === 'all') return visibleRows(data, view, query);
+  if (filter === 'all') return visibleRows(data, view, query, dateContext);
   if (filter === 'children') {
-    return visibleRows(data, view, query).filter((row) => !!row.parentRowId);
+    return visibleRows(data, view, query, dateContext).filter((row) => !!row.parentRowId);
   }
 
   const { children } = subItemTree(data.rows);
-  const roots = visibleRows(data, view).filter((row) => !row.parentRowId);
+  const roots = visibleRows(data, view, '', dateContext).filter((row) => !row.parentRowId);
   if (subItemDisplay(view) === 'flat' && (view.filters.length || view.chartSlices?.length)) {
     const rootIds = new Set(roots.map(({ id }) => id));
-    return visibleRows(data, view, query).filter(({ id }) => rootIds.has(id));
+    return visibleRows(data, view, query, dateContext).filter(({ id }) => rootIds.has(id));
   }
 
   const allowed = new Set<string>();
@@ -58,7 +61,7 @@ export function subItemViewRows(data: DbData, view: DbView, query = ''): DbRow[]
   }
   const filteredData = { ...data, rows: data.rows.filter(({ id }) => allowed.has(id)) };
   const sortView = { ...view, filters: [], chartSlices: undefined };
-  const matched = visibleRows(filteredData, sortView, query);
+  const matched = visibleRows(filteredData, sortView, query, dateContext);
   if (!query.trim() || subItemDisplay(view) === 'flat') return matched;
 
   // Keep parents for orientation while showing only matching branches during search.
@@ -71,7 +74,7 @@ export function subItemViewRows(data: DbData, view: DbView, query = ''): DbRow[]
       current = current.parentRowId ? byId.get(current.parentRowId) : undefined;
     }
   }
-  return visibleRows(filteredData, sortView).filter(({ id }) => matching.has(id));
+  return visibleRows(filteredData, sortView, '', dateContext).filter(({ id }) => matching.has(id));
 }
 
 export interface SubItemEntry {

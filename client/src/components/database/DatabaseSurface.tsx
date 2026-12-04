@@ -20,7 +20,7 @@ import type {
   DbValue,
   DbView,
 } from '../../lib/api';
-import { rowValue, viewDateProperty, viewProperties } from '../../lib/databaseView';
+import { createReaderDatabaseDateFilterContext, rowValue, viewDateProperty, viewProperties } from '../../lib/databaseView';
 import { databaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
 import { propertyTypeIcon } from '../../lib/databaseCells';
 import { databaseGroupLabel, linearDatabaseGroups } from '../../lib/databaseGrouping';
@@ -34,6 +34,9 @@ import {
 } from '../../lib/databaseSubItems';
 import type { DbChartSlice, DbGroupSettings } from '../../../../worker/src/lib/database-types';
 import { splitDatabaseDate } from '../../../../worker/src/lib/database-date';
+import { createDatabaseDateFilterContext } from '../../../../worker/src/lib/database-date-filter';
+import { filterConditions } from '../../../../worker/src/lib/database-filters';
+import { useDatabaseDayClock } from '../../hooks/useDatabaseDayClock';
 import { CellDisplay, CellEditor, type CellChoice } from './CellValue';
 import { useI18n } from '../../i18n';
 import './database.css';
@@ -206,9 +209,14 @@ export function DatabaseSurface({
       () => new Date(new Date().getFullYear(), new Date().getMonth(), 1),
     );
   const [folded, setFolded] = useState<{ query: string; ids: Set<string> }>();
+  const frozenDate = data.dateFilterSnapshot;
+  useDatabaseDayClock(!frozenDate && (filterConditions(view.filters).some((filter) => !!filter.relativeDate) ||
+    !!view.conditionalColors?.some(({ condition }) => !!condition.relativeDate)));
+  const dateContext = frozenDate ? createDatabaseDateFilterContext({ ...frozenDate, now: new Date(frozenDate.now) })
+    : createReaderDatabaseDateFilterContext();
   const displayData = { ...data, relationOptions: { ...choices, ...data.relationOptions } };
-  const conditionalColor = databaseConditionalColorLookup(displayData, view);
-  const matches = subItemViewRows(displayData, view, query),
+  const conditionalColor = databaseConditionalColorLookup(displayData, view, dateContext);
+  const matches = subItemViewRows(displayData, view, query, dateContext),
     properties = viewProperties(data, view),
     title = data.schema.properties.find((property) => property.type === 'title')!;
   const rowTitle = (row: DbRow) => String(rowValue(data, row, title) ?? '') || t('common.untitled');

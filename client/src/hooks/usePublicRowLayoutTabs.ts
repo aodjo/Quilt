@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { DbData } from '../lib/api';
+import { databaseReaderCalendarHeaders } from '../lib/databaseCalendar';
 import { parseDatabaseSnapshot } from '../lib/databaseSnapshot';
 
 type Resource<T> = { value: T } | { failed: true };
@@ -25,7 +26,7 @@ function usePublicTabResource<T>(url?: string, refreshMs = 2000) {
       if (fetching) return;
       fetching = true;
       try {
-        const result = await fetch(url, { cache: 'no-store', signal: controller.signal });
+        const result = await fetch(url, { cache: 'no-store', signal: controller.signal, headers: databaseReaderCalendarHeaders() });
         if (!result.ok) throw new Error('Link unavailable');
         accept({ value: await result.json() as T });
       } catch {

@@ -108,6 +108,7 @@ export interface DbDependencySettings {
 export const DATABASE_FILTER_OPERATORS = [
   'contains', 'not_contains', 'starts_with', 'ends_with', 'equals', 'not_equals',
   'is_empty', 'is_not_empty', 'gt', 'gte', 'lt', 'lte', 'before', 'after',
+  'on_or_before', 'on_or_after', 'is_between', 'is_relative',
   'is_checked', 'is_unchecked',
 ] as const;
 export const DATABASE_FILTER_DEPTH = 3;
@@ -117,12 +118,20 @@ export type DbFilterMode = 'and' | 'or';
 export type DbStatusFilterTarget =
   | { type: 'category'; value: DbStatusCategory }
   | { type: 'option'; value: string };
+export type DbRelativeDateUnit = 'day' | 'week' | 'month' | 'year';
+export type DbRelativeDate =
+  | { kind: 'point'; unit: DbRelativeDateUnit; offset: number }
+  | { kind: 'window'; unit: DbRelativeDateUnit; direction: 'past' | 'future'; count: number }
+  | { kind: 'current'; unit: DbRelativeDateUnit };
 export interface DbFilter {
   id: string;
   propertyId: string;
   operator: (typeof DATABASE_FILTER_OPERATORS)[number];
   value?: DbValue;
   statusTargets?: DbStatusFilterTarget[];
+  relativeDate?: DbRelativeDate;
+  dateRange?: { start?: string; end?: string };
+  dateEndpoint?: 'start' | 'end';
 }
 export interface DbFilterGroup {
   type: 'group';
@@ -352,6 +361,8 @@ export interface DbData {
     bodies?: Record<string, string>;
     rowScopes?: Record<string, Record<string, string[]>>;
   };
+  /** Reader clock pinned at publication for otherwise moving date conditions. */
+  dateFilterSnapshot?: { now: string; timeZone: string; weekStartsOn: number };
   /** A shared lock with per-editor exceptions. Responses expose at most the caller's exception. */
   structureLock?: { unlockedFor?: string[] };
   /** Response-only fields; authorization is applied before resolving relations. */

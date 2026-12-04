@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Plus, X, ArrowUp, ArrowDown, Trash2 } from 'lucide-react';
 import type { DbData, DbView, DbViewAggregation } from '../../lib/api';
@@ -20,6 +20,7 @@ import {
 import { timelineColumns, timelineColumnWidth } from '../../../../worker/src/lib/database-timeline';
 import { useI18n } from '../../i18n';
 import { allowedCellAggregations } from '../../lib/databaseCells';
+import { computedDatabaseDateProperties } from '../../lib/databaseDateFilters';
 import { supportsDatabaseGrouping } from '../../lib/databaseGrouping';
 import { rowOpenMode, rowValue } from '../../lib/databaseView';
 import { subItemDisplay, subItemFilter } from '../../lib/databaseSubItems';
@@ -78,6 +79,8 @@ export function ViewSettings({
   const dialog = useRef<HTMLDialogElement>(null),
     origin = useRef(document.activeElement as HTMLElement | null);
   const properties = data.schema.properties;
+  const computedDateProperties = useMemo(() => computedDatabaseDateProperties({ schema: data.schema, computed: data.computed }),
+    [data.schema, data.computed]);
   const tableColumns = timelineColumns(properties, draft.timelineColumns);
   const dates = properties.filter((property) =>
     DATABASE_DATE_TYPES.some((type) => type === property.type),
@@ -203,7 +206,7 @@ export function ViewSettings({
       <section className="qdb-settings-content">
         {tab === 'color.settings' && showColorSettings && (
           <DatabaseConditionalColorSettings data={data} view={draft} disabled={busy} immediate={immediateColors}
-            onChange={(operation, rules) => void changeConditionalColors(operation, rules)} />
+            computedDateProperties={computedDateProperties} onChange={(operation, rules) => void changeConditionalColors(operation, rules)} />
         )}
         {tab === 'group.settings' && (
           <DatabaseGroupSettings
@@ -475,6 +478,7 @@ export function ViewSettings({
               filters={draft.filters}
               mode={draft.filterMode}
               properties={properties}
+              computedDateProperties={computedDateProperties}
               onChange={(filters, filterMode) => patch({ filters, filterMode })}
             />
           </>

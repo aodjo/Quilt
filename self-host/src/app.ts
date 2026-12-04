@@ -19,6 +19,7 @@ import { validateBlocks } from '../shared/document';
 import {
   databasePublication, freezeLinkedDatabaseBlocks, MAX_PUBLICATION_BYTES, PublicationSizeError,
 } from './database-publication';
+import { databaseDateFilterContextFromHeaders } from '../../worker/src/lib/database-date-filter';
 import type { DbData } from '../../worker/src/lib/database-types';
 import { isDatabaseView } from '../../worker/src/lib/page-creation';
 import { convertPageToDatabase } from '../../worker/src/lib/page-conversion';
@@ -171,6 +172,7 @@ export function createHost(
     });
   });
   app.put('/api/hosting/pages/:pageId/publication', async (c) => {
+    const dateContext = databaseDateFilterContextFromHeaders(c.req.raw.headers);
     const page = await getPage(c.env.DB, c.req.param('pageId'));
     if (
       !page ||
@@ -200,7 +202,7 @@ export function createHost(
     if (page.type === 'database') {
       if (page.wrappedKey) return c.json({ error: 'Encrypted databases cannot be published' }, 400);
       try {
-        const snapshot = await databasePublication(c.env.DB, page, readDatabase, c.get('userId'));
+        const snapshot = await databasePublication(c.env.DB, page, readDatabase, c.get('userId'), dateContext);
         serialized = JSON.stringify(snapshot);
       } catch (error) {
         if (error instanceof PublicationSizeError) return c.json({ error: error.message }, 400);
@@ -212,7 +214,7 @@ export function createHost(
         return c.json({ error: 'Only readable documents can be published' }, 400);
       try {
         validateBlocks(blocks);
-        serialized = JSON.stringify(await freezeLinkedDatabaseBlocks(c.env.DB, page, blocks, readDatabase));
+        serialized = JSON.stringify(await freezeLinkedDatabaseBlocks(c.env.DB, page, blocks, readDatabase, false, dateContext));
       } catch (error) {
         if (error instanceof PublicationSizeError) return c.json({ error: error.message }, 400);
         return c.json({ error: 'Invalid publication document' }, 400);

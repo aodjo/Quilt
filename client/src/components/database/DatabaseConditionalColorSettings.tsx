@@ -20,6 +20,7 @@ import { DATABASE_DATE_TYPES } from '../../../../worker/src/lib/database-date';
 import { useI18n } from '../../i18n';
 import { normalizeSearch } from '../../lib/searchText';
 import { DatabaseFilterValue } from './DatabaseFilterSettings';
+import { DATABASE_DATE_FILTER_OPERATORS, databaseDateFilterChange, isDatabaseDateFilterValue } from '../../lib/databaseDateFilters';
 import './database-conditional-color-settings.css';
 
 const EMPTY_OPERATORS = ['is_not_empty', 'is_empty'] as const;
@@ -27,11 +28,11 @@ const OPTION_OPERATORS = [...EMPTY_OPERATORS, 'equals', 'not_equals'] as const;
 const NUMERIC_OPERATORS = ['gt', 'gte', 'lt', 'lte'] as const;
 const RULE_DRAG_TYPE = 'application/x-quilt-conditional-color-rule';
 
-function operatorsFor(property: DbProperty): readonly DbFilter['operator'][] {
+function operatorsFor(property: DbProperty, computedDate: boolean): readonly DbFilter['operator'][] {
   if (property.type === 'checkbox') return ['is_checked', 'is_unchecked'];
   if (property.type === 'number') return [...OPTION_OPERATORS, ...NUMERIC_OPERATORS];
-  if (DATABASE_DATE_TYPES.some((type) => type === property.type))
-    return [...OPTION_OPERATORS, 'before', 'after'];
+  if (computedDate || DATABASE_DATE_TYPES.some((type) => type === property.type))
+    return DATABASE_DATE_FILTER_OPERATORS;
   if (property.type === 'formula' || property.type === 'rollup') return DATABASE_FILTER_OPERATORS;
   if (property.type === 'title' || property.type === 'text')
     return [...OPTION_OPERATORS, 'contains', 'not_contains', 'starts_with', 'ends_with'];
@@ -47,11 +48,12 @@ function newRule(property: DbProperty): DbConditionalColorRule {
   };
 }
 
-export function DatabaseConditionalColorSettings({ data, view, disabled, immediate, onChange }: {
+export function DatabaseConditionalColorSettings({ data, view, disabled, immediate, computedDateProperties, onChange }: {
   data: DbData;
   view: DbView;
   disabled: boolean;
   immediate: boolean;
+  computedDateProperties: ReadonlySet<string>;
   onChange: (operation: DbConditionalColorOperation, rules: DbConditionalColorRule[]) => void;
 }) {
   const { t } = useI18n();
@@ -75,11 +77,11 @@ export function DatabaseConditionalColorSettings({ data, view, disabled, immedia
 
   const update = (index: number, rule: DbConditionalColorRule) => {
     const current = rules[index]!;
-    const { operator, value, statusTargets } = rule.condition;
+    const { operator, value, statusTargets, relativeDate, dateRange, dateEndpoint } = rule.condition;
     const patch = {
       ...(rule.color !== current.color && { color: rule.color }),
       ...(rule.applyTo !== current.applyTo && { applyTo: rule.applyTo }),
-      ...(rule.condition !== current.condition && { condition: { operator, value, statusTargets } }),
+      ...(rule.condition !== current.condition && { condition: { operator, value, statusTargets, relativeDate, dateRange, dateEndpoint } }),
     };
     if (!Object.keys(patch).length) return;
     onChange({ type: 'update', id: current.condition.id, patch },
@@ -118,7 +120,8 @@ export function DatabaseConditionalColorSettings({ data, view, disabled, immedia
       {rules.map((rule, index) => {
         const { condition, color } = rule;
         const property = properties.find(({ id }) => id === condition.propertyId);
-        const operators = property ? operatorsFor(property) : [];
+        const computedDate = computedDateProperties.has(condition.propertyId);
+        const operators = property ? operatorsFor(property, computedDate) : [];
         const checkbox = property?.type === 'checkbox';
         const operator = checkbox && !operators.includes(condition.operator) ? '' : condition.operator;
         const allowAutomatic = !!property && usesDatabaseOptionColors(property) && condition.operator !== 'is_empty';
@@ -176,7 +179,10 @@ export function DatabaseConditionalColorSettings({ data, view, disabled, immedia
             <div className="qdb-conditional-color-condition">
               <select aria-label={t('dbx.condition')} value={operator} disabled={!property} onChange={(event) => {
                 const operator = event.currentTarget.value as DbFilter['operator'];
-                const next = filterUsesValue(operator) ? { ...condition, operator }
+                const dateChange = DATABASE_DATE_TYPES.some((type) => type === property?.type) || computedDate ||
+                  isDatabaseDateFilterValue({ ...condition, operator }, property) || !!condition.relativeDate || !!condition.dateRange || !!condition.dateEndpoint;
+                const next = dateChange && filterUsesValue(operator) ? { ...condition, ...databaseDateFilterChange(condition, operator) }
+                  : filterUsesValue(operator) ? { ...condition, operator }
                   : { id: condition.id, propertyId: condition.propertyId, operator };
                 update(index, { ...rule, condition: next, color: operator === 'is_empty' && color === 'property' ? 'green' : color });
               }}>
@@ -187,7 +193,7 @@ export function DatabaseConditionalColorSettings({ data, view, disabled, immedia
                 {operators.map((operator) => <option key={operator} value={operator}>{operatorLabel(operator)}</option>)}
               </select>
               {!checkbox && <DatabaseFilterValue filter={condition} property={property} update={changeCondition}
-                disabled={disabled || !property} choices={propertyChoices} inputType={inputType} commitOnBlur={immediate} />}
+                computedDate={computedDate} disabled={disabled || !property} choices={propertyChoices} inputType={inputType} commitOnBlur={immediate} />}
             </div>
             <label className="qdb-conditional-color-setting">
               <span>{backgroundLabel}</span>

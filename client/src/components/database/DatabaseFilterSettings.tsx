@@ -16,6 +16,7 @@ import {
   filterUsesValue,
   isFilterGroup,
 } from '../../../../worker/src/lib/database-filters';
+import { databaseDateFilterPropertyAllowed } from '../../../../worker/src/lib/database-date-filter';
 import {
   DATABASE_STATUS_CATEGORIES,
   MAX_DATABASE_STATUS_FILTER_TARGETS,
@@ -23,11 +24,17 @@ import {
 import { useI18n } from '../../i18n';
 import { normalizeSearch } from '../../lib/searchText';
 import type { CellChoice } from './CellValue';
+import {
+  DATABASE_DATE_FILTER_OPERATORS, databaseDateFilterChange, isDatabaseDateFilterValue,
+  isDatabaseDateProperty, isSpecialDateOperator,
+} from '../../lib/databaseDateFilters';
+import { DatabaseDateFilterValue } from './DatabaseDateFilterValue';
 
 interface Props {
   filters: DbFilterExpression[];
   mode: DbFilterMode;
   properties: DbProperty[];
+  computedDateProperties: ReadonlySet<string>;
   onChange: (filters: DbFilterExpression[], mode: DbFilterMode) => void;
 }
 
@@ -201,7 +208,7 @@ function StatusFilterValue({
   );
 }
 
-export function DatabaseFilterValue({ filter, property, update, choices, disabled, inputType, commitOnBlur }: {
+export function DatabaseFilterValue({ filter, property, update, choices, disabled, inputType, commitOnBlur, computedDate }: {
   filter: DbFilter;
   property?: DbProperty;
   update: (patch: Partial<DbFilter>) => void;
@@ -209,9 +216,12 @@ export function DatabaseFilterValue({ filter, property, update, choices, disable
   disabled?: boolean;
   inputType?: 'number' | 'date';
   commitOnBlur?: boolean;
+  computedDate?: boolean;
 }) {
   const { t } = useI18n();
   if (!filterUsesValue(filter.operator)) return null;
+  if (isDatabaseDateFilterValue(filter, property, computedDate))
+    return <DatabaseDateFilterValue filter={filter} property={property} disabled={disabled} immediate={commitOnBlur} update={update} />;
   if (isStatusEquality(filter.operator) && (property?.type === 'status' || filter.statusTargets !== undefined))
     return <StatusFilterValue filter={filter} property={property} update={update} disabled={disabled} />;
   const options = property?.options?.length
@@ -256,35 +266,47 @@ export function DatabaseFilterValue({ filter, property, update, choices, disable
 function FilterRule({
   filter,
   properties,
+  computedDateProperties,
   update,
   wrap,
   remove,
 }: {
   filter: DbFilter;
   properties: DbProperty[];
+  computedDateProperties: ReadonlySet<string>;
   update: (patch: Partial<DbFilter>) => void;
   wrap?: () => void;
   remove: () => void;
 }) {
   const { t } = useI18n();
   const property = properties.find((candidate) => candidate.id === filter.propertyId);
+  const computedDate = computedDateProperties.has(filter.propertyId);
+  const dateProperty = isDatabaseDateProperty(property) || computedDate;
+  const operators = dateProperty ? DATABASE_DATE_FILTER_OPERATORS
+    : DATABASE_FILTER_OPERATORS.filter((operator) => !isSpecialDateOperator(operator) ||
+        (property && databaseDateFilterPropertyAllowed(property)));
+  const changeProperty = (propertyId: string) => {
+    const next = properties.find((candidate) => candidate.id === propertyId);
+    const nextDate = isDatabaseDateProperty(next) || computedDateProperties.has(propertyId);
+    const nextStatus = next?.type === 'status';
+    let operator = filter.operator;
+    if (nextDate || (nextStatus && !isStatusEquality(operator))) operator = 'equals';
+    else if (!nextStatus && (dateProperty || filter.relativeDate || filter.dateRange || isSpecialDateOperator(operator)))
+      operator = 'contains';
+    update({
+      propertyId, operator,
+      value: nextStatus || nextDate ? undefined : '',
+      statusTargets: nextStatus ? [] : undefined,
+      relativeDate: nextDate ? { kind: 'point', unit: 'day', offset: 0 } : undefined,
+      dateRange: undefined, dateEndpoint: undefined,
+    });
+  };
   return (
     <div className="qdb-rule qdb-filter-rule">
       <select
         aria-label={t('dbx.filterProperty')}
         value={filter.propertyId}
-        onChange={(event) => {
-          const propertyId = event.currentTarget.value;
-          const next = properties.find((candidate) => candidate.id === propertyId);
-          update({
-            propertyId,
-            operator: next?.type === 'status' && !isStatusEquality(filter.operator)
-              ? 'equals'
-              : filter.operator,
-            value: next?.type === 'status' ? undefined : '',
-            statusTargets: next?.type === 'status' ? [] : undefined,
-          });
-        }}
+        onChange={(event) => changeProperty(event.currentTarget.value)}
       >
         {!property && (
           <option value={filter.propertyId}>{t('dbx.filter.propertyUnavailable')}</option>
@@ -300,18 +322,25 @@ function FilterRule({
         value={filter.operator}
         onChange={(event) => {
           const operator = event.currentTarget.value as DbFilter['operator'];
+          if (dateProperty || isDatabaseDateFilterValue({ ...filter, operator }, property) || filter.relativeDate || filter.dateRange || filter.dateEndpoint) {
+            update(databaseDateFilterChange(filter, operator));
+            return;
+          }
           update(filter.statusTargets && !isStatusEquality(operator)
             ? { operator, statusTargets: undefined, value: undefined }
             : { operator });
         }}
       >
-        {DATABASE_FILTER_OPERATORS.map((operator) => (
+        {!operators.some((operator) => operator === filter.operator) && (
+          <option value={filter.operator}>{t(`dbx.operator.${filter.operator}`)}</option>
+        )}
+        {operators.map((operator) => (
           <option key={operator} value={operator}>
             {t(`dbx.operator.${operator}`)}
           </option>
         ))}
       </select>
-      <DatabaseFilterValue filter={filter} property={property} update={update} />
+      <DatabaseFilterValue filter={filter} property={property} computedDate={computedDate} update={update} />
       <span className="qdb-filter-rule-actions">
         {wrap && (
           <button
@@ -335,6 +364,7 @@ function FilterGroup({
   filters,
   mode,
   properties,
+  computedDateProperties,
   onChange,
   depth,
   capacity,
@@ -356,14 +386,17 @@ function FilterGroup({
   const addFilter = () => {
     const property = properties[0];
     if (!property || capacity <= 0) return;
+    const dateProperty = isDatabaseDateProperty(property) || computedDateProperties.has(property.id);
     onChange(
       [
         ...filters,
         {
           id: crypto.randomUUID(),
           propertyId: property.id,
-          operator: property.type === 'status' ? 'equals' : 'contains',
-          ...(property.type === 'status' ? { statusTargets: [] } : { value: '' }),
+          operator: property.type === 'status' || dateProperty ? 'equals' : 'contains',
+          ...(property.type === 'status' ? { statusTargets: [] }
+            : dateProperty ? { relativeDate: { kind: 'point', unit: 'day', offset: 0 } as const }
+              : { value: '' }),
         },
       ],
       mode,
@@ -401,6 +434,7 @@ function FilterGroup({
             filters={expression.filters}
             mode={expression.mode}
             properties={properties}
+            computedDateProperties={computedDateProperties}
             depth={depth + 1}
             capacity={capacity}
             onChange={(filters, mode) => replace(expression.id, { ...expression, filters, mode })}
@@ -411,6 +445,7 @@ function FilterGroup({
             key={expression.id}
             filter={expression}
             properties={properties}
+            computedDateProperties={computedDateProperties}
             update={(patch) => replace(expression.id, { ...expression, ...patch })}
             wrap={canGroup ? () => replace(expression.id, newGroup([expression])) : undefined}
             remove={() => remove(expression.id)}

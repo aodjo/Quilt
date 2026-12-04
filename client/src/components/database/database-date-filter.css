@@ -1,0 +1,25 @@
+.qdb-date-filter-operands,
+.qdb-date-filter-window,
+.qdb-date-filter-range,
+.qdb-date-filter-point {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.qdb-date-filter-window > input[type='number'] {
+  flex: 0 1 64px;
+  width: 64px;
+}
+
+.qdb-date-filter-range > input,
+.qdb-date-filter-point > input {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+
+.qdb-conditional-color-condition:has(> .qdb-date-filter-operands) {
+  grid-template-columns: minmax(0, 1fr);
+}

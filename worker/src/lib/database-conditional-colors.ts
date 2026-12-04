@@ -1,4 +1,5 @@
 import { filterUsesValue } from './database-filters';
+import { databaseDateFilterPropertyAllowed, isTypedDatabaseDateFilter } from './database-date-filter';
 import { hasDatabaseStatusFilterTarget } from './database-status';
 import type { DbConditionalColorRule, DbData, DbFilter, DbProperty, DbPropertyType, DbView } from './database-types';
 
@@ -30,12 +31,16 @@ export function conditionalColorUsesPeople(property: DbProperty) {
 
 export function conditionalColorConditionReady(condition: DbFilter) {
   if (!filterUsesValue(condition.operator)) return true;
+  if (condition.operator === 'is_between') return !!(condition.dateRange?.start || condition.dateRange?.end);
+  if (condition.operator === 'is_relative') return !!condition.relativeDate && condition.relativeDate.kind !== 'point';
+  if (condition.relativeDate?.kind === 'point') return true;
   if (condition.statusTargets) return condition.statusTargets.length > 0;
   const value = condition.value;
   return value !== undefined && value !== null && value !== '' && (!Array.isArray(value) || value.length > 0);
 }
 
 export function conditionalColorConditionAllowed(property: DbProperty, condition: DbFilter) {
+  if (isTypedDatabaseDateFilter(condition) && !databaseDateFilterPropertyAllowed(property)) return false;
   if (condition.statusTargets) {
     return property.type === 'status' && condition.statusTargets.length > 0 &&
       condition.statusTargets.every((target) => hasDatabaseStatusFilterTarget(property, target));

@@ -13,10 +13,19 @@ function isPublishedView(value: unknown): value is DbData {
     isRecord(value.views[0]) && typeof value.views[0].id === 'string';
 }
 
+function parseDateFilterSnapshot(value: unknown): DbData['dateFilterSnapshot'] {
+  if (!isRecord(value)) return undefined;
+  const { now, timeZone, weekStartsOn } = value;
+  if (typeof now !== 'string' || !Number.isFinite(Date.parse(now)) || typeof timeZone !== 'string' ||
+      typeof weekStartsOn !== 'number' || !Number.isInteger(weekStartsOn) || weekStartsOn < 0 || weekStartsOn > 6)
+    return undefined;
+  return { now, timeZone, weekStartsOn };
+}
+
 function parsePublishedRowLayout(input: unknown): DbData['publishedRowLayout'] {
   if (!isRecord(input) || !isRecord(input.views)) return undefined;
   const views = Object.fromEntries(Object.entries(input.views).flatMap(([id, data]) =>
-    isPublishedView(data) ? [[id, data]] : []));
+    isPublishedView(data) ? [[id, { ...data, dateFilterSnapshot: parseDateFilterSnapshot(data.dateFilterSnapshot) }]] : []));
   const bodies = isRecord(input.bodies) ? Object.fromEntries(
     Object.entries(input.bodies).flatMap(([id, body]) => typeof body === 'string' ? [[id, body]] : []),
   ) : undefined;
@@ -63,6 +72,7 @@ export function parseDatabaseSnapshot(content: string): DbData | undefined {
       computed: raw.computed,
       errors: raw.errors,
       relationOptions: raw.relationOptions,
+      dateFilterSnapshot: parseDateFilterSnapshot(raw.dateFilterSnapshot),
       publishedRowLayout: parsePublishedRowLayout(raw.publishedRowLayout),
     };
   } catch {

@@ -3,6 +3,7 @@ import type { Block } from '../../../client/src/lib/editor/block-types';
 import { chartAggregations, chartDateBucket, chartPropertyAllowed } from './database-chart';
 import { filterConditions, pruneFilterExpressions } from './database-filters';
 import { pruneViewConditionalColors } from './database-conditional-colors';
+import { databaseDateFilterPropertyAllowed, isTypedDatabaseDateFilter } from './database-date-filter';
 import {
   databaseGroupKeyStatus,
   databaseGroupModes,
@@ -163,9 +164,11 @@ export function linkedViewForCurrentSchema(view: DbView, data: DbData): DbView {
       data.templates?.some((template) => template.id === view.defaultTemplateId)
         ? view.defaultTemplateId
         : undefined,
-    filters: pruneFilterExpressions(view.filters, ({ propertyId, statusTargets }) =>
-      statusTargets !== undefined || properties.has(propertyId),
-    ),
+    filters: pruneFilterExpressions(view.filters, (filter) => {
+      if (filter.statusTargets !== undefined) return true;
+      const property = properties.get(filter.propertyId);
+      return !!property && (!isTypedDatabaseDateFilter(filter) || databaseDateFilterPropertyAllowed(property));
+    }),
     sorts: view.sorts.filter(({ propertyId }) => properties.has(propertyId)),
     propertyOrder: [
       ...new Set([...view.propertyOrder.filter((id) => properties.has(id)), ...properties.keys()]),

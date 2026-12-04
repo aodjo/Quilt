@@ -1,7 +1,13 @@
-import { validDatabaseDate } from './database-date';
+import {
+  DATABASE_CALENDAR_DAY_MS as DAY,
+  databaseCalendarDay as calendarDay,
+  databaseInstantAtWallTime as instantAt,
+  databaseWallTimeAt as wallTimeAt,
+  databaseZoneClock as clockIn,
+  validDatabaseDate,
+} from './database-date';
 
 export const TEMPLATE_REPEAT_MAX_INTERVAL = 999;
-const DAY = 86_400_000;
 const MINUTE = 60_000;
 const FREQUENCIES = ['daily', 'weekly', 'monthly', 'yearly'] as const;
 
@@ -18,22 +24,6 @@ export interface DbTemplateRepeatSettings {
 export interface DbTemplateRepeat {
   settings: DbTemplateRepeatSettings;
   nextRunAt: number;
-}
-
-function clockIn(timeZone: string): Intl.DateTimeFormat {
-  return new Intl.DateTimeFormat('en-US', {
-    calendar: 'gregory',
-    numberingSystem: 'latn',
-    timeZone,
-    era: 'short',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  });
 }
 
 export function normalizeTemplateRepeatSettings(raw: unknown): DbTemplateRepeatSettings {
@@ -92,47 +82,6 @@ export function normalizeTemplateRepeatSettings(raw: unknown): DbTemplateRepeatS
     settings.weekdays = [...weekdays].sort((left, right) => left - right);
   }
   return settings;
-}
-
-function calendarDay(year: number, month: number, day: number): number {
-  // Unlike Date.UTC(), setUTCFullYear() preserves years 0 through 99.
-  return new Date(0).setUTCFullYear(year, month, day);
-}
-
-/** Encodes a zone's wall time on a calendar axis independent of the system zone. */
-function wallTimeAt(clock: Intl.DateTimeFormat, instant: number): number {
-  const fields = Object.fromEntries(
-    clock.formatToParts(instant).map(({ type, value }) => [type, value]),
-  );
-  const year = fields.era === 'BC' ? 1 - Number(fields.year) : Number(fields.year);
-  return (
-    calendarDay(year, Number(fields.month) - 1, Number(fields.day)) +
-    (Number(fields.hour) * 60 + Number(fields.minute)) * MINUTE +
-    Number(fields.second) * 1000
-  );
-}
-
-function instantAt(clock: Intl.DateTimeFormat, wallTime: number): number {
-  // Sampling on both sides of a change captures the offsets for ambiguous and skipped times.
-  const offsets = new Set(
-    [wallTime - 2 * DAY, wallTime, wallTime + 2 * DAY].map(
-      (sample) => wallTimeAt(clock, sample) - sample,
-    ),
-  );
-  let earlierMatch = Infinity;
-  let forward = Infinity;
-  let forwardBy = Infinity;
-  for (const offset of offsets) {
-    const instant = wallTime - offset;
-    const delta = wallTimeAt(clock, instant) - wallTime;
-    if (delta === 0) earlierMatch = Math.min(earlierMatch, instant);
-    if (delta > 0 && delta < forwardBy) {
-      forward = instant;
-      forwardBy = delta;
-    }
-  }
-  // During a gap, move forward by the offset change, preserving minutes within the hour.
-  return earlierMatch === Infinity ? forward : earlierMatch;
 }
 
 /** Finds the first scheduled instant at or after the inclusive UTC millisecond boundary. */

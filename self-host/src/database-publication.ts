@@ -13,6 +13,12 @@ import { linkPermission, pagePermission } from '../../worker/src/db/permissions'
 import { projectChartGroupScopes } from '../../worker/src/lib/database-chart';
 import { projectDatabaseGroupSettings } from '../../worker/src/lib/database-grouping';
 import { projectDatabaseConditionalColors } from '../../worker/src/lib/database-conditional-colors';
+import {
+  createDatabaseDateFilterContext,
+  snapshotDatabaseDateFilterContext,
+  viewHasDatabaseDateFilters,
+  type DatabaseDateFilterContext,
+} from '../../worker/src/lib/database-date-filter';
 import { isLinkedViewId, linkedViewForCurrentSchema } from '../../worker/src/lib/database-linked';
 import { projectPublicDatabaseView } from '../../worker/src/lib/database-public-view';
 import { databaseRowLayoutTabRelation, databaseRowLayoutTabRowIndex } from '../../worker/src/lib/database-row-layout';
@@ -34,6 +40,7 @@ export async function databasePublication(
   page: Page,
   read: (id: string) => Promise<DbData>,
   publisherId?: string,
+  dateContext: DatabaseDateFilterContext = createDatabaseDateFilterContext(),
 ): Promise<DbData> {
   const data = normalizeDatabase(await read(page.id)),
     related: Record<string, DbData> = Object.assign(Object.create(null), { [page.id]: data });
@@ -75,7 +82,7 @@ export async function databasePublication(
     return [id, { ...collection, rows: collection.rows.map((row) => ({ ...row, cells: { ...row.cells, ...blank } })) }];
   }));
   const publicData = publicRelated[page.id];
-  const result = evaluateDatabase(publicData, publicRelated);
+  const result = evaluateDatabase(publicData, publicRelated, dateContext.now);
   const tabs = await Promise.all((data.rowLayoutTabs?.tabs ?? []).map(async (tab) => {
     const source = await resolveSource(tab.sourceId);
     const view = source?.views.find(({ id }) => id === tab.viewId);
@@ -103,6 +110,8 @@ export async function databasePublication(
     ...result,
     relationOptions,
   })), { relatedRows: relationOptions });
+  const dateFilterSnapshot = snapshotDatabaseDateFilterContext(snapshot, dateContext);
+  if (dateFilterSnapshot) snapshot.dateFilterSnapshot = dateFilterSnapshot;
   if (!publisherId) return snapshot;
 
   const views: Record<string, DbData> = Object.create(null);
@@ -122,7 +131,7 @@ export async function databasePublication(
       const selection = tab.relationPropertyId === undefined ? undefined
         : databaseRowLayoutTabRowIndex(source, tab.relationPropertyId, hostIds);
       const projected = await projectPublicDatabaseView(tab.sourceId, source, view, async (id) =>
-        id === page.id && !hostLinkPermission ? null : resolveSource(id), selection);
+        id === page.id && !hostLinkPermission ? null : resolveSource(id), selection, { dateContext, frozen: true });
       track(tab.id, projected.data);
       views[tab.id] = projected.data;
       if (projected.rowScopes) {
@@ -146,7 +155,7 @@ export async function databasePublication(
     } catch {
       continue;
     }
-    const body = JSON.stringify(await freezeLinkedDatabaseBlocks(db, child, blocks, read, true));
+    const body = JSON.stringify(await freezeLinkedDatabaseBlocks(db, child, blocks, read, true, dateContext));
     track(row.id, body);
     bodies[row.id] = body;
   }
@@ -165,6 +174,7 @@ export async function freezeLinkedDatabaseBlocks(
   blocks: Block[],
   read: (id: string) => Promise<DbData>,
   itemBody = false,
+  dateContext: DatabaseDateFilterContext = createDatabaseDateFilterContext(),
 ): Promise<Block[]> {
   const sources = new Map<string, DbData | null>();
   const snapshots = new Map<string, string | undefined>();
@@ -185,7 +195,7 @@ export async function freezeLinkedDatabaseBlocks(
       let data: DbData | null = null;
       if (source && allowed) {
         try {
-          data = await databasePublication(db, source, read);
+          data = await databasePublication(db, source, read, undefined, dateContext);
         } catch {
           /* The current publisher cannot read this source. */
         }
@@ -201,14 +211,15 @@ export async function freezeLinkedDatabaseBlocks(
         projectDatabaseTemplates({ ...source, views: [view], defaultViewId: view.id }),
       );
       if (itemBody) delete data.rowLayoutTabs;
-      const rows = subItemViewRows(data, data.views[0]);
+      const rows = subItemViewRows(data, data.views[0], '', dateContext);
       const ids = new Set(rows.map((row) => row.id));
       const matched = <T>(values: Record<string, T> | undefined) =>
         values && Object.fromEntries(Object.entries(values).filter(([rowId]) => ids.has(rowId)));
       // This subset has already passed the linked view filters, including its hierarchy filter.
       const views = data.subItemsEnabled && view.type !== 'chart'
         ? [{ ...data.views[0], filters: [], chartSlices: undefined, subItemsFilter: undefined }]
-        : data.views;
+        : viewHasDatabaseDateFilters(view, data.schema.properties)
+          ? [{ ...view, filters: [] }] : data.views;
       const snapshot = projectDatabaseGroupSettings({
         ...data,
         views,
@@ -222,7 +233,11 @@ export async function freezeLinkedDatabaseBlocks(
         computed: matched(data.computed),
         errors: matched(data.errors),
       }, { includedRowsOnly: true });
-      serialized = JSON.stringify(projectDatabaseConditionalColors(snapshot, { relatedRows: snapshot.relationOptions }));
+      const safe = projectDatabaseConditionalColors(snapshot, { relatedRows: snapshot.relationOptions });
+      const fixedDate = snapshotDatabaseDateFilterContext(safe, dateContext);
+      if (fixedDate) safe.dateFilterSnapshot = fixedDate;
+      else if (safe.dateFilterSnapshot) delete safe.dateFilterSnapshot;
+      serialized = JSON.stringify(safe);
     }
     snapshots.set(id, serialized);
     return serialized;

@@ -3,6 +3,7 @@ import type { RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Copy, ExternalLink, Globe, X } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { databaseReaderCalendarHeaders } from '../lib/databaseCalendar';
 import { PageSharingControls } from './PageSharingControls';
 
 interface Publication {
@@ -103,7 +104,7 @@ export function PublishDialog({ pageId, title, database = false, getContent, onC
     try {
       const response = await fetch(endpoint, {
         method: remove ? 'DELETE' : 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(!remove && databaseReaderCalendarHeaders()) },
         body: remove ? undefined : JSON.stringify({ title, content: getContent() }),
       });
       if (!response.ok) throw new Error(t('publish.failed'));
