@@ -1,4 +1,13 @@
 {
+  "workspaceContent": {
+    "retentionInvalid": "Enter a whole number from 1 to 3,650 days for each period.",
+    "retentionNameInvalid": "Enter the current workspace name to shorten a retention period.",
+    "searchInvalid": "Check the search text and filters, then try again.",
+    "destinationInvalid": "Choose a restore location.",
+    "originalUnavailable": "The original location is unavailable. Restore its parent first or choose Private when available.",
+    "privateUnavailable": "This item cannot be moved to your private pages.",
+    "restoreChanged": "A page with this identity already exists. Refresh the results before trying again."
+  },
   "workspace": {
     "nameInvalid": "Enter a workspace name of 1–80 characters.",
     "alreadyMember": "This person is already a member.",

@@ -1,4 +1,13 @@
 {
+  "workspaceContent": {
+    "retentionInvalid": "각 보존 기간을 1일에서 3,650일 사이의 정수로 입력하세요.",
+    "retentionNameInvalid": "보존 기간을 줄이려면 현재 워크스페이스 이름을 입력하세요.",
+    "searchInvalid": "검색어와 필터를 확인한 뒤 다시 시도하세요.",
+    "destinationInvalid": "복원할 위치를 선택하세요.",
+    "originalUnavailable": "원래 위치에 복원할 수 없습니다. 상위 페이지를 먼저 복원하거나 개인 페이지를 선택할 수 있는지 확인하세요.",
+    "privateUnavailable": "이 항목을 내 개인 페이지로 복원할 수 없습니다.",
+    "restoreChanged": "같은 식별자의 페이지가 이미 있습니다. 검색 결과를 새로고침한 뒤 다시 시도하세요."
+  },
   "workspace": {
     "nameInvalid": "워크스페이스 이름을 1~80자로 입력하세요.",
     "alreadyMember": "이미 참여 중인 멤버입니다.",

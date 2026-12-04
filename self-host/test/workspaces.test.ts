@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { Hono } from 'hono';
 import type { AppEnv, Workspace, Page } from '../../worker/src/types';
+import type { WorkspaceContentPermissions, WorkspaceContentRestoreResult, WorkspaceContentResults } from '../../worker/src/lib/workspace-content-types';
 import { startSession } from '../../worker/src/lib/session';
 import { createHost } from '../src/app';
 import { SqliteDatabase, FileBucket } from '../src/storage';
@@ -344,6 +345,143 @@ test('workspace attachments are private, follow page permissions, and are publis
     await f.req(owner, `/api/workspaces/${a.id}/members/member`, 'DELETE');
     assert.equal((await f.req(member, url)).status, 404);
   } finally {
+    f.close();
+  }
+});
+
+test('owner content search restores original sharing, supports private recovery, and rejects cross-workspace actions', async () => {
+  const f = fixture();
+  try {
+    const owner = await f.cookie('owner'), member = await f.cookie('member'), other = await f.cookie('other');
+    const space = await f.create(owner, 'Recovery space');
+    const alternate = await f.create(owner, 'Alternate space');
+    const admin = `/api/workspaces/${space.id}`;
+    const search = `${admin}/content-search`;
+    assert.equal((await f.req(owner, `${admin}/invitations`, 'POST', { email: 'member@example.test' })).status, 200);
+    const { invitations } = await (await f.req(member, '/api/workspaces')).json() as { invitations: { id: string }[] };
+    assert.equal((await f.req(member, `/api/workspace-invitations/${invitations[0]!.id}/accept`, 'POST')).status, 200);
+
+    const archive = async (actor: string, page: Page) => {
+      assert.equal((await f.req(actor, `/api/pages/${page.id}`, 'DELETE', undefined, page.workspaceId!)).status, 200);
+      return String(f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(page.id)!.trash_id);
+    };
+    const deadline = f.db.sqlite.prepare('UPDATE trash_meta SET trash_expires_at=? WHERE trash_id=?');
+    const original = await f.page(owner, space, 'Shared original', true);
+    const privateCopy = await f.page(owner, space, 'Shared move to private', true);
+    const purge = await f.page(owner, space, 'Selected purge');
+    const inaccessible = await f.page(member, space, 'Member private');
+    const foreign = await f.page(owner, alternate, 'Shared foreign');
+    for (const page of [original, privateCopy]) {
+      assert.equal((await f.req(owner, `/api/pages/${page.id}/sharing/people`, 'POST', {
+        email: 'other@example.test', permission: 'edit',
+      }, space.id)).status, 200);
+      assert.equal((await f.req(owner, `/api/pages/${page.id}/content`, 'PUT', { content: `# ${page.title}` }, space.id)).status, 200);
+    }
+    const [originalId, privateId, purgeId, inaccessibleId, foreignId] = await Promise.all([
+      archive(owner, original), archive(owner, privateCopy), archive(owner, purge), archive(member, inaccessible), archive(owner, foreign),
+    ]);
+    for (const id of [privateId, purgeId, inaccessibleId]) deadline.run(Date.now() - 1000, id);
+
+    const request = (path: string, method = 'GET', body?: unknown, actor = owner) => f.req(actor, search + path, method, body);
+    const permissions = async (id: string) => await (await request(`/${id}/permissions`)).json() as WorkspaceContentPermissions;
+    const restore = (id: string, destination: string, actor = owner) => request(`/${id}/restore`, 'POST', { destination }, actor);
+    const list = async (query: string) => await (await request(query)).json() as WorkspaceContentResults;
+    assert.deepEqual((await (await f.req(owner, `${admin}/retention`)).json()), { trashDays: 30, deletedDays: 30 });
+    assert.equal((await f.req(member, `${admin}/retention`, 'PUT', { trashDays: 1, deletedDays: 1 })).status, 403);
+    assert.equal((await f.req(owner, `${admin}/retention`, 'PUT', { trashDays: 0, deletedDays: 1 })).status, 400);
+    assert.equal((await f.req(owner, `${admin}/retention`, 'PUT', { trashDays: 1, deletedDays: 30 })).status, 409);
+    assert.equal((await f.req(owner, `${admin}/retention`, 'PUT', { trashDays: 1, deletedDays: 30, confirmationName: 'recovery space' })).status, 409);
+    assert.deepEqual((await (await f.req(owner, `${admin}/retention`, 'PUT', { trashDays: 30, deletedDays: 40 })).json()), { trashDays: 30, deletedDays: 40 });
+    assert.deepEqual((await list('?status=trash&q=ORIGINAL')).items.map(({ trashId }) => trashId), [originalId]);
+    assert.deepEqual(new Set((await list('?status=deleted')).items.map(({ trashId }) => trashId)), new Set([privateId, purgeId, inaccessibleId]));
+    for (const actor of [member, other]) {
+      assert.equal((await request('', 'GET', undefined, actor)).status, 403);
+      assert.equal((await request(`/${originalId}/permissions`, 'GET', undefined, actor)).status, 403);
+      assert.equal((await restore(originalId, 'original', actor)).status, 403);
+      assert.equal((await request(`/${purgeId}`, 'DELETE', undefined, actor)).status, 403);
+    }
+    assert.equal((await request(`/${foreignId}/permissions`)).status, 404);
+    assert.equal((await restore(foreignId, 'original')).status, 404);
+    assert.equal((await request(`/${foreignId}`, 'DELETE')).status, 404);
+
+    const access = await permissions(originalId);
+    assert.equal(access.canRestoreOriginal, true);
+    assert.equal(access.canRestorePrivate, true);
+    assert.deepEqual(Object.fromEntries(access.people.map(({ id, permission }) => [id, permission])), { owner: 'full', other: 'edit' });
+    assert.deepEqual(await (await restore(originalId, 'original')).json(), { page: { id: original.id }, canOpen: true });
+    assert.equal((await f.req(other, `/api/pages/${original.id}`)).status, 200);
+
+    assert.deepEqual(await (await restore(privateId, 'private')).json(), { page: { id: privateCopy.id }, canOpen: true });
+    const privatePage = await (await f.req(owner, `/api/pages/${privateCopy.id}`)).json() as Page & { content: string };
+    assert.equal(privatePage.scope, 'personal');
+    assert.equal(privatePage.ownerId, 'owner');
+    assert.equal(privatePage.content, `# ${privateCopy.title}`);
+    assert.equal((await f.req(other, `/api/pages/${privateCopy.id}`)).status, 403);
+    assert.equal((await f.req(member, `/api/pages/${privateCopy.id}`)).status, 403);
+
+    assert.equal((await permissions(inaccessibleId)).canRestorePrivate, false);
+    assert.equal((await restore(inaccessibleId, 'private')).status, 409);
+    const restored = await (await restore(inaccessibleId, 'original')).json() as WorkspaceContentRestoreResult;
+    assert.deepEqual(restored, { page: { id: inaccessible.id }, canOpen: false });
+    assert.equal((await f.req(owner, `/api/pages/${inaccessible.id}`)).status, 403);
+    assert.equal((await f.req(member, `/api/pages/${inaccessible.id}`)).status, 200);
+
+    assert.equal((await request(`/${purgeId}`, 'DELETE')).status, 200);
+    assert.equal((await restore(purgeId, 'original')).status, 404);
+    assert.equal(f.db.sqlite.prepare('SELECT 1 FROM trash_content WHERE trash_id=?').get(purgeId), undefined);
+    assert.ok(f.db.sqlite.prepare('SELECT 1 FROM trash_meta WHERE trash_id=?').get(foreignId));
+    const reduced = await f.req(owner, `${admin}/retention`, 'PUT', { trashDays: 1, deletedDays: 40, confirmationName: space.name });
+    assert.equal(reduced.status, 200);
+    assert.deepEqual(await reduced.json(), { trashDays: 1, deletedDays: 40 });
+  } finally {
+    f.close();
+  }
+});
+
+test('workspace archive metadata redacts encryption and restore rechecks ownership inside its transaction', async () => {
+  const f = fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const owner = await f.cookie('owner'), member = await f.cookie('member');
+    const space = await f.create(owner, 'Protected recovery');
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES(?,?,'member',1)").run(space.id, 'member');
+    const creation = await f.req(member, '/api/pages', 'POST', {
+      title: 'sealed-title-fixture', wrappedKey: 'sealed-key-fixture',
+    }, space.id);
+    assert.equal(creation.status, 200);
+    const page = await creation.json() as Page;
+    assert.equal((await f.req(member, `/api/pages/${page.id}/content`, 'PUT', { content: 'sealed-body-fixture' }, space.id)).status, 200);
+    assert.equal((await f.req(member, `/api/pages/${page.id}`, 'DELETE', undefined, space.id)).status, 200);
+    const base = `/api/workspaces/${space.id}/content-search`;
+    const listing = await (await f.req(owner, base)).text();
+    assert.doesNotMatch(listing, /sealed-(?:title|key|body)-fixture/);
+    const [entry] = (JSON.parse(listing) as WorkspaceContentResults).items;
+    assert.equal(entry?.protected, true);
+    const item = `${base}/${entry!.trashId}`;
+    const noCipherMatch = await (await f.req(owner, `${base}?q=sealed`)).json() as WorkspaceContentResults;
+    assert.deepEqual(noCipherMatch.items, []);
+    assert.equal((await f.req(owner, `${item}/restore`, 'POST', { destination: 'private' })).status, 409);
+
+    const updateOwnerRole = f.db.sqlite.prepare('UPDATE workspace_members SET role=? WHERE workspace_id=? AND user_id=?');
+    let raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) => (statement as unknown as { sql: string }).sql.includes('trash_snapshot_unavailable'))) {
+        raced = true;
+        updateOwnerRole.run('member', space.id, 'owner');
+      }
+      return batch(statements);
+    };
+    assert.equal((await f.req(owner, `${item}/restore`, 'POST', { destination: 'original' })).status, 404);
+    assert.equal(raced, true);
+    f.db.batch = batch;
+    updateOwnerRole.run('owner', space.id, 'owner');
+    assert.equal((await f.req(owner, `${item}/restore`, 'POST', { destination: 'original' })).status, 200);
+    const retained = f.db.sqlite.prepare('SELECT p.wrapped_key,c.content FROM pages_meta p JOIN page_content c ON p.id=c.page_id WHERE p.id=?').get(page.id);
+    assert.equal(retained?.wrapped_key, 'sealed-key-fixture');
+    assert.equal(retained?.content, 'sealed-body-fixture');
+    assert.equal((await f.req(owner, `/api/pages/${page.id}`)).status, 403);
+  } finally {
+    f.db.batch = batch;
     f.close();
   }
 });

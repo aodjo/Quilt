@@ -25,6 +25,8 @@ import { normalizeCommentTextAnchor, readCommentTextAnchor } from '../lib/commen
 import { isDatabasePropertyCommentId } from '../lib/database-property-comments';
 import { recordPageEditor } from './page-editors';
 import { trashWindowSql } from './trash-retention';
+import type { WorkspaceRestoreDestination } from '../lib/workspace-content-types';
+import { workspaceTrashOriginalSql, workspaceTrashOwnerSql, workspaceTrashPrivateSql, type WorkspaceTrashActor } from './workspace-trash-access';
 
 export { canAccessTrashMeta } from './access';
 
@@ -128,7 +130,7 @@ function normalizePageMeta(raw: unknown, pageId: string): Page {
   const scope = meta.scope === 'personal' || meta.scope === 'team' ? meta.scope : null;
   const createdAt = toInt(meta.createdAt, 0);
   return {
-    id: typeof meta.id === 'string' && meta.id ? meta.id : pageId,
+    id: pageId,
     title: typeof meta.title === 'string' ? meta.title : '',
     parentId: typeof meta.parentId === 'string' && meta.parentId ? meta.parentId : null,
     type: meta.type === 'database' ? 'database' : 'doc',
@@ -300,9 +302,9 @@ export function getTrashItem(db: D1Database, id: string): Promise<TrashSnapshot 
   return readTrashItem(db, id, 'visible');
 }
 
-type RestoreWindow = 'visible' | 'expired';
+type RestoreWindow = 'visible' | 'expired' | 'retained';
 
-async function readTrashItem(db: D1Database, id: string, window: RestoreWindow): Promise<TrashSnapshot | null> {
+async function readTrashItem(db: D1Database, id: string, window: RestoreWindow, workspace?: WorkspaceTrashActor): Promise<TrashSnapshot | null> {
   if (!id) return null;
   const row = await db
     .prepare(
@@ -311,9 +313,10 @@ async function readTrashItem(db: D1Database, id: string, window: RestoreWindow):
              favorites_json, history_json, deleted_at
       FROM trash_meta
       WHERE trash_id = ? AND ${trashWindowSql('visible_until', window)}
+      ${workspace ? `AND ${workspaceTrashOwnerSql('trash_meta')}` : ''}
     `,
     )
-    .bind(id)
+    .bind(id, ...(workspace ? [workspace.workspaceId, workspace.actorId] : []))
     .first<TrashMetaFullRow>();
   if (!row) return null;
   return snapshotFromTrashRow(row);
@@ -691,6 +694,11 @@ async function readPageSnapshots(
  * @return The restored page, or null when the trash entry is gone.
  */
 export class DatabaseRowRestoreConflict extends Error {}
+export class WorkspaceTrashRestoreConflict extends Error {
+  constructor(readonly reason: 'originalUnavailable' | 'privateUnavailable' | 'restoreChanged') {
+    super(reason);
+  }
+}
 
 interface DatabaseTreeTrashRow extends TrashMetaFullRow {
   body_type: string | null;
@@ -715,7 +723,7 @@ async function databaseTreeSnapshots(
       c.type AS body_type,c.content AS body_content
     FROM trash_meta t LEFT JOIN trash_content c ON c.trash_id=t.trash_id
     WHERE t.trash_id<>? AND t.deleted_at=? AND t.page_meta_json ->> '$.workspaceId' IS ?
-      AND ${trashWindowSql('t.visible_until', window)}
+      AND ${trashWindowSql('t.visible_until', window, 't.recover_until')}
       AND t.page_meta_json ->> '$._databaseRow' IS NULL AND ${eligible}`)
     .bind(item.trashId, item.deletedAt, root.workspaceId ?? null, ...(token ? [token] : [JSON.stringify(rowPageIds), root.id]))
     .all<DatabaseTreeTrashRow>()).results : [];
@@ -762,14 +770,31 @@ export function restoreExpiredTrash(db: D1Database, id: string): Promise<Page | 
   return restoreTrashSnapshot(db, id, 'expired');
 }
 
+type WorkspaceRestore = WorkspaceTrashActor & { destination: WorkspaceRestoreDestination };
+
+export function restoreWorkspaceTrash(db: D1Database, id: string, workspace: WorkspaceRestore): Promise<Page | null> {
+  return restoreTrashSnapshot(db, id, 'retained', workspace);
+}
+
+async function canRestoreWorkspacePlacement(db: D1Database, id: string, workspace: WorkspaceRestore) {
+  const placement = workspace.destination === 'private' ? workspaceTrashPrivateSql('t') : workspaceTrashOriginalSql('t');
+  return !!await db.prepare(`SELECT 1 FROM trash_meta t WHERE t.trash_id=? AND ${workspaceTrashOwnerSql('t')}
+    AND (${placement})`).bind(id, workspace.workspaceId, workspace.actorId,
+    ...(workspace.destination === 'private' ? [workspace.actorId, workspace.actorId] : [])).first();
+}
+
 async function restoreTrashSnapshot(
   db: D1Database,
   id: string,
   window: RestoreWindow,
+  workspace?: WorkspaceRestore,
   databaseAttempt = 0,
 ): Promise<Page | null> {
-  const item = await readTrashItem(db, id, window);
+  const item = await readTrashItem(db, id, window, workspace);
   if (!item) return null;
+  const toPrivate = workspace?.destination === 'private';
+  if (workspace && !await canRestoreWorkspacePlacement(db, id, workspace))
+    throw new WorkspaceTrashRestoreConflict(toPrivate ? 'privateUnavailable' : 'originalUnavailable');
 
   const pageId = item.pageId;
   const meta = item.pageMeta;
@@ -864,9 +889,12 @@ async function restoreTrashSnapshot(
   }
   const rawContent = await db.prepare('SELECT type, content FROM trash_content WHERE trash_id=?')
     .bind(id).first<TrashContentRow>();
-  const descendantWindow = window === 'expired' ? 'retained' : 'visible';
-  const subtree = meta.type === 'database' && !databaseRestore
+  const descendantWindow = window === 'visible' ? 'visible' : 'retained';
+  const includeTree = meta.type === 'database' || (workspace && typeof metadata._pageTreeDeletion === 'string');
+  const subtree = includeTree && !databaseRestore
     ? await databaseTreeSnapshots(db, item, metadata, rawContent ?? undefined, descendantWindow) : undefined;
+  if (toPrivate && subtree?.tree.some(({ item: child }) => child.pageMeta.wrappedKey && child.pageMeta.ownerId !== workspace.actorId))
+    throw new WorkspaceTrashRestoreConflict('privateUnavailable');
   const favoriteUserIds = [...new Set([item, ...(subtree?.tree.map(({ item }) => item) ?? [])]
     .flatMap(({ favorites }) => favorites.map(({ userId }) => userId).filter(Boolean)))];
 
@@ -900,14 +928,22 @@ async function restoreTrashSnapshot(
   const restored: Page = {
     ...meta,
     id: pageId,
-    parentId: meta.parentId && parentExists ? meta.parentId : null,
+    parentId: workspace?.destination === 'original' || parentExists ? meta.parentId : null,
     updatedAt: Date.now(),
   };
+
+  if (toPrivate) {
+    restored.parentId = null;
+    restored.scope = 'personal';
+    restored.teamId = null;
+    restored.ownerId = workspace.actorId;
+    restored.order = restored.updatedAt;
+  }
 
   // A team page outlives its team (deleting a team trashes its pages).
   // Restoring it as-is would leave it scoped to a team that no longer exists,
   // so it would render in nobody's sidebar. Hand it back to its owner instead.
-  if (restored.scope === 'team' && !teamExists && restored.ownerId) {
+  if (!workspace && restored.scope === 'team' && !teamExists && restored.ownerId) {
     restored.scope = 'personal';
     restored.teamId = null;
     restored.parentId = null;
@@ -915,9 +951,14 @@ async function restoreTrashSnapshot(
 
   // The entry may have expired, been purged, or been restored since we read it.
   // Check before any write, including an ordinary document restore.
+  const workspaceGuard = workspace ? `AND ${workspaceTrashOwnerSql('trash_meta')}
+    AND (${toPrivate ? workspaceTrashPrivateSql('trash_meta') : workspaceTrashOriginalSql('trash_meta')})` : '';
   const statements: D1PreparedStatement[] = [db.prepare(`SELECT CASE WHEN EXISTS (
-    SELECT 1 FROM trash_meta WHERE trash_id=? AND page_id=? AND deleted_at=? AND ${trashWindowSql('visible_until', window)}
-  ) THEN 1 ELSE json('trash_snapshot_unavailable') END`).bind(id, pageId, item.deletedAt)];
+    SELECT 1 FROM trash_meta WHERE trash_id=? AND page_id=? AND deleted_at=? AND page_meta_json=?
+      AND ${trashWindowSql('visible_until', window)} ${workspaceGuard}
+  ) THEN 1 ELSE json('trash_snapshot_unavailable') END`).bind(id, pageId, item.deletedAt, metadataRow.page_meta_json,
+    ...(workspace ? [workspace.workspaceId, workspace.actorId] : []),
+    ...(toPrivate ? [workspace.actorId, workspace.actorId] : []))];
   if (subtree) {
     const expected = [item, ...subtree.tree.map(({ item }) => item)].map(({ trashId, pageId }) => [trashId, pageId]);
     statements.push(db.prepare(`SELECT CASE WHEN NOT EXISTS (
@@ -925,7 +966,7 @@ async function restoreTrashSnapshot(
       LEFT JOIN trash_meta t ON t.trash_id=expected.value ->> '$[0]' AND t.page_id=expected.value ->> '$[1]'
       LEFT JOIN pages_meta active ON active.id=expected.value ->> '$[1]'
       WHERE t.trash_id IS NULL OR t.deleted_at<>? OR active.id IS NOT NULL
-      OR (t.trash_id<>? AND NOT (${trashWindowSql('t.visible_until', descendantWindow)}))
+      OR (t.trash_id<>? AND NOT (${trashWindowSql('t.visible_until', descendantWindow, 't.recover_until')}))
       ${subtree.token ? "OR (t.page_meta_json ->> '$._pageTreeDeletion') IS NOT ?" : ''}
     ) THEN 1 ELSE json('database_tree_restore_conflict') END`)
       .bind(JSON.stringify(expected), item.deletedAt, id, ...(subtree.token ? [subtree.token] : [])));
@@ -963,20 +1004,33 @@ async function restoreTrashSnapshot(
         .bind(databaseRestore.id, databaseRestore.id),
     );
   }
-  appendRestoredPageStatements(db, statements, restored, item, contentRow, liveUserIds);
+  const favoriteUsers = toPrivate ? new Set([workspace.actorId]) : liveUserIds;
+  appendRestoredPageStatements(db, statements, restored, item, contentRow, favoriteUsers);
   for (const child of subtree?.tree ?? []) {
     const page = child.item.pageMeta;
     appendRestoredPageStatements(db, statements, { ...page, id: child.item.pageId,
       scope: restored.scope, teamId: restored.teamId, updatedAt: restored.updatedAt,
-    }, child.item, child.content, liveUserIds);
+      ownerId: toPrivate ? workspace.actorId : page.ownerId,
+    }, child.item, child.content, favoriteUsers);
+  }
+  if (toPrivate) {
+    const ids = JSON.stringify([restored.id, ...(subtree?.tree.map(({ item }) => item.pageId) ?? [])]);
+    for (const table of ['page_permissions', 'page_access_settings', 'page_shares'] as const)
+      statements.push(db.prepare(`DELETE FROM ${table} WHERE page_id IN (SELECT value FROM json_each(?))`).bind(ids));
   }
 
   try {
     await db.batch(statements);
   } catch (error) {
-    if (String(error).includes('malformed JSON') && !await readTrashItem(db, id, window)) return null;
+    if (String(error).includes('malformed JSON')) {
+      if (!await readTrashItem(db, id, window, workspace)) return null;
+      if (workspace && !await canRestoreWorkspacePlacement(db, id, workspace))
+        throw new WorkspaceTrashRestoreConflict(toPrivate ? 'privateUnavailable' : 'originalUnavailable');
+    }
+    if (workspace && String(error).includes('UNIQUE constraint failed: pages_meta.id'))
+      throw new WorkspaceTrashRestoreConflict('restoreChanged');
     if (subtree && (String(error).includes('malformed JSON') || String(error).includes('UNIQUE constraint failed: pages_meta.id'))) {
-      if (!await readTrashItem(db, id, window)) return null;
+      if (!await readTrashItem(db, id, window, workspace)) return null;
       throw new DatabaseRowRestoreConflict('The database or a row page changed. Retry restoring the database.');
     }
     if (databaseRestore) {
@@ -986,7 +1040,7 @@ async function restoreTrashSnapshot(
       ]);
       if (!trash) return null;
       if (current?.content !== databaseRestore.before || trash !== metadataRow.page_meta_json) {
-        if (databaseAttempt < 7) return restoreTrashSnapshot(db, id, window, databaseAttempt + 1);
+        if (databaseAttempt < 7) return restoreTrashSnapshot(db, id, window, workspace, databaseAttempt + 1);
         throw new DatabaseRowRestoreConflict(
           'The database changed repeatedly. Retry restoring the row.',
         );

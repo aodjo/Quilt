@@ -1,10 +1,15 @@
 import { Hono } from 'hono';
+import type { MiddlewareHandler } from 'hono';
 import { nanoid } from 'nanoid';
 import type { AppEnv } from '../types';
 import { createWorkspace, listWorkspaces, workspaceRole } from '../db/workspaces';
 import { getUserByEmail, insertUser } from '../db/users';
 import { getSsoConfig } from '../db/config';
 import { isBlockedIdentity } from '../lib/access-policy';
+import { getWorkspaceTrashRetention, parseWorkspaceTrashRetention, updateWorkspaceTrashRetention } from '../db/trash-retention';
+import { purgeWorkspaceContent, readWorkspaceContentCursor, searchWorkspaceContent, workspaceContentPermissions } from '../db/workspace-content';
+import { DatabaseRowRestoreConflict, WorkspaceTrashRestoreConflict, restoreWorkspaceTrash } from '../db/trash';
+import { pagePermission } from '../db/permissions';
 
 export const workspaceRouter = new Hono<AppEnv>();
 
@@ -33,6 +38,79 @@ workspaceRouter.use('/workspaces/:id/*', async (c, next) => {
   const role = await workspaceRole(c.env.DB, c.req.param('id')!, c.get('userId'));
   if (!role) return c.json({ error: c.get('t')('errors.forbidden') }, 403);
   return next();
+});
+
+const requireWorkspaceOwner: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const role = await workspaceRole(c.env.DB, c.req.param('id')!, c.get('userId'));
+  c.header('Cache-Control', 'private, no-store');
+  if (role !== 'owner') return c.json({ error: c.get('t')('errors.forbidden') }, 403);
+  return next();
+};
+workspaceRouter.use('/workspaces/:id/retention', requireWorkspaceOwner);
+workspaceRouter.use('/workspaces/:id/content-search', requireWorkspaceOwner);
+workspaceRouter.use('/workspaces/:id/content-search/*', requireWorkspaceOwner);
+
+workspaceRouter.get('/workspaces/:id/retention', async (c) => {
+  const policy = await getWorkspaceTrashRetention(c.env.DB, c.req.param('id'));
+  return policy ? c.json(policy) : c.json({ error: c.get('t')('errors.notFound') }, 404);
+});
+
+workspaceRouter.put('/workspaces/:id/retention', async (c) => {
+  const body = await c.req.json<{ confirmationName?: unknown }>().catch(() => null);
+  const policy = parseWorkspaceTrashRetention(body);
+  if (!policy) return c.json({ error: c.get('t')('workspaceContent.retentionInvalid') }, 400);
+  const workspaceId = c.req.param('id'), actorId = c.get('userId');
+  const confirmationName = typeof body?.confirmationName === 'string' ? body.confirmationName : null;
+  const updated = await updateWorkspaceTrashRetention(c.env.DB, workspaceId, actorId, policy, { confirmationName });
+  if (updated) return c.json(updated);
+  if (await workspaceRole(c.env.DB, workspaceId, actorId) !== 'owner')
+    return c.json({ error: c.get('t')('errors.forbidden') }, 403);
+  return c.json({ error: c.get('t')('workspaceContent.retentionNameInvalid') }, 409);
+});
+
+workspaceRouter.get('/workspaces/:id/content-search', async (c) => {
+  const status = c.req.query('status') ?? 'trash';
+  const query = c.req.query('q') ?? '';
+  const cursorValue = c.req.query('cursor');
+  const cursor = cursorValue ? readWorkspaceContentCursor(cursorValue) : null;
+  if ((status !== 'trash' && status !== 'deleted') || query.length > 150 || (cursorValue && !cursor))
+    return c.json({ error: c.get('t')('workspaceContent.searchInvalid') }, 400);
+  const actor = { workspaceId: c.req.param('id'), actorId: c.get('userId') };
+  return c.json(await searchWorkspaceContent(c.env.DB, actor, status, query, cursor));
+});
+
+workspaceRouter.get('/workspaces/:id/content-search/:trashId/permissions', async (c) => {
+  const actor = { workspaceId: c.req.param('id'), actorId: c.get('userId') };
+  const permissions = await workspaceContentPermissions(c.env.DB, actor, c.req.param('trashId'));
+  return permissions ? c.json(permissions) : c.json({ error: c.get('t')('errors.notFound') }, 404);
+});
+
+workspaceRouter.post('/workspaces/:id/content-search/:trashId/restore', async (c) => {
+  const t = c.get('t');
+  const body = await c.req.json<{ destination?: unknown }>().catch(() => null);
+  const destination = body?.destination;
+  if (destination !== 'original' && destination !== 'private')
+    return c.json({ error: t('workspaceContent.destinationInvalid') }, 400);
+  const actorId = c.get('userId');
+  try {
+    const restored = await restoreWorkspaceTrash(c.env.DB, c.req.param('trashId'), {
+      workspaceId: c.req.param('id'), actorId, destination,
+    });
+    if (!restored) return c.json({ error: t('errors.notFound') }, 404);
+    const canOpen = !!await pagePermission(c.env.DB, actorId, restored, false);
+    return c.json({ page: { id: restored.id }, canOpen });
+  } catch (error) {
+    if (error instanceof WorkspaceTrashRestoreConflict) return c.json({ error: t(`workspaceContent.${error.reason}`) }, 409);
+    if (error instanceof DatabaseRowRestoreConflict) return c.json({ error: error.message }, 409);
+    throw error;
+  }
+});
+
+workspaceRouter.delete('/workspaces/:id/content-search/:trashId', async (c) => {
+  const actor = { workspaceId: c.req.param('id'), actorId: c.get('userId') };
+  if (!await purgeWorkspaceContent(c.env.DB, actor, c.req.param('trashId')))
+    return c.json({ error: c.get('t')('errors.notFound') }, 404);
+  return c.json({ success: true });
 });
 
 workspaceRouter.get('/workspaces/:id', async (c) => {
@@ -133,9 +211,12 @@ async function removeMembership(db: D1Database, id: string, userId: string) {
   await db.batch([
     db
       .prepare(
-        'DELETE FROM page_permissions WHERE user_id=? AND page_id IN (SELECT id FROM pages_meta WHERE workspace_id=?)',
+        `DELETE FROM page_permissions WHERE user_id=? AND page_id IN (
+          SELECT id FROM pages_meta WHERE workspace_id=?
+          UNION SELECT page_id FROM trash_meta WHERE retention_workspace_id=?
+        )`,
       )
-      .bind(userId, id),
+      .bind(userId, id, id),
     db
       .prepare(
         'DELETE FROM page_shares WHERE user_id=? AND page_id IN (SELECT id FROM pages_meta WHERE workspace_id=?)',
