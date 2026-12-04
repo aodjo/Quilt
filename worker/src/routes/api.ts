@@ -28,6 +28,7 @@ import { inboxRouter } from './inbox';
 import { pageAccessRequestsRouter } from './page-access-requests';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPageEditor } from '../db/page-editors';
+import { pageCreationTimestamp, recordPageCreator } from '../db/page-creators';
 import { canAccessPage } from '../db/access';
 import {
   getPage,
@@ -364,7 +365,7 @@ apiRouter.post('/pages', async (c) => {
     workspaceId,
   });
 
-  const now = Date.now();
+  const now = creationId ? await pageCreationTimestamp(c.env.DB, creationId) : Date.now();
   const page: Page = {
     id: creationId ?? pageId(),
     title: String(body.title ?? ''),
@@ -437,6 +438,7 @@ apiRouter.post('/pages', async (c) => {
       recordWorkspaceActivity(c.env.DB, {
         ...workspaceActivityActor(c.get('user')), pageId: page.id, kind: 'pageCreated', createdAt: now, requireChange: true,
       }),
+      recordPageCreator(c.env.DB, page.id, now, userId),
     ]);
   } catch (error) {
     const retried = await matchesExisting();

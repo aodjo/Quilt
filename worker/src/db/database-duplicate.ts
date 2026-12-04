@@ -1,6 +1,7 @@
 import type { Page, User } from '../types';
 import { pagePermissionRankQuery, permissionRank } from './permissions';
 import { recordWorkspaceActivity, workspaceActivityActor } from './workspace-activity';
+import { recordPageCreator } from './page-creators';
 
 export interface DatabaseDuplicateRequest {
   requestId: string;
@@ -134,6 +135,21 @@ export async function commitDatabaseDuplicate(
   statements.push(recordWorkspaceActivity(db, {
     ...workspaceActivityActor(actor), pageId: destination.id, kind: 'pageCreated', createdAt: now, requireChange: true,
   }));
+  statements.push(recordPageCreator(db, destination.id, now, actorId));
+  if (request.withContent) statements.push(db.prepare(`
+    INSERT INTO database_row_creators(database_id,database_created_at,row_id,user_id)
+    SELECT body.page_id,?,row.value ->> '$.id',u.id FROM page_content body
+    JOIN json_each(body.content,'$.rows') row JOIN users u ON u.id=?
+    WHERE body.page_id=? AND body.type='database' AND row.value ->> '$.pageId' IS NULL AND ${committed}
+    ON CONFLICT(database_id,database_created_at,row_id) DO NOTHING
+  `).bind(now, actorId, destination.id, ...destinationKey));
+  if (documents.length) statements.push(db.prepare(`
+    INSERT INTO page_creators(page_id,page_created_at,user_id)
+    SELECT child.id,child.created_at,u.id FROM json_each(?) wanted
+    JOIN pages_meta child ON child.id=wanted.value ->> '$.id' AND child.parent_id=? AND child.created_at=?
+    JOIN users u ON u.id=? WHERE child.type='doc' AND ${committed}
+    ON CONFLICT(page_id,page_created_at) DO NOTHING
+  `).bind(documentsJson, destination.id, now, actorId, ...destinationKey));
   statements.push(db.prepare(`SELECT ${committed} AS committed`).bind(...destinationKey));
   const result = await db.batch<{ committed: number }>(statements);
   return result.at(-1)?.results[0]?.committed === 1;

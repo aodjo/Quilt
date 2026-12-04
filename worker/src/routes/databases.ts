@@ -69,6 +69,7 @@ import { workspaceRole } from '../db/workspaces';
 import { DatabaseMoveError, moveDatabase } from '../db/database-move';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPageEditor } from '../db/page-editors';
+import { databaseRowCreatorStatements } from '../db/page-creators';
 import { recordPersonAssignments } from '../db/inbox';
 import {
   deletedDatabaseProperty,
@@ -928,6 +929,10 @@ async function commit(
         .bind(now, titleChangesJson, page.id, ...condition),
     );
   }
+  if (editorId || children.length || removedRows.length) statements.push(...databaseRowCreatorStatements(
+    db, page, token, editorId ? next.rows.filter(({ id }) => !oldRows.has(id)).map(({ id }) => id) : [],
+    children.map(({ row, pageId }) => ({ rowId: row.id, pageId })), removedRows.map(({ id }) => id), editorId,
+  ));
   statements.push(...databaseRowEditorStatements(db, page, token, children, removedRows, rowEdits, editorId, now));
   const removed = trashedRows.filter((row) => row.pageId);
   if (removed.length)

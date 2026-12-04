@@ -9,6 +9,7 @@ import { getPageContent } from './pages';
 import { pagePermissionRankQuery, permissionRank } from './permissions';
 import { recordWorkspaceActivity, workspaceActivityActor } from './workspace-activity';
 import { recordPageEditor } from './page-editors';
+import { recordPageCreator } from './page-creators';
 
 const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
 const encoder = new TextEncoder();
@@ -78,6 +79,7 @@ export function databaseBlockStatements<Statement>(
       "INSERT INTO page_content(page_id,type,content,updated_at) VALUES (?,'database',?,?)",
     ).bind(write.id, write.sourceContent, now),
     recordPageEditor(db, write.id, actor.id, now),
+    recordPageCreator(db, write.id, now, actor.id),
     db.prepare(LINKED_VIEW_INSERT).bind(...linkedViewInsertValues(write.link)),
     recordWorkspaceActivity(db, {
       ...workspaceActivityActor(actor), pageId: write.id, kind: 'pageCreated', createdAt: now,
