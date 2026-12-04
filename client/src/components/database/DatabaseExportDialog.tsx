@@ -102,8 +102,10 @@ export function DatabaseExportDialog({ actorId, supportsFolders, onExport, onClo
       await onExport({
         format,
         scope: compact ? 'current' : scope,
-        includeSubpages: !pdf && includeSubpages,
-        ...(!pdf && supportsFolders ? { createFolders: includeSubpages && (compact ? defaultFolders : createFolders) } : {}),
+        includeSubpages,
+        ...(supportsFolders && (!pdf || includeSubpages) ? {
+          createFolders: includeSubpages && (compact ? defaultFolders : createFolders),
+        } : {}),
         ...(format !== 'markdown' ? { includeFiles: compact || includeFiles } : {}),
         ...(format === 'html' ? {
           includeComments: !compact && includeComments,
@@ -215,19 +217,17 @@ export function DatabaseExportDialog({ actorId, supportsFolders, onExport, onClo
               />
             </label>
           )}
-          {!pdf && (
-            <label className="qdb-export-row">
-              <span>{t('dbx.exportDialog.subpages')}</span>
-              <input
-                type="checkbox"
-                data-database-export-subpages=""
-                checked={includeSubpages}
-                disabled={pending}
-                onChange={(event) => setIncludeSubpages(event.target.checked)}
-              />
-            </label>
-          )}
-          {!pdf && supportsFolders && (
+          <label className="qdb-export-row">
+            <span>{t('dbx.exportDialog.subpages')}</span>
+            <input
+              type="checkbox"
+              data-database-export-subpages=""
+              checked={includeSubpages}
+              disabled={pending}
+              onChange={(event) => setIncludeSubpages(event.target.checked)}
+            />
+          </label>
+          {supportsFolders && (
             <label className="qdb-export-row qdb-export-desktop">
               <span>{t('dbx.exportDialog.folders')}</span>
               <input

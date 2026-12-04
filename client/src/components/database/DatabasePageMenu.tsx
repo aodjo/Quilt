@@ -280,9 +280,12 @@ export function DatabasePageMenu({
     exportRequest.current = controller;
     const { signal } = controller;
     try {
+      const render = options.format === 'pdf'
+        ? options.includeSubpages ? import('../../lib/databaseExportPdfArchive') : import('../../lib/databaseExportPdf')
+        : import('../../lib/databaseExport');
       const [data, renderer] = await Promise.all([
         api.fetchDatabase(pageId, signal, workspaceId),
-        options.format === 'pdf' ? import('../../lib/databaseExportPdf') : import('../../lib/databaseExport'),
+        render,
       ]);
       if (!data.permission || (requiresFullExportAccess && data.permission !== 'full'))
         throw new Error(t('dbx.exportDialog.accessChanged'));
@@ -294,7 +297,15 @@ export function DatabasePageMenu({
         includeFiles: options.includeFiles, choices: exportChoices, signal,
       };
       let result: { blob: Blob; filename: string };
-      if ('exportDatabasePdf' in renderer) {
+      if ('exportDatabasePdfArchive' in renderer) {
+        const loadPage = await databaseExportPageLoader(workspaceId, source.workspaceId ?? null, signal, true);
+        result = await renderer.exportDatabasePdfArchive({
+          ...input, databaseId: pageId, createFolders: options.createFolders ?? false,
+          pageSize: options.pageSize, scale: options.scalePercent, origin: window.location.origin,
+          loadPage, loadLinkedView: (host, id) => databaseExportLinkedView(host, id, workspaceId, signal),
+          loadAsset: options.includeFiles !== false ? (url) => databaseExportAsset(url, signal) : undefined,
+        });
+      } else if ('exportDatabasePdf' in renderer) {
         result = await renderer.exportDatabasePdf({
           ...input, pageSize: options.pageSize, scale: options.scalePercent, origin: window.location.origin,
         });
