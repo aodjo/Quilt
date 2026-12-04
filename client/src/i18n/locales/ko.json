@@ -802,6 +802,8 @@
   "dbx.sorts": "정렬",
   "dbx.properties": "속성",
   "dbx.editProperties": "속성 편집",
+  "dbx.searchProperties": "속성 검색…",
+  "dbx.noMatchingProperties": "일치하는 속성이 없습니다",
   "dbx.layout.table": "표",
   "dbx.layout.board": "보드",
   "dbx.layout.gallery": "갤러리",

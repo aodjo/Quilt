@@ -4920,6 +4920,48 @@ try {
     `.qdb-table tr[data-row-id="${rowId}"] td[data-property-id="${recoverableProperty.id}"]`,
   );
   const recoveryPropertyDialog = recoveryPage.locator('dialog.qdb-property-dialog');
+  const recoverySettings = recoveryPage.locator('dialog.qdb-settings');
+  const openPropertyManagement = async () => {
+    await recoveryPage.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+    await recoverySettings.getByRole('button', { name: t('dbx.editProperties'), exact: true }).click();
+  };
+  const closeRecoverySettings = async () => {
+    if (await recoverySettings.isVisible()) {
+      await recoverySettings.locator('header').getByRole('button', { name: t('dbx.close'), exact: true }).click();
+      await recoverySettings.waitFor({ state: 'hidden' });
+    }
+  };
+
+  stage = 'ordered property name search in database settings';
+  await openPropertyManagement();
+  const propertySearch = recoverySettings.getByRole('searchbox', { name: t('dbx.searchProperties') });
+  const managedProperties = recoverySettings.getByRole('list', { name: t('dbx.editProperties') });
+  const searchResult = managedProperties.getByRole('button').filter({ hasText: recoverableProperty.name });
+  const otherSearchResult = managedProperties.getByRole('button').filter({ hasText: preservedProperty.name });
+  const addManagedProperty = managedProperties.getByRole('button', { name: t('dbx.addProperty'), exact: true });
+  await propertySearch.fill('복액');
+  await searchResult.waitFor();
+  assert.equal(await searchResult.isEnabled(), true);
+  assert.equal(await managedProperties.getByRole('button').count(), 2);
+  await searchResult.click();
+  await recoveryPropertyDialog.waitFor();
+  assert.equal(await recoveryPropertyDialog.getByLabel(t('dbx.property.name'), { exact: true }).inputValue(), recoverableProperty.name);
+  await recoveryPropertyDialog.locator('footer').getByRole('button', { name: t('dbx.property.cancel'), exact: true }).click();
+  await recoveryPropertyDialog.waitFor({ state: 'hidden' });
+
+  await propertySearch.fill('액복');
+  const noSearchResult = managedProperties.getByRole('status');
+  await noSearchResult.waitFor();
+  assert.equal(await noSearchResult.textContent(), t('dbx.noMatchingProperties'));
+  assert.equal(await managedProperties.getByRole('button').count(), 1);
+  assert.equal(await addManagedProperty.isEnabled(), true);
+  await propertySearch.clear();
+  await Promise.all([searchResult.waitFor(), otherSearchResult.waitFor()]);
+  assert.equal(await noSearchResult.count(), 0);
+  await closeRecoverySettings();
+  console.log('Verified: database property search matches Korean property names in order and leaves property creation available');
+
+  stage = 'database property deletion and recovery';
   const removeRecoveryProperty = async () => {
     await activeRecoveryProperty.click();
     await recoveryPropertyDialog.getByRole('button', { name: t('dbx.property.delete'), exact: true }).click();
@@ -4974,23 +5016,12 @@ try {
   assert.deepEqual(readOnlyArchiveCalls.map((response) => response.status()), [403, 403, 403]);
   await recoveryViewer.close();
 
-  const recoverySettings = recoveryPage.locator('dialog.qdb-settings');
-  const openPropertyManagement = async () => {
-    await recoveryPage.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
-    await recoverySettings.getByRole('button', { name: '속성 편집', exact: true }).click();
-  };
   const recoveryToggle = recoverySettings.locator('[data-deleted-properties-toggle]');
   const archivedRecoveryRow = recoverySettings.locator('[data-deleted-property-id]').filter({ hasText: recoverableProperty.name });
   const openRecoveryArchive = async () => {
     await openPropertyManagement();
     if (await recoveryToggle.getAttribute('aria-expanded') !== 'true') await recoveryToggle.click();
     await archivedRecoveryRow.waitFor();
-  };
-  const closeRecoverySettings = async () => {
-    if (await recoverySettings.isVisible()) {
-      await recoverySettings.locator('header').getByRole('button', { name: t('dbx.close'), exact: true }).click();
-      await recoverySettings.waitFor({ state: 'hidden' });
-    }
   };
   await recoveryPage.reload();
   await recoveryPage.locator('.qdb-table').waitFor();

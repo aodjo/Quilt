@@ -802,6 +802,8 @@
   "dbx.sorts": "Sort",
   "dbx.properties": "Properties",
   "dbx.editProperties": "Edit properties",
+  "dbx.searchProperties": "Search properties…",
+  "dbx.noMatchingProperties": "No matching properties",
   "dbx.layout.table": "Table",
   "dbx.layout.board": "Board",
   "dbx.layout.gallery": "Gallery",

@@ -17,8 +17,20 @@ export interface DatabasePropertyManagement {
 type PurgeTarget = { mode: 'purgeProperty'; property: DbDeletedProperty } |
   { mode: 'purgeProperties'; properties: DbDeletedProperty[] };
 
+function matchesPropertyName(name: string, search: string): boolean {
+  const normalizedName = name.normalize().toLowerCase();
+  let position = 0;
+  for (const character of search) {
+    const index = normalizedName.indexOf(character, position);
+    if (index < 0) return false;
+    position = index + character.length;
+  }
+  return true;
+}
+
 export function DatabasePropertyManager({ pageId, data, onEdit, onCreate, onRestore }: DatabasePropertyManagement & { data: DbData }) {
   const { t } = useI18n();
+  const [search, setSearch] = useState('');
   const [archive, setArchive] = useState<DbDeletedProperty[]>();
   const [expanded, setExpanded] = useState(false);
   const [confirm, setConfirm] = useState<PurgeTarget>();
@@ -28,6 +40,8 @@ export function DatabasePropertyManager({ pageId, data, onEdit, onCreate, onRest
   const [refresh, setRefresh] = useState(0);
   const requestSequence = useRef(0);
   const restoring = useRef(false);
+  const query = search.trim().normalize().toLowerCase();
+  const activeProperties = data.schema.properties.filter(({ name }) => matchesPropertyName(name, query));
 
   const refreshList = () => setRefresh((current) => current + 1);
   useEffect(() => {
@@ -87,8 +101,15 @@ export function DatabasePropertyManager({ pageId, data, onEdit, onCreate, onRest
 
   return (
     <>
+      <input
+        type="search"
+        aria-label={t('dbx.searchProperties')}
+        placeholder={t('dbx.searchProperties')}
+        value={search}
+        onChange={(event) => setSearch(event.currentTarget.value)}
+      />
       <ul className="qdb-schema-properties" aria-label={t('dbx.editProperties')}>
-        {data.schema.properties.map((property) => (
+        {activeProperties.map((property) => (
           <li key={property.id}>
             <button type="button" onClick={() => onEdit(property)} disabled={busy}>
               <span>{property.name}</span>
@@ -97,6 +118,7 @@ export function DatabasePropertyManager({ pageId, data, onEdit, onCreate, onRest
             </button>
           </li>
         ))}
+        {!activeProperties.length && <li role="status">{t('dbx.noMatchingProperties')}</li>}
         <li><button type="button" onClick={onCreate} disabled={busy}><Plus size={14} /> {t('dbx.addProperty')}</button></li>
       </ul>
       {loadFailed ? (
