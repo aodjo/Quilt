@@ -25,6 +25,7 @@ interface Props {
   onRefresh: () => void;
   user?: User | null;
   onSearchOpen?: () => void;
+  onTrashOpen?: (button: HTMLAnchorElement) => void;
   theme?: 'light' | 'dark';
   onToggleTheme?: () => void;
   navigationRef?: Ref<HTMLElement>;
@@ -51,6 +52,7 @@ export function Sidebar({
   onRefresh,
   user,
   onSearchOpen,
+  onTrashOpen,
   theme,
   onToggleTheme,
   navigationRef,
@@ -340,7 +342,12 @@ export function Sidebar({
           <span className="sidebar-action-kbd">Ctrl+K</span>
         </button>
         <InboxNav />
-        <Link to="/trash" className="sidebar-action-btn" style={{ textDecoration: 'none' }}>
+        <Link to="/trash" className="sidebar-action-btn" style={{ textDecoration: 'none' }} onClick={(event) => {
+          if (!onTrashOpen || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+              event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          onTrashOpen(event.currentTarget);
+        }}>
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
             <path d="M2.5 4.5h11" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
             <path

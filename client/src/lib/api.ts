@@ -1,7 +1,9 @@
 import { getPreferredLocale } from '../i18n/locale';
 import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
 import type { DbConditionalColorOperation, DbConditionalColorRule, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
+import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
 export type { CommentTextAnchor, CommentTextRange } from '../../../worker/src/lib/comment-text-anchor';
+export type { TrashItem, TrashPreview };
 
 const BASE = '/api';
 const contentRevisions = new Map<string, string>();
@@ -241,14 +243,6 @@ export interface Invite {
   status: string;
   createdAt: number;
   teamName: string;
-}
-
-export interface TrashItem {
-  trashId: string;
-  title: string;
-  type: string;
-  icon: string;
-  deletedAt: number;
 }
 
 export interface HistoryVersion {
@@ -1028,18 +1022,28 @@ export function databaseRowPage(id: string, rowId: string, workspaceId?: string 
 
 // ── Trash ──
 
-export function fetchTrash() {
-  return request<{ items: TrashItem[] }>(`${BASE}/trash`);
-}
-
-export function restoreTrash(trashId: string) {
-  return request<{ success: boolean; page: Page }>(`${BASE}/trash/${trashId}/restore`, {
-    method: 'POST',
+export function fetchTrash(workspaceId?: string, signal?: AbortSignal) {
+  return request<{ items: TrashItem[] }>(`${BASE}/trash`, {
+    signal, headers: workspaceId ? { 'X-Workspace-Id': workspaceId } : undefined,
   });
 }
 
-export function permanentDeleteTrash(trashId: string) {
-  return request<{ success: boolean }>(`${BASE}/trash/${trashId}`, { method: 'DELETE' });
+export function fetchTrashPreview(trashId: string, workspaceId: string, signal?: AbortSignal) {
+  return request<TrashPreview>(`${BASE}/trash/${encodeURIComponent(trashId)}`, {
+    signal, headers: { 'X-Workspace-Id': workspaceId },
+  });
+}
+
+export function restoreTrash(trashId: string, workspaceId?: string) {
+  return request<{ success: boolean; page: Page }>(`${BASE}/trash/${encodeURIComponent(trashId)}/restore`, {
+    method: 'POST', headers: workspaceId ? { 'X-Workspace-Id': workspaceId } : undefined,
+  });
+}
+
+export function permanentDeleteTrash(trashId: string, workspaceId?: string) {
+  return request<{ success: boolean }>(`${BASE}/trash/${encodeURIComponent(trashId)}`, {
+    method: 'DELETE', headers: workspaceId ? { 'X-Workspace-Id': workspaceId } : undefined,
+  });
 }
 
 export function emptyTrash() {

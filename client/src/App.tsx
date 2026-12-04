@@ -12,7 +12,7 @@ import { Sidebar } from './components/Sidebar';
 import { Editor } from './components/Editor';
 import { DatabaseView } from './components/DatabaseView';
 import { LinkedDatabasePage } from './components/database/LinkedDatabaseBlock';
-import { TrashView } from './components/TrashView';
+import { TrashPopup, TrashView } from './components/TrashView';
 import { LoginPage } from './components/LoginPage';
 import { AdminDashboardPage } from './components/AdminDashboardPage';
 import { SearchDialog } from './components/SearchDialog';
@@ -221,6 +221,9 @@ function AuthenticatedApp({
   toggleTheme: () => void;
 }) {
   const [searchOpen, setSearchOpen] = useState(false);
+  const [trashPopup, setTrashPopup] = useState<{
+    anchor: DOMRect; opener: HTMLAnchorElement; locationKey: string; workspaceId: string;
+  }>();
   const {
     sharedTree,
     personalTree,
@@ -236,6 +239,8 @@ function AuthenticatedApp({
   const location = useLocation();
   const { t } = useI18n();
   const { active: workspace } = useWorkspaces();
+  const navigate = useNavigate();
+  if (trashPopup && (trashPopup.locationKey !== location.key || trashPopup.workspaceId !== workspace.id)) setTrashPopup(undefined);
   const navigation = useWorkspaceNavigation(location.key, workspace.id);
   const closeNavigation = navigation.close;
   const pageUpdates = useRef(new Map<string, { pending: Partial<Page>; done: Promise<void> }>());
@@ -292,6 +297,7 @@ function AuthenticatedApp({
       if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
         e.preventDefault();
         closeNavigation(false);
+        setTrashPopup(undefined);
         setSearchOpen((v) => !v);
       }
     };
@@ -300,6 +306,29 @@ function AuthenticatedApp({
   }, [closeNavigation]);
 
   const closeSearch = useCallback(() => setSearchOpen(false), []);
+  const openTrash = (opener: HTMLAnchorElement) => {
+    const anchor = opener.getBoundingClientRect();
+    closeNavigation(false);
+    if (location.pathname === '/trash') {
+      const params = new URLSearchParams(location.search);
+      if (params.has('preview')) {
+        params.delete('preview');
+        navigate({ pathname: '/trash', search: params.toString() }, { replace: true });
+      }
+      return;
+    }
+    setTrashPopup({ anchor, opener, locationKey: location.key, workspaceId: workspace.id });
+  };
+  const closeTrash = () => {
+    const opener = trashPopup?.opener;
+    setTrashPopup(undefined);
+    requestAnimationFrame(() => {
+      const trigger = opener?.getClientRects().length && !opener.closest('[inert]') ? opener :
+        [...(navigation.main.current?.querySelectorAll<HTMLElement>('[data-workspace-navigation-trigger]') ?? [])]
+          .find((element) => element.getClientRects().length);
+      trigger?.focus({ preventScroll: true });
+    });
+  };
 
   return (
     <AppContext.Provider
@@ -325,6 +354,7 @@ function AuthenticatedApp({
               onRefresh={refresh}
               user={user}
               onSearchOpen={() => { closeNavigation(false); setSearchOpen(true); }}
+              onTrashOpen={openTrash}
               theme={theme}
               onToggleTheme={toggleTheme}
               navigationRef={navigation.sidebar}
@@ -352,6 +382,7 @@ function AuthenticatedApp({
                 tabIndex={-1} aria-label={t('dbx.closeNavigation')} onClick={() => closeNavigation()} />
             )}
             <SearchDialog open={searchOpen} onClose={closeSearch} />
+            {trashPopup && <TrashPopup anchor={trashPopup.anchor} onClose={closeTrash} onRestored={refresh} />}
           </div>
         </WorkspaceNavigationContext.Provider>
       </InboxProvider>
