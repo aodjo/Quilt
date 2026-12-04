@@ -386,6 +386,105 @@ try {
   await screenshot(page, 'copied-item-value');
   await switchToSourceWorkspace();
 
+  stage = 'an unopened item copies from the table into a database without creating its source page';
+  const logicalSourceUrl = `${origin}/${sourceDatabase.id}`;
+  const sourceBeforeLogicalCopies = await readDb(sourceDatabase.id);
+  assert.equal(sourceBeforeLogicalCopies.rows.find(({ id }) => id === lazyRow.id)?.pageId, undefined);
+  assert.equal(sourceBeforeLogicalCopies.rows.find(({ id }) => id === materializedRow.id)?.pageId, sourceRowPageId);
+  const sourceHydrationRequests: string[] = [];
+  page.on('request', (entry) => {
+    const path = new URL(entry.url()).pathname;
+    if (path.startsWith(`${databaseApi(sourceDatabase.id)}/row/`) && path.endsWith('/page')) {
+      sourceHydrationRequests.push(`${entry.method()} ${path}`);
+    }
+  });
+  diagnosticPage = page;
+  await page.bringToFront();
+  await page.goto(logicalSourceUrl);
+  const originalTable = page.locator('.qdb-page .qdb-table');
+  const sourceRow = (id: string) => originalTable.locator(`tr[data-row-id="${id}"]`);
+  const unopenedSource = sourceRow(lazyRow.id);
+  await unopenedSource.getByText(lazyRow.title, { exact: true }).waitFor();
+  await unopenedSource.locator(`td[data-property-id="${scoreProperty.id}"]`).click({ button: 'right', position: { x: 6, y: 6 } });
+  const unopenedContextAction = unopenedSource.locator(`.qdb-row-menu:popover-open [data-row-move-action="${lazyRow.id}"]`);
+  await unopenedContextAction.waitFor();
+  await screenshot(page, 'unopened-item-context-menu');
+  await unopenedContextAction.click();
+  await chooseTargetTable();
+  const logicalRowCopy = await copyThroughDialog('confirmation-unopened-item-table');
+  assert.deepEqual(logicalRowCopy.sent.ids, [lazyRow.id]);
+  assert.equal(logicalRowCopy.sent.sourceDatabaseId, sourceDatabase.id);
+  assert.deepEqual(logicalRowCopy.sent.destination, copyRowInto);
+  assert.equal(logicalRowCopy.result.copies.length, 1);
+  const { sourceId: logicalId, pageId: unopenedCopyPageId, rowId: unopenedCopyRowId } = logicalRowCopy.result.copies[0];
+  assert.equal(logicalId, lazyRow.id);
+  assert.ok(unopenedCopyRowId);
+  assert.notEqual(unopenedCopyRowId, lazyRow.id);
+  assert.notEqual(unopenedCopyPageId, sourceRowPageId);
+  assert.notEqual(unopenedCopyPageId, unopenedCopyRowId);
+  const copiedUnopened = await readPage(unopenedCopyPageId, target.id, targetActor);
+  assert.equal(copiedUnopened.parentId, rowDestination.id);
+  assert.equal(copiedUnopened.title, lazyRow.title);
+  const copiedUnopenedRow = (await readDb(rowDestination.id, target.id, targetActor)).rows.find(({ id }) => id === unopenedCopyRowId);
+  assert.ok(copiedUnopenedRow);
+  assert.equal(copiedUnopenedRow.pageId, unopenedCopyPageId);
+  assert.deepEqual(copiedUnopenedRow.cells, { title: lazyRow.title, [existingTargetScore.id]: 0 });
+  await unopenedSource.getByText(lazyRow.title, { exact: true }).waitFor();
+  assert.equal(page.url(), logicalSourceUrl);
+  assert.deepEqual(sourceHydrationRequests, []);
+  assert.deepEqual(await readDb(sourceDatabase.id), sourceBeforeLogicalCopies);
+
+  diagnosticPage = targetPage;
+  await targetPage.goto(`${origin}/${rowDestination.id}`);
+  const copiedUnopenedElement = targetTable.locator(`tr[data-row-id="${unopenedCopyRowId}"]`);
+  await copiedUnopenedElement.getByText(lazyRow.title, { exact: true }).waitFor();
+  await copiedUnopenedElement.locator(`td[data-property-id="${existingTargetScore.id}"]`).getByText('0', { exact: true }).waitFor();
+  await targetPage.goto(`${origin}/${unopenedCopyPageId}`);
+  await copiedDocument.getByText(lazyRow.title, { exact: true }).waitFor();
+  await copiedDocument.locator(`.qdb-row-property[data-property-id="${existingTargetScore.id}"]`).getByText('0', { exact: true }).waitFor();
+  await screenshot(targetPage, 'copied-unopened-item-value');
+
+  stage = 'mixed opened and unopened items copy from one table selection into target Private';
+  diagnosticPage = page;
+  await page.bringToFront();
+  for (const { id } of [materializedRow, lazyRow]) {
+    await sourceRow(id).hover();
+    const checkbox = sourceRow(id).locator(`button[data-select-table-row="${id}"]`);
+    await checkbox.click();
+    assert.equal(await checkbox.getAttribute('aria-checked'), 'true');
+  }
+  await page.locator('button[data-table-bulk-move]').click();
+  await openTargetWorkspace();
+  await page.locator('input[data-library-move-private]').click();
+  const mixedCopy = await copyThroughDialog('confirmation-mixed-items-private');
+  assert.deepEqual(new Set(mixedCopy.sent.ids), new Set([materializedRow.id, lazyRow.id]));
+  assert.equal(mixedCopy.sent.sourceDatabaseId, sourceDatabase.id);
+  assert.deepEqual(mixedCopy.sent.destination, { kind: 'private' });
+  assert.equal(mixedCopy.result.copies.length, 2);
+  assert.deepEqual(new Set(mixedCopy.result.copies.map(({ sourceId }) => sourceId)), new Set([materializedRow.id, lazyRow.id]));
+  assert.equal(new Set(mixedCopy.result.copies.map(({ pageId }) => pageId)).size, 2);
+  for (const original of [materializedRow, lazyRow]) {
+    const entry = mixedCopy.result.copies.find(({ sourceId }) => sourceId === original.id);
+    assert.ok(entry);
+    assert.equal(entry.rowId, undefined);
+    assert.notEqual(entry.pageId, sourceRowPageId);
+    assert.notEqual(entry.pageId, unopenedCopyPageId);
+    const saved = await readPage(entry.pageId, target.id, targetActor);
+    assert.equal(saved.workspaceId, target.id);
+    assert.equal(saved.title, original.title);
+    assert.equal(saved.type, 'doc');
+    assert.ok(!saved.parentId);
+    diagnosticPage = targetPage;
+    await targetPage.goto(`${origin}/${saved.id}`);
+    await copiedDocument.getByText(original.title, { exact: true }).waitFor();
+    await copiedDocument.locator('.qdb-row-properties').waitFor({ state: 'hidden' });
+    if (original.id === materializedRow.id) await copiedDocument.getByText(rowBody, { exact: true }).waitFor();
+  }
+  for (const original of [materializedRow, lazyRow]) await sourceRow(original.id).getByText(original.title, { exact: true }).waitFor();
+  assert.equal(page.url(), logicalSourceUrl);
+  assert.deepEqual(sourceHydrationRequests, []);
+  assert.deepEqual(await readDb(sourceDatabase.id), sourceBeforeLogicalCopies);
+
   stage = 'page menus open the newly copied document, database, and item in the target workspace';
   const directDocument = await makePage('문서 메뉴에서 직접 복사할 문서');
   const directDatabase = await makePage('데이터베이스 메뉴에서 직접 복사할 표', { type: 'database' });
@@ -438,7 +537,7 @@ try {
   }
 
   assert.deepEqual(runtimeErrors, []);
-  console.log('Verified workspace copying from Library and page menus, linked database rebinding, copied row pages, and workspace isolation.');
+  console.log('Verified cross-workspace copies from Library and page menus, database row copies without opening originals, and workspace isolation.');
 } catch (error) {
   console.error('Workspace copy browser failure stage:', stage, '\nBrowser runtime errors:', runtimeErrors);
   if (diagnosticPage) {

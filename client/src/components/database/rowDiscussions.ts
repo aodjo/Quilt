@@ -18,9 +18,12 @@ export function openRowDiscussionMenu(event: MouseEvent<HTMLElement>) {
     event.defaultPrevented ||
     !(target instanceof Element) ||
     target.closest('[data-row-id]') !== row ||
-    target.closest('button, a, input, textarea, select, [contenteditable], [popover], [role="button"]') ||
     row.ownerDocument.getSelection()?.isCollapsed === false
   ) return;
+  const control = target.closest('button, a, input, textarea, select, [contenteditable], [popover], [role="button"]');
+  const tableCellControl = row.matches('tr') && control?.matches('.qdb-cell-trigger,.qdb-cell-checkbox-button') &&
+    !control.closest('.qdb-editing-cell');
+  if (control && !tableCellControl) return;
   const trigger = Array.from(row.querySelectorAll<HTMLButtonElement>('[data-row-discussion-trigger]'))
     .find((button) => button.dataset.rowDiscussionTrigger === row.dataset.rowId);
   if (!trigger) return;
