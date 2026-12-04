@@ -3617,6 +3617,7 @@ try {
   await accountPage.evaluate(() => (document.documentElement.dataset.theme = 'dark'));
   await accountPage.keyboard.press('Escape');
   await accountPage.setViewportSize({ width: 390, height: 560 });
+  await accountPage.locator('[data-workspace-navigation-trigger]:visible').click();
   await accountPage.locator('.sidebar-header-btn').click();
   const smallRect = await accountMenu.boundingBox();
   assert.ok(

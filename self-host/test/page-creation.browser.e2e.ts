@@ -922,8 +922,121 @@ try {
   await screenshot('document-export-compact');
   await page.keyboard.press('Escape');
   await compactExport.waitFor({ state: 'hidden' });
-  await page.setViewportSize({ width: 1360, height: 960 });
   console.log('Verified: ordinary page export downloads original content, nested Korean PDFs, Markdown and CSV, offline HTML and opt-in comments with correct access');
+
+  stage = 'mobile workspace navigation gives ordinary pages the viewport and keeps focus in an overlay';
+  const mobileNavigation = page.locator('[data-workspace-navigation-trigger]:visible');
+  const workspaceSidebar = page.locator('#quilt-workspace-navigation');
+  const workspaceMain = page.locator('.app-layout > main');
+  const navigationBackdrop = page.locator('[data-workspace-navigation-backdrop]');
+  const navigationClose = workspaceSidebar.locator('[data-workspace-navigation-close]');
+  const assertMobileNavigation = async (open: boolean) => {
+    await page.waitForFunction(({ open }) => {
+      const sidebar = document.getElementById('quilt-workspace-navigation');
+      const main = document.querySelector('.app-layout > main');
+      if (!sidebar || !main || sidebar.hasAttribute('inert') !== !open || main.hasAttribute('inert') !== open) return false;
+      const bounds = sidebar.getBoundingClientRect();
+      const visible = getComputedStyle(sidebar).visibility === 'visible';
+      return open ? visible && Math.abs(bounds.left) < 1 && bounds.right > 100 : !visible || bounds.right <= 1;
+    }, { open });
+    await (open ? navigationBackdrop : mobileNavigation).waitFor();
+    assert.equal(await mobileNavigation.getAttribute('aria-expanded'), String(open));
+    assert.equal(await navigationBackdrop.isVisible(), open);
+  };
+  const checkMobileWidth = async () => {
+    const bounds = await workspaceMain.boundingBox();
+    assert.ok(bounds && Math.abs(bounds.x) < 1 && bounds.width >= 389, `Expected the 390px viewport, got ${JSON.stringify(bounds)}`);
+  };
+  const openMobileNavigation = async () => {
+    await mobileNavigation.click();
+    await assertMobileNavigation(true);
+  };
+  const waitForNavigationFocus = () => page.locator('[data-workspace-navigation-trigger]:visible:focus').waitFor();
+  await assertMobileNavigation(false);
+  await checkMobileWidth();
+  await screenshot('document-sidebar-closed');
+  await openMobileNavigation();
+  await checkMobileWidth();
+  await workspaceSidebar.locator('[data-workspace-navigation-close]:focus').waitFor();
+  await screenshot('document-sidebar-drawer');
+  const workspaceMenu = page.locator('.workspace-account-menu');
+  await workspaceSidebar.locator('.sidebar-header-btn').click();
+  await workspaceMenu.waitFor();
+  await page.keyboard.press('Escape');
+  await workspaceMenu.waitFor({ state: 'hidden' });
+  await assertMobileNavigation(true);
+  await page.keyboard.press('Escape');
+  await assertMobileNavigation(false);
+  await waitForNavigationFocus();
+
+  await openMobileNavigation();
+  const backdropBounds = await navigationBackdrop.boundingBox();
+  const openSidebarBounds = await workspaceSidebar.boundingBox();
+  assert.ok(backdropBounds && openSidebarBounds && openSidebarBounds.x + openSidebarBounds.width < 375);
+  await page.mouse.click(375, backdropBounds.y + backdropBounds.height / 2);
+  await assertMobileNavigation(false);
+  await waitForNavigationFocus();
+
+  await openMobileNavigation();
+  await workspaceSidebar.locator(`a[href="/${personalParent.id}"]`).click();
+  await page.waitForURL(`${origin}/${personalParent.id}`);
+  await documentBody.waitFor();
+  await assertMobileNavigation(false);
+  await checkMobileWidth();
+
+  stage = 'mobile workspace routes share the same sidebar and the full content width';
+  await page.goto(`${origin}/${crypto.randomUUID()}`);
+  await workspaceMain.getByText(t('app.pageNotFound'), { exact: true }).waitFor();
+  await assertMobileNavigation(false);
+  await openMobileNavigation();
+  await workspaceSidebar.locator('a.sidebar-home-link').click();
+  await page.waitForURL(`${origin}/`);
+  await workspaceMain.locator('.home-welcome').waitFor();
+  await assertMobileNavigation(false);
+  for (const [path, contentSelector] of [
+    [`/${exportDatabase.id}`, '.qdb-table'],
+    [`/${exportDatabase.id}?linkedView=${exportLink}`, '.qdb-table'],
+    ['/inbox', '[data-inbox-page]'],
+    ['/trash', '.page-title'],
+    ['/', '.home-welcome'],
+  ]) {
+    await page.goto(`${origin}${path}`);
+    await workspaceMain.locator(contentSelector).waitFor();
+    await assertMobileNavigation(false);
+    await checkMobileWidth();
+    await openMobileNavigation();
+    await navigationClose.click();
+    await assertMobileNavigation(false);
+  }
+
+  await openMobileNavigation();
+  await page.setViewportSize({ width: 1360, height: 960 });
+  await mobileNavigation.waitFor({ state: 'hidden' });
+  await navigationBackdrop.waitFor({ state: 'hidden' });
+  const desktopSidebar = await workspaceSidebar.boundingBox(), desktopMain = await workspaceMain.boundingBox();
+  assert.ok(desktopSidebar && desktopMain && Math.abs(desktopSidebar.x) < 1 && desktopSidebar.width > 200);
+  assert.ok(Math.abs(desktopMain.x - (desktopSidebar.x + desktopSidebar.width)) < 1);
+  assert.equal(await workspaceSidebar.getAttribute('inert'), null);
+  assert.equal(await workspaceMain.getAttribute('inert'), null);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertMobileNavigation(false);
+  await page.setViewportSize({ width: 1360, height: 960 });
+
+  stage = 'anonymous published pages never show workspace navigation';
+  const publicContent = (await req<Page & { content: string }>(`/api/pages/${exportChild.id}`)).content;
+  const publicationPath = `/api/hosting/pages/${exportChild.id}/publication`;
+  const { publication } = await req<{ publication: { slug: string } }>(publicationPath, 'PUT', {
+    title: exportChild.title, content: publicContent,
+  });
+  const anonymous = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const publicPage = await anonymous.newPage();
+  publicPage.on('pageerror', (error) => errors.push(error.message));
+  await publicPage.goto(`${origin}/s/${publication.slug}`);
+  await publicPage.getByText(childBody, { exact: true }).waitFor();
+  assert.equal(await publicPage.locator('.sidebar, [data-workspace-navigation-trigger]').count(), 0);
+  await anonymous.close();
+  await req(publicationPath, 'DELETE');
+  console.log('Verified: compact workspace sidebar overlays content, restores focus, closes on navigation, and stays off anonymous pages');
 
   stage = 'sidebar actions dark and narrow screenshots';
   await home();
@@ -954,12 +1067,15 @@ try {
   stage = 'sidebar actions narrow screenshot';
   await home();
   await page.setViewportSize({ width: 390, height: 844 });
+  await assertMobileNavigation(false);
+  await openMobileNavigation();
   await assertSingleSidebarCreateAction();
   const narrowActionPosition = (await newPageButton.boundingBox())!;
   assert.ok(narrowActionPosition.x >= 0 && narrowActionPosition.x + narrowActionPosition.width <= 390);
   await screenshot('sidebar-actions-narrow');
   const compactDoc = await createdBy(() => newPageButton.press('Space'), 'doc');
   assertPage(compactDoc, { type: 'doc' });
+  await assertMobileNavigation(false);
   assert.deepEqual(errors, []);
   rmSync(join(root, '.playwright-mcp/page-creation-failure.png'), { force: true });
   console.log(
