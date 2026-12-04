@@ -3,6 +3,7 @@ import type { DbData, DbProperty, DbRow, DbValue, DbView } from '../../../worker
 import { isSafeDocumentLink } from '../../../worker/src/lib/document-blocks';
 import { isLinkedViewId } from '../../../worker/src/lib/database-linked';
 import { supportsPropertyComments } from '../../../worker/src/lib/database-property-comments';
+import { UPLOAD_IMAGE_PATH as DATABASE_EXPORT_UPLOAD } from '../../../worker/src/lib/upload-format';
 import type { Comment } from './api';
 import { subItemViewRows } from './databaseSubItems';
 import { rowValue, valueText, viewProperties } from './databaseView';
@@ -244,7 +245,7 @@ export function databaseExportArchivePaths(fallback: string, reservedName?: stri
   };
 }
 
-export const DATABASE_EXPORT_UPLOAD = /^\/uploads\/([A-Za-z0-9_-]+)\.(gif|jpg|png|webp)$/i;
+export { DATABASE_EXPORT_UPLOAD };
 
 export function databaseExportFileUrls(value: DbValue): string[] {
   return (Array.isArray(value) ? value : [value]).filter((url): url is string => typeof url === 'string' && url !== '');

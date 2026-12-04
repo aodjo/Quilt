@@ -1038,6 +1038,12 @@ body.quilt-grabbing * {
   border-radius: 6px;
 }
 
+.quilt-upload-embed {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
 .quilt-url-embed-input {
   display: flex;
   gap: 8px;

@@ -8,6 +8,7 @@ const ALLOWED_TYPES: Record<string, string> = {
 
 /** Upload size cap, matching the Express limit. */
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+export const UPLOAD_IMAGE_PATH = /^\/uploads\/([A-Za-z0-9_-]+)\.(gif|jpg|png|webp)$/i;
 
 /**
  * Returns the extension this server will store a given content type under.
