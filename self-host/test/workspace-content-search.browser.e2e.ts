@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { getRequestListener } from '@hono/node-server';
 import { Hono } from 'hono';
 import { chromium, type BrowserContext, type Page as BrowserPage } from 'playwright';
+import { parseContent } from '../../client/src/lib/editor/serialization';
 import { createWorkspace } from '../../worker/src/db/workspaces';
 import { startSession } from '../../worker/src/lib/session';
 import type { WorkspaceContentResults } from '../../worker/src/lib/workspace-content-types';
@@ -19,16 +20,24 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const messages = JSON.parse(readFileSync(join(root, 'client/src/i18n/locales/ko.json'), 'utf8')) as Record<string, string>;
 const screenshots = join(root, '.playwright-mcp');
 mkdirSync(screenshots, { recursive: true });
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
 const directory = mkdtempSync(join(tmpdir(), 'quilt-content-search-browser-'));
 const database = new SqliteDatabase(join(directory, 'quilt.sqlite'), join(root, 'worker/migrations'));
 database.sqlite.exec(`INSERT INTO users(id,username,name,email,email_verified,created_at,updated_at) VALUES
   ('owner','owner','워크스페이스 소유자','owner@example.test',1,1,1),
-  ('member','member','일반 워크스페이스 멤버','member@example.test',1,1,1)`);
+  ('member','member','일반 워크스페이스 멤버','member@example.test',1,1,1),
+  ('colleague','colleague','권한 변경 검증 멤버','colleague@example.test',1,1,1)`);
 const workspace = await createWorkspace(database.binding(), 'owner', '콘텐츠 검색 검증');
 const other = await createWorkspace(database.binding(), 'owner', '분리된 워크스페이스');
 const memberOwned = await createWorkspace(database.binding(), 'member', '멤버가 소유한 워크스페이스');
 const joinWorkspace = database.sqlite.prepare(`INSERT INTO workspace_members(workspace_id,user_id,role,joined_at) VALUES (?,?,'member',1)`);
 joinWorkspace.run(workspace.id, 'member');
+joinWorkspace.run(workspace.id, 'colleague');
 joinWorkspace.run(memberOwned.id, 'owner');
 
 const server = createServer();
@@ -62,7 +71,7 @@ try {
     }, { id, workspaceId: workspace.id });
     return context;
   };
-  const [owner, member] = await Promise.all([signIn('owner'), signIn('member')]);
+  const [owner, member, colleague] = await Promise.all([signIn('owner'), signIn('member'), signIn('colleague')]);
   const fetch = (path: string, method = 'GET', data?: unknown, context: BrowserContext = owner, workspaceId = workspace.id) =>
     context.request.fetch(`${origin}${path}`, { method, headers: { 'X-Workspace-Id': workspaceId }, ...(data === undefined ? {} : { data }) });
   const request = async <T>(...args: Parameters<typeof fetch>): Promise<T> => {
@@ -80,6 +89,8 @@ try {
   }]);
   const saveBody = (document: Page, text: string, context = owner) =>
     request(`/api/pages/${document.id}/content`, 'PUT', { content: blocks(text) }, context);
+  const assertBody = (content: string, text: string) =>
+    assert.deepEqual(parseContent(content), parseContent(blocks(text)));
   const deletePage = async (document: Page, context = owner, workspaceId = workspace.id) => {
     await request(`/api/pages/${document.id}`, 'DELETE', undefined, context, workspaceId);
     const archived = database.sqlite.prepare('SELECT trash_id AS id FROM trash_meta WHERE page_id=?').get(document.id) as { id: string } | undefined;
@@ -147,7 +158,22 @@ try {
     await request(`/api/pages/${document.id}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'view' });
     await request(`/api/pages/${document.id}/sharing`, 'PUT', { access: 'link', permission: 'view' });
   }
-  await request(`/api/hosting/pages/${published.id}/publication`, 'PUT', { title: published.title, content: blocks('웹에 공개한 본문') });
+  const imageBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF4sAAAAASUVORK5CYII=', 'base64');
+  const uploaded = await owner.request.post(`${origin}/api/upload`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    multipart: { file: { name: 'workspace-content-fixture.png', mimeType: 'image/png', buffer: imageBytes } },
+  });
+  assert.ok(uploaded.ok(), await uploaded.text());
+  const { url: assetPath } = await uploaded.json() as { url: string };
+  const publish = (document: Page, content: string) => request<{ publication: { slug: string } }>(
+    `/api/hosting/pages/${document.id}/publication`, 'PUT', { title: document.title, content },
+  );
+  const publication = await publish(published, JSON.stringify([{
+    id: 'published-attachment', type: 'image', props: { url: assetPath }, content: [], children: [],
+  }]));
+  const separatePublicationPage = await makePage('게시 상태를 유지할 별도 페이지');
+  const separatePublication = await publish(separatePublicationPage, blocks('다른 공개 본문'));
+  assert.equal((await globalThis.fetch(`${origin}${assetPath}`)).status, 200);
 
   // Date filtering uses Seoul midnight; place the fixture exactly at each
   // lower bound without changing the real creators, editors or content.
@@ -174,6 +200,12 @@ try {
   }
   assert.equal((await fetch(`${adminPath}/${otherWorkspaceTrashId}/permissions`)).status(), 404);
   assert.equal((await fetch(`${adminPath}/${otherWorkspaceTrashId}`, 'DELETE')).status(), 404);
+  for (const [path, method] of [
+    [`${adminPath}/manage/active/${livePrivate.id}`, 'GET'],
+    [`${adminPath}/manage/active/${livePrivate.id}`, 'PATCH'],
+    [`${adminPath}/manage/trash/${originalTrashId}`, 'GET'],
+    [`${adminPath}/export?status=active`, 'GET'],
+  ]) assert.equal((await fetch(path, method, undefined, member)).status(), 403);
   await memberPage.close();
 
   const page = await tracePage(owner);
@@ -237,7 +269,7 @@ try {
   assert.equal(await row(originalTrashId).count(), 0);
   assert.equal(await row(livePrivate.id).locator('[data-workspace-content-open]').count(), 0);
   assert.equal(await row(sealed.id).locator('[data-workspace-content-open]').count(), 0);
-  assert.equal(await row(liveTeam.id).locator('[data-page-action-menu-trigger]').count(), 0);
+  await row(liveTeam.id).locator('[data-page-action-menu-trigger]').waitFor();
   assert.equal((await fetch(`/api/pages/${livePrivate.id}`)).status(), 403);
   const activeResponse = await fetch(`${adminPath}?status=active`);
   assert.ok(activeResponse.ok());
@@ -359,7 +391,7 @@ try {
   assert.equal(recoveredPrivate.ownerId, 'owner');
   assert.equal(recoveredPrivate.parentId, null);
   assert.equal(recoveredPrivate.teamId, null);
-  assert.equal(recoveredPrivate.content, blocks(privateBody));
+  assertBody(recoveredPrivate.content, privateBody);
   assert.ok([403, 404].includes((await fetch(`/api/pages/${privateDoc.id}`, 'GET', undefined, member)).status()));
 
   stage = 'original team restoration retains parent and real direct grant';
@@ -374,7 +406,7 @@ try {
   assert.equal(recoveredOriginal.scope, 'team');
   assert.equal(recoveredOriginal.parentId, teamParent.id);
   assert.equal(recoveredOriginal.teamId, workspace.defaultTeamId);
-  assert.equal(recoveredOriginal.content, blocks(checkBody));
+  assertBody(recoveredOriginal.content, checkBody);
 
   stage = 'metadata-only access and no new permission after original personal restore';
   await openSettings(page);
@@ -396,7 +428,7 @@ try {
   const recoveredPersonal = await request<Page & { content: string }>(`/api/pages/${inaccessible.id}`, 'GET', undefined, member);
   assert.equal(recoveredPersonal.scope, 'personal');
   assert.equal(recoveredPersonal.ownerId, 'member');
-  assert.equal(recoveredPersonal.content, blocks(hiddenBody));
+  assertBody(recoveredPersonal.content, hiddenBody);
   const restoredCreator = await request<WorkspaceContentResults>(`${adminPath}?status=active&creatorId=member&q=${inaccessible.id}`);
   assert.deepEqual(restoredCreator.items.map(({ pageId, canOpen }) => ({ pageId, canOpen })), [{ pageId: inaccessible.id, canOpen: false }]);
 
@@ -471,8 +503,204 @@ try {
   await row(transitionId).waitFor({ state: 'hidden' });
   assert.equal(await row(expireId).count(), 0);
   assert.ok(storedTrash(otherWorkspaceTrashId));
+
+  const manage = dialog('manage');
+  const managePath = (entryStatus: 'active' | 'trash', id: string) => `${adminPath}/manage/${entryStatus}/${id}`;
+  const managePerson = (id: string) => manage.locator(`[data-workspace-content-manage-person="${id}"]`);
+  const changePermissions = async (entryStatus: 'active' | 'trash', id: string, hiddenText?: string) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((response) => response.request().method() === 'GET' &&
+        new URL(response.url()).pathname === managePath(entryStatus, id)),
+      action(id, 'change-permissions'),
+    ]);
+    assert.ok(response.ok(), `Opening permissions failed: ${await response.text()}`);
+    const metadata = await response.text();
+    if (hiddenText) assert.ok(!metadata.includes(hiddenText));
+    const value = JSON.parse(metadata) as { generation: unknown };
+    assert.ok(value.generation);
+    await manage.waitFor();
+    return value.generation;
+  };
+  const changeAcl = async (entryStatus: 'active' | 'trash', id: string, trigger: () => Promise<unknown>) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((response) => response.request().method() === 'PATCH' &&
+        new URL(response.url()).pathname === managePath(entryStatus, id)),
+      trigger(),
+    ]);
+    assert.ok(response.ok(), `Applying a permissions change failed: ${await response.text()}`);
+    return response.request().postDataJSON() as { generation: unknown };
+  };
+  const grant = async (entryStatus: 'active' | 'trash', id: string, recipient: string, permission: string) => {
+    await manage.locator('[data-workspace-content-manage-member]').selectOption(recipient);
+    await manage.locator('[data-workspace-content-manage-grant-permission]').selectOption(permission);
+    return changeAcl(entryStatus, id, () => manage.locator('[data-workspace-content-manage-grant]').click());
+  };
+  const dismissPermissions = async () => {
+    await manage.getByRole('button', { name: messages['publish.close'], exact: true }).click();
+    await manage.waitFor({ state: 'hidden' });
+    await page.locator('.settings-modal').waitFor();
+  };
+
+  stage = 'active Change permissions separates direct and inherited access without opening the document';
+  await status.selectOption('active');
+  await row(sharingChild.id).waitFor();
+  await changePermissions('active', sharingChild.id);
+  const inherited = manage.locator('[data-workspace-content-manage-inherited]')
+    .locator('[data-workspace-content-manage-person="member"]');
+  await inherited.waitFor();
+  assert.equal(await inherited.locator('[data-workspace-content-manage-revoke]').count(), 0);
+  await dismissPermissions();
+  assert.equal((await request<{ permission: string }>(`/api/pages/${sharingChild.id}`, 'GET', undefined, member)).permission, 'view');
+
+  const privateGeneration = await changePermissions('active', livePrivate.id, livePrivateBody);
+  assert.equal((await fetch(`/api/pages/${livePrivate.id}`)).status(), 403);
+  assert.equal(await page.getByText(livePrivateBody, { exact: true }).count(), 0);
+  assert.equal((await fetch(`/api/pages/${livePrivate.id}`, 'GET', undefined, colleague)).status(), 403);
+  const grantPrivate = await grant('active', livePrivate.id, 'colleague', 'comment');
+  assert.deepEqual(grantPrivate.generation, privateGeneration);
+  const granted = managePerson('colleague');
+  await granted.waitFor();
+  await screenshot('manage-active');
+  const permitted = await request<{ permission: string; content: string }>(`/api/pages/${livePrivate.id}`, 'GET', undefined, colleague);
+  assert.equal(permitted.permission, 'comment');
+  assertBody(permitted.content, livePrivateBody);
+  assert.equal((await fetch(`/api/pages/${livePrivate.id}`)).status(), 403);
+  await changeAcl('active', livePrivate.id, () => granted.locator('[data-workspace-content-manage-person-permission]').selectOption('edit'));
+  assert.equal((await request<{ permission: string }>(`/api/pages/${livePrivate.id}`, 'GET', undefined, colleague)).permission, 'edit');
+  await changeAcl('active', livePrivate.id, () => granted.locator('[data-workspace-content-manage-revoke]').click());
+  await granted.waitFor({ state: 'hidden' });
+  assert.equal((await fetch(`/api/pages/${livePrivate.id}`, 'GET', undefined, colleague)).status(), 403);
+  await page.keyboard.press('Escape');
+  await manage.waitFor({ state: 'hidden' });
+  await row(livePrivate.id).waitFor();
+  assert.equal(await row(livePrivate.id).locator('[data-workspace-content-open]').count(), 0);
+
+  await changePermissions('active', sealed.id, 'sealed-active');
+  assert.equal(await manage.locator('[data-workspace-content-manage-member]').isDisabled(), true);
+  assert.equal(await manage.locator('[data-workspace-content-manage-access] option[value="link"]').count(), 0);
+  await dismissPermissions();
+
+  stage = 'Change permissions in Trash persists to the restored page';
+  const managedArchive = await makePage('권한 변경이 필요한 멤버 보관 문서', {}, member);
+  const managedBody = '휴지통에서 읽을 수 없는 권한 파일';
+  await saveBody(managedArchive, managedBody, member);
+  const managedArchiveId = await deletePage(managedArchive, member);
+  await status.selectOption('trash');
+  await row(managedArchiveId).waitFor();
+  const archiveGeneration = await changePermissions('trash', managedArchiveId, managedBody);
+  assert.equal(await page.getByText(managedBody, { exact: true }).count(), 0);
+  const grantArchive = await grant('trash', managedArchiveId, 'colleague', 'view');
+  assert.deepEqual(grantArchive.generation, archiveGeneration);
+  await managePerson('colleague').waitFor();
+  await dismissPermissions();
+  assert.equal((await fetch(`/api/pages/${managedArchive.id}`, 'GET', undefined, colleague)).status(), 404);
+  await restore(managedArchiveId, 'original', false);
+  await row(managedArchiveId).waitFor({ state: 'hidden' });
+  assert.equal((await request<{ permission: string }>(`/api/pages/${managedArchive.id}`, 'GET', undefined, colleague)).permission, 'view');
+  assert.equal((await fetch(`/api/pages/${managedArchive.id}`)).status(), 403);
+
+  stage = 'general link change and per-page unpublish remove distinguished scopes';
+  await status.selectOption('active');
+  await row(unlisted.id).waitFor();
+  await changePermissions('active', unlisted.id);
+  const general = manage.locator('[data-workspace-content-manage-access]');
+  assert.equal(await general.inputValue(), 'link');
+  await general.selectOption('restricted');
+  await changeAcl('active', unlisted.id, () => manage.locator('[data-workspace-content-manage-save]').click());
+  assert.equal((await request<{ general: { access: string } }>(`/api/pages/${unlisted.id}/sharing`)).general.access, 'restricted');
+  await dismissPermissions();
+
+  await changePermissions('active', published.id);
+  await manage.locator('[data-workspace-content-manage-unpublish]').click();
+  await changeAcl('active', published.id, () => manage.locator('[data-workspace-content-manage-confirm-unpublish]').click());
+  assert.equal((await globalThis.fetch(`${origin}/api/public/${publication.publication.slug}`)).status, 404);
+  assert.equal((await globalThis.fetch(`${origin}${assetPath}`)).status, 404);
+  assert.equal((await fetch(assetPath)).status(), 200);
+  assert.equal((await globalThis.fetch(`${origin}/api/public/${separatePublication.publication.slug}`)).status, 200);
+  assert.equal((await request<{ general: { access: string } }>(`/api/pages/${published.id}/sharing`)).general.access, 'link');
+  await dismissPermissions();
+
+  stage = 'scoped CSV cancel and full download across the visible page limit';
+  const formulaTitle = '=CSV 검증 수식 제목';
+  const csvPages = [await makePage(formulaTitle, {}, member)];
+  for (let index = 1; index <= 51; index += 1) {
+    csvPages.push(await makePage(`CSV 검증 멤버 문서 ${String(index).padStart(2, '0')}`, {}, member));
+  }
+  if (!(await filter('creatorId').isVisible())) await page.locator('[data-workspace-content-filter-toggle]').click();
+  const newestCsvPage = csvPages.at(-1)!;
+  await selectFacet('creatorId', 'member');
+  const visibleCsvIds = await selectFacet('audience', 'private');
+  assert.equal(visibleCsvIds.length, 50);
+  assert.ok(visibleCsvIds.includes(newestCsvPage.id) && !visibleCsvIds.includes(sealed.id));
+  await row(newestCsvPage.id).waitFor();
+  await page.locator('[data-workspace-content-more]').waitFor();
+  assert.equal(await row(sealed.id).count(), 0);
+
+  const exportPath = `${adminPath}/export`;
+  const isCsvRequest = (url: URL) => url.pathname === exportPath;
+  const exportButton = page.locator('[data-workspace-content-export]');
+  const cancelExport = page.locator('[data-workspace-content-cancel-export]');
+  const downloaded: string[] = [];
+  page.on('download', (result) => downloaded.push(result.suggestedFilename()));
+  const reachedServer = deferred();
+  const releaseResponse = deferred();
+  const responseReleased = deferred();
+  await page.route(isCsvRequest, async (route) => {
+    try {
+      const response = await route.fetch();
+      assert.ok(response.ok(), `Preparing a cancellable export failed: ${await response.text()}`);
+      reachedServer.resolve();
+      await releaseResponse.promise;
+      await route.fulfill({ response }).catch(() => undefined);
+    } catch (error) {
+      reachedServer.reject(error);
+    } finally {
+      responseReleased.resolve();
+    }
+  }, { times: 1 });
+  try {
+    await exportButton.click();
+    await cancelExport.waitFor();
+    await reachedServer.promise;
+    await screenshot('export-cancellable');
+    const [cancelled] = await Promise.all([
+      page.waitForEvent('requestfailed', { predicate: (request) => isCsvRequest(new URL(request.url())) }),
+      cancelExport.click(),
+    ]);
+    assert.match(cancelled.failure()?.errorText ?? '', /abort/i);
+  } finally {
+    releaseResponse.resolve();
+  }
+  await responseReleased.promise;
+  await cancelExport.waitFor({ state: 'hidden' });
+  assert.deepEqual(downloaded, []);
+
+  const [download, exportRequest] = await Promise.all([
+    page.waitForEvent('download'),
+    page.waitForRequest((request) => isCsvRequest(new URL(request.url()))),
+    exportButton.click(),
+  ]);
+  const exportUrl = new URL(exportRequest.url());
+  assert.equal(exportUrl.searchParams.get('status'), 'active');
+  assert.equal(exportUrl.searchParams.get('creatorId'), 'member');
+  assert.equal(exportUrl.searchParams.get('audience'), 'private');
+  assert.equal(exportUrl.searchParams.has('cursor'), false);
+  assert.equal(download.suggestedFilename(), 'workspace-content.csv');
+  const csvBytes = readFileSync(await download.path());
+  assert.deepEqual([...csvBytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+  const csv = csvBytes.subarray(3).toString('utf8');
+  assert.match(csv, /^페이지 ID,제목,유형,상태,/u);
+  const csvRows = csv.trimEnd().split(/\r?\n/);
+  for (const document of csvPages) assert.ok(csvRows.some((line) => line.startsWith(`${document.id},`)));
+  assert.ok(csvRows.some((line) => line.startsWith(`${sealed.id},`) && line.includes('보호된 콘텐츠')));
+  assert.ok(csvRows.some((line) => line.startsWith(`${csvPages[0].id},`) && line.includes(`'${formulaTitle}`)));
+  for (const document of [liveTeam, published, otherActive]) assert.ok(!csvRows.some((line) => line.startsWith(`${document.id},`)));
+  assert.doesNotMatch(csv, /sealed-active-(?:title|key|body)-fixture/);
+  assert.ok(!csv.includes(livePrivateBody) && !csv.includes(managedBody));
+  assert.deepEqual(downloaded, ['workspace-content.csv']);
+
   assert.deepEqual(runtimeErrors, []);
-  console.log('Verified: owner-only Content Search, status and title filters, original permissions, original and private restoration, targeted purge, and retention changes');
+  console.log('Verified: owner-only Content Search, filters, active and Trash permission changes, individual unpublish, scoped CSV, retention and restoration');
 } catch (error) {
   console.error('Workspace Content Search failure stage:', stage, '\nBrowser runtime errors:', runtimeErrors);
   const page = browser.contexts().flatMap((context) => context.pages()).at(-1);
