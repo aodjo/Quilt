@@ -17,10 +17,12 @@ import { canDuplicateDatabaseProperty, changedPropertyPatch, unusedDatabasePrope
 import { newColumnFilter } from '../../lib/databaseColumnFilters';
 import { computedDatabaseDateProperties } from '../../lib/databaseDateFilters';
 import { useI18n } from '../../i18n';
+import { useOptionalWorkspaces } from '../../workspaces';
 import { sidebarPinAction, useSidebarLayout } from '../../hooks/useSidebarLayout';
 import { PageActionMenu } from '../PageActionMenu';
 import { DatabaseNewRow } from './DatabaseNewRow';
 import { DatabaseSurface } from './DatabaseSurface';
+import { canMoveDatabaseRow, databaseRowMoveItem, DatabaseRowMoveDialog, type DatabaseRowMoveItem } from './DatabaseRowMoveDialog';
 import { useDatabaseRowHistory } from './useDatabaseRowHistory';
 import { useDatabaseHistoryShortcuts } from './useDatabaseHistoryShortcuts';
 import { ColumnQuickSettings } from './ColumnQuickSettings';
@@ -72,6 +74,7 @@ export function LinkedDatabaseBlock({
   const { t, locale } = useI18n();
   const sidebarLayout = useSidebarLayout();
   const context = useAppContext();
+  const workspace = useOptionalWorkspaces()?.active;
   const actorId = context.user?.id;
   const { hash } = useLocation();
   const navigate = useNavigate();
@@ -90,6 +93,8 @@ export function LinkedDatabaseBlock({
   const [propertyEditor, setPropertyEditor] = useState<{ property?: DbProperty; type?: DbPropertyType; name?: string; placement?: PropertyPlacement }>();
   const [propertyToDelete, setPropertyToDelete] = useState<DbProperty>();
   const [hierarchyRowId, setHierarchyRowId] = useState<string>();
+  const [rowMove, setRowMove] = useState<{ sourceId: string; items: DatabaseRowMoveItem[] }>();
+  const [movedRows, setMovedRows] = useState<api.DatabaseRowMoveResult>();
   const refresh = useRef<() => Promise<void>>(async () => {});
   const sourceId = result?.sourceId;
   const sourceEditable = !readOnly && (result?.data.permission === 'edit' || result?.data.permission === 'full');
@@ -202,6 +207,13 @@ export function LinkedDatabaseBlock({
   const selectedView = draft ? {
     ...sharedView, ...draft, filters: draft.filters ? pruneFilterExpressions(draft.filters, isCompleteDatabaseFilter) : sharedView.filters,
   } : sharedView;
+  const canMove = canEdit && !!actorId && !!workspace && workspace.role !== 'guest' && selectedView.type !== 'chart';
+  const canMoveItem = (item: DbRow) => canMove && canMoveDatabaseRow(item, context.pages, loadedSourceId, data.permission);
+  const openRowMove = (items: DbRow[]) => {
+    if (!items.length || !items.every(canMoveItem)) return;
+    setMovedRows(undefined);
+    setRowMove({ sourceId: loadedSourceId, items: items.map((item) => databaseRowMoveItem(item, context.pages, loadedSourceId)) });
+  };
   const changed = !!draft && (JSON.stringify(selectedView.filters) !== JSON.stringify(sharedView.filters) ||
     JSON.stringify(selectedView.sorts) !== JSON.stringify(sharedView.sorts));
   const changeLinkedView = async (changes: Partial<DbView>) => {
@@ -354,6 +366,11 @@ export function LinkedDatabaseBlock({
         )}
       </header>
       {historyShortcuts.feedback}
+      {movedRows && <div className="qdb-view-link-status qdb-row-move-status" role="status" data-database-row-moved="">
+        <span>{t('dbx.row.moved', { count: movedRows.movedIds.length })}</span>
+        {movedRows.rows.length === 1 && <Link to={`/${encodeURIComponent(movedRows.rows[0].pageId)}`}>{t('dbx.row.openPage')}</Link>}
+        <button type="button" onClick={() => setMovedRows(undefined)}>{t('dbx.close')}</button>
+      </div>}
       {(error || failed) && <p role="alert">{error || t('db.loadFailed')}</p>}
       {canConfigure && (shownFilters.some((filter) => !isFilterGroup(filter)) || !!draft?.sorts?.length || changed) && (
         <div className="qdb-quick-view" aria-label={t('dbx.header.quickSettings')}>
@@ -393,6 +410,8 @@ export function LinkedDatabaseBlock({
           void changeLinkedView({ aggregations });
         } : undefined}
         onOpenRow={openRow}
+        onMoveRows={canMove ? openRowMove : undefined}
+        canMoveRow={canMoveItem}
         onAdd={canEdit ? addRow : undefined}
         onAddSubItem={
           canEditHierarchy ? (row) => void addRow({}, 'page', { parentRowId: row.id }) : undefined
@@ -436,6 +455,13 @@ export function LinkedDatabaseBlock({
             : undefined
         }
       />
+      {rowMove && rowMove.sourceId === loadedSourceId && <DatabaseRowMoveDialog databaseId={loadedSourceId} items={rowMove.items}
+        beforeMove={() => !history.busy} onClose={() => setRowMove(undefined)} onMoved={(moved) => {
+          setRowMove(undefined);
+          setMovedRows(moved);
+          void refresh.current();
+          void context.refreshPages();
+        }} />}
       {canEditSchema && propertyPicker && (
         <PropertyTypePicker anchor={propertyPicker.anchor} side={propertyPicker.side}
           onClose={() => setPropertyPicker(undefined)} onSelect={(type) => {

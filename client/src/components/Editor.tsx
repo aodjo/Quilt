@@ -65,6 +65,8 @@ export function Editor({ pageId }: Props) {
   const mounted = useRef(false);
   const shareButtonRef = useRef<HTMLButtonElement>(null);
   const currentBlocksRef = useRef<Block[]>([]);
+  const rowChangesPending = useRef<() => boolean>(() => false);
+  const registerRowPendingChanges = useCallback((check: () => boolean) => { rowChangesPending.current = check; }, []);
   const [aiChatMode, setAiChatMode] = useState<'popup' | 'sidebar'>('popup');
   const [isRepositioning, setIsRepositioning] = useState(false);
   const [coverPosition, setCoverPosition] = useState(50);
@@ -352,7 +354,7 @@ export function Editor({ pageId }: Props) {
           )}
           {page?.type === 'doc' && (
             <DocumentPageMenu page={page} permission={permission} archive={archive}
-              hasPendingEdits={() => hasUnsavedChanges() || !!collaboration.client?.state.pending} />
+              hasPendingEdits={() => hasUnsavedChanges() || !!collaboration.client?.state.pending || rowChangesPending.current()} />
           )}
         </div>
       </header>
@@ -527,6 +529,7 @@ export function Editor({ pageId }: Props) {
             commentItems={commentItems}
             readOnly={readOnly}
             canComment={permission === 'comment' || permission === 'edit' || permission === 'full'}
+            registerPendingChanges={registerRowPendingChanges}
             theme={theme}
           >
             <hr className="page-divider" />

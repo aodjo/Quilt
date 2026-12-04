@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { databaseRowDescendants, structureLockedFor } from '../../../../worker/src/lib/database';
 import { useAppContext } from '../../App';
@@ -21,6 +21,7 @@ export function DatabaseRowPageProperties({
   commentItems,
   readOnly,
   canComment,
+  registerPendingChanges,
   theme,
   children,
 }: {
@@ -30,18 +31,31 @@ export function DatabaseRowPageProperties({
   commentItems: Comment[];
   readOnly: boolean;
   canComment?: boolean;
+  registerPendingChanges?: (hasPendingChanges: () => boolean) => void;
   theme: 'light' | 'dark';
   children: ReactNode;
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
   const actorId = useAppContext().user?.id;
-  const [data, setData] = useState<DbData | null>(null);
-  const [error, setError] = useState('');
-  const [changingParent, setChangingParent] = useState(false);
+  const [snapshot, setSnapshot] = useState<{ id: string; data: DbData }>();
+  const [error, setError] = useState<{ id: string; message: string }>();
+  const [changingParent, setChangingParent] = useState<string>();
+  const data = snapshot && snapshot.id === databaseId ? snapshot.data : null;
   const [workspaceId] = useState(api.getWorkspaceId);
   const choices = useDatabaseChoices(data, databaseId ? workspaceId : null);
   const queue = useRef(Promise.resolve());
+  const pending = useRef(0);
+  const currentDatabase = useRef(databaseId);
+  useLayoutEffect(() => { currentDatabase.current = databaseId; }, [databaseId]);
+  useEffect(() => {
+    registerPendingChanges?.(() => pending.current > 0);
+    return () => registerPendingChanges?.(() => false);
+  }, [registerPendingChanges]);
+  const accept = useCallback((sourceId: string, next: DbData) => {
+    if (currentDatabase.current !== sourceId) return;
+    setSnapshot((current) => current?.id === sourceId && current.data.revision > next.revision ? current : { id: sourceId, data: next });
+  }, []);
   const row = data?.rows.find((entry) => entry.pageId === pageId);
   const withDiscussions = (content: ReactNode) => (
     <RowCommentScope
@@ -66,15 +80,14 @@ export function DatabaseRowPageProperties({
       loading = true;
       try {
         const next = await api.fetchDatabase(sourceId, controller.signal);
-        if (!controller.signal.aborted)
-          setData((current) => (current && current.revision > next.revision ? current : next));
+        if (!controller.signal.aborted) accept(sourceId, next);
       } catch (cause) {
         if (
           !controller.signal.aborted &&
           cause instanceof api.ApiError &&
           [403, 404].includes(cause.status)
         )
-          setData(null);
+          setSnapshot((current) => current?.id === sourceId ? undefined : current);
       } finally {
         loading = false;
       }
@@ -89,7 +102,7 @@ export function DatabaseRowPageProperties({
       clearInterval(interval);
       window.removeEventListener('focus', refresh);
     };
-  }, [databaseId]);
+  }, [accept, databaseId]);
 
   if (!databaseId || !data || !row) {
     return withDiscussions(
@@ -102,16 +115,21 @@ export function DatabaseRowPageProperties({
   const canConfigure = canEdit && !structureLockedFor(data, actorId);
   const canEditHierarchy = canEdit && !!data.subItemsEnabled;
   const mutate = (action: DbMutation) => {
+    pending.current++;
     const result = queue.current.then(async () => {
+      if (currentDatabase.current !== databaseId) throw new DOMException('Database changed', 'AbortError');
       const next = await api.mutateDatabase(databaseId, action, workspaceId);
-      setData((current) => (current && current.revision > next.revision ? current : next));
-      setError('');
+      accept(databaseId, next);
+      if (currentDatabase.current === databaseId) setError(undefined);
       return next;
     });
     queue.current = result.then(
       () => {},
-      (cause) => setError(cause instanceof Error ? cause.message : t('dbx.saveFailed')),
-    );
+      (cause) => {
+        if (currentDatabase.current === databaseId)
+          setError({ id: databaseId, message: cause instanceof Error ? cause.message : t('dbx.saveFailed') });
+      },
+    ).finally(() => { pending.current--; });
     return result;
   };
   const openRow = (target: DbRow) =>
@@ -127,16 +145,16 @@ export function DatabaseRowPageProperties({
     };
     try {
       await mutate({ type: 'row.add', row: child });
-      openRow(child);
+      if (currentDatabase.current === databaseId) openRow(child);
     } catch {
       // The mutation queue shows the server error next to the properties.
     }
   };
   const renderProperties = (pinnedSlot: HTMLDivElement | null | undefined) => (
     <>
-      {error && (
+      {error?.id === databaseId && (
         <p className="qdb-row-error" role="alert">
-          {error}
+          {error.message}
         </p>
       )}
       <RowProperties
@@ -208,7 +226,7 @@ export function DatabaseRowPageProperties({
         row={row}
         onOpen={openRow}
         onAdd={canEditHierarchy ? () => void addSubItem() : undefined}
-        onSetParent={canEditHierarchy ? () => setChangingParent(true) : undefined}
+        onSetParent={canEditHierarchy ? () => setChangingParent(databaseId) : undefined}
       />
       <RowDependencyLinks
         data={data}
@@ -220,7 +238,7 @@ export function DatabaseRowPageProperties({
             : undefined
         }
       />
-      {canEditHierarchy && changingParent && (
+      {canEditHierarchy && changingParent === databaseId && (
         <RowHierarchyDialog
           key={row.id}
           data={data}
@@ -228,7 +246,7 @@ export function DatabaseRowPageProperties({
           mode="parent"
           descendants={databaseRowDescendants(data.rows, row.id)}
           onSave={(parentRowId) => mutate({ type: 'row.reparent', id: row.id, parentRowId })}
-          onClose={() => setChangingParent(false)}
+          onClose={() => setChangingParent(undefined)}
         />
       )}
     </>

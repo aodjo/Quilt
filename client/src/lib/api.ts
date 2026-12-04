@@ -6,6 +6,7 @@ import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-typ
 import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
 import type { LibraryResult, LibraryPreferences, LibraryTrashResult } from '../../../worker/src/lib/library-types';
 import type { LibraryMoveDestination, LibraryMoveResult } from '../../../worker/src/lib/library-move-types';
+import type { DatabaseRowMoveResult } from '../../../worker/src/lib/database-row-move-types';
 import type { SidebarChange, SidebarLayout } from '../../../worker/src/lib/sidebar-types';
 import type { WorkspaceContentFacets, WorkspaceContentFilters, WorkspaceContentManagementDetail, WorkspaceContentManagementRequest,
   WorkspaceContentManagementStatus, WorkspaceContentPermissions, WorkspaceContentRestoreResult, WorkspaceContentResults,
@@ -13,6 +14,7 @@ import type { WorkspaceContentFacets, WorkspaceContentFilters, WorkspaceContentM
 export type { CommentTextAnchor, CommentTextRange } from '../../../worker/src/lib/comment-text-anchor';
 export type { TrashItem, TrashPreview };
 export type { PageArchiveStatus };
+export type { DatabaseRowMoveResult };
 export type { WorkspaceArchivedContentItem, WorkspaceContentAudience, WorkspaceContentFacets, WorkspaceContentFilters,
   WorkspaceContentItem, WorkspaceContentManagementChange, WorkspaceContentManagementDetail, WorkspaceContentManagementStatus,
   WorkspaceContentPermissions, WorkspaceContentStatus, WorkspaceRestoreDestination }
@@ -22,9 +24,11 @@ const BASE = '/api';
 const contentRevisions = new Map<string, string>();
 export class ApiError extends Error {
   readonly status: number;
-  constructor(message: string, status: number) {
+  readonly details?: unknown;
+  constructor(message: string, status: number, details?: unknown) {
     super(message);
     this.status = status;
+    this.details = details;
   }
 }
 let selectedWorkspaceId: string | null = null;
@@ -70,7 +74,7 @@ async function requestResponse(url: string, options?: RequestInit): Promise<Resp
       typeof window !== 'undefined'
     )
       window.dispatchEvent(new Event('quilt:workspace-revoked'));
-    throw new ApiError(body.error || `HTTP ${res.status}`, res.status);
+    throw new ApiError(body.error || `HTTP ${res.status}`, res.status, body);
   }
   return res;
 }
@@ -1230,6 +1234,14 @@ export function databaseRowPage(id: string, rowId: string, workspaceId?: string 
     `${BASE}/database/${id}/row/${rowId}/page`,
     workspaceId ? { headers: { 'X-Workspace-Id': workspaceId } } : undefined,
   );
+}
+
+export function moveDatabaseRows(id: string, rowIds: string[], destination: LibraryMoveDestination,
+  workspaceId: string, confirmation?: string) {
+  return request<DatabaseRowMoveResult>(`${BASE}/database/${encodeURIComponent(id)}/rows/move`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Workspace-Id': workspaceId },
+    body: JSON.stringify({ rowIds, destination, confirmation }),
+  });
 }
 
 // ── Trash ──

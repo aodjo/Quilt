@@ -9,6 +9,7 @@ import { downloadFile } from '../lib/downloadFile';
 import { useWorkspaces } from '../workspaces';
 import type { PageArchiveControls } from '../hooks/usePageArchive';
 import { DatabaseExportDialog, type DatabaseExportOptions } from './database/DatabaseExportDialog';
+import { DatabaseRowMoveDialog } from './database/DatabaseRowMoveDialog';
 import { PageActionMenu, type PageActionMenuItem } from './PageActionMenu';
 import { PageMoveDialog } from './PageMoveDialog';
 
@@ -29,20 +30,22 @@ export function DocumentPageMenu({ page, permission, archive, hasPendingEdits }:
   const canArchive = (permission === 'edit' || permission === 'full') && archive.archive === null;
   const parent = page.parentId ? pages[page.parentId] : undefined;
   const canMove = !guest && permission === 'full' && !page.wrappedKey && !page.archived && archive.archive === null &&
-    (!page.parentId || (!!parent && parent.type === 'doc' && (parent.permission === 'edit' || parent.permission === 'full')));
+    (!page.parentId || (!!parent && (parent.permission === 'edit' || parent.permission === 'full')));
   if (!canExport && !canArchive && !canMove) return null;
   return <DocumentPageActions key={JSON.stringify([user.id, workspace.id, page.id, guest])}
     page={page} actorId={user.id} workspaceId={workspaceId} guest={guest} hasPendingEdits={hasPendingEdits}
-    canExport={canExport} canMove={canMove} archive={canArchive ? archive : undefined} />;
+    canExport={canExport} canMove={canMove} databaseId={parent?.type === 'database' ? parent.id : undefined}
+    archive={canArchive ? archive : undefined} />;
 }
 
-function DocumentPageActions({ page, actorId, workspaceId, guest, hasPendingEdits, canExport, canMove, archive }: {
+function DocumentPageActions({ page, actorId, workspaceId, guest, hasPendingEdits, canExport, canMove, databaseId, archive }: {
   page: api.Page;
   actorId: string;
   workspaceId: string | null;
   guest: boolean;
   canExport: boolean;
   canMove: boolean;
+  databaseId?: string;
   archive?: PageArchiveControls;
   hasPendingEdits: () => boolean;
 }) {
@@ -141,7 +144,14 @@ function DocumentPageActions({ page, actorId, workspaceId, guest, hasPendingEdit
       <PageActionMenu label={t('page.actions.label')} groups={[actions]} />
       {canExport && dialog === 'export' && <DatabaseExportDialog kind="document" supportsFolders actorId={actorId}
         onExport={prepareExport} onClose={() => setDialog(undefined)} />}
-      {dialog === 'move' && <PageMoveDialog selected={[page]} busy={moving} error={moveError}
+      {dialog === 'move' && databaseId && <DatabaseRowMoveDialog databaseId={databaseId}
+        items={[{ pageId: page.id, ownerId: page.ownerId }]} beforeMove={() => !hasPendingEdits()}
+        onClose={() => setDialog(undefined)} onMoved={({ movedIds }) => {
+          setDialog(undefined);
+          setNotice(t(movedIds.length ? 'page.actions.documentMoved' : 'page.actions.documentSameLocation'));
+          void refreshPages();
+        }} />}
+      {dialog === 'move' && !databaseId && <PageMoveDialog selected={[page]} busy={moving} error={moveError}
         onClose={() => setDialog(undefined)} onMove={(target) => void move(target)} />}
       {notice && !dialog && <p className="qdb-view-link-status" data-page-action-feedback="" role="status">
         {notice}

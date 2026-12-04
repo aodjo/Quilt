@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Plus,
   Filter,
@@ -58,6 +58,7 @@ import { computedDatabaseDateProperties } from '../lib/databaseDateFilters';
 import { linkedDatabasePages } from '../lib/linkedDatabasePages';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
+import { useOptionalWorkspaces } from '../workspaces';
 import { PageHeader } from './PageHeader';
 import { Breadcrumb } from './Breadcrumb';
 import { WorkspaceNavigationButton } from './WorkspaceNavigation';
@@ -83,6 +84,7 @@ import { ViewSettings, type DatabaseViewSettingsChanges } from './database/ViewS
 import { PropertyEditor } from './database/PropertyEditor';
 import { PropertyTypePicker } from './database/PropertyTypePicker';
 import { RowDetail } from './database/RowDetail';
+import { canMoveDatabaseRow, databaseRowMoveItem, DatabaseRowMoveDialog, type DatabaseRowMoveItem } from './database/DatabaseRowMoveDialog';
 import { RowLayoutDialog } from './database/RowLayoutDialog';
 import { PublicRowLayoutView } from './database/PublicRowLayoutView';
 import { PropertyCommentDialog, RowDiscussionDialog } from './database/RowComments';
@@ -201,6 +203,7 @@ function DatabasePanel({
   const { t, locale } = useI18n(),
     context = useAppContext(),
     navigate = useNavigate();
+  const workspace = useOptionalWorkspaces()?.active;
   const theme = suppliedTheme ?? context.theme;
   const sidebarLayout = useSidebarLayout();
   const [params, setParams] = useSearchParams();
@@ -281,6 +284,8 @@ function DatabasePanel({
   const [showRowLayout, setShowRowLayout] = useState(false);
   const [archivedOnly, setArchivedOnly] = useState(false);
   const [rowOpenError, setRowOpenError] = useState('');
+  const [rowMove, setRowMove] = useState<{ items: DatabaseRowMoveItem[]; opened: boolean }>();
+  const [movedRows, setMovedRows] = useState<api.DatabaseRowMoveResult>();
   const [discussion, setDiscussion] = useState<{ rowId: string; propertyId?: string; childId: string; viewId: string }>();
   const openingDiscussion = useRef<symbol | undefined>(undefined);
   const navigatingRow = useRef(false);
@@ -871,6 +876,28 @@ function DatabasePanel({
     if (view) setViewDialog({ view, savedView: savedView ?? view, tab });
   };
   const metadata = context.pages[pageId];
+  const canMove = canEdit && !readOnly && !publicLink && !archivedOnly && !!actorId && !!workspace &&
+    workspace.role !== 'guest' && view?.type !== 'chart';
+  const canMoveItem = (item: DbRow) => canMove && canMoveDatabaseRow(item, context.pages, pageId, permission);
+  const openRowMove = (items: DbRow[], opened = false) => {
+    if (!items.length || !items.every(canMoveItem)) return;
+    setMovedRows(undefined);
+    setRowMove({ opened, items: items.map((item) => databaseRowMoveItem(item, context.pages, pageId)) });
+  };
+  const completeRowMove = (result: api.DatabaseRowMoveResult) => {
+    const openMoved = rowMove?.opened && result.rows.find(({ sourceRowId }) => sourceRowId === rowId);
+    setRowMove(undefined);
+    if (openMoved) {
+      void navigateToRow(openMoved.pageId);
+      return;
+    }
+    setMovedRows(result);
+    const request = api.fetchDatabase(pageId, undefined, workspaceId);
+    void request.then((next) => {
+      if (api.getWorkspaceId() === workspaceId) accept(next);
+    }).catch(() => {});
+    void context.refreshPages();
+  };
   const sourceWorkspace = metadata?.workspaceId ?? workspaceId;
   const chartDestinations = view?.type === 'chart' && context.user && !publicLink && !fixedViewId
     ? linkedDatabasePages(context.pages, 'doc', sourceWorkspace, t('common.untitled'), true)
@@ -959,6 +986,11 @@ function DatabasePanel({
   const content = (
     <>
       {historyShortcuts.feedback}
+      {movedRows && <div className="qdb-view-link-status qdb-row-move-status" role="status" data-database-row-moved="">
+        <span>{t('dbx.row.moved', { count: movedRows.movedIds.length })}</span>
+        {movedRows.rows.length === 1 && <Link to={`/${encodeURIComponent(movedRows.rows[0].pageId)}`}>{t('dbx.row.openPage')}</Link>}
+        <button type="button" onClick={() => setMovedRows(undefined)}>{t('dbx.close')}</button>
+      </div>}
       {rowOpenError && (
         <div className="qdb-error-banner" role="alert">
           <span>{rowOpenError}</span>
@@ -1245,6 +1277,8 @@ function DatabasePanel({
         onDuplicate={(row) =>
           perform({ type: 'row.duplicate', id: row.id, newId: crypto.randomUUID() })
         }
+        onMoveRows={canMove ? openRowMove : undefined}
+        canMoveRow={canMoveItem}
         onAggregate={
           canConfigure
             ? (property, operation) => {
@@ -1613,6 +1647,7 @@ function DatabasePanel({
             canConfigure && view.type !== 'chart' ? () => mutate({ type: 'database.rowLayout.reset' }) : undefined
           }
           onOpenRelatedRow={showRow}
+          onMove={canMoveItem(row) ? () => openRowMove([row], true) : undefined}
           onDependencyChange={canEdit && data.dependencies ? changeDependency : undefined}
           onAddSubItem={canEdit && data.subItemsEnabled ? addSubItem : undefined}
           onSetParent={canEdit && data.subItemsEnabled ? setParent : undefined}
@@ -1623,6 +1658,9 @@ function DatabasePanel({
           onOpenPage={(childId) => void navigateToRow(childId)}
         />
       )}
+      {rowMove && <DatabaseRowMoveDialog databaseId={pageId} items={rowMove.items}
+        beforeMove={async () => (await (flushRow.current?.() ?? true)) && !pending.current.length && !failed.current.length}
+        onClose={() => setRowMove(undefined)} onMoved={completeRowMove} />}
       {activeDiscussion && commentRow && commentProperty && supportsPropertyComments(commentProperty, 'table') && (
         <PropertyCommentDialog
           key={`${activeDiscussion.childId}:${commentProperty.id}`}

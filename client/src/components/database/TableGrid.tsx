@@ -65,6 +65,8 @@ interface Props {
   rowDiscussions?: DatabaseRowDiscussions;
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
   onBulkMutate?: (action: DbBulkRowMutation) => Promise<DbData>;
+  onMoveRows?: (rows: DbRow[]) => void;
+  canMoveRow?: (row: DbRow) => boolean;
   onRevealPasteRows?: (ids: string[], appended: number) => void;
   onAdd?: (cells?: Record<string, DbValue>) => Promise<DbRow | undefined>;
   onProperty?: (property: DbProperty | 'new') => void;
@@ -240,6 +242,8 @@ export function TableGrid({
   rowDiscussions,
   onUpdate,
   onBulkMutate,
+  onMoveRows,
+  canMoveRow,
   onRevealPasteRows,
   onAdd,
   onProperty,
@@ -1127,6 +1131,8 @@ export function TableGrid({
     {selection.enabled && onBulkMutate && (
       <TableBulkRowActions data={data} rows={selectedRows} properties={properties} choices={choices}
         canDuplicate={selection.explicitOnly} onMutate={onBulkMutate} onClear={selection.clear}
+        onMove={onMoveRows && canMoveRow && selection.explicitOnly && selectedRows.every(canMoveRow)
+          ? () => onMoveRows(selectedRows) : undefined}
         onRestoreFocus={() => requestAnimationFrame(() => {
           if (document.activeElement === document.body)
             grid.current?.querySelector<HTMLElement>('td[tabindex="0"]')?.focus({ preventScroll: true });

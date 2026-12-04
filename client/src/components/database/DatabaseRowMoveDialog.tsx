@@ -1,0 +1,78 @@
+import { useRef, useState } from 'react';
+import type { DatabaseRowMovePropertyLoss } from '../../../../worker/src/lib/database-row-move-types';
+import type { LibraryMoveDestination } from '../../../../worker/src/lib/library-move-types';
+import { useI18n } from '../../i18n';
+import * as api from '../../lib/api';
+import { useWorkspaces } from '../../workspaces';
+import { PageMoveDialog } from '../PageMoveDialog';
+
+export type DatabaseRowMoveItem = { rowId?: string; pageId?: string; ownerId: string | null };
+
+export function canMoveDatabaseRow(row: api.DbRow, pages: Record<string, api.Page>, sourceId: string,
+  permission: api.DbData['permission']) {
+  const source = pages[sourceId];
+  const page = row.pageId ? pages[row.pageId] : undefined;
+  return !source?.archived && !source?.wrappedKey && !page?.archived && !page?.wrappedKey &&
+    (page?.permission ?? permission) === 'full';
+}
+
+export function databaseRowMoveItem({ id, pageId }: api.DbRow, pages: Record<string, api.Page>, sourceId: string): DatabaseRowMoveItem {
+  return { rowId: id, pageId, ownerId: (pageId ? pages[pageId]?.ownerId : undefined) ?? pages[sourceId]?.ownerId ?? null };
+}
+
+function moveLoss(cause: unknown): DatabaseRowMovePropertyLoss | undefined {
+  if (!(cause instanceof api.ApiError) || cause.status !== 409) return;
+  const details = cause.details as Partial<DatabaseRowMovePropertyLoss> | undefined;
+  if (details?.code === 'propertyLoss' && typeof details.confirmation === 'string' &&
+      Array.isArray(details.properties) && details.properties.every((value) => typeof value === 'string')) return details as DatabaseRowMovePropertyLoss;
+}
+
+export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, onMoved }: {
+  databaseId: string;
+  items: DatabaseRowMoveItem[];
+  beforeMove: () => boolean | Promise<boolean>;
+  onClose: () => void;
+  onMoved: (result: api.DatabaseRowMoveResult) => void;
+}) {
+  const { t, locale } = useI18n();
+  const { active: workspace } = useWorkspaces();
+  const [workspaceId] = useState(api.getWorkspaceId);
+  const submitting = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [loss, setLoss] = useState<{ destination: LibraryMoveDestination; result: DatabaseRowMovePropertyLoss }>();
+
+  const move = async (destination: LibraryMoveDestination) => {
+    if (submitting.current || api.getWorkspaceId() !== workspaceId) return;
+    submitting.current = true;
+    setBusy(true);
+    setError('');
+    let result: api.DatabaseRowMoveResult | undefined;
+    try {
+      if (!await beforeMove()) throw new Error(t('page.actions.moveWaitForSave'));
+      const source = items.some(({ rowId }) => !rowId) ? await api.fetchDatabase(databaseId, undefined, workspace.id) : undefined;
+      const rowIds = items.map(({ rowId, pageId }) => rowId ?? source?.rows.find((row) => row.pageId === pageId)?.id);
+      if (!rowIds.every((id): id is string => !!id)) throw new Error(t('dbx.row.moveChanged'));
+      const confirmation = loss && JSON.stringify(loss.destination) === JSON.stringify(destination) ? loss.result.confirmation : undefined;
+      result = await api.moveDatabaseRows(databaseId, rowIds, destination, workspace.id, confirmation);
+    } catch (cause) {
+      const warning = moveLoss(cause);
+      if (warning) setLoss({ destination, result: warning });
+      else {
+        setLoss(undefined);
+        setError(cause instanceof Error ? cause.message : t('page.actions.moveFailed'));
+      }
+    } finally {
+      submitting.current = false;
+      setBusy(false);
+    }
+    if (result && api.getWorkspaceId() === workspaceId) onMoved(result);
+  };
+
+  return <PageMoveDialog selected={items.map(({ pageId, ownerId }) => ({
+    id: pageId ?? '', parentId: databaseId, ownerId, type: 'doc',
+  }))} busy={busy} error={error} sourceDatabaseId={databaseId}
+    confirmation={loss && { destination: loss.destination, message: t('dbx.row.movePropertyLoss', {
+      properties: new Intl.ListFormat(locale).format(loss.result.properties),
+    }) }} onClose={onClose} onMove={(destination) => void move(destination)} />;
+}

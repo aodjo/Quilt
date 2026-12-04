@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Archive, ArrowUpRight, X } from 'lucide-react';
+import { Archive, ArrowUpRight, FolderInput, X } from 'lucide-react';
 import type {
   DbData,
   DbOption,
@@ -25,7 +25,7 @@ import { QuiltEditor, isParseError, parseContent, serializeBlocks } from '../../
 import type { Block } from '../../lib/editor';
 import type { CollaborationClient } from '../../lib/editor/collaboration';
 import { ReadOnlyBlocks } from '../PublishedPage';
-import { PageActionMenu } from '../PageActionMenu';
+import { PageActionMenu, type PageActionMenuItem } from '../PageActionMenu';
 import { PageArchiveBanner } from '../PageArchiveBanner';
 import type { CellChoice } from './CellValue';
 import { RowLayoutTabs } from './RowLayoutTabs';
@@ -61,6 +61,7 @@ interface RowDetailContentProps {
   onResetRowLayout?: () => Promise<unknown>;
   onClose: () => void;
   onOpenPage?: (pageId: string) => void;
+  onMove?: () => void;
   onOpenRelatedRow?: (row: DbRow) => void;
   onDependencyChange?: (predecessorId: string, successorId: string, enabled: boolean) => Promise<unknown>;
   onAddSubItem?: (row: DbRow) => void;
@@ -560,6 +561,7 @@ function RowPanel({
   onResetRowLayout,
   onClose,
   onOpenPage,
+  onMove,
   onOpenRelatedRow,
   onDependencyChange,
   onAddSubItem,
@@ -594,6 +596,15 @@ function RowPanel({
   const changeArchive = async (archived: boolean) => {
     if (await flush.current() && active.current) await archive.change(archived);
   };
+  const actions: PageActionMenuItem[] = [];
+  if (!readOnly && archive.archive === null) {
+    if (onMove && bodyPageId) actions.push({
+      id: 'move', label: t('page.actions.move'), icon: <FolderInput size={16} />,
+      disabled: closing || archive.pending, run: onMove,
+    });
+    actions.push({ id: 'archive', label: t('page.archive.action'), icon: <Archive size={16} />,
+      disabled: closing || archive.pending, run: () => void changeArchive(true) });
+  }
   const [discussionAccess, setDiscussionAccess] = useState<RowDiscussionAccess>();
   const discussion = discussionAccess?.pageId === bodyPageId ? discussionAccess : undefined;
   const discussionPermission = discussion?.permission;
@@ -808,10 +819,7 @@ function RowPanel({
             <ArrowUpRight size={15} />
             {t('dbx.row.openPage')}
           </button>}
-          {!readOnly && archive.archive === null && <PageActionMenu label={t('page.actions.label')} groups={[[{
-            id: 'archive', label: t('page.archive.action'), icon: <Archive size={16} />,
-            disabled: closing || archive.pending, run: () => void changeArchive(true),
-          }]]} />}
+          <PageActionMenu label={t('page.actions.label')} groups={[actions]} />
         </header>
         <div className="qdb-row-scroll">
           {bodyPageId && <PageArchiveBanner status={archive} pageId={bodyPageId} onUnarchive={() => void changeArchive(false)} />}

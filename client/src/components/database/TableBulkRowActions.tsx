@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Copy, Ellipsis, Trash2, X } from 'lucide-react';
+import { Copy, Ellipsis, FolderInput, Trash2, X } from 'lucide-react';
 import type { DbBulkRowMutation } from '../../../../worker/src/lib/database-types';
 import type { DbData, DbOption, DbProperty, DbRow, DbValue } from '../../lib/api';
 import { useI18n } from '../../i18n';
@@ -14,6 +14,7 @@ interface Props {
   data: DbData;
   onMutate: (action: DbBulkRowMutation) => Promise<unknown>;
   onClear: () => void;
+  onMove?: () => void;
   onRestoreFocus: () => void;
   canDuplicate: boolean;
   onUpload?: (files: File[]) => Promise<string[]>;
@@ -252,6 +253,7 @@ export function TableBulkRowActions({
   data,
   onMutate,
   onClear,
+  onMove,
   onRestoreFocus,
   canDuplicate,
   onUpload,
@@ -349,6 +351,10 @@ export function TableBulkRowActions({
         <div className="qdb-table-bulk-properties">
           {propertyButtons(editable.slice(0, directPropertyCount))}
         </div>
+        {onMove && <button type="button" aria-label={t('page.actions.move')} title={t('page.actions.move')}
+          data-table-bulk-move="" disabled={busy} onClick={onMove}>
+          <FolderInput size={16} />
+        </button>}
         <button type="button" aria-label={t('dbx.deleteRow')} title={t('dbx.deleteRow')} disabled={busy}
           onClick={() => open({ type: 'delete' })}>
           <Trash2 size={16} />

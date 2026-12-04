@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Copy,
   CornerDownRight,
+  FolderInput,
   GitFork,
   MessageCircle,
   MoreHorizontal,
@@ -70,6 +71,8 @@ interface Props {
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
   onUpdateCells?: (row: DbRow, cells: Record<string, DbValue>) => void;
   onBulkMutate?: (action: DbBulkRowMutation) => Promise<DbData>;
+  onMoveRows?: (items: DbRow[]) => void;
+  canMoveRow?: (row: DbRow) => boolean;
   onDependencyChange?: (predecessorId: string, successorId: string, enabled: boolean) => Promise<unknown>;
   onTimelineTableVisibility?: (visible: boolean) => void;
   onMoveTimelineRow?: (rowId: string, beforeId: string | null) => void;
@@ -101,6 +104,7 @@ function RowActions({
   onDuplicate,
   onDelete,
   onArchive,
+  onMove,
   onAddSubItem,
   onSetParent,
 }: {
@@ -109,6 +113,7 @@ function RowActions({
   onDuplicate?: () => void;
   onDelete?: () => void;
   onArchive?: () => void;
+  onMove?: () => void;
   onAddSubItem?: () => void;
   onSetParent?: () => void;
 }) {
@@ -121,6 +126,7 @@ function RowActions({
     { text: 'dbx.subItems.add', Icon: CornerDownRight, action: onAddSubItem },
     { text: 'dbx.subItems.setParent', Icon: GitFork, action: onSetParent },
     { text: 'dbx.duplicate', Icon: Copy, action: onDuplicate },
+    { text: 'page.actions.move', Icon: FolderInput, action: onMove, move: true },
     { text: 'page.archive.action', Icon: Archive, action: onArchive, archive: true },
     { text: 'dbx.deleteRow', Icon: Trash2, action: onDelete, danger: true },
   ];
@@ -154,7 +160,7 @@ function RowActions({
         }}
       >
         {commands.map(
-          ({ text, Icon, action, danger, discuss, archive }) =>
+          ({ text, Icon, action, danger, discuss, archive, move }) =>
             action && (
               <button
                 type="button"
@@ -162,6 +168,7 @@ function RowActions({
                 className={danger ? 'qdb-danger' : undefined}
                 data-row-discussion-action={discuss ? rowId : undefined}
                 data-row-archive-action={archive ? rowId : undefined}
+                data-row-move-action={move ? rowId : undefined}
                 key={text}
                 onClick={() => {
                   menu.current?.hidePopover();
@@ -193,6 +200,8 @@ export function DatabaseSurface({
   onUpdate,
   onUpdateCells,
   onBulkMutate,
+  onMoveRows,
+  canMoveRow,
   onDependencyChange,
   onTimelineTableVisibility,
   onMoveTimelineRow,
@@ -279,7 +288,8 @@ export function DatabaseSurface({
     const addSubItem = !readOnly && data.subItemsEnabled && onAddSubItem;
     const setParent = !readOnly && data.subItemsEnabled && onSetParent;
     const canDiscuss = showDiscussion && rowDiscussions?.canComment;
-    if (!canDiscuss && !addSubItem && !setParent && (readOnly || (!onDuplicate && !onDelete && !onArchive))) return null;
+    const move = !readOnly && canMoveRow?.(row) && onMoveRows;
+    if (!canDiscuss && !addSubItem && !setParent && !move && (readOnly || (!onDuplicate && !onDelete && !onArchive))) return null;
     return (
       <RowActions
         rowId={row.id}
@@ -287,6 +297,7 @@ export function DatabaseSurface({
         onDuplicate={!readOnly && onDuplicate ? () => onDuplicate(row) : undefined}
         onDelete={!readOnly && onDelete ? () => onDelete(row) : undefined}
         onArchive={!readOnly && onArchive ? () => onArchive(row) : undefined}
+        onMove={move ? () => move([row]) : undefined}
         onAddSubItem={
           addSubItem
             ? () => {
@@ -512,7 +523,7 @@ export function DatabaseSurface({
         summaryRows={summaryRows}
         outline={outline}
         actions={data.subItemsEnabled && (onAddSubItem || onSetParent) ? (row) => actions(row, false) : undefined}
-        discussionActions={rowDiscussions?.canComment ? actions : undefined}
+        discussionActions={rowDiscussions?.canComment || onMoveRows ? actions : undefined}
         rowDiscussions={rowDiscussions}
         rowTitle={rowTitle}
         renderCell={cell}
@@ -672,6 +683,8 @@ export function DatabaseSurface({
         rowDiscussions={rowDiscussions}
         onUpdate={onUpdate}
         onBulkMutate={onBulkMutate}
+        onMoveRows={onMoveRows}
+        canMoveRow={canMoveRow}
         onRevealPasteRows={(ids, appended) => {
           const visibleIds = new Set(ids);
           const last = rows.reduce((index, { id }, offset) => visibleIds.has(id) ? offset : index, -1);

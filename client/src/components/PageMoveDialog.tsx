@@ -8,8 +8,9 @@ import type { Page } from '../lib/api';
 import { normalizeSearch } from '../lib/searchText';
 
 interface Destination { value: LibraryMoveDestination; title: string; detail?: string }
+type MovePage = Pick<Page, 'id' | 'type' | 'ownerId' | 'parentId'>;
 
-export function pageMoveAncestors(page: Page, pages: Record<string, Page>) {
+export function pageMoveAncestors(page: Pick<Page, 'id' | 'parentId'>, pages: Record<string, Page>) {
   const parents: Page[] = [];
   const visited = new Set([page.id]);
   let id = page.parentId;
@@ -43,8 +44,10 @@ export function LibraryActionDialog({ title, busy, onClose, children }: {
 
 const destinationIcons = { private: House, teamspace: Users, page: FileText, database: Table2 };
 
-export function PageMoveDialog({ selected, busy, error, onClose, onMove }: {
-  selected: Page[]; busy: boolean; error: string; onClose: () => void; onMove: (destination: LibraryMoveDestination) => void;
+export function PageMoveDialog({ selected, busy, error, sourceDatabaseId, confirmation, onClose, onMove }: {
+  selected: MovePage[]; busy: boolean; error: string; sourceDatabaseId?: string;
+  confirmation?: { destination: LibraryMoveDestination; message: string };
+  onClose: () => void; onMove: (destination: LibraryMoveDestination) => void;
 }) {
   const { pages, teams, user } = useAppContext();
   const { t, locale } = useI18n();
@@ -62,7 +65,7 @@ export function PageMoveDialog({ selected, busy, error, onClose, onMove }: {
   for (const [teamId, title] of teamNames) choices.push({ title, value: { kind: 'teamspace', teamId } });
 
   const candidates = Object.values(pages).filter((page) => !page.archived && !page.wrappedKey &&
-    (page.permission === 'full' || page.permission === 'edit') && !selectedIds.has(page.id) &&
+    (page.permission === 'full' || page.permission === 'edit') && page.id !== sourceDatabaseId && !selectedIds.has(page.id) &&
     (!page.parentId || pages[page.parentId]?.type !== 'database') && (page.type !== 'database' || databaseAvailable) &&
     (page.scope === 'personal' ? page.ownerId === user?.id : !!page.teamId && teamNames.has(page.teamId)));
   for (const page of candidates.sort((first, second) => pageTitle(first).localeCompare(pageTitle(second), locale))) {
@@ -81,6 +84,8 @@ export function PageMoveDialog({ selected, busy, error, onClose, onMove }: {
     return terms.every((term) => text.includes(term));
   });
   const destination = choices.find(({ value }) => JSON.stringify(value) === chosenKey)?.value;
+  const warning = destination && confirmation && chosenKey === JSON.stringify(confirmation.destination)
+    ? confirmation.message : undefined;
 
   return <LibraryActionDialog title={t('library.move')} busy={busy} onClose={onClose}>
     <form onSubmit={(event) => { event.preventDefault(); if (!busy && destination) onMove(destination); }}>
@@ -103,6 +108,7 @@ export function PageMoveDialog({ selected, busy, error, onClose, onMove }: {
       {destination && <p className="library-action-detail">
         {t(destination.kind === 'private' ? 'library.privateAccess' : 'library.moveAccess')}
       </p>}
+      {warning && <p className="library-feedback" role="alert" data-row-move-confirmation="">{warning}</p>}
       {error && <p className="library-feedback" role="alert">{error}</p>}
       <div className="modal-actions">
         <button type="button" className="modal-btn" disabled={busy} onClick={onClose}>{t('common.cancel')}</button>

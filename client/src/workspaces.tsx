@@ -25,8 +25,9 @@ interface WorkspaceContextValue {
   openManage: (invite?: boolean) => void;
 }
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
+export const useOptionalWorkspaces = () => useContext(WorkspaceContext);
 export function useWorkspaces() {
-  const value = useContext(WorkspaceContext);
+  const value = useOptionalWorkspaces();
   if (!value) throw new Error('Workspace context is unavailable');
   return value;
 }
