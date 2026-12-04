@@ -9,7 +9,7 @@ import { inflateRawSync } from 'node:zlib';
 import { chromium, type BrowserContext, type Page as BrowserPage } from 'playwright';
 import { Hono } from 'hono';
 import { getRequestListener } from '@hono/node-server';
-import type { AppEnv, Page } from '../../worker/src/types';
+import type { AppEnv, Comment, Page } from '../../worker/src/types';
 import type { DbData, DbMutation, DbProperty, DbRow } from '../../worker/src/lib/database-types';
 import { startSession } from '../../worker/src/lib/session';
 import { createWorkspace } from '../../worker/src/db/workspaces';
@@ -2084,6 +2084,7 @@ try {
   const databaseExportFormat = databaseExportDialog.locator('select[data-database-export-format]');
   const databaseExportContent = databaseExportDialog.locator('select[data-database-export-content]');
   const databaseExportScope = databaseExportDialog.locator('select[data-database-export-scope]');
+  const exportComments = databaseExportDialog.locator('input[data-database-export-comments]');
   const exportSubpages = databaseExportDialog.locator('input[data-database-export-subpages]');
   const exportFolders = databaseExportDialog.locator('input[data-database-export-folders]');
   const openDatabaseExport = async (tablePage = current) => {
@@ -2114,6 +2115,7 @@ try {
   ];
   await openDatabaseExport();
   assert.equal(await databaseExportFormat.inputValue(), 'markdown');
+  assert.equal(await exportComments.isVisible(), false);
   assert.equal(await databaseExportScope.inputValue(), 'current');
   assert.equal(await exportSubpages.isChecked(), false);
   assert.equal(await exportFolders.isEnabled(), false);
@@ -2172,6 +2174,7 @@ try {
     options.map((option) => (option as HTMLOptionElement).value)), ['markdown', 'html']);
   await databaseExportFormat.selectOption('html');
   assert.equal(await databaseExportContent.isVisible(), false);
+  assert.equal(await exportComments.isVisible(), false);
   assert.equal(await databaseExportScope.isVisible(), false);
   assert.equal(await exportFolders.isVisible(), false);
   await exportSubpages.waitFor();
@@ -2253,13 +2256,17 @@ try {
   assert.deepEqual([...htmlWithoutFiles.keys()].sort(), expectedHtmlPaths.sort());
   assert.deepEqual((await historyData()).rows, sourceBeforeHtmlExport.rows);
 
-  const extractedHtmlDirectory = mkdtempSync(join(directory, 'offline-database-export-'));
-  for (const [name, bytes] of htmlArchive) {
-    const path = resolve(extractedHtmlDirectory, name);
-    assert.ok(path.startsWith(`${extractedHtmlDirectory}${sep}`));
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, bytes);
-  }
+  const extractHtmlArchive = (entries: ReadonlyMap<string, Buffer>) => {
+    const extractedDirectory = mkdtempSync(join(directory, 'offline-database-export-'));
+    for (const [name, bytes] of entries) {
+      const path = resolve(extractedDirectory, name);
+      assert.ok(path.startsWith(`${extractedDirectory}${sep}`));
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, bytes);
+    }
+    return (path: string) => pathToFileURL(join(extractedDirectory, path)).href;
+  };
+  const archiveUrl = extractHtmlArchive(htmlArchive);
   const offlineArchive = await browser.newContext({ offline: true, locale: 'ko-KR' });
   const offlineRequests: string[] = [];
   await offlineArchive.route(/^https?:\/\//i, (route) => route.abort('internetdisconnected'));
@@ -2269,11 +2276,10 @@ try {
   const offlinePage = await offlineArchive.newPage();
   offlinePage.setDefaultTimeout(15000);
   offlinePage.on('pageerror', (error) => errors.push(error.message));
-  const archiveUrl = (path: string) => pathToFileURL(join(extractedHtmlDirectory, path)).href;
-  const followArchiveLink = async (link: ReturnType<BrowserPage['locator']>, path: string) => {
+  const followArchiveLink = async (link: ReturnType<BrowserPage['locator']>, path: string, urlForPath = archiveUrl) => {
     const href = await link.getAttribute('href');
     assert.ok(href && !/^(?:[a-z][a-z\d+.-]*:|\/)/i.test(href));
-    const url = archiveUrl(path);
+    const url = urlForPath(path);
     assert.equal(new URL(href, offlinePage.url()).href, url);
     await Promise.all([offlinePage.waitForURL(url), link.click()]);
   };
@@ -2311,8 +2317,112 @@ try {
   await followArchiveLink(offlinePage.getByRole('table').getByRole('link', { name: nestedHtmlRowTitle, exact: true }), htmlNestedRow);
   await followArchiveLink(offlinePage.getByRole('navigation').getByRole('link', { name: nestedHtmlDatabase.title, exact: true }), htmlNestedDatabase);
   assert.deepEqual(offlineRequests, []);
-  await offlineArchive.close();
   console.log('Verified: downloaded HTML archive opens offline with scoped, escaped cells and navigable relative links to Korean row and nested documents');
+
+  stage = 'optional exported HTML comments preserve context without exporting hidden or filtered discussions';
+  const exportCommentBlockId = 'html-export-row-comment-anchor';
+  const commentedRowContent = JSON.stringify([{
+    id: exportCommentBlockId, type: 'paragraph', props: {}, children: [],
+    content: [{ type: 'text', text: materializedHistoryBody, styles: {} }],
+  }]);
+  await request(owner, `/api/pages/${preservedHistoryRowId}/content`, 'PUT', { content: commentedRowContent });
+  const postExportComment = async (actor: BrowserContext, pageId: string,
+    text: string, anchor: { blockId?: string; parentId?: string; propertyId?: string } = {}) =>
+    (await request<{ comment: Comment }>(actor, `/api/comments/${pageId}`, 'POST', { text, ...anchor })).comment;
+  const archivePageDiscussion = await postExportComment(owner, historySource.id, '<em data-export-comment-literal="true">데이터베이스 댓글 원문</em> & 검토');
+  const archiveBlockDiscussion = await postExportComment(owner, preservedHistoryRowId, '행의 원래 문단을 가리키는 검토 댓글', { blockId: exportCommentBlockId });
+  await request(owner, `/api/pages/${historySource.id}/sharing/people`, 'POST', { email: 'viewer@example.test', permission: 'comment' });
+  const archiveBlockReply = await postExportComment(viewer, preservedHistoryRowId, '다른 사용자가 남긴 문단 댓글의 답글', { parentId: archiveBlockDiscussion.id });
+  await grantHistorySource('view');
+  const resolvedArchiveThread = await request<{ comment: Comment }>(owner,
+    `/api/comments/${preservedHistoryRowId}/${archiveBlockDiscussion.id}/resolve`, 'PUT');
+  assert.equal(resolvedArchiveThread.comment.resolved, true);
+  const visibleArchiveProperty = await postExportComment(owner, preservedHistoryRowId, '표시된 속성에 남긴 공개 범위의 댓글', { propertyId: historyMemo.id });
+  const visibleArchiveAttachment = await postExportComment(owner, preservedHistoryRowId, '첨부 파일을 제외해도 남아야 할 댓글', { propertyId: htmlAttachment.id });
+  const hiddenArchiveProperty = await postExportComment(owner, preservedHistoryRowId, '숨긴 숫자 속성에만 남긴 댓글', { propertyId: historyAmount.id });
+  const hiddenArchiveReply = await postExportComment(owner, preservedHistoryRowId, '숨긴 속성에 달린 답글', { parentId: hiddenArchiveProperty.id });
+  const filteredArchiveDiscussion = await postExportComment(owner, defaultOnlyPageId, '현재 보기에서 빠진 항목의 댓글');
+  const privateDiscussionSource = await create('연결된 비공개 댓글 원본');
+  const privateDiscussionData = await mutate({ type: 'row.add', row: row('private-export-comment-row', '연결된 비공개 항목') }, privateDiscussionSource.id);
+  const { pageId: privateDiscussionPageId } = await request<{ pageId: string }>(owner,
+    `/api/database/${privateDiscussionSource.id}/row/private-export-comment-row/page`);
+  const privateArchiveDiscussion = await postExportComment(owner, privateDiscussionPageId, '연결된 비공개 원본에만 남긴 댓글');
+  const privateDiscussionLinkId = crypto.randomUUID();
+  await request(owner, `/api/database/${privateDiscussionSource.id}/linked`, 'POST', {
+    id: privateDiscussionLinkId, pageId: nestedHtmlPage.id,
+    view: { ...privateDiscussionData.views[0], id: privateDiscussionLinkId },
+  });
+  const privateDiscussionDenied = await viewer.request.get(`${origin}/api/comments/${privateDiscussionPageId}`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+  });
+  assert.ok([403, 404].includes(privateDiscussionDenied.status()));
+  const noArchiveComments = [hiddenArchiveProperty.text, hiddenArchiveReply.text, filteredArchiveDiscussion.text, privateArchiveDiscussion.text];
+  const readExportDiscussionState = () => Promise.all([
+    request<{ comments: Comment[] }>(owner, `/api/comments/${historySource.id}?readState=1`),
+    request<{ comments: Comment[] }>(owner, `/api/comments/${preservedHistoryRowId}?readState=1`),
+    request<{ comments: Comment[] }>(viewer, `/api/comments/${preservedHistoryRowId}?readState=1`),
+    request<{ items: Array<{ commentId?: string | null; read: boolean }> }>(owner, '/api/inbox?status=active'),
+  ]);
+  const discussionStateBeforeExport = await readExportDiscussionState();
+  assert.ok(discussionStateBeforeExport[3].items.some(({ commentId, read }) => commentId === archiveBlockReply.id && !read));
+  const plainCommentReads: string[] = [], commentWrites: string[] = [];
+  current.on('request', (entry) => {
+    const { pathname, search } = new URL(entry.url());
+    if (!pathname.startsWith('/api/comments/')) return;
+    if (entry.method() !== 'GET') commentWrites.push(pathname);
+    else if (!search) plainCommentReads.push(pathname);
+  });
+  const configureCommentExport = async () => {
+    await openDatabaseExport();
+    assert.equal(await databaseExportFormat.inputValue(), 'html');
+    assert.equal(await exportComments.isChecked(), false);
+    await exportSubpages.check();
+    await exportFolders.check();
+    await databaseExportContent.selectOption('no_files');
+  };
+  await configureCommentExport();
+  const htmlCommentsOff = await downloadDatabaseExport();
+  assert.equal(plainCommentReads.length, 0);
+  assert.ok([...htmlCommentsOff.values()].every((bytes) => !bytes.toString('utf8').includes('data-export-comments')));
+
+  await configureCommentExport();
+  await exportComments.check();
+  await screenshot('database-export-html-comments');
+  const htmlCommentsOn = await downloadDatabaseExport();
+  assert.deepEqual([...htmlCommentsOn.keys()].sort(), [...htmlCommentsOff.keys()].sort());
+  assert.ok(plainCommentReads.includes(`/api/comments/${historySource.id}`));
+  assert.ok(plainCommentReads.includes(`/api/comments/${preservedHistoryRowId}`));
+  assert.equal(plainCommentReads.includes(`/api/comments/${defaultOnlyPageId}`), false);
+  assert.equal(plainCommentReads.includes(`/api/comments/${privateDiscussionPageId}`), false);
+  for (const bytes of htmlCommentsOn.values())
+    for (const excluded of noArchiveComments) assert.equal(bytes.toString('utf8').includes(excluded), false);
+
+  const archiveCommentsUrl = extractHtmlArchive(htmlCommentsOn);
+  await offlinePage.goto(archiveCommentsUrl(htmlIndex));
+  const pageExportComments = offlinePage.locator('[data-export-comments] [data-export-comment-group="page"]');
+  await pageExportComments.getByText(archivePageDiscussion.text, { exact: true }).waitFor();
+  assert.equal(await pageExportComments.locator('[data-export-comment-literal]').count(), 0);
+  await followArchiveLink(archiveTable.getByRole('link', { name: '첫 메모', exact: true }), htmlFirst, archiveCommentsUrl);
+  const rowExportComments = offlinePage.locator('[data-export-comments]');
+  const resolvedBlockArchive = rowExportComments.locator('[data-export-comment-group="inline-resolved"]');
+  await resolvedBlockArchive.getByText(archiveBlockDiscussion.text, { exact: true }).waitFor();
+  await resolvedBlockArchive.getByText(archiveBlockReply.text, { exact: true }).waitFor();
+  assert.equal(await resolvedBlockArchive.locator('[data-export-comment-thread]').count(), 1);
+  assert.equal(await resolvedBlockArchive.locator('[data-export-comment-message]').count(), 2);
+  const visiblePropertyArchive = rowExportComments.locator('[data-export-comment-group="inline"]');
+  await visiblePropertyArchive.getByText(visibleArchiveProperty.text, { exact: true }).waitFor();
+  await visiblePropertyArchive.getByText(historyMemo.name, { exact: true }).waitFor();
+  await visiblePropertyArchive.getByText(visibleArchiveAttachment.text, { exact: true }).waitFor();
+  await visiblePropertyArchive.getByText(htmlAttachment.name, { exact: true }).waitFor();
+  const archiveBlockLink = resolvedBlockArchive.locator(`a[href="#${exportCommentBlockId}"]`);
+  await Promise.all([offlinePage.waitForURL(`${archiveCommentsUrl(htmlFirst)}#${exportCommentBlockId}`), archiveBlockLink.click()]);
+  assert.equal(await offlinePage.locator(':target').textContent(), materializedHistoryBody);
+  await offlinePage.screenshot({ path: join(root, '.playwright-mcp/database-cells-export-html-comments-offline.png'), fullPage: true });
+  assert.deepEqual(offlineRequests, []);
+  await offlineArchive.close();
+  assert.deepEqual(commentWrites, []);
+  assert.deepEqual(await readExportDiscussionState(), discussionStateBeforeExport);
+  console.log('Verified: HTML comment export is opt-in, keeps resolved threads and replies with block navigation, and preserves permissions and read state');
 
   stage = 'page action Trash waits for confirmation and restores the database with its original rows';
   const beforePageTrash = await historyData();
@@ -2358,7 +2468,7 @@ try {
   assert.deepEqual(restoredDatabaseData.views, beforePageTrash.views);
   const restoredRowDocument = await request<Page & { content: string }>(owner, `/api/pages/${preservedHistoryRowId}`);
   assert.equal(restoredRowDocument.id, preservedHistoryRowId);
-  assert.equal(restoredRowDocument.content, materializedHistoryBody);
+  assert.equal(restoredRowDocument.content, commentedRowContent);
   console.log('Verified: database page menu keyboard, canonical link, Favorites, shared undo, structure lock, history, permissions, narrow layout, both duplication modes, and reversible Trash');
 
   stage = 'twelve-column geometry and quiet display cells';

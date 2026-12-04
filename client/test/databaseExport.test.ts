@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { unzipSync } from 'fflate';
 import { normalizeDatabase } from '../../worker/src/lib/database';
+import type { Comment } from '../src/lib/api';
 import { exportDatabase, type DatabaseExportPage } from '../src/lib/databaseExport';
 
 async function entries(blob: Blob) {
@@ -183,6 +184,92 @@ test('HTML bundles each authorized upload once and excludes file values when req
   assert.deepEqual(Object.keys(excluded), ['Pictures.html', 'Pictures/First.html', 'Pictures/Second.html']);
   for (const content of Object.values(excluded)) assert.doesNotMatch(content, /photo_hash|example\.test|assets\//);
   assert.deepEqual(calls, [upload]);
+});
+
+test('HTML comments preserve complete scoped threads, current block links, and escaped saved excerpts', async () => {
+  const data = normalizeDatabase({ title: '업무', schema: { properties: [
+    { id: 'title', type: 'title', name: 'Name' },
+    { id: 'score', type: 'number', name: '점수' },
+    { id: 'secret', type: 'text', name: '숨긴 속성' },
+    { id: 'files', type: 'file', name: 'Attachments' },
+  ] }, rows: [
+    { id: 'row', pageId: 'note', cells: { title: '내보낸 행', score: 3, secret: 'Hidden cell', files: ['/uploads/image.png'] } },
+    { id: 'lazy', cells: { title: '열지 않은 행', score: 1 } },
+    { id: 'filtered', pageId: 'filtered_doc', cells: { title: 'Filtered row', score: -1 } },
+  ], views: [{ id: 'default', name: 'View', type: 'table', hiddenProperties: ['secret'],
+    filters: [{ id: 'filter', propertyId: 'score', operator: 'gte', value: 0 }],
+  }] });
+  const nested = normalizeDatabase({ title: '중첩 표', schema: data.schema, rows: [] });
+  const linkId = crypto.randomUUID();
+  const text = (value: string) => ({ type: 'text', text: value, styles: {} });
+  const content = JSON.stringify([
+    { id: 'selected', type: 'paragraph', props: {}, content: [text('Changed after annotation')], children: [] },
+    { id: 'quilt-export-property-2', type: 'paragraph', props: {}, content: [text('Colliding block anchor')], children: [] },
+    { id: 'linked', type: 'linkedDatabase', props: { linkedViewId: linkId }, content: [], children: [] },
+  ]);
+  const pages: DatabaseExportPage[] = [
+    { id: 'note', title: 'Note', parentId: 'source', type: 'doc', content, childIds: ['child', 'nested'] },
+    { id: 'child', title: 'Appendix', parentId: 'note', type: 'doc', content: 'Nested page body' },
+    { id: 'nested', title: '중첩 표', parentId: 'note', type: 'database', content: '', database: { data: nested, view: nested.views[0] } },
+  ];
+  const stamp = Date.parse('2026-12-05T03:14:00.000Z');
+  const comment = (id: string, text: string, fields: Partial<Comment> = {}): Comment => ({
+    id, text, parentId: null, authorName: '<Author>', authorId: 'opaque_author_id', createdAt: stamp, resolved: false,
+    reactions: [], ...fields,
+  });
+  const quote = 'Saved <selected> text';
+  const discussions: Record<string, Comment[]> = {
+    source: [comment('root', 'Database discussion'), comment('done', 'Resolved database discussion', { resolved: true })],
+    note: [
+      comment('text', 'Selected discussion', { blockId: 'selected', resolved: true, textAnchor: {
+        ranges: [{ blockId: 'selected', start: 0, end: quote.length, quote }],
+      } }),
+      comment('reply', 'First reply\nNew line', { parentId: 'text', createdAt: stamp + 1000, editedAt: stamp + 2000 }),
+      comment('legacy', 'Nested reply', { parentId: 'reply', createdAt: stamp + 2000 }),
+      comment('score_thread', 'Visible field thread', { propertyId: 'score' }),
+      comment('private_thread', 'Hidden field thread', { propertyId: 'secret' }),
+      comment('private_reply', 'Hidden field reply', { parentId: 'private_thread' }),
+      comment('file_thread', 'Visible attachment discussion', { propertyId: 'files' }),
+      comment('gone', 'Deleted block discussion', { blockId: 'deleted', textAnchor: {
+        ranges: [{ blockId: 'deleted', start: 1, end: 4, quote: 'Old' }],
+      } }),
+    ],
+    child: [comment('nested_note', 'Owned by nested document')],
+    nested: [comment('nested_database', 'Owned by nested database')],
+  };
+  const called: string[] = [];
+  const options = { data, view: data.views[0], databaseId: 'source', format: 'html' as const, locale: 'ko', includeSubpages: true,
+    createFolders: true, includeFiles: false, commentLabels: { title: '내보낸 댓글', block: '본문으로 이동' },
+    loadPage: async (id: string) => pages.find((page) => page.id === id) ?? null,
+    loadLinkedView: async () => ({ data: nested, view: nested.views[0], sourceId: 'unrelated_link_source' }),
+    loadComments: async (id: string) => { called.push(id); return discussions[id] ?? []; },
+  };
+  const files = await entries((await exportDatabase(options)).blob);
+  assert.deepEqual(called.sort(), ['child', 'nested', 'note', 'source']);
+  const database = files['업무.html'];
+  assert.ok(database.includes('<h2>내보낸 댓글</h2>') && database.includes('Resolved database discussion'));
+  assert.match(database, /data-export-comment-group="page".*data-export-comment-group="page-resolved"/s);
+  const note = files['업무/내보낸 행.html'];
+  assert.match(note, /data-export-comment-group="inline".*data-export-comment-group="inline-resolved"/s);
+  assert.ok(note.includes('<a data-export-comment-context href="#selected">본문으로 이동</a>'));
+  assert.ok(note.includes('<dt id="quilt-export-property-2-property">점수</dt>'));
+  assert.ok(note.includes('href="#quilt-export-property-2-property">점수</a>'));
+  assert.ok(note.includes('Saved &lt;selected&gt; text') && note.includes('Deleted block discussion'));
+  assert.ok(note.includes('First reply<br>New line') && note.includes('Nested reply') && note.includes('&lt;Author&gt;'));
+  assert.ok(note.includes('datetime="2026-12-05T03:14:00.000Z"'));
+  assert.ok(note.includes('<span data-export-comment-context>Attachments</span>') && note.includes('Visible attachment discussion'));
+  assert.doesNotMatch(note, /href="#deleted|opaque_author_id|\/uploads\/image\.png|Hidden field|Hidden cell/);
+  assert.doesNotMatch(note.slice(note.indexOf('<section data-export-comments')), /숨긴 속성/);
+  assert.ok(files['업무/내보낸 행/Appendix.html'].includes('Owned by nested document'));
+  assert.ok(files['업무/내보낸 행/중첩 표.html'].includes('Owned by nested database'));
+  assert.doesNotMatch(files['업무/열지 않은 행.html'], /data-export-comments/);
+
+  const markdown = await entries((await exportDatabase({ ...options, format: 'markdown' })).blob);
+  assert.doesNotMatch(markdown['업무/내보낸 행.md'], /Selected discussion|내보낸 댓글/);
+  const without = await entries((await exportDatabase({ ...options, loadComments: undefined })).blob);
+  assert.doesNotMatch(without['업무.html'], /data-export-comments/);
+  assert.doesNotMatch(without['업무/내보낸 행.html'], /data-export-comments|quilt-export-property-2-property/);
+  assert.equal(called.length, 4);
 });
 
 test('a saved view that only shows sub-items exports those rows and their pages', async () => {
