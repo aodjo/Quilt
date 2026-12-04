@@ -15,13 +15,27 @@ import { rowValue } from './databaseView';
 import type { Block } from './editor/block-types';
 import { isParseError, parseContent } from './editor/serialization';
 
-export interface DatabaseExportPdfArchiveOptions extends DatabaseExportPdfOptions {
-  databaseId: string;
-  createFolders: boolean;
-  loadPage: (id: string) => Promise<DatabaseExportPage | null>;
+type ExportablePage = DatabaseExportPage & { wrappedKey?: string | null };
+
+interface PdfArchiveLoaders {
+  loadPage?: (id: string) => Promise<ExportablePage | null>;
   loadAsset?: DatabaseExportOptions['loadAsset'];
   loadLinkedView?: DatabaseExportOptions['loadLinkedView'];
 }
+
+export interface DatabaseExportPdfArchiveOptions extends DatabaseExportPdfOptions, PdfArchiveLoaders {
+  databaseId: string;
+  createFolders: boolean;
+  loadPage: NonNullable<PdfArchiveLoaders['loadPage']>;
+}
+
+export interface DocumentExportPdfOptions extends Omit<DatabaseExportPdfOptions, keyof DatabaseExportData>, PdfArchiveLoaders {
+  page: ExportablePage;
+  includeSubpages?: boolean;
+  createFolders?: boolean;
+}
+
+type PackageRoot = { kind: 'table'; id: string; database: DatabaseExportData } | { kind: 'document'; page: ExportablePage };
 
 interface Entry extends DatabasePdfArchiveReference {
   folder: string;
@@ -37,7 +51,6 @@ interface TableEntry extends Entry {
 
 interface DocumentEntry extends Entry {
   kind: 'document';
-  parent: Entry;
   blocks: Block[];
   fields: DatabasePdfDocumentContent['fields'];
   children: Entry[];
@@ -65,21 +78,32 @@ function relativePath(from: string, to: string) {
   return '../'.repeat(parents.length - common) + parts.slice(common).join('/');
 }
 
-export async function exportDatabasePdfArchive(options: DatabaseExportPdfArchiveOptions): Promise<{ blob: Blob; filename: string }> {
+export function exportDatabasePdfArchive(options: DatabaseExportPdfArchiveOptions): Promise<{ blob: Blob; filename: string }> {
+  return exportPdfPackage({ kind: 'table', id: options.databaseId, database: options }, options);
+}
+
+export async function exportDocumentPdf({ page, ...options }: DocumentExportPdfOptions): Promise<{ blob: Blob; filename: string }> {
+  if (page.type !== 'doc' || page.wrappedKey) throw new Error();
+  return exportPdfPackage({ kind: 'document', page }, options);
+}
+
+async function exportPdfPackage(source: PackageRoot, options: Omit<DocumentExportPdfOptions, 'page'>) {
   const {
-    data, databaseId, titleFallback = 'Untitled', createFolders, choices, signal, loadPage, loadLinkedView, loadAsset,
+    titleFallback = 'Untitled', createFolders, choices, signal, loadPage, loadLinkedView, loadAsset,
     includeFiles = true, loadFont = loadDatabasePdfFont,
   } = options;
   signal?.throwIfAborted();
+  const archive = source.kind === 'table' || options.includeSubpages === true;
+  const title = (source.kind === 'table' ? source.database.data.title : source.page.title) || titleFallback;
   const fallback = databaseExportSafeName(titleFallback) || 'Untitled';
-  const base = databaseExportSafeName(data.title) || fallback;
+  const base = databaseExportSafeName(title) || fallback;
   const rootPath = `${base}.pdf`;
   const allocate = databaseExportArchivePaths(fallback, rootPath);
   const seen = new Map<string, Entry>();
   const planned: Array<TableEntry | DocumentEntry> = [];
   const assets = new Map<string, { name: string; bytes: Uint8Array }>();
   const assetFolder = base.normalize('NFKC').toLowerCase() === 'assets' ? 'assets (2)' : 'assets';
-  const root = { title: data.title || titleFallback, path: rootPath, folder: createFolders ? base : '' };
+  const root = { title, path: rootPath, folder: createFolders ? base : '' };
 
   function addEntry(title: string, parent: Entry) {
     const stem = allocate(parent.folder, title, 'pdf');
@@ -89,9 +113,16 @@ export async function exportDatabasePdfArchive(options: DatabaseExportPdfArchive
   async function readPage(id: string, parentId: string) {
     if (seen.has(id)) return;
     signal?.throwIfAborted();
-    const page = await loadPage(id);
+    const page = await loadPage?.(id);
     signal?.throwIfAborted();
-    if (page?.id === id && page.parentId === parentId) return page;
+    if (page?.id === id && page.parentId === parentId && !page.wrappedKey) return page;
+  }
+
+  async function readAsset(url: string) {
+    signal?.throwIfAborted();
+    const asset = await loadAsset?.(url);
+    signal?.throwIfAborted();
+    return asset && asset.bytes.length > 0 && asset.bytes.length <= MAX_UPLOAD_BYTES ? asset : null;
   }
 
   function fieldsFor(projection: TableEntry['projection'], row: TableEntry['projection']['rows'][number]): DocumentEntry['fields'] {
@@ -130,7 +161,7 @@ export async function exportDatabasePdfArchive(options: DatabaseExportPdfArchive
     return table;
   }
 
-  async function addDocument(title: string, parent: Entry, page?: DatabaseExportPage, fields: DocumentEntry['fields'] = []) {
+  async function addDocument(title: string, parent: Entry | undefined, page?: ExportablePage, fields: DocumentEntry['fields'] = []) {
     if (page && seen.has(page.id)) return;
     let blocks: Block[] = [];
     if (page) {
@@ -138,19 +169,21 @@ export async function exportDatabasePdfArchive(options: DatabaseExportPdfArchive
       if (isParseError(blocks)) return;
     }
     const entry: DocumentEntry = {
-      ...addEntry(title, parent), kind: 'document', parent, blocks, fields, children: [], linked: new Map(),
+      ...(parent ? addEntry(title, parent) : root), kind: 'document', blocks, fields, children: [], linked: new Map(),
     };
     planned.push(entry);
     if (!page) return entry;
     seen.set(page.id, entry);
-    for (const id of page.childIds ?? []) {
-      const child = await readPage(id, page.id);
-      if (!child) continue;
-      const childTitle = child.title || titleFallback;
-      const added = child.type === 'doc'
-        ? await addDocument(childTitle, entry, child)
-        : child.database && await addTable(child.database, child.id, addEntry(childTitle, entry));
-      if (added) entry.children.push(added);
+    if (archive) {
+      for (const id of page.childIds ?? []) {
+        const child = await readPage(id, page.id);
+        if (!child) continue;
+        const childTitle = child.title || titleFallback;
+        const added = child.type === 'doc'
+          ? await addDocument(childTitle, entry, child)
+          : child.database && await addTable(child.database, child.id, addEntry(childTitle, entry));
+        if (added) entry.children.push(added);
+      }
     }
     if (loadLinkedView) {
       const ids = new Set<string>();
@@ -159,15 +192,19 @@ export async function exportDatabasePdfArchive(options: DatabaseExportPdfArchive
       for (const linkedId of ids) {
         signal?.throwIfAborted();
         const projection = await loadLinkedView(page.id, linkedId);
+        signal?.throwIfAborted();
         if (projection) entry.linked.set(linkedId, projection);
       }
     }
     return entry;
   }
 
-  const [fontBytes, { subsetDatabasePdfFont }] = await Promise.all([
-    loadFont(signal), import('./databasePdfArchiveFont'), addTable(options, databaseId, root),
+  const [fontBytes, { subsetDatabasePdfFont }, rootEntry] = await Promise.all([
+    loadFont(signal), import('./databasePdfArchiveFont'), source.kind === 'table'
+      ? addTable(source.database, source.id, root)
+      : addDocument(title, undefined, source.page),
   ]);
+  if (!rootEntry) throw new Error();
 
   const entries: Zippable = Object.create(null);
   const assetEntries = new Map<string, Uint8Array>();
@@ -201,7 +238,7 @@ export async function exportDatabasePdfArchive(options: DatabaseExportPdfArchive
     }
   }
 
-  if (includeFiles && loadAsset) {
+  if (archive && includeFiles && loadAsset) {
     const uploads = new Set<string>();
     for (const entry of planned) {
       signal?.throwIfAborted();
@@ -212,11 +249,11 @@ export async function exportDatabasePdfArchive(options: DatabaseExportPdfArchive
     for (let offset = 0; offset < urls.length; offset += 8) {
       signal?.throwIfAborted();
       const batch = urls.slice(offset, offset + 8);
-      const loaded = await Promise.all(batch.map((url) => loadAsset(url)));
+      const loaded = await Promise.all(batch.map((url) => readAsset(url)));
       signal?.throwIfAborted();
       for (const [index, url] of batch.entries()) {
         const asset = loaded[index];
-        if (!asset || !asset.bytes.length || asset.bytes.length > MAX_UPLOAD_BYTES) continue;
+        if (!asset) continue;
         const [, basename, suffix] = DATABASE_EXPORT_UPLOAD.exec(url)!;
         const extension = suffix.toLowerCase();
         const name = asset.name.replace(/\.[A-Za-z0-9]+$/, '') || basename;
@@ -228,6 +265,8 @@ export async function exportDatabasePdfArchive(options: DatabaseExportPdfArchive
       }
     }
   }
+  const previewAsset = archive ? (assets.size ? async (url: string) => assets.get(url) ?? null : undefined)
+    : includeFiles && loadAsset ? readAsset : undefined;
   for (const entry of planned) {
     signal?.throwIfAborted();
     const from = (target: Entry) => relativePath(entry.path, target.path);
@@ -253,19 +292,20 @@ export async function exportDatabasePdfArchive(options: DatabaseExportPdfArchive
       });
     } else {
       const content: DatabasePdfDocumentContent = {
-        title: entry.title, blocks: entry.blocks, fields: entry.fields, parent: reference(entry.parent),
+        title: entry.title, blocks: entry.blocks, fields: entry.fields, parent: entry.parent ? reference(entry.parent) : undefined,
         children: entry.children.map(reference), linked: entry.linked,
         resolvePage: (id) => {
-          const target = seen.get(id);
+          const target = archive && seen.get(id);
           return target ? reference(target) : undefined;
         },
       };
       bytes = await renderDatabaseDocumentPdf(content, {
         ...options,
         loadFont: async () => subsetDatabasePdfFont(fontBytes, databasePdfDocumentStrings(content, options)),
-        loadAsset: assets.size ? async (url) => assets.get(url) ?? null : undefined,
+        loadAsset: previewAsset,
       });
     }
+    if (!archive) return { blob: new Blob([Uint8Array.from(bytes).buffer], { type: 'application/pdf' }), filename: rootPath };
     accountArchiveFile(entry.path, bytes);
     entries[entry.path] = bytes;
   }

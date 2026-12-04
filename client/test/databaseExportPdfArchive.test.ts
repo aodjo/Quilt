@@ -5,7 +5,7 @@ import { unzipSync } from 'fflate';
 import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream } from 'pdf-lib';
 import { normalizeDatabase } from '../../worker/src/lib/database';
 import type { DatabaseExportPage } from '../src/lib/databaseExport';
-import { exportDatabasePdfArchive } from '../src/lib/databaseExportPdfArchive';
+import { exportDatabasePdfArchive, exportDocumentPdf } from '../src/lib/databaseExportPdfArchive';
 
 function parseStream(value: unknown) {
   assert.ok(value instanceof PDFRawStream);
@@ -164,4 +164,89 @@ test('PDF ZIP uses real scoped descendants with offline file, relative navigatio
   const flatEntries = unzipSync(new Uint8Array(await flatWithFiles.blob.arrayBuffer()));
   assert.ok(Object.keys(flatEntries).every((path) => !path.includes('/')));
   for (const [name, bytes] of originals) assert.deepEqual(flatEntries[name], new Uint8Array(bytes));
+});
+
+test('ordinary document PDF respects the root title/body, permission-scoped mixed descendants, and linked saved views', async () => {
+  const attachment = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aFOsAAAAASUVORK5CYII=', 'base64');
+  const linkedId = '172a52ea-a891-4ea6-96bf-2a27254ad7ab';
+  const encodeBlock = (id: string, type: string, text: string, props = {}) => ({
+    id, type, props, children: [], content: text ? [{ type: 'text', text, styles: {} }] : [],
+  });
+  const page: DatabaseExportPage = {
+    id: 'root', type: 'doc', title: '../문서/제목', parentId: 'no-exported-parent',
+    childIds: ['note', 'db', 'encrypted', 'moved', 'stale-id'],
+    content: JSON.stringify([
+      encodeBlock('title', 'heading', '실제 문서 똠 힣', { level: 1 }),
+      encodeBlock('list', 'bulletListItem', '본문을 함께 내보냅니다'),
+      encodeBlock('preview', 'urlEmbed', '본문 첨부', { url: '/uploads/report.png' }),
+      encodeBlock('view', 'linkedDatabase', '', { linkedViewId: linkedId, linkedDisplay: 'page' }),
+    ]),
+  };
+  const nested = normalizeDatabase({
+    title: '작업 데이터',
+    schema: { properties: [{ id: 'title', type: 'title', name: '제목' }] },
+    rows: [
+      { id: 'materialized', pageId: 'item-page', cells: { title: '열어 본 행' } },
+      { id: 'lazy', cells: { title: '열지 않은 행' } },
+      { id: 'excluded', pageId: 'filtered', cells: { title: '제외된 행' } },
+    ],
+    views: [{ id: 'view', type: 'table', name: '정리된 보기', filters: [
+      { id: 'omit', propertyId: 'title', operator: 'not_equals', value: '제외된 행' },
+    ] }],
+  });
+  const docs = new Map<string, DatabaseExportPage & { wrappedKey?: string }>([
+    ['note', { id: 'note', type: 'doc', title: '하위 문서', content: '# 하위 문서 실제 내용', parentId: 'root' }],
+    ['db', { id: 'db', type: 'database', title: '작업 데이터', content: '', parentId: 'root',
+      database: { data: nested, view: nested.views[0] } }],
+    ['item-page', { id: 'item-page', type: 'doc', title: '열어 본 행', content: '# 행의 본문', parentId: 'db' }],
+    ['encrypted', { id: 'encrypted', type: 'doc', title: '금고', content: 'ciphertext', wrappedKey: 'protected', parentId: 'root' }],
+    ['moved', { id: 'moved', type: 'doc', title: '이동', content: '# 상관없는 내용', parentId: 'different-root' }],
+    ['stale-id', { id: 'wrong-id', type: 'doc', title: '새 페이지', content: '# 다른 페이지', parentId: 'root' }],
+  ]);
+  const childLookups: string[] = [], linkLookups: string[][] = [], assetLookups: string[] = [];
+  const options = {
+    page, locale: 'ko', origin: 'https://quilt.example', createFolders: true,
+    loadFont: async () => readFile(new URL('../public/fonts/quilt-noto-sans-kr-regular.ttf', import.meta.url)),
+    loadPage: async (id: string) => { childLookups.push(id); return docs.get(id) ?? null; },
+    loadAsset: async (url: string) => { assetLookups.push(url); return { name: 'report.png', bytes: attachment }; },
+    loadLinkedView: async (host: string, id: string) => {
+      linkLookups.push([host, id]);
+      return { data: nested, view: nested.views[0], sourceId: 'db' };
+    },
+  };
+
+  const single = await exportDocumentPdf(options);
+  assert.equal(single.filename, '_문서_제목.pdf');
+  assert.equal(single.blob.type, 'application/pdf');
+  assert.deepEqual(childLookups, []);
+  const root = await PDFDocument.load(await single.blob.arrayBuffer());
+  assert.equal(root.getTitle(), page.title);
+  assert.match(documentText(root), /실제 문서 똠 힣.*본문을 함께 내보냅니다.*본문 첨부.*작업 데이터/s);
+  assert.match(documentText(root), /열어 본 행.*열지 않은 행/s);
+  assert.doesNotMatch(documentText(root), /하위 문서 실제 내용|행의 본문|제외된 행/);
+  assert.deepEqual(linkValues(root, 'GoToR'), []);
+  assert.ok(root.getPage(0).node.Resources()?.has(PDFName.XObject), 'The loaded attachment should render in the single PDF');
+
+  const result = await exportDocumentPdf({ ...options, includeSubpages: true });
+  assert.equal(result.filename, '_문서_제목.zip');
+  assert.equal(result.blob.type, 'application/zip');
+  assert.deepEqual(childLookups, ['note', 'db', 'item-page', 'encrypted', 'moved', 'stale-id']);
+  assert.deepEqual(linkLookups, [['root', linkedId], ['root', linkedId]]);
+  assert.deepEqual(assetLookups, ['/uploads/report.png', '/uploads/report.png']);
+  const files = unzipSync(new Uint8Array(await result.blob.arrayBuffer()));
+  assert.deepEqual(Object.keys(files), [
+    '_문서_제목.pdf', '_문서_제목/하위 문서.pdf', '_문서_제목/작업 데이터.pdf', '_문서_제목/작업 데이터/열어 본 행.pdf',
+    '_문서_제목/작업 데이터/열지 않은 행.pdf', 'assets/report.png',
+  ]);
+  assert.deepEqual(files['assets/report.png'], new Uint8Array(attachment));
+  const archived = await PDFDocument.load(files['_문서_제목.pdf']);
+  assert.deepEqual(linkValues(archived, 'GoToR'), [
+    '_문서_제목/작업 데이터.pdf', '_문서_제목/하위 문서.pdf', '_문서_제목/작업 데이터.pdf',
+  ]);
+  assert.doesNotMatch(documentText(archived), /열어 본 행|열지 않은 행|ciphertext/);
+  assert.match(documentText(await PDFDocument.load(files['_문서_제목/작업 데이터/열어 본 행.pdf'])), /행의 본문/);
+  assert.deepEqual(linkValues(await PDFDocument.load(files['_문서_제목/하위 문서.pdf']), 'GoToR'), ['../_문서_제목.pdf']);
+  await assert.rejects(exportDocumentPdf({
+    ...options, page: { ...page, wrappedKey: 'protected' }, loadFont: async () => assert.fail('Encrypted root must be rejected before loading assets'),
+  }));
 });

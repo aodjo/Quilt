@@ -16,7 +16,7 @@ export interface DatabasePdfDocumentContent {
   title: string;
   blocks: readonly Block[];
   fields: ReadonlyArray<{ name: string; value: string; files?: string[] }>;
-  parent: DatabasePdfArchiveReference;
+  parent?: DatabasePdfArchiveReference;
   children: readonly DatabasePdfArchiveReference[];
   linked: ReadonlyMap<string, DatabaseExportData>;
   resolvePage: (id: string) => DatabasePdfArchiveReference | undefined;
@@ -39,7 +39,7 @@ function databaseCellText(projection: ReturnType<typeof projectDatabaseExport>, 
 export function* databasePdfDocumentStrings(content: DatabasePdfDocumentContent, options: DocumentPdfOptions): Iterable<string> {
   yield '‹ •';
   yield content.title;
-  yield content.parent.title;
+  if (content.parent) yield content.parent.title;
   for (const child of content.children) yield child.title;
   for (const { name, value, files } of content.fields) {
     yield name;
@@ -234,7 +234,7 @@ export async function renderDatabaseDocumentPdf(content: DatabasePdfDocumentCont
     }
   }
 
-  write(`‹ ${parent.title}`, { link: { path: parent.path }, after: 9 * ratio, size: 9 * ratio });
+  if (parent) write(`‹ ${parent.title}`, { link: { path: parent.path }, after: 9 * ratio, size: 9 * ratio });
   write(title, { size: 21 * ratio, after: 11 * ratio });
   for (const { name, value, files } of fields) {
     if (value) write(`${name}: ${value}`);
