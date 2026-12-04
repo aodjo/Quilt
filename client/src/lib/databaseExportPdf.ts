@@ -101,38 +101,66 @@ function textWrapper(font: PDFFont, locale?: string) {
     if (widthCache.size < 2048) widthCache.set(value, width);
     return width;
   };
+  const normalize = (raw: string) => Array.from(raw.normalize('NFC').replace(/\r\n?/g, '\n').replace(/\t/g, '    '), (character) => {
+    if (character === '\n' || supported.has(character.codePointAt(0)!)) return character;
+    return /[\p{Cc}\p{Cf}]/u.test(character) ? '' : replacement;
+  }).join('');
 
-  return (raw: string, width: number, size: number, preserveIndent = false): string[] => {
+  function positioned(raw: string, width: number, size: number, preserveIndent = false) {
     const max = (width - 0.5) / size;
-    const lines: string[] = [];
-    const normalized = raw.normalize('NFC').replace(/\r\n?/g, '\n').replace(/\t/g, '    ');
-    for (const paragraph of normalized.split('\n')) {
-      const text = Array.from(paragraph, (character) => {
-        if (supported.has(character.codePointAt(0)!)) return character;
-        return /[\p{Cc}\p{Cf}]/u.test(character) ? '' : replacement;
-      }).join('');
+    const lines: Array<{ text: string; start: number }> = [];
+    let paragraphOffset = 0;
+    for (const text of normalize(raw).split('\n')) {
       let line = '';
+      let start = paragraphOffset;
       let used = 0;
       const next = () => {
-        lines.push(line.trimEnd());
+        lines.push({ text: line.trimEnd(), start });
         line = '';
         used = 0;
       };
-      const append = (part: string) => {
+      const append = (part: string, offset: number) => {
         if (!preserveIndent && !line && !part.trim()) return;
         const amount = measure(part);
         if (line && used + amount > max) next();
         if (!preserveIndent && !line && !part.trim()) return;
+        if (!line) start = paragraphOffset + offset;
         line += part;
         used += amount;
       };
-      for (const { segment } of segmentWords.segment(text)) {
-        if (measure(segment) <= max || !segment.trim()) append(segment);
-        else for (const { segment: part } of segmentGraphemes.segment(segment)) append(part);
+      for (const { segment, index } of segmentWords.segment(text)) {
+        if (measure(segment) <= max || !segment.trim()) append(segment, index);
+        else for (const { segment: part, index: inside } of segmentGraphemes.segment(segment)) append(part, index + inside);
       }
       next();
+      paragraphOffset += text.length + 1;
     }
     return lines;
+  }
+
+  function normalizedOffsets(raw: string, offsets: readonly number[]) {
+    const mapped = new Map<number, number>();
+    const positions = [...new Set(offsets)].sort((left, right) => left - right);
+    if (!positions.length) return mapped;
+    let offsetIndex = 0;
+    let length = 0;
+    for (const { segment, index } of segmentGraphemes.segment(raw)) {
+      if (offsetIndex === positions.length) break;
+      const end = index + segment.length;
+      const normalizedLength = normalize(segment).length;
+      while (offsetIndex < positions.length && positions[offsetIndex] < end) {
+        const offset = positions[offsetIndex++];
+        mapped.set(offset, length + Math.min(normalizedLength, normalize(segment.slice(0, offset - index)).length));
+      }
+      length += normalizedLength;
+    }
+    for (; offsetIndex < positions.length; offsetIndex++) mapped.set(positions[offsetIndex], length);
+    return mapped;
+  }
+
+  return {
+    wrap: (raw: string, width: number, size: number) => positioned(raw, width, size).map(({ text }) => text),
+    positioned, normalizedOffsets,
   };
 }
 
@@ -188,8 +216,7 @@ export async function createDatabasePdfLayout(options: Pick<DatabaseExportPdfOpt
   const outer = 32;
   const available = pageWidth - 2 * outer;
   const ratio = scale / 100;
-  const wrap = textWrapper(font, locale);
-  return { pdf, font, pageWidth, pageHeight, outer, available, ratio, wrap, finish };
+  return { pdf, font, pageWidth, pageHeight, outer, available, ratio, ...textWrapper(font, locale), finish };
 
   async function finish() {
     const pages = pdf.getPages();

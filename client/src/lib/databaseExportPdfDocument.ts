@@ -1,5 +1,5 @@
 import { rgb, type PDFImage } from 'pdf-lib';
-import type { Block } from './editor/block-types';
+import type { Block, InlineContent } from './editor/block-types';
 import type { DatabaseExportData, DatabaseExportOptions } from './databaseExport';
 import { projectDatabaseExport } from './databaseExport';
 import {
@@ -28,9 +28,8 @@ type DocumentPdfOptions = Pick<DatabaseExportPdfOptions, 'locale' | 'pageSize' |
 const QUOTE_BAR = rgb(0.67, 0.72, 0.8);
 const SOFT_FILL = rgb(0.95, 0.96, 0.98);
 
-function blockText(block: Block) {
-  return block.content.map((item) => item.type === 'text' ? item.text : `@${item.name}`).join('');
-}
+const inlineText = (item: InlineContent) => item.type === 'text' ? item.text : `@${item.name}`;
+const blockText = (block: Block) => block.content.map(inlineText).join('');
 
 function databaseCellText(projection: ReturnType<typeof projectDatabaseExport>, row: (typeof projection.rows)[number],
   property: (typeof projection.properties)[number], includeFiles: boolean | undefined) {
@@ -68,7 +67,8 @@ export function* databasePdfDocumentStrings(content: DatabasePdfDocumentContent,
 
 export async function renderDatabaseDocumentPdf(content: DatabasePdfDocumentContent, options: DocumentPdfOptions) {
   const { title, fields, blocks, parent, children, linked, resolvePage } = content;
-  const { pdf, font, pageWidth, pageHeight, outer, available, ratio, wrap, finish } = await createDatabasePdfLayout(options, title);
+  const { pdf, font, pageWidth, pageHeight, outer, available, ratio, positioned, normalizedOffsets, finish } =
+    await createDatabasePdfLayout(options, title);
   const baseSize = 10.5 * ratio;
   const bottom = outer + 16;
   let page = pdf.addPage([pageWidth, pageHeight]);
@@ -82,7 +82,8 @@ export async function renderDatabaseDocumentPdf(content: DatabasePdfDocumentCont
     decoration?: 'code' | 'quote';
     muted?: boolean;
     link?: DatabasePdfLink;
-    inlineLinks?: Array<{ text: string; link: DatabasePdfLink }>;
+    inlineLinks?: Array<{ start: number; end: number; link: DatabasePdfLink }>;
+    inlineOffset?: number;
   };
 
   function ensureSpace(height: number) {
@@ -92,12 +93,17 @@ export async function renderDatabaseDocumentPdf(content: DatabasePdfDocumentCont
   }
 
   function write(text: string, style: Style = {}) {
-    const { indent = 0, size = baseSize, after = 5 * ratio, decoration, muted, link, inlineLinks } = style;
+    const { indent = 0, size = baseSize, after = 5 * ratio, decoration, muted, link, inlineLinks = [], inlineOffset = 0 } = style;
     const inset = decoration ? 7 * ratio : 0;
     const width = available - indent - inset * 2;
     const x = outer + indent;
     const lineHeight = size * 1.48;
-    for (const line of wrap(text, width, size, decoration === 'code')) {
+    const offsets = normalizedOffsets(text, inlineLinks.flatMap(({ start, end }) => [start + inlineOffset, end + inlineOffset]));
+    const spans = inlineLinks.map(({ start, end, link }) => ({
+      start: offsets.get(start + inlineOffset)!, end: offsets.get(end + inlineOffset)!, link,
+    }));
+    let nextSpan = 0;
+    for (const { text: line, start: lineStart } of positioned(text, width, size, decoration === 'code')) {
       ensureSpace(lineHeight);
       if (decoration === 'code') page.drawRectangle({ x, y: y - lineHeight, width: available - indent, height: lineHeight, color: SOFT_FILL });
       if (decoration === 'quote') page.drawRectangle({ x, y: y - lineHeight, width: 2 * ratio, height: lineHeight, color: QUOTE_BAR });
@@ -105,11 +111,14 @@ export async function renderDatabaseDocumentPdf(content: DatabasePdfDocumentCont
         const baseline = y - size * 1.12;
         page.drawText(line, { x: x + inset, y: baseline, font, size, color: link ? PDF_LINK : muted ? PDF_MUTED : PDF_TEXT });
         if (link) drawDatabasePdfLink(page, link, x + inset, baseline, font.widthOfTextAtSize(line, size), size);
-        for (const inline of inlineLinks ?? []) {
-          const start = line.indexOf(inline.text);
-          if (start < 0) continue;
+        const lineEnd = lineStart + line.length;
+        while (nextSpan < spans.length && spans[nextSpan].end <= lineStart) nextSpan++;
+        for (let i = nextSpan; i < spans.length && spans[i].start < lineEnd; i++) {
+          const inline = spans[i];
+          const start = Math.max(inline.start - lineStart, 0), end = Math.min(inline.end - lineStart, line.length);
+          if (start >= end) continue;
           const left = x + inset + font.widthOfTextAtSize(line.slice(0, start), size);
-          const linkWidth = font.widthOfTextAtSize(inline.text, size);
+          const linkWidth = font.widthOfTextAtSize(line.slice(start, end), size);
           drawDatabasePdfLink(page, inline.link, left, baseline, linkWidth, size);
           page.drawLine({ start: { x: left, y: baseline - 1 }, end: { x: left + linkWidth, y: baseline - 1 },
             color: PDF_LINK, thickness: 0.55 });
@@ -121,6 +130,7 @@ export async function renderDatabaseDocumentPdf(content: DatabasePdfDocumentCont
   }
 
   function authoredLink(value: string): DatabasePdfLink | undefined {
+    if (options.includeFiles === false && value.startsWith('/uploads/')) return;
     const internal = /^\/([A-Za-z0-9_-]{1,128})(?:#[A-Za-z0-9_-]+)?$/.exec(value);
     const target = internal && resolvePage(internal[1]);
     if (target) return { path: target.path };
@@ -166,12 +176,15 @@ export async function renderDatabaseDocumentPdf(content: DatabasePdfDocumentCont
       options.signal?.throwIfAborted();
       const text = blockText(block);
       number = block.type === 'numberedListItem' ? number + 1 : 0;
+      let inlineOffset = 0;
       const inlineLinks = block.content.flatMap((entry) => {
+        const value = inlineText(entry);
+        const start = inlineOffset;
+        inlineOffset += value.length;
         const styleUrl = entry.type === 'text' ? entry.styles.link : undefined;
         const page = entry.type === 'mention' && entry.mentionType === 'page' ? resolvePage(entry.id) : undefined;
         const link = page ? { path: page.path } : styleUrl ? authoredLink(styleUrl) : undefined;
-        const value = entry.type === 'text' ? entry.text : `@${entry.name}`;
-        return link && value.trim() ? [{ text: value, link }] : [];
+        return link && value.trim() ? [{ start, end: inlineOffset, link }] : [];
       });
       const style = { indent, inlineLinks };
       switch (block.type) {
@@ -181,9 +194,13 @@ export async function renderDatabaseDocumentPdf(content: DatabasePdfDocumentCont
           if (text) write(text, { ...style, size });
           break;
         }
-        case 'bulletListItem': write(`• ${text}`, style); break;
-        case 'numberedListItem': write(`${number}. ${text}`, style); break;
-        case 'checkListItem': write(`[${block.props.checked ? 'x' : ' '}] ${text}`, style); break;
+        case 'bulletListItem': write(`• ${text}`, { ...style, inlineOffset: 2 }); break;
+        case 'numberedListItem': {
+          const prefix = `${number}. `;
+          write(prefix + text, { ...style, inlineOffset: prefix.length });
+          break;
+        }
+        case 'checkListItem': write(`[${block.props.checked ? 'x' : ' '}] ${text}`, { ...style, inlineOffset: 4 }); break;
         case 'quote': write(text, { ...style, decoration: 'quote' }); break;
         case 'codeBlock': write(text, { indent, decoration: 'code' }); break;
         case 'mathBlock': write(block.props.latex || text, { indent, decoration: 'code' }); break;

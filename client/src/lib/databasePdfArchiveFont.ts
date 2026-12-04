@@ -16,6 +16,7 @@ export function subsetDatabasePdfFont(fontBytes: ArrayBuffer | Uint8Array, text:
     const input = fontBytes instanceof ArrayBuffer ? fontBytes : Uint8Array.from(source).buffer;
     const font = Font.create(input, { type: 'ttf', subset: [...codePoints].sort((a, b) => a - b), hinting: true });
     const result = font.write({ type: 'ttf', hinting: true });
+    if (typeof result === 'string') return source;
     const bytes = result instanceof Uint8Array ? result : new Uint8Array(result);
     return bytes.length < source.length ? bytes : source;
   } catch {
