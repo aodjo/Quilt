@@ -1,14 +1,14 @@
-import { runDueDatabaseTemplates } from '../../worker/src/routes/databases';
+import { runScheduledMaintenance } from '../../worker/src/lib/scheduled-maintenance';
 import type { Bindings } from '../../worker/src/types';
 
-export function startDatabaseTemplateScheduler(bindings: Bindings, intervalMs = 30_000) {
+export function startMaintenanceScheduler(bindings: Bindings, intervalMs = 30_000) {
   let running: Promise<void> | undefined;
   const tick = () => {
     if (running) return;
-    running = runDueDatabaseTemplates(bindings)
+    running = runScheduledMaintenance(bindings)
       .then(() => {})
       .catch((error: unknown) => {
-        console.error('[template scheduler]', error);
+        console.error('[maintenance scheduler]', error);
       })
       .finally(() => {
         running = undefined;

@@ -26,7 +26,7 @@ import { apiRouter } from './routes/api';
 import { aiRouter } from './routes/ai';
 import { serveAuthorizedUpload } from './lib/upload-access';
 import { linkPagesRouter } from './routes/link-pages';
-import { runDueDatabaseTemplates } from './routes/databases';
+import { runScheduledMaintenance } from './lib/scheduled-maintenance';
 
 /**
  * Placeholder secret that used to ship as the Express fallback.
@@ -262,6 +262,6 @@ app.onError((err, c) => {
 
 export default Object.assign(app, {
   async scheduled(controller: ScheduledController, env: AppEnv['Bindings']): Promise<void> {
-    await runDueDatabaseTemplates(env, Math.max(controller.scheduledTime, Date.now()));
+    await runScheduledMaintenance(env, Math.max(controller.scheduledTime, Date.now()));
   },
 });
