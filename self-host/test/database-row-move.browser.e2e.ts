@@ -375,8 +375,127 @@ try {
   await untouchedLinkedRow.waitFor();
   assert.equal(await linkedRow.count(), 0);
 
+  stage = 'a database sub-item branch retains its hierarchy and documents after confirmed dependency loss';
+  const branchSource = await makePage('하위 항목 이동 원본', { type: 'database' });
+  const branchTarget = await makePage('하위 항목 이동 대상', { type: 'database' });
+  await mutate(branchSource, { type: 'database.subItems', enabled: true });
+  for (const database of [branchSource, branchTarget]) {
+    await mutate(database, { type: 'database.dependencies', config: { mode: 'none', avoidWeekends: false } });
+  }
+  const branchParent = { id: 'move-branch-parent', title: '함께 옮길 상위 항목' };
+  const branchChild = { id: 'move-branch-child', title: '함께 옮길 하위 항목' };
+  const branchGrandchild = { id: 'move-branch-grandchild', title: '함께 옮길 세 번째 단계' };
+  const branchPeer = { id: 'move-branch-peer', title: '원본에 남은 독립 항목' };
+  const otherSourceRow = { id: 'move-branch-unrelated', title: '원본에 남은 다른 항목' };
+  for (const { id, title } of [branchParent, branchChild, branchGrandchild, branchPeer, otherSourceRow]) {
+    await mutate(branchSource, { type: 'row.add', row: { id, cells: { title }, createdAt: now, updatedAt: now } });
+  }
+  const branchRows = [branchParent, branchChild, branchGrandchild];
+  await mutate(branchSource, { type: 'row.reparent', id: branchChild.id, parentRowId: branchParent.id });
+  await mutate(branchSource, { type: 'row.reparent', id: branchGrandchild.id, parentRowId: branchChild.id });
+  await mutate(branchSource, { type: 'row.dependency', id: branchGrandchild.id, predecessorId: branchChild.id, enabled: true });
+  await mutate(branchSource, { type: 'row.dependency', id: branchParent.id, predecessorId: branchPeer.id, enabled: true });
+  await mutate(branchSource, { type: 'row.dependency', id: otherSourceRow.id, predecessorId: branchPeer.id, enabled: true });
+  const collisionTitle = '대상에서 기존 ID를 사용하는 독립 항목';
+  await mutate(branchTarget, { type: 'row.add', row: { id: branchChild.id, cells: { title: collisionTitle }, createdAt: now, updatedAt: now } });
+  const otherTargetRow = 'branch-target-unrelated';
+  await mutate(branchTarget, { type: 'row.add', row: { id: otherTargetRow, cells: { title: '이동 전에 대상에 있던 후속 항목' }, createdAt: now, updatedAt: now } });
+  await mutate(branchTarget, { type: 'row.dependency', id: otherTargetRow, predecessorId: branchChild.id, enabled: true });
+  const branchBody = '두 단계 아래에서 원래 주소로 계속 열리는 본문';
+  const { pageId: branchGrandchildPageId } = await request<{ pageId: string }>(`${databaseApi(branchSource)}/row/${branchGrandchild.id}/page`);
+  await saveBody(branchGrandchildPageId, branchBody);
+  const branchBefore = await readDb(branchSource);
+  const branchTargetBefore = await readDb(branchTarget);
+  const collisionBefore = branchTargetBefore.rows[0];
+  assert.equal(branchTargetBefore.subItemsEnabled, undefined);
+  const branchSourceUrl = `${origin}/${branchSource.id}`;
+  await page.goto(branchSourceUrl);
+  const expandRow = async (id: string) => {
+    const toggle = row(id).locator('button.qdb-subitem-toggle');
+    if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+  };
+  await expandRow(branchParent.id);
+  await expandRow(branchChild.id);
+  await row(branchGrandchild.id).getByText(branchGrandchild.title, { exact: true }).waitFor();
+  assert.equal(await row(branchChild.id).getAttribute('data-subitem-depth'), '1');
+  assert.equal(await row(branchGrandchild.id).getAttribute('data-subitem-depth'), '2');
+  await row(branchParent.id).hover();
+  await row(branchParent.id).locator('button.qdb-row-actions').click();
+  await row(branchParent.id).locator(`[data-row-move-action="${branchParent.id}"]`).click();
+  await search.fill(branchTarget.title);
+  await page.locator(`[data-library-move-database="${branchTarget.id}"]`).click();
+  const branchDestination = { kind: 'database', databaseId: branchTarget.id } as const;
+  const pendingBranchMove = await applyMove(branchSource, [branchParent.id], branchDestination);
+  assert.equal(pendingBranchMove.status(), 409, await pendingBranchMove.text());
+  const detachedDependency = await pendingBranchMove.json() as DatabaseRowMovePropertyLoss;
+  assert.equal(detachedDependency.code, 'propertyLoss');
+  assert.deepEqual(detachedDependency.properties, []);
+  assert.deepEqual(detachedDependency.structure, { hierarchy: 0, dependencies: 2 });
+  assert.ok(typeof detachedDependency.confirmation === 'string' && detachedDependency.confirmation.length > 0);
+  assert.deepEqual((await readDb(branchSource)).rows, branchBefore.rows);
+  assert.deepEqual((await readDb(branchTarget)).rows, branchTargetBefore.rows);
+  assert.equal((await readBody(branchGrandchildPageId, branchBody)).parentId, branchSource.id);
+  await confirmationNotice.waitFor();
+  assert.match(await confirmationNotice.innerText(), /선후 관계 2개가 끊깁니다/);
+  await screenshot('branch-dependency-confirmation');
+
+  const branchMove = await applyMove(branchSource, [branchParent.id], branchDestination, detachedDependency.confirmation);
+  assert.ok(branchMove.ok(), await branchMove.text());
+  const branchResult = await branchMove.json() as DatabaseRowMoveResult;
+  await confirm.waitFor({ state: 'hidden' });
+  await row(branchParent.id).waitFor({ state: 'hidden' });
+  await row(branchPeer.id).getByText(branchPeer.title, { exact: true }).waitFor();
+  assert.equal(page.url(), branchSourceUrl);
+  const movingBranchIds = new Set(branchRows.map(({ id }) => id));
+  assert.deepEqual((await readDb(branchSource)).rows, branchBefore.rows.filter(({ id }) => !movingBranchIds.has(id)));
+
+  const branchAfter = await readDb(branchTarget);
+  const placement = (title: string) => branchAfter.rows.find(({ cells }) => cells.title === title);
+  const parentAfter = placement(branchParent.title);
+  const childAfter = placement(branchChild.title);
+  const grandchildAfter = placement(branchGrandchild.title);
+  assert.ok(parentAfter && childAfter && grandchildAfter);
+  assert.equal(branchAfter.rows.length, branchRows.length + branchTargetBefore.rows.length);
+  assert.equal(branchAfter.subItemsEnabled, true);
+  assert.deepEqual(branchAfter.dependencies, branchTargetBefore.dependencies);
+  assert.deepEqual(branchAfter.rows.filter(({ id }) => id === branchChild.id || id === otherTargetRow), branchTargetBefore.rows);
+  assert.notEqual(childAfter.id, branchChild.id);
+  assert.equal(parentAfter.parentRowId, undefined);
+  assert.deepEqual(parentAfter.dependsOn ?? [], []);
+  assert.equal(childAfter.parentRowId, parentAfter.id);
+  assert.equal(grandchildAfter.parentRowId, childAfter.id);
+  assert.deepEqual(grandchildAfter.dependsOn ?? [], []);
+  assert.equal(grandchildAfter.pageId, branchGrandchildPageId);
+  assert.equal((await readBody(branchGrandchildPageId, branchBody)).parentId, branchTarget.id);
+  assert.ok(parentAfter.pageId && childAfter.pageId);
+  assert.deepEqual(new Set(branchResult.movedIds), new Set([parentAfter.pageId, childAfter.pageId, branchGrandchildPageId]));
+  assert.deepEqual(new Map(branchResult.rows.map(({ sourceRowId, rowId, pageId }) => [sourceRowId, { rowId, pageId }])), new Map([
+    [branchParent.id, { rowId: parentAfter.id, pageId: parentAfter.pageId }],
+    [branchChild.id, { rowId: childAfter.id, pageId: childAfter.pageId }],
+    [branchGrandchild.id, { rowId: grandchildAfter.id, pageId: branchGrandchildPageId }],
+  ]));
+
+  await page.goto(`${origin}/${branchTarget.id}`);
+  await expandRow(parentAfter.id);
+  await expandRow(childAfter.id);
+  await row(grandchildAfter.id).getByText(branchGrandchild.title, { exact: true }).waitFor();
+  assert.equal(await row(childAfter.id).getAttribute('data-subitem-depth'), '1');
+  assert.equal(await row(grandchildAfter.id).getAttribute('data-subitem-depth'), '2');
+  await row(collisionBefore.id).getByText(collisionTitle, { exact: true }).waitFor();
+  await screenshot('moved-branch');
+  await row(grandchildAfter.id).locator('.qdb-open-row').click();
+  await peek.getByText(branchBody, { exact: true }).waitFor();
+  const remainingDependencyLinks = peek.locator('.qdb-row-dependencies');
+  await remainingDependencyLinks.waitFor();
+  assert.equal(await remainingDependencyLinks.getByRole('button', { name: branchChild.title, exact: true }).count(), 0);
+  const branchUrl = `${origin}/${branchGrandchildPageId}`;
+  await page.goto(branchUrl);
+  await document.getByText(branchBody, { exact: true }).waitFor();
+  assert.equal(page.url(), branchUrl);
+
   assert.deepEqual(runtimeErrors, []);
-  console.log('Verified row moves from materialized pages and linked views, unopened bulk rows, value conversion, property-loss confirmation, and canonical pages.');
+  console.log('Verified row moves from materialized pages and linked views, unopened bulk rows, nested branches, and confirmation for loss of properties or dependencies.');
 } catch (error) {
   console.error('Database row move browser failure stage:', stage, '\nBrowser runtime errors:', runtimeErrors);
   const page = browser.contexts().flatMap((context) => context.pages()).at(-1);
