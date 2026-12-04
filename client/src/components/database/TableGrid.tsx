@@ -1,5 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { ArrowUpRight, ChevronDown, ChevronRight, MessageCircle, Plus } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, MessageCircle, Minus, Plus } from 'lucide-react';
 import type {
   DbViewAggregation,
   DbData,
@@ -10,6 +10,7 @@ import type {
   DbView,
 } from '../../lib/api';
 import { nextDatabaseStatusCheckboxValue } from '../../../../worker/src/lib/database-status';
+import type { DbBulkRowMutation } from '../../../../worker/src/lib/database-types';
 import { canCommentOnProperty, supportsPropertyComments } from '../../../../worker/src/lib/database-property-comments';
 import { aggregate, rowValue, valueText } from '../../lib/databaseView';
 import {
@@ -24,11 +25,14 @@ import { allowedCellAggregations } from '../../lib/databaseCells';
 import { CellEditor, type CellChoice } from './CellValue';
 import { useI18n } from '../../i18n';
 import { TableColumnMenu, type TableColumnActions } from './TableColumnMenu';
+import { TableBulkRowActions } from './TableBulkRowActions';
+import { useTableRowSelection } from './useTableRowSelection';
 import { SubItemToggle } from './SubItemToggle';
 import { RowDiscussionMarker } from './RowDiscussionMarker';
 import type { DatabaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
 import { openRowDiscussionMenu, type DatabaseRowDiscussions } from './rowDiscussions';
 import './table-property-comments.css';
+import './table-row-selection.css';
 
 export interface TablePropertyComments {
   counts: ReadonlyMap<string, ReadonlyMap<string, number>>;
@@ -40,6 +44,8 @@ interface Props {
   data: DbData;
   view: DbView;
   rows: DbRow[];
+  selectableRows: DbRow[];
+  selectionContext: string;
   summaryRows: DbRow[];
   outline?: SubItemOutline;
   properties: DbProperty[];
@@ -53,6 +59,7 @@ interface Props {
   propertyComments?: TablePropertyComments;
   rowDiscussions?: DatabaseRowDiscussions;
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
+  onBulkMutate?: (action: DbBulkRowMutation) => Promise<unknown>;
   onAdd?: (cells?: Record<string, DbValue>) => Promise<DbRow | undefined>;
   onProperty?: (property: DbProperty | 'new') => void;
   onAggregate?: (property: DbProperty, operation: DbViewAggregation | '') => void;
@@ -197,6 +204,8 @@ export function TableGrid({
   data,
   view,
   rows: visible,
+  selectableRows,
+  selectionContext,
   summaryRows,
   outline,
   properties,
@@ -210,6 +219,7 @@ export function TableGrid({
   propertyComments,
   rowDiscussions,
   onUpdate,
+  onBulkMutate,
   onAdd,
   onProperty,
   onAggregate,
@@ -230,6 +240,9 @@ export function TableGrid({
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollWidth, setScrollWidth] = useState(0);
   const [collapsed, setCollapsed] = useState<string[]>([]);
+  const [bulkEditRequest, setBulkEditRequest] = useState<string>();
+  const [bulkDeleteRequest, setBulkDeleteRequest] = useState<string>();
+  const titleProperty = data.schema.properties.find(({ type }) => type === 'title');
   const groupProperty = getGroupProperty(data, view);
   const groupSettings = view.groupSettings?.propertyId === groupProperty?.id
     ? view.groupSettings ?? undefined
@@ -265,6 +278,19 @@ export function TableGrid({
   const placements = grouped
     ? sortedGroups.flatMap((group) => (isCollapsed(group.key) ? [] : group.placements))
     : visible.map((row) => place(row));
+  const canBulkMutate = !!onBulkMutate && !readOnly;
+  const selectionCandidates = new Map<string | null, string[]>();
+  if (canBulkMutate) {
+    const eligibleIds = new Set(selectableRows.map(({ id }) => id));
+    if (grouped) {
+      for (const group of sortedGroups) {
+        if (!isCollapsed(group.key)) selectionCandidates.set(group.key, group.rows.map(({ id }) => id).filter((id) => eligibleIds.has(id)));
+      }
+      selectionCandidates.set(null, [...new Set([...selectionCandidates.values()].flat())]);
+    } else selectionCandidates.set(null, [...eligibleIds]);
+  }
+  const selection = useTableRowSelection(`${scope}:${selectionContext}`, canBulkMutate, selectionCandidates, placements);
+  const selectedRows = selection.ids.size ? data.rows.filter(({ id }) => selection.ids.has(id)) : [];
   const placementIndexes = new Map(placements.map(({ key }, index) => [key, index]));
   const activeInteraction = interaction &&
     placementIndexes.has(interaction.position.placementKey) &&
@@ -387,13 +413,41 @@ export function TableGrid({
   const hasRowActions = !readOnly || !!rowDiscussions?.canComment;
   const columnCount = properties.length + (hasRowActions ? 2 : 1);
   const hasSummary = properties.some((property) => view.aggregations?.[property.id]);
-  const header = (
+  const handleBulkKeys = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!selection.enabled || event.nativeEvent.isComposing || event.defaultPrevented || currentInteraction.current?.editing) return;
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || target.closest('input,textarea,select,[contenteditable=true],dialog,[popover]')) return;
+    const modifier = event.metaKey || event.ctrlKey;
+    if (modifier && !event.altKey && event.key.toLowerCase() === 'a') {
+      if (!selectionCandidates.get(null)?.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+      selection.toggleScope(null, true);
+    } else if (event.shiftKey && !modifier && !event.altKey && event.code === 'Space') {
+      const key = target.closest<HTMLTableRowElement>('tr[data-table-placement-key]')?.dataset.tablePlacementKey;
+      const index = key === undefined ? undefined : placementIndexes.get(key);
+      if (index === undefined) return;
+      event.preventDefault();
+      event.stopPropagation();
+      selection.toggleRow(placements[index]!, false);
+    } else if (selectedRows.length > 0) {
+      if (event.key === 'Escape') selection.clear();
+      else if (modifier && event.key === '/') setBulkEditRequest(crypto.randomUUID());
+      else if (!modifier && (event.key === 'Delete' || event.key === 'Backspace')) setBulkDeleteRequest(crypto.randomUUID());
+      else return;
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
+  const selectorIcon = (checked: boolean | 'mixed') => checked === 'mixed' ? <Minus size={12} aria-hidden="true" />
+    : checked ? <Check size={12} aria-hidden="true" /> : null;
+  const renderHeader = (groupKey: string | null = null) => (
     <tr className="qdb-property-row">
       {properties.map((property, index) => (
         <th
           key={property.id}
           scope="col"
-          className={sticky(index) ? 'qdb-frozen-column' : undefined}
+          className={[sticky(index) && 'qdb-frozen-column', index === 0 && selection.enabled && 'qdb-table-selection-cell'].filter(Boolean).join(' ') || undefined}
           style={sticky(index)}
         >
           {columnActions ? (
@@ -419,6 +473,14 @@ export function TableGrid({
                 {property.icon || propertyIcon(property.type)}
               </span>
               <span>{property.name}</span>
+            </button>
+          )}
+          {index === 0 && selection.enabled && !!selectionCandidates.get(groupKey)?.length && (
+            <button type="button" role="checkbox" className="qdb-table-row-selector"
+              data-select-table-scope={groupKey ?? 'all'} aria-checked={selection.scopeChecked(groupKey)}
+              aria-label={t(groupKey === null ? 'dbx.bulk.selectAll' : 'dbx.bulk.selectGroup')}
+              onClick={() => selection.toggleScope(groupKey)}>
+              {selectorIcon(selection.scopeChecked(groupKey))}
             </button>
           )}
           {onResize && (
@@ -506,11 +568,17 @@ export function TableGrid({
       <th className="qdb-table-spacer" />
     </tr>
   );
-  const renderRow = ({ row, key }: RowPlacement) => {
+  const renderRow = (placement: RowPlacement) => {
+    const { row, key } = placement;
+    const selected = selection.ids.has(row.id);
     const colors = conditionalColor?.(row);
+    const rowTitle = titleProperty ? String(rowValue(data, row, titleProperty) ?? '') : '';
     return <tr
       key={key}
       data-row-id={row.id}
+      data-table-placement-key={selection.enabled ? key : undefined}
+      data-table-row-selected={selected || undefined}
+      aria-selected={selection.enabled ? selected : undefined}
       data-conditional-color={colors?.row}
       data-subitem-depth={outline?.entries.get(row.id)?.depth}
       onContextMenu={rowDiscussions?.canComment ? openRowDiscussionMenu : undefined}
@@ -534,6 +602,7 @@ export function TableGrid({
         const canOpenComment = !!propertyComments && !editing && supportsPropertyComments(property, 'table') &&
           ((commentCount > 0 && !!row.pageId) || (propertyComments.canComment && canCommentOnProperty(row, property, 'table')));
         const shortcuts = [
+          selection.enabled && 'Shift+Space',
           expandable && 'Alt+ArrowRight Alt+ArrowLeft',
           statusCheckbox && editable && 'Space Enter F2 Alt+ArrowDown',
           canOpenComment && 'Control+Shift+M Meta+Shift+M',
@@ -553,7 +622,7 @@ export function TableGrid({
             aria-label={`${property.name}: ${valueText(data, property, value) || t('dbx.cell.empty')}`}
             aria-keyshortcuts={shortcuts}
             style={sticky(columnIndex)}
-            className={`${active ? 'qdb-selected-cell' : ''}${editing ? ' qdb-editing-cell' : ''}${title ? ' qdb-title-grid-cell' : ''}${sticky(columnIndex) ? ' qdb-frozen-column' : ''}${view.wrappedProperties?.includes(property.id) ? ' qdb-wrap-cell' : ''}`}
+            className={`${active ? 'qdb-selected-cell' : ''}${editing ? ' qdb-editing-cell' : ''}${title ? ' qdb-title-grid-cell' : ''}${sticky(columnIndex) ? ' qdb-frozen-column' : ''}${view.wrappedProperties?.includes(property.id) ? ' qdb-wrap-cell' : ''}${columnIndex === 0 && selection.enabled ? ' qdb-table-selection-cell' : ''}`}
             ref={(element) => {
               if (!element) return;
               let rowCells = cells.current.get(key);
@@ -569,7 +638,7 @@ export function TableGrid({
               };
             }}
             onFocusCapture={(event) => {
-              if ((event.target as HTMLElement).closest('[data-row-discussion-marker]')) return;
+              if ((event.target as HTMLElement).closest('[data-row-discussion-marker],[data-select-table-row]')) return;
               if (!active && !same(currentInteraction.current?.position, position))
                 setCellInteraction({ position, editing: false });
             }}
@@ -587,7 +656,7 @@ export function TableGrid({
               if (
                 event.defaultPrevented ||
                 currentInteraction.current?.editing ||
-                (event.target as HTMLElement).closest('.qdb-open-row,.qdb-subitem-toggle,[data-table-property-comment],[data-row-discussion-marker],a[href]')
+                (event.target as HTMLElement).closest('.qdb-open-row,.qdb-subitem-toggle,[data-table-property-comment],[data-row-discussion-marker],[data-select-table-row],a[href]')
               )
                 return;
               if (canOpenComment && event.shiftKey && !event.altKey && (event.ctrlKey || event.metaKey) &&
@@ -671,6 +740,18 @@ export function TableGrid({
               }
             }}
           >
+            {columnIndex === 0 && selection.enabled && (
+              <button type="button" role="checkbox" tabIndex={-1} className="qdb-table-row-selector"
+                data-select-table-row={row.id} aria-checked={selected} aria-label={t('dbx.bulk.selectRow', {
+                  name: rowTitle || t('common.untitled'),
+                })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  selection.toggleRow(placement, event.shiftKey);
+                }}>
+                {selectorIcon(selected)}
+              </button>
+            )}
             <div className={title ? 'qdb-title-cell' : 'qdb-value-cell'}>
               {entry && outline && (
                 <SubItemToggle
@@ -803,14 +884,22 @@ export function TableGrid({
       visibleGroupCount * (1 + Number(!!onAdd && !readOnly) + Number(hasSummary))
     : placements.length + 1 + Number(!!onAdd && !readOnly) + Number(grouped || hasSummary);
   return (
-    <div ref={scroller} className="qdb-table-scroll">
+    <>
+    {selection.enabled && onBulkMutate && (
+      <TableBulkRowActions data={data} rows={selectedRows} properties={properties} choices={choices}
+        canDuplicate={selection.explicitOnly} onMutate={onBulkMutate} onClear={selection.clear}
+        onUpload={onUpload} onCreateOption={onCreateOption}
+        editRequest={bulkEditRequest} deleteRequest={bulkDeleteRequest} />
+    )}
+    <div ref={scroller} className="qdb-table-scroll" onKeyDownCapture={handleBulkKeys}>
       <table
         ref={grid}
-        className="qdb-table"
+        className={`qdb-table${selection.enabled ? ' qdb-table-selectable' : ''}${selection.ids.size ? ' qdb-table-has-selection' : ''}`}
         role="grid"
         aria-label={data.title || t('dbx.layout.table')}
         aria-rowcount={rowCount}
         aria-colcount={properties.length}
+        aria-multiselectable={selection.enabled || undefined}
         style={{
           width: properties.reduce(
             (sum, property) => sum + (widths[property.id] ?? widthFor(view, property)),
@@ -828,7 +917,7 @@ export function TableGrid({
           {hasRowActions && <col style={{ width: 40 }} />}
           <col />
         </colgroup>
-        {(!grouped || !sortedGroups.length) && <thead>{header}</thead>}
+        {(!grouped || !sortedGroups.length) && <thead>{renderHeader()}</thead>}
         {groupProperty && sortedGroups.length ? (
           sortedGroups.map((group) => {
             const identity = groupIdentity(group.key);
@@ -857,7 +946,7 @@ export function TableGrid({
                     </button>
                   </td>
                 </tr>
-                {expanded && header}
+                {expanded && renderHeader(group.key)}
                 {expanded && group.placements.map(renderRow)}
                 {expanded && (!group.bucket || initialCells) && renderAddRow(initialCells, group.key)}
                 {expanded && renderSummary(group.rows)}
@@ -878,5 +967,6 @@ export function TableGrid({
         {!grouped && hasSummary && <tfoot>{renderSummary(summaryRows)}</tfoot>}
       </table>
     </div>
+    </>
   );
 }

@@ -406,6 +406,11 @@ export function LinkedDatabaseBlock({
           canEdit ? (row, property, value) => void update(row, { [property.id]: value }) : undefined
         }
         onUpdateCells={canEdit ? (row, cells) => void update(row, cells) : undefined}
+        onBulkMutate={canEdit && actorId ? async (action) => {
+          const updated = await mutate(action);
+          await refresh.current();
+          return updated;
+        } : undefined}
         onChangeGroups={
           !readOnly && result.canConfigure
             ? (axis, group) => void changeLinkedView(axis === 'group'

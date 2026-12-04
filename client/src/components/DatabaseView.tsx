@@ -146,6 +146,9 @@ function mutationIdentity(action: DbMutation) {
       target = action.operation.type;
       break;
     case 'row.update': target = Object.keys(action.cells).sort().join(','); break;
+    case 'row.bulkUpdate': target = JSON.stringify([[...action.ids].sort(), Object.keys(action.cells).sort(), action.mode]); break;
+    case 'row.bulkDelete': target = JSON.stringify([...action.ids].sort()); break;
+    case 'row.bulkDuplicate': target = JSON.stringify(action.rows.map(({ newId }) => newId).sort()); break;
     case 'view.conditionalColor': {
       const operation = action.operation;
       target = `${operation.type}:${operation.type === 'add' ? operation.rule.condition.id : operation.id}`;
@@ -1076,6 +1079,7 @@ function DatabasePanel({
         } : undefined}
         onUpdate={updateCell}
         onUpdateCells={(row, cells) => perform({ type: 'row.update', id: row.id, cells })}
+        onBulkMutate={canEdit && actorId && !publicLink && !readOnly ? mutate : undefined}
         onChangeGroups={
           canConfigure
             ? (axis, settings) =>

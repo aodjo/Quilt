@@ -736,6 +736,320 @@ try {
   assert.ok(afterLinkedDuplicate.rows.every(({ cells }) => !(linkedDuplicateId in cells)));
   console.log('Verified: ordinary header menus handle view-only drafts and commands, schema duplication and deletion, and linked destination permissions independently');
 
+  stage = 'selecting table rows by range, filter and grouped occurrence';
+  const bulkSource = await create('선택한 항목 일괄 작업 검증');
+  const bulkEndpoint = `/api/database/${bulkSource.id}`;
+  const readBulkSource = () => request<DbData>(owner, bulkEndpoint);
+  const bulkGroupProperty: DbProperty = { id: 'bulk-groups', name: '일괄 분류', type: 'multi_select', options: [
+    { id: 'bulk-group-a', name: '분류 A', color: 'blue' }, { id: 'bulk-group-b', name: '분류 B', color: 'orange' },
+  ] };
+  const bulkStatus: DbProperty = { id: 'bulk-status', name: '일괄 상태', type: 'status', options: [
+    { id: 'bulk-waiting', name: '일괄 대기', color: 'gray', statusCategory: 'todo' },
+    { id: 'bulk-progress', name: '일괄 진행 중', color: 'blue', statusCategory: 'inProgress' },
+    { id: 'bulk-complete', name: '일괄 완료', color: 'green', statusCategory: 'complete' },
+  ] };
+  const bulkLabels: DbProperty = { id: 'bulk-labels', name: '일괄 태그', type: 'multi_select', options: [
+    { id: 'bulk-keep-tag', name: '원래 태그', color: 'green' }, { id: 'bulk-add-tag', name: '추가할 태그', color: 'purple' },
+  ] };
+  const bulkNote: DbProperty = { id: 'bulk-note', name: '일괄 메모', type: 'text' };
+  const bulkVisibleProperty: DbProperty = { id: 'bulk-visible', name: '검증 보기 표시', type: 'checkbox' };
+  for (const property of [bulkGroupProperty, bulkStatus, bulkLabels, bulkNote, bulkVisibleProperty]) {
+    await mutate({ type: 'property.add', property }, bulkSource.id);
+  }
+  const bulkRows = [
+    row('bulk-both', '두 그룹의 항목', { [bulkGroupProperty.id]: ['bulk-group-a', 'bulk-group-b'],
+      [bulkStatus.id]: 'bulk-waiting', [bulkLabels.id]: ['bulk-keep-tag'], [bulkNote.id]: '첫 메모', [bulkVisibleProperty.id]: true }),
+    row('bulk-a', '분류 A만 있는 항목', { [bulkGroupProperty.id]: ['bulk-group-a'],
+      [bulkStatus.id]: 'bulk-progress', [bulkLabels.id]: ['bulk-add-tag'], [bulkNote.id]: '둘째 메모', [bulkVisibleProperty.id]: true }),
+    row('bulk-b', '분류 B만 있는 항목', { [bulkGroupProperty.id]: ['bulk-group-b'],
+      [bulkStatus.id]: 'bulk-waiting', [bulkNote.id]: '셋째 메모', [bulkVisibleProperty.id]: true }),
+    row('bulk-hidden', '필터 밖에 있는 항목', { [bulkGroupProperty.id]: ['bulk-group-a'],
+      [bulkStatus.id]: 'bulk-waiting', [bulkLabels.id]: ['bulk-keep-tag'], [bulkNote.id]: '수정하지 않을 메모', [bulkVisibleProperty.id]: false }),
+  ];
+  for (const fixture of bulkRows) await mutate({ type: 'row.add', row: fixture }, bulkSource.id);
+  const initialBulkView = (await readBulkSource()).views[0];
+  const bulkFilters = [{ id: 'bulk-filter', propertyId: bulkVisibleProperty.id, operator: 'is_checked' as const }];
+  await mutate({ type: 'view.update', id: initialBulkView.id, patch: { filters: bulkFilters } }, bulkSource.id);
+  const bulkGroupView = {
+    ...initialBulkView, id: 'bulk-grouped-view', name: '분류별 일괄 작업', filters: bulkFilters,
+    groupBy: bulkGroupProperty.id, groupSettings: { propertyId: bulkGroupProperty.id, mode: 'exact' as const, sort: 'asc' as const, hideEmpty: true },
+  };
+  await mutate({ type: 'view.add', view: bulkGroupView }, bulkSource.id);
+  const bulkVisibleIds = bulkRows.slice(0, 3).map(({ id }) => id);
+  const bulkUrl = (viewId = initialBulkView.id) => `${origin}/${bulkSource.id}?view=${encodeURIComponent(viewId)}`;
+  const selectionToolbar = (tablePage = current) => tablePage.locator('[data-table-bulk-selection]');
+  const bulkCount = (tablePage = current) => selectionToolbar(tablePage).locator('[data-bulk-selection-count]');
+  const bulkTrashDialog = current.getByRole('dialog', { name: t('dbx.bulk.deleteTitle'), exact: true });
+  const bulkRowCheck = (id: string, tablePage = current) => tablePage.locator(`button[data-select-table-row="${id}"]`);
+  const bulkSelectAll = (tablePage = current) => tablePage.locator('button[data-select-table-scope="all"]');
+  const assertBulkCount = async (count: number, tablePage = current) => {
+    if (!count) {
+      await selectionToolbar(tablePage).waitFor({ state: 'hidden' });
+      return;
+    }
+    await bulkCount(tablePage).waitFor();
+    assert.equal(await bulkCount(tablePage).getAttribute('data-bulk-selection-count'), String(count));
+  };
+
+  await current.goto(bulkUrl());
+  await current.locator('.qdb-table tr[data-row-id="bulk-both"]').waitFor();
+  await assertBulkCount(0);
+  assert.equal(await bulkRowCheck('bulk-hidden').count(), 0);
+  const initialBulkCell = current.locator('.qdb-table tr[data-row-id="bulk-both"] td[data-property-id="title"]');
+  await initialBulkCell.press('Shift+Space');
+  await assertBulkCount(1);
+  await initialBulkCell.press('Control+/');
+  const keyboardBulkEditor = selectionToolbar().getByRole('group', { name: t('dbx.property.edit'), exact: true });
+  await keyboardBulkEditor.waitFor();
+  await keyboardBulkEditor.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+  await initialBulkCell.press('Delete');
+  await bulkTrashDialog.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+  await bulkTrashDialog.waitFor({ state: 'hidden' });
+  await initialBulkCell.press('Escape');
+  await assertBulkCount(0);
+  await initialBulkCell.press('Shift+Space');
+  await assertBulkCount(1);
+  assert.equal(await bulkTrashDialog.count(), 0);
+  assert.equal(await keyboardBulkEditor.count(), 0);
+  await initialBulkCell.press('Escape');
+  await assertBulkCount(0);
+  await bulkRowCheck('bulk-both').click();
+  await assertBulkCount(1);
+  await bulkRowCheck('bulk-b').click({ modifiers: ['Shift'] });
+  await assertBulkCount(3);
+  for (const id of bulkVisibleIds) assert.equal(await bulkRowCheck(id).getAttribute('aria-checked'), 'true');
+  assert.equal(await bulkSelectAll().getAttribute('aria-checked'), 'true');
+  await bulkSelectAll().click();
+  await assertBulkCount(0);
+
+  await current.getByRole('tab', { name: bulkGroupView.name, exact: true }).click();
+  const bulkGroup = (label: string) => current.locator(`tbody.qdb-table-group[aria-label="${label}"]`);
+  const groupA = bulkGroup('분류 A');
+  const groupB = bulkGroup('분류 B');
+  const groupSelection = (group: ReturnType<typeof bulkGroup>) => group.locator('button[data-select-table-scope]');
+  await groupA.waitFor();
+  await groupB.waitFor();
+  assert.equal(await bulkRowCheck('bulk-both').count(), 2);
+  await bulkRowCheck('bulk-both').first().click();
+  await assertBulkCount(1);
+  assert.deepEqual(await bulkRowCheck('bulk-both').evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-checked'))), ['true', 'true']);
+  await groupSelection(groupA).click();
+  await assertBulkCount(2);
+  assert.equal(await bulkRowCheck('bulk-b').getAttribute('aria-checked'), 'false');
+  await groupSelection(groupB).click();
+  await assertBulkCount(3);
+
+  stage = 'bulk property changes update each selected row once';
+  const openBulkEditor = async (property: DbProperty, count: number, tablePage = current) => {
+    await selectionToolbar(tablePage).locator(`button[data-bulk-property-id="${property.id}"]`).click();
+    const panel = selectionToolbar(tablePage).getByRole('region', {
+      name: t('dbx.bulk.edit', { name: property.name, count: String(count) }), exact: true,
+    });
+    await panel.waitFor();
+    return panel;
+  };
+  const commitBulkOperation = async (type: DbMutation['type'], change: () => Promise<void>, tablePage = current) => {
+    const [response] = await Promise.all([
+      tablePage.waitForResponse((entry) => entry.url() === `${origin}${bulkEndpoint}/mutate` &&
+        entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === type),
+      change(),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    return { data: await response.json() as DbData, action: response.request().postDataJSON() as DbMutation };
+  };
+  const saveBulkEditor = (panel: ReturnType<BrowserPage['locator']>, tablePage = current) =>
+    commitBulkOperation('row.bulkUpdate', () => panel.getByRole('button', { name: t('dbx.save'), exact: true }).click(), tablePage);
+  const assertBulkUpdate = (action: DbMutation, ids: string[], cells: DbRow['cells'], mode: 'replace' | 'add' | 'remove') => {
+    assert.ok(action.type === 'row.bulkUpdate');
+    assert.deepEqual(action.ids.toSorted(), ids.toSorted());
+    assert.deepEqual(action.cells, cells);
+    assert.equal(action.mode, mode);
+  };
+  const chooseBulkOption = async (property: DbProperty, option: string) => {
+    const list = current.getByRole('listbox', { name: property.name, exact: true });
+    await list.getByRole('option', { name: option, exact: true }).click();
+    if (await list.isVisible()) await current.keyboard.press('Escape');
+    await list.waitFor({ state: 'hidden' });
+  };
+  const writeBulkNote = async (text: string, count: number, tablePage = current) => {
+    const panel = await openBulkEditor(bulkNote, count, tablePage);
+    const input = panel.getByRole('textbox', { name: bulkNote.name, exact: true });
+    await input.fill(text);
+    await input.press('Enter');
+    return saveBulkEditor(panel, tablePage);
+  };
+
+  await screenshot('selected-table-rows');
+  const bulkStatusPanel = await openBulkEditor(bulkStatus, 3);
+  await bulkStatusPanel.getByText(t('dbx.bulk.mixed'), { exact: true }).waitFor();
+  await current.getByRole('listbox', { name: bulkStatus.name, exact: true }).waitFor();
+  await screenshot('selected-table-rows-status');
+  await chooseBulkOption(bulkStatus, '일괄 완료');
+  const changedBulkStatus = await saveBulkEditor(bulkStatusPanel);
+  assertBulkUpdate(changedBulkStatus.action, bulkVisibleIds, { [bulkStatus.id]: 'bulk-complete' }, 'replace');
+  assert.equal(changedBulkStatus.data.rows.find(({ id }) => id === 'bulk-hidden')?.cells[bulkStatus.id], 'bulk-waiting');
+  assert.ok(changedBulkStatus.data.rows.filter(({ id }) => bulkVisibleIds.includes(id)).every(({ cells }) => cells[bulkStatus.id] === 'bulk-complete'));
+  await current.locator('tr[data-row-id="bulk-both"] td[data-property-id="bulk-status"]').getByText('일괄 완료', { exact: true }).first().waitFor();
+  assert.equal(await current.locator('tr[data-row-id="bulk-both"] td[data-property-id="bulk-status"]').getByText('일괄 완료', { exact: true }).count(), 2);
+  await assertBulkCount(3);
+  const editedBulkNote = '선택 항목에 같은 메모';
+  assertBulkUpdate((await writeBulkNote(editedBulkNote, 3)).action, bulkVisibleIds, { [bulkNote.id]: editedBulkNote }, 'replace');
+  await assertBulkCount(3);
+
+  const addBulkLabels = await openBulkEditor(bulkLabels, 3);
+  assert.equal(await addBulkLabels.getByRole('button', { name: t('dbx.bulk.add'), exact: true }).getAttribute('aria-pressed'), 'true');
+  await chooseBulkOption(bulkLabels, '추가할 태그');
+  const bulkLabelsAdded = await saveBulkEditor(addBulkLabels);
+  assertBulkUpdate(bulkLabelsAdded.action, bulkVisibleIds, { [bulkLabels.id]: ['bulk-add-tag'] }, 'add');
+  assert.deepEqual(bulkLabelsAdded.data.rows.find(({ id }) => id === 'bulk-both')?.cells[bulkLabels.id], ['bulk-keep-tag', 'bulk-add-tag']);
+  assert.deepEqual(bulkLabelsAdded.data.rows.find(({ id }) => id === 'bulk-a')?.cells[bulkLabels.id], ['bulk-add-tag']);
+  assert.deepEqual(bulkLabelsAdded.data.rows.find(({ id }) => id === 'bulk-b')?.cells[bulkLabels.id], ['bulk-add-tag']);
+
+  const removeBulkLabels = await openBulkEditor(bulkLabels, 3);
+  await removeBulkLabels.getByRole('button', { name: t('dbx.bulk.remove'), exact: true }).click();
+  await chooseBulkOption(bulkLabels, '추가할 태그');
+  const bulkLabelsRemoved = await saveBulkEditor(removeBulkLabels);
+  assertBulkUpdate(bulkLabelsRemoved.action, bulkVisibleIds, { [bulkLabels.id]: ['bulk-add-tag'] }, 'remove');
+  assert.deepEqual(bulkLabelsRemoved.data.rows.find(({ id }) => id === 'bulk-both')?.cells[bulkLabels.id], ['bulk-keep-tag']);
+  assert.ok(bulkLabelsRemoved.data.rows.filter(({ id }) => ['bulk-a', 'bulk-b'].includes(id))
+    .every(({ cells }) => (cells[bulkLabels.id] as string[] | undefined)?.includes('bulk-add-tag') !== true));
+  assert.deepEqual(bulkLabelsRemoved.data.rows.find(({ id }) => id === 'bulk-hidden')?.cells, bulkRows[3].cells);
+  await assertBulkCount(3);
+
+  stage = 'bulk trash confirmation and real row restoration';
+  const bulkPageIds = new Map<string, string>();
+  for (const id of bulkVisibleIds.slice(0, 2)) {
+    const { pageId } = await request<{ pageId: string }>(owner, `${bulkEndpoint}/row/${id}/page`);
+    bulkPageIds.set(id, pageId);
+  }
+  assert.equal((await readBulkSource()).rows.find(({ id }) => id === 'bulk-b')?.pageId, undefined);
+  const openBulkTrash = () => selectionToolbar().getByRole('button', { name: t('dbx.deleteRow'), exact: true }).click();
+  await openBulkTrash();
+  await bulkTrashDialog.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+  await bulkTrashDialog.waitFor({ state: 'hidden' });
+  await assertBulkCount(3);
+  assert.equal((await readBulkSource()).rows.length, 4);
+  await openBulkTrash();
+  await bulkTrashDialog.waitFor();
+  const trashDialogOffset = await bulkTrashDialog.evaluate((dialog) => {
+    const bounds = dialog.getBoundingClientRect();
+    return Math.max(Math.abs(bounds.left + bounds.width / 2 - innerWidth / 2),
+      Math.abs(bounds.top + bounds.height / 2 - innerHeight / 2));
+  });
+  assert.ok(trashDialogOffset <= 2, `Bulk Trash confirmation must be centered, offset ${trashDialogOffset}px`);
+  await screenshot('selected-table-rows-trash');
+  const trashedBulkRows = await commitBulkOperation('row.bulkDelete', () => bulkTrashDialog.getByRole('button', {
+    name: t('dbx.deleteRow'), exact: true,
+  }).click());
+  assert.ok(trashedBulkRows.action.type === 'row.bulkDelete');
+  assert.deepEqual(trashedBulkRows.action.ids.toSorted(), bulkVisibleIds.toSorted());
+  assert.deepEqual(trashedBulkRows.data.rows.map(({ id }) => id), ['bulk-hidden']);
+  await assertBulkCount(0);
+  await current.getByRole('link', { name: t('sidebar.trash'), exact: true }).click();
+  for (const original of bulkRows.slice(0, 3)) {
+    const entry = current.locator('.trash-item').filter({ hasText: String(original.cells.title) });
+    const [restored] = await Promise.all([
+      current.waitForResponse((response) => response.request().method() === 'POST' && /\/api\/trash\/[^/]+\/restore$/.test(response.url())),
+      entry.getByRole('button', { name: t('trash.restore'), exact: true }).click(),
+    ]);
+    assert.equal(restored.ok(), true, await restored.text());
+    const restoredPage = (await restored.json() as { page: Page }).page;
+    const originalPageId = bulkPageIds.get(original.id);
+    if (originalPageId) assert.equal(restoredPage.id, originalPageId);
+    assert.ok(restoredPage.id);
+    bulkPageIds.set(original.id, restoredPage.id);
+    await entry.waitFor({ state: 'hidden' });
+  }
+  const restoredBulk = await readBulkSource();
+  for (const id of bulkVisibleIds) {
+    const fresh = restoredBulk.rows.find((row) => row.id === id);
+    assert.equal(fresh?.pageId, bulkPageIds.get(id));
+    assert.equal(fresh?.cells[bulkStatus.id], 'bulk-complete');
+    assert.equal(fresh?.cells[bulkNote.id], editedBulkNote);
+  }
+
+  stage = 'bulk duplication uses stable distinct row ids';
+  await current.goto(bulkUrl());
+  await bulkRowCheck('bulk-a').click();
+  await bulkRowCheck('bulk-b').click();
+  await assertBulkCount(2);
+  await selectionToolbar().getByRole('button', { name: t('dbx.bulk.more'), exact: true }).click();
+  const duplicatedBulk = await commitBulkOperation('row.bulkDuplicate', () => selectionToolbar().getByRole('button', {
+    name: t('dbx.duplicate'), exact: true,
+  }).click());
+  assert.ok(duplicatedBulk.action.type === 'row.bulkDuplicate');
+  assert.deepEqual(duplicatedBulk.action.rows.map(({ id }) => id).toSorted(), ['bulk-a', 'bulk-b']);
+  const bulkCopyIds = duplicatedBulk.action.rows.map(({ newId }) => newId);
+  assert.equal(new Set(bulkCopyIds).size, 2);
+  for (const { id, newId } of duplicatedBulk.action.rows) {
+    const original = duplicatedBulk.data.rows.find((row) => row.id === id);
+    const copy = duplicatedBulk.data.rows.find((row) => row.id === newId);
+    assert.ok(original && copy && newId !== id);
+    assert.deepEqual(copy.cells, original.cells);
+  }
+  await assertBulkCount(0);
+  await mutate({ type: 'row.bulkDelete', ids: bulkCopyIds }, bulkSource.id);
+
+  stage = 'linked table bulk edits enforce source permission and current view scope';
+  const bulkLinkDoc = await request<Page>(owner, '/api/pages', 'POST', { title: '연결된 표 일괄 편집 검증', type: 'doc', scope: 'personal' });
+  const bulkLinkId = crypto.randomUUID();
+  await request(owner, `${bulkEndpoint}/linked`, 'POST', {
+    id: bulkLinkId, pageId: bulkLinkDoc.id,
+    view: { ...initialBulkView, id: bulkLinkId, filters: [...bulkFilters, { id: 'bulk-link-name', propertyId: 'title', operator: 'contains', value: '분류' }] },
+  });
+  await request(owner, `/api/pages/${bulkLinkDoc.id}/sharing/people`, 'POST', { email: 'viewer@example.test', permission: 'edit' });
+  const grantBulkSource = (permission: 'view' | 'edit') => request(owner, `/api/pages/${bulkSource.id}/sharing/people`, 'POST', {
+    email: 'viewer@example.test', permission,
+  });
+  await grantBulkSource('view');
+  const bulkViewer = await viewer.newPage();
+  bulkViewer.setDefaultTimeout(15000);
+  bulkViewer.on('pageerror', (error) => errors.push(error.message));
+  await bulkViewer.goto(`${origin}/${bulkLinkDoc.id}`);
+  await bulkViewer.locator('.quilt-linked-database .qdb-table tr[data-row-id="bulk-a"]').waitFor();
+  assert.equal(await bulkViewer.locator('[data-select-table-row], [data-select-table-scope]').count(), 0);
+  await assertBulkCount(0, bulkViewer);
+  await grantBulkSource('edit');
+  await bulkViewer.reload();
+  await bulkRowCheck('bulk-a', bulkViewer).click();
+  await bulkSelectAll(bulkViewer).click();
+  await assertBulkCount(2, bulkViewer);
+  const linkedBulkNote = '연결된 보기 안의 항목만 수정';
+  const savedLinkedBulk = await writeBulkNote(linkedBulkNote, 2, bulkViewer);
+  assertBulkUpdate(savedLinkedBulk.action, ['bulk-a', 'bulk-b'], { [bulkNote.id]: linkedBulkNote }, 'replace');
+  assert.equal(savedLinkedBulk.data.rows.find(({ id }) => id === 'bulk-both')?.cells[bulkNote.id], editedBulkNote);
+  assert.equal(savedLinkedBulk.data.rows.find(({ id }) => id === 'bulk-hidden')?.cells[bulkNote.id], bulkRows[3].cells[bulkNote.id]);
+  await assertBulkCount(2, bulkViewer);
+  await bulkViewer.close();
+
+  stage = 'select all includes eligible rows beyond the first table batch';
+  const bulkBeforeLargeTable = await readBulkSource();
+  const additionalBulkRows = Array.from({ length: 101 }, (_, index) =>
+    row(`bulk-extra-${index + 1}`, `범위 확인 항목 ${index + 1}`, { [bulkVisibleProperty.id]: true }));
+  await request<DbData>(owner, bulkEndpoint, 'PUT', {
+    ...bulkBeforeLargeTable,
+    rows: [...bulkBeforeLargeTable.rows, ...additionalBulkRows,
+      row('bulk-extra-hidden', '범위 밖의 추가 항목', { [bulkVisibleProperty.id]: false })],
+  });
+  await current.goto(bulkUrl());
+  await bulkRowCheck('bulk-both').waitFor();
+  const loadedBulkRows = current.locator('.qdb-table tbody tr[data-row-id]');
+  assert.equal(await loadedBulkRows.count(), 100);
+  assert.equal(await bulkRowCheck('bulk-extra-101').count(), 0);
+  await bulkRowCheck('bulk-both').click();
+  await bulkSelectAll().click();
+  const eligibleBulkCount = bulkVisibleIds.length + additionalBulkRows.length;
+  await assertBulkCount(eligibleBulkCount);
+  await current.getByRole('button', { name: t('dbx.loadMore', { count: String(eligibleBulkCount - 100) }), exact: true }).click();
+  await bulkRowCheck('bulk-extra-101').waitFor();
+  assert.equal(await bulkRowCheck('bulk-extra-101').getAttribute('aria-checked'), 'true');
+  assert.equal(await bulkRowCheck('bulk-extra-hidden').count(), 0);
+  await assertBulkCount(eligibleBulkCount);
+  await current.getByLabel(t('dbx.searchRows'), { exact: true }).fill('범위 확인 항목 101');
+  await assertBulkCount(0);
+  assert.equal(await loadedBulkRows.count(), 1);
+  console.log('Verified: table bulk selection deduplicates grouped rows, applies typed edits and trash or copies, and respects linked permissions and the full filtered scope');
+
   stage = 'twelve-column geometry and quiet display cells';
   await current.goto(`${origin}/${source.id}`);
   await cell('alpha', 'title').waitFor();

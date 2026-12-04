@@ -32,7 +32,7 @@ import {
   walkSubItems,
   type SubItemOutline,
 } from '../../lib/databaseSubItems';
-import type { DbChartSlice, DbGroupSettings } from '../../../../worker/src/lib/database-types';
+import type { DbBulkRowMutation, DbChartSlice, DbGroupSettings } from '../../../../worker/src/lib/database-types';
 import { splitDatabaseDate } from '../../../../worker/src/lib/database-date';
 import { createDatabaseDateFilterContext } from '../../../../worker/src/lib/database-date-filter';
 import { filterConditions } from '../../../../worker/src/lib/database-filters';
@@ -66,6 +66,7 @@ interface Props {
   rowDiscussions?: DatabaseRowDiscussions;
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
   onUpdateCells?: (row: DbRow, cells: Record<string, DbValue>) => void;
+  onBulkMutate?: (action: DbBulkRowMutation) => Promise<unknown>;
   onDependencyChange?: (predecessorId: string, successorId: string, enabled: boolean) => Promise<unknown>;
   onTimelineTableVisibility?: (visible: boolean) => void;
   onMoveTimelineRow?: (rowId: string, beforeId: string | null) => void;
@@ -181,6 +182,7 @@ export function DatabaseSurface({
   rowDiscussions,
   onUpdate,
   onUpdateCells,
+  onBulkMutate,
   onDependencyChange,
   onTimelineTableVisibility,
   onMoveTimelineRow,
@@ -640,6 +642,8 @@ export function DatabaseSurface({
         data={data}
         view={view}
         rows={rows.slice(0, limit)}
+        selectableRows={rows}
+        selectionContext={JSON.stringify([query, view.filterMode, view.filters, view.chartSlices, view.subItemsDisplay, view.subItemsFilter])}
         summaryRows={summaryRows}
         outline={outline}
         properties={properties}
@@ -653,6 +657,7 @@ export function DatabaseSurface({
         propertyComments={propertyComments}
         rowDiscussions={rowDiscussions}
         onUpdate={onUpdate}
+        onBulkMutate={onBulkMutate}
         onProperty={onProperty}
         onAggregate={onAggregate}
         onResize={onResize}

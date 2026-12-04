@@ -43,6 +43,8 @@ export interface CellEditorProps extends DisplayProps {
   pageIcon?: string;
   onEditingChange?: (editing: boolean) => void;
   onNavigate?: (direction: Direction) => void;
+  onValidationError?: (message: string) => void;
+  tabIndex?: number;
 }
 const COMPUTED = new Set([
   'formula',
@@ -446,9 +448,10 @@ function CellPopover({
   useLayoutEffect(() => {
     close.current = onClose;
   }, [onClose]);
-  useLayoutEffect(() => {
-    const element = panel.current!,
-      target = anchor.current!;
+  useEffect(() => {
+    const element = panel.current,
+      target = anchor.current;
+    if (!element || !target) return;
     let live = true;
     const place = () => {
       if (!live || !target.isConnected) return;
@@ -786,7 +789,13 @@ function ChoiceEditor({
   );
 }
 
-function DateEditor({ property, value, onChange, finish }: CellEditorProps & { finish: Finish }) {
+function DateEditor({
+  property,
+  value,
+  onChange,
+  onValidationError,
+  finish,
+}: CellEditorProps & { finish: Finish }) {
   const { t } = useI18n();
   const [initialStart, initialEnd] = splitDatabaseDate(value);
   const [date, setDate] = useState(() => initialStart.slice(0, 10));
@@ -799,15 +808,19 @@ function DateEditor({ property, value, onChange, finish }: CellEditorProps & { f
       initialStart.split('T')[1]?.match(/^\d{2}:\d{2}(?::\d{2})?/)?.[0] ?? '00:00:00',
   );
   const [error, setError] = useState('');
+  const reportError = (message: string) => {
+    setError(message);
+    onValidationError?.(message);
+  };
   const zone = suffix.match(/(?:Z|[+-]\d{2}:?\d{2})$/)?.[0] ?? '';
   const save = (first: string, time: string, last = endDate, endTime = endSuffix) => {
     const start = first && (time ? `${first}T${time}` : first);
     const end = last && (endTime ? `${last}T${endTime}` : last);
     if (start && end && Date.parse(end) < Date.parse(start)) {
-      setError(t('dbx.cell.invalidDateRange'));
+      reportError(t('dbx.cell.invalidDateRange'));
       return;
     }
-    setError('');
+    reportError('');
     onChange(start ? (end ? `${start}/${end}` : start) : null);
   };
   const keyboard = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -823,7 +836,7 @@ function DateEditor({ property, value, onChange, finish }: CellEditorProps & { f
   };
   const toggleTime = (enabled: boolean) => {
     setIncludeTime(enabled);
-    setError('');
+    reportError('');
     if (!date) return;
     if (!enabled) {
       setEndSuffix('');
@@ -900,10 +913,10 @@ function DateEditor({ property, value, onChange, finish }: CellEditorProps & { f
                 const next = event.target.value;
                 setTimeDraft(next);
                 if (!next) {
-                  setError(t('dbx.cell.invalidTime'));
+                  reportError(t('dbx.cell.invalidTime'));
                   return;
                 }
-                setError('');
+                reportError('');
                 const nextSuffix = `${next.length === 5 ? `${next}:00` : next}${zone}`;
                 setSuffix(nextSuffix);
                 if (date) save(date, nextSuffix);
@@ -946,6 +959,7 @@ function DateEditor({ property, value, onChange, finish }: CellEditorProps & { f
         disabled={!date}
         onClick={() => {
           setDate('');
+          reportError('');
           onChange(null);
           finish(true);
         }}
@@ -1084,6 +1098,8 @@ export function CellEditor(props: CellEditorProps) {
     editing,
     onEditingChange,
     onNavigate,
+    onValidationError,
+    tabIndex,
   } = props;
   const { t } = useI18n(),
     host = useRef<HTMLDivElement>(null),
@@ -1100,6 +1116,7 @@ export function CellEditor(props: CellEditorProps) {
   const controlled = editing !== undefined,
     editable = !readOnly && !COMPUTED.has(property.type),
     active = editable && (editing ?? local);
+  const controlTabIndex = tabIndex ?? (controlled ? -1 : 0);
   const changeEditing = (next: boolean) => {
     if (!controlled) setLocal(next);
     onEditingChange?.(next);
@@ -1151,7 +1168,7 @@ export function CellEditor(props: CellEditorProps) {
           role="checkbox"
           aria-label={property.name}
           aria-checked={!!value}
-          tabIndex={controlled ? -1 : 0}
+          tabIndex={controlTabIndex}
           onKeyDown={(event) => {
             if (!composing(event) && ['Enter', ' '].includes(event.key)) {
               event.preventDefault();
@@ -1194,7 +1211,7 @@ export function CellEditor(props: CellEditorProps) {
           aria-expanded={active}
           aria-keyshortcuts="Space Enter F2 Alt+ArrowDown"
           title={`${label} · ${t('dbx.cell.statusCheckboxHint')}`}
-          tabIndex={controlled ? -1 : 0}
+          tabIndex={controlTabIndex}
           onClick={(event) => {
             event.stopPropagation();
             if (event.altKey) changeEditing(true);
@@ -1236,8 +1253,14 @@ export function CellEditor(props: CellEditorProps) {
           {...props}
           finish={finish}
           initialDraft={invalid}
-          onInvalid={setInvalid}
-          onClear={() => setInvalid(undefined)}
+          onInvalid={(draft) => {
+            setInvalid(draft);
+            onValidationError?.(draft.error);
+          }}
+          onClear={() => {
+            setInvalid(undefined);
+            onValidationError?.('');
+          }}
         />
       ) : (
         <>
@@ -1245,7 +1268,7 @@ export function CellEditor(props: CellEditorProps) {
             ref={trigger}
             className={`qdb-cell-trigger${!TEXT.has(property.type) ? ' qdb-cell-choice-trigger' : ''}`}
             role="button"
-            tabIndex={controlled ? -1 : 0}
+            tabIndex={controlTabIndex}
             aria-label={property.name}
             aria-haspopup={TEXT.has(property.type) ? undefined : 'dialog'}
             aria-expanded={TEXT.has(property.type) ? undefined : active}
