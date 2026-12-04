@@ -23,8 +23,12 @@ export function databaseRowMoveItem({ id, pageId }: api.DbRow, pages: Record<str
 function moveLoss(cause: unknown): DatabaseRowMovePropertyLoss | undefined {
   if (!(cause instanceof api.ApiError) || cause.status !== 409) return;
   const details = cause.details as Partial<DatabaseRowMovePropertyLoss> | undefined;
-  if (details?.code === 'propertyLoss' && typeof details.confirmation === 'string' &&
-      Array.isArray(details.properties) && details.properties.every((value) => typeof value === 'string')) return details as DatabaseRowMovePropertyLoss;
+  if (details?.code !== 'propertyLoss' || typeof details.confirmation !== 'string' ||
+      !Array.isArray(details.properties) || !details.properties.every((value) => typeof value === 'string')) return;
+  const structure = details.structure;
+  if (structure && (!Number.isSafeInteger(structure.hierarchy) || structure.hierarchy < 0 ||
+      !Number.isSafeInteger(structure.dependencies) || structure.dependencies < 0)) return;
+  if (details.properties.length || structure?.hierarchy || structure?.dependencies) return details as DatabaseRowMovePropertyLoss;
 }
 
 export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, onMoved }: {
@@ -69,10 +73,18 @@ export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, 
     if (result && api.getWorkspaceId() === workspaceId) onMoved(result);
   };
 
+  const warning = loss?.result;
+  const message = warning ? [
+    warning.properties.length ? t('dbx.row.movePropertyLoss', {
+      properties: new Intl.ListFormat(locale).format(warning.properties),
+    }) : '',
+    warning.structure?.hierarchy ? t('dbx.row.moveHierarchyLoss', { count: warning.structure.hierarchy }) : '',
+    warning.structure?.dependencies ? t('dbx.row.moveDependencyLoss', { count: warning.structure.dependencies }) : '',
+    t('dbx.row.moveConfirmLoss'),
+  ].filter(Boolean).join(' ') : '';
+
   return <PageMoveDialog selected={items.map(({ pageId, ownerId }) => ({
     id: pageId ?? '', parentId: databaseId, ownerId, type: 'doc',
   }))} busy={busy} error={error} sourceDatabaseId={databaseId}
-    confirmation={loss && { destination: loss.destination, message: t('dbx.row.movePropertyLoss', {
-      properties: new Intl.ListFormat(locale).format(loss.result.properties),
-    }) }} onClose={onClose} onMove={(destination) => void move(destination)} />;
+    confirmation={loss && { destination: loss.destination, message }} onClose={onClose} onMove={(destination) => void move(destination)} />;
 }
