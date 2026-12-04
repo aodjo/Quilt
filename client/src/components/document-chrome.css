@@ -172,6 +172,102 @@ button.document-edited-time:hover {
 .document-history-confirm-actions > button:first-child:hover:not(:disabled) {
   background: var(--bg-hover);
 }
+.document-history-compare-controls,
+.document-history-change-navigation {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.document-history-compare-controls {
+  margin-bottom: 12px;
+}
+.document-history-compare-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.document-history-compare-controls input {
+  margin: 0;
+  accent-color: var(--accent, #2383e2);
+}
+.document-history-change-navigation {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 0;
+  margin-bottom: 8px;
+  background: var(--bg-primary);
+  border-bottom: 1px solid var(--border-color);
+}
+.document-history-change-navigation > span {
+  margin-inline-end: auto;
+}
+.document-history-change-navigation button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  cursor: pointer;
+}
+.document-history-change-navigation button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.document-history-comparison {
+  --history-added: #499765;
+  --history-removed: #cd626a;
+  --history-edited: #b78d37;
+  --history-moved: #4d8acf;
+}
+.document-history-comparison > p {
+  margin: 0 0 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.document-history-comparison [data-history-change] {
+  border-inline-start: 2px solid var(--history-change-color);
+  border-radius: 4px;
+  padding-inline: 8px;
+  background-image: linear-gradient(var(--history-change-wash), var(--history-change-wash));
+  --history-change-wash: color-mix(in srgb, var(--history-change-color) 10%, transparent);
+  scroll-margin-block-start: 44px;
+}
+.document-history-comparison [data-history-change='added'] { --history-change-color: var(--history-added); }
+.document-history-comparison [data-history-change='removed'] { --history-change-color: var(--history-removed); }
+.document-history-comparison [data-history-change='edited'] { --history-change-color: var(--history-edited); }
+.document-history-comparison [data-history-change='moved'] { --history-change-color: var(--history-moved); }
+.document-history-comparison [data-history-change][aria-current='true'] {
+  outline: 2px solid var(--history-change-color);
+  outline-offset: 1px;
+}
+.document-history-block-label {
+  padding-block-start: 3px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  user-select: none;
+}
+.document-history-comparison [data-history-inline] {
+  border-radius: 2px;
+  color: inherit;
+}
+.document-history-comparison ins[data-history-inline] {
+  background: color-mix(in srgb, var(--history-added) 27%, transparent);
+  text-decoration: underline;
+  text-decoration-color: var(--history-added);
+}
+.document-history-comparison del[data-history-inline] {
+  background: color-mix(in srgb, var(--history-removed) 27%, transparent);
+  text-decoration-color: var(--history-removed);
+}
 .document-history-dialog button:disabled {
   opacity: 0.55;
   cursor: default;

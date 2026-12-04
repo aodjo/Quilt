@@ -1,24 +1,17 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { X } from 'lucide-react';
+import { ChevronDown, ChevronUp, X } from 'lucide-react';
 import * as api from '../lib/api';
 import type { CollaborationClient } from '../lib/editor/collaboration';
 import { editedTime } from '../lib/editedTime';
 import { parseContent, isParseError } from '../lib/editor/serialization';
+import { compareDocumentVersions } from '../lib/editor/documentHistoryDiff';
+import type { Block } from '../lib/editor/types';
 import { ReadOnlyBlocks } from './PublishedPage';
 import { useI18n } from '../i18n';
 import { DatabaseSnapshot } from './database/DatabaseSurface';
 
-function HistoryPreview({
-  pageId,
-  filename,
-  restoreAction,
-}: {
-  pageId: string;
-  filename: string | null;
-  restoreAction?: ReactNode;
-}) {
-  const { t } = useI18n();
+function useHistoryContent(pageId: string, filename: string | null) {
   const [content, setContent] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -35,25 +28,125 @@ function HistoryPreview({
       active = false;
     };
   }, [pageId, filename]);
-  if (failed) return <p role="alert">{t('history.failed')}</p>;
-  if (content === null) return <p role="status">{t('common.loading')}</p>;
+  return { content, failed };
+}
+
+function parseHistorySnapshot(content: string):
+  { kind: 'document'; blocks: Block[] } | { kind: 'database' } | { kind: 'raw' } {
   try {
-    const candidate = JSON.parse(content);
-    if (candidate?.schema && Array.isArray(candidate.rows))
-      return <DatabaseSnapshot content={content} />;
-    if (content.trimStart().startsWith('{') &&
-        (candidate?.format !== 'markdown' || typeof candidate.content !== 'string'))
-      return <pre>{content}</pre>;
+    const trimmed = content.trim();
+    if (!trimmed || /^\[\s*\]$/.test(trimmed)) return { kind: 'document', blocks: [] };
+    if (trimmed.startsWith('{')) {
+      const candidate = JSON.parse(content);
+      if (candidate?.schema && Array.isArray(candidate.rows)) return { kind: 'database' };
+      if (candidate?.format !== 'markdown' || typeof candidate.content !== 'string')
+        return { kind: 'raw' };
+      if (!candidate.content.trim()) return { kind: 'document', blocks: [] };
+    }
+    const blocks = parseContent(content);
+    return isParseError(blocks) ? { kind: 'raw' } : { kind: 'document', blocks };
   } catch {
-    /* Normal document content. */
+    return { kind: 'raw' };
   }
-  const blocks = parseContent(content);
-  return isParseError(blocks) ? (
-    <pre>{content}</pre>
-  ) : (
+}
+
+function HistoryComparison({ pageId, baseline, blocks }: {
+  pageId: string;
+  baseline: string;
+  blocks: Block[];
+}) {
+  const { t } = useI18n();
+  const { content, failed } = useHistoryContent(pageId, baseline);
+  const preview = useRef<HTMLDivElement>(null);
+  const [activeChange, setActiveChange] = useState<{ index: number; id: string }>();
+  const comparison = useMemo(() => {
+    if (content === null) return null;
+    const previous = parseHistorySnapshot(content);
+    return previous.kind === 'document' ? compareDocumentVersions(previous.blocks, blocks) : null;
+  }, [content, blocks]);
+  const changeCount = comparison?.changes.size ?? 0;
+  const changeIndex = activeChange?.index ?? -1;
+  const navigateChanges = (index: number) => {
+    const block = preview.current?.querySelectorAll<HTMLElement>('[data-history-change]')[index];
+    if (!block?.dataset.blockId) return;
+    setActiveChange({ index, id: block.dataset.blockId });
+    block.scrollIntoView({ block: 'nearest' });
+  };
+  return (
+    <div className="document-history-comparison">
+      {failed || (content !== null && !comparison) ? (
+        <p role="status">{t('history.comparisonUnavailable')}</p>
+      ) : content === null ? (
+        <p role="status">{t('history.comparisonLoading')}</p>
+      ) : comparison?.changes.size === 0 ? (
+        <p role="status">{t('history.noChanges')}</p>
+      ) : null}
+      {changeCount > 0 && (
+        <div className="document-history-change-navigation" role="group" aria-label={t('history.changeNavigation')}>
+          <span role="status">
+            {changeIndex === -1
+              ? t('history.changeCount', { count: changeCount })
+              : t('history.changePosition', { index: changeIndex + 1, count: changeCount })}
+          </span>
+          <button type="button" aria-label={t('history.previousChange')} title={t('history.previousChange')}
+            disabled={changeIndex <= 0} onClick={() => navigateChanges(changeIndex - 1)}>
+            <ChevronUp size={15} aria-hidden="true" />
+          </button>
+          <button type="button" aria-label={t('history.nextChange')} title={t('history.nextChange')}
+            disabled={changeIndex >= changeCount - 1} onClick={() => navigateChanges(changeIndex + 1)}>
+            <ChevronDown size={15} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+      <div ref={preview}>
+        <ReadOnlyBlocks
+          blocks={comparison?.blocks ?? blocks}
+          history={comparison ? { changes: comparison.changes, activeBlock: activeChange?.id } : undefined}
+        />
+      </div>
+    </div>
+  );
+}
+
+function HistoryPreview({ pageId, filename, baseline, baselineDate, showChanges, onToggleChanges, restoreAction }: {
+  pageId: string;
+  filename: string | null;
+  baseline?: string;
+  baselineDate?: string;
+  showChanges: boolean;
+  onToggleChanges: (show: boolean) => void;
+  restoreAction?: ReactNode;
+}) {
+  const { t } = useI18n();
+  const { content, failed } = useHistoryContent(pageId, filename);
+  const snapshot = useMemo(() => content === null ? null : parseHistorySnapshot(content), [content]);
+  if (failed) return <p role="alert">{t('history.failed')}</p>;
+  if (content === null || !snapshot) return <p role="status">{t('common.loading')}</p>;
+  if (snapshot.kind === 'database') return <DatabaseSnapshot content={content} />;
+  if (snapshot.kind === 'raw') return <pre>{content}</pre>;
+
+  return (
     <>
       {restoreAction}
-      <ReadOnlyBlocks blocks={blocks} />
+      {baseline && (
+        <div className="document-history-compare-controls">
+          <label>
+            <input
+              type="checkbox"
+              data-history-show-changes
+              checked={showChanges}
+              onChange={(event) => onToggleChanges(event.currentTarget.checked)}
+            />
+            {t('history.showChanges')}
+          </label>
+          {showChanges && baselineDate && <span>{t('history.comparisonBaseline', { date: baselineDate })}</span>}
+        </div>
+      )}
+      {baseline && showChanges ? (
+        <HistoryComparison key={baseline} pageId={pageId} baseline={baseline} blocks={snapshot.blocks} />
+      ) : (
+        <ReadOnlyBlocks blocks={snapshot.blocks} />
+      )}
     </>
   );
 }
@@ -88,14 +181,34 @@ function HistoryDialog({
   const restoreButton = useRef<HTMLButtonElement>(null);
   const currentButton = useRef<HTMLButtonElement>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [showChanges, setShowChanges] = useState(true);
   const [confirmation, setConfirmation] = useState<{ filename: string; revision: number } | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [refreshCount, setRefreshCount] = useState(0);
   const [notice, setNotice] = useState<{ message: string; error?: boolean } | null>(null);
   const { versions, updatedAt, contentUpdatedAt } = data;
-  const selectedVersion = versions.find((version) => version.filename === selected);
+  const selectedIndex = versions.findIndex((version) => version.filename === selected);
+  const selectedVersion = versions[selectedIndex];
+  const precedingVersion = selected === null ? versions[0] : selectedVersion && versions[selectedIndex + 1];
+  const [versionDate, preciseVersionDate] = useMemo(() => [
+    new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }),
+    new Intl.DateTimeFormat(locale, {
+      year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: 'numeric',
+      second: 'numeric', fractionalSecondDigits: 3,
+    }),
+  ], [locale]);
+  const repeatedSeconds = useMemo(() => {
+    const seen = new Set<number>();
+    const repeated = new Set<number>();
+    for (const { createdAt } of versions) {
+      const second = Math.floor(createdAt / 1000);
+      if (seen.has(second)) repeated.add(second);
+      seen.add(second);
+    }
+    return repeated;
+  }, [versions]);
   const date = (value: number) =>
-    new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }).format(value);
+    (repeatedSeconds.has(Math.floor(value / 1000)) ? preciseVersionDate : versionDate).format(value);
   useEffect(() => {
     const element = dialog.current!;
     element.showModal();
@@ -219,6 +332,10 @@ function HistoryDialog({
             key={selected ?? `current-${updatedAt}-${contentUpdatedAt}-${refreshCount}`}
             pageId={pageId}
             filename={selected}
+            baseline={precedingVersion?.filename}
+            baselineDate={precedingVersion ? date(precedingVersion.createdAt) : undefined}
+            showChanges={showChanges && !confirmation}
+            onToggleChanges={setShowChanges}
             restoreAction={restore && selectedVersion && typeof contentUpdatedAt === 'number' ? (
               <div className="document-history-restore">
                 <button

@@ -1135,6 +1135,7 @@ try {
   const restoreDialog = restoreAuthor.getByRole('dialog', { name: '파일 히스토리', exact: true });
   const restorePreview = restoreDialog.getByRole('article');
   await restoreHistoryTrigger.click();
+  await restoreDialog.locator('[data-history-show-changes]').uncheck();
   await restorePreview.getByText(firstPeerRevision, { exact: true }).waitFor();
   const savedVersion = (date: string) => restoreDialog.getByRole('navigation', { name: '저장된 버전' })
     .getByRole('button').filter({ has: restoreAuthor.locator(`time[datetime="${date}"]`) });
@@ -1208,6 +1209,150 @@ try {
   assert.equal(await restorePeer.getByRole('button', { name: '파일 히스토리', exact: true }).count(), 0);
   await Promise.all([restoreAuthor.close(), restorePeer.close()]);
   console.log('Verified: history restore rejects a concurrent edit, applies a real Markdown snapshot to both open editors on retry, and keeps the immediate prior revision');
+
+  const historyChangesDoc = await requestOrdinaryDoc<Page>('/api/pages', 'POST', {
+    title: '파일 히스토리 변경 내용 검증', type: 'doc', scope: 'personal',
+  });
+  const changesApi = `/api/history/${historyChangesDoc.id}`;
+  type HistoryTestBlock = {
+    id: string;
+    type: 'paragraph' | 'numberedListItem';
+    props: Record<string, never>;
+    children: HistoryTestBlock[];
+    content: Array<{ type: 'text'; text: string; styles: Record<string, never> }>;
+  };
+  const historyBlock = (id: string, text: string, children: HistoryTestBlock[] = []): HistoryTestBlock => ({
+    id, type: 'paragraph', props: {}, children, content: [{ type: 'text', text, styles: {} }],
+  });
+  const removedHistoryBlock = '이전 버전에서 사라진 항목';
+  const addedHistoryBlock = '중간 버전에 새로 추가한 블록';
+  const addedNestedBlock = '중간 버전에서 추가된 하위 항목';
+  const movedHistoryBlock = '내용이 그대로인 이동 블록';
+  const newerHistoryBlock = '다음 저장 버전에만 있는 변경 항목';
+  const liveHistoryBlock = '현재 문서에만 있는 본문';
+  const unchangedHistoryBlock = historyBlock('history-stable', '비교해도 변경되지 않는 항목');
+  const movedHistoryItem = historyBlock('history-move', movedHistoryBlock);
+  const removedNumberedBlock: HistoryTestBlock = {
+    ...historyBlock('history-numbered-remove', '삭제된 번호 항목'), type: 'numberedListItem',
+  };
+  const retainedNumberedBlock: HistoryTestBlock = {
+    ...historyBlock('history-numbered-keep', '번호가 다시 매겨지는 항목'), type: 'numberedListItem',
+  };
+  const middleRevision = (color: string, review: string) => [
+    historyBlock('history-intro', `배포 색상 ${color} 안내`), movedHistoryItem, unchangedHistoryBlock,
+    historyBlock('history-parent', '하위 변경의 부모 블록', [
+      historyBlock('history-nested-edit', `하위 검토 상태 ${review} 표시`),
+      historyBlock('history-nested-add', addedNestedBlock),
+    ]),
+    historyBlock('history-added', addedHistoryBlock), retainedNumberedBlock,
+  ];
+  const oldestHistoryContent = JSON.stringify([
+    historyBlock('history-intro', '배포 색상 blue 안내'), unchangedHistoryBlock,
+    historyBlock('history-removed', removedHistoryBlock),
+    historyBlock('history-parent', '하위 변경의 부모 블록', [historyBlock('history-nested-edit', '하위 검토 상태 draft 표시')]),
+    movedHistoryItem, removedNumberedBlock, retainedNumberedBlock,
+  ]);
+  const middleHistoryContent = JSON.stringify(middleRevision('pink', 'sync'));
+  const newerHistoryContent = JSON.stringify([...middleRevision('gold', 'approved'), historyBlock('history-next', newerHistoryBlock)]);
+  const liveHistoryContent = JSON.stringify([
+    ...middleRevision('cyan', 'approved'), historyBlock('history-next', newerHistoryBlock), historyBlock('history-live', liveHistoryBlock),
+  ]);
+  for (const content of [oldestHistoryContent, middleHistoryContent, newerHistoryContent, liveHistoryContent])
+    await requestOrdinaryDoc(`/api/pages/${historyChangesDoc.id}/content`, 'PUT', { content });
+  const originalChangesHistory = await requestOrdinaryDoc<RestoreHistory>(changesApi);
+  const changeVersions = await Promise.all(originalChangesHistory.versions.map(async (version) => ({
+    ...version,
+    content: (await requestOrdinaryDoc<{ content: string }>(`${changesApi}/version/${encodeURIComponent(version.filename)}`)).content,
+  })));
+  const [newerChangesVersion, middleChangesVersion, oldestChangesVersion] = changeVersions;
+  assert.equal(newerChangesVersion.content, newerHistoryContent);
+  assert.equal(middleChangesVersion.content, middleHistoryContent);
+  assert.equal(oldestChangesVersion.content, oldestHistoryContent);
+
+  const changesPage = await contexts[0].newPage();
+  changesPage.setDefaultTimeout(15000);
+  changesPage.on('pageerror', (error) => errors.push(error.message));
+  await changesPage.goto(`${origin}/${historyChangesDoc.id}`);
+  await changesPage.locator('.document-page').getByText(liveHistoryBlock, { exact: true }).waitFor();
+  await changesPage.getByRole('button', { name: '파일 히스토리', exact: true }).click();
+  const changesDialog = changesPage.getByRole('dialog', { name: '파일 히스토리', exact: true });
+  const changesPreview = changesDialog.getByRole('article');
+  const showChanges = changesDialog.locator('[data-history-show-changes]');
+  const markedChange = (kind: 'added' | 'removed' | 'edited' | 'moved', text: string) =>
+    changesPreview.locator(`[data-history-change="${kind}"]`).filter({ hasText: text });
+  const inlineChange = (element: 'ins' | 'del', text: string) =>
+    changesPreview.locator(`${element}[data-history-inline]`).filter({ hasText: text });
+  const selectChangesVersion = (version: { date: string }) =>
+    changesDialog.getByRole('navigation', { name: '저장된 버전' }).getByRole('button')
+      .filter({ has: changesPage.locator(`time[datetime="${version.date}"]`) }).click();
+  await markedChange('added', liveHistoryBlock).waitFor();
+  await inlineChange('del', 'gold').waitFor();
+  await inlineChange('ins', 'cyan').waitFor();
+  assert.equal(await inlineChange('del', 'pink').count(), 0);
+  const historyDateLabels = await changesDialog.getByRole('navigation', { name: '저장된 버전' }).locator('time').allTextContents();
+  assert.equal(historyDateLabels.length, changeVersions.length);
+  assert.equal(new Set(historyDateLabels).size, historyDateLabels.length);
+  await selectChangesVersion(middleChangesVersion);
+  await inlineChange('ins', 'pink').waitFor();
+  await inlineChange('del', 'blue').waitFor();
+  await markedChange('edited', '배포 색상').waitFor();
+  await markedChange('removed', removedHistoryBlock).waitFor();
+  await markedChange('added', addedHistoryBlock).waitFor();
+  await inlineChange('ins', 'sync').waitFor();
+  await inlineChange('del', 'draft').waitFor();
+  await markedChange('added', addedNestedBlock).and(
+    changesPreview.locator('[data-block-id="history-parent"] [data-block-id="history-nested-add"]'),
+  ).waitFor();
+  await markedChange('moved', movedHistoryBlock).waitFor();
+  const removedOrdinal = changesPreview.locator('[data-block-id="history-numbered-remove"][data-history-change="removed"] .published-list-item > span');
+  const keptOrdinal = changesPreview.locator('[data-block-id="history-numbered-keep"] .published-list-item > span');
+  assert.equal(await removedOrdinal.innerText(), '1.');
+  assert.equal(await keptOrdinal.innerText(), '1.');
+  assert.equal(await showChanges.isChecked(), true);
+  assert.equal(await changesPreview.locator('[data-block-id="history-stable"][data-history-change]').count(), 0);
+  assert.equal(await changesPreview.getByText(newerHistoryBlock, { exact: true }).count(), 0);
+  assert.equal(await changesPreview.locator('[contenteditable]').count(), 0);
+  await changesDialog.screenshot({ path: join(root, '.playwright-mcp/document-history-change-highlights.png') });
+  const nextHighlight = changesPreview.getByRole('button', { name: '다음 변경 사항', exact: true });
+  const previousHighlight = changesPreview.getByRole('button', { name: '이전 변경 사항', exact: true });
+  const currentHighlight = changesPreview.locator('[data-history-change][aria-current="true"]');
+  assert.equal(await previousHighlight.isEnabled(), false);
+  await nextHighlight.click();
+  const firstHighlightId = await currentHighlight.getAttribute('data-block-id');
+  assert.ok(firstHighlightId);
+  const firstHighlight = currentHighlight.and(changesPreview.locator(`[data-block-id="${firstHighlightId}"]`));
+  await nextHighlight.click();
+  await firstHighlight.waitFor({ state: 'hidden' });
+  await currentHighlight.waitFor();
+  await previousHighlight.click();
+  await firstHighlight.waitFor();
+
+  await showChanges.uncheck();
+  await changesPreview.getByText('배포 색상 pink 안내', { exact: true }).waitFor();
+  assert.equal(await changesPreview.locator('[data-history-change], [data-history-inline]').count(), 0);
+  assert.equal(await changesPreview.getByText(removedHistoryBlock, { exact: true }).count(), 0);
+  await showChanges.check();
+  await inlineChange('del', 'blue').waitFor();
+  await changesDialog.locator('[data-history-restore]').click();
+  await changesDialog.locator('[data-history-restore-confirm]').waitFor();
+  assert.equal(await changesDialog.locator('.document-history-preview :is([data-history-change], [data-history-inline])').count(), 0);
+  await changesDialog.locator('[data-history-restore-cancel]').click();
+  await inlineChange('ins', 'pink').waitFor();
+  await selectChangesVersion(newerChangesVersion);
+  await inlineChange('del', 'pink').waitFor();
+  await inlineChange('ins', 'gold').waitFor();
+  await markedChange('added', newerHistoryBlock).waitFor();
+  assert.equal(await inlineChange('del', 'blue').count(), 0);
+  assert.equal(await markedChange('added', addedHistoryBlock).count(), 0);
+  await selectChangesVersion(oldestChangesVersion);
+  await changesPreview.getByText('배포 색상 blue 안내', { exact: true }).waitFor();
+  assert.equal(await changesPreview.locator('[data-history-change], [data-history-inline]').count(), 0);
+  await changesPage.keyboard.press('Escape');
+  await changesDialog.waitFor({ state: 'hidden' });
+  await changesPage.locator('.document-page').getByText(liveHistoryBlock, { exact: true }).waitFor();
+  assert.deepEqual(await requestOrdinaryDoc(changesApi), originalChangesHistory);
+  await changesPage.close();
+  console.log('Verified: history highlights exact inline and nested changes, added, removed, and moved blocks against the previous saved version');
 
   const ordinaryTitle = '독립 문서 텍스트 댓글';
   const ordinaryDoc = await requestOrdinaryDoc<Page>('/api/pages', 'POST', { title: ordinaryTitle, type: 'doc', scope: 'personal' });

@@ -4,6 +4,7 @@ import { useParams } from 'react-router-dom';
 import { parseDatabaseSnapshot, scopePublishedDatabaseView } from '../lib/databaseSnapshot';
 import { rowOpenMode } from '../lib/databaseView';
 import type { Block, InlineContent } from '../lib/editor/types';
+import type { HistoryBlockChange } from '../lib/editor/documentHistoryDiff';
 import { InlineContentRenderer } from '../lib/editor/InlineContent';
 import { ReadOnlyTextCommentSelection } from '../lib/editor/ReadOnlyTextCommentSelection';
 import { useI18n } from '../i18n';
@@ -46,11 +47,23 @@ function readPublishedBlocks(content: string): Block[] | undefined {
     return undefined;
   }
 }
-function PublishedBlock({ block, ordinal, liveLinkedViews }: {
-  block: Block; ordinal: number; liveLinkedViews: boolean;
+type HistoryDisplay = { changes: ReadonlyMap<string, HistoryBlockChange>; activeBlock?: string };
+
+function PublishedBlock({ block, ordinal, liveLinkedViews, history }: {
+  block: Block;
+  ordinal: number;
+  liveLinkedViews: boolean;
+  history?: HistoryDisplay;
 }) {
   const { t } = useI18n();
-  const content = <InlineContentRenderer content={safeContent(block.content)} />;
+  const change = history?.changes.get(block.id);
+  const inline = change?.kind === 'edited' ? change.inline : undefined;
+  const content = inline ? inline.map(({ kind, content: pieces }, index) => {
+    const rendered = <InlineContentRenderer content={safeContent(pieces)} />;
+    if (kind === 'added') return <ins key={index} data-history-inline="added">{rendered}</ins>;
+    if (kind === 'removed') return <del key={index} data-history-inline="removed">{rendered}</del>;
+    return <InlineContentRenderer key={index} content={safeContent(pieces)} />;
+  }) : <InlineContentRenderer content={safeContent(block.content)} />;
   let view;
   switch (block.type) {
     case 'heading':
@@ -91,7 +104,7 @@ function PublishedBlock({ block, ordinal, liveLinkedViews }: {
       view = (
         <pre>
           <code>
-            {block.content.map((item) => (item.type === 'text' ? item.text : item.name)).join('')}
+            {inline ? content : block.content.map((item) => (item.type === 'text' ? item.text : item.name)).join('')}
           </code>
         </pre>
       );
@@ -142,20 +155,33 @@ function PublishedBlock({ block, ordinal, liveLinkedViews }: {
     backgroundColor: BG_COLOR_MAP[block.props.backgroundColor ?? 'default'],
   };
   return (
-    <section className="published-block" data-block-id={block.id} style={style}>
+    <section
+      className="published-block"
+      data-block-id={block.id}
+      data-history-change={change?.kind}
+      aria-current={history?.activeBlock === block.id ? 'true' : undefined}
+      style={style}
+    >
+      {change && (
+        <div className="document-history-block-label">
+          {t(`history.change.${change.kind === 'edited' && change.moved ? 'editedAndMoved' : change.kind}`)}
+        </div>
+      )}
       {view}
       <RowBlockComments blockId={block.id} />
       {block.children.length > 0 && (
-        <div className="published-children">{renderBlocks(block.children, liveLinkedViews)}</div>
+        <div className="published-children">{renderBlocks(block.children, liveLinkedViews, history)}</div>
       )}
     </section>
   );
 }
-function renderBlocks(blocks: Block[], liveLinkedViews = false) {
+function renderBlocks(blocks: Block[], liveLinkedViews = false, history?: HistoryDisplay) {
   let ordinal = 0;
   return blocks.map((block) => {
-    ordinal = block.type === 'numberedListItem' ? ordinal + 1 : 0;
-    return <PublishedBlock key={block.id} block={block} ordinal={ordinal} liveLinkedViews={liveLinkedViews} />;
+    const change = history?.changes.get(block.id);
+    if (change?.kind !== 'removed') ordinal = block.type === 'numberedListItem' ? ordinal + 1 : 0;
+    const blockOrdinal = change?.kind === 'removed' ? change.ordinal ?? 1 : ordinal;
+    return <PublishedBlock key={block.id} block={block} ordinal={blockOrdinal} liveLinkedViews={liveLinkedViews} history={history} />;
   });
 }
 function readOnlyBlockStore(blocks: Block[], collaboration?: CollaborationClient | null) {
@@ -178,17 +204,19 @@ export function ReadOnlyBlocks({
   blocks,
   collaboration,
   liveLinkedViews = false,
+  history,
 }: {
   blocks: Block[];
   collaboration?: CollaborationClient | null;
   liveLinkedViews?: boolean;
+  history?: HistoryDisplay;
 }) {
   const store = useMemo(() => readOnlyBlockStore(blocks, collaboration), [blocks, collaboration]);
   const live = useSyncExternalStore(store.subscribe, store.snapshot);
   const root = useRef<HTMLDivElement>(null);
   return (
     <div ref={root} className="document-readonly">
-      {renderBlocks(live, liveLinkedViews)}
+      {renderBlocks(live, liveLinkedViews, history)}
       <RowTextCommentHighlights rootRef={root} collaboration={collaboration} />
       <ReadOnlyTextCommentSelection rootRef={root} collaboration={collaboration} />
     </div>
