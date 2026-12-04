@@ -1816,13 +1816,19 @@ try {
   await pageActionTrigger(pageActionViewer).click();
   await databasePageAction('copy-link', pageActionViewer).waitFor();
   await databasePageAction('favorite', pageActionViewer).waitFor();
-  for (const action of ['undo', 'lock-database', 'history', 'trash', 'duplicate', 'duplicate-with-content', 'duplicate-without-content'])
+  for (const action of ['undo', 'lock-database', 'history', 'move', 'trash', 'duplicate', 'duplicate-with-content', 'duplicate-without-content'])
     assert.equal(await databasePageAction(action, pageActionViewer).count(), 0);
   await pageActionViewer.keyboard.press('Escape');
   const deniedPageLock = await pageActionViewer.request.post(historyMutationUrl, {
     headers: { 'X-Workspace-Id': workspace.id }, data: { type: 'database.lock', scope: 'everyone', locked: true },
   });
   assert.equal(deniedPageLock.status(), 403);
+  await grantHistorySource('edit');
+  await pageActionViewer.reload();
+  await pageActionTrigger(pageActionViewer).click();
+  await databasePageAction('history', pageActionViewer).waitFor();
+  assert.equal(await databasePageAction('move', pageActionViewer).count(), 0);
+  await grantHistorySource('view');
   await request(owner, `/api/pages/${historyHost.id}/sharing/people`, 'POST', { email: 'viewer@example.test', permission: 'view' });
   await pageActionViewer.goto(`${origin}/${historyHost.id}`);
   const viewerLinkedActionCell = clipboardCell('history-first', historyAmount, linkedClipboardGrid(pageActionViewer));
@@ -1887,6 +1893,120 @@ try {
   assert.notEqual(databaseDuplicateRequests[0].requestId, databaseDuplicateRequests[1].requestId);
   assert.deepEqual((await historyData()).rows, sourceBeforeDuplicate.rows);
   await current.goto(pageActionUrl);
+
+  stage = 'database Move to finds an eligible destination and preserves the live page, view, and rows';
+  const createMoveDocument = (actor: BrowserContext, title: string, parentId: string | null = null) =>
+    request<Page>(actor, '/api/pages', 'POST', { title, type: 'doc', scope: 'personal', parentId });
+  const moveParent = await createMoveDocument(owner, '이동 경로 상위 문서');
+  const moveDestination = await createMoveDocument(owner, '자료 보관 작업실', moveParent.id);
+  const unavailableMoveDestination = await createMoveDocument(viewer, '다른 사용자의 비공개 목적지');
+  const beforePageMove = await historyData();
+  const moveRequestUrl = `${origin}${historyEndpoint}/move`;
+  const moveWrites: Array<string | null> = [];
+  current.on('request', (entry) => {
+    if (entry.url() === moveRequestUrl && entry.method() === 'POST') moveWrites.push(entry.postDataJSON().parentId);
+  });
+  const moveDatabaseDialog = current.locator('dialog[data-database-move-dialog][open]');
+  const moveSearch = moveDatabaseDialog.locator('input[data-database-move-search]');
+  const moveOption = (id: string) => moveDatabaseDialog.locator(`[role="option"][data-database-move-destination="${id}"]`);
+  const openDatabaseMove = async () => {
+    await openDatabasePageActions();
+    await databasePageAction('move').click();
+    await moveSearch.and(current.locator(':focus')).waitFor();
+  };
+  const assertMoveDialogGeometry = async () => {
+    const fitsViewport = await moveDatabaseDialog.evaluate((dialog) => {
+      const bounds = dialog.getBoundingClientRect();
+      return bounds.left >= 0 && bounds.top >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight &&
+        Math.abs(bounds.left + bounds.width / 2 - innerWidth / 2) < 8 &&
+        Math.abs(bounds.top + bounds.height / 2 - innerHeight / 2) < 8;
+    });
+    assert.equal(fitsViewport, true, 'Move dialog should be centered inside the viewport');
+  };
+  const readMovedDatabasePage = () => request<Page>(owner, `/api/pages/${historySource.id}`);
+  const moveDatabase = async (parentId: string | null, confirm: () => Promise<void>) => {
+    const [response] = await Promise.all([
+      current.waitForResponse((entry) => entry.url() === moveRequestUrl && entry.request().method() === 'POST'),
+      confirm(),
+    ]);
+    assert.equal(response.status(), 200, await response.text());
+    assert.deepEqual(response.request().postDataJSON(), { parentId });
+    const movedPage = await response.json() as Page;
+    assert.equal(movedPage.id, historySource.id);
+    assert.equal(movedPage.workspaceId, historySource.workspaceId);
+    assert.equal(movedPage.parentId, parentId);
+    await moveDatabaseDialog.waitFor({ state: 'hidden' });
+    assert.equal(current.url(), pageActionUrl);
+    assert.equal((await readMovedDatabasePage()).parentId, parentId);
+  };
+  const pageMoveBreadcrumb = current.locator('.document-topbar-breadcrumb');
+  const personalPageTree = current.locator('.sidebar-section')
+    .filter({ has: current.getByText(t('sidebar.personalPages'), { exact: true }) }).locator(':scope > ul');
+  const sourcePageLink = `a.nav-row-link[href="/${historySource.id}"]`;
+  const sourceAtRoot = personalPageTree.locator(`:scope > li > .nav-row > ${sourcePageLink}`);
+  const sourceInDestination = personalPageTree.locator(`li:has(> .nav-row > a.nav-row-link[href="/${moveDestination.id}"])`)
+    .locator(`:scope > ul > li > .nav-row > ${sourcePageLink}`);
+
+  await openDatabaseMove();
+  await moveOption(moveDestination.id).waitFor();
+  for (const id of [historySource.id, preservedHistoryRowId, copiedDatabase.page.id, unavailableMoveDestination.id, 'root'])
+    assert.equal(await moveOption(id).count(), 0);
+  await moveSearch.fill(unavailableMoveDestination.title);
+  await moveDatabaseDialog.getByRole('status').getByText(t('search.noResults'), { exact: true }).waitFor();
+  assert.equal(await moveDatabaseDialog.getByRole('option').count(), 0);
+  await current.keyboard.press('Escape');
+  await moveDatabaseDialog.waitFor({ state: 'hidden' });
+  await pageActionTrigger().and(current.locator(':focus')).waitFor();
+  assert.equal(moveWrites.length, 0);
+  assert.equal((await readMovedDatabasePage()).parentId, null);
+
+  await openDatabaseMove();
+  await moveSearch.fill('보관 작업실');
+  const selectedDestination = moveOption(moveDestination.id);
+  await selectedDestination.waitFor();
+  await moveOption(moveParent.id).waitFor({ state: 'hidden' });
+  await moveSearch.press('ArrowDown');
+  assert.equal(await selectedDestination.getAttribute('aria-selected'), 'true');
+  await assertMoveDialogGeometry();
+  await screenshot('database-page-move-destination');
+  await moveDatabase(moveDestination.id, () => moveSearch.press('Enter'));
+  await pageMoveBreadcrumb.locator(`a[href="/${moveDestination.id}"]`).waitFor();
+  assert.deepEqual(await pageMoveBreadcrumb.locator('a.bc-link').evaluateAll((links) => links.map((link) => link.getAttribute('href'))),
+    [`/${moveParent.id}`, `/${moveDestination.id}`]);
+  await sourceInDestination.waitFor();
+  assert.equal(await sourceAtRoot.count(), 0);
+  await current.reload();
+  await firstHistoryCell.getByText('94', { exact: true }).waitFor();
+  await current.getByRole('tab', { name: pageActionView.name, exact: true }).and(current.locator('[aria-selected="true"]')).waitFor();
+  await sourceInDestination.waitFor();
+  const afterPageMove = await historyData();
+  assert.deepEqual(afterPageMove.rows, beforePageMove.rows);
+  assert.deepEqual(afterPageMove.views, beforePageMove.views);
+  const movedRowDocument = await request<Page & { content: string }>(owner, `/api/pages/${preservedHistoryRowId}`);
+  assert.equal(movedRowDocument.parentId, historySource.id);
+  assert.equal(movedRowDocument.content, materializedHistoryBody);
+
+  await openDatabaseMove();
+  await moveOption('root').waitFor();
+  assert.equal(await moveOption(moveDestination.id).count(), 0);
+  await moveDatabase(null, () => moveOption('root').click());
+  await sourceAtRoot.waitFor();
+  await pageMoveBreadcrumb.locator(`a[href="/${moveDestination.id}"]`).waitFor({ state: 'hidden' });
+  assert.equal(await sourceInDestination.count(), 0);
+  const restoredMoveData = await historyData();
+  assert.deepEqual(restoredMoveData.rows, beforePageMove.rows);
+  assert.deepEqual(restoredMoveData.views, beforePageMove.views);
+
+  await current.setViewportSize({ width: 390, height: 844 });
+  await openDatabaseMove();
+  await moveOption(moveDestination.id).waitFor();
+  await assertMoveDialogGeometry();
+  await screenshot('database-page-move-compact');
+  await moveSearch.press('Escape');
+  await moveDatabaseDialog.waitFor({ state: 'hidden' });
+  await current.setViewportSize({ width: 1910, height: 1080 });
+  assert.deepEqual(moveWrites, [moveDestination.id, null]);
+  console.log('Verified: searchable database Move to changes the breadcrumb and sidebar while keeping the page URL, rows, and saved views intact');
 
   stage = 'page action Trash waits for confirmation and restores the database with its original rows';
   const beforePageTrash = await historyData();

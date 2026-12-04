@@ -2400,6 +2400,175 @@ test('database template drafts are absent from read-only, link, history, and pub
   }
 });
 
+test('moving a full-page database preserves its records, direct sharing, and linked views', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Destination', 'doc');
+    const linkHost = await f.create('Linked view host', 'doc');
+    const differentDb = await f.create('Other database');
+    await f.addRow('entry', 'Entry');
+    const { pageId: rowPage } = await (await f.req('owner', `${f.endpoint}/row/entry/page`)).json() as { pageId: string };
+    const body = templateBody('Body stays');
+    assert.equal((await f.req('owner', `/api/pages/${rowPage}/content`, 'PUT', { content: body })).status, 200);
+    const stamp = new Date().toISOString();
+    assert.equal((await f.req('owner', `/api/database/${differentDb.id}/mutate`, 'POST', {
+      type: 'row.add', row: { id: 'other_entry', cells: { title: 'Other row' }, createdAt: stamp, updatedAt: stamp },
+    })).status, 200);
+    const { pageId: otherRowPage } = await (await f.req('owner', `/api/database/${differentDb.id}/row/other_entry/page`)).json() as { pageId: string };
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    })).status, 200);
+    const data = await f.get();
+    const link = crypto.randomUUID();
+    assert.equal((await f.req('owner', `${f.endpoint}/linked`, 'POST', {
+      id: link, pageId: linkHost.id, view: { ...data.views[0], id: link, name: 'Retained view' },
+    })).status, 200);
+    const before = f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(f.page.id)?.content;
+    const move = (parentId: string | null, user = 'owner') =>
+      f.req(user, `${f.endpoint}/move`, 'POST', { parentId }, user === 'owner' ? { 'X-Workspace-Id': f.workspace.id } : {});
+    assert.equal((await move(differentDb.id)).status, 400);
+    assert.equal((await move(rowPage)).status, 400);
+    assert.equal((await move(null, 'member')).status, 403);
+    for (const parent of [target.id, otherRowPage, null]) {
+      const response = await move(parent);
+      assert.equal(response.status, 200, await response.clone().text());
+      const result = await response.json() as Page;
+      assert.equal(result.id, f.page.id);
+      assert.equal(result.parentId, parent);
+      assert.equal(result.workspaceId, f.workspace.id);
+      assert.equal(result.ownerId, f.page.ownerId);
+    }
+    assert.equal((await f.get()).revision, data.revision);
+    assert.equal(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(f.page.id)?.content, before);
+    assert.equal((await f.get('member')).permission, 'view');
+    const row = await (await f.req('owner', `/api/pages/${rowPage}`)).json() as Page & { content: string };
+    assert.equal(row.parentId, f.page.id);
+    assert.equal(row.content, body);
+    assert.equal((await f.req('owner', `/api/database/linked/${link}`)).status, 200);
+    const again = await (await move(null)).json() as Page;
+    assert.equal(again.parentId, null);
+  } finally {
+    await f.close();
+  }
+});
+
+test('full database Move distinguishes slash-inserted inline databases from full-page linked blocks', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Destination', 'doc');
+    for (const mode of ['inline', 'page']) {
+      const host = await f.create(`Host ${mode}`, 'doc');
+      const id = crypto.randomUUID(), anchorId = 'database_anchor';
+      const content = JSON.stringify([{ id: anchorId, type: 'paragraph', props: {}, content: [], children: [] }]);
+      assert.equal((await f.req('owner', `/api/pages/${host.id}/content`, 'PUT', { content })).status, 200);
+      const created = await f.req('owner', `/api/pages/${host.id}/database-block`, 'POST', { id, anchorId, mode });
+      assert.equal(created.status, 200, await created.clone().text());
+      const response = await f.req('owner', `/api/database/${id}/move`, 'POST', { parentId: target.id }, { 'X-App-Locale': 'ko' });
+      if (mode === 'inline') {
+        assert.equal(response.status, 409, await response.clone().text());
+        assert.match((await response.json() as { error: string }).error, /인라인/);
+        assert.equal(f.db.sqlite.prepare('SELECT parent_id FROM pages_meta WHERE id=?').get(id)?.parent_id, host.id);
+      } else {
+        assert.equal(response.status, 200, await response.clone().text());
+        assert.equal((await response.json() as Page).parentId, target.id);
+        assert.equal((await f.req('owner', `/api/database/linked/${id}`)).status, 200);
+      }
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('database Move enforces both parent permissions while same-parent ordering still accepts an editor', async () => {
+  const f = await fixture();
+  try {
+    const oldParent = await f.create('Old parent', 'doc');
+    const target = await f.create('New parent', 'doc');
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    const make = async (title: string, type: 'doc' | 'database') => await (await f.req('owner', '/api/pages', 'POST', {
+      title, type, parentId: oldParent.id,
+    }, headers)).json() as Page;
+    const first = await make('First', 'doc');
+    const source = await make('Moved DB', 'database');
+    const last = await make('Last', 'doc');
+    const grant = async (page: Page, permission: 'view' | 'edit' | 'full', created = true) => {
+      const path = `/api/pages/${page.id}/sharing/people`;
+      const r = created ? await f.req('owner', path, 'POST', { email: 'member@example.test', permission })
+        : await f.req('owner', `${path}/member`, 'PUT', { permission });
+      assert.equal(r.status, 200, await r.clone().text());
+    };
+    const move = (parentId: string | null) => f.req('member', `/api/database/${source.id}/move`, 'POST', { parentId });
+    const reorder = (parentId: string, order: number) =>
+      f.req('member', `/api/pages/${source.id}/reorder`, 'PUT', { parentId, order });
+    await grant(oldParent, 'view');
+    await grant(target, 'edit');
+    await grant(source, 'full');
+    assert.equal((await move(target.id)).status, 403);
+    await grant(oldParent, 'edit', false);
+    await grant(target, 'view', false);
+    assert.equal((await move(target.id)).status, 403);
+    await grant(target, 'edit', false);
+    await grant(source, 'edit', false);
+    assert.equal((await move(oldParent.id)).status, 403);
+    assert.equal((await reorder(target.id, 0)).status, 403);
+    assert.equal((await reorder(oldParent.id, 0)).status, 200);
+    assert.deepEqual(f.db.sqlite.prepare('SELECT id FROM pages_meta WHERE parent_id=? ORDER BY sort_order')
+      .all(oldParent.id).map(({ id }) => id), [source.id, first.id, last.id]);
+    await grant(source, 'full', false);
+    assert.equal((await move(null)).status, 403);
+    const moved = await move(target.id);
+    assert.equal(moved.status, 200, await moved.clone().text());
+    assert.equal((await moved.json() as Page).parentId, target.id);
+    assert.equal(f.db.sqlite.prepare('SELECT permission FROM page_permissions WHERE page_id=? AND user_id=?')
+      .get(source.id, 'member')?.permission, 'full');
+  } finally {
+    await f.close();
+  }
+});
+
+test('full database and ordinary document moves both reject inverse-edge races at commit', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const target = await f.create('Potential parent', 'doc');
+    await f.addRow('entry', 'Row');
+    const { pageId } = await (await f.req('owner', `${f.endpoint}/row/entry/page`)).json() as { pageId: string };
+    const parentOf = (id: string) => f.db.sqlite.prepare('SELECT parent_id FROM pages_meta WHERE id=?').get(id)?.parent_id;
+    let raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) => (statement as unknown as { sql: string }).sql.includes('database_move_conflict'))) {
+        raced = true;
+        f.db.sqlite.prepare('UPDATE pages_meta SET parent_id=? WHERE id=?').run(pageId, target.id);
+      }
+      return batch(statements);
+    };
+    const conflict = await f.req('owner', `${f.endpoint}/move`, 'POST', { parentId: target.id });
+    assert.equal(conflict.status, 409, await conflict.clone().text());
+    assert.equal(raced, true);
+    assert.equal(parentOf(f.page.id), null);
+    assert.equal(parentOf(target.id), pageId);
+    f.db.sqlite.prepare('UPDATE pages_meta SET parent_id=NULL WHERE id=?').run(target.id);
+
+    raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) => (statement as unknown as { sql: string }).sql.includes('WITH RECURSIVE ancestors(id,parent_id)'))) {
+        raced = true;
+        f.db.sqlite.prepare('UPDATE pages_meta SET parent_id=? WHERE id=?').run(target.id, f.page.id);
+      }
+      return batch(statements);
+    };
+    const legacy = await f.req('owner', `/api/pages/${target.id}/reorder`, 'PUT', { parentId: pageId, order: 0 });
+    assert.equal(legacy.status, 409, await legacy.clone().text());
+    assert.equal(raced, true);
+    assert.equal(parentOf(target.id), null);
+    assert.equal(parentOf(f.page.id), target.id);
+    assert.equal(parentOf(pageId), f.page.id);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});
+
 test('duplicate database persists both content modes and remaps self relations and document identities', async () => {
   const f = await fixture();
   try {
