@@ -3849,6 +3849,163 @@ test('table paste updates a large materialized range and appends in the same rev
   }
 });
 
+test('row cell history undoes and redoes sequential commands while keeping unrelated edits', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'value', name: 'Value', type: 'number' } });
+    await f.mutate({ type: 'property.add', property: { id: 'note', name: 'Note', type: 'text' } });
+    await f.addRow('row', 'Original');
+    const initial = await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    const send = (action: DbMutation, actor = 'owner') => f.req(actor, `${f.endpoint}/mutate`, 'POST', action);
+    for (const [email, permission] of [['member@example.test', 'edit'], ['other@example.test', 'view']])
+      assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', { email, permission })).status, 200);
+    const first: DbMutation = { type: 'row.update', id: 'row', historyId: 'first', cells: { value: 0 } };
+    const second: DbMutation = { type: 'row.bulkUpdate', ids: ['row'], historyId: 'second', cells: { value: 9 } };
+    const [one, replay] = await Promise.all([f.mutate(first), f.mutate(first)]);
+    assert.equal(one.revision, initial.revision + 1);
+    assert.equal(replay.revision, one.revision);
+    assert.deepEqual(one.rowHistory, { id: 'first', state: 'applied', changed: true });
+    assert.deepEqual(replay.rowHistory, one.rowHistory);
+    assert.equal((await send({ ...first, cells: { value: 1 } })).status, 409);
+    await f.mutate(second);
+    await f.mutate({ type: 'row.update', id: 'row', cells: { note: 'Unrelated edit' } }, 'member');
+    const reverse = (historyId: string, direction: 'undo' | 'redo', requestId: string): DbMutation => ({
+      type: 'row.history', historyId, direction, requestId,
+    });
+    const undoSecond = reverse('second', 'undo', 'undo_second');
+    assert.equal((await send(undoSecond, 'other')).status, 403);
+    assert.equal((await send(undoSecond, 'member')).status, 404);
+    const previousEdit = await f.mutate(undoSecond);
+    assert.deepEqual(previousEdit.rows[0].cells, { title: 'Original', value: 0, note: 'Unrelated edit' });
+    assert.deepEqual(previousEdit.rowHistory, { id: 'second', state: 'undone', changed: true });
+    assert.equal((await f.mutate(undoSecond)).revision, previousEdit.revision);
+    assert.equal((await send(reverse('first', 'undo', 'undo_second'))).status, 409);
+    const original = await f.mutate(reverse('first', 'undo', 'undo_first'));
+    assert.deepEqual(original.rows[0].cells, { title: 'Original', note: 'Unrelated edit' });
+    const redoFirst = await f.mutate(reverse('first', 'redo', 'redo_first'));
+    assert.equal(redoFirst.rows[0].cells.value, 0);
+    const redoSecond = await f.mutate(reverse('second', 'redo', 'redo_second'));
+    assert.deepEqual(redoSecond.rows[0].cells, { title: 'Original', value: 9, note: 'Unrelated edit' });
+    assert.equal((await f.mutate(undoSecond)).revision, redoSecond.revision);
+    assert.equal((await f.mutate(undoSecond)).rowHistory?.state, 'applied');
+    const noop = await f.mutate({ ...second, historyId: 'unchanged' });
+    assert.equal(noop.revision, redoSecond.revision);
+    assert.deepEqual(noop.rowHistory, { id: 'unchanged', state: 'applied', changed: false });
+    const otherValue = await f.mutate({ type: 'row.update', id: 'row', cells: { value: 3 } }, 'member');
+    assert.equal((await send(reverse('second', 'undo', 'conflicting_undo'))).status, 409);
+    assert.equal((await f.get()).revision, otherValue.revision);
+    assert.equal((await f.get()).rows[0].cells.value, 3);
+    assert.equal((await f.get()).rowHistory, undefined);
+    assert.equal((await f.mutate({ ...second, historyId: 'unchanged' })).rows[0].cells.value, 3);
+  } finally {
+    await f.close();
+  }
+});
+
+test('row cell history reverses pasted appends without Trash and protects subsequently opened or edited rows', async () => {
+  const f = await fixture();
+  try {
+    await f.addRow('existing', 'Before');
+    const paste: Extract<DbMutation, { type: 'row.paste' }> = {
+      type: 'row.paste', requestId: 'paste_original', historyId: 'paste_history',
+      updates: [{ id: 'existing', cells: { title: 'After' } }],
+      append: [{ id: 'one', cells: { title: 'One' } }, { id: 'two', cells: { title: 'Two' } }],
+    };
+    const reverse = (historyId: string, direction: 'undo' | 'redo', requestId: string): DbMutation => ({
+      type: 'row.history', historyId, direction, requestId,
+    });
+    const [initial, repeat] = await Promise.all([f.mutate(paste), f.mutate(paste)]);
+    assert.deepEqual(initial.rowHistory, { id: 'paste_history', state: 'applied', changed: true });
+    assert.deepEqual(repeat.rowHistory, initial.rowHistory);
+    assert.equal(repeat.revision, initial.revision);
+    await f.addRow('later', 'Later');
+    const undone = await f.mutate(reverse('paste_history', 'undo', 'paste_undo'));
+    assert.deepEqual(undone.rows.map(({ id, cells }) => [id, cells.title]), [['existing', 'Before'], ['later', 'Later']]);
+    assert.equal(f.db.sqlite.prepare('SELECT count(*) AS count FROM trash_meta').get()?.count, 0);
+    assert.equal((await f.mutate(paste)).rowHistory?.state, 'undone');
+    const redone = await f.mutate(reverse('paste_history', 'redo', 'paste_redo'));
+    assert.deepEqual(redone.rows.map(({ id, cells }) => [id, cells.title]), [
+      ['existing', 'After'], ['one', 'One'], ['two', 'Two'], ['later', 'Later'],
+    ]);
+    assert.equal((await f.req('owner', `${f.endpoint}/row/one/page`)).status, 200);
+    const opened = await f.get();
+    const reject = (action: DbMutation) => f.req('owner', `${f.endpoint}/mutate`, 'POST', action);
+    assert.equal((await reject(reverse('paste_history', 'undo', 'opened_undo'))).status, 409);
+    assert.deepEqual((await f.get()).rows, opened.rows);
+    assert.equal(f.db.sqlite.prepare('SELECT count(*) AS count FROM trash_meta').get()?.count, 0);
+
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'edit',
+    })).status, 200);
+    await f.mutate({ type: 'row.paste', historyId: 'another_paste', requestId: 'another_request',
+      updates: [], append: [{ id: 'untitled', cells: { title: 'Untitled' } }],
+    });
+    await f.mutate({ type: 'row.update', id: 'untitled', cells: { title: 'Another edit' } }, 'member');
+    await f.mutate({ type: 'row.update', id: 'untitled', cells: { title: 'Untitled' } }, 'member');
+    assert.equal((await reject(reverse('another_paste', 'undo', 'other_edited'))).status, 409);
+    assert.ok((await f.get()).rows.some(({ id }) => id === 'untitled'));
+  } finally {
+    await f.close();
+  }
+});
+
+test('row cell history records dependency shifts and rejects changed or missing target values atomically', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'date', name: 'Date', type: 'date' } });
+    await f.addRow('lead', 'Lead', { date: '2026-12-01' });
+    await f.addRow('follow', 'Follow', { date: '2026-12-03' });
+    await f.mutate({ type: 'database.dependencies', config: { mode: 'preserve', avoidWeekends: false, startPropertyId: 'date' } });
+    const before = await f.mutate({ type: 'row.dependency', id: 'follow', predecessorId: 'lead', enabled: true });
+    const edited = await f.mutate({ type: 'row.update', id: 'lead', cells: { date: '2026-12-02' }, historyId: 'reschedule' });
+    assert.deepEqual(edited.rows.map(({ cells }) => cells.date), ['2026-12-02', '2026-12-04']);
+    const undone = await f.mutate({ type: 'row.history', historyId: 'reschedule', requestId: 'undo_schedule', direction: 'undo' });
+    assert.deepEqual(undone.rows.map(({ cells }) => cells), before.rows.map(({ cells }) => cells));
+    const redone = await f.mutate({ type: 'row.history', historyId: 'reschedule', requestId: 'redo_schedule', direction: 'redo' });
+    assert.deepEqual(redone.rows.map(({ cells }) => cells), edited.rows.map(({ cells }) => cells));
+    await f.mutate({ type: 'row.update', id: 'follow', cells: { date: '2026-12-07' } });
+    const undo: DbMutation = { type: 'row.history', historyId: 'reschedule', requestId: 'blocked_schedule', direction: 'undo' };
+    assert.equal((await f.req('owner', `${f.endpoint}/mutate`, 'POST', undo)).status, 409);
+    assert.deepEqual((await f.get()).rows.map(({ cells }) => cells.date), ['2026-12-02', '2026-12-07']);
+    await f.mutate({ type: 'row.delete', id: 'follow' });
+    assert.equal((await f.req('owner', `${f.endpoint}/mutate`, 'POST', undo)).status, 409);
+  } finally {
+    await f.close();
+  }
+});
+
+test('row cell history stores large Unicode changes in chunks and follows the database through Trash', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'text', name: 'Text', type: 'text' } });
+    const ids = Array.from({ length: 8 }, (_, index) => `text_${index}`);
+    const before = '기록😀'.repeat(2800), after = '변경🙂'.repeat(4300);
+    for (const id of ids) await f.addRow(id, id, { text: before });
+    const action: DbMutation = { type: 'row.bulkUpdate', ids, cells: { text: after }, historyId: 'big_history' };
+    await f.mutate(action);
+    const count = (table: 'history' | 'chunks' | 'requests') =>
+      f.db.sqlite.prepare(`SELECT count(*) AS count FROM database_row_edit_${table}`).get()?.count as number;
+    assert.ok(count('chunks') > 1);
+    const trash = async () => {
+      assert.equal((await f.req('owner', `/api/pages/${f.page.id}`, 'DELETE')).status, 200);
+      return f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(f.page.id)!.trash_id;
+    };
+    const trashed = await trash();
+    assert.equal(count('history'), 1);
+    assert.equal((await f.req('owner', `/api/trash/${trashed}/restore`, 'POST')).status, 200);
+    const undone = await f.mutate({ type: 'row.history', historyId: 'big_history', requestId: 'large_undo', direction: 'undo' });
+    assert.ok(undone.rows.every(({ cells }) => cells.text === before));
+    const redone = await f.mutate({ type: 'row.history', historyId: 'big_history', requestId: 'large_redo', direction: 'redo' });
+    assert.ok(redone.rows.every(({ cells }) => cells.text === after));
+    assert.equal(count('requests'), 2);
+    const finalTrash = await trash();
+    assert.equal((await f.req('owner', `/api/trash/${finalTrash}`, 'DELETE')).status, 200);
+    for (const table of ['history', 'chunks', 'requests'] as const) assert.equal(count(table), 0);
+  } finally {
+    await f.close();
+  }
+});
+
 test('dependencies cascade through dated tasks, with competing blockers and atomic validation', async () => {
   const f = await fixture();
   try {

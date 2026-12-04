@@ -9,6 +9,7 @@ import {
   type DbMutation,
   type DbProperty,
   type DbRow,
+  type DbRowHistoryResult,
   type DbRowLayoutTab,
   type DbView,
 } from '../lib/database-types';
@@ -25,6 +26,7 @@ import {
   materializeTemplateContent,
   normalizeBulkDatabaseRowIds,
   normalizeDatabasePaste,
+  normalizeDatabaseHistoryId,
   projectDatabaseRowLayoutTabs,
   projectDatabaseStructureLock,
   projectDatabaseTemplates,
@@ -35,6 +37,15 @@ import {
   validateTemplateContent,
 } from '../lib/database';
 import { pruneDependencyLinks } from '../lib/database-dependencies';
+import { applyDatabaseRowHistory, databaseRowHistoryDiff, DatabaseRowHistoryConflictError } from '../lib/database-row-history';
+import {
+  databaseRowHistoryEntry,
+  databaseRowHistoryPrecondition,
+  databaseRowHistoryRequest,
+  databaseRowHistoryStatements,
+  readDatabaseRowHistoryDiff,
+  type DatabaseRowHistoryWrite,
+} from '../db/database-row-history';
 import { projectPublicDatabaseView } from '../lib/database-public-view';
 import { databaseDateFilterContextFromHeaders } from '../lib/database-date-filter';
 import {
@@ -553,6 +564,7 @@ interface DatabaseCommitOptions {
   bulkActorId?: string;
   bulkDeleteReceipt?: string;
   pasteReceipt?: { id: string; actorId: string; hash: string };
+  rowHistory?: DatabaseRowHistoryWrite;
 }
 
 function rowCopySourcesAvailable(page: Page, sourceIds: string[], actorId: string) {
@@ -619,7 +631,7 @@ async function commit(
   recordEdit = true,
   repeatCreation?: RepeatCreation,
   activityActor?: ReturnType<typeof workspaceActivityActor>,
-  { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt }: DatabaseCommitOptions = {},
+  { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory }: DatabaseCommitOptions = {},
 ): Promise<boolean> {
   const now = repeatCreation?.processedAt ?? Date.now(),
     token = crypto.randomUUID(),
@@ -629,7 +641,8 @@ async function commit(
   const condition = [page.id, serialized];
   const nextIds = new Set(next.rows.map((row) => row.id));
   const removedRows = old.data.rows.filter((row) => !nextIds.has(row.id));
-  for (const row of removedRows)
+  const trashedRows = rowHistory?.type === 'transition' && rowHistory.direction === 'undo' ? [] : removedRows;
+  for (const row of trashedRows)
     if (!row.pageId) {
       row.pageId = newId();
       children.push({ pageId: row.pageId, row, content: '', title: rowTitle(old.data, row) });
@@ -685,23 +698,25 @@ async function commit(
   const pastePrecondition = pasteReceipt ? `AND NOT EXISTS(SELECT 1 FROM database_paste_receipts
     WHERE page_id=? AND page_created_at=? AND request_id=?)` : '';
   const pasteKey = pasteReceipt ? [page.id, page.createdAt, pasteReceipt.id] : [];
+  const historyPrecondition = databaseRowHistoryPrecondition(page, rowHistory);
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
         `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=?
         ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql} ${linkedPrecondition.sql} ${bulkPermission} ${pastePrecondition}
-        ${copyPreconditions ? `AND ${copyPreconditions.sql}` : ''}`,
+        ${historyPrecondition.sql} ${copyPreconditions ? `AND ${copyPreconditions.sql}` : ''}`,
       )
       .bind(
         serialized, recordEdit ? now : old.content.updatedAt, page.id, old.raw,
         ...childValues, ...repeatValues, ...archivePrecondition.values, ...linkedPrecondition.values,
-        ...bulkPermissionValues, ...pasteKey, ...(copyPreconditions?.values ?? []),
+        ...bulkPermissionValues, ...pasteKey, ...historyPrecondition.values, ...(copyPreconditions?.values ?? []),
       ),
   ];
   if (pasteReceipt) statements.push(db.prepare(
     `INSERT INTO database_paste_receipts(page_id,page_created_at,request_id,actor_id,request_hash)
       SELECT ?,?,?,?,? WHERE ${gate}`,
   ).bind(...pasteKey, pasteReceipt.actorId, pasteReceipt.hash, ...condition));
+  if (rowHistory) statements.push(...databaseRowHistoryStatements(db, page, serialized, rowHistory));
   if (linkedProperty) {
     statements.push(db.prepare(
       `UPDATE linked_database_views SET view_json=?
@@ -807,7 +822,7 @@ async function commit(
         .bind(now, titleChangesJson, page.id, ...condition),
     );
   }
-  const removed = removedRows.filter((row) => row.pageId);
+  const removed = trashedRows.filter((row) => row.pageId);
   if (removed.length)
     statements.push(
       ...trashChildren(db, page, serialized, removed, old.data.schema.properties, token, now, bulkDeleteReceipt),
@@ -830,7 +845,7 @@ async function commit(
         ...templateRepeatSlotValues(repeatCreation.repeat), ...condition,
       ));
   statements.push(...propertyArchiveStatements(
-    db, page, serialized, old.data, next, removedRows, removedTemplates.map(({ id }) => id),
+    db, page, serialized, old.data, next, trashedRows, removedTemplates.map(({ id }) => id),
     now, restoredProperty, archives,
   ));
   const changedColorProperties = old.data.schema.properties.filter((property) =>
@@ -916,6 +931,7 @@ function errorResponse(c: Context<AppEnv>, error: unknown) {
   if (error instanceof HttpError) return c.json({ error: error.message }, error.status);
   if (error instanceof DatabaseStructureLockedError) return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseConditionalColorConflictError) return c.json({ error: error.message }, 409);
+  if (error instanceof DatabaseRowHistoryConflictError) return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseValidationError) return c.json({ error: error.message }, 400);
   throw error;
 }
@@ -1458,18 +1474,109 @@ databaseRouter.get('/:id', async (c) => {
     return errorResponse(c, error);
   }
 });
-async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req.param('id')!) {
+interface DatabaseMutationResult {
+  page: Page;
+  data: DbData;
+  rowHistory?: DbRowHistoryResult;
+}
+
+type RecordRowHistory = Omit<Extract<DatabaseRowHistoryWrite, { type: 'record' }>, 'changed' | 'diff'>;
+
+async function requestedRowHistory(action: DbMutation, actorId: string): Promise<RecordRowHistory | undefined> {
+  if (action?.type !== 'row.update' && action?.type !== 'row.bulkUpdate' && action?.type !== 'row.paste') return;
+  if (action.historyId === undefined) return;
+  const id = normalizeDatabaseHistoryId(action.historyId);
+  if (action.type === 'row.paste')
+    return { type: 'record', id, actorId, hash: await requestFingerprint(JSON.stringify(normalizeDatabasePaste(action))) };
+  if (!action.cells || typeof action.cells !== 'object' || Array.isArray(action.cells)) deny('Invalid cells');
+  const cells = Object.fromEntries(Object.keys(action.cells).sort().map((key) => [key, action.cells[key]]));
+  const payload = action.type === 'row.update' ? [action.type, action.id, cells]
+    : [action.type, normalizeBulkDatabaseRowIds(action.ids).sort(), action.mode ?? 'replace', cells];
+  return { type: 'record', id, actorId, hash: await requestFingerprint(JSON.stringify(payload)) };
+}
+
+async function reversedRowHistory(
+  c: Context<AppEnv>, databaseId: string, action: Extract<DbMutation, { type: 'row.history' }>,
+): Promise<DatabaseMutationResult> {
+  const id = normalizeDatabaseHistoryId(action.historyId), requestId = normalizeDatabaseHistoryId(action.requestId);
+  const direction = action.direction;
+  if (direction !== 'undo' && direction !== 'redo') return deny('Invalid cell history direction');
+  const state = direction === 'undo' ? 'undone' : 'applied';
+  const db = c.env.DB, actorId = c.get('userId');
+  let generation: number | undefined;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const page = await allowed(c, databaseId, true);
+    generation ??= page.createdAt;
+    if (generation !== page.createdAt) return deny('The database changed', 409);
+    const old = await stored(db, page);
+    const entry = await databaseRowHistoryEntry(db, page, id);
+    if (!entry || entry.actor_id !== actorId) return deny('Cell history entry not found', 404);
+    const request = await databaseRowHistoryRequest(db, page, requestId);
+    if (request) {
+      if (request.history_id !== id || request.direction !== direction)
+        return deny('This cell history request was already used', 409);
+      const current = await allowed(c, databaseId, true);
+      if (current.createdAt !== generation) return deny('The database changed', 409);
+      const latest = await databaseRowHistoryEntry(db, current, id);
+      if (!latest || latest.actor_id !== actorId) return deny('Cell history entry not found', 404);
+      return { page: current, data: (await stored(db, current)).data,
+        rowHistory: { id, state: latest.state, changed: !!request.changed } };
+    }
+
+    let next = old.data;
+    try {
+      if (entry.changed && entry.state !== state) {
+        const diff = await readDatabaseRowHistoryDiff(db, page, id);
+        next = applyDatabaseRowHistory(old.data, page.id, diff, direction, actorId);
+        await validateReferences(db, actorId, page, next, old.data);
+      }
+    } catch (error) {
+      if (error instanceof DatabaseRowHistoryConflictError || (error instanceof HttpError && error.status === 400)) {
+        if ((await getPageContent(db, page.id))?.content !== old.raw) continue;
+        throw new DatabaseRowHistoryConflictError();
+      }
+      throw error;
+    }
+    const changed = next.revision !== old.data.revision;
+    const rowHistory: DatabaseRowHistoryWrite = {
+      type: 'transition', id, actorId, requestId, direction, sequence: entry.sequence, state, changed,
+    };
+    if (await commit(db, page, old, next, [], changed, undefined, workspaceActivityActor(c.get('user')), {
+      bulkActorId: actorId, rowHistory,
+    })) return { page, data: next, rowHistory: { id, state, changed } };
+  }
+  return deny('The database changed repeatedly. Please retry.', 409);
+}
+
+async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req.param('id')!): Promise<DatabaseMutationResult> {
+  if (action?.type === 'row.history') return reversedRowHistory(c, databaseId, action);
   let bulkDeleteReceipt: string | undefined;
   let pasteReceipt: DatabaseCommitOptions['pasteReceipt'];
   let pasteDatabaseGeneration: number | undefined;
+  let historyIntent: RecordRowHistory | undefined;
+  let historyGeneration: number | undefined;
   for (let attempt = 0; attempt < 8; attempt++) {
     const page = await allowed(c, databaseId, true);
     const actorId = c.get('userId');
     const old = await stored(c.env.DB, page);
+    historyIntent ??= await requestedRowHistory(action, actorId);
+    if (historyIntent) {
+      historyGeneration ??= page.createdAt;
+      if (page.createdAt !== historyGeneration) return deny('The database changed', 409);
+      const existing = await databaseRowHistoryEntry(c.env.DB, page, historyIntent.id);
+      if (existing) {
+        if (existing.actor_id !== actorId || existing.action_hash !== historyIntent.hash)
+          return deny('This cell history entry was already used', 409);
+        const current = await allowed(c, databaseId, true);
+        if (current.createdAt !== historyGeneration) return deny('The database changed', 409);
+        return { page: current, data: (await stored(c.env.DB, current)).data,
+          rowHistory: { id: historyIntent.id, state: existing.state, changed: !!existing.changed } };
+      }
+    }
     if (action?.type === 'row.paste') {
       if (!pasteReceipt) {
         const payload = normalizeDatabasePaste(action);
-        pasteReceipt = { id: payload.requestId, hash: await requestFingerprint(JSON.stringify(payload)), actorId };
+        pasteReceipt = { id: payload.requestId, hash: historyIntent?.hash ?? await requestFingerprint(JSON.stringify(payload)), actorId };
         pasteDatabaseGeneration = page.createdAt;
       }
       if (page.createdAt !== pasteDatabaseGeneration) return deny('The database changed. Try pasting again.', 409);
@@ -1479,6 +1586,9 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
       if (existing) {
         if (existing.actor_id !== actorId || existing.request_hash !== pasteReceipt.hash)
           return deny('This paste request was already used', 409);
+        // Both receipts commit together. The matching paste may have landed
+        // after this attempt checked the history entry.
+        if (historyIntent) continue;
         const current = await allowed(c, databaseId, true);
         if (current.createdAt !== pasteDatabaseGeneration) return deny('The database changed. Try pasting again.', 409);
         return { page: current, data: (await stored(c.env.DB, current)).data };
@@ -1509,7 +1619,7 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
     }
     const next = applyDatabaseMutation(old.data, action, actorId);
     const changed = next.revision !== old.data.revision;
-    if (!changed && !pasteReceipt) return { page, data: old.data };
+    if (!changed && !pasteReceipt && !historyIntent) return { page, data: old.data };
     if (changed) await validateReferences(c.env.DB, actorId, page, next, old.data);
     const children: Child[] = [];
     if (action.type === 'row.add') {
@@ -1552,9 +1662,11 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
     }
     const isBulk = action.type === 'row.bulkUpdate' || action.type === 'row.bulkDelete' ||
       action.type === 'row.bulkDuplicate' || action.type === 'row.paste';
+    const rowHistory = historyIntent && { ...historyIntent, changed, ...(changed && { diff: databaseRowHistoryDiff(old.data, next) }) };
     if (await commit(c.env.DB, page, old, next, children, changed, undefined,
-      workspaceActivityActor(c.get('user')), { bulkActorId: isBulk ? actorId : undefined, bulkDeleteReceipt, pasteReceipt }))
-      return { page, data: next };
+      workspaceActivityActor(c.get('user')), { bulkActorId: isBulk || rowHistory ? actorId : undefined,
+        bulkDeleteReceipt, pasteReceipt, rowHistory }))
+      return { page, data: next, ...(rowHistory && { rowHistory: { id: rowHistory.id, state: 'applied', changed } }) };
   }
   return deny('The database changed repeatedly. Please retry.', 409);
 }
@@ -1617,7 +1729,8 @@ export async function rejectDatabaseRowPageMove(
 databaseRouter.post('/:id/mutate', async (c) => {
   try {
     const result = await mutate(c, (await readBody(c)) as DbMutation);
-    return c.json(await decorate(c, result.page, result.data));
+    const data = await decorate(c, result.page, result.data);
+    return c.json({ ...data, ...(result.rowHistory && { rowHistory: result.rowHistory }) });
   } catch (error) {
     return errorResponse(c, error);
   }
@@ -1820,16 +1933,18 @@ databaseRouter.post('/:id/row', async (c) => {
 });
 databaseRouter.put('/:id/row/:rowId', async (c) => {
   try {
-    const body = (await readBody(c)) as { cells?: DbRow['cells'] };
+    const body = (await readBody(c)) as { cells?: DbRow['cells']; historyId?: string };
     const result = await mutate(c, {
       type: 'row.update',
       id: c.req.param('rowId'),
       cells: body?.cells ?? {},
+      historyId: body?.historyId,
     });
     return c.json({
       success: true,
       row: projectTemplateRow(result.data.rows.find((row) => row.id === c.req.param('rowId'))!),
       revision: result.data.revision,
+      ...(result.rowHistory && { rowHistory: result.rowHistory }),
     });
   } catch (error) {
     return errorResponse(c, error);

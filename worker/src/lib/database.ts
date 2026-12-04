@@ -191,6 +191,10 @@ export function normalizeBulkDatabaseRowIds(value: unknown): string[] {
   return unique(selected.map(id), 'selected rows');
 }
 
+export function normalizeDatabaseHistoryId(value: unknown): string {
+  return id(value);
+}
+
 export function normalizeDatabasePaste(value: unknown) {
   const action = object(value, 'table paste'), requestId = id(action.requestId);
   const updates = array(action.updates, 'table paste updates');
@@ -209,6 +213,7 @@ export function normalizeDatabasePaste(value: unknown) {
   return {
     type: 'row.paste' as const, requestId, updates: edits, append,
     ...(action.viewId !== undefined && { viewId: id(action.viewId) }),
+    ...(action.historyId !== undefined && { historyId: normalizeDatabaseHistoryId(action.historyId) }),
   };
 }
 const rowPropertySectionName = (value: unknown) =>
@@ -1814,6 +1819,8 @@ export function applyDatabaseMutation(
   };
 
   switch (action.type) {
+    case 'row.history':
+      return data;
     case 'database.rowLayout.reset': {
       if (!DATABASE_ROW_LAYOUT_FIELDS.some((field) => data[field] !== undefined)) return data;
       for (const field of DATABASE_ROW_LAYOUT_FIELDS) delete data[field];

@@ -333,6 +333,8 @@ export interface DbData {
   title: string;
   schema: { properties: DbProperty[] };
   rows: DbRow[];
+  /** Included only in the response to a recorded or reversed cell edit. */
+  rowHistory?: DbRowHistoryResult;
   views: DbView[];
   defaultViewId: string;
   templates?: DbTemplate[];
@@ -372,6 +374,12 @@ export interface DbData {
   rowIcons?: Record<string, string>;
   permission?: 'full' | 'edit' | 'comment' | 'view';
 }
+
+export interface DbRowHistoryResult {
+  id: string;
+  state: 'applied' | 'undone';
+  changed: boolean;
+}
 export const DATABASE_ROW_LAYOUT_FIELDS = [
   'rowPropertyVisibility',
   'rowPropertyOrder',
@@ -406,15 +414,17 @@ export type DbMutation =
       scope?: 'pinned' | 'section';
     }
   | { type: 'row.add'; row: DbRow; templateId?: string | null; viewId?: string }
-  | { type: 'row.update'; id: string; cells: Record<string, DbValue> }
-  | { type: 'row.bulkUpdate'; ids: string[]; cells: Record<string, DbValue>; mode?: 'replace' | 'add' | 'remove' }
+  | { type: 'row.update'; id: string; cells: Record<string, DbValue>; historyId?: string }
+  | { type: 'row.bulkUpdate'; ids: string[]; cells: Record<string, DbValue>; mode?: 'replace' | 'add' | 'remove'; historyId?: string }
   | {
       type: 'row.paste';
       requestId: string;
+      historyId?: string;
       updates: Array<{ id: string; cells: Record<string, DbValue> }>;
       append?: Array<{ id: string; cells: Record<string, DbValue> }>;
       viewId?: string;
     }
+  | { type: 'row.history'; historyId: string; direction: 'undo' | 'redo'; requestId: string }
   | { type: 'row.pageWidth'; id: string; rowFullWidth: boolean | null }
   | { type: 'row.reparent'; id: string; parentRowId: string | null }
   | { type: 'row.dependency'; id: string; predecessorId: string; enabled: boolean }
@@ -470,5 +480,5 @@ export type DbMutation =
   | { type: 'view.delete'; id: string };
 
 export type DbBulkRowMutation = Extract<DbMutation, {
-  type: 'row.bulkUpdate' | 'row.bulkDelete' | 'row.bulkDuplicate' | 'row.paste';
+  type: 'row.bulkUpdate' | 'row.bulkDelete' | 'row.bulkDuplicate' | 'row.paste' | 'row.history';
 }>;
