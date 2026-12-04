@@ -1157,9 +1157,11 @@ async function linkedSettingsWithTemplateAccess(
   return { ...raw, defaultTemplateId: previous?.defaultTemplateId };
 }
 
-async function openLinkedView(c: Context<AppEnv>, id: string) {
+async function openLinkedView(c: Context<AppEnv>, id: string, hostPageId?: string) {
   const link = (isLinkedViewId(id) ? await linkedView(c.env.DB, id) : null)
     ?? deny('Linked database view not found', 404);
+  if (hostPageId !== undefined && link.page_id !== hostPageId)
+    return deny('Linked database view not found', 404);
   const source = await allowed(c, link.source_id);
   const page = (await getPage(c.env.DB, link.page_id)) ?? deny('Linked database view not found', 404);
   const permission = await pagePermission(c.env.DB, c.get('userId'), page);
@@ -1255,7 +1257,7 @@ databaseRouter.post('/linked/:linkId/properties', async (c) => {
 
 databaseRouter.get('/linked/:linkId', async (c) => {
   try {
-    const { source, link, canConfigure } = await openLinkedView(c, c.req.param('linkId'));
+    const { source, link, canConfigure } = await openLinkedView(c, c.req.param('linkId'), c.req.query('hostPageId'));
     const { data } = await stored(c.env.DB, source);
     const view = linkedViewForCurrentSchema(JSON.parse(link.view_json) as DbView, data);
     c.header('Cache-Control', 'no-store');

@@ -340,6 +340,8 @@ test('linked and published conditional colors retain approved relation operands 
     };
     const memberView = await loadLinked('member');
     assert.deepEqual(conditionalIds(memberView.data), ['public', 'safe']);
+    assert.equal((await f.req('member', `${linkUrl}?hostPageId=${doc.id}`)).status, 200);
+    assert.equal((await f.req('owner', `${linkUrl}?hostPageId=${f.page.id}`)).status, 404);
     const patch = (colorOperation: DbConditionalColorOperation, viewRevision: string) =>
       f.req('member', linkUrl, 'PATCH', { viewRevision, colorOperation });
     const updated = await patch({ type: 'update', id: 'safe', patch: { color: 'orange' } }, memberView.viewRevision);
