@@ -1,0 +1,46 @@
+.qdb-table .qdb-table-fill-handle {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-end: 0;
+  z-index: 3;
+  display: grid;
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  place-items: end;
+  border: 0;
+  background: transparent;
+  cursor: ns-resize;
+  touch-action: none;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.qdb-table .qdb-table-fill-handle::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--bg-primary);
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.qdb-table:not([data-table-fill-expanded]) td:is(.qdb-selected-cell, :hover) > .qdb-table-fill-handle:not(:disabled) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.qdb-table td[data-table-fill-range]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: inset 1px 0 var(--accent), inset -1px 0 var(--accent);
+  pointer-events: none;
+}
+
+.qdb-table-fill-error {
+  margin-block: 4px 8px;
+  color: var(--danger);
+  font-size: 13px;
+}

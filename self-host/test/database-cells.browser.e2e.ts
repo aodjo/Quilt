@@ -1050,6 +1050,148 @@ try {
   assert.equal(await loadedBulkRows.count(), 1);
   console.log('Verified: table bulk selection deduplicates grouped rows, applies typed edits and trash or copies, and respects linked permissions and the full filtered scope');
 
+  stage = 'dragging a selected table cell fills only its filtered contiguous targets';
+  const fillSource = await create('셀 끌어 채우기 검증');
+  const fillEndpoint = `/api/database/${fillSource.id}`;
+  const fillData = () => request<DbData>(owner, fillEndpoint);
+  const fillAmount: DbProperty = { id: 'fill-amount', name: '채울 금액', type: 'number' };
+  const fillMemo: DbProperty = { id: 'fill-memo', name: '채울 메모', type: 'text' };
+  const fillStatus: DbProperty = { id: 'fill-status', name: '채울 상태', type: 'status', options: [
+    { id: 'fill-todo', name: '채우기 대기', color: 'gray', statusCategory: 'todo' },
+    { id: 'fill-done', name: '채우기 완료', color: 'green', statusCategory: 'complete' },
+  ] };
+  const fillGroups: DbProperty = { ...bulkGroupProperty, id: 'fill-groups', name: '채우기 분류' };
+  const fillVisible: DbProperty = { ...bulkVisibleProperty, id: 'fill-visible', name: '채우기 보기 표시' };
+  const fillFormula: DbProperty = { id: 'fill-formula', name: '채우기 계산 값', type: 'formula', formula: 'prop("채울 금액") * 2' };
+  for (const property of [fillAmount, fillMemo, fillStatus, fillGroups, fillVisible, fillFormula]) {
+    await mutate({ type: 'property.add', property }, fillSource.id);
+  }
+  const fillRows = [
+    row('fill-previous', '채우기 앞의 행', { [fillAmount.id]: 73, [fillMemo.id]: '앞 메모', [fillStatus.id]: 'fill-todo', [fillGroups.id]: ['bulk-group-a'], [fillVisible.id]: true }),
+    row('fill-zero', '끌어서 채울 원본', { [fillAmount.id]: 0, [fillMemo.id]: '시작 행의 메모', [fillStatus.id]: 'fill-todo', [fillGroups.id]: ['bulk-group-a'], [fillVisible.id]: true }),
+    row('fill-hidden', '필터가 숨긴 행', { [fillAmount.id]: 76, [fillMemo.id]: '숨은 메모', [fillStatus.id]: 'fill-todo', [fillGroups.id]: ['bulk-group-a'], [fillVisible.id]: false }),
+    row('fill-shared', '두 그룹에 속한 행', { [fillAmount.id]: 80, [fillMemo.id]: '공유 메모', [fillStatus.id]: 'fill-todo', [fillGroups.id]: ['bulk-group-a', 'bulk-group-b'], [fillVisible.id]: true }),
+    row('fill-bottom', '아래쪽 원본 행', { [fillAmount.id]: 89, [fillMemo.id]: '아래 메모', [fillStatus.id]: 'fill-done', [fillGroups.id]: ['bulk-group-a'], [fillVisible.id]: true }),
+    row('fill-other', '다른 그룹의 행', { [fillAmount.id]: 95, [fillMemo.id]: '다른 메모', [fillStatus.id]: 'fill-todo', [fillGroups.id]: ['bulk-group-b'], [fillVisible.id]: true }),
+  ];
+  for (const entry of fillRows) await mutate({ type: 'row.add', row: entry }, fillSource.id);
+  const initialFillView = (await fillData()).views[0];
+  const fillFilters = [{ id: 'fill-filter', propertyId: fillVisible.id, operator: 'is_checked' as const }];
+  await mutate({ type: 'view.update', id: initialFillView.id, patch: { filters: fillFilters } }, fillSource.id);
+  const groupedFillView = { ...initialFillView, id: 'fill-grouped-view', name: '분류별 채우기', filters: fillFilters,
+    groupBy: fillGroups.id, groupSettings: { propertyId: fillGroups.id, mode: 'exact' as const, sort: 'asc' as const, hideEmpty: true } };
+  await mutate({ type: 'view.add', view: groupedFillView }, fillSource.id);
+  const fillUrl = (viewId = initialFillView.id) => `${origin}/${fillSource.id}?view=${encodeURIComponent(viewId)}`;
+  const fillCell = (id: string, property: DbProperty, container = current.locator('.qdb-table')) =>
+    container.locator(`tr[data-row-id="${id}"] td[data-property-id="${property.id}"]`);
+  const fillHandle = (source: ReturnType<typeof fillCell>) => source.locator('button[data-table-fill-handle]');
+  const fillRange = current.locator('td[data-table-fill-range]');
+  const fillWrites: DbMutation[] = [];
+  current.on('request', (entry) => {
+    if (entry.url() === `${origin}${fillEndpoint}/mutate` && entry.method() === 'POST') fillWrites.push(entry.postDataJSON() as DbMutation);
+  });
+  const startFillDrag = async (start: ReturnType<typeof fillCell>, end: ReturnType<typeof fillCell>) => {
+    await start.focus();
+    await fillHandle(start).waitFor();
+    const from = await fillHandle(start).boundingBox();
+    const to = await end.boundingBox();
+    assert.ok(from && to);
+    await current.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await current.mouse.down();
+    await current.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 8 });
+  };
+  const finishFill = async (send: () => Promise<void>, ids: string[], cells: DbRow['cells']) => {
+    const [response] = await Promise.all([
+      current.waitForResponse((entry) => entry.url() === `${origin}${fillEndpoint}/mutate` &&
+        entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'row.bulkUpdate'),
+      send(),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    assertBulkUpdate(response.request().postDataJSON() as DbMutation, ids, cells, 'replace');
+    return await response.json() as DbData;
+  };
+
+  await current.goto(fillUrl());
+  const amountOrigin = fillCell('fill-zero', fillAmount);
+  const amountDestination = fillCell('fill-bottom', fillAmount);
+  await amountOrigin.waitFor();
+  assert.equal(await current.locator('tr[data-row-id="fill-hidden"]').count(), 0);
+  await startFillDrag(amountOrigin, amountDestination);
+  await amountDestination.and(fillRange).waitFor();
+  await fillCell('fill-shared', fillAmount).and(fillRange).waitFor();
+  assert.equal(await fillCell('fill-bottom', fillMemo).and(fillRange).count(), 0);
+  assert.deepEqual(fillWrites, []);
+  await screenshot('table-cell-fill-range');
+  const filledAmounts = await finishFill(() => current.mouse.up(), ['fill-shared', 'fill-bottom'], { [fillAmount.id]: 0 });
+  assert.deepEqual(filledAmounts.rows.map(({ cells }) => cells[fillAmount.id]), [73, 0, 76, 0, 0, 95]);
+  assert.equal(fillWrites.length, 1);
+  await current.reload();
+  await amountDestination.getByText('0', { exact: true }).waitFor();
+
+  stage = 'keyboard cell fill copies the original anchor of an upward range';
+  const keyboardFill = fillCell('fill-bottom', fillMemo);
+  await keyboardFill.focus();
+  await current.keyboard.press('Shift+ArrowUp');
+  await current.keyboard.press('Shift+ArrowUp');
+  await fillCell('fill-zero', fillMemo).and(fillRange).waitFor();
+  const filledMemos = await finishFill(() => current.keyboard.press('Control+d'), ['fill-shared', 'fill-zero'], {
+    [fillMemo.id]: '아래 메모',
+  });
+  assert.deepEqual(filledMemos.rows.map(({ cells }) => cells[fillMemo.id]),
+    ['앞 메모', '아래 메모', '숨은 메모', '아래 메모', '아래 메모', '다른 메모']);
+  assert.equal(fillWrites.length, 2);
+
+  stage = 'group-scoped fill mirrors a row and cancels outside the group or on Escape';
+  await current.goto(fillUrl(groupedFillView.id));
+  const fillGroupA = current.locator('tbody.qdb-table-group[aria-label="분류 A"]');
+  const fillGroupB = current.locator('tbody.qdb-table-group[aria-label="분류 B"]');
+  const statusOrigin = fillCell('fill-bottom', fillStatus, fillGroupA);
+  const statusTarget = fillCell('fill-zero', fillStatus, fillGroupA);
+  await statusOrigin.waitFor();
+  const beforeCancelledFill = await fillData();
+  await startFillDrag(statusOrigin, statusTarget);
+  await statusTarget.and(fillRange).waitFor();
+  await current.keyboard.press('Escape');
+  await current.mouse.up();
+  await statusTarget.and(fillRange).waitFor({ state: 'hidden' });
+  await startFillDrag(statusOrigin, fillCell('fill-other', fillStatus, fillGroupB));
+  await current.mouse.up();
+  assert.equal(fillWrites.length, 2);
+  assert.deepEqual(await fillData(), beforeCancelledFill);
+
+  await startFillDrag(statusOrigin, statusTarget);
+  await statusTarget.and(fillRange).waitFor();
+  await fillCell('fill-shared', fillStatus, fillGroupA).and(fillRange).waitFor();
+  assert.equal(await fillCell('fill-shared', fillStatus, fillGroupB).and(fillRange).count(), 0);
+  const filledStatuses = await finishFill(() => current.mouse.up(), ['fill-zero', 'fill-shared'], { [fillStatus.id]: 'fill-done' });
+  assert.deepEqual(filledStatuses.rows.map(({ cells }) => cells[fillStatus.id]),
+    ['fill-todo', 'fill-done', 'fill-todo', 'fill-done', 'fill-done', 'fill-todo']);
+  await fillCell('fill-shared', fillStatus, fillGroupA).getByText('채우기 완료', { exact: true }).waitFor();
+  await fillCell('fill-shared', fillStatus, fillGroupB).getByText('채우기 완료', { exact: true }).waitFor();
+  assert.equal(fillWrites.length, 3);
+  const calculatedCell = fillCell('fill-bottom', fillFormula, fillGroupA);
+  await calculatedCell.focus();
+  assert.equal(await fillHandle(calculatedCell).count(), 0);
+
+  await request(owner, `/api/pages/${fillSource.id}/sharing/people`, 'POST', { email: 'viewer@example.test', permission: 'view' });
+  const fillViewer = await viewer.newPage();
+  fillViewer.setDefaultTimeout(15000);
+  fillViewer.on('pageerror', (error) => errors.push(error.message));
+  await fillViewer.goto(fillUrl());
+  const viewOnlyFillCell = fillCell('fill-zero', fillAmount, fillViewer.locator('.qdb-table'));
+  await viewOnlyFillCell.focus();
+  await viewOnlyFillCell.hover();
+  assert.equal(await viewOnlyFillCell.getAttribute('aria-readonly'), 'true');
+  assert.equal(await fillViewer.locator('[data-table-fill-handle]').count(), 0);
+  const deniedFill = await fillViewer.request.post(`${origin}${fillEndpoint}/mutate`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { type: 'row.bulkUpdate', ids: ['fill-other'], cells: { [fillAmount.id]: 0 }, mode: 'replace' },
+  });
+  assert.equal(deniedFill.status(), 403);
+  assert.equal((await fillData()).rows.find(({ id }) => id === 'fill-other')?.cells[fillAmount.id], 95);
+  await fillViewer.close();
+  console.log('Verified: table fill copies raw values through filtered ranges, mirrors grouped rows, cancels safely, and respects read-only access');
+
   stage = 'twelve-column geometry and quiet display cells';
   await current.goto(`${origin}/${source.id}`);
   await cell('alpha', 'title').waitFor();

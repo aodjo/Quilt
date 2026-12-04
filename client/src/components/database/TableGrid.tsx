@@ -27,12 +27,14 @@ import { useI18n } from '../../i18n';
 import { TableColumnMenu, type TableColumnActions } from './TableColumnMenu';
 import { TableBulkRowActions } from './TableBulkRowActions';
 import { useTableRowSelection } from './useTableRowSelection';
+import { useTableCellFill, type TableCellPosition as Position } from './useTableCellFill';
 import { SubItemToggle } from './SubItemToggle';
 import { RowDiscussionMarker } from './RowDiscussionMarker';
 import type { DatabaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
 import { openRowDiscussionMenu, type DatabaseRowDiscussions } from './rowDiscussions';
 import './table-property-comments.css';
 import './table-row-selection.css';
+import './table-cell-fill.css';
 
 export interface TablePropertyComments {
   counts: ReadonlyMap<string, ReadonlyMap<string, number>>;
@@ -66,10 +68,6 @@ interface Props {
   onResize?: (property: DbProperty, width: number) => Promise<unknown>;
   onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
   onUpload?: (files: File[]) => Promise<string[]>;
-}
-interface Position {
-  placementKey: string;
-  propertyId: string;
 }
 interface RowPlacement {
   key: string;
@@ -242,6 +240,7 @@ export function TableGrid({
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [bulkEditRequest, setBulkEditRequest] = useState<string>();
   const [bulkDeleteRequest, setBulkDeleteRequest] = useState<string>();
+  const [hoveredCell, setHoveredCell] = useState<Position>();
   const titleProperty = data.schema.properties.find(({ type }) => type === 'title');
   const groupProperty = getGroupProperty(data, view);
   const groupSettings = view.groupSettings?.propertyId === groupProperty?.id
@@ -291,6 +290,8 @@ export function TableGrid({
   }
   const selection = useTableRowSelection(`${scope}:${selectionContext}`, canBulkMutate, selectionCandidates, placements);
   const selectedRows = selection.ids.size ? data.rows.filter(({ id }) => selection.ids.has(id)) : [];
+  const fill = useTableCellFill(JSON.stringify([scope, selectionContext, view.sorts]),
+    selection.enabled && !selectedRows.length, placements, properties, onBulkMutate);
   const placementIndexes = new Map(placements.map(({ key }, index) => [key, index]));
   const activeInteraction = interaction &&
     placementIndexes.has(interaction.position.placementKey) &&
@@ -338,7 +339,8 @@ export function TableGrid({
       if (same(currentInteraction.current?.position, position) && !currentInteraction.current?.editing)
         cellElement(position)?.focus({ preventScroll: true });
     });
-  const setCellInteraction = (next: CellInteraction) => {
+  const setCellInteraction = (next: CellInteraction, preserveFill = false) => {
+    if (!preserveFill) fill.clear();
     currentInteraction.current = next;
     setInteraction(next);
     setNewRow(null);
@@ -413,15 +415,31 @@ export function TableGrid({
   const hasRowActions = !readOnly || !!rowDiscussions?.canComment;
   const columnCount = properties.length + (hasRowActions ? 2 : 1);
   const hasSummary = properties.some((property) => view.aggregations?.[property.id]);
-  const handleBulkKeys = (event: KeyboardEvent<HTMLDivElement>) => {
+  const handleTableKeys = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!selection.enabled || event.nativeEvent.isComposing || event.defaultPrevented || currentInteraction.current?.editing) return;
     const target = event.target;
     if (!(target instanceof HTMLElement) || target.closest('input,textarea,select,[contenteditable=true],dialog,[popover]')) return;
     const modifier = event.metaKey || event.ctrlKey;
-    if (modifier && !event.altKey && event.key.toLowerCase() === 'a') {
+    const position = currentInteraction.current?.position;
+    const property = position && properties.find(({ id }) => id === position.propertyId);
+    if (fill.range && event.key === 'Escape') {
+      fill.clear();
+      event.preventDefault();
+      event.stopPropagation();
+    } else if (modifier && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'd' && fill.duplicate()) {
+      event.preventDefault();
+      event.stopPropagation();
+    } else if (position && property && fill.canFill(property) && !fill.range?.dragging && event.shiftKey && !modifier &&
+        !event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      event.preventDefault();
+      event.stopPropagation();
+      const end = fill.extend(position, event.key === 'ArrowUp' ? -1 : 1);
+      if (end) cellElement({ placementKey: end, propertyId: position.propertyId })?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } else if (modifier && !event.altKey && event.key.toLowerCase() === 'a') {
       if (!selectionCandidates.get(null)?.length) return;
       event.preventDefault();
       event.stopPropagation();
+      fill.clear();
       selection.toggleScope(null, true);
     } else if (event.shiftKey && !modifier && !event.altKey && event.code === 'Space') {
       const key = target.closest<HTMLTableRowElement>('tr[data-table-placement-key]')?.dataset.tablePlacementKey;
@@ -429,6 +447,7 @@ export function TableGrid({
       if (index === undefined) return;
       event.preventDefault();
       event.stopPropagation();
+      fill.clear();
       selection.toggleRow(placements[index]!, false);
     } else if (selectedRows.length > 0) {
       if (event.key === 'Escape') selection.clear();
@@ -479,7 +498,10 @@ export function TableGrid({
             <button type="button" role="checkbox" className="qdb-table-row-selector"
               data-select-table-scope={groupKey ?? 'all'} aria-checked={selection.scopeChecked(groupKey)}
               aria-label={t(groupKey === null ? 'dbx.bulk.selectAll' : 'dbx.bulk.selectGroup')}
-              onClick={() => selection.toggleScope(groupKey)}>
+              onClick={() => {
+                fill.clear();
+                selection.toggleScope(groupKey);
+              }}>
               {selectorIcon(selection.scopeChecked(groupKey))}
             </button>
           )}
@@ -589,6 +611,9 @@ export function TableGrid({
           editing = active && activeInteraction?.editing,
           editable = !readOnly && !derived.has(property.type),
           title = property.type === 'title';
+        const inFillRange = fill.range?.source.propertyId === property.id && fill.keys.has(key);
+        const fillHandle = fill.canFill(property) && !activeInteraction?.editing &&
+          (active || same(hoveredCell, position));
         const statusDisplay = property.type === 'status' ? view.statusDisplay?.[property.id] : undefined;
         const statusCheckbox = statusDisplay === 'checkbox';
         const value = rowValue(data, row, property);
@@ -603,6 +628,7 @@ export function TableGrid({
           ((commentCount > 0 && !!row.pageId) || (propertyComments.canComment && canCommentOnProperty(row, property, 'table')));
         const shortcuts = [
           selection.enabled && 'Shift+Space',
+          fill.canFill(property) && 'Shift+ArrowUp Shift+ArrowDown Control+D Meta+D',
           expandable && 'Alt+ArrowRight Alt+ArrowLeft',
           statusCheckbox && editable && 'Space Enter F2 Alt+ArrowDown',
           canOpenComment && 'Control+Shift+M Meta+Shift+M',
@@ -612,12 +638,13 @@ export function TableGrid({
             key={property.id}
             role="gridcell"
             data-property-id={property.id}
+            data-table-fill-range={inFillRange || undefined}
             data-conditional-color={color}
             data-conditional-color-scope={color ? (propertyColor ? 'property' : 'row') : undefined}
             tabIndex={
               active || (!activeInteraction && key === placements[0]?.key && columnIndex === 0) ? 0 : -1
             }
-            aria-selected={active}
+            aria-selected={active || inFillRange}
             aria-readonly={!editable}
             aria-label={`${property.name}: ${valueText(data, property, value) || t('dbx.cell.empty')}`}
             aria-keyshortcuts={shortcuts}
@@ -642,6 +669,12 @@ export function TableGrid({
               if (!active && !same(currentInteraction.current?.position, position))
                 setCellInteraction({ position, editing: false });
             }}
+            onPointerEnter={fill.canFill(property) ? (event) => {
+              if (event.pointerType === 'mouse') setHoveredCell(position);
+            } : undefined}
+            onPointerLeave={fill.canFill(property) ? () => {
+              setHoveredCell((current) => same(current, position) ? undefined : current);
+            } : undefined}
             onClick={(event) => {
               if ((event.target as HTMLElement).closest('.qdb-open-row')) return;
               if (event.target === event.currentTarget) select(position, editable);
@@ -747,6 +780,7 @@ export function TableGrid({
                 })}
                 onClick={(event) => {
                   event.stopPropagation();
+                  fill.clear();
                   selection.toggleRow(placement, event.shiftKey);
                 }}>
                 {selectorIcon(selected)}
@@ -827,6 +861,23 @@ export function TableGrid({
                 </button>
               )}
             </div>
+            {fillHandle && (
+              <button type="button" tabIndex={-1} className="qdb-table-fill-handle" data-table-fill-handle=""
+                aria-label={t('dbx.cell.fillDrag')} title={t('dbx.cell.fillDrag')}
+                disabled={fill.busy}
+                onPointerDown={(event) => {
+                  if (fill.begin(event, position)) {
+                    setCellInteraction({ position, editing: false }, true);
+                    focus(position);
+                  }
+                }}
+                onClick={(event) => event.stopPropagation()}
+                onPointerMove={fill.move}
+                onPointerUp={fill.finish}
+                onPointerCancel={fill.cancel}
+                onLostPointerCapture={fill.cancel}
+              />
+            )}
           </td>
         );
       })}
@@ -891,7 +942,8 @@ export function TableGrid({
         onUpload={onUpload} onCreateOption={onCreateOption}
         editRequest={bulkEditRequest} deleteRequest={bulkDeleteRequest} />
     )}
-    <div ref={scroller} className="qdb-table-scroll" onKeyDownCapture={handleBulkKeys}>
+    {fill.error && <p role="alert" className="qdb-table-fill-error">{fill.error.message || t('dbx.saveFailed')}</p>}
+    <div ref={scroller} className="qdb-table-scroll" onKeyDownCapture={handleTableKeys}>
       <table
         ref={grid}
         className={`qdb-table${selection.enabled ? ' qdb-table-selectable' : ''}${selection.ids.size ? ' qdb-table-has-selection' : ''}`}
@@ -900,6 +952,8 @@ export function TableGrid({
         aria-rowcount={rowCount}
         aria-colcount={properties.length}
         aria-multiselectable={selection.enabled || undefined}
+        aria-busy={fill.busy || undefined}
+        data-table-fill-expanded={(fill.keys.size > 1 && !fill.range?.dragging) || undefined}
         style={{
           width: properties.reduce(
             (sum, property) => sum + (widths[property.id] ?? widthFor(view, property)),
