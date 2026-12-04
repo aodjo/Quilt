@@ -64,7 +64,7 @@ import { Breadcrumb } from './Breadcrumb';
 import { EmojiPicker } from './EmojiPicker';
 import { PublishDialog } from './PublishDialog';
 import { Comments } from './Comments';
-import { DocumentHistory } from './DocumentHistory';
+import { DocumentHistory, type DocumentHistoryHandle } from './DocumentHistory';
 import { useCommentPermalink } from '../hooks/useCommentPermalink';
 import { commentNotificationIds, usePageComments } from '../hooks/usePageComments';
 import { DatabaseSurface } from './database/DatabaseSurface';
@@ -72,6 +72,7 @@ import { DatabaseViewActionDialog } from './database/DatabaseViewActionDialog';
 import { DatabaseViewTabs } from './database/DatabaseViewTabs';
 import { DatabaseLockControl } from './database/DatabaseLockControl';
 import { DatabaseNewRow } from './database/DatabaseNewRow';
+import { DatabasePageMenu } from './database/DatabasePageMenu';
 import { DatabaseTemplateEditor } from './database/DatabaseTemplateEditor';
 import { DatabaseTemplateRepeatDialog } from './database/DatabaseTemplateRepeatDialog';
 import { ViewSettings, type DatabaseViewSettingsChanges } from './database/ViewSettings';
@@ -287,6 +288,7 @@ function DatabasePanel({
   const shareButton = useRef<HTMLButtonElement>(null),
     iconArea = useRef<HTMLDivElement>(null);
   const databaseSection = useRef<HTMLElement>(null);
+  const documentHistory = useRef<DocumentHistoryHandle>(null);
   const base = useRef<DbData | null>(null),
     pending = useRef<Pending[]>([]),
     running = useRef(false),
@@ -484,6 +486,14 @@ function DatabasePanel({
   const canEdit =
     !denied && (permission ? permission === 'full' || permission === 'edit' : !readOnly);
   const historyShortcuts = useDatabaseHistoryShortcuts(history, !!historyKey && canEdit);
+  const runPageHistory = async (direction: 'undo' | 'redo', invoker?: HTMLElement) => {
+    const surface = databaseSection.current;
+    await historyShortcuts.run(direction, surface ?? undefined);
+    requestAnimationFrame(() => {
+      if (surface?.isConnected && document.activeElement === invoker)
+        surface.querySelector<HTMLElement>('[role="grid"] td[data-property-id][tabindex="0"]')?.focus({ preventScroll: true });
+    });
+  };
   const structureLocked = data ? structureLockedFor(data, actorId) : false;
   const canConfigure = canEdit && !structureLocked && !fixedViewId;
   const schema = data?.schema;
@@ -1219,7 +1229,8 @@ function DatabasePanel({
   return (
     <>
       {!embedded && (
-        <header className="document-topbar">
+        <header className="document-topbar" data-database-history-surface=""
+          onKeyDownCapture={historyShortcuts.onKeyDownCapture}>
           <button
             type="button"
             className="qdb-mobile-nav"
@@ -1234,6 +1245,7 @@ function DatabasePanel({
           </div>
           <div className="document-topbar-actions">
             <DocumentHistory
+              ref={documentHistory}
               pageId={pageId}
               updatedAt={metadata?.updatedAt ?? Date.now()}
               client={null}
@@ -1262,6 +1274,18 @@ function DatabasePanel({
             >
               {t('publish.share')}
             </button>
+            {!publicLink && !fixedViewId && (
+              <DatabasePageMenu pageId={pageId} workspaceId={workspaceId}
+                title={data.title || t('common.untitled')}
+                canEdit={canEdit && !readOnly && !!actorId}
+                canUndo={history.canUndo} canRedo={history.canRedo} historyBusy={history.busy}
+                locked={!!data.structureLock}
+                onUndo={(invoker) => { void runPageHistory('undo', invoker); }}
+                onRedo={(invoker) => { void runPageHistory('redo', invoker); }}
+                onHistory={(invoker) => documentHistory.current?.open(invoker) ?? false}
+                onLock={(locked) => perform({ type: 'database.lock', scope: 'everyone', locked })}
+              />
+            )}
           </div>
         </header>
       )}

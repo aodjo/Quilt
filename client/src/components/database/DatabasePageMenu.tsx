@@ -1,0 +1,209 @@
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Copy, History, Link2, LockKeyhole, Redo2, Star, Trash2, Undo2 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { useAppContext } from '../../App';
+import { useI18n } from '../../i18n';
+import * as api from '../../lib/api';
+import { PageActionMenu, type PageActionMenuItem } from '../PageActionMenu';
+
+type DialogMode = 'trash' | 'duplicate';
+type Operation = 'favorite' | DialogMode;
+
+interface Props {
+  pageId: string;
+  title: string;
+  workspaceId: string | null;
+  canEdit: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  historyBusy: boolean;
+  locked: boolean;
+  onUndo: (invoker?: HTMLElement) => void;
+  onRedo: (invoker?: HTMLElement) => void;
+  onHistory: (invoker?: HTMLElement) => boolean;
+  onLock: (locked: boolean) => void;
+}
+
+function DatabasePageActionDialog({ mode, title, busy, error, onClose, onTrash, onDuplicate }: {
+  mode: DialogMode;
+  title: string;
+  busy: boolean;
+  error?: string;
+  onClose: () => void;
+  onTrash: () => void;
+  onDuplicate: (withContent: boolean) => void;
+}) {
+  const { t } = useI18n();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const label = useId();
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    if (!element) return;
+    element.showModal();
+    return () => { if (element.open) element.close(); };
+  }, []);
+  return createPortal(
+    <dialog ref={dialog} className="database-page-action-dialog" data-database-page-action-dialog={mode}
+      aria-labelledby={label} aria-busy={busy || undefined}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!busy) onClose();
+      }}
+      onClick={(event) => { if (event.currentTarget === event.target && !busy) onClose(); }}>
+      <h2 id={label}>{t(mode === 'trash' ? 'page.actions.trash' : 'page.actions.duplicate')}</h2>
+      {mode === 'trash' ? (
+        <p>{t('page.actions.trashConfirm', { title })}</p>
+      ) : (
+        <div className="database-page-copy-options">
+          <button type="button" disabled={busy} data-page-action="duplicate-with-content" onClick={() => onDuplicate(true)}>
+            {t('page.actions.duplicateWithContent')}
+          </button>
+          <button type="button" disabled={busy} data-page-action="duplicate-without-content" onClick={() => onDuplicate(false)}>
+            {t('page.actions.duplicateWithoutContent')}
+          </button>
+        </div>
+      )}
+      {busy && <p role="status">{t(mode === 'trash' ? 'page.actions.trashing' : 'page.actions.duplicating')}</p>}
+      {error && <p role="alert" className="database-page-action-error">{error}</p>}
+      <footer>
+        <button type="button" autoFocus disabled={busy} onClick={onClose}>{t('common.cancel')}</button>
+        {mode === 'trash' && (
+          <button type="button" disabled={busy} data-confirm-page-trash="" onClick={onTrash}>
+            {t('page.actions.trash')}
+          </button>
+        )}
+      </footer>
+    </dialog>,
+    document.body,
+  );
+}
+
+const compactQuery = '(max-width: 700px)';
+
+export function DatabasePageMenu({
+  pageId, title, workspaceId, canEdit, canUndo, canRedo, historyBusy, locked,
+  onUndo, onRedo, onHistory, onLock,
+}: Props) {
+  const { t } = useI18n();
+  const { user, pages, favorites, refreshPages } = useAppContext();
+  const navigate = useNavigate();
+  const area = useRef<HTMLDivElement>(null);
+  const mounted = useRef(false);
+  const busy = useRef(false);
+  const duplicateRequests = useRef(new Map<boolean, string>());
+  const [operation, setOperation] = useState<Operation>();
+  const [mode, setMode] = useState<DialogMode>();
+  const [notice, setNotice] = useState<{ text: string; error: boolean }>();
+  const [compact, setCompact] = useState(() => window.matchMedia(compactQuery).matches);
+  useEffect(() => {
+    mounted.current = true;
+    const media = window.matchMedia(compactQuery);
+    const resize = () => setCompact(media.matches);
+    media.addEventListener('change', resize);
+    return () => {
+      mounted.current = false;
+      media.removeEventListener('change', resize);
+    };
+  }, []);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(undefined), notice.error ? 6500 : 3500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  const invoker = () => area.current?.querySelector<HTMLButtonElement>('[data-page-action-menu-trigger]') ?? undefined;
+  const closeDialog = () => {
+    setMode(undefined);
+    requestAnimationFrame(() => invoker()?.focus({ preventScroll: true }));
+  };
+  const reportError = (cause?: unknown) => {
+    if (mounted.current) setNotice({ text: cause instanceof Error && cause.message ? cause.message : t('page.actions.failed'), error: true });
+  };
+  const run = async (kind: Operation, perform: () => Promise<void>) => {
+    if (busy.current) return;
+    busy.current = true;
+    setOperation(kind);
+    setNotice(undefined);
+    try {
+      await perform();
+    } catch (error) {
+      reportError(error);
+    } finally {
+      busy.current = false;
+      if (mounted.current) setOperation(undefined);
+    }
+  };
+  const isCurrent = () => mounted.current && api.getWorkspaceId() === workspaceId;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(new URL(`/${encodeURIComponent(pageId)}`, window.location.origin).href);
+      if (mounted.current) setNotice({ text: t('page.actions.linkCopied'), error: false });
+    } catch {
+      reportError(new Error(t('page.actions.copyFailed')));
+    }
+  };
+  const favorite = () => run('favorite', async () => {
+    await api.toggleFavorite(pageId);
+    if (isCurrent()) await refreshPages();
+  });
+  const trash = () => run('trash', async () => {
+    await api.deletePage(pageId, workspaceId);
+    if (!isCurrent()) return;
+    closeDialog();
+    await refreshPages();
+    if (isCurrent()) {
+      const parentId = pages[pageId]?.parentId;
+      navigate(parentId && pages[parentId] ? `/${encodeURIComponent(parentId)}` : '/', { replace: true });
+    }
+  });
+  const duplicate = (withContent: boolean) => run('duplicate', async () => {
+    const requestId = duplicateRequests.current.get(withContent) ?? crypto.randomUUID();
+    duplicateRequests.current.set(withContent, requestId);
+    const page = await api.duplicateDatabase(pageId, withContent, requestId, workspaceId);
+    duplicateRequests.current.delete(withContent);
+    if (!isCurrent()) return;
+    closeDialog();
+    await refreshPages();
+    if (isCurrent()) navigate(`/${encodeURIComponent(page.id)}`);
+  });
+
+  const groups: PageActionMenuItem[][] = [[
+    { id: 'copy-link', label: t('page.actions.copyLink'), icon: <Link2 size={16} />, run: () => { void copy(); } },
+  ]];
+  if (user) groups[0].push({
+    id: 'favorite', label: t(favorites.includes(pageId) ? 'page.actions.removeFavorite' : 'page.actions.addFavorite'),
+    icon: <Star size={16} />, disabled: !!operation, run: () => { void favorite(); },
+  });
+  if (canEdit) {
+    const platform = navigator.userAgent.includes('Mac') ? '⌘' : 'Ctrl+';
+    const actions: PageActionMenuItem[] = [
+      { id: 'history', label: t('page.actions.history'), icon: <History size={16} />,
+        run: () => { if (!onHistory(invoker())) reportError(); } },
+      { id: 'lock-database', label: t(locked ? 'dbx.unlockForEveryone' : 'dbx.lockDatabase'),
+        icon: <LockKeyhole size={16} />, checked: locked, run: () => onLock(!locked) },
+    ];
+    if (canUndo) actions.unshift({ id: 'undo', label: t('page.actions.undo'), icon: <Undo2 size={16} />,
+      shortcut: `${platform}Z`, disabled: historyBusy, run: () => onUndo(invoker()) });
+    if (compact && canRedo) actions.splice(canUndo ? 1 : 0, 0, { id: 'redo', label: t('page.actions.redo'),
+      icon: <Redo2 size={16} />, disabled: historyBusy, run: () => onRedo(invoker()) });
+    groups.push(actions);
+    groups.push([
+      { id: 'duplicate', label: t('page.actions.duplicate'), icon: <Copy size={16} />,
+        disabled: !!operation, run: () => { setNotice(undefined); setMode('duplicate'); } },
+      { id: 'trash', label: t('page.actions.trash'), icon: <Trash2 size={16} />,
+        danger: true, disabled: !!operation, run: () => { setNotice(undefined); setMode('trash'); } },
+    ]);
+  }
+  return (
+    <div ref={area} className="database-page-menu">
+      <PageActionMenu label={t('page.actions.label')} groups={groups} />
+      {notice && !mode && <p className={`qdb-view-link-status${notice.error ? ' qdb-history-error' : ''}`}
+        data-page-action-feedback="" role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}
+      {mode && canEdit && (
+        <DatabasePageActionDialog mode={mode} title={title} busy={!!operation} error={notice?.error ? notice.text : undefined} onClose={closeDialog}
+          onTrash={() => { void trash(); }} onDuplicate={(withContent) => { void duplicate(withContent); }} />
+      )}
+    </div>
+  );
+}

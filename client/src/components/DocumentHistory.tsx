@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronUp, X } from 'lucide-react';
 import * as api from '../lib/api';
@@ -390,7 +390,12 @@ function HistoryDialog({
   );
 }
 
+export interface DocumentHistoryHandle {
+  open(invoker?: HTMLElement): boolean;
+}
+
 export function DocumentHistory({
+  ref,
   pageId,
   updatedAt,
   client,
@@ -399,6 +404,7 @@ export function DocumentHistory({
   readOnly,
   restore,
 }: {
+  ref?: Ref<DocumentHistoryHandle>;
   pageId: string;
   updatedAt: number;
   client: CollaborationClient | null;
@@ -419,6 +425,15 @@ export function DocumentHistory({
   const [loaded, setLoaded] = useState(false);
   const [refreshCount, setRefreshCount] = useState(0);
   const trigger = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  useImperativeHandle(ref, () => ({
+    open(invoker) {
+      if (readOnly || denied) return false;
+      returnFocus.current = invoker ?? trigger.current;
+      setOpen(true);
+      return true;
+    },
+  }), [readOnly, denied]);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
@@ -472,7 +487,9 @@ export function DocumentHistory({
   }).format(editedAt);
   const close = () => {
     setOpen(false);
-    requestAnimationFrame(() => trigger.current?.focus());
+    const target = returnFocus.current;
+    returnFocus.current = null;
+    requestAnimationFrame(() => (target?.isConnected ? target : trigger.current)?.focus());
   };
   return (
     <>
@@ -489,7 +506,10 @@ export function DocumentHistory({
           aria-label={t('history.title')}
           aria-haspopup="dialog"
           aria-expanded={open}
-          onClick={() => setOpen(true)}
+          onClick={() => {
+            returnFocus.current = trigger.current;
+            setOpen(true);
+          }}
         >
           {label}
         </button>

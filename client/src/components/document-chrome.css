@@ -43,6 +43,34 @@
   min-width: 0;
   max-width: 100%;
 }
+.database-page-action-dialog {
+  width: min(380px, calc(100vw - 32px));
+  margin: auto;
+  padding: 20px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: 0 16px 48px var(--shadow-color);
+}
+.database-page-action-dialog::backdrop { background: rgb(0 0 0 / 28%); }
+.database-page-action-dialog h2 { margin: 0 0 12px; font-size: 17px; }
+.database-page-action-dialog p { margin: 0 0 12px; color: var(--text-secondary); font-size: 14px; }
+.database-page-action-dialog footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.database-page-action-dialog button {
+  padding: 7px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.database-page-action-dialog button:hover:not(:disabled) { background: var(--bg-hover); }
+.database-page-action-dialog button:disabled { cursor: default; opacity: .55; }
+.database-page-action-dialog [data-confirm-page-trash],
+.database-page-action-dialog .database-page-action-error { color: var(--danger); }
+.database-page-copy-options { display: grid; gap: 6px; margin: 0 0 12px; }
+.database-page-copy-options button { text-align: start; }
 .document-edited-time {
   min-width: 0;
   overflow: hidden;

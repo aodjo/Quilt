@@ -760,8 +760,11 @@ export function saveContent(id: string, content: string) {
   });
 }
 
-export function deletePage(id: string) {
-  return request<{ success: boolean }>(`${BASE}/pages/${id}`, { method: 'DELETE' });
+export function deletePage(id: string, workspaceId?: string | null) {
+  return request<{ success: boolean }>(`${BASE}/pages/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    ...(workspaceId ? { headers: { 'X-Workspace-Id': workspaceId } } : {}),
+  });
 }
 
 export function reorderPage(id: string, parentId: string | null, order: number) {
@@ -823,6 +826,17 @@ export function toggleFavorite(pageId: string) {
 }
 
 // ── Database ──
+
+export function duplicateDatabase(id: string, withContent: boolean, requestId: string, workspaceId?: string | null) {
+  return request<Page>(`${BASE}/database/${encodeURIComponent(id)}/duplicate`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(workspaceId ? { 'X-Workspace-Id': workspaceId } : {}),
+    },
+    body: JSON.stringify({ withContent, requestId }),
+  });
+}
 
 export function fetchDatabase(id: string, signal?: AbortSignal) {
   return request<DbData>(`${BASE}/database/${id}`, { signal });

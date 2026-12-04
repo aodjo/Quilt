@@ -1655,6 +1655,271 @@ try {
   assert.equal((await readHistoryHost()).content, originalHistoryHostContent);
   console.log('Verified: database cell undo and redo preserve native input, typed bulk edits, appended row IDs, linked source scope, and concurrent edits');
 
+  stage = 'database page actions offer a separate keyboard menu and copy the canonical page link';
+  const pageActionTrigger = (tablePage = current) => tablePage.locator('button[data-page-action-menu-trigger]');
+  const databasePageActionMenu = current.locator('[data-page-action-menu]:popover-open');
+  const databasePageAction = (action: string, tablePage = current) => tablePage.locator(`[data-page-action="${action}"]`);
+  assert.equal(await current.locator('.quilt-linked-database [data-page-action-menu-trigger]').count(), 0);
+  const pageActionView = { ...(await historyData()).views[0], id: 'page-action-view', name: '페이지 메뉴 검증 보기' };
+  await mutate({ type: 'view.add', view: pageActionView }, historySource.id);
+  const pageActionUrl = `${historyUrl}?view=${pageActionView.id}`;
+  await current.goto(pageActionUrl);
+  const copyPageAction = databasePageAction('copy-link');
+  const openDatabasePageActions = async () => {
+    await pageActionTrigger().click();
+    await copyPageAction.waitFor();
+  };
+  await pageActionTrigger().press('Enter');
+  await copyPageAction.waitFor();
+  assert.equal(await current.locator('.qdb-toolbar [data-page-action-menu-trigger]').count(), 0);
+  const menuFocus = () => current.evaluate(() => document.activeElement?.getAttribute('data-page-action'));
+  await current.keyboard.press('Home');
+  const firstPageAction = await menuFocus();
+  assert.ok(firstPageAction);
+  await current.keyboard.press('End');
+  const lastPageAction = await menuFocus();
+  assert.ok(lastPageAction && lastPageAction !== firstPageAction);
+  await current.keyboard.press('Home');
+  assert.equal(await menuFocus(), firstPageAction);
+  await current.keyboard.press('ArrowDown');
+  assert.notEqual(await menuFocus(), firstPageAction);
+  await current.keyboard.press('Escape');
+  await copyPageAction.waitFor({ state: 'hidden' });
+  await pageActionTrigger().and(current.locator(':focus')).waitFor();
+  await pageActionTrigger().press('ArrowUp');
+  await copyPageAction.waitFor();
+  assert.equal(await menuFocus(), lastPageAction);
+  await current.mouse.click(500, 610);
+  await copyPageAction.waitFor({ state: 'hidden' });
+
+  await owner.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await current.bringToFront();
+  await openDatabasePageActions();
+  await current.evaluate(() => navigator.clipboard.writeText('page clipboard pending'));
+  await copyPageAction.click();
+  await current.waitForFunction(async (url) => await navigator.clipboard.readText() === url, historyUrl);
+  assert.equal(current.url(), pageActionUrl);
+  await copyPageAction.waitFor({ state: 'hidden' });
+
+  await current.setViewportSize({ width: 390, height: 844 });
+  await openDatabasePageActions();
+  const compactMenuFits = await databasePageActionMenu.evaluate((menu) => {
+    const bounds = menu.getBoundingClientRect();
+    return bounds.left >= 0 && bounds.top >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight;
+  });
+  assert.equal(compactMenuFits, true);
+  await screenshot('database-page-actions-compact');
+  await current.keyboard.press('Escape');
+  await copyPageAction.waitFor({ state: 'hidden' });
+  await current.setViewportSize({ width: 1910, height: 1080 });
+
+  stage = 'page-action favorites persist and menu undo shares keyboard history';
+  const favorites = () => request<{ favorites: string[] }>(owner, '/api/favorites');
+  const sidebarFavorite = current.locator('.sidebar-section')
+    .filter({ has: current.getByText(t('sidebar.favorites'), { exact: true }) })
+    .locator(`a[href="/${historySource.id}"]`);
+  const togglePageFavorite = async () => {
+    await openDatabasePageActions();
+    const [response] = await Promise.all([
+      current.waitForResponse((entry) => entry.url() === `${origin}/api/favorites/${historySource.id}` && entry.request().method() === 'PUT'),
+      databasePageAction('favorite').click(),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    await copyPageAction.waitFor({ state: 'hidden' });
+  };
+  assert.equal((await favorites()).favorites.includes(historySource.id), false);
+  await togglePageFavorite();
+  assert.equal((await favorites()).favorites.includes(historySource.id), true);
+  await sidebarFavorite.waitFor();
+  await current.reload();
+  await sidebarFavorite.waitFor();
+  await togglePageFavorite();
+  await sidebarFavorite.waitFor({ state: 'hidden' });
+  assert.equal((await favorites()).favorites.includes(historySource.id), false);
+
+  const editPageActionCell = async (value: number) => {
+    await firstHistoryCell.press('F2');
+    await historyInput.fill(String(value));
+    const tracked = trackedHistory(await committedHistory('row.update', () => historyInput.press('Enter')));
+    await firstHistoryCell.getByText(String(value), { exact: true }).waitFor();
+    return tracked;
+  };
+  const menuUndoId = await editPageActionCell(92);
+  await firstHistoryCell.focus();
+  await openDatabasePageActions();
+  await screenshot('database-page-actions');
+  const pageMenuUndo = await committedHistory('row.history', () => databasePageAction('undo').click());
+  assert.equal(pageMenuUndo.action.direction, 'undo');
+  assert.equal(pageMenuUndo.action.historyId, menuUndoId);
+  assert.deepEqual(pageMenuUndo.data.rowHistory, { id: menuUndoId, state: 'undone', changed: true });
+  await firstHistoryCell.getByText('90', { exact: true }).waitFor();
+  await firstHistoryCell.and(current.locator(':focus')).waitFor();
+  const pageMenuRedo = await committedHistory('row.history', () => current.keyboard.press('ControlOrMeta+Shift+z'));
+  assert.equal(pageMenuRedo.action.direction, 'redo');
+  assert.equal(pageMenuRedo.action.historyId, menuUndoId);
+  await firstHistoryCell.getByText('92', { exact: true }).waitFor();
+  assert.deepEqual(await historyAmounts(), [92, 0, 77, 0]);
+
+  stage = 'page actions preserve editable cells under structure lock and open page history';
+  const setPageActionLock = async (locked: boolean) => {
+    await openDatabasePageActions();
+    const [response] = await Promise.all([
+      current.waitForResponse((entry) => entry.url() === historyMutationUrl && entry.request().method() === 'POST' &&
+        entry.request().postDataJSON()?.type === 'database.lock'),
+      databasePageAction('lock-database').click(),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    assert.deepEqual(response.request().postDataJSON(), { type: 'database.lock', scope: 'everyone', locked });
+    await copyPageAction.waitFor({ state: 'hidden' });
+  };
+  await setPageActionLock(true);
+  await current.getByRole('button', { name: t('dbx.addProperty'), exact: true }).waitFor({ state: 'hidden' });
+  assert.ok((await historyData()).structureLock);
+  await editPageActionCell(94);
+  assert.deepEqual(await historyAmounts(), [94, 0, 77, 0]);
+  await setPageActionLock(false);
+  await current.getByRole('button', { name: t('dbx.addProperty'), exact: true }).waitFor();
+  assert.equal((await historyData()).structureLock, undefined);
+
+  await openDatabasePageActions();
+  const [pageHistoryResponse] = await Promise.all([
+    current.waitForResponse((entry) => new URL(entry.url()).pathname === `/api/history/${historySource.id}` && entry.request().method() === 'GET'),
+    databasePageAction('history').click(),
+  ]);
+  assert.equal(pageHistoryResponse.ok(), true, await pageHistoryResponse.text());
+  const databasePageHistory = current.locator('dialog.document-history-dialog[open]');
+  await databasePageHistory.getByRole('heading', { name: t('history.title'), exact: true }).waitFor();
+  await databasePageHistory.getByRole('button', { name: t('history.close'), exact: true }).click();
+  await databasePageHistory.waitFor({ state: 'hidden' });
+  assert.equal(current.url(), pageActionUrl);
+
+  stage = 'a view-only database page offers personal utilities without edit actions';
+  const pageActionViewer = await viewer.newPage();
+  pageActionViewer.setDefaultTimeout(15000);
+  pageActionViewer.on('pageerror', (error) => errors.push(error.message));
+  await pageActionViewer.goto(pageActionUrl);
+  await pageActionTrigger(pageActionViewer).click();
+  await databasePageAction('copy-link', pageActionViewer).waitFor();
+  await databasePageAction('favorite', pageActionViewer).waitFor();
+  for (const action of ['undo', 'lock-database', 'history', 'trash', 'duplicate', 'duplicate-with-content', 'duplicate-without-content'])
+    assert.equal(await databasePageAction(action, pageActionViewer).count(), 0);
+  await pageActionViewer.keyboard.press('Escape');
+  const deniedPageLock = await pageActionViewer.request.post(historyMutationUrl, {
+    headers: { 'X-Workspace-Id': workspace.id }, data: { type: 'database.lock', scope: 'everyone', locked: true },
+  });
+  assert.equal(deniedPageLock.status(), 403);
+  await request(owner, `/api/pages/${historyHost.id}/sharing/people`, 'POST', { email: 'viewer@example.test', permission: 'view' });
+  await pageActionViewer.goto(`${origin}/${historyHost.id}`);
+  const viewerLinkedActionCell = clipboardCell('history-first', historyAmount, linkedClipboardGrid(pageActionViewer));
+  await viewerLinkedActionCell.waitFor();
+  assert.equal(await viewerLinkedActionCell.getAttribute('aria-readonly'), 'true');
+  assert.equal(await pageActionViewer.locator('.quilt-linked-database [data-page-action-menu-trigger]').count(), 0);
+  await pageActionViewer.close();
+
+  stage = 'database page duplication copies the configured views with or without row content';
+  const { pageId: preservedHistoryRowId } = await request<{ pageId: string }>(owner, `${historyEndpoint}/row/history-first/page`);
+  const materializedHistoryBody = '데이터베이스에서 복제할 실제 행 문서 본문';
+  await request(owner, `/api/pages/${preservedHistoryRowId}/content`, 'PUT', { content: materializedHistoryBody });
+  const sourceBeforeDuplicate = await historyData();
+  const duplicateDatabaseUrl = `${origin}${historyEndpoint}/duplicate`;
+  const databaseDuplicateRequests: Array<{ withContent: boolean; requestId: string }> = [];
+  current.on('request', (entry) => {
+    if (entry.url() === duplicateDatabaseUrl && entry.method() === 'POST') databaseDuplicateRequests.push(entry.postDataJSON());
+  });
+  const duplicateDatabaseDialog = current.locator('dialog[data-database-page-action-dialog="duplicate"][open]');
+  const openPageDuplicate = async () => {
+    await openDatabasePageActions();
+    await databasePageAction('duplicate').click();
+    await duplicateDatabaseDialog.waitFor();
+  };
+  await openPageDuplicate();
+  await current.keyboard.press('Escape');
+  await duplicateDatabaseDialog.waitFor({ state: 'hidden' });
+  assert.equal(databaseDuplicateRequests.length, 0);
+  const duplicateDatabase = async (withContent: boolean) => {
+    await openPageDuplicate();
+    const [response] = await Promise.all([
+      current.waitForResponse((entry) => entry.url() === duplicateDatabaseUrl && entry.request().method() === 'POST'),
+      duplicateDatabaseDialog.locator(`[data-page-action="duplicate-${withContent ? 'with' : 'without'}-content"]`).click(),
+    ]);
+    assert.equal(response.status(), 201, await response.text());
+    const copiedPage = await response.json() as Page;
+    assert.notEqual(copiedPage.id, historySource.id);
+    assert.equal(copiedPage.type, 'database');
+    assert.equal(copiedPage.workspaceId, historySource.workspaceId);
+    await current.waitForURL(`${origin}/${copiedPage.id}`);
+    await current.locator('.qdb-table').waitFor();
+    const copy = await request<DbData>(owner, `/api/database/${copiedPage.id}`);
+    assert.deepEqual(copy.schema, sourceBeforeDuplicate.schema);
+    assert.deepEqual(copy.views, sourceBeforeDuplicate.views);
+    return { page: copiedPage, data: copy };
+  };
+  const copiedDatabase = await duplicateDatabase(true);
+  assert.deepEqual(copiedDatabase.data.rows.map(({ id, cells }) => ({ id, cells })),
+    sourceBeforeDuplicate.rows.map(({ id, cells }) => ({ id, cells })));
+  const copiedRowPageId = copiedDatabase.data.rows.find(({ id }) => id === 'history-first')?.pageId;
+  assert.ok(copiedRowPageId && copiedRowPageId !== preservedHistoryRowId);
+  const copiedRowDocument = await request<Page & { content: string }>(owner, `/api/pages/${copiedRowPageId}`);
+  assert.equal(copiedRowDocument.parentId, copiedDatabase.page.id);
+  assert.equal(copiedRowDocument.content, materializedHistoryBody);
+  assert.equal(copiedDatabase.data.rows.find(({ id }) => id === 'history-second')?.pageId, undefined);
+  await current.goto(pageActionUrl);
+  const schemaOnlyDatabase = await duplicateDatabase(false);
+  assert.notEqual(schemaOnlyDatabase.page.id, copiedDatabase.page.id);
+  assert.deepEqual(schemaOnlyDatabase.data.rows, []);
+  assert.deepEqual(databaseDuplicateRequests.map(({ withContent }) => withContent), [true, false]);
+  assert.ok(databaseDuplicateRequests.every(({ requestId }) => requestId));
+  assert.notEqual(databaseDuplicateRequests[0].requestId, databaseDuplicateRequests[1].requestId);
+  assert.deepEqual((await historyData()).rows, sourceBeforeDuplicate.rows);
+  await current.goto(pageActionUrl);
+
+  stage = 'page action Trash waits for confirmation and restores the database with its original rows';
+  const beforePageTrash = await historyData();
+  assert.equal(beforePageTrash.rows[0].pageId, preservedHistoryRowId);
+  const historySourcePagePath = `/api/pages/${historySource.id}`;
+  const pageTrashRequests: string[] = [];
+  current.on('request', (entry) => {
+    if (entry.url() === `${origin}${historySourcePagePath}` && entry.method() === 'DELETE') pageTrashRequests.push(entry.url());
+  });
+  const pageTrashDialog = current.locator('dialog[data-database-page-action-dialog="trash"][open]');
+  const openPageTrash = async () => {
+    await openDatabasePageActions();
+    await databasePageAction('trash').click();
+    await pageTrashDialog.waitFor();
+  };
+  await openPageTrash();
+  await pageTrashDialog.getByRole('button', { name: t('common.cancel'), exact: true }).click();
+  await pageTrashDialog.waitFor({ state: 'hidden' });
+  assert.equal(pageTrashRequests.length, 0);
+  assert.deepEqual((await historyData()).rows, beforePageTrash.rows);
+  await openPageTrash();
+  const [trashedDatabasePage] = await Promise.all([
+    current.waitForResponse((entry) => entry.url() === `${origin}${historySourcePagePath}` && entry.request().method() === 'DELETE'),
+    pageTrashDialog.locator('button[data-confirm-page-trash]').click(),
+  ]);
+  assert.equal(trashedDatabasePage.ok(), true, await trashedDatabasePage.text());
+  assert.equal(pageTrashRequests.length, 1);
+  await pageTrashDialog.waitFor({ state: 'hidden' });
+  await current.waitForURL(`${origin}/`);
+  await current.getByRole('link', { name: t('sidebar.trash'), exact: true }).click();
+  const trashedPage = current.locator('.trash-item').filter({ hasText: historySource.title });
+  const [restoredDatabasePage] = await Promise.all([
+    current.waitForResponse((entry) => entry.request().method() === 'POST' && /\/api\/trash\/[^/]+\/restore$/.test(entry.url())),
+    trashedPage.getByRole('button', { name: t('trash.restore'), exact: true }).click(),
+  ]);
+  assert.equal(restoredDatabasePage.ok(), true, await restoredDatabasePage.text());
+  assert.equal((await restoredDatabasePage.json() as { page: Page }).page.id, historySource.id);
+  await current.goto(pageActionUrl);
+  await firstHistoryCell.getByText('94', { exact: true }).waitFor();
+  const restoredDatabaseData = await historyData();
+  assert.deepEqual(restoredDatabaseData.rows, beforePageTrash.rows);
+  assert.deepEqual(restoredDatabaseData.schema, beforePageTrash.schema);
+  assert.deepEqual(restoredDatabaseData.views, beforePageTrash.views);
+  const restoredRowDocument = await request<Page & { content: string }>(owner, `/api/pages/${preservedHistoryRowId}`);
+  assert.equal(restoredRowDocument.id, preservedHistoryRowId);
+  assert.equal(restoredRowDocument.content, materializedHistoryBody);
+  console.log('Verified: database page menu keyboard, canonical link, Favorites, shared undo, structure lock, history, permissions, narrow layout, both duplication modes, and reversible Trash');
+
   stage = 'twelve-column geometry and quiet display cells';
   await current.goto(`${origin}/${source.id}`);
   await cell('alpha', 'title').waitFor();
