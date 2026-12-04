@@ -947,9 +947,18 @@ try {
   assert.deepEqual(trashedBulkRows.action.ids.toSorted(), bulkVisibleIds.toSorted());
   assert.deepEqual(trashedBulkRows.data.rows.map(({ id }) => id), ['bulk-hidden']);
   await assertBulkCount(0);
-  await current.getByRole('link', { name: t('sidebar.trash'), exact: true }).click();
+  const openTrashPopup = async () => {
+    await current.locator('.sidebar').getByText(t('sidebar.trash'), { exact: true }).click();
+    const popup = current.locator('dialog[data-trash-popup][open]');
+    await popup.waitFor();
+    return popup;
+  };
+  const trashEntry = (popup: ReturnType<typeof current.locator>, title: string) => popup.locator('.trash-item').filter({
+    has: current.locator('.trash-entry-title').and(current.getByText(title, { exact: true })),
+  });
   for (const original of bulkRows.slice(0, 3)) {
-    const entry = current.locator('.trash-item').filter({ hasText: String(original.cells.title) });
+    const trash = await openTrashPopup();
+    const entry = trashEntry(trash, String(original.cells.title));
     const [restored] = await Promise.all([
       current.waitForResponse((response) => response.request().method() === 'POST' && /\/api\/trash\/[^/]+\/restore$/.test(response.url())),
       entry.getByRole('button', { name: t('trash.restore'), exact: true }).click(),
@@ -960,7 +969,8 @@ try {
     if (originalPageId) assert.equal(restoredPage.id, originalPageId);
     assert.ok(restoredPage.id);
     bulkPageIds.set(original.id, restoredPage.id);
-    await entry.waitFor({ state: 'hidden' });
+    await current.waitForURL(`${origin}/${restoredPage.id}`);
+    await trash.waitFor({ state: 'hidden' });
   }
   const restoredBulk = await readBulkSource();
   for (const id of bulkVisibleIds) {
@@ -2714,14 +2724,15 @@ try {
   assert.equal(pageTrashRequests.length, 1);
   await pageTrashDialog.waitFor({ state: 'hidden' });
   await current.waitForURL(`${origin}/`);
-  await current.getByRole('link', { name: t('sidebar.trash'), exact: true }).click();
-  const trashedPage = current.locator('.trash-item').filter({ hasText: historySource.title });
+  const trash = await openTrashPopup();
+  const trashedPage = trashEntry(trash, historySource.title);
   const [restoredDatabasePage] = await Promise.all([
     current.waitForResponse((entry) => entry.request().method() === 'POST' && /\/api\/trash\/[^/]+\/restore$/.test(entry.url())),
     trashedPage.getByRole('button', { name: t('trash.restore'), exact: true }).click(),
   ]);
   assert.equal(restoredDatabasePage.ok(), true, await restoredDatabasePage.text());
   assert.equal((await restoredDatabasePage.json() as { page: Page }).page.id, historySource.id);
+  await current.waitForURL(`${origin}/${historySource.id}`);
   await current.goto(pageActionUrl);
   await clipboardCell('history-last', exportText).getByText(lazyExportText, { exact: true }).waitFor();
   const restoredDatabaseData = await historyData();
