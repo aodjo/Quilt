@@ -518,6 +518,87 @@ test('workspace content search pages tied archive timestamps and treats wildcard
   }
 });
 
+test('active workspace content search applies metadata filters and matches only readable plaintext bodies', async () => {
+  const f = fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const owner = await f.cookie('owner'), member = await f.cookie('member');
+    const workspace = await f.create(owner, 'Active inventory');
+    const outside = await f.create(owner, 'Outside inventory');
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES(?,?,'member',1)").run(workspace.id, 'member');
+    f.db.sqlite.prepare('INSERT INTO team_members(team_id,user_id,joined_at) VALUES(?,?,1)').run(workspace.defaultTeamId, 'member');
+    const parent = await f.page(owner, workspace, 'Active team parent', true);
+    const hidden = await f.page(member, workspace, 'Discoverable private title');
+    const foreign = await f.page(owner, outside, 'Foreign title');
+    const childResponse = await f.req(member, '/api/pages', 'POST', {
+      title: 'Active delegated child', parentId: parent.id, scope: 'team', teamId: workspace.defaultTeamId,
+    }, workspace.id);
+    assert.equal(childResponse.status, 200);
+    const child = await childResponse.json() as Page;
+    assert.equal((await f.req(owner, `/api/pages/${parent.id}/sharing/people`, 'POST', { email: 'other@example.test', permission: 'view' })).status, 200);
+    assert.equal((await f.req(member, `/api/pages/${child.id}/content`, 'PUT', { content: '# Readable searchable phrase' })).status, 200);
+    assert.equal((await f.req(member, `/api/pages/${hidden.id}/content`, 'PUT', { content: '# Private confidential phrase' })).status, 200);
+
+    const endpoint = `/api/workspaces/${workspace.id}/content-search`;
+    const read = async (params: Record<string, string> = {}) => {
+      const response = await f.req(owner, `${endpoint}?${new URLSearchParams({ status: 'active', ...params })}`);
+      const text = await response.text();
+      assert.equal(response.status, 200, text);
+      assert.doesNotMatch(text, /Readable searchable phrase|Private confidential phrase/);
+      return (JSON.parse(text) as WorkspaceContentResults).items;
+    };
+    const all = await read();
+    assert.equal(all.find((item) => item.pageId === child.id)?.canOpen, true);
+    assert.equal(all.find((item) => item.pageId === hidden.id)?.canOpen, false);
+    assert.equal(all.find((item) => item.pageId === child.id)?.creatorName, 'Member');
+    assert.equal(all.find((item) => item.pageId === child.id)?.lastEditorName, 'Member');
+    assert.equal(all.find((item) => item.pageId === child.id)?.audience, 'external');
+    assert.equal(all.find((item) => item.pageId === hidden.id)?.audience, 'private');
+    assert.ok(!all.some((item) => item.pageId === foreign.id));
+    assert.deepEqual((await read({ q: 'searchable phrase' })).map(({ pageId }) => pageId), [child.id]);
+    assert.deepEqual(await read({ q: 'confidential phrase' }), []);
+    assert.deepEqual((await read({ q: hidden.id })).map(({ pageId }) => pageId), [hidden.id]);
+    assert.equal((await f.req(owner, `/api/pages/${hidden.id}`)).status, 403);
+    assert.equal(f.db.sqlite.prepare('SELECT dirty FROM page_search_text WHERE page_id=?').get(hidden.id)?.dirty, 1);
+
+    const editedAt = all.find(({ pageId }) => pageId === child.id)!.editedAt;
+    const filters = { teamspaceId: workspace.defaultTeamId!, creatorId: 'member', sharedWithId: 'other', audience: 'external',
+      createdFrom: String(child.createdAt), createdTo: String(child.createdAt + 1), editedFrom: String(editedAt), editedTo: String(editedAt + 1) };
+    assert.deepEqual((await read(filters)).map(({ pageId }) => pageId), [child.id]);
+    assert.deepEqual(await read({ ...filters, editedFrom: String(editedAt + 1), editedTo: String(editedAt + 2) }), []);
+    const facets = await (await f.req(owner, `${endpoint}/facets`)).json() as { teamspaces: { id: string }[]; creators: { id: string }[]; people: { id: string }[] };
+    assert.deepEqual(facets.teamspaces.map(({ id }) => id), [workspace.defaultTeamId]);
+    assert.deepEqual(new Set(facets.creators.map(({ id }) => id)), new Set(['owner', 'member']));
+    assert.deepEqual(new Set(facets.people.map(({ id }) => id)), new Set(['owner', 'member', 'other']));
+    assert.equal((await f.req(member, `${endpoint}/facets`)).status, 403);
+    assert.equal((await f.req(owner, `${endpoint}?status=active&createdFrom=2&createdTo=1`)).status, 400);
+    assert.equal((await f.req(owner, `${endpoint}?status=active&audience=invalid`)).status, 400);
+
+    assert.equal((await f.req(member, `/api/pages/${hidden.id}/sharing/people`, 'POST', { email: 'owner@example.test', permission: 'view' })).status, 200);
+    assert.deepEqual((await read({ q: 'confidential phrase' })).map(({ pageId }) => pageId), [hidden.id]);
+    assert.equal((await f.req(member, `/api/pages/${hidden.id}/sharing/people/owner`, 'DELETE')).status, 200);
+    assert.deepEqual(await read({ q: 'confidential phrase' }), [], 'Revoking access excludes a previously indexed body');
+
+    const changeBody = f.db.sqlite.prepare('UPDATE page_content SET content=?,updated_at=updated_at+1 WHERE page_id=?');
+    changeBody.run('# Concurrent superseded text', child.id);
+    let changed = false;
+    f.db.batch = async (statements) => {
+      if (!changed && statements.some((statement) => (statement as unknown as { sql: string }).sql.includes('AND search_generation=?'))) {
+        changeBody.run('# Concurrent current text', child.id);
+        changed = true;
+      }
+      return batch(statements);
+    };
+    assert.deepEqual(await read({ q: 'superseded text' }), []);
+    assert.equal(changed, true);
+    f.db.batch = batch;
+    assert.deepEqual((await read({ q: 'current text' })).map(({ pageId }) => pageId), [child.id]);
+  } finally {
+    f.db.batch = batch;
+    f.close();
+  }
+});
+
 test('workspace migration preserves existing private pages, teams, contents, IDs and trash snapshots', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'quilt-workspace-migrate-')),
     old = join(directory, 'old');

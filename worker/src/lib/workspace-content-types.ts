@@ -1,19 +1,64 @@
-export type WorkspaceContentStatus = 'trash' | 'deleted';
+export type WorkspaceContentStatus = 'active' | 'trash' | 'deleted';
+export const workspaceContentAudiences = ['private', 'internal', 'workspace', 'external', 'web'] as const;
+export type WorkspaceContentAudience = (typeof workspaceContentAudiences)[number];
 export type WorkspaceRestoreDestination = 'original' | 'private';
 export type WorkspaceContentPermission = 'view' | 'comment' | 'edit' | 'full';
 export type WorkspaceContentAccess = 'restricted' | 'team' | 'workspace' | 'link';
 
-export interface WorkspaceContentItem {
-  trashId: string;
+interface WorkspaceContentMetadata {
   pageId: string;
   title: string;
   type: 'doc' | 'database';
   protected: boolean;
   scope: 'personal' | 'team' | null;
+  createdAt: number;
+  editedAt: number;
+  audience: WorkspaceContentAudience;
+  ownerName?: string;
+  creatorName?: string;
+  lastEditorName?: string;
+  teamspaceName?: string;
+  parentTitle?: string;
+}
+
+export interface WorkspaceActiveContentItem extends WorkspaceContentMetadata {
+  status: 'active';
+  canOpen: boolean;
+  trashId?: never;
+  deletedAt?: never;
+  expiresAt?: never;
+}
+
+export interface WorkspaceArchivedContentItem extends WorkspaceContentMetadata {
+  status: 'trash' | 'deleted';
+  trashId: string;
   deletedAt: number;
   expiresAt: number;
-  ownerName?: string;
-  parentTitle?: string;
+  canOpen?: never;
+}
+
+export type WorkspaceContentItem = WorkspaceActiveContentItem | WorkspaceArchivedContentItem;
+
+export interface WorkspaceContentFilters {
+  teamspaceId?: string;
+  creatorId?: string;
+  sharedWithId?: string;
+  audience?: WorkspaceContentAudience;
+  createdFrom?: number;
+  createdTo?: number;
+  editedFrom?: number;
+  editedTo?: number;
+}
+
+interface WorkspaceContentFacet {
+  id: string;
+  name: string;
+}
+
+export interface WorkspaceContentFacets {
+  teamspaces: WorkspaceContentFacet[];
+  creators: WorkspaceContentFacet[];
+  people: WorkspaceContentFacet[];
 }
 
 export interface WorkspaceContentResults {

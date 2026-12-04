@@ -7,7 +7,8 @@ import { getUserByEmail, insertUser } from '../db/users';
 import { getSsoConfig } from '../db/config';
 import { isBlockedIdentity } from '../lib/access-policy';
 import { getWorkspaceTrashRetention, parseWorkspaceTrashRetention, updateWorkspaceTrashRetention } from '../db/trash-retention';
-import { purgeWorkspaceContent, readWorkspaceContentCursor, searchWorkspaceContent, workspaceContentPermissions } from '../db/workspace-content';
+import { purgeWorkspaceContent, workspaceContentPermissions } from '../db/workspace-content';
+import { parseWorkspaceContentFilters, readWorkspaceContentCursor, searchWorkspaceContent, workspaceContentFacets } from '../db/workspace-content-search';
 import { DatabaseRowRestoreConflict, WorkspaceTrashRestoreConflict, restoreWorkspaceTrash } from '../db/trash';
 import { pagePermission } from '../db/permissions';
 
@@ -73,10 +74,16 @@ workspaceRouter.get('/workspaces/:id/content-search', async (c) => {
   const query = c.req.query('q') ?? '';
   const cursorValue = c.req.query('cursor');
   const cursor = cursorValue ? readWorkspaceContentCursor(cursorValue) : null;
-  if ((status !== 'trash' && status !== 'deleted') || query.length > 150 || (cursorValue && !cursor))
+  const filters = parseWorkspaceContentFilters(c.req.query());
+  if ((status !== 'active' && status !== 'trash' && status !== 'deleted') || query.length > 150 || (cursorValue && !cursor) || !filters)
     return c.json({ error: c.get('t')('workspaceContent.searchInvalid') }, 400);
   const actor = { workspaceId: c.req.param('id'), actorId: c.get('userId') };
-  return c.json(await searchWorkspaceContent(c.env.DB, actor, status, query, cursor));
+  return c.json(await searchWorkspaceContent(c.env.DB, actor, status, query, cursor, filters));
+});
+
+workspaceRouter.get('/workspaces/:id/content-search/facets', async (c) => {
+  const actor = { workspaceId: c.req.param('id'), actorId: c.get('userId') };
+  return c.json(await workspaceContentFacets(c.env.DB, actor));
 });
 
 workspaceRouter.get('/workspaces/:id/content-search/:trashId/permissions', async (c) => {

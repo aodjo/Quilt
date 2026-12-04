@@ -1,57 +1,14 @@
 import type {
-  WorkspaceContentAccess, WorkspaceContentItem, WorkspaceContentPermission, WorkspaceContentPermissions,
-  WorkspaceContentResults, WorkspaceContentStatus,
+  WorkspaceContentAccess, WorkspaceContentPermission, WorkspaceContentPermissions,
 } from '../lib/workspace-content-types';
 import { permissionRank } from './permissions';
 import { trashWindowSql } from './trash-retention';
 import { parseJsonArray } from './util';
 import { archiveMeta, workspaceTrashOriginalSql, workspaceTrashOwnerSql, workspaceTrashPrivateSql, type WorkspaceTrashActor } from './workspace-trash-access';
 
-const pageSize = 50;
 const meta = archiveMeta('t');
 const field = (key: string) => `json_extract(${meta},'$.${key}')`;
 const protectedPage = `NULLIF(${field('wrappedKey')},'') IS NOT NULL`;
-const title = `CASE WHEN ${protectedPage} THEN '' ELSE COALESCE(${field('title')},'') END`;
-
-export function readWorkspaceContentCursor(value: string): [number, string] | null {
-  if (value.length > 150) return null;
-  try {
-    const cursor = JSON.parse(value) as unknown;
-    return Array.isArray(cursor) && cursor.length === 2 && Number.isSafeInteger(cursor[0]) &&
-      typeof cursor[1] === 'string' && cursor[1].length > 0 && cursor[1].length <= 100 ? [cursor[0], cursor[1]] : null;
-  } catch {
-    return null;
-  }
-}
-
-export async function searchWorkspaceContent(db: D1Database, actor: WorkspaceTrashActor,
-  status: WorkspaceContentStatus, query: string, cursor: [number, string] | null,
-): Promise<WorkspaceContentResults> {
-  const window = status === 'trash' ? 'visible' : 'expired';
-  const deadline = status === 'trash' ? 't.visible_until' : 't.recover_until';
-  const terms = query.trim().split(/\s+/u).filter(Boolean).slice(0, 12);
-  const matches = terms.map(() => `AND instr(lower(${title}), lower(?)) > 0`).join(' ');
-  const { results } = await db.prepare(`SELECT t.trash_id AS trashId,t.page_id AS pageId,${title} AS title,
-    CASE WHEN ${field('type')}='database' THEN 'database' ELSE 'doc' END AS type,
-    CASE WHEN ${field('scope')} IN ('personal','team') THEN ${field('scope')} END AS scope,
-    ${protectedPage} AS protected, t.deleted_at AS deletedAt,${deadline} AS expiresAt,
-    COALESCE(NULLIF(owner.name,''),owner.username) AS ownerName,
-    CASE WHEN COALESCE(parent.wrapped_key,'')='' AND (${workspaceTrashOriginalSql('t')}) THEN parent.title END AS parentTitle
-    FROM trash_meta t LEFT JOIN users owner ON owner.id=${field('ownerId')}
-    LEFT JOIN pages_meta parent ON parent.id=${field('parentId')} AND parent.workspace_id=t.retention_workspace_id
-    WHERE ${workspaceTrashOwnerSql('t')}
-    AND ${trashWindowSql('t.visible_until', window, 't.recover_until')}
-    ${matches} ${cursor ? 'AND (t.deleted_at,t.trash_id)<(?,?)' : ''}
-    ORDER BY t.deleted_at DESC,t.trash_id DESC LIMIT ?`)
-    .bind(actor.workspaceId, actor.actorId, ...terms, ...(cursor ?? []), pageSize + 1)
-    .all<Omit<WorkspaceContentItem, 'protected' | 'ownerName' | 'parentTitle'> & { protected: number; ownerName: string | null; parentTitle: string | null }>();
-  const items = results.slice(0, pageSize).map(({ protected: sealed, ownerName, parentTitle, ...entry }) => ({
-    ...entry, protected: !!sealed,
-    ...(ownerName && { ownerName }), ...(parentTitle && { parentTitle }),
-  }));
-  const last = items.at(-1);
-  return { items, nextCursor: results.length > pageSize && last ? JSON.stringify([last.deletedAt, last.trashId]) : null };
-}
 
 type PermissionSource = [id: string, access: WorkspaceContentAccess, permission: WorkspaceContentPermission];
 type Person = [id: string, name: string, permission: WorkspaceContentPermission];
