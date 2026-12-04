@@ -7,6 +7,8 @@ import { trashWindowSql } from './trash-retention';
 import { archiveMeta, workspaceTrashOriginalSql, type WorkspaceTrashActor } from './workspace-trash-access';
 import { refreshWorkspaceContentIndex } from './workspace-content-index';
 import { parseJsonArray } from './util';
+import { pageArchiveExistsSql } from './page-archives';
+import { parseSearchContentStatus } from '../lib/search-content-status';
 
 const pageSize = 50;
 const identifierFields = ['teamspaceId', 'creatorId', 'sharedWithId'] as const;
@@ -16,6 +18,11 @@ const workspaceAuthority = `SELECT workspace_id,user_id FROM workspace_members
 
 export function parseWorkspaceContentFilters(query: Record<string, string>): WorkspaceContentFilters | null {
   const filters: WorkspaceContentFilters = {};
+  if (query.contentStatus !== undefined) {
+    const contentStatus = parseSearchContentStatus(query.contentStatus);
+    if (!contentStatus) return null;
+    filters.contentStatus = contentStatus;
+  }
   for (const key of identifierFields) {
     const value = query[key];
     if (value === undefined) continue;
@@ -60,6 +67,7 @@ const liveRecords = (includeBody: boolean) => `SELECT p.id AS recordId,p.id AS p
     p.created_at AS createdAt,COALESCE(last.edited_at,MAX(p.updated_at,COALESCE(body.updated_at,0))) AS editedAt,
     creator.user_id AS creatorId,last.user_id AS lastEditorId,COALESCE(p.wrapped_key,'')<>'' AS protected,
     (${pagePermissionRankQuery(false, 'p.id', 'auth.user_id')})>0 AS canOpen,
+    (${pageArchiveExistsSql('p.id')}) AS archived,
     p.created_at AS sortAt,NULL AS deletedAt,NULL AS expiresAt${includeBody ? ',COALESCE(idx.normalized,\'\') AS indexedText' : ''}
   FROM authority auth JOIN pages_meta p ON p.workspace_id=auth.workspace_id
   LEFT JOIN page_content body ON body.page_id=p.id
@@ -77,7 +85,7 @@ const archivedRecords = (status: 'trash' | 'deleted') => {
     COALESCE(${field('createdAt')},0) AS createdAt,COALESCE(${field('_lastEditorAt')},
       MAX(COALESCE(${field('updatedAt')},0),COALESCE(${field('_trashContentUpdatedAt')},0))) AS editedAt,
     creator.user_id AS creatorId,${field('_lastEditorId')} AS lastEditorId,
-    COALESCE(${field('wrappedKey')},'')<>'' AS protected,0 AS canOpen,
+    COALESCE(${field('wrappedKey')},'')<>'' AS protected,0 AS canOpen,0 AS archived,
     t.deleted_at AS sortAt,t.deleted_at AS deletedAt,t.${status === 'trash' ? 'visible_until' : 'recover_until'} AS expiresAt
     FROM authority auth JOIN trash_meta t ON t.retention_workspace_id=auth.workspace_id
     LEFT JOIN page_creators creator ON creator.page_id=t.page_id AND creator.page_created_at=${field('createdAt')}
@@ -92,6 +100,7 @@ interface WorkspaceContentRow {
   scope: string | null;
   protected: number;
   canOpen: number;
+  archived: number;
   createdAt: number;
   editedAt: number;
   deletedAt: number | null;
@@ -130,7 +139,8 @@ function contentItem(row: WorkspaceContentRow, status: WorkspaceContentStatus): 
       return permission ? [{ name, permission }] : [];
     }) }),
   };
-  if (status === 'active') return { ...common, status, canOpen: !!row.canOpen } satisfies WorkspaceActiveContentItem;
+  if (status === 'active') return { ...common, status, canOpen: !!row.canOpen,
+    ...(row.archived && { archived: true }) } satisfies WorkspaceActiveContentItem;
   return { ...common, status, trashId: row.recordId, deletedAt: row.deletedAt!, expiresAt: row.expiresAt! } satisfies WorkspaceArchivedContentItem;
 }
 
@@ -147,6 +157,9 @@ export async function searchWorkspaceContent(db: D1Database, actor: WorkspaceTra
 
   const where: string[] = [];
   const values: (string | number)[] = [];
+  if (status === 'active' && filters.contentStatus && filters.contentStatus !== 'all') {
+    where.push(filters.contentStatus === 'archived' ? 'archived=1' : 'archived=0');
+  }
   for (const [value, expression] of [
     [filters.teamspaceId, 'teamId=?'], [filters.creatorId, 'creatorId=?'],
     [filters.createdFrom, 'createdAt>=?'], [filters.createdTo, 'createdAt<?'],
@@ -187,7 +200,7 @@ export async function searchWorkspaceContent(db: D1Database, actor: WorkspaceTra
     matched AS (SELECT *,${relevance} AS relevance FROM records ${where.length ? `WHERE ${where.join(' AND ')}` : ''}),
     shortlist AS MATERIALIZED (
       SELECT recordId,pageId,CASE WHEN protected THEN '' ELSE title END AS title,type,scope,workspaceId,teamId,
-        ownerId,creatorId,lastEditorId,effectiveParentId,protected,canOpen,createdAt,editedAt,deletedAt,expiresAt,relevance,sortAt
+        ownerId,creatorId,lastEditorId,effectiveParentId,protected,canOpen,archived,createdAt,editedAt,deletedAt,expiresAt,relevance,sortAt
       FROM matched ${cursor ? 'WHERE (relevance,sortAt,recordId)<(?,?,?)' : ''}
       ORDER BY relevance DESC,sortAt DESC,recordId DESC ${useEarlyLimit ? 'LIMIT ?' : ''}
     ), ancestors(recordId,pageId,parentId,workspaceId,teamId,scope) AS (

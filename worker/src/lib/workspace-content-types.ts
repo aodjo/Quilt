@@ -1,3 +1,5 @@
+import type { SearchContentStatus } from './search-content-status';
+
 export type WorkspaceContentStatus = 'active' | 'trash' | 'deleted';
 export const workspaceContentAudiences = ['private', 'internal', 'workspace', 'external', 'web'] as const;
 export type WorkspaceContentAudience = (typeof workspaceContentAudiences)[number];
@@ -30,6 +32,7 @@ interface WorkspaceContentMetadata {
 export interface WorkspaceActiveContentItem extends WorkspaceContentMetadata {
   status: 'active';
   canOpen: boolean;
+  archived?: true;
   trashId?: never;
   deletedAt?: never;
   expiresAt?: never;
@@ -46,6 +49,7 @@ export interface WorkspaceArchivedContentItem extends WorkspaceContentMetadata {
 export type WorkspaceContentItem = WorkspaceActiveContentItem | WorkspaceArchivedContentItem;
 
 export interface WorkspaceContentFilters {
+  contentStatus?: SearchContentStatus;
   teamspaceId?: string;
   creatorId?: string;
   sharedWithId?: string;

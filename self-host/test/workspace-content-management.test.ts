@@ -9,7 +9,7 @@ import {
 } from '../../worker/src/db/workspace-content-management';
 import { startSession } from '../../worker/src/lib/session';
 import type { AppEnv, Page, Workspace } from '../../worker/src/types';
-import type { WorkspaceContentManagementDetail } from '../../worker/src/lib/workspace-content-types';
+import type { WorkspaceContentManagementDetail, WorkspaceContentResults } from '../../worker/src/lib/workspace-content-types';
 import { createHost } from '../src/app';
 import { FileBucket, SqliteDatabase } from '../src/storage';
 
@@ -58,6 +58,40 @@ async function fixture() {
 
 const conflict = (reason: string) => (error: unknown) =>
   error instanceof WorkspaceContentManagementConflict && error.reason === reason;
+
+test('owner content search and CSV filter live archives independently from Trash and continue to check body access', async () => {
+  const f = await fixture();
+  try {
+    const parent = await f.create('Archive searchable parent');
+    const child = await f.create('Archive inherited child', { parentId: parent.id });
+    const live = await f.create('Archive active record');
+    const deleted = await f.create('Archive trash record');
+    await f.json('author', `/api/pages/${child.id}/content`, 'PUT', { content: '# Private unique body' });
+    await f.json('author', `/api/pages/${parent.id}/archive`, 'PUT', { archived: true });
+    await f.json('author', `/api/pages/${deleted.id}`, 'DELETE');
+    const path = `/api/workspaces/${f.space.id}/content-search`;
+    const search = (params: Record<string, string>) => f.json<WorkspaceContentResults>('owner', `${path}?${new URLSearchParams(params)}`);
+    assert.deepEqual(new Set((await search({ q: 'Archive', status: 'active' })).items.map(({ pageId }) => pageId)),
+      new Set([parent.id, child.id, live.id]));
+    assert.deepEqual((await search({ q: 'Archive', status: 'active', contentStatus: 'active' })).items.map(({ pageId }) => pageId), [live.id]);
+    const archived = (await search({ q: 'Archive', status: 'active', contentStatus: 'archived' })).items;
+    assert.deepEqual(new Set(archived.map(({ pageId }) => pageId)), new Set([parent.id, child.id]));
+    assert.ok(archived.every((item) => item.status === 'active' && item.archived && !item.canOpen));
+    assert.deepEqual((await search({ q: 'Archive', status: 'trash', contentStatus: 'all' })).items.map(({ pageId }) => pageId), [deleted.id]);
+    assert.deepEqual((await search({ q: 'Private unique body', status: 'active', contentStatus: 'archived' })).items, []);
+    await f.share(child.id, 'owner', 'view');
+    assert.deepEqual((await search({ q: 'Private unique body', status: 'active', contentStatus: 'archived' })).items.map(({ pageId }) => pageId), [child.id]);
+    const response = await f.req('owner', `${path}/export?status=active&contentStatus=archived`);
+    assert.ok(response.ok);
+    const csv = await response.text();
+    assert.match(csv, /Archive inherited child,페이지,보관됨/);
+    assert.doesNotMatch(csv, /Archive active record|Archive trash record|Private unique body/);
+    assert.equal((await f.req('member', `${path}?status=active&contentStatus=archived`)).status, 403);
+    assert.equal((await f.req('owner', `${path}?status=active&contentStatus=unsupported`)).status, 400);
+  } finally {
+    await f.close();
+  }
+});
 
 test('workspace-owner sharing management edits only direct access and never needs document access', async () => {
   const f = await fixture();

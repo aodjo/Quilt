@@ -10,7 +10,7 @@ const labels = {
     headers: ['Page ID', 'Title', 'Type', 'Status', 'Location', 'Parent page', 'Teamspace', 'Audience', 'Owner', 'Created by',
       'Created at', 'Last edited by', 'Last edited at', 'Moved to Trash at', 'Retention deadline', 'Shared with'],
     Type: { doc: 'Page', database: 'Database' },
-    Status: { active: 'Active', trash: 'In Trash', deleted: 'Deleted' },
+    Status: { active: 'Active', archived: 'Archived', trash: 'In Trash', deleted: 'Deleted' },
     Location: { personal: 'Private pages', team: 'Teamspace' },
     Audience: { private: 'Private', internal: 'Shared internally', workspace: 'Shared within workspace', external: 'Shared externally', web: 'Published to web' },
     Access: { view: 'Can view', comment: 'Can comment', edit: 'Can edit', full: 'Full access' },
@@ -20,7 +20,7 @@ const labels = {
     headers: ['페이지 ID', '제목', '유형', '상태', '위치', '상위 페이지', '팀스페이스', '접근 범위', '소유자', '생성자',
       '생성일', '최종 편집자', '최종 편집일', '휴지통으로 이동한 시각', '보존 기한', '공유받은 사람'],
     Type: { doc: '페이지', database: '데이터베이스' },
-    Status: { active: '활성', trash: '휴지통', deleted: '삭제됨' },
+    Status: { active: '활성', archived: '보관됨', trash: '휴지통', deleted: '삭제됨' },
     Location: { personal: '개인 페이지', team: '팀스페이스' },
     Audience: { private: '비공개', internal: '내부 공유', workspace: '워크스페이스 공유', external: '외부 공유', web: '웹에 게시됨' },
     Access: { view: '보기', comment: '댓글', edit: '편집', full: '전체 권한' },
@@ -38,8 +38,9 @@ const csvRow = (cells: string[]) => cells.map((cell) => csvField(cell)).join(','
 
 function metadataLine(item: WorkspaceContentItem, text: typeof labels[Locale]) {
   const share = (item.sharedWith ?? []).map(({ name, permission }) => `${name} (${text.Access[permission]})`).join('; ');
+  const status = item.status === 'active' && item.archived ? 'archived' : item.status;
   return csvRow([
-    item.pageId, item.protected ? text.protected : item.title, text.Type[item.type], text.Status[item.status],
+    item.pageId, item.protected ? text.protected : item.title, text.Type[item.type], text.Status[status],
     item.scope ? text.Location[item.scope] : '', item.parentTitle ?? '', item.teamspaceName ?? '', text.Audience[item.audience],
     item.ownerName ?? '', item.creatorName ?? '', isoDate(item.createdAt), item.lastEditorName ?? '', isoDate(item.editedAt),
     isoDate(item.deletedAt), isoDate(item.expiresAt), share,

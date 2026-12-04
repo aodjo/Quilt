@@ -9,7 +9,7 @@ import { startSession } from '../../worker/src/lib/session';
 import { createHost } from '../src/app';
 import { SqliteDatabase, FileBucket } from '../src/storage';
 interface SearchResponse {
-  results: Array<{ id: string; snippet: string; path: string }>;
+  results: Array<{ id: string; snippet: string; path: string; archived?: boolean }>;
   recent: Array<{ id: string }>;
   hasMore: boolean;
 }
@@ -69,10 +69,15 @@ async function fixture() {
     assert.equal(response.status, 200);
     return (await response.json()) as SearchResponse;
   };
+  const request = (path: string, method = 'GET', body?: unknown) => host.fetch(new Request(`http://localhost${path}`, {
+    method, headers: { cookie, ...(body !== undefined && { 'Content-Type': 'application/json' }) },
+    ...(body !== undefined && { body: JSON.stringify(body) }),
+  }));
   return {
     db,
     page,
     search,
+    request,
     async close() {
       await host.rooms.close();
       db.close();
@@ -119,6 +124,64 @@ test('search indexes displayed text across styled runs, nested blocks, math and 
       '',
     );
     assert.deepEqual((await f.search('새로운')).results, []);
+  } finally {
+    await f.close();
+  }
+});
+
+test('archive filters before search ranking and recent limits, while retaining tree and direct link metadata', async () => {
+  const f = await fixture();
+  try {
+    f.page('archive-parent', 'Archive Page', document('Archive keyword'), 'doc', 20);
+    f.page('archive-child', 'Archive Child', document('Archive keyword'), 'doc', 22, 'owner', 'archive-parent');
+    f.page('live', 'Archive keyword', document('Still visible'), 'doc', 1);
+    f.page('inaccessible', 'Archive keyword', document('Invisible'), 'doc', 24, 'other');
+    for (let index = 0; index < 51; index++)
+      f.page(`other-archive-${index}`, 'Archive keyword', '', 'doc', 25 + index, 'owner', 'archive-parent');
+    const changed = await f.request('/api/pages/archive-parent/archive', 'PUT', { archived: true });
+    assert.ok(changed.ok, await changed.text());
+    assert.deepEqual((await f.search('Archive keyword')).results.map(({ id }) => id), ['live']);
+    assert.deepEqual((await f.search('', { recent: 'archive-child,live,inaccessible' })).recent.map(({ id }) => id), ['live']);
+    const archived = await f.search('Archive Child', { contentStatus: 'archived', titleOnly: '1' });
+    assert.deepEqual(archived.results.map(({ id, archived }) => [id, archived]), [['archive-child', true]]);
+    assert.equal((await f.search('Archive keyword', { contentStatus: 'all' })).hasMore, true);
+    const direct = await f.request('/api/pages/archive-child');
+    assert.ok(direct.ok);
+    assert.match((await direct.json() as { content: string }).content, /Archive keyword/);
+    const tree = await (await f.request('/api/pages')).json() as { tree: { personal: Array<{
+      id: string; archived?: boolean; children: Array<{ id: string; archived?: boolean }>;
+    }> } };
+    const parent = tree.tree.personal.find(({ id }) => id === 'archive-parent');
+    assert.equal(parent?.archived, true);
+    assert.equal(parent?.children.find(({ id }) => id === 'archive-child')?.archived, true);
+
+    f.db.sqlite.exec(`INSERT INTO search_tokens(page_id,token_hash) VALUES
+      ('live','token'),('archive-child','token'),('inaccessible','token')`);
+    const blind = async (contentStatus?: string) => (await (await f.request('/api/search', 'POST', {
+      tokens: ['token'], contentStatus,
+    })).json() as SearchResponse).results.map(({ id, archived }) => [id, archived]);
+    assert.deepEqual(await blind(), [['live', undefined]]);
+    assert.deepEqual(await blind('archived'), [['archive-child', true]]);
+    assert.deepEqual(await blind('all'), [['archive-child', true], ['live', undefined]]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('archiving a row invalidates the search cache and removes its value from the active database snippet', async () => {
+  const f = await fixture();
+  try {
+    f.page('database', 'Projects', JSON.stringify({
+      schema: { properties: [{ id: 'title', name: 'Name', type: 'title' }, { id: 'text', name: 'Detail', type: 'text' }] },
+      rows: [{ id: 'row', pageId: 'row-page', cells: { title: 'Row', text: 'distinctive value' } }],
+    }), 'database');
+    f.page('row-page', 'Row', document('Row body'), 'doc', 1, 'owner', 'database');
+    assert.equal((await f.search('distinctive value')).results[0]?.id, 'database');
+    assert.ok((await f.request('/api/pages/row-page/archive', 'PUT', { archived: true })).ok);
+    assert.deepEqual((await f.search('distinctive value')).results, []);
+    assert.equal((await f.search('Row body', { contentStatus: 'archived' })).results[0]?.id, 'row-page');
+    assert.ok((await f.request('/api/pages/row-page/archive', 'PUT', { archived: false })).ok);
+    assert.equal((await f.search('distinctive value')).results[0]?.id, 'database');
   } finally {
     await f.close();
   }

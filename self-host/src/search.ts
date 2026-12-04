@@ -2,15 +2,20 @@ import type { Page } from '../../worker/src/types';
 import type { SqliteDatabase } from './storage';
 import { normalizeSearch, originalSearchOffset } from '../../client/src/lib/searchText';
 import { displayedPageText } from '../../worker/src/lib/page-search-content';
+import { pageArchiveExistsSql } from '../../worker/src/db/page-archives';
+import { parseSearchContentStatus } from '../../worker/src/lib/search-content-status';
 
 const pattern = (value: string) => value.replace(/[\\%_]/g, '\\$&');
 
 function displayedText(db: SqliteDatabase, pageId: string, content: string, type: string): string {
   const children = type === 'database' ? db.sqlite.prepare(`
-    SELECT child.id,child.title FROM pages_meta child JOIN pages_meta parent ON parent.id=child.parent_id
+    SELECT child.id,child.title,marker.page_id IS NOT NULL AS archived FROM pages_meta child JOIN pages_meta parent ON parent.id=child.parent_id
+    LEFT JOIN page_archives marker ON marker.page_id=child.id AND marker.page_created_at=child.created_at
     WHERE child.parent_id=? AND child.workspace_id IS parent.workspace_id AND child.type='doc' AND child.wrapped_key IS NULL
   `).all(pageId) : [];
-  return displayedPageText(pageId, type, content, new Map(children.map(({ id, title }) => [String(id), String(title)])));
+  return displayedPageText(pageId, type, content, new Map(children.map(({ id, title, archived }) => [
+    String(id), { title: String(title), archived: Boolean(archived) },
+  ])));
 }
 
 /** Only currently enumerable, unencrypted pages can enter a search response. */
@@ -20,6 +25,9 @@ export function searchPages(db: SqliteDatabase, visible: Page[], params: URLSear
   const query = normalizeSearch((params.get('q') ?? '').slice(0, 100));
   const terms = query.split(' ').filter(Boolean).slice(0, 12);
   const titleOnly = params.get('titleOnly') === '1';
+  const contentStatus = parseSearchContentStatus(params.get('contentStatus')) ?? 'active';
+  const archived = pageArchiveExistsSql('p.id');
+  const archiveFilter = contentStatus === 'all' ? '1' : contentStatus === 'archived' ? archived : `NOT (${archived})`;
   const kind = ['doc', 'database'].includes(params.get('type') ?? '') ? params.get('type') : null;
   const days = ['7', '30'].includes(params.get('days') ?? '') ? Number(params.get('days')) : 0;
   db.sqlite.function('quilt_search_normalize', (value) => normalizeSearch(String(value ?? '')));
@@ -28,7 +36,7 @@ export function searchPages(db: SqliteDatabase, visible: Page[], params: URLSear
     const dirty = db.sqlite
       .prepare(
         `SELECT s.page_id,p.type,c.content FROM page_search_text s JOIN pages_meta p ON p.id=s.page_id
-      LEFT JOIN page_content c ON c.page_id=p.id WHERE s.dirty=1 AND p.id IN (SELECT value FROM json_each(?))`,
+      LEFT JOIN page_content c ON c.page_id=p.id WHERE s.dirty=1 AND p.id IN (SELECT value FROM json_each(?)) AND (${archiveFilter})`,
       )
       .all(ids);
     if (dirty.length)
@@ -47,7 +55,7 @@ export function searchPages(db: SqliteDatabase, visible: Page[], params: URLSear
         }
       });
   }
-  const filters = ['p.id IN (SELECT value FROM json_each(?))', 'p.wrapped_key IS NULL'];
+  const filters = ['p.id IN (SELECT value FROM json_each(?))', 'p.wrapped_key IS NULL', `(${archiveFilter})`];
   const values: Array<string | number | null> = [ids];
   if (kind) {
     filters.push('p.type=?');
@@ -89,10 +97,10 @@ export function searchPages(db: SqliteDatabase, visible: Page[], params: URLSear
           ...terms.map((term) => `%${pattern(term)}%`),
         ]
       : [];
-  const select = `SELECT p.id,p.title,p.type,p.icon,p.parent_id AS parentId,p.created_at AS createdAt,
+  const select = `SELECT p.id,p.title,p.type,p.icon,p.parent_id AS parentId,p.created_at AS createdAt,(${archived}) AS archived,
     MAX(p.updated_at,COALESCE(c.updated_at,0)) AS updatedAt,s.content FROM pages_meta p LEFT JOIN page_content c ON c.page_id=p.id
     LEFT JOIN page_search_text s ON s.page_id=p.id`;
-  const limit = terms.length || kind || days || order ? 50 : 20;
+  const limit = terms.length || kind || days || order || titleOnly || contentStatus !== 'active' ? 50 : 20;
   const rows = db.sqlite
     .prepare(
       `${select} WHERE ${filters.join(' AND ')} ORDER BY ${order || `${ranking} updatedAt DESC`},p.id LIMIT ?`,
@@ -125,6 +133,7 @@ export function searchPages(db: SqliteDatabase, visible: Page[], params: URLSear
       icon: String(row.icon ?? ''),
       updatedAt: Number(row.updatedAt),
       createdAt: Number(row.createdAt),
+      ...(Boolean(row.archived) && { archived: true as const }),
       path: ancestors.join(' / '),
       snippet:
         terms.length && !titleOnly && position !== undefined
@@ -137,9 +146,9 @@ export function searchPages(db: SqliteDatabase, visible: Page[], params: URLSear
     .filter((id) => byId.has(id))
     .slice(0, 12);
   const recent =
-    !terms.length && !kind && !days && !titleOnly && !order && recentIds.length
+    !terms.length && !kind && !days && !titleOnly && !order && contentStatus === 'active' && recentIds.length
       ? db.sqlite
-          .prepare(`${select} WHERE p.id IN (SELECT value FROM json_each(?))`)
+          .prepare(`${select} WHERE p.id IN (SELECT value FROM json_each(?)) AND (${archiveFilter})`)
           .all(JSON.stringify(recentIds))
           .map(result)
           .sort((a, b) => recentIds.indexOf(a.id) - recentIds.indexOf(b.id))

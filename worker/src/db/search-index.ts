@@ -9,6 +9,8 @@
  * produce one — which means it cannot test a guess against the index either.
  */
 import { chunk } from './util';
+import { pageArchiveExistsSql } from './page-archives';
+import type { SearchContentStatus } from '../lib/search-content-status';
 
 /** Cap on tokens accepted for one page, mirroring the client's own limit. */
 const MAX_TOKENS_PER_PAGE = 2000;
@@ -28,7 +30,10 @@ const PARAMS_PER_STATEMENT = 50;
 export interface SearchHit {
   pageId: string;
   matches: number;
+  archived?: true;
 }
+
+interface SearchHitRow { page_id: string; matches: number; archived: number }
 
 /**
  * Replaces a page's index entries.
@@ -92,6 +97,7 @@ export async function searchByTokens(
   userId: string,
   teamIds: readonly string[] = [],
   limit = 20,
+  contentStatus: SearchContentStatus = 'active',
 ): Promise<SearchHit[]> {
   const distinct = [...new Set(tokens.filter((t) => typeof t === 'string' && t))].slice(
     0,
@@ -99,7 +105,18 @@ export async function searchByTokens(
   );
   if (distinct.length === 0 || !userId) return [];
 
-  const tallies = new Map<string, number>();
+  const tallies = new Map<string, SearchHit>();
+  const archived = pageArchiveExistsSql('p.id');
+  const filter = contentStatus === 'all' ? '1' : contentStatus === 'archived' ? archived : `NOT (${archived})`;
+  const addHits = (rows: SearchHitRow[]) => {
+    for (const row of rows) {
+      tallies.set(row.page_id, {
+        pageId: row.page_id,
+        matches: (tallies.get(row.page_id)?.matches ?? 0) + row.matches,
+        ...(row.archived && { archived: true }),
+      });
+    }
+  };
 
   // The token list is chunked to stay inside the bound-parameter limit; a page
   // matching terms across two chunks has its counts summed here.
@@ -110,20 +127,17 @@ export async function searchByTokens(
     const personal = await db
       .prepare(
         `
-        SELECT st.page_id AS page_id, COUNT(*) AS matches
+        SELECT st.page_id AS page_id, COUNT(*) AS matches, (${archived}) AS archived
         FROM search_tokens st
         JOIN pages_meta p ON p.id = st.page_id
         WHERE st.token_hash IN (${placeholders})
-          AND p.scope = 'personal' AND p.owner_id = ?
+          AND p.scope = 'personal' AND p.owner_id = ? AND (${filter})
         GROUP BY st.page_id
       `,
       )
       .bind(...group, userId)
-      .all<{ page_id: string; matches: number }>();
-
-    for (const row of personal.results ?? []) {
-      tallies.set(row.page_id, (tallies.get(row.page_id) ?? 0) + row.matches);
-    }
+      .all<SearchHitRow>();
+    addHits(personal.results);
 
     // Team pages, one statement per team chunk so the parameter count stays
     // bounded no matter how many teams the caller belongs to.
@@ -133,25 +147,21 @@ export async function searchByTokens(
       const team = await db
         .prepare(
           `
-          SELECT st.page_id AS page_id, COUNT(*) AS matches
+          SELECT st.page_id AS page_id, COUNT(*) AS matches, (${archived}) AS archived
           FROM search_tokens st
           JOIN pages_meta p ON p.id = st.page_id
           WHERE st.token_hash IN (${placeholders})
-            AND p.scope = 'team' AND p.team_id IN (${teamPlaceholders})
+            AND p.scope = 'team' AND p.team_id IN (${teamPlaceholders}) AND (${filter})
           GROUP BY st.page_id
         `,
         )
         .bind(...group, ...teamGroup)
-        .all<{ page_id: string; matches: number }>();
-
-      for (const row of team.results ?? []) {
-        tallies.set(row.page_id, (tallies.get(row.page_id) ?? 0) + row.matches);
-      }
+        .all<SearchHitRow>();
+      addHits(team.results);
     }
   }
 
-  return [...tallies.entries()]
-    .map(([pageId, matches]) => ({ pageId, matches }))
+  return [...tallies.values()]
     .sort((a, b) => b.matches - a.matches || a.pageId.localeCompare(b.pageId))
     .slice(0, limit);
 }

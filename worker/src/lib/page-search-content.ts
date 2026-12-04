@@ -3,14 +3,16 @@ import { isParseError, parseContent } from '../../../client/src/lib/editor/seria
 import { normalizeDatabase } from './database';
 import { evaluateDatabase } from './database-formula';
 
-export function displayedPageText(pageId: string, type: string, content: string, childTitles: ReadonlyMap<string, string>) {
+export function displayedPageText(pageId: string, type: string, content: string,
+  childTitles: ReadonlyMap<string, { title: string; archived: boolean }>) {
   if (type === 'database') {
     try {
       const data = normalizeDatabase(JSON.parse(content));
       const title = data.schema.properties.find((property) => property.type === 'title')!;
+      data.rows = data.rows.filter((row) => !row.pageId || !childTitles.get(row.pageId)?.archived);
       for (const row of data.rows) {
-        const childTitle = row.pageId ? childTitles.get(row.pageId) : undefined;
-        if (childTitle !== undefined) row.cells[title.id] = childTitle;
+        const child = row.pageId ? childTitles.get(row.pageId) : undefined;
+        if (child) row.cells[title.id] = child.title;
       }
       const computed = evaluateDatabase(data, { [pageId]: data }).computed;
       const names = data.schema.properties.map((property) => property.name);

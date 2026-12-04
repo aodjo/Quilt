@@ -29,7 +29,7 @@ import { pageAccessRequestsRouter } from './page-access-requests';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPageEditor } from '../db/page-editors';
 import { pageCreationTimestamp, recordPageCreator } from '../db/page-creators';
-import { readPageArchive, setPageArchive } from '../db/page-archives';
+import { pageArchiveExistsSql, readPageArchive, setPageArchive } from '../db/page-archives';
 import { canAccessPage } from '../db/access';
 import {
   getPage,
@@ -72,6 +72,7 @@ import {
 } from '../db/teams';
 import { listFavorites, toggleFavorite } from '../db/favorites';
 import { replacePageTokens, searchByTokens, clearPageTokens } from '../db/search-index';
+import { parseSearchContentStatus } from '../lib/search-content-status';
 import { getKeyMaterial, getPublicKey, createKeyMaterial } from '../db/keys';
 import { getShare, listPagesMissingShare, putShares, revokeTeamShares } from '../db/page-shares';
 import {
@@ -227,10 +228,15 @@ apiRouter.get('/pages', async (c) => {
   const workspaceId = c.get('workspaceId');
   const teams = await listTeamsForUser(c.env.DB, userId, workspaceId);
   const teamIds = teams.map((t) => t.id);
-  const [pages, favorites] = await Promise.all([
+  const [visiblePagesList, favorites] = await Promise.all([
     visiblePages(c.env.DB, userId, workspaceId),
     listFavorites(c.env.DB, userId),
   ]);
+  const archived = visiblePagesList.length ? await c.env.DB.prepare(`SELECT p.id FROM pages_meta p
+    WHERE p.id IN (SELECT value FROM json_each(?)) AND ${pageArchiveExistsSql('p.id')}`)
+    .bind(JSON.stringify(visiblePagesList.map(({ id }) => id))).all<{ id: string }>() : undefined;
+  const archivedIds = new Set(archived?.results.map(({ id }) => id));
+  const pages = visiblePagesList.map((page) => archivedIds.has(page.id) ? { ...page, archived: true } : page);
 
   const personal = pages.filter((p) => p.scope === 'personal' && p.ownerId === userId);
   const byTeam: Record<string, unknown> = {};
@@ -953,14 +959,15 @@ apiRouter.get('/users/search', async (c) => {
  * here can read a word of the note.
  */
 apiRouter.post('/search', async (c) => {
-  const body = await readJson<{ tokens?: unknown }>(c);
+  const body = await readJson<{ tokens?: unknown; contentStatus?: unknown }>(c);
   const tokens = Array.isArray(body.tokens)
     ? body.tokens.filter((token): token is string => typeof token === 'string')
     : [];
   if (tokens.length === 0) return c.json({ results: [] });
 
   const userId = c.get('userId');
-  const hits = await searchByTokens(c.env.DB, tokens, userId, await userTeamIds(c.env.DB, userId));
+  const hits = await searchByTokens(c.env.DB, tokens, userId, await userTeamIds(c.env.DB, userId),
+    20, parseSearchContentStatus(body.contentStatus));
 
   const results = [];
   for (const hit of hits) {
@@ -977,6 +984,7 @@ apiRouter.post('/search', async (c) => {
       icon: page.icon,
       wrappedKey: page.wrappedKey ?? null,
       matches: hit.matches,
+      ...(hit.archived && { archived: true }),
     });
   }
   return c.json({ results });
