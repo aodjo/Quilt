@@ -1,9 +1,18 @@
 import { Hono } from 'hono';
-import { parseLibraryPreferences, patchLibraryPreferences, readLibrary, recordLibraryVisit, removeLibraryFavorites } from '../db/library';
+import { addLibraryFavorites, parseLibraryPreferences, patchLibraryPreferences, readLibrary, recordLibraryVisit,
+  removeLibraryFavorites, removeLibraryVisits } from '../db/library';
+import { LibraryMoveError, moveLibraryPages, parseLibraryMove } from '../db/library-move';
 import type { AppEnv } from '../types';
+import { changeLibraryPageIcons, LibraryPageActionError, restoreLibraryTrash, trashLibraryPages } from '../db/library-page-actions';
+import { MAX_LIBRARY_ACTION_PAGES } from '../lib/library-types';
 
 export const libraryRouter = new Hono<AppEnv>();
 const isPageId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+
+function actionPageIds(value: unknown) {
+  return Array.isArray(value) && value.length > 0 && value.length <= MAX_LIBRARY_ACTION_PAGES && value.every(isPageId)
+    ? [...new Set(value)] : null;
+}
 
 libraryRouter.use('*', async (c, next) => {
   c.header('Cache-Control', 'private, no-store');
@@ -38,4 +47,75 @@ libraryRouter.delete('/favorites', async (c) => {
   if (!Array.isArray(ids) || ids.length === 0 || ids.length > 200 || !ids.every(isPageId))
     return c.json({ error: c.get('t')('api.invalidLibraryFavorites') }, 400);
   return c.json({ favorites: await removeLibraryFavorites(c.env.DB, c.get('userId'), c.get('workspaceId')!, [...new Set(ids)]) });
+});
+
+libraryRouter.post('/favorites', async (c) => {
+  const body = await c.req.json<{ ids?: unknown }>().catch(() => null);
+  const ids = actionPageIds(body?.ids);
+  if (!ids) return c.json({ error: c.get('t')('api.libraryActionInvalid') }, 400);
+  await addLibraryFavorites(c.env.DB, c.get('userId'), c.get('workspaceId')!, ids);
+  return c.json({ success: true });
+});
+
+libraryRouter.delete('/visits', async (c) => {
+  const body = await c.req.json<{ ids?: unknown }>().catch(() => null);
+  const ids = actionPageIds(body?.ids);
+  if (!ids) return c.json({ error: c.get('t')('api.libraryActionInvalid') }, 400);
+  await removeLibraryVisits(c.env.DB, c.get('userId'), c.get('workspaceId')!, ids);
+  return c.json({ success: true });
+});
+
+libraryRouter.post('/trash', async (c) => {
+  const body = await c.req.json<{ ids?: unknown }>().catch(() => null);
+  const ids = actionPageIds(body?.ids);
+  const t = c.get('t');
+  if (!ids) return c.json({ error: t('api.libraryActionInvalid') }, 400);
+  try {
+    return c.json(await trashLibraryPages(c.env.DB, { userId: c.get('userId'), workspaceId: c.get('workspaceId')! }, ids));
+  } catch (error) {
+    if (!(error instanceof LibraryPageActionError)) throw error;
+    return c.json({ error: t(`api.libraryAction.${error.reason}`) }, error.reason === 'unavailable' ? 403 : 409);
+  }
+});
+
+libraryRouter.patch('/icons', async (c) => {
+  const body = await c.req.json<{ ids?: unknown; icon?: unknown }>().catch(() => null);
+  const ids = actionPageIds(body?.ids);
+  const icon = body?.icon;
+  const t = c.get('t');
+  if (!ids || typeof icon !== 'string' || icon.length > 100 || /\p{Cc}/u.test(icon))
+    return c.json({ error: t('api.libraryActionInvalid') }, 400);
+  try {
+    return c.json(await changeLibraryPageIcons(c.env.DB, { userId: c.get('userId'), workspaceId: c.get('workspaceId')! }, ids, icon));
+  } catch (error) {
+    if (!(error instanceof LibraryPageActionError)) throw error;
+    return c.json({ error: t(`api.libraryAction.${error.reason}`) }, error.reason === 'unavailable' ? 403 : 409);
+  }
+});
+
+libraryRouter.post('/trash/restore', async (c) => {
+  const body = await c.req.json<{ trashIds?: unknown }>().catch(() => null);
+  const ids = actionPageIds(body?.trashIds);
+  if (!ids) return c.json({ error: c.get('t')('api.libraryActionInvalid') }, 400);
+  return c.json(await restoreLibraryTrash(c.env.DB, { userId: c.get('userId'), workspaceId: c.get('workspaceId')! }, ids));
+});
+
+
+libraryRouter.post('/move', async (c) => {
+  const t = c.get('t');
+  const request = parseLibraryMove(await c.req.json<unknown>().catch(() => null));
+  if (!request) return c.json({ error: t('api.invalidLibraryMove') }, 400);
+  try {
+    return c.json(await moveLibraryPages(c.env.DB, c.get('workspaceId')!, c.get('user'), request));
+  } catch (error) {
+    if (!(error instanceof LibraryMoveError)) throw error;
+    switch (error.code) {
+      case 'notFound': return c.json({ error: t('errors.notFound') }, 404);
+      case 'forbidden': return c.json({ error: t('errors.forbidden') }, 403);
+      case 'destinationUnavailable': return c.json({ error: t('api.libraryMoveDestinationUnavailable'), code: error.code }, 404);
+      case 'invalidTree': return c.json({ error: t('api.invalidParentMove'), code: error.code }, 409);
+      case 'protected': return c.json({ error: t('api.libraryMoveProtected'), code: error.code }, 409);
+      case 'ownership': return c.json({ error: t('api.libraryMoveOwnership'), code: error.code }, 409);
+    }
+  }
 });

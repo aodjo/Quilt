@@ -589,6 +589,7 @@ interface DatabaseCommitOptions {
   pasteReceipt?: { id: string; actorId: string; hash: string };
   rowHistory?: DatabaseRowHistoryWrite;
   editorId?: string;
+  materializingActorId?: string;
   trackRowEdits?: boolean;
 }
 
@@ -731,7 +732,7 @@ async function commit(
   repeatCreation?: RepeatCreation,
   activityActor?: ReturnType<typeof workspaceActivityActor>,
   { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
-    editorId, trackRowEdits }: DatabaseCommitOptions = {},
+    editorId, materializingActorId, trackRowEdits }: DatabaseCommitOptions = {},
 ): Promise<boolean> {
   const edited = recordEdit && databaseContentsChanged(old.data, next);
   const now = repeatCreation?.processedAt ?? Date.now(),
@@ -790,10 +791,16 @@ async function commit(
   const copyPreconditions = copiedChildren.length ? rowCopySourcesAvailable(page, copiedChildren, bulkActorId!) : undefined;
   if (copyPreconditions && !(await db.prepare(`SELECT 1 WHERE ${copyPreconditions.sql}`).bind(...copyPreconditions.values).first()))
     deny('A source row page is no longer available', 409);
-  const bulkPermission = bulkActorId ? `AND (${pagePermissionRankQuery(true)})>=?
-    AND EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND created_at=? AND workspace_id IS ? AND type='database' AND NULLIF(wrapped_key,'') IS NULL)` : '';
-  const bulkPermissionValues = bulkActorId ? [page.id, bulkActorId, bulkActorId, bulkActorId, bulkActorId,
-    permissionRank('edit'), page.id, page.createdAt, page.workspaceId ?? null] : [];
+  const permissionActor = bulkActorId ?? editorId ?? materializingActorId;
+  const databasePlacement = `AND EXISTS(SELECT 1 FROM pages_meta live
+    WHERE live.id=? AND live.created_at=? AND live.workspace_id IS ? AND live.parent_id IS ?
+      AND live.scope IS ? AND live.owner_id IS ? AND live.team_id IS ?
+      AND live.type='database' AND NULLIF(live.wrapped_key,'') IS NULL)`;
+  const databasePlacementValues = [page.id, page.createdAt, page.workspaceId, page.parentId,
+    page.scope, page.ownerId, page.teamId];
+  const currentPermission = permissionActor ? `AND (${pagePermissionRankQuery(true)})>=?` : '';
+  const currentPermissionValues = permissionActor ? [page.id, permissionActor, permissionActor, permissionActor,
+    permissionActor, permissionRank(materializingActorId ? 'view' : 'edit')] : [];
   const repeat = repeatCreation?.repeat;
   const repeatPreconditions = repeat
     ? `AND EXISTS(SELECT 1 FROM database_template_repeats WHERE ${templateRepeatSlot})
@@ -811,13 +818,14 @@ async function commit(
     db
       .prepare(
         `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=?
-        ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql} ${linkedPrecondition.sql} ${bulkPermission} ${pastePrecondition}
+        ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql} ${linkedPrecondition.sql} ${databasePlacement}
+        ${currentPermission} ${pastePrecondition}
         ${historyPrecondition.sql} ${copyPreconditions ? `AND ${copyPreconditions.sql}` : ''}`,
       )
       .bind(
         serialized, edited ? now : old.content.updatedAt, page.id, old.raw,
         ...childValues, ...repeatValues, ...archivePrecondition.values, ...linkedPrecondition.values,
-        ...bulkPermissionValues, ...pasteKey, ...historyPrecondition.values, ...(copyPreconditions?.values ?? []),
+        ...databasePlacementValues, ...currentPermissionValues, ...pasteKey, ...historyPrecondition.values, ...(copyPreconditions?.values ?? []),
       ),
   ];
   if (pasteReceipt) statements.push(db.prepare(
@@ -2256,7 +2264,8 @@ databaseRouter.get('/:id/row/:rowId/page', async (c) => {
           old,
           next,
           [{ pageId: nextRow.pageId, row: nextRow, content: '' }],
-          false,
+          false, undefined, undefined,
+          { materializingActorId: c.get('userId') },
         )
       )
         return c.json({ pageId: nextRow.pageId });

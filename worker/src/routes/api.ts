@@ -375,8 +375,9 @@ apiRouter.post('/pages', async (c) => {
     return c.json({ error: t('errors.forbidden') }, 403);
 
   const parentId = body.parentId ? String(body.parentId) : null;
+  const creationParent = parentId ? await getPage(c.env.DB, parentId) : null;
   if (parentId) {
-    const parent = await getPage(c.env.DB, parentId);
+    const parent = creationParent;
     if (parent?.type === 'database')
       return c.json({ error: 'Create a database row through the database API' }, 409);
     if (
@@ -454,13 +455,15 @@ apiRouter.post('/pages', async (c) => {
   if (existing) return existing;
   try {
     await c.env.DB.batch([
-      ...(parentId
-        ? [
-            c.env.DB.prepare(
-              "SELECT CASE WHEN EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type='doc') THEN 1 ELSE json('page_parent_changed') END AS parent_guard",
-            ).bind(parentId),
-          ]
-        : []),
+      ...(creationParent ? [c.env.DB.prepare(`WITH actor(id) AS (VALUES (?))
+        SELECT CASE WHEN EXISTS(SELECT 1 FROM pages_meta parent CROSS JOIN actor
+          WHERE parent.id=? AND parent.created_at=? AND parent.type='doc' AND parent.workspace_id IS ?
+            AND parent.scope IS ? AND parent.team_id IS ? AND parent.owner_id IS ? AND parent.wrapped_key IS ?
+            AND (${pagePermissionRankQuery(!creationParent.wrappedKey, 'parent.id', 'actor.id')})>=3
+        ) THEN 1 ELSE json('page_parent_changed') END AS parent_guard`).bind(
+          userId, creationParent.id, creationParent.createdAt, creationParent.workspaceId, creationParent.scope,
+          creationParent.teamId, creationParent.ownerId, creationParent.wrappedKey,
+        )] : []),
       c.env.DB.prepare(pageStatements.insertSql()).bind(...pageStatements.insertValues(page)),
       c.env.DB.prepare(
         'INSERT INTO page_content(page_id,type,content,updated_at) VALUES (?,?,?,?)',
@@ -474,8 +477,8 @@ apiRouter.post('/pages', async (c) => {
   } catch (error) {
     const retried = await matchesExisting();
     if (retried) return retried;
-    if (parentId && (await getPage(c.env.DB, parentId))?.type !== 'doc')
-      return c.json({ error: 'The parent page changed. Reload before creating a child.' }, 409);
+    if (parentId && String(error).includes('malformed JSON'))
+      return c.json({ error: t('api.pageParentChanged') }, 409);
     throw error;
   }
 
@@ -674,7 +677,7 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
   const rowMove = await rejectDatabaseRowPageMove(c, page, nextParentId);
   if (rowMove) return rowMove;
 
-  let destinationType: Page['type'] | null = null;
+  let destination: Page | null = null;
   if (nextParentId) {
     const parent = await getPage(c.env.DB, nextParentId);
     if (parent?.type === 'database') {
@@ -690,7 +693,6 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
         return c.json({ error: 'The parent database is not readable' }, 409);
       }
     }
-    destinationType = parent?.type ?? null;
     // A page may only move under a parent in the same space, and never under
     // itself or its own descendant.
     if (
@@ -704,6 +706,9 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
     if (page.scope === 'team' ? parent.teamId !== page.teamId : parent.ownerId !== page.ownerId) {
       return c.json({ error: t('api.invalidParentMove') }, 400);
     }
+    if (permissionRank(await pagePermission(c.env.DB, c.get('userId'), parent)) < permissionRank('edit'))
+      return c.json({ error: t('errors.forbidden') }, 403);
+    destination = parent;
     let cursor: Page | null = parent;
     const seen = new Set<string>();
     while (cursor) {
@@ -715,34 +720,29 @@ apiRouter.put('/pages/:id/reorder', async (c) => {
     }
   }
 
-  const move = c.env.DB.prepare(
-    `WITH RECURSIVE ancestors(id,parent_id) AS (
-      SELECT id,parent_id FROM pages_meta WHERE id=?
-      UNION SELECT p.id,p.parent_id FROM pages_meta p JOIN ancestors a ON p.id=a.parent_id
-    ) UPDATE pages_meta SET parent_id=?,sort_order=?,updated_at=? WHERE id=? AND created_at=? AND parent_id IS ?
-      AND (? IS NULL OR (EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type=?)
-        AND EXISTS(SELECT 1 FROM ancestors WHERE parent_id IS NULL)
-        AND NOT EXISTS(SELECT 1 FROM ancestors WHERE id=?)))`,
-  )
-    .bind(
-      nextParentId,
-      nextParentId,
-      Number(body.order),
-      Date.now(),
-      page.id,
-      page.createdAt,
-      page.parentId,
-      nextParentId,
-      nextParentId,
-      destinationType,
-      page.id,
-    );
+  const move = c.env.DB.prepare(`WITH RECURSIVE ancestors(id,parent_id) AS (
+      SELECT id,parent_id FROM pages_meta WHERE id=? AND workspace_id IS ?
+      UNION SELECT p.id,p.parent_id FROM pages_meta p JOIN ancestors a ON p.id=a.parent_id WHERE p.workspace_id IS ?
+    ), actor(id) AS (VALUES (?)), subject(id) AS (VALUES (?)) UPDATE pages_meta SET parent_id=?,sort_order=?,updated_at=MAX(updated_at,?)
+    WHERE pages_meta.id=(SELECT id FROM subject) AND pages_meta.created_at=? AND pages_meta.parent_id IS ? AND pages_meta.workspace_id IS ?
+      AND pages_meta.scope IS ? AND pages_meta.team_id IS ? AND pages_meta.owner_id IS ? AND pages_meta.wrapped_key IS ?
+      AND (${pagePermissionRankQuery(!page.wrappedKey, '(SELECT id FROM subject)', '(SELECT id FROM actor)')})>=3
+      ${destination ? `AND EXISTS(SELECT 1 FROM pages_meta parent CROSS JOIN actor
+        WHERE parent.id=? AND parent.type=? AND parent.created_at=? AND parent.workspace_id IS ?
+          AND parent.scope IS ? AND parent.team_id IS ? AND parent.owner_id IS ? AND parent.wrapped_key IS ?
+          AND (${pagePermissionRankQuery(!destination.wrappedKey, 'parent.id', 'actor.id')})>=3)
+      AND EXISTS(SELECT 1 FROM ancestors WHERE parent_id IS NULL)
+      AND NOT EXISTS(SELECT 1 FROM ancestors WHERE id=pages_meta.id)` : ''}`)
+    .bind(nextParentId, page.workspaceId, page.workspaceId, c.get('userId'), page.id, nextParentId, Number(body.order),
+      Date.now(), page.createdAt, page.parentId, page.workspaceId, page.scope, page.teamId, page.ownerId, page.wrappedKey,
+      ...(destination ? [destination.id, destination.type, destination.createdAt, destination.workspaceId,
+        destination.scope, destination.teamId, destination.ownerId, destination.wrappedKey] : []));
   const changed = page.parentId !== nextParentId || page.order !== Number(body.order);
   const moved = changed ? (await c.env.DB.batch([move, recordWorkspaceActivity(c.env.DB, {
     ...workspaceActivityActor(c.get('user')), pageId: page.id, kind: 'pageMoved', requireChange: true,
   })]))[0]! : await move.run();
   if (Number(moved.meta.changes) !== 1)
-    return c.json({ error: 'The parent page changed. Reload before moving this page.' }, 409);
+    return c.json({ error: t('api.pageParentChanged') }, 409);
 
   // Renumber the destination so the requested position is stable rather than
   // depending on ties in sort_order.
@@ -1070,7 +1070,7 @@ apiRouter.post('/trash/:id/restore', async (c) => {
   if (denied) return denied;
   let page;
   try {
-    page = await restoreFromTrash(c.env.DB, c.req.param('id'));
+    page = await restoreFromTrash(c.env.DB, c.req.param('id'), c.get('userId'));
   } catch (error) {
     if (error instanceof DatabaseRowRestoreConflict) return c.json({ error: error.message }, 409);
     throw error;

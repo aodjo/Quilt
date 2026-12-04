@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { Hono } from 'hono';
 import { startSession } from '../../worker/src/lib/session';
-import type { LibraryResult } from '../../worker/src/lib/library-types';
+import type { LibraryResult, LibraryTrashResult } from '../../worker/src/lib/library-types';
 import type { AppEnv, Page, Workspace } from '../../worker/src/types';
 import { createHost } from '../src/app';
 import { FileBucket, SqliteDatabase } from '../src/storage';
@@ -58,6 +58,128 @@ async function fixture() {
     rmSync(directory, { recursive: true, force: true });
   } };
 }
+
+test('Library Trash commits selected page trees once, snapshots content and comments, and restores a whole deleted tree', async () => {
+  const f = await fixture();
+  const workspace = f.alpha.id;
+  const create = (title: string, extra: Partial<Page> = {}) => f.json<Page>('owner', '/api/pages', 'POST', { title, ...extra }, workspace);
+  try {
+    const parent = await create('Bulk parent');
+    const child = await create('Bulk child', { parentId: parent.id });
+    const database = await create('Bulk database', { type: 'database', parentId: parent.id });
+    const independent = await create('Independent removal');
+    const body = 'Content to preserve across a bulk deletion';
+    await f.json('owner', `/api/pages/${child.id}/content`, 'PUT', { content: body }, workspace);
+    await f.json('owner', `/api/comments/${child.id}`, 'POST', { text: 'Saved discussion' }, workspace);
+    await f.json('owner', `/api/favorites/${child.id}`, 'PUT', undefined, workspace);
+    await f.json('owner', `/api/pages/${child.id}/archive`, 'PUT', { archived: true }, workspace);
+    const result = await f.json<LibraryTrashResult>('owner', '/api/library/trash', 'POST',
+      { ids: [child.id, independent.id, database.id, parent.id, child.id] }, workspace);
+    assert.deepEqual(result.trashedIds, [independent.id, parent.id]);
+    assert.equal(result.trashIds.length, 2);
+    const snapshots = f.db.sqlite.prepare('SELECT page_id,page_meta_json,comments_json FROM trash_meta ORDER BY page_id').all();
+    assert.deepEqual(new Set(snapshots.map(({ page_id }) => page_id)), new Set([independent.id, parent.id, child.id, database.id]));
+    const childSnapshot = snapshots.find(({ page_id }) => page_id === child.id)!;
+    const parentSnapshot = snapshots.find(({ page_id }) => page_id === parent.id)!;
+    assert.equal(JSON.parse(String(childSnapshot.page_meta_json))._pageTreeDeletion,
+      JSON.parse(String(parentSnapshot.page_meta_json))._pageTreeDeletion);
+    assert.match(String(childSnapshot.comments_json), /Saved discussion/);
+    assert.equal((await f.req('owner', `/api/pages/${child.id}`, 'GET', undefined, workspace)).status, 404);
+    await f.json('owner', `/api/trash/${result.trashIds[1]}/restore`, 'POST', undefined, workspace);
+    const restored = await f.json<Page & { content: string; archive: { pageId: string } | null }>('owner', `/api/pages/${child.id}`, 'GET', undefined, workspace);
+    assert.equal(restored.content, body);
+    assert.equal(restored.parentId, parent.id);
+    assert.equal(restored.createdAt, child.createdAt);
+    assert.notEqual(restored.archive, null);
+    assert.match(JSON.stringify(await f.json('owner', `/api/comments/${child.id}`, 'GET', undefined, workspace)), /Saved discussion/);
+    assert.ok((await f.json<{ favorites: string[] }>('owner', '/api/favorites', 'GET', undefined, workspace)).favorites.includes(child.id));
+    assert.equal((await f.req('owner', `/api/pages/${database.id}`, 'GET', undefined, workspace)).status, 200);
+    assert.equal((await f.req('owner', `/api/pages/${independent.id}`, 'GET', undefined, workspace)).status, 404);
+  } finally {
+    await f.close();
+  }
+});
+
+test('bulk page changes reject the whole selection on read-only or foreign pages and keep editor attribution for icons', async () => {
+  const f = await fixture();
+  const workspace = f.alpha.id;
+  try {
+    const first = await f.page('owner', workspace, 'First icon');
+    const second = await f.page('owner', workspace, 'Second icon');
+    const readOnly = await f.page('author', workspace, 'Read only');
+    const foreign = await f.page('owner', f.beta.id, 'Foreign icon');
+    await f.share('author', readOnly.id, 'owner');
+    for (const denied of [readOnly.id, foreign.id]) {
+      assert.equal((await f.req('owner', '/api/library/trash', 'POST', { ids: [first.id, denied] }, workspace)).status, 403);
+      assert.equal((await f.req('owner', '/api/library/icons', 'PATCH', { ids: [first.id, denied], icon: '⭐' }, workspace)).status, 403);
+    }
+    assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) AS n FROM trash_meta').get()?.n, 0);
+    assert.equal(f.db.sqlite.prepare('SELECT icon FROM pages_meta WHERE id=?').get(first.id)?.icon, '');
+    const ids = [first.id, second.id];
+    assert.deepEqual(new Set((await f.json<{ updatedIds: string[] }>('owner', '/api/library/icons', 'PATCH', { ids, icon: '⭐' }, workspace)).updatedIds), new Set(ids));
+    for (const id of ids) {
+      const row = f.db.sqlite.prepare('SELECT p.icon,e.user_id FROM pages_meta p JOIN page_last_editors e ON e.page_id=p.id WHERE p.id=?').get(id);
+      assert.equal(row?.icon, '⭐');
+      assert.equal(row?.user_id, 'owner');
+    }
+    assert.deepEqual((await f.json<{ updatedIds: string[] }>('owner', '/api/library/icons', 'PATCH', { ids, icon: '⭐' }, workspace)).updatedIds, []);
+    assert.equal((await f.req('owner', '/api/library/icons', 'PATCH', { ids, icon: '\n' }, workspace)).status, 400);
+  } finally {
+    await f.close();
+  }
+});
+
+test('the deleting editor can undo their own Library Trash operation without gaining general Trash access', async () => {
+  const f = await fixture();
+  const workspace = f.alpha.id;
+  try {
+    const page = await f.page('author', workspace, 'Editor undo fixture');
+    await f.json('author', `/api/pages/${page.id}/sharing/people`, 'POST', { email: 'reader@library.test', permission: 'edit' }, workspace);
+    await f.json('author', `/api/pages/${page.id}/content`, 'PUT', { content: 'Original body' }, workspace);
+    const { trashIds } = await f.json<LibraryTrashResult>('reader', '/api/library/trash', 'POST', { ids: [page.id] }, workspace);
+    assert.equal(trashIds.length, 1);
+    assert.equal((await f.req('reader', `/api/trash/${trashIds[0]}/restore`, 'POST', undefined, workspace)).status, 403);
+    assert.deepEqual(await f.json('author', '/api/library/trash/restore', 'POST', { trashIds }, workspace), {
+      restoredIds: [], remainingTrashIds: trashIds,
+    });
+    assert.deepEqual(await f.json('reader', '/api/library/trash/restore', 'POST', { trashIds }, workspace), {
+      restoredIds: [page.id], remainingTrashIds: [],
+    });
+    const restored = await f.json<Page & { content: string; permission: string }>('reader', `/api/pages/${page.id}`, 'GET', undefined, workspace);
+    assert.equal(restored.content, 'Original body');
+    assert.equal(restored.permission, 'edit');
+  } finally {
+    await f.close();
+  }
+});
+
+test('adding favorites and forgetting visits apply to the recorded caller and workspace only', async () => {
+  const f = await fixture();
+  const workspace = f.alpha.id;
+  try {
+    const first = await f.page('owner', workspace, 'First favorite');
+    const second = await f.page('owner', workspace, 'Second favorite');
+    const other = await f.page('owner', f.beta.id, 'Elsewhere');
+    await f.visit('owner', first.id);
+    await f.visit('owner', second.id);
+    await f.visit('owner', other.id, f.beta.id);
+    await f.share('owner', first.id, 'reader');
+    await f.visit('reader', first.id);
+    const ids = [second.id, first.id, second.id, other.id];
+    await f.json('owner', '/api/library/favorites', 'POST', { ids }, workspace);
+    await f.json('owner', '/api/library/favorites', 'POST', { ids }, workspace);
+    assert.deepEqual((await f.json<{favorites: string[]}>('owner', '/api/favorites', 'GET', undefined, workspace)).favorites,
+      [second.id, first.id]);
+    assert.deepEqual((await f.json<{favorites: string[]}>('reader', '/api/favorites', 'GET', undefined, workspace)).favorites, []);
+    await f.json('owner', '/api/library/visits', 'DELETE', { ids }, workspace);
+    assert.deepEqual((await f.read()).recent, []);
+    assert.equal((await f.read('owner', f.beta.id)).recent[0]?.id, other.id);
+    assert.equal((await f.read('reader')).recent[0]?.id, first.id);
+    assert.equal((await f.req('owner', `/api/pages/${first.id}`, 'GET', undefined, workspace)).status, 200);
+  } finally {
+    await f.close();
+  }
+});
 
 test('Library preferences are private to the selected workspace, persist across sessions and merge simultaneous writes', async () => {
   const f = await fixture();

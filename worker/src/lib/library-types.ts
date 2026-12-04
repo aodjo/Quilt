@@ -17,3 +17,10 @@ export interface LibraryResult {
   preferences: LibraryPreferences;
   recent: LibraryVisit[];
 }
+
+export const MAX_LIBRARY_ACTION_PAGES = 100;
+
+export interface LibraryTrashResult {
+  trashedIds: string[];
+  trashIds: string[];
+}

@@ -103,3 +103,20 @@ export async function removeLibraryFavorites(db: D1Database, userId: string, wor
   ]);
   return current?.results.map(({ id }) => id) ?? [];
 }
+
+export async function addLibraryFavorites(db: D1Database, userId: string, workspaceId: string, ids: readonly string[]) {
+  await db.prepare(`${settingsScope}, eligible AS (
+    SELECT p.id,CAST(wanted.key AS INTEGER) AS position,s.user_id FROM library_scope s
+    JOIN json_each(?) wanted JOIN pages_meta p ON p.id=wanted.value AND p.workspace_id=s.workspace_id
+    WHERE p.scope IN ('personal','team') AND ${canDiscoverPage('p.id', 's.user_id')}
+      AND NOT EXISTS(SELECT 1 FROM favorites saved WHERE saved.user_id=s.user_id AND saved.page_id=p.id)
+  ), position_base AS (SELECT COALESCE(MAX(position),-1) AS last FROM favorites JOIN library_scope s USING(user_id))
+  INSERT OR IGNORE INTO favorites(user_id,page_id,position,created_at)
+  SELECT eligible.user_id,eligible.id,position_base.last+ROW_NUMBER() OVER (ORDER BY eligible.position),? FROM eligible CROSS JOIN position_base`)
+    .bind(userId, workspaceId, JSON.stringify(ids), Date.now()).run();
+}
+
+export async function removeLibraryVisits(db: D1Database, userId: string, workspaceId: string, ids: readonly string[]) {
+  await db.prepare('DELETE FROM library_visits WHERE user_id=? AND workspace_id=? AND page_id IN (SELECT value FROM json_each(?))')
+    .bind(userId, workspaceId, JSON.stringify(ids)).run();
+}
