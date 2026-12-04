@@ -18,6 +18,7 @@
     "test:trash:browser": "tsx test/trash.browser.e2e.ts",
     "test:page-archive:browser": "tsx test/page-archive.browser.e2e.ts",
     "test:library:browser": "tsx test/library.browser.e2e.ts",
+    "test:library-bulk:browser": "tsx test/library-bulk.browser.e2e.ts",
     "test:sidebar-pins:browser": "tsx test/sidebar-pins.browser.e2e.ts",
     "test:workspace-content:browser": "tsx test/workspace-content-search.browser.e2e.ts",
     "typecheck": "tsc --noEmit"
