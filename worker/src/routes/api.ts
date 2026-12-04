@@ -1047,7 +1047,8 @@ apiRouter.post('/trash/:id/restore', async (c) => {
 apiRouter.delete('/trash/:id', async (c) => {
   const denied = await accessTrash(c, c.req.param('id'));
   if (denied) return denied;
-  await permanentDelete(c.env.DB, c.req.param('id'));
+  if (!await permanentDelete(c.env.DB, c.req.param('id')))
+    return c.json({ error: c.get('t')('errors.notFound') }, 404);
   return c.json({ success: true });
 });
 

@@ -7,6 +7,7 @@ export interface TrashListItem {
   icon: string;
   updatedAt: number;
   deletedAt: number;
+  expiresAt: number;
   scope: 'personal' | 'team' | null;
   teamspace?: { id: string; name: string };
   parentPath: Array<{ id: string; title: string }>;

@@ -8,6 +8,8 @@ import type { AppEnv, Comment, Workspace, Page, TrashListItem, TrashPreview } fr
 import { getSsoConfig } from '../../worker/src/db/config';
 import { getUserByEmail, getUserByGoogleSub, getUserByUsername, updateUser } from '../../worker/src/db/users';
 import { recordPageEditor } from '../../worker/src/db/page-editors';
+import { restoreExpiredTrash } from '../../worker/src/db/trash';
+import { listRecoverableTrash } from '../../worker/src/db/trash-retention';
 import { recordWorkspaceActivity, type WorkspaceActivityKind } from '../../worker/src/db/workspace-activity';
 import { resolveGoogleAccount } from '../../worker/src/lib/google-oauth';
 import { startSession } from '../../worker/src/lib/session';
@@ -1884,6 +1886,51 @@ test('Trash preserves the actual editor through delete and restore, respecting i
     f.db.sqlite.prepare('DELETE FROM page_content WHERE page_id=?').run(id);
     assert.equal(readEditor(), undefined, 'Removing the live content invalidates its provenance');
   } finally {
+    f.close();
+  }
+});
+
+test('expiry racing a normal Trash restore cannot resurrect a page but the retained snapshot can be recovered', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const path = `/api/pages/${f.privatePage.id}`;
+    assert.equal((await f.req('owner', `${path}/content`, 'PUT', { content: '# Retained document' }, f.w.id)).status, 200);
+    assert.equal((await f.req('owner', path, 'DELETE', undefined, f.w.id)).status, 200);
+    const { items } = await (await f.req('owner', '/api/trash', 'GET', undefined, f.w.id)).json() as { items: TrashListItem[] };
+    const item = items.find(({ title }) => title === f.privatePage.title)!;
+    const retention = 30 * 24 * 60 * 60 * 1000;
+    assert.equal(item.expiresAt, item.deletedAt + retention);
+    const archive = `/api/trash/${item.trashId}`;
+    const expires = f.db.sqlite.prepare('UPDATE trash_meta SET trash_expires_at=? WHERE trash_id=?');
+
+    let raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) => (statement as unknown as { sql: string }).sql.includes('trash_snapshot_unavailable'))) {
+        raced = true;
+        expires.run(Date.now() - 1, item.trashId);
+      }
+      return batch(statements);
+    };
+    assert.equal((await f.req('owner', `${archive}/restore`, 'POST', undefined, f.w.id)).status, 404);
+    f.db.batch = batch;
+    assert.equal(raced, true);
+    for (const [method, url] of [['GET', path], ['GET', archive], ['DELETE', archive]])
+      assert.equal((await f.req('owner', url!, method, undefined, f.w.id)).status, 404);
+    assert.deepEqual((await listRecoverableTrash(f.db.binding(), f.w.id)).map(({ trashId }) => trashId), [item.trashId]);
+
+    expires.run(Date.now() - retention, item.trashId);
+    assert.equal(await restoreExpiredTrash(f.db.binding(), item.trashId), null, 'Recovery ends even before the physical sweep');
+    expires.run(Date.now() - retention + 60_000, item.trashId);
+    const page = await restoreExpiredTrash(f.db.binding(), item.trashId);
+    assert.equal(page?.id, f.privatePage.id);
+    assert.deepEqual(await listRecoverableTrash(f.db.binding(), f.w.id), []);
+    const restored = await f.req('owner', path, 'GET', undefined, f.w.id);
+    assert.equal(restored.status, 200);
+    assert.equal((await restored.json() as Page & { content: string }).content, '# Retained document');
+    assert.equal((await f.req('guest', path)).status, 403);
+  } finally {
+    f.db.batch = batch;
     f.close();
   }
 });

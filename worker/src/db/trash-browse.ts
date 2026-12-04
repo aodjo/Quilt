@@ -114,7 +114,7 @@ async function describeTrashEntries(
     return {
       trashId: entry.trashId, title: meta.title, type: meta.type, icon: meta.icon, scope: meta.scope,
       updatedAt: Math.max(meta.updatedAt, entry.contentUpdatedAt, entry.lastEditor?.editedAt ?? 0) || entry.deletedAt,
-      deletedAt: entry.deletedAt, parentPath: parentPath.reverse(),
+      deletedAt: entry.deletedAt, expiresAt: entry.expiresAt, parentPath: parentPath.reverse(),
       ...(teamspace && { teamspace }), ...(restorePlacement && { restorePlacement }), ...(lastEditor && { lastEditor }),
     };
   });
