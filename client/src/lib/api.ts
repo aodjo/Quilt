@@ -2,12 +2,14 @@ import { getPreferredLocale } from '../i18n/locale';
 import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
 import type { DbConditionalColorOperation, DbConditionalColorRule, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
-import type { WorkspaceContentFacets, WorkspaceContentFilters, WorkspaceContentPermissions, WorkspaceContentRestoreResult, WorkspaceContentResults,
+import type { WorkspaceContentFacets, WorkspaceContentFilters, WorkspaceContentManagementDetail, WorkspaceContentManagementRequest,
+  WorkspaceContentManagementStatus, WorkspaceContentPermissions, WorkspaceContentRestoreResult, WorkspaceContentResults,
   WorkspaceContentStatus, WorkspaceRestoreDestination } from '../../../worker/src/lib/workspace-content-types';
 export type { CommentTextAnchor, CommentTextRange } from '../../../worker/src/lib/comment-text-anchor';
 export type { TrashItem, TrashPreview };
 export type { WorkspaceArchivedContentItem, WorkspaceContentAudience, WorkspaceContentFacets, WorkspaceContentFilters,
-  WorkspaceContentItem, WorkspaceContentPermissions, WorkspaceContentStatus, WorkspaceRestoreDestination }
+  WorkspaceContentItem, WorkspaceContentManagementChange, WorkspaceContentManagementDetail, WorkspaceContentManagementStatus,
+  WorkspaceContentPermissions, WorkspaceContentStatus, WorkspaceRestoreDestination }
   from '../../../worker/src/lib/workspace-content-types';
 
 const BASE = '/api';
@@ -31,7 +33,7 @@ export function getWorkspaceId() {
   return selectedWorkspaceId;
 }
 
-async function request<T>(url: string, options?: RequestInit, trackPageRevision = true): Promise<T> {
+async function requestResponse(url: string, options?: RequestInit): Promise<Response> {
   const locale = getPreferredLocale();
   const headers = new Headers(options?.headers || undefined);
   if (selectedWorkspaceId && !headers.has('X-Workspace-Id'))
@@ -64,6 +66,11 @@ async function request<T>(url: string, options?: RequestInit, trackPageRevision 
       window.dispatchEvent(new Event('quilt:workspace-revoked'));
     throw new ApiError(body.error || `HTTP ${res.status}`, res.status);
   }
+  return res;
+}
+
+async function request<T>(url: string, options?: RequestInit, trackPageRevision = true): Promise<T> {
+  const res = await requestResponse(url, options);
   const pageMatch = /^\/api\/pages\/([^/]+)(?:\/content)?$/.exec(url);
   if (trackPageRevision && pageMatch && res.headers.get('ETag'))
     contentRevisions.set(pageMatch[1], res.headers.get('ETag')!);
@@ -698,19 +705,52 @@ function workspaceContentPath(workspaceId: string, trashId?: string) {
   return trashId === undefined ? base : `${base}/${encodeURIComponent(trashId)}`;
 }
 
-export function fetchWorkspaceContent(workspaceId: string, filters: WorkspaceContentFilters & {
+type WorkspaceContentQuery = WorkspaceContentFilters & {
   status: WorkspaceContentStatus;
   query: string;
-  cursor?: string;
-}, signal?: AbortSignal) {
-  const { status, query: search, cursor, ...criteria } = filters;
+};
+
+function workspaceContentQuery({ status, query: search, ...criteria }: WorkspaceContentQuery) {
   const query = new URLSearchParams({ status });
   if (search) query.set('q', search);
-  if (cursor) query.set('cursor', cursor);
   for (const [name, value] of Object.entries(criteria))
     if (value !== undefined) query.set(name, String(value));
+  return query;
+}
+
+export function fetchWorkspaceContent(workspaceId: string, { cursor, ...filters }: WorkspaceContentQuery & {
+  cursor?: string;
+}, signal?: AbortSignal) {
+  const query = workspaceContentQuery(filters);
+  if (cursor) query.set('cursor', cursor);
   return request<WorkspaceContentResults>(`${workspaceContentPath(workspaceId)}?${query}`, {
     headers: { 'X-Workspace-Id': workspaceId }, signal, cache: 'no-store',
+  });
+}
+
+export async function exportWorkspaceContent(workspaceId: string, filters: WorkspaceContentQuery, signal?: AbortSignal) {
+  const response = await requestResponse(`${workspaceContentPath(workspaceId)}/export?${workspaceContentQuery(filters)}`, {
+    headers: { 'X-Workspace-Id': workspaceId, Accept: 'text/csv' }, signal, cache: 'no-store',
+  });
+  return response.blob();
+}
+
+function workspaceContentManagementPath(workspaceId: string, status: WorkspaceContentManagementStatus, recordId: string) {
+  return `${workspaceContentPath(workspaceId)}/manage/${status}/${encodeURIComponent(recordId)}`;
+}
+
+export function fetchWorkspaceContentManagement(workspaceId: string, status: WorkspaceContentManagementStatus,
+  recordId: string, signal?: AbortSignal) {
+  return request<WorkspaceContentManagementDetail>(workspaceContentManagementPath(workspaceId, status, recordId), {
+    headers: { 'X-Workspace-Id': workspaceId }, signal, cache: 'no-store',
+  });
+}
+
+export function updateWorkspaceContentManagement(workspaceId: string, status: WorkspaceContentManagementStatus,
+  recordId: string, change: WorkspaceContentManagementRequest, signal?: AbortSignal) {
+  return request<WorkspaceContentManagementDetail>(workspaceContentManagementPath(workspaceId, status, recordId), {
+    method: 'PATCH', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+    body: JSON.stringify(change), signal,
   });
 }
 

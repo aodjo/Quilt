@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 export function WorkspaceAdminDialog({ kind, title, busy = false, onClose, children, actions }: {
-  kind: 'permissions' | 'original' | 'private' | 'delete' | 'retention';
+  kind: 'permissions' | 'original' | 'private' | 'delete' | 'retention' | 'manage';
   title: string;
   busy?: boolean;
   onClose: () => void;
