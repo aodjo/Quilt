@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { chromium, type BrowserContext } from 'playwright';
+import { dirname, join, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
+import { chromium, type BrowserContext, type Page as BrowserPage } from 'playwright';
 import { Hono } from 'hono';
 import { getRequestListener } from '@hono/node-server';
 import type { AppEnv, Page } from '../../worker/src/types';
 import type { DbData } from '../../worker/src/lib/database-types';
+import type { Block, BlockProps, InlineContent } from '../../client/src/lib/editor/block-types';
 import { startSession } from '../../worker/src/lib/session';
 import { createWorkspace } from '../../worker/src/db/workspaces';
 import { createHost } from '../src/app';
@@ -24,6 +27,39 @@ const t = (key: string, values: Record<string, string> = {}) =>
     (text, [name, value]) => text.replaceAll(`{${name}}`, value),
     messages[key] ?? key,
   );
+
+function readExportZip(path: string) {
+  const zip = readFileSync(path);
+  const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  assert.ok(end >= 0, 'Expected a ZIP archive');
+  const entries = new Map<string, Buffer>();
+  let offset = zip.readUInt32LE(end + 16);
+  for (let index = 0; index < zip.readUInt16LE(end + 10); index++) {
+    assert.equal(zip.readUInt32LE(offset), 0x02014b50);
+    const method = zip.readUInt16LE(offset + 10);
+    const nameLength = zip.readUInt16LE(offset + 28);
+    const name = zip.toString('utf8', offset + 46, offset + 46 + nameLength);
+    const record = zip.readUInt32LE(offset + 42);
+    assert.equal(zip.readUInt32LE(record), 0x04034b50);
+    const start = record + 30 + zip.readUInt16LE(record + 26) + zip.readUInt16LE(record + 28);
+    const data = zip.subarray(start, start + zip.readUInt32LE(offset + 20));
+    assert.ok(method === 0 || method === 8);
+    const bytes = method === 0 ? data : inflateRawSync(data);
+    assert.equal(bytes.length, zip.readUInt32LE(offset + 24));
+    assert.equal(entries.has(name), false, `Duplicate archive path: ${name}`);
+    entries.set(name, bytes);
+    offset += 46 + nameLength + zip.readUInt16LE(offset + 30) + zip.readUInt16LE(offset + 32);
+  }
+  return entries;
+}
+
+function poppler(program: 'pdfinfo' | 'pdftotext' | 'pdftoppm' | 'pdfimages', args: string[]) {
+  const result = spawnSync(program, args, { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return undefined;
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+}
 const directory = mkdtempSync(join(tmpdir(), 'quilt-page-creation-browser-'));
 const db = new SqliteDatabase(join(directory, 'quilt.sqlite'), join(root, 'worker/migrations'));
 db.sqlite.exec(
@@ -640,6 +676,254 @@ try {
   assert.match(guestDownload.suggestedFilename(), /\.zip$/);
   assert.equal(readFileSync(await guestDownload.path()).subarray(0, 4).toString('hex'), '504b0304');
   console.log('Verified: guests can download a database export after receiving full access');
+
+  stage = 'document page menu exports authored content and its accessible descendants';
+  const exportDoc = await create('한글 내보내기 문서');
+  const exportChild = await req<Page>('/api/pages', 'POST', {
+    title: '한글 참고 문서', type: 'doc', scope: 'personal', parentId: exportDoc.id,
+  });
+  const exportDatabase = await req<Page>('/api/pages', 'POST', {
+    title: '한글 하위 작업표', type: 'database', scope: 'personal', parentId: exportDoc.id,
+  });
+  const documentHeading = '문서 내보내기 제목';
+  const documentParagraph = '문서 본문을 한글로 확인합니다.';
+  const documentLiteral = '<em data-export-fixture="true">태그를 그대로 표시</em>';
+  const documentList = '목록 내용이 유지됩니다.';
+  const documentCode = 'const 값 = 3;';
+  const childBody = '참고 문서에 저장한 본문';
+  const rowBody = '작업표 행에만 있는 문서 본문';
+  const documentComment = '문서의 내보내기 선택 댓글';
+  const includedRow = '본문이 있는 한글 행';
+  const lazyRow = '문서 열기 전 한글 행';
+  const uploadedPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64');
+  const upload = await owner.request.post(`${origin}/api/upload`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    multipart: { file: { name: '원본.png', mimeType: 'image/png', buffer: uploadedPng } },
+  });
+  assert.equal(upload.ok(), true, await upload.text());
+  const { url: assetUrl } = await upload.json() as { url: string };
+  const assetName = assetUrl.split('/').at(-1)!;
+  assert.match(assetUrl, /^\/uploads\/[\w-]+\.png$/);
+  const segment = (text: string, styles: Extract<InlineContent, { type: 'text' }>['styles'] = {}): InlineContent =>
+    ({ type: 'text', text, styles });
+  const block = (id: string, type: Block['type'], content: InlineContent[], props: BlockProps = {}): Block =>
+    ({ id, type, props, content, children: [] });
+  const saveBody = (id: string, blocks: Block[]) =>
+    req(`/api/pages/${id}/content`, 'PUT', { content: JSON.stringify(blocks) });
+  await saveBody(exportDoc.id, [
+    block('export-heading', 'heading', [segment(documentHeading)], { level: 2 }),
+    block('export-body', 'paragraph', [segment(documentParagraph, { bold: true }), segment(` ${documentLiteral}`)]),
+    block('export-list', 'bulletListItem', [segment(documentList)]),
+    block('export-code', 'codeBlock', [segment(documentCode)], { language: 'javascript' }),
+    block('export-png', 'urlEmbed', [], { url: assetUrl }),
+  ]);
+  await saveBody(exportChild.id, [block('export-child-body', 'paragraph', [segment(childBody)])]);
+  const dbApi = `/api/database/${exportDatabase.id}`;
+  const now = new Date().toISOString();
+  for (const [id, title] of [['populated-row', includedRow], ['lazy-row', lazyRow]]) {
+    await req(`${dbApi}/mutate`, 'POST', {
+      type: 'row.add', row: { id, cells: { title }, createdAt: now, updatedAt: now },
+    });
+  }
+  const { pageId: exportedRowPageId } = await req<{ pageId: string }>(`${dbApi}/row/populated-row/page`);
+  await saveBody(exportedRowPageId, [block('export-row-body', 'paragraph', [segment(rowBody)])]);
+  const exportLink = crypto.randomUUID();
+  const exportData = await req<DbData>(dbApi);
+  await req(`${dbApi}/linked`, 'POST', {
+    id: exportLink, pageId: exportDoc.id, view: { ...exportData.views[0], id: exportLink,
+      filters: [{ id: 'inline-filter', propertyId: 'title', operator: 'equals', value: includedRow }] },
+  });
+  const privateLinkedSource = await req<Page>('/api/pages', 'POST', { title: '내보내기 비공개 원본', type: 'database', scope: 'personal' });
+  const privateSourceApi = `/api/database/${privateLinkedSource.id}`;
+  const privateLink = crypto.randomUUID();
+  const privateData = await req<DbData>(privateSourceApi);
+  await req(`${privateSourceApi}/linked`, 'POST', {
+    id: privateLink, pageId: exportDoc.id, view: { ...privateData.views[0], id: privateLink },
+  });
+  await req(`/api/comments/${exportDoc.id}`, 'POST', { text: documentComment });
+  for (const email of ['member@example.test', 'guest@example.test'])
+    await req(`/api/pages/${exportDoc.id}/sharing/people`, 'POST', { email, permission: 'view' });
+  const linkedAccess = await member.request.get(`${origin}/api/database/linked/${privateLink}?hostPageId=${exportDoc.id}`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+  });
+  assert.ok([403, 404].includes(linkedAccess.status()));
+
+  const exportDocUrl = `${origin}/${exportDoc.id}`;
+  const documentActions = (tab: BrowserPage) => tab.locator('.document-page-menu');
+  const documentExport = (tab: BrowserPage) => documentActions(tab).locator('[data-page-action="export"]');
+  const openDocumentExport = async (tab: BrowserPage = page) => {
+    await documentActions(tab).locator('[data-page-action-menu-trigger]').click();
+    await documentExport(tab).click();
+    const dialog = tab.locator('dialog[data-page-export-kind="document"][open]');
+    await dialog.waitFor();
+    return dialog;
+  };
+  const downloadDocument = async (extension: 'pdf' | 'zip', tab: BrowserPage = page) => {
+    const [download] = await Promise.all([
+      tab.waitForEvent('download'), tab.locator('[data-database-export-confirm]').click(),
+    ]);
+    assert.equal(await download.failure(), null);
+    assert.equal(download.suggestedFilename(), `${exportDoc.title}.${extension}`);
+    await tab.locator('dialog[data-page-export-kind="document"]').waitFor({ state: 'hidden' });
+    return download.path();
+  };
+  const enableDescendants = async (dialog: Awaited<ReturnType<typeof openDocumentExport>>) => {
+    await dialog.locator('[data-database-export-subpages]').check();
+    await dialog.locator('[data-database-export-folders]').check();
+  };
+  const archiveText = (entries: ReadonlyMap<string, Buffer>, name: string) => {
+    const bytes = entries.get(name);
+    assert.ok(bytes, `Missing archive entry: ${name}`);
+    return bytes.toString('utf8');
+  };
+  const extractArchive = (entries: ReadonlyMap<string, Buffer>) => {
+    const extracted = mkdtempSync(join(directory, 'document-export-'));
+    for (const [name, bytes] of entries) {
+      const path = resolve(extracted, name);
+      assert.ok(path.startsWith(`${extracted}${sep}`));
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, bytes);
+    }
+    return (name: string) => join(extracted, name);
+  };
+
+  const inspectedUploadUrls: string[] = [];
+  page.on('request', (entry) => {
+    const requestUrl = new URL(entry.url());
+    if (requestUrl.pathname === '/api/og' && requestUrl.searchParams.get('url') === assetUrl) inspectedUploadUrls.push(entry.url());
+  });
+  await page.goto(exportDocUrl);
+  await page.getByText(documentHeading, { exact: true }).waitFor();
+  const authoredImage = page.locator(`[data-block-id="export-png"] img[src="${assetUrl}"]`);
+  assert.deepEqual(await authoredImage.evaluate(async (image: HTMLImageElement) => {
+    await image.decode();
+    return [image.naturalWidth, image.naturalHeight];
+  }), [1, 1]);
+  assert.deepEqual(inspectedUploadUrls, []);
+  let exportDialog = await openDocumentExport();
+  assert.equal(await exportDialog.locator('[data-database-export-format]').inputValue(), 'markdown');
+  await exportDialog.locator('[data-database-export-scope]').waitFor();
+  assert.equal(await exportDialog.locator('[data-database-export-scope]').inputValue(), 'current');
+  await exportDialog.locator('[data-database-export-content]').selectOption('no_files');
+  await enableDescendants(exportDialog);
+  const markdown = readExportZip(await downloadDocument('zip'));
+  const markdownRoot = archiveText(markdown, `${exportDoc.title}.md`);
+  for (const text of [documentHeading, documentParagraph, documentList, documentCode]) assert.ok(markdownRoot.includes(text));
+  assert.ok(archiveText(markdown, `${exportDoc.title}/${exportChild.title}.md`).includes(childBody));
+  const childDatabaseCsv = archiveText(markdown, `${exportDoc.title}/${exportDatabase.title}.csv`);
+  assert.ok(childDatabaseCsv.includes(includedRow) && childDatabaseCsv.includes(lazyRow));
+  assert.ok(archiveText(markdown, `${exportDoc.title}/${exportDatabase.title}/${includedRow}.md`).includes(rowBody));
+  assert.equal(markdownRoot.includes(documentComment), false);
+  assert.equal(markdownRoot.includes(assetUrl), false);
+  assert.equal(markdown.has(`assets/${assetName}`), false);
+
+  exportDialog = await openDocumentExport();
+  await exportDialog.locator('[data-database-export-format]').selectOption('pdf');
+  assert.equal(await exportDialog.locator('[data-database-export-subpages]').isChecked(), false);
+  const directDocumentPdf = await downloadDocument('pdf');
+  assert.equal(readFileSync(directDocumentPdf).subarray(0, 5).toString('ascii'), '%PDF-');
+  const directContent = poppler('pdftotext', ['-layout', '-enc', 'UTF-8', directDocumentPdf, '-']);
+  if (directContent !== undefined) {
+    for (const text of [exportDoc.title, documentHeading, documentParagraph, documentList, documentCode, includedRow, privateLinkedSource.title])
+      assert.ok(directContent.includes(text), `Missing direct PDF text: ${text}`);
+    for (const text of [childBody, rowBody, lazyRow, documentComment]) assert.equal(directContent.includes(text), false);
+  }
+  const directImages = poppler('pdfimages', ['-list', directDocumentPdf]);
+  if (directImages !== undefined) assert.match(directImages, /^\s+1\s+0\s+image\s+1\s+1\s/mu);
+
+  exportDialog = await openDocumentExport();
+  assert.equal(await exportDialog.locator('[data-database-export-format]').inputValue(), 'pdf');
+  await enableDescendants(exportDialog);
+  await screenshot('document-export-pdf');
+  const pdfArchivePath = await downloadDocument('zip');
+  const pdf = readExportZip(pdfArchivePath);
+  const pdfFiles = new Map([
+    [`${exportDoc.title}.pdf`, documentHeading],
+    [`${exportDoc.title}/${exportChild.title}.pdf`, childBody],
+    [`${exportDoc.title}/${exportDatabase.title}.pdf`, includedRow],
+    [`${exportDoc.title}/${exportDatabase.title}/${includedRow}.pdf`, rowBody],
+    [`${exportDoc.title}/${exportDatabase.title}/${lazyRow}.pdf`, lazyRow],
+  ]);
+  const pdfAsset = `assets/${assetName}`;
+  assert.deepEqual([...pdf.keys()].sort(), [...pdfFiles.keys(), pdfAsset].sort());
+  assert.deepEqual(pdf.get(pdfAsset), uploadedPng);
+  const pdfFile = extractArchive(pdf);
+  for (const [name, expected] of pdfFiles) {
+    assert.equal(pdf.get(name)?.subarray(0, 5).toString('ascii'), '%PDF-', name);
+    const text = poppler('pdftotext', ['-layout', '-enc', 'UTF-8', pdfFile(name), '-']);
+    if (text !== undefined) assert.ok(text.includes(expected), `Missing text in ${name}: ${expected}`);
+  }
+  writeFileSync(join(root, '.playwright-mcp/page-creation-document-export-pdf.zip'), readFileSync(pdfArchivePath));
+  poppler('pdftoppm', ['-png', '-singlefile', '-scale-to', '1150', pdfFile(`${exportDoc.title}.pdf`),
+    join(root, '.playwright-mcp/page-creation-document-export-pdf-root')]);
+
+  exportDialog = await openDocumentExport();
+  await exportDialog.locator('[data-database-export-format]').selectOption('html');
+  assert.equal(await exportDialog.locator('[data-database-export-comments]').isChecked(), false);
+  const htmlRootName = `${exportDoc.title}.html`;
+  const withoutComments = readExportZip(await downloadDocument('zip'));
+  const currentHtmlRoot = archiveText(withoutComments, htmlRootName);
+  assert.ok(currentHtmlRoot.includes(includedRow));
+  assert.equal(currentHtmlRoot.includes(lazyRow), false);
+  assert.equal(currentHtmlRoot.includes(documentComment), false);
+  assert.equal(withoutComments.has(`${exportDoc.title}/${exportChild.title}.html`), false);
+  exportDialog = await openDocumentExport();
+  await enableDescendants(exportDialog);
+  await exportDialog.locator('[data-database-export-comments]').check();
+  const html = readExportZip(await downloadDocument('zip'));
+  assert.deepEqual(html.get(pdfAsset), uploadedPng);
+  assert.ok(archiveText(html, htmlRootName).includes(documentComment));
+  assert.ok(archiveText(html, `${exportDoc.title}/${exportDatabase.title}.html`).includes(includedRow));
+  assert.ok(archiveText(html, `${exportDoc.title}/${exportDatabase.title}/${includedRow}.html`).includes(rowBody));
+  const htmlFile = extractArchive(html);
+  const offline = await browser.newContext({ offline: true });
+  await offline.route(/^https?:\/\//i, (route) => route.abort('internetdisconnected'));
+  const archivedPage = await offline.newPage();
+  await archivedPage.goto(pathToFileURL(htmlFile(htmlRootName)).href);
+  await archivedPage.getByRole('heading', { name: documentHeading, exact: true }).waitFor();
+  await archivedPage.locator('strong').getByText(documentParagraph, { exact: true }).waitFor();
+  await archivedPage.locator('li').getByText(documentList, { exact: true }).waitFor();
+  await archivedPage.locator('pre').getByText(documentCode, { exact: true }).waitFor();
+  await archivedPage.getByText(documentLiteral, { exact: false }).waitFor();
+  assert.equal(await archivedPage.locator('[data-export-fixture]').count(), 0);
+  assert.equal(await archivedPage.getByText(documentComment, { exact: true }).count(), 1);
+  const archivedChild = archivedPage.getByRole('link', { name: exportChild.title, exact: true });
+  await archivedChild.click();
+  await archivedPage.getByText(childBody, { exact: true }).waitFor();
+  assert.equal(archivedPage.url(), pathToFileURL(htmlFile(`${exportDoc.title}/${exportChild.title}.html`)).href);
+  await offline.close();
+
+  stage = 'document export allows read-only workspace members but restricts guests';
+  await reader.goto(exportDocUrl);
+  await reader.getByText(documentHeading, { exact: true }).waitFor();
+  assert.equal(await reader.locator('.quilt-editable[contenteditable="true"]').count(), 0);
+  const readerExport = await openDocumentExport(reader);
+  await readerExport.locator('[data-database-export-format]').selectOption('html');
+  await readerExport.locator('[data-database-export-scope]').selectOption('default');
+  await readerExport.locator('[data-database-export-content]').selectOption('no_files');
+  const readOnlyArchive = readExportZip(await downloadDocument('zip', reader));
+  const readOnlyRoot = archiveText(readOnlyArchive, htmlRootName);
+  assert.ok(readOnlyRoot.includes(documentHeading) && readOnlyRoot.includes(includedRow) && readOnlyRoot.includes(lazyRow));
+  assert.equal(readOnlyRoot.includes(privateLinkedSource.title), false);
+  assert.equal(readOnlyArchive.has(pdfAsset), false);
+  await visitor.goto(exportDocUrl);
+  await visitor.getByText(documentHeading, { exact: true }).waitFor();
+  assert.equal(await documentActions(visitor).locator('[data-page-action-menu-trigger]').count(), 0);
+  await req(`/api/pages/${exportDoc.id}/sharing/people/guest`, 'PUT', { permission: 'full' });
+  await visitor.reload();
+  await openDocumentExport(visitor);
+  await visitor.keyboard.press('Escape');
+  await page.setViewportSize({ width: 390, height: 844 });
+  const compactExport = await openDocumentExport();
+  await compactExport.locator('[data-database-export-format]').selectOption('markdown');
+  await compactExport.locator('[data-database-export-content]').waitFor();
+  await compactExport.locator('[data-database-export-subpages]').waitFor();
+  assert.equal(await compactExport.locator('[data-database-export-folders]').isVisible(), false);
+  await screenshot('document-export-compact');
+  await page.keyboard.press('Escape');
+  await compactExport.waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 1360, height: 960 });
+  console.log('Verified: ordinary page export downloads original content, nested Korean PDFs, Markdown and CSV, offline HTML and opt-in comments with correct access');
 
   stage = 'sidebar actions dark and narrow screenshots';
   await home();
