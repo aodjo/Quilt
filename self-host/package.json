@@ -16,6 +16,7 @@
     "test:cells:browser": "tsx test/database-cells.browser.e2e.ts",
     "test:creation:browser": "tsx test/page-creation.browser.e2e.ts",
     "test:trash:browser": "tsx test/trash.browser.e2e.ts",
+    "test:page-archive:browser": "tsx test/page-archive.browser.e2e.ts",
     "test:workspace-content:browser": "tsx test/workspace-content-search.browser.e2e.ts",
     "typecheck": "tsc --noEmit"
   },
