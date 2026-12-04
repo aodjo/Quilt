@@ -122,8 +122,8 @@ export function PageMoveDialog({ selected, busy, error, sourceDatabaseId, confir
   const copying = useRef(false);
   const locked = busy || copyBusy;
   const selectedIds = new Set(selected.map(({ id }) => id));
-  const databaseAvailable = !choosingCopy && selected.length > 0 && selected.every((page) => page.type === 'doc' ||
-    pageMoveAncestors(page, pages).some(({ id }) => selectedIds.has(id)));
+  const databaseAvailable = selected.length > 0 && selected.every((page) => page.type === 'doc' ||
+    (!choosingCopy && pageMoveAncestors(page, pages).some(({ id }) => selectedIds.has(id))));
   const teamNames = new Map(targetTeams.map((team) => [team.id, team.isDefault ? t('workspace.sharedPages') : team.name]));
   const pageTitle = (page: Page) => page.wrappedKey ? t('workspace.content.protectedPage') :
     page.title || t(page.type === 'database' ? 'sidebar.untitledDatabase' : 'common.untitled');
@@ -159,7 +159,7 @@ export function PageMoveDialog({ selected, busy, error, sourceDatabaseId, confir
   const warning = !choosingCopy && destination && confirmation && chosenKey === JSON.stringify(confirmation.destination)
     ? confirmation.message : undefined;
   const copy = async () => {
-    if (!destination || destination.kind === 'database' || !workspaceCopy || !sourceWorkspaceId || !targetWorkspace || copying.current) return;
+    if (!destination || !workspaceCopy || !sourceWorkspaceId || !targetWorkspace || copying.current) return;
     const ids = selected.map(({ id }) => id);
     const selection = JSON.stringify([ids, targetWorkspace.id, destination]);
     if (attempt.current?.selection !== selection) attempt.current = { selection, requestId: crypto.randomUUID() };
