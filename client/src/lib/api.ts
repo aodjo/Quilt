@@ -287,6 +287,7 @@ export interface Comment {
 
 import type {
   DbData,
+  DbDeletedProperty,
   DbRow,
   DbValue,
   DbMutation,
@@ -294,6 +295,7 @@ import type {
 } from '../../../worker/src/lib/database-types';
 export type {
   DbData,
+  DbDeletedProperty,
   DbRow,
   DbProperty,
   DbValue,
@@ -881,6 +883,28 @@ export function saveDatabase(id: string, data: DbData) {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
+  });
+}
+
+const deletedDatabasePropertiesPath = (id: string) => `${BASE}/database/${encodeURIComponent(id)}/deleted-properties`;
+
+export function fetchDeletedDatabaseProperties(id: string, signal?: AbortSignal) {
+  return request<{ properties: DbDeletedProperty[] }>(deletedDatabasePropertiesPath(id), { signal });
+}
+
+export function restoreDeletedDatabaseProperty(id: string, deletionId: string) {
+  return request<DbData>(`${deletedDatabasePropertiesPath(id)}/${encodeURIComponent(deletionId)}/restore`, { method: 'POST' });
+}
+
+export function purgeDeletedDatabaseProperty(id: string, deletionId: string) {
+  return request<{ success: boolean }>(`${deletedDatabasePropertiesPath(id)}/${encodeURIComponent(deletionId)}`, { method: 'DELETE' });
+}
+
+export function purgeDeletedDatabaseProperties(id: string, deletionIds: string[]) {
+  return request<{ success: boolean }>(deletedDatabasePropertiesPath(id), {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deletionIds }),
   });
 }
 

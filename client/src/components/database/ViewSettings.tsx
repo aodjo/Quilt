@@ -24,6 +24,7 @@ import { ChartSettings } from './ChartSettings';
 import { DatabaseDependencySettings } from './DatabaseDependencySettings';
 import { DatabaseFilterSettings } from './DatabaseFilterSettings';
 import { DatabaseGroupSettings } from './DatabaseGroupSettings';
+import { DatabasePropertyManager, type DatabasePropertyManagement } from './DatabasePropertyManager';
 import './row-hierarchy.css';
 
 const ROW_OPEN_MODES = ['side', 'center', 'page'] as const;
@@ -42,6 +43,7 @@ export function ViewSettings({
   showRowOpenMode = true,
   showTemplateDefault = false,
   canConfigureDatabase = false,
+  propertyManagement,
   onSave,
   onDelete,
   onClose,
@@ -54,6 +56,7 @@ export function ViewSettings({
   showRowOpenMode?: boolean;
   showTemplateDefault?: boolean;
   canConfigureDatabase?: boolean;
+  propertyManagement?: DatabasePropertyManagement;
   onSave: (view: DbView, settings: DatabaseViewSettingsChanges) => Promise<void>;
   onDelete?: () => Promise<void>;
   onClose: () => void;
@@ -149,6 +152,7 @@ export function ViewSettings({
       <nav aria-label={t('dbx.viewSettings')}>
         {[
           'layout', 'filters', 'sorts', ...(draft.type === 'chart' ? [] : ['properties']),
+          ...(propertyManagement && !creating ? ['editProperties'] : []),
           ...(supportsDatabaseGrouping(draft.type) ? ['group.settings'] : []),
           ...(draft.type === 'timeline' ? ['timeline.tableColumns'] : []),
           ...(canConfigureDatabase || (subItemsEnabled && draft.type !== 'chart')
@@ -620,36 +624,45 @@ export function ViewSettings({
               </div>
             );
           })}
-        {(error || invalidGroupRange) && (
+        {tab === 'editProperties' && propertyManagement && (
+          <DatabasePropertyManager data={data} {...propertyManagement} />
+        )}
+        {tab !== 'editProperties' && (error || invalidGroupRange) && (
           <p role="alert" className="qdb-error">
             {invalidGroupRange ? t('dbx.group.range.invalid') : error}
           </p>
         )}
       </section>
-      <footer>
-        {onDelete && !readOnly && (
+      {tab === 'editProperties' ? (
+        <footer>
+          <button type="button" onClick={onClose}>{t('dbx.close')}</button>
+        </footer>
+      ) : (
+        <footer>
+          {onDelete && !readOnly && (
+            <button
+              type="button"
+              className="qdb-danger"
+              onClick={() => void remove()}
+              disabled={busy}
+            >
+              <Trash2 size={14} />
+              {t(confirm ? 'dbx.confirmDeleteView' : 'dbx.deleteView')}
+            </button>
+          )}
+          <button type="button" onClick={onClose} disabled={busy}>
+            {t('dbx.cancel')}
+          </button>
           <button
             type="button"
-            className="qdb-danger"
-            onClick={() => void remove()}
-            disabled={busy}
+            className="qdb-primary"
+            disabled={busy || invalidGroupRange || !draft.name.trim()}
+            onClick={() => void save()}
           >
-            <Trash2 size={14} />
-            {t(confirm ? 'dbx.confirmDeleteView' : 'dbx.deleteView')}
+            {t(readOnly ? 'dbx.apply' : 'dbx.save')}
           </button>
-        )}
-        <button type="button" onClick={onClose} disabled={busy}>
-          {t('dbx.cancel')}
-        </button>
-        <button
-          type="button"
-          className="qdb-primary"
-          disabled={busy || invalidGroupRange || !draft.name.trim()}
-          onClick={() => void save()}
-        >
-          {t(readOnly ? 'dbx.apply' : 'dbx.save')}
-        </button>
-      </footer>
+        </footer>
+      )}
     </dialog>,
     document.body,
   );

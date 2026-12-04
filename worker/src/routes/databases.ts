@@ -40,6 +40,19 @@ import { projectDatabaseGroupSettings } from '../lib/database-grouping';
 import { getPage, getPageContent } from '../db/pages';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPersonAssignments } from '../db/inbox';
+import {
+  deletedDatabaseProperty,
+  deletedDatabasePropertyBytes,
+  hasReservedDatabaseProperties,
+  isPropertyDeletionId,
+  listDeletedDatabaseProperties,
+  MAX_DELETED_DATABASE_PROPERTY_BYTES,
+  newlyArchivedProperties,
+  propertyArchivePreconditions,
+  propertyArchiveStatements,
+  purgeDeletedDatabaseProperties,
+} from '../db/database-deleted-properties';
+import { restoreDatabaseProperty } from '../lib/database-deleted-properties';
 import { getUserById } from '../db/users';
 import { linkPermission, pagePermission, permissionRank } from '../db/permissions';
 import { appendLinkedViewToDocument } from '../db/linked-views';
@@ -550,6 +563,7 @@ async function commit(
   recordEdit = true,
   repeatCreation?: RepeatCreation,
   activityActor?: ReturnType<typeof workspaceActivityActor>,
+  restoredProperty?: { propertyId: string; deletionId: string; actorId: string },
 ): Promise<boolean> {
   const now = repeatCreation?.processedAt ?? Date.now(),
     token = crypto.randomUUID(),
@@ -566,6 +580,17 @@ async function commit(
     }
   const templateIds = new Set(next.templates?.map(({ id }) => id));
   const removedTemplates = old.data.templates?.filter(({ id }) => !templateIds.has(id)) ?? [];
+  const previousPropertyIds = new Set(old.data.schema.properties.map(({ id }) => id));
+  const addedProperties = next.schema.properties.filter(({ id }) => !previousPropertyIds.has(id)).map(({ id }) => id);
+  if (await hasReservedDatabaseProperties(db, page, addedProperties, restoredProperty?.deletionId))
+    deny('Restore or permanently delete the archived property before reusing its identifier', 409);
+  const archives = newlyArchivedProperties(old.data, next);
+  const archiveAvailableBytes = MAX_DELETED_DATABASE_PROPERTY_BYTES -
+    archives.reduce((sum, { content }) => sum + new TextEncoder().encode(content).byteLength, 0);
+  if (archives.length && (archiveAvailableBytes < 0 ||
+      (await deletedDatabasePropertyBytes(db, page) ?? 0) > archiveAvailableBytes))
+    deny('Deleted property storage is full. Permanently delete an archived property first.', 409);
+  const archivePrecondition = propertyArchivePreconditions(page, addedProperties, archiveAvailableBytes, restoredProperty);
   const destructive =
     removedRows.length > 0 ||
     old.data.schema.properties.some(
@@ -599,18 +624,18 @@ async function commit(
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
-        `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=? ${childPreconditions} ${repeatPreconditions}`,
+        `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=? ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql}`,
       )
       .bind(
         serialized, recordEdit ? now : old.content.updatedAt, page.id, old.raw,
-        ...childValues, ...repeatValues,
+        ...childValues, ...repeatValues, ...archivePrecondition.values,
       ),
   ];
   if (recordEdit && activityActor) {
     statements.push(recordWorkspaceActivity(db, {
       ...activityActor, pageId: page.id, kind: 'databaseEdited', createdAt: now, requireChange: true,
     }));
-    const assignments = newPersonAssignments(old.data, next);
+    const assignments = restoredProperty ? [] : newPersonAssignments(old.data, next);
     for (let index = 0; index < assignments.length; index += 500) {
       statements.push(recordPersonAssignments(db, {
         pageId: page.id,
@@ -699,7 +724,7 @@ async function commit(
   const removed = removedRows.filter((row) => row.pageId);
   if (removed.length)
     statements.push(
-      ...trashChildren(db, page.id, serialized, removed, old.data.schema.properties, token, now),
+      ...trashChildren(db, page, serialized, removed, old.data.schema.properties, token, now),
     );
   if (removedTemplates.length)
     statements.push(db
@@ -718,6 +743,10 @@ async function commit(
         repeatCreation.nextRunAt, repeatCreation.nextRunAt,
         ...templateRepeatSlotValues(repeatCreation.repeat), ...condition,
       ));
+  statements.push(...propertyArchiveStatements(
+    db, page, serialized, old.data, next, removedRows, removedTemplates.map(({ id }) => id),
+    now, restoredProperty, archives,
+  ));
   // D1 can count trigger writes in its mutation metadata. Check this commit's own token.
   statements.push(db.prepare(`SELECT EXISTS (
     SELECT 1 FROM page_content WHERE page_id = ? AND content ->> '_commit' = ?
@@ -727,19 +756,20 @@ async function commit(
 }
 function trashChildren(
   db: D1Database,
-  parentId: string,
+  parent: Page,
   serialized: string,
   rows: DbRow[],
   properties: DbProperty[],
   token: string,
   now: number,
 ): D1PreparedStatement[] {
+  const parentId = parent.id;
   const condition = [parentId, serialized],
     roots = rows.map((row) => row.pageId!);
   const rowSnapshots = JSON.stringify(Object.fromEntries(rows.map((row) => [row.pageId!, row])));
   const subtree = `WITH RECURSIVE subtree(id) AS(SELECT id FROM pages_meta WHERE id IN(SELECT value FROM json_each(?)) AND parent_id=? UNION SELECT p.id FROM pages_meta p JOIN subtree s ON p.parent_id=s.id) SELECT id FROM subtree`;
   const selected = `json_extract(page_meta_json,'$._databaseDeletion')=?`;
-  const metadata = `json_object('id',p.id,'title',p.title,'parentId',p.parent_id,'type',p.type,'icon',p.icon,'cover',p.cover,'scope',p.scope,'ownerId',p.owner_id,'teamId',p.team_id,'workspaceId',p.workspace_id,'order',p.sort_order,'wrappedKey',p.wrapped_key,'createdAt',p.created_at,'updatedAt',p.updated_at,'_databaseDeletion',?,'_databaseId',?,'_databaseProperties',json(?),'_databaseRow',json(COALESCE((SELECT value FROM json_each(?) WHERE key=p.id),'null')))`;
+  const metadata = `json_object('id',p.id,'title',p.title,'parentId',p.parent_id,'type',p.type,'icon',p.icon,'cover',p.cover,'scope',p.scope,'ownerId',p.owner_id,'teamId',p.team_id,'workspaceId',p.workspace_id,'order',p.sort_order,'wrappedKey',p.wrapped_key,'createdAt',p.created_at,'updatedAt',p.updated_at,'_databaseDeletion',?,'_databaseId',?,'_databaseCreatedAt',?,'_databaseProperties',json(?),'_databaseRow',json(COALESCE((SELECT value FROM json_each(?) WHERE key=p.id),'null')))`;
   return [
     db
       .prepare(
@@ -754,6 +784,7 @@ function trashChildren(
       .bind(
         token,
         parentId,
+        parent.createdAt,
         JSON.stringify(properties),
         rowSnapshots,
         now,
@@ -1322,6 +1353,95 @@ databaseRouter.post('/:id/mutate', async (c) => {
     return errorResponse(c, error);
   }
 });
+
+async function allowedPropertyArchive(c: Context<AppEnv>) {
+  const page = await allowed(c, c.req.param('id')!, true);
+  const workspace = c.get('workspaceId');
+  if ((workspace && workspace !== page.workspaceId) ||
+      permissionRank(await pagePermission(c.env.DB, c.get('userId'), page, false)) < permissionRank('edit'))
+    return deny('Access denied', 403);
+  c.header('Cache-Control', 'no-store');
+  return page;
+}
+
+databaseRouter.get('/:id/deleted-properties', async (c) => {
+  try {
+    const page = await allowedPropertyArchive(c);
+    return c.json({ properties: await listDeletedDatabaseProperties(c.env.DB, page) });
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+databaseRouter.post('/:id/deleted-properties/:deletionId/restore', async (c) => {
+  try {
+    const deletionId = c.req.param('deletionId');
+    if (!isPropertyDeletionId(deletionId)) return deny('Deleted property not found', 404);
+    const actorId = c.get('userId');
+    const db = c.env.DB;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const page = await allowedPropertyArchive(c);
+      const old = await stored(db, page);
+      if (structureLockedFor(old.data, actorId)) throw new DatabaseStructureLockedError();
+      const deleted = await deletedDatabaseProperty(db, page, deletionId);
+      if (!deleted) return deny('Deleted property not found', 404);
+      if (old.data.schema.properties.some(({ id }) => id === deleted.id))
+        return deny('A property with this identifier already exists', 409);
+      const next = restoreDatabaseProperty(old.data, deleted.archive);
+      await validateReferences(db, actorId, page, next, old.data);
+      if (await commit(db, page, old, next, [], true, undefined, workspaceActivityActor(c.get('user')), {
+        propertyId: deleted.id, deletionId, actorId,
+      })) {
+        c.header('ETag', `"db-${next.revision}"`);
+        return c.json(await decorate(c, page, next));
+      }
+    }
+    return deny('The database changed repeatedly. Please retry.', 409);
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+async function purgePropertyArchive(c: Context<AppEnv>, deletionIds: string[], bulk = false) {
+  const actorId = c.get('userId');
+  const db = c.env.DB;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const page = await allowedPropertyArchive(c);
+    const old = await stored(db, page, false);
+    if (structureLockedFor(old.data, actorId)) throw new DatabaseStructureLockedError();
+    if (await purgeDeletedDatabaseProperties(db, page, old.raw, actorId, deletionIds))
+      return c.json({ success: true });
+    const current = new Set((await listDeletedDatabaseProperties(db, page)).map(({ deletionId }) => deletionId));
+    if (!deletionIds.every((deletionId) => current.has(deletionId)))
+      return bulk ? deny('Deleted properties changed. Reload the list before deleting.', 409)
+        : deny('Deleted property not found', 404);
+  }
+  return deny('The database changed repeatedly. Please retry.', 409);
+}
+
+databaseRouter.delete('/:id/deleted-properties/:deletionId', async (c) => {
+  try {
+    const deletionId = c.req.param('deletionId');
+    if (!isPropertyDeletionId(deletionId)) return deny('Deleted property not found', 404);
+    return await purgePropertyArchive(c, [deletionId]);
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+databaseRouter.delete('/:id/deleted-properties', async (c) => {
+  try {
+    const body = await readBody(c) as { deletionIds?: unknown } | null;
+    const ids = body?.deletionIds;
+    if (!Array.isArray(ids) || !ids.length || ids.length > 10_000 ||
+        ids.some((id) => !isPropertyDeletionId(id)) || new Set(ids).size !== ids.length)
+      return deny('Invalid deleted property selection');
+    return await purgePropertyArchive(c, ids, true);
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
 databaseRouter.put('/:id', async (c) => {
   try {
     const page = await allowed(c, c.req.param('id'), true);

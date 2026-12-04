@@ -1422,6 +1422,16 @@ function DatabasePanel({
           initialTab={viewDialog.tab}
           readOnly={!canEdit}
           canConfigureDatabase={canConfigure}
+          propertyManagement={canConfigure && !publicLink && !fixedViewId ? {
+            pageId,
+            onEdit: setPropertyDialog,
+            onCreate: () => setPropertyDialog('new'),
+            onRestore: (updated, id) => {
+              accept(updated);
+              const restored = updated.schema.properties.find((property) => property.id === id);
+              if (restored && active.current) setPropertyDialog(restored);
+            },
+          } : undefined}
           onSave={saveView}
           onDelete={
             canConfigure && !viewDialog.creating && data.views.length > 1

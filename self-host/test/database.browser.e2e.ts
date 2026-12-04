@@ -4890,6 +4890,205 @@ try {
   await assignmentOwnerPage.close();
   console.log('Verified: Person assignment sends one eligible mention, opens and reads the exact row, honors disabled fields, and hides notices after access revocation');
 
+  stage = 'database property deletion and recovery';
+  const recoveryDatabase = await create('삭제된 속성 복구 검증');
+  const recoveryEndpoint = `/api/database/${recoveryDatabase.id}`;
+  const recoveryArchive = `${recoveryEndpoint}/deleted-properties`;
+  const recoveryUrl = `${origin}/${recoveryDatabase.id}`;
+  const recoverableProperty: DbProperty = { id: 'recoverable-amount', name: '복구할 금액', type: 'number' };
+  const preservedProperty: DbProperty = { id: 'preserved-note', name: '별도 기록', type: 'text' };
+  for (const property of [recoverableProperty, preservedProperty])
+    await mutate({ type: 'property.add', property }, recoveryDatabase.id);
+  const recoveryFirstRow = row('recover-zero', '금액이 0인 항목', {
+    [recoverableProperty.id]: 0, [preservedProperty.id]: '처음 저장한 내용',
+  });
+  const recoverySecondRow = row('recover-nonzero', '금액이 양수인 항목', {
+    [recoverableProperty.id]: 135, [preservedProperty.id]: '함께 유지되는 내용',
+  });
+  for (const entry of [recoveryFirstRow, recoverySecondRow])
+    await mutate({ type: 'row.add', row: entry }, recoveryDatabase.id);
+  const deletedProperties = async () => (await request<{
+    properties: Array<Pick<DbProperty, 'id' | 'name' | 'type'> & { deletionId: string; deletedAt: string | number }>;
+  }>(owner, recoveryArchive)).properties;
+  assert.deepEqual(await deletedProperties(), []);
+  const recoveryPage = await newCommentBrowserPage(owner);
+  await recoveryPage.goto(recoveryUrl);
+  const activeRecoveryProperty = recoveryPage.getByRole('button', {
+    name: t('dbx.editProperty', { name: recoverableProperty.name }), exact: true,
+  });
+  const recoveryCell = (rowId: string) => recoveryPage.locator(
+    `.qdb-table tr[data-row-id="${rowId}"] td[data-property-id="${recoverableProperty.id}"]`,
+  );
+  const recoveryPropertyDialog = recoveryPage.locator('dialog.qdb-property-dialog');
+  const removeRecoveryProperty = async () => {
+    await activeRecoveryProperty.click();
+    await recoveryPropertyDialog.getByRole('button', { name: t('dbx.property.delete'), exact: true }).click();
+    const deletePrompt = recoveryPropertyDialog.locator('.qdb-property-delete-confirm');
+    const removed = await groupAction('property.delete', () => deletePrompt.getByRole('button', {
+      name: t('dbx.property.deleteConfirm'), exact: true,
+    }).click(), recoveryPage, recoveryEndpoint);
+    assert.deepEqual(removed.action, { type: 'property.delete', id: recoverableProperty.id });
+    await recoveryPropertyDialog.waitFor({ state: 'hidden' });
+    await activeRecoveryProperty.waitFor({ state: 'hidden' });
+    assert.equal(await recoveryCell(recoveryFirstRow.id).count(), 0);
+    assert.equal(removed.data.schema.properties.some(({ id }) => id === recoverableProperty.id), false);
+    assert.ok(removed.data.rows.every(({ cells }) => !(recoverableProperty.id in cells)));
+  };
+  await recoveryCell(recoveryFirstRow.id).getByText('0', { exact: true }).waitFor();
+  await recoveryCell(recoverySecondRow.id).getByText('135', { exact: true }).waitFor();
+  await removeRecoveryProperty();
+  const [firstArchive] = await deletedProperties();
+  assert.ok(firstArchive?.deletionId && firstArchive.deletedAt);
+  assert.equal(firstArchive.id, recoverableProperty.id);
+  assert.equal(firstArchive.name, recoverableProperty.name);
+  assert.equal(firstArchive.type, recoverableProperty.type);
+  assert.equal('cells' in firstArchive, false);
+  await mutate({ type: 'row.update', id: recoveryFirstRow.id, cells: {
+    [preservedProperty.id]: '속성이 삭제된 동안 저장한 수정',
+  } }, recoveryDatabase.id);
+  const addedAfterArchive = row('recover-new', '속성 삭제 후 만든 항목');
+  await mutate({ type: 'row.add', row: addedAfterArchive }, recoveryDatabase.id);
+  const recoveryHeaders = { 'X-Workspace-Id': workspace.id };
+  const recoveryRecord = (deletionId: string) => `${recoveryArchive}/${encodeURIComponent(deletionId)}`;
+  const wrongArchive = `/api/database/${target.id}/deleted-properties`;
+  assert.equal((await owner.request.post(`${origin}${wrongArchive}/${encodeURIComponent(firstArchive.deletionId)}/restore`, {
+    headers: recoveryHeaders,
+  })).status(), 404);
+  assert.deepEqual((await request<{ properties: unknown[] }>(owner, wrongArchive)).properties, []);
+
+  await request(owner, `/api/pages/${recoveryDatabase.id}/sharing/people`, 'POST', {
+    email: 'member@example.test', permission: 'view',
+  });
+  const recoveryViewer = await newCommentBrowserPage(member);
+  await recoveryViewer.goto(recoveryUrl);
+  await recoveryViewer.locator('.qdb-table').waitFor();
+  const viewerSettings = recoveryViewer.getByRole('button', { name: t('dbx.viewSettings'), exact: true });
+  if (await viewerSettings.isVisible()) await viewerSettings.click();
+  assert.equal(await recoveryViewer.getByRole('button', { name: '속성 편집', exact: true }).count(), 0);
+  assert.equal(await recoveryViewer.locator('[data-deleted-properties-toggle], [data-deleted-property-id]').count(), 0);
+  const readOnlyArchiveCalls = await Promise.all([
+    member.request.get(`${origin}${recoveryArchive}`, { headers: recoveryHeaders }),
+    member.request.post(`${origin}${recoveryRecord(firstArchive.deletionId)}/restore`, { headers: recoveryHeaders }),
+    member.request.delete(`${origin}${recoveryRecord(firstArchive.deletionId)}`, { headers: recoveryHeaders }),
+  ]);
+  assert.deepEqual(readOnlyArchiveCalls.map((response) => response.status()), [403, 403, 403]);
+  await recoveryViewer.close();
+
+  const recoverySettings = recoveryPage.locator('dialog.qdb-settings');
+  const openPropertyManagement = async () => {
+    await recoveryPage.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+    await recoverySettings.getByRole('button', { name: '속성 편집', exact: true }).click();
+  };
+  const recoveryToggle = recoverySettings.locator('[data-deleted-properties-toggle]');
+  const archivedRecoveryRow = recoverySettings.locator('[data-deleted-property-id]').filter({ hasText: recoverableProperty.name });
+  const openRecoveryArchive = async () => {
+    await openPropertyManagement();
+    if (await recoveryToggle.getAttribute('aria-expanded') !== 'true') await recoveryToggle.click();
+    await archivedRecoveryRow.waitFor();
+  };
+  const closeRecoverySettings = async () => {
+    if (await recoverySettings.isVisible()) {
+      await recoverySettings.locator('header').getByRole('button', { name: t('dbx.close'), exact: true }).click();
+      await recoverySettings.waitFor({ state: 'hidden' });
+    }
+  };
+  await recoveryPage.reload();
+  await recoveryPage.locator('.qdb-table').waitFor();
+  assert.equal(await recoveryCell(recoveryFirstRow.id).count(), 0);
+  await openRecoveryArchive();
+  assert.deepEqual(await deletedProperties(), [firstArchive]);
+  await screenshot('deleted-property-archive', recoveryPage);
+  const [restoredProperty] = await Promise.all([
+    recoveryPage.waitForResponse((entry) => entry.request().method() === 'POST' &&
+      entry.url() === `${origin}${recoveryRecord(firstArchive.deletionId)}/restore`),
+    archivedRecoveryRow.locator('[data-restore-deleted-property]').click(),
+  ]);
+  assert.equal(restoredProperty.ok(), true, await restoredProperty.text());
+  const recoveredData = await restoredProperty.json() as DbData;
+  const restoredConfig = recoveredData.schema.properties.find(({ id }) => id === recoverableProperty.id);
+  assert.ok(restoredConfig);
+  assert.equal(restoredConfig.name, recoverableProperty.name);
+  assert.equal(restoredConfig.type, recoverableProperty.type);
+  assert.equal(recoveredData.rows.find(({ id }) => id === recoveryFirstRow.id)?.cells[recoverableProperty.id], 0);
+  assert.equal(recoveredData.rows.find(({ id }) => id === recoverySecondRow.id)?.cells[recoverableProperty.id], 135);
+  assert.equal(recoveredData.rows.find(({ id }) => id === recoveryFirstRow.id)?.cells[preservedProperty.id],
+    '속성이 삭제된 동안 저장한 수정');
+  const recoveredNewRow = recoveredData.rows.find(({ id }) => id === addedAfterArchive.id);
+  assert.ok(recoveredNewRow);
+  assert.equal(recoverableProperty.id in recoveredNewRow.cells, false);
+  await recoveryPropertyDialog.waitFor();
+  assert.equal(await recoveryPropertyDialog.getByLabel(t('dbx.property.name'), { exact: true }).inputValue(), recoverableProperty.name);
+  await recoveryPropertyDialog.locator('footer').getByRole('button', { name: t('dbx.property.cancel'), exact: true }).click();
+  await recoveryPropertyDialog.waitFor({ state: 'hidden' });
+  await closeRecoverySettings();
+  await recoveryCell(recoveryFirstRow.id).getByText('0', { exact: true }).waitFor();
+  await recoveryCell(recoverySecondRow.id).getByText('135', { exact: true }).waitFor();
+  assert.deepEqual(await deletedProperties(), []);
+
+  await removeRecoveryProperty();
+  const [secondArchive] = await deletedProperties();
+  assert.ok(secondArchive && secondArchive.id === recoverableProperty.id);
+  assert.notEqual(secondArchive.deletionId, firstArchive.deletionId);
+  await openRecoveryArchive();
+  const purgePromptName = '이 속성을 삭제하시겠습니까?';
+  const purgePrompt = recoveryPage.getByRole('dialog', { name: purgePromptName, exact: true })
+    .or(recoveryPage.getByRole('alertdialog', { name: purgePromptName, exact: true }));
+  const startPurge = () => archivedRecoveryRow.locator('[data-purge-deleted-property]').click();
+  await startPurge();
+  await purgePrompt.waitFor();
+  await screenshot('deleted-property-permanent-confirmation', recoveryPage);
+  await purgePrompt.getByRole('button', { name: '취소', exact: true }).click();
+  await purgePrompt.waitFor({ state: 'hidden' });
+  assert.deepEqual(await deletedProperties(), [secondArchive]);
+  await startPurge();
+  const [purgedProperty] = await Promise.all([
+    recoveryPage.waitForResponse((entry) => entry.request().method() === 'DELETE' &&
+      entry.url() === `${origin}${recoveryRecord(secondArchive.deletionId)}`),
+    purgePrompt.getByRole('button', { name: '영구 삭제', exact: true }).click(),
+  ]);
+  assert.equal(purgedProperty.ok(), true, await purgedProperty.text());
+  assert.deepEqual(await purgedProperty.json(), { success: true });
+  await purgePrompt.waitFor({ state: 'hidden' });
+  await archivedRecoveryRow.waitFor({ state: 'hidden' });
+  assert.equal((await owner.request.post(`${origin}${recoveryRecord(secondArchive.deletionId)}/restore`, {
+    headers: recoveryHeaders,
+  })).status(), 404);
+  await recoveryPage.reload();
+  await recoveryPage.locator('.qdb-table').waitFor();
+  assert.equal(await recoveryCell(recoveryFirstRow.id).count(), 0);
+  await openPropertyManagement();
+  assert.equal(await archivedRecoveryRow.count(), 0);
+  assert.deepEqual(await deletedProperties(), []);
+
+  stage = 'bulk permanent deletion of archived database properties';
+  await mutate({ type: 'property.add', property: recoverableProperty }, recoveryDatabase.id);
+  for (const { id } of [recoverableProperty, preservedProperty]) {
+    await mutate({ type: 'property.delete', id }, recoveryDatabase.id);
+  }
+  const bulkArchive = await deletedProperties();
+  assert.deepEqual(new Set(bulkArchive.map(({ id }) => id)), new Set([recoverableProperty.id, preservedProperty.id]));
+  await recoveryPage.reload();
+  await recoveryPage.locator('.qdb-table').waitFor();
+  await openRecoveryArchive();
+  const bulkAction = recoverySettings.getByRole('button', { name: t('dbx.deletedProperties.purgeAll'), exact: true });
+  const bulkPrompt = recoveryPage.getByRole('dialog', { name: t('dbx.deletedProperties.purgeAllTitle'), exact: true });
+  await bulkAction.click();
+  await bulkPrompt.waitFor();
+  const [bulkPurge] = await Promise.all([
+    recoveryPage.waitForResponse((entry) => entry.request().method() === 'DELETE' &&
+      entry.url() === `${origin}${recoveryArchive}`),
+    bulkPrompt.getByRole('button', { name: t('dbx.deletedProperties.confirmPurge'), exact: true }).click(),
+  ]);
+  assert.equal(bulkPurge.ok(), true, await bulkPurge.text());
+  assert.deepEqual(await bulkPurge.json(), { success: true });
+  const { deletionIds } = bulkPurge.request().postDataJSON() as { deletionIds: string[] };
+  assert.deepEqual(deletionIds.toSorted(), bulkArchive.map(({ deletionId }) => deletionId).toSorted());
+  await bulkPrompt.waitFor({ state: 'hidden' });
+  await recoveryToggle.waitFor({ state: 'hidden' });
+  assert.deepEqual(await deletedProperties(), []);
+  await recoveryPage.close();
+  console.log('Verified: deleted properties recover original IDs and values, preserve later edits, and require confirmation for single and bulk permanent deletion with current access');
+
   stage = 'database structure lock and personal override';
   const lockSource = await create('구조 잠금 검증');
   const lockEndpoint = `/api/database/${lockSource.id}`;

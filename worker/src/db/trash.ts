@@ -570,7 +570,8 @@ export async function restoreFromTrash(
     .prepare('SELECT page_meta_json FROM trash_meta WHERE trash_id=?')
     .bind(id)
     .first<{ page_meta_json: string }>();
-  const metadata = parseJsonSafe<Record<string, unknown>>(metadataRow?.page_meta_json ?? '{}', {});
+  if (!metadataRow) return null;
+  const metadata = parseJsonSafe<Record<string, unknown>>(metadataRow.page_meta_json, {});
   let databaseRestore: { id: string; before: string; after: string } | undefined;
   if (metadata._databaseRow != null) {
     try {
@@ -583,6 +584,7 @@ export async function restoreFromTrash(
         parent.type !== 'database' ||
         parent.wrappedKey ||
         parent.workspaceId !== meta.workspaceId ||
+        (metadata._databaseCreatedAt !== undefined && metadata._databaseCreatedAt !== parent.createdAt) ||
         !content ||
         content.type !== 'database'
       )
@@ -703,9 +705,10 @@ export async function restoreFromTrash(
     statements.push(
       db
         .prepare(
-          "UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=?",
+          `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=?
+            AND EXISTS(SELECT 1 FROM trash_meta WHERE trash_id=? AND page_meta_json=?)`,
         )
-        .bind(databaseRestore.after, now, databaseRestore.id, databaseRestore.before),
+        .bind(databaseRestore.after, now, databaseRestore.id, databaseRestore.before, id, metadataRow.page_meta_json),
     );
     // A failed CAS must abort the entire batch, including the ordinary page restore.
     statements.push(
@@ -841,8 +844,12 @@ export async function restoreFromTrash(
     await db.batch(statements);
   } catch (error) {
     if (databaseRestore) {
-      const current = await getPageContent(db, databaseRestore.id);
-      if (current?.content !== databaseRestore.before) {
+      const [current, trash] = await Promise.all([
+        getPageContent(db, databaseRestore.id),
+        db.prepare('SELECT page_meta_json FROM trash_meta WHERE trash_id=?').bind(id).first<string>('page_meta_json'),
+      ]);
+      if (!trash) return null;
+      if (current?.content !== databaseRestore.before || trash !== metadataRow.page_meta_json) {
         if (databaseAttempt < 7) return restoreFromTrash(db, id, databaseAttempt + 1);
         throw new DatabaseRowRestoreConflict(
           'The database changed repeatedly. Retry restoring the row.',

@@ -70,6 +70,13 @@ export interface DbProperty {
   numberFormat?: 'number' | 'percent' | 'currency';
   personNotifications?: 'users' | 'none';
 }
+export interface DbDeletedProperty {
+  id: string;
+  name: string;
+  type: DbPropertyType;
+  deletedAt: number;
+  deletionId: string;
+}
 export interface DbRow {
   id: string;
   cells: Record<string, DbValue>;

@@ -4,11 +4,23 @@ import { useI18n } from '../../i18n';
 import './row-hierarchy.css';
 
 interface Props {
-  mode: 'rename' | 'delete';
+  mode: 'rename' | 'delete' | 'purgeProperty' | 'purgeProperties';
   label: string;
   onConfirm: (name: string) => Promise<unknown>;
   onClose: () => void;
 }
+
+const destructiveActions = {
+  delete: {
+    title: 'dbx.viewMenu.delete', description: 'dbx.viewMenu.deleteDescription', confirm: 'dbx.viewMenu.confirmDelete',
+  },
+  purgeProperty: {
+    title: 'dbx.deletedProperties.purgeTitle', description: 'dbx.deletedProperties.purgeDescription', confirm: 'dbx.deletedProperties.confirmPurge',
+  },
+  purgeProperties: {
+    title: 'dbx.deletedProperties.purgeAllTitle', description: 'dbx.deletedProperties.purgeAllDescription', confirm: 'dbx.deletedProperties.confirmPurge',
+  },
+};
 
 export function DatabaseViewActionDialog({ mode, label, onConfirm, onClose }: Props) {
   const { t } = useI18n();
@@ -17,8 +29,8 @@ export function DatabaseViewActionDialog({ mode, label, onConfirm, onClose }: Pr
   const [name, setName] = useState(label);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const deleting = mode === 'delete';
-  const title = t(deleting ? 'dbx.viewMenu.delete' : 'dbx.viewMenu.rename');
+  const deletion = mode === 'rename' ? undefined : destructiveActions[mode];
+  const title = t(deletion?.title ?? 'dbx.viewMenu.rename');
 
   useEffect(() => {
     const element = dialog.current!;
@@ -31,7 +43,7 @@ export function DatabaseViewActionDialog({ mode, label, onConfirm, onClose }: Pr
   }, []);
 
   const submit = async () => {
-    if (submitting.current || (!deleting && !name.trim())) return;
+    if (submitting.current || (!deletion && !name.trim())) return;
     submitting.current = true;
     setBusy(true);
     setError('');
@@ -61,8 +73,8 @@ export function DatabaseViewActionDialog({ mode, label, onConfirm, onClose }: Pr
         <h2>{title}</h2>
       </header>
       <section className="qdb-settings-content">
-        {deleting ? (
-          <p>{t('dbx.viewMenu.deleteDescription', { name: label })}</p>
+        {deletion ? (
+          <p>{t(deletion.description, { name: label })}</p>
         ) : (
           <label>
             {t('dbx.viewName')}
@@ -82,16 +94,16 @@ export function DatabaseViewActionDialog({ mode, label, onConfirm, onClose }: Pr
         {error && <p role="alert">{error}</p>}
       </section>
       <footer>
-        <button type="button" disabled={busy} onClick={onClose}>
+        <button type="button" autoFocus={!!deletion} disabled={busy} onClick={onClose}>
           {t('dbx.cancel')}
         </button>
         <button
           type="button"
-          className={deleting ? 'qdb-danger' : 'qdb-primary'}
-          disabled={busy || (!deleting && !name.trim())}
+          className={deletion ? 'qdb-danger' : 'qdb-primary'}
+          disabled={busy || (!deletion && !name.trim())}
           onClick={() => void submit()}
         >
-          {t(deleting ? 'dbx.viewMenu.confirmDelete' : 'dbx.save')}
+          {t(deletion?.confirm ?? 'dbx.save')}
         </button>
       </footer>
     </dialog>,

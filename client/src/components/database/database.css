@@ -763,6 +763,7 @@
   gap: 4px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--border-color);
+  overflow-x: auto;
 }
 .qdb-settings > nav button {
   padding: 6px 10px;
@@ -773,6 +774,7 @@
   font: inherit;
   font-size: 13px;
   cursor: pointer;
+  white-space: nowrap;
 }
 .qdb-settings > nav button[aria-pressed='true'] {
   background: var(--bg-hover);
@@ -793,6 +795,58 @@
   gap: 6px;
   color: var(--text-secondary);
   font-size: 12px;
+}
+.qdb-schema-properties,
+.qdb-deleted-properties ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.qdb-schema-properties button,
+.qdb-deleted-properties button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 4px;
+  padding: 6px 8px;
+  color: var(--text-primary);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  text-align: start;
+}
+.qdb-schema-properties button,
+.qdb-deleted-properties > button {
+  width: 100%;
+}
+.qdb-schema-properties button:hover:not(:disabled),
+.qdb-deleted-properties button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.qdb-schema-properties small,
+.qdb-deleted-properties small,
+.qdb-deleted-properties > button span:nth-child(2) {
+  margin-inline-start: auto;
+  color: var(--text-secondary);
+}
+.qdb-deleted-properties {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-color);
+}
+.qdb-deleted-properties li,
+.qdb-deleted-properties-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 8px;
+}
+.qdb-schema-properties button > span,
+.qdb-deleted-properties li > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .qdb-settings input:not([type='checkbox']),
 .qdb-settings select {

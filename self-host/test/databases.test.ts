@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { Hono } from 'hono';
 import type { AppEnv, Comment, Page, Workspace } from '../../worker/src/types';
 import type {
-  DbData, DbFilter, DbFilterExpression, DbMutation, DbRowPageOptions, DbRowPropertyPlacement,
+  DbData, DbDeletedProperty, DbFilter, DbFilterExpression, DbMutation, DbRowPageOptions, DbRowPropertyPlacement,
   DbRowLayoutTabOperation, DbRowPropertyModuleOperation, DbRowPropertySectionOperation, DbTemplate,
 } from '../../worker/src/lib/database-types';
 import {
@@ -135,6 +135,184 @@ async function fixture() {
     },
   };
 }
+
+test('deleted database properties restore owned settings, exact cells and both row-trash restore orders', async () => {
+  const f = await fixture();
+  try {
+    const endpoint = f.endpoint + '/deleted-properties';
+    const requestList = async (actor = 'owner') => {
+      const response = await f.req(actor, endpoint);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('Cache-Control'), 'no-store');
+      return (await response.json() as { properties: DbDeletedProperty[] }).properties;
+    };
+    const restore = (id: string) => f.req('owner', `${endpoint}/${id}/restore`, 'POST');
+    const sharing = `/api/pages/${f.page.id}/sharing`;
+    const secrets = { row: 'original long row text', trash: 'private row only in Trash' };
+    await f.mutate({ type: 'property.add', property: { id: 'note', name: 'Private note', type: 'text', description: 'Saved description' } });
+    await f.mutate({ type: 'property.add', property: { id: 'other', name: 'Keep', type: 'text' } });
+    await f.mutate({ type: 'view.update', id: 'default', patch: {
+      propertyOrder: ['title', 'note', 'other'], widths: { note: 312 }, wrappedProperties: ['note'],
+      filters: [{ id: 'old-filter', propertyId: 'note', operator: 'contains', value: 'old' }],
+    } });
+    await f.mutate({ type: 'database.propertyVisibility', propertyId: 'note', visibility: 'hideIfEmpty' });
+    await f.addRow('stay', 'Stay', { note: secrets.row, other: 'keep me' });
+    await f.addRow('restore_early', 'Restore early', { note: 'restore row first' });
+    await f.addRow('restore_late', 'Restore late', { note: secrets.trash });
+    await f.mutate({ type: 'template.add', template: { id: 'keep_template', name: 'Keep', content: '', cells: { note: 'saved template' } } });
+    await f.mutate({ type: 'template.add', template: { id: 'replace_template', name: 'Old', content: '', cells: { note: 'must not leak' } } });
+    assert.equal((await f.req('owner', f.endpoint + '/mutate', 'POST', { type: 'property.delete', id: 'title' })).status, 400);
+    const deleted = await f.mutate({ type: 'property.delete', id: 'note' });
+    assert.ok(deleted.rows.every(({ cells }) => !Object.hasOwn(cells, 'note')));
+    assert.ok(deleted.templates?.every(({ cells }) => !Object.hasOwn(cells, 'note')));
+    assert.equal(deleted.views[0].filters.length, 0);
+    const [entry] = await requestList();
+    assert.deepEqual(Object.keys(entry).sort(), ['deletedAt', 'deletionId', 'id', 'name', 'type']);
+    assert.equal(entry.id, 'note');
+    assert.equal(entry.name, 'Private note');
+    assert.equal(entry.type, 'text');
+    const publicRead = await f.req('owner', `/api/pages/${f.page.id}`);
+    assert.ok(!(await publicRead.text()).includes(secrets.row));
+
+    await f.req('owner', sharing + '/people', 'POST', { email: 'member@example.test', permission: 'view' });
+    assert.equal((await f.req('member', endpoint)).status, 403);
+    assert.equal((await f.req('owner', sharing, 'PUT', { access: 'link', permission: 'edit' })).status, 200);
+    assert.equal((await f.req('other', f.endpoint)).status, 200);
+    assert.equal((await f.req('other', endpoint)).status, 403);
+    assert.equal((await f.req('other', `${endpoint}/${entry.deletionId}/restore`, 'POST')).status, 403);
+    assert.equal((await f.req('owner', f.endpoint + '/mutate', 'POST', {
+      type: 'property.add', property: { id: 'note', name: 'A different field', type: 'number' },
+    })).status, 409);
+
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await restore(entry.deletionId)).status, 409);
+    assert.equal((await f.req('owner', `${endpoint}/${entry.deletionId}`, 'DELETE')).status, 409);
+    assert.equal((await requestList()).length, 1);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+    await f.mutate({ type: 'row.delete', id: 'restore_early' });
+    await f.mutate({ type: 'row.delete', id: 'restore_late' });
+    const trashId = (rowId: string) => f.db.sqlite.prepare(
+      "SELECT trash_id FROM trash_meta WHERE page_meta_json ->> '$._databaseRow.id'=?",
+    ).get(rowId)!.trash_id;
+    assert.equal((await f.req('owner', `/api/trash/${trashId('restore_early')}/restore`, 'POST')).status, 200);
+    await f.addRow('new', 'Added after deletion');
+    await f.mutate({ type: 'template.delete', id: 'replace_template' });
+    await f.mutate({ type: 'template.add', template: { id: 'replace_template', name: 'New', content: '', cells: { other: 'fresh' } } });
+    await f.mutate({ type: 'view.update', id: 'default', patch: {
+      name: 'Changed while archived', filters: [{ id: 'new-filter', propertyId: 'other', operator: 'is_not_empty' }],
+    } });
+    const response = await restore(entry.deletionId);
+    assert.equal(response.status, 200, await response.clone().text());
+    const restored = await response.json() as DbData;
+    assert.deepEqual(restored.schema.properties.map(({ id }) => id), ['title', 'note', 'other']);
+    assert.equal(restored.schema.properties[1].description, 'Saved description');
+    assert.equal(restored.rows.find(({ id }) => id === 'stay')?.cells.note, secrets.row);
+    assert.equal(restored.rows.find(({ id }) => id === 'restore_early')?.cells.note, 'restore row first');
+    assert.equal(restored.rows.find(({ id }) => id === 'new')?.cells.note, undefined);
+    assert.deepEqual(restored.templates?.map(({ cells }) => cells.note), ['saved template', undefined]);
+    assert.equal(restored.views[0].name, 'Changed while archived');
+    assert.deepEqual(restored.views[0].filters.map(({ id }) => id), ['new-filter']);
+    assert.equal(restored.views[0].widths.note, 312);
+    assert.ok(restored.views[0].wrappedProperties?.includes('note'));
+    assert.equal(restored.rowPropertyVisibility?.note, 'hideIfEmpty');
+    assert.deepEqual(await requestList(), []);
+    assert.equal((await restore(entry.deletionId)).status, 404);
+    assert.equal((await f.req('owner', `/api/trash/${trashId('restore_late')}/restore`, 'POST')).status, 200);
+    assert.equal((await f.get()).rows.find(({ id }) => id === 'restore_late')?.cells.note, secrets.trash);
+  } finally {
+    await f.close();
+  }
+});
+
+test('whole replacements archive omitted properties, snapshot purge is atomic, and database trash retains the archive', async () => {
+  const f = await fixture();
+  try {
+    const endpoint = f.endpoint + '/deleted-properties';
+    const archive = async () => (await (await f.req('owner', endpoint)).json() as { properties: DbDeletedProperty[] }).properties;
+    for (const id of ['first', 'second', 'later'])
+      await f.mutate({ type: 'property.add', property: { id, name: id, type: 'number' } });
+    await f.addRow('row', 'One', { first: 0, second: 2, later: 3 });
+    const old = await f.get();
+    const replacement = {
+      ...old,
+      schema: { properties: old.schema.properties.filter(({ id }) => !['first', 'second'].includes(id)) },
+      rows: old.rows.map((row) => ({ ...row, cells: { title: row.cells.title, later: row.cells.later } })),
+      views: old.views.map((view) => ({
+        ...view, propertyOrder: view.propertyOrder.filter((id) => !['first', 'second'].includes(id)),
+      })),
+    };
+    const replaced = await f.req('owner', f.endpoint, 'PUT', replacement, { 'If-Match': `"db-${old.revision}"` });
+    assert.equal(replaced.status, 200, await replaced.clone().text());
+    const selected = await archive();
+    assert.deepEqual(selected.map(({ id }) => id).sort(), ['first', 'second']);
+    await f.mutate({ type: 'property.delete', id: 'later' });
+    const purge = (deletionIds: string[]) => f.req('owner', endpoint, 'DELETE', { deletionIds });
+    assert.equal((await purge([selected[0].deletionId, crypto.randomUUID()])).status, 409);
+    assert.equal((await archive()).length, 3);
+    const restored = await f.req('owner', `${endpoint}/${selected.find(({ id }) => id === 'first')!.deletionId}/restore`, 'POST');
+    assert.equal(restored.status, 200, await restored.clone().text());
+    assert.equal((await restored.json() as DbData).rows[0].cells.first, 0);
+    const second = selected.find(({ id }) => id === 'second')!;
+    assert.deepEqual(await (await purge([second.deletionId])).json(), { success: true });
+    const [later] = await archive();
+    assert.equal(later.id, 'later');
+    assert.equal((await f.req('owner', `${endpoint}/${second.deletionId}`, 'DELETE')).status, 404);
+
+    const unrelated = await f.create('Unrelated database');
+    assert.equal((await f.req('owner', `/api/database/${unrelated.id}/deleted-properties/${later.deletionId}/restore`, 'POST')).status, 404);
+    const trashDb = async () => {
+      assert.equal((await f.req('owner', `/api/pages/${f.page.id}`, 'DELETE')).status, 200);
+      return f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(f.page.id)!.trash_id;
+    };
+    const firstTrash = await trashDb();
+    assert.equal((await f.req('owner', endpoint)).status, 404);
+    assert.equal((await f.req('owner', `/api/trash/${firstTrash}/restore`, 'POST')).status, 200);
+    assert.deepEqual(await archive(), [later]);
+    const secondTrash = await trashDb();
+    assert.equal((await f.req('owner', `/api/trash/${secondTrash}`, 'DELETE')).status, 200);
+    assert.equal(f.db.sqlite.prepare('SELECT 1 FROM database_deleted_properties WHERE page_id=?').get(f.page.id), undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('a new database using a trashed page identifier cannot read or restore its older property archive', async () => {
+  const f = await fixture();
+  try {
+    const id = crypto.randomUUID();
+    const create = (actor: string, title: string) => f.req(actor, '/api/pages', 'POST', {
+      creationId: id, type: 'database', title,
+    });
+    const endpoint = `/api/database/${id}`;
+    const archived = endpoint + '/deleted-properties';
+    const mutate = (actor: string, action: DbMutation) => f.req(actor, endpoint + '/mutate', 'POST', action);
+    const list = async (actor: string) =>
+      (await (await f.req(actor, archived)).json() as { properties: DbDeletedProperty[] }).properties;
+    const original = await (await create('owner', 'Original database')).json() as Page;
+    assert.equal(original.id, id);
+    const add = { type: 'property.add', property: { id: 'same_id', name: 'Private field', type: 'text' } } as const;
+    const deleteField = { type: 'property.delete', id: 'same_id' } as const;
+    assert.equal((await mutate('owner', add)).status, 200);
+    assert.equal((await mutate('owner', deleteField)).status, 200);
+    const [old] = await list('owner');
+    assert.equal((await f.req('owner', `/api/pages/${id}`, 'DELETE')).status, 200);
+    const trashId = f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(id)!.trash_id;
+    const replacement = await (await create('other', 'Replacement database')).json() as Page;
+    assert.equal(replacement.id, id);
+    assert.ok(replacement.createdAt > original.createdAt);
+    assert.deepEqual(await list('other'), []);
+    assert.equal((await f.req('other', `${archived}/${old.deletionId}/restore`, 'POST')).status, 404);
+    assert.equal((await mutate('other', { ...add, property: { ...add.property, name: 'New field' } })).status, 200);
+    assert.equal((await mutate('other', deleteField)).status, 200);
+    const [current] = await list('other');
+    assert.equal(current.name, 'New field');
+    assert.equal((await f.req('owner', `/api/trash/${trashId}`, 'DELETE')).status, 200);
+    assert.deepEqual(await list('other'), [current]);
+    assert.equal(f.db.sqlite.prepare('SELECT 1 FROM database_deleted_properties WHERE deletion_id=?').get(old.deletionId), undefined);
+  } finally {
+    await f.close();
+  }
+});
 
 test('whole-database replacement preserves silent Person fields and delivers a committed new assignment once', async () => {
   const f = await fixture();
@@ -1485,6 +1663,13 @@ test('contextual row tabs scope saved views to direct relations on real host row
     assert.deepEqual(await ids('row-empty'), []);
 
     await setSource({ type: 'property.delete', id: 'connection' });
+    const removedConnection = (await (await f.req(
+      'owner', `/api/database/${source.id}/deleted-properties`,
+    )).json() as { properties: DbDeletedProperty[] }).properties.find(({ id }) => id === 'connection');
+    assert.ok(removedConnection);
+    assert.equal((await f.req(
+      'owner', `/api/database/${source.id}/deleted-properties/${removedConnection.deletionId}`, 'DELETE',
+    )).status, 200);
     await setSource({ type: 'property.add', property: {
       id: 'connection', name: 'Repointed relation', type: 'relation', relation: { databaseId: other.id },
     } });
