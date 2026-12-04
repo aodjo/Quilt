@@ -20,7 +20,7 @@ import { chartValueKey } from '../../worker/src/lib/database-chart';
 import { canCommentOnProperty, supportsPropertyComments } from '../../worker/src/lib/database-property-comments';
 import type { DbTemplateRepeat } from '../../worker/src/lib/database-recurrence';
 import { runDueDatabaseTemplates } from '../../worker/src/routes/databases';
-import { restoreFromTrash, DatabaseRowRestoreConflict } from '../../worker/src/db/trash';
+import { restoreExpiredTrash, restoreFromTrash, DatabaseRowRestoreConflict } from '../../worker/src/db/trash';
 import { startSession } from '../../worker/src/lib/session';
 import { createHost } from '../src/app';
 import { SqliteDatabase, FileBucket } from '../src/storage';
@@ -5455,6 +5455,38 @@ test('legacy full database Trash restores direct row documents and rolls back wh
     assert.equal((await f.req('owner', `/api/pages/${pages[1]}`)).status, 404);
   } finally {
     f.db.batch = batch;
+    await f.close();
+  }
+});
+
+test('recovering an expired database restores retained row bodies and keeps cells for rows past recovery', async () => {
+  const f = await fixture();
+  try {
+    const rowIds = ['retained', 'past-recovery'] as const;
+    await f.addRow(rowIds[0], 'Retained row');
+    await f.addRow(rowIds[1], 'Cells survive');
+    const pages = await Promise.all(rowIds.map(async (id) =>
+      (await (await f.req('owner', `${f.endpoint}/row/${id}/page`)).json() as { pageId: string }).pageId));
+    const content = templateBody('Retained row body');
+    assert.equal((await f.req('owner', `/api/pages/${pages[0]}/content`, 'PUT', { content })).status, 200);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}`, 'DELETE')).status, 200);
+
+    const archives = f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?');
+    const deadline = f.db.sqlite.prepare('UPDATE trash_meta SET trash_expires_at=? WHERE page_id=?');
+    const root = String(archives.get(f.page.id)!.trash_id);
+    const now = Date.now();
+    deadline.run(now - 1, f.page.id);
+    deadline.run(now - 1, pages[0]);
+    deadline.run(now - 30 * 24 * 60 * 60 * 1000, pages[1]);
+
+    assert.equal((await f.req('owner', `/api/trash/${root}/restore`, 'POST')).status, 404);
+    assert.equal((await restoreExpiredTrash(f.db.binding(), root))?.id, f.page.id);
+    assert.deepEqual((await f.get()).rows.map(({ id, pageId, cells }) => [id, pageId, cells.title]), [
+      [rowIds[0], pages[0], 'Retained row'], [rowIds[1], undefined, 'Cells survive'],
+    ]);
+    assert.equal((await (await f.req('owner', `/api/pages/${pages[0]}`)).json() as { content: string }).content, content);
+    assert.equal((await f.req('owner', `/api/pages/${pages[1]}`)).status, 404);
+  } finally {
     await f.close();
   }
 });
