@@ -7,8 +7,10 @@
  * rewrote the entire table to change one title — on D1 that would blow the
  * per-invocation query budget on a medium workspace.
  */
-import type { HistoryVersion, Page, PageContent, PageType } from '../types';
+import type { HistoryVersion, Page, PageContent, PageType, User } from '../types';
 import { buildAssignments, chunk, placeholders, toInt } from './util';
+import { recordPageEditor } from './page-editors';
+import { recordWorkspaceActivity, workspaceActivityActor } from './workspace-activity';
 
 export { canAccessPage, canAccessTrashMeta } from './access';
 
@@ -362,37 +364,40 @@ export const pageStatements = {
 };
 
 /**
- * Updates only the given columns of one page row.
- *
- * `updated_at` is refreshed automatically unless the caller supplies it.
- * `id` is never writable.
- *
- * @param db D1 binding.
- * @param id Page id.
- * @param fields Partial patch; absent keys are left untouched.
- * @return Nothing.
+ * Commit a page's metadata and its editor together. Compare against stored
+ * values at write time so repeated or concurrent saves of the same data
+ * preserve the actual editor.
  */
 export async function updatePage(
   db: D1Database,
   id: string,
-  fields: Partial<Page>,
-  activity?: D1PreparedStatement,
+  { title, icon, cover, wrappedKey }: Partial<Pick<Page, 'title' | 'icon' | 'cover' | 'wrappedKey'>>,
+  actor: User,
 ): Promise<void> {
-  const patch: Partial<Page> = { ...fields };
-  if (patch.updatedAt === undefined) patch.updatedAt = Date.now();
-
-  const { sql, values } = buildAssignments(
-    patch as Record<string, unknown>,
-    PAGE_COLUMNS_BY_FIELD,
-    ['id'],
-  );
-  if (!sql) return;
-
-  const write = db
-    .prepare(`UPDATE pages_meta SET ${sql} WHERE id = ?`)
-    .bind(...values, id);
-  if (activity) await db.batch([write, activity]);
-  else await write.run();
+  const now = Date.now();
+  const fields = { title, icon, cover };
+  const changes = (['title', 'icon', 'cover'] as const).flatMap((key) => {
+    const value = fields[key];
+    return value === undefined ? [] : [[PAGE_COLUMNS_BY_FIELD[key], value] as const];
+  });
+  const statements: D1PreparedStatement[] = [];
+  if (changes.length) {
+    const { sql, values } = buildAssignments(fields, PAGE_COLUMNS_BY_FIELD);
+    const different = changes.map(([column]) => `${column} IS NOT ?`).join(' OR ');
+    const keyGuard = wrappedKey ? " AND (COALESCE(wrapped_key,'')='' OR wrapped_key=?)" : '';
+    statements.push(
+      db.prepare(`UPDATE pages_meta SET ${sql},updated_at=MAX(updated_at,?) WHERE id=? AND (${different})${keyGuard}`)
+        .bind(...values, now, id, ...changes.map(([, value]) => value), ...(wrappedKey ? [wrappedKey] : [])),
+      recordPageEditor(db, id, actor.id, now, true),
+      recordWorkspaceActivity(db, {
+        ...workspaceActivityActor(actor), pageId: id, kind: 'pageEdited', createdAt: now, requireChange: true,
+      }),
+    );
+  }
+  if (wrappedKey) statements.push(db.prepare(
+    "UPDATE pages_meta SET wrapped_key=?,updated_at=MAX(updated_at,?) WHERE id=? AND COALESCE(wrapped_key,'')=''",
+  ).bind(wrappedKey, now, id));
+  if (statements.length) await db.batch(statements);
 }
 
 /**

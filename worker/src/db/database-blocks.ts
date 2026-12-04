@@ -8,6 +8,7 @@ import { initialDatabaseData } from '../lib/page-creation';
 import { getPageContent } from './pages';
 import { pagePermissionRankQuery, permissionRank } from './permissions';
 import { recordWorkspaceActivity, workspaceActivityActor } from './workspace-activity';
+import { recordPageEditor } from './page-editors';
 
 const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
 const encoder = new TextEncoder();
@@ -76,6 +77,7 @@ export function databaseBlockStatements<Statement>(
     db.prepare(
       "INSERT INTO page_content(page_id,type,content,updated_at) VALUES (?,'database',?,?)",
     ).bind(write.id, write.sourceContent, now),
+    recordPageEditor(db, write.id, actor.id, now),
     db.prepare(LINKED_VIEW_INSERT).bind(...linkedViewInsertValues(write.link)),
     recordWorkspaceActivity(db, {
       ...workspaceActivityActor(actor), pageId: write.id, kind: 'pageCreated', createdAt: now,
@@ -101,6 +103,7 @@ export async function saveDatabaseBlockToDocument(db: D1Database, write: Databas
         db.prepare("SELECT CASE WHEN changes()=1 THEN 1 ELSE json('database_block_revision_changed') END"),
         ...databaseBlockStatements(db, write, actor, now),
         db.prepare('UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=?').bind(now, write.pageId),
+        recordPageEditor(db, write.pageId, actor.id, now),
         recordWorkspaceActivity(db, {
           ...workspaceActivityActor(actor), pageId: write.pageId, kind: 'pageEdited', createdAt: now,
         }),

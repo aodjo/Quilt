@@ -148,7 +148,7 @@ export function createHost(
     return response.ok ? ((await response.json()) as { user: User }).user : null;
   };
   const rooms = new Rooms(db, authorize);
-  bindings.APPEND_LINKED_DATABASE_VIEW = (write) => rooms.appendLinkedView(write);
+  bindings.APPEND_LINKED_DATABASE_VIEW = (write, editorId) => rooms.appendLinkedView(write, editorId);
   bindings.INSERT_DATABASE_BLOCK = (write, actor) => rooms.insertDatabaseBlock(write, actor);
   bindings.RESTORE_LIVE_DOCUMENT = (id, content, expected, actor) =>
     rooms.restoreVersion(id, content, expected, actor);

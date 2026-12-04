@@ -7,6 +7,7 @@ import { Hono } from 'hono';
 import type { AppEnv, Comment, Workspace, Page, TrashListItem, TrashPreview } from '../../worker/src/types';
 import { getSsoConfig } from '../../worker/src/db/config';
 import { getUserByEmail, getUserByGoogleSub, getUserByUsername, updateUser } from '../../worker/src/db/users';
+import { recordPageEditor } from '../../worker/src/db/page-editors';
 import { recordWorkspaceActivity, type WorkspaceActivityKind } from '../../worker/src/db/workspace-activity';
 import { resolveGoogleAccount } from '../../worker/src/lib/google-oauth';
 import { startSession } from '../../worker/src/lib/session';
@@ -1742,7 +1743,7 @@ test('Trash returns scoped archive previews and only shows parent captions the r
     assert.deepEqual(item.parentPath, [{ id: f.root.id, title: f.root.title }]);
     assert.equal(item.updatedAt, contentTimestamp);
     assert.equal(item.scope, 'personal');
-    assert.equal(item.lastEditor, undefined);
+    assert.deepEqual(item.lastEditor, { id: 'owner', name: 'Owner' });
     const itemPath = `/api/trash/${item.trashId}`;
     assert.equal((await f.req('guest', itemPath)).status, 404);
     assert.equal((await f.req('anonymous', itemPath)).status, 401);
@@ -1818,6 +1819,70 @@ test('Trash returns scoped archive previews and only shows parent captions the r
     const legacyPayload = await legacy.text();
     assert.doesNotMatch(legacyPayload, /Legacy raw payload/);
     assert.deepEqual((JSON.parse(legacyPayload) as TrashPreview).preview, { type: 'unavailable', reason: 'unsupported' });
+  } finally {
+    f.close();
+  }
+});
+
+test('Trash preserves the actual editor through delete and restore, respecting identity grants and invalidated edits', async () => {
+  const f = await fixture();
+  try {
+    const { id } = f.root;
+    const readEditor = (pageId = id) =>
+      f.db.sqlite.prepare('SELECT user_id,edited_at FROM page_last_editors WHERE page_id=?').get(pageId);
+    assert.equal(readEditor()?.user_id, 'owner', 'A new page records its actual creation actor');
+    assert.equal((await f.grant('edit')).status, 200);
+    assert.equal((await f.req('guest', `/api/pages/${id}/content`, 'PUT', { content: '# A real editor' })).status, 200);
+    const original = readEditor();
+    assert.equal(original?.user_id, 'guest');
+    assert.ok(typeof original.edited_at === 'number');
+
+    assert.equal((await f.req('owner', `/api/pages/${id}/content`, 'PUT', { content: '# A real editor' })).status, 200);
+    assert.deepEqual(readEditor(), original, 'Identical saves do not replace the last real editor');
+    await f.db.batch([
+      f.db.prepare("UPDATE page_content SET content='uncommitted' WHERE page_id=? AND content='impossible'").bind(id),
+      recordPageEditor(f.db, id, 'owner', Number(original.edited_at) + 1, true),
+    ]);
+    assert.deepEqual(readEditor(), original, 'A failed conditional write cannot claim attribution');
+    f.db.sqlite.prepare('UPDATE page_content SET content=? WHERE page_id=?').run('# A real editor\n', id);
+    assert.deepEqual(readEditor(), original, 'Same-revision background serialization retains attribution');
+
+    f.db.sqlite.prepare('UPDATE page_content SET content=?,updated_at=updated_at+1 WHERE page_id=?')
+      .run('# Unattributed write', id);
+    assert.equal(readEditor(), undefined, 'An unattributed changed revision clears the old editor');
+    assert.equal((await f.req('guest', `/api/pages/${id}`, 'PUT', { title: 'Retitled by Guest' })).status, 200);
+    const retitled = readEditor();
+    assert.equal(retitled?.user_id, 'guest');
+    assert.ok(typeof retitled.edited_at === 'number');
+    assert.equal((await f.req('owner', `/api/pages/${id}`, 'PUT', { title: 'Retitled by Guest' })).status, 200);
+    assert.deepEqual(readEditor(), retitled);
+    f.db.sqlite.prepare('UPDATE pages_meta SET icon=? WHERE id=?').run('★', id);
+    assert.equal(readEditor(), undefined, 'Unknown metadata writes invalidate old provenance');
+
+    assert.equal((await f.req('guest', `/api/pages/${id}/content`, 'PUT', { content: '# Latest actual edit' })).status, 200);
+    const latest = readEditor();
+    assert.equal(latest?.user_id, 'guest');
+    assert.equal((await f.req('owner', `/api/pages/${id}`, 'DELETE')).status, 200);
+    assert.equal(readEditor(), undefined, 'Live provenance is generation-bound and cascades into the archive');
+    const archive = f.db.sqlite.prepare('SELECT trash_id,page_meta_json FROM trash_meta WHERE page_id=?').get(id)!;
+    assert.equal(JSON.parse(String(archive.page_meta_json))._lastEditorId, 'guest');
+    assert.equal(JSON.parse(String(archive.page_meta_json))._lastEditorAt, latest.edited_at);
+    const path = `/api/trash/${archive.trash_id}`;
+    const detail = async () => {
+      const response = await f.req('owner', path, 'GET', undefined, f.w.id);
+      assert.equal(response.status, 200);
+      return await response.json() as TrashPreview;
+    };
+    assert.deepEqual((await detail()).item.lastEditor, { id: 'guest', name: 'Guest' });
+    f.db.sqlite.prepare("UPDATE users SET name='Current Guest Name' WHERE id='guest'").run();
+    assert.deepEqual((await detail()).item.lastEditor, { id: 'guest', name: 'Current Guest Name' });
+    f.db.sqlite.prepare("DELETE FROM page_permissions WHERE page_id=? AND user_id='guest'").run(id);
+    assert.equal((await detail()).item.lastEditor, undefined, 'A former external contributor is no longer visible');
+
+    assert.equal((await f.req('owner', path + '/restore', 'POST', undefined, f.w.id)).status, 200);
+    assert.deepEqual(readEditor(), latest, 'Restoring an archive retains the editor and original edit timestamp');
+    f.db.sqlite.prepare('DELETE FROM page_content WHERE page_id=?').run(id);
+    assert.equal(readEditor(), undefined, 'Removing the live content invalidates its provenance');
   } finally {
     f.close();
   }

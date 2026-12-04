@@ -4,6 +4,7 @@ import type { Duplex } from 'node:stream';
 import type { User } from '../../worker/src/types';
 import type { PagePermission } from '../../worker/src/db/permissions';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../../worker/src/db/workspace-activity';
+import { recordPageEditor } from '../../worker/src/db/page-editors';
 import { databaseBlockStatements, type DatabaseBlockWrite } from '../../worker/src/db/database-blocks';
 import {
   DatabaseBlockConflict, insertDatabaseBlock, readDatabaseBlockDocument,
@@ -39,6 +40,7 @@ interface Room {
 interface DocumentWrite {
   additionalWrite?: () => void;
   actor?: User;
+  editorId?: string;
   retainPrevious?: boolean;
 }
 export class Rooms {
@@ -143,7 +145,7 @@ export class Rooms {
     pageId: string,
     doc: Y.Doc,
     recordEdit = true,
-    { additionalWrite, actor, retainPrevious }: DocumentWrite = {},
+    { additionalWrite, actor, editorId = actor?.id, retainPrevious }: DocumentWrite = {},
   ) {
     // Two users can each delete a different last block from the same baseline.
     // Keep the merged document editable even when their deletions remove all roots.
@@ -178,6 +180,7 @@ export class Rooms {
           .run(pageId, content, contentUpdatedAt);
         if (recordEdit) {
           this.db.sqlite.prepare('UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=?').run(now, pageId);
+          if (editorId) recordPageEditor(this.db, pageId, editorId, now).execute();
           if (actor) recordWorkspaceActivity(this.db, {
             ...workspaceActivityActor(actor), pageId, kind: 'pageEdited', createdAt: now,
           }).execute();
@@ -223,10 +226,11 @@ export class Rooms {
     });
     return { status: 'complete', restored: updatedAt !== expected, updatedAt } as const;
   }
-  appendLinkedView(write: LinkedDatabaseViewWrite) {
+  appendLinkedView(write: LinkedDatabaseViewWrite, editorId: string) {
     if (this.conversions.has(write.pageId)) throw new Error('The destination is changing type');
     const room = this.open(write.pageId);
     this.writeBlocks(room, appendLinkedViewBlock(readBlocks(room.doc), write.id), {
+      editorId,
       additionalWrite: () => {
         const source = this.db.sqlite.prepare(
           "SELECT 1 FROM pages_meta source JOIN pages_meta dest ON dest.id=? AND source.workspace_id IS dest.workspace_id WHERE source.id=? AND source.type='database' AND source.wrapped_key IS NULL",

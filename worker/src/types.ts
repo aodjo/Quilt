@@ -22,7 +22,7 @@ export interface Bindings {
   BUCKET: R2Bucket;
   /** Static asset binding serving the built SPA from client/dist. */
   ASSETS: Fetcher;
-  APPEND_LINKED_DATABASE_VIEW?: (write: LinkedDatabaseViewWrite) => void;
+  APPEND_LINKED_DATABASE_VIEW?: (write: LinkedDatabaseViewWrite, editorId: string) => void;
   INSERT_DATABASE_BLOCK?: (write: DatabaseBlockWrite, actor: User) => void;
   RESTORE_LIVE_DOCUMENT?: (
     pageId: string,

@@ -2,6 +2,7 @@ import type { Context } from 'hono';
 import type { AppEnv } from '../types';
 import type { DbView } from './database-types';
 import { getPage, getPageContent } from '../db/pages';
+import { recordPageEditor } from '../db/page-editors';
 import { pagePermission, permissionRank } from '../db/permissions';
 import { normalizeDatabase } from './database';
 import { initialDatabaseData, isEmptyDocumentContent } from './page-creation';
@@ -40,7 +41,7 @@ export async function convertPageToDatabase(
   const previous = await getPageContent(c.env.DB, page.id);
   if (!previous || previous.type !== 'doc' || !isEmptyDocumentContent(previous.content))
     return c.json({ error: 'Only an empty document can become a database' }, 409);
-  const now = Date.now(),
+  const now = Math.max(Date.now(), previous.updatedAt + 1),
     token = crypto.randomUUID();
   const serialized = JSON.stringify({
     ...initialDatabaseData(page.title, view, c.get('locale')),
@@ -55,6 +56,7 @@ export async function convertPageToDatabase(
       AND EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type='doc' AND wrapped_key IS NULL)
       AND NOT EXISTS(SELECT 1 FROM pages_meta WHERE parent_id=?)`,
     ).bind(serialized, now, page.id, previous.content, page.id, page.id),
+    recordPageEditor(c.env.DB, page.id, c.get('userId'), now, true),
     c.env.DB.prepare(
       `UPDATE pages_meta SET type='database',updated_at=? WHERE id=? AND ${gate}`,
     ).bind(now, page.id, ...condition),

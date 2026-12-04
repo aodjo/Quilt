@@ -1370,8 +1370,8 @@ databaseRouter.post('/:id/linked', async (c) => {
     try {
       if (body.insertInEditor)
         await c.env.DB.prepare(LINKED_VIEW_INSERT).bind(...linkedViewInsertValues(write)).run();
-      else if (c.env.APPEND_LINKED_DATABASE_VIEW) c.env.APPEND_LINKED_DATABASE_VIEW(write);
-      else await appendLinkedViewToDocument(c.env.DB, write);
+      else if (c.env.APPEND_LINKED_DATABASE_VIEW) c.env.APPEND_LINKED_DATABASE_VIEW(write, c.get('userId'));
+      else await appendLinkedViewToDocument(c.env.DB, write, c.get('userId'));
     } catch (error) {
       const committed = await linkedView(c.env.DB, id);
       if (!committed || !matches(committed))

@@ -27,6 +27,7 @@ import { isDatabasePropertyCommentId } from '../lib/database-property-comments';
 import { inboxRouter } from './inbox';
 import { pageAccessRequestsRouter } from './page-access-requests';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
+import { recordPageEditor } from '../db/page-editors';
 import { canAccessPage } from '../db/access';
 import {
   getPage,
@@ -432,6 +433,7 @@ apiRouter.post('/pages', async (c) => {
       c.env.DB.prepare(
         'INSERT INTO page_content(page_id,type,content,updated_at) VALUES (?,?,?,?)',
       ).bind(page.id, page.type, initial, now),
+      recordPageEditor(c.env.DB, page.id, userId, now),
       recordWorkspaceActivity(c.env.DB, {
         ...workspaceActivityActor(c.get('user')), pageId: page.id, kind: 'pageCreated', createdAt: now, requireChange: true,
       }),
@@ -532,14 +534,11 @@ apiRouter.put('/pages/:id', async (c) => {
     patch.wrappedKey = body.wrappedKey;
   }
 
-  const changed = patch.title !== undefined && patch.title !== got.page.title ||
-    patch.icon !== undefined && patch.icon !== got.page.icon ||
-    patch.cover !== undefined && patch.cover !== got.page.cover;
-  await updatePage(c.env.DB, got.page.id, patch, changed ? recordWorkspaceActivity(c.env.DB, {
-    ...workspaceActivityActor(c.get('user')), pageId: got.page.id, kind: 'pageEdited', requireChange: true,
-  }) : undefined);
-
-  return c.json((await getPage(c.env.DB, got.page.id)) ?? got.page);
+  await updatePage(c.env.DB, got.page.id, patch, c.get('user'));
+  const page = (await getPage(c.env.DB, got.page.id)) ?? got.page;
+  if (patch.wrappedKey && page.wrappedKey !== patch.wrappedKey)
+    return c.json({ error: t('api.pageKeyImmutable') }, 409);
+  return c.json(page);
 });
 
 /** Shared by the PUT and the sendBeacon POST, which must behave identically. */
@@ -571,9 +570,12 @@ async function savePageContent(c: Context<AppEnv>, id: string): Promise<Response
     c.env.DB.prepare(
       "SELECT CASE WHEN changes()=1 THEN 1 ELSE json('page_content_revision_conflict') END AS content_revision_guard",
     ),
-    ...((previous?.content ?? '') !== content ? [recordWorkspaceActivity(c.env.DB, {
-      ...workspaceActivityActor(c.get('user')), pageId: got.page.id, kind: 'pageEdited', createdAt: now,
-    })] : []),
+    ...((previous?.content ?? '') !== content ? [
+      recordPageEditor(c.env.DB, got.page.id, c.get('userId'), now),
+      recordWorkspaceActivity(c.env.DB, {
+        ...workspaceActivityActor(c.get('user')), pageId: got.page.id, kind: 'pageEdited', createdAt: now,
+      }),
+    ] : []),
   ];
   if (previous?.content) {
     statements.push(...documentSnapshot(c.env.DB, got.page.id, previous.content, now));
@@ -1165,6 +1167,7 @@ apiRouter.post('/history/:id/version/:filename/restore', async (c) => {
       ),
       db.prepare('UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=?').bind(now, page.id),
       ...documentSnapshot(db, page.id, previous.content, now),
+      recordPageEditor(db, page.id, actor.id, now),
       recordWorkspaceActivity(db, {
         ...workspaceActivityActor(actor), pageId: page.id, kind: 'pageEdited', createdAt: now,
       }),
