@@ -43,7 +43,7 @@
 }
 
 .qdb-export-row + .qdb-export-row { border-top: 1px solid var(--border-color); }
-.qdb-export-row select {
+.qdb-export-row :is(select, input[type="number"]) {
   max-width: 55%;
   min-height: 28px;
   padding: 2px 6px;
@@ -53,6 +53,9 @@
   color: var(--text-primary);
   font: inherit;
 }
+
+.qdb-export-row input[type="number"] { width: 5.5em; text-align: end; }
+.qdb-export-row input[type="number"][aria-invalid="true"] { border-color: var(--danger); }
 
 .qdb-export-row input[type="checkbox"] {
   flex: none;

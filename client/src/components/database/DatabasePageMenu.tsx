@@ -280,35 +280,45 @@ export function DatabasePageMenu({
     exportRequest.current = controller;
     const { signal } = controller;
     try {
-      const [data, { exportDatabase }] = await Promise.all([
+      const [data, renderer] = await Promise.all([
         api.fetchDatabase(pageId, signal, workspaceId),
-        import('../../lib/databaseExport'),
+        options.format === 'pdf' ? import('../../lib/databaseExportPdf') : import('../../lib/databaseExport'),
       ]);
       if (!data.permission || (requiresFullExportAccess && data.permission !== 'full'))
         throw new Error(t('dbx.exportDialog.accessChanged'));
       const viewId = options.scope === 'current' ? exportViewId.current : data.defaultViewId;
       const view = data.views.find(({ id }) => id === viewId);
       if (!view) throw new Error(t('dbx.exportDialog.viewChanged'));
-      const html = options.format === 'html';
-      const includeComments = html && options.includeComments;
-      const loadPage = options.includeSubpages
-        ? await databaseExportPageLoader(workspaceId, source.workspaceId ?? null, signal, html)
-        : undefined;
-      const { blob, filename } = await exportDatabase({
-        data, view, databaseId: pageId, titleFallback: t('sidebar.untitledDatabase'), format: options.format, locale,
-        includeSubpages: options.includeSubpages, createFolders: options.createFolders ?? false,
-        includeFiles: options.includeFiles,
-        loadLinkedView: html && options.includeSubpages
-          ? (host, id) => databaseExportLinkedView(host, id, workspaceId, signal) : undefined,
-        loadAsset: html && options.includeFiles !== false ? (url) => databaseExportAsset(url, signal) : undefined,
-        ...(includeComments && {
-          loadComments: (id: string) => databaseExportComments(id, workspaceId, signal, id !== pageId),
-          commentLabels: { title: t('comments.title'), anonymous: t('comments.anonymous'), edited: t('comments.edited') },
-        }),
-        loadPage, choices: exportChoices, signal,
-      });
+      const input = {
+        data, view, titleFallback: t('sidebar.untitledDatabase'), locale,
+        includeFiles: options.includeFiles, choices: exportChoices, signal,
+      };
+      let result: { blob: Blob; filename: string };
+      if ('exportDatabasePdf' in renderer) {
+        result = await renderer.exportDatabasePdf({
+          ...input, pageSize: options.pageSize, scale: options.scalePercent, origin: window.location.origin,
+        });
+      } else {
+        const html = options.format === 'html';
+        const includeComments = html && options.includeComments;
+        const loadPage = options.includeSubpages
+          ? await databaseExportPageLoader(workspaceId, source.workspaceId ?? null, signal, html)
+          : undefined;
+        result = await renderer.exportDatabase({
+          ...input, databaseId: pageId, format: html ? 'html' : 'markdown',
+          includeSubpages: options.includeSubpages, createFolders: options.createFolders ?? false,
+          loadLinkedView: html && options.includeSubpages
+            ? (host, id) => databaseExportLinkedView(host, id, workspaceId, signal) : undefined,
+          loadAsset: html && options.includeFiles !== false ? (url) => databaseExportAsset(url, signal) : undefined,
+          ...(includeComments && {
+            loadComments: (id: string) => databaseExportComments(id, workspaceId, signal, id !== pageId),
+            commentLabels: { title: t('comments.title'), anonymous: t('comments.anonymous'), edited: t('comments.edited') },
+          }),
+          loadPage,
+        });
+      }
       if (!isCurrent() || signal.aborted) return;
-      downloadFile(blob, filename);
+      downloadFile(result.blob, result.filename);
       setNotice({ text: t('page.actions.exported'), error: false });
     } finally {
       if (exportRequest.current === controller) exportRequest.current = null;
