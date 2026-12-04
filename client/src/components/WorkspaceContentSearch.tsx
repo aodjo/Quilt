@@ -1,15 +1,17 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { FileText, LockKeyhole, RotateCcw, Search, Table2, Trash2 } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ArrowUpRight, FileText, LockKeyhole, RotateCcw, Search, SlidersHorizontal, Table2, Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
 import * as api from '../lib/api';
+import { emptyWorkspaceContentFilters, workspaceContentFilterQuery } from '../lib/workspaceContentFilters';
 import { PageActionMenu } from './PageActionMenu';
 import { WorkspaceAdminDialog } from './WorkspaceAdminDialog';
+import { WorkspaceContentFilters } from './WorkspaceContentFilters';
 
 type ContentAction = {
   kind: 'permissions' | api.WorkspaceRestoreDestination | 'delete';
-  item: api.WorkspaceContentItem;
+  item: api.WorkspaceArchivedContentItem;
   title: string;
 };
 
@@ -20,6 +22,75 @@ interface SearchResults {
   items: api.WorkspaceContentItem[];
   nextCursor: string | null;
   error?: string;
+}
+
+const contentItemId = (item: api.WorkspaceContentItem) => item.status === 'active' ? item.pageId : item.trashId;
+
+function ContentDate({ timestamp, formatter, label, name }: {
+  timestamp: number;
+  formatter: Intl.DateTimeFormat;
+  label?: string;
+  name?: string;
+}) {
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return null;
+  return <span className="workspace-content-date">
+    {label && <span>{label}</span>}
+    <time data-workspace-content-deadline={label ? undefined : ''} dateTime={date.toISOString()}>{formatter.format(date)}</time>
+    {name && <span>{name}</span>}
+  </span>;
+}
+
+function ContentResultRow({ item, formatter, onOpen, onAction }: {
+  item: api.WorkspaceContentItem;
+  formatter: Intl.DateTimeFormat;
+  onOpen: (pageId: string) => void;
+  onAction: (action: ContentAction) => void;
+}) {
+  const { t } = useI18n();
+  const title = item.protected ? t(item.type === 'database' ? 'workspace.content.protectedDatabase' : 'workspace.content.protectedPage')
+    : item.title || t(item.type === 'database' ? 'sidebar.untitledDatabase' : 'common.untitled');
+  const location = item.parentTitle || item.teamspaceName || (item.scope === 'team' ? t('workspace.content.teamspace')
+    : item.scope === 'personal' ? t('workspace.content.privatePages') : '');
+  const info = [location, item.ownerName, t(`workspace.content.audience.${item.audience}`)].filter(Boolean).join(' · ');
+  const Icon = item.protected ? LockKeyhole : item.type === 'database' ? Table2 : FileText;
+  const choose = (kind: ContentAction['kind']) => () => {
+    if (item.status !== 'active') onAction({ kind, item, title });
+  };
+
+  return <tr data-workspace-content-row={contentItemId(item)}>
+    <th scope="row"><span className="workspace-content-entry">
+      <Icon size={17} aria-hidden="true" />
+      <span><span className="workspace-content-title">{title}</span>
+        {info && <span className="workspace-content-location">{info}</span>}</span>
+    </span></th>
+    {item.status === 'active' ? (
+      <>
+        <td>
+          <ContentDate timestamp={item.createdAt} formatter={formatter} label={t('workspace.content.created')}
+            name={item.creatorName} />
+          <ContentDate timestamp={item.editedAt} formatter={formatter} label={t('workspace.content.edited')}
+            name={item.lastEditorName} />
+        </td>
+        <td>{item.canOpen && <button type="button" className="modal-btn workspace-content-open"
+          data-workspace-content-open="" aria-label={t('workspace.content.openPage')} title={t('workspace.content.openPage')}
+          onClick={() => onOpen(item.pageId)}>
+          <ArrowUpRight size={15} aria-hidden="true" /><span>{t('workspace.content.openPage')}</span>
+        </button>}</td>
+      </>
+    ) : (
+      <>
+        <td><ContentDate timestamp={item.expiresAt} formatter={formatter} /></td>
+        <td><PageActionMenu label={t('workspace.content.actions', { title })} groups={[[
+          { id: 'workspace-original-permissions', label: t('workspace.content.originalPermissions'), icon: <LockKeyhole size={16} />, run: choose('permissions') },
+          { id: 'workspace-restore-original', label: t('workspace.content.restoreOriginal'), icon: <RotateCcw size={16} />, run: choose('original') },
+          { id: 'workspace-restore-private', label: t('workspace.content.restorePrivate'), icon: <RotateCcw size={16} />, run: choose('private') },
+        ], [
+          { id: 'workspace-purge', label: t('trash.deletePermanent'), icon: <Trash2 size={16} />, danger: true, run: choose('delete') },
+        ]]} /></td>
+      </>
+    )}
+  </tr>;
 }
 
 function PermissionsSummary({ permissions, workspaceName }: {
@@ -159,8 +230,11 @@ export function WorkspaceContentSearch({ workspaceId, workspaceName, onClose }: 
   const { refreshPages } = useAppContext();
   const navigate = useNavigate();
   const headingId = useId();
-  const [status, setStatus] = useState<api.WorkspaceContentStatus>('trash');
+  const filterId = useId();
+  const [status, setStatus] = useState<api.WorkspaceContentStatus>('active');
   const [query, setQuery] = useState('');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [draft, setDraft] = useState(emptyWorkspaceContentFilters);
   const [refresh, setRefresh] = useState(0);
   const [result, setResult] = useState<SearchResults>();
   const [pagination, setPagination] = useState<{ key: string; pending: boolean; error?: string }>();
@@ -168,15 +242,20 @@ export function WorkspaceContentSearch({ workspaceId, workspaceName, onClose }: 
   const [notice, setNotice] = useState<CompletedAction['message']>();
   const currentRequest = useRef<AbortController>(null);
   const search = query.trim();
-  const queryKey = JSON.stringify([workspaceId, status, search, refresh]);
+  const { criteria, invalidCreated, invalidEdited } = useMemo(() => workspaceContentFilterQuery(draft), [draft]);
+  const invalidRange = invalidCreated || invalidEdited;
+  const filterCount = [draft.teamspaceId, draft.creatorId, draft.sharedWithId, draft.audience,
+    draft.createdFrom || draft.createdTo, draft.editedFrom || draft.editedTo].filter(Boolean).length;
+  const queryKey = JSON.stringify([workspaceId, status, search, criteria, refresh]);
   const visibleResult = result?.key === queryKey ? result : undefined;
   const moreState = pagination?.key === queryKey ? pagination : undefined;
 
   useEffect(() => {
+    if (invalidRange) return;
     const controller = new AbortController();
     currentRequest.current = controller;
     const timer = window.setTimeout(() => {
-      void api.fetchWorkspaceContent(workspaceId, { status, query: search }, controller.signal).then(
+      void api.fetchWorkspaceContent(workspaceId, { status, query: search, ...criteria }, controller.signal).then(
         (payload) => { if (!controller.signal.aborted) setResult({ key: queryKey, ...payload }); },
         (error: unknown) => {
           if (!controller.signal.aborted) setResult({ key: queryKey, items: [], nextCursor: null,
@@ -188,7 +267,7 @@ export function WorkspaceContentSearch({ workspaceId, workspaceName, onClose }: 
       window.clearTimeout(timer);
       currentRequest.current?.abort();
     };
-  }, [queryKey, search, status, workspaceId]);
+  }, [criteria, invalidRange, queryKey, search, status, workspaceId]);
 
   const loadMore = async () => {
     const cursor = visibleResult?.nextCursor;
@@ -197,12 +276,12 @@ export function WorkspaceContentSearch({ workspaceId, workspaceName, onClose }: 
     currentRequest.current = controller;
     setPagination({ key: queryKey, pending: true });
     try {
-      const payload = await api.fetchWorkspaceContent(workspaceId, { status, query: search, cursor }, controller.signal);
+      const payload = await api.fetchWorkspaceContent(workspaceId, { status, query: search, cursor, ...criteria }, controller.signal);
       if (controller.signal.aborted) return;
       setResult((current) => {
         if (current?.key !== queryKey) return current;
-        const seen = new Set(current.items.map(({ trashId }) => trashId));
-        return { ...current, nextCursor: payload.nextCursor, items: [...current.items, ...payload.items.filter(({ trashId }) => !seen.has(trashId))] };
+        const seen = new Set(current.items.map(contentItemId));
+        return { ...current, nextCursor: payload.nextCursor, items: [...current.items, ...payload.items.filter((item) => !seen.has(contentItemId(item)))] };
       });
       setPagination({ key: queryKey, pending: false });
     } catch (error) {
@@ -210,14 +289,16 @@ export function WorkspaceContentSearch({ workspaceId, workspaceName, onClose }: 
     }
   };
 
+  const openPage = (pageId: string) => {
+    if (api.getWorkspaceId() !== workspaceId) return;
+    onClose();
+    navigate(`/${encodeURIComponent(pageId)}`);
+  };
   const finishAction = async (result: CompletedAction, signal: AbortSignal) => {
     if (api.getWorkspaceId() !== workspaceId || signal.aborted) return;
     if (result.pageId) {
       await refreshPages().catch(() => undefined);
-      if (api.getWorkspaceId() === workspaceId && !signal.aborted) {
-        onClose();
-        navigate(`/${encodeURIComponent(result.pageId)}`);
-      }
+      if (!signal.aborted) openPage(result.pageId);
       return;
     }
     setAction(undefined);
@@ -225,11 +306,9 @@ export function WorkspaceContentSearch({ workspaceId, workspaceName, onClose }: 
     setRefresh((version) => version + 1);
   };
 
-  const formatter = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
-  const titleFor = ({ protected: isProtected, title, type }: api.WorkspaceContentItem) =>
-    isProtected ? t(type === 'database' ? 'workspace.content.protectedDatabase' : 'workspace.content.protectedPage')
-      : title || t(type === 'database' ? 'sidebar.untitledDatabase' : 'common.untitled');
-  const deadlineLabel = t(status === 'trash' ? 'workspace.content.trashDeadline' : 'workspace.content.deletedDeadline');
+  const formatter = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }), [locale]);
+  const dateHeading = t(status === 'active' ? 'workspace.content.activity'
+    : status === 'trash' ? 'workspace.content.trashDeadline' : 'workspace.content.deletedDeadline');
   return (
     <section className="workspace-admin-panel" aria-labelledby={headingId}>
       <h2 id={headingId}>{t('workspace.content.title')}</h2>
@@ -244,51 +323,36 @@ export function WorkspaceContentSearch({ workspaceId, workspaceName, onClose }: 
         <label>
           <span className="settings-label">{t('workspace.content.status')}</span>
           <select className="settings-input" data-workspace-content-status="" value={status}
-            onChange={(event) => setStatus(event.target.value === 'deleted' ? 'deleted' : 'trash')}>
+            onChange={(event) => setStatus(event.target.value as api.WorkspaceContentStatus)}>
+            <option value="active">{t('workspace.content.active')}</option>
             <option value="trash">{t('workspace.content.inTrash')}</option>
             <option value="deleted">{t('workspace.content.deleted')}</option>
           </select>
         </label>
+        <button type="button" className="modal-btn workspace-content-filter-toggle" data-workspace-content-filter-toggle=""
+          aria-expanded={filtersOpen} aria-controls={filtersOpen ? filterId : undefined} onClick={() => setFiltersOpen((open) => !open)}>
+          <SlidersHorizontal size={15} aria-hidden="true" />
+          {t(filterCount ? 'workspace.content.filtersCount' : 'workspace.content.filters', { count: String(filterCount) })}
+        </button>
       </div>
+      {filtersOpen && <WorkspaceContentFilters id={filterId} workspaceId={workspaceId} draft={draft}
+        invalidCreated={invalidCreated} invalidEdited={invalidEdited}
+        onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))}
+        onClear={() => setDraft(emptyWorkspaceContentFilters)} />}
       {notice && <p className="settings-message success" role="status">{t(`workspace.content.${notice}Result`)}</p>}
-      {!visibleResult ? <p className="workspace-admin-feedback" role="status">{t('common.loading')}</p>
+      {invalidRange ? <p className="workspace-admin-feedback" role="alert">{t('workspace.content.invalidDateRange')}</p>
+        : !visibleResult ? <p className="workspace-admin-feedback" role="status">{t('common.loading')}</p>
         : visibleResult.error !== undefined ? <div className="workspace-admin-feedback" role="alert">
           <span>{visibleResult.error || t('workspace.content.searchFailed')}</span>
           <button type="button" className="modal-btn" onClick={() => setRefresh((version) => version + 1)}>{t('trash.retry')}</button>
         </div> : !visibleResult.items.length ? <p className="workspace-admin-feedback" role="status">{t('workspace.content.empty')}</p>
-        : <div className="workspace-content-table">
+        : <div className="workspace-content-table" data-workspace-content-table-status={status}>
           <table>
-            <thead><tr><th scope="col">{t('workspace.content.page')}</th><th scope="col">{deadlineLabel}</th>
+            <thead><tr><th scope="col">{t('workspace.content.page')}</th><th scope="col">{dateHeading}</th>
               <th scope="col"><span className="workspace-admin-visually-hidden">{t('workspace.content.actionsColumn')}</span></th></tr></thead>
             <tbody>
-              {visibleResult.items.map((item) => {
-                const title = titleFor(item);
-                const location = item.parentTitle || (item.scope === 'team' ? t('workspace.content.teamspace')
-                  : item.scope === 'personal' ? t('workspace.content.privatePages') : '');
-                const info = [location, item.ownerName].filter(Boolean).join(' · ');
-                const expiresAt = new Date(item.expiresAt);
-                const choose = (kind: ContentAction['kind']) => () => {
-                  setNotice(undefined);
-                  setAction({ kind, item, title });
-                };
-                const Icon = item.protected ? LockKeyhole : item.type === 'database' ? Table2 : FileText;
-                return <tr key={item.trashId} data-workspace-content-row={item.trashId}>
-                  <th scope="row"><span className="workspace-content-entry">
-                    <Icon size={17} aria-hidden="true" />
-                    <span><span className="workspace-content-title">{title}</span>
-                      {info && <span className="workspace-content-location">{info}</span>}</span>
-                  </span></th>
-                  <td>{Number.isFinite(expiresAt.getTime()) && <time data-workspace-content-deadline=""
-                    dateTime={expiresAt.toISOString()}>{formatter.format(expiresAt)}</time>}</td>
-                  <td><PageActionMenu label={t('workspace.content.actions', { title })} groups={[[
-                    { id: 'workspace-original-permissions', label: t('workspace.content.originalPermissions'), icon: <LockKeyhole size={16} />, run: choose('permissions') },
-                    { id: 'workspace-restore-original', label: t('workspace.content.restoreOriginal'), icon: <RotateCcw size={16} />, run: choose('original') },
-                    { id: 'workspace-restore-private', label: t('workspace.content.restorePrivate'), icon: <RotateCcw size={16} />, run: choose('private') },
-                  ], [
-                    { id: 'workspace-purge', label: t('trash.deletePermanent'), icon: <Trash2 size={16} />, danger: true, run: choose('delete') },
-                  ]]} /></td>
-                </tr>;
-              })}
+              {visibleResult.items.map((item) => <ContentResultRow key={contentItemId(item)} item={item} formatter={formatter}
+                onOpen={openPage} onAction={(next) => { setNotice(undefined); setAction(next); }} />)}
             </tbody>
           </table>
           {visibleResult.nextCursor && <div className="workspace-content-pagination">

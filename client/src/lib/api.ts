@@ -2,11 +2,12 @@ import { getPreferredLocale } from '../i18n/locale';
 import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
 import type { DbConditionalColorOperation, DbConditionalColorRule, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
-import type { WorkspaceContentPermissions, WorkspaceContentRestoreResult, WorkspaceContentResults,
+import type { WorkspaceContentFacets, WorkspaceContentFilters, WorkspaceContentPermissions, WorkspaceContentRestoreResult, WorkspaceContentResults,
   WorkspaceContentStatus, WorkspaceRestoreDestination } from '../../../worker/src/lib/workspace-content-types';
 export type { CommentTextAnchor, CommentTextRange } from '../../../worker/src/lib/comment-text-anchor';
 export type { TrashItem, TrashPreview };
-export type { WorkspaceContentItem, WorkspaceContentPermissions, WorkspaceContentStatus, WorkspaceRestoreDestination }
+export type { WorkspaceArchivedContentItem, WorkspaceContentAudience, WorkspaceContentFacets, WorkspaceContentFilters,
+  WorkspaceContentItem, WorkspaceContentPermissions, WorkspaceContentStatus, WorkspaceRestoreDestination }
   from '../../../worker/src/lib/workspace-content-types';
 
 const BASE = '/api';
@@ -697,12 +698,24 @@ function workspaceContentPath(workspaceId: string, trashId?: string) {
   return trashId === undefined ? base : `${base}/${encodeURIComponent(trashId)}`;
 }
 
-export function fetchWorkspaceContent(workspaceId: string, filters: { status: WorkspaceContentStatus; query: string; cursor?: string },
-  signal?: AbortSignal) {
-  const query = new URLSearchParams({ status: filters.status });
-  if (filters.query) query.set('q', filters.query);
-  if (filters.cursor) query.set('cursor', filters.cursor);
+export function fetchWorkspaceContent(workspaceId: string, filters: WorkspaceContentFilters & {
+  status: WorkspaceContentStatus;
+  query: string;
+  cursor?: string;
+}, signal?: AbortSignal) {
+  const { status, query: search, cursor, ...criteria } = filters;
+  const query = new URLSearchParams({ status });
+  if (search) query.set('q', search);
+  if (cursor) query.set('cursor', cursor);
+  for (const [name, value] of Object.entries(criteria))
+    if (value !== undefined) query.set(name, String(value));
   return request<WorkspaceContentResults>(`${workspaceContentPath(workspaceId)}?${query}`, {
+    headers: { 'X-Workspace-Id': workspaceId }, signal, cache: 'no-store',
+  });
+}
+
+export function fetchWorkspaceContentFacets(workspaceId: string, signal?: AbortSignal) {
+  return request<WorkspaceContentFacets>(`${workspaceContentPath(workspaceId)}/facets`, {
     headers: { 'X-Workspace-Id': workspaceId }, signal, cache: 'no-store',
   });
 }
