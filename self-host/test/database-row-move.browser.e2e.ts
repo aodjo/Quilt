@@ -1,0 +1,394 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getRequestListener } from '@hono/node-server';
+import { Hono } from 'hono';
+import { chromium, type Locator } from 'playwright';
+import { parseContent } from '../../client/src/lib/editor/serialization';
+import { createWorkspace } from '../../worker/src/db/workspaces';
+import type { DbData, DbMutation } from '../../worker/src/lib/database-types';
+import type { DatabaseRowMovePropertyLoss, DatabaseRowMoveRequest, DatabaseRowMoveResult } from '../../worker/src/lib/database-row-move-types';
+import type { LibraryMoveDestination } from '../../worker/src/lib/library-move-types';
+import { startSession } from '../../worker/src/lib/session';
+import type { AppEnv, Page } from '../../worker/src/types';
+import { createHost } from '../src/app';
+import { FileBucket, SqliteDatabase } from '../src/storage';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const directory = mkdtempSync(join(tmpdir(), 'quilt-database-row-move-browser-'));
+const screenshots = join(root, '.playwright-mcp');
+mkdirSync(screenshots, { recursive: true });
+const database = new SqliteDatabase(join(directory, 'quilt.sqlite'), join(root, 'worker/migrations'));
+database.sqlite.exec(`INSERT INTO users(id,username,name,email,email_verified,created_at,updated_at) VALUES
+  ('owner','owner','항목 이동 소유자','owner@example.test',1,1,1),
+  ('member','member','항목 이동 조회자','member@example.test',1,1,1)`);
+const workspace = await createWorkspace(database.binding(), 'owner', '데이터베이스 항목 이동 검증');
+database.sqlite.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at) VALUES (?,?,'member',1)")
+  .run(workspace.id, 'member');
+
+const server = createServer();
+server.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+const host = createHost(database, new FileBucket(join(directory, 'uploads')), {
+  SESSION_SECRET: 'database-row-move-browser-fixture-secret', PUBLIC_ORIGIN: origin,
+}, join(root, 'client/dist'));
+server.on('request', getRequestListener(host.fetch));
+host.rooms.attach(server, origin);
+const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || undefined, headless: true });
+
+type ContentPage = Page & { content: string; permission?: string };
+const runtimeErrors: string[] = [];
+let stage = 'fixture';
+
+try {
+  const auth = new Hono<AppEnv>();
+  auth.get('/:id', async (context) => {
+    await startSession(context, { userId: context.req.param('id'), createdAt: Date.now() });
+    return context.text('ok');
+  });
+  const signIn = async (id: string) => {
+    const response = await auth.request(`http://localhost/${id}`, undefined, host.bindings);
+    const pair = response.headers.get('set-cookie')!.split(';')[0];
+    const separator = pair.indexOf('=');
+    const context = await browser.newContext({ locale: 'ko-KR', timezoneId: 'Asia/Seoul', viewport: { width: 1440, height: 900 } });
+    await context.addCookies([{ name: pair.slice(0, separator), value: decodeURIComponent(pair.slice(separator + 1)), url: origin }]);
+    await context.addInitScript(({ id, workspaceId }) => {
+      localStorage.setItem('quilt.locale', 'ko');
+      const key = `quilt.workspace.${id}`;
+      if (!localStorage.getItem(key)) localStorage.setItem(key, workspaceId);
+    }, { id, workspaceId: workspace.id });
+    return context;
+  };
+  const [owner, member] = await Promise.all([signIn('owner'), signIn('member')]);
+  const request = async <T>(path: string, method = 'GET', data?: unknown, context = owner) => {
+    const response = await context.request.fetch(`${origin}${path}`, {
+      method, headers: { 'X-Workspace-Id': workspace.id }, ...(data === undefined ? {} : { data }),
+    });
+    assert.ok(response.ok(), `${method} ${path}: ${response.status()} ${await response.text()}`);
+    return response.json() as Promise<T>;
+  };
+  const makePage = (title: string, fields: Partial<Page> = {}, context = owner) =>
+    request<Page>('/api/pages', 'POST', { title, type: 'doc', scope: 'personal', ...fields }, context);
+  const pageApi = (id: string) => `/api/pages/${id}`;
+  const databaseApi = (page: Page) => `/api/database/${page.id}`;
+  const readDb = (page: Page) => request<DbData>(databaseApi(page));
+  const mutate = (page: Page, operation: DbMutation) => request<DbData>(`${databaseApi(page)}/mutate`, 'POST', operation);
+  const body = (text: string) => JSON.stringify([{
+    id: 'database-row-move-heading', type: 'heading', props: { level: 2 }, children: [],
+    content: [{ type: 'text', text: '항목에서 유지되는 구조', styles: {} }],
+  }, {
+    id: 'database-row-move-body', type: 'paragraph', props: {}, children: [],
+    content: [{ type: 'text', text, styles: { bold: true } }],
+  }]);
+  const saveBody = (id: string, text: string) => request(`${pageApi(id)}/content`, 'PUT', { content: body(text) });
+  const readBody = async (id: string, text: string) => {
+    const entry = await request<ContentPage>(pageApi(id));
+    assert.equal(entry.id, id);
+    assert.deepEqual(parseContent(entry.content), parseContent(body(text)));
+    return entry;
+  };
+
+  const source = await makePage('원본 항목 데이터베이스', { type: 'database' });
+  const target = await makePage('도착 항목 데이터베이스', { type: 'database' });
+  const folder = await makePage('일반 문서의 상위 페이지');
+  const readOnlyTarget = await makePage('조회 전용 대상 데이터베이스', { type: 'database' }, member);
+  await request(`${pageApi(readOnlyTarget.id)}/sharing/people`, 'POST', { email: 'owner@example.test', permission: 'view' }, member);
+  assert.equal((await request<ContentPage>(pageApi(readOnlyTarget.id))).permission, 'view');
+  await mutate(source, { type: 'property.add', property: { id: 'source-points', name: '예상 점수', type: 'number' } });
+  await mutate(target, { type: 'property.add', property: { id: 'target-points', name: '예상 점수', type: 'number' } });
+  await mutate(source, { type: 'property.add', property: { id: 'source-state', name: '업무 단계', type: 'select', options: [
+    { id: 'source-in-progress', name: '진행 중', color: 'blue' },
+  ] } });
+  await mutate(target, { type: 'property.add', property: { id: 'target-state', name: '업무 단계', type: 'select', options: [
+    { id: 'target-in-progress', name: '진행 중', color: 'blue' },
+  ] } });
+  await mutate(target, { type: 'property.add', property: { id: 'target-notes', name: '대상 전용 메모', type: 'text' } });
+
+  const itemTitle = '주소를 간직한 원래 항목';
+  const itemBody = '데이터베이스와 일반 문서를 오가도 보존되는 본문';
+  const childBody = '원래 항목 아래에 그대로 남는 하위 페이지 내용';
+  const sourceRowId = 'canonical-move-source';
+  const now = new Date().toISOString();
+  await mutate(source, { type: 'row.add', row: { id: sourceRowId,
+    cells: { title: itemTitle, 'source-points': 37, 'source-state': 'source-in-progress' }, createdAt: now, updatedAt: now } });
+  await mutate(source, { type: 'row.add', row: { id: 'unselected-source', cells: { title: '원본에 남을 행' }, createdAt: now, updatedAt: now } });
+  await mutate(target, { type: 'row.add', row: { id: sourceRowId, cells: { title: '대상에 원래 있던 행', 'target-points': 5 },
+    createdAt: now, updatedAt: now } });
+  const { pageId } = await request<{ pageId: string }>(`${databaseApi(source)}/row/${sourceRowId}/page`);
+  await saveBody(pageId, itemBody);
+  const child = await makePage('항목에 딸린 일반 문서', { parentId: pageId });
+  await saveBody(child.id, childBody);
+  const original = await readBody(pageId, itemBody);
+  const sourceBefore = await readDb(source);
+  const targetBefore = await readDb(target);
+
+  const page = await owner.newPage();
+  page.setDefaultTimeout(15_000);
+  page.on('pageerror', (error) => runtimeErrors.push(error.message));
+  const search = page.locator('[data-library-move-search]');
+  const confirm = page.locator('button[data-library-bulk-confirm]:visible');
+  const row = (id: string) => page.locator(`.qdb-table tr[data-row-id="${id}"]`);
+  const screenshot = (name: string) => page.screenshot({ path: join(screenshots, `database-row-move-${name}.png`), fullPage: true });
+  const openMove = async (menu: Locator) => {
+    await menu.locator('[data-page-action-menu-trigger]').click();
+    await menu.locator('[data-page-action="move"]:visible').click();
+    await search.waitFor();
+  };
+  const applyMove = async (database: Page, rowIds: string[], destination: LibraryMoveDestination, confirmation?: string) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === `${databaseApi(database)}/rows/move` && entry.request().method() === 'POST'),
+      confirm.click(),
+    ]);
+    const sent = response.request().postDataJSON() as DatabaseRowMoveRequest;
+    assert.equal(sent.rowIds.length, rowIds.length);
+    assert.deepEqual(new Set(sent.rowIds), new Set(rowIds));
+    assert.deepEqual(sent.destination, destination);
+    assert.equal(sent.confirmation, confirmation);
+    return response;
+  };
+
+  stage = 'existing database row moves from its side peek into a second database';
+  await page.goto(`${origin}/${source.id}`);
+  await row(sourceRowId).locator('.qdb-open-row').click();
+  const peek = page.locator('.qdb-row-detail');
+  await peek.getByText(itemBody, { exact: true }).waitFor();
+  await openMove(peek.locator('.qdb-row-header'));
+  await search.fill(readOnlyTarget.title);
+  assert.equal(await page.locator(`[data-library-move-database="${readOnlyTarget.id}"]`).count(), 0);
+  await search.fill(target.title);
+  await page.locator(`[data-library-move-database="${target.id}"]`).click();
+  await screenshot('database-picker');
+  const moved = await applyMove(source, [sourceRowId], { kind: 'database', databaseId: target.id });
+  assert.ok(moved.ok(), await moved.text());
+  const into = await moved.json() as DatabaseRowMoveResult;
+  assert.deepEqual(into.movedIds, [pageId]);
+  assert.equal(into.rows.length, 1);
+  const targetRowId = into.rows[0].rowId;
+  assert.ok(targetRowId);
+  assert.deepEqual(into.rows[0], { sourceRowId, pageId, rowId: targetRowId });
+  assert.notEqual(targetRowId, sourceRowId);
+  await confirm.waitFor({ state: 'hidden' });
+
+  const sourceAfter = await readDb(source);
+  const targetAfter = await readDb(target);
+  assert.deepEqual(sourceAfter.rows, sourceBefore.rows.filter(({ id }) => id !== sourceRowId));
+  assert.deepEqual(targetAfter.rows.filter(({ id }) => id !== targetRowId), targetBefore.rows);
+  assert.deepEqual(targetAfter.schema, targetBefore.schema);
+  assert.deepEqual(targetAfter.views, targetBefore.views);
+  const targetRow = targetAfter.rows.find(({ id }) => id === targetRowId);
+  assert.ok(targetRow);
+  assert.equal(targetRow.pageId, pageId);
+  assert.deepEqual(targetRow.cells, { title: itemTitle, 'target-points': 37, 'target-state': 'target-in-progress' });
+  assert.equal((await request<{ pageId: string }>(`${databaseApi(target)}/row/${encodeURIComponent(targetRowId)}/page`)).pageId, pageId);
+  const afterDatabaseMove = await readBody(pageId, itemBody);
+  assert.equal(afterDatabaseMove.parentId, target.id);
+  assert.equal(afterDatabaseMove.title, original.title);
+  assert.equal(afterDatabaseMove.createdAt, original.createdAt);
+  assert.equal((await readBody(child.id, childBody)).parentId, pageId);
+
+  stage = 'original full-page URL now displays the destination database properties';
+  await page.waitForURL(`${origin}/${pageId}`);
+  await peek.waitFor({ state: 'hidden' });
+  const document = page.locator('.document-page');
+  await document.getByText(itemBody, { exact: true }).waitFor();
+  await document.locator('.qdb-row-property[data-property-id="target-points"]').getByText('37', { exact: true }).waitFor();
+  await document.locator('.qdb-row-property[data-property-id="target-state"]').getByText('진행 중', { exact: true }).waitFor();
+  assert.equal(await document.locator('.qdb-row-property[data-property-id="source-points"]').count(), 0);
+  assert.equal(new URL(page.url()).pathname, `/${pageId}`);
+  await screenshot('canonical-item');
+
+  stage = 'move to an ordinary page prompts before losing populated database properties';
+  await openMove(page.locator('.document-page-menu'));
+  await search.fill(folder.title);
+  await page.locator(`[data-library-move-page="${folder.id}"]`).click();
+  const destination = { kind: 'page', pageId: folder.id } as const;
+  const uncertain = await applyMove(target, [targetRowId], destination);
+  assert.equal(uncertain.status(), 409, await uncertain.text());
+  const warning = await uncertain.json() as DatabaseRowMovePropertyLoss;
+  assert.equal(warning.code, 'propertyLoss');
+  assert.deepEqual(new Set(warning.properties), new Set(['예상 점수', '업무 단계']));
+  assert.ok(typeof warning.confirmation === 'string' && warning.confirmation.length > 0);
+  assert.deepEqual((await readDb(target)).rows, targetAfter.rows);
+  assert.equal((await readBody(pageId, itemBody)).parentId, target.id);
+  const confirmationNotice = page.locator('[data-row-move-confirmation]');
+  await confirmationNotice.waitFor();
+  assert.match(await confirmationNotice.innerText(), /예상 점수/);
+  assert.match(await confirmationNotice.innerText(), /업무 단계/);
+  await screenshot('property-loss');
+
+  const detached = await applyMove(target, [targetRowId], destination, warning.confirmation);
+  assert.ok(detached.ok(), await detached.text());
+  const out = await detached.json() as DatabaseRowMoveResult;
+  assert.deepEqual(out.movedIds, [pageId]);
+  assert.deepEqual(out.rows, [{ sourceRowId: targetRowId, pageId }]);
+  await confirm.waitFor({ state: 'hidden' });
+  const final = await readBody(pageId, itemBody);
+  assert.equal(final.parentId, folder.id);
+  assert.equal(final.title, original.title);
+  assert.equal(final.createdAt, original.createdAt);
+  assert.equal((await readBody(child.id, childBody)).parentId, pageId);
+  assert.deepEqual((await readDb(target)).rows, targetBefore.rows);
+  await document.getByText(itemBody, { exact: true }).waitFor();
+  await document.locator('.qdb-row-properties').waitFor({ state: 'hidden' });
+  assert.equal(new URL(page.url()).pathname, `/${pageId}`);
+  await screenshot('ordinary-page');
+  await page.goto(`${origin}/${child.id}`);
+  await page.locator('.document-page').getByText(childBody, { exact: true }).waitFor();
+
+  stage = 'table selection moves and materializes two unopened rows while keeping the source view open';
+  const bulkSource = await makePage('일괄 항목 원본 데이터베이스', { type: 'database' });
+  const bulkTarget = await makePage('일괄 항목 대상 데이터베이스', { type: 'database' });
+  const bulkRows = [
+    { id: 'bulk-first-unopened', title: '일괄 이동할 첫 새 항목' },
+    { id: 'bulk-second-unopened', title: '일괄 이동할 둘째 새 항목' },
+  ];
+  const untouched = { id: 'bulk-untouched', title: '일괄 이동에서 제외한 행' };
+  for (const { id, title } of [...bulkRows, untouched]) {
+    await mutate(bulkSource, { type: 'row.add', row: { id, cells: { title }, createdAt: now, updatedAt: now } });
+  }
+  const bulkBefore = await readDb(bulkSource);
+  assert.ok(bulkBefore.rows.every(({ pageId: canonical }) => !canonical));
+  await page.goto(`${origin}/${bulkSource.id}`);
+  await row(untouched.id).waitFor();
+  const sourceUrl = page.url();
+  for (const { id } of bulkRows) {
+    await row(id).hover();
+    const checkbox = row(id).locator(`button[data-select-table-row="${id}"]`);
+    await checkbox.click();
+    assert.equal(await checkbox.getAttribute('aria-checked'), 'true');
+  }
+  await page.locator('button[data-table-bulk-move]').click();
+  await search.fill(bulkTarget.title);
+  await page.locator(`[data-library-move-database="${bulkTarget.id}"]`).click();
+  await screenshot('bulk-picker');
+  const bulkResponse = await applyMove(bulkSource, bulkRows.map(({ id }) => id), { kind: 'database', databaseId: bulkTarget.id });
+  assert.ok(bulkResponse.ok(), await bulkResponse.text());
+  const batch = await bulkResponse.json() as DatabaseRowMoveResult;
+  assert.equal(batch.rows.length, bulkRows.length);
+  assert.deepEqual(new Set(batch.movedIds), new Set(batch.rows.map(({ pageId: canonical }) => canonical)));
+  await confirm.waitFor({ state: 'hidden' });
+  for (const { id } of bulkRows) await row(id).waitFor({ state: 'hidden' });
+  await row(untouched.id).getByText(untouched.title, { exact: true }).waitFor();
+  assert.equal(page.url(), sourceUrl);
+  assert.deepEqual((await readDb(bulkSource)).rows, bulkBefore.rows.filter(({ id }) => id === untouched.id));
+  const bulkDb = await readDb(bulkTarget);
+  assert.equal(bulkDb.rows.length, 2);
+  const destinationPage = await owner.newPage();
+  destinationPage.setDefaultTimeout(15_000);
+  destinationPage.on('pageerror', (error) => runtimeErrors.push(error.message));
+  await destinationPage.goto(`${origin}/${bulkTarget.id}`);
+  for (const { id, title } of bulkRows) {
+    const result = batch.rows.find(({ sourceRowId: movedId }) => movedId === id);
+    assert.ok(result?.rowId);
+    const canonical = await request<Page>(pageApi(result.pageId));
+    assert.equal(canonical.title, title);
+    assert.equal(canonical.parentId, bulkTarget.id);
+    assert.ok(bulkDb.rows.some(({ id: saved, pageId: page }) => saved === result.rowId && page === canonical.id));
+    await destinationPage.locator(`.qdb-table tr[data-row-id="${result.rowId}"]`).getByText(title, { exact: true }).waitFor();
+  }
+  await destinationPage.close();
+  assert.equal(page.url(), sourceUrl);
+
+  stage = 'an open full page adopts a destination schema with a lower numeric revision';
+  const reused = batch.rows.find(({ sourceRowId: id }) => id === bulkRows[0].id);
+  assert.ok(reused?.rowId);
+  const lowerTarget = await makePage('저장 개정이 낮은 대상 데이터베이스', { type: 'database' });
+  await mutate(lowerTarget, { type: 'property.add', property: { id: 'lower-marker', name: '새 대상에서만 보이는 속성', type: 'text' } });
+  for (const suffix of ['one', 'two', 'three']) {
+    await mutate(bulkTarget, { type: 'property.add', property: { id: `old-${suffix}`, name: `기존 데이터베이스 속성 ${suffix}`, type: 'text' } });
+  }
+  const highRevision = (await readDb(bulkTarget)).revision;
+  const reusedUrl = `${origin}/${reused.pageId}`;
+  await page.goto(reusedUrl);
+  const oldProperty = document.locator('.qdb-row-property[data-property-id="old-one"]');
+  const newProperty = document.locator('.qdb-row-property[data-property-id="lower-marker"]');
+  await oldProperty.waitFor();
+  await openMove(page.locator('.document-page-menu'));
+  await search.fill(lowerTarget.title);
+  await page.locator(`[data-library-move-database="${lowerTarget.id}"]`).click();
+  const lowering = await applyMove(bulkTarget, [reused.rowId], { kind: 'database', databaseId: lowerTarget.id });
+  assert.ok(lowering.ok(), await lowering.text());
+  await newProperty.waitFor();
+  await oldProperty.waitFor({ state: 'hidden' });
+  assert.equal(page.url(), reusedUrl);
+  const lowerDb = await readDb(lowerTarget);
+  assert.ok(lowerDb.revision < highRevision, `${lowerDb.revision} must be below ${highRevision}`);
+  assert.equal(lowerDb.rows[0]?.pageId, reused.pageId);
+  await screenshot('lower-revision');
+
+  stage = 'row action in a linked view moves the source item and keeps its host document open';
+  const linkedHost = await makePage('연결된 보기 호스트 문서');
+  const linkedHostBody = '연결된 보기 옆에 유지할 호스트 본문';
+  await saveBody(linkedHost.id, linkedHostBody);
+  const linkedRowId = 'linked-row-move-source';
+  const linkedRowTitle = '연결된 표에서 이동할 항목';
+  const linkedRowBody = '연결된 표를 통해 옮겨도 보존되는 항목 본문';
+  await mutate(source, { type: 'row.add', row: { id: linkedRowId,
+    cells: { title: linkedRowTitle, 'source-points': 11 }, createdAt: now, updatedAt: now } });
+  const { pageId: linkedRowPageId } = await request<{ pageId: string }>(`${databaseApi(source)}/row/${linkedRowId}/page`);
+  await saveBody(linkedRowPageId, linkedRowBody);
+  const linkedSourceBefore = await readDb(source);
+  const linkedTargetBefore = await readDb(target);
+  const sourceView = linkedSourceBefore.views.find(({ id }) => id === linkedSourceBefore.defaultViewId);
+  assert.ok(sourceView);
+  const linkId = crypto.randomUUID();
+  await request(`${databaseApi(source)}/linked`, 'POST', {
+    id: linkId, pageId: linkedHost.id, view: { ...sourceView, id: linkId, name: '이동을 실행할 연결된 보기' },
+  });
+  const linkedHostBefore = await request<ContentPage>(pageApi(linkedHost.id));
+  const linkedHostUrl = `${origin}/${linkedHost.id}`;
+  await page.goto(linkedHostUrl);
+  const linkedTable = document.locator('.quilt-linked-database .qdb-table');
+  const linkedRow = linkedTable.locator(`tr[data-row-id="${linkedRowId}"]`);
+  const untouchedLinkedRow = linkedTable.locator('tr[data-row-id="unselected-source"]');
+  await linkedRow.getByText(linkedRowTitle, { exact: true }).waitFor();
+  await linkedRow.hover();
+  await linkedRow.locator('button.qdb-row-actions').click();
+  await linkedRow.locator(`[data-row-move-action="${linkedRowId}"]`).click();
+  await search.fill(target.title);
+  await page.locator(`[data-library-move-database="${target.id}"]`).click();
+  await screenshot('linked-view-picker');
+  const linkedMove = await applyMove(source, [linkedRowId], { kind: 'database', databaseId: target.id });
+  assert.ok(linkedMove.ok(), await linkedMove.text());
+  const linkedResult = await linkedMove.json() as DatabaseRowMoveResult;
+  assert.deepEqual(linkedResult.movedIds, [linkedRowPageId]);
+  assert.deepEqual(linkedResult.rows, [{ sourceRowId: linkedRowId, rowId: linkedRowId, pageId: linkedRowPageId }]);
+  await confirm.waitFor({ state: 'hidden' });
+  await linkedRow.waitFor({ state: 'hidden' });
+  await untouchedLinkedRow.getByText('원본에 남을 행', { exact: true }).waitFor();
+  await document.getByText(linkedHostBody, { exact: true }).waitFor();
+  assert.equal(page.url(), linkedHostUrl);
+  assert.deepEqual((await readDb(source)).rows, linkedSourceBefore.rows.filter(({ id }) => id !== linkedRowId));
+  const linkedTargetAfter = await readDb(target);
+  assert.deepEqual(linkedTargetAfter.rows.filter(({ id }) => id !== linkedRowId), linkedTargetBefore.rows);
+  assert.deepEqual(linkedTargetAfter.rows.find(({ id }) => id === linkedRowId)?.cells, {
+    title: linkedRowTitle, 'target-points': 11,
+  });
+  assert.equal((await readBody(linkedRowPageId, linkedRowBody)).parentId, target.id);
+  assert.deepEqual(parseContent((await request<ContentPage>(pageApi(linkedHost.id))).content), parseContent(linkedHostBefore.content));
+  await page.reload();
+  await untouchedLinkedRow.waitFor();
+  assert.equal(await linkedRow.count(), 0);
+
+  assert.deepEqual(runtimeErrors, []);
+  console.log('Verified row moves from materialized pages and linked views, unopened bulk rows, value conversion, property-loss confirmation, and canonical pages.');
+} catch (error) {
+  console.error('Database row move browser failure stage:', stage, '\nBrowser runtime errors:', runtimeErrors);
+  const page = browser.contexts().flatMap((context) => context.pages()).at(-1);
+  if (page) {
+    console.error('Page:', page.url(), await page.locator('body').innerText().catch(() => ''));
+    await page.screenshot({ path: join(screenshots, 'database-row-move-browser-failure.png'), fullPage: true }).catch(() => {});
+  }
+  throw error;
+} finally {
+  await browser.close();
+  await host.rooms.close();
+  await new Promise<void>((done) => server.close(() => done()));
+  database.close();
+  rmSync(directory, { recursive: true, force: true });
+}
