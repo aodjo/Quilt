@@ -47,18 +47,21 @@ test('PDF ZIP uses real scoped descendants with offline file, relative navigatio
       { id: 'memo', type: 'text', name: '보이는 열' },
       { id: 'secret', type: 'text', name: '숨긴 열' },
       { id: 'file', type: 'file', name: '첨부' },
+      { id: 'hidden-file', type: 'file', name: '숨긴 파일' },
     ] },
     rows: [
-      { id: 'row', pageId: 'note', cells: { title: '같은 항목', memo: '참고 메모', secret: '비공개 내용', file: ['/uploads/my-image.png'] } },
+      { id: 'row', pageId: 'note', cells: { title: '같은 항목', memo: '참고 메모', secret: '비공개 내용', file: ['/uploads/my-image.png'],
+        'hidden-file': ['/uploads/hidden.png'] } },
       { id: 'lazy', cells: { title: '같은 항목', memo: '아직 열지 않은 항목' } },
       { id: 'moved', pageId: 'foreign', cells: { title: '이동한 항목' } },
-      { id: 'filtered', pageId: 'private', cells: { title: '필터된 항목' } },
+      { id: 'filtered', pageId: 'private', cells: { title: '필터된 항목', file: ['/uploads/filtered.jpg'] } },
     ],
   });
   const linkedViewId = '168b02f4-17df-499c-88ca-77d36afbc928';
   const schema = { properties: [{ id: 'title', type: 'title', name: '제목' }] };
   const nested = normalizeDatabase({ title: '중첩 표', schema, rows: [{ id: 'nested', cells: { title: '하위 행 하나' } }] });
-  const linked = normalizeDatabase({ title: '연결 보기', schema, rows: [{ id: 'linked', cells: { title: '연결된 표의 행' } }] });
+  const linked = normalizeDatabase({ title: '연결 보기', schema: { properties: [...schema.properties, { id: 'file', type: 'file', name: '참조' }] },
+    rows: [{ id: 'linked', cells: { title: '연결된 표의 행', file: ['/uploads/linked.gif'] } }] });
   const block = (id: string, type: string, text: string, props = {}) => ({
     id, type, content: text ? [{ type: 'text', text, styles: {} }] : [], props, children: [],
   });
@@ -75,17 +78,26 @@ test('PDF ZIP uses real scoped descendants with offline file, relative navigatio
           textRun('호칭 '), textRun('같은 표기', 'https://example.org/first'), textRun(' / '),
           textRun('같은 표기', 'https://example.org/second'), textRun(' / '),
           textRun('길게 이어지는 한글 링크 '.repeat(21).trim(), 'https://example.org/wrapped'), textRun(' / '),
-          textRun('업로드 이름', '/uploads/inline.png'),
+          textRun('업로드 이름', '/uploads/inline.webp'),
+          textRun(' / '), textRun('접근 불가', '/uploads/denied.jpg'),
         ] },
       ]) }],
-    ['child', { id: 'child', title: '중첩 문서', type: 'doc', parentId: 'note', content: '# 문서 본문' }],
+    ['child', { id: 'child', title: '중첩 문서', type: 'doc', parentId: 'note', content: JSON.stringify([
+      block('nested-text', 'heading', '문서 본문'),
+      block('nested-embed', 'urlEmbed', '포함한 파일', { url: '/uploads/my-image.png' }),
+    ]) }],
     ['nested-db', { id: 'nested-db', title: '중첩 표', type: 'database', parentId: 'note', content: '',
       database: { data: nested, view: nested.views[0] } }],
     ['foreign', { id: 'foreign', title: '다른 부모', type: 'doc', parentId: 'elsewhere', content: '# 공개할 수 없는 본문' }],
   ]);
   const lookups: string[] = [], linkedLookups: string[][] = [], requestedImages: string[] = [];
+  const originals = new Map([
+    ['my-image.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aFOsAAAAASUVORK5CYII=', 'base64')],
+    ['inline.webp', Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64')],
+    ['linked.gif', Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64')],
+  ]);
   let fontLoads = 0;
-  const view = { ...data.views[0], hiddenProperties: ['secret'],
+  const view = { ...data.views[0], hiddenProperties: ['secret', 'hidden-file'],
     filters: [{ id: 'exclude', propertyId: 'title', operator: 'not_equals' as const, value: '필터된 항목' }] };
   const options = {
     data, view, origin: 'https://quilt.example', databaseId: 'host', locale: 'ko', createFolders: true,
@@ -97,7 +109,9 @@ test('PDF ZIP uses real scoped descendants with offline file, relative navigatio
     },
     loadAsset: async (url: string) => {
       requestedImages.push(url);
-      return { name: 'my-image.png', bytes: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aFOsAAAAASUVORK5CYII=', 'base64') };
+      const name = url.slice('/uploads/'.length);
+      const bytes = originals.get(name);
+      return bytes ? { name, bytes } : null;
     },
   };
   const result = await exportDatabasePdfArchive(options);
@@ -105,14 +119,17 @@ test('PDF ZIP uses real scoped descendants with offline file, relative navigatio
   assert.equal(result.blob.type, 'application/zip');
   assert.equal(fontLoads, 1);
   assert.deepEqual(linkedLookups, [['note', linkedViewId]]);
-  assert.deepEqual(requestedImages, ['/uploads/my-image.png']);
+  const expectedUploads = ['/uploads/denied.jpg', '/uploads/inline.webp', '/uploads/linked.gif', '/uploads/my-image.png'];
+  assert.deepEqual([...requestedImages].sort(), expectedUploads);
   assert.deepEqual(new Set(lookups), new Set(['note', 'child', 'nested-db', 'foreign']));
   assert.ok(result.blob.size < 1_000_000, 'Embedded fonts should keep a multi-PDF archive small');
   const files = unzipSync(new Uint8Array(await result.blob.arrayBuffer()));
   assert.deepEqual(Object.keys(files), [
     '한글 자료.pdf', '한글 자료/같은 항목.pdf', '한글 자료/같은 항목/중첩 문서.pdf', '한글 자료/같은 항목/중첩 표.pdf',
     '한글 자료/같은 항목/중첩 표/하위 행 하나.pdf', '한글 자료/같은 항목 (2).pdf',
+    'assets/my-image.png', 'assets/linked.gif', 'assets/inline.webp',
   ]);
+  for (const [name, bytes] of originals) assert.deepEqual(files[`assets/${name}`], new Uint8Array(bytes));
   const root = await PDFDocument.load(files['한글 자료.pdf']);
   assert.match(documentText(root), /참고 메모/);
   assert.doesNotMatch(documentText(root), /비공개 내용|숨긴 열|필터된 항목/);
@@ -125,7 +142,7 @@ test('PDF ZIP uses real scoped descendants with offline file, relative navigatio
   const links = linkValues(row, 'URI');
   assert.deepEqual(links.slice(0, 3), ['https://quilt.example/uploads/my-image.png', 'https://example.org/first', 'https://example.org/second']);
   assert.ok(links.filter((url) => url === 'https://example.org/wrapped').length > 1);
-  assert.equal(links.at(-1), 'https://quilt.example/uploads/inline.png');
+  assert.ok(links.includes('https://quilt.example/uploads/inline.webp'));
   assert.ok(row.getPage(0).node.Resources()?.has(PDFName.XObject), 'A readable image should be embedded in the row PDF');
   const lazy = await PDFDocument.load(files['한글 자료/같은 항목 (2).pdf']);
   assert.match(documentText(lazy), /아직 열지 않은 항목/);
@@ -140,5 +157,11 @@ test('PDF ZIP uses real scoped descendants with offline file, relative navigatio
   assert.doesNotMatch(documentText(flatRow), /my-image/);
   assert.match(documentText(flatRow), /업로드 이름/);
   assert.ok(linkValues(flatRow, 'URI').every((url) => url.startsWith('https://example.org/')));
-  assert.deepEqual(requestedImages, ['/uploads/my-image.png']);
+  assert.ok(Object.keys(flat).every((name) => name.endsWith('.pdf')));
+  assert.deepEqual([...requestedImages].sort(), expectedUploads);
+
+  const flatWithFiles = await exportDatabasePdfArchive({ ...options, createFolders: false });
+  const flatEntries = unzipSync(new Uint8Array(await flatWithFiles.blob.arrayBuffer()));
+  assert.ok(Object.keys(flatEntries).every((path) => !path.includes('/')));
+  for (const [name, bytes] of originals) assert.deepEqual(flatEntries[name], new Uint8Array(bytes));
 });

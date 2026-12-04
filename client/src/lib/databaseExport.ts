@@ -215,9 +215,9 @@ export function databaseExportArchivePaths(fallback: string, reservedName?: stri
   };
 }
 
-const imageUpload = /^\/uploads\/([A-Za-z0-9_-]+)\.(gif|jpg|png|webp)$/i;
+export const DATABASE_EXPORT_UPLOAD = /^\/uploads\/([A-Za-z0-9_-]+)\.(gif|jpg|png|webp)$/i;
 
-function fileUrls(value: DbValue): string[] {
+export function databaseExportFileUrls(value: DbValue): string[] {
   return (Array.isArray(value) ? value : [value]).filter((url): url is string => typeof url === 'string' && url !== '');
 }
 
@@ -266,8 +266,8 @@ async function htmlArchive(
     if (!properties.length) return;
     const urls = new Set<string>();
     for (const row of projection.rows) for (const property of properties)
-      for (const url of fileUrls(rowValue(projection.data, row, property)))
-        if (imageUpload.test(url) && !assets.has(url)) urls.add(url);
+      for (const url of databaseExportFileUrls(rowValue(projection.data, row, property)))
+        if (DATABASE_EXPORT_UPLOAD.test(url) && !assets.has(url)) urls.add(url);
     const inputs = [...urls];
     for (let index = 0; index < inputs.length; index += 8) {
       signal?.throwIfAborted();
@@ -275,7 +275,7 @@ async function htmlArchive(
       const loaded = await Promise.all(group.map((url) => loadAsset(url)));
       signal?.throwIfAborted();
       for (const [position, url] of group.entries()) {
-        const asset = loaded[position], [, stem, suffix] = imageUpload.exec(url)!;
+        const asset = loaded[position], [, stem, suffix] = DATABASE_EXPORT_UPLOAD.exec(url)!;
         const extension = suffix!.toLowerCase();
         const sourceName = asset?.name.replace(/\.[A-Za-z0-9]+$/, '') || stem!;
         if (!asset) { assets.set(url, undefined); continue; }
@@ -288,7 +288,7 @@ async function htmlArchive(
   const cell = (projection: typeof projected, row: DbRow, property: DbProperty, from: ArchivePage): ExportHtmlValue => {
     if (property.type !== 'file') return projection.getCell(row, property).text;
     if (!includeFiles) return '';
-    return fileUrls(rowValue(projection.data, row, property)).map((url) => {
+    return databaseExportFileUrls(rowValue(projection.data, row, property)).map((url) => {
       const asset = assets.get(url);
       return asset ? { text: asset.name, href: exportRelativeHref(from.path, asset.path) }
         : { text: url, href: externalFileHref(url) };

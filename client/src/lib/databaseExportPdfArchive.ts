@@ -1,7 +1,8 @@
 import { zipSync, type Zippable } from 'fflate';
 import { isLinkedViewId } from '../../../worker/src/lib/database-linked';
+import { MAX_UPLOAD_BYTES } from '../../../worker/src/lib/upload-format';
 import {
-  databaseExportArchivePaths, databaseExportSafeName, projectDatabaseExport,
+  DATABASE_EXPORT_UPLOAD, databaseExportArchivePaths, databaseExportFileUrls, databaseExportSafeName, projectDatabaseExport,
   type DatabaseExportData, type DatabaseExportOptions, type DatabaseExportPage,
 } from './databaseExport';
 import {
@@ -43,6 +44,19 @@ interface DocumentEntry extends Entry {
   linked: Map<string, DatabaseExportData>;
 }
 
+function* documentBlocks(blocks: readonly Block[]): Iterable<Block> {
+  for (const block of blocks) {
+    yield block;
+    yield* documentBlocks(block.children);
+  }
+}
+
+function* tableFileUrls({ data, properties, rows }: TableEntry['projection']) {
+  const files = properties.filter(({ type }) => type === 'file');
+  if (!files.length) return;
+  for (const row of rows) for (const property of files) yield* databaseExportFileUrls(rowValue(data, row, property));
+}
+
 function relativePath(from: string, to: string) {
   const parents = from.split('/').slice(0, -1);
   const parts = to.split('/');
@@ -63,7 +77,8 @@ export async function exportDatabasePdfArchive(options: DatabaseExportPdfArchive
   const allocate = databaseExportArchivePaths(fallback, rootPath);
   const seen = new Map<string, Entry>();
   const planned: Array<TableEntry | DocumentEntry> = [];
-  const assets = new Map<string, ReturnType<NonNullable<typeof loadAsset>>>();
+  const assets = new Map<string, { name: string; bytes: Uint8Array }>();
+  const assetFolder = base.normalize('NFKC').toLowerCase() === 'assets' ? 'assets (2)' : 'assets';
   const root = { title: data.title || titleFallback, path: rootPath, folder: createFolders ? base : '' };
 
   function addEntry(title: string, parent: Entry) {
@@ -85,8 +100,7 @@ export async function exportDatabasePdfArchive(options: DatabaseExportPdfArchive
       if (property.type === 'title') continue;
       if (property.type === 'file') {
         if (!includeFiles) continue;
-        const raw = rowValue(projection.data, row, property);
-        const urls = (Array.isArray(raw) ? raw : [raw]).filter((value): value is string => typeof value === 'string' && !!value);
+        const urls = databaseExportFileUrls(rowValue(projection.data, row, property));
         if (urls.length) fields.push({ name: property.name, value: '', files: urls });
       } else {
         const value = projection.getCell(row, property).text;
@@ -140,13 +154,8 @@ export async function exportDatabasePdfArchive(options: DatabaseExportPdfArchive
     }
     if (loadLinkedView) {
       const ids = new Set<string>();
-      const walk = (items: readonly Block[]) => {
-        for (const block of items) {
-          if (block.type === 'linkedDatabase' && isLinkedViewId(block.props.linkedViewId)) ids.add(block.props.linkedViewId);
-          walk(block.children);
-        }
-      };
-      walk(blocks);
+      for (const block of documentBlocks(blocks))
+        if (block.type === 'linkedDatabase' && isLinkedViewId(block.props.linkedViewId)) ids.add(block.props.linkedViewId);
       for (const linkedId of ids) {
         signal?.throwIfAborted();
         const projection = await loadLinkedView(page.id, linkedId);
@@ -161,9 +170,64 @@ export async function exportDatabasePdfArchive(options: DatabaseExportPdfArchive
   ]);
 
   const entries: Zippable = Object.create(null);
+  const assetEntries = new Map<string, Uint8Array>();
   const encoder = new TextEncoder();
   if (planned.length > 65_535) throw new Error('The export is too large for a ZIP file.');
   let zipSize = 22;
+  let fileCount = 0;
+  function accountArchiveFile(path: string, bytes: Uint8Array) {
+    const pathLength = encoder.encode(path).length;
+    zipSize += 76 + 2 * pathLength + bytes.length;
+    if (++fileCount > 65_535 || pathLength > 65_535 || zipSize > 0xffffffff) throw new Error('The export is too large for a ZIP file.');
+  }
+
+  function* documentFileUrls(entry: DocumentEntry): Iterable<string> {
+    for (const field of entry.fields) if (field.files) yield* field.files;
+    const linkedIds = new Set<string>();
+    for (const block of documentBlocks(entry.blocks)) {
+      if (block.type === 'urlEmbed') {
+        if (block.props.url) yield block.props.url;
+      } else if (block.type === 'linkedDatabase') {
+        const id = block.props.linkedViewId;
+        const linked = id ? entry.linked.get(id) : undefined;
+        if (!id || !linked || linkedIds.has(id)) continue;
+        if (block.props.linkedDisplay === 'page' && linked.sourceId && seen.has(linked.sourceId)) continue;
+        linkedIds.add(id);
+        yield* tableFileUrls(projectDatabaseExport(linked, choices));
+      } else if (block.type !== 'codeBlock' && block.type !== 'mathBlock') {
+        for (const inline of block.content)
+          if (inline.type === 'text' && inline.styles.link) yield inline.styles.link;
+      }
+    }
+  }
+
+  if (includeFiles && loadAsset) {
+    const uploads = new Set<string>();
+    for (const entry of planned) {
+      signal?.throwIfAborted();
+      for (const url of entry.kind === 'table' ? tableFileUrls(entry.projection) : documentFileUrls(entry))
+        if (DATABASE_EXPORT_UPLOAD.test(url)) uploads.add(url);
+    }
+    const urls = [...uploads];
+    for (let offset = 0; offset < urls.length; offset += 8) {
+      signal?.throwIfAborted();
+      const batch = urls.slice(offset, offset + 8);
+      const loaded = await Promise.all(batch.map((url) => loadAsset(url)));
+      signal?.throwIfAborted();
+      for (const [index, url] of batch.entries()) {
+        const asset = loaded[index];
+        if (!asset || !asset.bytes.length || asset.bytes.length > MAX_UPLOAD_BYTES) continue;
+        const [, basename, suffix] = DATABASE_EXPORT_UPLOAD.exec(url)!;
+        const extension = suffix.toLowerCase();
+        const name = asset.name.replace(/\.[A-Za-z0-9]+$/, '') || basename;
+        const path = `${allocate(createFolders ? assetFolder : '', name, extension)}.${extension}`;
+        if (planned.length + assetEntries.size >= 65_535) throw new Error('The export is too large for a ZIP file.');
+        accountArchiveFile(path, asset.bytes);
+        assets.set(url, asset);
+        assetEntries.set(path, asset.bytes);
+      }
+    }
+  }
   for (const entry of planned) {
     signal?.throwIfAborted();
     const from = (target: Entry) => relativePath(entry.path, target.path);
@@ -199,20 +263,13 @@ export async function exportDatabasePdfArchive(options: DatabaseExportPdfArchive
       bytes = await renderDatabaseDocumentPdf(content, {
         ...options,
         loadFont: async () => subsetDatabasePdfFont(fontBytes, databasePdfDocumentStrings(content, options)),
-        loadAsset: includeFiles && loadAsset ? (url) => {
-          const cached = assets.get(url);
-          if (cached) return cached;
-          const request = loadAsset(url);
-          assets.set(url, request);
-          return request;
-        } : undefined,
+        loadAsset: assets.size ? async (url) => assets.get(url) ?? null : undefined,
       });
     }
-    const pathLength = encoder.encode(entry.path).length;
-    zipSize += 76 + 2 * pathLength + bytes.length;
-    if (pathLength > 65_535 || zipSize > 0xffffffff) throw new Error('The export is too large for a ZIP file.');
+    accountArchiveFile(entry.path, bytes);
     entries[entry.path] = bytes;
   }
+  for (const [path, bytes] of assetEntries) entries[path] = bytes;
   signal?.throwIfAborted();
   const zip = zipSync(entries, { level: 0, mtime: new Date(1980, 0, 1) });
   return { blob: new Blob([zip], { type: 'application/zip' }), filename: `${base}.zip` };

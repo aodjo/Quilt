@@ -2605,7 +2605,9 @@ try {
   await screenshot('database-export-pdf-archive-settings');
   const pdfArchiveDownload = await downloadExportFile(`${historySource.title}.zip`);
   const pdfArchive = readExportZip(pdfArchiveDownload);
-  assert.deepEqual([...pdfArchive.keys()].sort(), [...pdfArchiveDocuments.keys()].sort());
+  const pdfArchiveAsset = `assets/${uploadedHtmlFile.split('/').at(-1)!}`;
+  assert.deepEqual([...pdfArchive.keys()].sort(), [...pdfArchiveDocuments.keys(), pdfArchiveAsset].sort());
+  assert.deepEqual(pdfArchive.get(pdfArchiveAsset), fixturePng);
   const pdfArchiveUrl = extractExportArchive(pdfArchive);
   const extractPdfText = (name: string, archivePath = pdfArchiveUrl) =>
     poppler('pdftotext', ['-layout', '-enc', 'UTF-8', fileURLToPath(archivePath(name)), '-'])
