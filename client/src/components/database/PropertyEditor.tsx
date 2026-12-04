@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, ChevronUp, Plus, Trash2, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Copy, Plus, Trash2, X } from 'lucide-react';
 import type {
   DbAggregation,
   DbColor,
@@ -62,6 +62,7 @@ export interface PropertyEditorProps {
   databases: Array<{ id: string; title: string }>;
   loadDatabase: (id: string) => Promise<DbData>;
   onSave: (property: DbProperty) => Promise<void>;
+  onDuplicate?: () => Promise<void>;
   onDelete?: () => Promise<void>;
   onClose: () => void;
 }
@@ -74,6 +75,7 @@ export function PropertyEditor({
   databases,
   loadDatabase,
   onSave,
+  onDuplicate,
   onDelete,
   onClose,
 }: PropertyEditorProps) {
@@ -244,6 +246,19 @@ export function PropertyEditor({
       onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('dbx.property.deleteFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const duplicate = async () => {
+    if (!onDuplicate || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onDuplicate();
+      onClose();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('dbx.property.duplicateFailed'));
     } finally {
       setBusy(false);
     }
@@ -594,6 +609,12 @@ export function PropertyEditor({
           )}
         </div>
         <footer>
+          {onDuplicate && (
+            <button type="button" disabled={busy || confirmDelete} onClick={() => void duplicate()}>
+              <Copy size={14} aria-hidden="true" />
+              {t('dbx.property.duplicate')}
+            </button>
+          )}
           {onDelete && !titleProperty && (
             <button
               type="button"

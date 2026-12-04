@@ -46,6 +46,7 @@ interface RowDetailContentProps {
   onChange: (propertyId: string, value: DbValue) => void;
   onUpload?: (files: File[]) => Promise<string[]>;
   onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
+  onDuplicateProperty?: (propertyId: string) => Promise<unknown>;
   onVisibilityChange?: (propertyId: string, visibility: DbRowPropertyVisibility) => Promise<unknown>;
   onMoveProperty?: (propertyId: string, targetId: string, position: DbRowPropertyMovePosition, scope?: 'pinned' | 'section') => Promise<unknown>;
   onPinProperty?: (propertyId: string, pinned: boolean) => Promise<unknown>;
@@ -69,7 +70,7 @@ export type RowDetailProps = RowDetailContentProps & (
   | { databaseId?: never; published: true; publishedBody?: ReactNode }
 );
 const EDITOR_POPUPS =
-  '.quilt-slash-menu,.quilt-context-menu,.quilt-mention-menu,.quilt-format-toolbar,.quilt-ai-prompt,dialog[open],.qdb-cell-popover:popover-open,.qdb-row-visibility-popover:popover-open';
+  '.quilt-slash-menu,.quilt-context-menu,.quilt-mention-menu,.quilt-format-toolbar,.quilt-ai-prompt,dialog[open],.qdb-cell-popover:popover-open,.qdb-row-visibility-popover:popover-open,.qdb-row-property-menu:popover-open';
 const noopFlush = () => Promise.resolve(true);
 type RowDiscussionAccess = { pageId: string; permission?: api.PagePermission; visitor?: api.User };
 
@@ -544,6 +545,7 @@ function RowPanel({
   onChange,
   onUpload,
   onCreateOption,
+  onDuplicateProperty,
   onVisibilityChange,
   onMoveProperty,
   onPinProperty,
@@ -828,6 +830,7 @@ function RowPanel({
                 onChange={onChange}
                 onUpload={onUpload}
                 onCreateOption={onCreateOption}
+                onDuplicateProperty={onDuplicateProperty}
                 onVisibilityChange={onVisibilityChange}
                 onMoveProperty={onMoveProperty}
                 onPinProperty={onPinProperty}

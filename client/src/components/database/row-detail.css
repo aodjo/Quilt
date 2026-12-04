@@ -137,6 +137,50 @@
   overflow-wrap: anywhere;
   line-height: 22px;
 }
+button.qdb-row-property-name {
+  min-width: 0;
+  padding: 0 3px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  font: inherit;
+  line-height: 22px;
+  text-align: start;
+  cursor: pointer;
+}
+button.qdb-row-property-name:hover,
+button.qdb-row-property-name:focus-visible,
+.qdb-row-property-menu button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.qdb-row-property-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(208px, calc(100vw - 16px));
+  padding: 4px;
+  border: 1px solid var(--border-color);
+  border-radius: 7px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: 0 8px 28px var(--shadow-color);
+  font-size: 13px;
+}
+.qdb-row-property-menu button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
 .qdb-row-property-value {
   min-width: 0;
   line-height: 22px;

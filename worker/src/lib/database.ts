@@ -274,6 +274,23 @@ const DERIVED = new Set<DbPropertyType>([
   'last_edited_by',
 ]);
 const OPTION_TYPES = new Set<DbPropertyType>(['select', 'multi_select', 'status']);
+const MAX_PROPERTY_NAME_LENGTH = 200;
+
+function duplicatePropertyName(name: string): string {
+  const trimmed = name.trimEnd();
+  const lastSpace = trimmed.lastIndexOf(' ');
+  const finalWord = trimmed.slice(lastSpace + 1);
+  const match = /^\(([1-9][0-9]*)\)$/.exec(finalWord);
+  const previous = Number(match?.[1] ?? 0);
+  const increment = !!match && Number.isSafeInteger(previous + 1);
+  const suffix = `(${increment ? previous + 1 : 1})`;
+  const original = increment ? trimmed.slice(0, lastSpace + 1).trimEnd() : trimmed;
+  // A maximum-length property name still needs room for the new suffix.
+  const base = original.slice(0, MAX_PROPERTY_NAME_LENGTH - suffix.length - 1)
+    .replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+  return base ? `${base} ${suffix}` : suffix;
+}
+
 function stableOption(propertyId: string, name: string): string {
   let hash = 2166136261;
   const source = `${propertyId}:${name}`;
@@ -310,7 +327,7 @@ function property(
     propertyId = id(value.id),
     type = value.type as DbPropertyType;
   if (!TYPES.includes(type)) fail('Unsupported property type');
-  const name = text(value.name, 'property name', 200);
+  const name = text(value.name, 'property name', MAX_PROPERTY_NAME_LENGTH);
   if (!name.trim()) fail('Property names cannot be empty');
   const result: DbProperty = { id: propertyId, name, type };
   if (value.description !== undefined)
@@ -1992,6 +2009,52 @@ export function applyDatabaseMutation(
         target.propertyOrder.splice(anchor + (placement.side === 'right' ? 1 : 0), 0, prop.id);
       }
       data.schema.properties.push(prop);
+      break;
+    }
+    case 'property.duplicate': {
+      const source = findProperty(action.id);
+      if (source.type === 'title' || source.type === 'relation') fail('This property cannot be duplicated');
+      const newId = id(action.newId);
+      if (newId === source.id) fail('Use a different property identifier');
+      const optionNames = new Set<string>();
+      const options = source.options?.filter(({ name }) => {
+        const key = name.toLowerCase();
+        if (optionNames.has(key)) return false;
+        optionNames.add(key);
+        return true;
+      });
+      const copy = property({ ...source, id: newId, name: duplicatePropertyName(source.name), options });
+      const existing = data.schema.properties.find(({ id }) => id === newId);
+      if (existing) {
+        if (JSON.stringify(existing) === JSON.stringify(copy)) return data;
+        fail('Property already exists with a different definition');
+      }
+
+      if (action.viewId !== undefined) {
+        const target = findView(action.viewId);
+        const index = target.propertyOrder.indexOf(source.id);
+        target.propertyOrder.splice(index + 1, 0, newId);
+        const width = target.widths[source.id];
+        if (width !== undefined) target.widths[newId] = width;
+        if (target.frozenThrough === source.id) target.frozenThrough = newId;
+        if (target.type === 'timeline') {
+          const columns = timelineColumns(data.schema.properties, target.timelineColumns);
+          const columnIndex = columns.findIndex(({ propertyId }) => propertyId === source.id);
+          const sourceWidth = columns[columnIndex]?.width;
+          columns.splice(columnIndex + 1, 0, {
+            propertyId: newId, visible: true, ...(sourceWidth !== undefined && { width: sourceWidth }),
+          });
+          target.timelineColumns = columns;
+        }
+      } else {
+        const order = databaseRowPropertyOrder(data);
+        order.splice(order.indexOf(source.id) + 1, 0, newId);
+        data.rowPropertyOrder = order;
+      }
+      const section = data.rowPropertySections?.find(({ propertyIds }) => propertyIds.includes(source.id));
+      if (section) section.propertyIds.splice(section.propertyIds.indexOf(source.id) + 1, 0, newId);
+
+      data.schema.properties.push(copy);
       break;
     }
     case 'property.option.add': {

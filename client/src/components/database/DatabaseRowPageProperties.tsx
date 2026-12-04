@@ -157,6 +157,9 @@ export function DatabaseRowPageProperties({
             ? (property, name) => createDatabaseOption(mutate, property, name, t('dbx.saveFailed'))
             : undefined
         }
+        onDuplicateProperty={canConfigure
+          ? (id) => mutate({ type: 'property.duplicate', id, newId: crypto.randomUUID() })
+          : undefined}
         onVisibilityChange={
           canConfigure
             ? (propertyId, visibility) => mutate({ type: 'database.propertyVisibility', propertyId, visibility })

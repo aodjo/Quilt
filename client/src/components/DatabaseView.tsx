@@ -53,7 +53,7 @@ import {
 } from '../lib/databaseView';
 import { getGroupProperty } from '../lib/databaseGrouping';
 import { defaultStatusOptions } from '../../../worker/src/lib/database-status';
-import { changedPropertyPatch, changedViewPatch } from '../lib/databaseCells';
+import { canDuplicateDatabaseProperty, changedPropertyPatch, changedViewPatch } from '../lib/databaseCells';
 import { linkedDatabasePages } from '../lib/linkedDatabasePages';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
@@ -120,6 +120,7 @@ function mutationIdentity(action: DbMutation) {
     case 'property.add': id = action.property.id; break;
     case 'template.add': id = action.template.id; break;
     case 'view.add': id = action.view.id; break;
+    case 'property.duplicate':
     case 'view.duplicate': target = action.newId; break;
     case 'database.lock': target = action.scope; break;
     case 'database.propertyVisibility':
@@ -1399,6 +1400,11 @@ function DatabasePanel({
                   },
             );
           }}
+          onDuplicate={propertyDialog !== 'new' && canDuplicateDatabaseProperty(propertyDialog)
+            ? async () => {
+              await mutate({ type: 'property.duplicate', id: propertyDialog.id, newId: crypto.randomUUID(), viewId: view.id });
+            }
+            : undefined}
           onDelete={
             propertyDialog !== 'new' && propertyDialog.type !== 'title'
               ? async () => {
@@ -1501,6 +1507,9 @@ function DatabasePanel({
           choices={choices}
           onUpload={upload}
           onCreateOption={canConfigure ? createOption : undefined}
+          onDuplicateProperty={canConfigure && view.type !== 'chart'
+            ? (id) => mutate({ type: 'property.duplicate', id, newId: crypto.randomUUID() })
+            : undefined}
           onVisibilityChange={
             canConfigure && view.type !== 'chart'
               ? (propertyId, visibility) => mutate({ type: 'database.propertyVisibility', propertyId, visibility })

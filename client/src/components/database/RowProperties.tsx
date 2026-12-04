@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import type { DragEvent, ReactNode } from 'react';
+import type { DragEvent, MouseEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Eye, GripVertical, MessageCircle, PanelRight, Pin, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Eye, GripVertical, MessageCircle, PanelRight, Pin, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { DATABASE_ROW_LAYOUT_FIELDS, MAX_ROW_PINNED_PROPERTIES } from '../../../../worker/src/lib/database-types';
 import type {
   DbData,
@@ -20,7 +20,7 @@ import type {
 import { databaseRowPropertyOrder } from '../../../../worker/src/lib/database';
 import { canCommentOnProperty } from '../../../../worker/src/lib/database-property-comments';
 import { useI18n } from '../../i18n';
-import { propertyTypeIcon } from '../../lib/databaseCells';
+import { canDuplicateDatabaseProperty, propertyTypeIcon } from '../../lib/databaseCells';
 import { rowValue } from '../../lib/databaseView';
 import { CellEditor, type CellChoice } from './CellValue';
 import { useRowPropertySectionCollapse } from './useRowPropertySectionCollapse';
@@ -36,7 +36,7 @@ const AUDIT_PROPERTIES = new Set([
 ]);
 const VISIBILITIES: DbRowPropertyVisibility[] = ['show', 'hideIfEmpty', 'hide'];
 const PROPERTY_DRAG_TYPE = 'application/x-quilt-row-property';
-const EDITING_POPUPS = '.qdb-cell-popover:popover-open,.qdb-row-visibility-popover:popover-open,dialog[open],.quilt-slash-menu,.quilt-context-menu,.quilt-mention-menu,.quilt-format-toolbar,.quilt-ai-prompt';
+const EDITING_POPUPS = '.qdb-cell-popover:popover-open,.qdb-row-visibility-popover:popover-open,.qdb-row-property-menu:popover-open,dialog[open],.quilt-slash-menu,.quilt-context-menu,.quilt-mention-menu,.quilt-format-toolbar,.quilt-ai-prompt';
 
 function hasPropertyValue(property: DbProperty, value: DbValue, error?: string) {
   if (error) return true;
@@ -71,7 +71,12 @@ type MoveSource = {
 const isPinSurface = (surface: PropertySurface) => surface === 'pinned' || surface === 'pinned-settings';
 const inSettings = (surface: PropertySurface) => surface === 'settings' || surface === 'pinned-settings';
 
-function watchSettingsPosition(popover: HTMLDivElement, trigger: HTMLButtonElement, layout: HTMLDivElement | null) {
+function watchSettingsPosition(
+  popover: HTMLDivElement,
+  trigger: HTMLButtonElement,
+  layout: HTMLDivElement | null,
+  alignment: 'start' | 'end' = 'end',
+) {
   const viewport = window.visualViewport;
   const padding = 8;
   const gap = 4;
@@ -108,7 +113,8 @@ function watchSettingsPosition(popover: HTMLDivElement, trigger: HTMLButtonEleme
     const available = opensBelow ? below : above;
     setPixels('maxHeight', Math.min(preferredMax, available));
     const box = popover.getBoundingClientRect();
-    setPixels('left', Math.max(left, Math.min(anchor.right - box.width, right - box.width)));
+    const alignedLeft = alignment === 'start' ? anchor.left : anchor.right - box.width;
+    setPixels('left', Math.max(left, Math.min(alignedLeft, right - box.width)));
     setPixels('top', opensBelow
       ? Math.max(top, anchor.bottom + gap)
       : Math.min(bottom - box.height, anchor.top - gap - box.height));
@@ -145,6 +151,70 @@ function watchSettingsPosition(popover: HTMLDivElement, trigger: HTMLButtonEleme
   viewport?.addEventListener('scroll', schedule);
   place();
   return { schedule, stop };
+}
+
+function RowPropertyMenu({ name, onDuplicate }: { name: string; onDuplicate: () => Promise<unknown> }) {
+  const { t } = useI18n();
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const position = useRef<ReturnType<typeof watchSettingsPosition>>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const label = t('dbx.row.propertyActions', { name });
+
+  useEffect(() => () => position.current?.stop(), []);
+
+  const toggleMenu = (event: MouseEvent<HTMLButtonElement>) => {
+    const popover = menu.current;
+    if (!popover) return;
+    event.preventDefault();
+    if (popover.matches(':popover-open')) {
+      popover.hidePopover();
+      return;
+    }
+    position.current?.stop();
+    popover.showPopover();
+    position.current = watchSettingsPosition(popover, event.currentTarget, null, 'start');
+    if (popover.matches(':popover-open')) popover.querySelector('button')?.focus({ preventScroll: true });
+  };
+
+  const duplicate = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onDuplicate();
+      if (menu.current?.matches(':popover-open')) {
+        menu.current.hidePopover();
+        trigger.current?.focus({ preventScroll: true });
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('dbx.property.duplicateFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <button type="button" className="qdb-row-property-name" ref={trigger}
+        aria-label={label} aria-haspopup="dialog" popoverTarget={id} onClick={toggleMenu}>
+        {name}
+      </button>
+      <div ref={menu} id={id} className="qdb-row-property-menu" popover="auto" role="dialog" aria-label={label}
+        onToggle={({ currentTarget }) => {
+          if (currentTarget.matches(':popover-open')) return;
+          position.current?.stop();
+          position.current = null;
+        }}>
+        <button type="button" disabled={busy} onClick={() => void duplicate()}>
+          <Copy size={14} aria-hidden="true" /> {t('dbx.property.duplicate')}
+        </button>
+        {error && <p className="qdb-row-error" role="alert">{error}</p>}
+      </div>
+    </>
+  );
 }
 
 function PinnedPropertyHeader({ children }: { children: ReactNode }) {
@@ -222,6 +292,7 @@ interface LayoutProps {
   data: DbData;
   applyVisibility?: boolean;
   pinnedSlot?: HTMLDivElement | null;
+  onDuplicateProperty?: (propertyId: string) => Promise<unknown>;
   onVisibilityChange?: (propertyId: string, visibility: DbRowPropertyVisibility) => Promise<unknown>;
   onPinProperty?: (propertyId: string, pinned: boolean) => Promise<unknown>;
   onMoveProperty?: (propertyId: string, targetId: string, position: MovePosition, scope?: MoveScope) => Promise<unknown>;
@@ -269,6 +340,7 @@ export function RowProperties({
   onCreateOption,
   applyVisibility = true,
   pinnedSlot,
+  onDuplicateProperty,
   onVisibilityChange,
   onPinProperty,
   onMoveProperty,
@@ -875,7 +947,9 @@ export function RowProperties({
               {propertyTypeIcon(property.type)}
             </span>
           )}
-          <span className="qdb-row-property-name">{property.name}</span>
+          {!collapsed && onDuplicateProperty && canDuplicateDatabaseProperty(property)
+            ? <RowPropertyMenu name={property.name} onDuplicate={() => onDuplicateProperty(property.id)} />
+            : <span className="qdb-row-property-name">{property.name}</span>}
         </div>
         {!collapsed && (
           <div className="qdb-row-property-value">

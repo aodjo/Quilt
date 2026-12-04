@@ -392,6 +392,7 @@ export type DbMutation =
       placement?: { viewId: string; anchorId: string; side: 'left' | 'right' };
     }
   | { type: 'property.update'; id: string; patch: Partial<DbProperty> }
+  | { type: 'property.duplicate'; id: string; newId: string; viewId?: string }
   | { type: 'property.option.add'; id: string; option: DbOption }
   | { type: 'property.delete'; id: string }
   | { type: 'property.reorder'; ids: string[] }

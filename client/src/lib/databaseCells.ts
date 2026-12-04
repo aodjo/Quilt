@@ -21,6 +21,10 @@ export function propertyTypeIcon(type: string) {
   return PROPERTY_TYPE_ICONS[type] ?? '◷';
 }
 
+export function canDuplicateDatabaseProperty(property: DbProperty): boolean {
+  return property.type !== 'title' && property.type !== 'relation';
+}
+
 export const PROPERTY_TYPES: DbPropertyType[] = [
   'text',
   'number',

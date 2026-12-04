@@ -5120,6 +5120,150 @@ try {
   await recoveryPage.close();
   console.log('Verified: deleted properties recover original IDs and values, preserve later edits, and require confirmation for single and bulk permanent deletion with current access');
 
+  stage = 'database property duplication from table and row';
+  const duplicationDatabase = await create('속성 복제 검증');
+  const duplicationEndpoint = `/api/database/${duplicationDatabase.id}`;
+  const duplicationPage = await newCommentBrowserPage(owner);
+  const duplicationUrl = `${origin}/${duplicationDatabase.id}`;
+  const duplicateSourceProperty: DbProperty = {
+    id: 'duplication-source', name: '작업 상태', type: 'select',
+    options: [{ id: 'scheduled', name: '예정됨', color: 'blue' }, { id: 'started', name: '시작됨', color: 'green' }],
+  };
+  const duplicateRelationProperty: DbProperty = {
+    id: 'duplication-relation', name: '연결 대상', type: 'relation', relation: { databaseId: target.id },
+  };
+  for (const property of [duplicateSourceProperty, duplicateRelationProperty]) {
+    await mutate({ type: 'property.add', property }, duplicationDatabase.id);
+  }
+  const duplicateFixtureRow = row('duplicate-property-row', '속성을 복제할 항목', { [duplicateSourceProperty.id]: 'scheduled' });
+  const duplicateFixture = await mutate({ type: 'row.add', row: duplicateFixtureRow }, duplicationDatabase.id);
+  const duplicationView = duplicateFixture.views[0];
+  await mutate({ type: 'view.column.resize', id: duplicationView.id, propertyId: duplicateSourceProperty.id, width: 237 }, duplicationDatabase.id);
+  const duplicationOtherView = {
+    ...duplicationView, id: 'other-duplication-table', name: '영향받지 않는 표',
+    hiddenProperties: [duplicateSourceProperty.id], widths: { [duplicateSourceProperty.id]: 201 },
+  };
+  await mutate({ type: 'view.add', view: duplicationOtherView }, duplicationDatabase.id);
+  const duplicateSectionId = 'duplicated-property-section';
+  await mutate({
+    type: 'database.rowProperty.section', operation: { type: 'add', id: duplicateSectionId, name: '작업 속성' },
+  }, duplicationDatabase.id);
+
+  await duplicationPage.goto(`${duplicationUrl}?view=${encodeURIComponent(duplicationView.id)}`);
+  const duplicationTable = duplicationPage.locator('.qdb-table');
+  const duplicateColumnEdit = (name: string) => duplicationTable.getByRole('button', {
+    name: t('dbx.editProperty', { name }), exact: true,
+  });
+  const duplicationEditor = duplicationPage.locator('dialog.qdb-property-dialog');
+  const duplicationAction = duplicationEditor.getByRole('button', { name: t('dbx.property.duplicate'), exact: true });
+  const closeDuplicationEditor = () => duplicationEditor.locator('footer').getByRole('button', {
+    name: t('dbx.property.cancel'), exact: true,
+  }).click();
+  await duplicateColumnEdit(duplicateRelationProperty.name).click();
+  await duplicationEditor.waitFor();
+  assert.equal(await duplicationAction.count(), 0);
+  await closeDuplicationEditor();
+
+  const duplicateTitleProperty = duplicateFixture.schema.properties.find(({ type }) => type === 'title');
+  assert.ok(duplicateTitleProperty);
+  const duplicateViewSettings = duplicationPage.locator('dialog.qdb-settings');
+  await duplicationPage.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+  await duplicateViewSettings.getByRole('button', { name: t('dbx.editProperties'), exact: true }).click();
+  await duplicateViewSettings.getByRole('list', { name: t('dbx.editProperties') }).getByRole('button')
+    .filter({ hasText: duplicateTitleProperty.name }).click();
+  await duplicationEditor.waitFor();
+  assert.equal(await duplicationAction.count(), 0);
+  await closeDuplicationEditor();
+  await duplicateViewSettings.locator('header').getByRole('button', { name: t('dbx.close'), exact: true }).click();
+
+  await duplicateColumnEdit(duplicateSourceProperty.name).click();
+  await duplicationAction.waitFor();
+  await screenshot('property-duplicate-editor', duplicationPage);
+  const tableDuplicate = await groupAction('property.duplicate', () => duplicationAction.click(), duplicationPage, duplicationEndpoint);
+  assert.ok(tableDuplicate.action.type === 'property.duplicate');
+  const tableDuplicateId = tableDuplicate.action.newId;
+  assert.deepEqual(tableDuplicate.action, {
+    type: 'property.duplicate', id: duplicateSourceProperty.id, newId: tableDuplicateId, viewId: duplicationView.id,
+  });
+  assert.notEqual(tableDuplicateId, duplicateSourceProperty.id);
+  const tableDuplicateName = `${duplicateSourceProperty.name} (1)`;
+  const tableCopiedProperty = tableDuplicate.data.schema.properties.find(({ id }) => id === tableDuplicateId);
+  assert.deepEqual(tableCopiedProperty, { ...duplicateSourceProperty, id: tableDuplicateId, name: tableDuplicateName });
+  assert.deepEqual(tableDuplicate.data.rows[0]?.cells, duplicateFixtureRow.cells);
+  const copiedView = tableDuplicate.data.views.find(({ id }) => id === duplicationView.id);
+  const unaffectedView = tableDuplicate.data.views.find(({ id }) => id === duplicationOtherView.id);
+  assert.ok(copiedView && unaffectedView);
+  assert.equal(copiedView.propertyOrder[copiedView.propertyOrder.indexOf(duplicateSourceProperty.id) + 1], tableDuplicateId);
+  assert.equal(copiedView.widths[tableDuplicateId], 237);
+  assert.equal(copiedView.hiddenProperties.includes(tableDuplicateId), false);
+  assert.deepEqual(unaffectedView.hiddenProperties, duplicationOtherView.hiddenProperties);
+  assert.deepEqual(unaffectedView.widths, duplicationOtherView.widths);
+  await duplicationEditor.waitFor({ state: 'hidden' });
+  await duplicateColumnEdit(tableDuplicateName).waitFor();
+  const nextColumnLabel = await duplicateColumnEdit(duplicateSourceProperty.name).evaluate((button) =>
+    button.closest('th')?.nextElementSibling?.querySelector('button')?.getAttribute('aria-label'));
+  assert.equal(nextColumnLabel, t('dbx.editProperty', { name: tableDuplicateName }));
+  const duplicateWidth = duplicationTable.getByRole('separator', { name: t('dbx.columnWidth', { name: tableDuplicateName }) });
+  assert.equal(await duplicateWidth.getAttribute('aria-valuenow'), '237');
+
+  const duplicateTableRow = duplicationTable.locator(`tr[data-row-id="${duplicateFixtureRow.id}"]`);
+  await duplicateTableRow.locator('.qdb-open-row').click();
+  const duplicateRowSection = duplicationPage.locator(`[data-row-property-section="${duplicateSectionId}"]`);
+  const duplicateRowProperty = (id: string) => duplicateRowSection.locator(`.qdb-row-property[data-property-id="${id}"]`);
+  const rowDuplicateTrigger = duplicateRowProperty(tableDuplicateId).getByRole('button', {
+    name: t('dbx.row.propertyActions', { name: tableDuplicateName }), exact: true,
+  });
+  await duplicateRowProperty(duplicateRelationProperty.id).waitFor();
+  assert.equal(await duplicateRowProperty(duplicateRelationProperty.id).locator('button.qdb-row-property-name').count(), 0);
+  await rowDuplicateTrigger.click();
+  const rowDuplicateMenu = duplicationPage.locator('.qdb-row-property-menu:popover-open');
+  const rowDuplicateAction = rowDuplicateMenu.getByRole('button', { name: t('dbx.property.duplicate'), exact: true });
+  await rowDuplicateAction.waitFor();
+  await duplicationPage.keyboard.press('Escape');
+  await rowDuplicateMenu.waitFor({ state: 'hidden' });
+  await duplicationPage.locator('.qdb-row-detail').waitFor();
+  await rowDuplicateTrigger.click();
+  await rowDuplicateAction.waitFor();
+  await duplicationPage.waitForFunction((propertyId) => {
+    const property = document.querySelector(`.qdb-row-property[data-property-id="${CSS.escape(propertyId)}"]`);
+    const trigger = property?.querySelector('button.qdb-row-property-name');
+    const menu = property?.querySelector('.qdb-row-property-menu:popover-open');
+    if (!trigger || !menu) return false;
+    const anchor = trigger.getBoundingClientRect();
+    const popup = menu.getBoundingClientRect();
+    const overlapsHorizontally = popup.right >= anchor.left && popup.left <= anchor.right;
+    const verticalGap = Math.min(Math.abs(popup.top - anchor.bottom), Math.abs(anchor.top - popup.bottom));
+    return overlapsHorizontally && verticalGap <= 12;
+  }, tableDuplicateId);
+  await screenshot('property-duplicate-row-menu', duplicationPage);
+  const rowDuplicate = await groupAction('property.duplicate', () => rowDuplicateAction.click(), duplicationPage, duplicationEndpoint);
+  assert.ok(rowDuplicate.action.type === 'property.duplicate');
+  const rowDuplicateId = rowDuplicate.action.newId;
+  assert.deepEqual(rowDuplicate.action, { type: 'property.duplicate', id: tableDuplicateId, newId: rowDuplicateId });
+  assert.notEqual(rowDuplicateId, tableDuplicateId);
+  const rowDuplicateName = `${duplicateSourceProperty.name} (2)`;
+  assert.deepEqual(rowDuplicate.data.schema.properties.find(({ id }) => id === rowDuplicateId), {
+    ...duplicateSourceProperty, id: rowDuplicateId, name: rowDuplicateName,
+  });
+  assert.deepEqual(rowDuplicate.data.rows[0]?.cells, duplicateFixtureRow.cells);
+  const copiedSection = rowDuplicate.data.rowPropertySections?.find(({ id }) => id === duplicateSectionId);
+  assert.deepEqual(copiedSection?.propertyIds, [duplicateSourceProperty.id, tableDuplicateId, rowDuplicateId, duplicateRelationProperty.id]);
+  await rowDuplicateMenu.waitFor({ state: 'hidden' });
+  assert.equal(await rowDuplicateTrigger.evaluate((button) => document.activeElement === button), true);
+  await duplicateRowProperty(rowDuplicateId).waitFor();
+  await duplicationPage.reload();
+  await duplicateRowProperty(rowDuplicateId).getByRole('button', {
+    name: t('dbx.row.propertyActions', { name: rowDuplicateName }), exact: true,
+  }).waitFor();
+  await duplicateTableRow.locator(`td[data-property-id="${duplicateSourceProperty.id}"]`).getByText('예정됨', { exact: true }).waitFor();
+  for (const id of [tableDuplicateId, rowDuplicateId]) {
+    const cell = duplicateTableRow.locator(`td[data-property-id="${id}"]`);
+    await cell.waitFor();
+    assert.equal(await cell.getByText('예정됨', { exact: true }).count(), 0);
+  }
+  await duplicationPage.close();
+  console.log('Verified: duplicating table and item properties preserves configuration, placement and original values without copying row values');
+
   stage = 'database structure lock and personal override';
   const lockSource = await create('구조 잠금 검증');
   const lockEndpoint = `/api/database/${lockSource.id}`;

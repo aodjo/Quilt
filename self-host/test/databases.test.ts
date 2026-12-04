@@ -136,6 +136,137 @@ async function fixture() {
   };
 }
 
+test('property duplication copies schema and column placement without copying stored cells or template defaults', async () => {
+  const f = await fixture();
+  try {
+    const source = {
+      id: 'state', name: 'Phase (3)  ', type: 'status', icon: '◆', description: 'Project stage',
+      options: [
+        { id: 'ready', name: 'Ready', color: 'gray', statusCategory: 'todo' },
+        { id: 'case', name: 'ready', color: 'blue', statusCategory: 'inProgress' },
+        { id: 'done', name: 'Done', color: 'green', statusCategory: 'complete' },
+      ],
+    } as const;
+    await f.mutate({ type: 'property.add', property: { ...source, options: [...source.options] } });
+    await f.mutate({ type: 'property.add', property: { id: 'other', name: 'Phase (4)', type: 'text' } });
+    await f.addRow('filled', 'Filled', { state: 'done' });
+    await f.addRow('empty', 'Empty');
+    await f.mutate({ type: 'template.add', template: {
+      id: 'fixture', name: 'Template', content: '', cells: { state: 'ready' },
+    } });
+    const current = await f.mutate({ type: 'view.update', id: 'default', patch: {
+      propertyOrder: ['title', 'state', 'other'], widths: { state: 240 }, hiddenProperties: ['state'],
+      frozenThrough: 'state', statusDisplay: { state: 'checkbox' },
+      filters: [{ id: 'keep-filter', propertyId: 'state', operator: 'equals', value: 'done' }],
+      sorts: [{ propertyId: 'state', direction: 'desc' }],
+    } });
+    await f.mutate({ type: 'view.add', view: {
+      ...current.views[0], id: 'second', name: 'Other view',
+      propertyOrder: ['title', 'other', 'state'], widths: { state: 370 }, frozenThrough: undefined,
+    } });
+    const action: DbMutation = { type: 'property.duplicate', id: 'state', newId: 'clone', viewId: 'default' };
+    const after = await f.mutate(action);
+    const copy = after.schema.properties.find(({ id }) => id === 'clone')!;
+    assert.deepEqual(copy, { ...source, id: 'clone', name: 'Phase (4)', options: [source.options[0], source.options[2]] });
+    assert.deepEqual(after.schema.properties.find(({ id }) => id === 'state'), source);
+    assert.equal(after.rows.find(({ id }) => id === 'filled')?.cells.state, 'done');
+    assert.ok(after.rows.every(({ cells }) => !Object.hasOwn(cells, 'clone')));
+    assert.deepEqual(after.templates?.[0].cells, { state: 'ready' });
+    const [first, second] = after.views;
+    assert.deepEqual(first.propertyOrder, ['title', 'state', 'clone', 'other']);
+    assert.equal(first.widths.clone, 240);
+    assert.equal(first.frozenThrough, 'clone');
+    assert.deepEqual(first.hiddenProperties, ['state']);
+    assert.deepEqual(first.statusDisplay, { state: 'checkbox' });
+    assert.deepEqual(first.filters, current.views[0].filters);
+    assert.deepEqual(first.sorts, current.views[0].sorts);
+    assert.deepEqual(second.propertyOrder, ['title', 'other', 'state', 'clone']);
+    assert.deepEqual(second.widths, { state: 370 });
+    assert.equal((await f.mutate(action)).revision, after.revision);
+    await f.mutate({ type: 'property.update', id: 'clone', patch: {
+      options: [{ id: 'ready', name: 'New name on clone', color: 'gray', statusCategory: 'todo' }, source.options[2]],
+    } });
+    assert.equal((await f.get()).schema.properties.find(({ id }) => id === 'state')?.options?.[0].name, 'Ready');
+  } finally {
+    await f.close();
+  }
+});
+
+test('row-layout property duplication copies schema and group placement without reviving an archived ID', async () => {
+  const f = await fixture();
+  try {
+    const source = { id: 'score', name: '(3)', type: 'number', numberFormat: 'percent' } as const;
+    await f.mutate({ type: 'property.add', property: source });
+    await f.mutate({ type: 'property.add', property: { id: 'target', name: 'Reserved', type: 'text' } });
+    await f.mutate({ type: 'property.add', property: { id: 'tail', name: 'Tail', type: 'text' } });
+    await f.mutate({ type: 'property.add', property: { id: 'formula', name: 'Formula (01)', type: 'formula', formula: '1 + 2' } });
+    await f.mutate({ type: 'database.rowProperty.section', operation: { type: 'add', id: 'main', name: 'Main' } });
+    await f.mutate({ type: 'database.rowProperty.section', operation: { type: 'add', id: 'other', name: 'Other' } });
+    await f.mutate({ type: 'database.rowProperty.section', operation: { type: 'assign', propertyId: 'tail', sectionId: 'other' } });
+    await f.mutate({ type: 'database.propertyVisibility', propertyId: 'score', visibility: 'hide' });
+    await f.mutate({ type: 'database.rowProperty.pin', propertyId: 'score', pinned: true });
+    await f.mutate({ type: 'property.delete', id: 'target' });
+    const duplicate = (id: string, newId: string, actor = 'owner') =>
+      f.req(actor, f.endpoint + '/mutate', 'POST', { type: 'property.duplicate', id, newId });
+    assert.equal((await duplicate('score', 'target')).status, 409);
+    const archive = await f.req('owner', f.endpoint + '/deleted-properties');
+    assert.equal((await archive.json() as { properties: DbDeletedProperty[] }).properties[0].id, 'target');
+    assert.equal((await duplicate('title', 'clone_title')).status, 400);
+    assert.equal((await duplicate('score', 'score')).status, 400);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await duplicate('score', 'clone')).status, 409);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+    await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    });
+    assert.equal((await duplicate('score', 'clone', 'member')).status, 403);
+    const related = await f.create('Related');
+    await f.mutate({ type: 'property.add', property: { id: 'relation', name: 'Relation', type: 'relation', relation: { databaseId: related.id } } });
+    assert.equal((await duplicate('relation', 'clone_relation')).status, 400);
+    const response = await duplicate('score', 'clone');
+    assert.equal(response.status, 200, await response.clone().text());
+    const data = await response.json() as DbData;
+    assert.deepEqual(data.schema.properties.find(({ id }) => id === 'clone'), { ...source, id: 'clone', name: '(4)' });
+    assert.deepEqual(data.rowPropertyOrder?.slice(0, 2), ['score', 'clone']);
+    assert.deepEqual(data.rowPropertySections?.[0].propertyIds, ['score', 'clone', 'formula']);
+    assert.deepEqual(data.rowPropertyVisibility, { score: 'hide' });
+    assert.deepEqual(data.rowPinnedProperties, ['score']);
+    assert.equal(data.views[0].propertyOrder.at(-1), 'clone');
+    assert.equal(data.views[0].widths.clone, undefined);
+    const formula = await f.mutate({ type: 'property.duplicate', id: 'formula', newId: 'clone_formula' });
+    assert.deepEqual(formula.schema.properties.find(({ id }) => id === 'clone_formula'), {
+      id: 'clone_formula', type: 'formula', name: 'Formula (01) (1)', formula: '1 + 2',
+    });
+  } finally {
+    await f.close();
+  }
+});
+
+test('property duplication respects the independent timeline column layout and the name length limit', async () => {
+  const f = await fixture();
+  try {
+    const name = '나'.repeat(195) + '😀AB수';
+    await f.mutate({ type: 'property.add', property: { id: 'long', name, type: 'text' } });
+    const base = (await f.get()).views[0];
+    await f.mutate({ type: 'view.add', view: {
+      ...base, id: 'timeline_view', name: 'Timeline view', type: 'timeline',
+      timelineColumns: [
+        { propertyId: 'long', visible: false, width: 276, aggregation: 'count_empty' },
+        { propertyId: 'title', visible: true, width: 168 },
+      ],
+    } });
+    const copy = await f.mutate({ type: 'property.duplicate', id: 'long', newId: 'long_copy', viewId: 'timeline_view' });
+    assert.deepEqual(copy.views[1].timelineColumns, [
+      { propertyId: 'long', visible: false, width: 276, aggregation: 'count_empty' },
+      { propertyId: 'long_copy', visible: true, width: 276 },
+      { propertyId: 'title', visible: true, width: 168 },
+    ]);
+    assert.equal(copy.schema.properties.find(({ id }) => id === 'long_copy')?.name, '나'.repeat(195) + ' (1)');
+  } finally {
+    await f.close();
+  }
+});
+
 test('deleted database properties restore owned settings, exact cells and both row-trash restore orders', async () => {
   const f = await fixture();
   try {
