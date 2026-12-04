@@ -3,12 +3,110 @@ import { test } from 'node:test';
 import { unzipSync } from 'fflate';
 import { normalizeDatabase } from '../../worker/src/lib/database';
 import type { Comment } from '../src/lib/api';
-import { exportDatabase, type DatabaseExportPage } from '../src/lib/databaseExport';
+import { exportDatabase, exportDocument, type DatabaseExportPage } from '../src/lib/databaseExport';
 
 async function entries(blob: Blob) {
   return Object.fromEntries(Object.entries(unzipSync(new Uint8Array(await blob.arrayBuffer())))
     .map(([name, contents]) => [name, Buffer.from(contents).toString('utf8')]));
 }
+
+test('ordinary exports keep the root body without an artificial table or fetching excluded children', async () => {
+  const page: DatabaseExportPage = { id: 'root', title: 'Ordinary document', type: 'doc', parentId: null,
+    content: JSON.stringify([{ id: 'body', type: 'paragraph', props: {}, content: [
+      { type: 'text', text: '<body> & notes', styles: { bold: true } },
+      { type: 'text', text: ' unsafe link', styles: { link: 'javascript:alert(1)' } },
+    ], children: [] }]), childIds: ['excluded'] };
+  const options = { page, includeSubpages: false, createFolders: true,
+    loadPage: async () => assert.fail('A nonrecursive export must not load subpages') };
+  const [markdown, html] = await Promise.all([
+    exportDocument(options), exportDocument({ ...options, format: 'html' }),
+  ]);
+  assert.equal(markdown.filename, 'Ordinary document.zip');
+  assert.equal(html.filename, markdown.filename);
+  const markdownFiles = await entries(markdown.blob), htmlFiles = await entries(html.blob);
+  assert.deepEqual(Object.keys(markdownFiles), ['Ordinary document.md']);
+  assert.deepEqual(Object.keys(htmlFiles), ['Ordinary document.html']);
+  assert.match(markdownFiles['Ordinary document.md'], /\*\*\\<body\\> & notes\*\* unsafe link/);
+  assert.match(htmlFiles['Ordinary document.html'], /<p id="body"><strong>&lt;body&gt; &amp; notes<\/strong> unsafe link<\/p>/);
+  assert.doesNotMatch(htmlFiles['Ordinary document.html'], /javascript:|<table/);
+  await assert.rejects(exportDocument({ ...options, page: { ...page, wrappedKey: 'wrapped' } }), /could not be exported/);
+});
+
+test('ordinary archives include authorized mixed descendants, linked views and relative assets', async () => {
+  const linkedId = '88888888-8888-4888-8888-888888888888';
+  const source = normalizeDatabase({ title: 'Projects', schema: { properties: [{ id: 'title', type: 'title', name: 'Title' }] }, rows: [
+    { id: 'included', pageId: 'row-doc', cells: { title: 'Visible project' } },
+    { id: 'filtered', pageId: 'filtered-doc', cells: { title: 'Excluded project' } },
+  ], views: [{ id: 'default', name: 'Default', type: 'table', propertyOrder: ['title'],
+    filters: [{ id: 'visible', propertyId: 'title', operator: 'contains', value: 'Visible' }] }] });
+  const linked = normalizeDatabase({ title: 'Saved linked source',
+    schema: { properties: [{ id: 'title', type: 'title', name: 'Title' }] },
+    rows: [{ id: 'notice', cells: { title: 'Authorized linked row' } }] });
+  const page: DatabaseExportPage = { id: 'root', title: 'Plan', type: 'doc', parentId: null,
+    content: JSON.stringify([
+      { id: 'target', type: 'paragraph', props: {}, content: [
+        { type: 'text', text: 'Project list', styles: { link: '/projects' } },
+        { type: 'text', text: 'Diagram upload', styles: { link: '/uploads/diagram.png' } },
+        { type: 'text', text: 'Unrelated page', styles: { link: '/foreign' } },
+      ], children: [] },
+      { id: 'diagram', type: 'urlEmbed', props: { url: '/uploads/diagram.png' }, content: [], children: [
+        { id: 'caption', type: 'paragraph', props: {}, content: [{ type: 'text', text: 'Child text to preserve', styles: {} }], children: [] },
+      ] },
+      { id: 'linked', type: 'linkedDatabase', props: { linkedViewId: linkedId }, content: [], children: [] },
+    ]), childIds: ['projects', 'foreign', 'wrapped'] };
+  const pages: DatabaseExportPage[] = [
+    { id: 'projects', title: 'Projects', type: 'database', parentId: 'root', content: '',
+      database: { data: source, view: source.views[0] } },
+    { id: 'row-doc', title: 'Project document', type: 'doc', parentId: 'projects', content: 'Project body text', childIds: ['nested-note'] },
+    { id: 'nested-note', title: 'Project note', type: 'doc', parentId: 'row-doc', content: 'Nested note body' },
+    { id: 'foreign', title: 'Other hierarchy', type: 'doc', parentId: 'unrelated', content: 'Hidden body text' },
+    { id: 'wrapped', title: 'Encrypted child', type: 'doc', parentId: 'root', wrappedKey: 'wrapped', content: 'Encrypted body' },
+  ];
+  const options = { page, includeSubpages: true, createFolders: true,
+    loadPage: async (id: string) => {
+      assert.notEqual(id, 'filtered-doc');
+      return pages.find((item) => item.id === id) ?? null;
+    },
+    loadLinkedView: async (id: string, linkId: string) => {
+      assert.deepEqual([id, linkId], ['root', linkedId]);
+      return { data: linked, view: linked.views[0], sourceId: 'linked-source' };
+    },
+    loadAsset: async (url: string) => {
+      assert.equal(url, '/uploads/diagram.png');
+      return { name: 'Diagram PNG.png', bytes: new Uint8Array([0x61, 0x62, 0x63]) };
+    },
+  };
+  const markdown = await entries((await exportDocument(options)).blob);
+  assert.match(markdown['Plan.md'], /\[Project list\]\(<Plan\/Projects\.csv>\)/);
+  assert.match(markdown['Plan.md'], /\[Diagram upload\]\(<assets\/Diagram%20PNG\.png>\)/);
+  assert.match(markdown['Plan.md'], /\[Saved linked source\]\(<Plan\/Saved%20linked%20source\.csv>\)/);
+  assert.doesNotMatch(markdown['Plan.md'], /\/foreign/);
+  assert.match(markdown['Plan/Projects.csv'], /Visible project/);
+  assert.doesNotMatch(markdown['Plan/Projects.csv'], /Excluded project/);
+  assert.match(markdown['Plan/Projects/Visible project.md'], /Project body text/);
+  assert.match(markdown['Plan/Projects/Visible project/Project note.md'], /Nested note body/);
+  assert.match(markdown['Plan/Saved linked source.csv'], /Authorized linked row/);
+  assert.equal(markdown['assets/Diagram PNG.png'], 'abc');
+  const html = await entries((await exportDocument({ ...options, format: 'html' })).blob);
+  assert.match(html['Plan.html'], /href="Plan\/Projects\.html"/);
+  assert.match(html['Plan.html'], /href="assets\/Diagram%20PNG\.png"/);
+  assert.match(html['Plan.html'], /Authorized linked row/);
+  assert.match(html['Plan/Projects.html'], /href="Projects\/Visible%20project\.html"/);
+  assert.match(html['Plan/Projects/Visible project/Project note.html'], /Nested note body/);
+  assert.doesNotMatch(Object.values(html).join(' '), /Excluded project|Hidden body text|Encrypted body/);
+  for (const format of ['markdown', 'html'] as const) {
+    const collision = await entries((await exportDocument({ ...options, format, page: { ...page, title: 'Assets' } })).blob);
+    assert.equal(collision['assets (2)/Diagram PNG.png'], 'abc');
+    assert(Object.keys(collision).some((name) => name.startsWith('Assets/Projects.')));
+    const noFiles = await entries((await exportDocument({ ...options, format, includeFiles: false,
+      loadAsset: async () => assert.fail('Files must not be loaded when excluded') })).blob);
+    assert(!Object.keys(noFiles).some((name) => name.startsWith('assets/')));
+    const body = noFiles[`Plan.${format === 'html' ? 'html' : 'md'}`];
+    assert.doesNotMatch(body, /assets\/Diagram|\/uploads\/diagram/);
+    assert.match(body, /Diagram upload/);
+    assert.match(body, /Child text to preserve/);
+  }
+});
 
 test('ZIP CSV keeps view order, human property labels, Unicode, and spreadsheet-safe cells', async () => {
   const data = normalizeDatabase({
