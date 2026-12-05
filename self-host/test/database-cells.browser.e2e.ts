@@ -354,7 +354,8 @@ try {
       label: element.getAttribute('aria-label'),
     })),
   );
-  assert.equal(toolGeometry.length, 6);
+  assert.equal(toolGeometry.length, 5);
+  assert.equal(await toolsBar.getByRole('button', { name: t('dbx.lockDatabase'), exact: true }).count(), 0);
   assert.equal(await toolsBar.locator('[data-row-layout-open]').count(), 0);
   assert.ok(toolGeometry.every(({ center }) => Math.abs(center - toolGeometry[0].center) <= 1));
   assert.ok(toolGeometry.slice(0, -1).every(({ label }) => label));
@@ -368,6 +369,7 @@ try {
   assert.equal(await toolbarSettings.getAttribute('data-view-settings-panel'), 'true');
   await toolbarSettings.getByRole('textbox', { name: t('dbx.viewName'), exact: true }).waitFor();
   await toolbarSettings.getByRole('button', { name: t('dbx.editProperties'), exact: true }).waitFor();
+  await toolbarSettings.getByRole('button', { name: t('dbx.lockDatabase'), exact: true }).waitFor();
   await owner.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
   await toolbarSettings.getByRole('button', { name: t('dbx.viewMenu.copyLink'), exact: true }).click();
   await toolbarSettings.getByRole('status').filter({ hasText: t('dbx.viewMenu.copied') }).waitFor();

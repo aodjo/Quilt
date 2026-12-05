@@ -3245,7 +3245,10 @@ try {
   await mutate({ type: 'database.lock', scope: 'everyone', locked: true }, visibilitySource.id);
   await visibilityPage.goto(`${origin}/${visibilitySource.id}`);
   await visibilityRow('visibility-empty').waitFor();
-  assert.equal(await visibilityPage.locator('.qdb-tools [data-database-tool="settings"]').count(), 0);
+  await visibilityPage.locator('.qdb-tools [data-database-tool="settings"]').click();
+  await layoutViewSettings().locator('[data-database-lock-status]').waitFor();
+  assert.equal(await layoutViewSettings().locator('[data-view-settings-section="layout"]').count(), 0);
+  await layoutViewSettings().getByRole('button', { name: t('dbx.close'), exact: true }).click();
   await mutate({ type: 'database.lock', scope: 'everyone', locked: false }, visibilitySource.id);
   await readVisibilityPage.goto(`${origin}/${visibilitySource.id}`);
   await visibilityRow('visibility-empty', readVisibilityPage).waitFor();
@@ -5752,12 +5755,17 @@ try {
     await current.locator('.qdb-table tr[data-row-id="lock-row"]').waitFor();
     assert.equal((await request<DbData>(context, lockEndpoint)).structureLock, undefined);
   }
-  const lockTrigger = (current: BrowserPage, name: string) =>
-    current
-      .locator('.qdb-lock-trigger')
-      .and(current.getByRole('button', { name: t(name), exact: true }));
-  const lockMenu = lockPage.locator('.qdb-lock-menu');
-  const lockOption = (name: string) => lockMenu.getByRole('button', { name: t(name), exact: true });
+  const lockSettings = (current: BrowserPage) => current.locator('dialog[data-view-settings-panel]');
+  const lockOption = (current: BrowserPage, name: string) =>
+    lockSettings(current).getByRole('button', { name: t(name), exact: true });
+  const openLockSettings = async (current: BrowserPage) => {
+    await current.locator('.qdb-tools [data-database-tool="settings"]').click();
+    await lockSettings(current).waitFor();
+  };
+  const closeLockSettings = async (current: BrowserPage) => {
+    await lockOption(current, 'dbx.close').click();
+    await lockSettings(current).waitFor({ state: 'hidden' });
+  };
   const lockRowCheckbox = (current: BrowserPage) =>
     current
       .locator('.qdb-table tr[data-row-id="lock-row"]')
@@ -5774,10 +5782,14 @@ try {
     await button.click();
     const response = await saved;
     assert.equal(response.ok(), true, await response.text());
+    await lockSettings(lockPage).waitFor({ state: 'hidden' });
   };
   const assertStructureLocked = async (current: BrowserPage) => {
-    await lockTrigger(current, 'dbx.databaseLocked').waitFor();
-    for (const name of ['dbx.newView', 'dbx.addProperty', 'dbx.viewSettings'])
+    await openLockSettings(current);
+    await lockSettings(current).locator('[data-database-lock-status]').waitFor();
+    assert.equal(await lockSettings(current).locator('[data-view-settings-section]').count(), 0);
+    await closeLockSettings(current);
+    for (const name of ['dbx.newView', 'dbx.addProperty'])
       assert.equal(await current.getByRole('button', { name: t(name), exact: true }).count(), 0);
     const propertyTrigger = current.getByRole('button', {
       name: t('dbx.editProperty', { name: '완료 여부' }),
@@ -5785,7 +5797,9 @@ try {
     });
     assert.equal(await propertyTrigger.and(current.locator('button:enabled')).count(), 0);
   };
-  await verifiedLockAction(lockTrigger(lockPage, 'dbx.lockDatabase'));
+  assert.equal(await lockPage.locator('.qdb-tools').getByRole('button', { name: t('dbx.lockDatabase'), exact: true }).count(), 0);
+  await openLockSettings(lockPage);
+  await verifiedLockAction(lockOption(lockPage, 'dbx.lockDatabase'));
   await Promise.all([lockPage.reload(), lockMemberPage.reload()]);
   await Promise.all([assertStructureLocked(lockPage), assertStructureLocked(lockMemberPage)]);
   const cellSave = waitForDatabaseAction('row.update');
@@ -5800,12 +5814,11 @@ try {
   assert.equal(lockedData.rows.length, 2);
 
   await lockPage.reload();
-  await lockTrigger(lockPage, 'dbx.databaseLocked').click();
-  await lockOption('dbx.unlockForMe').waitFor();
+  await openLockSettings(lockPage);
+  await lockOption(lockPage, 'dbx.unlockForMe').waitFor();
   await screenshot('structure-lock', lockPage);
-  await verifiedLockAction(lockOption('dbx.unlockForMe'));
+  await verifiedLockAction(lockOption(lockPage, 'dbx.unlockForMe'));
   await lockPage.reload();
-  await lockTrigger(lockPage, 'dbx.relockDatabase').waitFor();
   await lockPage.getByRole('button', { name: t('dbx.addProperty'), exact: true }).waitFor();
   await lockMemberPage.reload();
   await assertStructureLocked(lockMemberPage);
@@ -5814,19 +5827,21 @@ try {
       false,
     false,
   );
-  await lockTrigger(lockPage, 'dbx.relockDatabase').click();
-  await verifiedLockAction(lockOption('dbx.relockDatabase'));
+  await openLockSettings(lockPage);
+  await verifiedLockAction(lockOption(lockPage, 'dbx.relockDatabase'));
   await assertStructureLocked(lockPage);
-  await lockTrigger(lockPage, 'dbx.databaseLocked').click();
-  await verifiedLockAction(lockOption('dbx.unlockForEveryone'));
+  await openLockSettings(lockPage);
+  await verifiedLockAction(lockOption(lockPage, 'dbx.unlockForEveryone'));
   await Promise.all([lockPage.reload(), lockMemberPage.reload()]);
   for (const current of [lockPage, lockMemberPage]) {
-    await lockTrigger(current, 'dbx.lockDatabase').waitFor();
     await current.getByRole('button', { name: t('dbx.newView'), exact: true }).waitFor();
     await current.getByRole('button', { name: t('dbx.addProperty'), exact: true }).waitFor();
     const checkbox = lockRowCheckbox(current);
     await checkbox.waitFor();
     assert.equal(await checkbox.isChecked(), true);
+    await openLockSettings(current);
+    await lockOption(current, 'dbx.lockDatabase').waitFor();
+    await closeLockSettings(current);
   }
   await Promise.all([lockPage.close(), lockMemberPage.close()]);
   console.log('Verified: locked database structure persists while rows remain editable, with personal and global unlock');

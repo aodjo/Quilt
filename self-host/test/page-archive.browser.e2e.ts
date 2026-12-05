@@ -338,7 +338,12 @@ try {
   await request(`${sourceApi}/mutate`, 'POST', { type: 'database.lock', scope: 'everyone', locked: true });
   await ownerPage.goto(tableUrl);
   await row(rowActiveId).waitFor();
-  assert.equal(await ownerPage.getByRole('button', { name: messages['dbx.viewSettings'], exact: true }).count(), 0);
+  await ownerPage.locator('.qdb-tools [data-database-tool="settings"]').click();
+  const lockedSettings = ownerPage.locator('dialog[data-view-settings-panel]');
+  await lockedSettings.locator('[data-database-lock-status]').waitFor();
+  assert.equal(await lockedSettings.locator('[data-view-settings-section="layout"]').count(), 0);
+  await ownerPage.keyboard.press('Escape');
+  await lockedSettings.waitFor({ state: 'hidden' });
   await menuAction(databaseMenu, 'view-archived');
   await archiveView.waitFor();
   await row(rowArchivedId).waitFor();
