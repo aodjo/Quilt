@@ -1128,6 +1128,44 @@ try {
   const amountDestination = fillCell('fill-bottom', fillAmount);
   await amountOrigin.waitFor();
   assert.equal(await current.locator('tr[data-row-id="fill-hidden"]').count(), 0);
+  const originalTheme = await current.locator('html').getAttribute('data-theme');
+  const splitButtonStyle = async (theme: 'light' | 'dark') => {
+    await current.evaluate((value) => localStorage.setItem('theme', value), theme);
+    await current.reload();
+    await current.locator(`.qdb-page[data-theme="${theme}"]`).waitFor();
+    const titleCell = current.locator('tr[data-row-id="fill-zero"] td[data-property-id="title"]');
+    await titleCell.hover();
+    assert.equal(await current.locator('[data-table-fill-handle]:visible').count(), 0);
+    const split = current.locator('.qdb-new-split');
+    const [create, toggle] = await split.locator(':scope > button').evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const style = getComputedStyle(button);
+        const rect = button.getBoundingClientRect();
+        return { background: style.backgroundColor, height: rect.height, top: rect.top, left: rect.left, right: rect.right,
+          startRadius: style.borderStartStartRadius, endRadius: style.borderStartEndRadius };
+      }));
+    assert.ok(create && toggle);
+    assert.equal(create.background, toggle.background);
+    assert.equal(create.height, toggle.height);
+    assert.equal(create.top, toggle.top);
+    assert.ok(Math.abs(create.right - toggle.left) < 1);
+    assert.equal(create.endRadius, '0px');
+    assert.equal(toggle.startRadius, '0px');
+    assert.equal(create.startRadius, toggle.endRadius);
+    await split.locator('.qdb-template-toggle').click();
+    await split.locator('.qdb-template-menu:popover-open').waitFor();
+    await current.keyboard.press('Escape');
+    await split.locator('.qdb-template-menu').waitFor({ state: 'hidden' });
+  };
+  await splitButtonStyle('light');
+  await splitButtonStyle('dark');
+  await amountOrigin.focus();
+  await fillHandle(amountOrigin).waitFor();
+  await current.locator('.qdb-template-new-row').focus();
+  await fillHandle(amountOrigin).waitFor({ state: 'hidden' });
+  await screenshot('database-joined-new-control-dark');
+  await current.evaluate((value) => localStorage.setItem('theme', value ?? 'light'), originalTheme);
+  await current.reload();
   await startFillDrag(amountOrigin, amountDestination);
   await amountDestination.and(fillRange).waitFor();
   await fillCell('fill-shared', fillAmount).and(fillRange).waitFor();
