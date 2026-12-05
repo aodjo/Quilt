@@ -319,6 +319,45 @@ try {
   await alignedButtons();
   await screenshot('one-column-light');
 
+  stage = 'title-only row preview keeps settings on the title line and body below discussion';
+  const previewTheme = await current.locator('html').getAttribute('data-theme');
+  await current.evaluate(() => localStorage.setItem('theme', 'dark'));
+  await current.reload();
+  await current.locator('.qdb-page[data-theme="dark"]').waitFor();
+  await current.locator('tr[data-row-id="single"] .qdb-open-row').click();
+  const compactPeek = current.locator('.qdb-row-detail');
+  const compactSettings = compactPeek.locator('.qdb-row-heading').getByRole('button', { name: t('dbx.row.propertyVisibility'), exact: true });
+  await compactSettings.waitFor();
+  await compactPeek.locator('.qdb-row-body-status[data-idle]').waitFor({ state: 'attached' });
+  await compactPeek.locator('.qdb-row-body .quilt-editable').first().focus();
+  await compactPeek.evaluate(async (panel) => {
+    await Promise.allSettled(panel.getAnimations().map((animation) => animation.finished));
+  });
+  const compactLayout = await compactPeek.evaluate((panel) => {
+    const heading = panel.querySelector('.qdb-row-heading')!.getBoundingClientRect();
+    const settings = panel.querySelector('[data-row-visibility-action]')!.getBoundingClientRect();
+    const discussion = panel.querySelector('[data-row-page-discussion]')!.getBoundingClientRect();
+    const body = panel.querySelector('.quilt-editable')!.getBoundingClientRect();
+    return {
+      propertyHeight: panel.querySelector('.qdb-row-properties')!.getBoundingClientRect().height,
+      settingsInHeading: settings.top >= heading.top && settings.bottom <= heading.bottom,
+      bodyGap: body.top - heading.bottom,
+      discussionBeforeBody: discussion.height > 0 && body.top >= discussion.bottom,
+    };
+  });
+  assert.equal(compactLayout.propertyHeight, 0);
+  assert.equal(compactLayout.settingsInHeading, true);
+  assert.equal(compactLayout.discussionBeforeBody, true);
+  assert.ok(compactLayout.bodyGap <= 80, `Title and body are ${compactLayout.bodyGap}px apart`);
+  await screenshot('title-only-row-preview-dark');
+  await compactSettings.click();
+  await compactPeek.getByRole('dialog', { name: t('dbx.row.databasePropertyVisibility'), exact: true }).waitFor();
+  await current.keyboard.press('Escape');
+  await compactPeek.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await compactPeek.waitFor({ state: 'hidden' });
+  await current.evaluate((theme) => localStorage.setItem('theme', theme ?? 'light'), previewTheme);
+  await current.reload();
+
   stage = 'page icon add, change, dismiss and remove';
   const addIcon = current.locator('.page-toolbar-btn').filter({ hasText: t('editor.icon.add') });
   await current.locator('.qdb-page-heading').hover();
