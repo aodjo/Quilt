@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Pin, PinOff, SlidersHorizontal, Table2 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { databaseRowDescendants, structureLockedFor } from '../../../../worker/src/lib/database';
@@ -12,7 +12,7 @@ import { PageHeader } from '../PageHeader';
 import { WorkspaceNavigationButton } from '../WorkspaceNavigation';
 import * as api from '../../lib/api';
 import type { DbFilter, DbProperty, DbPropertyType, DbRow, DbValue, DbView } from '../../lib/api';
-import { createDatabaseOption, isCompleteDatabaseFilter, linkedDatabaseViewPath, seedNewRowStatus } from '../../lib/databaseView';
+import { createDatabaseOption, isCompleteDatabaseFilter, linkedDatabaseViewPath, rowOpenMode, seedNewRowStatus, visibleRows } from '../../lib/databaseView';
 import { canDuplicateDatabaseProperty, changedPropertyPatch, unusedDatabasePropertyName } from '../../lib/databaseCells';
 import { newColumnFilter } from '../../lib/databaseColumnFilters';
 import { onDatabaseRowPlacement } from '../../lib/databaseRowPlacement';
@@ -30,6 +30,7 @@ import { ColumnQuickSettings } from './ColumnQuickSettings';
 import { DatabaseViewActionDialog } from './DatabaseViewActionDialog';
 import { PropertyEditor } from './PropertyEditor';
 import { PropertyTypePicker } from './PropertyTypePicker';
+import { RowDetail } from './RowDetail';
 import { RowHierarchyDialog } from './RowHierarchyDialog';
 import { ViewSettings } from './ViewSettings';
 import { useDatabaseChoices } from './useDatabaseChoices';
@@ -53,7 +54,7 @@ export function LinkedDatabasePage({ pageId, linkId, readOnly }: {
       </header>
       <section className="qdb-page" data-theme={theme}>
         <div className="qdb-page-heading"><PageHeader pageId={pageId} readOnly /></div>
-        <LinkedDatabaseBlock linkId={linkId} expectedSourceId={pageId} readOnly={readOnly} />
+        <LinkedDatabaseBlock key={linkId} linkId={linkId} expectedSourceId={pageId} readOnly={readOnly} />
       </section>
     </>
   );
@@ -95,6 +96,11 @@ export function LinkedDatabaseBlock({
   const [propertyToDelete, setPropertyToDelete] = useState<DbProperty>();
   const [hierarchyRowId, setHierarchyRowId] = useState<string>();
   const [rowMove, setRowMove] = useState<{ sourceId: string; items: DatabaseRowMoveItem[] }>();
+  const [peek, setPeek] = useState<{ sourceId: string; row: DbRow; mode: 'side' | 'center'; expectedRevision?: number }>();
+  const flushRow = useRef<(() => Promise<boolean>) | null>(null);
+  const openingRow = useRef(false);
+  const mounted = useRef(false);
+  const registerRowFlush = useCallback((flush: (() => Promise<boolean>) | null) => { flushRow.current = flush; }, []);
   const refresh = useRef<() => Promise<void>>(async () => {});
   const sourceId = result?.sourceId;
   const sourceEditable = !readOnly && (result?.data.permission === 'edit' || result?.data.permission === 'full');
@@ -109,6 +115,11 @@ export function LinkedDatabaseBlock({
   const schema = result?.data.schema;
   const computed = result?.data.computed;
   const computedDates = useMemo(() => schema ? computedDatabaseDateProperties({ schema, computed }) : new Set<string>(), [schema, computed]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     if (!linkId || !live) return;
@@ -202,7 +213,6 @@ export function LinkedDatabaseBlock({
       await refresh.current();
     }
   };
-  const openRow = (row: DbRow) => navigate(`/${loadedSourceId}?row=${encodeURIComponent(row.id)}`);
   const sharedView = data.views[0];
   const pinAction = sidebarPinAction(sidebarLayout, { kind: 'linked', linkId });
   const draft = canConfigure && columnDraft?.linkId === linkId ? columnDraft.change : undefined;
@@ -210,6 +220,35 @@ export function LinkedDatabaseBlock({
   const selectedView = draft ? {
     ...sharedView, ...draft, filters: draft.filters ? pruneFilterExpressions(draft.filters, isCompleteDatabaseFilter) : sharedView.filters,
   } : sharedView;
+  const canEditPeek = canEdit && selectedView.type !== 'chart';
+  const canConfigurePeek = canEditPeek && canEditSchema;
+  const currentRow = peek?.sourceId === loadedSourceId ? (data.rows.find(({ id }) => id === peek.row.id) ??
+    (peek.expectedRevision !== undefined && data.revision < peek.expectedRevision ? peek.row : undefined)) : undefined;
+  const isCurrent = () => mounted.current && api.getWorkspaceId() === workspaceId.current;
+  const openFullRow = async (pageId: string) => {
+    await context.refreshPages();
+    if (isCurrent()) navigate(`/${encodeURIComponent(pageId)}`);
+  };
+  const openRow = async (entry: DbRow, expectedRevision?: number) => {
+    if (openingRow.current || entry.id === currentRow?.id || !isCurrent()) return;
+    openingRow.current = true;
+    setError('');
+    try {
+      if (flushRow.current && !await flushRow.current()) return;
+      if (!isCurrent()) return;
+      const mode = rowOpenMode(selectedView);
+      if (mode === 'page') {
+        const { pageId } = await api.databaseRowPage(loadedSourceId, entry.id, workspaceId.current);
+        if (isCurrent()) await openFullRow(pageId);
+      } else {
+        setPeek({ sourceId: loadedSourceId, row: entry, mode, expectedRevision });
+      }
+    } catch (cause) {
+      if (isCurrent()) setError(cause instanceof Error ? cause.message : t('dbx.row.loadFailed'));
+    } finally {
+      openingRow.current = false;
+    }
+  };
   const canMove = canEdit && !!actorId && !!workspace && workspace.role !== 'guest' && selectedView.type !== 'chart';
   const canMoveItem = (item: DbRow) => canMove && canMoveDatabaseRow(item, context.pages, loadedSourceId, data.permission);
   const openRowMove = (items: DbRow[]) => {
@@ -310,8 +349,9 @@ export function LinkedDatabaseBlock({
     try {
       const next = await mutate({ type: 'row.add', row, templateId });
       const added = next.rows.find(({ id }) => id === row.id);
-      if (added && mode === 'page') openRow(added);
-      else await refresh.current();
+      if (added && (mode === 'page' || !visibleRows(next, selectedView, query).some(({ id }) => id === added.id)))
+        await openRow(added, next.revision);
+      await refresh.current();
       return added;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('dbx.saveFailed'));
@@ -452,8 +492,44 @@ export function LinkedDatabaseBlock({
             : undefined
         }
       />
+      {peek && currentRow && <RowDetail
+        key={currentRow.id}
+        databaseId={loadedSourceId}
+        row={currentRow}
+        data={data}
+        readOnly={!canEditPeek}
+        theme={context.theme}
+        mode={peek.mode}
+        choices={choices}
+        registerNavigationFlush={registerRowFlush}
+        onChange={(propertyId, value) => void update(currentRow, { [propertyId]: value })}
+        onUpload={canEditPeek ? (files) => Promise.all(files.map(async (file) => (await api.uploadFile(file)).url)) : undefined}
+        onCreateOption={canConfigurePeek ? (property, name) => createDatabaseOption(mutate, property, name, t('dbx.saveFailed')) : undefined}
+        onDuplicateProperty={canConfigurePeek ? (id) => editSourceProperty({ type: 'property.duplicate', id, newId: crypto.randomUUID() }) : undefined}
+        onVisibilityChange={canConfigurePeek ? (propertyId, visibility) => editSourceProperty({ type: 'database.propertyVisibility', propertyId, visibility }) : undefined}
+        onMoveProperty={canConfigurePeek ? (propertyId, targetId, position, scope) => editSourceProperty({ type: 'database.rowProperty.move', propertyId, targetId, position, scope }) : undefined}
+        onPinProperty={canConfigurePeek ? (propertyId, pinned) => editSourceProperty({ type: 'database.rowProperty.pin', propertyId, pinned }) : undefined}
+        onPropertySectionChange={canConfigurePeek ? (operation) => editSourceProperty({ type: 'database.rowProperty.section', operation }) : undefined}
+        onPropertyPlacementChange={canConfigurePeek ? (placement) => editSourceProperty({ type: 'database.rowProperty.placement', placement }) : undefined}
+        onPropertyModuleChange={canConfigurePeek ? (operation) => editSourceProperty({ type: 'database.rowProperty.module', operation }) : undefined}
+        onRowPageOptionsChange={canConfigurePeek ? (patch) => editSourceProperty({ type: 'database.rowPage.options', patch }) : undefined}
+        onRowPageWidthChange={canEditPeek ? (rowFullWidth) => editSourceProperty({ type: 'row.pageWidth', id: currentRow.id, rowFullWidth }) : undefined}
+        onResetRowLayout={canConfigurePeek ? () => editSourceProperty({ type: 'database.rowLayout.reset' }) : undefined}
+        onOpenRelatedRow={(entry) => void openRow(entry)}
+        onAddSubItem={canEditHierarchy ? (row) => void addRow({}, 'page', { parentRowId: row.id }) : undefined}
+        onSetParent={canEditHierarchy ? (row) => setHierarchyRowId(row.id) : undefined}
+        onDependencyChange={canEdit && data.dependencies ? (predecessorId, id, enabled) =>
+          editSourceProperty({ type: 'row.dependency', id, predecessorId, enabled }) : undefined}
+        onMove={canMoveItem(currentRow) ? () => openRowMove([currentRow]) : undefined}
+        onClose={() => setPeek(undefined)}
+        onOpenPage={(pageId) => void openFullRow(pageId)}
+      />}
       {rowMove && rowMove.sourceId === loadedSourceId && <DatabaseRowMoveDialog databaseId={loadedSourceId} items={rowMove.items}
-        beforeMove={() => !history.busy} onClose={() => setRowMove(undefined)} onMoved={() => setRowMove(undefined)} />}
+        beforeMove={async () => !history.busy && (await (flushRow.current?.() ?? true))}
+        onClose={() => setRowMove(undefined)} onMoved={() => {
+          if (currentRow && rowMove.items.some(({ rowId }) => rowId === currentRow.id)) setPeek(undefined);
+          setRowMove(undefined);
+        }} />}
       {canEditSchema && propertyPicker && (
         <PropertyTypePicker anchor={propertyPicker.anchor} side={propertyPicker.side}
           onClose={() => setPropertyPicker(undefined)} onSelect={(type) => {
@@ -505,7 +581,6 @@ export function LinkedDatabaseBlock({
           data={{ ...settings.data, relationOptions: { ...choices, ...settings.data.relationOptions } }}
           view={draft ? selectedView : settings.data.views[0]}
           initialTab={settings.tab}
-          showRowOpenMode={false}
           showTemplateDefault={
             canEdit &&
             (!!settings.data.templates?.length || settings.data.views[0].defaultTemplateId !== undefined)

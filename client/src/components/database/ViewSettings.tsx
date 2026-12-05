@@ -45,7 +45,6 @@ export function ViewSettings({
   creating = false,
   initialTab = 'layout',
   readOnly = false,
-  showRowOpenMode = true,
   showTemplateDefault = false,
   canConfigureDatabase = false,
   propertyManagement,
@@ -60,7 +59,6 @@ export function ViewSettings({
   creating?: boolean;
   initialTab?: string;
   readOnly?: boolean;
-  showRowOpenMode?: boolean;
   showTemplateDefault?: boolean;
   canConfigureDatabase?: boolean;
   propertyManagement?: DatabasePropertyManagement;
@@ -341,7 +339,7 @@ export function ViewSettings({
                 readOnly={readOnly}
                 onChange={(chart) => patch({ chart })}
               />
-            ) : showRowOpenMode && <label>
+            ) : <label>
               {t('dbx.openPagesIn')}
               <select
                 aria-label={t('dbx.openPagesIn')}
