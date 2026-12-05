@@ -353,7 +353,8 @@ try {
       label: element.getAttribute('aria-label'),
     })),
   );
-  assert.equal(toolGeometry.length, 7);
+  assert.equal(toolGeometry.length, 6);
+  assert.equal(await toolsBar.locator('[data-row-layout-open]').count(), 0);
   assert.ok(toolGeometry.every(({ center }) => Math.abs(center - toolGeometry[0].center) <= 1));
   assert.ok(toolGeometry.slice(0, -1).every(({ label }) => label));
   await toolsBar.locator('[data-database-tool="settings"]').click();

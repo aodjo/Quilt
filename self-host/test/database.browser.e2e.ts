@@ -3137,11 +3137,14 @@ try {
   const emptyLayoutPage = await owner.newPage();
   emptyLayoutPage.setDefaultTimeout(15000);
   emptyLayoutPage.on('pageerror', (error) => errors.push(error.message));
-  const layoutOpener = (current = visibilityPage) => current.locator('button[data-row-layout-open]');
+  const layoutViewSettings = (current = visibilityPage) => current.getByRole('dialog', { name: t('dbx.viewSettings'), exact: true });
+  const layoutOpener = (current = visibilityPage) => layoutViewSettings(current).locator('button[data-row-layout-open]');
   const layoutDialog = (current = visibilityPage) => current.getByRole('dialog', { name: '항목 레이아웃', exact: true })
     .and(current.locator('dialog[data-row-layout-dialog]'));
   const layoutSettings = (current = visibilityPage) => layoutDialog(current).locator('[data-row-layout-settings-only]');
   const openDatabaseLayout = async (current = visibilityPage) => {
+    assert.equal(await current.locator('.qdb-tools [data-row-layout-open]').count(), 0);
+    await current.locator('.qdb-tools [data-database-tool="settings"]').click();
     await layoutOpener(current).and(current.getByRole('button', { name: '항목 레이아웃', exact: true })).click();
     await layoutSettings(current).waitFor();
   };
@@ -3149,6 +3152,9 @@ try {
   const closeDatabaseLayout = async (current = visibilityPage) => {
     await current.keyboard.press('Escape');
     await layoutDialog(current).waitFor({ state: 'hidden' });
+    await layoutOpener(current).and(current.locator(':focus')).waitFor();
+    await layoutViewSettings(current).getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+    await layoutViewSettings(current).waitFor({ state: 'hidden' });
   };
   await emptyLayoutPage.goto(`${origin}/${emptyLayoutSource.id}`);
   const emptyLayoutAddRow = emptyLayoutPage.locator('.qdb-table .qdb-add-row');
@@ -3175,7 +3181,6 @@ try {
   assert.deepEqual(configuredEmptyVisibility.data.rows, []);
   await screenshot('row-layout-empty-database', emptyLayoutPage);
   await closeDatabaseLayout(emptyLayoutPage);
-  await layoutOpener(emptyLayoutPage).and(emptyLayoutPage.locator(':focus')).waitFor();
   await emptyLayoutPage.reload();
   await openDatabaseLayout(emptyLayoutPage);
   assert.equal(await emptyLayoutWidth.isChecked(), true);
@@ -3218,11 +3223,14 @@ try {
   await mutate({ type: 'database.lock', scope: 'everyone', locked: true }, visibilitySource.id);
   await visibilityPage.goto(`${origin}/${visibilitySource.id}`);
   await visibilityRow('visibility-empty').waitFor();
-  assert.equal(await layoutOpener().count(), 0);
+  assert.equal(await visibilityPage.locator('.qdb-tools [data-database-tool="settings"]').count(), 0);
   await mutate({ type: 'database.lock', scope: 'everyone', locked: false }, visibilitySource.id);
   await readVisibilityPage.goto(`${origin}/${visibilitySource.id}`);
   await visibilityRow('visibility-empty', readVisibilityPage).waitFor();
+  await readVisibilityPage.locator('.qdb-tools [data-database-tool="settings"]').click();
+  await layoutViewSettings(readVisibilityPage).waitFor();
   assert.equal(await layoutOpener(readVisibilityPage).count(), 0);
+  await layoutViewSettings(readVisibilityPage).getByRole('button', { name: t('dbx.close'), exact: true }).click();
   await visibilityPage.reload();
 
   const beforeLayoutReset = await visibilityGet();
