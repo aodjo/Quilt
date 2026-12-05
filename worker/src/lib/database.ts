@@ -33,6 +33,7 @@ import {
   DATABASE_VIEW_TYPES,
   DATABASE_FILTER_DEPTH,
   DATABASE_FILTER_LIMIT,
+  DATABASE_SORT_LIMIT,
   DATABASE_FILTER_OPERATORS,
   DATABASE_ROW_LAYOUT_FIELDS,
   MAX_DATABASE_ROW_LAYOUT_TABS,
@@ -1166,7 +1167,7 @@ function view(
   if (
     !result.name.trim() ||
     !['and', 'or'].includes(result.filterMode) ||
-    sorts.length > 20
+    sorts.length > DATABASE_SORT_LIMIT
   )
     fail('Invalid view');
   if (value.statusDisplay !== undefined) {

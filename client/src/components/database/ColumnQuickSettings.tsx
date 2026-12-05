@@ -1,17 +1,16 @@
-import { ArrowDownUp, ChevronDown, ListTree, X } from 'lucide-react';
+import { ChevronDown, ListTree, X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { countFilterExpressions, filterConditions, isFilterGroup } from '../../../../worker/src/lib/database-filters';
 import { DATABASE_FILTER_LIMIT, type DbFilterExpression, type DbFilterGroup } from '../../../../worker/src/lib/database-types';
-import type { DbProperty, DbSort } from '../../lib/api';
+import type { DbProperty } from '../../lib/api';
 import { useI18n } from '../../i18n';
 import { ColumnFilterChip } from './ColumnFilterChip';
 import { DatabaseFilterSettings } from './DatabaseFilterSettings';
 import type { CellChoice } from './CellValue';
 
-export function ColumnQuickSettings({ filters, sorts, properties, computedDates, choices, openFilter,
-  showFilters = true, addFilter, changed, saving, onFilter, onRemoveFilter, onSortSettings, onReset, onSave }: {
+export function ColumnQuickSettings({ filters, properties, computedDates, choices, openFilter,
+  showFilters = true, addFilter, changed, saving, onFilter, onRemoveFilter, onReset, onSave }: {
   filters: DbFilterExpression[];
-  sorts?: DbSort[];
   properties: DbProperty[];
   computedDates: ReadonlySet<string>;
   choices: Record<string, CellChoice[]>;
@@ -22,7 +21,6 @@ export function ColumnQuickSettings({ filters, sorts, properties, computedDates,
   saving: boolean;
   onFilter: (filter: DbFilterExpression) => void;
   onRemoveFilter: (id: string) => void;
-  onSortSettings: () => void;
   onReset: () => void;
   onSave: () => void;
 }) {
@@ -47,13 +45,6 @@ export function ColumnQuickSettings({ filters, sorts, properties, computedDates,
         );
       })}
       {showFilters && addFilter}
-      {sorts?.map(({ propertyId, direction }) => {
-        const property = byId.get(propertyId);
-        return property && <button type="button" key={propertyId} className="qdb-quick-filter-chip" onClick={onSortSettings}>
-          <ArrowDownUp size={13} aria-hidden="true" /> {property.name}
-          <span>{t(direction === 'asc' ? 'dbx.ascending' : 'dbx.descending')}</span>
-        </button>;
-      })}
       {changed && (
         <div className="qdb-quick-view-actions">
           <button type="button" className="qdb-text-button" disabled={saving} onClick={onReset}>

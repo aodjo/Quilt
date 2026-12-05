@@ -1056,7 +1056,8 @@ function DatabasePanel({
             } : { quick: filterPicker, run: selectAdvancedFilter } : { run: () => editView('filters') }),
           } : undefined}
           sorts={!fixedViewId && !structureLocked ? {
-            count: view.sorts.length, run: () => editView('sorts'),
+            scope: view.id, sorts: view.sorts, run: () => editView('sorts'),
+            quick: canConfigure ? { properties: data.schema.properties, onChange: (sorts) => updateViewDraft({ sorts }) } : undefined,
           } : undefined}
           onLayout={canConfigure ? () => setShowRowLayout(true) : undefined}
           onSettings={!fixedViewId && !structureLocked ? () => editView('layout') : undefined}
@@ -1088,7 +1089,7 @@ function DatabasePanel({
       {copiedViewLink && (
         <p className="qdb-view-link-status" role="status">{t('dbx.viewMenu.copied')}</p>
       )}
-      {canConfigure && (grouping || showFilterBar || !!viewDraft?.sorts?.length || draftChanged) && (
+      {canConfigure && (grouping || showFilterBar || draftChanged) && (
         <div className="qdb-quick-view" aria-label={t('dbx.header.quickSettings')}>
           {grouping && (
             <div className="qdb-group-setting">
@@ -1110,13 +1111,13 @@ function DatabasePanel({
               </button>
             </div>
           )}
-          <ColumnQuickSettings filters={shownFilters} sorts={viewDraft?.sorts} properties={data.schema.properties}
+          <ColumnQuickSettings filters={shownFilters} properties={data.schema.properties}
             showFilters={showFilterBar} addFilter={<DatabaseFilterPicker variant="add" quick={filterPicker} run={selectAdvancedFilter} />}
             computedDates={computedDates} choices={choices} openFilter={openFilter?.viewId === view.id ? openFilter : undefined}
             changed={draftChanged} saving={applyingViewDraft} onFilter={changeColumnFilter} onRemoveFilter={(id) => {
               updateViewDraft({ filters: shownFilters.filter((current) => current.id !== id) });
               setOpenFilter(undefined);
-            }} onSortSettings={() => editView('sorts')} onReset={() => clearViewDraft(view.id)} onSave={() => void applyViewDraft()} />
+            }} onReset={() => clearViewDraft(view.id)} onSave={() => void applyViewDraft()} />
         </div>
       )}
       <DatabaseSurface

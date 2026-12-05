@@ -113,6 +113,7 @@ export const DATABASE_FILTER_OPERATORS = [
 ] as const;
 export const DATABASE_FILTER_DEPTH = 3;
 export const DATABASE_FILTER_LIMIT = 50;
+export const DATABASE_SORT_LIMIT = 20;
 
 export type DbFilterMode = 'and' | 'or';
 export type DbStatusFilterTarget =

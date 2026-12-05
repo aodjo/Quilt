@@ -1,19 +1,15 @@
 import { useId, useRef, useState, type ReactNode } from 'react';
-import { ArrowDownUp, PanelsTopLeft, Search, SlidersHorizontal, X, type LucideIcon } from 'lucide-react';
+import { PanelsTopLeft, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { DatabaseFilterPicker, type DatabaseFilterPickerProps } from './DatabaseFilterPicker';
+import { DatabaseSortControl, type DatabaseSortControlProps } from './DatabaseSortControl';
 import './database-toolbar.css';
-
-interface ToolbarCommand {
-  run: () => void;
-  count?: number;
-}
 
 interface Props {
   query: string;
   onQueryChange: (value: string) => void;
   filters?: DatabaseFilterPickerProps;
-  sorts?: ToolbarCommand;
+  sorts?: DatabaseSortControlProps;
   onLayout?: () => void;
   onSettings?: () => void;
   lock?: ReactNode;
@@ -26,23 +22,13 @@ export function DatabaseToolbar({ query, onQueryChange, filters, sorts, onLayout
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const commands: { id: string; label: string; Icon: LucideIcon; command?: ToolbarCommand }[] = [
-    { id: 'sorts', label: t('dbx.sorts'), Icon: ArrowDownUp, command: sorts },
-    { id: 'layout', label: t('dbx.row.layoutSettings'), Icon: PanelsTopLeft, command: onLayout ? { run: onLayout } : undefined },
-  ];
-
   return <div className="qdb-tools" role="group" aria-label={t('dbx.header.tools')}>
     {filters && <DatabaseFilterPicker {...filters} />}
-    {commands.map(({ id, label, Icon, command }) => command && (
-      <button type="button" key={id} className="qdb-tool-icon" data-database-tool={id}
-        data-row-layout-open={id === 'layout' ? '' : undefined}
-        data-active={!!command.count || undefined}
-        title={label} aria-label={label} aria-haspopup="dialog"
-        aria-description={command.count ? t('dbx.header.appliedCount', { count: command.count }) : undefined}
-        onClick={command.run}>
-        <Icon size={16} aria-hidden="true" />
-      </button>
-    ))}
+    {sorts && <DatabaseSortControl key={sorts.scope} {...sorts} />}
+    {onLayout && <button type="button" className="qdb-tool-icon" data-database-tool="layout" data-row-layout-open=""
+      title={t('dbx.row.layoutSettings')} aria-label={t('dbx.row.layoutSettings')} aria-haspopup="dialog" onClick={onLayout}>
+      <PanelsTopLeft size={16} aria-hidden="true" />
+    </button>}
     <button type="button" ref={searchTrigger} className="qdb-tool-icon" data-database-tool="search"
       data-active={!!query || undefined} aria-label={t('dbx.header.openSearch')} title={t('dbx.searchRows')}
       popoverTarget={searchId} aria-controls={searchId} aria-expanded={searchOpen}>

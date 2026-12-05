@@ -410,7 +410,8 @@ export function LinkedDatabaseBlock({
             } : { quick: filterPicker, run: selectAdvancedFilter }),
           } : undefined}
           sorts={canConfigure ? {
-            count: selectedView.sorts.length, run: () => editView('sorts'),
+            scope: linkId, sorts: selectedView.sorts, run: () => editView('sorts'),
+            quick: { properties: data.schema.properties, onChange: (sorts) => updateDraft({ sorts }) },
           } : undefined}
           onSettings={canConfigure ? () => editView('layout') : undefined}
         >
@@ -425,15 +426,15 @@ export function LinkedDatabaseBlock({
       </header>
       {historyShortcuts.feedback}
       {(error || failed) && <p role="alert">{error || t('db.loadFailed')}</p>}
-      {canConfigure && (showFilterBar || !!draft?.sorts?.length || changed) && (
+      {canConfigure && (showFilterBar || changed) && (
         <div className="qdb-quick-view" aria-label={t('dbx.header.quickSettings')}>
-          <ColumnQuickSettings filters={shownFilters} sorts={draft?.sorts} properties={data.schema.properties}
+          <ColumnQuickSettings filters={shownFilters} properties={data.schema.properties}
             showFilters={showFilterBar} addFilter={<DatabaseFilterPicker variant="add" quick={filterPicker} run={selectAdvancedFilter} />}
             computedDates={computedDates} choices={choices} openFilter={openFilter?.linkId === linkId ? openFilter : undefined}
             changed={changed} saving={savingDraft} onFilter={updateFilter} onRemoveFilter={(id) => {
               updateDraft({ filters: shownFilters.filter((filter) => filter.id !== id) });
               setOpenFilter(undefined);
-            }} onSortSettings={() => editView('sorts')} onReset={resetDraft} onSave={() => void saveDraft()} />
+            }} onReset={resetDraft} onSave={() => void saveDraft()} />
         </div>
       )}
       <DatabaseSurface
