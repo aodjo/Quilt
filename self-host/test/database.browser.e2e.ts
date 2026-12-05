@@ -775,6 +775,7 @@ try {
   await settings.getByRole('button', { name: t('dbx.addFilter'), exact: true }).click();
   await settings.getByLabel(t('dbx.filterProperty'), { exact: true }).selectOption('title');
   await settings.getByLabel(t('dbx.filterValue'), { exact: true }).fill('알파');
+  await settings.locator('[data-view-settings-back]').click();
   await settings.getByRole('button', { name: t('dbx.sorts'), exact: true }).click();
   await settings.getByRole('button', { name: t('dbx.addSort'), exact: true }).click();
   await settings.getByLabel(t('dbx.sortProperty'), { exact: true }).selectOption('price');
@@ -1970,7 +1971,7 @@ try {
   await statusPage.goto(`${origin}/${statusSource.id}?view=${checkboxView.id}`);
   const openStatusDisplaySettings = async () => {
     await statusPage.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
-    await statusViewSettings.getByRole('button', { name: t('dbx.properties'), exact: true }).click();
+    await statusViewSettings.getByRole('button', { name: t('dbx.viewPanel.propertyVisibility'), exact: true }).click();
   };
   const statusDisplaySelect = statusViewSettings.getByLabel(
     t('dbx.statusDisplay.label', { name: workflowStatus.name }), { exact: true },
@@ -3165,6 +3166,7 @@ try {
   const openDatabaseLayout = async (current = visibilityPage) => {
     assert.equal(await current.locator('.qdb-tools [data-row-layout-open]').count(), 0);
     await current.locator('.qdb-tools [data-database-tool="settings"]').click();
+    await layoutViewSettings(current).locator('[data-view-settings-section="layout"]').click();
     await layoutOpener(current).and(current.getByRole('button', { name: '항목 레이아웃', exact: true })).click();
     await layoutSettings(current).waitFor();
   };
@@ -3248,7 +3250,7 @@ try {
   await readVisibilityPage.goto(`${origin}/${visibilitySource.id}`);
   await visibilityRow('visibility-empty', readVisibilityPage).waitFor();
   await readVisibilityPage.locator('.qdb-tools [data-database-tool="settings"]').click();
-  await layoutViewSettings(readVisibilityPage).waitFor();
+  await layoutViewSettings(readVisibilityPage).locator('[data-view-settings-section="layout"]').click();
   assert.equal(await layoutOpener(readVisibilityPage).count(), 0);
   await layoutViewSettings(readVisibilityPage).getByRole('button', { name: t('dbx.close'), exact: true }).click();
   await visibilityPage.reload();
@@ -6123,6 +6125,7 @@ try {
   await page.getByRole('tab', { name: t('dbx.layout.table'), exact: true }).click();
   const setRowOpenMode = async (mode: string) => {
     await page.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+    await settings.locator('[data-view-settings-section="layout"]').click();
     await settings.getByLabel(t('dbx.openPagesIn'), { exact: true }).selectOption(mode);
     await settings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
     await settings.waitFor({ state: 'hidden' });
@@ -6223,6 +6226,7 @@ try {
   await showAlpha();
 
   await page.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+  await settings.locator('[data-view-settings-section="layout"]').click();
   await settings.getByLabel(t('dbx.timeline.endProperty'), { exact: true }).selectOption('timelineEnd');
   await settings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
   await settings.waitFor({ state: 'hidden' });
@@ -6256,7 +6260,9 @@ try {
   stage = 'timeline table columns and row order';
   const timelineView = (data: DbData) => data.views.find((entry) => entry.type === 'timeline')!;
   await page.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+  await settings.locator('[data-view-settings-section="layout"]').click();
   await settings.getByLabel(t('dbx.timeline.loadLimit'), { exact: true }).selectOption('10');
+  await settings.locator('[data-view-settings-back]').click();
   await settings.getByRole('button', { name: t('dbx.timeline.tableColumns'), exact: true }).click();
   await settings.getByRole('checkbox', { name: '금액', exact: true }).check();
   await settings.getByRole('checkbox', { name: '진행 상태', exact: true }).check();
@@ -6767,6 +6773,7 @@ try {
   await templateLinkedView
     .getByRole('button', { name: t('dbx.viewSettings'), exact: true })
     .click();
+  await templateLinkedSettings.locator('[data-view-settings-section="layout"]').click();
   const templateLinkedDefault = templateLinkedSettings.getByRole('combobox', {
     name: t('dbx.templates.defaultForView'),
     exact: true,
@@ -6778,6 +6785,7 @@ try {
   await templateLinkedView
     .getByRole('button', { name: t('dbx.viewSettings'), exact: true })
     .click();
+  await templateLinkedSettings.locator('[data-view-settings-section="layout"]').click();
   assert.equal(await templateLinkedDefault.inputValue(), `template:${duplicatedTemplate.id}`);
   await templateLinkedSettings.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
   await templateLinkedSettings.waitFor({ state: 'hidden' });
@@ -6884,6 +6892,7 @@ try {
   const chart = page.locator('.qdb-chart');
   const chartSettings = async (fields: Record<string, string>, toggles: Record<string, boolean> = {}) => {
     await page.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+    await settings.locator('[data-view-settings-section="layout"]').click();
     for (const [key, value] of Object.entries(fields))
       await settings.getByLabel(t(`dbx.chart.${key}`), { exact: true }).selectOption(value);
     for (const [key, value] of Object.entries(toggles))
@@ -7174,6 +7183,7 @@ try {
   await settings.getByRole('combobox', { name: t('dbx.filterProperty'), exact: true }).selectOption('cost');
   await settings.getByRole('combobox', { name: t('dbx.condition'), exact: true }).selectOption('gt');
   await settings.getByRole('textbox', { name: t('dbx.filterValue'), exact: true }).fill('49');
+  await settings.locator('[data-view-settings-back]').click();
   await settings.getByRole('button', { name: t('dbx.sorts'), exact: true }).click();
   await settings.getByRole('button', { name: t('dbx.addSort'), exact: true }).click();
   await settings.getByRole('combobox', { name: t('dbx.sortProperty'), exact: true }).selectOption('cost');

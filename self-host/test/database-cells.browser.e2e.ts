@@ -358,12 +358,28 @@ try {
   assert.equal(await toolsBar.locator('[data-row-layout-open]').count(), 0);
   assert.ok(toolGeometry.every(({ center }) => Math.abs(center - toolGeometry[0].center) <= 1));
   assert.ok(toolGeometry.slice(0, -1).every(({ label }) => label));
-  await toolsBar.locator('[data-database-tool="settings"]').click();
+  const toolbarSettingsTrigger = toolsBar.locator('[data-database-tool="settings"]');
+  await toolbarSettingsTrigger.click();
   const toolbarSettings = current.locator('dialog.qdb-settings');
   await toolbarSettings.waitFor();
-  assert.equal(await toolbarSettings.locator('nav button[aria-pressed="true"]').textContent(), t('dbx.layout'));
-  await toolbarSettings.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+  const settingsPanelBounds = (await toolbarSettings.boundingBox())!;
+  const toolbarBounds = (await toolsBar.boundingBox())!;
+  assert.ok(Math.abs(settingsPanelBounds.x + settingsPanelBounds.width - toolbarBounds.x - toolbarBounds.width) <= 1);
+  assert.equal(await toolbarSettings.getAttribute('data-view-settings-panel'), 'true');
+  await toolbarSettings.getByRole('textbox', { name: t('dbx.viewName'), exact: true }).waitFor();
+  await toolbarSettings.getByRole('button', { name: t('dbx.editProperties'), exact: true }).waitFor();
+  await owner.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await toolbarSettings.getByRole('button', { name: t('dbx.viewMenu.copyLink'), exact: true }).click();
+  await toolbarSettings.getByRole('status').filter({ hasText: t('dbx.viewMenu.copied') }).waitFor();
+  assert.match(await current.evaluate(() => navigator.clipboard.readText()), new RegExp(`/${narrowSchema.id}\\?view=`));
+  const layoutSection = toolbarSettings.getByRole('button', { name: t('dbx.layout'), exact: true });
+  await layoutSection.click();
+  await toolbarSettings.getByRole('combobox', { name: t('dbx.openPagesIn'), exact: true }).waitFor();
+  await toolbarSettings.locator('[data-view-settings-back]').click();
+  await layoutSection.and(current.locator(':focus')).waitFor();
+  await toolbarSettings.locator('header').getByRole('button', { name: t('dbx.close'), exact: true }).click();
   await toolbarSettings.waitFor({ state: 'hidden' });
+  await toolbarSettingsTrigger.and(current.locator(':focus')).waitFor();
 
   const sortTrigger = current.locator('[data-database-tool="sorts"]');
   const sortPicker = current.locator('[data-database-sort-picker]:popover-open');
@@ -533,6 +549,9 @@ try {
   await openDatabaseSearch();
   await toolsBar.screenshot({ path: join(root, '.playwright-mcp', 'database-cells-inline-search-dark.png') });
   await searchInput.press('Escape');
+  await toolbarSettingsTrigger.click();
+  await toolbarSettings.screenshot({ path: join(root, '.playwright-mcp', 'database-cells-view-settings-dark.png') });
+  await current.keyboard.press('Escape');
   await current.locator('tr[data-row-id="single"] .qdb-open-row').click();
   const compactPeek = current.locator('.qdb-row-detail');
   const compactSettings = compactPeek.locator('.qdb-row-heading').getByRole('button', { name: t('dbx.row.propertyVisibility'), exact: true });
@@ -624,6 +643,7 @@ try {
   const previewMode = previewSettings.getByRole('combobox', { name: t('dbx.openPagesIn'), exact: true });
   const setPreviewMode = async (mode: 'side' | 'center' | 'page') => {
     await previewLink.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+    await previewSettings.locator('[data-view-settings-section="layout"]').click();
     await previewMode.selectOption(mode);
     await previewSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
     await previewSettings.waitFor({ state: 'hidden' });
@@ -962,6 +982,7 @@ try {
     [{ propertyId: points.id, direction: 'desc' }, { propertyId: progress.id, direction: 'asc' }]);
   await current.reload();
   await sortTrigger.click();
+  await rules.first().waitFor();
   assert.deepEqual(await order(), [points.id, progress.id]);
   await sortPicker.locator(`[data-sort-property="${progress.id}"]`).getByRole('button', { name: t('dbx.removeSort'), exact: true }).click();
   assert.deepEqual(await order(), [points.id]);
@@ -3631,7 +3652,7 @@ try {
   assert.equal(await current.locator('.qdb-table tfoot').count(), 0);
   await current.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
   const settings = current.locator('dialog.qdb-settings');
-  await settings.getByRole('button', { name: t('dbx.properties'), exact: true }).click();
+  await settings.getByRole('button', { name: t('dbx.viewPanel.propertyVisibility'), exact: true }).click();
   const titleCalculation = settings.getByRole('combobox', {
     name: t('dbx.calculateProperty', { name: '제목' }),
     exact: true,
