@@ -374,8 +374,7 @@ button.document-edited-time:hover {
   }
 }
 .document-share-trigger,
-.document-primary-button,
-.qdb-page .qdb-tools button.qdb-primary {
+.document-primary-button {
   height: 28px;
   border: 0;
   border-radius: 6px;
@@ -388,8 +387,7 @@ button.document-edited-time:hover {
   line-height: 20px;
 }
 .document-share-trigger:hover,
-.document-primary-button:hover,
-.qdb-page .qdb-tools button.qdb-primary:hover {
+.document-primary-button:hover {
   background: #1975cf;
 }
 .document-page:has(.page-cover-container) {
@@ -1094,8 +1092,7 @@ button.document-edited-time:hover {
   .document-presence-avatars {
     display: none;
   }
-  .document-share-trigger,
-  .qdb-page .qdb-tools button.qdb-primary {
+  .document-share-trigger {
     padding: 0 6px;
   }
 }
