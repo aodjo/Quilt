@@ -11,7 +11,7 @@ export function rowDiscussionCount(row: DbRow, discussions?: DatabaseRowDiscussi
   return row.pageId ? (discussions?.counts.get(row.id) ?? 0) : 0;
 }
 
-export function openRowDiscussionMenu(event: MouseEvent<HTMLElement>) {
+export function openRowDiscussionMenu(event: MouseEvent<HTMLElement>, openSelection?: () => boolean) {
   const target = event.target;
   const row = event.currentTarget;
   if (
@@ -30,7 +30,7 @@ export function openRowDiscussionMenu(event: MouseEvent<HTMLElement>) {
   event.preventDefault();
   event.stopPropagation();
   const openMenu = () => {
-    if (!trigger.isConnected) return;
+    if (!trigger.isConnected || openSelection?.()) return;
     trigger.focus({ preventScroll: true });
     const menuId = trigger.getAttribute('popovertarget');
     if (menuId && !row.ownerDocument.getElementById(menuId)?.matches(':popover-open')) trigger.click();

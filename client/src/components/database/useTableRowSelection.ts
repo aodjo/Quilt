@@ -50,6 +50,11 @@ export function useTableRowSelection(
   if (stored && !active) setStored(undefined);
   const ids = selectedRows(active, candidates);
 
+  const replaceRows = (placements: readonly Placement[]) => {
+    if (!enabled) return;
+    setStored({ ...blank(context), included: new Map(placements.map(({ row, groupKey }) => [row.id, groupKey ?? null])) });
+  };
+
   const toggleRow = (placement: Placement, range: boolean) => {
     if (!enabled) return;
     setStored((stored) => {
@@ -105,5 +110,6 @@ export function useTableRowSelection(
     return count === 0 ? false : count === members.length ? true : 'mixed';
   };
 
-  return { enabled, desktop, ids, explicitOnly: !active?.groups.size, toggleRow, toggleScope, scopeChecked, clear: () => setStored(undefined) };
+  return { enabled, desktop, ids, explicitOnly: !active?.groups.size, replaceRows, toggleRow, toggleScope,
+    scopeChecked, clear: () => setStored(undefined) };
 }

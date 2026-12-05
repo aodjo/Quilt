@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Copy, Ellipsis, FolderInput, Trash2, X } from 'lucide-react';
 import type { DbBulkRowMutation } from '../../../../worker/src/lib/database-types';
@@ -21,6 +21,7 @@ interface Props {
   onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
   editRequest?: string;
   deleteRequest?: string;
+  contextMenu?: { x: number; y: number; origin: HTMLElement | null; dismiss: () => void };
 }
 
 type Panel = { type: 'edit'; propertyId: string } | { type: 'properties' | 'more' | 'delete' };
@@ -246,6 +247,60 @@ function BulkTrashDialog({
   );
 }
 
+function BulkContextMenu({ position, count, busy, onMove, onDuplicate, onTrash }: {
+  position: NonNullable<Props['contextMenu']>;
+  count: number;
+  busy: boolean;
+  onMove?: () => void;
+  onDuplicate?: () => void;
+  onTrash: () => void;
+}) {
+  const { t } = useI18n();
+  const ref = useRef<HTMLDivElement>(null);
+  const menuitems = (element: HTMLDivElement) => [...element.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+  const { x, y, origin, dismiss } = position;
+  useLayoutEffect(() => {
+    const element = ref.current!;
+    if (!element.matches(':popover-open')) element.showPopover();
+    const { width, height } = element.getBoundingClientRect();
+    const viewport = element.ownerDocument.documentElement;
+    element.style.left = `${Math.max(8, Math.min(x, viewport.clientWidth - width - 8))}px`;
+    element.style.top = `${Math.max(8, Math.min(y, viewport.clientHeight - height - 8))}px`;
+    (menuitems(element)[0] ?? element).focus({ preventScroll: true });
+  }, [x, y, origin]);
+
+  const close = (action?: () => void) => {
+    ref.current?.hidePopover();
+    if (origin?.isConnected) origin.focus({ preventScroll: true });
+    dismiss();
+    action?.();
+  };
+  return <div ref={ref} className="qdb-row-menu" data-table-context-menu="" popover="auto" role="menu" tabIndex={-1}
+    aria-label={t('dbx.bulk.selected', { count })} onToggle={(event) => { if (event.newState === 'closed') dismiss(); }}
+    onKeyDown={(event) => {
+      if (!['Escape', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === 'Escape') { close(); return; }
+      const items = menuitems(event.currentTarget);
+      if (!items.length) return;
+      const current = items.indexOf(event.currentTarget.ownerDocument.activeElement as HTMLButtonElement);
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
+        (Math.max(current, 0) + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      items[next]?.focus({ preventScroll: true });
+    }}>
+    {onDuplicate && <button type="button" role="menuitem" data-table-context-duplicate="" disabled={busy} onClick={() => close(onDuplicate)}>
+      <Copy size={14} aria-hidden="true" />{t('dbx.duplicate')}
+    </button>}
+    <button type="button" role="menuitem" data-table-context-move="" disabled={busy || !onMove} onClick={() => close(onMove)}>
+      <FolderInput size={14} aria-hidden="true" />{t('page.actions.move')}
+    </button>
+    <button type="button" role="menuitem" data-table-context-trash="" className="qdb-danger" disabled={busy} onClick={() => close(onTrash)}>
+      <Trash2 size={14} aria-hidden="true" />{t('dbx.deleteRow')}
+    </button>
+  </div>;
+}
+
 export function TableBulkRowActions({
   rows,
   properties,
@@ -260,6 +315,7 @@ export function TableBulkRowActions({
   onCreateOption,
   editRequest,
   deleteRequest,
+  contextMenu,
 }: Props) {
   const { t } = useI18n();
   const ids = rows.map(({ id }) => id);
@@ -336,6 +392,8 @@ export function TableBulkRowActions({
     data.rows.some(({ parentRowId }) => !!parentRowId && selectedIds.has(parentRowId));
   return (
     <div className="qdb-table-bulk" data-table-bulk-selection>
+      {contextMenu && <BulkContextMenu position={contextMenu} count={count} busy={busy} onMove={onMove}
+        onDuplicate={canDuplicate ? duplicate : undefined} onTrash={() => open({ type: 'delete' })} />}
       <div className="qdb-table-bulk-controls" role="group" aria-label={t('dbx.bulk.selected', { count })}>
         <button
           type="button"

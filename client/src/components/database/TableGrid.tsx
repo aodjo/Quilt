@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, MessageCircle, Minus, Plus } from 'lucide-react';
 import type {
   DbViewAggregation,
@@ -11,6 +11,7 @@ import type {
 } from '../../lib/api';
 import { nextDatabaseStatusCheckboxValue } from '../../../../worker/src/lib/database-status';
 import type { DbBulkRowMutation } from '../../../../worker/src/lib/database-types';
+import { MAX_LIBRARY_MOVE_PAGES } from '../../../../worker/src/lib/library-move-types';
 import { canCommentOnProperty, supportsPropertyComments } from '../../../../worker/src/lib/database-property-comments';
 import { aggregate, rowValue, seedNewTablePasteRow, valueText } from '../../lib/databaseView';
 import { readTableClipboard, writeTableClipboard } from '../../lib/databaseTableClipboard';
@@ -268,6 +269,9 @@ export function TableGrid({
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [bulkEditRequest, setBulkEditRequest] = useState<string>();
   const [bulkDeleteRequest, setBulkDeleteRequest] = useState<string>();
+  const [rowContextMenu, setRowContextMenu] = useState<{
+    scope: string; x: number; y: number; origin: HTMLElement | null;
+  }>();
   const [hoveredCell, setHoveredCell] = useState<Position>();
   const [clipboardBusy, setClipboardBusy] = useState(false);
   const [clipboardError, setClipboardError] = useState('');
@@ -322,8 +326,12 @@ export function TableGrid({
       selectionCandidates.set(null, [...new Set([...selectionCandidates.values()].flat())]);
     } else selectionCandidates.set(null, [...eligibleIds]);
   }
-  const selection = useTableRowSelection(`${scope}:${selectionContext}`, canBulkMutate, selectionCandidates, placements);
-  const selectedRows = selection.ids.size ? data.rows.filter(({ id }) => selection.ids.has(id)) : [];
+  const rowSelectionScope = `${scope}:${selectionContext}`;
+  const selection = useTableRowSelection(rowSelectionScope, canBulkMutate, selectionCandidates, placements);
+  const rowsById = selection.ids.size ? new Map(data.rows.map((row) => [row.id, row])) : undefined;
+  const selectedRows = [...selection.ids].flatMap((id) => rowsById?.get(id) ?? []);
+  const moveSelectedRows = onMoveRows && canMoveRow && selection.explicitOnly &&
+    selectedRows.length <= MAX_LIBRARY_MOVE_PAGES && selectedRows.every(canMoveRow) ? () => onMoveRows(selectedRows) : undefined;
   const cellSelectionContext = JSON.stringify([scope, selectionContext, view.sorts]);
   const fill = useTableCellSelection(cellSelectionContext, selection.desktop && !selectedRows.length,
     selection.enabled && !selectedRows.length && !clipboardBusy, placements, properties, onBulkMutate);
@@ -456,6 +464,27 @@ export function TableGrid({
     const placementKey = cell?.closest('tr')?.dataset.tablePlacementKey;
     const propertyId = cell?.dataset.propertyId;
     if (placementKey && propertyId && cell?.closest('table') === grid.current) return { placementKey, propertyId };
+  };
+  const openTableRowMenu = (event: MouseEvent<HTMLTableRowElement>, placement: RowPlacement) => {
+    const position = positionFrom(event.target);
+    const origin = position ? cellElement(position) ?? null : null;
+    const coordinates = origin?.getBoundingClientRect();
+    const x = event.clientX || coordinates?.left || 0;
+    const y = event.clientY || coordinates?.bottom || 0;
+    openRowDiscussionMenu(event, () => {
+      if (!selection.enabled) return false;
+      const rangeRows = !fill.range?.dragging && fill.keys.has(placement.key) ? fill.rows : [];
+      if (rangeRows.length > 1) {
+        selection.replaceRows(rangeRows);
+        fill.clear();
+      } else if (selectedRows.length < 2 || !selection.ids.has(placement.row.id)) {
+        if (fill.range) fill.clear();
+        if (!selection.ids.has(placement.row.id)) selection.clear();
+        return false;
+      }
+      setRowContextMenu({ scope: rowSelectionScope, x, y, origin });
+      return true;
+    });
   };
   const clipboardRectangle = (position: Position) => {
     if (fill.range && fill.keys.has(position.placementKey) && fill.propertyIds.has(position.propertyId))
@@ -792,7 +821,7 @@ export function TableGrid({
       aria-selected={selection.enabled ? selected : undefined}
       data-conditional-color={colors?.row}
       data-subitem-depth={outline?.entries.get(row.id)?.depth}
-      onContextMenu={rowDiscussions?.canComment ? openRowDiscussionMenu : undefined}
+      onContextMenu={rowDiscussions?.canComment ? (event) => openTableRowMenu(event, placement) : undefined}
     >
       {properties.map((property, columnIndex) => {
         const position = { placementKey: key, propertyId: property.id },
@@ -859,7 +888,7 @@ export function TableGrid({
             onFocusCapture={(event) => {
               if ((event.target as HTMLElement).closest('[data-row-discussion-marker],[data-select-table-row]')) return;
               if (!active && !same(currentInteraction.current?.position, position))
-                setCellInteraction({ position, editing: false });
+                setCellInteraction({ position, editing: false }, true);
             }}
             onPointerEnter={fill.canFill(property) ? (event) => {
               if (event.pointerType === 'mouse') setHoveredCell(position);
@@ -1131,8 +1160,11 @@ export function TableGrid({
     {selection.enabled && onBulkMutate && (
       <TableBulkRowActions data={data} rows={selectedRows} properties={properties} choices={choices}
         canDuplicate={selection.explicitOnly} onMutate={onBulkMutate} onClear={selection.clear}
-        onMove={onMoveRows && canMoveRow && selection.explicitOnly && selectedRows.every(canMoveRow)
-          ? () => onMoveRows(selectedRows) : undefined}
+        onMove={moveSelectedRows}
+        contextMenu={rowContextMenu?.scope === rowSelectionScope && selectedRows.length > 1 ? {
+          ...rowContextMenu,
+          dismiss: () => setRowContextMenu((current) => current === rowContextMenu ? undefined : current),
+        } : undefined}
         onRestoreFocus={() => requestAnimationFrame(() => {
           if (document.activeElement === document.body)
             grid.current?.querySelector<HTMLElement>('td[tabindex="0"]')?.focus({ preventScroll: true });
