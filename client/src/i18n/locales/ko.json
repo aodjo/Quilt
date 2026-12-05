@@ -1283,6 +1283,8 @@
   "dbx.searchRows": "데이터베이스 검색",
   "dbx.header.tools": "데이터베이스 도구",
   "dbx.header.openSearch": "데이터베이스 검색 열기",
+  "dbx.header.closeSearch": "데이터베이스 검색 접기",
+  "dbx.header.searchPlaceholder": "검색어를 입력해 주세요…",
   "dbx.header.appliedCount": "{count}개 적용됨",
   "dbx.header.chooseFilterProperty": "필터 기준",
   "dbx.header.chooseSortProperty": "정렬 기준",

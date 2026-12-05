@@ -1283,6 +1283,8 @@
   "dbx.searchRows": "Search database",
   "dbx.header.tools": "Database tools",
   "dbx.header.openSearch": "Open database search",
+  "dbx.header.closeSearch": "Collapse database search",
+  "dbx.header.searchPlaceholder": "Enter a search term…",
   "dbx.header.appliedCount": "{count} applied",
   "dbx.header.chooseFilterProperty": "Filter by property",
   "dbx.header.chooseSortProperty": "Sort by property",
