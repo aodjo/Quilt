@@ -6999,6 +6999,7 @@ try {
   await chartSettings({ kind: 'number' });
   const metric = chart.locator('.qdb-chart-metric');
   assert.equal(await metric.innerText(), '150');
+  await page.locator('[data-database-tool="search"]').click();
   await page.locator('.qdb-search input').fill('알파');
   await chart.getByRole('button', { name: '100', exact: true }).waitFor();
   await page.reload();

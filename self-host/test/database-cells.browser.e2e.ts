@@ -200,6 +200,16 @@ try {
     current.locator(`.qdb-table tbody tr[data-row-id="${id}"] td[data-property-id="${property}"]`);
   const editor = () => current.locator('.qdb-table .qdb-cell-input');
   const popup = () => current.locator('.qdb-cell-popover:popover-open');
+  const openDatabaseSearch = async () => {
+    const input = current.locator('.qdb-search input');
+    if (!(await input.isVisible())) {
+      await current.locator('[data-database-tool="search"]').click();
+      await current.waitForFunction(() => document.activeElement?.matches('.qdb-search input'));
+    } else {
+      await input.focus();
+    }
+    return input;
+  };
   const open = async (id: string, property: string) => {
     const target = cell(id, property);
     await target.scrollIntoViewIfNeeded();
@@ -335,11 +345,45 @@ try {
   await alignedButtons();
   await screenshot('one-column-light');
 
+  stage = 'compact database toolbar and on-demand search';
+  const toolsBar = current.locator('.qdb-page .qdb-tools');
+  const toolGeometry = await toolsBar.locator('button.qdb-tool-icon:visible, .qdb-new-split').evaluateAll((elements) =>
+    elements.map((element) => ({
+      center: element.getBoundingClientRect().top + element.getBoundingClientRect().height / 2,
+      label: element.getAttribute('aria-label'),
+    })),
+  );
+  assert.equal(toolGeometry.length, 7);
+  assert.ok(toolGeometry.every(({ center }) => Math.abs(center - toolGeometry[0].center) <= 1));
+  assert.ok(toolGeometry.slice(0, -1).every(({ label }) => label));
+  for (const [id, tab] of [['filters', 'filters'], ['sorts', 'sorts'], ['settings', 'layout']]) {
+    await toolsBar.locator(`[data-database-tool="${id}"]`).click();
+    const settings = current.locator('dialog.qdb-settings');
+    await settings.waitFor();
+    assert.equal(await settings.locator('nav button[aria-pressed="true"]').textContent(), t(`dbx.${tab}`));
+    await settings.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+    await settings.waitFor({ state: 'hidden' });
+  }
+  const searchTrigger = toolsBar.locator('[data-database-tool="search"]');
+  const searchInput = toolsBar.locator('.qdb-search input');
+  assert.equal(await searchInput.isVisible(), false);
+  await (await openDatabaseSearch()).fill('검색 결과 없음');
+  await searchInput.press('Escape');
+  await searchInput.waitFor({ state: 'hidden' });
+  assert.equal(await searchTrigger.getAttribute('data-active'), 'true');
+  assert.equal(await (await openDatabaseSearch()).inputValue(), '검색 결과 없음');
+  await toolsBar.getByRole('button', { name: t('search.clear'), exact: true }).click();
+  assert.equal(await searchInput.inputValue(), '');
+  await searchInput.press('Escape');
+  await searchInput.waitFor({ state: 'hidden' });
+  await cell('single', 'title').waitFor();
+
   stage = 'title-only row preview keeps settings on the title line and body below discussion';
   const previewTheme = await current.locator('html').getAttribute('data-theme');
   await current.evaluate(() => localStorage.setItem('theme', 'dark'));
   await current.reload();
   await current.locator('.qdb-page[data-theme="dark"]').waitFor();
+  await toolsBar.screenshot({ path: join(root, '.playwright-mcp', 'database-cells-compact-toolbar-dark.png') });
   await current.locator('tr[data-row-id="single"] .qdb-open-row').click();
   const compactPeek = current.locator('.qdb-row-detail');
   const compactSettings = compactPeek.locator('.qdb-row-heading').getByRole('button', { name: t('dbx.row.propertyVisibility'), exact: true });
@@ -388,6 +432,12 @@ try {
   const previewHostUrl = `${origin}/${previewHost.id}`;
   await current.goto(previewHostUrl);
   const previewLink = current.locator(`#linked-${previewLinkId}`);
+  const linkedSearch = previewLink.locator('.qdb-search input');
+  assert.equal(await linkedSearch.isVisible(), false);
+  await previewLink.locator('[data-database-tool="search"]').click();
+  await linkedSearch.waitFor();
+  await linkedSearch.press('Escape');
+  await linkedSearch.waitFor({ state: 'hidden' });
   const previewRow = (id: string) => previewLink.locator(`tr[data-row-id="${id}"]`);
   const linkedPeek = current.locator('.qdb-row-detail');
   const closeLinkedPeek = async () => {
@@ -453,7 +503,7 @@ try {
   await addIcon.click();
   await current.locator('.emoji-picker-search').waitFor();
   assert.equal(await current.locator('.emoji-picker-remove').count(), 0);
-  await current.locator('.qdb-search input').click();
+  await openDatabaseSearch();
   assert.equal(
     await current.locator('.emoji-picker').count(),
     0,
@@ -1185,7 +1235,7 @@ try {
   assert.equal(await bulkRowCheck('bulk-extra-101').getAttribute('aria-checked'), 'true');
   assert.equal(await bulkRowCheck('bulk-extra-hidden').count(), 0);
   await assertBulkCount(eligibleBulkCount);
-  await current.getByLabel(t('dbx.searchRows'), { exact: true }).fill('범위 확인 항목 101');
+  await (await openDatabaseSearch()).fill('범위 확인 항목 101');
   await assertBulkCount(0);
   assert.equal(await loadedBulkRows.count(), 1);
   console.log('Verified: table bulk selection deduplicates grouped rows, applies typed edits and trash or copies, and respects linked permissions and the full filtered scope');
@@ -3016,7 +3066,7 @@ try {
   await open('beta', 'note');
   await editor().dispatchEvent('compositionstart');
   await editor().fill('포커스 이동 후 조합 저장');
-  await current.locator('.qdb-search input').click();
+  await openDatabaseSearch();
   assert.equal(await editor().count(), 1);
   assert.equal(
     (await get()).rows.find((row) => row.id === 'beta')!.cells.note,
@@ -3130,7 +3180,7 @@ try {
 
   stage = 'outside popup click preserves search focus and popup transition';
   await open('alpha', 'priority');
-  await current.locator('.qdb-search input').click();
+  await openDatabaseSearch();
   await popup().waitFor({ state: 'hidden' });
   await current.locator('.qdb-search input').fill('알파');
   await current.evaluate(
