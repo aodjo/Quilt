@@ -30,7 +30,7 @@ import { DatabaseDependencySettings } from './DatabaseDependencySettings';
 import { DatabaseFilterSettings } from './DatabaseFilterSettings';
 import { DatabaseGroupSettings } from './DatabaseGroupSettings';
 import { DatabasePropertyManager, type DatabasePropertyManagement } from './DatabasePropertyManager';
-import { ViewSettingsOverview } from './ViewSettingsOverview';
+import { ViewSettingsOverview, type ViewSettingsLock } from './ViewSettingsOverview';
 import './view-settings-panel.css';
 import './row-hierarchy.css';
 
@@ -54,7 +54,7 @@ export function ViewSettings({
   propertyManagement,
   onRowLayout,
   onViewArchived,
-  onLockDatabase,
+  databaseLock,
   onConditionalColorsChange,
   onSave,
   onDelete,
@@ -72,7 +72,7 @@ export function ViewSettings({
   propertyManagement?: DatabasePropertyManagement;
   onRowLayout?: () => void;
   onViewArchived?: () => void;
-  onLockDatabase?: () => Promise<unknown>;
+  databaseLock?: ViewSettingsLock<Promise<unknown>>;
   onConditionalColorsChange?: (operation: DbConditionalColorOperation, rules: DbConditionalColorRule[]) => Promise<DbConditionalColorRule[]>;
   onSave: (view: DbView, settings: DatabaseViewSettingsChanges) => Promise<void>;
   onDelete?: () => Promise<void>;
@@ -82,7 +82,7 @@ export function ViewSettings({
   const [draft, setDraft] = useState<DbView>(() => structuredClone(view));
   const [subItemsDraft, setSubItemsDraft] = useState<boolean>();
   const [dependencyDraft, setDependencyDraft] = useState<DbDependencySettings | null>();
-  const [tab, setTab] = useState(initialTab),
+  const [selectedTab, setTab] = useState(initialTab),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [confirm, setConfirm] = useState(false);
@@ -92,6 +92,8 @@ export function ViewSettings({
   const backButton = useRef<HTMLButtonElement>(null);
   const lastSection = useRef<string>(undefined);
   const panel = !!anchor;
+  const blocked = !!databaseLock?.blocked;
+  const tab = blocked ? 'overview' : selectedTab;
   const overview = panel && tab === 'overview';
   const properties = data.schema.properties;
   const computedDateProperties = useMemo(() => computedDatabaseDateProperties({ schema: data.schema, computed: data.computed }),
@@ -105,7 +107,7 @@ export function ViewSettings({
   const showColorSettings = !readOnly && supportsDatabaseConditionalColor(draft.type) &&
     (!immediateColors || draft.type === view.type);
   const nestedSubItems = ['table', 'list', 'timeline'].includes(draft.type);
-  const sections = [
+  const sections = blocked ? [] : [
     'layout', 'filters', 'sorts', ...(draft.type === 'chart' ? [] : ['properties']),
     ...(propertyManagement && !creating ? ['editProperties'] : []),
     ...(supportsDatabaseGrouping(draft.type) ? ['group.settings'] : []),
@@ -114,7 +116,7 @@ export function ViewSettings({
     ...(canConfigureDatabase || (subItemsEnabled && draft.type !== 'chart') ? ['subItems.settings'] : []),
     ...(canConfigureDatabase ? ['dependencies.settings'] : []),
   ];
-  const overviewChanged = overview && (subItemsDraft !== undefined || dependencyDraft !== undefined ||
+  const overviewChanged = overview && !blocked && (subItemsDraft !== undefined || dependencyDraft !== undefined ||
     Object.keys(draft).some((key) => key !== 'conditionalColors' &&
       JSON.stringify(draft[key as keyof DbView]) !== JSON.stringify(view[key as keyof DbView])));
   const invalidGroupRange = (['group', 'subgroup'] as const).some((axis) => {
@@ -182,11 +184,11 @@ export function ViewSettings({
       setError(t('dbx.viewMenu.copyFailed'));
     }
   };
-  const lockDatabase = async () => {
+  const changeDatabaseLock = async (scope: 'everyone' | 'personal', locked: boolean) => {
     setBusy(true);
     setError('');
     try {
-      await onLockDatabase?.();
+      await databaseLock?.onChange?.(scope, locked);
       onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('dbx.saveFailed'));
@@ -281,7 +283,10 @@ export function ViewSettings({
           copied={copied} onName={(name) => patch({ name })}
           onSection={(section) => { lastSection.current = section; setError(''); setTab(section); }}
           onCopy={copyPath ? () => void copyView() : undefined} onArchive={onViewArchived}
-          onLock={onLockDatabase ? () => void lockDatabase() : undefined} />}
+          databaseLock={databaseLock && {
+            ...databaseLock,
+            onChange: databaseLock.onChange ? (scope, locked) => void changeDatabaseLock(scope, locked) : undefined,
+          }} />}
         {tab === 'color.settings' && showColorSettings && (
           <DatabaseConditionalColorSettings data={data} view={draft} disabled={busy} immediate={immediateColors}
             computedDateProperties={computedDateProperties} onChange={(operation, rules) => void changeConditionalColors(operation, rules)} />

@@ -70,7 +70,6 @@ import { DatabaseViewActionDialog } from './database/DatabaseViewActionDialog';
 import { DatabaseViewTabs } from './database/DatabaseViewTabs';
 import { canPinSidebarView } from '../../../worker/src/lib/sidebar-types';
 import { sidebarPinAction, useSidebarLayout } from '../hooks/useSidebarLayout';
-import { DatabaseLockControl } from './database/DatabaseLockControl';
 import { DatabaseNewRow } from './database/DatabaseNewRow';
 import { DatabaseToolbar } from './database/DatabaseToolbar';
 import { DatabasePageMenu } from './database/DatabasePageMenu';
@@ -1057,13 +1056,7 @@ function DatabasePanel({
             scope: view.id, sorts: view.sorts, run: () => editView('sorts'),
             quick: canConfigure ? { properties: data.schema.properties, onChange: (sorts) => updateViewDraft({ sorts }) } : undefined,
           } : undefined}
-          onSettings={!fixedViewId && !structureLocked ? (anchor) => editView('overview', anchor) : undefined}
-          lock={!fixedViewId && <DatabaseLockControl
-            locked={!!data.structureLock}
-            unlockedForMe={!structureLocked}
-            canEdit={canEdit}
-            onChange={(scope, locked) => perform({ type: 'database.lock', scope, locked })}
-          />}
+          onSettings={!fixedViewId ? (anchor) => editView('overview', anchor) : undefined}
         >
           {canEdit && !archivedOnly && view.type !== 'chart' && (
             <DatabaseNewRow
@@ -1451,7 +1444,7 @@ function DatabasePanel({
           onConfirm={() => mutate({ type: 'property.delete', id: propertyToDelete.id })}
           onClose={() => setPropertyToDelete(undefined)} />
       )}
-      {!structureLocked && viewDialog && (
+      {viewDialog && (!structureLocked || viewDialog.anchor) && (
         <ViewSettings
           key={viewDialog.view.id}
           data={displayData}
@@ -1460,12 +1453,15 @@ function DatabasePanel({
           initialTab={viewDialog.tab}
           anchor={viewDialog.anchor}
           copyPath={viewDialog.anchor ? databaseViewPath(pageId, viewDialog.view.id, publicLink) : undefined}
-          readOnly={!canEdit}
+          readOnly={!canEdit || structureLocked}
           canConfigureDatabase={canConfigure}
           onRowLayout={canConfigure && !viewDialog.creating ? () => setShowRowLayout(true) : undefined}
           onViewArchived={showArchiveView && !archivedOnly ? () => { setArchivedOnly(true); setViewDialog(null); } : undefined}
-          onLockDatabase={viewDialog.anchor && canConfigure && !publicLink && !data.structureLock
-            ? () => mutate({ type: 'database.lock', scope: 'everyone', locked: true }) : undefined}
+          databaseLock={viewDialog.anchor ? {
+            locked: !!data.structureLock,
+            blocked: structureLocked,
+            onChange: canEdit ? (scope, locked) => mutate({ type: 'database.lock', scope, locked }) : undefined,
+          } : undefined}
           propertyManagement={canConfigure && !publicLink && !fixedViewId ? {
             pageId,
             onEdit: setPropertyDialog,

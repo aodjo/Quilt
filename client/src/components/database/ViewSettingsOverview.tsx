@@ -1,6 +1,6 @@
 import {
   Archive, ArrowDownUp, CalendarDays, ChartColumnIncreasing, ChartGantt, ChevronRight, Columns3,
-  Database, Eye, LayoutGrid, Link2, List, ListFilter, ListTree, LockKeyhole, PaintRoller, Table2, Workflow,
+  Database, Eye, LayoutGrid, Link2, List, ListFilter, ListTree, LockKeyhole, LockKeyholeOpen, PaintRoller, Table2, Workflow,
 } from 'lucide-react';
 import { filterConditions } from '../../../../worker/src/lib/database-filters';
 import { useI18n } from '../../i18n';
@@ -23,8 +23,14 @@ const sourceSections = [
   { id: 'dependencies.settings', Icon: Workflow },
 ];
 
+export interface ViewSettingsLock<Result = void> {
+  locked: boolean;
+  blocked: boolean;
+  onChange?: (scope: 'everyone' | 'personal', locked: boolean) => Result;
+}
+
 export function ViewSettingsOverview({ data, draft, sections, readOnly, busy, copied,
-  onName, onSection, onCopy, onArchive, onLock }: {
+  onName, onSection, onCopy, onArchive, databaseLock }: {
   data: DbData;
   draft: DbView;
   sections: string[];
@@ -35,10 +41,11 @@ export function ViewSettingsOverview({ data, draft, sections, readOnly, busy, co
   onSection: (section: string) => void;
   onCopy?: () => void;
   onArchive?: () => void;
-  onLock?: () => void;
+  databaseLock?: ViewSettingsLock;
 }) {
   const { t } = useI18n();
   const ViewIcon = viewIcons[draft.type];
+  const changeLock = databaseLock?.onChange;
   const summaries: Record<string, string | number> = {
     layout: t(`dbx.layout.${draft.type}`),
     properties: data.schema.properties.filter(({ id }) => !draft.hiddenProperties.includes(id)).length,
@@ -82,7 +89,20 @@ export function ViewSettingsOverview({ data, draft, sections, readOnly, busy, co
         disabled={busy} onClick={onArchive}>
         <Archive size={17} aria-hidden="true" /><span>{t('page.archive.viewDatabase')}</span>
       </button>}
-      {onLock && <button type="button" className="qdb-view-panel-row" disabled={busy} onClick={onLock}>
+      {databaseLock?.locked && <div className="qdb-view-panel-row qdb-view-panel-source" data-database-lock-status="">
+        <LockKeyhole size={17} aria-hidden="true" /><span>{t('dbx.databaseLocked')}</span>
+      </div>}
+      {databaseLock?.locked ? changeLock && <>
+        <button type="button" className="qdb-view-panel-row" disabled={busy}
+          onClick={() => changeLock('personal', !databaseLock.blocked)}>
+          <LockKeyhole size={17} aria-hidden="true" />
+          <span>{t(databaseLock.blocked ? 'dbx.unlockForMe' : 'dbx.relockDatabase')}</span>
+        </button>
+        <button type="button" className="qdb-view-panel-row" disabled={busy} onClick={() => changeLock('everyone', false)}>
+          <LockKeyholeOpen size={17} aria-hidden="true" /><span>{t('dbx.unlockForEveryone')}</span>
+        </button>
+      </> : changeLock && <button type="button" className="qdb-view-panel-row" disabled={busy}
+        onClick={() => changeLock('everyone', true)}>
         <LockKeyhole size={17} aria-hidden="true" /><span>{t('dbx.lockDatabase')}</span>
       </button>}
     </section>

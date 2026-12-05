@@ -11,11 +11,10 @@ interface Props {
   filters?: DatabaseFilterPickerProps;
   sorts?: DatabaseSortControlProps;
   onSettings?: (anchor: HTMLButtonElement) => void;
-  lock?: ReactNode;
   children?: ReactNode;
 }
 
-export function DatabaseToolbar({ query, onQueryChange, filters, sorts, onSettings, lock, children }: Props) {
+export function DatabaseToolbar({ query, onQueryChange, filters, sorts, onSettings, children }: Props) {
   const { t } = useI18n();
   const searchId = useId();
   const searchTrigger = useRef<HTMLButtonElement>(null);
@@ -65,7 +64,6 @@ export function DatabaseToolbar({ query, onQueryChange, filters, sorts, onSettin
       onClick={(event) => onSettings(event.currentTarget)}>
       <SlidersHorizontal size={16} aria-hidden="true" />
     </button>}
-    {lock}
     {children}
   </div>;
 }

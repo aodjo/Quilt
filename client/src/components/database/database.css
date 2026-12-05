@@ -112,44 +112,6 @@
 .qdb-row-move-status > button:hover:not(:disabled) { background: var(--bg-hover); }
 .qdb-row-move-status > p { flex-basis: 100%; margin: 0; color: var(--danger); }
 .qdb-row-move-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.qdb-lock-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 6px;
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-.qdb-lock-menu {
-  position: fixed;
-  inset: auto;
-  width: 210px;
-  max-width: calc(100vw - 16px);
-  margin: 0;
-  padding: 4px;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.18);
-}
-.qdb-lock-menu > button {
-  display: block;
-  width: 100%;
-  min-height: 34px;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-.qdb-lock-menu > button:hover {
-  background: var(--bg-hover);
-}
 .qdb-primary {
   border: 0;
   border-radius: 5px;
