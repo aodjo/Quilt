@@ -1036,10 +1036,12 @@ try {
   await openCommandMenu(points.name);
   await columnCommand('dbx.header.insertRight').click();
   const commandPicker = current.locator('.qdb-property-type-picker:popover-open');
+  await commandPicker.getByRole('textbox', { name: t('dbx.property.name'), exact: true }).fill('삽입한 메모');
   const insertedColumn = await commitColumnCommand('property.add', () => commandPicker.getByRole('button', {
     name: t('dbx.property.type.text'), exact: true,
   }).click());
   assert.ok(insertedColumn.action.type === 'property.add');
+  assert.equal(insertedColumn.action.property.name, '삽입한 메모');
   assert.deepEqual(insertedColumn.action.placement, { viewId: columnView.id, anchorId: points.id, side: 'right' });
   const insertedOrder = insertedColumn.data.views.find(({ id }) => id === columnView.id)!.propertyOrder;
   assert.equal(insertedOrder[insertedOrder.indexOf(points.id) + 1], insertedColumn.action.property.id);
@@ -1124,6 +1126,19 @@ try {
   const mainOrder = afterLinkedDuplicate.views.find(({ id }) => id === columnView.id)!.propertyOrder;
   assert.notEqual(mainOrder[mainOrder.indexOf(points.id) + 1], linkedDuplicateId);
   assert.ok(afterLinkedDuplicate.rows.every(({ cells }) => !(linkedDuplicateId in cells)));
+
+  await current.locator('.quilt-linked-database').getByRole('button', { name: t('dbx.addProperty'), exact: true }).click();
+  await commandPicker.getByRole('textbox', { name: t('dbx.property.name'), exact: true }).fill('연결 보기의 확인란');
+  const [linkedCreateResponse] = await Promise.all([
+    current.waitForResponse((entry) => entry.url() === `${origin}${linkedColumnPath}/properties` && entry.request().method() === 'POST'),
+    commandPicker.locator('[data-property-type="checkbox"]').click(),
+  ]);
+  assert.equal(linkedCreateResponse.ok(), true, await linkedCreateResponse.text());
+  const { propertyId: linkedCreatedId } = await linkedCreateResponse.json() as { propertyId: string };
+  assert.deepEqual((await columnData()).schema.properties.find(({ id }) => id === linkedCreatedId),
+    { id: linkedCreatedId, name: '연결 보기의 확인란', type: 'checkbox' });
+  await commandPicker.waitFor({ state: 'hidden' });
+  await commandHeader('연결 보기의 확인란').waitFor();
   console.log('Verified: ordinary header menus handle view-only drafts and commands, schema duplication and deletion, and linked destination permissions independently');
 
   stage = 'selecting table rows by range, filter and grouped occurrence';

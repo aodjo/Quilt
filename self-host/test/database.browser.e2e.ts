@@ -273,23 +273,41 @@ try {
   stage = 'property add and edit';
   await page.getByRole('button', { name: t('dbx.addProperty'), exact: true }).click();
   const propertyDialog = page.locator('dialog.qdb-property-dialog');
-  await propertyDialog.getByLabel(t('dbx.property.name'), { exact: true }).fill('설명');
-  await propertyDialog.getByLabel(t('dbx.property.typeLabel')).selectOption('text');
-  await screenshot('property-light');
-  await propertyDialog.getByRole('button', { name: t('dbx.property.save'), exact: true }).click();
-  await propertyDialog.waitFor({ state: 'hidden' });
+  const addPropertyPicker = page.locator('.qdb-property-type-picker:popover-open');
+  const newPropertyName = addPropertyPicker.getByRole('textbox', { name: t('dbx.property.name'), exact: true });
+  await newPropertyName.waitFor();
+  assert.equal(await newPropertyName.evaluate((input) => input === document.activeElement), true);
+  assert.equal(await addPropertyPicker.locator('[data-property-type]').count(), 19);
+  await newPropertyName.fill('설명');
+  const textType = addPropertyPicker.locator('[data-property-type="text"]');
+  const numberType = addPropertyPicker.locator('[data-property-type="number"]');
+  const [textRect, numberRect] = await Promise.all([textType.boundingBox(), numberType.boundingBox()]);
+  assert.ok(textRect && numberRect && Math.abs(textRect.y - numberRect.y) <= 1 && numberRect.x > textRect.x);
+  await addPropertyPicker.getByRole('button', { name: t('dbx.header.propertyIcon'), exact: true }).click();
+  await addPropertyPicker.locator('.emoji-picker-search').fill('핀');
+  await addPropertyPicker.getByRole('button', { name: '📌', exact: true }).click();
+  await addPropertyPicker.screenshot({ path: join(root, '.playwright-mcp/database-property-picker-light.png') });
+  await addPropertyPicker.getByRole('button', { name: t('dbx.header.searchTypes'), exact: true }).click();
+  const typeSearch = addPropertyPicker.getByRole('searchbox', { name: t('dbx.header.searchTypes'), exact: true });
+  await typeSearch.fill(t('dbx.property.type.text'));
+  assert.equal(await addPropertyPicker.locator('[data-property-type]').count(), 1);
+  assert.equal(await newPropertyName.inputValue(), '설명');
+  await typeSearch.press('Enter');
+  await addPropertyPicker.waitFor({ state: 'hidden' });
+  assert.equal((await get()).schema.properties.find(({ name }) => name === '설명')?.icon, '📌');
   await openColumnPropertyEditor(page, '설명');
   await propertyDialog.getByLabel(t('dbx.property.name'), { exact: true }).fill('메모');
   await propertyDialog.getByRole('button', { name: t('dbx.property.save'), exact: true }).click();
   await propertyDialog.waitFor({ state: 'hidden' });
   const noteId = (await get()).schema.properties.find((property) => property.name === '메모')!.id;
   assert.ok(noteId);
+  assert.equal((await get()).schema.properties.find(({ id }) => id === noteId)?.icon, '📌');
   assert.equal(
     await alpha().locator('input,textarea,select').count(),
     0,
     'Idle rows must display values rather than a permanently open form',
   );
-  console.log('Verified: native property modal creates a persisted property and edits its name');
+  console.log('Verified: anchored property picker focuses the name, searches its two-column types, and persists the chosen name and icon');
 
   stage = 'delayed mutation and cell draft';
   let release!: () => void,
@@ -400,8 +418,10 @@ try {
 
   stage = 'formula and relation rollup';
   await page.getByRole('button', { name: t('dbx.addProperty'), exact: true }).click();
-  await propertyDialog.getByLabel(t('dbx.property.name'), { exact: true }).fill('계산 합계');
-  await propertyDialog.getByLabel(t('dbx.property.typeLabel')).selectOption('formula');
+  await newPropertyName.fill('계산 합계');
+  await addPropertyPicker.locator('[data-property-type="formula"]').click();
+  assert.equal(await propertyDialog.getByLabel(t('dbx.property.name'), { exact: true }).inputValue(), '계산 합계');
+  assert.equal(await propertyDialog.getByLabel(t('dbx.property.typeLabel')).inputValue(), 'formula');
   await propertyDialog.locator('textarea.qdb-property-formula').fill('prop("금액") *');
   assert.equal(
     await propertyDialog
