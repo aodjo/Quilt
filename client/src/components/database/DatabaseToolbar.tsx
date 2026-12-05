@@ -50,12 +50,14 @@ export function DatabaseToolbar({ query, onQueryChange, filters, sorts, onSettin
         onClick={() => setSearchOpen((open) => !open)}>
         <Search size={16} aria-hidden="true" />
       </button>
-      <div id={searchId} className="qdb-search-field" hidden={!searchOpen}>
-        <input ref={searchInput} type="search" aria-label={t('dbx.searchRows')}
-          placeholder={t('dbx.header.searchPlaceholder')} value={query} onChange={(event) => onQueryChange(event.currentTarget.value)} />
-        {query && <button type="button" className="qdb-tool-icon" aria-label={t('search.clear')} onClick={clearSearch}>
-          <X size={15} aria-hidden="true" />
-        </button>}
+      <div id={searchId} className="qdb-search-expansion" data-open={searchOpen || undefined} inert={!searchOpen}>
+        <div className="qdb-search-field">
+          <input ref={searchInput} type="search" aria-label={t('dbx.searchRows')}
+            placeholder={t('dbx.header.searchPlaceholder')} value={query} onChange={(event) => onQueryChange(event.currentTarget.value)} />
+          {query && <button type="button" className="qdb-tool-icon" aria-label={t('search.clear')} onClick={clearSearch}>
+            <X size={15} aria-hidden="true" />
+          </button>}
+        </div>
       </div>
     </div>
     {onSettings && <button type="button" className="qdb-tool-icon" data-database-tool="settings"
