@@ -356,14 +356,16 @@ try {
   assert.equal(toolGeometry.length, 7);
   assert.ok(toolGeometry.every(({ center }) => Math.abs(center - toolGeometry[0].center) <= 1));
   assert.ok(toolGeometry.slice(0, -1).every(({ label }) => label));
-  for (const [id, tab] of [['sorts', 'sorts'], ['settings', 'layout']]) {
-    await toolsBar.locator(`[data-database-tool="${id}"]`).click();
-    const settings = current.locator('dialog.qdb-settings');
-    await settings.waitFor();
-    assert.equal(await settings.locator('nav button[aria-pressed="true"]').textContent(), t(`dbx.${tab}`));
-    await settings.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
-    await settings.waitFor({ state: 'hidden' });
-  }
+  await toolsBar.locator('[data-database-tool="settings"]').click();
+  const toolbarSettings = current.locator('dialog.qdb-settings');
+  await toolbarSettings.waitFor();
+  assert.equal(await toolbarSettings.locator('nav button[aria-pressed="true"]').textContent(), t('dbx.layout'));
+  await toolbarSettings.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+  await toolbarSettings.waitFor({ state: 'hidden' });
+
+  const sortTrigger = current.locator('[data-database-tool="sorts"]');
+  const sortPicker = current.locator('[data-database-sort-picker]:popover-open');
+  const sortSearch = sortPicker.getByRole('combobox', { name: t('dbx.header.chooseSortProperty') });
   stage = 'database filter picker, quick value editor, and advanced group';
   const filterTrigger = toolsBar.locator('[data-database-tool="filters"]');
   const filterPicker = current.locator('[data-database-filter-picker]:popover-open');
@@ -432,7 +434,7 @@ try {
   assert.equal(group.mode, 'or');
   assert.equal(group.filters.length, 2);
   await current.reload();
-  await current.getByRole('button', { name: t('dbx.header.filterRuleCount', { count: 2 }), exact: true }).click();
+  await current.getByRole('button', { name: t('dbx.header.filterRuleCount', { count: '2' }), exact: true }).click();
   await advanced.waitFor();
   await advanced.getByRole('button', { name: t('dbx.filter.removeGroup'), exact: true }).click();
   await advanced.waitFor({ state: 'hidden' });
@@ -462,8 +464,13 @@ try {
   await current.locator('.qdb-page[data-theme="dark"]').waitFor();
   await toolsBar.screenshot({ path: join(root, '.playwright-mcp', 'database-cells-compact-toolbar-dark.png') });
   await filterTrigger.click();
+  await filterInput.waitFor();
   await filterPicker.screenshot({ path: join(root, '.playwright-mcp', 'database-cells-filter-picker-dark.png') });
   await filterInput.press('Escape');
+  await sortTrigger.click();
+  await sortSearch.waitFor();
+  await sortPicker.screenshot({ path: join(root, '.playwright-mcp', 'database-cells-sort-picker-dark.png') });
+  await sortSearch.press('Escape');
   await current.locator('tr[data-row-id="single"] .qdb-open-row').click();
   const compactPeek = current.locator('.qdb-row-detail');
   const compactSettings = compactPeek.locator('.qdb-row-heading').getByRole('button', { name: t('dbx.row.propertyVisibility'), exact: true });
@@ -519,11 +526,17 @@ try {
   await linkedSearch.press('Escape');
   await linkedSearch.waitFor({ state: 'hidden' });
   await previewLink.locator('[data-database-tool="filters"]').click();
-  await filterPicker.locator('[data-filter-property="title"]').click();
+  await filterPicker.locator('[data-picker-property="title"]').click();
   await quickFilter.getByRole('textbox', { name: t('dbx.filterValue') }).fill('일치하지 않는 제목');
   await previewLink.locator('tr[data-row-id="linked-peek-existing"]').waitFor({ state: 'hidden' });
   assert.deepEqual((await previewData()).views[0].filters, []);
   await quickFilter.getByRole('button', { name: t('dbx.removeFilter'), exact: true }).click();
+  await previewLink.locator('[data-database-tool="sorts"]').click();
+  await sortPicker.locator('[data-picker-property="title"]').click();
+  await sortPicker.getByRole('combobox', { name: t('dbx.direction'), exact: true }).selectOption('desc');
+  await sortPicker.getByRole('button', { name: t('dbx.header.clearSorts'), exact: true }).click();
+  await sortPicker.waitFor({ state: 'hidden' });
+  assert.deepEqual((await previewData()).views[0].sorts, previewDefaultView.sorts);
   const previewRow = (id: string) => previewLink.locator(`tr[data-row-id="${id}"]`);
   const linkedPeek = current.locator('.qdb-row-detail');
   const closeLinkedPeek = async () => {
@@ -848,6 +861,51 @@ try {
     name: t('dbx.header.saveForEveryone'), exact: true,
   }).click());
 
+  stage = 'anchored sort picker and draft priority';
+  await sortTrigger.click();
+  await sortPicker.getByRole('button', { name: t('dbx.header.clearSorts'), exact: true }).click();
+  await sortPicker.waitFor({ state: 'hidden' });
+  await sortTrigger.click();
+  await sortSearch.fill(points.name);
+  assert.equal(await sortPicker.getByRole('option').count(), 1);
+  assert.equal(await sortPicker.getByRole('option').getAttribute('data-picker-property'), points.id);
+  const sortAnchor = (await sortTrigger.boundingBox())!;
+  const sortMenuBounds = (await sortPicker.boundingBox())!;
+  assert.ok(Math.abs(sortMenuBounds.y - sortAnchor.y - sortAnchor.height - 6) < 2);
+  await sortSearch.press('Enter');
+  const sortDirection = sortPicker.getByRole('combobox', { name: t('dbx.direction'), exact: true }).first();
+  assert.equal(await sortDirection.inputValue(), 'asc');
+  assert.deepEqual(await commandRows(), ['command-low', 'command-mid', 'command-high']);
+  await sortDirection.selectOption('desc');
+  assert.deepEqual(await commandRows(), ['command-high', 'command-mid', 'command-low']);
+  await sortPicker.getByRole('button', { name: t('dbx.addSort'), exact: true }).click();
+  await sortPicker.locator(`[data-picker-property="${progress.id}"]`).click();
+  const rules = sortPicker.locator('[data-sort-property]');
+  const order = () => rules.evaluateAll((entries) => entries.map((entry) => entry.getAttribute('data-sort-property')));
+  const progressHandle = sortPicker.getByRole('button', { name: t('dbx.header.reorderSort', { name: progress.name }), exact: true });
+  await progressHandle.press('ArrowUp');
+  assert.deepEqual(await order(), [progress.id, points.id]);
+  await progressHandle.dragTo(rules.last());
+  assert.deepEqual(await order(), [points.id, progress.id]);
+  await current.keyboard.press('Escape');
+  await sortPicker.waitFor({ state: 'hidden' });
+  assert.equal(await sortTrigger.getAttribute('data-active'), 'true');
+  assert.deepEqual((await columnData()).views.find(({ id }) => id === columnView.id)?.sorts, originalColumnSorts);
+  const sharedSort = await shareColumnDraft();
+  assert.deepEqual(sharedSort.data.views.find(({ id }) => id === columnView.id)?.sorts,
+    [{ propertyId: points.id, direction: 'desc' }, { propertyId: progress.id, direction: 'asc' }]);
+  await current.reload();
+  await sortTrigger.click();
+  assert.deepEqual(await order(), [points.id, progress.id]);
+  await sortPicker.locator(`[data-sort-property="${progress.id}"]`).getByRole('button', { name: t('dbx.removeSort'), exact: true }).click();
+  assert.deepEqual(await order(), [points.id]);
+  await current.keyboard.press('Escape');
+  await sortPicker.waitFor({ state: 'hidden' });
+  await mutate({ type: 'view.update', id: columnView.id, patch: { sorts: originalColumnSorts } }, columnSource.id);
+  await current.reload();
+  console.log('Verified: anchored sort selection, immediate ordering, keyboard and drag priority, shared persistence, and linked isolation');
+
+  stage = 'ordinary column menu sort and filter';
   await openCommandMenu(points.name);
   assert.equal(await current.locator('dialog.qdb-property-dialog[open]').count(), 0);
   assert.equal(await columnCommand('dbx.header.editColumn').isEnabled(), true);
