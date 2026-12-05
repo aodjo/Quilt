@@ -202,12 +202,13 @@ try {
   const popup = () => current.locator('.qdb-cell-popover:popover-open');
   const openDatabaseSearch = async () => {
     const input = current.locator('.qdb-search input');
-    if (!(await input.isVisible())) {
-      await current.locator('[data-database-tool="search"]').click();
-      await current.waitForFunction(() => document.activeElement?.matches('.qdb-search input'));
+    const trigger = current.locator('[data-database-tool="search"]');
+    if (await trigger.getAttribute('aria-expanded') !== 'true') {
+      await trigger.click();
     } else {
       await input.focus();
     }
+    await current.waitForFunction(() => document.activeElement?.matches('.qdb-search input'));
     return input;
   };
   const open = async (id: string, property: string) => {
@@ -445,9 +446,48 @@ try {
 
   stage = 'database search expands in the toolbar';
   const searchTrigger = toolsBar.locator('[data-database-tool="search"]');
+  const searchExpansion = toolsBar.locator('.qdb-search-expansion');
   const searchInput = toolsBar.locator('.qdb-search input');
   assert.equal(await searchInput.isVisible(), false);
+
+  const sampleSearchAnimation = () => toolsBar.evaluate(async (toolbar) => {
+    const trigger = toolbar.querySelector<HTMLButtonElement>('[data-database-tool="search"]')!;
+    const field = toolbar.querySelector<HTMLElement>('.qdb-search-expansion')!;
+    const start = field.getBoundingClientRect().width;
+    trigger.click();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const motion = field.getAnimations().find((animation) =>
+      animation instanceof CSSTransition && animation.transitionProperty === 'width');
+    const duration = motion?.effect?.getComputedTiming().activeDuration;
+    if (!motion || typeof duration !== 'number') throw new Error('Expected a toolbar search width transition');
+    motion.pause();
+    motion.currentTime = duration / 2;
+    const middle = field.getBoundingClientRect().width;
+    motion.finish();
+    await Promise.allSettled(field.getAnimations().map((animation) => animation.finished));
+    return { start, middle, end: field.getBoundingClientRect().width, inert: field.inert };
+  });
+  const expanding = await sampleSearchAnimation();
+  assert.equal(expanding.start, 0);
+  assert.ok(expanding.start < expanding.middle && expanding.middle < expanding.end);
+  assert.equal(expanding.inert, false);
+  const collapsing = await sampleSearchAnimation();
+  assert.ok(collapsing.end < collapsing.middle && collapsing.middle < collapsing.start);
+  assert.equal(collapsing.end, 0);
+  assert.equal(collapsing.inert, true);
+
+  await current.emulateMedia({ reducedMotion: 'reduce' });
   await openDatabaseSearch();
+  assert.equal(await searchExpansion.evaluate((field) => field.getAnimations().length), 0);
+  assert.equal((await searchExpansion.boundingBox())!.width, expanding.end);
+  await searchInput.press('Escape');
+  await searchInput.waitFor({ state: 'hidden' });
+  await current.emulateMedia({ reducedMotion: null });
+
+  await openDatabaseSearch();
+  await searchExpansion.evaluate(async (field) => {
+    await Promise.allSettled(field.getAnimations().map((animation) => animation.finished));
+  });
   assert.equal(await searchInput.getAttribute('placeholder'), t('dbx.header.searchPlaceholder'));
   const searchBounds = (await searchInput.boundingBox())!;
   const triggerBounds = (await searchTrigger.boundingBox())!;
