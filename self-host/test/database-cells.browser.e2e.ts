@@ -267,6 +267,22 @@ try {
     );
   assert.ok(Math.abs(geometry[0].width - 280) < 2, `Title must be 280px, got ${geometry[0].width}`);
   assert.ok(Math.abs(geometry[1].width - 40) < 2, `Actions must be 40px, got ${geometry[1].width}`);
+  const titleHeaderIcon = current.locator('.qdb-property-row th').first().locator('.qdb-property-icon');
+  const titlePageIcon = cell('single', 'title').locator('.qdb-cell-page-icon');
+  const assertTitleIconsAligned = async () => {
+    const header = await titleHeaderIcon.boundingBox();
+    const item = await titlePageIcon.boundingBox();
+    assert.ok(header && item);
+    assert.ok(Math.abs(header.x - item.x) < 1, `Title icons differ by ${Math.abs(header.x - item.x)}px`);
+  };
+  await assertTitleIconsAligned();
+  await cell('single', 'title').hover();
+  const singleRowCheck = current.locator('button[data-select-table-row="single"]');
+  await singleRowCheck.click();
+  assert.equal(await singleRowCheck.getAttribute('aria-checked'), 'true');
+  await assertTitleIconsAligned();
+  await singleRowCheck.click();
+  await current.locator('.qdb-page-heading').hover();
   assert.ok(
     geometry[2].width > 400,
     `Trailing spacer must absorb the content width, got ${geometry[2].width}`,
