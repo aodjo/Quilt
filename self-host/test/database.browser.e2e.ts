@@ -6763,6 +6763,8 @@ try {
   assert.equal(linkedTemplateCopy.cells.needs_review, false);
   assert.equal(linkedTemplateCopy.cells.meeting_state, 'planned');
   assert.ok(linkedTemplateCopy.pageId);
+  assert.equal(templatePage.url(), `${origin}/${templateDestination.id}`);
+  await templateRowBody.locator('.quilt-heading-2').filter({ hasText: templateAgenda }).waitFor();
   const linkedTemplateContent = await request<{ content: string }>(
     owner,
     `/api/pages/${linkedTemplateCopy.pageId}`,
@@ -6775,6 +6777,7 @@ try {
     savedTemplate.id,
   );
   await closeTemplateRow();
+  await templatePage.goto(`${origin}/${templateSource.id}`);
 
   stage = 'delete a database template without removing copies';
   await openTemplateActions(editedTemplateName);

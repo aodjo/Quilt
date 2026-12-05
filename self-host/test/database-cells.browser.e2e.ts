@@ -358,6 +358,79 @@ try {
   await current.evaluate((theme) => localStorage.setItem('theme', theme ?? 'light'), previewTheme);
   await current.reload();
 
+  stage = 'linked database creates and opens items using its own saved preview mode';
+  const previewSource = await create('미리보기 원본 표');
+  const previewEndpoint = `/api/database/${previewSource.id}`;
+  await mutate({ type: 'row.add', row: row('linked-peek-existing', '연결 보기의 기존 항목') }, previewSource.id);
+  const previewHost = await request<Page>(owner, '/api/pages', 'POST', { title: '연결 보기를 담은 문서', type: 'doc', scope: 'personal' });
+  const previewLinkId = crypto.randomUUID();
+  const previewData = () => request<DbData>(owner, previewEndpoint);
+  const previewDefaultView = (await previewData()).views[0];
+  await request(owner, `${previewEndpoint}/linked`, 'POST', {
+    id: previewLinkId, pageId: previewHost.id, view: { ...previewDefaultView, id: previewLinkId, name: '독립된 연결 보기' },
+  });
+  const previewHostUrl = `${origin}/${previewHost.id}`;
+  await current.goto(previewHostUrl);
+  const previewLink = current.locator(`#linked-${previewLinkId}`);
+  const previewRow = (id: string) => previewLink.locator(`tr[data-row-id="${id}"]`);
+  const linkedPeek = current.locator('.qdb-row-detail');
+  const closeLinkedPeek = async () => {
+    await linkedPeek.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+    await linkedPeek.waitFor({ state: 'hidden' });
+  };
+  await previewRow('linked-peek-existing').locator('.qdb-open-row').click();
+  await current.locator('.qdb-row-overlay[data-mode="side"]').waitFor();
+  await linkedPeek.getByRole('heading', { name: '연결 보기의 기존 항목', exact: true }).waitFor();
+  assert.equal(current.url(), previewHostUrl);
+  const linkedBody = linkedPeek.locator('.qdb-row-body .quilt-editable').first();
+  await linkedBody.fill('연결된 미리보기에서 직접 저장한 본문');
+  await closeLinkedPeek();
+  const [{ pageId: previewItemPageId }] = (await previewData()).rows;
+  assert.ok(previewItemPageId);
+  assert.match((await request<{ content: string }>(owner, `/api/pages/${previewItemPageId}`)).content, /연결된 미리보기에서 직접 저장한 본문/);
+
+  const previewSettings = current.locator('dialog.qdb-settings');
+  const previewMode = previewSettings.getByRole('combobox', { name: t('dbx.openPagesIn'), exact: true });
+  const setPreviewMode = async (mode: 'side' | 'center' | 'page') => {
+    await previewLink.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
+    await previewMode.selectOption(mode);
+    await previewSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+    await previewSettings.waitFor({ state: 'hidden' });
+  };
+  await setPreviewMode('center');
+  await current.reload();
+  const [createdInCenter] = await Promise.all([
+    current.waitForResponse((response) => response.url() === `${origin}${previewEndpoint}/mutate` &&
+      response.request().method() === 'POST' && response.request().postDataJSON()?.type === 'row.add'),
+    previewLink.locator('.qdb-template-new-row').click(),
+  ]);
+  assert.ok(createdInCenter.ok(), await createdInCenter.text());
+  const addedId = createdInCenter.request().postDataJSON().row.id as string;
+  await current.locator('.qdb-row-overlay[data-mode="center"] [role="dialog"][aria-modal="true"]').waitFor();
+  await linkedPeek.locator('.qdb-row-body .quilt-editable').first().waitFor();
+  assert.equal(current.url(), previewHostUrl);
+  assert.ok((await previewData()).rows.find(({ id }) => id === addedId)?.pageId);
+  await closeLinkedPeek();
+
+  await setPreviewMode('page');
+  await previewRow('linked-peek-existing').locator('.qdb-open-row').click();
+  await current.waitForURL(`${origin}/${previewItemPageId}`);
+  await current.locator('.document-page').getByText('연결된 미리보기에서 직접 저장한 본문', { exact: true }).waitFor();
+  await current.goto(previewHostUrl);
+  const [createdFullPage] = await Promise.all([
+    current.waitForResponse((response) => response.url() === `${origin}${previewEndpoint}/mutate` &&
+      response.request().method() === 'POST' && response.request().postDataJSON()?.type === 'row.add'),
+    previewLink.locator('.qdb-template-new-row').click(),
+  ]);
+  assert.ok(createdFullPage.ok(), await createdFullPage.text());
+  const fullPageId = createdFullPage.request().postDataJSON().row.id as string;
+  await current.waitForURL((url) => url.pathname !== `/${previewHost.id}`);
+  const fullRow = (await previewData()).rows.find(({ id }) => id === fullPageId);
+  assert.ok(fullRow?.pageId);
+  assert.equal(current.url(), `${origin}/${fullRow.pageId}`);
+  assert.equal((await previewData()).views[0].rowOpenMode, previewDefaultView.rowOpenMode);
+  await current.goto(`${origin}/${narrowSchema.id}`);
+
   stage = 'page icon add, change, dismiss and remove';
   const addIcon = current.locator('.page-toolbar-btn').filter({ hasText: t('editor.icon.add') });
   await current.locator('.qdb-page-heading').hover();
