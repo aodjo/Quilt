@@ -10,7 +10,7 @@ interface Props {
   onQueryChange: (value: string) => void;
   filters?: DatabaseFilterPickerProps;
   sorts?: DatabaseSortControlProps;
-  onSettings?: () => void;
+  onSettings?: (anchor: HTMLButtonElement) => void;
   lock?: ReactNode;
   children?: ReactNode;
 }
@@ -61,7 +61,8 @@ export function DatabaseToolbar({ query, onQueryChange, filters, sorts, onSettin
       </div>
     </div>
     {onSettings && <button type="button" className="qdb-tool-icon" data-database-tool="settings"
-      aria-label={t('dbx.viewSettings')} title={t('dbx.viewSettings')} aria-haspopup="dialog" onClick={onSettings}>
+      aria-label={t('dbx.viewSettings')} title={t('dbx.viewSettings')} aria-haspopup="dialog"
+      onClick={(event) => onSettings(event.currentTarget)}>
       <SlidersHorizontal size={16} aria-hidden="true" />
     </button>}
     {lock}

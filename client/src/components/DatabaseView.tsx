@@ -241,6 +241,7 @@ function DatabasePanel({
     savedView?: DbView;
     creating?: boolean;
     tab?: string;
+    anchor?: HTMLElement;
   } | null>(null);
   const [viewDrafts, setViewDrafts] = useState<
     Record<string, Partial<Pick<DbView, 'filters' | 'sorts'>>>
@@ -870,8 +871,8 @@ function DatabasePanel({
     if (active.current && workspaceId === api.getWorkspaceId())
       navigate(`/${saved.pageId}#linked-${saved.id}`);
   };
-  const editView = (tab: string) => {
-    if (view) setViewDialog({ view, savedView: savedView ?? view, tab });
+  const editView = (tab: string, anchor?: HTMLElement) => {
+    if (view) setViewDialog({ view, savedView: savedView ?? view, tab, anchor });
   };
   const metadata = context.pages[pageId];
   const canMove = canEdit && !readOnly && !publicLink && !archivedOnly && !!actorId && !!workspace &&
@@ -1056,7 +1057,7 @@ function DatabasePanel({
             scope: view.id, sorts: view.sorts, run: () => editView('sorts'),
             quick: canConfigure ? { properties: data.schema.properties, onChange: (sorts) => updateViewDraft({ sorts }) } : undefined,
           } : undefined}
-          onSettings={!fixedViewId && !structureLocked ? () => editView('layout') : undefined}
+          onSettings={!fixedViewId && !structureLocked ? (anchor) => editView('overview', anchor) : undefined}
           lock={!fixedViewId && <DatabaseLockControl
             locked={!!data.structureLock}
             unlockedForMe={!structureLocked}
@@ -1457,10 +1458,14 @@ function DatabasePanel({
           view={viewDialog.view}
           creating={viewDialog.creating}
           initialTab={viewDialog.tab}
+          anchor={viewDialog.anchor}
+          copyPath={viewDialog.anchor ? databaseViewPath(pageId, viewDialog.view.id, publicLink) : undefined}
           readOnly={!canEdit}
           canConfigureDatabase={canConfigure}
           onRowLayout={canConfigure && !viewDialog.creating ? () => setShowRowLayout(true) : undefined}
           onViewArchived={showArchiveView && !archivedOnly ? () => { setArchivedOnly(true); setViewDialog(null); } : undefined}
+          onLockDatabase={viewDialog.anchor && canConfigure && !publicLink && !data.structureLock
+            ? () => mutate({ type: 'database.lock', scope: 'everyone', locked: true }) : undefined}
           propertyManagement={canConfigure && !publicLink && !fixedViewId ? {
             pageId,
             onEdit: setPropertyDialog,

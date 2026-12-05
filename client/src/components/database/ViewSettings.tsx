@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, X, ArrowUp, ArrowDown, Trash2 } from 'lucide-react';
+import { Plus, X, ArrowUp, ArrowDown, ArrowLeft, Trash2 } from 'lucide-react';
 import type { DbData, DbView, DbViewAggregation } from '../../lib/api';
 import {
   DATABASE_VIEW_TYPES,
@@ -30,6 +30,8 @@ import { DatabaseDependencySettings } from './DatabaseDependencySettings';
 import { DatabaseFilterSettings } from './DatabaseFilterSettings';
 import { DatabaseGroupSettings } from './DatabaseGroupSettings';
 import { DatabasePropertyManager, type DatabasePropertyManagement } from './DatabasePropertyManager';
+import { ViewSettingsOverview } from './ViewSettingsOverview';
+import './view-settings-panel.css';
 import './row-hierarchy.css';
 
 const ROW_OPEN_MODES = ['side', 'center', 'page'] as const;
@@ -44,12 +46,15 @@ export function ViewSettings({
   view,
   creating = false,
   initialTab = 'layout',
+  anchor,
+  copyPath,
   readOnly = false,
   showTemplateDefault = false,
   canConfigureDatabase = false,
   propertyManagement,
   onRowLayout,
   onViewArchived,
+  onLockDatabase,
   onConditionalColorsChange,
   onSave,
   onDelete,
@@ -59,12 +64,15 @@ export function ViewSettings({
   view: DbView;
   creating?: boolean;
   initialTab?: string;
+  anchor?: HTMLElement;
+  copyPath?: string;
   readOnly?: boolean;
   showTemplateDefault?: boolean;
   canConfigureDatabase?: boolean;
   propertyManagement?: DatabasePropertyManagement;
   onRowLayout?: () => void;
   onViewArchived?: () => void;
+  onLockDatabase?: () => Promise<unknown>;
   onConditionalColorsChange?: (operation: DbConditionalColorOperation, rules: DbConditionalColorRule[]) => Promise<DbConditionalColorRule[]>;
   onSave: (view: DbView, settings: DatabaseViewSettingsChanges) => Promise<void>;
   onDelete?: () => Promise<void>;
@@ -78,8 +86,13 @@ export function ViewSettings({
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [confirm, setConfirm] = useState(false);
+  const [copied, setCopied] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null),
-    origin = useRef(document.activeElement as HTMLElement | null);
+    origin = useRef(anchor ?? (document.activeElement as HTMLElement | null));
+  const backButton = useRef<HTMLButtonElement>(null);
+  const lastSection = useRef<string>(undefined);
+  const panel = !!anchor;
+  const overview = panel && tab === 'overview';
   const properties = data.schema.properties;
   const computedDateProperties = useMemo(() => computedDatabaseDateProperties({ schema: data.schema, computed: data.computed }),
     [data.schema, data.computed]);
@@ -92,6 +105,18 @@ export function ViewSettings({
   const showColorSettings = !readOnly && supportsDatabaseConditionalColor(draft.type) &&
     (!immediateColors || draft.type === view.type);
   const nestedSubItems = ['table', 'list', 'timeline'].includes(draft.type);
+  const sections = [
+    'layout', 'filters', 'sorts', ...(draft.type === 'chart' ? [] : ['properties']),
+    ...(propertyManagement && !creating ? ['editProperties'] : []),
+    ...(supportsDatabaseGrouping(draft.type) ? ['group.settings'] : []),
+    ...(showColorSettings ? ['color.settings'] : []),
+    ...(draft.type === 'timeline' ? ['timeline.tableColumns'] : []),
+    ...(canConfigureDatabase || (subItemsEnabled && draft.type !== 'chart') ? ['subItems.settings'] : []),
+    ...(canConfigureDatabase ? ['dependencies.settings'] : []),
+  ];
+  const overviewChanged = overview && (subItemsDraft !== undefined || dependencyDraft !== undefined ||
+    Object.keys(draft).some((key) => key !== 'conditionalColors' &&
+      JSON.stringify(draft[key as keyof DbView]) !== JSON.stringify(view[key as keyof DbView])));
   const invalidGroupRange = (['group', 'subgroup'] as const).some((axis) => {
     const settings = axis === 'group' ? draft.groupSettings : draft.subGroupSettings;
     return (
@@ -126,6 +151,49 @@ export function ViewSettings({
       if (previous?.isConnected) previous.focus();
     };
   }, []);
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    if (!anchor || !element) return;
+    const position = () => {
+      const bounds = anchor.getBoundingClientRect();
+      const tools = anchor.closest('.qdb-tools')?.getBoundingClientRect() ?? bounds;
+      const right = Math.min(innerWidth - Math.min(380, innerWidth - 24) - 12, innerWidth - tools.right);
+      element.style.setProperty('--qdb-view-panel-right', `${Math.max(12, right)}px`);
+      element.style.setProperty('--qdb-view-panel-top', `${Math.max(12, Math.min(bounds.bottom + 8, innerHeight - 360))}px`);
+    };
+    position();
+    window.addEventListener('resize', position);
+    return () => window.removeEventListener('resize', position);
+  }, [anchor]);
+  useLayoutEffect(() => {
+    if (!panel) return;
+    if (overview && lastSection.current) {
+      dialog.current?.querySelector<HTMLButtonElement>(`[data-view-settings-section="${lastSection.current}"]`)?.focus();
+    } else if (!overview) backButton.current?.focus();
+  }, [panel, overview]);
+
+  const copyView = async () => {
+    if (!copyPath) return;
+    setError('');
+    try {
+      await navigator.clipboard.writeText(new URL(copyPath, window.location.origin).href);
+      setCopied(true);
+    } catch {
+      setError(t('dbx.viewMenu.copyFailed'));
+    }
+  };
+  const lockDatabase = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await onLockDatabase?.();
+      onClose();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('dbx.saveFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
   const save = async () => {
     setBusy(true);
     setError('');
@@ -175,31 +243,31 @@ export function ViewSettings({
   return createPortal(
     <dialog
       ref={dialog}
-      className="qdb-settings"
+      className={`qdb-settings${panel ? ' qdb-view-settings-panel' : ''}`}
       aria-label={t(creating ? 'dbx.newView' : 'dbx.viewSettings')}
+      data-view-settings-panel={panel || undefined}
+      onClick={(event) => {
+        if (!panel || busy || event.target !== event.currentTarget) return;
+        const bounds = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) onClose();
+      }}
       onCancel={(event) => {
         event.preventDefault();
         if (!busy) onClose();
       }}
     >
       <header>
-        <h2>{t(creating ? 'dbx.newView' : 'dbx.viewSettings')}</h2>
+        {panel && !overview && <button ref={backButton} type="button" data-view-settings-back=""
+          aria-label={t('dbx.viewPanel.back')} disabled={busy} onClick={() => { setError(''); setTab('overview'); }}>
+          <ArrowLeft size={17} aria-hidden="true" />
+        </button>}
+        <h2>{t(panel && !overview ? `dbx.${tab}` : creating ? 'dbx.newView' : 'dbx.viewSettings')}</h2>
         <button type="button" aria-label={t('dbx.close')} onClick={onClose} disabled={busy}>
           <X size={18} />
         </button>
       </header>
-      <nav aria-label={t('dbx.viewSettings')}>
-        {[
-          'layout', 'filters', 'sorts', ...(draft.type === 'chart' ? [] : ['properties']),
-          ...(propertyManagement && !creating ? ['editProperties'] : []),
-          ...(supportsDatabaseGrouping(draft.type) ? ['group.settings'] : []),
-          ...(showColorSettings ? ['color.settings'] : []),
-          ...(draft.type === 'timeline' ? ['timeline.tableColumns'] : []),
-          ...(canConfigureDatabase || (subItemsEnabled && draft.type !== 'chart')
-            ? ['subItems.settings']
-            : []),
-          ...(canConfigureDatabase ? ['dependencies.settings'] : []),
-        ].map((name) => (
+      {!panel && <nav aria-label={t('dbx.viewSettings')}>
+        {sections.map((name) => (
           <button type="button" key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>
             {t(`dbx.${name}`)}
           </button>
@@ -207,8 +275,13 @@ export function ViewSettings({
         {!creating && onViewArchived && <button type="button" data-database-view-archived="" disabled={busy} onClick={onViewArchived}>
           {t('page.archive.viewDatabase')}
         </button>}
-      </nav>
-      <section className="qdb-settings-content">
+      </nav>}
+      <section className={`qdb-settings-content${overview ? ' qdb-view-settings-overview' : ''}`} key={panel ? tab : undefined}>
+        {overview && <ViewSettingsOverview data={data} draft={draft} sections={sections} readOnly={readOnly} busy={busy}
+          copied={copied} onName={(name) => patch({ name })}
+          onSection={(section) => { lastSection.current = section; setError(''); setTab(section); }}
+          onCopy={copyPath ? () => void copyView() : undefined} onArchive={onViewArchived}
+          onLock={onLockDatabase ? () => void lockDatabase() : undefined} />}
         {tab === 'color.settings' && showColorSettings && (
           <DatabaseConditionalColorSettings data={data} view={draft} disabled={busy} immediate={immediateColors}
             computedDateProperties={computedDateProperties} onChange={(operation, rules) => void changeConditionalColors(operation, rules)} />
@@ -284,7 +357,7 @@ export function ViewSettings({
         )}
         {tab === 'layout' && (
           <>
-            <label>
+            {!panel && <label>
               {t('dbx.viewName')}
               <input
                 value={draft.name}
@@ -292,7 +365,7 @@ export function ViewSettings({
                 onChange={(event) => patch({ name: event.target.value })}
                 autoFocus
               />
-            </label>
+            </label>}
             <div className="qdb-layout-grid">
               {DATABASE_VIEW_TYPES.map((type) => (
                 <button
@@ -685,7 +758,7 @@ export function ViewSettings({
           </p>
         )}
       </section>
-      {tab === 'editProperties' || (tab === 'color.settings' && immediateColors) ? (
+      {(!overview || overviewChanged) && (tab === 'editProperties' || (tab === 'color.settings' && immediateColors) ? (
         <footer>
           <button type="button" onClick={onClose} disabled={busy}>{t('dbx.close')}</button>
         </footer>
@@ -714,7 +787,7 @@ export function ViewSettings({
             {t(readOnly ? 'dbx.apply' : 'dbx.save')}
           </button>
         </footer>
-      )}
+      ))}
     </dialog>,
     document.body,
   );

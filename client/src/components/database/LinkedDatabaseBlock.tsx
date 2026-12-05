@@ -88,7 +88,7 @@ export function LinkedDatabaseBlock({
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
-  const [settings, setSettings] = useState<LinkedResult & { tab?: string }>();
+  const [settings, setSettings] = useState<LinkedResult & { tab?: string; anchor?: HTMLElement }>();
   const [columnDraft, setColumnDraft] = useState<{ linkId: string; change: ColumnDraft }>();
   const [openFilter, setOpenFilter] = useState<{ linkId: string; filterId: string; request: string }>();
   const [collapsedFilterLink, setCollapsedFilterLink] = useState<string>();
@@ -277,7 +277,7 @@ export function LinkedDatabaseBlock({
   const updateDraft = (change: ColumnDraft) => setColumnDraft((current) => ({
     linkId, change: { ...(current?.linkId === linkId ? current.change : undefined), ...change },
   }));
-  const editView = (tab: string) => setSettings({ ...result, tab });
+  const editView = (tab: string, anchor?: HTMLElement) => setSettings({ ...result, tab, anchor });
   const selectFilter = (property: DbProperty) => {
     let filter = shownFilters.find((filter): filter is DbFilter => !isFilterGroup(filter) && filter.propertyId === property.id);
     if (!filter) {
@@ -412,7 +412,7 @@ export function LinkedDatabaseBlock({
             scope: linkId, sorts: selectedView.sorts, run: () => editView('sorts'),
             quick: { properties: data.schema.properties, onChange: (sorts) => updateDraft({ sorts }) },
           } : undefined}
-          onSettings={canConfigure ? () => editView('layout') : undefined}
+          onSettings={canConfigure ? (anchor) => editView('overview', anchor) : undefined}
         >
           {canEdit && selectedView.type !== 'chart' && (
             <DatabaseNewRow
@@ -592,6 +592,8 @@ export function LinkedDatabaseBlock({
           data={{ ...settings.data, relationOptions: { ...choices, ...settings.data.relationOptions } }}
           view={draft ? selectedView : settings.data.views[0]}
           initialTab={settings.tab}
+          anchor={settings.anchor}
+          copyPath={settings.anchor ? linkedDatabaseViewPath(loadedSourceId, linkId) : undefined}
           showTemplateDefault={
             canEdit &&
             (!!settings.data.templates?.length || settings.data.views[0].defaultTemplateId !== undefined)
@@ -600,7 +602,7 @@ export function LinkedDatabaseBlock({
             const updated = await api.updateLinkedDatabaseColorRule(linkId, operation, settings.viewRevision);
             if (!updated.viewRevision) {
               const refreshed = await api.fetchLinkedDatabaseView(linkId);
-              setSettings(refreshed);
+              setSettings((current) => current && { ...current, ...refreshed });
               setResult(refreshed);
               return refreshed.data.views[0]?.conditionalColors ?? [];
             }

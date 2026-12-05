@@ -1,0 +1,129 @@
+.qdb-settings.qdb-view-settings-panel {
+  position: fixed;
+  inset: var(--qdb-view-panel-top, 12px) var(--qdb-view-panel-right, 12px) auto auto;
+  box-sizing: border-box;
+  width: min(380px, calc(100vw - 24px));
+  max-height: calc(100dvh - var(--qdb-view-panel-top, 12px) - 12px);
+  margin: 0;
+}
+
+.qdb-settings.qdb-view-settings-panel[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.qdb-view-settings-panel::backdrop {
+  background: transparent;
+}
+
+.qdb-view-settings-panel > header,
+.qdb-view-settings-panel > footer {
+  flex: none;
+  padding-inline: 12px;
+}
+
+.qdb-view-settings-panel > header {
+  gap: 8px;
+  padding-block: 8px;
+}
+
+.qdb-view-settings-panel > header h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 14px;
+}
+
+.qdb-view-settings-panel > header button {
+  display: grid;
+  place-items: center;
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 5px;
+}
+
+.qdb-view-settings-panel > header button:hover,
+.qdb-view-settings-panel .qdb-view-panel-row:is(button):hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.qdb-view-settings-panel .qdb-settings-content {
+  min-height: 0;
+  max-height: none;
+  padding: 12px;
+  overscroll-behavior: contain;
+}
+
+.qdb-view-settings-panel .qdb-view-settings-overview {
+  gap: 10px;
+}
+
+.qdb-view-panel-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 5px 0;
+}
+
+.qdb-view-panel-name > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.qdb-view-panel-name > input {
+  flex: 1;
+  min-width: 0;
+}
+
+.qdb-view-panel-group {
+  display: grid;
+  gap: 2px;
+}
+
+.qdb-view-panel-group + .qdb-view-panel-group {
+  padding-top: 9px;
+  border-top: 1px solid var(--border-color);
+}
+
+.qdb-view-panel-group h3 {
+  margin: 0 0 3px;
+  padding-inline: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.qdb-view-panel-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 33px;
+  box-sizing: border-box;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+}
+
+button.qdb-view-panel-row { cursor: pointer; }
+.qdb-view-panel-row svg { flex: none; color: var(--text-secondary); }
+.qdb-view-panel-row span { flex: 1; }
+.qdb-view-panel-row small {
+  max-width: 52%;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qdb-view-panel-source { color: var(--text-secondary); }
+.qdb-view-panel-feedback { margin: 0; padding: 4px 6px; color: var(--text-secondary); font-size: 12px; }
+.qdb-view-settings-panel .qdb-layout-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.qdb-view-settings-panel .qdb-rule { align-items: flex-start; }
+.qdb-view-settings-panel .qdb-rule > select { max-width: 100%; }
