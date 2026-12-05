@@ -7038,7 +7038,8 @@ try {
   assert.equal(await page.locator('tr[data-row-id="chart-no-value"]').count(), 0);
   await mutate({ type: 'row.delete', id: 'chart-match' });
   await mutate({ type: 'row.delete', id: 'chart-no-value' });
-  await page.getByRole('button', { name: t('dbx.filters'), exact: true }).click();
+  await page.locator('[data-database-tool="settings"]').click();
+  await settings.getByRole('button', { name: t('dbx.filters'), exact: true }).click();
   await settings.getByText(t('dbx.chart.savedFilter'), { exact: true }).waitFor();
   await settings.getByRole('button', { name: t('dbx.chart.clearSavedFilter'), exact: true }).click();
   await settings.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();

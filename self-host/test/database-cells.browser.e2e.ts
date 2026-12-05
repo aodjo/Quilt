@@ -356,7 +356,7 @@ try {
   assert.equal(toolGeometry.length, 7);
   assert.ok(toolGeometry.every(({ center }) => Math.abs(center - toolGeometry[0].center) <= 1));
   assert.ok(toolGeometry.slice(0, -1).every(({ label }) => label));
-  for (const [id, tab] of [['filters', 'filters'], ['sorts', 'sorts'], ['settings', 'layout']]) {
+  for (const [id, tab] of [['sorts', 'sorts'], ['settings', 'layout']]) {
     await toolsBar.locator(`[data-database-tool="${id}"]`).click();
     const settings = current.locator('dialog.qdb-settings');
     await settings.waitFor();
@@ -364,6 +364,83 @@ try {
     await settings.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
     await settings.waitFor({ state: 'hidden' });
   }
+  stage = 'database filter picker, quick value editor, and advanced group';
+  const filterTrigger = toolsBar.locator('[data-database-tool="filters"]');
+  const filterPicker = current.locator('[data-database-filter-picker]:popover-open');
+  const filterInput = filterPicker.getByRole('combobox', { name: t('dbx.header.chooseFilterProperty') });
+  await filterTrigger.click();
+  await filterInput.waitFor();
+  const anchor = (await filterTrigger.boundingBox())!;
+  const panel = (await filterPicker.boundingBox())!;
+  assert.ok(Math.abs(panel.x - anchor.x) < 2 && Math.abs(panel.y - anchor.y - anchor.height - 6) < 2);
+  await filterInput.fill('없는 속성');
+  assert.equal(await filterPicker.getByRole('option').count(), 0);
+  const filterSchema = () => request<DbData>(owner, `/api/database/${narrowSchema.id}`);
+  await filterInput.fill((await filterSchema()).schema.properties.find(({ id }) => id === 'title')!.name);
+  assert.equal(await filterPicker.getByRole('option').count(), 1);
+  await filterInput.press('Enter');
+  await filterPicker.waitFor({ state: 'hidden' });
+  const quickFilter = current.locator('.qdb-quick-filter-popover:popover-open');
+  const filterValue = quickFilter.getByRole('textbox', { name: t('dbx.filterValue') });
+  await filterValue.waitFor();
+  assert.equal(await filterValue.evaluate((input) => document.activeElement === input), true);
+  await filterValue.fill('일치하지 않는 제목');
+  await cell('single', 'title').waitFor({ state: 'hidden' });
+  await filterValue.press('Escape');
+  await quickFilter.waitFor({ state: 'hidden' });
+  await filterTrigger.click();
+  assert.equal(await filterTrigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(await current.locator('.qdb-quick-filter-chip').count(), 0);
+  await cell('single', 'title').waitFor({ state: 'hidden' });
+  await filterTrigger.click();
+  assert.equal(await filterTrigger.getAttribute('aria-expanded'), 'true');
+  await current.getByRole('button', { name: t('dbx.addFilter'), exact: true }).click();
+  await filterInput.waitFor();
+  await filterInput.press('Escape');
+  await filterPicker.waitFor({ state: 'hidden' });
+  await current.locator('.qdb-quick-filter-chip').click();
+  await quickFilter.getByRole('button', { name: t('dbx.removeFilter'), exact: true }).click();
+  await cell('single', 'title').waitFor();
+
+  await filterTrigger.click();
+  assert.equal(await filterInput.inputValue(), '');
+  await filterPicker.getByRole('button', { name: t('dbx.header.addAdvancedFilter') }).click();
+  const advanced = current.getByRole('dialog', { name: t('dbx.header.advancedFilter') });
+  await advanced.waitFor();
+  const advancedValues = advanced.getByRole('textbox', { name: t('dbx.filterValue') });
+  assert.equal(await advancedValues.count(), 1);
+  await advancedValues.first().fill('일치하지 않는 제목');
+  await cell('single', 'title').waitFor({ state: 'hidden' });
+  await advanced.getByRole('button', { name: t('dbx.addFilter'), exact: true }).click();
+  await advancedValues.nth(1).fill('너비');
+  await advanced.getByRole('combobox', { name: t('dbx.match'), exact: true }).selectOption('or');
+  await cell('single', 'title').waitFor();
+  await advancedValues.nth(1).press('Escape');
+  await advanced.waitFor({ state: 'hidden' });
+  const saveFilterDraft = async () => {
+    const [response] = await Promise.all([
+      current.waitForResponse((entry) => entry.url() === `${origin}/api/database/${narrowSchema.id}/mutate` &&
+        entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'view.update'),
+      current.getByRole('button', { name: t('dbx.header.saveForEveryone'), exact: true }).click(),
+    ]);
+    assert.ok(response.ok(), await response.text());
+  };
+  assert.deepEqual((await filterSchema()).views[0].filters, []);
+  await saveFilterDraft();
+  const [group] = (await filterSchema()).views[0].filters;
+  assert.ok(group && 'filters' in group);
+  assert.equal(group.mode, 'or');
+  assert.equal(group.filters.length, 2);
+  await current.reload();
+  await current.getByRole('button', { name: t('dbx.header.filterRuleCount', { count: 2 }), exact: true }).click();
+  await advanced.waitFor();
+  await advanced.getByRole('button', { name: t('dbx.filter.removeGroup'), exact: true }).click();
+  await advanced.waitFor({ state: 'hidden' });
+  await saveFilterDraft();
+  assert.deepEqual((await filterSchema()).views[0].filters, []);
+  console.log('Verified: anchored filter picker, keyboard property choice, draft isolation, collapsed controls and persisted advanced logic');
+
+  stage = 'database search opens on demand';
   const searchTrigger = toolsBar.locator('[data-database-tool="search"]');
   const searchInput = toolsBar.locator('.qdb-search input');
   assert.equal(await searchInput.isVisible(), false);
@@ -384,6 +461,9 @@ try {
   await current.reload();
   await current.locator('.qdb-page[data-theme="dark"]').waitFor();
   await toolsBar.screenshot({ path: join(root, '.playwright-mcp', 'database-cells-compact-toolbar-dark.png') });
+  await filterTrigger.click();
+  await filterPicker.screenshot({ path: join(root, '.playwright-mcp', 'database-cells-filter-picker-dark.png') });
+  await filterInput.press('Escape');
   await current.locator('tr[data-row-id="single"] .qdb-open-row').click();
   const compactPeek = current.locator('.qdb-row-detail');
   const compactSettings = compactPeek.locator('.qdb-row-heading').getByRole('button', { name: t('dbx.row.propertyVisibility'), exact: true });
@@ -438,6 +518,12 @@ try {
   await linkedSearch.waitFor();
   await linkedSearch.press('Escape');
   await linkedSearch.waitFor({ state: 'hidden' });
+  await previewLink.locator('[data-database-tool="filters"]').click();
+  await filterPicker.locator('[data-filter-property="title"]').click();
+  await quickFilter.getByRole('textbox', { name: t('dbx.filterValue') }).fill('일치하지 않는 제목');
+  await previewLink.locator('tr[data-row-id="linked-peek-existing"]').waitFor({ state: 'hidden' });
+  assert.deepEqual((await previewData()).views[0].filters, []);
+  await quickFilter.getByRole('button', { name: t('dbx.removeFilter'), exact: true }).click();
   const previewRow = (id: string) => previewLink.locator(`tr[data-row-id="${id}"]`);
   const linkedPeek = current.locator('.qdb-row-detail');
   const closeLinkedPeek = async () => {
