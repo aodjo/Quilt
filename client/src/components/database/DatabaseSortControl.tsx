@@ -3,7 +3,8 @@ import { ArrowDownUp, GripVertical, Plus, Trash2, X } from 'lucide-react';
 import { DATABASE_SORT_LIMIT } from '../../../../worker/src/lib/database-types';
 import { useI18n } from '../../i18n';
 import type { DbProperty, DbSort } from '../../lib/api';
-import { DatabasePropertyChoices, positionPropertyPopover } from './DatabasePropertyChoices';
+import { DatabasePropertyChoices } from './DatabasePropertyChoices';
+import { positionPropertyPopover } from './propertyPopover';
 
 export interface DatabaseSortControlProps {
   scope: string;

@@ -2,7 +2,8 @@ import { useId, useRef, useState } from 'react';
 import { ListFilter, Plus } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import type { DbProperty } from '../../lib/api';
-import { DatabasePropertyChoices, positionPropertyPopover } from './DatabasePropertyChoices';
+import { DatabasePropertyChoices } from './DatabasePropertyChoices';
+import { positionPropertyPopover } from './propertyPopover';
 
 export interface DatabaseFilterPickerProps {
   run: () => void;
