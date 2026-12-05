@@ -292,6 +292,7 @@ interface LayoutProps {
   data: DbData;
   applyVisibility?: boolean;
   pinnedSlot?: HTMLDivElement | null;
+  emptySettingsSlot?: HTMLDivElement | null;
   onDuplicateProperty?: (propertyId: string) => Promise<unknown>;
   onVisibilityChange?: (propertyId: string, visibility: DbRowPropertyVisibility) => Promise<unknown>;
   onPinProperty?: (propertyId: string, pinned: boolean) => Promise<unknown>;
@@ -340,6 +341,7 @@ export function RowProperties({
   onCreateOption,
   applyVisibility = true,
   pinnedSlot,
+  emptySettingsSlot,
   onDuplicateProperty,
   onVisibilityChange,
   onPinProperty,
@@ -1505,6 +1507,79 @@ export function RowProperties({
   const pinned = pinnedFields.length > 0 && (
     <PinnedPropertyHeader>{pinnedFields.map((field) => renderField(field, true))}</PinnedPropertyHeader>
   );
+  const compactSettings = showSettings && !hasRegularContent && !pinnedFields.length &&
+    !moduleFields.main.length && !hasDetails ? emptySettingsSlot : null;
+  const toolbar = showSettings || hasDetails ? (
+    <div className="qdb-row-visibility-toolbar" data-row-details-placement={hasDetails || undefined}>
+      {hasDetails && (
+        <button
+          ref={detailsTrigger}
+          type="button"
+          className="qdb-row-visibility-action qdb-row-details-toggle"
+          data-row-details-toggle=""
+          aria-expanded={detailsOpen}
+          aria-controls={detailsId}
+          onClick={() => detailsOpen ? closeDetails() : setDetailsRowId(layoutId)}
+        >
+          <PanelRight size={14} aria-hidden="true" />
+          {t('dbx.row.viewDetails')}
+        </button>
+      )}
+      {showSettings && <>
+      <button
+        ref={visibilityTrigger}
+        type="button"
+        className="qdb-row-visibility-action"
+        data-row-visibility-action={showPropertySettings ? '' : undefined}
+        data-row-page-settings-action={showPageSettings ? '' : undefined}
+        popoverTarget={panelId}
+        aria-haspopup="dialog"
+      >
+        <Eye size={14} aria-hidden="true" />
+        {settingsLabel}
+      </button>
+      <div
+        ref={settingsPopover}
+        id={panelId}
+        className="qdb-row-visibility-popover qdb-row-layout-settings"
+        data-row-visibility-popover=""
+        data-row-property-reorderable={reordersProperties || undefined}
+        popover="auto"
+        role="dialog"
+        aria-label={showPropertySettings ? t('dbx.row.databasePropertyVisibility') : settingsLabel}
+        onToggle={(event) => {
+          const popover = event.currentTarget;
+          settingsPosition.current?.stop();
+          settingsPosition.current = null;
+          if (event.newState !== 'open') {
+            setConfirmReset(false);
+            return;
+          }
+          if (!visibilityTrigger.current || !popover.matches(':popover-open')) return;
+          settingsPosition.current = watchSettingsPosition(popover, visibilityTrigger.current, fieldsRoot.current);
+          if (!popover.matches(':popover-open')) return;
+          (popover.querySelector<HTMLSelectElement>('select:not(:disabled)') ??
+            popover.querySelector<HTMLElement>('[data-row-page-full-width-default],[data-row-property-drag-handle],[data-row-property-pin]:not(:disabled),[data-row-section-new-name]'))
+            ?.focus({ preventScroll: true });
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+          event.stopPropagation();
+          event.preventDefault();
+          if (confirmReset && !resetting) {
+            dismissReset();
+            return;
+          }
+          event.currentTarget.hidePopover();
+          visibilityTrigger.current?.focus({ preventScroll: true });
+        }}
+      >
+        <h3>{showPropertySettings ? t('dbx.row.databasePropertyVisibility') : settingsLabel}</h3>
+        {settingsContent}
+      </div>
+      </>}
+    </div>
+  ) : null;
   return (
     <div
       ref={fieldsRoot}
@@ -1514,77 +1589,7 @@ export function RowProperties({
       data-row-full-width={effectiveWidth ? '' : undefined}
     >
       {pinnedSlot ? createPortal(pinned, pinnedSlot) : pinnedSlot === undefined && pinned}
-      {(showSettings || hasDetails) && (
-        <div className="qdb-row-visibility-toolbar" data-row-details-placement={hasDetails || undefined}>
-          {hasDetails && (
-            <button
-              ref={detailsTrigger}
-              type="button"
-              className="qdb-row-visibility-action qdb-row-details-toggle"
-              data-row-details-toggle=""
-              aria-expanded={detailsOpen}
-              aria-controls={detailsId}
-              onClick={() => detailsOpen ? closeDetails() : setDetailsRowId(layoutId)}
-            >
-              <PanelRight size={14} aria-hidden="true" />
-              {t('dbx.row.viewDetails')}
-            </button>
-          )}
-          {showSettings && <>
-          <button
-            ref={visibilityTrigger}
-            type="button"
-            className="qdb-row-visibility-action"
-            data-row-visibility-action={showPropertySettings ? '' : undefined}
-            data-row-page-settings-action={showPageSettings ? '' : undefined}
-            popoverTarget={panelId}
-            aria-haspopup="dialog"
-          >
-            <Eye size={14} aria-hidden="true" />
-            {settingsLabel}
-          </button>
-          <div
-            ref={settingsPopover}
-            id={panelId}
-            className="qdb-row-visibility-popover qdb-row-layout-settings"
-            data-row-visibility-popover=""
-            data-row-property-reorderable={reordersProperties || undefined}
-            popover="auto"
-            role="dialog"
-            aria-label={showPropertySettings ? t('dbx.row.databasePropertyVisibility') : settingsLabel}
-            onToggle={(event) => {
-              const popover = event.currentTarget;
-              settingsPosition.current?.stop();
-              settingsPosition.current = null;
-              if (event.newState !== 'open') {
-                setConfirmReset(false);
-                return;
-              }
-              if (!visibilityTrigger.current || !popover.matches(':popover-open')) return;
-              settingsPosition.current = watchSettingsPosition(popover, visibilityTrigger.current, fieldsRoot.current);
-              if (!popover.matches(':popover-open')) return;
-              (popover.querySelector<HTMLSelectElement>('select:not(:disabled)') ??
-                popover.querySelector<HTMLElement>('[data-row-page-full-width-default],[data-row-property-drag-handle],[data-row-property-pin]:not(:disabled),[data-row-section-new-name]'))
-                ?.focus({ preventScroll: true });
-            }}
-            onKeyDown={(event) => {
-              if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
-              event.stopPropagation();
-              event.preventDefault();
-              if (confirmReset && !resetting) {
-                dismissReset();
-                return;
-              }
-              event.currentTarget.hidePopover();
-              visibilityTrigger.current?.focus({ preventScroll: true });
-            }}
-          >
-            <h3>{showPropertySettings ? t('dbx.row.databasePropertyVisibility') : settingsLabel}</h3>
-            {settingsContent}
-          </div>
-          </>}
-        </div>
-      )}
+      {compactSettings ? createPortal(toolbar, compactSettings) : toolbar}
       {placement === 'main' && propertyContent}
       {renderModules('main')}
       {hasDetails && (

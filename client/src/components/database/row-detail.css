@@ -77,10 +77,26 @@
   overflow: auto;
   padding: 32px 48px 80px;
 }
+.qdb-row-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-block-end: 24px;
+}
+.qdb-row-heading:has(> .qdb-row-heading-settings:not(:empty)) {
+  margin-block-end: 12px;
+}
+.qdb-row-heading-settings {
+  flex: none;
+}
+.qdb-row-heading-settings:empty {
+  display: none;
+}
 .qdb-row-title {
   display: block;
+  min-width: 0;
   width: 100%;
-  margin: 0 0 24px;
+  margin: 0;
   padding: 0;
   border: 0;
   outline: 0;
@@ -659,15 +675,24 @@ button.qdb-row-property-name:focus-visible,
   cursor: default;
 }
 .qdb-row-document {
-  border-top: 1px solid var(--border-color);
-  padding-top: 12px;
+  padding-top: 6px;
+}
+.qdb-row-detail .qdb-row-discussion {
+  margin-block-end: 6px;
 }
 .qdb-row-body-status {
-  margin-bottom: 16px;
-  min-height: 18px;
+  margin-bottom: 4px;
   color: var(--text-secondary);
   font-size: 11px;
   text-align: right;
+}
+.qdb-row-body-status[data-idle] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .qdb-row-body {
   min-height: 180px;

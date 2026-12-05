@@ -463,20 +463,20 @@ function RowBody({
     collaboration.mode === 'checking' ||
     (collaboration.mode === 'live' && !collaboration.state?.synced);
   const status = blocked
-    ? t('dbx.row.unavailable')
+    ? 'dbx.row.unavailable'
     : loadError
-      ? t('dbx.row.loadFailed')
+      ? 'dbx.row.loadFailed'
       : collaboration.state?.error || saveError
-        ? t('dbx.row.saveIssue')
+        ? 'dbx.row.saveIssue'
         : saving || collaboration.state?.pending
-          ? t('dbx.row.saving')
+          ? 'dbx.row.saving'
           : connecting
-            ? t('dbx.row.connecting')
-            : t('dbx.row.saved');
+            ? 'dbx.row.connecting'
+            : 'dbx.row.saved';
   return (
     <section className="qdb-row-document" aria-label={t('dbx.row.body')}>
-      <div className="qdb-row-body-status" role="status">
-        {status}
+      <div className="qdb-row-body-status" data-idle={status === 'dbx.row.saved' || undefined} role="status">
+        {t(status)}
       </div>
       {loadError && (
         <div className="qdb-row-error" role="alert">
@@ -584,6 +584,7 @@ function RowPanel({
   const [closing, setClosing] = useState(false),
     [exiting, setExiting] = useState(false),
     [retry, setRetry] = useState(0);
+  const [emptySettingsSlot, setEmptySettingsSlot] = useState<HTMLDivElement | null>(null);
   const requestKey = `${databaseId}:${row.id}:${retry}`;
   const [materialized, setMaterialized] = useState<{
     key: string;
@@ -823,16 +824,19 @@ function RowPanel({
         </header>
         <div className="qdb-row-scroll">
           {bodyPageId && <PageArchiveBanner status={archive} pageId={bodyPageId} onUnarchive={() => void changeArchive(false)} />}
-          {titleProperty ? (
-            <RowTitle
-              property={titleProperty}
-              value={title}
-              readOnly={readOnly}
-              onChange={(value) => onChange(titleProperty.id, value)}
-            />
-          ) : (
-            <h1 className="qdb-row-title">{t('common.untitled')}</h1>
-          )}
+          <div className="qdb-row-heading">
+            {titleProperty ? (
+              <RowTitle
+                property={titleProperty}
+                value={title}
+                readOnly={readOnly}
+                onChange={(value) => onChange(titleProperty.id, value)}
+              />
+            ) : (
+              <h1 className="qdb-row-title">{t('common.untitled')}</h1>
+            )}
+            <div ref={setEmptySettingsSlot} className="qdb-row-heading-settings" />
+          </div>
           {withDiscussions(<RowLayoutTabs
             layout={(publicLink || published) && !renderLinkedView ? undefined : data.rowLayoutTabs}
             theme={theme}
@@ -845,6 +849,7 @@ function RowPanel({
                 row={row}
                 propertyCommentPageId={discussionPageId}
                 pinnedSlot={pinnedSlot}
+                emptySettingsSlot={pinnedSlot === undefined ? emptySettingsSlot : undefined}
                 readOnly={readOnly}
                 choices={choices}
                 onChange={onChange}
