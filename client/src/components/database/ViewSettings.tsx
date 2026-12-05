@@ -48,6 +48,7 @@ export function ViewSettings({
   showTemplateDefault = false,
   canConfigureDatabase = false,
   propertyManagement,
+  onRowLayout,
   onViewArchived,
   onConditionalColorsChange,
   onSave,
@@ -62,6 +63,7 @@ export function ViewSettings({
   showTemplateDefault?: boolean;
   canConfigureDatabase?: boolean;
   propertyManagement?: DatabasePropertyManagement;
+  onRowLayout?: () => void;
   onViewArchived?: () => void;
   onConditionalColorsChange?: (operation: DbConditionalColorOperation, rules: DbConditionalColorRule[]) => Promise<DbConditionalColorRule[]>;
   onSave: (view: DbView, settings: DatabaseViewSettingsChanges) => Promise<void>;
@@ -364,6 +366,10 @@ export function ViewSettings({
                 ))}
               </select>
             </label>}
+            {onRowLayout && <button type="button" className="qdb-text-button" data-row-layout-open=""
+              aria-haspopup="dialog" disabled={busy} onClick={onRowLayout}>
+              {t('dbx.row.layoutSettings')}
+            </button>}
             {(draft.type === 'calendar' || draft.type === 'timeline') && (
               <label>
                 {t(draft.type === 'timeline' ? 'dbx.timeline.startProperty' : 'dbx.dateProperty')}

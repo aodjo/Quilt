@@ -1059,7 +1059,6 @@ function DatabasePanel({
             scope: view.id, sorts: view.sorts, run: () => editView('sorts'),
             quick: canConfigure ? { properties: data.schema.properties, onChange: (sorts) => updateViewDraft({ sorts }) } : undefined,
           } : undefined}
-          onLayout={canConfigure ? () => setShowRowLayout(true) : undefined}
           onSettings={!fixedViewId && !structureLocked ? () => editView('layout') : undefined}
           lock={!fixedViewId && <DatabaseLockControl
             locked={!!data.structureLock}
@@ -1480,6 +1479,7 @@ function DatabasePanel({
           initialTab={viewDialog.tab}
           readOnly={!canEdit}
           canConfigureDatabase={canConfigure}
+          onRowLayout={canConfigure && !viewDialog.creating ? () => setShowRowLayout(true) : undefined}
           onViewArchived={showArchiveView && !archivedOnly ? () => { setArchivedOnly(true); setViewDialog(null); } : undefined}
           propertyManagement={canConfigure && !publicLink && !fixedViewId ? {
             pageId,

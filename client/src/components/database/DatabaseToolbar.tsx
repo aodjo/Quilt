@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type ReactNode } from 'react';
-import { PanelsTopLeft, Search, SlidersHorizontal, X } from 'lucide-react';
+import { Search, SlidersHorizontal, X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { DatabaseFilterPicker, type DatabaseFilterPickerProps } from './DatabaseFilterPicker';
 import { DatabaseSortControl, type DatabaseSortControlProps } from './DatabaseSortControl';
@@ -10,13 +10,12 @@ interface Props {
   onQueryChange: (value: string) => void;
   filters?: DatabaseFilterPickerProps;
   sorts?: DatabaseSortControlProps;
-  onLayout?: () => void;
   onSettings?: () => void;
   lock?: ReactNode;
   children?: ReactNode;
 }
 
-export function DatabaseToolbar({ query, onQueryChange, filters, sorts, onLayout, onSettings, lock, children }: Props) {
+export function DatabaseToolbar({ query, onQueryChange, filters, sorts, onSettings, lock, children }: Props) {
   const { t } = useI18n();
   const searchId = useId();
   const searchTrigger = useRef<HTMLButtonElement>(null);
@@ -25,10 +24,6 @@ export function DatabaseToolbar({ query, onQueryChange, filters, sorts, onLayout
   return <div className="qdb-tools" role="group" aria-label={t('dbx.header.tools')}>
     {filters && <DatabaseFilterPicker {...filters} />}
     {sorts && <DatabaseSortControl key={sorts.scope} {...sorts} />}
-    {onLayout && <button type="button" className="qdb-tool-icon" data-database-tool="layout" data-row-layout-open=""
-      title={t('dbx.row.layoutSettings')} aria-label={t('dbx.row.layoutSettings')} aria-haspopup="dialog" onClick={onLayout}>
-      <PanelsTopLeft size={16} aria-hidden="true" />
-    </button>}
     <button type="button" ref={searchTrigger} className="qdb-tool-icon" data-database-tool="search"
       data-active={!!query || undefined} aria-label={t('dbx.header.openSearch')} title={t('dbx.searchRows')}
       popoverTarget={searchId} aria-controls={searchId} aria-expanded={searchOpen}>
