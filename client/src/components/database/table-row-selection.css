@@ -1,9 +1,9 @@
-.qdb-table.qdb-table-selectable th.qdb-table-selection-cell > button:not(.qdb-table-row-selector) {
-  padding-inline-start: 31px;
+.qdb-table.qdb-table-selectable .qdb-table-selection-cell {
+  --qdb-row-selector-gutter: 21px;
 }
 
-.qdb-table.qdb-table-selectable td.qdb-table-selection-cell > :is(.qdb-title-cell, .qdb-value-cell) {
-  padding-inline-start: 31px;
+.qdb-table td.qdb-table-selection-cell[aria-readonly='false'] > :is(.qdb-title-cell, .qdb-value-cell) {
+  padding-inline-start: var(--qdb-row-selector-gutter, 0px);
 }
 
 .qdb-table.qdb-table-selectable .qdb-table-selection-cell > .qdb-table-row-selector {

@@ -202,6 +202,7 @@
   padding-bottom: 4px;
 }
 .qdb-table {
+  --qdb-cell-padding-inline: 10px;
   table-layout: fixed;
   border-collapse: collapse;
   min-width: 100%;
@@ -1151,7 +1152,8 @@
 }
 .qdb-table th > button {
   height: 34px;
-  padding: 6px 10px;
+  padding: 6px var(--qdb-cell-padding-inline);
+  padding-inline-start: calc(var(--qdb-cell-padding-inline) + var(--qdb-row-selector-gutter, 0px));
   min-width: 0;
 }
 .qdb-table th > button > span:last-child {
@@ -1244,7 +1246,8 @@
 }
 .qdb-table td[aria-readonly='true'] .qdb-value-cell,
 .qdb-table td[aria-readonly='true'] .qdb-title-cell {
-  padding: 6px 10px;
+  padding: 6px var(--qdb-cell-padding-inline);
+  padding-inline-start: calc(var(--qdb-cell-padding-inline) + var(--qdb-row-selector-gutter, 0px));
   min-height: 34px;
   line-height: 22px;
 }
@@ -1372,7 +1375,7 @@
 .qdb-table .qdb-cell-checkbox-button {
   box-sizing: border-box;
   min-height: 34px;
-  padding: 6px 10px;
+  padding: 6px var(--qdb-cell-padding-inline);
   line-height: 22px;
 }
 .qdb-table .qdb-cell-trigger {
@@ -1381,7 +1384,7 @@
 .qdb-table .qdb-cell-editor.editing > .qdb-cell-edit-wrap {
   box-sizing: border-box;
   min-height: 34px;
-  padding: 4px 10px;
+  padding: 4px var(--qdb-cell-padding-inline);
 }
 .qdb-table .qdb-title-cell .qdb-cell-trigger,
 .qdb-table .qdb-title-cell .qdb-cell-editor.editing > .qdb-cell-edit-wrap {
