@@ -485,6 +485,142 @@ try {
   assert.deepEqual(sourceHydrationRequests, []);
   assert.deepEqual(await readDb(sourceDatabase.id), sourceBeforeLogicalCopies);
 
+  stage = 'right-click outside a selected cell rectangle keeps the move scoped to one row';
+  const rectangleSource = await makePage('범위 선택으로 복사할 원본 표', { type: 'database' });
+  const rectangleRows = [
+    { id: 'rectangle-row-one', title: '범위에 포함된 첫 행', score: 10 },
+    { id: 'rectangle-row-two', title: '범위에 포함된 둘째 행', score: 0 },
+    { id: 'rectangle-row-three', title: '범위 밖에 있는 셋째 행', score: 42 },
+  ];
+  const [firstRectangleRow, secondRectangleRow, outsideRectangleRow] = rectangleRows;
+  await mutate(rectangleSource.id, { type: 'property.add', property: scoreProperty });
+  const outsideRectangleProperty = { id: 'rectangle-unselected-column', name: '범위에 포함되지 않은 열', type: 'text' } as const;
+  await mutate(rectangleSource.id, { type: 'property.add', property: outsideRectangleProperty });
+  for (const { id, title, score } of rectangleRows) {
+    await mutate(rectangleSource.id, { type: 'row.add', row: {
+      id, cells: { title, [scoreProperty.id]: score }, createdAt: now, updatedAt: now,
+    } });
+  }
+  const rectangleBefore = await readDb(rectangleSource.id);
+  assert.ok(rectangleBefore.rows.every(({ pageId }) => pageId === undefined));
+  const rectangleTargetBefore = await readDb(rowDestination.id, target.id, targetActor);
+  const rectangleSourcePath = databaseApi(rectangleSource.id);
+  const rectangleSourceUrl = `${origin}/${rectangleSource.id}`;
+  const rectangleSourceWrites: string[] = [];
+  page.on('request', (entry) => {
+    const path = new URL(entry.url()).pathname;
+    const sourceDatabaseRequest = path === rectangleSourcePath || path.startsWith(`${rectangleSourcePath}/`);
+    if ((sourceDatabaseRequest && (entry.method() !== 'GET' || path.endsWith('/page'))) || path === '/api/library/move')
+      rectangleSourceWrites.push(`${entry.method()} ${path}`);
+  });
+  diagnosticPage = page;
+  await page.bringToFront();
+  await page.goto(rectangleSourceUrl);
+  const rectangleCell = (id: string, propertyId: string) => sourceRow(id).locator(`td[data-property-id="${propertyId}"]`);
+  const selectRectangle = async () => {
+    const bottomLeft = rectangleCell(secondRectangleRow.id, 'title');
+    await bottomLeft.press('Escape');
+    await bottomLeft.press('Shift+ArrowRight');
+    await page.keyboard.press('Shift+ArrowUp');
+    const selection = originalTable.locator('td[data-table-cell-range]');
+    await rectangleCell(secondRectangleRow.id, scoreProperty.id).and(selection).waitFor();
+    const cells = await selection.evaluateAll((matches) => matches.map((cell) => [cell.closest('tr')?.dataset.rowId, (cell as HTMLElement).dataset.propertyId]));
+    assert.deepEqual(cells, [firstRectangleRow.id, secondRectangleRow.id].flatMap((id) => [[id, 'title'], [id, scoreProperty.id]]));
+  };
+  const verifyRectangleCopy = async (operation: Awaited<ReturnType<typeof copyThroughDialog>>, expected: typeof rectangleRows) => {
+    assert.equal(operation.sent.sourceDatabaseId, rectangleSource.id);
+    assert.deepEqual(operation.sent.destination, copyRowInto);
+    const expectedIds = expected.map(({ id }) => id);
+    assert.deepEqual(operation.sent.ids, expectedIds);
+    assert.deepEqual(operation.result.copies.map(({ sourceId }) => sourceId), expectedIds);
+    const copied = await readDb(rowDestination.id, target.id, targetActor);
+    for (const original of expected) {
+      const entry = operation.result.copies.find(({ sourceId }) => sourceId === original.id);
+      assert.ok(entry?.rowId);
+      const targetRow = copied.rows.find(({ id }) => id === entry.rowId);
+      assert.ok(targetRow);
+      assert.notEqual(targetRow.id, original.id);
+      assert.equal(targetRow.pageId, entry.pageId);
+      assert.deepEqual(targetRow.cells, { title: original.title, [existingTargetScore.id]: original.score });
+      const canonical = await readPage(entry.pageId, target.id, targetActor);
+      assert.equal(canonical.parentId, rowDestination.id);
+      assert.equal(canonical.title, original.title);
+    }
+    assert.equal(page.url(), rectangleSourceUrl);
+    assert.deepEqual(rectangleSourceWrites, []);
+    assert.deepEqual(await readDb(rectangleSource.id), rectangleBefore);
+    return copied;
+  };
+
+  await selectRectangle();
+  await rectangleCell(outsideRectangleRow.id, scoreProperty.id).click({ button: 'right', position: { x: 6, y: 6 } });
+  await sourceRow(outsideRectangleRow.id).locator(`.qdb-row-menu:popover-open [data-row-move-action="${outsideRectangleRow.id}"]`).click();
+  await chooseTargetTable();
+  const outsideRectangleCopy = await copyThroughDialog('confirmation-outside-cell-selection');
+  const afterOutside = await verifyRectangleCopy(outsideRectangleCopy, [outsideRectangleRow]);
+  assert.equal(afterOutside.rows.length, rectangleTargetBefore.rows.length + 1);
+  assert.deepEqual(afterOutside.rows.filter(({ id }) => id !== outsideRectangleCopy.result.copies[0].rowId), rectangleTargetBefore.rows);
+
+  stage = 'right-click Move uses selected rows even when clicked outside the rectangle columns';
+  await selectRectangle();
+  const outsideColumnCell = rectangleCell(secondRectangleRow.id, outsideRectangleProperty.id);
+  assert.equal(await outsideColumnCell.getAttribute('data-table-cell-range'), null);
+  await outsideColumnCell.click({ button: 'right', position: { x: 6, y: 6 } });
+  const rectangleMove = page.locator('[role="menu"]:popover-open [data-table-context-move]');
+  await rectangleMove.waitFor();
+  await screenshot(page, 'rectangle-context-menu');
+  await rectangleMove.click();
+  await chooseTargetTable();
+  const insideRectangleCopy = await copyThroughDialog('confirmation-cell-selection');
+  const afterRectangle = await verifyRectangleCopy(insideRectangleCopy, [firstRectangleRow, secondRectangleRow]);
+  const selectedCopies = new Set(insideRectangleCopy.result.copies.map(({ rowId }) => rowId));
+  assert.equal(afterRectangle.rows.length, afterOutside.rows.length + 2);
+  assert.deepEqual(afterRectangle.rows.filter(({ id }) => !selectedCopies.has(id)), afterOutside.rows);
+
+  stage = 'cell-selection menu shares the same rows for duplication and Trash';
+  const bulkContextMenu = page.locator('[data-table-context-menu]:popover-open');
+  const selectedCount = page.locator('[data-bulk-selection-count="2"]');
+  const openRectangleMenu = async () => {
+    if (await selectedCount.count()) await page.getByRole('button', { name: '선택 해제', exact: true }).click();
+    await selectRectangle();
+    await outsideColumnCell.click({ button: 'right', position: { x: 6, y: 6 } });
+    await bulkContextMenu.waitFor();
+    await selectedCount.waitFor();
+  };
+  await openRectangleMenu();
+  await bulkContextMenu.locator('[data-table-context-trash]').click();
+  const trashConfirmation = page.getByRole('dialog', { name: '선택한 항목을 휴지통으로 이동' });
+  await trashConfirmation.getByText('선택한 2개 항목을 휴지통으로 이동할까요?', { exact: true }).waitFor();
+  await trashConfirmation.getByRole('button', { name: '취소', exact: true }).click();
+  assert.deepEqual(await readDb(rectangleSource.id), rectangleBefore);
+
+  await openRectangleMenu();
+  const [duplicateResponse] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === `${rectangleSourcePath}/mutate` &&
+      response.request().method() === 'POST' && response.request().postDataJSON()?.type === 'row.bulkDuplicate'),
+    bulkContextMenu.locator('[data-table-context-duplicate]').click(),
+  ]);
+  assert.ok(duplicateResponse.ok(), await duplicateResponse.text());
+  const duplicates = duplicateResponse.request().postDataJSON().rows as { id: string; newId: string }[];
+  assert.deepEqual(duplicates.map(({ id }) => id), [firstRectangleRow.id, secondRectangleRow.id]);
+  const duplicatedDb = await readDb(rectangleSource.id);
+  assert.equal(duplicatedDb.rows.length, rectangleBefore.rows.length + 2);
+  for (const { id, newId } of duplicates) {
+    assert.deepEqual(duplicatedDb.rows.find((row) => row.id === newId)?.cells,
+      rectangleBefore.rows.find((row) => row.id === id)?.cells);
+  }
+  for (const { newId } of duplicates) await sourceRow(newId).locator('[data-select-table-row]').click();
+  await rectangleCell(duplicates[0].newId, scoreProperty.id).click({ button: 'right', position: { x: 6, y: 6 } });
+  await bulkContextMenu.locator('[data-table-context-trash]').click();
+  const [trashResponse] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === `${rectangleSourcePath}/mutate` &&
+      response.request().method() === 'POST' && response.request().postDataJSON()?.type === 'row.bulkDelete'),
+    trashConfirmation.getByRole('button', { name: '휴지통으로 이동', exact: true }).click(),
+  ]);
+  assert.ok(trashResponse.ok(), await trashResponse.text());
+  assert.deepEqual(trashResponse.request().postDataJSON().ids, duplicates.map(({ newId }) => newId));
+  assert.deepEqual((await readDb(rectangleSource.id)).rows, rectangleBefore.rows);
+
   stage = 'page menus open the newly copied document, database, and item in the target workspace';
   const directDocument = await makePage('문서 메뉴에서 직접 복사할 문서');
   const directDatabase = await makePage('데이터베이스 메뉴에서 직접 복사할 표', { type: 'database' });
@@ -537,7 +673,7 @@ try {
   }
 
   assert.deepEqual(runtimeErrors, []);
-  console.log('Verified cross-workspace copies from Library and page menus, database row copies without opening originals, and workspace isolation.');
+  console.log('Verified cross-workspace copies from page menus, table rows and cell selections, source row isolation, and workspace access.');
 } catch (error) {
   console.error('Workspace copy browser failure stage:', stage, '\nBrowser runtime errors:', runtimeErrors);
   if (diagnosticPage) {
