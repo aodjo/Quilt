@@ -19,7 +19,7 @@ export function DatabaseLockControl({ locked, unlockedForMe, canEdit, onChange }
     return canEdit ? (
       <button
         type="button"
-        className="qdb-lock-trigger"
+        className="qdb-lock-trigger qdb-tool-icon"
         aria-label={t('dbx.lockDatabase')}
         title={t('dbx.lockDatabase')}
         onClick={() => onChange('everyone', true)}
@@ -47,17 +47,17 @@ export function DatabaseLockControl({ locked, unlockedForMe, canEdit, onChange }
     <>
       <button
         type="button"
-        className="qdb-lock-trigger"
+        className="qdb-lock-trigger qdb-tool-icon"
         ref={trigger}
         popoverTarget={id}
         aria-label={label}
+        title={label}
       >
         {unlockedForMe ? (
           <LockKeyholeOpen size={14} aria-hidden="true" />
         ) : (
           <LockKeyhole size={14} aria-hidden="true" />
         )}
-        {label}
       </button>
       <div
         className="qdb-lock-menu"

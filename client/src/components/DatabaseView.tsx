@@ -2,13 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Plus,
-  Filter,
-  ArrowDownUp,
-  Search,
-  MoreHorizontal,
   Columns3,
   MessageCircle,
-  PanelsTopLeft,
   X,
 } from 'lucide-react';
 import * as api from '../lib/api';
@@ -78,6 +73,7 @@ import { canPinSidebarView } from '../../../worker/src/lib/sidebar-types';
 import { sidebarPinAction, useSidebarLayout } from '../hooks/useSidebarLayout';
 import { DatabaseLockControl } from './database/DatabaseLockControl';
 import { DatabaseNewRow } from './database/DatabaseNewRow';
+import { DatabaseToolbar } from './database/DatabaseToolbar';
 import { DatabasePageMenu } from './database/DatabasePageMenu';
 import { DatabaseTemplateEditor } from './database/DatabaseTemplateEditor';
 import { DatabaseTemplateRepeatDialog } from './database/DatabaseTemplateRepeatDialog';
@@ -1033,65 +1029,24 @@ function DatabasePanel({
           }}
           onDisplay={changeViewDisplay}
         />}
-        <div className="qdb-tools">
-          {!fixedViewId && !structureLocked && (
-            <>
-              <button
-                type="button"
-                className={activeFilterCount || view.chartSlices?.length ? 'active' : ''}
-                onClick={() => editView('filters')}
-              >
-                <Filter size={14} />
-                {t('dbx.filters')}
-                {activeFilterCount ? ` ${activeFilterCount}` : ''}
-              </button>
-              <button
-                type="button"
-                className={view.sorts.length ? 'active' : ''}
-                onClick={() => editView('sorts')}
-              >
-                <ArrowDownUp size={14} />
-                {t('dbx.sorts')}
-                {view.sorts.length ? ` ${view.sorts.length}` : ''}
-              </button>
-            </>
-          )}
-          <label className="qdb-search">
-            <Search size={14} />
-            <input
-              aria-label={t('dbx.searchRows')}
-              placeholder={t('dbx.searchRows')}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </label>
-          {canConfigure && (
-            <button
-              type="button"
-              aria-label={t('dbx.row.layoutSettings')}
-              title={t('dbx.row.layoutSettings')}
-              data-row-layout-open=""
-              aria-haspopup="dialog"
-              onClick={() => setShowRowLayout(true)}
-            >
-              <PanelsTopLeft size={16} aria-hidden="true" />
-            </button>
-          )}
-          {!fixedViewId && !structureLocked && (
-            <button
-              type="button"
-              aria-label={t('dbx.viewSettings')}
-              onClick={() => editView('layout')}
-            >
-              <MoreHorizontal size={17} />
-            </button>
-          )}
-          {!fixedViewId && <DatabaseLockControl
+        <DatabaseToolbar
+          query={query}
+          onQueryChange={setQuery}
+          filters={!fixedViewId && !structureLocked ? {
+            count: activeFilterCount, active: !!view.chartSlices?.length, run: () => editView('filters'),
+          } : undefined}
+          sorts={!fixedViewId && !structureLocked ? {
+            count: view.sorts.length, run: () => editView('sorts'),
+          } : undefined}
+          onLayout={canConfigure ? () => setShowRowLayout(true) : undefined}
+          onSettings={!fixedViewId && !structureLocked ? () => editView('layout') : undefined}
+          lock={!fixedViewId && <DatabaseLockControl
             locked={!!data.structureLock}
             unlockedForMe={!structureLocked}
             canEdit={canEdit}
             onChange={(scope, locked) => perform({ type: 'database.lock', scope, locked })}
           />}
+        >
           {canEdit && !archivedOnly && view.type !== 'chart' && (
             <DatabaseNewRow
               data={data}
@@ -1102,7 +1057,7 @@ function DatabasePanel({
               onMutate={canConfigure ? perform : undefined}
             />
           )}
-        </div>
+        </DatabaseToolbar>
       </div>
       {archivedOnly && <div className="qdb-archive-view-toolbar" data-database-archive-mode="">
         <strong>{t('page.archive.databaseTitle')}</strong>

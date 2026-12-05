@@ -36,7 +36,6 @@
   color: var(--text-secondary);
 }
 
-.quilt-linked-toolbar input,
 .qdb-linked-destination input,
 .quilt-linked-picker input {
   min-width: 0;
@@ -46,28 +45,6 @@
   background: var(--bg-primary);
   color: var(--text-primary);
   font: inherit;
-}
-
-.quilt-linked-toolbar input {
-  margin-inline-start: auto;
-  width: min(170px, 100%);
-}
-
-.quilt-linked-toolbar > button {
-  display: inline-grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.quilt-linked-toolbar > button:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
 }
 
 .quilt-linked-picker input {

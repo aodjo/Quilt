@@ -39,7 +39,6 @@
   overflow-x: auto;
 }
 .qdb-view-tabs button,
-.qdb-tools button,
 .qdb-bottom button,
 .qdb-text-button {
   display: inline-flex;
@@ -69,22 +68,9 @@
   font-weight: 600;
 }
 .qdb-view-tabs button:hover,
-.qdb-tools button:hover,
 .qdb-bottom button:hover,
 .qdb-text-button:hover {
   background: var(--bg-hover);
-}
-.qdb-tools {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  align-items: center;
-  margin-left: auto;
-  padding-bottom: 4px;
-}
-.qdb-tools button.active {
-  color: var(--accent);
-  background: rgba(35, 131, 226, 0.08);
 }
 .qdb-view-link-status {
   position: fixed;
@@ -174,14 +160,6 @@
   font: inherit;
   font-size: 13px;
 }
-.qdb-search {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 6px;
-  color: var(--text-secondary);
-}
-.qdb-search input,
 .qdb-snapshot .qdb-toolbar > input {
   width: 120px;
   min-width: 0;
@@ -192,9 +170,6 @@
   font: inherit;
   font-size: 12px;
   outline: none;
-}
-.qdb-search input:focus {
-  width: 160px;
 }
 .qdb-table-scroll {
   overflow: auto;
@@ -1093,15 +1068,9 @@
   .qdb-page {
     padding: 72px var(--page-gutter) 64px;
   }
-  .qdb-tools {
-    margin-left: 0;
-  }
   .qdb-toolbar {
     gap: 4px;
     padding-bottom: 4px;
-  }
-  .qdb-search input {
-    width: 100px;
   }
   .qdb-calendar {
     min-width: 0;
@@ -1404,9 +1373,6 @@
   color: var(--text-secondary);
 }
 
-.qdb-tools > .qdb-new-split {
-  margin-inline-start: auto;
-}
 .qdb-property-rule {
   flex-wrap: wrap;
 }

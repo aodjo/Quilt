@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Pin, PinOff, SlidersHorizontal, Table2 } from 'lucide-react';
+import { ArrowUpRight, Pin, PinOff, Table2 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { databaseRowDescendants, structureLockedFor } from '../../../../worker/src/lib/database';
 import { DATABASE_FILTER_LIMIT, type DbLinkedPropertyOperation } from '../../../../worker/src/lib/database-types';
@@ -22,6 +22,7 @@ import { useOptionalWorkspaces } from '../../workspaces';
 import { sidebarPinAction, useSidebarLayout } from '../../hooks/useSidebarLayout';
 import { PageActionMenu } from '../PageActionMenu';
 import { DatabaseNewRow } from './DatabaseNewRow';
+import { DatabaseToolbar } from './DatabaseToolbar';
 import { DatabaseSurface } from './DatabaseSurface';
 import { canMoveDatabaseRow, databaseRowMoveItem, DatabaseRowMoveDialog, type DatabaseRowMoveItem } from './DatabaseRowMoveDialog';
 import { useDatabaseRowHistory } from './useDatabaseRowHistory';
@@ -383,29 +384,26 @@ export function LinkedDatabaseBlock({
           {data.title || t('sidebar.untitledDatabase')}
           <ArrowUpRight size={14} aria-hidden="true" />
         </Link>
-        <input
-          type="search"
-          aria-label={t('dbx.searchRows')}
-          placeholder={t('dbx.searchRows')}
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        {canConfigure && (
-          <button
-            type="button"
-            aria-label={t('dbx.viewSettings')}
-            onClick={() => editView('layout')}
-          >
-            <SlidersHorizontal size={16} aria-hidden="true" />
-          </button>
-        )}
-        {canEdit && selectedView.type !== 'chart' && (
-          <DatabaseNewRow
-            data={data}
-            view={selectedView}
-            onCreate={(templateId) => void addRow({}, 'page', { templateId })}
-          />
-        )}
+        <DatabaseToolbar
+          query={query}
+          onQueryChange={setQuery}
+          filters={canConfigure ? {
+            count: countFilterExpressions(shownFilters), active: !!selectedView.chartSlices?.length,
+            run: () => editView('filters'),
+          } : undefined}
+          sorts={canConfigure ? {
+            count: selectedView.sorts.length, run: () => editView('sorts'),
+          } : undefined}
+          onSettings={canConfigure ? () => editView('layout') : undefined}
+        >
+          {canEdit && selectedView.type !== 'chart' && (
+            <DatabaseNewRow
+              data={data}
+              view={selectedView}
+              onCreate={(templateId) => void addRow({}, 'page', { templateId })}
+            />
+          )}
+        </DatabaseToolbar>
       </header>
       {historyShortcuts.feedback}
       {(error || failed) && <p role="alert">{error || t('db.loadFailed')}</p>}
