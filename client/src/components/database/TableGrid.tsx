@@ -272,7 +272,6 @@ export function TableGrid({
   const [rowContextMenu, setRowContextMenu] = useState<{
     scope: string; x: number; y: number; origin: HTMLElement | null;
   }>();
-  const [hoveredCell, setHoveredCell] = useState<Position>();
   const [clipboardBusy, setClipboardBusy] = useState(false);
   const [clipboardError, setClipboardError] = useState('');
   const [pasteSelection, setPasteSelection] = useState<PasteSelection>();
@@ -831,8 +830,7 @@ export function TableGrid({
           title = property.type === 'title';
         const inCellRange = fill.keys.has(key) && fill.propertyIds.has(property.id);
         const inFillRange = inCellRange && fill.columns.length === 1;
-        const fillHandle = fill.canFill(property) && !activeInteraction?.editing &&
-          (active || same(hoveredCell, position));
+        const fillHandle = active && !editing && fill.canFill(property);
         const statusDisplay = property.type === 'status' ? view.statusDisplay?.[property.id] : undefined;
         const statusCheckbox = statusDisplay === 'checkbox';
         const value = rowValue(data, row, property);
@@ -890,12 +888,6 @@ export function TableGrid({
               if (!active && !same(currentInteraction.current?.position, position))
                 setCellInteraction({ position, editing: false }, true);
             }}
-            onPointerEnter={fill.canFill(property) ? (event) => {
-              if (event.pointerType === 'mouse') setHoveredCell(position);
-            } : undefined}
-            onPointerLeave={fill.canFill(property) ? () => {
-              setHoveredCell((current) => same(current, position) ? undefined : current);
-            } : undefined}
             onClick={(event) => {
               if ((event.target as HTMLElement).closest('.qdb-open-row')) return;
               if (event.target === event.currentTarget) select(position, editable);

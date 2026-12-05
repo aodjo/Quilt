@@ -12,7 +12,7 @@
   background: transparent;
   cursor: ns-resize;
   touch-action: none;
-  opacity: 0;
+  visibility: hidden;
   pointer-events: none;
 }
 
@@ -21,12 +21,12 @@
   width: 7px;
   height: 7px;
   border: 1px solid var(--bg-primary);
-  border-radius: 2px;
+  border-radius: 50%;
   background: var(--accent);
 }
 
-.qdb-table:not([data-table-fill-expanded]) td:is(.qdb-selected-cell, :hover) > .qdb-table-fill-handle:not(:disabled) {
-  opacity: 1;
+.qdb-table:not([data-table-fill-expanded]) .qdb-selected-cell:focus-within > .qdb-table-fill-handle:not(:disabled) {
+  visibility: visible;
   pointer-events: auto;
 }
 
