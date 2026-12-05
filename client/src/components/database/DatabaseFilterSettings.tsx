@@ -35,6 +35,7 @@ interface Props {
   mode: DbFilterMode;
   properties: DbProperty[];
   computedDateProperties: ReadonlySet<string>;
+  choices?: Record<string, CellChoice[]>;
   onChange: (filters: DbFilterExpression[], mode: DbFilterMode) => void;
 }
 
@@ -271,6 +272,7 @@ function FilterRule({
   filter,
   properties,
   computedDateProperties,
+  choices,
   update,
   wrap,
   remove,
@@ -278,6 +280,7 @@ function FilterRule({
   filter: DbFilter;
   properties: DbProperty[];
   computedDateProperties: ReadonlySet<string>;
+  choices?: Record<string, CellChoice[]>;
   update: (patch: Partial<DbFilter>) => void;
   wrap?: () => void;
   remove: () => void;
@@ -344,7 +347,8 @@ function FilterRule({
           </option>
         ))}
       </select>
-      <DatabaseFilterValue filter={filter} property={property} computedDate={computedDate} update={update} />
+      <DatabaseFilterValue filter={filter} property={property} choices={choices?.[filter.propertyId]}
+        computedDate={computedDate} update={update} />
       <span className="qdb-filter-rule-actions">
         {wrap && (
           <button
@@ -369,6 +373,7 @@ function FilterGroup({
   mode,
   properties,
   computedDateProperties,
+  choices,
   onChange,
   depth,
   capacity,
@@ -439,6 +444,7 @@ function FilterGroup({
             mode={expression.mode}
             properties={properties}
             computedDateProperties={computedDateProperties}
+            choices={choices}
             depth={depth + 1}
             capacity={capacity}
             onChange={(filters, mode) => replace(expression.id, { ...expression, filters, mode })}
@@ -450,6 +456,7 @@ function FilterGroup({
             filter={expression}
             properties={properties}
             computedDateProperties={computedDateProperties}
+            choices={choices}
             update={(patch) => replace(expression.id, { ...expression, ...patch })}
             wrap={canGroup ? () => replace(expression.id, newGroup([expression])) : undefined}
             remove={() => remove(expression.id)}
@@ -482,12 +489,12 @@ function FilterGroup({
   );
 }
 
-export function DatabaseFilterSettings(props: Props) {
+export function DatabaseFilterSettings({ depth = 1, capacity, ...props }: Props & { depth?: number; capacity?: number }) {
   return (
     <FilterGroup
       {...props}
-      depth={1}
-      capacity={DATABASE_FILTER_LIMIT - countFilterExpressions(props.filters)}
+      depth={depth}
+      capacity={capacity ?? DATABASE_FILTER_LIMIT - countFilterExpressions(props.filters)}
     />
   );
 }

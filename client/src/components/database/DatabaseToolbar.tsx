@@ -1,18 +1,18 @@
 import { useId, useRef, useState, type ReactNode } from 'react';
-import { ArrowDownUp, ListFilter, PanelsTopLeft, Search, SlidersHorizontal, X, type LucideIcon } from 'lucide-react';
+import { ArrowDownUp, PanelsTopLeft, Search, SlidersHorizontal, X, type LucideIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { DatabaseFilterPicker, type DatabaseFilterPickerProps } from './DatabaseFilterPicker';
 import './database-toolbar.css';
 
 interface ToolbarCommand {
   run: () => void;
   count?: number;
-  active?: boolean;
 }
 
 interface Props {
   query: string;
   onQueryChange: (value: string) => void;
-  filters?: ToolbarCommand;
+  filters?: DatabaseFilterPickerProps;
   sorts?: ToolbarCommand;
   onLayout?: () => void;
   onSettings?: () => void;
@@ -27,16 +27,16 @@ export function DatabaseToolbar({ query, onQueryChange, filters, sorts, onLayout
   const searchInput = useRef<HTMLInputElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const commands: { id: string; label: string; Icon: LucideIcon; command?: ToolbarCommand }[] = [
-    { id: 'filters', label: t('dbx.filters'), Icon: ListFilter, command: filters },
     { id: 'sorts', label: t('dbx.sorts'), Icon: ArrowDownUp, command: sorts },
     { id: 'layout', label: t('dbx.row.layoutSettings'), Icon: PanelsTopLeft, command: onLayout ? { run: onLayout } : undefined },
   ];
 
   return <div className="qdb-tools" role="group" aria-label={t('dbx.header.tools')}>
+    {filters && <DatabaseFilterPicker {...filters} />}
     {commands.map(({ id, label, Icon, command }) => command && (
       <button type="button" key={id} className="qdb-tool-icon" data-database-tool={id}
         data-row-layout-open={id === 'layout' ? '' : undefined}
-        data-active={!!(command.active || command.count) || undefined}
+        data-active={!!command.count || undefined}
         title={label} aria-label={label} aria-haspopup="dialog"
         aria-description={command.count ? t('dbx.header.appliedCount', { count: command.count }) : undefined}
         onClick={command.run}>

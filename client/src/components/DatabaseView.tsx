@@ -30,6 +30,7 @@ import {
 import {
   DATABASE_FILTER_LIMIT,
   type DbChartSlice,
+  type DbFilterExpression,
   type DbTemplate,
 } from '../../../worker/src/lib/database-types';
 import type { DbTemplateRepeat } from '../../../worker/src/lib/database-recurrence';
@@ -48,7 +49,7 @@ import {
 import { getGroupProperty } from '../lib/databaseGrouping';
 import { defaultStatusOptions } from '../../../worker/src/lib/database-status';
 import { canDuplicateDatabaseProperty, changedPropertyPatch, changedViewPatch, unusedDatabasePropertyName } from '../lib/databaseCells';
-import { newColumnFilter } from '../lib/databaseColumnFilters';
+import { advancedColumnFilter, newColumnFilter } from '../lib/databaseColumnFilters';
 import { computedDatabaseDateProperties } from '../lib/databaseDateFilters';
 import { linkedDatabasePages } from '../lib/linkedDatabasePages';
 import { onDatabaseRowPlacement } from '../lib/databaseRowPlacement';
@@ -89,6 +90,7 @@ import { useDatabaseDiscussionCounts } from './database/useDatabaseDiscussionCou
 import { canCommentOnProperty, supportsPropertyComments } from '../../../worker/src/lib/database-property-comments';
 import { RowHierarchyDialog } from './database/RowHierarchyDialog';
 import { ColumnQuickSettings } from './database/ColumnQuickSettings';
+import { DatabaseFilterPicker } from './database/DatabaseFilterPicker';
 import { useDatabaseChoices } from './database/useDatabaseChoices';
 import { useDatabaseRowHistory } from './database/useDatabaseRowHistory';
 import { useDatabaseHistoryShortcuts } from './database/useDatabaseHistoryShortcuts';
@@ -250,6 +252,7 @@ function DatabasePanel({
     filterId: string;
     request: string;
   }>();
+  const [collapsedFilterView, setCollapsedFilterView] = useState<string>();
   const [applyingViewDraft, setApplyingViewDraft] = useState(false);
   const [propertyDialog, setPropertyDialog] = useState<DbProperty | 'new' | null>(null);
   const [propertyToDelete, setPropertyToDelete] = useState<DbProperty>();
@@ -919,6 +922,7 @@ function DatabasePanel({
   const updateViewDraft = (patch: Partial<Pick<DbView, 'filters' | 'sorts'>>) =>
     setViewDrafts((current) => ({ ...current, [view.id]: { ...current[view.id], ...patch } }));
   const shownFilters = draftFilters ?? view.filters;
+  const showFilterBar = shownFilters.length > 0 && collapsedFilterView !== view.id;
   const titleProperty = data.schema.properties.find((property) => property.type === 'title');
   const discussionName = titleProperty && commentRow ? String(commentRow.cells[titleProperty.id] ?? '').trim() : '';
   const grouping = view.type === 'board' ? undefined : getGroupProperty(data, view);
@@ -932,16 +936,28 @@ function DatabasePanel({
       (filter): filter is DbFilter => !isFilterGroup(filter) && filter.propertyId === property.id,
     );
     if (!filter) {
-      if (shownFilters.some(isFilterGroup) || countFilterExpressions(shownFilters) >= DATABASE_FILTER_LIMIT) {
+      if (countFilterExpressions(shownFilters) >= DATABASE_FILTER_LIMIT) {
         editView('filters');
         return;
       }
       filter = newColumnFilter(property, computedDates.has(property.id));
       updateViewDraft({ filters: [...shownFilters, filter] });
     }
+    setCollapsedFilterView(undefined);
     setOpenFilter({ viewId: view.id, filterId: filter.id, request: crypto.randomUUID() });
   };
-  const changeColumnFilter = (next: DbFilter) => {
+  const selectAdvancedFilter = () => {
+    const group = advancedColumnFilter(shownFilters, data.schema.properties, computedDates);
+    if (!group) {
+      editView('filters');
+      return;
+    }
+    if (!shownFilters.includes(group)) updateViewDraft({ filters: [...shownFilters, group] });
+    setCollapsedFilterView(undefined);
+    setOpenFilter({ viewId: view.id, filterId: group.id, request: crypto.randomUUID() });
+  };
+  const filterPicker = { properties: data.schema.properties, onSelect: selectColumnFilter };
+  const changeColumnFilter = (next: DbFilterExpression) => {
     updateViewDraft({
       filters: shownFilters.map((filter) => (filter.id === next.id ? next : filter)),
     });
@@ -1033,7 +1049,11 @@ function DatabasePanel({
           query={query}
           onQueryChange={setQuery}
           filters={!fixedViewId && !structureLocked ? {
-            count: activeFilterCount, active: !!view.chartSlices?.length, run: () => editView('filters'),
+            count: activeFilterCount, active: !!view.chartSlices?.length,
+            ...(canConfigure ? shownFilters.length ? {
+              expanded: showFilterBar,
+              run: () => { setOpenFilter(undefined); setCollapsedFilterView(showFilterBar ? view.id : undefined); },
+            } : { quick: filterPicker, run: selectAdvancedFilter } : { run: () => editView('filters') }),
           } : undefined}
           sorts={!fixedViewId && !structureLocked ? {
             count: view.sorts.length, run: () => editView('sorts'),
@@ -1068,7 +1088,7 @@ function DatabasePanel({
       {copiedViewLink && (
         <p className="qdb-view-link-status" role="status">{t('dbx.viewMenu.copied')}</p>
       )}
-      {canConfigure && (grouping || shownFilters.some((filter) => !isFilterGroup(filter)) || !!viewDraft?.sorts?.length || draftChanged) && (
+      {canConfigure && (grouping || showFilterBar || !!viewDraft?.sorts?.length || draftChanged) && (
         <div className="qdb-quick-view" aria-label={t('dbx.header.quickSettings')}>
           {grouping && (
             <div className="qdb-group-setting">
@@ -1091,6 +1111,7 @@ function DatabasePanel({
             </div>
           )}
           <ColumnQuickSettings filters={shownFilters} sorts={viewDraft?.sorts} properties={data.schema.properties}
+            showFilters={showFilterBar} addFilter={<DatabaseFilterPicker variant="add" quick={filterPicker} run={selectAdvancedFilter} />}
             computedDates={computedDates} choices={choices} openFilter={openFilter?.viewId === view.id ? openFilter : undefined}
             changed={draftChanged} saving={applyingViewDraft} onFilter={changeColumnFilter} onRemoveFilter={(id) => {
               updateViewDraft({ filters: shownFilters.filter((current) => current.id !== id) });

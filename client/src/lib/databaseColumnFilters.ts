@@ -1,4 +1,5 @@
-import type { DbFilter, DbProperty } from '../../../worker/src/lib/database-types';
+import { DATABASE_FILTER_LIMIT, type DbFilter, type DbFilterExpression, type DbFilterGroup, type DbProperty } from '../../../worker/src/lib/database-types';
+import { countFilterExpressions, isFilterGroup } from '../../../worker/src/lib/database-filters';
 import { DATABASE_DATE_FILTER_OPERATORS, isDatabaseDateProperty } from './databaseDateFilters';
 
 const EMPTY = ['is_empty', 'is_not_empty'] as const;
@@ -38,4 +39,12 @@ export function newColumnFilter(property: DbProperty, computedDate: boolean): Db
     ...property.type === 'status' && { statusTargets: [] },
     ...operator === 'contains' && { value: '' },
   };
+}
+
+export function advancedColumnFilter(filters: DbFilterExpression[], properties: DbProperty[], computedDates: ReadonlySet<string>): DbFilterGroup | undefined {
+  const existing = filters.find(isFilterGroup);
+  if (existing) return existing;
+  const property = properties.find(({ type }) => type === 'title') ?? properties[0];
+  if (!property || countFilterExpressions(filters) > DATABASE_FILTER_LIMIT - 2) return;
+  return { type: 'group', id: crypto.randomUUID(), mode: 'and', filters: [newColumnFilter(property, computedDates.has(property.id))] };
 }

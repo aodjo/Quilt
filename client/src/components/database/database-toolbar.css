@@ -89,3 +89,103 @@
 .qdb-search input::-webkit-search-cancel-button {
   -webkit-appearance: none;
 }
+
+.qdb-filter-picker,
+.qdb-advanced-filter {
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: 0 8px 28px var(--shadow-color);
+  font-size: 13px;
+}
+
+.qdb-filter-picker {
+  width: min(264px, calc(100vw - 16px));
+}
+
+.qdb-filter-picker:popover-open {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.qdb-filter-picker input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--input-border);
+  border-radius: 5px;
+  background: var(--bg-secondary);
+  color: inherit;
+  font: inherit;
+  outline-offset: -1px;
+}
+
+.qdb-filter-picker input:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.qdb-filter-picker-properties {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.qdb-filter-picker button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+}
+
+.qdb-filter-picker button:hover,
+.qdb-filter-picker button[aria-selected='true'] {
+  background: var(--bg-hover);
+}
+
+.qdb-filter-picker [role='option'] > :first-child {
+  flex: 0 0 18px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.qdb-filter-picker [role='option'] > :last-child {
+  overflow-wrap: anywhere;
+}
+
+.qdb-filter-picker p {
+  margin: 0;
+  padding: 4px 7px;
+  color: var(--text-secondary);
+}
+
+.qdb-filter-picker-advanced {
+  box-shadow: 0 -1px var(--border-color);
+}
+
+.qdb-advanced-filter {
+  width: min(540px, calc(100vw - 16px));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.qdb-advanced-filter > .qdb-filter-group {
+  margin: 0 0 6px;
+  padding: 0;
+  border: 0;
+}

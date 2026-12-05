@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Pin, PinOff, Table2 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { databaseRowDescendants, structureLockedFor } from '../../../../worker/src/lib/database';
-import { DATABASE_FILTER_LIMIT, type DbLinkedPropertyOperation } from '../../../../worker/src/lib/database-types';
-import { countFilterExpressions, isFilterGroup, pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
+import { DATABASE_FILTER_LIMIT, type DbFilterExpression, type DbLinkedPropertyOperation } from '../../../../worker/src/lib/database-types';
+import { countFilterExpressions, filterConditions, isFilterGroup, pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
 import { canPinSidebarView } from '../../../../worker/src/lib/sidebar-types';
 import { defaultStatusOptions } from '../../../../worker/src/lib/database-status';
 import { useAppContext } from '../../App';
@@ -14,7 +14,7 @@ import * as api from '../../lib/api';
 import type { DbFilter, DbProperty, DbPropertyType, DbRow, DbValue, DbView } from '../../lib/api';
 import { createDatabaseOption, isCompleteDatabaseFilter, linkedDatabaseViewPath, rowOpenMode, seedNewRowStatus, visibleRows } from '../../lib/databaseView';
 import { canDuplicateDatabaseProperty, changedPropertyPatch, unusedDatabasePropertyName } from '../../lib/databaseCells';
-import { newColumnFilter } from '../../lib/databaseColumnFilters';
+import { advancedColumnFilter, newColumnFilter } from '../../lib/databaseColumnFilters';
 import { onDatabaseRowPlacement } from '../../lib/databaseRowPlacement';
 import { computedDatabaseDateProperties } from '../../lib/databaseDateFilters';
 import { useI18n } from '../../i18n';
@@ -28,6 +28,7 @@ import { canMoveDatabaseRow, databaseRowMoveItem, DatabaseRowMoveDialog, type Da
 import { useDatabaseRowHistory } from './useDatabaseRowHistory';
 import { useDatabaseHistoryShortcuts } from './useDatabaseHistoryShortcuts';
 import { ColumnQuickSettings } from './ColumnQuickSettings';
+import { DatabaseFilterPicker } from './DatabaseFilterPicker';
 import { DatabaseViewActionDialog } from './DatabaseViewActionDialog';
 import { PropertyEditor } from './PropertyEditor';
 import { PropertyTypePicker } from './PropertyTypePicker';
@@ -91,6 +92,7 @@ export function LinkedDatabaseBlock({
   const [settings, setSettings] = useState<LinkedResult & { tab?: string }>();
   const [columnDraft, setColumnDraft] = useState<{ linkId: string; change: ColumnDraft }>();
   const [openFilter, setOpenFilter] = useState<{ linkId: string; filterId: string; request: string }>();
+  const [collapsedFilterLink, setCollapsedFilterLink] = useState<string>();
   const [savingDraft, setSavingDraft] = useState(false);
   const [propertyPicker, setPropertyPicker] = useState<PropertyPlacement & { anchor: HTMLElement }>();
   const [propertyEditor, setPropertyEditor] = useState<{ property?: DbProperty; type?: DbPropertyType; name?: string; placement?: PropertyPlacement }>();
@@ -218,6 +220,7 @@ export function LinkedDatabaseBlock({
   const pinAction = sidebarPinAction(sidebarLayout, { kind: 'linked', linkId });
   const draft = canConfigure && columnDraft?.linkId === linkId ? columnDraft.change : undefined;
   const shownFilters = draft?.filters ?? sharedView.filters;
+  const showFilterBar = shownFilters.length > 0 && collapsedFilterLink !== linkId;
   const selectedView = draft ? {
     ...sharedView, ...draft, filters: draft.filters ? pruneFilterExpressions(draft.filters, isCompleteDatabaseFilter) : sharedView.filters,
   } : sharedView;
@@ -279,16 +282,28 @@ export function LinkedDatabaseBlock({
   const selectFilter = (property: DbProperty) => {
     let filter = shownFilters.find((filter): filter is DbFilter => !isFilterGroup(filter) && filter.propertyId === property.id);
     if (!filter) {
-      if (shownFilters.some(isFilterGroup) || countFilterExpressions(shownFilters) >= DATABASE_FILTER_LIMIT) {
+      if (countFilterExpressions(shownFilters) >= DATABASE_FILTER_LIMIT) {
         editView('filters');
         return;
       }
       filter = newColumnFilter(property, computedDates.has(property.id));
       updateDraft({ filters: [...shownFilters, filter] });
     }
+    setCollapsedFilterLink(undefined);
     setOpenFilter({ linkId, filterId: filter.id, request: crypto.randomUUID() });
   };
-  const updateFilter = (next: DbFilter) => {
+  const selectAdvancedFilter = () => {
+    const group = advancedColumnFilter(shownFilters, data.schema.properties, computedDates);
+    if (!group) {
+      editView('filters');
+      return;
+    }
+    if (!shownFilters.includes(group)) updateDraft({ filters: [...shownFilters, group] });
+    setCollapsedFilterLink(undefined);
+    setOpenFilter({ linkId, filterId: group.id, request: crypto.randomUUID() });
+  };
+  const filterPicker = { properties: data.schema.properties, onSelect: selectFilter };
+  const updateFilter = (next: DbFilterExpression) => {
     updateDraft({ filters: shownFilters.map((filter) => filter.id === next.id ? next : filter) });
     setOpenFilter(undefined);
   };
@@ -388,8 +403,11 @@ export function LinkedDatabaseBlock({
           query={query}
           onQueryChange={setQuery}
           filters={canConfigure ? {
-            count: countFilterExpressions(shownFilters), active: !!selectedView.chartSlices?.length,
-            run: () => editView('filters'),
+            count: filterConditions(selectedView.filters).length, active: !!selectedView.chartSlices?.length,
+            ...(shownFilters.length ? {
+              expanded: showFilterBar,
+              run: () => { setOpenFilter(undefined); setCollapsedFilterLink(showFilterBar ? linkId : undefined); },
+            } : { quick: filterPicker, run: selectAdvancedFilter }),
           } : undefined}
           sorts={canConfigure ? {
             count: selectedView.sorts.length, run: () => editView('sorts'),
@@ -407,9 +425,10 @@ export function LinkedDatabaseBlock({
       </header>
       {historyShortcuts.feedback}
       {(error || failed) && <p role="alert">{error || t('db.loadFailed')}</p>}
-      {canConfigure && (shownFilters.some((filter) => !isFilterGroup(filter)) || !!draft?.sorts?.length || changed) && (
+      {canConfigure && (showFilterBar || !!draft?.sorts?.length || changed) && (
         <div className="qdb-quick-view" aria-label={t('dbx.header.quickSettings')}>
           <ColumnQuickSettings filters={shownFilters} sorts={draft?.sorts} properties={data.schema.properties}
+            showFilters={showFilterBar} addFilter={<DatabaseFilterPicker variant="add" quick={filterPicker} run={selectAdvancedFilter} />}
             computedDates={computedDates} choices={choices} openFilter={openFilter?.linkId === linkId ? openFilter : undefined}
             changed={changed} saving={savingDraft} onFilter={updateFilter} onRemoveFilter={(id) => {
               updateDraft({ filters: shownFilters.filter((filter) => filter.id !== id) });

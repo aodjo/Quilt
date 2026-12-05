@@ -47,7 +47,9 @@ export function ColumnFilterChip({
     if (!openRequest) return;
     if (popup.current && !popup.current.matches(':popover-open')) popup.current.showPopover();
     position();
-    popup.current?.querySelector<HTMLElement>('input,select')?.focus();
+    const valueInput = Array.from(popup.current?.querySelectorAll<HTMLInputElement>('input') ?? [])
+      .find((input) => input.getClientRects().length > 0);
+    (valueInput ?? popup.current?.querySelector('select'))?.focus({ preventScroll: true });
   }, [openRequest]);
   const noValue = !filterUsesValue(filter.operator);
   const changeOperator = (operator: DbFilter['operator']) => {
