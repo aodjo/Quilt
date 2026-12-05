@@ -58,6 +58,7 @@ export interface PropertyEditorProps {
   property?: DbProperty;
   initialType?: DbPropertyType;
   initialName?: string;
+  initialIcon?: string;
   data: DbData;
   databases: Array<{ id: string; title: string }>;
   loadDatabase: (id: string) => Promise<DbData>;
@@ -71,6 +72,7 @@ export function PropertyEditor({
   property,
   initialType,
   initialName,
+  initialIcon,
   data,
   databases,
   loadDatabase,
@@ -212,6 +214,8 @@ export function PropertyEditor({
     )
       return;
     const result: DbProperty = { id: propertyId, name: name.trim(), type };
+    const icon = property?.icon ?? initialIcon;
+    if (icon) result.icon = icon;
     if (type === 'status') {
       result.options = DATABASE_STATUS_CATEGORIES.flatMap((statusCategory) =>
         options.filter((option) => statusCategoryForOption(option) === statusCategory)

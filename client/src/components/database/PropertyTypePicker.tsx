@@ -1,89 +1,159 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { Search } from 'lucide-react';
-import type { DbPropertyType } from '../../lib/api';
+import { Search, Smile } from 'lucide-react';
+import { defaultStatusOptions } from '../../../../worker/src/lib/database-status';
+import type { DbProperty, DbPropertyType } from '../../lib/api';
+import { PROPERTY_TYPE_GROUPS, propertyTypeIcon, unusedDatabasePropertyName } from '../../lib/databaseCells';
+import { normalizeSearch } from '../../lib/searchText';
 import { useI18n } from '../../i18n';
-import { PROPERTY_TYPES } from '../../lib/databaseCells';
+import { EmojiPicker } from '../EmojiPicker';
+import { positionPropertyPopover } from './propertyPopover';
 
-export function PropertyTypePicker({
-  anchor,
-  side,
-  onSelect,
-  onClose,
-}: {
+const CONFIGURED_TYPES: readonly DbPropertyType[] = ['relation', 'rollup', 'formula'];
+
+export function PropertyTypePicker({ anchor, side, properties, onCreate, onConfigure, onClose }: {
   anchor: HTMLElement;
-  side: 'left' | 'right';
-  onSelect: (type: DbPropertyType) => void;
+  side?: 'left' | 'right';
+  properties: readonly DbProperty[];
+  onCreate: (property: DbProperty) => Promise<unknown>;
+  onConfigure: (property: DbProperty) => void;
   onClose: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const popup = useRef<HTMLDivElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const typeSearch = useRef<HTMLInputElement>(null);
+  const searchTrigger = useRef<HTMLButtonElement>(null);
+  const pending = useRef(false);
+  const [propertyId] = useState(() => crypto.randomUUID());
+  const [name, setName] = useState('');
+  const [icon, setIcon] = useState('');
+  const [showIcons, setShowIcons] = useState(false);
+  const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
-  const options = PROPERTY_TYPES.filter(
-    (type) =>
-      t(`dbx.property.type.${type}`)
-        .toLocaleLowerCase()
-        .includes(query.trim().toLocaleLowerCase()) || type.includes(query.trim().toLowerCase()),
-  );
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const term = normalizeSearch(query);
+  const groups = PROPERTY_TYPE_GROUPS.map((group) => group.filter((type) =>
+    normalizeSearch(t(`dbx.property.type.${type}`)).includes(term) || type.includes(term) || type.replaceAll('_', ' ').includes(term),
+  )).filter((group) => group.length);
+
   useLayoutEffect(() => {
     const element = popup.current;
-    if (!element) return;
+    if (!element || !anchor.isConnected) return;
+    positionPropertyPopover(element, anchor, 436);
+    if (side !== 'right') {
+      const right = anchor.getBoundingClientRect().right;
+      element.style.setProperty('--qdb-popover-anchor', `calc(${right}px - var(--qdb-popover-width))`);
+    }
     element.showPopover();
-    const rect = anchor.getBoundingClientRect();
-    const left = side === 'left' ? rect.left - element.offsetWidth : rect.right;
-    const top =
-      rect.bottom + element.offsetHeight + 8 <= innerHeight
-        ? rect.bottom + 4
-        : rect.top - element.offsetHeight - 4;
-    element.style.left = `${Math.max(8, Math.min(left, innerWidth - element.offsetWidth - 8))}px`;
-    element.style.top = `${Math.max(8, top)}px`;
-    element.querySelector('input')?.focus();
+    nameInput.current?.focus({ preventScroll: true });
   }, [anchor, side]);
+
+  useLayoutEffect(() => {
+    if (searching) typeSearch.current?.focus({ preventScroll: true });
+  }, [searching]);
+
+  const finish = () => {
+    if (!popup.current?.matches(':popover-open')) return;
+    popup.current.hidePopover();
+    anchor.focus({ preventScroll: true });
+    onClose();
+  };
+  const select = async (type: DbPropertyType) => {
+    if (pending.current) return;
+    const property: DbProperty = {
+      id: propertyId, type,
+      name: name.trim() || unusedDatabasePropertyName(
+        properties.filter(({ id }) => id !== propertyId), t(`dbx.property.type.${type}`),
+      ),
+      ...(icon && { icon }),
+      ...(type === 'status' && { options: defaultStatusOptions(locale) }),
+    };
+    if (CONFIGURED_TYPES.includes(type)) {
+      finish();
+      onConfigure(property);
+      return;
+    }
+
+    pending.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await onCreate(property);
+      finish();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('dbx.property.saveFailed'));
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  };
+  const stopSearching = () => {
+    setSearching(false);
+    setQuery('');
+    searchTrigger.current?.focus({ preventScroll: true });
+  };
+  const arrowToType = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    popup.current?.querySelector<HTMLButtonElement>('[data-property-type]')?.focus();
+  };
+
   return (
-    <div
-      ref={popup}
-      className="qdb-property-type-picker"
-      popover="auto"
-      role="dialog"
-      aria-label={t('dbx.property.typeLabel')}
-      onToggle={(event) => {
-        if (event.newState === 'closed') onClose();
-      }}
-    >
-      <label>
-        <Search size={15} aria-hidden="true" />
-        <input
-          value={query}
-          aria-label={t('dbx.header.searchTypes')}
-          placeholder={t('dbx.header.searchTypes')}
-          onChange={(event) => setQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (
-              event.key === 'Enter' &&
-              options.length === 1 &&
-              !event.nativeEvent.isComposing &&
-              event.keyCode !== 229
-            )
-              onSelect(options[0]);
-            if (event.key === 'ArrowDown') {
-              event.preventDefault();
-              popup.current?.querySelector('button')?.focus();
-            }
-          }}
-        />
-      </label>
-      <div className="qdb-property-type-list">
-        {options.map((type) => (
-          <button
-            type="button"
-            key={type}
-            className="qdb-column-action"
-            onClick={() => onSelect(type)}
-          >
-            {t(`dbx.property.type.${type}`)}
-          </button>
-        ))}
-        {options.length === 0 && <p role="status">{t('dbx.header.noTypes')}</p>}
+    <div ref={popup} className="qdb-property-popover qdb-property-type-picker" popover="auto" role="dialog"
+      aria-label={t('dbx.property.add')} aria-busy={busy || undefined}
+      onToggle={(event) => { if (event.newState === 'closed') onClose(); }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (showIcons || (searching && event.target === typeSearch.current)) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (showIcons) {
+            setShowIcons(false);
+            nameInput.current?.focus({ preventScroll: true });
+          } else stopSearching();
+        }
+      }}>
+      <div className="qdb-property-picker-name">
+        <button type="button" className="qdb-property-picker-icon" aria-label={t('dbx.header.propertyIcon')}
+          title={t('dbx.header.propertyIcon')} aria-expanded={showIcons} disabled={busy}
+          onClick={() => setShowIcons((open) => !open)}>
+          {icon || <Smile size={17} aria-hidden="true" />}
+        </button>
+        <input ref={nameInput} aria-label={t('dbx.property.name')} placeholder={t('dbx.property.namePlaceholder')}
+          maxLength={200} value={name} disabled={busy} onChange={(event) => setName(event.currentTarget.value)}
+          onKeyDown={arrowToType} />
       </div>
+      {showIcons && <div className="qdb-column-icon-picker">
+        <EmojiPicker onSelect={setIcon} onRemove={icon ? () => setIcon('') : undefined}
+          onClose={() => { setShowIcons(false); nameInput.current?.focus({ preventScroll: true }); }} />
+      </div>}
+      <div className="qdb-property-picker-heading">
+        <span>{t('dbx.property.chooseType')}</span>
+        <button ref={searchTrigger} type="button" className="qdb-property-picker-icon" aria-label={t('dbx.header.searchTypes')}
+          title={t('dbx.header.searchTypes')} aria-expanded={searching} disabled={busy}
+          onClick={() => searching ? stopSearching() : setSearching(true)}>
+          <Search size={15} aria-hidden="true" />
+        </button>
+      </div>
+      {searching && <input ref={typeSearch} type="search" aria-label={t('dbx.header.searchTypes')}
+        placeholder={t('dbx.header.searchTypes')} disabled={busy} value={query} onChange={(event) => setQuery(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          arrowToType(event);
+          if (event.key === 'Enter' && groups.length === 1 && groups[0].length === 1 &&
+              !event.nativeEvent.isComposing && event.keyCode !== 229) void select(groups[0][0]);
+        }} />}
+      <div className="qdb-property-type-list">
+        {groups.map((group) => <div className="qdb-property-type-group" key={group[0]}>
+          {group.map((type) => <button type="button" key={type} data-property-type={type} disabled={busy}
+            onClick={() => void select(type)}>
+            <span aria-hidden="true">{propertyTypeIcon(type)}</span>
+            <span>{t(`dbx.property.type.${type}`)}</span>
+          </button>)}
+        </div>)}
+        {!groups.length && <p role="status">{t('dbx.header.noTypes')}</p>}
+      </div>
+      {error && <p role="alert" className="qdb-error">{error}</p>}
     </div>
   );
 }

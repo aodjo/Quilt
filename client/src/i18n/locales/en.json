@@ -1397,6 +1397,8 @@
   "dbx.property.add": "Add property",
   "dbx.property.close": "Close",
   "dbx.property.name": "Name",
+  "dbx.property.namePlaceholder": "Enter a property name…",
+  "dbx.property.chooseType": "Property type",
   "dbx.property.typeLabel": "Type",
   "dbx.property.options": "Options",
   "dbx.property.optionName": "Option {index} name",

@@ -12,7 +12,6 @@ import type {
   DbFilter,
   DbMutation,
   DbProperty,
-  DbPropertyType,
   DbRow,
   DbValue,
   DbView,
@@ -47,8 +46,7 @@ import {
   visibleRows,
 } from '../lib/databaseView';
 import { getGroupProperty } from '../lib/databaseGrouping';
-import { defaultStatusOptions } from '../../../worker/src/lib/database-status';
-import { canDuplicateDatabaseProperty, changedPropertyPatch, changedViewPatch, unusedDatabasePropertyName } from '../lib/databaseCells';
+import { canDuplicateDatabaseProperty, changedPropertyPatch, changedViewPatch } from '../lib/databaseCells';
 import { advancedColumnFilter, newColumnFilter } from '../lib/databaseColumnFilters';
 import { computedDatabaseDateProperties } from '../lib/databaseDateFilters';
 import { linkedDatabasePages } from '../lib/linkedDatabasePages';
@@ -199,7 +197,7 @@ function DatabasePanel({
   rowRelationScope,
   beforeOpenRow,
 }: Props) {
-  const { t, locale } = useI18n(),
+  const { t } = useI18n(),
     context = useAppContext(),
     navigate = useNavigate();
   const workspace = useOptionalWorkspaces()?.active;
@@ -263,11 +261,10 @@ function DatabasePanel({
   }>();
   const [propertyPicker, setPropertyPicker] = useState<{
     viewId: string;
-    propertyId: string;
-    side: 'left' | 'right';
+    placement?: NonNullable<Extract<DbMutation, { type: 'property.add' }>['placement']>;
     anchor: HTMLElement;
   }>();
-  const [propertyInitial, setPropertyInitial] = useState<{ type: DbPropertyType; name: string }>();
+  const [propertyInitial, setPropertyInitial] = useState<DbProperty>();
   const [templateDialog, setTemplateDialog] = useState<{
     template: DbTemplate;
     creating: boolean;
@@ -1208,6 +1205,7 @@ function DatabasePanel({
               }
             : undefined
         }
+        onAddProperty={canConfigure ? (anchor) => setPropertyPicker({ viewId: view.id, anchor }) : undefined}
         columnActions={
           canConfigure
             ? {
@@ -1223,7 +1221,7 @@ function DatabasePanel({
                 duplicate: (property) => perform({ type: 'property.duplicate', id: property.id, newId: crypto.randomUUID(), viewId: view.id }),
                 remove: setPropertyToDelete,
                 insert: (property, side, anchor) =>
-                  setPropertyPicker({ viewId: view.id, propertyId: property.id, side, anchor }),
+                  setPropertyPicker({ viewId: view.id, anchor, placement: { viewId: view.id, anchorId: property.id, side } }),
               }
             : undefined
         }
@@ -1255,7 +1253,8 @@ function DatabasePanel({
       />
       {canConfigure && view.type !== 'table' && view.type !== 'chart' && (
         <div className="qdb-bottom">
-          <button type="button" onClick={() => setPropertyDialog('new')}>
+          <button type="button" aria-haspopup="dialog"
+            onClick={(event) => setPropertyPicker({ viewId: view.id, anchor: event.currentTarget })}>
             <Plus size={14} />
             {t('dbx.addProperty')}
           </button>
@@ -1394,34 +1393,14 @@ function DatabasePanel({
       {canConfigure && propertyPicker?.viewId === view.id && (
         <PropertyTypePicker
           anchor={propertyPicker.anchor}
-          side={propertyPicker.side}
+          side={propertyPicker.placement?.side}
+          properties={data.schema.properties}
           onClose={() => setPropertyPicker(undefined)}
-          onSelect={(type) => {
-            const position = {
-              viewId: propertyPicker.viewId,
-              anchorId: propertyPicker.propertyId,
-              side: propertyPicker.side,
-            };
-            const label = t(`dbx.property.type.${type}`);
-            const name = unusedDatabasePropertyName(data.schema.properties, label);
-            setPropertyPicker(undefined);
-            if (['formula', 'relation', 'rollup'].includes(type)) {
-              setPlacement(position);
-              setPropertyInitial({ type, name });
-              setPropertyDialog('new');
-            } else {
-              perform({
-                type: 'property.add',
-                property: {
-                  id: crypto.randomUUID(),
-                  type,
-                  name,
-                  ...(type === 'status' && { options: defaultStatusOptions(locale) }),
-                },
-                placement: position,
-              });
-              propertyPicker.anchor.focus({ preventScroll: true });
-            }
+          onCreate={(property) => mutate({ type: 'property.add', property, placement: propertyPicker.placement })}
+          onConfigure={(property) => {
+            setPlacement(propertyPicker.placement);
+            setPropertyInitial(property);
+            setPropertyDialog('new');
           }}
         />
       )}
@@ -1429,6 +1408,7 @@ function DatabasePanel({
         <PropertyEditor
           initialType={propertyInitial?.type}
           initialName={propertyInitial?.name}
+          initialIcon={propertyInitial?.icon}
           property={propertyDialog === 'new' ? undefined : propertyDialog}
           data={data}
           databases={Object.values(context.pages)

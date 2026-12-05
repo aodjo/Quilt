@@ -70,7 +70,8 @@ interface Props {
   canMoveRow?: (row: DbRow) => boolean;
   onRevealPasteRows?: (ids: string[], appended: number) => void;
   onAdd?: (cells?: Record<string, DbValue>) => Promise<DbRow | undefined>;
-  onProperty?: (property: DbProperty | 'new') => void;
+  onProperty?: (property: DbProperty) => void;
+  onAddProperty?: (anchor: HTMLElement) => void;
   onAggregate?: (property: DbProperty, operation: DbViewAggregation | '') => void;
   onResize?: (property: DbProperty, width: number) => Promise<unknown>;
   onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
@@ -248,6 +249,7 @@ export function TableGrid({
   onRevealPasteRows,
   onAdd,
   onProperty,
+  onAddProperty,
   onAggregate,
   onResize,
   onCreateOption,
@@ -792,12 +794,13 @@ export function TableGrid({
       ))}
       {hasRowActions && (
         <th className="qdb-action-column">
-          {!readOnly && onProperty && (
+          {!readOnly && onAddProperty && (
             <button
               type="button"
               className="qdb-add-property"
               aria-label={t('dbx.addProperty')}
-              onClick={() => onProperty('new')}
+              aria-haspopup="dialog"
+              onClick={(event) => onAddProperty(event.currentTarget)}
             >
               <Plus size={16} />
             </button>

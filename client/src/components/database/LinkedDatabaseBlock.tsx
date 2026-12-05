@@ -5,15 +5,14 @@ import { databaseRowDescendants, structureLockedFor } from '../../../../worker/s
 import { DATABASE_FILTER_LIMIT, type DbFilterExpression, type DbLinkedPropertyOperation } from '../../../../worker/src/lib/database-types';
 import { countFilterExpressions, filterConditions, isFilterGroup, pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
 import { canPinSidebarView } from '../../../../worker/src/lib/sidebar-types';
-import { defaultStatusOptions } from '../../../../worker/src/lib/database-status';
 import { useAppContext } from '../../App';
 import { Breadcrumb } from '../Breadcrumb';
 import { PageHeader } from '../PageHeader';
 import { WorkspaceNavigationButton } from '../WorkspaceNavigation';
 import * as api from '../../lib/api';
-import type { DbFilter, DbProperty, DbPropertyType, DbRow, DbValue, DbView } from '../../lib/api';
+import type { DbFilter, DbProperty, DbRow, DbValue, DbView } from '../../lib/api';
 import { createDatabaseOption, isCompleteDatabaseFilter, linkedDatabaseViewPath, rowOpenMode, seedNewRowStatus, visibleRows } from '../../lib/databaseView';
-import { canDuplicateDatabaseProperty, changedPropertyPatch, unusedDatabasePropertyName } from '../../lib/databaseCells';
+import { canDuplicateDatabaseProperty, changedPropertyPatch } from '../../lib/databaseCells';
 import { advancedColumnFilter, newColumnFilter } from '../../lib/databaseColumnFilters';
 import { onDatabaseRowPlacement } from '../../lib/databaseRowPlacement';
 import { computedDatabaseDateProperties } from '../../lib/databaseDateFilters';
@@ -75,7 +74,7 @@ export function LinkedDatabaseBlock({
   readOnly?: boolean;
   live?: boolean;
 }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const sidebarLayout = useSidebarLayout();
   const context = useAppContext();
   const workspace = useOptionalWorkspaces()?.active;
@@ -94,8 +93,8 @@ export function LinkedDatabaseBlock({
   const [openFilter, setOpenFilter] = useState<{ linkId: string; filterId: string; request: string }>();
   const [collapsedFilterLink, setCollapsedFilterLink] = useState<string>();
   const [savingDraft, setSavingDraft] = useState(false);
-  const [propertyPicker, setPropertyPicker] = useState<PropertyPlacement & { anchor: HTMLElement }>();
-  const [propertyEditor, setPropertyEditor] = useState<{ property?: DbProperty; type?: DbPropertyType; name?: string; placement?: PropertyPlacement }>();
+  const [propertyPicker, setPropertyPicker] = useState<{ anchor: HTMLElement; placement?: PropertyPlacement }>();
+  const [propertyEditor, setPropertyEditor] = useState<{ property?: DbProperty; initial?: DbProperty; placement?: PropertyPlacement }>();
   const [propertyToDelete, setPropertyToDelete] = useState<DbProperty>();
   const [hierarchyRowId, setHierarchyRowId] = useState<string>();
   const [rowMove, setRowMove] = useState<{ sourceId: string; items: DatabaseRowMoveItem[] }>();
@@ -451,12 +450,13 @@ export function LinkedDatabaseBlock({
           ...canEditSchema && {
             updateProperty: (property, patch) => runColumnAction(() => editSourceProperty({ type: 'property.update', id: property.id, patch })),
             edit: (property) => setPropertyEditor({ property }),
-            insert: (property, side, anchor) => setPropertyPicker({ anchorId: property.id, side, anchor }),
+            insert: (property, side, anchor) => setPropertyPicker({ anchor, placement: { anchorId: property.id, side } }),
             duplicate: (property) => runColumnAction(() => changeTableProperty({ type: 'property.duplicate', id: property.id, newId: crypto.randomUUID() })),
             remove: setPropertyToDelete,
           },
         } : undefined}
-        onProperty={canEditSchema ? (property) => setPropertyEditor(property === 'new' ? {} : { property }) : undefined}
+        onProperty={canEditSchema ? (property) => setPropertyEditor({ property }) : undefined}
+        onAddProperty={canEditSchema ? (anchor) => setPropertyPicker({ anchor }) : undefined}
         onResize={canConfigure ? (property, width) => changeLinkedView({ widths: { ...sharedView.widths, [property.id]: width } }) : undefined}
         onAggregate={canConfigure ? (property, operation) => {
           const aggregations = { ...sharedView.aggregations };
@@ -549,21 +549,14 @@ export function LinkedDatabaseBlock({
           setRowMove(undefined);
         }} />}
       {canEditSchema && propertyPicker && (
-        <PropertyTypePicker anchor={propertyPicker.anchor} side={propertyPicker.side}
-          onClose={() => setPropertyPicker(undefined)} onSelect={(type) => {
-            const { anchorId, side } = propertyPicker;
-            const name = unusedDatabasePropertyName(data.schema.properties, t(`dbx.property.type.${type}`));
-            setPropertyPicker(undefined);
-            if (type === 'formula' || type === 'relation' || type === 'rollup') {
-              setPropertyEditor({ type, name, placement: { anchorId, side } });
-              return;
-            }
-            const property = { id: crypto.randomUUID(), type, name, ...(type === 'status' && { options: defaultStatusOptions(locale) }) };
-            runColumnAction(() => changeTableProperty({ type: 'property.add', property, anchorId, side }));
-          }} />
+        <PropertyTypePicker anchor={propertyPicker.anchor} side={propertyPicker.placement?.side} properties={data.schema.properties}
+          onClose={() => setPropertyPicker(undefined)}
+          onCreate={(property) => changeTableProperty({ type: 'property.add', property, ...propertyPicker.placement })}
+          onConfigure={(initial) => setPropertyEditor({ initial, placement: propertyPicker.placement })} />
       )}
       {canEditSchema && propertyEditor && (
-        <PropertyEditor property={propertyEditor.property} initialType={propertyEditor.type} initialName={propertyEditor.name}
+        <PropertyEditor property={propertyEditor.property} initialType={propertyEditor.initial?.type}
+          initialName={propertyEditor.initial?.name} initialIcon={propertyEditor.initial?.icon}
           data={data} databases={Object.values(context.pages).filter((page) => page.type === 'database' && !page.wrappedKey)
             .map((page) => ({ id: page.id, title: page.title || t('common.untitled') }))} loadDatabase={api.fetchDatabase}
           onSave={(property) => propertyEditor.property

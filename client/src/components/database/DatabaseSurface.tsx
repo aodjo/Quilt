@@ -85,7 +85,8 @@ interface Props {
   chartDestinations?: LinkedDestination[];
   onSaveChartDrilldownToPage?: (id: string, pageId: string, slice: DbChartSlice) => Promise<void>;
   onAdd?: (cells?: Record<string, DbValue>, mode?: 'inline' | 'page') => Promise<DbRow | undefined>;
-  onProperty?: (property: DbProperty | 'new') => void;
+  onProperty?: (property: DbProperty) => void;
+  onAddProperty?: (anchor: HTMLElement) => void;
   onDelete?: (row: DbRow) => void;
   onArchive?: (row: DbRow) => void;
   onDuplicate?: (row: DbRow) => void;
@@ -215,6 +216,7 @@ export function DatabaseSurface({
   onSaveChartDrilldownToPage,
   onAdd,
   onProperty,
+  onAddProperty,
   onDelete,
   onArchive,
   onDuplicate,
@@ -691,6 +693,7 @@ export function DatabaseSurface({
           setLimit((current) => Math.max(current, last + 1, appended ? rows.length + appended : 0));
         }}
         onProperty={onProperty}
+        onAddProperty={onAddProperty}
         onAggregate={onAggregate}
         onResize={onResize}
         onCreateOption={onCreateOption}

@@ -1397,6 +1397,8 @@
   "dbx.property.add": "속성 추가",
   "dbx.property.close": "닫기",
   "dbx.property.name": "이름",
+  "dbx.property.namePlaceholder": "속성 이름을 입력하세요…",
+  "dbx.property.chooseType": "유형 선택",
   "dbx.property.typeLabel": "유형",
   "dbx.property.options": "옵션",
   "dbx.property.optionName": "옵션 {index} 이름",
