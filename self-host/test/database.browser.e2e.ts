@@ -3323,14 +3323,17 @@ try {
   const hiddenPropertiesToggle = (current = visibilityPage) =>
     current.locator('button[data-row-hidden-properties]');
   const visibilityDetail = visibilityPage.locator('.qdb-row-detail');
+  const closeVisibilityRow = async (current = visibilityPage) => {
+    const detail = current.locator('.qdb-row-detail');
+    await detail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+    await detail.waitFor({ state: 'hidden' });
+  };
   const showVisibilityRow = async (id: string, current = visibilityPage) => {
-    await visibilityRow(id, current).locator('.qdb-open-row').click();
+    const openRowId = new URL(current.url()).searchParams.get('row');
+    if (openRowId && openRowId !== id) await closeVisibilityRow(current);
+    if (openRowId !== id) await visibilityRow(id, current).locator('.qdb-open-row').click();
     await current.locator('.qdb-row-detail').waitFor();
     await current.locator('.qdb-row-properties').waitFor();
-  };
-  const closeVisibilityRow = async () => {
-    await visibilityDetail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
-    await visibilityDetail.waitFor({ state: 'hidden' });
   };
   await visibilityPage.goto(`${origin}/${visibilitySource.id}`);
   await showVisibilityRow('visibility-filled');
@@ -3592,8 +3595,7 @@ try {
 
   stage = 'row header pins override hidden and empty visibility';
   await visibilityPage.reload();
-  await visibilityPage.waitForURL((url) => url.searchParams.get('row') === 'visibility-empty');
-  await visibilityDetail.locator('.qdb-row-properties').waitFor();
+  await showVisibilityRow('visibility-empty');
   await rowPropertyField('budget').waitFor({ state: 'hidden' });
   await rowPropertyField('internalNote').waitFor({ state: 'hidden' });
   const pinnedHeader = (current = visibilityPage) => current.locator('[data-row-pinned-properties]');
