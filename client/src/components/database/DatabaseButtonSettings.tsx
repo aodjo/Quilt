@@ -1,13 +1,21 @@
-import { useEffect, useId, useState } from 'react';
-import { Trash2 } from 'lucide-react';
-import { DATABASE_BUTTON_TARGET_TYPES, type DbButtonEdit, type DbButtonSettings, type DbData, type DbProperty, type DbRowOpenMode } from '../../../../worker/src/lib/database-types';
+import { useEffect, useId, useMemo, useState } from 'react';
+import { Plus, Trash2 } from 'lucide-react';
+import {
+  DATABASE_BUTTON_TARGET_TYPES, MAX_BUTTON_PAGE_EDIT_ACTIONS, type DbButtonEdit, type DbButtonEditPages,
+  type DbButtonSettings, type DbData, type DbProperty, type DbRowOpenMode,
+} from '../../../../worker/src/lib/database-types';
 import { databaseButtonUrl } from '../../../../worker/src/lib/database-button';
+import { countFilterExpressions, filterConditions, pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
+import { isCompleteDatabaseFilter } from '../../../../worker/src/lib/database-filter-match';
 import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
 import { fetchWorkspace, type WorkspaceMember } from '../../lib/api';
+import { computedDatabaseDateProperties } from '../../lib/databaseDateFilters';
 import { useOptionalWorkspaces } from '../../workspaces';
 import { CellEditor } from './CellValue';
 import { DatabaseButtonMessage } from './DatabaseButtonMessage';
+import { DatabaseFilterSettings } from './DatabaseFilterSettings';
+import { useDatabaseChoices } from './useDatabaseChoices';
 
 type EditableType = DbButtonEdit['propertyType'];
 
@@ -50,6 +58,104 @@ function ButtonPropertyEdits({ edits = [], properties, label, disabled, onChange
       </select>
     </label>
   </>;
+}
+
+function useButtonTarget(data: DbData, targetId: string | null | undefined, load: (id: string) => Promise<DbData>) {
+  const [remote, setRemote] = useState<{ id: string; data?: DbData }>();
+  useEffect(() => {
+    if (!targetId) return;
+    let current = true;
+    void load(targetId).then(
+      (data) => { if (current) setRemote({ id: targetId, data }); },
+      () => { if (current) setRemote({ id: targetId }); },
+    );
+    return () => { current = false; };
+  }, [load, targetId]);
+  return {
+    data: !targetId ? data : remote?.id === targetId ? remote.data : undefined,
+    unavailable: !!targetId && remote?.id === targetId && !remote.data,
+  };
+}
+
+function ButtonDatabasePicker({ label, databaseId, onChange }: {
+  label: string;
+  databaseId: string | null;
+  onChange: (id: string | null) => void;
+}) {
+  const { t } = useI18n();
+  const { pages } = useAppContext();
+  const available = Object.values(pages).filter(({ type, wrappedKey, permission }) =>
+    type === 'database' && !wrappedKey && permission !== 'view' && permission !== 'comment');
+  return <label>
+    {label}
+    <select value={databaseId ?? ''} onChange={(event) => onChange(event.currentTarget.value || null)}>
+      <option value="">{t('dbx.button.create.current')}</option>
+      {databaseId && !available.some(({ id }) => id === databaseId) &&
+        <option value={databaseId}>{t('dbx.button.create.unavailable')}</option>}
+      {available.map(({ id, title }) => <option key={id} value={id}>{title || t('common.untitled')}</option>)}
+    </select>
+  </label>;
+}
+
+export function validButtonPageEdits(actions: DbButtonSettings['editPages']) {
+  return actions?.every(({ edits, selection }) => {
+    if (!edits.length) return false;
+    if (selection.kind === 'all') return true;
+    const complete = pruneFilterExpressions(selection.filters, isCompleteDatabaseFilter);
+    return complete.length > 0 &&
+      countFilterExpressions(complete) === countFilterExpressions(selection.filters) &&
+      filterConditions(complete).every(({ propertyId }) => !!selection.propertyTypes[propertyId]);
+  }) ?? true;
+}
+
+function ButtonPageEdits({ action, data, load, disabled, onChange, onRemove }: {
+  action: DbButtonEditPages;
+  data: DbData;
+  load: (id: string) => Promise<DbData>;
+  disabled: boolean;
+  onChange: (action: DbButtonEditPages) => void;
+  onRemove: () => void;
+}) {
+  const { t } = useI18n();
+  const workspaceId = useOptionalWorkspaces()?.active.id ?? null;
+  const target = useButtonTarget(data, action.databaseId, load);
+  const { selection } = action;
+  const properties = target.data?.schema.properties ?? [];
+  const dates = useMemo(() => target.data ? computedDatabaseDateProperties(target.data) : new Set<string>(), [target.data]);
+  const choices = useDatabaseChoices(target.data ?? null, selection.kind === 'filtered' ? workspaceId : null);
+  return <fieldset className="qdb-button-settings qdb-button-page-edits">
+    <legend>{t('dbx.button.editPages.action')}</legend>
+    <ButtonDatabasePicker label={t('dbx.button.editPages.database')} databaseId={action.databaseId}
+      onChange={(databaseId) => onChange({ databaseId, selection: { kind: 'all' }, edits: [] })} />
+    {target.data ? <>
+      <label>
+        {t('dbx.button.editPages.selection')}
+        <select value={selection.kind} onChange={(event) => onChange({
+          ...action,
+          selection: event.currentTarget.value === 'filtered'
+            ? { kind: 'filtered', mode: 'and', filters: [], propertyTypes: {} }
+            : { kind: 'all' },
+        })}>
+          <option value="all">{t('dbx.button.editPages.all')}</option>
+          <option value="filtered">{t('dbx.button.editPages.filtered')}</option>
+        </select>
+      </label>
+      {selection.kind === 'filtered' && <DatabaseFilterSettings filters={selection.filters} mode={selection.mode}
+        properties={properties} computedDateProperties={dates} choices={choices} onChange={(filters, mode) => {
+          const current = new Set(filterConditions(filters).map(({ propertyId }) => propertyId));
+          const propertyTypes = Object.fromEntries(properties.filter(({ id }) => current.has(id))
+            .map(({ id, type }) => [id, type]));
+          onChange({ ...action, selection: { kind: 'filtered', filters, mode, propertyTypes } });
+        }} />}
+      <ButtonPropertyEdits edits={action.edits} properties={properties} label={t('dbx.button.editPages.property')}
+        disabled={disabled} onChange={(edits) => onChange({ ...action, edits })} />
+    </> : <p className="qdb-property-help" role="status">
+      {t(target.unavailable ? 'dbx.button.create.unavailable' : 'common.loading')}
+    </p>}
+    <button type="button" className="qdb-property-text-button" onClick={onRemove}>
+      <Trash2 size={15} aria-hidden="true" />{t('dbx.button.editPages.remove')}
+    </button>
+  </fieldset>;
 }
 
 type ButtonNotification = NonNullable<DbButtonSettings['notify']>;
@@ -140,19 +246,9 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
 }) {
   const { t } = useI18n();
   const { pages } = useAppContext();
-  const [remote, setRemote] = useState<{ id: string; data?: DbData }>();
   const create = settings.create;
-  const targetId = create?.databaseId;
-  const target = !targetId ? data : (remote?.id === targetId ? remote.data : undefined);
-  useEffect(() => {
-    if (!targetId) return;
-    let current = true;
-    void loadDatabase(targetId).then(
-      (data) => { if (current) setRemote({ id: targetId, data }); },
-      () => { if (current) setRemote({ id: targetId }); },
-    );
-    return () => { current = false; };
-  }, [loadDatabase, targetId]);
+  const { data: target, unavailable } = useButtonTarget(data, create?.databaseId, loadDatabase);
+  const pageEdits = settings.editPages ?? [];
   const destination = settings.open;
   const addressErrorId = useId();
   const invalidAddress = destination?.kind === 'url' && !!destination.url && !databaseButtonUrl(destination.url);
@@ -175,6 +271,16 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
       </label>
       <ButtonPropertyEdits edits={settings.edits} properties={data.schema.properties}
         label={t('dbx.button.editProperty')} disabled={disabled} onChange={(edits) => onChange({ ...settings, edits })} />
+      {pageEdits.map((action, index) => <ButtonPageEdits key={index} action={action} data={data}
+        load={loadDatabase} disabled={disabled} onChange={(next) => onChange({
+          ...settings, editPages: pageEdits.map((action, at) => at === index ? next : action),
+        })} onRemove={() => onChange({ ...settings, editPages: pageEdits.filter((_, at) => at !== index) })} />)}
+      <button type="button" className="qdb-property-text-button" disabled={pageEdits.length >= MAX_BUTTON_PAGE_EDIT_ACTIONS}
+        onClick={() => onChange({
+          ...settings, editPages: [...pageEdits, { databaseId: null, selection: { kind: 'all' }, edits: [] }],
+        })}>
+        <Plus size={15} aria-hidden="true" />{t('dbx.button.editPages.add')}
+      </button>
       <label className="qdb-button-confirm-toggle">
         <input type="checkbox" checked={!!create} onChange={(event) => onChange({
           ...settings,
@@ -184,18 +290,8 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         {t('dbx.button.create.enabled')}
       </label>
       {create && <>
-        <label>
-          {t('dbx.button.create.database')}
-          <select value={create.databaseId ?? ''} onChange={(event) => onChange({
-            ...settings, create: { databaseId: event.currentTarget.value || null },
-          })}>
-            <option value="">{t('dbx.button.create.current')}</option>
-            {targetId && !pages[targetId] && <option value={targetId}>{t('dbx.button.create.unavailable')}</option>}
-            {Object.values(pages).filter(({ type, wrappedKey, permission }) =>
-              type === 'database' && !wrappedKey && permission !== 'view' && permission !== 'comment')
-              .map(({ id, title }) => <option key={id} value={id}>{title || t('common.untitled')}</option>)}
-          </select>
-        </label>
+        <ButtonDatabasePicker label={t('dbx.button.create.database')} databaseId={create.databaseId}
+          onChange={(databaseId) => onChange({ ...settings, create: { databaseId } })} />
         {target ? <>
           <label>
             {t('dbx.button.create.template')}
@@ -213,7 +309,7 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
             label={t('dbx.button.create.preset')} disabled={disabled} onChange={(edits) =>
               onChange({ ...settings, create: { ...create, edits } })} />
         </> : <p role="status" className="qdb-property-help">
-          {t(remote?.id === targetId ? 'dbx.button.create.unavailable' : 'common.loading')}
+          {t(unavailable ? 'dbx.button.create.unavailable' : 'common.loading')}
         </p>}
       </>}
       <label className="qdb-button-confirm-toggle">

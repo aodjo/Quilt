@@ -81,6 +81,17 @@
   border-radius: 4px;
   background: var(--bg-secondary);
 }
+.qdb-button-page-edits .qdb-filter-mode {
+  padding: 0;
+  border: 0;
+}
+.qdb-button-page-edits .qdb-filter-rule {
+  flex-wrap: wrap;
+}
+.qdb-button-page-edits .qdb-filter-rule > :is(input, select) {
+  flex: 1 1 110px;
+  width: auto;
+}
 .qdb-button-recipient {
   display: flex;
   align-items: center;

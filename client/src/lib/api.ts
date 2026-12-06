@@ -1,4 +1,5 @@
 import { getPreferredLocale } from '../i18n/locale';
+import { databaseReaderCalendarHeaders } from './databaseCalendar';
 import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
 import type { DbConditionalColorOperation, DbConditionalColorRule, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
@@ -1219,6 +1220,7 @@ export function mutateDatabase(id: string, action: DbMutation, workspaceId?: str
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      ...(action.type === 'row.runButton' && action.expected.editPages?.length ? databaseReaderCalendarHeaders() : {}),
       ...(workspaceId ? { 'X-Workspace-Id': workspaceId } : {}),
     },
     body: JSON.stringify(action),

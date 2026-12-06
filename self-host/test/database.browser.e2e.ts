@@ -631,6 +631,46 @@ try {
   await actionPage.close();
   console.log('Verified: a database button creates and opens a real item with the chosen template and initial values.');
 
+  stage = 'button edits existing pages in a second database';
+  const bulkButtonSource = await create('페이지 편집 버튼');
+  const bulkButtonTarget = await create('버튼 편집 대상');
+  await mutate({ type: 'property.add', property: { id: 'change', name: '선별 편집', type: 'button' } }, bulkButtonSource.id);
+  await mutate({ type: 'row.add', row: row('activate-edit', '편집 실행') }, bulkButtonSource.id);
+  await mutate({ type: 'property.add', property: { id: 'done', name: '검토 완료', type: 'checkbox' } }, bulkButtonTarget.id);
+  await mutate({ type: 'row.add', row: row('edit-match', '대상 검토', { done: false }) }, bulkButtonTarget.id);
+  await mutate({ type: 'row.add', row: row('edit-skip', '별도 검토', { done: false }) }, bulkButtonTarget.id);
+  const bulkButtonPage = await owner.newPage();
+  bulkButtonPage.on('pageerror', (error) => errors.push(error.message));
+  await bulkButtonPage.goto(`${origin}/${bulkButtonSource.id}`);
+  await openColumnPropertyEditor(bulkButtonPage, '선별 편집');
+  const bulkEditor = bulkButtonPage.locator('.qdb-property-dialog');
+  await bulkEditor.getByRole('button', { name: t('dbx.button.editPages.add'), exact: true }).click();
+  await bulkEditor.getByRole('combobox', { name: t('dbx.button.editPages.database'), exact: true }).selectOption(bulkButtonTarget.id);
+  await bulkEditor.getByRole('combobox', { name: t('dbx.button.editPages.selection'), exact: true }).selectOption('filtered');
+  await bulkEditor.getByRole('button', { name: t('dbx.addFilter'), exact: true }).click();
+  await bulkEditor.getByRole('combobox', { name: t('dbx.condition'), exact: true }).selectOption('contains');
+  await bulkEditor.getByRole('combobox', { name: t('dbx.button.editPages.property'), exact: true }).selectOption('done');
+  await bulkEditor.getByRole('checkbox', { name: '검토 완료', exact: true }).click();
+  const bulkSave = bulkEditor.getByRole('button', { name: t('dbx.property.save'), exact: true });
+  assert.equal(await bulkSave.isDisabled(), true);
+  await bulkEditor.getByRole('textbox', { name: t('dbx.filterValue'), exact: true }).fill('대상');
+  await bulkSave.click();
+  await bulkEditor.waitFor({ state: 'hidden' });
+  await bulkButtonPage.reload({ waitUntil: 'domcontentloaded' });
+  const [bulkEditResponse] = await Promise.all([
+    bulkButtonPage.waitForResponse((response) => response.url().endsWith(`/api/database/${bulkButtonSource.id}/mutate`) &&
+      response.request().method() === 'POST'),
+    bulkButtonPage.getByRole('button', { name: '선별 편집', exact: true })
+      .and(bulkButtonPage.locator('[data-database-button]')).click(),
+  ]);
+  assert.equal(bulkEditResponse.ok(), true, await bulkEditResponse.text());
+  const changedTarget = await request<DbData>(owner, `/api/database/${bulkButtonTarget.id}`);
+  assert.deepEqual(changedTarget.rows.map(({ id, cells }) => [id, cells.done]), [
+    ['edit-match', true], ['edit-skip', false],
+  ]);
+  await bulkButtonPage.close();
+  console.log('Verified: a saved database button uses its target filter after reload and edits only matching existing rows.');
+
   stage = 'delayed mutation and cell draft';
   let release!: () => void,
     started!: () => void,

@@ -22,7 +22,7 @@ import {
 } from '../../../../worker/src/lib/database-status';
 import { useI18n } from '../../i18n';
 import { PROPERTY_TYPES, randomDatabaseOptionColor } from '../../lib/databaseCells';
-import { DatabaseButtonSettings } from './DatabaseButtonSettings';
+import { DatabaseButtonSettings, validButtonPageEdits } from './DatabaseButtonSettings';
 import { validButtonMessage } from './DatabaseButtonMessage';
 import './property-editor.css';
 
@@ -146,6 +146,7 @@ export function PropertyEditor({
     (type === 'rollup' && (!relationId || !targetPropertyId)) ||
     (type === 'unique_id' && (invalidPrefix || hasOtherUniqueId)) ||
     (type === 'button' && (
+      !validButtonPageEdits(button.editPages) ||
       (!!button.confirm && Object.values(button.confirm).some((value) => !value.trim())) ||
       (button.open?.kind === 'page' && !button.open.pageId) ||
       (button.open?.kind === 'url' && !databaseButtonUrl(button.open.url)) ||
