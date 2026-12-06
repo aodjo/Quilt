@@ -11129,6 +11129,18 @@ try {
     createdAt: cloneStamp, updatedAt: cloneStamp } }, cloneHost.id);
   await mutate({ type: 'row.add', row: { id: 'original-note', cells: { title: '복제 원본 메모' },
     createdAt: cloneStamp, updatedAt: cloneStamp } }, cloneNotesId);
+  const { pageId: originalNotePage } = await request<{ pageId: string }>(owner, `/api/database/${cloneNotesId}/row/original-note/page`);
+  const noteChild = await request<Page>(owner, '/api/pages', 'POST', { title: '행 안의 하위 문서', parentId: originalNotePage });
+  await request(owner, `/api/pages/${noteChild.id}/content`, 'PUT', { content: '하위 문서의 독립된 본문' });
+  const noteBlockId = 'nested-copy-inline-anchor', originalInlineId = crypto.randomUUID();
+  await request(owner, `/api/pages/${originalNotePage}/content`, 'PUT', { content: JSON.stringify([
+    { id: 'nested-copy-page-link', type: 'paragraph', props: {}, children: [],
+      content: [{ type: 'mention', mentionType: 'page', id: noteChild.id, name: noteChild.title }] },
+    { id: noteBlockId, type: 'paragraph', props: {}, children: [], content: [] },
+  ]) });
+  await request(owner, `/api/pages/${originalNotePage}/database-block`, 'POST', { id: originalInlineId, anchorId: noteBlockId, mode: 'inline' });
+  await mutate({ type: 'row.add', row: { id: 'original-inline-entry', cells: { title: '중첩 표의 원본 행' },
+    createdAt: cloneStamp, updatedAt: cloneStamp } }, originalInlineId);
   const duplicateFromPageMenu = async (withContent: boolean) => {
     await page.goto(`${origin}/${cloneHost.id}`);
     await page.locator('.database-page-menu').getByRole('button', { name: t('page.actions.label'), exact: true }).click();
@@ -11154,13 +11166,25 @@ try {
   assert.equal((await request<DbData>(owner, `/api/database/${cloneNotesId}`)).rows[0]?.cells.title, '복제 원본 메모');
   await page.reload();
   await copiedNote.getByText('복제본에서 수정한 메모', { exact: true }).waitFor();
+  await copiedNote.hover();
+  await copiedNote.locator('.qdb-open-row').click();
+  await page.getByRole('button', { name: t('dbx.row.openPage'), exact: true }).click();
+  const copiedMention = page.locator('[data-mention-type="page"]').filter({ hasText: noteChild.title });
+  await copiedMention.waitFor();
+  const copiedChildId = await copiedMention.getAttribute('data-mention-id');
+  assert.ok(copiedChildId && copiedChildId !== noteChild.id);
+  const copiedNestedTable = page.locator('.document-page .quilt-linked-database .qdb-table');
+  await copiedNestedTable.getByRole('button', { name: t('dbx.newRow'), exact: true }).waitFor();
+  assert.equal(await copiedNestedTable.locator('tr[data-row-id]').count(), 0);
+  await page.goto(`${origin}/${copiedChildId}`);
+  await page.locator('.document-page').getByText('하위 문서의 독립된 본문', { exact: true }).waitFor();
   const emptyClonePath = await duplicateFromPageMenu(false);
   assert.notEqual(emptyClonePath, clonePath);
   assert.equal(await page.locator('.qdb-table tr[data-row-id]').count(), 0);
   await hostTabs.getByRole('tab', { selected: false }).click();
   await linkedTable.getByRole('button', { name: t('dbx.newRow'), exact: true }).waitFor();
   assert.equal(await linkedTable.locator('tr[data-row-id]').count(), 0);
-  console.log('Verified: both page-menu duplicate modes keep source tabs and preserve independent rows');
+  console.log('Verified: duplicate modes keep source tabs and recreate rows, child pages, and empty nested database layouts');
 
   stage = 'related pages in workspace forms and publicly accessible databases';
   const relationFormTarget = await create('연결할 프로젝트');
