@@ -274,10 +274,11 @@
   min-height: 30px;
 }
 
-.qdb-property-type-group button > :first-child {
+.qdb-property-type-icon {
   flex: 0 0 18px;
+  display: grid;
+  place-items: center;
   color: var(--text-secondary);
-  text-align: center;
 }
 
 .qdb-sort-popover[data-sort-rules] {

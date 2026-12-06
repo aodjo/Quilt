@@ -1,14 +1,41 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { Search, Smile } from 'lucide-react';
+import {
+  ArrowUpRight, AtSign, CalendarClock, CalendarDays, CircleChevronDown, Hash, History, Layers3,
+  Link2, List, Loader, Paperclip, Phone, Search, Sigma, Smile, SquareCheck, Text, UserRoundPen,
+  UserRoundPlus, UsersRound, type LucideIcon,
+} from 'lucide-react';
 import { defaultStatusOptions } from '../../../../worker/src/lib/database-status';
 import type { DbProperty, DbPropertyType } from '../../lib/api';
-import { PROPERTY_TYPE_GROUPS, propertyTypeIcon, unusedDatabasePropertyName } from '../../lib/databaseCells';
+import { PROPERTY_TYPE_GROUPS, unusedDatabasePropertyName } from '../../lib/databaseCells';
 import { normalizeSearch } from '../../lib/searchText';
 import { useI18n } from '../../i18n';
 import { EmojiPicker } from '../EmojiPicker';
 import { positionPropertyPopover } from './propertyPopover';
 
 const CONFIGURED_TYPES: readonly DbPropertyType[] = ['relation', 'rollup', 'formula'];
+
+type PickerPropertyType = (typeof PROPERTY_TYPE_GROUPS)[number][number];
+const propertyIcons: Record<PickerPropertyType, LucideIcon> = {
+  text: Text,
+  number: Hash,
+  select: CircleChevronDown,
+  multi_select: List,
+  status: Loader,
+  date: CalendarDays,
+  person: UsersRound,
+  file: Paperclip,
+  checkbox: SquareCheck,
+  url: Link2,
+  phone_number: Phone,
+  email: AtSign,
+  relation: ArrowUpRight,
+  rollup: Layers3,
+  formula: Sigma,
+  created_time: CalendarClock,
+  last_edited_time: History,
+  created_by: UserRoundPlus,
+  last_edited_by: UserRoundPen,
+};
 
 export function PropertyTypePicker({ anchor, side, properties, onCreate, onConfigure, onClose }: {
   anchor: HTMLElement;
@@ -145,11 +172,14 @@ export function PropertyTypePicker({ anchor, side, properties, onCreate, onConfi
         }} />}
       <div className="qdb-property-type-list">
         {groups.map((group) => <div className="qdb-property-type-group" key={group[0]}>
-          {group.map((type) => <button type="button" key={type} data-property-type={type} disabled={busy}
-            onClick={() => void select(type)}>
-            <span aria-hidden="true">{propertyTypeIcon(type)}</span>
-            <span>{t(`dbx.property.type.${type}`)}</span>
-          </button>)}
+          {group.map((type) => {
+            const Icon = propertyIcons[type];
+            return <button type="button" key={type} data-property-type={type} disabled={busy}
+              onClick={() => void select(type)}>
+              <span className="qdb-property-type-icon"><Icon aria-hidden="true" size={16} /></span>
+              <span>{t(`dbx.property.type.${type}`)}</span>
+            </button>;
+          })}
         </div>)}
         {!groups.length && <p role="status">{t('dbx.header.noTypes')}</p>}
       </div>

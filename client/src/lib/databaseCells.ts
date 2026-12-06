@@ -32,11 +32,11 @@ export function unusedDatabasePropertyName(properties: readonly DbProperty[], la
   return name;
 }
 
-export const PROPERTY_TYPE_GROUPS: readonly (readonly DbPropertyType[])[] = [
+export const PROPERTY_TYPE_GROUPS = [
   ['text', 'number', 'select', 'multi_select', 'status', 'date', 'person', 'file', 'checkbox', 'url', 'phone_number', 'email'],
   ['relation', 'rollup', 'formula'],
   ['created_time', 'last_edited_time', 'created_by', 'last_edited_by'],
-];
+] as const satisfies readonly (readonly DbPropertyType[])[];
 export const PROPERTY_TYPES = PROPERTY_TYPE_GROUPS.flat();
 
 const isIsoDate = (value: DbValue): boolean => {
