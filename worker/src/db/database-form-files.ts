@@ -2,30 +2,35 @@ import type { Page } from '../types';
 import { MAX_FORM_FILES_PER_QUESTION } from '../lib/database-form-files';
 
 const stagingNames = 'database_id=? AND database_created_at=? AND view_id=?';
+const uploadScope = `${stagingNames} AND row_id=? AND edit_page_id IS ? AND edit_page_created_at IS ? AND edit_actor_id IS ?`;
 const stagedLifetime = 30 * 60_000;
 
-export interface FormUploadSlot {
-  viewId: string;
-  rowId: string;
-  propertyId: string;
-}
+export type FormUploadTarget = { rowId: string } & (
+  { viewId: string } | { child: Pick<Page, 'id' | 'createdAt'>; actorId: string }
+);
 
 export interface FormUploadCommit {
-  viewId: string;
-  rowId: string;
+  target: FormUploadTarget;
   pageId: string;
   files: Array<{ key: string; propertyId: string }>;
 }
 
-export async function reserveFormUpload(db: D1Database, page: Page, slot: FormUploadSlot, key: string, now: number) {
-  const scope = [page.id, page.createdAt, slot.viewId];
-  return !!await db.prepare(`INSERT INTO database_form_uploads(asset_key,database_id,database_created_at,view_id,row_id,property_id,created_at)
-    SELECT ?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM database_form_uploads WHERE ${stagingNames} AND created_at>?)<180
-      AND (SELECT COUNT(*) FROM database_form_uploads WHERE ${stagingNames} AND row_id=? AND property_id=?
+function uploadScopeValues(page: Page, target: FormUploadTarget) {
+  const identity = 'viewId' in target ? [target.viewId, target.rowId, null, null, null]
+    : ['', target.rowId, target.child.id, target.child.createdAt, target.actorId];
+  return [page.id, page.createdAt, ...identity];
+}
+
+export async function reserveFormUpload(db: D1Database, page: Page, target: FormUploadTarget, propertyId: string, key: string, now: number) {
+  const scope = uploadScopeValues(page, target);
+  return !!await db.prepare(`INSERT INTO database_form_uploads(asset_key,database_id,database_created_at,view_id,row_id,
+      edit_page_id,edit_page_created_at,edit_actor_id,property_id,created_at)
+    SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM database_form_uploads WHERE ${stagingNames} AND created_at>?)<180
+      AND (SELECT COUNT(*) FROM database_form_uploads WHERE ${uploadScope} AND property_id=?
         AND response_page_id IS NULL AND created_at>?)<?
     RETURNING asset_key`)
-    .bind(key, ...scope, slot.rowId, slot.propertyId, now, ...scope, now - 60_000,
-      ...scope, slot.rowId, slot.propertyId, now - stagedLifetime, MAX_FORM_FILES_PER_QUESTION).first();
+    .bind(key, ...scope, propertyId, now, ...scope.slice(0, 3), now - 60_000,
+      ...scope, propertyId, now - stagedLifetime, MAX_FORM_FILES_PER_QUESTION).first();
 }
 
 export async function finishFormUpload(db: D1Database, key: string) {
@@ -37,11 +42,16 @@ export function formUploadPreconditions(page: Page, upload: FormUploadCommit | u
   if (!upload) return { sql: '', values: [] };
   return {
     sql: `AND NOT EXISTS(SELECT 1 FROM json_each(?) file WHERE NOT EXISTS(
-      SELECT 1 FROM database_form_uploads asset WHERE asset.asset_key=file.value ->> '$.key' AND ${stagingNames}
-        AND asset.row_id=? AND asset.property_id=file.value ->> '$.propertyId' AND asset.ready=1
+      SELECT 1 FROM database_form_uploads asset WHERE asset.asset_key=file.value ->> '$.key' AND ${uploadScope}
+        AND asset.property_id=file.value ->> '$.propertyId' AND asset.ready=1
         AND asset.response_page_id IS NULL AND asset.created_at>?))`,
-    values: [JSON.stringify(upload.files), page.id, page.createdAt, upload.viewId, upload.rowId, now - stagedLifetime],
+    values: [JSON.stringify(upload.files), ...uploadScopeValues(page, upload.target), now - stagedLifetime],
   };
+}
+
+export async function formUploadsReady(db: D1Database, page: Page, upload: FormUploadCommit, now: number) {
+  const guard = formUploadPreconditions(page, upload, now);
+  return !!await db.prepare(`SELECT 1 WHERE 1 ${guard.sql}`).bind(...guard.values).first();
 }
 
 export function commitFormUploads(db: D1Database, page: Page, upload: FormUploadCommit, token: string) {

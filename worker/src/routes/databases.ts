@@ -74,7 +74,10 @@ import {
   formSubmissionEditPreconditions, formSubmissionScope, recordFormSubmission,
   type DatabaseFormSubmissionEdit, type DatabaseFormSubmissionGrant,
 } from '../db/database-form-submissions';
-import { commitFormUploads, finishFormUpload, formUploadPreconditions, reserveFormUpload, type FormUploadCommit } from '../db/database-form-files';
+import {
+  commitFormUploads, finishFormUpload, formUploadPreconditions, formUploadsReady, reserveFormUpload,
+  type FormUploadCommit, type FormUploadTarget,
+} from '../db/database-form-files';
 import { formUploadKey, isFormFileKey, MAX_FORM_FILE_BYTES, MAX_FORM_FILES_PER_QUESTION } from '../lib/database-form-files';
 import { pruneDependencyLinks } from '../lib/database-dependencies';
 import { databaseUniqueId, parseDatabaseUniqueId } from '../lib/database-unique-id';
@@ -2818,33 +2821,37 @@ async function readFormUpload(c: Context<AppEnv>) {
   return content.buffer;
 }
 
+async function stageFormFile(c: Context<AppEnv>, page: Page, target: FormUploadTarget, propertyId: string) {
+  const { DB: db, BUCKET: bucket } = c.env;
+  const encodedName = c.req.header('X-Form-Filename');
+  if (!encodedName || encodedName.length > 2400) return deny('Invalid filename');
+  let name: string;
+  try { name = decodeURIComponent(encodedName); } catch { return deny('Invalid filename'); }
+  const content = await readFormUpload(c);
+  const key = formUploadKey(name);
+  if (!await reserveFormUpload(db, page, target, propertyId, key, Date.now()))
+    return deny('Too many uploads', 429);
+  await bucket.put(key, content, { httpMetadata: { contentType: 'application/octet-stream' } });
+  if (!await finishFormUpload(db, key)) {
+    await bucket.delete(key);
+    return deny('This upload expired', 409);
+  }
+  return c.json({ url: `/uploads/${key}` });
+}
+
 async function uploadDatabaseFormFile(c: Context<AppEnv>, request: FormRequest) {
   c.header('Cache-Control', 'no-store');
   try {
-    const { DB: db, BUCKET: bucket } = c.env;
     const submissionId = c.req.param('submissionId') ?? '';
     const propertyId = c.req.param('propertyId') ?? '';
     if (!formUuidPattern.test(submissionId)) return deny('Invalid form submission');
-    const { page, view, old } = await activeDatabaseForm(db, request);
+    const { page, view, old } = await activeDatabaseForm(c.env.DB, request);
     const question = databaseFormResponseSchema(view, old.data.schema.properties, old.data.title).questions
       .find((entry) => entry.propertyId === propertyId);
     if (question?.type !== 'file') return formNotAvailable();
     const rowId = await formResponseRowId(page, view.id, request, submissionId);
     if (old.data.rows.some(({ id }) => id === rowId)) return deny('The response was already submitted', 409);
-    const encodedName = c.req.header('X-Form-Filename');
-    if (!encodedName || encodedName.length > 2400) return deny('Invalid filename');
-    let name: string;
-    try { name = decodeURIComponent(encodedName); } catch { return deny('Invalid filename'); }
-    const content = await readFormUpload(c);
-    const key = formUploadKey(name);
-    if (!await reserveFormUpload(db, page, { viewId: view.id, rowId, propertyId }, key, Date.now()))
-      return deny('Too many uploads', 429);
-    await bucket.put(key, content, { httpMetadata: { contentType: 'application/octet-stream' } });
-    if (!await finishFormUpload(db, key)) {
-      await bucket.delete(key);
-      return deny('This upload expired', 409);
-    }
-    return c.json({ url: `/uploads/${key}` });
+    return await stageFormFile(c, page, { viewId: view.id, rowId }, propertyId);
   } catch (error) {
     return errorResponse(c, error);
   }
@@ -2912,9 +2919,8 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
         children.push({ pageId, row, content: '' });
         if (files.length) {
           if (new Set(files.map(({ key }) => key)).size !== files.length) return deny('A file was used more than once');
-          formUpload = { viewId: view.id, rowId, pageId, files };
-          const ready = formUploadPreconditions(page, formUpload, now.getTime());
-          if (!await db.prepare(`SELECT 1 WHERE 1 ${ready.sql}`).bind(...ready.values).first()) {
+          formUpload = { target: { viewId: view.id, rowId }, pageId, files };
+          if (!await formUploadsReady(db, page, formUpload, now.getTime())) {
             if ((await getPageContent(db, page.id))?.content !== old.raw) continue;
             return c.json({ code: 'form_attachment_unavailable', error: 'An attachment expired or belongs to another response.' }, 409);
           }
@@ -2985,6 +2991,20 @@ databaseRouter.get('/submission-pages/:pageId', async (c) => {
   }
 });
 
+databaseRouter.post('/submission-pages/:pageId/files/:propertyId', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  try {
+    const { page, child, row, questions, actorId, canEdit } = await scopedFormSubmission(c, c.req.param('pageId'));
+    if (!canEdit) return deny('Access denied', 403);
+    const propertyId = c.req.param('propertyId');
+    if (!questions.some((question) => question.propertyId === propertyId && question.type === 'file'))
+      return deny('Unknown attachment question', 404);
+    return await stageFormFile(c, page, { child, actorId, rowId: row.id }, propertyId);
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
 databaseRouter.put('/submission-pages/:pageId', async (c) => {
   try {
     const { changes } = (await readBody(c) ?? {}) as { changes?: Record<string, { before: DbValue; after: DbValue }> };
@@ -2996,21 +3016,40 @@ databaseRouter.put('/submission-pages/:pageId', async (c) => {
       if (!scope.canEdit) return deny('Access denied', 403);
       const fields = new Map(scope.questions.map(({ propertyId, type }) => [propertyId, type]));
       const cells: Record<string, DbValue> = Object.create(null);
+      const files: FormUploadCommit['files'] = [];
       for (const [key, change] of Object.entries(changes)) {
         if (!fields.has(key) || !change || !Object.hasOwn(change, 'before') || !Object.hasOwn(change, 'after'))
           return deny('Unknown or invalid submission answer');
         const saved = row.cells[key] ?? null;
         if (equal(saved, change.after)) continue;
         if (!equal(saved, change.before)) return deny('The response changed. Reload before saving.', 409);
-        if (fields.get(key) === 'file' && (!Array.isArray(change.after) ||
-            change.after.some((url) => !Array.isArray(saved) || !saved.includes(url)))) return deny('Invalid attachment change');
+        if (fields.get(key) === 'file') {
+          if (!Array.isArray(change.after) || change.after.length > MAX_FORM_FILES_PER_QUESTION)
+            return deny('Invalid attachment change');
+          const existing = new Set(Array.isArray(saved) ? saved : []);
+          for (const url of change.after) {
+            if (existing.has(url)) continue;
+            if (typeof url !== 'string' || !url.startsWith('/uploads/') || !isFormFileKey(url.slice(9)))
+              return deny('Files must be uploaded through this response');
+            files.push({ key: url.slice(9), propertyId: key });
+          }
+        }
         cells[key] = change.after;
       }
       if (!Object.keys(cells).length) return c.json(projectFormSubmission(scope, row));
       const next = applyDatabaseMutation(old.data, { type: 'row.update', id: row.id, cells }, actorId);
       if (next.revision === old.data.revision) return c.json(projectFormSubmission(scope, row));
+      let formUpload: FormUploadCommit | undefined;
+      if (files.length) {
+        if (new Set(files.map(({ key }) => key)).size !== files.length) return deny('A file was used more than once');
+        formUpload = { target: { child, actorId, rowId: row.id }, pageId: child.id, files };
+        if (!await formUploadsReady(c.env.DB, page, formUpload, Date.now())) {
+          if ((await getPageContent(c.env.DB, page.id))?.content !== old.raw) continue;
+          return c.json({ code: 'form_attachment_unavailable', error: 'An attachment expired or belongs to another response.' }, 409);
+        }
+      }
       if (await commit(c.env.DB, page, old, next, [], true, undefined, workspaceActivityActor(c.get('user')),
-        { editorId: actorId, trackRowEdits: true, formSubmissionEdit: { page: child, actorId, rowId: row.id } })) {
+        { editorId: actorId, trackRowEdits: true, formUpload, formSubmissionEdit: { page: child, actorId, rowId: row.id } })) {
         const updated = next.rows.find(({ id }) => id === row.id)!;
         return c.json(projectFormSubmission(scope, updated));
       }

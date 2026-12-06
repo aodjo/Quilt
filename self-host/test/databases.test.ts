@@ -413,11 +413,13 @@ test('form attachments are staged for one response and downloaded through row or
     const { publicToken } = await share('public');
     const publicForm = `/api/form-responses/${publicToken}`;
     const bytes = new TextEncoder().encode('Example document');
-    const upload = async (path: string, submission: string, user?: string, propertyId = 'document', data: Uint8Array = bytes) =>
-      f.host.fetch(new Request(`http://localhost${path}/files/${submission}/${propertyId}`, {
+    const rawUpload = (path: string, user?: string, data: Uint8Array = bytes) =>
+      f.host.fetch(new Request(`http://localhost${path}`, {
         method: 'POST', headers: { 'X-Form-Filename': encodeURIComponent('견적서.txt'),
           ...(user && { cookie: f.cookies[user] }) }, body: data.slice().buffer,
       }));
+    const upload = (path: string, submission: string, user?: string, propertyId = 'document', data?: Uint8Array) =>
+      rawUpload(`${path}/files/${submission}/${propertyId}`, user, data);
     const id = crypto.randomUUID();
     assert.equal((await upload(publicForm, id, undefined, 'title')).status, 404);
     assert.equal((await upload(publicForm, id, undefined, 'document', new Uint8Array(5 * 1024 * 1024 + 1))).status, 413);
@@ -460,9 +462,46 @@ test('form attachments are staged for one response and downloaded through row or
     assert.equal(moved.status, 200, await moved.clone().text());
     assert.equal((await f.req('member', memberUrl)).status, 200);
     assert.equal((await f.req('other', memberUrl)).status, 404);
+    const responseEndpoint = `/api/database/submission-pages/${responsePageId}`;
+    const editUpload = responseEndpoint + '/files/document';
+    assert.equal((await rawUpload(editUpload, 'member')).status, 403);
+    assert.equal((await rawUpload(editUpload, 'other')).status, 404);
+    const grantEdit = async (user: string) => {
+      const grant = await f.req('owner', `/api/pages/${responsePageId}/sharing/people`, 'POST', {
+        email: `${user}@example.test`, permission: 'edit',
+      });
+      assert.equal(grant.status, 200, await grant.clone().text());
+    };
+    await grantEdit('member');
+    await grantEdit('other');
+    assert.equal((await rawUpload(responseEndpoint + '/files/title', 'member')).status, 404);
+    const addedFile = await rawUpload(editUpload, 'member', new TextEncoder().encode('Added file'));
+    assert.equal(addedFile.status, 200, await addedFile.clone().text());
+    const { url: addedUrl } = await addedFile.json() as { url: string };
+    const alternateFile = await rawUpload(editUpload, 'other', new TextEncoder().encode('Replacement file'));
+    assert.equal(alternateFile.status, 200, await alternateFile.clone().text());
+    const { url: replacementUrl } = await alternateFile.json() as { url: string };
+    const edit = (actor: string, before: string[], after: string[]) => f.req(actor, responseEndpoint, 'PUT', {
+      changes: { document: { before, after } },
+    });
+    assert.equal((await f.req('owner', addedUrl)).status, 404);
+    assert.equal((await edit('member', [memberUrl], [memberUrl, replacementUrl])).status, 409);
+    const addition = await Promise.all([
+      edit('member', [memberUrl], [memberUrl, addedUrl]),
+      edit('member', [memberUrl], [memberUrl, addedUrl]),
+    ]);
+    for (const result of addition) assert.equal(result.status, 200, await result.clone().text());
+    assert.equal(await (await f.req('member', addedUrl)).text(), 'Added file');
+    assert.equal((await f.req('member', memberUrl)).status, 200);
+    assert.equal((await edit('other', [memberUrl], [replacementUrl])).status, 409);
+    const replacement = await edit('other', [memberUrl, addedUrl], [replacementUrl]);
+    assert.equal(replacement.status, 200, await replacement.clone().text());
+    assert.equal(await (await f.req('member', replacementUrl)).text(), 'Replacement file');
+    assert.equal((await f.req('owner', addedUrl)).status, 404);
     await discardExpiredFormUploads(f.host.bindings.DB, f.host.bindings.BUCKET, Date.now() + 31 * 60_000);
     assert.equal(await f.host.bindings.BUCKET.get(orphan.url.slice(9)), null);
     assert.equal((await f.req('owner', url)).status, 200);
+    assert.equal((await f.req('member', replacementUrl)).status, 200);
   } finally { await f.close(); }
 });
 
