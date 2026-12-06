@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
 import { fetchDatabaseViewIndex, type DatabaseViewIndex } from '../lib/api';
-import { databaseViewPath } from '../lib/databaseView';
+import { databaseViewPath, databaseViewPreferenceKey, readDatabaseViewPreference } from '../lib/databaseView';
 import { useWorkspaces } from '../workspaces';
 import './sidebar-database-views.css';
 
@@ -69,6 +69,12 @@ export function SidebarDatabaseViews({ id, indent, isActive, activeViewId }: {
   }, [id, isActive, requestKey]);
 
   const index = result?.key === requestKey ? result.views : undefined;
+  const requested = isActive
+    ? activeViewId ?? readDatabaseViewPreference(databaseViewPreferenceKey(id, actorId, workspaceId))
+    : null;
+  const selectedViewId = isActive && index
+    ? index.views.find((view) => view.id === requested)?.id ?? index.defaultViewId
+    : undefined;
 
   return (
     <li className="sidebar-database-views">
@@ -87,7 +93,7 @@ export function SidebarDatabaseViews({ id, indent, isActive, activeViewId }: {
           <li key={view.id}>
             <Link
               to={databaseViewPath(id, view.id)}
-              aria-current={activeViewId === view.id ? 'page' : undefined}
+              aria-current={selectedViewId === view.id ? 'step' : undefined}
               className="sidebar-database-view"
               style={{ paddingLeft: indent }}
             >

@@ -29,7 +29,7 @@
   background: var(--bg-hover);
 }
 
-.sidebar-database-view[aria-current='page'] {
+.sidebar-database-view[aria-current='step'] {
   background: var(--bg-active);
 }
 

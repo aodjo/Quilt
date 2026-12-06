@@ -41,6 +41,7 @@ import {
   databaseViewPath,
   databaseViewPreferenceKey,
   isCompleteDatabaseFilter,
+  readDatabaseViewPreference,
   rowOpenMode,
   seedNewRowStatus,
   visibleRows,
@@ -212,13 +213,7 @@ function DatabasePanel({
   const [workspaceId] = useState(api.getWorkspaceId);
   const selectionKey = databaseViewPreferenceKey(pageId, context.user?.id, workspaceId);
   const displayKey = `${selectionKey}:display`;
-  const [selected, setSelected] = useState(() => {
-    try {
-      return localStorage.getItem(selectionKey) ?? '';
-    } catch {
-      return '';
-    }
-  });
+  const [selected, setSelected] = useState(() => readDatabaseViewPreference(selectionKey));
   const [viewDisplay, setViewDisplay] = useState<ViewDisplay>(() => {
     try {
       const value = localStorage.getItem(displayKey);
@@ -535,8 +530,9 @@ function DatabasePanel({
   const canChangeMetadata = canEdit && !embedded;
   const shareViewInUrl = !fixedViewId && (!embedded || publicLink);
   const viewFromUrl = shareViewInUrl ? params.get('view') : null;
-  const selectedId = viewFromUrl ?? selected;
   const validUrlView = viewFromUrl && data?.views.some(({ id }) => id === viewFromUrl) ? viewFromUrl : null;
+  if (validUrlView && validUrlView !== selected) setSelected(validUrlView);
+  const selectedId = viewFromUrl ?? selected;
   useEffect(() => {
     if (!validUrlView) return;
     try {

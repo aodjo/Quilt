@@ -54,6 +54,14 @@ export function databaseViewPreferenceKey(
   return `quilt.database.view:${actorId ?? 'link'}:${workspaceId ?? 'link'}:${pageId}`;
 }
 
+export function readDatabaseViewPreference(key: string) {
+  try {
+    return localStorage.getItem(key) ?? '';
+  } catch {
+    return '';
+  }
+}
+
 export function rowOpenMode(view: Pick<DbView, 'type' | 'rowOpenMode'>) {
   return view.rowOpenMode ?? (view.type === 'gallery' || view.type === 'calendar' ? 'center' : 'side');
 }

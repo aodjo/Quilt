@@ -171,13 +171,12 @@ export function SidebarItem({
   };
 
   const dropClass = dropPosition ? `drop-${dropPosition}` : '';
-  const activeViewId = isActive && isDb ? new URLSearchParams(location.search).get('view') : null;
-  const currentRow = isActive && (!open || !activeViewId);
+  const databaseParams = isActive && isDb ? new URLSearchParams(location.search) : null;
 
   return (
     <li>
       <div
-        className={`nav-row ${currentRow ? 'active' : ''} ${dropClass}`}
+        className={`nav-row ${isActive ? 'active' : ''} ${dropClass}`}
         style={{ paddingLeft: indent }}
         draggable={canEdit && Boolean(onDropItem || onDragStart)}
         onDragStart={handleDragStart}
@@ -218,7 +217,7 @@ export function SidebarItem({
           to={`/${item.id}`}
           className="nav-row-link"
           draggable={false}
-          aria-current={currentRow ? 'page' : undefined}
+          aria-current={isActive ? 'page' : undefined}
           onContextMenu={
             onContextMenu
               ? (e) => {
@@ -247,7 +246,12 @@ export function SidebarItem({
       {open && canExpand && (
         <ul id={childrenId}>
           {isDb ? (
-            <SidebarDatabaseViews id={item.id} indent={indent + 12} isActive={isActive} activeViewId={activeViewId} />
+            <SidebarDatabaseViews
+              id={item.id}
+              indent={indent + 12}
+              isActive={isActive && !databaseParams?.get('linkedView')}
+              activeViewId={databaseParams?.get('view') ?? null}
+            />
           ) : (
             <>
               {children.map((child) => (
