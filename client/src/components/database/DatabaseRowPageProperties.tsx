@@ -178,7 +178,13 @@ export function DatabaseRowPageProperties({
         readOnly={!canEdit}
         choices={choices}
         onRunButton={canEdit
-          ? (propertyId, expected) => mutate({ type: 'row.runButton', id: row.id, propertyId, expected })
+          ? async (propertyId, expected) => {
+              await mutate({ type: 'row.runButton', id: row.id, propertyId, expected });
+              if (currentDatabase.current === databaseId && expected.open?.kind === 'row' && expected.open.mode !== 'page') {
+                const query = new URLSearchParams({ row: row.id, rowMode: expected.open.mode });
+                navigate(`/${encodeURIComponent(databaseId)}?${query}`);
+              }
+            }
           : undefined}
         onChange={(propertyId, value) =>
           void mutate({ type: 'row.update', id: row.id, cells: { [propertyId]: value } })

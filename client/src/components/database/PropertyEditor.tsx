@@ -13,6 +13,7 @@ import type {
 } from '../../../../worker/src/lib/database-types';
 import { validateFormula } from '../../../../worker/src/lib/database-formula';
 import { isDatabaseIdPrefix, normalizeDatabaseIdPrefix, suggestDatabaseIdPrefix } from '../../../../worker/src/lib/database-unique-id';
+import { databaseButtonUrl } from '../../../../worker/src/lib/database-button';
 import {
   DATABASE_STATUS_CATEGORIES,
   DEFAULT_NEW_STATUS_OPTION_ID,
@@ -142,7 +143,11 @@ export function PropertyEditor({
     (type === 'relation' && !databaseId) ||
     (type === 'rollup' && (!relationId || !targetPropertyId)) ||
     (type === 'unique_id' && (invalidPrefix || hasOtherUniqueId)) ||
-    (type === 'button' && !!button.confirm && Object.values(button.confirm).some((value) => !value.trim()));
+    (type === 'button' && (
+      (!!button.confirm && Object.values(button.confirm).some((value) => !value.trim())) ||
+      (button.open?.kind === 'page' && !button.open.pageId) ||
+      (button.open?.kind === 'url' && !databaseButtonUrl(button.open.url))
+    ));
 
   useEffect(() => {
     const element = dialog.current!,

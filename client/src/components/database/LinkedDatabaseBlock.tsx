@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Pin, PinOff, Table2 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { databaseRowDescendants, structureLockedFor } from '../../../../worker/src/lib/database';
-import { DATABASE_FILTER_LIMIT, type DbFilterExpression, type DbLinkedPropertyOperation } from '../../../../worker/src/lib/database-types';
+import { DATABASE_FILTER_LIMIT, type DbFilterExpression, type DbLinkedPropertyOperation, type DbRowOpenMode } from '../../../../worker/src/lib/database-types';
 import { countFilterExpressions, filterConditions, isFilterGroup, pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
 import { canPinSidebarView } from '../../../../worker/src/lib/sidebar-types';
 import { useAppContext } from '../../App';
@@ -24,6 +24,7 @@ import { DatabaseNewRow } from './DatabaseNewRow';
 import { DatabaseToolbar } from './DatabaseToolbar';
 import { DatabaseSurface } from './DatabaseSurface';
 import type { ChangeOptionColor } from './CellValue';
+import type { RunDatabaseRowButton } from './DatabaseButtonCell';
 import { canMoveDatabaseRow, databaseRowMoveItem, DatabaseRowMoveDialog, type DatabaseRowMoveItem } from './DatabaseRowMoveDialog';
 import { useDatabaseRowHistory } from './useDatabaseRowHistory';
 import { useDatabaseHistoryShortcuts } from './useDatabaseHistoryShortcuts';
@@ -233,14 +234,14 @@ export function LinkedDatabaseBlock({
     await context.refreshPages();
     if (isCurrent()) navigate(`/${encodeURIComponent(pageId)}`);
   };
-  const openRow = async (entry: DbRow, expectedRevision?: number) => {
-    if (openingRow.current || entry.id === currentRow?.id || !isCurrent()) return;
+  const openRow = async (entry: DbRow, expectedRevision?: number, requestedMode?: DbRowOpenMode) => {
+    const mode = requestedMode ?? rowOpenMode(selectedView);
+    if (openingRow.current || (entry.id === currentRow?.id && mode === peek?.mode) || !isCurrent()) return;
     openingRow.current = true;
     setError('');
     try {
       if (flushRow.current && !await flushRow.current()) return;
       if (!isCurrent()) return;
-      const mode = rowOpenMode(selectedView);
       if (mode === 'page') {
         const { pageId } = await api.databaseRowPage(loadedSourceId, entry.id, workspaceId.current);
         if (isCurrent()) await openFullRow(pageId);
@@ -329,6 +330,14 @@ export function LinkedDatabaseBlock({
   const editSourceProperty = async (action: api.DbMutation) => {
     await mutate(action);
     await refresh.current();
+  };
+  const runButton: RunDatabaseRowButton = async (id, propertyId, expected) => {
+    const updated = await mutate({ type: 'row.runButton', id, propertyId, expected });
+    await refresh.current();
+    if (expected.open?.kind === 'row') {
+      const item = updated.rows.find((entry) => entry.id === id);
+      if (item) await openRow(item, updated.revision, expected.open.mode);
+    }
   };
   const changeOptionColor: ChangeOptionColor = (id, optionId, color) =>
     editSourceProperty({ type: 'property.option.color', id, optionId, color });
@@ -479,9 +488,7 @@ export function LinkedDatabaseBlock({
           canEdit ? (row, property, value) => void update(row, { [property.id]: value }) : undefined
         }
         onUpdateCells={canEdit ? (row, cells) => void update(row, cells) : undefined}
-        onRunButton={canEdit
-          ? (id, propertyId, expected) => editSourceProperty({ type: 'row.runButton', id, propertyId, expected })
-          : undefined}
+        onRunButton={canEdit ? runButton : undefined}
         onBulkMutate={canEdit && actorId ? async (action) => {
           const updated = await mutate(action);
           await refresh.current();
@@ -529,7 +536,7 @@ export function LinkedDatabaseBlock({
         registerNavigationFlush={registerRowFlush}
         onChange={(propertyId, value) => void update(currentRow, { [propertyId]: value })}
         onRunButton={canEditPeek
-          ? (propertyId, expected) => editSourceProperty({ type: 'row.runButton', id: currentRow.id, propertyId, expected })
+          ? (propertyId, expected) => runButton(currentRow.id, propertyId, expected)
           : undefined}
         onUpload={canEditPeek ? (files) => Promise.all(files.map(async (file) => (await api.uploadFile(file)).url)) : undefined}
         onCreateOption={canConfigurePeek ? (property, name) => createDatabaseOption(mutate, property, name, t('dbx.saveFailed')) : undefined}

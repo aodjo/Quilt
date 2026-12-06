@@ -68,6 +68,8 @@ import { pageArchiveChanged, usePageArchive } from '../hooks/usePageArchive';
 import { commentNotificationIds, usePageComments } from '../hooks/usePageComments';
 import { DatabaseSurface } from './database/DatabaseSurface';
 import type { ChangeOptionColor } from './database/CellValue';
+import type { DbRowOpenMode } from '../../../worker/src/lib/database-types';
+import type { RunDatabaseRowButton } from './database/DatabaseButtonCell';
 import { DatabaseViewActionDialog } from './database/DatabaseViewActionDialog';
 import { DatabaseViewTabs } from './database/DatabaseViewTabs';
 import { canPinSidebarView } from '../../../worker/src/lib/sidebar-types';
@@ -638,11 +640,14 @@ function DatabasePanel({
   const rowId = fixedViewId ? null : params.get('row'),
     row = data?.rows.find((row) => row.id === rowId);
   const hierarchyRow = hierarchyDialog && data?.rows.find((row) => row.id === hierarchyDialog.id);
-  const openMode = view ? rowOpenMode(view) : 'side';
+  const viewOpenMode = view ? rowOpenMode(view) : 'side';
+  const requestedRowMode = rowId ? params.get('rowMode') : null;
+  const openMode = requestedRowMode === 'side' || requestedRowMode === 'center' ? requestedRowMode : viewOpenMode;
   const readOnlyPublicRow = publicLink && (!canEdit || view?.type === 'chart');
   const closeRow = () => {
     const next = new URLSearchParams(params);
     next.delete('row');
+    next.delete('rowMode');
     setParams(next, { replace: true });
   };
   const navigateToRow = async (childId: string) => {
@@ -651,15 +656,16 @@ function DatabasePanel({
     if (rowId) closeRow();
     navigate(`${publicLink ? '/l' : ''}/${childId}`);
   };
-  const showRow = async (entry: DbRow) => {
-    if (entry.id === rowId || navigatingRow.current) return;
+  const showRow = async (entry: DbRow, requestedMode?: DbRowOpenMode) => {
+    const mode = requestedMode ?? viewOpenMode;
+    if ((entry.id === rowId && mode === openMode) || navigatingRow.current) return;
     navigatingRow.current = true;
     setRowOpenError('');
     try {
       if (beforeOpenRow && !(await beforeOpenRow())) return;
       if (flushRow.current && !(await flushRow.current())) return;
       if (!active.current) return;
-      if (openMode === 'page') {
+      if (mode === 'page') {
         const childId = readOnlyPublicRow
           ? entry.pageId
           : (await api.databaseRowPage(pageId, entry.id, workspaceId)).pageId;
@@ -669,17 +675,26 @@ function DatabasePanel({
         }
       }
       if (fixedViewId) {
-        navigate(`${databaseViewPath(pageId, fixedViewId)}&row=${encodeURIComponent(entry.id)}`);
+        navigate(`${databaseViewPath(pageId, fixedViewId)}&row=${encodeURIComponent(entry.id)}${requestedMode && mode !== 'page' ? `&rowMode=${mode}` : ''}`);
         return;
       }
       const next = new URLSearchParams(params);
       next.set('row', entry.id);
+      if (requestedMode && mode !== 'page') next.set('rowMode', mode);
+      else next.delete('rowMode');
       setParams(next, { replace: true });
     } catch (cause) {
       if (active.current)
         setRowOpenError(cause instanceof Error ? cause.message : t('dbx.row.loadFailed'));
     } finally {
       navigatingRow.current = false;
+    }
+  };
+  const runButton: RunDatabaseRowButton = async (id, propertyId, expected) => {
+    const result = await mutate({ type: 'row.runButton', id, propertyId, expected });
+    if (expected.open?.kind === 'row') {
+      const item = result.rows.find((entry) => entry.id === id);
+      if (item) await showRow(item, expected.open.mode);
     }
   };
   const updateCell = (row: DbRow, property: DbProperty, value: DbValue) =>
@@ -1133,9 +1148,7 @@ function DatabasePanel({
           onOpen: (row) => void openDiscussion(row),
         } : undefined}
         onUpdate={updateCell}
-        onRunButton={canEdit && !publicLink && !archivedOnly
-          ? (id, propertyId, expected) => mutate({ type: 'row.runButton', id, propertyId, expected })
-          : undefined}
+        onRunButton={canEdit && !publicLink && !archivedOnly ? runButton : undefined}
         onUpdateCells={(row, cells) => perform({ type: 'row.update', id: row.id, cells })}
         onBulkMutate={canEdit && actorId && !publicLink && !readOnly ? (action) => {
           if (action.type !== 'row.paste' || !action.append?.length) return mutate(action);
@@ -1542,7 +1555,7 @@ function DatabasePanel({
           registerNavigationFlush={registerRowFlush}
           choices={choices}
           onRunButton={canEdit && !publicLink
-            ? (propertyId, expected) => mutate({ type: 'row.runButton', id: row.id, propertyId, expected })
+            ? (propertyId, expected) => runButton(row.id, propertyId, expected)
             : undefined}
           onUpload={upload}
           onCreateOption={canConfigure ? createOption : undefined}

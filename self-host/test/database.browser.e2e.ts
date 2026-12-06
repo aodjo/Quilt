@@ -533,8 +533,71 @@ try {
   await confirmAction.waitFor({ state: 'hidden' });
   const updatedActionDb = await request<DbData>(owner, `/api/database/${actionDb.id}`);
   assert.equal(updatedActionDb.rows.find(({ id }) => id === 'action-second')?.cells.done, true);
-  await actionPage.close();
   console.log('Verified: an unset button is disabled, and confirmation and cancellation control edits to the pressed row.');
+
+  stage = 'button opens row previews, an existing page, and a URL';
+  await actionPage.goto(`${origin}/${actionDb.id}`);
+  await actionPage.getByRole('button', { name: t('dbx.addProperty'), exact: true }).click();
+  await actionPage.locator('.qdb-property-type-picker:popover-open [data-property-type="button"]').click();
+  const openProperty = `${t('dbx.property.type.button')} 2`;
+  await openColumnPropertyEditor(actionPage, openProperty);
+  await actionEditor.getByRole('textbox', { name: t('dbx.button.label'), exact: true }).fill('열기 실행');
+  const openTarget = actionEditor.getByRole('combobox', { name: t('dbx.button.open'), exact: true });
+  await openTarget.selectOption('row');
+  const openingMode = actionEditor.getByRole('combobox', { name: t('dbx.button.open.mode'), exact: true });
+  assert.equal(await openingMode.inputValue(), 'center');
+  const saveOpen = () => actionEditor.getByRole('button', { name: t('dbx.property.save'), exact: true }).click();
+  await saveOpen();
+  await actionEditor.waitFor({ state: 'hidden' });
+  const openButton = firstAction.getByRole('button', { name: '열기 실행', exact: true });
+  await openButton.click();
+  await actionPage.locator('.qdb-row-overlay[data-mode="center"] .qdb-row-detail').waitFor();
+  await actionPage.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await actionPage.locator('.qdb-row-overlay').waitFor({ state: 'hidden' });
+
+  await openColumnPropertyEditor(actionPage, openProperty);
+  await openingMode.selectOption('side');
+  await saveOpen();
+  await actionEditor.waitFor({ state: 'hidden' });
+  await openButton.click();
+  await actionPage.locator('.qdb-row-overlay[data-mode="side"] .qdb-row-detail').waitFor();
+  await actionPage.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await actionPage.locator('.qdb-row-overlay').waitFor({ state: 'hidden' });
+
+  await openColumnPropertyEditor(actionPage, openProperty);
+  await openingMode.selectOption('page');
+  await saveOpen();
+  await actionEditor.waitFor({ state: 'hidden' });
+  await openButton.click();
+  const openedFirst = await request<{ pageId: string }>(owner, `/api/database/${actionDb.id}/row/action-first/page`);
+  await actionPage.waitForURL(`${origin}/${openedFirst.pageId}`);
+  await actionPage.getByRole('heading', { name: '첫 작업', exact: true }).waitFor();
+
+  await actionPage.goto(`${origin}/${actionDb.id}`);
+  await openColumnPropertyEditor(actionPage, openProperty);
+  await openTarget.selectOption('page');
+  await actionEditor.getByRole('combobox', { name: t('dbx.button.open.destination'), exact: true })
+    .selectOption(actionDocument.pageId);
+  await saveOpen();
+  await actionEditor.waitFor({ state: 'hidden' });
+  await openButton.click();
+  await actionPage.waitForURL(`${origin}/${actionDocument.pageId}`);
+
+  await actionPage.goto(`${origin}/${actionDb.id}`);
+  await openColumnPropertyEditor(actionPage, openProperty);
+  await openTarget.selectOption('url');
+  const address = actionEditor.getByRole('textbox', { name: t('dbx.button.open.address'), exact: true });
+  await address.fill('javascript:alert(1)');
+  assert.equal(await actionEditor.getByRole('button', { name: t('dbx.property.save'), exact: true }).isDisabled(), true);
+  await address.fill(`${origin}/healthz?button=1`);
+  await saveOpen();
+  await actionEditor.waitFor({ state: 'hidden' });
+  const [buttonTab] = await Promise.all([actionPage.waitForEvent('popup'), openButton.click()]);
+  await buttonTab.waitForURL(`${origin}/healthz?button=1`);
+  assert.equal(await buttonTab.evaluate(() => window.opener), null);
+  await buttonTab.close();
+  await actionPage.close();
+  console.log('Verified: database buttons open row previews, full row pages, selected pages and web addresses.');
 
   stage = 'delayed mutation and cell draft';
   let release!: () => void,

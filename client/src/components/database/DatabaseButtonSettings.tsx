@@ -1,5 +1,8 @@
+import { useId } from 'react';
 import { Trash2 } from 'lucide-react';
-import { DATABASE_BUTTON_TARGET_TYPES, type DbButtonSettings, type DbProperty } from '../../../../worker/src/lib/database-types';
+import { DATABASE_BUTTON_TARGET_TYPES, type DbButtonSettings, type DbProperty, type DbRowOpenMode } from '../../../../worker/src/lib/database-types';
+import { databaseButtonUrl } from '../../../../worker/src/lib/database-button';
+import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
 import { CellEditor } from './CellValue';
 
@@ -12,11 +15,21 @@ export function DatabaseButtonSettings({ settings, properties, disabled, onChang
   onChange: (settings: DbButtonSettings) => void;
 }) {
   const { t } = useI18n();
+  const { pages } = useAppContext();
   const edits = settings.edits ?? [];
+  const destination = settings.open;
+  const addressErrorId = useId();
+  const invalidAddress = destination?.kind === 'url' && !!destination.url && !databaseButtonUrl(destination.url);
   const available = properties.filter(({ type, id }) =>
     DATABASE_BUTTON_TARGET_TYPES.includes(type as EditableType) && !edits.some((edit) => edit.propertyId === id));
   const updateConfirmation = (field: 'message' | 'accept' | 'cancel', value: string) => {
     if (settings.confirm) onChange({ ...settings, confirm: { ...settings.confirm, [field]: value } });
+  };
+  const chooseDestination = (kind: string) => {
+    if (kind === 'row') onChange({ ...settings, open: { kind, mode: 'center' } });
+    else if (kind === 'page') onChange({ ...settings, open: { kind, pageId: '' } });
+    else if (kind === 'url') onChange({ ...settings, open: { kind, url: '' } });
+    else onChange({ ...settings, open: undefined });
   };
   return (
     <fieldset className="qdb-button-settings" disabled={disabled}>
@@ -55,6 +68,51 @@ export function DatabaseButtonSettings({ settings, properties, disabled, onChang
           {available.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
         </select>
       </label>
+      <label>
+        {t('dbx.button.open')}
+        <select value={destination?.kind ?? ''} onChange={(event) => chooseDestination(event.currentTarget.value)}>
+          <option value="">{t('dbx.button.open.none')}</option>
+          <option value="row">{t('dbx.button.open.row')}</option>
+          <option value="page">{t('dbx.button.open.page')}</option>
+          <option value="url">{t('dbx.button.open.url')}</option>
+        </select>
+      </label>
+      {destination?.kind === 'row' && (
+        <label>
+          {t('dbx.button.open.mode')}
+          <select value={destination.mode} onChange={(event) => onChange({
+            ...settings, open: { ...destination, mode: event.currentTarget.value as DbRowOpenMode },
+          })}>
+            <option value="side">{t('dbx.button.open.side')}</option>
+            <option value="center">{t('dbx.button.open.center')}</option>
+            <option value="page">{t('dbx.button.open.full')}</option>
+          </select>
+        </label>
+      )}
+      {destination?.kind === 'page' && (
+        <label>
+          {t('dbx.button.open.destination')}
+          <select value={destination.pageId} onChange={(event) => onChange({
+            ...settings, open: { ...destination, pageId: event.currentTarget.value },
+          })}>
+            <option value="">{t('dbx.button.open.choosePage')}</option>
+            {destination.pageId && !pages[destination.pageId] &&
+              <option value={destination.pageId}>{t('dbx.button.open.unavailable')}</option>}
+            {Object.values(pages).sort((first, second) => first.title.localeCompare(second.title)).map(({ id, title }) =>
+              <option key={id} value={id}>{title || t('common.untitled')}</option>)}
+          </select>
+        </label>
+      )}
+      {destination?.kind === 'url' && (
+        <label>
+          {t('dbx.button.open.address')}
+          <input type="url" maxLength={2000} value={destination.url}
+            aria-label={t('dbx.button.open.address')} aria-invalid={invalidAddress}
+            aria-describedby={invalidAddress ? addressErrorId : undefined}
+            onChange={(event) => onChange({ ...settings, open: { ...destination, url: event.currentTarget.value } })} />
+          {invalidAddress && <span id={addressErrorId} className="qdb-property-error">{t('dbx.button.open.invalidAddress')}</span>}
+        </label>
+      )}
       <label className="qdb-button-confirm-toggle">
         <input type="checkbox" checked={!!settings.confirm} onChange={(event) => onChange({
           ...settings,
