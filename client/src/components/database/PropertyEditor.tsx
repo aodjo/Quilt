@@ -13,7 +13,7 @@ import type {
 } from '../../../../worker/src/lib/database-types';
 import { validateFormula } from '../../../../worker/src/lib/database-formula';
 import { isDatabaseIdPrefix, normalizeDatabaseIdPrefix, suggestDatabaseIdPrefix } from '../../../../worker/src/lib/database-unique-id';
-import { databaseButtonOpeningOrderValid, databaseButtonOpenings, databaseButtonUrl, databaseButtonVariableError } from '../../../../worker/src/lib/database-button';
+import { databaseButtonConfirmations, databaseButtonOpeningOrderValid, databaseButtonOpenings, databaseButtonUrl, databaseButtonVariableError } from '../../../../worker/src/lib/database-button';
 import {
   DATABASE_STATUS_CATEGORIES,
   DEFAULT_NEW_STATUS_OPTION_ID,
@@ -149,8 +149,8 @@ export function PropertyEditor({
       !validButtonPageEdits(button.editPages) ||
       !validButtonEditFormulas(button, data.schema.properties) ||
       !!databaseButtonVariableError(button) ||
-      (button.confirm && (!button.confirm.accept.trim() || !button.confirm.cancel.trim() ||
-        !validButtonMessage(button.confirm.message, data.schema.properties))) ||
+      [...databaseButtonConfirmations(button).values()].some(({ accept, cancel, message }) =>
+        !accept.trim() || !cancel.trim() || !validButtonMessage(message, data.schema.properties)) ||
       !databaseButtonOpeningOrderValid(button) ||
       [...databaseButtonOpenings(button).values()].some((target) =>
         (target.kind === 'page' && !target.pageId) || (target.kind === 'url' && !databaseButtonUrl(target.url))) ||

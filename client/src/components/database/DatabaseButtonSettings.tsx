@@ -1,8 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Copy, GripVertical, Plus, Sigma, Trash2 } from 'lucide-react';
 import {
-  DATABASE_BUTTON_TARGET_TYPES, MAX_BUTTON_CONFIRMATION_LENGTH, MAX_BUTTON_OPEN_ACTIONS, MAX_BUTTON_PAGE_CREATE_ACTIONS, MAX_BUTTON_PAGE_EDIT_ACTIONS,
-  MAX_BUTTON_VARIABLES, type DbButtonCreatePage, type DbButtonEdit, type DbButtonEditPages,
+  DATABASE_BUTTON_TARGET_TYPES, MAX_BUTTON_CONFIRMATION_LENGTH, MAX_BUTTON_CONFIRMATIONS, MAX_BUTTON_OPEN_ACTIONS,
+  MAX_BUTTON_PAGE_CREATE_ACTIONS, MAX_BUTTON_PAGE_EDIT_ACTIONS, MAX_BUTTON_VARIABLES,
+  type DbButtonConfirmation, type DbButtonCreatePage, type DbButtonEdit, type DbButtonEditPages,
   type DbButtonOpen, type DbButtonSettings, type DbButtonStep, type DbButtonVariable, type DbData, type DbProperty, type DbRowOpenMode,
 } from '../../../../worker/src/lib/database-types';
 import {
@@ -57,6 +58,10 @@ function ButtonStepOrder({ settings, disabled, onChange }: {
     if (step === 'pageIcon') return t('dbx.button.icon.action');
     if (step === 'notify') return t('dbx.button.notify.enabled');
     if (step === 'confirm') return t('dbx.button.order.confirm');
+    if (step.startsWith('confirm:')) {
+      const index = settings.confirmations?.findIndex(({ id }) => `confirm:${id}` === step) ?? 0;
+      return t('dbx.button.confirm.step', { number: index + 1 + Number(!!settings.confirm) });
+    }
     if (step === 'open') return t('dbx.button.open');
     const opening = openings.get(step);
     if (opening) {
@@ -622,6 +627,27 @@ function ButtonOpenSettings({ destination, openCreationChoices, variables, allow
   </>;
 }
 
+function ButtonConfirmationFields({ action, properties, members, variables, onChange }: {
+  action: DbButtonConfirmation;
+  properties: readonly DbProperty[];
+  members: readonly WorkspaceMember[] | undefined;
+  variables: readonly DbButtonVariable[];
+  onChange: (action: DbButtonConfirmation) => void;
+}) {
+  const { t } = useI18n();
+  return <>
+    <DatabaseButtonMessage message={action.message} messageLabel={t('dbx.button.confirm.message')}
+      limit={MAX_BUTTON_CONFIRMATION_LENGTH} properties={properties} members={members}
+      variables={databaseButtonFormulaVariables(variables)} onChange={(message) => onChange({ ...action, message })} />
+    {(['accept', 'cancel'] as const).map((field) => (
+      <label key={field}>
+        {t(`dbx.button.confirm.${field}`)}
+        <input value={action[field]} maxLength={60} onChange={(event) => onChange({ ...action, [field]: event.currentTarget.value })} />
+      </label>
+    ))}
+  </>;
+}
+
 export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled, onChange: update }: {
   settings: DbButtonSettings;
   data: DbData;
@@ -630,7 +656,8 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
   onChange: (settings: DbButtonSettings) => void;
 }) {
   const { t } = useI18n();
-  const { members, loading: loadingMembers } = useButtonWorkspaceMembers(!!(settings.notify || settings.confirm));
+  const extraConfirmations = settings.confirmations ?? [];
+  const { members, loading: loadingMembers } = useButtonWorkspaceMembers(!!(settings.notify || settings.confirm || extraConfirmations.length));
   const create = settings.create;
   const extraCreations = settings.createPages ?? [];
   const creations = databaseButtonCreations(settings);
@@ -682,8 +709,12 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
   const extraOpenings = settings.openPages ?? [];
   const openings = databaseButtonOpenings(settings);
   const firstOpening = order.find((step) => openings.has(step));
-  const updateConfirmation = (patch: Partial<NonNullable<DbButtonSettings['confirm']>>) => {
-    if (settings.confirm) onChange({ ...settings, confirm: { ...settings.confirm, ...patch } });
+  const defaultConfirmation = (): DbButtonConfirmation => ({
+    message: t('dbx.button.confirmDefault'), accept: t('dbx.button.run'), cancel: t('dbx.property.cancel'),
+  });
+  const addConfirmation = () => {
+    const id = crypto.randomUUID();
+    onChange({ ...settings, confirmations: [...extraConfirmations, { id, ...defaultConfirmation() }], order: [...order, `confirm:${id}`] });
   };
   return (
     <fieldset className="qdb-button-settings" disabled={disabled}>
@@ -787,27 +818,31 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         <Plus size={15} aria-hidden="true" />{t('dbx.button.open.add')}
       </button>}
       <label className="qdb-button-confirm-toggle">
-        <input type="checkbox" checked={!!settings.confirm} onChange={(event) => onChange({
+        <input type="checkbox" checked={!!settings.confirm} disabled={!settings.confirm && extraConfirmations.length >= MAX_BUTTON_CONFIRMATIONS}
+          onChange={(event) => onChange({
           ...settings,
-          confirm: event.currentTarget.checked ? {
-            message: t('dbx.button.confirmDefault'), accept: t('dbx.button.run'), cancel: t('dbx.property.cancel'),
-          } : undefined,
+          confirm: event.currentTarget.checked ? defaultConfirmation() : undefined,
         })} />
         {t('dbx.button.requireConfirmation')}
       </label>
-      {settings.confirm && <>
-        <DatabaseButtonMessage message={settings.confirm.message} messageLabel={t('dbx.button.confirm.message')}
-          limit={MAX_BUTTON_CONFIRMATION_LENGTH} properties={data.schema.properties} members={members}
-          variables={databaseButtonFormulaVariables(variablesBefore('confirm'))}
-          onChange={(message) => updateConfirmation({ message })} />
-        {(['accept', 'cancel'] as const).map((field) => (
-          <label key={field}>
-            {t(`dbx.button.confirm.${field}`)}
-            <input value={settings.confirm![field]} maxLength={60}
-              onChange={(event) => updateConfirmation({ [field]: event.currentTarget.value })} />
-          </label>
-        ))}
-      </>}
+      {settings.confirm && <ButtonConfirmationFields action={settings.confirm} properties={data.schema.properties}
+        members={members} variables={variablesBefore('confirm')} onChange={(confirm) => onChange({ ...settings, confirm })} />}
+      {extraConfirmations.map(({ id, ...action }, index) => <fieldset key={id} className="qdb-button-settings">
+        <legend>{t('dbx.button.confirm.step', { number: index + 1 + Number(!!settings.confirm) })}</legend>
+        <ButtonConfirmationFields action={action} properties={data.schema.properties}
+          members={members} variables={variablesBefore(`confirm:${id}`)} onChange={(next) => onChange({
+            ...settings, confirmations: extraConfirmations.map((entry) => entry.id === id ? { id, ...next } : entry),
+          })} />
+        <button type="button" className="qdb-property-text-button" onClick={() => onChange({
+          ...settings, confirmations: extraConfirmations.filter((entry) => entry.id !== id),
+        })}>
+          <Trash2 size={15} aria-hidden="true" />{t('dbx.button.confirm.remove')}
+        </button>
+      </fieldset>)}
+      {(settings.confirm || extraConfirmations.length > 0) && <button type="button" className="qdb-property-text-button"
+        disabled={extraConfirmations.length + Number(!!settings.confirm) >= MAX_BUTTON_CONFIRMATIONS} onClick={addConfirmation}>
+        <Plus size={15} aria-hidden="true" />{t('dbx.button.confirm.add')}
+      </button>}
       <ButtonStepOrder settings={settings} disabled={disabled} onChange={(order) => onChange({ ...settings, order })} />
       {!databaseButtonOpeningOrderValid(settings) && <p className="qdb-property-error" role="status">{t('dbx.button.open.urlOrder')}</p>}
       {variableError && <p className="qdb-property-error" role="status">{t('dbx.button.variable.invalid')}</p>}

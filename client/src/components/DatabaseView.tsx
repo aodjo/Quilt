@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import * as api from '../lib/api';
+import { databaseButtonExecution } from '../../../worker/src/lib/database-button';
 import type {
   DbData,
   DbFilter,
@@ -700,7 +701,7 @@ function DatabasePanel({
     const destination = databaseButtonDestination(result, expected, phase);
     if (destination?.kind === 'row') {
       const item = result.rows.find((entry) => entry.id === id);
-      if (item) await showRow(item, destination.mode, phase === 'beforeConfirmation' ? requestId : undefined);
+      if (item) await showRow(item, destination.mode, databaseButtonExecution(expected, phase)?.confirmation ? requestId : undefined);
     }
     return result;
   };

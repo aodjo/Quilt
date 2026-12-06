@@ -864,6 +864,63 @@ try {
   await bulkButtonPage.close();
   console.log('Verified: button step order survives reload, cancellation stops later actions, and confirmation survives a filtered-out trigger row.');
 
+  stage = 'button confirmation sequence follows navigation and can cancel at its second step';
+  const multiConfirmDb = await create('단계별 확인 버튼');
+  const reviewDocument = await request<Page>(owner, '/api/pages', 'POST', { title: '검토 문서', type: 'doc', scope: 'personal' });
+  await mutate({ type: 'property.add', property: { id: 'approved', name: '승인됨', type: 'checkbox' } }, multiConfirmDb.id);
+  await mutate({ type: 'row.add', row: row('request', '검토 요청', { approved: false }) }, multiConfirmDb.id);
+  await mutate({ type: 'property.add', property: { id: 'review', name: '검토 실행', type: 'button', button: {
+    confirm: { message: '검토 문서를 열까요?', accept: '문서 열기', cancel: '취소' },
+    open: { kind: 'page', pageId: reviewDocument.id, mode: 'side' },
+    edits: [{ propertyId: 'approved', propertyType: 'checkbox', value: true }],
+    order: ['confirm', 'open', 'editRow'],
+  } } }, multiConfirmDb.id);
+  const reviewPage = await owner.newPage();
+  reviewPage.setDefaultTimeout(15000);
+  reviewPage.on('pageerror', (error) => errors.push(error.message));
+  await reviewPage.goto(`${origin}/${multiConfirmDb.id}`);
+  await openColumnPropertyEditor(reviewPage, '검토 실행');
+  const reviewEditor = reviewPage.getByRole('dialog', { name: t('dbx.property.edit'), exact: true });
+  await reviewEditor.getByRole('button', { name: t('dbx.button.confirm.add'), exact: true }).click();
+  const secondStepName = t('dbx.button.confirm.step', { number: '2' });
+  const reviewStep = reviewEditor.getByRole('group', { name: secondStepName, exact: true });
+  await reviewStep.getByRole('textbox', { name: t('dbx.button.confirm.message'), exact: true }).fill('검토 요청을 승인할까요?');
+  await reviewStep.getByRole('textbox', { name: t('dbx.button.confirm.accept'), exact: true }).fill('승인');
+  await reviewStep.getByRole('textbox', { name: t('dbx.button.confirm.cancel'), exact: true }).fill('승인 취소');
+  await reviewEditor.getByRole('button', { name: t('dbx.button.order.up', { name: secondStepName }), exact: true }).click();
+  await reviewEditor.getByRole('button', { name: t('dbx.property.save'), exact: true }).click();
+  await reviewEditor.waitFor({ state: 'hidden' });
+  await reviewPage.reload({ waitUntil: 'domcontentloaded' });
+
+  const runReview = reviewPage.locator('[data-database-button]').getByText('검토 실행', { exact: true });
+  const firstReview = reviewPage.getByRole('dialog', { name: '검토 문서를 열까요?', exact: true });
+  const secondReview = reviewPage.getByRole('dialog', { name: '검토 요청을 승인할까요?', exact: true });
+  const reviewPeek = reviewPage.getByRole('dialog', { name: '검토 문서', exact: true });
+  const approved = async () => (await request<DbData>(owner, `/api/database/${multiConfirmDb.id}`)).rows[0].cells.approved;
+  await runReview.click();
+  await firstReview.waitFor();
+  assert.equal(await secondReview.isVisible(), false);
+  assert.equal(new URL(reviewPage.url()).searchParams.has('peekPage'), false);
+  await firstReview.getByRole('button', { name: '문서 열기', exact: true }).click();
+  await secondReview.waitFor();
+  assert.equal(new URL(reviewPage.url()).searchParams.get('peekPage'), reviewDocument.id);
+  assert.equal(await approved(), false);
+  await secondReview.getByRole('button', { name: '승인 취소', exact: true }).click();
+  await secondReview.waitFor({ state: 'hidden' });
+  await reviewPeek.waitFor();
+  assert.equal(await approved(), false);
+  await reviewPeek.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await reviewPeek.waitFor({ state: 'hidden' });
+
+  await runReview.click();
+  await firstReview.getByRole('button', { name: '문서 열기', exact: true }).click();
+  await secondReview.getByRole('button', { name: '승인', exact: true }).click();
+  await secondReview.waitFor({ state: 'hidden' });
+  await reviewPeek.waitFor();
+  assert.equal(await approved(), true);
+  await reviewPage.close();
+  console.log('Verified: two confirmation steps save and run in order, follow a side preview, and prevent later changes when canceled.');
+
   stage = 'database button formulas for edited and created property values';
   const valueSource = await create('수식 버튼 원본');
   const valueTarget = await create('수식 버튼 대상');

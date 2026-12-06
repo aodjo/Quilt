@@ -1,8 +1,8 @@
 import { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { useLocation, type Location } from 'react-router-dom';
+import { useLocation, useNavigationType, type Location, type NavigationType } from 'react-router-dom';
 
-interface Confirmation {
+export interface DatabaseButtonConfirmation {
   locationKey: string;
   navigationId?: string;
   message: string;
@@ -10,12 +10,12 @@ interface Confirmation {
   cancel: string;
   fallbackError: string;
   trigger: HTMLButtonElement | null;
-  onAccept: () => Promise<void>;
+  onAccept: () => Promise<DatabaseButtonConfirmation | void>;
   onCancel: () => void;
 }
 
 interface ScopedConfirmation {
-  request: Confirmation;
+  request: DatabaseButtonConfirmation;
   locationKey: string;
   navigationId?: string;
 }
@@ -24,47 +24,60 @@ export function databaseButtonNavigationOptions(navigationId?: string) {
   return navigationId ? { state: { databaseButtonNavigationId: navigationId } } : undefined;
 }
 
-function confirmationAtLocation(current: ScopedConfirmation | undefined, location: Location) {
+function confirmationAtLocation(current: ScopedConfirmation | undefined, location: Location, navigationType: NavigationType) {
   if (!current || current.locationKey === location.key) return current;
-  if (current.navigationId && current.navigationId === location.state?.databaseButtonNavigationId)
-    return { request: current.request, locationKey: location.key };
+  if (navigationType !== 'POP' && current.navigationId && current.navigationId === location.state?.databaseButtonNavigationId)
+    return { ...current, locationKey: location.key };
 }
 
-const ConfirmationContext = createContext<(confirmation: Confirmation) => void>(() => {
-  throw new Error('Database button confirmation is unavailable');
-});
+const ConfirmationContext = createContext<{
+  show: (confirmation: DatabaseButtonConfirmation) => void;
+  getLocation: () => Location;
+} | null>(null);
 
-export const useDatabaseButtonConfirmation = () => useContext(ConfirmationContext);
+export function useDatabaseButtonConfirmation() {
+  const context = useContext(ConfirmationContext);
+  if (!context) throw new Error('Database button confirmation is unavailable');
+  return context;
+}
 
 export function DatabaseButtonConfirmationProvider({ children }: { children: ReactNode }) {
   const location = useLocation();
+  const navigationType = useNavigationType();
   const [confirmation, setConfirmation] = useState<ScopedConfirmation>();
-  const active = useRef(location);
+  const active = useRef({ location, navigationType });
   useLayoutEffect(() => {
-    active.current = location;
-    setConfirmation((current) => confirmationAtLocation(current, location));
-  }, [location]);
-  const show = useCallback((request: Confirmation) => {
+    active.current = { location, navigationType };
+    setConfirmation((current) => confirmationAtLocation(current, location, navigationType));
+  }, [location, navigationType]);
+  const show = useCallback((request: DatabaseButtonConfirmation) => {
     const scoped = confirmationAtLocation({
       request,
       locationKey: request.locationKey,
       navigationId: request.navigationId,
-    }, active.current);
+    }, active.current.location, active.current.navigationType);
     if (scoped) setConfirmation(scoped);
   }, []);
-  const visible = confirmationAtLocation(confirmation, location)?.request;
+  const getLocation = useCallback(() => active.current.location, []);
+  const visible = confirmationAtLocation(confirmation, location, navigationType)?.request;
   return (
-    <ConfirmationContext.Provider value={show}>
+    <ConfirmationContext.Provider value={{ show, getLocation }}>
       {children}
       {visible && (
-        <ConfirmationDialog confirmation={visible}
-          onClose={() => setConfirmation((current) => current?.request === visible ? undefined : current)} />
+        <ConfirmationDialog confirmation={visible} onFinish={(next) => setConfirmation((current) => {
+          const scoped = confirmationAtLocation(current, active.current.location, active.current.navigationType);
+          if (scoped?.request !== visible) return scoped;
+          return next ? { request: next, locationKey: scoped.locationKey, navigationId: next.navigationId } : undefined;
+        })} />
       )}
     </ConfirmationContext.Provider>
   );
 }
 
-function ConfirmationDialog({ confirmation, onClose }: { confirmation: Confirmation; onClose: () => void }) {
+function ConfirmationDialog({ confirmation, onFinish }: {
+  confirmation: DatabaseButtonConfirmation;
+  onFinish: (next?: DatabaseButtonConfirmation | void) => void;
+}) {
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef(false);
@@ -84,8 +97,7 @@ function ConfirmationDialog({ confirmation, onClose }: { confirmation: Confirmat
     setBusy(true);
     setError('');
     try {
-      await confirmation.onAccept();
-      onClose();
+      onFinish(await confirmation.onAccept());
     } catch (error) {
       setError(error instanceof Error ? error.message : confirmation.fallbackError);
     } finally {
@@ -96,7 +108,7 @@ function ConfirmationDialog({ confirmation, onClose }: { confirmation: Confirmat
   const cancel = () => {
     if (pending.current) return;
     confirmation.onCancel();
-    onClose();
+    onFinish();
   };
   return createPortal(
     <dialog ref={dialog} className="qdb-property-dialog qdb-button-confirm-dialog" aria-labelledby={id}
