@@ -4,7 +4,7 @@ import {
   Link2, List, Loader, Paperclip, Phone, Search, Sigma, Smile, SquareCheck, Text, UserRoundPen,
   UserRoundPlus, UsersRound, type LucideIcon,
 } from 'lucide-react';
-import { defaultStatusOptions } from '../../../../worker/src/lib/database-status';
+import { DEFAULT_NEW_STATUS_OPTION_ID, defaultStatusOptions } from '../../../../worker/src/lib/database-status';
 import type { DbProperty, DbPropertyType } from '../../lib/api';
 import { PROPERTY_TYPE_GROUPS, unusedDatabasePropertyName } from '../../lib/databaseCells';
 import { normalizeSearch } from '../../lib/searchText';
@@ -94,7 +94,10 @@ export function PropertyTypePicker({ anchor, side, properties, onCreate, onConfi
         properties.filter(({ id }) => id !== propertyId), t(`dbx.property.type.${type}`),
       ),
       ...(icon && { icon }),
-      ...(type === 'status' && { options: defaultStatusOptions(locale) }),
+      ...(type === 'status' && {
+        options: defaultStatusOptions(locale),
+        statusDefaultOptionId: DEFAULT_NEW_STATUS_OPTION_ID,
+      }),
     };
     if (CONFIGURED_TYPES.includes(type)) {
       finish();

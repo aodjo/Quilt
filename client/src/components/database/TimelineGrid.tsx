@@ -408,7 +408,7 @@ export function TimelineGrid({
       if (group && source) {
         const { row } = from;
         const property = grouping.property;
-        const value = groupBucketCellValue(property, group, row.cells[property.id], source);
+        const value = groupBucketCellValue(property, group, rowValue(data, row, property), source);
         if (value !== undefined) onUpdate?.(row, { [property.id]: value });
       }
       return;

@@ -13,6 +13,7 @@ import type {
 import { validateFormula } from '../../../../worker/src/lib/database-formula';
 import {
   DATABASE_STATUS_CATEGORIES,
+  DEFAULT_NEW_STATUS_OPTION_ID,
   defaultStatusOptions,
   statusCategoryForOption,
 } from '../../../../worker/src/lib/database-status';
@@ -74,6 +75,7 @@ export function PropertyEditor({
   const { t, locale } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   const origin = useRef(document.activeElement as HTMLElement | null);
+  const reviewCancel = useRef<HTMLButtonElement>(null);
   const composing = useRef(false);
   const nextOptionFocus = useRef<{ id: string; control: string }>(null);
   const [name, setName] = useState(property?.name ?? initialName ?? '');
@@ -82,6 +84,9 @@ export function PropertyEditor({
   const [options, setOptions] = useState<DbOption[]>(
     () => property?.options?.map((option) => property.type === 'status' ? categorizedOption(option) : { ...option }) ??
       (!property && initialType === 'status' ? defaultStatusOptions(locale) : []),
+  );
+  const [statusDefaultOptionId, setStatusDefaultOptionId] = useState(
+    property?.statusDefaultOptionId ?? (!property && initialType === 'status' ? DEFAULT_NEW_STATUS_OPTION_ID : ''),
   );
   const [formula, setFormula] = useState(property?.formula ?? '');
   const [databaseId, setDatabaseId] = useState(property?.relation?.databaseId ?? '');
@@ -100,6 +105,8 @@ export function PropertyEditor({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmStatusDefault, setConfirmStatusDefault] = useState(false);
+  const statusDefaultName = options.find(({ id }) => id === statusDefaultOptionId)?.name.trim();
   const relationProperties = data.schema.properties.filter(
     (item) => item.type === 'relation' && item.id !== property?.id,
   );
@@ -129,6 +136,9 @@ export function PropertyEditor({
     };
   }, []);
   useEffect(() => {
+    if (confirmStatusDefault) reviewCancel.current?.focus();
+  }, [confirmStatusDefault]);
+  useEffect(() => {
     const focus = nextOptionFocus.current;
     if (!focus) return;
     nextOptionFocus.current = null;
@@ -154,8 +164,10 @@ export function PropertyEditor({
   const changeType = (next: DbPropertyType) => {
     setType(next);
     setError('');
-    if (next === 'status' && type !== 'status')
+    if (next === 'status' && type !== 'status') {
+      if (!options.length) setStatusDefaultOptionId(DEFAULT_NEW_STATUS_OPTION_ID);
       setOptions((current) => current.length ? current.map(categorizedOption) : defaultStatusOptions(locale));
+    }
   };
   const statusLabel = (category: StatusCategory) => t(`dbx.statusCategory.${category}`);
   const addOption = (category?: StatusCategory) => {
@@ -193,7 +205,7 @@ export function PropertyEditor({
       return next;
     });
   };
-  const save = async () => {
+  const save = async (confirmed = false) => {
     if (
       busy ||
       composing.current ||
@@ -203,10 +215,17 @@ export function PropertyEditor({
       invalidConfiguration
     )
       return;
+    if (!confirmed && property?.type === 'status' && type === 'status' &&
+        (property.statusDefaultOptionId ?? '') !== statusDefaultOptionId) {
+      setConfirmStatusDefault(true);
+      return;
+    }
     const result: DbProperty = { id: propertyId, name: name.trim(), type };
     const icon = property?.icon ?? initialIcon;
     if (icon) result.icon = icon;
     if (type === 'status') {
+      if (statusDefaultOptionId || property?.statusDefaultOptionId)
+        result.statusDefaultOptionId = statusDefaultOptionId || null;
       result.options = DATABASE_STATUS_CATEGORIES.flatMap((statusCategory) =>
         options.filter((option) => statusCategoryForOption(option) === statusCategory)
           .map((option) => ({ ...option, name: option.name.trim(), statusCategory })));
@@ -226,6 +245,7 @@ export function PropertyEditor({
       await onSave(result);
       onClose();
     } catch (cause) {
+      setConfirmStatusDefault(false);
       setError(cause instanceof Error ? cause.message : t('dbx.property.saveFailed'));
     } finally {
       setBusy(false);
@@ -325,7 +345,10 @@ export function PropertyEditor({
           className="qdb-property-icon-button"
           aria-label={t('dbx.property.removeOption', { index: index + 1 })}
           disabled={busy}
-          onClick={() => setOptions((current) => current.filter((item) => item.id !== option.id))}
+          onClick={() => {
+            if (statusDefaultOptionId === option.id) setStatusDefaultOptionId('');
+            setOptions((current) => current.filter((item) => item.id !== option.id));
+          }}
         >
           <X size={16} aria-hidden="true" />
         </button>
@@ -361,7 +384,10 @@ export function PropertyEditor({
       onCancel={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        if (!busy && !composing.current) onClose();
+        if (!busy && !composing.current) {
+          if (confirmStatusDefault) setConfirmStatusDefault(false);
+          else onClose();
+        }
       }}
       onClick={(event) => {
         event.stopPropagation();
@@ -386,7 +412,7 @@ export function PropertyEditor({
             <X size={18} />
           </button>
         </header>
-        <div className="qdb-property-fields">
+        <div className="qdb-property-fields" inert={confirmStatusDefault}>
           <label>
             {t('dbx.property.name')}
             <input
@@ -416,21 +442,36 @@ export function PropertyEditor({
             <fieldset className="qdb-property-options">
               <legend>{t('dbx.property.options')}</legend>
               {type === 'status' ? (
-                DATABASE_STATUS_CATEGORIES.map((category) => {
-                  const group = options.flatMap((option, index) =>
-                    statusCategoryForOption(option) === category ? [{ option, index }] : []);
-                  return (
-                    <fieldset key={category} className="qdb-property-status-category" data-status-category={category}>
-                      <legend>{statusLabel(category)}</legend>
-                      {group.map(({ option, index }, position) => renderOption(option, index, {
-                        category,
-                        first: position === 0,
-                        last: position === group.length - 1,
-                      }))}
-                      {renderAddOption(category)}
-                    </fieldset>
-                  );
-                })
+                <>
+                  <label className="qdb-property-status-default">
+                    {t('dbx.property.status.default')}
+                    <select
+                      value={statusDefaultOptionId}
+                      disabled={busy || confirmStatusDefault}
+                      onChange={(event) => setStatusDefaultOptionId(event.currentTarget.value)}
+                    >
+                      <option value="">{t('dbx.property.status.noDefault')}</option>
+                      {options.map(({ id, name }) => (
+                        <option key={id} value={id}>{name.trim() || t('common.untitled')}</option>
+                      ))}
+                    </select>
+                  </label>
+                  {DATABASE_STATUS_CATEGORIES.map((category) => {
+                    const group = options.flatMap((option, index) =>
+                      statusCategoryForOption(option) === category ? [{ option, index }] : []);
+                    return (
+                      <fieldset key={category} className="qdb-property-status-category" data-status-category={category}>
+                        <legend>{statusLabel(category)}</legend>
+                        {group.map(({ option, index }, position) => renderOption(option, index, {
+                          category,
+                          first: position === 0,
+                          last: position === group.length - 1,
+                        }))}
+                        {renderAddOption(category)}
+                      </fieldset>
+                    );
+                  })}
+                </>
               ) : (
                 <>
                   {options.map((option, index) => renderOption(option, index))}
@@ -602,9 +643,22 @@ export function PropertyEditor({
             </div>
           )}
         </div>
+        {confirmStatusDefault && (
+          <div className="qdb-property-default-confirm" role="group" aria-label={t('dbx.property.status.confirmDefault')}>
+            <p role="status">{statusDefaultName
+              ? t('dbx.property.status.defaultApplies', { name: statusDefaultName })
+              : t('dbx.property.status.defaultCleared')}</p>
+            <button ref={reviewCancel} type="button" disabled={busy} onClick={() => setConfirmStatusDefault(false)}>
+              {t('dbx.property.cancel')}
+            </button>
+            <button type="button" className="qdb-property-primary" disabled={busy} onClick={() => void save(true)}>
+              {t('dbx.property.status.applyDefault')}
+            </button>
+          </div>
+        )}
         <footer>
           {onDuplicate && (
-            <button type="button" disabled={busy || confirmDelete} onClick={() => void duplicate()}>
+            <button type="button" disabled={busy || confirmDelete || confirmStatusDefault} onClick={() => void duplicate()}>
               <Copy size={14} aria-hidden="true" />
               {t('dbx.property.duplicate')}
             </button>
@@ -613,7 +667,7 @@ export function PropertyEditor({
             <button
               type="button"
               className="qdb-property-danger"
-              disabled={busy}
+              disabled={busy || confirmStatusDefault}
               onClick={() => setConfirmDelete(true)}
             >
               <Trash2 size={14} />
@@ -627,7 +681,7 @@ export function PropertyEditor({
             type="submit"
             className="qdb-property-primary"
             disabled={
-              busy || !name.trim() || !!formulaError || invalidOptions || !!invalidConfiguration
+              busy || confirmStatusDefault || !name.trim() || !!formulaError || invalidOptions || !!invalidConfiguration
             }
           >
             {t(busy ? 'dbx.property.saving' : 'dbx.property.save')}

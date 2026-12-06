@@ -9,6 +9,7 @@ import type {
   DbView,
 } from '../../../../worker/src/lib/database-types';
 import { EMPTY_CHART_GROUP } from '../../../../worker/src/lib/database-chart';
+import { databaseStatusValue } from '../../../../worker/src/lib/database-status';
 import { useI18n } from '../../i18n';
 import {
   databaseGroupLabel,
@@ -184,7 +185,7 @@ export function BoardGrid({
       const value = groupBucketCellValue(
         groupProperty,
         group,
-        row?.cells[groupProperty.id],
+        row ? databaseStatusValue(groupProperty, row.cells[groupProperty.id]) : undefined,
         from?.group,
       );
       if (value === undefined) return undefined;
@@ -194,7 +195,7 @@ export function BoardGrid({
       const value = groupBucketCellValue(
         laneProperty,
         lane,
-        row?.cells[laneProperty.id],
+        row ? databaseStatusValue(laneProperty, row.cells[laneProperty.id]) : undefined,
         from?.lane,
       );
       if (value === undefined) return undefined;

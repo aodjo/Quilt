@@ -915,7 +915,7 @@ function ChoiceEditor({
           }}
           disabled={busy || !selected.length}
         >
-          {t('dbx.cell.clear')}
+          {t(status && property.statusDefaultOptionId ? 'dbx.cell.resetStatusToDefault' : 'dbx.cell.clear')}
         </button>
       </footer>
     </>
