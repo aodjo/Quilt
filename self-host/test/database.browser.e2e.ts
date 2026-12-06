@@ -10960,6 +10960,10 @@ try {
   for (const [id, title] of [['source-visible', '보일 업무'], ['source-hidden', '숨길 업무']]) await mutate({
     type: 'row.add', row: { id, cells: { title, 'source-note': '공유된 메모' }, createdAt: sourceStamp, updatedAt: sourceStamp },
   }, tasksSource.id);
+  const tasksSourceData = await request<DbData>(owner, tasksSourceApi);
+  await mutate({ type: 'view.add', view: { ...tasksSourceData.views[0], id: 'saved-source-table', name: '원본에서 거른 보기',
+    filters: [{ id: 'keep-visible', propertyId: 'title', operator: 'contains', value: '보일 업무' }],
+  } }, tasksSource.id);
   await page.goto(`${origin}/${sourcesHost.id}`);
   const hostTabs = page.locator('.qdb-view-tabs');
   const hostSettings = page.getByRole('dialog', { name: t('dbx.viewSettings'), exact: true });
@@ -10975,6 +10979,8 @@ try {
   await sourceSearch.getByRole('searchbox', { name: t('dbx.link.searchDatabases'), exact: true }).fill(tasksSource.title);
   await sourceSearch.getByRole('button', { name: tasksSource.title, exact: true }).click();
   await sourceSearch.waitFor({ state: 'detached' });
+  const sourceViewChoice = page.getByRole('dialog', { name: t('dbx.dataSources.chooseView'), exact: true });
+  await sourceViewChoice.getByRole('button', { name: t('dbx.dataSources.newTableView'), exact: true }).click();
   const linkedTable = page.locator('.quilt-database-source-view');
   await linkedTable.getByRole('link', { name: t('dbx.link.openSource'), exact: true }).waitFor();
   const noteCell = linkedTable.locator('[data-row-id="source-visible"] [data-property-id="source-note"]');
@@ -11023,6 +11029,28 @@ try {
   assert.equal(await hostTabs.getByRole('tab').count(), 1);
   assert.equal((await sourceData()).rows.length, 2);
   console.log('Verified: linking an existing source adds an independent tab, synchronizes row edits, and respects source access');
+
+  stage = 'choosing and dismissing a view when connecting an existing source';
+  for (const copySavedView of [true, false]) {
+    const host = await create(copySavedView ? '원본 보기를 복제할 데이터베이스' : '보기 선택을 닫을 데이터베이스');
+    await page.goto(`${origin}/${host.id}`);
+    await manageSources(page.locator('.qdb-page > .qdb-toolbar'));
+    await sourceManager.getByRole('button', { name: t('dbx.dataSources.link'), exact: true }).click();
+    await sourceSearch.getByRole('searchbox').fill(tasksSource.title);
+    await sourceSearch.getByRole('button', { name: tasksSource.title, exact: true }).click();
+    const savedViewButton = sourceViewChoice.getByRole('button', { name: '원본에서 거른 보기', exact: true });
+    await savedViewButton.waitFor();
+    assert.equal(await hostTabs.getByRole('tab').count(), 2);
+    if (copySavedView) await savedViewButton.click();
+    else await page.keyboard.press('Escape');
+    await sourceViewChoice.waitFor({ state: 'detached' });
+    await page.reload();
+    await linkedTable.locator('[data-row-id="source-visible"]').waitFor();
+    assert.equal(await hostTabs.getByRole('tab', { name: '원본에서 거른 보기', exact: true }).count(), copySavedView ? 1 : 0);
+    assert.equal(await linkedTable.locator('[data-row-id="source-hidden"]').count(), copySavedView ? 0 : 1);
+  }
+  await page.goto(`${origin}/${sourcesHost.id}`);
+  console.log('Verified: linking copies the chosen saved view or retains the new table when the choice is dismissed');
 
   stage = 'creating owned data sources';
   await manageSources(page.locator('.qdb-page > .qdb-toolbar'));

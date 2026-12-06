@@ -224,6 +224,7 @@ function DatabasePanel({
     [saving, setSaving] = useState(false);
   const [linkedViews, setLinkedViews] = useState<DatabaseSourceView[]>([]);
   const [linkedViewsReady, setLinkedViewsReady] = useState(false);
+  const [copiedView, setCopiedView] = useState<{ id: string; revision: string }>();
   const [retiredInSources, setPrimaryRetired] = useState(false);
   const primaryRetiredInContent = !!data?.primaryRetired;
   const primaryRetired = retiredInSources || primaryRetiredInContent;
@@ -926,6 +927,12 @@ function DatabasePanel({
     await refreshLinkedViews();
     setView(added.id);
   };
+  const copyLinkedView = async (id: string, sourceViewId: string, viewRevision: string) => {
+    const { viewRevision: revision } = await api.copySourceView(id, sourceViewId, viewRevision);
+    if (!active.current) return;
+    setCopiedView({ id, revision });
+    await refreshLinkedViews();
+  };
   const createSource = async (id: string) => {
     const added = await api.createDatabaseSource(pageId, id);
     await refreshLinkedViews();
@@ -1310,7 +1317,8 @@ function DatabasePanel({
         <p className="qdb-view-link-status" role="status">{t('dbx.viewMenu.copied')}</p>
       )}
       {waitingForLinkedView ? <p role="status">{t('common.loading')}</p> : activeLinked ?
-        <LinkedDatabaseBlock key={activeLinked.id} linkId={activeLinked.id} databaseHostId={pageId}
+        <LinkedDatabaseBlock key={copiedView?.id === activeLinked.id ? `${activeLinked.id}:${copiedView.revision}` : activeLinked.id}
+          linkId={activeLinked.id} databaseHostId={pageId}
         expectedSourceId={activeLinked.sourceId} readOnly={!canEdit} onViewUpdated={updateLinkedView}
         ownedSourceTitle={activeLinked.owned ? activeLinked.sourceTitle || t('common.untitled') : undefined}
         settingsRequest={linkedSettings?.id === activeLinked.id ? linkedSettings.request : undefined}
@@ -1736,7 +1744,7 @@ function DatabasePanel({
       )}
       {showDataSources && hasDatabaseSources && canConfigure && <DatabaseDataSources hostId={pageId} title={data.title}
         viewCount={primaryViews.length} views={linkedViews} workspaceId={workspaceId}
-        onCreate={createSource} onLink={addSourceView} onRename={renameSource} onTrash={trashSource} onUnlink={unlinkSource}
+        onCreate={createSource} onLink={addSourceView} onCopyView={copyLinkedView} onRename={renameSource} onTrash={trashSource} onUnlink={unlinkSource}
         onMove={data.permission === 'full' ? moveSource : undefined}
         onClose={() => setShowDataSources(false)} />}
       {canConfigure && showRowLayout && (

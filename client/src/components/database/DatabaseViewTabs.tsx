@@ -2,29 +2,19 @@ import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEve
 import {
   ArrowLeft,
   ArrowRight,
-  CalendarDays,
-  ChartColumnIncreasing,
-  ChartGantt,
-  ClipboardList,
-  Columns3,
   Copy,
   Ellipsis,
-  LayoutDashboard,
-  LayoutGrid,
   Link2,
-  List,
-  Map as MapIcon,
-  Newspaper,
   Pencil,
   Pin,
   PinOff,
   Plus,
   Settings2,
-  Table2,
   Trash2,
 } from 'lucide-react';
 import type { DbView } from '../../lib/api';
 import { useI18n } from '../../i18n';
+import { databaseViewIcons } from './database-view-icons';
 import type { SidebarPinAction } from '../../hooks/useSidebarLayout';
 import './database-view-tabs.css';
 
@@ -50,20 +40,6 @@ interface Props<T extends TabView> {
   sidebarPin?: (view: T) => SidebarPinAction | undefined;
   onDisplay: (display: ViewDisplay) => void;
 }
-
-const icons = {
-  table: Table2,
-  board: Columns3,
-  gallery: LayoutGrid,
-  list: List,
-  calendar: CalendarDays,
-  timeline: ChartGantt,
-  chart: ChartColumnIncreasing,
-  map: MapIcon,
-  feed: Newspaper,
-  dashboard: LayoutDashboard,
-  form: ClipboardList,
-};
 
 const displayOptions = [
   { value: 'both', label: 'dbx.viewMenu.displayBoth' },
@@ -338,7 +314,7 @@ export function DatabaseViewTabs<T extends TabView>({
         }}
       >
         {views.map((view, index) => {
-          const Icon = icons[view.type];
+          const Icon = databaseViewIcons[view.type];
           const name = label(view);
           const selected = view.id === activeId;
           const expanded = menu?.kind === 'view' && menu.id === view.id;
@@ -464,7 +440,7 @@ export function DatabaseViewTabs<T extends TabView>({
       >
         {menu?.kind === 'overflow' &&
           views.map((view) => {
-            const Icon = icons[view.type];
+            const Icon = databaseViewIcons[view.type];
             return (
               <button
                 key={view.id}

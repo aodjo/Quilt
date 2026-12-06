@@ -1184,6 +1184,18 @@ export function addDatabaseSourceView(hostId: string, sourceId: string, id: stri
   });
 }
 
+export function fetchSourceViewCopies(linkId: string, signal?: AbortSignal) {
+  return request<{ views: DatabaseViewIndex['views']; viewRevision: string }>(
+    `${BASE}/database/linked/${encodeURIComponent(linkId)}/copy-views`, { signal },
+  );
+}
+
+export function copySourceView(linkId: string, sourceViewId: string, viewRevision: string) {
+  return request<{ viewRevision: string }>(`${BASE}/database/linked/${encodeURIComponent(linkId)}/copy-view`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceViewId, viewRevision }),
+  });
+}
+
 export function createDatabaseSource(hostId: string, id: string) {
   return request<{ id: string; sourceId: string }>(`${BASE}/database/${encodeURIComponent(hostId)}/owned-sources`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }),
