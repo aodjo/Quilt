@@ -321,7 +321,7 @@ export type DbRowPropertySectionOperation =
 export const MAX_ROW_PINNED_PROPERTIES = 15;
 export const DATABASE_VIEW_TYPES = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart', 'form'] as const;
 export const DATABASE_FORM_PROPERTY_TYPES = [
-  'title', 'text', 'number', 'select', 'multi_select', 'date', 'checkbox', 'url', 'email', 'phone_number',
+  'title', 'text', 'number', 'select', 'multi_select', 'date', 'checkbox', 'url', 'email', 'phone_number', 'file',
 ] as const;
 export type DbFormPropertyType = (typeof DATABASE_FORM_PROPERTY_TYPES)[number];
 export type DbFormChoiceDisplay = 'list' | 'dropdown';

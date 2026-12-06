@@ -17,6 +17,7 @@ import { visibleRows } from '../../client/src/lib/databaseView';
 import { subItemViewRows } from '../../client/src/lib/databaseSubItems';
 import { normalizeDatabase, applyDatabaseMutation, databaseRowPropertyOrder } from '../../worker/src/lib/database';
 import { chartValueKey } from '../../worker/src/lib/database-chart';
+import { discardExpiredFormUploads } from '../../worker/src/db/database-form-files';
 import { sendPendingFormEmails } from '../../worker/src/lib/database-form-email';
 import { canCommentOnProperty, supportsPropertyComments } from '../../worker/src/lib/database-property-comments';
 import type { DbTemplateRepeat } from '../../worker/src/lib/database-recurrence';
@@ -389,6 +390,79 @@ test('moving a form response carries its answer scope through the destination, u
     const destinationData = await (await f.req('owner', destinationPath)).json() as DbData;
     assert.deepEqual(destinationData.rows.map(({ pageId, cells }) => [pageId, cells.mappedAnswer, cells.privateNote]),
       [[responsePageId, 'Edited in destination', 'Owner review']]);
+  } finally { await f.close(); }
+});
+
+test('form attachments are staged for one response and downloaded through row or database permissions', async () => {
+  const f = await fixture();
+  try {
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    await f.mutate({ type: 'property.add', property: { id: 'document', name: 'Document', type: 'file' } });
+    const [table] = (await f.get()).views;
+    await f.mutate({ type: 'view.add', view: { ...table, id: 'attachments', type: 'form', form: {
+      questions: [{ propertyId: 'title' }, { propertyId: 'document', required: true }],
+    } } });
+    const workspaceForm = f.endpoint + '/forms/attachments';
+    const share = async (audience: 'public' | 'workspace') => {
+      const response = await f.req('owner', workspaceForm + '/sharing', 'PUT', {
+        audience, ...(audience === 'workspace' && { submissionAccess: 'view' }),
+      });
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as { publicToken?: string };
+    };
+    const { publicToken } = await share('public');
+    const publicForm = `/api/form-responses/${publicToken}`;
+    const bytes = new TextEncoder().encode('Example document');
+    const upload = async (path: string, submission: string, user?: string, propertyId = 'document', data: Uint8Array = bytes) =>
+      f.host.fetch(new Request(`http://localhost${path}/files/${submission}/${propertyId}`, {
+        method: 'POST', headers: { 'X-Form-Filename': encodeURIComponent('견적서.txt'),
+          ...(user && { cookie: f.cookies[user] }) }, body: data.slice().buffer,
+      }));
+    const id = crypto.randomUUID();
+    assert.equal((await upload(publicForm, id, undefined, 'title')).status, 404);
+    assert.equal((await upload(publicForm, id, undefined, 'document', new Uint8Array(5 * 1024 * 1024 + 1))).status, 413);
+    const staged = await upload(publicForm, id);
+    assert.equal(staged.status, 200, await staged.clone().text());
+    const { url } = await staged.json() as { url: string };
+    assert.equal((await f.req('owner', url)).status, 404);
+    const orphan = await (await upload(publicForm, crypto.randomUUID())).json() as { url: string };
+    const submit = (path: string, user: string, submissionId: string, urls?: string[]) =>
+      f.req(user, path, 'POST', { submissionId, answers: { title: 'Shared file', ...(urls && { document: urls }) } });
+    assert.equal((await submit(publicForm, 'anonymous', id)).status, 400);
+    assert.equal((await submit(publicForm, 'anonymous', crypto.randomUUID(), [url])).status, 409);
+    const results = await Promise.all([submit(publicForm, 'anonymous', id, [url]), submit(publicForm, 'anonymous', id, [url])]);
+    for (const result of results) assert.equal(result.status, 200, await result.clone().text());
+    assert.equal((await f.get()).rows.length, 1);
+    const file = await f.req('owner', url);
+    assert.equal(file.status, 200);
+    assert.equal(file.headers.get('Content-Disposition'), `attachment; filename*=UTF-8''${encodeURIComponent('견적서.txt')}`);
+    assert.equal(await file.text(), 'Example document');
+    assert.equal((await f.req('anonymous', url)).status, 404);
+    assert.equal((await f.req('member', url)).status, 404);
+    await share('workspace');
+    const memberId = crypto.randomUUID();
+    const memberFile = await upload(workspaceForm, memberId, 'member');
+    assert.equal(memberFile.status, 200, await memberFile.clone().text());
+    const { url: memberUrl } = await memberFile.json() as { url: string };
+    const submitted = await submit(workspaceForm, 'member', memberId, [memberUrl]);
+    assert.equal(submitted.status, 200, await submitted.clone().text());
+    const { responsePageId } = await submitted.json() as { responsePageId: string };
+    const scoped = await f.req('member', `/api/database/submission-pages/${responsePageId}`);
+    assert.equal(scoped.status, 200);
+    assert.equal((await f.req('member', f.endpoint)).status, 403);
+    assert.equal((await f.req('member', memberUrl)).status, 200);
+    assert.equal((await f.req('other', memberUrl)).status, 404);
+    const row = (await f.get()).rows.find(({ pageId }) => pageId === responsePageId)!;
+    const target = await f.create('Moved attachments');
+    const moved = await f.req('owner', f.endpoint + '/rows/move', 'POST', {
+      rowIds: [row.id], destination: { kind: 'database', databaseId: target.id },
+    }, { 'X-Workspace-Id': f.workspace.id });
+    assert.equal(moved.status, 200, await moved.clone().text());
+    assert.equal((await f.req('member', memberUrl)).status, 200);
+    assert.equal((await f.req('other', memberUrl)).status, 404);
+    await discardExpiredFormUploads(f.host.bindings.DB, f.host.bindings.BUCKET, Date.now() + 31 * 60_000);
+    assert.equal(await f.host.bindings.BUCKET.get(orphan.url.slice(9)), null);
+    assert.equal((await f.req('owner', url)).status, 200);
   } finally { await f.close(); }
 });
 

@@ -74,6 +74,8 @@ import {
   formSubmissionEditPreconditions, formSubmissionScope, recordFormSubmission,
   type DatabaseFormSubmissionEdit, type DatabaseFormSubmissionGrant,
 } from '../db/database-form-submissions';
+import { commitFormUploads, finishFormUpload, formUploadPreconditions, reserveFormUpload, type FormUploadCommit } from '../db/database-form-files';
+import { formUploadKey, isFormFileKey, MAX_FORM_FILE_BYTES, MAX_FORM_FILES_PER_QUESTION } from '../lib/database-form-files';
 import { pruneDependencyLinks } from '../lib/database-dependencies';
 import { databaseUniqueId, parseDatabaseUniqueId } from '../lib/database-unique-id';
 import { applyDatabaseRowHistory, databaseRowHistoryDiff, DatabaseRowHistoryConflictError } from '../lib/database-row-history';
@@ -667,6 +669,7 @@ interface DatabaseCommitOptions {
   formOwnerActor?: string;
   formResponse?: DatabaseFormAdmission;
   formEmail?: FormEmailCopy;
+  formUpload?: FormUploadCommit;
   formSubmission?: DatabaseFormSubmissionGrant;
   formSubmissionEdit?: DatabaseFormSubmissionEdit;
   trackRowEdits?: boolean;
@@ -833,7 +836,7 @@ async function prepareDatabaseCommit(
   activityActor?: ReturnType<typeof workspaceActivityActor>,
   { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
     editorId, materializingActorId, materializingWithoutLinkAccess, formOwnerActor, formResponse, formEmail, formSubmission, formSubmissionEdit, trackRowEdits,
-    buttonEditedPages, buttonPageIcon }: DatabaseCommitOptions = {},
+    buttonEditedPages, buttonPageIcon, formUpload }: DatabaseCommitOptions = {},
 ): Promise<{ statements: D1PreparedStatement[]; token: string }> {
   const edited = recordEdit && databaseContentsChanged(old.data, next);
   const now = repeatCreation?.processedAt ?? Date.now(),
@@ -913,6 +916,7 @@ async function prepareDatabaseCommit(
   const currentPermissionValues = permissionActor ? [page.id, permissionActor, permissionActor, permissionActor,
     permissionActor, permissionRank(formOwnerActor ? 'full' : materializingActorId ? 'view' : 'edit')] : [];
   const formPreconditions = formResponsePreconditions(page, formResponse);
+  const uploadPreconditions = formUploadPreconditions(page, formUpload, now);
   const submissionPreconditions = formSubmissionEditPreconditions(page, formSubmissionEdit);
   const repeat = repeatCreation?.repeat;
   const repeatPreconditions = repeat
@@ -932,14 +936,14 @@ async function prepareDatabaseCommit(
       .prepare(
         `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=?
         ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql} ${linkedPrecondition.sql} ${databasePlacement}
-        ${currentPermission} ${formPreconditions.sql} ${submissionPreconditions.sql} ${pastePrecondition}
+        ${currentPermission} ${formPreconditions.sql} ${uploadPreconditions.sql} ${submissionPreconditions.sql} ${pastePrecondition}
         ${historyPrecondition.sql} ${copyPreconditions ? `AND ${copyPreconditions.sql}` : ''}
         ${buttonPreconditions ? `AND ${buttonPreconditions.sql}` : ''} ${iconPrecondition}`,
       )
       .bind(
         serialized, edited ? now : old.content.updatedAt, page.id, old.raw,
         ...childValues, ...repeatValues, ...archivePrecondition.values, ...linkedPrecondition.values,
-        ...databasePlacementValues, ...currentPermissionValues, ...formPreconditions.values, ...submissionPreconditions.values,
+        ...databasePlacementValues, ...currentPermissionValues, ...formPreconditions.values, ...uploadPreconditions.values, ...submissionPreconditions.values,
         ...pasteKey, ...historyPrecondition.values,
         ...(copyPreconditions?.values ?? []), ...(buttonPreconditions?.values ?? []), ...iconValues,
       ),
@@ -1054,6 +1058,7 @@ async function prepareDatabaseCommit(
     );
   }
   if (formSubmission) statements.push(...recordFormSubmission(db, page, formSubmission, token, now));
+  if (formUpload) statements.push(...commitFormUploads(db, page, formUpload, token));
   if (titleChangesJson) {
     statements.push(
       db
@@ -2659,6 +2664,11 @@ async function storedForm(db: D1Database, page: Page, viewId: string) {
 
 type FormRequest = { databaseId: string; viewId: string; actorId: string } | { token: string };
 
+async function formResponseRowId(page: Page, viewId: string, request: FormRequest, requestId: string) {
+  const respondent = 'token' in request ? request.token : request.actorId;
+  return `form-${await requestFingerprint(JSON.stringify([page.createdAt, viewId, respondent, requestId]))}`;
+}
+
 async function activeDatabaseForm(db: D1Database, request: FormRequest) {
   const publication = 'token' in request && formUuidPattern.test(request.token)
     ? await readPublicDatabaseForm(db, request.token) : null;
@@ -2780,6 +2790,66 @@ async function readFormSubmission(c: Context<AppEnv>) {
   return deny('Invalid form submission');
 }
 
+async function readFormUpload(c: Context<AppEnv>) {
+  if (Number(c.req.header('Content-Length')) > MAX_FORM_FILE_BYTES) return deny('File exceeds 5 MB', 413);
+  const reader = c.req.raw.body?.getReader();
+  if (!reader) return deny('File is required');
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_FORM_FILE_BYTES) {
+        await reader.cancel();
+        return deny('File exceeds 5 MB', 413);
+      }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  if (!size) return deny('File is required');
+  const content = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    content.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return content.buffer;
+}
+
+async function uploadDatabaseFormFile(c: Context<AppEnv>, request: FormRequest) {
+  c.header('Cache-Control', 'no-store');
+  try {
+    const { DB: db, BUCKET: bucket } = c.env;
+    const submissionId = c.req.param('submissionId') ?? '';
+    const propertyId = c.req.param('propertyId') ?? '';
+    if (!formUuidPattern.test(submissionId)) return deny('Invalid form submission');
+    const { page, view, old } = await activeDatabaseForm(db, request);
+    const question = databaseFormResponseSchema(view, old.data.schema.properties, old.data.title).questions
+      .find((entry) => entry.propertyId === propertyId);
+    if (question?.type !== 'file') return formNotAvailable();
+    const rowId = await formResponseRowId(page, view.id, request, submissionId);
+    if (old.data.rows.some(({ id }) => id === rowId)) return deny('The response was already submitted', 409);
+    const encodedName = c.req.header('X-Form-Filename');
+    if (!encodedName || encodedName.length > 2400) return deny('Invalid filename');
+    let name: string;
+    try { name = decodeURIComponent(encodedName); } catch { return deny('Invalid filename'); }
+    const content = await readFormUpload(c);
+    const key = formUploadKey(name);
+    if (!await reserveFormUpload(db, page, { viewId: view.id, rowId, propertyId }, key, Date.now()))
+      return deny('Too many uploads', 429);
+    await bucket.put(key, content, { httpMetadata: { contentType: 'application/octet-stream' } });
+    if (!await finishFormUpload(db, key)) {
+      await bucket.delete(key);
+      return deny('This upload expired', 409);
+    }
+    return c.json({ url: `/uploads/${key}` });
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+}
+
 async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, submit = false) {
   c.header('Cache-Control', 'no-store');
   c.header('X-Robots-Tag', 'noindex, nofollow');
@@ -2796,24 +2866,23 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
     const actorId = 'actorId' in request ? request.actorId : undefined;
     for (let attempt = 0; attempt < 8; attempt++) {
       const { page, old, view, sharing, publication, anonymous } = await activeDatabaseForm(db, request);
-      const key = 'token' in request ? [page.createdAt, view.id, request.token, requestId] : [page.createdAt, view.id, actorId, requestId];
-      const rowId = `form-${await requestFingerprint(JSON.stringify(key))}`;
+      const rowId = await formResponseRowId(page, view.id, request, requestId);
       const existing = old.data.rows.find(({ id }) => id === rowId);
       if (existing?.createdBy && existing.createdBy !== actorId) return deny('This submission identifier was already used', 409);
       if (!existing && expectedAnonymous !== undefined && expectedAnonymous !== anonymous)
         return c.json({ code: 'form_identity_changed', error: 'The form’s response identity setting changed.' }, 409);
-      const cells = databaseFormResponseCells(old.data, view, answers);
-      const now = new Date(), stamp = now.toISOString();
-      const creditedActor = anonymous ? undefined : actorId;
-      const next = applyDatabaseMutation(old.data, {
-        type: 'row.add', row: { id: rowId, cells, createdAt: stamp, updatedAt: stamp }, templateId: null,
-      }, creditedActor, now);
       if (existing) {
         const responsePage = actorId && existing.pageId ? await getPage(db, existing.pageId) : null;
         const granted = responsePage && await formSubmissionScope(db, responsePage) &&
           await pagePermission(db, actorId!, responsePage, false);
         return c.json<DbFormSubmitResult>({ success: true, ...(granted && { responsePageId: responsePage.id }) });
       }
+      const cells = databaseFormResponseCells(old.data, view, answers);
+      const now = new Date(), stamp = now.toISOString();
+      const creditedActor = anonymous ? undefined : actorId;
+      const next = applyDatabaseMutation(old.data, {
+        type: 'row.add', row: { id: rowId, cells, createdAt: stamp, updatedAt: stamp }, templateId: null,
+      }, creditedActor, now);
       const window = Math.floor(now.getTime() / 60_000);
       if (publication?.response_window === window && publication.response_count >= PUBLIC_FORM_RESPONSE_LIMIT) {
         c.header('Retry-After', String(Math.ceil(((window + 1) * 60_000 - now.getTime()) / 1000)));
@@ -2825,18 +2894,41 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
         : { kind: 'workspace', viewId: view.id, actorId: request.actorId, anonymous, submissionAccess };
       const children: Child[] = [];
       let formSubmission: DatabaseFormSubmissionGrant | undefined;
-      if (creditedActor && submissionAccess !== 'none') {
+      let formUpload: FormUploadCommit | undefined;
+      const files: FormUploadCommit['files'] = [];
+      for (const property of old.data.schema.properties) {
+        const urls = cells[property.id];
+        if (property.type !== 'file' || !Array.isArray(urls)) continue;
+        if (urls.length > MAX_FORM_FILES_PER_QUESTION) return deny('Too many attached files');
+        for (const url of urls) {
+          if (typeof url !== 'string' || !url.startsWith('/uploads/') || !isFormFileKey(url.slice(9)))
+            return deny('Files must be uploaded through this form');
+          files.push({ key: url.slice(9), propertyId: property.id });
+        }
+      }
+      if (files.length || (creditedActor && submissionAccess !== 'none')) {
         const row = next.rows.find(({ id }) => id === rowId)!;
         const pageId = row.pageId = newId();
-        const propertyIds = visibleDatabaseFormQuestions(view.form?.questions ?? [], cells).map(({ propertyId }) => propertyId);
         children.push({ pageId, row, content: '' });
-        formSubmission = { pageId, rowId, actorId: creditedActor, permission: submissionAccess,
-          grantedBy: sharing?.submission_granted_by ?? null, propertyIds };
+        if (files.length) {
+          if (new Set(files.map(({ key }) => key)).size !== files.length) return deny('A file was used more than once');
+          formUpload = { viewId: view.id, rowId, pageId, files };
+          const ready = formUploadPreconditions(page, formUpload, now.getTime());
+          if (!await db.prepare(`SELECT 1 WHERE 1 ${ready.sql}`).bind(...ready.values).first()) {
+            if ((await getPageContent(db, page.id))?.content !== old.raw) continue;
+            return c.json({ code: 'form_attachment_unavailable', error: 'An attachment expired or belongs to another response.' }, 409);
+          }
+        }
+        if (creditedActor && submissionAccess !== 'none') {
+          const propertyIds = visibleDatabaseFormQuestions(view.form?.questions ?? [], cells).map(({ propertyId }) => propertyId);
+          formSubmission = { pageId, rowId, actorId: creditedActor, permission: submissionAccess,
+            grantedBy: sharing?.submission_granted_by ?? null, propertyIds };
+        }
       }
       const formEmail = formEmailAvailable(c.env)
         ? formEmailCopy(rowId, databaseFormResponseSchema(view, old.data.schema.properties, old.data.title), cells) : undefined;
       if (await commit(db, page, old, next, children, true, undefined, creditedActor ? workspaceActivityActor(c.get('user')) : undefined,
-        { formResponse, formEmail, formSubmission, editorId: creditedActor, trackRowEdits: !!creditedActor }))
+        { formResponse, formEmail, formSubmission, formUpload, editorId: creditedActor, trackRowEdits: !!creditedActor }))
         return c.json<DbFormSubmitResult>({ success: true, ...(formSubmission && { responsePageId: formSubmission.pageId }) });
     }
     return deny('The database changed repeatedly. Please retry.', 409);
@@ -2850,6 +2942,10 @@ databaseRouter.on(['GET', 'POST'], '/:id/forms/:viewId', (c) => databaseFormResp
 }, c.req.method === 'POST'));
 publicDatabaseFormRouter.on(['GET', 'POST'], '/:token', (c) => databaseFormResponse(c,
   { token: c.req.param('token') }, c.req.method === 'POST'));
+databaseRouter.post('/:id/forms/:viewId/files/:submissionId/:propertyId', (c) => uploadDatabaseFormFile(c, {
+  databaseId: c.req.param('id'), viewId: c.req.param('viewId'), actorId: c.get('userId'),
+}));
+publicDatabaseFormRouter.post('/:token/files/:submissionId/:propertyId', (c) => uploadDatabaseFormFile(c, { token: c.req.param('token') }));
 
 async function scopedFormSubmission(c: Context<AppEnv>, pageId: string) {
   const db = c.env.DB;
@@ -2898,7 +2994,7 @@ databaseRouter.put('/submission-pages/:pageId', async (c) => {
       const scope = await scopedFormSubmission(c, c.req.param('pageId'));
       const { page, child, old, row, actorId } = scope;
       if (!scope.canEdit) return deny('Access denied', 403);
-      const fields = new Set(scope.questions.map(({ propertyId }) => propertyId));
+      const fields = new Map(scope.questions.map(({ propertyId, type }) => [propertyId, type]));
       const cells: Record<string, DbValue> = Object.create(null);
       for (const [key, change] of Object.entries(changes)) {
         if (!fields.has(key) || !change || !Object.hasOwn(change, 'before') || !Object.hasOwn(change, 'after'))
@@ -2906,6 +3002,8 @@ databaseRouter.put('/submission-pages/:pageId', async (c) => {
         const saved = row.cells[key] ?? null;
         if (equal(saved, change.after)) continue;
         if (!equal(saved, change.before)) return deny('The response changed. Reload before saving.', 409);
+        if (fields.get(key) === 'file' && (!Array.isArray(change.after) ||
+            change.after.some((url) => !Array.isArray(saved) || !saved.includes(url)))) return deny('Invalid attachment change');
         cells[key] = change.after;
       }
       if (!Object.keys(cells).length) return c.json(projectFormSubmission(scope, row));

@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { readFile, unlink, writeFile, rename } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { formUploadName } from '../../worker/src/lib/database-form-files';
 
 /** D1's used subset, backed by the same SQLite schema and atomic batches. */
 export class SqliteDatabase {
@@ -119,7 +120,8 @@ export class FileBucket {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
   }
   private file(key: string) {
-    if (!/^[a-zA-Z0-9_-]+\.(png|jpg|gif|webp)$/.test(key)) throw new Error('Invalid upload key');
+    if (!/^[a-zA-Z0-9_-]+\.(png|jpg|gif|webp)$/.test(key) && formUploadName(key) === undefined)
+      throw new Error('Invalid upload key');
     return resolve(this.directory, key);
   }
   async put(
@@ -129,7 +131,7 @@ export class FileBucket {
   ) {
     const data = new Uint8Array(await new Response(body).arrayBuffer());
     const destination = this.file(key),
-      temporary = `${destination}.${randomUUID()}.tmp`;
+      temporary = join(this.directory, `.upload-${randomUUID()}.tmp`);
     await writeFile(
       temporary,
       JSON.stringify({
