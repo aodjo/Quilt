@@ -90,6 +90,38 @@
   border-radius: 4px;
   background: var(--bg-secondary);
 }
+.qdb-button-message,
+.qdb-button-message label {
+  display: grid;
+  gap: 6px;
+}
+.qdb-button-message textarea {
+  min-height: 48px;
+}
+.qdb-button-message-part {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--bg-secondary);
+}
+.qdb-button-message-formula {
+  display: grid;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.qdb-button-message-part > span,
+.qdb-button-message-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.qdb-button-message-tools {
+  gap: 14px;
+}
 .qdb-property-fields input,
 .qdb-property-fields select,
 .qdb-property-fields textarea {

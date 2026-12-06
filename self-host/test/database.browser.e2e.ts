@@ -5608,7 +5608,12 @@ try {
   await mutate({ type: 'property.add', property: {
     id: 'notify-action', name: '검토 알림', type: 'button',
   } }, notifyDb.id);
-  await mutate({ type: 'row.add', row: row('notify-row', '검토할 항목', { 'notify-assignee': ['member'] }) }, notifyDb.id);
+  await mutate({ type: 'property.add', property: {
+    id: 'notify-price', name: '금액', type: 'number',
+  } }, notifyDb.id);
+  await mutate({ type: 'row.add', row: row('notify-row', '검토할 항목', {
+    'notify-assignee': ['member'], 'notify-price': 12,
+  }) }, notifyDb.id);
   const notifyOwner = await newCommentBrowserPage(owner);
   await notifyOwner.goto(`${origin}/${notifyDb.id}`);
   const sendNotice = async (recipient: 'people' | 'property', message: string) => {
@@ -5622,20 +5627,34 @@ try {
     else
       await editor.getByRole('combobox', { name: t('dbx.button.notify.property'), exact: true }).selectOption('notify-assignee');
     if (recipient === 'people') assert.equal(await save.isDisabled(), true);
-    await editor.getByRole('textbox', { name: t('dbx.button.notify.message'), exact: true }).fill(message);
+    const messageInput = editor.getByRole('textbox', { name: t('dbx.button.notify.message'), exact: true });
+    await messageInput.fill(message);
+    if (recipient === 'property') {
+      await messageInput.press('End');
+      await messageInput.press('@');
+      await editor.getByRole('combobox', { name: t('dbx.button.notify.chooseMention'), exact: true })
+        .selectOption('property:title');
+      await editor.getByRole('textbox', { name: t('dbx.button.notify.moreText'), exact: true }).fill(' · 계산 금액 ');
+      await editor.getByRole('button', { name: t('dbx.property.formula'), exact: true }).click();
+      const expression = editor.getByRole('textbox', { name: t('dbx.property.formula'), exact: true });
+      await expression.fill('prop(');
+      assert.equal(await save.isDisabled(), true);
+      await expression.fill('prop("금액") * 2');
+    }
     await save.click();
     await editor.waitFor({ state: 'hidden' });
+    await notifyOwner.reload({ waitUntil: 'domcontentloaded' });
     await groupAction('row.runButton',
       () => notifyOwner.getByRole('button', { name: '검토 알림', exact: true }).and(notifyOwner.locator('[data-database-button]')).click(),
       notifyOwner, notifyEndpoint);
   };
   await sendNotice('people', '선택한 멤버에게 검토를 요청합니다.');
-  await sendNotice('property', '이 항목의 담당자에게 검토를 요청합니다.');
+  await sendNotice('property', '검토 대상 ');
   const noticeInbox = await newCommentBrowserPage(member);
   await noticeInbox.goto(`${origin}/inbox`);
   const buttonNotices = noticeInbox.locator('[data-inbox-item-kind="buttonNotification"]');
   await buttonNotices.getByText('선택한 멤버에게 검토를 요청합니다.', { exact: true }).waitFor();
-  const rowNotice = buttonNotices.filter({ hasText: '이 항목의 담당자에게 검토를 요청합니다.' });
+  const rowNotice = buttonNotices.filter({ hasText: '검토 대상 검토할 항목 · 계산 금액 24' });
   await rowNotice.waitFor();
   assert.equal(await buttonNotices.count(), 2);
   const noticeLink = rowNotice.locator('[data-inbox-open]');
@@ -5647,7 +5666,7 @@ try {
   await request(owner, `${notifySharing}/member`, 'DELETE');
   await noticeInbox.close();
   await notifyOwner.close();
-  console.log('Verified: both database button recipient modes reach the other account and open the triggering row.');
+  console.log('Verified: button recipients get plain or evaluated messages after reload, and open the triggering row.');
 
   stage = 'database property deletion and recovery';
   const recoveryDatabase = await create('삭제된 속성 복구 검증');

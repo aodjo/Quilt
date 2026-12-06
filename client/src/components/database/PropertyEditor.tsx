@@ -23,6 +23,7 @@ import {
 import { useI18n } from '../../i18n';
 import { PROPERTY_TYPES, randomDatabaseOptionColor } from '../../lib/databaseCells';
 import { DatabaseButtonSettings } from './DatabaseButtonSettings';
+import { validButtonMessage } from './DatabaseButtonMessage';
 import './property-editor.css';
 
 type StatusCategory = (typeof DATABASE_STATUS_CATEGORIES)[number];
@@ -148,7 +149,7 @@ export function PropertyEditor({
       (!!button.confirm && Object.values(button.confirm).some((value) => !value.trim())) ||
       (button.open?.kind === 'page' && !button.open.pageId) ||
       (button.open?.kind === 'url' && !databaseButtonUrl(button.open.url)) ||
-      (button.notify && (!button.notify.message.trim() ||
+      (button.notify && (!validButtonMessage(button.notify.message, data.schema.properties) ||
         (recipients?.kind === 'people' && !recipients.userIds.length) ||
         (recipients?.kind === 'property' && !data.schema.properties.some(
           ({ id, type }) => id === recipients.propertyId && type === 'person',

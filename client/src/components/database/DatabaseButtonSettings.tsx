@@ -7,6 +7,7 @@ import { useI18n } from '../../i18n';
 import { fetchWorkspace, type WorkspaceMember } from '../../lib/api';
 import { useOptionalWorkspaces } from '../../workspaces';
 import { CellEditor } from './CellValue';
+import { DatabaseButtonMessage } from './DatabaseButtonMessage';
 
 type EditableType = DbButtonEdit['propertyType'];
 
@@ -62,9 +63,8 @@ function ButtonNotificationSettings({ notify, properties, onChange }: {
   const workspaceId = useOptionalWorkspaces()?.active.id;
   const [directory, setDirectory] = useState<{ workspaceId: string; members?: WorkspaceMember[] }>();
   const { recipients } = notify;
-  const fixed = recipients.kind === 'people';
   useEffect(() => {
-    if (!workspaceId || !fixed) return;
+    if (!workspaceId) return;
     let active = true;
     void fetchWorkspace(workspaceId).then(
       ({ members }) => {
@@ -75,7 +75,7 @@ function ButtonNotificationSettings({ notify, properties, onChange }: {
       },
     );
     return () => { active = false; };
-  }, [fixed, workspaceId]);
+  }, [workspaceId]);
   const members = directory?.workspaceId === workspaceId ? directory?.members : undefined;
   const peopleProperties = properties.filter(({ type }) => type === 'person');
   const updateRecipients = (recipients: ButtonNotification['recipients']) => onChange({ ...notify, recipients });
@@ -126,11 +126,8 @@ function ButtonNotificationSettings({ notify, properties, onChange }: {
         </select>
       </label>
     )}
-    <label>
-      {t('dbx.button.notify.message')}
-      <textarea maxLength={2000} value={notify.message}
-        onChange={(event) => onChange({ ...notify, message: event.currentTarget.value })} />
-    </label>
+    <DatabaseButtonMessage message={notify.message} properties={properties} members={members}
+      onChange={(message) => onChange({ ...notify, message })} />
   </>;
 }
 
