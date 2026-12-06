@@ -446,6 +446,124 @@ test('database button notifications use the row values at the configured step', 
   }
 });
 
+test('button edit formulas read the trigger row at each step and validate the target value', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'quantity', name: 'Quantity', type: 'number' } });
+    await f.addRow('source', 'Original', { quantity: 4 });
+    const destination = await f.create('Formula results');
+    const target = `/api/database/${destination.id}`;
+    const mutateTarget = async (action: DbMutation) => {
+      const response = await f.req('owner', target + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    await mutateTarget({ type: 'property.add', property: { id: 'total', name: 'Total', type: 'number' } });
+    await mutateTarget({ type: 'property.add', property: { id: 'tag', name: 'Tag', type: 'select',
+      options: [{ id: 'queued', name: 'Queued', color: 'blue' }] } });
+    const now = '2026-12-07T00:00:00.000Z';
+    await mutateTarget({ type: 'row.add', row: { id: 'first', cells: { title: 'Existing', total: 0 },
+      createdAt: now, updatedAt: now } });
+    const settings: DbButtonSettings = {
+      edits: [{ propertyId: 'quantity', propertyType: 'number', formula: 'propId("quantity") + 1' }],
+      editPages: [{ databaseId: destination.id, selection: { kind: 'all' },
+        edits: [{ propertyId: 'total', propertyType: 'number', formula: 'propId("quantity") * 2' }] }],
+      create: { databaseId: destination.id, templateId: null, edits: [
+        { propertyId: 'title', propertyType: 'title', formula: 'prop("Name") + " copy"' },
+        { propertyId: 'total', propertyType: 'number', formula: 'propId("quantity") * 3' },
+        { propertyId: 'tag', propertyType: 'select', formula: '"Queued"' },
+      ] },
+    };
+    const data = await f.get();
+    const sourceTitle = data.schema.properties.find(({ type }) => type === 'title')!;
+    await f.mutate({ type: 'property.update', id: sourceTitle.id, patch: { name: 'Name' } });
+    await f.mutate({ type: 'property.add', property: { id: 'apply', name: 'Apply formula', type: 'button', button: settings } });
+    await f.mutate({ type: 'property.update', id: 'quantity', patch: { name: 'Renamed quantity' } });
+    const run = { type: 'row.runButton', id: 'source', propertyId: 'apply', expected: settings,
+      requestId: crypto.randomUUID() } as const;
+    const applied = await f.mutate(run);
+    assert.equal(applied.rows[0].cells.quantity, 5);
+    const after = await (await f.req('owner', target)).json() as DbData;
+    assert.deepEqual(after.rows.map(({ cells }) => [cells.title, cells.total, cells.tag]),
+      [['Existing', 10, undefined], ['Original copy', 15, 'queued']]);
+    assert.ok(applied.buttonCreatedItem?.pageId);
+    await f.mutate(run);
+    assert.equal((await f.get()).rows[0].cells.quantity, 5);
+
+    const mismatched: DbButtonSettings = { edits: [{ propertyId: 'quantity', propertyType: 'number', formula: '"text"' }] };
+    const refused = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+      type: 'property.update', id: 'apply', patch: { button: mismatched },
+    });
+    assert.equal(refused.status, 400);
+    const invalidAtRuntime: DbButtonSettings = { ...settings, create: { ...settings.create!, edits: [
+      { propertyId: 'total', propertyType: 'number', formula: 'if(propId("quantity") > 0, "text", 3)' },
+    ] } };
+    await f.mutate({ type: 'property.update', id: 'apply', patch: { button: invalidAtRuntime } });
+    const failed = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+      ...run, expected: invalidAtRuntime, requestId: crypto.randomUUID(),
+    });
+    assert.equal(failed.status, 400, await failed.clone().text());
+    assert.match(await failed.text(), /incompatible with Total/);
+    assert.equal((await f.get()).rows[0].cells.quantity, 5);
+    const unchanged = await (await f.req('owner', target)).json() as DbData;
+    assert.deepEqual(unchanged.rows.map(({ cells }) => [cells.title, cells.total]), [['Existing', 10], ['Original copy', 15]]);
+
+    const formulaOnly: DbButtonSettings = {
+      edits: [{ propertyId: 'quantity', propertyType: 'number', formula: 'propId("quantity") + 1' }],
+    };
+    await f.mutate({ type: 'property.update', id: 'apply', patch: { button: formulaOnly } });
+    const edit = { ...run, expected: formulaOnly, requestId: crypto.randomUUID() };
+    const [first, retry] = await Promise.all([f.mutate(edit), f.mutate(edit)]);
+    assert.equal(first.rows[0].cells.quantity, 6);
+    assert.equal(retry.rows[0].cells.quantity, 6);
+  } finally {
+    await f.close();
+  }
+});
+
+test('button edit formulas retry if a related rollup source changes before commit', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const related = await f.create('Related formula input');
+    const path = `/api/database/${related.id}/mutate`;
+    const changeRelated = async (action: DbMutation) => {
+      const response = await f.req('owner', path, 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    await changeRelated({ type: 'property.add', property: { id: 'amount', type: 'number', name: 'Amount' } });
+    const instant = new Date().toISOString();
+    await changeRelated({ type: 'row.add', row: {
+      id: 'value', cells: { title: 'Balance', amount: 3 }, createdAt: instant, updatedAt: instant,
+    } });
+    await f.mutate({ type: 'property.add', property: { id: 'relation', type: 'relation', name: 'Related',
+      relation: { databaseId: related.id } } });
+    await f.mutate({ type: 'property.add', property: { id: 'rollup', type: 'rollup', name: 'Rolled up',
+      rollup: { relationPropertyId: 'relation', propertyId: 'amount', aggregation: 'sum' } } });
+    await f.mutate({ type: 'property.add', property: { id: 'result', type: 'number', name: 'Result' } });
+    await f.addRow('trigger');
+    await f.mutate({ type: 'row.update', id: 'trigger', cells: { relation: ['value'] } });
+    const settings: DbButtonSettings = {
+      edits: [{ propertyId: 'result', propertyType: 'number', formula: 'propId("rollup")' }],
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'snapshot', name: 'Calculate', type: 'button', button: settings } });
+    let changed = false;
+    f.db.batch = async (statements) => {
+      if (!changed && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('INSERT INTO database_button_runs'))) {
+        changed = true;
+        await changeRelated({ type: 'row.update', id: 'value', cells: { amount: 7 } });
+      }
+      return batch(statements);
+    };
+    await f.mutate({ type: 'row.runButton', id: 'trigger', propertyId: 'snapshot', expected: settings, requestId: crypto.randomUUID() });
+    assert.equal(changed, true);
+    assert.equal((await f.get()).rows[0].cells.result, 7);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});
+
 test('database button messages resolve mentions and formulas from the committed trigger row', async () => {
   const f = await fixture();
   try {

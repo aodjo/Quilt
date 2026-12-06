@@ -1,5 +1,10 @@
 import type { DbButtonSettings, DbButtonStep } from './database-types';
 
+export function databaseButtonEdits(settings: DbButtonSettings) {
+  return [...(settings.edits ?? []), ...(settings.create?.edits ?? []),
+    ...(settings.editPages?.flatMap(({ edits }) => edits) ?? [])];
+}
+
 export function databaseButtonSteps(settings: DbButtonSettings): DbButtonStep[] {
   const defaults: DbButtonStep[] = [];
   if (settings.confirm) defaults.push('confirm');
@@ -13,7 +18,8 @@ export function databaseButtonSteps(settings: DbButtonSettings): DbButtonStep[] 
 }
 
 export function databaseButtonUsesSequence(settings?: DbButtonSettings) {
-  return !!(settings?.order?.length || settings?.create || settings?.notify || settings?.editPages?.length);
+  return !!(settings?.order?.length || settings?.create || settings?.notify || settings?.editPages?.length ||
+    settings?.edits?.some(({ formula }) => formula !== undefined));
 }
 
 /** Links opened by a database button always use an explicit web URL. */

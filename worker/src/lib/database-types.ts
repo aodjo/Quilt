@@ -61,11 +61,10 @@ export type DbButtonOpen =
   | { kind: 'created'; mode: DbRowOpenMode }
   | { kind: 'page'; pageId: string }
   | { kind: 'url'; url: string };
-export interface DbButtonEdit {
+export type DbButtonEdit = {
   propertyId: string;
   propertyType: (typeof DATABASE_BUTTON_TARGET_TYPES)[number];
-  value: DbValue;
-}
+} & ({ value: DbValue; formula?: never } | { formula: string; value?: never });
 export interface DbButtonCreatedItem {
   databaseId: string;
   rowId: string;

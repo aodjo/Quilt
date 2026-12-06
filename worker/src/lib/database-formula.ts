@@ -37,6 +37,7 @@ const LIMIT = {
 };
 const ARITY: Record<string, [number, number]> = {
   prop: [1, 1],
+  propId: [1, 1],
   if: [2, 3],
   ifs: [2, 128],
   and: [1, 128],
@@ -349,6 +350,65 @@ export function validateFormula(source: string): string | null {
     return error instanceof Error ? error.message : 'Invalid formula.';
   }
 }
+
+type FormulaOutput = 'text' | 'number' | 'checkbox' | 'list' | 'empty' | 'unknown';
+
+function formulaOutputType(expr: Expr, properties: readonly DbProperty[]): FormulaOutput {
+  switch (expr.kind) {
+    case 'literal':
+      if (expr.value === null) return 'empty';
+      if (typeof expr.value === 'boolean') return 'checkbox';
+      return typeof expr.value === 'number' ? 'number' : 'text';
+    case 'list':
+      return 'list';
+    case 'unary':
+      return expr.op === '!' || expr.op === 'not' ? 'checkbox' : 'number';
+    case 'binary':
+      if (['and', 'or', '&&', '||', '==', '!=', '<', '>', '<=', '>='].includes(expr.op)) return 'checkbox';
+      if (expr.op !== '+') return 'number';
+      return formulaOutputType(expr.left, properties) === 'text' && formulaOutputType(expr.right, properties) === 'text'
+        ? 'text' : 'unknown';
+    case 'call': {
+      const key = expr.args[0];
+      if ((expr.name === 'prop' || expr.name === 'propId') && key?.kind === 'literal' && typeof key.value === 'string') {
+        const property = (expr.name === 'prop' ? properties.find(({ name }) => name === key.value) : undefined) ??
+          properties.find(({ id }) => id === key.value);
+        if (!property || ['button', 'formula', 'rollup'].includes(property.type)) return 'unknown';
+        if (property.type === 'number') return 'number';
+        if (property.type === 'checkbox') return 'checkbox';
+        return ['multi_select', 'person', 'file', 'relation'].includes(property.type) ? 'list' : 'text';
+      }
+      if (['format', 'join', 'lower', 'upper', 'trim', 'replace', 'replaceAll', 'substring',
+        'formatDate', 'now', 'today', 'dateAdd', 'dateSubtract', 'dateStart', 'dateEnd', 'dateRange', 'parseDate',
+        'fromTimestamp'].includes(expr.name)) return 'text';
+      if (['toNumber', 'round', 'floor', 'ceil', 'abs', 'sign', 'sqrt', 'pow', 'min', 'max', 'sum', 'average',
+        'mean', 'length', 'dateBetween', 'timestamp', 'year', 'month', 'date', 'day', 'hour', 'minute',
+        'findIndex'].includes(expr.name)) return 'number';
+      if (['and', 'or', 'not', 'empty', 'contains', 'includes', 'some', 'every', 'startsWith',
+        'endsWith'].includes(expr.name)) return 'checkbox';
+      if (['list', 'unique', 'reverse', 'sort', 'map', 'filter'].includes(expr.name)) return 'list';
+      return 'unknown';
+    }
+    default:
+      return 'unknown';
+  }
+}
+
+export function buttonFormulaOutputError(
+  source: string, type: DbProperty['type'], properties: readonly DbProperty[] = [],
+): boolean {
+  if (!source.trim()) return false;
+  try {
+    const output = formulaOutputType(new Parser(source).parse(), properties);
+    if (output === 'unknown' || output === 'empty') return false;
+    if (type === 'multi_select') return output !== 'list';
+    if (type === 'number' || type === 'checkbox') return output !== type;
+    return output !== 'text';
+  } catch {
+    return false;
+  }
+}
+
 function valid(value: unknown): DbValue {
   if (value === null || typeof value === 'boolean') return value;
   if (typeof value === 'number') {
@@ -571,6 +631,7 @@ function databaseEvaluation(
   data: DbData,
   related: Record<string, DbData>,
   now: Date,
+  onReference?: (databaseId: string) => void,
 ) {
   const cache = new Map<string, DbValue>(),
     failures = new Map<string, Error>(),
@@ -642,6 +703,7 @@ function databaseEvaluation(
     if (!id || !Object.hasOwn(related, id)) fail('Related database is unavailable.');
     const database = related[id];
     if (!database) fail('Related database is unavailable.');
+    onReference?.(id);
     const raw = Object.hasOwn(context.row.cells, property.id) ? context.row.cells[property.id] : [];
     const ids =
       raw === null || raw === ''
@@ -832,9 +894,9 @@ function databaseEvaluation(
       case 'call': {
         const args = expr.args,
           name = expr.name;
-        if (name === 'prop') {
+        if (name === 'prop' || name === 'propId') {
           const reference = text(run(args[0])),
-            properties = context.database.schema.properties.filter(
+            properties = name === 'propId' ? [] : context.database.schema.properties.filter(
               (property) => property.name === reference,
             );
           if (properties.length > 1) fail(`Property name is ambiguous: ${reference}`);
@@ -1124,4 +1186,11 @@ export function evaluateDatabaseRowMessage(data: DbData, databaseId: string, now
     property: evaluation.property,
     expression: (row: DbRow, source: string) => format(evaluation.expression(row, source)),
   };
+}
+
+export function evaluateDatabaseButtonValues(
+  data: DbData, related: Record<string, DbData>, row: DbRow, now: Date, onReference: (databaseId: string) => void,
+) {
+  const evaluation = databaseEvaluation(data, related, now, onReference);
+  return (source: string) => evaluation.expression(row, source);
 }

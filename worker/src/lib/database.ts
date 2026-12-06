@@ -33,8 +33,8 @@ import type {
   DbValue,
   DbView,
 } from './database-types';
-import { validateFormula } from './database-formula';
-import { databaseButtonSteps, databaseButtonUrl } from './database-button';
+import { buttonFormulaOutputError, validateFormula } from './database-formula';
+import { databaseButtonEdits, databaseButtonSteps, databaseButtonUrl } from './database-button';
 import { isCompleteDatabaseFilter } from './database-filter-match';
 import {
   DATABASE_OPTION_COLORS as COLORS,
@@ -388,14 +388,24 @@ function buttonEdits(raw: unknown): DbButtonEdit[] | undefined {
     if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
     return text(raw, 'button value', 20000);
   };
-  const result = edits.map((entry) => {
+  const result = edits.map((entry): DbButtonEdit => {
     const edit = object(entry, 'button edit');
     const propertyType = edit.propertyType as DbButtonEdit['propertyType'];
     if (!DATABASE_BUTTON_TARGET_TYPES.includes(propertyType)) fail('Invalid button target type');
+    const propertyId = id(edit.propertyId);
     const rawValue = edit.value;
+    if (edit.formula !== undefined) {
+      if (rawValue !== undefined) return fail('Choose either a manual value or a formula for the button');
+      const formula = text(edit.formula, 'button edit formula', 4000).trim();
+      const error = validateFormula(formula);
+      if (!formula || error) return fail(error ?? 'A button edit formula is required');
+      if (buttonFormulaOutputError(formula, propertyType))
+        return fail('The button formula must return a value compatible with the target property');
+      return { propertyId, propertyType, formula };
+    }
     if (Array.isArray(rawValue) && rawValue.length > 200) fail('Too many button values');
     return {
-      propertyId: id(edit.propertyId), propertyType,
+      propertyId, propertyType,
       value: Array.isArray(rawValue) ? rawValue.map(literal) : literal(rawValue),
     };
   });
@@ -2073,13 +2083,16 @@ export function applyDatabaseMutation(
         fail('Adding or removing values requires an array property and array values');
       return [key, normalized] as const;
     });
-  const buttonCells = (settings: DbButtonSettings) => (settings.edits ?? []).map(({ propertyId, propertyType, value }) => {
+  const buttonCells = (settings: DbButtonSettings) => (settings.edits ?? []).flatMap(({ propertyId, propertyType, value, formula }) => {
     const target = findProperty(propertyId);
     if (target.type !== propertyType) return fail('A button target property has changed type');
-    return [propertyId, cell(target, value)!] as const;
+    return formula === undefined ? [[propertyId, cell(target, value)!] as const] : [];
   });
   const validateButton = (settings: DbButtonSettings) => {
     buttonCells(settings);
+    if (databaseButtonEdits(settings).some(({ formula, propertyType }) =>
+      formula !== undefined && buttonFormulaOutputError(formula, propertyType, data.schema.properties)))
+      fail('The button formula must return a value compatible with the target property');
     const recipients = settings.notify?.recipients;
     if (recipients?.kind === 'property' && findProperty(recipients.propertyId).type !== 'person')
       fail('Button recipients must use a People property');
@@ -2479,7 +2492,7 @@ export function applyDatabaseMutation(
     }
     case 'row.runButton': {
       const settings = databaseButtonForRun(data, action);
-      if (action.phase || settings.order) return data;
+      if (action.phase || settings.order || settings.edits?.some(({ formula }) => formula !== undefined)) return data;
       const cells = buttonCells(settings);
       if (!applyRowEdits([{ row: findRow(action.id), cells }], 'replace')) return data;
       break;

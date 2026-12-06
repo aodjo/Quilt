@@ -17,6 +17,7 @@ import {
   type DbRow,
   type DbRowHistoryResult,
   type DbRowLayoutTab,
+  type DbValue,
   type DbView,
 } from '../lib/database-types';
 import {
@@ -61,7 +62,7 @@ import {
   canCommentOnProperty, supportsPropertyComments, type DatabaseRowPropertyCommentTarget,
 } from '../lib/database-property-comments';
 import { databaseRowLayoutTabRelation, databaseRowLayoutTabRows } from '../lib/database-row-layout';
-import { evaluateDatabase } from '../lib/database-formula';
+import { evaluateDatabase, evaluateDatabaseButtonValues } from '../lib/database-formula';
 import { renderDatabaseButtonMessage } from '../lib/database-button-message';
 import { databaseButtonSteps, databaseButtonUsesSequence } from '../lib/database-button';
 import { compileFilterExpressions, filterConditions } from '../lib/database-filters';
@@ -185,7 +186,9 @@ async function stored(db: D1Database, page: Page, resolveTitles = true) {
       for (const row of data.rows)
         if (row.pageId && titles.has(row.pageId)) row.cells[property] = titles.get(row.pageId)!;
     }
-    return { raw: content.content, content, data };
+    const token = parsed && typeof parsed === 'object' && '_commit' in parsed && typeof parsed._commit === 'string'
+      ? parsed._commit : null;
+    return { raw: content.content, content, data, token };
   } catch (error) {
     return deny(error instanceof Error ? error.message : 'Stored database is invalid', 409);
   }
@@ -219,6 +222,11 @@ async function relatedDatabase(
   page: Page,
   targetId: string,
 ): Promise<DbData | null> {
+  return (await readRelatedDatabase(db, actorId, page, targetId))?.data ?? null;
+}
+async function readRelatedDatabase(
+  db: D1Database, actorId: string, page: Page, targetId: string,
+) {
   const target = await getPage(db, targetId);
   if (
     !target ||
@@ -229,7 +237,7 @@ async function relatedDatabase(
   )
     return null;
   try {
-    return (await stored(db, target)).data;
+    return { page: target, ...await stored(db, target) };
   } catch {
     return null;
   }
@@ -371,16 +379,11 @@ async function preserveUnreadableRowLayoutTabs(
   };
 }
 
-async function decorate(
-  c: Context<AppEnv>,
-  page: Page,
-  data: DbData,
-  includeTemplates = true,
-  source = data,
-  relatedUpdates?: ReadonlyMap<string, DbData>,
-): Promise<DbData> {
+async function loadDatabaseFormulaGraph(
+  c: Context<AppEnv>, page: Page, data: DbData, relatedUpdates?: ReadonlyMap<string, DbData>,
+  onRead?: (snapshot: ButtonFormulaRead) => void,
+) {
   const related: Record<string, DbData> = { [page.id]: data };
-  const options: NonNullable<DbData['relationOptions']> = {};
   const queue = [data],
     attempted = new Set([page.id]);
   // Resolve nested formula/rollup dependencies under the same viewer's ACL.
@@ -391,13 +394,35 @@ async function decorate(
         const targetId = prop.relation.databaseId;
         if (attempted.has(targetId) || attempted.size >= 32) continue;
         attempted.add(targetId);
-        const target = relatedUpdates?.get(targetId) ?? await relatedDatabase(c.env.DB, c.get('userId'), page, targetId);
+        let target = relatedUpdates?.get(targetId);
+        if (!target) {
+          const snapshot = await readRelatedDatabase(c.env.DB, c.get('userId'), page, targetId);
+          if (snapshot) {
+            target = snapshot.data;
+            onRead?.({
+              id: targetId, createdAt: snapshot.page.createdAt, updatedAt: snapshot.content.updatedAt, token: snapshot.token,
+            });
+          }
+        }
         if (target) {
           related[targetId] = target;
           queue.push(target);
         }
       }
   }
+  return { related, attempted };
+}
+
+async function decorate(
+  c: Context<AppEnv>,
+  page: Page,
+  data: DbData,
+  includeTemplates = true,
+  source = data,
+  relatedUpdates?: ReadonlyMap<string, DbData>,
+): Promise<DbData> {
+  const { related, attempted } = await loadDatabaseFormulaGraph(c, page, data, relatedUpdates);
+  const options: NonNullable<DbData['relationOptions']> = {};
   for (const prop of data.schema.properties)
     if (prop.relation) {
       const target = related[prop.relation.databaseId];
@@ -1879,21 +1904,81 @@ interface ButtonDatabaseWrite {
   editedPages: Set<string>;
 }
 
-function buttonTargetCells(edits: DbButtonEdit[], data: DbData) {
-  return Object.fromEntries(edits.map(({ propertyId, propertyType, value }) => {
-    if (!data.schema.properties.some(({ id, type }) => id === propertyId && type === propertyType))
-      return deny('A button target property is unavailable', 409);
-    return [propertyId, value] as const;
+interface ButtonFormulaRead {
+  id: string;
+  createdAt: number;
+  updatedAt: number;
+  token: string | null;
+}
+
+interface ButtonEvaluationContext {
+  source: ButtonDatabaseWrite;
+  rowId: string;
+  plans: ReadonlyMap<string, ButtonDatabaseWrite>;
+  reads: ButtonFormulaRead[];
+  now: Date;
+}
+
+type ButtonCellsResolver = (edits: DbButtonEdit[], destination: DbData) => Promise<Record<string, DbValue>>;
+
+function buttonFormulaCell(property: DbProperty, value: DbValue): DbValue {
+  if (value === null) return null;
+  const type = property.type;
+  const compatible = type === 'multi_select' ? Array.isArray(value) && value.every((item) => typeof item === 'string')
+    : type === 'number' ? typeof value === 'number'
+      : type === 'checkbox' ? typeof value === 'boolean' : typeof value === 'string';
+  if (!compatible) return deny(`The formula result is incompatible with ${property.name}`);
+  if (type !== 'select' && type !== 'status' && type !== 'multi_select') return value;
+  const option = (name: string) => {
+    const match = property.options?.find((entry) => entry.name === name) ??
+      property.options?.find((entry) => entry.id === name);
+    return match?.id ?? deny(`The formula returned an unavailable option for ${property.name}`);
+  };
+  if (Array.isArray(value)) return [...new Set((value as string[]).map(option))];
+  return value === '' ? null : option(value as string);
+}
+
+async function buttonTargetCells(
+  c: Context<AppEnv>, context: ButtonEvaluationContext, edits: DbButtonEdit[], destination: DbData,
+) {
+  let evaluate: ReturnType<typeof evaluateDatabaseButtonValues> | undefined;
+  if (edits.some(({ formula }) => formula !== undefined)) {
+    const { source, rowId, plans, reads, now } = context;
+    const data = source.data;
+    const trigger = data.rows.find(({ id }) => id === rowId)!;
+    const snapshots = new Map<string, ButtonFormulaRead>();
+    const { related } = await loadDatabaseFormulaGraph(c, source.page, data,
+      new Map(Array.from(plans, ([id, plan]) => [id, plan.data])),
+      (snapshot) => snapshots.set(snapshot.id, snapshot));
+    evaluate = evaluateDatabaseButtonValues(data, related, trigger, now, (id) => {
+      const snapshot = snapshots.get(id);
+      if (!snapshot) return;
+      snapshots.delete(id);
+      reads.push(snapshot);
+    });
+  }
+  return Object.fromEntries(edits.map((edit) => {
+    const property = destination.schema.properties.find(({ id, type }) => id === edit.propertyId && type === edit.propertyType);
+    if (!property) return deny('A button target property is unavailable', 409);
+    if (edit.formula === undefined) return [property.id, edit.value] as const;
+    let value;
+    try {
+      value = evaluate!(edit.formula);
+    } catch (error) {
+      return deny(error instanceof Error ? error.message : 'The button formula could not be evaluated.');
+    }
+    return [property.id, buttonFormulaCell(property, value)] as const;
   }));
 }
 
 async function prepareButtonItem(
   target: ButtonDatabaseWrite, create: NonNullable<DbButtonSettings['create']>, actor: string, now: Date,
+  resolveCells: ButtonCellsResolver,
 ): Promise<DbButtonCreatedItem> {
   const data = target.data;
   if (create.templateId && !data.templates?.some(({ id }) => id === create.templateId))
     return deny('The button template is unavailable', 409);
-  const cells = buttonTargetCells(create.edits ?? [], data);
+  const cells = await resolveCells(create.edits ?? [], data);
   const rowId = newId();
   const stamp = now.toISOString();
   const add: Extract<DbMutation, { type: 'row.add' }> = {
@@ -1912,12 +1997,11 @@ async function prepareButtonItem(
 
 async function prepareButtonPageEdits(
   c: Context<AppEnv>, target: ButtonDatabaseWrite, action: DbButtonEditPages,
-  planned: ReadonlyMap<string, ButtonDatabaseWrite>, now: Date,
+  planned: ReadonlyMap<string, ButtonDatabaseWrite>, now: Date, resolveCells: ButtonCellsResolver,
 ) {
   const { page, data } = target;
   const db = c.env.DB;
   const actor = c.get('userId');
-  const cells = buttonTargetCells(action.edits, data);
   const archived = new Set(await databaseArchivedRowIds(db, page, data.rows));
   let candidates = data.rows.filter(({ id }) => !archived.has(id));
   if (action.selection.kind === 'filtered') {
@@ -1941,6 +2025,7 @@ async function prepareButtonPageEdits(
     candidates = candidates.filter(matches);
   }
   if (!candidates.length) return;
+  const cells = await resolveCells(action.edits, data);
   const plannedChildren = new Set(target.children.map(({ pageId }) => pageId));
   const pageIds = candidates.flatMap(({ pageId }) => pageId && !plannedChildren.has(pageId) ? [pageId] : []);
   if (pageIds.length) {
@@ -2049,6 +2134,9 @@ async function runButtonWithEffects(
       plans.set(targetId, target);
       return target;
     };
+    const reads: ButtonFormulaRead[] = [];
+    const evaluation = { source: sourceWrite, rowId: action.id, plans, reads, now: ranAt };
+    const resolveCells: ButtonCellsResolver = (edits, destination) => buttonTargetCells(c, evaluation, edits, destination);
     const activity = workspaceActivityActor(c.get('user'));
     let created = previousPhase?.created;
     let notice: Awaited<ReturnType<typeof prepareButtonNotification>>;
@@ -2056,20 +2144,27 @@ async function runButtonWithEffects(
       if (step === 'editRow') {
         const data = sourceWrite.data;
         sourceWrite.data = applyDatabaseMutation(data, {
-          type: 'row.update', id: action.id, cells: buttonTargetCells(settings.edits!, data),
+          type: 'row.update', id: action.id, cells: await resolveCells(settings.edits!, data),
         }, actor);
       } else if (step === 'create') {
-        created = await prepareButtonItem(await loadTarget(settings.create!.databaseId), settings.create!, actor, ranAt);
+        created = await prepareButtonItem(await loadTarget(settings.create!.databaseId), settings.create!, actor, ranAt, resolveCells);
       } else if (step === 'notify') {
         notice = await prepareButtonNotification(c, sourceWrite, action.id, settings.notify!, activity.authorName, ranAt);
       } else if (step !== 'confirm') {
         const edit = settings.editPages![Number(step.slice('editPages:'.length))];
-        await prepareButtonPageEdits(c, await loadTarget(edit.databaseId), edit, plans, ranAt);
+        await prepareButtonPageEdits(c, await loadTarget(edit.databaseId), edit, plans, ranAt, resolveCells);
       }
     }
     if (previousPhase?.created && settings.open?.kind === 'created')
       await validateButtonOpenPage(c, source, previousPhase.created.pageId);
 
+    // For sources also being written, their compare-and-swap verifies the read.
+    if (reads.some(({ id, createdAt, updatedAt, token }) => {
+      const write = plans.get(id);
+      return write && (write.page.createdAt !== createdAt || write.previous.content.updatedAt !== updatedAt ||
+        write.previous.token !== token);
+    })) continue;
+    const externalReads = reads.filter(({ id }) => !plans.has(id));
     const writes = [];
     for (const plan of plans.values()) {
       const changed = plan.data.revision !== plan.previous.data.revision;
@@ -2090,12 +2185,24 @@ async function runButtonWithEffects(
       writes.push({ ...write, id: plan.page.id });
     }
     const tokenExists = "EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND content ->> '_commit'=?)";
+    const readsUnchanged = externalReads.length ? `AND NOT EXISTS (
+      SELECT 1 FROM json_each(?) snapshot
+      LEFT JOIN pages_meta related_page ON related_page.id=snapshot.value ->> 'id'
+      LEFT JOIN page_content related_content ON related_content.page_id=related_page.id AND related_content.type='database'
+      WHERE related_page.id IS NULL OR related_content.page_id IS NULL OR related_page.workspace_id IS NOT ?
+        OR related_page.created_at IS NOT (snapshot.value ->> 'createdAt')
+        OR related_content.updated_at IS NOT (snapshot.value ->> 'updatedAt')
+        OR related_content.content ->> '_commit' IS NOT (snapshot.value ->> 'token')
+        OR related_page.type<>'database' OR NULLIF(related_page.wrapped_key,'') IS NOT NULL
+        OR COALESCE((${pagePermissionRankQuery(true, 'related_page.id')}),0)<1
+    )` : '';
     // Publishing the receipt requires every write. A failed compare-and-swap
     // trips the NOT NULL constraint and rolls the entire D1 batch back.
     const receipt = db.prepare(`INSERT INTO database_button_runs
       (source_id,source_created_at,request_id,actor_id,request_hash,target_id,row_id,child_id)
-      VALUES (?,?,?,?,CASE WHEN ${writes.map(() => tokenExists).join(' AND ')} THEN ? END,?,?,?)`)
+      VALUES (?,?,?,?,CASE WHEN ${writes.map(() => tokenExists).join(' AND ')} ${readsUnchanged} THEN ? END,?,?,?)`)
       .bind(...key, actor, ...writes.flatMap(({ id, token }) => [id, token]),
+        ...(externalReads.length ? [JSON.stringify(externalReads), source.workspaceId ?? null, actor, actor, actor, actor] : []),
         hash, created?.databaseId ?? null, created?.rowId ?? null, created?.pageId ?? null);
     const notifications = notice ? [recordButtonNotifications(db, {
       pageId: source.id, generation: source.createdAt, requestId, rowId: action.id,
