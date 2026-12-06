@@ -1508,6 +1508,7 @@
   "dbx.property.type.last_edited_time": "최종 편집 일시",
   "dbx.property.type.created_by": "생성자",
   "dbx.property.type.last_edited_by": "최종 편집자",
+  "dbx.property.color.default": "기본",
   "dbx.property.color.gray": "회색",
   "dbx.property.color.brown": "갈색",
   "dbx.property.color.orange": "주황색",

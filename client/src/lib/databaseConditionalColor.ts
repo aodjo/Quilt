@@ -19,7 +19,7 @@ function optionColor(property: DbProperty, value: DbValue): DbColor | undefined 
   if (!usesDatabaseOptionColors(property)) return undefined;
   for (const selected of Array.isArray(value) ? value : [value]) {
     const option = property.options?.find(({ id }) => id === selected);
-    if (option) return option.color;
+    if (option) return option.color === 'default' ? undefined : option.color;
   }
   return undefined;
 }

@@ -4,9 +4,9 @@ import { ChevronDown, ChevronUp, Copy, Plus, Trash2, X } from 'lucide-react';
 import { DATABASE_OPTION_COLORS } from '../../../../worker/src/lib/database-types';
 import type {
   DbAggregation,
-  DbColor,
   DbData,
   DbOption,
+  DbOptionColor,
   DbProperty,
   DbPropertyType,
 } from '../../../../worker/src/lib/database-types';
@@ -17,11 +17,11 @@ import {
   statusCategoryForOption,
 } from '../../../../worker/src/lib/database-status';
 import { useI18n } from '../../i18n';
-import { PROPERTY_TYPES } from '../../lib/databaseCells';
+import { PROPERTY_TYPES, randomDatabaseOptionColor } from '../../lib/databaseCells';
 import './property-editor.css';
 
 type StatusCategory = (typeof DATABASE_STATUS_CATEGORIES)[number];
-const STATUS_OPTION_COLORS: Record<StatusCategory, DbColor> = {
+const STATUS_OPTION_COLORS: Record<StatusCategory, DbOptionColor> = {
   todo: 'gray',
   inProgress: 'blue',
   complete: 'green',
@@ -160,7 +160,7 @@ export function PropertyEditor({
   const statusLabel = (category: StatusCategory) => t(`dbx.statusCategory.${category}`);
   const addOption = (category?: StatusCategory) => {
     const id = crypto.randomUUID();
-    const option: DbOption = { id, name: '', color: category ? STATUS_OPTION_COLORS[category] : 'gray' };
+    const option: DbOption = { id, name: '', color: category ? STATUS_OPTION_COLORS[category] : randomDatabaseOptionColor() };
     if (category) {
       option.statusCategory = category;
       nextOptionFocus.current = { id, control: 'input' };
@@ -274,7 +274,7 @@ export function PropertyEditor({
         aria-label={t('dbx.property.optionColor', { index: index + 1 })}
         value={option.color}
         disabled={busy}
-        onChange={(event) => editOption(option.id, { color: event.currentTarget.value as DbColor })}
+        onChange={(event) => editOption(option.id, { color: event.currentTarget.value as DbOptionColor })}
       >
         {DATABASE_OPTION_COLORS.map((color) => (
           <option key={color} value={color}>

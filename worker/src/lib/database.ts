@@ -5,7 +5,7 @@ import type {
   DbChartGroupScope,
   DbChartSlice,
   DbViewAggregation,
-  DbColor,
+  DbOptionColor,
   DbData,
   DbDependencySettings,
   DbFilter,
@@ -347,8 +347,8 @@ function option(
     ? { id: stableOption(propertyId, raw), name: raw, color: 'gray' }
     : object(raw, 'option');
   const color = value.color ?? 'gray';
-  if (!COLORS.includes(color as DbColor)) fail('Invalid option color');
-  const result = { id: id(value.id), name: text(value.name, 'option name', 200), color: color as DbColor };
+  if (!COLORS.includes(color as DbOptionColor)) fail('Invalid option color');
+  const result = { id: id(value.id), name: text(value.name, 'option name', 200), color: color as DbOptionColor };
   if (type !== 'status') return result;
   const requested = value.statusCategory;
   if (requested !== undefined && !isDatabaseStatusCategory(requested))
@@ -2398,7 +2398,7 @@ export function applyDatabaseMutation(
       const prop = findProperty(action.id);
       if (!OPTION_TYPES.has(prop.type)) fail('This property does not support options');
       const value = object(action.option, 'option');
-      if (!COLORS.includes(value.color as DbColor)) fail('Invalid option color');
+      if (!COLORS.includes(value.color as DbOptionColor)) fail('Invalid option color');
       const added = option(value, prop.id, prop.type);
       if (!added.name.trim()) fail('Option names cannot be empty');
       const existing = prop.options!.find((entry) => entry.id === added.id);

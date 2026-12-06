@@ -1,11 +1,10 @@
 import { filterUsesValue } from './database-filters';
 import { databaseDateFilterPropertyAllowed, isTypedDatabaseDateFilter } from './database-date-filter';
 import { hasDatabaseStatusFilterTarget } from './database-status';
+import { DATABASE_OPTION_COLORS } from './database-types';
 import type { DbConditionalColorRule, DbData, DbFilter, DbProperty, DbPropertyType, DbView } from './database-types';
 
-export const DATABASE_CONDITIONAL_COLORS = [
-  'default', 'gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red',
-] as const;
+export const DATABASE_CONDITIONAL_COLORS = DATABASE_OPTION_COLORS;
 
 const SUPPORTED_PROPERTIES = new Set<DbPropertyType>([
   'title', 'text', 'person', 'checkbox', 'select', 'multi_select', 'status', 'number', 'date',

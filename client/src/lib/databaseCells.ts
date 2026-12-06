@@ -1,4 +1,10 @@
-import type { DbView, DbViewAggregation, DbProperty, DbPropertyType, DbValue } from './api';
+import {
+  DATABASE_COLORS, type DbView, type DbViewAggregation, type DbProperty, type DbPropertyType, type DbValue,
+} from '../../../worker/src/lib/database-types';
+
+export function randomDatabaseOptionColor() {
+  return DATABASE_COLORS[Math.floor(Math.random() * DATABASE_COLORS.length)] ?? DATABASE_COLORS[0];
+}
 
 const PROPERTY_TYPE_ICONS: Record<string, string> = {
   title: 'Aa',

@@ -12,6 +12,7 @@ import type {
   DbViewAggregation,
 } from '../../../worker/src/lib/database-types';
 import { normalizeSearch } from './searchText';
+import { randomDatabaseOptionColor } from './databaseCells';
 import { databaseReaderTimeZone } from './databaseCalendar';
 import { DATABASE_DATE_TYPES, splitDatabaseDate } from '../../../worker/src/lib/database-date';
 import {
@@ -80,7 +81,10 @@ export async function createDatabaseOption(
   name: string,
   errorMessage: string,
 ): Promise<DbOption> {
-  const option: DbOption = { id: crypto.randomUUID(), name: name.trim(), color: 'gray' };
+  const option: DbOption = {
+    id: crypto.randomUUID(), name: name.trim(),
+    color: property.type === 'status' ? 'gray' : randomDatabaseOptionColor(),
+  };
   const next = await mutate({ type: 'property.option.add', id: property.id, option });
   const saved = next.schema.properties
     .find((entry) => entry.id === property.id)

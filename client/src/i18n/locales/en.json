@@ -1508,6 +1508,7 @@
   "dbx.property.type.last_edited_time": "Last edited time",
   "dbx.property.type.created_by": "Created by",
   "dbx.property.type.last_edited_by": "Last edited by",
+  "dbx.property.color.default": "Default",
   "dbx.property.color.gray": "Gray",
   "dbx.property.color.brown": "Brown",
   "dbx.property.color.orange": "Orange",

@@ -4,8 +4,8 @@ import { createPortal } from 'react-dom';
 import { Check, ChevronLeft, FileText, LoaderCircle, Minus, Palette, Paperclip, Plus, Search, X } from 'lucide-react';
 import { DATABASE_OPTION_COLORS } from '../../../../worker/src/lib/database-types';
 import type {
-  DbColor,
   DbOption,
+  DbOptionColor,
   DbProperty,
   DbStatusCategory,
   DbValue,
@@ -23,7 +23,7 @@ import './cell-editor.css';
 export interface CellChoice {
   id: string;
   title: string;
-  color?: DbColor;
+  color?: DbOptionColor;
 }
 type PickerChoice = CellChoice & { statusCategory?: DbStatusCategory };
 interface DisplayProps {
@@ -34,7 +34,7 @@ interface DisplayProps {
   statusDisplay?: 'checkbox';
 }
 type Direction = 'next' | 'previous' | 'down' | 'up';
-export type ChangeOptionColor = (propertyId: string, optionId: string, color: DbColor) => Promise<unknown>;
+export type ChangeOptionColor = (propertyId: string, optionId: string, color: DbOptionColor) => Promise<unknown>;
 export interface CellEditorProps extends DisplayProps {
   onChange: (value: DbValue) => void;
   readOnly?: boolean;
@@ -658,7 +658,7 @@ function ChoiceEditor({
     if (!multiple && selected.includes(key) && canEditColor(key)) openColors(key);
     else choose(key);
   };
-  const changeColor = async (color: DbColor) => {
+  const changeColor = async (color: DbOptionColor) => {
     if (!colorOption || !onChangeOptionColor || busy) return;
     if (color === colorOption.color) {
       setColorOptionId(undefined);
