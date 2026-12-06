@@ -9965,6 +9965,76 @@ try {
   await relationVisitor.close();
   console.log('Verified: relation search, selection limit, public exclusions, link-accessible relation answers, and revocation');
 
+  stage = 'form-specific icons, cover placement, and public image access';
+  const appearanceDb = await create('양식 꾸미기');
+  await page.goto(`${origin}/${appearanceDb.id}`);
+  await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.layout.form'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  const appearance = formEditor.locator('.qdb-form-appearance');
+  const iconPicker = appearance.locator('.qdb-button-icon-picker');
+  await appearance.getByRole('button', { name: t('dbx.form.addIcon'), exact: true }).click();
+  await iconPicker.getByRole('button', { name: t('dbx.button.icon.glyph.star'), exact: true }).click();
+  await appearance.locator('[data-form-icon] [data-page-glyph="star"]').waitFor();
+  const artwork = { name: 'form-artwork.png', mimeType: 'image/png', buffer: Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGMQLjgARAwQCgAgrgUNrMDB8wAAAABJRU5ErkJggg==', 'base64',
+  ) };
+  await appearance.getByRole('button', { name: t('dbx.form.changeIcon'), exact: true }).click();
+  await iconPicker.getByRole('button', { name: t('coverPicker.tab.image'), exact: true }).click();
+  await iconPicker.getByLabel(t('dbx.form.uploadIcon'), { exact: true }).setInputFiles(artwork);
+  await appearance.locator('[data-form-icon] img').waitFor();
+  await appearance.getByRole('button', { name: t('dbx.form.addCover'), exact: true }).click();
+  const appearanceCoverPicker = appearance.locator('.cover-picker');
+  await appearanceCoverPicker.getByRole('button', { name: t('coverPicker.tab.image'), exact: true }).click();
+  await appearanceCoverPicker.locator('input[type="file"]').setInputFiles(artwork);
+  await appearance.getByRole('button', { name: t('editor.cover.reposition'), exact: true }).click();
+  const positionControl = appearance.getByRole('slider', { name: t('dbx.form.coverPosition'), exact: true });
+  await positionControl.press('Home');
+  await appearance.getByRole('button', { name: t('editor.cover.save'), exact: true }).click();
+  const coverArtwork = '[data-form-cover] img';
+  const iconArtwork = '[data-form-icon] img';
+  assert.equal(await appearance.locator(coverArtwork).evaluate((element) => getComputedStyle(element).objectPosition), '50% 0%');
+  await formEditor.getByRole('button', { name: t('dbx.form.preview'), exact: true }).click();
+  await formEditor.locator(`.qdb-form-response ${coverArtwork}`).waitFor();
+  await formEditor.locator(`.qdb-form-response ${iconArtwork}`).waitFor();
+  await formEditor.getByRole('button', { name: t('dbx.form.editor'), exact: true }).click();
+  await formEditor.getByRole('button', { name: t('dbx.form.save'), exact: true }).click();
+  await formEditor.getByRole('status').getByText(t('dbx.form.saved'), { exact: true }).waitFor();
+  await page.reload();
+  await appearance.locator(iconArtwork).waitFor();
+  assert.equal(await appearance.locator(coverArtwork).evaluate((element) => getComputedStyle(element).objectPosition), '50% 0%');
+  await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
+  await audience.selectOption('public');
+  await saveAudience.click();
+  await formLink.and(page.locator(`a[href^="/forms/"]:not([href*="${appearanceDb.id}"])`)).waitFor();
+  const publicAppearancePath = await formLink.getAttribute('href');
+  const appearanceVisitor = await browser.newPage({ locale: 'ko-KR', viewport: { width: 390, height: 800 } });
+  appearanceVisitor.setDefaultTimeout(5000);
+  await appearanceVisitor.addInitScript(() => localStorage.setItem('quilt.locale', 'ko'));
+  await appearanceVisitor.goto(`${origin}${publicAppearancePath}`);
+  for (const imageSelector of [coverArtwork, iconArtwork]) {
+    const image = appearanceVisitor.locator(imageSelector);
+    await image.waitFor();
+    await appearanceVisitor.waitForFunction((selector) => document.querySelector<HTMLImageElement>(selector)?.naturalWidth === 2,
+      imageSelector);
+    assert.match(await image.getAttribute('src') ?? '', /\/api\/form-responses\/[^/]+\/appearance\/(icon|cover)\//);
+  }
+  assert.equal(await appearanceVisitor.locator(coverArtwork).evaluate((element) => getComputedStyle(element).objectPosition), '50% 0%');
+  const oldCoverSrc = await appearanceVisitor.locator(coverArtwork).getAttribute('src');
+  await shareDialog.getByRole('button', { name: t('dbx.close'), exact: true }).click();
+  await appearance.getByRole('button', { name: t('dbx.form.changeIcon'), exact: true }).click();
+  await iconPicker.getByRole('button', { name: t('dbx.button.icon.clearSelection'), exact: true }).click();
+  await appearance.getByRole('button', { name: t('editor.cover.change'), exact: true }).click();
+  await appearanceCoverPicker.getByRole('button', { name: t('coverPicker.remove'), exact: true }).click();
+  await formEditor.getByRole('button', { name: t('dbx.form.save'), exact: true }).click();
+  await formEditor.getByRole('status').getByText(t('dbx.form.saved'), { exact: true }).waitFor();
+  assert.equal((await appearanceVisitor.request.get(`${origin}${oldCoverSrc}`)).status(), 404);
+  await appearanceVisitor.reload();
+  await appearanceVisitor.getByRole('heading', { name: '양식 꾸미기', exact: true }).waitFor();
+  assert.equal(await appearanceVisitor.locator('[data-form-cover], [data-form-icon]').count(), 0);
+  await appearanceVisitor.close();
+  console.log('Verified: form icons, cover upload and positioning, reload, public rendering on mobile, and removal');
+
   assert.deepEqual(errors, []);
   rmSync(join(root, '.playwright-mcp/database-failure.png'), { force: true });
   console.log('Verified: database browser smoke completed without browser runtime errors');

@@ -24,6 +24,7 @@ import type {
   DbFormView, DbOption, DbValue, DbView,
 } from '../../../../worker/src/lib/database-types';
 import { DatabaseFormReferenceInput, type SearchFormReferences, type SearchFormRelations } from './DatabaseFormReferenceInput';
+import { DatabaseFormAppearance, DatabaseFormCover, DatabaseFormIcon } from './DatabaseFormAppearance';
 import './database-form.css';
 
 type SaveForm = (form: DbFormView, newProperties: DbFormNewProperty[], propertyEdits: DbFormPropertyEdit[]) => Promise<unknown>;
@@ -265,6 +266,8 @@ function ResponseForm({ schema, onSubmit, onUpload, searchPeople, searchRelatedP
   }
 
   return <section className="qdb-form-response">
+    {schema.cover && <DatabaseFormCover cover={schema.cover} />}
+    {schema.icon && <DatabaseFormIcon icon={schema.icon} />}
     <h1>{schema.title || t('dbx.layout.form')}</h1>
     {schema.description && <p className="qdb-form-description">{schema.description}</p>}
     {!onSubmit && <p className="qdb-form-hint">{t('dbx.form.previewNotice')}</p>}
@@ -536,6 +539,7 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
   const submitScreenId = useId();
   const [previewSharing, setPreviewSharing] = useState<DbFormSharing>();
   const [busy, setBusy] = useState(false);
+  const [uploadingAppearance, setUploadingAppearance] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const form = draft ?? view.form ?? { questions: [] };
@@ -573,9 +577,9 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
   const change = (patch: Partial<DbFormView>) => {
     setNotice('');
     setError('');
-    setDraft({ ...form, ...patch, ...(patch.questions && {
+    setDraft((current) => ({ ...(current ?? view.form ?? { questions: [] }), ...patch, ...(patch.questions && {
       questions: orderDatabaseFormQuestions(patch.questions, (id) => properties.find((property) => property.id === id)?.options),
-    }) });
+    }) }));
   };
   const updateQuestion = (propertyId: string, patch: Partial<DbFormQuestion>) =>
     change({ questions: form.questions.map((question) => question.propertyId === propertyId ? { ...question, ...patch } : question) });
@@ -838,11 +842,11 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
         onClick={() => setShowSubmitScreen(!showSubmitScreen)}>
         <Settings2 size={15} aria-hidden="true" />{t('dbx.form.settings')}
       </button>}
-      <button className="modal-btn" type="button" aria-pressed={preview} onClick={() => setPreview(!preview)}>
+      <button className="modal-btn" type="button" aria-pressed={preview} disabled={uploadingAppearance} onClick={() => setPreview(!preview)}>
         {t(preview ? 'dbx.form.editor' : 'dbx.form.preview')}
       </button>
       <FormSharing databaseId={databaseId} viewId={view.id} onChange={setPreviewSharing} />
-      <button type="button" className="modal-btn primary" disabled={busy || (!draft && !Object.keys(edits).length)} onClick={() => void save()}>
+      <button type="button" className="modal-btn primary" disabled={busy || uploadingAppearance || (!draft && !Object.keys(edits).length)} onClick={() => void save()}>
         {t('dbx.form.save')}
       </button>
     </div>
@@ -878,6 +882,7 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
       questions: publicPreview ? schema.questions.filter(({ type, propertyId }) =>
         supportsPublicFormQuestion(type, previewSharing?.publicRelationQuestions?.includes(propertyId))) : schema.questions,
     }} searchPeople={searchPreviewPeople} searchRelatedPages={searchPreviewRelations} /> : <fieldset className="qdb-form-fields" disabled={busy}>
+      <DatabaseFormAppearance icon={form.icon} cover={form.cover} onChange={change} onUploadState={setUploadingAppearance} />
       <label className="qdb-form-question">{t('dbx.form.title')}
         <input value={form.title ?? ''} placeholder={data.title} maxLength={200} onChange={(event) => change({ title: event.target.value })} />
       </label>

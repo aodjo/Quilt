@@ -1,13 +1,19 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { SmilePlus } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { EmojiPicker } from '../EmojiPicker';
 import { PageIconMark, pageGlyphColors, pageGlyphs } from '../PageIconMark';
 
-export function DatabaseButtonIconPicker({ icon, onChange }: { icon: string; onChange: (icon: string) => void }) {
+export function DatabaseButtonIconPicker({ icon, onChange, label, imageUrl, imagePicker }: {
+  icon: string;
+  onChange: (icon: string) => void;
+  label?: string;
+  imageUrl?: string;
+  imagePicker?: (select: (icon: string) => void) => ReactNode;
+}) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  const [type, setType] = useState<'glyph' | 'emoji'>('glyph');
+  const [type, setType] = useState<'glyph' | 'emoji' | 'image'>(imageUrl ? 'image' : 'glyph');
   const [color, setColor] = useState('default');
   const [query, setQuery] = useState('');
   const select = (value: string) => {
@@ -17,10 +23,11 @@ export function DatabaseButtonIconPicker({ icon, onChange }: { icon: string; onC
 
   return <div className="qdb-button-icon">
     <button type="button" className="qdb-property-text-button" aria-expanded={open}
-      aria-label={t(icon ? 'dbx.button.icon.change' : 'dbx.button.icon.add')}
+      aria-label={label ?? t(icon ? 'dbx.button.icon.change' : 'dbx.button.icon.add')}
       onClick={() => setOpen(!open)}>
-      {icon ? <PageIconMark icon={icon} /> : <SmilePlus size={16} aria-hidden="true" />}
-      {t(icon ? 'dbx.button.icon.change' : 'dbx.button.icon.add')}
+      {imageUrl ? <img className="qdb-icon-picker-image" src={imageUrl} alt="" referrerPolicy="no-referrer" />
+        : icon ? <PageIconMark icon={icon} /> : <SmilePlus size={16} aria-hidden="true" />}
+      {label ?? t(icon ? 'dbx.button.icon.change' : 'dbx.button.icon.add')}
     </button>
     {open && <div className="qdb-button-icon-picker">
       <div className="qdb-button-icon-types">
@@ -28,10 +35,12 @@ export function DatabaseButtonIconPicker({ icon, onChange }: { icon: string; onC
           onClick={() => setType('glyph')}>{t('dbx.button.icon.glyphs')}</button>
         <button type="button" className="qdb-property-text-button" aria-pressed={type === 'emoji'}
           onClick={() => setType('emoji')}>{t('dbx.button.icon.emoji')}</button>
+        {imagePicker && <button type="button" className="qdb-property-text-button" aria-pressed={type === 'image'}
+          onClick={() => setType('image')}>{t('coverPicker.tab.image')}</button>}
         {icon && <button type="button" className="qdb-property-text-button"
           onClick={() => select('')}>{t('dbx.button.icon.clearSelection')}</button>}
       </div>
-      {type === 'emoji' ? <EmojiPicker onSelect={select} onClose={() => setOpen(false)} /> : <>
+      {type === 'image' ? imagePicker?.(select) : type === 'emoji' ? <EmojiPicker onSelect={select} onClose={() => setOpen(false)} /> : <>
         <div className="qdb-button-icon-search">
           <input value={query} placeholder={t('dbx.button.icon.search')} aria-label={t('dbx.button.icon.search')}
             onChange={(event) => setQuery(event.currentTarget.value)} />

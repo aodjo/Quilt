@@ -31,9 +31,10 @@ interface Props {
   onSelect: (cover: string) => void;
   onRemove: () => void;
   onClose: () => void;
+  uploadImage?: (file: File) => Promise<{ url: string }>;
 }
 
-export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
+export function CoverPicker({ current, onSelect, onRemove, onClose, uploadImage = api.uploadFile }: Props) {
   const { t } = useI18n();
   const isCurrentImage = current?.startsWith('image:');
   const [tab, setTab] = useState<Tab>(isCurrentImage ? 'image' : 'gradient');
@@ -55,7 +56,7 @@ export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
       setUploading(true);
       try {
         // Shared api helper: carries credentials, the locale header and 401 handling.
-        const { url } = await api.uploadFile(file);
+        const { url } = await uploadImage(file);
         onSelect(`image:50:${url}`);
         onClose();
       } catch (e) {
@@ -64,7 +65,7 @@ export function CoverPicker({ current, onSelect, onRemove, onClose }: Props) {
         setUploading(false);
       }
     },
-    [onSelect, onClose],
+    [onSelect, onClose, uploadImage],
   );
 
   const handleDrop = useCallback(
