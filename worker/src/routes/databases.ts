@@ -39,6 +39,7 @@ import {
   validateTemplateContent,
 } from '../lib/database';
 import { pruneDependencyLinks } from '../lib/database-dependencies';
+import { databaseUniqueId, parseDatabaseUniqueId } from '../lib/database-unique-id';
 import { applyDatabaseRowHistory, databaseRowHistoryDiff, DatabaseRowHistoryConflictError } from '../lib/database-row-history';
 import {
   databaseRowHistoryEntry,
@@ -592,6 +593,7 @@ interface DatabaseCommitOptions {
   rowHistory?: DatabaseRowHistoryWrite;
   editorId?: string;
   materializingActorId?: string;
+  materializingWithoutLinkAccess?: boolean;
   trackRowEdits?: boolean;
 }
 
@@ -734,7 +736,7 @@ async function commit(
   repeatCreation?: RepeatCreation,
   activityActor?: ReturnType<typeof workspaceActivityActor>,
   { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
-    editorId, materializingActorId, trackRowEdits }: DatabaseCommitOptions = {},
+    editorId, materializingActorId, materializingWithoutLinkAccess, trackRowEdits }: DatabaseCommitOptions = {},
 ): Promise<boolean> {
   const edited = recordEdit && databaseContentsChanged(old.data, next);
   const now = repeatCreation?.processedAt ?? Date.now(),
@@ -800,7 +802,9 @@ async function commit(
       AND live.type='database' AND NULLIF(live.wrapped_key,'') IS NULL)`;
   const databasePlacementValues = [page.id, page.createdAt, page.workspaceId, page.parentId,
     page.scope, page.ownerId, page.teamId];
-  const currentPermission = permissionActor ? `AND (${pagePermissionRankQuery(true)})>=?` : '';
+  const currentPermission = permissionActor
+    ? `AND (${pagePermissionRankQuery(!materializingWithoutLinkAccess)})>=?`
+    : '';
   const currentPermissionValues = permissionActor ? [page.id, permissionActor, permissionActor, permissionActor,
     permissionActor, permissionRank(materializingActorId ? 'view' : 'edit')] : [];
   const repeat = repeatCreation?.repeat;
@@ -2295,43 +2299,91 @@ databaseRouter.delete('/:id/row/:rowId', async (c) => {
     return errorResponse(c, error);
   }
 });
+async function openDatabaseRowPage(
+  c: Context<AppEnv>, databaseId: string, rowId: string, shortLink?: { value: string; workspaceId: string | null },
+) {
+  const db = c.env.DB;
+  const actor = c.get('userId');
+  const missing = () => deny('Row not found', 404);
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const page = shortLink ? await getPage(db, databaseId) : await allowed(c, databaseId);
+    if (!page) return missing();
+    if (shortLink && (page.type !== 'database' || page.wrappedKey || page.workspaceId !== shortLink.workspaceId ||
+      !(await pagePermission(db, actor, page, false)))) return missing();
+    const old = await stored(db, page);
+    const row = old.data.rows.find((entry) => entry.id === rowId);
+    if (!row) return missing();
+    if (shortLink) {
+      const property = old.data.schema.properties.find(({ type }) => type === 'unique_id');
+      if (!property || databaseUniqueId(property, row) !== shortLink.value) return missing();
+    }
+    if (row.pageId) {
+      const child = await getPage(db, row.pageId);
+      if (!child) return shortLink ? missing() : deny('The row page is in the trash. Restore it before opening.', 409);
+      if (child.parentId !== page.id || child.workspaceId !== page.workspaceId || child.type !== 'doc' ||
+        !(await pagePermission(db, actor, child, !shortLink))) {
+        return shortLink ? missing() : deny('Row page is not accessible', 403);
+      }
+      return c.json({ pageId: child.id });
+    }
+    const next = normalizeDatabase(old.data);
+    const nextRow = next.rows.find((entry) => entry.id === row.id)!;
+    nextRow.pageId = newId();
+    next.revision++;
+    if (await commit(db, page, old, next, [{ pageId: nextRow.pageId, row: nextRow, content: '' }],
+      false, undefined, undefined, { materializingActorId: actor, materializingWithoutLinkAccess: !!shortLink },
+    )) return c.json({ pageId: nextRow.pageId });
+  }
+  return deny('The database changed repeatedly. Please retry.', 409);
+}
+
 databaseRouter.get('/:id/row/:rowId/page', async (c) => {
   try {
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const page = await allowed(c, c.req.param('id')),
-        old = await stored(c.env.DB, page),
-        row = old.data.rows.find((row) => row.id === c.req.param('rowId'));
-      if (!row) deny('Row not found', 404);
-      if (row!.pageId) {
-        const child = await getPage(c.env.DB, row!.pageId!);
-        if (!child) deny('The row page is in the trash. Restore it before opening.', 409);
-        if (
-          child!.parentId !== page.id ||
-          child!.workspaceId !== page.workspaceId ||
-          child!.type !== 'doc' ||
-          !(await pagePermission(c.env.DB, c.get('userId'), child!))
+    return await openDatabaseRowPage(c, c.req.param('id'), c.req.param('rowId'));
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+databaseRouter.post('/unique-id/:value/open', async (c) => {
+  try {
+    const id = parseDatabaseUniqueId(c.req.param('value'));
+    if (!id || !c.get('sessionId')) return deny('Row not found', 404);
+    const activeWorkspace = c.get('workspaceId');
+    // Guessed IDs must never reveal a page that requires its unlisted URL.
+    const matches = (workspace?: string) => c.env.DB.prepare(`
+      WITH request(actor) AS (VALUES (?))
+      SELECT source.id AS databaseId, source.workspace_id AS workspaceId, item.value ->> '$.id' AS rowId
+      FROM request CROSS JOIN pages_meta source
+      JOIN page_content body ON body.page_id=source.id AND body.type='database'
+      JOIN json_each(CASE WHEN json_valid(body.content) THEN body.content END, '$.rows') item
+      LEFT JOIN pages_meta child ON child.id=(CASE WHEN item.type='object' THEN item.value ->> '$.pageId' END)
+      WHERE source.type='database' AND NULLIF(source.wrapped_key,'') IS NULL
+        AND source.scope IN ('personal','team')
+        ${workspace ? 'AND source.workspace_id=?' : ''}
+        AND item.type='object'
+        AND item.value ->> '$.uniqueNumber'=?
+        AND EXISTS (
+          SELECT 1 FROM json_each(body.content, '$.schema.properties') property
+          WHERE property.type='object' AND property.value ->> '$.type'='unique_id'
+            AND property.value ->> '$.uniqueIdPrefix'=?
         )
-          deny('Row page is not accessible', 403);
-        return c.json({ pageId: child!.id });
-      }
-      const next = normalizeDatabase(old.data),
-        nextRow = next.rows.find((entry) => entry.id === row!.id)!;
-      nextRow.pageId = newId();
-      next.revision++;
-      if (
-        await commit(
-          c.env.DB,
-          page,
-          old,
-          next,
-          [{ pageId: nextRow.pageId, row: nextRow, content: '' }],
-          false, undefined, undefined,
-          { materializingActorId: c.get('userId') },
-        )
-      )
-        return c.json({ pageId: nextRow.pageId });
-    }
-    return deny('The database changed repeatedly. Please retry.', 409);
+        AND (${pagePermissionRankQuery(false, 'source.id', 'request.actor')})>=1
+        AND (item.value ->> '$.pageId' IS NULL OR (
+          child.type='doc' AND child.parent_id=source.id AND child.workspace_id IS source.workspace_id
+          AND child.scope IN ('personal','team')
+          AND (${pagePermissionRankQuery(false, 'child.id', 'request.actor')})>=1
+        ))
+      LIMIT 2
+    `).bind(c.get('userId'), ...(workspace ? [workspace] : []), id.number, id.prefix)
+      .all<{ databaseId: string; rowId: string; workspaceId: string | null }>();
+    let rows = await matches(activeWorkspace);
+    if (!rows.results.length && activeWorkspace) rows = await matches();
+    if (!rows.results.length) return deny('Row not found', 404);
+    if (rows.results.length > 1)
+      return c.json({ error: 'Multiple pages have this ID', code: 'ambiguous_database_id' }, 409);
+    const { databaseId, rowId, workspaceId } = rows.results[0]!;
+    return await openDatabaseRowPage(c, databaseId, rowId, { value: `${id.prefix}-${id.number}`, workspaceId });
   } catch (error) {
     return errorResponse(c, error);
   }

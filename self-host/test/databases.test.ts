@@ -137,6 +137,74 @@ async function fixture() {
   };
 }
 
+test('short database IDs open one readable row using the current workspace and prefix', async () => {
+  const f = await fixture();
+  try {
+    const workspaceHeader = { 'X-Workspace-Id': f.workspace.id };
+    const open = (value: string, user = 'owner', headers: Record<string, string> = workspaceHeader) =>
+      f.req(user, `/api/database/unique-id/${encodeURIComponent(value)}/open`, 'POST', undefined, headers);
+    await f.mutate({
+      type: 'property.add',
+      property: { id: 'code', name: 'ID', type: 'unique_id', uniqueIdPrefix: 'OPS-QA' },
+    });
+    await f.addRow('first', 'Ticket');
+    const [initial, concurrent] = await Promise.all([open('ops-qa-1'), open('OPS-QA-1')]);
+    assert.equal(initial.status, 200, await initial.clone().text());
+    assert.equal(concurrent.status, 200, await concurrent.clone().text());
+    const opened = await initial.json() as { pageId: string };
+    assert.deepEqual(await concurrent.json(), opened);
+    assert.equal((await f.get()).rows[0].pageId, opened.pageId);
+    assert.deepEqual(await (await f.req('owner', f.endpoint + '/row/first/page')).json(), opened);
+    assert.equal((await open('OPS-QA-01')).status, 404);
+    assert.equal((await open('OPS-QA-9007199254740992')).status, 404);
+    assert.equal((await open('OPS-QA-1', 'member', {})).status, 404);
+
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing`, 'PUT', { access: 'link', permission: 'view' })).status, 200);
+    assert.equal((await open('OPS-QA-1', 'member', {})).status, 404);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    })).status, 200);
+    assert.deepEqual(await (await open('OPS-QA-1', 'member')).json(), opened);
+
+    const seedOther = async (database: Page, uniqueIdPrefix = 'OPS-QA') => {
+      const endpoint = `/api/database/${database.id}/mutate`;
+      assert.equal((await f.req('owner', endpoint, 'POST', {
+        type: 'property.add',
+        property: { id: 'duplicate', name: 'ID', type: 'unique_id', uniqueIdPrefix },
+      })).status, 200);
+      assert.equal((await f.req('owner', endpoint, 'POST', {
+        type: 'row.add', row: { id: 'duplicate', cells: { title: 'Another ticket' } },
+      })).status, 200);
+    };
+    const { workspace: otherWorkspace } = await (
+      await f.req('owner', '/api/workspaces', 'POST', { name: 'Another workspace' })
+    ).json() as { workspace: Workspace };
+    await seedOther(await f.create('Other workspace duplicate', 'database', otherWorkspace.id));
+    assert.deepEqual(await (await open('OPS-QA-1')).json(), opened);
+    const remote = await f.create('Other workspace', 'database', otherWorkspace.id);
+    await seedOther(remote, 'REMOTE');
+    const remoteOpened = await open('REMOTE-1');
+    assert.equal(remoteOpened.status, 200, await remoteOpened.clone().text());
+    assert.deepEqual(await remoteOpened.json(),
+      await (await f.req('owner', `/api/database/${remote.id}/row/duplicate/page`)).json());
+    assert.equal((await open('REMOTE-1', 'member')).status, 404);
+
+    await seedOther(await f.create('Private duplicate'));
+    const ambiguous = await open('OPS-QA-1');
+    assert.equal(ambiguous.status, 409);
+    assert.equal((await ambiguous.json() as { code: string }).code, 'ambiguous_database_id');
+    assert.deepEqual(await (await open('OPS-QA-1', 'member')).json(), opened);
+
+    await f.mutate({ type: 'property.update', id: 'code', patch: { uniqueIdPrefix: 'TICKET' } });
+    assert.equal((await open('OPS-QA-1', 'member')).status, 404);
+    assert.deepEqual(await (await open('TICKET-1', 'member')).json(), opened);
+    await f.mutate({ type: 'row.delete', id: 'first' });
+    assert.equal((await open('TICKET-1')).status, 404);
+  } finally {
+    await f.close();
+  }
+});
+
 test('date filter and conditional color predicates are validated, persist together, and freeze with the publisher clock', async () => {
   const f = await fixture();
   try {
