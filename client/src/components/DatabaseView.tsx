@@ -682,6 +682,8 @@ function DatabasePanel({
         return;
       }
       const next = new URLSearchParams(params);
+      next.delete('peekPage');
+      next.delete('peekMode');
       next.set('row', entry.id);
       if (requestedMode && mode !== 'page') next.set('rowMode', mode);
       else next.delete('rowMode');

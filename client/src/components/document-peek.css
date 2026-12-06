@@ -1,0 +1,66 @@
+.page-peek-panel {
+  position: relative;
+}
+
+.page-peek-overlay[data-mode='side'] .page-peek-panel {
+  width: min(860px, max(480px, 50vw), 100vw);
+}
+
+.page-peek-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.page-peek-panel .document-topbar {
+  position: sticky;
+  inset: 0 auto auto;
+  width: 100%;
+  padding-inline: 12px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.page-peek-panel .document-page {
+  padding-top: 0;
+}
+
+.page-peek-panel .thread-sidebar {
+  position: absolute;
+  inset: 44px 0 0 auto;
+  max-width: 100%;
+}
+
+.page-peek-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.page-peek-actions button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.page-peek-actions button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.page-peek-actions button:disabled {
+  cursor: default;
+  opacity: .5;
+}
+
+.page-peek-status {
+  padding: 12px 16px;
+}

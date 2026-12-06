@@ -578,10 +578,73 @@ try {
   await openTarget.selectOption('page');
   await actionEditor.getByRole('combobox', { name: t('dbx.button.open.destination'), exact: true })
     .selectOption(actionDocument.pageId);
+  await openingMode.selectOption('page');
   await saveOpen();
   await actionEditor.waitFor({ state: 'hidden' });
   await openButton.click();
   await actionPage.waitForURL(`${origin}/${actionDocument.pageId}`);
+
+  stage = 'database button opens an editable standalone document preview';
+  const standaloneDocument = await request<Page>(owner, '/api/pages', 'POST', {
+    title: '미리보기 대상 문서', type: 'doc', scope: 'personal',
+  });
+  const standaloneUrl = `${origin}/${standaloneDocument.id}`;
+  const sourceUrl = `${origin}/${actionDb.id}`;
+  await actionPage.goto(sourceUrl);
+  await openColumnPropertyEditor(actionPage, openProperty);
+  await actionEditor.getByRole('combobox', { name: t('dbx.button.open.destination'), exact: true })
+    .selectOption(standaloneDocument.id);
+  await openingMode.selectOption('center');
+  await saveOpen();
+  await actionEditor.waitFor({ state: 'hidden' });
+  await openButton.click();
+  const documentPeek = actionPage.getByRole('dialog', { name: '미리보기 대상 문서', exact: true });
+  await documentPeek.getByRole('heading', { name: '미리보기 대상 문서', exact: true }).waitFor();
+  assert.equal(await documentPeek.getAttribute('aria-modal'), 'true');
+  assert.equal(new URL(actionPage.url()).pathname, new URL(sourceUrl).pathname);
+  const editablePreview = documentPeek.locator('.quilt-editable[contenteditable="true"]').first();
+  await editablePreview.click();
+  const previewBodyText = '중앙 보기에서 저장한 문서 본문';
+  await actionPage.keyboard.insertText(previewBodyText);
+  await documentPeek.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await documentPeek.waitFor({ state: 'hidden' });
+  await actionPage.waitForURL(sourceUrl);
+  const savedDocument = await request<Page & { content: string }>(owner, `/api/pages/${standaloneDocument.id}`);
+  assert.ok(savedDocument.content.includes(previewBodyText));
+
+  await openColumnPropertyEditor(actionPage, openProperty);
+  await openingMode.selectOption('side');
+  await saveOpen();
+  await actionEditor.waitFor({ state: 'hidden' });
+  await openButton.click();
+  await documentPeek.getByText(previewBodyText, { exact: true }).waitFor();
+  assert.equal(await documentPeek.getAttribute('aria-modal'), 'false');
+  await firstAction.waitFor();
+  assert.equal(new URL(actionPage.url()).pathname, new URL(sourceUrl).pathname);
+  await documentPeek.getByRole('button', { name: t('dbx.row.openPage'), exact: true }).click();
+  await actionPage.waitForURL(standaloneUrl);
+  await actionPage.getByText(previewBodyText, { exact: true }).waitFor();
+  await actionPage.goBack();
+  await actionPage.waitForURL(sourceUrl);
+  await documentPeek.waitFor({ state: 'hidden' });
+
+  const actionSharing = `/api/pages/${actionDb.id}/sharing/people`;
+  const documentSharing = `/api/pages/${standaloneDocument.id}/sharing/people`;
+  await request(owner, actionSharing, 'POST', { email: 'member@example.test', permission: 'edit' });
+  await request(owner, documentSharing, 'POST', { email: 'member@example.test', permission: 'view' });
+  const readerPage = await member.newPage();
+  readerPage.setDefaultTimeout(15000);
+  readerPage.on('pageerror', (error) => errors.push(error.message));
+  await readerPage.goto(sourceUrl);
+  await readerPage.locator('tr[data-row-id="action-first"]')
+    .getByRole('button', { name: '열기 실행', exact: true }).click();
+  const readOnlyPeek = readerPage.getByRole('dialog', { name: '미리보기 대상 문서', exact: true });
+  await readOnlyPeek.getByText(previewBodyText, { exact: true }).waitFor();
+  assert.equal(await readOnlyPeek.locator('.quilt-editable[contenteditable="true"]').count(), 0);
+  await readerPage.close();
+  await request(owner, `${actionSharing}/member`, 'DELETE');
+  await request(owner, `${documentSharing}/member`, 'DELETE');
+  console.log('Verified: standalone documents save in preview, expand and return to the source table, and respect the target document’s permissions.');
 
   await actionPage.goto(`${origin}/${actionDb.id}`);
   await openColumnPropertyEditor(actionPage, openProperty);
@@ -3529,7 +3592,8 @@ try {
 
   stage = 'row header pins override hidden and empty visibility';
   await visibilityPage.reload();
-  await showVisibilityRow('visibility-empty');
+  await visibilityPage.waitForURL((url) => url.searchParams.get('row') === 'visibility-empty');
+  await visibilityDetail.locator('.qdb-row-properties').waitFor();
   await rowPropertyField('budget').waitFor({ state: 'hidden' });
   await rowPropertyField('internalNote').waitFor({ state: 'hidden' });
   const pinnedHeader = (current = visibilityPage) => current.locator('[data-row-pinned-properties]');

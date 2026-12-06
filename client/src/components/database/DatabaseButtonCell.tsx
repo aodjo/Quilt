@@ -3,6 +3,8 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import type { DbButtonPhase, DbButtonSettings, DbData, DbProperty } from '../../../../worker/src/lib/database-types';
 import { databaseButtonNeedsBeforeConfirmation, databaseButtonOpenings, databaseButtonPhaseSteps, databaseButtonSteps, databaseButtonUrl, databaseButtonUsesSequence } from '../../../../worker/src/lib/database-button';
 import { useI18n } from '../../i18n';
+import { useAppContext } from '../../App';
+import { pagePeekLocation } from '../../lib/pagePeek';
 import { databaseButtonNavigationOptions, useDatabaseButtonConfirmation } from './DatabaseButtonConfirmation';
 
 type ButtonResult = Pick<DbData,
@@ -23,6 +25,7 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
   const { t } = useI18n();
   const navigate = useNavigate();
   const location = useLocation();
+  const { pages } = useAppContext();
   const confirm = useDatabaseButtonConfirmation();
   const button = useRef<HTMLButtonElement>(null);
   const pending = useRef(false);
@@ -62,7 +65,14 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
         if (!url) throw new Error(t('dbx.button.open.invalidAddress'));
         tab.location.replace(url);
       }
-      if (destination?.kind === 'page') navigate(`/${encodeURIComponent(destination.pageId)}`, navigation);
+      if (destination?.kind === 'page') {
+        const { pageId, mode } = destination;
+        const path = `/${encodeURIComponent(pageId)}`;
+        if ((mode === 'center' || mode === 'side') && pages[pageId]?.type === 'doc' && !pages[pageId]?.wrappedKey &&
+            !location.pathname.startsWith('/l/') && location.pathname !== path) {
+          navigate(pagePeekLocation(location, { pageId, mode }), { ...navigation, replace: true, preventScrollReset: true });
+        } else navigate(path, navigation);
+      }
       if (destination?.kind === 'created') {
         const created = destination.creationId === undefined ? result.buttonCreatedItem :
           Object.entries(result.buttonCreatedItems ?? {}).find(([id]) => id === destination.creationId)?.[1];

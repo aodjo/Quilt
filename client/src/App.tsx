@@ -32,6 +32,7 @@ import { LinkPage } from './components/LinkPage';
 import { PageAccessRequest } from './components/PageAccessRequest';
 import { WorkspaceProvider, useWorkspaces } from './workspaces';
 import { DatabaseButtonConfirmationProvider } from './components/database/DatabaseButtonConfirmation';
+import { DocumentPeek } from './components/DocumentPeek';
 import { visitPage } from './lib/recentPages';
 import { usePageCreation } from './hooks/usePageCreation';
 import { WorkspaceNavigationButton } from './components/WorkspaceNavigation';
@@ -425,6 +426,7 @@ function AuthenticatedApp({
                         />
                         <Route path="/" element={<HomePage />} />
                       </Routes>
+                      <DocumentPeek workspaceId={workspace.id} />
                     </ErrorBoundary>
                   </DatabaseRowMoveNoticeProvider>
                 </WorkspaceCopyCompletion>

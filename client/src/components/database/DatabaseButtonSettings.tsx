@@ -543,14 +543,17 @@ function ButtonOpenSettings({ destination, openCreationChoices, variables, allow
     .some(({ id }) => creationChoiceValue(id) === openTarget);
   const pageVariables = variables.filter(({ page }) => !!page);
   const destinationVariable = destination?.kind === 'variable' && pageVariables.find(({ id }) => id === destination.variableId);
-  const showOpenMode = destination?.kind === 'row' || destination?.kind === 'created' ||
-    (destination?.kind === 'variable' && (!destinationVariable || destinationVariable.page?.kind !== 'page'));
+  const variablePage = destinationVariable ? destinationVariable.page : undefined;
+  const targetPageId = destination?.kind === 'page' ? destination.pageId : variablePage?.kind === 'page' ? variablePage.pageId : undefined;
+  const targetPage = targetPageId ? pages[targetPageId] : undefined;
+  const showOpenMode = destination && destination.kind !== 'url' &&
+    (!targetPage || (targetPage.type === 'doc' && !targetPage.wrappedKey));
   const addressErrorId = useId();
   const invalidAddress = destination?.kind === 'url' && !!destination.url && !databaseButtonUrl(destination.url);
   const chooseDestination = (kind: string) => {
     if (kind === 'row' || kind === 'created') onChange({ kind, mode: 'center' });
     else if (kind.startsWith('created:')) onChange({ kind: 'created', mode: 'center', creationId: kind.slice('created:'.length) });
-    else if (kind === 'page') onChange({ kind, pageId: '' });
+    else if (kind === 'page') onChange({ kind, pageId: '', mode: 'center' });
     else if (kind === 'url') onChange({ kind, url: '' });
     else if (kind === 'variable') onChange({ kind, variableId: pageVariables[0]?.id ?? '', mode: 'center' });
     else onChange(undefined);
@@ -583,7 +586,7 @@ function ButtonOpenSettings({ destination, openCreationChoices, variables, allow
     {showOpenMode && (
       <label>
         {t('dbx.button.open.mode')}
-        <select value={destination.mode} onChange={(event) => onChange({ ...destination, mode: event.currentTarget.value as DbRowOpenMode })}>
+          <select value={destination.mode ?? 'page'} onChange={(event) => onChange({ ...destination, mode: event.currentTarget.value as DbRowOpenMode })}>
           <option value="side">{t('dbx.button.open.side')}</option>
           <option value="center">{t('dbx.button.open.center')}</option>
           <option value="page">{t('dbx.button.open.full')}</option>
@@ -593,7 +596,11 @@ function ButtonOpenSettings({ destination, openCreationChoices, variables, allow
     {destination?.kind === 'page' && (
       <label>
         {t('dbx.button.open.destination')}
-        <select value={destination.pageId} onChange={(event) => onChange({ ...destination, pageId: event.currentTarget.value })}>
+        <select value={destination.pageId} onChange={(event) => {
+          const pageId = event.currentTarget.value;
+          const page = pages[pageId];
+          onChange({ ...destination, pageId, mode: page && (page.type !== 'doc' || page.wrappedKey) ? 'page' : destination.mode });
+        }}>
           <option value="">{t('dbx.button.open.choosePage')}</option>
           {destination.pageId && !pages[destination.pageId] &&
             <option value={destination.pageId}>{t('dbx.button.open.unavailable')}</option>}

@@ -5,12 +5,12 @@ import type { Comment } from '../lib/api';
 
 const COMMENT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
-export function useCommentPermalink(pageId: string, enabled: boolean) {
+export function useCommentPermalink(pageId: string, enabled: boolean, includeLocation = true) {
   const location = useLocation();
   const navigate = useNavigate();
   const [openPageId, setOpenPageId] = useState<string>();
   const candidates = new URLSearchParams(location.search).getAll('comment');
-  const targetCommentId = enabled && candidates.length === 1 && COMMENT_ID.test(candidates[0])
+  const targetCommentId = enabled && includeLocation && candidates.length === 1 && COMMENT_ID.test(candidates[0])
     ? candidates[0]
     : undefined;
   const open = enabled && (!!targetCommentId || openPageId === pageId);

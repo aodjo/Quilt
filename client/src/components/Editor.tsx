@@ -1,5 +1,5 @@
 import { PageIconMark, readPageGlyph } from './PageIconMark';
-import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
+import { useEffect, useState, useRef, useMemo, useCallback, type ReactNode } from 'react';
 import { useDocument } from '../hooks/useDocument';
 import { useCollaboration } from '../hooks/useCollaboration';
 import { commentNotificationIds, usePageComments } from '../hooks/usePageComments';
@@ -15,7 +15,7 @@ import { AiButton } from './AiButton';
 import { AiChat } from './AiChat';
 import { QuiltEditor, parseContent, serializeBlocks, isParseError } from '../lib/editor';
 import type { Block } from '../lib/editor';
-import { ApiError, createDatabaseBlock } from '../lib/api';
+import { ApiError, createDatabaseBlock, type Page } from '../lib/api';
 import { linkedDatabaseViewPath } from '../lib/databaseView';
 import { focusBlock } from '../lib/editor/selection';
 import { useNavigate } from 'react-router-dom';
@@ -45,13 +45,18 @@ function parseCover(cover?: string) {
 
 interface Props {
   pageId: string;
+  preview?: {
+    page: Page & { content: string };
+    navigation: ReactNode;
+    registerFlush: (flush: () => Promise<boolean>) => void;
+  };
 }
 
-export function Editor({ pageId }: Props) {
+export function Editor({ pageId, preview }: Props) {
   const { t } = useI18n();
   const {
-    content, loading, pending, saving, save, reload, reloadWhenClean, hasUnsavedChanges, saveError,
-  } = useDocument(pageId);
+    content, loading, pending, saving, save, flush, reload, reloadWhenClean, hasUnsavedChanges, saveError,
+  } = useDocument(pageId, preview?.page.content);
   const { pages, updatePage, favorites, toggleFavorite, theme, refreshPages } = useAppContext();
   const [ready, setReady] = useState(false);
   const pageRoot = useRef<HTMLDivElement>(null);
@@ -76,7 +81,7 @@ export function Editor({ pageId }: Props) {
   const coverPickerRef = useRef<HTMLDivElement>(null);
   const repositionRef = useRef({ startY: 0, startPos: 0, dragging: false });
   const navigate = useNavigate();
-  const page = pages[pageId];
+  const page = preview ? { ...preview.page, ...pages[pageId], permission: preview.page.permission } : pages[pageId];
   const databaseId =
     page?.parentId && pages[page.parentId]?.type === 'database' ? page.parentId : null;
   const collaboration = useCollaboration(
@@ -88,12 +93,22 @@ export function Editor({ pageId }: Props) {
     return () => { mounted.current = false; };
   }, []);
   const permission = collaboration.state?.permission ?? page?.permission;
+  const registerFlush = preview?.registerFlush;
+  useEffect(() => {
+    registerFlush?.(async () => {
+      if (!(await flush())) return false;
+      return collaboration.client?.waitForPendingUpdates() ?? true;
+    });
+    return () => registerFlush?.(() => Promise.resolve(true));
+  }, [registerFlush, flush, collaboration.client]);
   const archive = usePageArchive(page?.type === 'doc' ? pageId : undefined, page?.archive);
-  const comments = useCommentPermalink(pageId, !!page && !!permission);
+  const comments = useCommentPermalink(pageId, !!page && !!permission, !preview);
   const locateComment = usePermalinkCommentLocation(pageId, comments.targetCommentId, pageRoot);
 
   // Sync sidebar open state to .main for layout shift
+  const inPreview = !!preview;
   useEffect(() => {
+    if (inPreview) return;
     const main = document.querySelector('.main');
     if (main) {
       main.classList.toggle('comments-open', comments.open);
@@ -104,7 +119,7 @@ export function Editor({ pageId }: Props) {
       m?.classList.remove('comments-open');
       m?.classList.remove('ai-chat-open');
     };
-  }, [comments.open, showAiChat, aiChatMode]);
+  }, [inPreview, comments.open, showAiChat, aiChatMode]);
 
   const readOnly = permission === 'view' || permission === 'comment';
   const { comments: commentItems } = usePageComments(page && permission ? pageId : undefined);
@@ -123,6 +138,7 @@ export function Editor({ pageId }: Props) {
 
   // Update browser tab title and favicon
   useEffect(() => {
+    if (inPreview) return;
     const title = page?.title || t('editor.untitled');
     document.title = title;
 
@@ -160,7 +176,7 @@ export function Editor({ pageId }: Props) {
     return () => {
       document.title = 'Quilt';
     };
-  }, [page?.title, icon, t]);
+  }, [inPreview, page?.title, icon, t]);
   const isFavorite = favorites.includes(pageId);
 
   const initialBlocks = useMemo(() => {
@@ -329,7 +345,7 @@ export function Editor({ pageId }: Props) {
   return (
     <>
       <header className="document-topbar">
-        <WorkspaceNavigationButton />
+        {preview ? preview.navigation : <WorkspaceNavigationButton />}
         <div className="document-topbar-breadcrumb">
           <Breadcrumb pageId={pageId} inline />
         </div>
@@ -625,8 +641,8 @@ export function Editor({ pageId }: Props) {
           onClose={() => setShowPublish(false)}
         />
       )}
-      {!readOnly && !showAiChat && <AiButton open={false} onClick={() => setShowAiChat(true)} />}
-      {!readOnly && showAiChat && (
+      {!preview && !readOnly && !showAiChat && <AiButton open={false} onClick={() => setShowAiChat(true)} />}
+      {!preview && !readOnly && showAiChat && (
         <AiChat
           mode={aiChatMode}
           onToggleMode={() => setAiChatMode((m) => (m === 'popup' ? 'sidebar' : 'popup'))}
