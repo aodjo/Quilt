@@ -8016,18 +8016,60 @@ test('owned data sources keep their rows and inherit the containing database per
     assert.equal((await f.req('owner', `${linksPath}/${id}?source=1`, 'DELETE')).status, 409);
     assert.equal((await f.req('owner', `${linksPath}/${id}`, 'DELETE')).status, 409);
     assert.equal((await f.req('owner', linksPath, 'POST', { id: extraView, sourceId: id, viewId: id })).status, 200);
-    assert.equal((await f.req('owner', `${linksPath}/${extraView}`, 'DELETE')).status, 200);
+    const unrelatedHost = await f.create('Other database');
+    const externalView = crypto.randomUUID();
+    assert.equal((await f.req('owner', `/api/database/${unrelatedHost.id}/linked-sources`, 'POST',
+      { id: externalView, sourceId: id })).status, 200);
+    const deleteSource = (views: number, actor = 'owner') => f.req(actor, `${ownedPath}/${id}?views=${views}`, 'DELETE');
+    assert.equal((await f.req('owner', `${ownedPath}/${f.page.id}?views=1`, 'DELETE')).status, 404);
+    assert.equal((await f.req('owner', `/api/database/${unrelatedHost.id}/owned-sources/${id}?views=2`, 'DELETE')).status, 404);
+    assert.equal((await deleteSource(1)).status, 409);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await deleteSource(2)).status, 409);
+    assert.equal((await f.req('owner', `/api/pages/${id}`, 'DELETE')).status, 409);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+    const opened = await f.req('member', `${sourcePath}/row/secondary/page`);
+    assert.equal(opened.status, 200, await opened.clone().text());
+    const { pageId: rowPageId } = await opened.json() as { pageId: string };
+    assert.equal((await f.req('member', `/api/pages/${rowPageId}/content`, 'PUT', { content: 'Source row notes' })).status, 200);
+    assert.equal((await f.req('owner', share, 'POST', { email: 'other@example.test', permission: 'view' })).status, 200);
+    assert.equal((await deleteSource(2, 'other')).status, 403);
     assert.equal((await f.req('owner', `${share}/member`, 'DELETE')).status, 200);
     assert.equal((await f.req('member', sourcePath)).status, 403);
-    assert.equal((await f.req('owner', `/api/pages/${id}`, 'DELETE')).status, 200);
+    const trashed = await deleteSource(2);
+    assert.equal(trashed.status, 200, await trashed.clone().text());
+    const { trashId } = await trashed.json() as { trashId: string };
     assert.deepEqual(await (await f.req('owner', linksPath)).json(), { views: [] });
-    const item = f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(id) as { trash_id: string };
-    const restored = await f.req('owner', `/api/trash/${item.trash_id}/restore`, 'POST');
+    assert.equal((await f.req('owner', sourcePath)).status, 404);
+    assert.equal((await f.req('owner', `/api/database/linked/${externalView}`)).status, 404);
+    assert.equal((await f.req('owner', `/api/pages/${rowPageId}`)).status, 404);
+    const restored = await f.req('owner', `/api/trash/${trashId}/restore`, 'POST');
     assert.equal(restored.status, 200, await restored.clone().text());
+    const { sourceView } = await restored.json() as { sourceView: { databaseId: string; viewId: string } };
+    assert.deepEqual(sourceView, { databaseId: f.page.id, viewId: id });
     const restoredSource = await (await f.req('owner', sourcePath)).json() as DbData;
     assert.equal(restoredSource.rows[0]?.cells.title, 'Independent row');
+    assert.equal(restoredSource.rows[0]?.pageId, rowPageId);
+    const restoredPage = await f.req('owner', `/api/pages/${rowPageId}`);
+    assert.equal(restoredPage.status, 200);
+    assert.equal((await restoredPage.json() as { content: string }).content, 'Source row notes');
     assert.equal((await f.req('owner', `/api/database/linked/${id}`)).status, 200);
+    assert.equal((await f.req('owner', `/api/database/linked/${extraView}`)).status, 200);
+    assert.equal((await f.req('owner', `/api/database/linked/${externalView}`)).status, 200);
     assert.equal((await f.req('member', sourcePath)).status, 403);
+    for (let index = 2; index < 30; index++) {
+      const view = await f.req('owner', linksPath, 'POST', { id: crypto.randomUUID(), sourceId: id, viewId: id });
+      assert.equal(view.status, 200, await view.clone().text());
+    }
+    const replacementId = crypto.randomUUID();
+    assert.equal((await f.req('owner', ownedPath, 'POST', { id: replacementId })).status, 409);
+    const destructive = await deleteSource(30);
+    assert.equal(destructive.status, 200, await destructive.clone().text());
+    const { trashId: permanentId } = await destructive.json() as { trashId: string };
+    assert.equal((await f.req('owner', ownedPath, 'POST', { id: replacementId })).status, 201);
+    assert.equal((await f.req('owner', `/api/trash/${permanentId}`, 'DELETE')).status, 200);
+    assert.equal(f.db.sqlite.prepare('SELECT 1 FROM database_owned_sources WHERE source_id=?').get(id), undefined);
+    assert.equal(f.db.sqlite.prepare('SELECT count(*) AS count FROM linked_database_views WHERE source_id=?').get(id)?.count, 0);
   } finally { await f.close(); }
 });
 

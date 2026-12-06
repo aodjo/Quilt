@@ -4,6 +4,13 @@ import { permissionRank, pagePermissionRankQuery } from './permissions';
 import { recordPageCreator } from './page-creators';
 import { recordPageEditor } from './page-editors';
 
+/** Restorable owned views do not use up the active host's view limit. */
+export const databaseHostedViewCount = (host: string) => `(SELECT count(*) FROM linked_database_views view
+  WHERE view.page_id=${host} AND view.host_kind='database' AND NOT EXISTS(
+    SELECT 1 FROM database_owned_sources owned WHERE owned.host_id=view.page_id AND owned.source_id=view.source_id
+      AND NOT EXISTS(SELECT 1 FROM pages_meta live WHERE live.id=owned.source_id)
+  ))`;
+
 export async function ownedDatabaseSourceHost(db: D1Database, sourceId: string) {
   const record = await db.prepare('SELECT host_id FROM database_owned_sources WHERE source_id=?')
     .bind(sourceId).first<{ host_id: string }>();
@@ -25,7 +32,7 @@ export async function insertOwnedDatabaseSource(
       WHERE host.id=? AND host.created_at=? AND host.type='database' AND host.wrapped_key IS NULL
         AND body.content=? AND NOT EXISTS(SELECT 1 FROM database_owned_sources WHERE source_id=host.id)
         AND (${pagePermissionRankQuery(false, 'host.id')})>=?
-        AND (SELECT count(*) FROM linked_database_views WHERE page_id=host.id AND host_kind='database')<30`)
+        AND ${databaseHostedViewCount('host.id')}<30`)
       .bind(id, initial.title, now, now, host.id, host.createdAt, hostContent,
         actor.id, actor.id, actor.id, actor.id, permissionRank('edit')),
     db.prepare("SELECT CASE WHEN changes()=1 THEN 1 ELSE json('owned_source_host_changed') END").bind(),

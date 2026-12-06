@@ -127,7 +127,8 @@ import { workspaceRole } from '../db/workspaces';
 import { DatabaseMoveError, moveDatabase } from '../db/database-move';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPageEditor } from '../db/page-editors';
-import { insertOwnedDatabaseSource, ownedDatabaseSourceHost } from '../db/database-owned-sources';
+import { databaseHostedViewCount, insertOwnedDatabaseSource, ownedDatabaseSourceHost } from '../db/database-owned-sources';
+import { LibraryPageActionError, trashOwnedSource } from '../db/library-page-actions';
 import { initialDatabaseData } from '../lib/page-creation';
 import { databaseRowCreatorStatements } from '../db/page-creators';
 import { databaseArchivedRowIds, pageArchiveExistsSql } from '../db/page-archives';
@@ -1553,15 +1554,15 @@ async function openLinkedView(c: Context<AppEnv>, id: string, hostPageId?: strin
   };
 }
 
-async function databaseSourceHost(c: Context<AppEnv>, edit = false) {
-  const host = await allowed(c, c.req.param('id') ?? '', edit);
+async function databaseSourceHost(c: Context<AppEnv>, edit = false, hostId = c.req.param('id') ?? '') {
+  const host = await allowed(c, hostId, edit);
   const workspaceId = c.get('workspaceId');
   if (workspaceId && host.workspaceId !== workspaceId) deny('Access denied', 403);
   return host;
 }
 
-async function editableDatabaseSourceHost(c: Context<AppEnv>) {
-  const host = await databaseSourceHost(c, true);
+async function editableDatabaseSourceHost(c: Context<AppEnv>, hostId?: string) {
+  const host = await databaseSourceHost(c, true, hostId);
   const { data, raw } = await stored(c.env.DB, host, false);
   if (structureLockedFor(data, c.get('userId'))) throw new DatabaseStructureLockedError();
   return { host, raw };
@@ -1626,6 +1627,35 @@ databaseRouter.post('/:id/owned-sources', async (c) => {
   } catch (error) { return errorResponse(c, error); }
 });
 
+async function trashOwnedDatabaseSource(c: Context<AppEnv>, sourceId: string, hostId: string, expectedViews: number | null) {
+  const { host, raw } = await editableDatabaseSourceHost(c, hostId);
+  const db = c.env.DB;
+  if (await ownedDatabaseSourceHost(db, sourceId) !== host.id) return deny('Data source not found', 404);
+  const source = await getPage(db, sourceId);
+  if (source?.type !== 'database' || source.parentId !== host.id || source.workspaceId !== host.workspaceId)
+    return deny('Data source not found', 404);
+  try {
+    const { trashIds } = await trashOwnedSource(db, { userId: c.get('userId'), workspaceId: host.workspaceId ?? null },
+      source.id, { hostId: host.id, hostCreatedAt: host.createdAt, hostContent: raw, sourceCreatedAt: source.createdAt, expectedViews });
+    if (!trashIds[0]) return deny('Data source not found', 404);
+    return c.json({ success: true, trashId: trashIds[0] });
+  } catch (error) {
+    if (error instanceof LibraryPageActionError) {
+      if (error.reason === 'unavailable') return deny('Data source is unavailable', 403);
+      return deny('Data source changed. Open the settings again.', 409);
+    }
+    throw error;
+  }
+}
+
+databaseRouter.delete('/:id/owned-sources/:sourceId', async (c) => {
+  try {
+    const count = Number(c.req.query('views'));
+    if (!Number.isInteger(count) || count < 1 || count > 30) return deny('Invalid number of data source views');
+    return await trashOwnedDatabaseSource(c, c.req.param('sourceId'), c.req.param('id'), count);
+  } catch (error) { return errorResponse(c, error); }
+});
+
 databaseRouter.post('/:id/linked-sources', async (c) => {
   try {
     const { host, raw } = await editableDatabaseSourceHost(c);
@@ -1657,7 +1687,7 @@ databaseRouter.post('/:id/linked-sources', async (c) => {
         AND source.id=? AND source.created_at=? AND source.type='database' AND source.wrapped_key IS NULL
         AND (${pagePermissionRankQuery(false, 'host.id')})>=?
         AND (${pagePermissionRankQuery(true, 'source.id')})>=1
-        AND (SELECT count(*) FROM linked_database_views WHERE page_id=host.id AND host_kind='database')<30`)
+        AND ${databaseHostedViewCount('host.id')}<30`)
       .bind(body.id, JSON.stringify(view), requestHash, host.id, host.createdAt, raw, source.id, source.createdAt,
         actor, actor, actor, actor, permissionRank('edit'), actor, actor, actor, actor).run();
     if (!result.meta.changes && !matches(await linkedView(db, body.id))) return deny('Data sources changed. Open the settings again.', 409);
@@ -3607,6 +3637,17 @@ export async function deleteDatabaseRowPage(
     if (!linked) return null;
     const result = await mutate(c, { type: 'row.delete', id: linked.rowId }, linked.databaseId);
     return c.json({ success: true, revision: result.data.revision });
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+}
+
+/** A source opened directly must go through the containing database's trash checks. */
+export async function deleteOwnedDatabaseSourcePage(c: Context<AppEnv>, page: Page): Promise<Response | null> {
+  if (page.type !== 'database') return null;
+  try {
+    const hostId = await ownedDatabaseSourceHost(c.env.DB, page.id);
+    return hostId ? await trashOwnedDatabaseSource(c, page.id, hostId, null) : null;
   } catch (error) {
     return errorResponse(c, error);
   }

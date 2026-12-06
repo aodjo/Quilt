@@ -8,7 +8,10 @@
  * missing once: comments, favourites, trash restore/delete and invite
  * accept/decline were all reachable with nothing but a guessed id.
  */
-import { databaseRowPropertyCommentTarget, databaseRouter, deleteDatabaseRowPage, rejectDatabaseRowPageMove } from './databases';
+import {
+  databaseRowPropertyCommentTarget, databaseRouter, deleteDatabaseRowPage, deleteOwnedDatabaseSourcePage,
+  rejectDatabaseRowPageMove,
+} from './databases';
 import { initialDatabaseData, isDatabaseView } from '../lib/page-creation';
 import { convertPageToDatabase } from '../lib/page-conversion';
 import { DATABASE_BLOCK_MODES, DASHBOARD_NAME_LIMIT, DatabaseBlockConflict, databaseBlockResult } from '../lib/database-block';
@@ -30,6 +33,7 @@ import { sidebarRouter } from './sidebar';
 import { pageAccessRequestsRouter } from './page-access-requests';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPageEditor } from '../db/page-editors';
+import { ownedDatabaseSourceHost } from '../db/database-owned-sources';
 import { pageCreationTimestamp, recordPageCreator } from '../db/page-creators';
 import { pageArchiveExistsSql, readPageArchive, setPageArchive } from '../db/page-archives';
 import { isFeedReactionEmoji, readDatabaseFeedReactions, setDatabaseFeedReaction } from '../db/database-feed-reactions';
@@ -853,6 +857,8 @@ apiRouter.delete('/pages/:id', async (c) => {
   if ('response' in got) return got.response;
   const rowDeletion = await deleteDatabaseRowPage(c, got.page);
   if (rowDeletion) return rowDeletion;
+  const sourceDeletion = await deleteOwnedDatabaseSourcePage(c, got.page);
+  if (sourceDeletion) return sourceDeletion;
   await trashPage(c.env.DB, got.page.id);
   // A trashed page must stop being findable. The foreign key only cascades on a
   // hard delete, and this is a soft one.
@@ -1162,7 +1168,11 @@ apiRouter.post('/trash/:id/restore', async (c) => {
     throw error;
   }
   if (!page) return c.json({ error: t('errors.notFound') }, 404);
-  return c.json({ success: true, page });
+  const hostId = page.type === 'database' ? await ownedDatabaseSourceHost(c.env.DB, page.id) : null;
+  const sourceView = hostId ? await c.env.DB.prepare(`SELECT page_id AS databaseId,id AS viewId
+      FROM linked_database_views WHERE page_id=? AND source_id=? AND host_kind='database'
+      ORDER BY rowid LIMIT 1`).bind(hostId, page.id).first<{ databaseId: string; viewId: string }>() : null;
+  return c.json({ success: true, page, ...(sourceView && { sourceView }) });
 });
 
 apiRouter.delete('/trash/:id', async (c) => {

@@ -3,6 +3,13 @@ import { DatabaseRowRestoreConflict, restoreFromTrash } from './trash';
 import { trashWindowSql } from './trash-retention';
 
 interface LibraryActor { userId: string; workspaceId: string }
+interface OwnedSourcePlacement {
+  hostId: string;
+  hostCreatedAt: number;
+  hostContent: string;
+  sourceCreatedAt: number;
+  expectedViews: number | null;
+}
 
 export class LibraryPageActionError extends Error {
   constructor(readonly reason: 'unavailable' | 'row' | 'changed' | 'invalidTree') {
@@ -13,7 +20,7 @@ export class LibraryPageActionError extends Error {
 const request = `request(actor_id,workspace_id,ids,operation_id,stamp) AS (VALUES (?,?,?,?,?))`;
 const selected = `selected AS (
   SELECT p.* FROM request r JOIN json_each(r.ids) wanted JOIN pages_meta p ON p.id=wanted.value
-    AND p.workspace_id=r.workspace_id AND p.scope IN ('team','personal')
+    AND p.workspace_id IS r.workspace_id AND p.scope IN ('team','personal')
 )`;
 const canEdit = (alias: string) => `COALESCE((${pagePermissionRankQuery(false, `${alias}.id`, '(SELECT actor_id FROM request)')}),0)>=${permissionRank('edit')}`;
 const selectionAllowed = `((SELECT COUNT(*) FROM selected)=(SELECT json_array_length(ids) FROM request)
@@ -22,7 +29,7 @@ const selectionAllowed = `((SELECT COUNT(*) FROM selected)=(SELECT json_array_le
 const trashTree = `ancestors(start_id,id,parent_id) AS (
     SELECT id,id,parent_id FROM selected
     UNION SELECT a.start_id,parent.id,parent.parent_id FROM ancestors a JOIN pages_meta parent ON parent.id=a.parent_id
-      JOIN request r ON r.workspace_id=parent.workspace_id
+      JOIN request r ON r.workspace_id IS parent.workspace_id
   ), roots AS (
     SELECT p.* FROM selected p WHERE NOT EXISTS (
       SELECT 1 FROM ancestors a JOIN selected parent ON parent.id=a.id WHERE a.start_id=p.id AND parent.id<>p.id
@@ -32,9 +39,20 @@ const trashTree = `ancestors(start_id,id,parent_id) AS (
     UNION SELECT tree.root_id,p.id FROM tree JOIN pages_meta p ON p.parent_id=tree.id
   )`;
 
-const trashPreflight = `CASE
+const ownedSourcePreflight = `WHEN NOT EXISTS(
+    SELECT 1 FROM roots root
+    JOIN database_owned_sources owned ON owned.source_id=root.id AND owned.host_id=root.parent_id
+    JOIN pages_meta host ON host.id=owned.host_id AND host.workspace_id IS root.workspace_id
+    JOIN page_content body ON body.page_id=host.id AND body.type='database'
+    WHERE host.id=? AND host.type='database' AND host.created_at=? AND body.content=? AND root.created_at=?
+      AND host.wrapped_key IS NULL AND ${canEdit('host')}
+      AND (? IS NULL OR (SELECT count(*) FROM linked_database_views view
+        WHERE view.page_id=host.id AND view.source_id=root.id AND view.host_kind='database')=?)
+  ) THEN 'changed'`;
+
+const trashPreflight = (ownedSource: boolean) => `CASE
   WHEN NOT ${selectionAllowed} THEN 'unavailable'
-  WHEN EXISTS(SELECT 1 FROM roots root JOIN pages_meta parent ON parent.id=root.parent_id AND parent.type='database') THEN 'row'
+  ${ownedSource ? ownedSourcePreflight : "WHEN EXISTS(SELECT 1 FROM roots root JOIN pages_meta parent ON parent.id=root.parent_id AND parent.type='database') THEN 'row'"}
   WHEN NOT EXISTS(SELECT 1 FROM roots)
     OR EXISTS(SELECT 1 FROM selected WHERE NOT EXISTS(SELECT 1 FROM tree WHERE tree.id=selected.id))
     OR EXISTS(SELECT 1 FROM tree GROUP BY id HAVING COUNT(*)>1)
@@ -49,10 +67,10 @@ const trashPreflight = `CASE
   ELSE 'ok' END`;
 
 const managed = `managed(id) AS (
-  SELECT p.id FROM pages_meta p JOIN request r ON p.workspace_id=r.workspace_id
+  SELECT p.id FROM pages_meta p JOIN request r ON p.workspace_id IS r.workspace_id
     WHERE EXISTS(SELECT 1 FROM page_access_settings s WHERE s.page_id=p.id)
       OR EXISTS(SELECT 1 FROM page_permissions g WHERE g.page_id=p.id)
-  UNION SELECT p.id FROM managed m JOIN pages_meta p ON p.parent_id=m.id JOIN request r ON p.workspace_id=r.workspace_id
+  UNION SELECT p.id FROM managed m JOIN pages_meta p ON p.parent_id=m.id JOIN request r ON p.workspace_id IS r.workspace_id
 )`;
 
 const comments = `(SELECT json_group_array(json(item)) FROM (
@@ -93,14 +111,29 @@ const pageSnapshot = `json_object(
   ) END
 )`;
 
-const batchSnapshots = `t.retention_workspace_id=? AND t.page_meta_json ->> '$._libraryBulkTrash'=?`;
+const batchSnapshots = `t.retention_workspace_id IS ? AND t.page_meta_json ->> '$._libraryBulkTrash'=?`;
 
-export async function trashLibraryPages(db: D1Database, actor: LibraryActor, ids: string[]) {
+export function trashLibraryPages(db: D1Database, actor: LibraryActor, ids: string[]) {
+  return trashPages(db, actor, ids);
+}
+
+export function trashOwnedSource(
+  db: D1Database, actor: { userId: string; workspaceId: string | null }, id: string, placement: OwnedSourcePlacement,
+) {
+  return trashPages(db, actor, [id], placement);
+}
+
+async function trashPages(
+  db: D1Database, actor: { userId: string; workspaceId: string | null }, ids: string[], owned?: OwnedSourcePlacement,
+) {
   const operation = crypto.randomUUID();
   const stamp = Date.now();
   const input = [actor.userId, actor.workspaceId, JSON.stringify(ids), operation, stamp];
-  const preflight = await db.prepare(`WITH RECURSIVE ${request},${selected},${trashTree} SELECT ${trashPreflight} AS result`)
-    .bind(...input).first<{ result: 'ok' | 'unavailable' | 'row' | 'invalidTree' }>();
+  const guard = trashPreflight(!!owned);
+  const guardInput = owned ? [...input, owned.hostId, owned.hostCreatedAt, owned.hostContent, owned.sourceCreatedAt,
+    owned.expectedViews, owned.expectedViews] : input;
+  const preflight = await db.prepare(`WITH RECURSIVE ${request},${selected},${trashTree} SELECT ${guard} AS result`)
+    .bind(...guardInput).first<{ result: 'ok' | LibraryPageActionError['reason'] }>();
   if (preflight?.result !== 'ok') throw new LibraryPageActionError(preflight?.result ?? 'unavailable');
 
   let removed: Array<{ id: string; trashId: string }>;
@@ -109,7 +142,7 @@ export async function trashLibraryPages(db: D1Database, actor: LibraryActor, ids
     // that captures the live bodies, comments and history and removes the pages.
     const statements = await db.batch<{ id: string; trashId: string }>([
       db.prepare(`WITH RECURSIVE ${request},${selected},${trashTree}
-        SELECT CASE WHEN (${trashPreflight})='ok' THEN 1 ELSE json('library_trash_changed') END`).bind(...input),
+        SELECT CASE WHEN (${guard})='ok' THEN 1 ELSE json('library_trash_changed') END`).bind(...guardInput),
       db.prepare(`WITH RECURSIVE ${request},${selected},${trashTree},${managed}
         INSERT OR IGNORE INTO page_access_settings(page_id,general_access,permission)
         SELECT DISTINCT tree.id,'restricted','view' FROM tree JOIN managed ON managed.id=tree.id`).bind(...input),
