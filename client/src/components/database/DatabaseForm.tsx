@@ -521,12 +521,13 @@ function FormEmailPreference({ databaseId, viewId }: { databaseId: string; viewI
   </div>;
 }
 
-function FormEditor({ databaseId, data, view, onSave, respondentName }: {
+function FormEditor({ databaseId, data, view, onSave, respondentName, initialSettingsOpen }: {
   databaseId: string;
   data: DbData;
   view: DbView;
   onSave: SaveForm;
   respondentName?: string;
+  initialSettingsOpen?: boolean;
 }) {
   const { t } = useI18n();
   const [draft, setDraft] = useState<DbFormView>();
@@ -535,7 +536,7 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
   const [newQuestion, setNewQuestion] = useState<{ name: string; type: DbFormPropertyType; showWhen?: DbFormQuestionCondition }>();
   const [editingBranch, setEditingBranch] = useState<DbFormQuestionCondition>();
   const [preview, setPreview] = useState(false);
-  const [showSubmitScreen, setShowSubmitScreen] = useState(false);
+  const [showSubmitScreen, setShowSubmitScreen] = useState(initialSettingsOpen ?? false);
   const submitScreenId = useId();
   const [previewSharing, setPreviewSharing] = useState<DbFormSharing>();
   const [busy, setBusy] = useState(false);
@@ -939,10 +940,12 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
   </section>;
 }
 
-export function DatabaseFormView({ databaseId, data, view, onSave, respondentName }: {
+export function DatabaseFormView({ databaseId, data, view, onSave, respondentName, initialSettingsOpen }: {
   databaseId: string; data: DbData; view: DbView; onSave?: SaveForm; respondentName?: string;
+  initialSettingsOpen?: boolean;
 }) {
-  if (onSave) return <FormEditor databaseId={databaseId} data={data} view={view} onSave={onSave} respondentName={respondentName} />;
+  if (onSave) return <FormEditor databaseId={databaseId} data={data} view={view} onSave={onSave}
+    respondentName={respondentName} initialSettingsOpen={initialSettingsOpen} />;
   return <div className="qdb-form-editor">
     <FormSharing databaseId={databaseId} viewId={view.id} />
   </div>;

@@ -9667,6 +9667,29 @@ try {
   const intakeView = afterPublic.views.find(({ type }) => type === 'form')!;
   const intakeFormTab = page.locator('.qdb-view-tabs').getByRole('tab', { name: intakeView.name, exact: true });
   const intakeViewMenu = page.locator('.qdb-view-menu');
+  stage = 'duplicating a public form creates a workspace form with a separate link';
+  await intakeFormTab.click();
+  await intakeViewMenu.getByRole('menuitem', { name: t('dbx.viewMenu.duplicate'), exact: true }).click();
+  const copiedFormTab = page.locator('.qdb-view-tabs').getByRole('tab', { name: `${intakeView.name} (1)`, exact: true });
+  await copiedFormTab.and(page.locator('[aria-selected="true"]')).waitFor();
+  await submitSettings.waitFor();
+  assert.equal(await formEditor.getByLabel(t('dbx.form.title'), { exact: true }).inputValue(), '워크스페이스 설문');
+  await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
+  await formLink.waitFor();
+  assert.equal(await audience.inputValue(), 'workspace');
+  const copyResponsePath = await formLink.getAttribute('href');
+  assert.ok(copyResponsePath?.startsWith(`/forms/${intake.id}/`) && copyResponsePath !== responsePath);
+  await shareDialog.getByRole('button', { name: t('dbx.close'), exact: true }).click();
+  assert.deepEqual((await request<DbData>(owner, intakeEndpoint)).rows, afterPublic.rows);
+  await intakeFormTab.click();
+  await copiedFormTab.click();
+  await copiedFormTab.and(page.locator('[aria-selected="true"]')).waitFor();
+  assert.equal(await submitSettings.isVisible(), false);
+  await intakeFormTab.click();
+  await intakeFormTab.and(page.locator('[aria-selected="true"]')).waitFor();
+  console.log('Verified: form duplication opens settings, retains the form content, and creates a separate workspace link without copying responses');
+
+  stage = 'confirm deletion of a form view while keeping submitted rows';
   const formDeleteDialog = page.getByRole('dialog', {
     name: t('dbx.form.deleteViewTitle', { name: intakeView.name }), exact: true,
   });

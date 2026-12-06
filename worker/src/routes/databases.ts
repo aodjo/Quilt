@@ -75,7 +75,7 @@ import {
 } from '../db/database-form-email';
 import {
   formResponsePreconditions, PUBLIC_FORM_RESPONSE_LIMIT, readDatabaseFormSharing, readPublicDatabaseForm,
-  recordPublicFormResponse, saveDatabaseFormSharing, workspaceFormAdmission,
+  recordDatabaseFormCopySharing, recordPublicFormResponse, saveDatabaseFormSharing, workspaceFormAdmission,
   type DatabaseFormAdmission, type DatabaseFormSharingRow,
 } from '../db/database-form-sharing';
 import {
@@ -686,6 +686,7 @@ interface DatabaseCommitOptions {
   materializingActorId?: string;
   materializingWithoutLinkAccess?: boolean;
   formOwnerActor?: string;
+  formCopy?: { sourceViewId: string; targetViewId: string; actorId: string };
   formResponse?: DatabaseFormAdmission;
   formEmail?: FormEmailCopy;
   formPeople?: { actorId: string; ids: string[] };
@@ -901,7 +902,8 @@ async function prepareDatabaseCommit(
   repeatCreation?: RepeatCreation,
   activityActor?: ReturnType<typeof workspaceActivityActor>,
   { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
-    editorId, materializingActorId, materializingWithoutLinkAccess, formOwnerActor, formResponse, formEmail, formSubmission, formSubmissionEdit, trackRowEdits,
+    editorId, materializingActorId, materializingWithoutLinkAccess, formOwnerActor, formCopy, formResponse, formEmail,
+    formSubmission, formSubmissionEdit, trackRowEdits,
     buttonEditedPages, buttonPageIcon, formUpload, formPeople, formRelations, formPropertyHistory }: DatabaseCommitOptions = {},
 ): Promise<{ statements: D1PreparedStatement[]; token: string }> {
   const edited = recordEdit && databaseContentsChanged(old.data, next);
@@ -1023,6 +1025,8 @@ async function prepareDatabaseCommit(
       SELECT ?,?,?,?,? WHERE ${gate}`,
   ).bind(...pasteKey, pasteReceipt.actorId, pasteReceipt.hash, ...condition));
   if (rowHistory) statements.push(...databaseRowHistoryStatements(db, page, serialized, rowHistory));
+  if (formCopy) statements.push(recordDatabaseFormCopySharing(db, page,
+    formCopy.sourceViewId, formCopy.targetViewId, formCopy.actorId, token));
   if (linkedProperty) {
     statements.push(db.prepare(
       `UPDATE linked_database_views SET view_json=?
@@ -2656,6 +2660,8 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
     const changed = next.revision !== old.data.revision;
     if (!changed && !pasteReceipt && !historyIntent) return { page, data: old.data };
     const formOwnerActor = changed && action.type.startsWith('view.') ? await requiredFormOwner(c, page, old.data, next) : undefined;
+    const formCopy = formOwnerActor && action.type === 'view.duplicate'
+      ? { sourceViewId: action.id, targetViewId: action.newId, actorId: formOwnerActor } : undefined;
     if (changed) await validateReferences(c.env.DB, actorId, page, next, old.data);
     const children: Child[] = [];
     if (action.type === 'row.add') {
@@ -2703,7 +2709,7 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
     const rowHistory = historyIntent && { ...historyIntent, changed, ...(changed && { diff: databaseRowHistoryDiff(old.data, next) }) };
     if (await commit(c.env.DB, page, old, next, children, changed, undefined,
       workspaceActivityActor(c.get('user')), { bulkActorId: isBulk || rowHistory ? actorId : undefined,
-        bulkDeleteReceipt, pasteReceipt, rowHistory, editorId: c.get('sessionId') ? actorId : undefined, trackRowEdits, formOwnerActor,
+        bulkDeleteReceipt, pasteReceipt, rowHistory, editorId: c.get('sessionId') ? actorId : undefined, trackRowEdits, formOwnerActor, formCopy,
         formPropertyHistory: snapshotFormPropertyChanges(old.data, next, action) }))
       return { page, data: next, ...(rowHistory && { rowHistory: { id: rowHistory.id, state: 'applied', changed } }) };
   }

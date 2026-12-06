@@ -7,7 +7,7 @@ import { Hono } from 'hono';
 import type { AppEnv, Comment, Page, Workspace, TrashPreview } from '../../worker/src/types';
 import type {
   DbButtonSettings, DbConditionalColorOperation, DbConditionalColorRule, DbData, DbDeletedProperty, DbFilter, DbFilterExpression,
-  DbLinkedPropertyOperation, DbMutation, DbRowPageOptions, DbRowPropertyPlacement,
+  DbFormSharing, DbLinkedPropertyOperation, DbMutation, DbRowPageOptions, DbRowPropertyPlacement,
   DbRowLayoutTabOperation, DbRowPropertyModuleOperation, DbRowPropertySectionOperation, DbTemplate, DbValue,
 } from '../../worker/src/lib/database-types';
 import {
@@ -187,7 +187,9 @@ test('workspace forms expose questions only and accept idempotent, validated res
     assert.deepEqual(rows[1].cells, answers);
     assert.equal(rows[1].createdBy, 'member');
     await f.mutate({ type: 'view.duplicate', id: 'intake', newId: 'copy' });
-    assert.equal((await f.req('member', `${f.endpoint}/forms/copy`)).status, 404);
+    const copyPath = `${f.endpoint}/forms/copy`;
+    assert.equal((await f.req('member', copyPath)).status, 200);
+    assert.equal((await f.req('other', copyPath)).status, 404);
     const archive = await f.req('owner', `/api/pages/${f.page.id}/archive`, 'PUT', { archived: true });
     assert.equal(archive.status, 200);
     assert.equal((await f.req('member', formPath)).status, 404);
@@ -195,6 +197,7 @@ test('workspace forms expose questions only and accept idempotent, validated res
     await f.req('owner', `/api/pages/${f.page.id}/archive`, 'PUT', { archived: false });
     await f.mutate({ type: 'view.update', id: 'intake', patch: { form: settings } });
     assert.equal((await post(answers)).status, 404);
+    assert.equal((await f.req('member', copyPath)).status, 200);
   } finally { await f.close(); }
 });
 
@@ -464,7 +467,9 @@ test('form icons and covers are stored per view and uploaded images follow form 
     assert.equal((await f.req('anonymous', `${publicPath}/appearance/cover/${otherUpload.split('/').at(-1)}`)).status, 404);
     const duplicate = await f.mutate({ type: 'view.duplicate', id: 'styled', newId: 'styled-copy' });
     assert.equal(duplicate.views.find(({ id }) => id === 'styled-copy')?.form?.cover, `image:0:${url}`);
-    assert.equal((await f.req('member', `${f.endpoint}/forms/styled-copy`)).status, 404);
+    const copyPath = `${f.endpoint}/forms/styled-copy`;
+    assert.equal((await getForm('member', copyPath)).cover, `image:0:${copyPath}/appearance/cover/${key}`);
+    assert.equal((await f.req('anonymous', `${copyPath}/appearance/cover/${key}`)).status, 401);
     assert.equal((await edit({ icon: `image:${url}` })).status, 200);
     assert.equal((await f.req('anonymous', `${publicPath}/appearance/cover/${key}`)).status, 404);
     assert.equal((await f.req('anonymous', `${publicPath}/appearance/icon/${key}`)).status, 200);
@@ -1181,6 +1186,75 @@ test('public form links accept anonymous responses, revoke independently of data
     await f.mutate({ type: 'view.add', view });
     assert.equal((await f.req('anonymous', reopened)).status, 404);
     assert.equal((await f.get()).rows.length, 2);
+  } finally { await f.close(); }
+});
+
+test('duplicated form views keep workspace sharing preferences and use independent form links', async () => {
+  const f = await fixture();
+  try {
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'other','member',1)").run(f.workspace.id);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'edit',
+    })).status, 200);
+    await f.addRow('before-copy', 'Existing response');
+    const [table] = (await f.get()).views;
+    const form = { title: 'Intake', description: 'Questions', workspaceResponses: true as const,
+      questions: [{ propertyId: 'title', required: true as const }], submitScreen: { buttonText: 'Send' } };
+    await f.mutate({ type: 'view.add', view: { ...table, id: 'intake', type: 'form', name: 'Intake builder', form } });
+    await f.mutate({ type: 'view.add', view: { ...table, id: 'after', name: 'After' } });
+    const path = (id: string) => `${f.endpoint}/forms/${id}`;
+    const settings = async (id: string) => {
+      const response = await f.req('owner', `${path(id)}/sharing`);
+      assert.equal(response.status, 200, await response.clone().text());
+      return response.json() as Promise<DbFormSharing>;
+    };
+    const share = async (id: string, input: object) => {
+      const result = await f.req('owner', `${path(id)}/sharing`, 'PUT', input);
+      assert.equal(result.status, 200, await result.clone().text());
+      return result.json() as Promise<DbFormSharing>;
+    };
+    const copy = (id: string, actor = 'owner') => f.req(actor, `${f.endpoint}/mutate`, 'POST', {
+      type: 'view.duplicate', id: 'intake', newId: id,
+    });
+    assert.equal((await copy('blocked', 'member')).status, 403);
+    const defaultCopy = await copy('default-copy');
+    assert.equal(defaultCopy.status, 200, await defaultCopy.clone().text());
+    const copied = await defaultCopy.json() as DbData;
+    assert.deepEqual(copied.views.map(({ id }) => id), [table.id, 'intake', 'after', 'default-copy']);
+    assert.equal(copied.views.at(-1)?.name, 'Intake builder (1)');
+    assert.deepEqual(copied.views.at(-1)?.form, form);
+    assert.deepEqual(copied.rows.map(({ id }) => id), ['before-copy']);
+    assert.equal((await settings('default-copy')).audience, 'workspace');
+
+    await share('intake', { audience: 'workspace', workspaceAnonymous: true, submissionAccess: 'edit' });
+    assert.equal((await copy('anonymous-copy')).status, 200);
+    assert.deepEqual(await settings('anonymous-copy'), await settings('intake'));
+    await share('anonymous-copy', { audience: 'workspace', workspaceAnonymous: false });
+    assert.equal((await copy('anonymous-copy')).status, 200, 'retry does not restore earlier sharing settings');
+    assert.equal((await settings('anonymous-copy')).workspaceAnonymous, undefined);
+    assert.equal((await settings('anonymous-copy')).submissionAccess, 'edit');
+    assert.equal((await settings('intake')).workspaceAnonymous, true);
+
+    await share('intake', { audience: 'closed', workspaceAnonymous: false });
+    assert.equal((await copy('closed-copy')).status, 200);
+    assert.equal((await settings('closed-copy')).audience, 'closed');
+    assert.equal((await f.req('other', path('closed-copy'))).status, 404);
+
+    const publicSource = await share('intake', { audience: 'public' });
+    assert.ok(publicSource.publicToken);
+    assert.equal((await copy('public-source-copy')).status, 200);
+    const copySharing = await settings('public-source-copy');
+    assert.equal(copySharing.audience, 'workspace');
+    assert.equal(copySharing.publicToken, undefined);
+    assert.equal(copySharing.submissionAccess, 'edit');
+    assert.equal((await f.req('anonymous', `/api/form-responses/${publicSource.publicToken}`)).status, 200);
+    const answer = await f.req('other', path('public-source-copy'), 'POST', {
+      submissionId: crypto.randomUUID(), answers: { title: 'From the copied form' },
+    });
+    assert.equal(answer.status, 200, await answer.clone().text());
+    const { responsePageId } = await answer.json() as { responsePageId: string };
+    assert.equal((await f.req('other', `/api/database/submission-pages/${responsePageId}`)).status, 200);
+    assert.deepEqual((await f.get()).rows.map(({ cells }) => cells.title), ['Existing response', 'From the copied form']);
   } finally { await f.close(); }
 });
 

@@ -234,6 +234,7 @@ function DatabasePanel({
     label: string;
     mode: 'rename' | 'delete' | 'deleteForm';
   }>();
+  const [newFormSettingsView, setNewFormSettingsView] = useState<string>();
   const [copiedViewLink, setCopiedViewLink] = useState(false);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [query, setQuery] = useState(''),
@@ -603,6 +604,7 @@ function DatabasePanel({
     }
   };
   const setView = (id: string) => {
+    setNewFormSettingsView(undefined);
     openingDiscussion.current = undefined;
     setDiscussion(undefined);
     setOpenFilter(undefined);
@@ -809,14 +811,20 @@ function DatabasePanel({
   const viewLabel = (view: DbView) =>
     view.id === 'default' && view.name === 'Table' ? t('dbx.layout.table') : view.name;
   const duplicateView = async (entry: DbView) => {
-    const base = t('dbx.viewMenu.copyName', { name: viewLabel(entry).slice(0, 76) });
-    const names = new Set(data?.views.map((view) => viewLabel(view)));
-    let name = base;
-    for (let index = 2; names.has(name); index++) name = `${base} (${index})`;
+    let name: string | undefined;
+    if (entry.type !== 'form') {
+      const base = t('dbx.viewMenu.copyName', { name: viewLabel(entry).slice(0, 76) });
+      const names = new Set(data?.views.map((view) => viewLabel(view)));
+      name = base;
+      for (let index = 2; names.has(name); index++) name = `${base} (${index})`;
+    }
     const newId = crypto.randomUUID();
     try {
       await mutate({ type: 'view.duplicate', id: entry.id, newId, name });
-      if (active.current) setView(newId);
+      if (active.current) {
+        setView(newId);
+        if (entry.type === 'form') setNewFormSettingsView(newId);
+      }
     } catch {
       /* The mutation banner shows the server error. */
     }
@@ -1146,6 +1154,7 @@ function DatabasePanel({
       )}
       {view.type === 'form' && !archivedOnly ? <DatabaseFormView key={view.id} databaseId={pageId} view={view} data={data}
         respondentName={context.user?.name || context.user?.username}
+        initialSettingsOpen={newFormSettingsView === view.id}
         onSave={canConfigure && !publicLink ? (form, formProperties, formPropertyEdits) =>
           mutate({ type: 'view.update', id: view.id, patch: { form },
             ...(formProperties.length && { formProperties }), ...(formPropertyEdits.length && { formPropertyEdits }),

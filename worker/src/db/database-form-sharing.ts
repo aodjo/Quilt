@@ -33,6 +33,19 @@ export function readPublicDatabaseForm(db: D1Database, token: string) {
     .bind(token).first<DatabaseFormSharingRow>();
 }
 
+export function recordDatabaseFormCopySharing(db: D1Database, page: Page, sourceViewId: string, targetViewId: string,
+  actorId: string, commitToken: string,
+) {
+  return db.prepare(`INSERT INTO database_form_sharing
+    (database_id,database_created_at,view_id,audience,workspace_anonymous,submission_access,submission_granted_by)
+    SELECT source.database_id,source.database_created_at,?,
+      CASE WHEN source.audience='public' THEN 'workspace' ELSE source.audience END,
+      source.workspace_anonymous,source.submission_access,CASE WHEN source.submission_access<>'none' THEN ? END
+    FROM database_form_sharing source WHERE source.database_id=? AND source.database_created_at=? AND source.view_id=?
+      AND EXISTS(SELECT 1 FROM page_content WHERE page_id=source.database_id AND content ->> '_commit'=?)`)
+    .bind(targetViewId, actorId, page.id, page.createdAt, sourceViewId, commitToken);
+}
+
 export function workspaceFormAdmission(page: Page, actorId: string) {
   return {
     sql: `(EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=?)

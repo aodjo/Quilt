@@ -42,7 +42,7 @@ import type {
   DbView,
 } from './database-types';
 import { DATABASE_FORM_QUESTION_TYPES, databaseFormResponseSchema, isDatabaseFormChoice, newDatabaseFormQuestion, supportsDatabaseFormQuestion,
-  orderDatabaseFormQuestions, visibleDatabaseFormQuestions, withoutDatabaseFormSharing, withoutDatabaseFormViews } from './database-form';
+  orderDatabaseFormQuestions, visibleDatabaseFormQuestions, withoutDatabaseFormViews } from './database-form';
 import { validFormCover, validFormIcon } from './database-form-appearance';
 import { buttonFormulaOutputError, validateFormula } from './database-formula';
 import { databaseButtonConfirmations, databaseButtonEdits, databaseButtonOpeningOrderValid, databaseButtonRowEdits, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError } from './database-button';
@@ -3314,8 +3314,9 @@ export function applyDatabaseMutation(
       const source = findView(action.id);
       const newId = id(action.newId);
       if (newId === source.id) fail('Use a different view identifier');
+      const defaultName = source.type === 'form' ? `${source.name.slice(0, 96)} (1)` : source.name;
       const copy = view(
-        { ...withoutDatabaseFormSharing(source), id: newId, name: action.name === undefined ? source.name : action.name },
+        { ...source, id: newId, name: action.name === undefined ? defaultName : action.name },
         data.schema.properties,
         new Set(data.rows.map((row) => row.id)),
         source,
@@ -3325,7 +3326,8 @@ export function applyDatabaseMutation(
         if (JSON.stringify(existing) === JSON.stringify(copy)) return data;
         fail('View already exists with a different definition');
       }
-      data.views.splice(data.views.indexOf(source) + 1, 0, copy);
+      if (source.type === 'form') data.views.push(copy);
+      else data.views.splice(data.views.indexOf(source) + 1, 0, copy);
       break;
     }
     case 'view.move': {
