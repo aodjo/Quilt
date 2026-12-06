@@ -8304,6 +8304,77 @@ test('the primary data source can be trashed and restored without changing its c
   } finally { await f.close(); }
 });
 
+test('a linked table can copy an original saved view while retaining its own settings and permission checks', async () => {
+  const f = await fixture();
+  try {
+    const host = await f.create('Link destination'), other = await f.create('Unrelated database');
+    const linkId = crypto.randomUUID();
+    const linked = `/api/database/linked/${linkId}`;
+    const [base] = (await f.get()).views;
+    await f.mutate({ type: 'view.add', view: { ...base!, id: 'saved', type: 'list', name: 'Saved list',
+      filters: [{ id: 'saved-filter', propertyId: 'title', operator: 'contains', value: 'keep' }],
+      sorts: [{ propertyId: 'title', direction: 'desc' }] } });
+    await f.mutate({ type: 'view.add', view: { ...base!, id: 'survey', type: 'form', form: { questions: [{ propertyId: 'title' }] } } });
+    assert.equal((await f.req('owner', `/api/database/${other.id}/mutate`, 'POST', {
+      type: 'view.add', view: { ...base!, id: 'other-only', type: 'list', name: 'Unrelated list' },
+    })).status, 200);
+    assert.equal((await f.req('owner', `/api/database/${host.id}/linked-sources`, 'POST', { id: linkId, sourceId: f.page.id })).status, 200);
+    assert.equal((await f.req('owner', `/api/pages/${host.id}/sharing/people`, 'POST',
+      { email: 'member@example.test', permission: 'edit' })).status, 200);
+    assert.equal((await f.req('member', `${linked}/copy-views`)).status, 403);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST',
+      { email: 'member@example.test', permission: 'view' })).status, 200);
+    const list = await f.req('member', `${linked}/copy-views`);
+    assert.equal(list.status, 200, await list.clone().text());
+    const { views, viewRevision } = await list.json() as { views: Pick<DbView, 'id' | 'name' | 'type'>[]; viewRevision: string };
+    assert.deepEqual(views.map(({ id }) => id), ['default', 'saved']);
+    const copy = (sourceViewId: string, revision = viewRevision) =>
+      f.req('member', `${linked}/copy-view`, 'POST', { sourceViewId, viewRevision: revision });
+    assert.equal((await copy('other-only')).status, 404);
+    assert.equal((await copy('survey')).status, 404);
+    assert.equal((await copy('saved', 'stale')).status, 409);
+    const result = await copy('saved');
+    assert.equal(result.status, 200, await result.clone().text());
+    assert.deepEqual(await (await copy('saved')).json(), await result.json());
+    await f.mutate({ type: 'view.update', id: 'saved', patch: { name: 'Renamed at source', filters: [] } });
+    const { data } = await (await f.req('member', linked)).json() as { data: DbData };
+    assert.equal(data.views[0]?.id, linkId);
+    assert.equal(data.views[0]?.name, 'Saved list');
+    assert.equal(data.views[0]?.type, 'list');
+    assert.equal(data.views[0]?.filters[0]?.id, 'saved-filter');
+    assert.deepEqual(data.views[0]?.sorts, [{ propertyId: 'title', direction: 'desc' }]);
+  } finally { await f.close(); }
+});
+
+test('a linked secondary source offers the views saved in its containing database', async () => {
+  const f = await fixture();
+  try {
+    const source = crypto.randomUUID(), originView = crypto.randomUUID(), linkId = crypto.randomUUID();
+    const host = await f.create('Link destination');
+    assert.equal((await f.req('owner', `${f.endpoint}/owned-sources`, 'POST', { id: source })).status, 201);
+    assert.equal((await f.req('owner', `${f.endpoint}/linked-sources`, 'POST', {
+      id: originView, sourceId: source, viewId: source,
+    })).status, 200);
+    const original = `/api/database/linked/${originView}`;
+    const originalSettings = await (await f.req('owner', original)).json() as { data: DbData; viewRevision: string };
+    assert.equal((await f.req('owner', original, 'PATCH', { viewRevision: originalSettings.viewRevision,
+      view: { ...originalSettings.data.views[0], name: 'Host saved view' },
+    })).status, 200);
+    assert.equal((await f.req('owner', `/api/database/${host.id}/linked-sources`, 'POST', { id: linkId, sourceId: source })).status, 200);
+    const linked = `/api/database/linked/${linkId}`;
+    const { views, viewRevision } = await (await f.req('owner', `${linked}/copy-views`)).json() as {
+      views: Pick<DbView, 'id' | 'name'>[]; viewRevision: string;
+    };
+    assert.deepEqual(views.map(({ id }) => id), [source, originView]);
+    assert.equal(views[1]?.name, 'Host saved view');
+    const copied = await f.req('owner', `${linked}/copy-view`, 'POST', { sourceViewId: originView, viewRevision });
+    assert.equal(copied.status, 200, await copied.clone().text());
+    const { data } = await (await f.req('owner', linked)).json() as { data: DbData };
+    assert.equal(data.views[0]?.name, 'Host saved view');
+    assert.equal(data.views[0]?.id, linkId);
+  } finally { await f.close(); }
+});
+
 test('data source moves retain view choices, row identities, and destination permissions', async () => {
   const f = await fixture();
   try {

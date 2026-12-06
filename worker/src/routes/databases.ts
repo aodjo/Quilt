@@ -1984,6 +1984,82 @@ databaseRouter.get('/linked/:linkId', async (c) => {
   }
 });
 
+async function sourceViewTemplates(db: D1Database, source: Page, data: DbData) {
+  const owner = await ownedDatabaseSourceHost(db, source.id);
+  const entries = owner
+    ? (await db.prepare(`SELECT id,view_json FROM linked_database_views
+      WHERE page_id=? AND source_id=? AND host_kind='database' ORDER BY rowid`)
+      .bind(owner, source.id).all<DatabaseSourceMoveView>()).results
+      .map((record) => ({ view: JSON.parse(record.view_json) as DbView, record }))
+    : visibleDatabaseSourceViews(data).map((view) => ({ view, record: null }));
+  return { owner, entries: entries.filter(({ view }) => view.type !== 'form' && view.type !== 'dashboard') };
+}
+
+databaseRouter.get('/linked/:linkId/copy-views', async (c) => {
+  try {
+    const { source, link, canConfigure } = await openLinkedView(c, c.req.param('linkId'));
+    if (!canConfigure || link.host_kind !== 'database') return deny('Linked view cannot be configured', 403);
+    const { data } = await stored(c.env.DB, source, false);
+    const { entries } = await sourceViewTemplates(c.env.DB, source, data);
+    c.header('Cache-Control', 'no-store');
+    return c.json({ views: entries.map(({ view: { id, name, type } }) => ({ id, name, type })),
+      viewRevision: await requestFingerprint(link.view_json) });
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+databaseRouter.post('/linked/:linkId/copy-view', async (c) => {
+  try {
+    const id = c.req.param('linkId');
+    const { source, link, canConfigure, destination, destinationContent } = await openLinkedView(c, id);
+    if (!canConfigure || link.host_kind !== 'database') return deny('Linked view cannot be configured', 403);
+    const body = await readBody(c) as { sourceViewId?: unknown; viewRevision?: unknown } | null;
+    if (typeof body?.sourceViewId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(body.sourceViewId) ||
+        typeof body.viewRevision !== 'string') return deny('Invalid source view selection');
+    const current = JSON.parse(link.view_json) as DbView;
+    if (current.type === 'form' || current.type === 'dashboard') return deny('Edit this view in its source database', 409);
+    const db = c.env.DB, actor = c.get('userId');
+    const { data, raw } = await stored(db, source, false);
+    const { owner, entries } = await sourceViewTemplates(db, source, data);
+    const template = entries.find(({ view }) => view.id === body.sourceViewId);
+    if (!template) return deny('Source view not found', 404);
+    const candidate = { ...linkedViewForCurrentSchema(template.view, data), id };
+    const view = validateLinkedDatabaseView(await linkedSettingsWithTemplateAccess(c, source, candidate), data);
+    const next = JSON.stringify(view);
+    const revision = await requestFingerprint(link.view_json);
+    if (next === link.view_json) return c.json({ viewRevision: revision });
+    const conflict = () => deny('Source or linked view changed. Reopen the settings before copying.', 409);
+    if (body.viewRevision !== revision) return conflict();
+    const original = template.record && owner ? { ...template.record, owner } : null;
+    const now = Date.now();
+    const [updated] = await db.batch([
+      db.prepare(`UPDATE linked_database_views SET view_json=? WHERE id=? AND view_json=? AND host_kind='database'
+        AND source_id=? AND page_id=?
+        AND EXISTS(SELECT 1 FROM pages_meta dest JOIN page_content content ON dest.id=content.page_id
+          WHERE dest.id=? AND dest.created_at=? AND dest.type='database' AND dest.wrapped_key IS NULL
+            AND content.content=? AND (${pagePermissionRankQuery(false, 'dest.id')})>=?)
+        AND EXISTS(SELECT 1 FROM pages_meta source JOIN page_content content ON source.id=content.page_id
+          WHERE source.id=? AND source.created_at=? AND source.type='database' AND source.wrapped_key IS NULL
+            AND content.content=? AND NOT ${retiredPrimarySourceSql('source.id', 'source.created_at')}
+            AND (${pagePermissionRankQuery(true, 'source.id')})>=1)
+        ${original ? `AND EXISTS(SELECT 1 FROM database_owned_sources owned
+          JOIN linked_database_views template ON template.page_id=owned.host_id AND template.source_id=owned.source_id
+          WHERE owned.source_id=? AND owned.host_id=? AND template.id=? AND template.view_json=? AND template.host_kind='database')`
+          : 'AND NOT EXISTS(SELECT 1 FROM database_owned_sources WHERE source_id=?)'}`)
+        .bind(next, id, link.view_json, source.id, destination.id, destination.id, destination.createdAt, destinationContent,
+          actor, actor, actor, actor, permissionRank('edit'), source.id, source.createdAt, raw, actor, actor, actor, actor,
+          ...(original ? [source.id, original.owner, original.id, original.view_json] : [source.id])),
+      db.prepare('UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=? AND changes()=1').bind(now, destination.id),
+      recordPageEditor(db, destination.id, actor, now, true),
+    ]);
+    if (!updated?.meta.changes) return conflict();
+    return c.json({ viewRevision: await requestFingerprint(next) });
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
 databaseRouter.patch('/linked/:linkId', async (c) => {
   try {
     const id = c.req.param('linkId');
