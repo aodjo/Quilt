@@ -346,6 +346,62 @@
   cursor: wait;
   opacity: 0.6;
 }
+.qdb-cell-option-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.qdb-cell-option-row > .qdb-cell-option {
+  flex: 1;
+  min-width: 0;
+}
+.qdb-cell-option-colors,
+.qdb-cell-selected-option button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  border: 0;
+  border-radius: 4px;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.qdb-cell-option-colors {
+  width: 28px;
+  height: 28px;
+  color: var(--text-secondary);
+}
+.qdb-cell-option-colors:hover,
+.qdb-cell-selected-option button:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.qdb-cell-selected-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 12px 0;
+}
+.qdb-cell-selected-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 2px 1px 6px;
+  border-radius: 3px;
+  font-size: 13px;
+}
+.qdb-cell-selected-option > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.qdb-cell-selected-option button {
+  width: 19px;
+  height: 19px;
+}
 .qdb-cell-option-color-header {
   display: flex;
   align-items: center;
