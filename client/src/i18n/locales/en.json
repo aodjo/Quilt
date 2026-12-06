@@ -4,6 +4,7 @@
   "common.loading": "Loading...",
   "common.untitled": "Untitled",
   "app.pageNotFound": "Page not found.",
+  "app.databaseIdAmbiguous": "More than one page has this ID. Open the item from its database.",
   "pageAccess.title": "You need access to this page",
   "pageAccess.description": "Ask for permission to open this page.",
   "pageAccess.message": "Message (optional)",

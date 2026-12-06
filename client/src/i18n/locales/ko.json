@@ -4,6 +4,7 @@
   "common.loading": "로딩 중...",
   "common.untitled": "제목 없음",
   "app.pageNotFound": "페이지를 찾을 수 없습니다.",
+  "app.databaseIdAmbiguous": "이 ID를 사용하는 페이지가 여러 개 있습니다. 데이터베이스에서 항목을 열어 주세요.",
   "pageAccess.title": "이 페이지를 열려면 접근 권한이 필요합니다",
   "pageAccess.description": "페이지를 열 수 있도록 접근 권한을 요청하세요.",
   "pageAccess.message": "메시지 (선택)",

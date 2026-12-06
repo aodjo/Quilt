@@ -3,6 +3,7 @@ import * as api from '../lib/api';
 import type { LoginBranding, BrowserAccount } from '../lib/api';
 import { useI18n } from '../i18n';
 import { AsciiGlobe } from './AsciiGlobe';
+import { parseDatabaseUniqueId } from '../../../worker/src/lib/database-unique-id';
 
 /**
  * The sign-in screen.
@@ -51,6 +52,10 @@ export function LoginPage() {
   const [error, setError] = useState('');
   const [accounts, setAccounts] = useState<BrowserAccount[]>([]);
   const logoIsImage = isLogoImage(branding.logo);
+  const redirect = new URLSearchParams(window.location.search).get('redirect') ?? '';
+  const destination = redirect.startsWith('/') && parseDatabaseUniqueId(redirect.slice(1)) ? redirect : '/';
+  const googleSignIn = destination === '/' ? api.GOOGLE_SIGN_IN_URL
+    : `${api.GOOGLE_SIGN_IN_URL}?${new URLSearchParams({ redirect: destination })}`;
 
   // The callback redirects back here with ?sso_error=<code> when it turns an
   // account away. Read once and cleared from the URL, so a refresh does not
@@ -129,7 +134,7 @@ export function LoginPage() {
                     void api
                       .switchBrowserAccount(account.user.id)
                       .then(() => {
-                        window.location.href = '/';
+                        window.location.href = destination;
                       })
                       .catch((e) => setError(e.message));
                   }}
@@ -148,7 +153,7 @@ export function LoginPage() {
               <p className="login-sso-question">{t('login.ssoQuestion')}</p>
               {/* A real navigation, not a fetch: the OAuth handshake redirects
                   out to Google and back, which XHR cannot follow. */}
-              <a className="login-btn google" href={api.GOOGLE_SIGN_IN_URL}>
+              <a className="login-btn google" href={googleSignIn}>
                 <GoogleMark />
                 {t('login.ssoContinueGoogle')}
               </a>

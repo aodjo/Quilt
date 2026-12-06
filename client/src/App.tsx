@@ -36,6 +36,7 @@ import { usePageCreation } from './hooks/usePageCreation';
 import { WorkspaceNavigationButton } from './components/WorkspaceNavigation';
 import { WorkspaceCopyCompletion } from './components/WorkspaceCopyCompletion';
 import { WorkspaceNavigationContext, useWorkspaceNavigation } from './hooks/useWorkspaceNavigation';
+import { parseDatabaseUniqueId } from '../../worker/src/lib/database-unique-id';
 import './App.css';
 
 // Context
@@ -64,6 +65,33 @@ const AppContext = createContext<AppContextValue>({
 });
 
 export const useAppContext = () => useContext(AppContext);
+
+function DatabaseIdRoute({ value, workspaceId }: { value: string; workspaceId: string }) {
+  const navigate = useNavigate();
+  const { t } = useI18n();
+  const [failure, setFailure] = useState<{ workspaceId: string; ambiguous: boolean }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    void api.openDatabaseUniqueId(value, workspaceId, controller.signal)
+      .then(({ pageId }) => {
+        if (!controller.signal.aborted) navigate(`/${pageId}`, { replace: true });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        const details = error instanceof api.ApiError ? error.details as { code?: string } | undefined : undefined;
+        setFailure({ workspaceId, ambiguous: details?.code === 'ambiguous_database_id' });
+      });
+    return () => controller.abort();
+  }, [value, workspaceId, navigate]);
+  return (
+    <div className="page">
+      <div className="empty">
+        {failure?.workspaceId !== workspaceId ? t('common.loading')
+          : failure.ambiguous ? t('app.databaseIdAmbiguous') : t('app.pageNotFound')}
+      </div>
+    </div>
+  );
+}
 
 function PageContent({
   pages,
@@ -212,9 +240,11 @@ function HomePage() {
 
 function LoginRedirect() {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   useEffect(() => {
-    navigate('/login', { replace: true });
-  }, [navigate]);
+    const query = parseDatabaseUniqueId(pathname.slice(1)) ? `?${new URLSearchParams({ redirect: pathname })}` : '';
+    navigate(`/login${query}`, { replace: true });
+  }, [navigate, pathname]);
   return null;
 }
 
@@ -388,7 +418,9 @@ function AuthenticatedApp({
                         <Route path="/trash" element={<TrashView onRestored={refresh} />} />
                         <Route
                           path="/:pageId"
-                          element={<PageContent pages={pages} pagesLoading={pagesLoading} onVisit={library.visit} />}
+                          element={parseDatabaseUniqueId(location.pathname.slice(1))
+                            ? <DatabaseIdRoute value={location.pathname.slice(1)} workspaceId={workspace.id} />
+                            : <PageContent pages={pages} pagesLoading={pagesLoading} onVisit={library.visit} />}
                         />
                         <Route path="/" element={<HomePage />} />
                       </Routes>

@@ -1051,6 +1051,12 @@ export function toggleFavorite(pageId: string) {
 
 // ── Database ──
 
+export function openDatabaseUniqueId(value: string, workspaceId: string, signal?: AbortSignal) {
+  return request<{ pageId: string }>(`${BASE}/database/unique-id/${encodeURIComponent(value)}/open`, {
+    method: 'POST', headers: { 'X-Workspace-Id': workspaceId }, signal,
+  });
+}
+
 export function moveDatabase(id: string, parentId: string | null, workspaceId: string | null) {
   return request<Page>(`${BASE}/database/${encodeURIComponent(id)}/move`, {
     method: 'POST',

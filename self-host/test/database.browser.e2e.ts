@@ -371,13 +371,47 @@ try {
   await idEditor.waitFor({ state: 'hidden' });
   await idCell('item-first').getByText('QA-1', { exact: true }).waitFor();
   await idCell('item-second').getByText('QA-2', { exact: true }).waitFor();
+  await idPage.goto(`${origin}/qa-1`);
+  const openedIdRow = await request<{ pageId: string }>(owner, `${idEndpoint}/row/item-first/page`);
+  await idPage.waitForURL(`${origin}/${openedIdRow.pageId}`);
+  await idPage.getByRole('heading', { name: '첫 번째 항목', exact: true }).waitFor();
+  await idPage.goto(`${origin}/QA-9999`);
+  await idPage.getByText(t('app.pageNotFound'), { exact: true }).waitFor();
+  const signedOut = await browser.newContext({ locale: 'ko-KR' });
+  try {
+    const link = await signedOut.newPage();
+    await link.goto(`${origin}/QA-1`);
+    await link.waitForURL((url) => url.pathname === '/login' && url.searchParams.get('redirect') === '/QA-1');
+  } finally {
+    await signedOut.close();
+  }
+  const remoteWorkspace = await createWorkspace(db.binding(), 'owner', '다른 작업 공간');
+  const remoteDatabaseResponse = await owner.request.post(`${origin}/api/pages`, {
+    headers: { 'X-Workspace-Id': remoteWorkspace.id },
+    data: { title: '원격 식별 번호 확인', type: 'database', scope: 'personal' },
+  });
+  assert.equal(remoteDatabaseResponse.status(), 200);
+  const remoteDatabase = await remoteDatabaseResponse.json() as Page;
+  await mutate({ type: 'property.add', property: { id: 'code', name: 'ID', type: 'unique_id', uniqueIdPrefix: 'REMOTE' } }, remoteDatabase.id);
+  await mutate({ type: 'row.add', row: row('remote', '다른 작업 공간 항목') }, remoteDatabase.id);
+  const workspaceCheck = await browser.newContext({ locale: 'ko-KR' });
+  try {
+    await workspaceCheck.addCookies(await owner.cookies());
+    await workspaceCheck.addInitScript((id) => localStorage.setItem('quilt.workspace.owner', id), workspace.id);
+    const remotePage = await workspaceCheck.newPage();
+    await remotePage.goto(`${origin}/REMOTE-1`);
+    await remotePage.getByRole('heading', { name: '다른 작업 공간 항목', exact: true }).waitFor();
+    assert.equal(await remotePage.evaluate(() => localStorage.getItem('quilt.workspace.owner')), remoteWorkspace.id);
+  } finally {
+    await workspaceCheck.close();
+  }
   await mutate({ type: 'row.delete', id: 'item-second' }, idSource.id);
   await mutate({ type: 'row.add', row: row('item-third', '세 번째 항목') }, idSource.id);
-  await idPage.reload();
+  await idPage.goto(`${origin}/${idSource.id}`);
   await idCell('item-third').getByText('QA-3', { exact: true }).waitFor();
   assert.equal(await idCell('item-second').count(), 0);
   await idPage.close();
-  console.log('Verified: one read-only ID property backfills existing rows, updates its prefix, and never reuses deleted numbers');
+  console.log('Verified: ID numbers persist, and short IDs open the correct full page and survive the sign-in redirect');
 
   stage = 'delayed mutation and cell draft';
   let release!: () => void,
