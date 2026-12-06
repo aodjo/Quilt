@@ -137,6 +137,67 @@ async function fixture() {
   };
 }
 
+test('database buttons create template pages atomically with source edits and deduplicate retries', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'done', name: 'Done', type: 'checkbox' } });
+    await f.addRow('first');
+    const target = await f.create('Button destination');
+    const targetEndpoint = `/api/database/${target.id}`;
+    const template = { id: 'review-template', name: 'Review', cells: {}, content: templateBody('Template body') };
+    assert.equal((await f.req('owner', targetEndpoint + '/mutate', 'POST', {
+      type: 'template.add', template,
+    })).status, 200);
+    const settings = {
+      create: {
+        databaseId: target.id, templateId: template.id,
+        edits: [{ propertyId: 'title', propertyType: 'title', value: 'Created from button' } as const],
+      },
+      edits: [{ propertyId: 'done', propertyType: 'checkbox', value: true } as const],
+      open: { kind: 'created', mode: 'page' } as const,
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'launch', name: 'Add item', type: 'button', button: settings } });
+    const press = { type: 'row.runButton', id: 'first', propertyId: 'launch', expected: settings,
+      requestId: crypto.randomUUID() } as const;
+    f.db.sqlite.exec(`CREATE TEMP TRIGGER force_button_target_conflict BEFORE UPDATE ON page_content
+      WHEN OLD.page_id='${target.id}' BEGIN SELECT RAISE(IGNORE); END`);
+    try {
+      const conflicted = await f.req('owner', f.endpoint + '/mutate', 'POST', press);
+      assert.equal(conflicted.status, 409, await conflicted.clone().text());
+      assert.equal((await f.get()).rows[0].cells.done, undefined);
+      const unchanged = await (await f.req('owner', targetEndpoint)).json() as DbData;
+      assert.equal(unchanged.rows.length, 0);
+    } finally {
+      f.db.sqlite.exec('DROP TRIGGER force_button_target_conflict');
+    }
+    const [first, retry] = await Promise.all([f.mutate(press), f.mutate(press)]);
+    assert.equal(first.rows[0].cells.done, true);
+    const added = first.buttonCreatedItem;
+    assert.ok(added);
+    assert.deepEqual(retry.buttonCreatedItem, added);
+    assert.equal(added.databaseId, target.id);
+    const saved = await (await f.req('owner', targetEndpoint)).json() as DbData;
+    assert.deepEqual(saved.rows.map(({ id, pageId, cells }) => [id, pageId, cells.title]),
+      [[added.rowId, added.pageId, 'Created from button']]);
+    const savedPage = await f.req('owner', `/api/pages/${added.pageId}`);
+    assert.equal(savedPage.status, 200);
+    assert.match((await savedPage.json() as { content: string }).content, /Template body/);
+    const next = await f.mutate({ ...press, requestId: crypto.randomUUID() });
+    assert.notEqual(next.buttonCreatedItem?.pageId, added.pageId);
+
+    const here = { create: { databaseId: null, templateId: null } };
+    await f.mutate({ type: 'property.add', property: { id: 'here', name: 'Add here', type: 'button', button: here } });
+    const selfRun = await f.mutate({
+      type: 'row.runButton', id: 'first', propertyId: 'here', expected: here, requestId: crypto.randomUUID(),
+    });
+    assert.equal(selfRun.buttonCreatedItem?.databaseId, f.page.id);
+    assert.equal(selfRun.rows.length, 2);
+    assert.ok(selfRun.rows[1].pageId);
+  } finally {
+    await f.close();
+  }
+});
+
 test('database buttons open only valid destinations and check access before applying edits', async () => {
   const f = await fixture();
   try {

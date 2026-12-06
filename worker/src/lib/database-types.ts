@@ -58,17 +58,29 @@ export const DATABASE_BUTTON_TARGET_TYPES = [
 ] as const;
 export type DbButtonOpen =
   | { kind: 'row'; mode: DbRowOpenMode }
+  | { kind: 'created'; mode: DbRowOpenMode }
   | { kind: 'page'; pageId: string }
   | { kind: 'url'; url: string };
+export interface DbButtonEdit {
+  propertyId: string;
+  propertyType: (typeof DATABASE_BUTTON_TARGET_TYPES)[number];
+  value: DbValue;
+}
+export interface DbButtonCreatedItem {
+  databaseId: string;
+  rowId: string;
+  pageId: string;
+}
 export interface DbButtonSettings {
   label?: string;
   confirm?: { message: string; accept: string; cancel: string };
   open?: DbButtonOpen;
-  edits?: Array<{
-    propertyId: string;
-    propertyType: (typeof DATABASE_BUTTON_TARGET_TYPES)[number];
-    value: DbValue;
-  }>;
+  edits?: DbButtonEdit[];
+  create?: {
+    databaseId: string | null;
+    templateId?: string | null;
+    edits?: DbButtonEdit[];
+  };
 }
 export interface DbProperty {
   id: string;
@@ -359,6 +371,8 @@ export interface DbData {
   archivedRowIds?: string[];
   /** Included only in the response to a recorded or reversed cell edit. */
   rowHistory?: DbRowHistoryResult;
+  /** Only returned by the button mutation that created the item. */
+  buttonCreatedItem?: DbButtonCreatedItem;
   views: DbView[];
   defaultViewId: string;
   templates?: DbTemplate[];
@@ -439,7 +453,7 @@ export type DbMutation =
     }
   | { type: 'row.add'; row: DbRow; templateId?: string | null; viewId?: string }
   | { type: 'row.update'; id: string; cells: Record<string, DbValue>; historyId?: string }
-  | { type: 'row.runButton'; id: string; propertyId: string; expected: DbButtonSettings }
+  | { type: 'row.runButton'; id: string; propertyId: string; expected: DbButtonSettings; requestId?: string }
   | { type: 'row.bulkUpdate'; ids: string[]; cells: Record<string, DbValue>; mode?: 'replace' | 'add' | 'remove'; historyId?: string }
   | {
       type: 'row.paste';

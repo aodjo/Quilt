@@ -1,5 +1,6 @@
 import type {
   DbAggregation,
+  DbButtonEdit,
   DbButtonSettings,
   DbChartConfig,
   DbConditionalColorRule,
@@ -368,6 +369,31 @@ function option(
     statusCategory: requested ?? previousOptions?.get(result.id)?.statusCategory ?? statusCategoryForOption(result),
   };
 }
+function buttonEdits(raw: unknown): DbButtonEdit[] | undefined {
+  if (raw === undefined) return;
+  const edits = array(raw, 'button edits');
+  if (!edits.length) return;
+  if (edits.length > 30) fail('Too many button edits');
+  const literal = (raw: unknown): string | number | boolean | null => {
+    if (raw === null || typeof raw === 'boolean') return raw;
+    if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+    return text(raw, 'button value', 20000);
+  };
+  const result = edits.map((entry) => {
+    const edit = object(entry, 'button edit');
+    const propertyType = edit.propertyType as DbButtonEdit['propertyType'];
+    if (!DATABASE_BUTTON_TARGET_TYPES.includes(propertyType)) fail('Invalid button target type');
+    const rawValue = edit.value;
+    if (Array.isArray(rawValue) && rawValue.length > 200) fail('Too many button values');
+    return {
+      propertyId: id(edit.propertyId), propertyType,
+      value: Array.isArray(rawValue) ? rawValue.map(literal) : literal(rawValue),
+    };
+  });
+  unique(result.map(({ propertyId }) => propertyId), 'button target properties');
+  return result;
+}
+
 function buttonSettings(raw: unknown): DbButtonSettings {
   const value = object(raw, 'button settings');
   const settings: DbButtonSettings = {};
@@ -389,8 +415,9 @@ function buttonSettings(raw: unknown): DbButtonSettings {
     const open = object(value.open, 'button destination');
     switch (open.kind) {
       case 'row':
+      case 'created':
         if (open.mode !== 'side' && open.mode !== 'center' && open.mode !== 'page') return fail('Invalid button page mode');
-        settings.open = { kind: 'row', mode: open.mode };
+        settings.open = { kind: open.kind, mode: open.mode };
         break;
       case 'page':
         settings.open = { kind: 'page', pageId: id(open.pageId) };
@@ -405,27 +432,18 @@ function buttonSettings(raw: unknown): DbButtonSettings {
         return fail('Invalid button destination');
     }
   }
-  if (value.edits !== undefined) {
-    const edits = array(value.edits, 'button edits');
-    if (edits.length > 30) fail('Too many button edits');
-    const literal = (raw: unknown): string | number | boolean | null => {
-      if (raw === null || typeof raw === 'boolean') return raw;
-      if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
-      return text(raw, 'button value', 20000);
+  const edits = buttonEdits(value.edits);
+  if (edits) settings.edits = edits;
+  if (value.create !== undefined) {
+    const create = object(value.create, 'button page creation');
+    const initial = buttonEdits(create.edits);
+    settings.create = {
+      databaseId: create.databaseId === null ? null : id(create.databaseId),
+      ...(create.templateId !== undefined && { templateId: create.templateId === null ? null : id(create.templateId) }),
+      ...(initial && { edits: initial }),
     };
-    if (edits.length) settings.edits = edits.map((entry) => {
-      const edit = object(entry, 'button edit');
-      const propertyType = edit.propertyType as (typeof DATABASE_BUTTON_TARGET_TYPES)[number];
-      if (!DATABASE_BUTTON_TARGET_TYPES.includes(propertyType)) fail('Invalid button target type');
-      const rawValue = edit.value;
-      if (Array.isArray(rawValue) && rawValue.length > 200) fail('Too many button values');
-      return {
-        propertyId: id(edit.propertyId), propertyType,
-        value: Array.isArray(rawValue) ? rawValue.map(literal) : literal(rawValue),
-      };
-    });
-    unique(settings.edits?.map(({ propertyId }) => propertyId) ?? [], 'button target properties');
   }
+  if (settings.open?.kind === 'created' && !settings.create) fail('The button must create a page before opening it');
   return settings;
 }
 
@@ -2305,7 +2323,7 @@ export function applyDatabaseMutation(
     case 'row.runButton': {
       const trigger = findProperty(action.propertyId);
       const settings = trigger.type === 'button' ? trigger.button : undefined;
-      if (!settings || (!settings.edits?.length && !settings.open)) return fail('This button has no actions');
+      if (!settings || (!settings.edits?.length && !settings.open && !settings.create)) return fail('This button has no actions');
       if (JSON.stringify(settings) !== JSON.stringify(buttonSettings(action.expected)))
         return fail('This button changed. Open it again before running it.');
       const cells = buttonCells(settings);
