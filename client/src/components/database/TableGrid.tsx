@@ -890,7 +890,7 @@ export function TableGrid({
               };
             }}
             onFocusCapture={(event) => {
-              if ((event.target as HTMLElement).closest('[data-row-discussion-marker],[data-select-table-row]')) return;
+              if ((event.target as HTMLElement).closest('[data-row-discussion-marker],[data-select-table-row],[data-copy-database-id]')) return;
               if (!active && !same(currentInteraction.current?.position, position))
                 setCellInteraction({ position, editing: false }, true);
             }}
@@ -908,7 +908,7 @@ export function TableGrid({
               if (
                 event.defaultPrevented ||
                 currentInteraction.current?.editing ||
-                (event.target as HTMLElement).closest('.qdb-open-row,.qdb-subitem-toggle,[data-table-property-comment],[data-row-discussion-marker],[data-select-table-row],a[href]')
+                (event.target as HTMLElement).closest('.qdb-open-row,.qdb-subitem-toggle,[data-table-property-comment],[data-row-discussion-marker],[data-select-table-row],[data-copy-database-id],a[href]')
               )
                 return;
               if (canOpenComment && event.shiftKey && !event.altKey && (event.ctrlKey || event.metaKey) &&

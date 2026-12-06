@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ChangeEvent, KeyboardEvent, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronLeft, FileText, LoaderCircle, Minus, Palette, Paperclip, Plus, Search, Settings2, X } from 'lucide-react';
+import { Check, ChevronLeft, Copy, FileText, LoaderCircle, Minus, Palette, Paperclip, Plus, Search, Settings2, X } from 'lucide-react';
 import { DATABASE_OPTION_COLORS } from '../../../../worker/src/lib/database-types';
 import type {
   DbOption,
@@ -113,6 +113,48 @@ function StatusCheckboxMark({ checked }: { checked: boolean | 'mixed' }) {
   return (
     <span className={`qdb-cell-checkbox${state}`} aria-hidden="true">
       {checked === 'mixed' ? <Minus size={13} /> : checked && <Check size={13} />}
+    </span>
+  );
+}
+
+function CopyableId({ value }: { value: string }) {
+  const { t } = useI18n();
+  const [feedback, setFeedback] = useState<'copied' | 'error'>();
+
+  useEffect(() => {
+    if (!feedback) return;
+    const timeout = window.setTimeout(() => setFeedback(undefined), 1600);
+    return () => window.clearTimeout(timeout);
+  }, [feedback]);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setFeedback('copied');
+    } catch {
+      setFeedback('error');
+    }
+  };
+  const notice = feedback === 'copied' ? t('dbx.cell.idCopied')
+    : feedback === 'error' ? t('dbx.cell.idCopyFailed') : '';
+  const label = t('dbx.cell.copyId');
+
+  return (
+    <span className="qdb-id-value">
+      <span className="qdb-cell-text">{value}</span>
+      <button type="button" className="qdb-id-copy" data-copy-database-id=""
+        aria-label={label} title={notice || label}
+        data-feedback={feedback}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={(event) => {
+          event.stopPropagation();
+          void copy();
+        }}>
+        {feedback === 'copied' ? <Check size={14} aria-hidden="true" />
+          : feedback === 'error' ? <X size={14} aria-hidden="true" />
+          : <Copy size={14} aria-hidden="true" />}
+      </button>
+      <span className="qdb-id-copy-notice" role="status">{notice}</span>
     </span>
   );
 }
@@ -1322,6 +1364,8 @@ export function CellEditor(props: CellEditorProps) {
       if (index >= 0) elements[index + (direction === 'previous' ? -1 : 1)]?.focus();
     }
   };
+  if (property.type === 'unique_id' && !error && (typeof value === 'number' || (typeof value === 'string' && value)))
+    return <CopyableId key={value} value={String(value)} />;
   if (!editable)
     return (
       <>

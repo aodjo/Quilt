@@ -341,7 +341,19 @@ try {
   await mutate({ type: 'row.add', row: row('item-second', '두 번째 항목') }, idSource.id);
   const idPage = await owner.newPage();
   idPage.on('pageerror', (error) => errors.push(error.message));
+  await idPage.addInitScript({
+    content: `Object.defineProperty(navigator.clipboard, 'writeText', {
+      configurable: true,
+      value: async (value) => {
+        const { dataset } = document.documentElement;
+        if (dataset.rejectIdCopy) throw new DOMException('Clipboard blocked', 'NotAllowedError');
+        dataset.copiedId = value;
+      },
+    });`,
+  });
+  const clipboardId = () => idPage.evaluate(() => document.documentElement.dataset.copiedId);
   await idPage.goto(`${origin}/${idSource.id}`);
+  assert.equal(await idPage.evaluate(() => Object.hasOwn(navigator.clipboard, 'writeText')), true);
   const openIdPicker = () => idPage.getByRole('button', { name: t('dbx.addProperty'), exact: true }).click();
   const idPicker = idPage.locator('.qdb-property-type-picker:popover-open');
   const idType = idPicker.locator('[data-property-type="unique_id"]');
@@ -376,10 +388,28 @@ try {
   await idEditor.waitFor({ state: 'hidden' });
   await idCell('item-first').getByText('QA-1', { exact: true }).waitFor();
   await idCell('item-second').getByText('QA-2', { exact: true }).waitFor();
+  await idPage.mouse.move(0, 0);
+  const idCopy = idCell('item-first').getByRole('button', { name: t('dbx.cell.copyId'), exact: true });
+  assert.equal(await idCopy.evaluate((button) => getComputedStyle(button).opacity), '0');
+  await idCell('item-first').focus();
+  await idCell('item-first').hover();
+  assert.equal(await idCopy.evaluate((button) => getComputedStyle(button).opacity), '1');
+  await idCopy.click();
+  await idCell('item-first').getByText(t('dbx.cell.idCopied'), { exact: true }).waitFor({ state: 'attached' });
+  assert.equal(await clipboardId(), 'QA-1');
+  assert.equal(await idCell('item-first').evaluate((cell) => cell === document.activeElement), true);
+  const otherIdCopy = idCell('item-second').getByRole('button', { name: t('dbx.cell.copyId'), exact: true });
+  await otherIdCopy.press('Enter');
+  assert.equal(await clipboardId(), 'QA-2');
   await idPage.goto(`${origin}/qa-1`);
   const openedIdRow = await request<{ pageId: string }>(owner, `${idEndpoint}/row/item-first/page`);
   await idPage.waitForURL(`${origin}/${openedIdRow.pageId}`);
   await idPage.getByRole('heading', { name: '첫 번째 항목', exact: true }).waitFor();
+  const detailId = idPage.locator('.document-page .qdb-id-value').filter({ hasText: 'QA-1' });
+  await detailId.hover();
+  await detailId.getByRole('button', { name: t('dbx.cell.copyId'), exact: true }).click();
+  await detailId.getByText(t('dbx.cell.idCopied'), { exact: true }).waitFor({ state: 'attached' });
+  assert.equal(await clipboardId(), 'QA-1');
   await idPage.goto(`${origin}/QA-9999`);
   await idPage.getByText(t('app.pageNotFound'), { exact: true }).waitFor();
   const signedOut = await browser.newContext({ locale: 'ko-KR' });
@@ -445,8 +475,15 @@ try {
   await applyPrefix.click();
   await idEditor.waitFor({ state: 'hidden' });
   await idCell('item-first').getByText('1', { exact: true }).waitFor();
+  await idCell('item-first').hover();
+  await idCopy.click();
+  assert.equal(await clipboardId(), '1');
+  await idPage.evaluate(() => { document.documentElement.dataset.rejectIdCopy = 'true'; });
+  await idCopy.click();
+  await idCell('item-first').getByText(t('dbx.cell.idCopyFailed'), { exact: true }).waitFor({ state: 'attached' });
+  assert.equal(await clipboardId(), '1');
   await idPage.close();
-  console.log('Verified: ID links resolve across workspaces and sign-in. Prefix replacement and clearing require confirmation and preserve row numbers.');
+  console.log('Verified: ID copy works in tables and item pages, and ID links and prefix changes preserve row numbers.');
 
   stage = 'delayed mutation and cell draft';
   let release!: () => void,
