@@ -95,6 +95,7 @@ export interface DbButtonEditPages {
   edits: DbButtonEdit[];
 }
 export const MAX_BUTTON_MESSAGE_LENGTH = 2000;
+export const MAX_BUTTON_NOTIFICATION_RECIPIENTS = 20;
 export const MAX_BUTTON_CONFIRMATION_LENGTH = 500;
 export const MAX_BUTTON_CONFIRMATIONS = 20;
 export const MAX_BUTTON_MESSAGE_PARTS = 24;
@@ -141,7 +142,7 @@ export interface DbButtonSettings {
   variables?: DbButtonVariable[][];
   order?: DbButtonStep[];
   notify?: {
-    recipients: { kind: 'people'; userIds: string[] } | { kind: 'property'; propertyId: string };
+    recipients: { kind: 'people'; userIds: string[]; includeActor?: boolean } | { kind: 'property'; propertyId: string };
     message: DbButtonMessage;
   };
   create?: DbButtonCreatePage;

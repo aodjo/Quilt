@@ -272,6 +272,59 @@ test('database button notifications reach eligible fixed or row recipients once 
   }
 });
 
+test('button notifications resolve the current authenticated runner and deduplicate a fixed recipient', async () => {
+  const f = await fixture();
+  try {
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    const sharing = `/api/pages/${f.page.id}/sharing/people`;
+    const shared = await f.req('owner', sharing, 'POST', { email: 'member@example.test', permission: 'edit' }, headers);
+    assert.equal(shared.status, 200, await shared.text());
+    assert.equal(f.db.sqlite.prepare('SELECT user_id FROM workspace_members WHERE workspace_id=? AND user_id=?')
+      .get(f.workspace.id, 'member'), undefined);
+    await f.addRow('task');
+    const own: DbButtonSettings = {
+      notify: { recipients: { kind: 'people', userIds: [], includeActor: true }, message: 'For this runner' },
+    };
+    const mixed: DbButtonSettings = {
+      notify: { recipients: { kind: 'people', userIds: ['owner'], includeActor: true }, message: 'For the runner and owner' },
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'own', name: 'Notify runner', type: 'button', button: own } });
+    await f.mutate({ type: 'property.add', property: { id: 'mixed', name: 'Notify both', type: 'button', button: mixed } });
+    const items = async (user: string) => {
+      const response = await f.req(user, '/api/inbox?status=unread', 'GET', undefined, headers);
+      assert.equal(response.status, 200, await response.clone().text());
+      const inbox = await response.json() as { items: Array<{ kind: string; text: string; authorName: string; rowId: string }> };
+      return inbox.items.filter(({ kind }) => kind === 'buttonNotification');
+    };
+
+    const guestPress = { type: 'row.runButton', id: 'task', propertyId: 'own', expected: own, requestId: crypto.randomUUID() } as const;
+    await f.mutate(guestPress, 'member');
+    assert.deepEqual((await items('member')).map(({ text, authorName, rowId }) => [text, authorName, rowId]), [
+      ['For this runner', 'Member', 'task'],
+    ]);
+    assert.deepEqual(await items('owner'), []);
+
+    const ownerPress = { ...guestPress, propertyId: 'mixed', expected: mixed, requestId: crypto.randomUUID() };
+    await Promise.all([f.mutate(ownerPress), f.mutate(ownerPress)]);
+    assert.deepEqual((await items('owner')).map(({ text, authorName }) => [text, authorName]), [
+      ['For the runner and owner', 'Owner'],
+    ]);
+    assert.equal((await items('member')).length, 1);
+
+    await f.mutate({ ...ownerPress, requestId: crypto.randomUUID() }, 'member');
+    assert.equal((await items('owner')).filter(({ authorName }) => authorName === 'Member').length, 1);
+    assert.equal((await items('member')).filter(({ text }) => text === 'For the runner and owner').length, 1);
+
+    const countNotices = () => f.db.sqlite.prepare("SELECT count(*) AS count FROM comment_inbox WHERE kind='buttonNotification'").get()?.count;
+    const countBefore = countNotices();
+    f.db.sqlite.prepare('UPDATE pages_meta SET workspace_id=NULL WHERE id=?').run(f.page.id);
+    await f.mutate({ ...guestPress, requestId: crypto.randomUUID() });
+    assert.equal(countNotices(), countBefore);
+  } finally {
+    await f.close();
+  }
+});
+
 test('database button page edits apply matching and all-page actions atomically across destinations', async () => {
   const f = await fixture();
   try {

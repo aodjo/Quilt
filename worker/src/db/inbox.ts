@@ -236,6 +236,7 @@ export function recordButtonNotifications(db: D1Database, event: {
   actorName: string;
   message: string;
   recipientIds: readonly string[];
+  includeActor: boolean;
   dependencies?: readonly string[];
   createdAt: number;
 }): D1PreparedStatement {
@@ -243,18 +244,22 @@ export function recordButtonNotifications(db: D1Database, event: {
   return db.prepare(`
     INSERT INTO comment_inbox (id, recipient_id, workspace_id, page_id, kind,
       button_row_id, button_request_id, button_actor_name, button_message, created_at, button_dependencies)
-    SELECT lower(hex(randomblob(16))), member.user_id, page.workspace_id, page.id, 'buttonNotification',
+    SELECT lower(hex(randomblob(16))), recipient.id, page.workspace_id, page.id, 'buttonNotification',
       ?, receipt.request_id, ?, ?, ?, ?
     FROM database_button_runs receipt JOIN pages_meta page
       ON page.id=receipt.source_id AND page.created_at=receipt.source_created_at
-    JOIN workspace_members member ON member.workspace_id=page.workspace_id
-      AND member.user_id IN (SELECT value FROM json_each(?))
+    JOIN users recipient ON recipient.id IN (
+      SELECT member.user_id FROM workspace_members member WHERE member.workspace_id=page.workspace_id
+        AND member.user_id IN (SELECT value FROM json_each(?))
+      UNION ALL SELECT receipt.actor_id WHERE ?
+    )
     WHERE receipt.source_id=? AND receipt.source_created_at=? AND receipt.request_id=?
-      AND (${pagePermissionRankQuery(false, 'page.id', 'member.user_id')})>0
-      AND ${canReadButtonDependencies('?', 'page.workspace_id', 'member.user_id')}
+      AND page.workspace_id IS NOT NULL
+      AND (${pagePermissionRankQuery(false, 'page.id', 'recipient.id')})>0
+      AND ${canReadButtonDependencies('?', 'page.workspace_id', 'recipient.id')}
     ON CONFLICT (recipient_id, page_id, button_request_id) WHERE kind='buttonNotification' DO NOTHING
   `).bind(event.rowId, event.actorName, event.message, event.createdAt, dependencies, JSON.stringify(event.recipientIds),
-    event.pageId, event.generation, event.requestId, dependencies);
+    Number(event.includeActor), event.pageId, event.generation, event.requestId, dependencies);
 }
 
 const PERSON_DOCUMENT = "CASE WHEN json_valid(person_source.content) THEN person_source.content ELSE '{}' END";

@@ -2178,6 +2178,7 @@ async function prepareButtonNotification(
   const { page, data } = plan;
   const row = data.rows.find(({ id }) => id === rowId)!;
   const recipients = notify.recipients;
+  const includeActor = recipients.kind === 'people' && recipients.includeActor === true;
   let recipientIds: string[];
   if (recipients.kind === 'people') recipientIds = recipients.userIds;
   else {
@@ -2186,11 +2187,12 @@ async function prepareButtonNotification(
     const values = row.cells[recipients.propertyId];
     recipientIds = Array.isArray(values) ? values.filter((value): value is string => typeof value === 'string') : [];
   }
-  if (!recipientIds.length) return;
+  if (!recipientIds.length && !includeActor) return;
   const dependencies = new Set<string>();
   try {
     return {
       recipientIds,
+      includeActor,
       message: await renderDatabaseButtonMessage(c.env.DB, page, data, row, notify.message, authorName, ranAt,
         (name) => resolveVariable(name, (id) => dependencies.add(id))),
       dependencies: [...dependencies],

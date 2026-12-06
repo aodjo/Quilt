@@ -51,6 +51,7 @@ import {
   MAX_BUTTON_PAGE_CREATE_ACTIONS,
   MAX_BUTTON_MESSAGE_LENGTH,
   MAX_BUTTON_MESSAGE_PARTS,
+  MAX_BUTTON_NOTIFICATION_RECIPIENTS,
   MAX_BUTTON_PAGE_EDIT_ACTIONS,
   MAX_BUTTON_ROW_EDIT_ACTIONS,
   MAX_BUTTON_VARIABLES,
@@ -647,8 +648,12 @@ function buttonSettings(raw: unknown): DbButtonSettings {
       settings.notify = { recipients: { kind: 'property', propertyId: id(recipients.propertyId) }, message };
     } else if (recipients.kind === 'people') {
       const userIds = unique(array(recipients.userIds, 'button recipients').map(id), 'button recipients');
-      if (!userIds.length || userIds.length > 20) fail('Select between one and twenty button recipients');
-      settings.notify = { recipients: { kind: 'people', userIds }, message };
+      if (recipients.includeActor !== undefined && typeof recipients.includeActor !== 'boolean')
+        fail('Invalid button actor recipient');
+      const includeActor = recipients.includeActor === true;
+      const count = userIds.length + Number(includeActor);
+      if (count < 1 || count > MAX_BUTTON_NOTIFICATION_RECIPIENTS) fail('Select between one and twenty button recipients');
+      settings.notify = { recipients: { kind: 'people', userIds, ...(includeActor && { includeActor }) }, message };
     } else fail('Invalid button recipient type');
   }
   if (value.create !== undefined) settings.create = buttonPageCreation(object(value.create, 'button page creation'));
