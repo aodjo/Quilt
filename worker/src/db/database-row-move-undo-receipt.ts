@@ -1,6 +1,7 @@
 import type { DbData, DbProperty, DbRow } from '../lib/database-types';
 import type { LibraryMoveDestination } from '../lib/library-move-types';
 import type { Page } from '../types';
+import type { FormSubmissionMove } from './database-form-submissions';
 import type { LibraryDestinationPlacement } from './library-move';
 import { pagePermissionRankQuery } from './permissions';
 
@@ -20,6 +21,7 @@ export interface MoveUndoSnapshot {
   sourceViews: Array<{ id: string; order: string[] }>;
   sourceProperties: Array<Pick<DbProperty, 'id' | 'type' | 'relation'>>;
   sourceLinks: Array<{ id: string; createdAt: string; parentRowId?: string; dependsOn: string[] }>;
+  formSubmissions?: FormSubmissionMove[];
   target?: {
     afterFingerprint: string;
     rowFingerprint: string;

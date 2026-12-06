@@ -290,7 +290,7 @@ test('form submission roles grant only the submitted page and allow only its cap
       pages[role] = result.responsePageId;
       assert.deepEqual(await (await post(body)).json(), result);
       const url = `/api/pages/${result.responsePageId}`;
-      assert.equal((await (await f.req('member', url)).json() as Page).permission, role);
+      assert.equal((await (await f.req('member', url)).json() as { permission: string }).permission, role);
       assert.equal((await f.req('other', url)).status, 403);
       const scoped = `/api/database/submission-pages/${result.responsePageId}`;
       assert.equal((await f.req('other', scoped)).status, 404);
@@ -321,6 +321,72 @@ test('form submission roles grant only the submitted page and allow only its cap
     assert.deepEqual((await submit('Anonymous has no page')).result, { success: true });
     await f.mutate({ type: 'view.delete', id: 'survey' });
     assert.equal((await f.req('member', editPath)).status, 200);
+  } finally { await f.close(); }
+});
+
+test('moving a form response carries its answer scope through the destination, undo and redo', async () => {
+  const f = await fixture();
+  try {
+    for (const user of ['member', 'other'])
+      f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,?,'member',1)").run(f.workspace.id, user);
+    for (const [id, name] of [['answer', 'Answer'], ['optional', 'Optional'], ['privateNote', 'Private note']])
+      await f.mutate({ type: 'property.add', property: { id, type: 'text', name } });
+    const destination = await f.create('Private destination');
+    const destinationPath = `/api/database/${destination.id}`;
+    const targetField = await f.req('owner', destinationPath + '/mutate', 'POST', {
+      type: 'property.add', property: { id: 'mappedAnswer', type: 'text', name: 'Answer' },
+    });
+    assert.equal(targetField.status, 200, await targetField.clone().text());
+    const [table] = (await f.get()).views;
+    await f.mutate({ type: 'view.add', view: { ...table, id: 'survey', type: 'form', form: {
+      questions: [{ propertyId: 'title' }, { propertyId: 'answer' }, { propertyId: 'optional' }], workspaceResponses: true,
+    } } });
+    const form = `${f.endpoint}/forms/survey`;
+    assert.equal((await f.req('owner', form + '/sharing', 'PUT',
+      { audience: 'workspace', submissionAccess: 'edit' })).status, 200);
+    const sent = await f.req('member', form, 'POST', {
+      submissionId: crypto.randomUUID(), answers: { title: 'My response', answer: 'Submitted answer' },
+    });
+    assert.equal(sent.status, 200, await sent.clone().text());
+    const { responsePageId } = await sent.json() as { responsePageId: string };
+    assert.ok(responsePageId);
+    const row = (await f.get()).rows.find(({ pageId }) => pageId === responsePageId)!;
+    await f.mutate({ type: 'row.update', id: row.id, cells: { privateNote: 'Owner review' } });
+    const responsePath = `/api/database/submission-pages/${responsePageId}`;
+    const expectScope = async (properties: Record<string, DbValue>, labels: string[]) => {
+      const response = await f.req('member', responsePath);
+      assert.equal(response.status, 200, await response.clone().text());
+      assert.deepEqual(await response.json(), { canEdit: true, cells: properties,
+        questions: Object.keys(properties).map((propertyId, index) => ({ propertyId, type: 'text', label: labels[index] })) });
+      assert.equal((await f.req('other', responsePath)).status, 404);
+    };
+    const move = async (body: object, action = '') => {
+      const response = await f.req('owner', f.endpoint + '/rows/move' + action, 'POST', body, { 'X-Workspace-Id': f.workspace.id });
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as { undoId?: string; redoId?: string; movedIds?: string[] };
+    };
+    await expectScope({ answer: 'Submitted answer', optional: null }, ['Answer', 'Optional']);
+    const moved = await move({ rowIds: [row.id], destination: { kind: 'database', databaseId: destination.id } });
+    assert.deepEqual(moved.movedIds, [responsePageId]);
+    assert.ok(moved.undoId);
+    await expectScope({ mappedAnswer: 'Submitted answer' }, ['Answer']);
+    assert.equal((await f.req('member', destinationPath)).status, 403);
+    assert.equal((await f.req('member', f.endpoint)).status, 403);
+    const denied = await f.req('member', responsePath, 'PUT', { changes: { privateNote: { before: 'Owner review', after: 'Changed' } } });
+    assert.equal(denied.status, 400);
+    const { redoId } = await move({ undoId: moved.undoId }, '/undo');
+    assert.ok(redoId);
+    await expectScope({ answer: 'Submitted answer', optional: null }, ['Answer', 'Optional']);
+    const redone = await move({ redoId }, '/redo');
+    assert.deepEqual(redone.movedIds, [responsePageId]);
+    await expectScope({ mappedAnswer: 'Submitted answer' }, ['Answer']);
+    const edited = await f.req('member', responsePath, 'PUT', {
+      changes: { mappedAnswer: { before: 'Submitted answer', after: 'Edited in destination' } },
+    });
+    assert.equal(edited.status, 200, await edited.clone().text());
+    const destinationData = await (await f.req('owner', destinationPath)).json() as DbData;
+    assert.deepEqual(destinationData.rows.map(({ pageId, cells }) => [pageId, cells.mappedAnswer, cells.privateNote]),
+      [[responsePageId, 'Edited in destination', 'Owner review']]);
   } finally { await f.close(); }
 });
 

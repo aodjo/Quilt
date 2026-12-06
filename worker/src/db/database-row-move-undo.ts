@@ -2,6 +2,7 @@ import { normalizeDatabase } from '../lib/database';
 import type { DatabaseRowMoveUndoResult } from '../lib/database-row-move-types';
 import type { DbData, DbRow } from '../lib/database-types';
 import type { User } from '../types';
+import { moveFormSubmissionScopes } from './database-form-submissions';
 import {
   DatabaseRowMoveError, saveSnapshot, snapshot, snapshotSideEffects, verifyTransferReferences, wasSaved,
   type DatabaseSnapshot,
@@ -228,6 +229,8 @@ export async function undoDatabaseRowMove(
     FROM json_each(?) entry WHERE comments.page_id=entry.value ->> '$[0]' AND comments.comment_id=entry.value ->> '$[1]'
       AND comments.created_at=entry.value ->> '$[2]' AND comments.property_id=entry.value ->> '$[4]' AND ${wasSaved}`)
     .bind(JSON.stringify(undo.comments), ...sourceGuard));
+  if (target && undo.formSubmissions?.length)
+    statements.push(moveFormSubmissionScopes(db, target.page, source.page, undo.formSubmissions, sourceGuard, true));
   const result = { restoredIds: restored.map(({ id }) => id) };
   const redoId = crypto.randomUUID();
   const sourceTitleId = sourceData.schema.properties.find(({ type }) => type === 'title')!.id;
@@ -244,6 +247,7 @@ export async function undoDatabaseRowMove(
     needsSourceDependencies: restored.some(({ dependsOn }) => !!dependsOn?.length) ||
       undo.sourceLinks.some(({ dependsOn }) => dependsOn.length > 0),
     comments: undo.comments,
+    ...(undo.formSubmissions?.length && { formSubmissions: undo.formSubmissions }),
     ...(target && nextDestination && { target: {
       rows: nextDestination.removed, titleId: nextDestination.titleId,
       properties: target.data.schema.properties.filter(({ id }) => targetPropertyIds.has(id))

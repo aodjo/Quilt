@@ -9605,11 +9605,22 @@ try {
       await viewer.reload();
       assert.equal(await submissionPage.getByRole('textbox', { name: '자기 답변', exact: true }).inputValue(), '수정한 답변');
       const actual = await request<DbData>(owner, submissionsEndpoint);
-      assert.equal(actual.rows.find(({ cells }) => cells.title === title)?.cells.answer, '수정한 답변');
+      const row = actual.rows.find(({ cells }) => cells.title === title);
+      assert.ok(row);
+      assert.equal(row.cells.answer, '수정한 답변');
+      const destination = await create('이동한 제출물');
+      await mutate({ type: 'property.add', property: { id: 'moved-answer', name: '자기 답변', type: 'text' } }, destination.id);
+      await request(owner, submissionsEndpoint + '/rows/move', 'POST', {
+        rowIds: [row.id], destination: { kind: 'database', databaseId: destination.id },
+      });
+      await viewer.reload();
+      await submissionPage.getByRole('textbox', { name: '자기 답변', exact: true }).waitFor();
+      assert.equal(await submissionPage.getByRole('textbox', { name: '자기 답변', exact: true }).inputValue(), '수정한 답변');
+      assert.equal((await member.request.get(`${origin}/api/database/${destination.id}`)).status(), 403);
     }
     assert.equal((await member.request.get(`${origin}${submissionsEndpoint}`)).status(), 403);
   }
-  console.log('Verified: submission settings expose only the respondent’s page and its own submitted answers');
+  console.log('Verified: submission links expose only the respondent’s own answers before and after a database move');
 
   assert.deepEqual(errors, []);
   rmSync(join(root, '.playwright-mcp/database-failure.png'), { force: true });

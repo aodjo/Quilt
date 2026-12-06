@@ -3,6 +3,7 @@ import { rowTransferCells, rowTransferProperties, rowTransferTopology } from '..
 import type { DatabaseRowMoveRequest, DatabaseRowMoveResult, DatabaseRowMoveStructureLoss } from '../lib/database-row-move-types';
 import type { DbData, DbProperty, DbRow } from '../lib/database-types';
 import type { Page, User } from '../types';
+import { moveFormSubmissionScopes, planFormSubmissionMove } from './database-form-submissions';
 import {
   moveStatements, parseLibraryMove, privatizeMovedPages, readLibraryDestination, rowPlacementGuard,
   type MoveParameters,
@@ -363,12 +364,14 @@ export async function moveDatabaseRows(
   let properties: DbProperty[];
   let added: DbRow[];
   let subItemsEnabled: true | undefined;
+  let propertyMappings: ReadonlyMap<string, DbProperty> = new Map();
   let propertyChanges: Array<[string, string]> = [];
   if (replay) {
     ({ properties, added, subItemsEnabled } = replayDestination(target, replay.snapshot, pages, actorId, stamp));
   } else {
     const transfer = rowTransferProperties(source.data, target?.data ?? null, selected, canConfigureTarget);
     properties = transfer.properties;
+    propertyMappings = transfer.mappings;
     subItemsEnabled = topology.subItemsEnabled;
     const references = target ? await referenceValues(db, actorId, workspaceId, databaseId, target, selected, transfer.mappings)
       : { relations: new Map(), people: new Set<string>(), invalidFiles: new Set<string>() };
@@ -404,6 +407,9 @@ export async function moveDatabaseRows(
   const result: DatabaseRowMoveResult = { movedIds: pages.map(({ id }) => id), rows: pages.map((page, index) => ({
     sourceRowId: page.source.id, pageId: page.id, ...(added[index] && { rowId: added[index].id }),
   })) };
+  let formSubmissions = replay?.snapshot.formSubmissions ?? [];
+  if (target && !replay)
+    formSubmissions = await planFormSubmissionMove(db, source.page, result.rows, propertyMappings);
   const sourceToken = crypto.randomUUID();
   const guardKey: [string, string] = [databaseId, sourceToken];
   const commit = { databaseId, token: sourceToken };
@@ -446,6 +452,8 @@ export async function moveDatabaseRows(
       OR active.workspace_id IS NOT ? OR active.scope IS NOT ? OR active.team_id IS NOT ?
   ) THEN 1 ELSE json('library_row_move_incomplete') END`).bind(...guardKey, JSON.stringify(selectedPages),
     destinationPlacement.id, workspaceId, destinationPlacement.scope, destinationPlacement.teamId));
+  if (target && formSubmissions.length)
+    statements.push(moveFormSubmissionScopes(db, source.page, target.page, formSubmissions, guardKey));
   if (destination.kind === 'private') statements.push(...privatizeMovedPages(db, actorId, workspaceId, items));
   statements.push(...snapshotSideEffects(db, source, sourceToken, stamp, actorId, authorName));
   statements.push(db.prepare(`INSERT INTO page_last_editors(page_id,user_id,edited_at)
@@ -462,6 +470,7 @@ export async function moveDatabaseRows(
       (!target.data.subItemsEnabled && subItemsEnabled)) ? layoutBeforeRowMove(target.data) : undefined;
     const undo: MoveUndoSnapshot = {
       destination, placement: destinationPlacement,
+      ...(formSubmissions.length && { formSubmissions }),
       moved: pages.map(({ source, id, createdAt, sortOrder, hydrate }, index) => ({
         source, pageId: id, pageCreatedAt: createdAt,
         sortOrder: hydrate ? index : sortOrder,
