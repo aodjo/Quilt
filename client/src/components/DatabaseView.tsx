@@ -81,6 +81,7 @@ import { sidebarPinAction, useSidebarLayout } from '../hooks/useSidebarLayout';
 import { DatabaseNewRow } from './database/DatabaseNewRow';
 import { DatabaseToolbar } from './database/DatabaseToolbar';
 import { DatabasePageMenu } from './database/DatabasePageMenu';
+import { usePageViewRecording } from '../hooks/usePageViewRecording';
 import { DatabaseTemplateEditor } from './database/DatabaseTemplateEditor';
 import { DatabaseTemplateRepeatDialog } from './database/DatabaseTemplateRepeatDialog';
 import { ViewSettings, type DatabaseViewSettingsChanges } from './database/ViewSettings';
@@ -490,6 +491,7 @@ function DatabasePanel({
   };
   const permission = data?.permission;
   const hasPageDiscussion = !embedded && !publicLink && !denied && !!permission && !!context.user;
+  usePageViewRecording(hasPageDiscussion ? pageId : undefined, context.user?.id);
   const pageDiscussion = useCommentPermalink(pageId, hasPageDiscussion);
   const { comments: pageComments } = usePageComments(hasPageDiscussion ? pageId : undefined);
   const hasUnreadComments = commentNotificationIds(pageComments).size > 0;

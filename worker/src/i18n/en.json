@@ -55,6 +55,9 @@
   "api": {
     "contentRequired": "content is required.",
     "emojiRequired": "emoji is required.",
+    "invalidPageViewPreference": "Invalid view history preference.",
+    "invalidPageViewEvent": "Invalid page view event.",
+    "invalidPageAnalyticsPeriod": "Invalid analytics date range.",
     "fileRequired": "No file provided.",
     "imageOnly": "Only image files can be uploaded.",
     "pageParentChanged": "The parent page changed. Reload and try again.",

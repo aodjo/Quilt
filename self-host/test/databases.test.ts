@@ -18,6 +18,8 @@ import { subItemViewRows } from '../../client/src/lib/databaseSubItems';
 import { normalizeDatabase, applyDatabaseMutation, databaseRowPropertyOrder } from '../../worker/src/lib/database';
 import { chartValueKey } from '../../worker/src/lib/database-chart';
 import { discardExpiredFormUploads } from '../../worker/src/db/database-form-files';
+import { prunePageAnalytics } from '../../worker/src/db/page-analytics';
+import type { PageAnalytics } from '../../worker/src/lib/page-analytics-types';
 import { sendPendingFormEmails } from '../../worker/src/lib/database-form-email';
 import { canCommentOnProperty, supportsPropertyComments } from '../../worker/src/lib/database-property-comments';
 import type { DbTemplateRepeat } from '../../worker/src/lib/database-recurrence';
@@ -7691,6 +7693,76 @@ test('property comments are scoped to assigned row properties and expose only un
     await f.mutate({ type: 'property.delete', id: 'note' });
     assert.deepEqual(await summary(), { items: withVisitor.items.filter(({ propertyId }) => propertyId !== 'note') });
     assert.equal((await f.req('member', path, 'POST', { text: 'Reply after deletion', parentId: note.id })).status, 200);
+  } finally {
+    await f.close();
+  }
+});
+
+test('page analytics records unique visits, respects both privacy preferences and follows the exact page generation', async () => {
+  const f = await fixture();
+  try {
+    await f.addRow('analytics-row', 'Post');
+    const { pageId } = await (await f.req('owner', `${f.endpoint}/row/analytics-row/page`)).json() as { pageId: string };
+    const path = `/api/pages/${pageId}`;
+    const account = '/api/preferences/page-views';
+    const analytics = `${path}/analytics`;
+    const hints = { 'X-Quilt-Time-Zone': 'Asia/Seoul' };
+    const stats = async (days = 28) => {
+      const response = await f.req('owner', `${analytics}?days=${days}`, 'GET', undefined, hints);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as PageAnalytics;
+    };
+    const visit = async (actor: string, eventId = crypto.randomUUID()) => {
+      const response = await f.req(actor, `${path}/views`, 'POST', { eventId });
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as { recorded: boolean }).recorded;
+    };
+    const share = (permission: 'view' | 'edit') => f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST',
+      { email: 'member@example.test', permission });
+    assert.equal((await f.req('owner', `${path}?feedReactions=true`)).status, 200);
+    assert.equal((await stats()).views, 0);
+    assert.equal((await f.req('other', analytics)).status, 403);
+    assert.equal((await f.req('', `${path}/views`, 'POST', { eventId: crypto.randomUUID() })).status, 401);
+    assert.equal((await f.req('owner', `${analytics}?days=180`)).status, 400);
+    assert.equal((await f.req('owner', `${path}/views`, 'POST', { eventId: '..' })).status, 400);
+    assert.equal((await share('view')).status, 200);
+    assert.equal((await f.req('member', analytics)).status, 403);
+    const id = crypto.randomUUID();
+    assert.deepEqual((await Promise.all([visit('owner', id), visit('owner', id)])).sort(), [false, true]);
+    assert.equal(await visit('owner'), true);
+    const anonymous = await stats(7);
+    assert.deepEqual([anonymous.views, anonymous.uniqueViewers, anonymous.days.length, anonymous.viewers], [2, 1, 7, []]);
+    assert.equal(anonymous.days.reduce((total, day) => total + day.views, 0), 2);
+    const dateInSeoul = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', dateStyle: 'short' }).format(new Date());
+    assert.equal(anonymous.days.at(-1)!.date, dateInSeoul);
+    assert.equal((await f.req('member', `${path}/view-preferences`, 'PUT', { mode: 'record' })).status, 200);
+    assert.equal(await visit('member'), true);
+    const shared = await stats(90);
+    assert.deepEqual([shared.views, shared.uniqueViewers, shared.days.length], [3, 2, 90]);
+    assert.deepEqual(shared.viewers.map(({ id, name }) => [id, name]), [['member', 'Member']]);
+    assert.equal((await f.req('member', account, 'PUT', { mode: 'off' })).status, 200);
+    assert.equal(await visit('member'), false);
+    assert.equal((await f.req('member', account, 'PUT', { mode: 'record' })).status, 200);
+    assert.equal((await f.req('member', `${path}/view-preferences`, 'PUT', { mode: 'off' })).status, 200);
+    assert.equal(await visit('member'), false);
+    assert.equal((await share('edit')).status, 200);
+    assert.equal((await f.req('member', analytics)).status, 200);
+    assert.equal((await stats()).views, 3);
+    assert.equal((await f.req('owner', account, 'PUT', { mode: 'record' })).status, 200);
+    assert.equal(await visit('owner'), true);
+    const mixed = await stats();
+    assert.deepEqual([mixed.views, mixed.uniqueViewers], [4, 2]);
+    await f.mutate({ type: 'row.delete', id: 'analytics-row' });
+    assert.equal((await f.req('owner', analytics)).status, 404);
+    const deleted = await f.db.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').bind(pageId)
+      .first<{ trash_id: string }>();
+    assert.ok(deleted);
+    assert.equal((await f.req('owner', `/api/trash/${deleted.trash_id}/restore`, 'POST')).status, 200);
+    assert.equal((await stats()).views, 4);
+    assert.equal(await visit('member'), false);
+    const nextYear = Date.now() + 366 * 86_400_000;
+    await prunePageAnalytics(f.db.binding(), nextYear);
+    assert.equal((await stats()).views, 0);
   } finally {
     await f.close();
   }

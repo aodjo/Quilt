@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Archive, Copy, Download, History, Link2, LockKeyhole, MoveRight, Redo2, Star, Trash2, Undo2 } from 'lucide-react';
+import { Archive, ChartNoAxesColumn, Copy, Download, History, Link2, LockKeyhole, MoveRight, Redo2, Star, Trash2, Undo2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
@@ -11,6 +11,7 @@ import { recentPages } from '../../lib/recentPages';
 import { useWorkspaces } from '../../workspaces';
 import type { PageArchiveControls } from '../../hooks/usePageArchive';
 import { PageActionMenu, type PageActionMenuItem } from '../PageActionMenu';
+import { PageAnalyticsDialog } from '../PageAnalytics';
 import { PageMoveDialog, WorkspaceMoveSelect } from '../PageMoveDialog';
 import { useWorkspaceCopyCompletion } from '../WorkspaceCopyCompletion';
 import { DatabaseExportDialog, type DatabaseExportOptions } from './DatabaseExportDialog';
@@ -18,7 +19,7 @@ import { DatabaseMoveDialog, type DatabaseMoveDestination } from './DatabaseMove
 import { useDatabaseActionHistory } from './useDatabaseActionHistory';
 
 type ActionDialogMode = 'trash' | 'duplicate';
-type DialogMode = ActionDialogMode | 'move' | 'export';
+type DialogMode = ActionDialogMode | 'move' | 'export' | 'analytics';
 type Operation = 'favorite' | ActionDialogMode;
 
 interface MoveLocations {
@@ -354,6 +355,10 @@ export function DatabasePageMenu({
     id: 'favorite', label: t(favorites.includes(pageId) ? 'page.actions.removeFavorite' : 'page.actions.addFavorite'),
     icon: <Star size={16} />, disabled: !!operation, run: () => { void favorite(); },
   });
+  if (user) groups[0].push({
+    id: 'page-analytics', label: t(canEdit ? 'page.analytics.title' : 'page.analytics.myViewHistory'),
+    icon: <ChartNoAxesColumn size={16} />, run: () => setMode('analytics'),
+  });
   if (onViewArchived) groups[0].push({ id: 'view-archived', label: t('page.archive.viewDatabase'),
     icon: <Archive size={16} />, run: onViewArchived });
   if (canEdit) {
@@ -390,6 +395,7 @@ export function DatabasePageMenu({
   return (
     <div ref={area} className="database-page-menu">
       <PageActionMenu label={t('page.actions.label')} groups={groups} />
+      {user && mode === 'analytics' && <PageAnalyticsDialog pageId={pageId} canReadAnalytics={canEdit} onClose={closeDialog} />}
       {notice && !mode && <p className={`qdb-view-link-status${notice.error ? ' qdb-history-error' : ''}`}
         data-page-action-feedback="" role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}
       {mode === 'move' && canMove && copyWorkspaceId && (

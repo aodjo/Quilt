@@ -30,6 +30,7 @@ import { WorkspaceNavigationButton } from './WorkspaceNavigation';
 import { ReadOnlyBlocks } from './PublishedPage';
 import './document-chrome.css';
 import { DatabaseRowPageProperties } from './database/DatabaseRowPageProperties';
+import { usePageViewRecording } from '../hooks/usePageViewRecording';
 
 /** Parse cover string into structured data */
 function parseCover(cover?: string) {
@@ -58,7 +59,7 @@ export function Editor({ pageId, preview }: Props) {
   const {
     content, loading, pending, saving, save, flush, reload, reloadWhenClean, hasUnsavedChanges, saveError,
   } = useDocument(pageId, preview?.page.content);
-  const { pages, updatePage, favorites, toggleFavorite, theme, refreshPages } = useAppContext();
+  const { pages, user, updatePage, favorites, toggleFavorite, theme, refreshPages } = useAppContext();
   const [ready, setReady] = useState(false);
   const pageRoot = useRef<HTMLDivElement>(null);
   const [showIconPicker, setShowIconPicker] = useState(false);
@@ -96,6 +97,7 @@ export function Editor({ pageId, preview }: Props) {
     return () => { mounted.current = false; };
   }, []);
   const permission = collaboration.state?.permission ?? page?.permission;
+  usePageViewRecording(page && !page.wrappedKey && !loading && permission ? pageId : undefined, user?.id);
   const registerFlush = preview?.registerFlush;
   useEffect(() => {
     registerFlush?.(async () => {

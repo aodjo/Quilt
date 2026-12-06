@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Archive, ArrowUpRight, FolderInput, X } from 'lucide-react';
+import { Archive, ArrowUpRight, ChartNoAxesColumn, FolderInput, X } from 'lucide-react';
 import type {
   DbData,
   DbOption,
@@ -21,12 +21,14 @@ import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
 import { useCollaboration } from '../../hooks/useCollaboration';
 import { usePageArchive } from '../../hooks/usePageArchive';
+import { usePageViewRecording } from '../../hooks/usePageViewRecording';
 import { QuiltEditor, isParseError, parseContent, serializeBlocks } from '../../lib/editor';
 import type { Block } from '../../lib/editor';
 import type { CollaborationClient } from '../../lib/editor/collaboration';
 import { ReadOnlyBlocks } from '../PublishedPage';
 import { PageActionMenu, type PageActionMenuItem } from '../PageActionMenu';
 import { PageArchiveBanner } from '../PageArchiveBanner';
+import { PageAnalyticsDialog } from '../PageAnalytics';
 import type { CellChoice, ChangeOptionColor } from './CellValue';
 import { RowLayoutTabs } from './RowLayoutTabs';
 import { RowCommentScope, RowPageDiscussion } from './RowComments';
@@ -576,6 +578,7 @@ function RowPanel({
   registerNavigationFlush,
 }: RowDetailProps) {
   const { t } = useI18n();
+  const { user } = useAppContext();
   const readOnly = suppliedReadOnly || published;
   const useStoredRow = snapshotRow || published;
   const centered = mode === 'center';
@@ -588,6 +591,7 @@ function RowPanel({
     active = useRef(true),
     closingRef = useRef(false);
   const flush = useRef<() => Promise<boolean>>(noopFlush);
+  const [showAnalytics, setShowAnalytics] = useState(false);
   const [closing, setClosing] = useState(false),
     [exiting, setExiting] = useState(false),
     [retry, setRetry] = useState(0);
@@ -616,6 +620,12 @@ function RowPanel({
   const [discussionAccess, setDiscussionAccess] = useState<RowDiscussionAccess>();
   const discussion = discussionAccess?.pageId === bodyPageId ? discussionAccess : undefined;
   const discussionPermission = discussion?.permission;
+  const analyticsPageId = !publicLink && !published && user && discussionPermission ? bodyPageId : undefined;
+  const canReadAnalytics = discussionPermission === 'edit' || discussionPermission === 'full';
+  usePageViewRecording(analyticsPageId, user?.id);
+  if (analyticsPageId) actions.unshift({ id: 'page-analytics',
+    label: t(canReadAnalytics ? 'page.analytics.title' : 'page.analytics.myViewHistory'),
+    icon: <ChartNoAxesColumn size={16} />, run: () => setShowAnalytics(true) });
   const discussionUser = commentUser ?? discussion?.visitor;
   const discussionPageId = !published && discussionPermission && (!publicLink || discussionUser) ? bodyPageId : undefined;
   const canComment = !!discussionPageId &&
@@ -829,6 +839,8 @@ function RowPanel({
           </button>}
           <PageActionMenu label={t('page.actions.label')} groups={[actions]} />
         </header>
+        {analyticsPageId && showAnalytics && <PageAnalyticsDialog pageId={analyticsPageId}
+          canReadAnalytics={canReadAnalytics} theme={theme} onClose={() => setShowAnalytics(false)} />}
         <div className="qdb-row-scroll">
           {bodyPageId && <PageArchiveBanner status={archive} pageId={bodyPageId} onUnarchive={() => void changeArchive(false)} />}
           <div className="qdb-row-heading">

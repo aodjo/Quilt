@@ -6,6 +6,7 @@ import type { DatabaseFeedReaction, DbConditionalColorOperation, DbConditionalCo
   DbFormSubmissionAccess, DbFormSubmissionPage, DbFormSubmitResult, DbLinkedPropertyOperation, DbPlace } from '../../../worker/src/lib/database-types';
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
 import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-types';
+import type { AccountPageViewMode, PageAnalytics, PageAnalyticsPeriod, PageViewMode, PageViewPreference } from '../../../worker/src/lib/page-analytics-types';
 import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
 import type { LibraryResult, LibraryPreferences, LibraryTrashResult } from '../../../worker/src/lib/library-types';
 import type { LibraryMoveDestination, LibraryMoveResult } from '../../../worker/src/lib/library-move-types';
@@ -19,6 +20,7 @@ export type { CommentTextAnchor, CommentTextRange } from '../../../worker/src/li
 export type { DatabaseFeedReaction };
 export type { TrashItem, TrashPreview };
 export type { PageArchiveStatus };
+export type { AccountPageViewMode, PageAnalytics, PageAnalyticsPeriod, PageViewMode, PageViewPreference };
 export type { DatabaseRowMoveResult };
 export type { WorkspaceCopyResult };
 export type { WorkspaceArchivedContentItem, WorkspaceContentAudience, WorkspaceContentFacets, WorkspaceContentFilters,
@@ -906,6 +908,34 @@ export function updateDatabaseFeedReaction(pageId: string, emoji: string, active
     `${BASE}/pages/${encodeURIComponent(pageId)}/feed-reactions`,
     { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ emoji, active }) },
   );
+}
+
+export function recordOpenedPage(pageId: string, eventId: string) {
+  return request<{ recorded: boolean }>(`${BASE}/pages/${encodeURIComponent(pageId)}/views`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ eventId }) });
+}
+
+export function fetchPageAnalytics(pageId: string, days: PageAnalyticsPeriod, signal?: AbortSignal) {
+  return request<PageAnalytics>(`${BASE}/pages/${encodeURIComponent(pageId)}/analytics?days=${days}`,
+    { headers: databaseReaderCalendarHeaders(), signal, cache: 'no-store' });
+}
+
+export function fetchPageViewPreference(pageId: string, signal?: AbortSignal) {
+  return request<PageViewPreference>(`${BASE}/pages/${encodeURIComponent(pageId)}/view-preferences`, { signal, cache: 'no-store' });
+}
+
+export function updatePageViewPreference(pageId: string, mode: PageViewMode) {
+  return request<PageViewPreference>(`${BASE}/pages/${encodeURIComponent(pageId)}/view-preferences`,
+    { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }) });
+}
+
+export function fetchAccountPageViewMode(signal?: AbortSignal) {
+  return request<{ mode: AccountPageViewMode }>(`${BASE}/preferences/page-views`, { signal, cache: 'no-store' });
+}
+
+export function updateAccountPageViewMode(mode: AccountPageViewMode) {
+  return request<{ mode: AccountPageViewMode }>(`${BASE}/preferences/page-views`,
+    { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }) });
 }
 
 interface PageArchiveResponse { archive: PageArchiveStatus | null }

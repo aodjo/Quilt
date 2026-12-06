@@ -10213,6 +10213,8 @@ try {
   const firstPost = feedRegion.locator('[data-row-id="post-1"]');
   await firstPost.getByText(feedBody, { exact: true }).waitFor();
   await firstPost.locator('.qdb-feed-byline strong').waitFor();
+  const feedPostStats = () => request<{ views: number; uniqueViewers: number }>(owner, `/api/pages/${feedEntry}/analytics`);
+  assert.equal((await feedPostStats()).views, 0);
   assert.equal(await feedCards.count(), 10);
   await feedRegion.getByRole('button', { name: t('dbx.feed.loadMore'), exact: true }).click();
   assert.equal(await feedCards.count(), 11);
@@ -10253,12 +10255,45 @@ try {
   assert.equal(await firstPost.locator('.qdb-feed-byline strong').count(), 0);
   assert.equal(await firstPost.getAttribute('data-wrap-properties'), 'true');
   await firstPost.getByText(feedComment, { exact: true }).waitFor();
-  await firstPost.getByRole('button', { name: '소식 1', exact: true }).click();
+  await page.bringToFront();
+  const [recordedFeedOpen] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith(`/pages/${feedEntry}/views`) && response.request().method() === 'POST'),
+    firstPost.getByRole('button', { name: '소식 1', exact: true }).click(),
+  ]);
+  assert.deepEqual(await recordedFeedOpen.json(), { recorded: true });
   const feedPeek = page.getByRole('dialog', { name: t('dbx.row.detail'), exact: true });
   await feedPeek.getByText(feedBody, { exact: true }).waitFor();
   assert.equal(await page.locator('.qdb-row-overlay').getAttribute('data-mode'), 'center');
   await feedPeek.locator('[data-row-page-discussion] p').filter({ hasText: feedComment }).waitFor();
+  const openFeedPostAnalytics = async () => {
+    await feedPeek.getByRole('button', { name: t('page.actions.label'), exact: true }).click();
+    await page.getByRole('menuitem', { name: t('page.analytics.title'), exact: true }).click();
+  };
+  await openFeedPostAnalytics();
+  const postAnalytics = page.getByRole('dialog', { name: t('page.analytics.title'), exact: true });
+  await postAnalytics.locator('[data-page-analytics-views]').waitFor();
+  assert.equal(await postAnalytics.locator('[data-page-analytics-views]').innerText(), '1');
+  assert.equal(await postAnalytics.locator('[data-page-analytics-unique]').innerText(), '1');
+  await postAnalytics.getByRole('combobox', { name: t('page.analytics.period'), exact: true }).selectOption('7');
+  await postAnalytics.getByRole('group', { name: t('page.analytics.dailyViews'), exact: true }).waitFor();
+  assert.equal(await postAnalytics.getByRole('group', { name: t('page.analytics.dailyViews'), exact: true }).getByRole('button').count(), 7);
+  const [postOptOut] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith(`/pages/${feedEntry}/view-preferences`) && response.request().method() === 'PUT'),
+    postAnalytics.getByRole('combobox', { name: t('page.analytics.myViewHistory'), exact: true }).selectOption('off'),
+  ]);
+  assert.equal(postOptOut.ok(), true, await postOptOut.text());
+  await postAnalytics.getByRole('button', { name: t('publish.close'), exact: true }).click();
+  await postAnalytics.waitFor({ state: 'hidden' });
   await feedPeek.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await feedPeek.waitFor({ state: 'hidden' });
+  const [privateFeedOpen] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith(`/pages/${feedEntry}/views`) && response.request().method() === 'POST'),
+    firstPost.getByRole('button', { name: '소식 1', exact: true }).click(),
+  ]);
+  assert.deepEqual(await privateFeedOpen.json(), { recorded: false });
+  assert.equal((await feedPostStats()).views, 1);
+  await feedPeek.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  console.log('Verified: feed previews do not increment post analytics, opening a page does, and its privacy control persists');
   const secondPost = feedRegion.locator('[data-row-id="post-2"]');
   await secondPost.getByRole('button', { name: t('comments.newCommentPlaceholder'), exact: true }).click();
   await secondPost.getByPlaceholder(t('comments.newCommentPlaceholder')).fill('페이지를 처음 만든 댓글');
@@ -10314,6 +10349,33 @@ try {
   assert.equal((await request<DbData>(owner, `/api/database/${inlineFeedId}`)).views[0].type, 'feed');
   assert.equal(new URL(page.url()).pathname, `/${feedDoc.id}`);
   console.log('Verified: slash command inserts a persistent linked feed in the document');
+
+  stage = 'account view history preferences and full-page analytics';
+  await page.getByRole('button', { name: t('workspace.switcher'), exact: true }).click();
+  await page.locator('.workspace-menu-actions').getByRole('button', { name: t('sidebar.settings'), exact: true }).click();
+  const accountSettings = page.getByRole('dialog', { name: t('settings.title'), exact: true });
+  const reviewPreference = accountSettings.getByRole('combobox', { name: t('page.analytics.myViewHistory'), exact: true });
+  const [savedAccountAnalytics] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith('/preferences/page-views') && response.request().method() === 'PUT'),
+    reviewPreference.selectOption('record'),
+  ]);
+  assert.deepEqual(await savedAccountAnalytics.json(), { mode: 'record' });
+  await accountSettings.getByRole('button', { name: t('publish.close'), exact: true }).click();
+  const analyticDoc = await request<Page>(owner, '/api/pages', 'POST', { title: '조회수 집계 문서', type: 'doc', scope: 'personal' });
+  const [documentOpen] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith(`/pages/${analyticDoc.id}/views`) && response.request().method() === 'POST'),
+    page.goto(`${origin}/${analyticDoc.id}`),
+  ]);
+  assert.deepEqual(await documentOpen.json(), { recorded: true });
+  await page.getByRole('button', { name: t('page.actions.label'), exact: true }).click();
+  await page.getByRole('menuitem', { name: t('page.analytics.title'), exact: true }).click();
+  await postAnalytics.locator('[data-page-analytics-views]').waitFor();
+  assert.equal(await postAnalytics.locator('[data-page-analytics-views]').innerText(), '1');
+  assert.ok((await request<{ viewers: { id: string }[] }>(owner, `/api/pages/${analyticDoc.id}/analytics`))
+    .viewers.some(({ id }) => id === 'owner'));
+  await postAnalytics.getByRole('button', { name: t('publish.close'), exact: true }).click();
+  await request(owner, '/api/preferences/page-views', 'PUT', { mode: 'anonymous' });
+  console.log('Verified: the saved account privacy setting applies to the next full-page visit');
 
   stage = 'related pages in workspace forms and publicly accessible databases';
   const relationFormTarget = await create('연결할 프로젝트');

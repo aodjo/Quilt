@@ -7,6 +7,7 @@ import { useI18n } from '../i18n';
 import { useWorkspaces } from '../workspaces';
 import { WorkspaceContentSearch } from './WorkspaceContentSearch';
 import { WorkspaceRetention } from './WorkspaceRetention';
+import { AccountPageViewSettings } from './PageAnalytics';
 import './workspace-admin-settings.css';
 
 interface Props {
@@ -262,6 +263,7 @@ export function SettingsModal({ open, onClose }: Props) {
               service holds no password, so the only thing worth managing here is
               the set of secrets that can unwrap the vault key. */}
           <UnlockMethods user={user} />
+          <AccountPageViewSettings key={user.id} />
 
           <div className="settings-section">
             <div className="settings-section-title">{workspace.active.name}</div>

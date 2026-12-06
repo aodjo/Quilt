@@ -33,6 +33,8 @@ import { recordPageEditor } from '../db/page-editors';
 import { pageCreationTimestamp, recordPageCreator } from '../db/page-creators';
 import { pageArchiveExistsSql, readPageArchive, setPageArchive } from '../db/page-archives';
 import { isFeedReactionEmoji, readDatabaseFeedReactions, setDatabaseFeedReaction } from '../db/database-feed-reactions';
+import { readAccountPageViewMode, readPageAnalytics, readPageViewPreference, recordPageView, setAccountPageViewMode, setPageViewMode } from '../db/page-analytics';
+import { PAGE_ANALYTICS_PERIODS } from '../lib/page-analytics-types';
 import { canAccessPage } from '../db/access';
 import {
   getPage,
@@ -303,6 +305,66 @@ apiRouter.put('/pages/:id/feed-reactions', async (c) => {
     return c.json({ error: t('errors.forbidden') }, 403);
   c.header('Cache-Control', 'private, no-store');
   return c.json({ reactions: await readDatabaseFeedReactions(db, got.page, actorId) });
+});
+
+apiRouter.on(['GET', 'PUT'], '/preferences/page-views', async (c) => {
+  const t = c.get('t');
+  if (!c.get('sessionId')) return c.json({ error: t('errors.unauthorized') }, 401);
+  const db = c.env.DB, actorId = c.get('userId');
+  c.header('Cache-Control', 'private, no-store');
+  if (c.req.method === 'PUT') {
+    const { mode } = await readJson<{ mode: unknown }>(c);
+    if (mode !== 'anonymous' && mode !== 'record' && mode !== 'off')
+      return c.json({ error: t('api.invalidPageViewPreference') }, 400);
+    await setAccountPageViewMode(db, actorId, mode);
+    return c.json({ mode });
+  }
+  return c.json({ mode: await readAccountPageViewMode(db, actorId) });
+});
+
+apiRouter.on(['GET', 'PUT'], '/pages/:id/view-preferences', async (c) => {
+  const t = c.get('t');
+  if (!c.get('sessionId')) return c.json({ error: t('errors.unauthorized') }, 401);
+  const got = await accessPage(c, c.req.param('id'), 'view');
+  if ('response' in got) return got.response;
+  const db = c.env.DB, actorId = c.get('userId');
+  if (c.req.method === 'PUT') {
+    const { mode } = await readJson<{ mode: unknown }>(c);
+    if (mode !== 'default' && mode !== 'record' && mode !== 'off')
+      return c.json({ error: t('api.invalidPageViewPreference') }, 400);
+    if (!await setPageViewMode(db, got.page, actorId, mode))
+      return c.json({ error: t('errors.forbidden') }, 403);
+  }
+  const preference = await readPageViewPreference(db, got.page, actorId);
+  c.header('Cache-Control', 'private, no-store');
+  return preference ? c.json(preference) : c.json({ error: t('errors.forbidden') }, 403);
+});
+
+apiRouter.post('/pages/:id/views', async (c) => {
+  const t = c.get('t');
+  const sessionId = c.get('sessionId');
+  const secret = c.env.SESSION_SECRET;
+  if (!sessionId || !secret) return c.json({ error: t('errors.unauthorized') }, 401);
+  const got = await accessPage(c, c.req.param('id'), 'view');
+  if ('response' in got) return got.response;
+  const { eventId } = await readJson<{ eventId: unknown }>(c);
+  if (typeof eventId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(eventId))
+    return c.json({ error: t('api.invalidPageViewEvent') }, 400);
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({ recorded: await recordPageView(c.env.DB, got.page, c.get('userId'), secret, eventId) });
+});
+
+apiRouter.get('/pages/:id/analytics', async (c) => {
+  const t = c.get('t');
+  if (!c.get('sessionId')) return c.json({ error: t('errors.unauthorized') }, 401);
+  const got = await accessPage(c, c.req.param('id'), 'edit');
+  if ('response' in got) return got.response;
+  const requested = c.req.query('days') ?? '28';
+  const period = PAGE_ANALYTICS_PERIODS.find((days) => String(days) === requested);
+  if (period === undefined) return c.json({ error: t('api.invalidPageAnalyticsPeriod') }, 400);
+  const analytics = await readPageAnalytics(c.env.DB, got.page, c.get('userId'), period, c.req.header('X-Quilt-Time-Zone') ?? null);
+  c.header('Cache-Control', 'private, no-store');
+  return analytics ? c.json(analytics) : c.json({ error: t('errors.forbidden') }, 403);
 });
 
 apiRouter.get('/pages/:id/archive', async (c) => {

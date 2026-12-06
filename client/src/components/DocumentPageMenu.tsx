@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Archive, Download, FolderInput } from 'lucide-react';
+import { Archive, ChartNoAxesColumn, Download, FolderInput } from 'lucide-react';
 import type { LibraryMoveDestination } from '../../../worker/src/lib/library-move-types';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
@@ -11,6 +11,7 @@ import type { PageArchiveControls } from '../hooks/usePageArchive';
 import { DatabaseExportDialog, type DatabaseExportOptions } from './database/DatabaseExportDialog';
 import { DatabaseRowMoveDialog } from './database/DatabaseRowMoveDialog';
 import { PageActionMenu, type PageActionMenuItem } from './PageActionMenu';
+import { PageAnalyticsDialog } from './PageAnalytics';
 import { PageMoveDialog } from './PageMoveDialog';
 import { useWorkspaceCopyCompletion } from './WorkspaceCopyCompletion';
 
@@ -32,20 +33,25 @@ export function DocumentPageMenu({ page, permission, archive, hasPendingEdits }:
   const parent = page.parentId ? pages[page.parentId] : undefined;
   const canMove = !guest && permission === 'full' && !page.wrappedKey && !page.archived && archive.archive === null &&
     (!page.parentId || (!!parent && (parent.permission === 'edit' || parent.permission === 'full')));
-  if (!canExport && !canArchive && !canMove) return null;
+  const canConfigureViews = !page.wrappedKey;
+  if (!canExport && !canArchive && !canMove && !canConfigureViews) return null;
   return <DocumentPageActions key={JSON.stringify([user.id, workspace.id, page.id, guest])}
     page={page} actorId={user.id} workspaceId={workspaceId} guest={guest} hasPendingEdits={hasPendingEdits}
     canExport={canExport} canMove={canMove} databaseId={parent?.type === 'database' ? parent.id : undefined}
+    canConfigureViews={canConfigureViews} canReadAnalytics={permission === 'edit' || permission === 'full'}
     archive={canArchive ? archive : undefined} />;
 }
 
-function DocumentPageActions({ page, actorId, workspaceId, guest, hasPendingEdits, canExport, canMove, databaseId, archive }: {
+function DocumentPageActions({ page, actorId, workspaceId, guest, hasPendingEdits, canExport, canMove, databaseId, archive,
+  canConfigureViews, canReadAnalytics }: {
   page: api.Page;
   actorId: string;
   workspaceId: string | null;
   guest: boolean;
   canExport: boolean;
   canMove: boolean;
+  canConfigureViews: boolean;
+  canReadAnalytics: boolean;
   databaseId?: string;
   archive?: PageArchiveControls;
   hasPendingEdits: () => boolean;
@@ -55,7 +61,7 @@ function DocumentPageActions({ page, actorId, workspaceId, guest, hasPendingEdit
   const { active: workspace } = useWorkspaces();
   const request = useRef<AbortController>(null);
   const completeWorkspaceCopy = useWorkspaceCopyCompletion();
-  const [dialog, setDialog] = useState<'export' | 'move'>();
+  const [dialog, setDialog] = useState<'export' | 'move' | 'analytics'>();
   const [notice, setNotice] = useState('');
   const [moveError, setMoveError] = useState('');
   const [moving, setMoving] = useState(false);
@@ -135,6 +141,9 @@ function DocumentPageActions({ page, actorId, workspaceId, guest, hasPendingEdit
   };
 
   const actions: PageActionMenuItem[] = [];
+  if (canConfigureViews) actions.push({ id: 'page-analytics',
+    label: t(canReadAnalytics ? 'page.analytics.title' : 'page.analytics.myViewHistory'),
+    icon: <ChartNoAxesColumn size={16} />, run: () => setDialog('analytics') });
   if (canMove) actions.push({ id: 'move', label: t('page.actions.move'), icon: <FolderInput size={16} />,
     disabled: moving || archive?.pending, run: () => { setMoveError(''); setNotice(''); setDialog('move'); } });
   if (archive) actions.push({ id: 'archive', label: t('page.archive.action'), icon: <Archive size={16} />,
@@ -144,6 +153,8 @@ function DocumentPageActions({ page, actorId, workspaceId, guest, hasPendingEdit
   return (
     <div className="document-page-menu">
       <PageActionMenu label={t('page.actions.label')} groups={[actions]} />
+      {dialog === 'analytics' && <PageAnalyticsDialog pageId={page.id} canReadAnalytics={canReadAnalytics}
+        onClose={() => setDialog(undefined)} />}
       {canExport && dialog === 'export' && <DatabaseExportDialog kind="document" supportsFolders actorId={actorId}
         onExport={prepareExport} onClose={() => setDialog(undefined)} />}
       {dialog === 'move' && databaseId && <DatabaseRowMoveDialog databaseId={databaseId}
