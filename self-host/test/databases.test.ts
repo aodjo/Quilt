@@ -8,7 +8,7 @@ import type { AppEnv, Comment, Page, Workspace, TrashPreview } from '../../worke
 import type {
   DbButtonSettings, DbConditionalColorOperation, DbConditionalColorRule, DbDashboardFilter, DbDashboardRow, DbData, DbDeletedProperty, DbFilter, DbFilterExpression,
   DbFormSharing, DbLinkedPropertyOperation, DbMutation, DbRowPageOptions, DbRowPropertyPlacement,
-  DbRowLayoutTabOperation, DbRowPropertyModuleOperation, DbRowPropertySectionOperation, DbTemplate, DbValue,
+  DbRowLayoutTabOperation, DbRowPropertyModuleOperation, DbRowPropertySectionOperation, DbTemplate, DbValue, DbView,
 } from '../../worker/src/lib/database-types';
 import {
   DATABASE_ROW_LAYOUT_FIELDS, MAX_DATABASE_ROW_LAYOUT_TABS, MAX_ROW_PINNED_PROPERTIES,

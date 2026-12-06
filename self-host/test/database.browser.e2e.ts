@@ -10979,8 +10979,8 @@ try {
   await sourceSearch.getByRole('searchbox', { name: t('dbx.link.searchDatabases'), exact: true }).fill(tasksSource.title);
   await sourceSearch.getByRole('button', { name: tasksSource.title, exact: true }).click();
   await sourceSearch.waitFor({ state: 'detached' });
-  const sourceViewChoice = page.getByRole('dialog', { name: t('dbx.dataSources.chooseView'), exact: true });
-  await sourceViewChoice.getByRole('button', { name: t('dbx.dataSources.newTableView'), exact: true }).click();
+  const linkedSourceViewChoice = page.getByRole('dialog', { name: t('dbx.dataSources.chooseView'), exact: true });
+  await linkedSourceViewChoice.getByRole('button', { name: t('dbx.dataSources.newTableView'), exact: true }).click();
   const linkedTable = page.locator('.quilt-database-source-view');
   await linkedTable.getByRole('link', { name: t('dbx.link.openSource'), exact: true }).waitFor();
   const noteCell = linkedTable.locator('[data-row-id="source-visible"] [data-property-id="source-note"]');
@@ -11038,12 +11038,12 @@ try {
     await sourceManager.getByRole('button', { name: t('dbx.dataSources.link'), exact: true }).click();
     await sourceSearch.getByRole('searchbox').fill(tasksSource.title);
     await sourceSearch.getByRole('button', { name: tasksSource.title, exact: true }).click();
-    const savedViewButton = sourceViewChoice.getByRole('button', { name: '원본에서 거른 보기', exact: true });
+    const savedViewButton = linkedSourceViewChoice.getByRole('button', { name: '원본에서 거른 보기', exact: true });
     await savedViewButton.waitFor();
     assert.equal(await hostTabs.getByRole('tab').count(), 2);
     if (copySavedView) await savedViewButton.click();
     else await page.keyboard.press('Escape');
-    await sourceViewChoice.waitFor({ state: 'detached' });
+    await linkedSourceViewChoice.waitFor({ state: 'detached' });
     await page.reload();
     await linkedTable.locator('[data-row-id="source-visible"]').waitFor();
     assert.equal(await hostTabs.getByRole('tab', { name: '원본에서 거른 보기', exact: true }).count(), copySavedView ? 1 : 0);
