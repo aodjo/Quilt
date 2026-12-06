@@ -9721,6 +9721,50 @@ try {
   assert.deepEqual(savedConditional.rows.map(({ cells }) => cells), [{ title: '기타 요청', topic: ['other'] }]);
   console.log('Verified: authored and existing follow-up questions, conditional preview, and omission of hidden answers');
 
+  stage = 'public form attachments save bytes and remain private to authorized readers';
+  const fileDb = await create('첨부 양식');
+  await page.goto(`${origin}/${fileDb.id}`);
+  await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.layout.form'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await formEditor.getByRole('button', { name: t('dbx.form.createQuestion'), exact: true }).click();
+  await formEditor.getByLabel(t('dbx.form.newQuestionName'), { exact: true }).fill('첨부 자료');
+  await formEditor.getByRole('combobox', { name: t('dbx.form.newQuestionType'), exact: true }).selectOption('file');
+  await formEditor.getByRole('button', { name: t('dbx.form.createQuestion'), exact: true }).click();
+  const attachmentQuestion = formEditor.locator('.qdb-form-question-card').filter({ hasText: '첨부 자료' });
+  await attachmentQuestion.getByRole('checkbox', { name: t('dbx.form.required'), exact: true }).check();
+  await formEditor.getByRole('button', { name: t('dbx.form.save'), exact: true }).click();
+  await formEditor.getByRole('status').getByText(t('dbx.form.saved'), { exact: true }).waitFor();
+  await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
+  await audience.selectOption('public');
+  await saveAudience.click();
+  await formLink.waitFor();
+  const attachmentVisitor = await browser.newPage({ locale: 'ko-KR' });
+  await attachmentVisitor.addInitScript(() => localStorage.setItem('quilt.locale', 'ko'));
+  await attachmentVisitor.goto(`${origin}${await formLink.getAttribute('href')}`);
+  const submitAttachment = attachmentVisitor.getByRole('button', { name: t('dbx.form.submit'), exact: true });
+  await submitAttachment.click();
+  await attachmentVisitor.getByRole('alert').waitFor();
+  await attachmentVisitor.locator('input[type=file]').setInputFiles([
+    { name: '견적서.txt', mimeType: 'text/plain', buffer: Buffer.from('First document') },
+    { name: '참고.txt', mimeType: 'text/plain', buffer: Buffer.from('Second document') },
+    { name: '빼기.txt', mimeType: 'text/plain', buffer: Buffer.from('Not submitted') },
+  ]);
+  await attachmentVisitor.getByRole('button', { name: t('dbx.form.removeAttachment', { name: '빼기.txt' }), exact: true }).click();
+  await submitAttachment.click();
+  await attachmentVisitor.getByRole('status').getByText(t('dbx.form.submitted')).waitFor();
+  const savedFiles = await request<DbData>(owner, `/api/database/${fileDb.id}`);
+  const fileProperty = savedFiles.schema.properties.find(({ type }) => type === 'file')!;
+  const uploadedUrls = savedFiles.rows[0]?.cells[fileProperty.id] as string[];
+  assert.equal(uploadedUrls.length, 2);
+  for (const [index, expected] of ['First document', 'Second document'].entries()) {
+    const stored = await owner.request.get(`${origin}${uploadedUrls[index]}`);
+    assert.equal(await stored.text(), expected);
+    assert.equal((await attachmentVisitor.request.get(`${origin}${uploadedUrls[index]}`)).status(), 404);
+  }
+  await attachmentVisitor.close();
+  console.log('Verified: anonymous file selection, removal, persisted attachment bytes, and protected downloads');
+
   assert.deepEqual(errors, []);
   rmSync(join(root, '.playwright-mcp/database-failure.png'), { force: true });
   console.log('Verified: database browser smoke completed without browser runtime errors');

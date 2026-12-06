@@ -12,6 +12,7 @@ import type {
   DbValue,
 } from '../../../../worker/src/lib/database-types';
 import { splitDatabaseDate } from '../../../../worker/src/lib/database-date';
+import { formUploadName } from '../../../../worker/src/lib/database-form-files';
 import {
   DATABASE_STATUS_CATEGORIES,
   databaseStatusCheckboxState,
@@ -90,9 +91,8 @@ function safeLink(value: string) {
 }
 function fileName(value: string) {
   try {
-    return decodeURIComponent(
-      new URL(value, window.location.origin).pathname.split('/').filter(Boolean).pop() ?? value,
-    );
+    const key = new URL(value, window.location.origin).pathname.split('/').filter(Boolean).pop() ?? value;
+    return formUploadName(key) ?? decodeURIComponent(key);
   } catch {
     return value;
   }

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { DbFormResponseQuestion, DbFormSubmissionPage, DbValue } from '../../../../worker/src/lib/database-types';
 import { useI18n } from '../../i18n';
 import { updateDatabaseFormSubmission } from '../../lib/api';
-import { QuestionInput } from './DatabaseForm';
+import { FormFileLinks, QuestionInput } from './DatabaseForm';
 
 interface AnswerEdit {
   before: DbValue;
@@ -67,7 +67,8 @@ export function DatabaseFormSubmissionProperties({ pageId, submission, readOnly,
         const value = submission.cells[question.propertyId];
         return <div key={question.propertyId}>
           <dt>{question.label}</dt>
-          <dd>{typeof value === 'boolean' ? t(value ? 'dbx.form.yes' : 'dbx.form.no') : answerText(question, value) || '—'}</dd>
+          <dd>{question.type === 'file' ? <FormFileLinks value={value} />
+            : typeof value === 'boolean' ? t(value ? 'dbx.form.yes' : 'dbx.form.no') : answerText(question, value) || '—'}</dd>
         </div>;
       })}
     </dl>}

@@ -1,14 +1,15 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, Copy, ExternalLink, GitBranch, Link2, Plus, Settings2, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, Copy, ExternalLink, GitBranch, Link2, Paperclip, Plus, Settings2, Trash2 } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ApiError, getDatabaseForm, getDatabaseFormEmailPreference, getDatabaseFormSharing, getPublicDatabaseForm,
   setDatabaseFormEmailPreference, setDatabaseFormSharing,
-  submitDatabaseForm, submitPublicDatabaseForm,
+  submitDatabaseForm, submitPublicDatabaseForm, uploadDatabaseFormFile,
 } from '../../lib/api';
 import { databaseFormResponsePath, publicDatabaseFormResponsePath } from '../../lib/databaseFormPath';
 import { useI18n } from '../../i18n';
 import { duplicatePropertyName } from '../../../../worker/src/lib/database';
+import { formUploadName, MAX_FORM_FILE_BYTES, MAX_FORM_FILES_PER_QUESTION } from '../../../../worker/src/lib/database-form-files';
 import { databaseFormChoiceDisplay, databaseFormResponseSchema, isDatabaseFormChoice, newDatabaseFormQuestion,
   orderDatabaseFormQuestions, supportsDatabaseFormQuestion, visibleDatabaseFormQuestions } from '../../../../worker/src/lib/database-form';
 import {
@@ -33,6 +34,62 @@ interface FormQuestionInputProps {
   question: DbFormResponseQuestion;
   value: DbValue | undefined;
   onChange: (value: DbValue) => void;
+  files?: File[];
+  onFilesChange?: (files: File[]) => void;
+}
+
+export function FormFileLinks({ value, onRemove }: { value: DbValue | undefined; onRemove?: (values: string[]) => void }) {
+  const { t } = useI18n();
+  const values = (Array.isArray(value) ? value : [value]).filter((entry): entry is string =>
+    typeof entry === 'string' && /^(?:\/uploads\/|https?:\/\/)/i.test(entry));
+  if (!values.length) return <span>—</span>;
+  return <ul className="qdb-form-files">{values.map((url) => {
+    const key = url.split('/').at(-1) ?? url;
+    const name = formUploadName(key) ?? key;
+    return <li key={url}>
+      <a href={url} target="_blank" rel="noopener noreferrer"><Paperclip size={14} aria-hidden="true" />{name}</a>
+      {onRemove && <button type="button" className="modal-btn" aria-label={t('dbx.form.removeAttachment', { name })}
+        onClick={() => onRemove(values.filter((entry) => entry !== url))}><Trash2 size={14} /></button>}
+    </li>;
+  })}</ul>;
+}
+
+function FileQuestionInput({ question, value, files = [], onFilesChange, onChange }: FormQuestionInputProps) {
+  const { t } = useI18n();
+  const input = useRef<HTMLInputElement>(null);
+  const inputId = useId();
+  const [error, setError] = useState('');
+  return <div className="qdb-form-question">
+    <label htmlFor={onFilesChange ? inputId : undefined}>{question.label}{question.required && <span aria-hidden="true"> *</span>}</label>
+    {question.description && <div className="qdb-form-question-notes">{question.description}</div>}
+    {!onFilesChange ? <FormFileLinks value={value} onRemove={onChange} /> : <>
+      <input id={inputId} ref={input} type="file" multiple hidden aria-required={question.required} onChange={(event) => {
+        const selected = [...(event.currentTarget.files ?? [])];
+        event.currentTarget.value = '';
+        if (selected.some((file) => !file.size || file.size > MAX_FORM_FILE_BYTES)) {
+          setError(t('dbx.form.fileSizeError'));
+          return;
+        }
+        if (files.length + selected.length > MAX_FORM_FILES_PER_QUESTION) {
+          setError(t('dbx.form.fileCountError'));
+          return;
+        }
+        setError('');
+        onFilesChange([...files, ...selected]);
+      }} />
+      <div className="qdb-form-actions">
+        <button type="button" className="modal-btn" disabled={files.length >= MAX_FORM_FILES_PER_QUESTION}
+          onClick={() => input.current?.click()}><Paperclip size={14} aria-hidden="true" />{t('dbx.form.uploadFile')}</button>
+        <span className="qdb-form-hint">{t('dbx.form.fileLimits')}</span>
+      </div>
+      {!!files.length && <ul className="qdb-form-files">{files.map((file, index) => <li key={index}>
+        <span>{file.name}</span>
+        <button type="button" className="modal-btn" aria-label={t('dbx.form.removeAttachment', { name: file.name })}
+          onClick={() => { setError(''); onFilesChange(files.filter((_, i) => i !== index)); }}><Trash2 size={14} /></button>
+      </li>)}</ul>}
+      {error && <p role="alert">{error}</p>}
+    </>}
+  </div>;
 }
 
 function ChoiceQuestionInput({ question, value, onChange }: FormQuestionInputProps) {
@@ -110,9 +167,10 @@ function ChoiceQuestionInput({ question, value, onChange }: FormQuestionInputPro
   </fieldset>;
 }
 
-export function QuestionInput({ question, value, onChange }: FormQuestionInputProps) {
+export function QuestionInput({ question, value, onChange, files, onFilesChange }: FormQuestionInputProps) {
   const { t } = useI18n();
   const inputId = useId();
+  if (question.type === 'file') return <FileQuestionInput {...{ question, value, onChange, files, onFilesChange }} />;
   if (isDatabaseFormChoice(question.type)) return <ChoiceQuestionInput question={question} value={value} onChange={onChange} />;
   const descriptionId = question.description ? `${inputId}-notes` : undefined;
   return <div className="qdb-form-question">
@@ -134,16 +192,19 @@ export function QuestionInput({ question, value, onChange }: FormQuestionInputPr
   </div>;
 }
 
-function ResponseForm({ schema, onSubmit }: {
+function ResponseForm({ schema, onSubmit, onUpload }: {
   schema: DbFormResponseSchema;
   onSubmit?: (id: string, answers: Record<string, DbValue>) => Promise<DbFormSubmitResult>;
+  onUpload?: (id: string, propertyId: string, file: File) => Promise<{ url: string }>;
 }) {
   const { t } = useI18n();
   const [answers, setAnswers] = useState<Record<string, DbValue>>({});
+  const [filesByProperty, setFilesByProperty] = useState<Record<string, File[]>>({});
   const [status, setStatus] = useState<'writing' | 'sending' | 'sent'>('writing');
   const [responsePageId, setResponsePageId] = useState<string>();
   const [error, setError] = useState('');
   const attemptId = useRef<string>(undefined);
+  const uploaded = useRef(new WeakMap<File, { submissionId: string; propertyId: string; url: string }>());
   const pending = useRef(false);
   const submitScreen = schema.submitScreen;
   const questions = visibleDatabaseFormQuestions(schema.questions, answers);
@@ -151,7 +212,8 @@ function ResponseForm({ schema, onSubmit }: {
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!onSubmit || pending.current) return;
-    const missing = questions.find(({ required, propertyId }) => {
+    const missing = questions.find(({ required, propertyId, type }) => {
+      if (type === 'file') return required && !filesByProperty[propertyId]?.length;
       const answer = answers[propertyId];
       return required && (answer == null || (typeof answer === 'string' && !answer.trim()) ||
         (Array.isArray(answer) && !answer.length));
@@ -161,18 +223,36 @@ function ResponseForm({ schema, onSubmit }: {
       return;
     }
     pending.current = true;
-    attemptId.current ??= crypto.randomUUID();
+    const submissionId = attemptId.current ??= crypto.randomUUID();
     setStatus('sending');
     setError('');
     try {
       const visibleAnswers = Object.fromEntries(questions.filter(({ propertyId }) => Object.hasOwn(answers, propertyId))
         .map(({ propertyId }) => [propertyId, answers[propertyId]]));
-      const submitted = await onSubmit(attemptId.current, visibleAnswers);
+      if (onUpload) for (const { propertyId, type } of questions) {
+        const files = filesByProperty[propertyId];
+        if (type !== 'file' || !files?.length) continue;
+        const urls: string[] = [];
+        for (const file of files) {
+          const cached = uploaded.current.get(file);
+          if (cached?.submissionId === submissionId && cached.propertyId === propertyId) urls.push(cached.url);
+          else {
+            const { url } = await onUpload(submissionId, propertyId, file);
+            uploaded.current.set(file, { submissionId, propertyId, url });
+            urls.push(url);
+          }
+        }
+        visibleAnswers[propertyId] = urls;
+      }
+      const submitted = await onSubmit(submissionId, visibleAnswers);
       setResponsePageId(submitted.responsePageId);
       setStatus('sent');
     } catch (failure) {
       setStatus('writing');
-      setError(failure instanceof Error ? failure.message : t('dbx.saveFailed'));
+      if (failure instanceof ApiError && (failure.details as { code?: string } | undefined)?.code === 'form_attachment_unavailable') {
+        attemptId.current = undefined;
+        setError(t('dbx.form.expiredAttachment'));
+      } else setError(failure instanceof Error ? failure.message : t('dbx.saveFailed'));
     } finally {
       pending.current = false;
     }
@@ -196,6 +276,7 @@ function ResponseForm({ schema, onSubmit }: {
         <button type="button" className="modal-btn" onClick={() => {
           attemptId.current = undefined;
           setAnswers({});
+          setFilesByProperty({});
           setResponsePageId(undefined);
           setStatus('writing');
         }}>{t('dbx.form.submitAnother')}</button>
@@ -203,6 +284,11 @@ function ResponseForm({ schema, onSubmit }: {
     </> : <form onSubmit={(event) => void send(event)}>
       <fieldset className="qdb-form-fields" disabled={status === 'sending'}>
         {questions.map((question) => <QuestionInput key={question.propertyId} question={question}
+          files={filesByProperty[question.propertyId]} onFilesChange={(files) => {
+            attemptId.current = undefined;
+            setError('');
+            setFilesByProperty((previous) => ({ ...previous, [question.propertyId]: files }));
+          }}
           value={answers[question.propertyId]} onChange={(value) => {
             attemptId.current = undefined;
             setError('');
@@ -816,7 +902,8 @@ export function DatabaseFormPage() {
   }
   return <main className="qdb-form-page">
     {result?.key !== key ? <p role="status">{t('common.loading')}</p>
-      : result.schema ? <ResponseForm key={key} schema={result.schema} onSubmit={submit} />
+      : result.schema ? <ResponseForm key={key} schema={result.schema} onSubmit={submit} onUpload={(id, propertyId, file) =>
+        uploadDatabaseFormFile(publicToken ? { publicToken } : { databaseId, viewId }, id, propertyId, file)} />
       : <p role="alert">{t('dbx.form.unavailable')}</p>}
   </main>;
 }

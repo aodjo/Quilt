@@ -111,6 +111,26 @@
   gap: 18px;
 }
 
+.qdb-form-files {
+  display: grid;
+  gap: 5px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.qdb-form-files li,
+.qdb-form-files a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.qdb-form-files li {
+  justify-content: space-between;
+}
+
 .qdb-form-question-list {
   list-style: none;
   margin: 0;

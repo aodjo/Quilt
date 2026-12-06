@@ -1168,6 +1168,17 @@ const databaseFormPath = (databaseId: string, viewId: string) =>
   `${BASE}/database/${encodeURIComponent(databaseId)}/forms/${encodeURIComponent(viewId)}`;
 const publicDatabaseFormApi = (token: string) => `${BASE}/form-responses/${encodeURIComponent(token)}`;
 
+export function uploadDatabaseFormFile(
+  form: { publicToken: string } | { databaseId: string; viewId: string }, submissionId: string, propertyId: string, file: File,
+) {
+  const publicForm = 'publicToken' in form;
+  const path = publicForm ? publicDatabaseFormApi(form.publicToken) : databaseFormPath(form.databaseId, form.viewId);
+  return request<{ url: string }>(`${path}/files/${encodeURIComponent(submissionId)}/${encodeURIComponent(propertyId)}`, {
+    method: 'POST', ...(publicForm && { credentials: 'omit' }),
+    headers: { 'Content-Type': 'application/octet-stream', 'X-Form-Filename': encodeURIComponent(file.name) }, body: file,
+  });
+}
+
 export function getDatabaseForm(databaseId: string, viewId: string, signal?: AbortSignal) {
   return request<DbFormResponseSchema>(databaseFormPath(databaseId, viewId), { signal });
 }
