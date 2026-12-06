@@ -3148,8 +3148,10 @@ try {
   await showVisibilityRow('visibility-empty');
   await visibilityDetail.getByRole('button', { name: t('dbx.row.openPage'), exact: true }).click();
   await visibilityPage.waitForURL(`${origin}/${visibilityFullPageId}`);
-  await rowSection(workingSectionId).getByText('이제 채워진 내역', { exact: true }).waitFor();
-  assert.deepEqual(await shownSectionIds(), [reviewSectionId, workingSectionId]);
+  const fullPageSections = visibilityPage.locator('.document-page .qdb-row-properties section[data-row-property-section]');
+  await fullPageSections.and(rowSection(workingSectionId)).getByText('이제 채워진 내역', { exact: true }).waitFor();
+  assert.deepEqual(await fullPageSections.evaluateAll((sections) =>
+    sections.map((section) => section.getAttribute('data-row-property-section'))), [reviewSectionId, workingSectionId]);
   await readVisibilityPage.goto(`${origin}/${visibilitySource.id}`);
   await showVisibilityRow('visibility-empty', readVisibilityPage);
   await rowSection(workingSectionId, readVisibilityPage).getByText('이제 채워진 내역', { exact: true }).waitFor();
