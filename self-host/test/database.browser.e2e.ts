@@ -10566,6 +10566,56 @@ try {
   assert.equal(await viewerDashboard.getByText('외부 위젯 항목', { exact: true }).count(), 0);
   console.log('Verified: dashboard editing, saved layout and widget access in Chromium');
 
+  stage = 'inserting and editing an inline dashboard with the slash command';
+  const dashboardDoc = await request<Page>(owner, '/api/pages', 'POST', {
+    title: '대시보드를 넣을 문서', type: 'doc', scope: 'personal',
+  });
+  const dashboardAnchor = 'dashboard-command-anchor';
+  const dashboardDocApi = `/api/pages/${dashboardDoc.id}`;
+  await request(owner, `${dashboardDocApi}/content`, 'PUT', { content: JSON.stringify([
+    { id: dashboardAnchor, type: 'paragraph', props: {}, content: [], children: [] },
+  ]) });
+  await page.goto(`${origin}/${dashboardDoc.id}`);
+  const dashboardParagraph = page.locator(`[data-block-id="${dashboardAnchor}"] .quilt-editable[contenteditable=true]`);
+  const insertDashboard = async () => {
+    await dashboardParagraph.click();
+    await dashboardParagraph.press('/');
+    await page.getByRole('combobox', { name: t('slash.search'), exact: true }).fill('dash');
+    await page.locator('.quilt-slash-menu').getByRole('option', { name: t('dbx.create.dashboard'), exact: true }).click();
+  };
+  await insertDashboard();
+  const naming = page.locator('.modal-box').filter({ hasText: t('dbx.create.dashboard') });
+  await naming.getByRole('button', { name: t('common.cancel'), exact: true }).click();
+  const beforeDashboard = await request<Page & { content: string }>(owner, dashboardDocApi);
+  assert.equal(JSON.parse(beforeDashboard.content)[0].id, dashboardAnchor);
+  await insertDashboard();
+  const inlineName = '팀 진행 현황';
+  await naming.getByPlaceholder(t('dbx.viewName'), { exact: true }).fill(inlineName);
+  const [inlineCreation] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith(`${dashboardDocApi}/database-block`) && response.request().method() === 'POST'),
+    naming.getByRole('button', { name: t('common.confirm'), exact: true }).click(),
+  ]);
+  assert.equal(inlineCreation.ok(), true, await inlineCreation.text());
+  const { sourceId: inlineDashboardId } = await inlineCreation.json() as { sourceId: string };
+  const inlineDashboard = page.locator('.quilt-inline-dashboard');
+  assert.equal(new URL(page.url()).pathname, `/${dashboardDoc.id}`);
+  await inlineDashboard.getByRole('tab', { name: inlineName, exact: true, selected: true }).waitFor();
+  const inlineRegion = inlineDashboard.getByRole('region', { name: t('dbx.layout.dashboard'), exact: true });
+  await inlineRegion.getByRole('button', { name: t('dbx.dashboard.addRow'), exact: true }).click();
+  await inlineRegion.locator('form.qdb-dashboard-picker').getByRole('button', { name: t('dbx.dashboard.addWidget'), exact: true }).click();
+  await inlineRegion.getByRole('button', { name: t('dbx.dashboard.done'), exact: true }).click();
+  await inlineRegion.getByRole('button', { name: t('dbx.dashboard.edit'), exact: true }).waitFor();
+  const inlineDashboardData = await request<DbData>(owner, `/api/database/${inlineDashboardId}`);
+  assert.equal(inlineDashboardData.views[0].name, inlineName);
+  assert.equal(inlineDashboardData.views[0].dashboard?.[0].widgets[0].viewId, 'table');
+  await page.reload();
+  await inlineRegion.locator('[data-dashboard-widget]').waitFor();
+  await inlineRegion.getByRole('button', { name: t('dbx.dashboard.edit'), exact: true }).waitFor();
+  await inlineDashboard.getByRole('link', { name: t('dbx.row.openPage'), exact: true }).click();
+  await page.waitForURL(`${origin}/${inlineDashboardId}`);
+  await page.getByRole('tab', { name: inlineName, selected: true, exact: true }).waitFor();
+  console.log('Verified: /dash cancellation, named insertion, immediate editing, reload, and full-page navigation');
+
   stage = 'related pages in workspace forms and publicly accessible databases';
   const relationFormTarget = await create('연결할 프로젝트');
   const relationFormDb = await create('프로젝트 연결 양식');

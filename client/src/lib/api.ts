@@ -1186,14 +1186,14 @@ export function saveLinkedDatabaseView(
 }
 
 export function createDatabaseBlock(
-  pageId: string, id: string, anchorId: string, mode: DatabaseBlockMode,
+  pageId: string, id: string, anchorId: string, mode: DatabaseBlockMode, dashboardName?: string,
 ) {
   return request<{ sourceId: string; linkId: string; blockId: string }>(
     `${BASE}/pages/${encodeURIComponent(pageId)}/database-block`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, anchorId, mode }),
+      body: JSON.stringify({ id, anchorId, mode, dashboardName }),
     },
   );
 }

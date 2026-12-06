@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Pin, PinOff, Table2 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { databaseRowDescendants, structureLockedFor } from '../../../../worker/src/lib/database';
@@ -39,6 +39,7 @@ import { RowDetail } from './RowDetail';
 import { RowHierarchyDialog } from './RowHierarchyDialog';
 import { ViewSettings } from './ViewSettings';
 import { useDatabaseChoices } from './useDatabaseChoices';
+import { InlineDashboardCreationContext } from './InlineDashboardCreationContext';
 import './linked-database.css';
 
 type LinkedResult = Awaited<ReturnType<typeof api.fetchLinkedDatabaseView>>;
@@ -79,6 +80,7 @@ export function LinkedDatabaseBlock({
   live?: boolean;
 }) {
   const { t } = useI18n();
+  const newDashboardLink = useContext(InlineDashboardCreationContext);
   const sidebarLayout = useSidebarLayout();
   const context = useAppContext();
   const workspace = useOptionalWorkspaces()?.active;
@@ -193,6 +195,17 @@ export function LinkedDatabaseBlock({
   if (!result) return <p role="status">{t('common.loading')}</p>;
 
   const { data, sourceId: loadedSourceId } = result;
+  if (data.views[0]?.type === 'dashboard') {
+    return <section ref={element} className="quilt-linked-database quilt-inline-dashboard"
+      id={`linked-${linkId}`} contentEditable={false}>
+      <header>
+        <Link to={`/${encodeURIComponent(loadedSourceId)}`} aria-label={t('dbx.row.openPage')} title={t('dbx.row.openPage')}>
+          <ArrowUpRight size={16} aria-hidden="true" />
+        </Link>
+      </header>
+      <DatabaseView pageId={loadedSourceId} readOnly={!sourceEditable} embedded startDashboardEditing={newDashboardLink === linkId} />
+    </section>;
+  }
   if (data.views[0]?.type === 'form') {
     return <section ref={element} className="quilt-linked-database quilt-inline-form" id={`linked-${linkId}`} contentEditable={false}>
       <header>

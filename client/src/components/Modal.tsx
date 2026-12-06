@@ -38,6 +38,7 @@ interface InputModalProps {
   title: string;
   placeholder?: string;
   defaultValue?: string;
+  maxLength?: number;
   onConfirm: (value: string) => void;
   onClose: () => void;
 }
@@ -47,6 +48,7 @@ export function InputModal({
   title,
   placeholder,
   defaultValue = '',
+  maxLength,
   onConfirm,
   onClose,
 }: InputModalProps) {
@@ -77,6 +79,7 @@ export function InputModal({
         className="modal-input"
         value={value}
         placeholder={placeholder}
+        maxLength={maxLength}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') submit();

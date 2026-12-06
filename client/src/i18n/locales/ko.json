@@ -1363,6 +1363,7 @@
   "dbx.create.page": "데이터베이스 - 전체 페이지",
   "dbx.create.form": "폼",
   "dbx.create.map": "지도 보기",
+  "dbx.create.dashboard": "대시보드 보기",
   "dbx.create.feed": "피드 보기",
   "dbx.create.saving": "데이터베이스 만드는 중…",
   "dbx.create.waitForSave": "편집 내용이 저장된 후 다시 시도해 주세요.",

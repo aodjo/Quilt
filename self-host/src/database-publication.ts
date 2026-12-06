@@ -208,7 +208,14 @@ export async function freezeLinkedDatabaseBlocks(
     const source = link && sources.get(link.source_id);
     let serialized: string | undefined;
     if (link && source) {
-      const view = linkedViewForCurrentSchema(JSON.parse(link.view_json) as DbView, source);
+      const storedView = JSON.parse(link.view_json) as DbView;
+      if (storedView.type === 'dashboard') {
+        const { rowLayoutTabs: _tabs, ...snapshot } = source;
+        serialized = JSON.stringify(snapshot);
+        snapshots.set(id, serialized);
+        return serialized;
+      }
+      const view = linkedViewForCurrentSchema(storedView, source);
       view.id = 'linked-table';
       const data = projectChartGroupScopes(
         projectDatabaseTemplates({ ...source, views: [view], defaultViewId: view.id }),

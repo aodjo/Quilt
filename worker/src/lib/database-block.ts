@@ -3,12 +3,15 @@ import { isParseError, parseContent } from '../../../client/src/lib/editor/seria
 import { containsLinkedView } from './database-linked';
 import { flattenDocumentBlocks } from './document-blocks';
 
-export type DatabaseBlockMode = 'inline' | 'page' | 'form' | 'map' | 'feed';
+export const DATABASE_BLOCK_MODES = ['inline', 'page', 'form', 'map', 'feed', 'dashboard'] as const;
+export type DatabaseBlockMode = (typeof DATABASE_BLOCK_MODES)[number];
+export const DASHBOARD_NAME_LIMIT = 100;
 
 export interface DatabaseBlockRequest {
   id: string;
   anchorId: string;
   mode: DatabaseBlockMode;
+  dashboardName?: string;
 }
 
 export class DatabaseBlockConflict extends Error {}

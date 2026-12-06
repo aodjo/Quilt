@@ -26,9 +26,11 @@ export async function planDatabaseBlock(
 ): Promise<DatabaseBlockWrite> {
   const data = initialDatabaseData('', request.mode === 'inline' || request.mode === 'page' ? 'table' : request.mode, locale);
   const id = request.id;
+  if (request.mode === 'dashboard' && request.dashboardName) data.views[0]!.name = request.dashboardName;
   const { form: _form, ...initialView } = data.views[0]!;
   const hash = await crypto.subtle.digest(
-    'SHA-256', encoder.encode(JSON.stringify(['database-block', actor.id, request.anchorId, request.mode])),
+    'SHA-256', encoder.encode(JSON.stringify(['database-block', actor.id, request.anchorId, request.mode,
+      ...(request.mode === 'dashboard' ? [request.dashboardName] : [])])),
   );
   const requestHash = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
   return {

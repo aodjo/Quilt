@@ -114,6 +114,7 @@ interface Props {
   readOnly?: boolean;
   embedded?: boolean;
   publicLink?: boolean;
+  startDashboardEditing?: boolean;
   publicRowLayout?: DbData['rowLayoutTabs'];
   publicCommentUser?: api.User;
   theme?: 'light' | 'dark';
@@ -203,6 +204,7 @@ function DatabasePanel({
   publicCommentUser,
   theme: suppliedTheme,
   fixedViewId,
+  startDashboardEditing,
   rowRelationScope,
   beforeOpenRow,
 }: Props) {
@@ -236,7 +238,7 @@ function DatabasePanel({
     mode: 'rename' | 'delete' | 'deleteForm';
   }>();
   const [newFormSettingsView, setNewFormSettingsView] = useState<string>();
-  const [newDashboardView, setNewDashboardView] = useState<string>();
+  const [newDashboardView, setNewDashboardView] = useState<string | undefined>(startDashboardEditing ? 'default' : undefined);
   const [copiedViewLink, setCopiedViewLink] = useState(false);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [query, setQuery] = useState(''),
@@ -502,8 +504,7 @@ function DatabasePanel({
     main?.classList.add('comments-open');
     return () => main?.classList.remove('comments-open');
   }, [pageDiscussion.open]);
-  const canEdit =
-    !denied && (permission ? permission === 'full' || permission === 'edit' : !readOnly);
+  const canEdit = !readOnly && !denied && (permission === undefined || permission === 'full' || permission === 'edit');
   const archiveRow = async (row: DbRow) => {
     if (rowArchiveRequest.current || !showArchiveView || !canEdit) return;
     const controller = new AbortController();

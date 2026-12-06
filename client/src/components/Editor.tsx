@@ -15,7 +15,7 @@ import { AiButton } from './AiButton';
 import { AiChat } from './AiChat';
 import { QuiltEditor, parseContent, serializeBlocks, isParseError } from '../lib/editor';
 import type { Block } from '../lib/editor';
-import type { DatabaseBlockMode } from '../../../worker/src/lib/database-block';
+import { DASHBOARD_NAME_LIMIT, type DatabaseBlockMode } from '../../../worker/src/lib/database-block';
 import { ApiError, createDatabaseBlock, type Page } from '../lib/api';
 import { linkedDatabaseViewPath } from '../lib/databaseView';
 import { focusBlock } from '../lib/editor/selection';
@@ -31,6 +31,8 @@ import { ReadOnlyBlocks } from './PublishedPage';
 import './document-chrome.css';
 import { DatabaseRowPageProperties } from './database/DatabaseRowPageProperties';
 import { usePageViewRecording } from '../hooks/usePageViewRecording';
+import { InputModal } from './Modal';
+import { InlineDashboardCreationContext } from './database/InlineDashboardCreationContext';
 
 /** Parse cover string into structured data */
 function parseCover(cover?: string) {
@@ -68,8 +70,10 @@ export function Editor({ pageId, preview }: Props) {
   const [showPublish, setShowPublish] = useState(false);
   const [databaseBusy, setDatabaseBusy] = useState(false);
   const [databaseError, setDatabaseError] = useState('');
+  const [dashboardAnchor, setDashboardAnchor] = useState<{ pageId: string; blockId: string }>();
+  const [newDashboard, setNewDashboard] = useState<{ pageId: string; linkId: string }>();
   const databaseInFlight = useRef(false);
-  const databaseAttempt = useRef<{ anchorId: string; mode: DatabaseBlockMode; id: string } | null>(null);
+  const databaseAttempt = useRef<{ anchorId: string; mode: DatabaseBlockMode; id: string; name?: string } | null>(null);
   const mounted = useRef(false);
   const shareButtonRef = useRef<HTMLButtonElement>(null);
   const currentBlocksRef = useRef<Block[]>([]);
@@ -231,7 +235,7 @@ export function Editor({ pageId, preview }: Props) {
     [ready, parseFailed, readOnly, save, collaboration.mode],
   );
 
-  const createDatabase = async (anchorId: string, mode: DatabaseBlockMode) => {
+  const createDatabase = async (anchorId: string, mode: DatabaseBlockMode, name?: string) => {
     if (databaseInFlight.current) return;
     const live = collaboration.client?.state;
     const focusAnchor = () => requestAnimationFrame(() => {
@@ -242,13 +246,19 @@ export function Editor({ pageId, preview }: Props) {
       focusAnchor();
       return;
     }
-    if (databaseAttempt.current?.anchorId !== anchorId || databaseAttempt.current.mode !== mode)
-      databaseAttempt.current = { anchorId, mode, id: crypto.randomUUID() };
+    if (mode === 'dashboard' && name === undefined) {
+      setDashboardAnchor({ pageId, blockId: anchorId });
+      return;
+    }
+    if (databaseAttempt.current?.anchorId !== anchorId || databaseAttempt.current.mode !== mode || databaseAttempt.current.name !== name)
+      databaseAttempt.current = { anchorId, mode, id: crypto.randomUUID(), name };
+    const { id } = databaseAttempt.current;
     databaseInFlight.current = true;
     setDatabaseBusy(true);
     setDatabaseError('');
     try {
-      const result = await createDatabaseBlock(pageId, databaseAttempt.current.id, anchorId, mode);
+      if (mode === 'dashboard') setNewDashboard({ pageId, linkId: id });
+      const result = await createDatabaseBlock(pageId, id, anchorId, mode, name);
       databaseAttempt.current = null;
       void refreshPages().catch(() => {});
       if (!mounted.current) return;
@@ -598,21 +608,23 @@ export function Editor({ pageId, preview }: Props) {
                 (readOnly ? (
                   <ReadOnlyBlocks blocks={initialBlocks} collaboration={collaboration.client} liveLinkedViews />
                 ) : (
-                  <QuiltEditor
-                    key={`${pageId}-${editorKey}-${collaboration.mode}`}
-                    initialBlocks={initialBlocks}
-                    linkedDatabasePageId={page?.type === 'doc' && !page.wrappedKey ? pageId : undefined}
-                    onCreateDatabase={page?.type === 'doc' && !page.wrappedKey &&
-                      (permission === 'edit' || permission === 'full') ? createDatabase : undefined}
-                    collaboration={collaboration.client ?? undefined}
-                    onChange={handleChange}
-                    theme={theme}
-                    mentionPages={Object.values(pages).map((p) => ({
-                      id: p.id,
-                      title: p.title,
-                      icon: p.icon,
-                    }))}
-                  />
+                  <InlineDashboardCreationContext.Provider value={newDashboard?.pageId === pageId ? newDashboard.linkId : undefined}>
+                    <QuiltEditor
+                      key={`${pageId}-${editorKey}-${collaboration.mode}`}
+                      initialBlocks={initialBlocks}
+                      linkedDatabasePageId={page?.type === 'doc' && !page.wrappedKey ? pageId : undefined}
+                      onCreateDatabase={page?.type === 'doc' && !page.wrappedKey &&
+                        (permission === 'edit' || permission === 'full') ? createDatabase : undefined}
+                      collaboration={collaboration.client ?? undefined}
+                      onChange={handleChange}
+                      theme={theme}
+                      mentionPages={Object.values(pages).map((p) => ({
+                        id: p.id,
+                        title: p.title,
+                        icon: p.icon,
+                      }))}
+                    />
+                  </InlineDashboardCreationContext.Provider>
                 ))}
             </div>
           </DatabaseRowPageProperties>
@@ -633,6 +645,10 @@ export function Editor({ pageId, preview }: Props) {
           {saving && !saveError && <div className="save-indicator">{t('editor.saving')}</div>}
         </div>
       </div>
+      {dashboardAnchor?.pageId === pageId && <InputModal open title={t('dbx.create.dashboard')}
+        placeholder={t('dbx.viewName')} defaultValue={t('dbx.layout.dashboard')} maxLength={DASHBOARD_NAME_LIMIT}
+        onConfirm={(name) => void createDatabase(dashboardAnchor.blockId, 'dashboard', name)}
+        onClose={() => setDashboardAnchor(undefined)} />}
       {showPublish && (
         <PublishDialog
           key={pageId}

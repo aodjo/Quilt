@@ -13,7 +13,7 @@ import { AiPromptInput } from './AiPromptInput';
 import type { BlockType, BlockProps, QuiltEditorProps } from './types';
 import type { DatabaseBlockMode } from '../../../../worker/src/lib/database-block';
 import { focusBlock } from './selection';
-import { ClipboardList, Database, Map as MapIcon, Newspaper, Sparkles, Table2 } from 'lucide-react';
+import { ClipboardList, Database, LayoutDashboard, Map as MapIcon, Newspaper, Sparkles, Table2 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 
 /** Search aliases mapping labels to searchable terms. */
@@ -35,6 +35,7 @@ const SEARCH_ALIASES: Record<string, string[]> = {
   'dbx.create.form': ['form', 'survey', '폼', '양식', '설문'],
   'dbx.create.map': ['map', '지도'],
   'dbx.create.feed': ['feed', '피드'],
+  'dbx.create.dashboard': ['dash', 'dashboard', '대시보드'],
   // AI items
   'slash.ai.continue': ['ai', 'continue', '이어', '이어쓰기'],
   'slash.ai.write': ['ai', 'write', '작성', '무엇'],
@@ -140,6 +141,8 @@ const CREATE_DATABASE_ITEMS: SlashItem[] = [
     icon: <MapIcon size={18} strokeWidth={1.75} />, databaseMode: 'map' },
   { type: 'linkedDatabase', labelKey: 'dbx.create.feed', searchAliasKey: 'dbx.create.feed',
     icon: <Newspaper size={18} strokeWidth={1.75} />, databaseMode: 'feed' },
+  { type: 'linkedDatabase', labelKey: 'dbx.create.dashboard', searchAliasKey: 'dbx.create.dashboard',
+    icon: <LayoutDashboard size={18} strokeWidth={1.75} />, databaseMode: 'dashboard' },
 ];
 const RECENT_KEY = 'quilt.slash.recent';
 const DEFAULT_SUGGESTIONS = [

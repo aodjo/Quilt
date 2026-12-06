@@ -7982,6 +7982,60 @@ test('dashboard layouts persist saved view references with access checks and red
   }
 });
 
+test('inline dashboard creation stores a named source view once and publishes its current local widgets', async () => {
+  const f = await fixture();
+  try {
+    const document = await f.create('Dashboard document', 'doc');
+    const documentPath = `/api/pages/${document.id}`;
+    const id = crypto.randomUUID(), anchorId = 'dashboard_anchor';
+    const content = JSON.stringify([{ id: anchorId, type: 'paragraph', props: {}, content: [], children: [] }]);
+    assert.equal((await f.req('owner', `${documentPath}/content`, 'PUT', { content })).status, 200);
+    const insert = (dashboardName?: string) => f.req('owner', `${documentPath}/database-block`, 'POST', {
+      id, anchorId, mode: 'dashboard', dashboardName,
+    });
+    assert.equal((await insert()).status, 400);
+    assert.equal((await insert('a'.repeat(101))).status, 400);
+    assert.equal((await f.req('owner', `/api/database/${id}`)).status, 404);
+    const created = await insert('  Delivery dashboard  ');
+    assert.equal(created.status, 200, await created.clone().text());
+    assert.deepEqual(await created.json(), { sourceId: id, linkId: id, blockId: `linked_${id}` });
+    assert.equal((await insert('Delivery dashboard')).status, 200);
+    assert.equal((await insert('Other name')).status, 409);
+    const source = `/api/database/${id}`;
+    const initial = await (await f.req('owner', source)).json() as DbData;
+    assert.deepEqual(initial.views.map(({ id, type, name }) => [id, type, name]).slice(0, 1),
+      [['default', 'dashboard', 'Delivery dashboard']]);
+    assert.equal(initial.views[1].type, 'table');
+    const dashboard: DbDashboardRow[] = [{ id: 'widget-row', height: 360, widgets: [
+      { id: 'verify-local', viewId: 'table', width: 25 },
+      { id: 'verify-private', viewId: 'default', sourceId: f.page.id, width: 25 },
+    ] }];
+    const saved = await f.req('owner', `${source}/mutate`, 'POST', {
+      type: 'view.update', id: 'default', patch: { name: 'Latest dashboard title', dashboard }, expectedDashboard: [],
+    });
+    assert.equal(saved.status, 200, await saved.clone().text());
+    const linked = await (await f.req('owner', `/api/database/linked/${id}`)).json() as { data: DbData; canConfigure: boolean };
+    assert.equal(linked.canConfigure, false);
+    assert.equal(linked.data.views[0].type, 'dashboard');
+    assert.equal((await f.req('owner', `/api/pages/${id}/sharing`, 'PUT', { access: 'link', permission: 'view' })).status, 200);
+    const storedDocument = await (await f.req('owner', documentPath)).json() as { content: string };
+    const publish = await f.req('owner', `/api/hosting/pages/${document.id}/publication`, 'PUT', {
+      title: document.title, content: storedDocument.content,
+    });
+    assert.equal(publish.status, 200, await publish.clone().text());
+    const { publication: { slug } } = await publish.json() as { publication: { slug: string } };
+    const published = await (await f.req('', `/api/public/${slug}`)).json() as { content: string };
+    const publishedBlocks = JSON.parse(published.content) as { type: string; props: { linkedSnapshot: string } }[];
+    const snapshot = JSON.parse(publishedBlocks.find(({ type }) => type === 'linkedDatabase')!.props.linkedSnapshot) as DbData;
+    assert.equal(snapshot.views[0].name, 'Latest dashboard title');
+    assert.deepEqual(snapshot.views[0].dashboard?.[0].widgets, dashboard[0].widgets.slice(0, 1));
+    assert.equal(snapshot.views[1].id, 'table');
+    assert.equal(published.content.includes(f.page.id), false);
+  } finally {
+    await f.close();
+  }
+});
+
 test('feed reactions are idempotent per viewer, respect page roles and follow the row through Trash', async () => {
   const f = await fixture();
   try {

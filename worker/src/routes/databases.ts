@@ -1618,14 +1618,14 @@ databaseRouter.get('/linked/:linkId', async (c) => {
     const { source, link, canConfigure } = await openLinkedView(c, c.req.param('linkId'), c.req.query('hostPageId'));
     const { data } = await stored(c.env.DB, source);
     const view = linkedViewForCurrentSchema(JSON.parse(link.view_json) as DbView, data);
-    const linkedForm = view.type === 'form';
+    const editsSourceView = view.type === 'form' || view.type === 'dashboard';
     c.header('Cache-Control', 'no-store');
     return c.json({
       sourceId: source.id,
-      data: await decorate(c, source, { ...data, ...(linkedForm && { rows: [] }), views: [view], defaultViewId: view.id },
-        canConfigure && !linkedForm, data),
+      data: await decorate(c, source, { ...data, ...(editsSourceView && { rows: [] }), views: [view], defaultViewId: view.id },
+        canConfigure && !editsSourceView, data),
       viewRevision: await requestFingerprint(link.view_json),
-      canConfigure: canConfigure && !linkedForm,
+      canConfigure: canConfigure && !editsSourceView,
     });
   } catch (error) {
     return errorResponse(c, error);
@@ -1637,7 +1637,9 @@ databaseRouter.patch('/linked/:linkId', async (c) => {
     const id = c.req.param('linkId');
     const { source, link, canConfigure, destination, destinationContent } = await openLinkedView(c, id);
     if (!canConfigure) return deny('Destination document is read-only', 403);
-    if ((JSON.parse(link.view_json) as DbView).type === 'form') return deny('Edit views in the original form database', 400);
+    const linkedType = (JSON.parse(link.view_json) as DbView).type;
+    if (linkedType === 'form') return deny('Edit views in the original form database', 400);
+    if (linkedType === 'dashboard') return deny('Edit the dashboard in its source database', 400);
     const body = (await readBody(c)) as { view?: unknown; colorOperation?: unknown; viewRevision?: unknown } | null;
     if (!body || typeof body.viewRevision !== 'string' ||
         (body.view === undefined) === (body.colorOperation === undefined))

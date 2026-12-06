@@ -1363,6 +1363,7 @@
   "dbx.create.page": "Database - Full page",
   "dbx.create.form": "Form",
   "dbx.create.map": "Map view",
+  "dbx.create.dashboard": "Dashboard view",
   "dbx.create.feed": "Feed view",
   "dbx.create.saving": "Creating database…",
   "dbx.create.waitForSave": "Try again once your edits have saved.",

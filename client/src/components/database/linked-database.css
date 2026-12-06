@@ -23,6 +23,11 @@
   color: var(--text-primary);
 }
 
+.quilt-inline-dashboard { padding: 10px 12px 0; }
+.quilt-inline-dashboard > header { display: flex; justify-content: flex-end; }
+.quilt-inline-dashboard > header > a { display: inline-flex; padding: 4px; color: var(--text-secondary); border-radius: 4px; }
+.quilt-inline-dashboard > header > a:hover { background: var(--bg-hover); color: var(--text-primary); }
+
 .quilt-linked-database {
   min-width: 0;
   margin-block: 8px;

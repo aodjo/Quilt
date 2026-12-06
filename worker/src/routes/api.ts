@@ -11,7 +11,7 @@
 import { databaseRowPropertyCommentTarget, databaseRouter, deleteDatabaseRowPage, rejectDatabaseRowPageMove } from './databases';
 import { initialDatabaseData, isDatabaseView } from '../lib/page-creation';
 import { convertPageToDatabase } from '../lib/page-conversion';
-import { DatabaseBlockConflict, databaseBlockResult } from '../lib/database-block';
+import { DATABASE_BLOCK_MODES, DASHBOARD_NAME_LIMIT, DatabaseBlockConflict, databaseBlockResult } from '../lib/database-block';
 import { DatabaseMoveError, moveDatabase } from '../db/database-move';
 import { committedDatabaseBlock, planDatabaseBlock, saveDatabaseBlockToDocument } from '../db/database-blocks';
 import { isLinkedViewId } from '../lib/database-linked';
@@ -578,10 +578,14 @@ apiRouter.post('/pages/:id/database', async (c) => {
 
 /** Insert a real child database at an empty editor paragraph without changing the host's type. */
 apiRouter.post('/pages/:id/database-block', async (c) => {
-  const request = await c.req.json<{ id?: unknown; anchorId?: unknown; mode?: unknown }>().catch(() => null);
+  const request = await c.req.json<{ id?: unknown; anchorId?: unknown; mode?: unknown; dashboardName?: unknown }>().catch(() => null);
+  const mode = DATABASE_BLOCK_MODES.find((option) => option === request?.mode);
   if (!request || !isLinkedViewId(request.id) || !isDocumentBlockId(request.anchorId) ||
-      (request.mode !== 'inline' && request.mode !== 'page' && request.mode !== 'form' && request.mode !== 'map' && request.mode !== 'feed'))
+      !mode)
     return c.json({ error: 'Invalid database block request' }, 400);
+  const dashboardName = typeof request.dashboardName === 'string' ? request.dashboardName.trim() : undefined;
+  if (mode === 'dashboard' ? !dashboardName || dashboardName.length > DASHBOARD_NAME_LIMIT : request.dashboardName !== undefined)
+    return c.json({ error: 'Invalid dashboard name' }, 400);
 
   const db = c.env.DB;
   const actor = c.get('user');
@@ -598,7 +602,7 @@ apiRouter.post('/pages/:id/database-block', async (c) => {
     return c.json({ error: 'An editable document is required' }, 409);
 
   const write = await planDatabaseBlock(id, {
-    id: request.id, anchorId: request.anchorId, mode: request.mode,
+    id: request.id, anchorId: request.anchorId, mode, dashboardName,
   }, actor, c.get('locale'), workspaceId);
   try {
     const existing = await committedDatabaseBlock(db, write);
