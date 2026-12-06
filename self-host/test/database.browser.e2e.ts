@@ -1730,6 +1730,10 @@ try {
   const selectedStatus = pickerProgressGroup.getByRole('option', { name: '개발 진행', exact: true });
   const optionColors = statusPicker.getByRole('group', { name: t('dbx.cell.optionColors'), exact: true });
   const color = (name: string) => optionColors.getByRole('button', { name: t(`dbx.property.color.${name}`), exact: true });
+  await statusPage.evaluate(() => localStorage.setItem('theme', 'dark'));
+  await statusPage.reload();
+  await statusPage.locator('.qdb-page[data-theme="dark"]').waitFor();
+  await statusReviewCell.locator('.qdb-cell-trigger').click();
   await statusSearch.fill('개발');
   assert.equal(await selectedStatus.getAttribute('aria-selected'), 'true');
   await selectedStatus.click();
@@ -1742,6 +1746,8 @@ try {
   await color('blue').and(statusPage.locator(':focus')).waitFor();
   await statusPage.keyboard.press('ArrowDown');
   await color('purple').and(statusPage.locator(':focus')).waitFor();
+  const [pickerBounds, lastColorBounds] = await Promise.all([statusPicker.boundingBox(), color('red').boundingBox()]);
+  assert.ok(pickerBounds && lastColorBounds && lastColorBounds.y + lastColorBounds.height <= pickerBounds.y + pickerBounds.height);
   await screenshot('status-picker-option-colors', statusPage);
   const beforeColor = await statusGet();
   const recolored = await statusAction('property.option.color', () => statusPage.keyboard.press('Enter'));
@@ -1767,6 +1773,7 @@ try {
     type: 'row.update', id: 'wf-review-row', cells: { workflowStatus: reviewStatus.id },
   });
   await statusPicker.waitFor({ state: 'hidden' });
+  await statusPage.evaluate(() => localStorage.setItem('theme', 'light'));
   await statusPage.reload();
   await statusReviewCell.getByText(reviewStatusName, { exact: true }).waitFor();
   console.log('Verified: selecting an existing status again opens its color choices, preserves rows and categories, and saves for every matching cell');

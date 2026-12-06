@@ -771,7 +771,7 @@ function ChoiceEditor({
           </button>
           <span className={`qdb-cell-chip qdb-color-${currentColor}`}>{colorOption.title}</span>
         </div>
-        <div className="qdb-cell-choice-list" ref={colorChoices}>
+        <div className="qdb-cell-choice-list qdb-cell-option-color-list" ref={colorChoices}>
           {DATABASE_OPTION_COLORS.map((color) => (
             <button key={color} type="button" className="qdb-cell-option"
               aria-pressed={color === currentColor} aria-disabled={busy || undefined}

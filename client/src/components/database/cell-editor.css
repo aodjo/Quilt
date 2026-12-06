@@ -372,6 +372,9 @@
 .qdb-cell-option-color-header button:hover {
   background: var(--bg-hover);
 }
+.qdb-cell-option-color-list {
+  max-height: none;
+}
 .qdb-cell-option-swatch {
   flex: none;
   width: 16px;
