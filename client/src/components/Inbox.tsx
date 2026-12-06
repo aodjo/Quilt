@@ -714,7 +714,8 @@ export function InboxPage({ pane = false }: { pane?: boolean }) {
             <ul
               className="inbox-thread"
               data-inbox-thread={rootId ?? undefined}
-              data-inbox-access-list={rootId === null && items.some((item) => item.kind !== 'personAssigned') ? '' : undefined}
+              data-inbox-access-list={rootId === null && items.some((item) => item.kind === 'pageShare' ||
+                item.kind === 'pageAccessRequest' || item.kind === 'pageEditAccessGranted') ? '' : undefined}
               key={rootId === null ? 'access' : `thread:${rootId}`}
             >
               {items.map((item) => {
@@ -724,7 +725,7 @@ export function InboxPage({ pane = false }: { pane?: boolean }) {
                 const date = new Date(item.createdAt);
                 const pagePath = `/${encodeURIComponent(item.pageId)}`;
                 const commentItem = item.commentId !== null;
-                const to = item.kind === 'personAssigned'
+                const to = item.kind === 'personAssigned' || item.kind === 'buttonNotification'
                   ? `${pagePath}?row=${encodeURIComponent(item.rowId)}`
                   : commentItem ? `${pagePath}?comment=${encodeURIComponent(item.commentId)}` : pagePath;
                 return (

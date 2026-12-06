@@ -5597,6 +5597,58 @@ try {
   await assignmentOwnerPage.close();
   console.log('Verified: Person assignment sends one eligible mention, opens and reads the exact row, honors disabled fields, and hides notices after access revocation');
 
+  stage = 'button notifications in a second account';
+  const notifyDb = await create('버튼 알림 확인');
+  const notifyEndpoint = `/api/database/${notifyDb.id}`;
+  const notifySharing = `/api/pages/${notifyDb.id}/sharing/people`;
+  await request(owner, notifySharing, 'POST', { email: 'member@example.test', permission: 'view' });
+  await mutate({ type: 'property.add', property: {
+    id: 'notify-assignee', name: '담당자', type: 'person', personNotifications: 'none',
+  } }, notifyDb.id);
+  await mutate({ type: 'property.add', property: {
+    id: 'notify-action', name: '검토 알림', type: 'button',
+  } }, notifyDb.id);
+  await mutate({ type: 'row.add', row: row('notify-row', '검토할 항목', { 'notify-assignee': ['member'] }) }, notifyDb.id);
+  const notifyOwner = await newCommentBrowserPage(owner);
+  await notifyOwner.goto(`${origin}/${notifyDb.id}`);
+  const sendNotice = async (recipient: 'people' | 'property', message: string) => {
+    await openColumnPropertyEditor(notifyOwner, '검토 알림');
+    const editor = notifyOwner.locator('.qdb-property-dialog');
+    const save = editor.getByRole('button', { name: t('dbx.property.save'), exact: true });
+    await editor.getByRole('checkbox', { name: t('dbx.button.notify.enabled'), exact: true }).check();
+    await editor.getByRole('combobox', { name: t('dbx.button.notify.recipients'), exact: true }).selectOption(recipient);
+    if (recipient === 'people')
+      await editor.getByRole('combobox', { name: t('dbx.button.notify.addPerson'), exact: true }).selectOption('member');
+    else
+      await editor.getByRole('combobox', { name: t('dbx.button.notify.property'), exact: true }).selectOption('notify-assignee');
+    if (recipient === 'people') assert.equal(await save.isDisabled(), true);
+    await editor.getByRole('textbox', { name: t('dbx.button.notify.message'), exact: true }).fill(message);
+    await save.click();
+    await editor.waitFor({ state: 'hidden' });
+    await groupAction('row.runButton',
+      () => notifyOwner.getByRole('button', { name: '검토 알림', exact: true }).and(notifyOwner.locator('[data-database-button]')).click(),
+      notifyOwner, notifyEndpoint);
+  };
+  await sendNotice('people', '선택한 멤버에게 검토를 요청합니다.');
+  await sendNotice('property', '이 항목의 담당자에게 검토를 요청합니다.');
+  const noticeInbox = await newCommentBrowserPage(member);
+  await noticeInbox.goto(`${origin}/inbox`);
+  const buttonNotices = noticeInbox.locator('[data-inbox-item-kind="buttonNotification"]');
+  await buttonNotices.getByText('선택한 멤버에게 검토를 요청합니다.', { exact: true }).waitFor();
+  const rowNotice = buttonNotices.filter({ hasText: '이 항목의 담당자에게 검토를 요청합니다.' });
+  await rowNotice.waitFor();
+  assert.equal(await buttonNotices.count(), 2);
+  const noticeLink = rowNotice.locator('[data-inbox-open]');
+  const referencedRowPath = `/${notifyDb.id}?row=notify-row`;
+  assert.equal(await noticeLink.getAttribute('href'), referencedRowPath);
+  await noticeLink.click();
+  await noticeInbox.waitForURL(`${origin}${referencedRowPath}`);
+  await noticeInbox.locator('.qdb-row-detail').getByText('검토할 항목', { exact: true }).waitFor();
+  await request(owner, `${notifySharing}/member`, 'DELETE');
+  await noticeInbox.close();
+  await notifyOwner.close();
+  console.log('Verified: both database button recipient modes reach the other account and open the triggering row.');
+
   stage = 'database property deletion and recovery';
   const recoveryDatabase = await create('삭제된 속성 복구 검증');
   const recoveryEndpoint = `/api/database/${recoveryDatabase.id}`;

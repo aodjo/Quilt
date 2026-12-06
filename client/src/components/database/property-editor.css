@@ -81,6 +81,15 @@
   border-radius: 4px;
   background: var(--bg-secondary);
 }
+.qdb-button-recipient {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--bg-secondary);
+}
 .qdb-property-fields input,
 .qdb-property-fields select,
 .qdb-property-fields textarea {

@@ -139,6 +139,7 @@ export function PropertyEditor({
     selectable &&
     (options.some((option) => !option.name.trim()) ||
       new Set(options.map((option) => option.name.trim())).size !== options.length);
+  const recipients = button.notify?.recipients;
   const invalidConfiguration =
     (type === 'relation' && !databaseId) ||
     (type === 'rollup' && (!relationId || !targetPropertyId)) ||
@@ -146,7 +147,12 @@ export function PropertyEditor({
     (type === 'button' && (
       (!!button.confirm && Object.values(button.confirm).some((value) => !value.trim())) ||
       (button.open?.kind === 'page' && !button.open.pageId) ||
-      (button.open?.kind === 'url' && !databaseButtonUrl(button.open.url))
+      (button.open?.kind === 'url' && !databaseButtonUrl(button.open.url)) ||
+      (button.notify && (!button.notify.message.trim() ||
+        (recipients?.kind === 'people' && !recipients.userIds.length) ||
+        (recipients?.kind === 'property' && !data.schema.properties.some(
+          ({ id, type }) => id === recipients.propertyId && type === 'person',
+        ))))
     ));
 
   useEffect(() => {

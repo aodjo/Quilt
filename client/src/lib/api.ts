@@ -123,6 +123,7 @@ export type InboxItem = InboxItemBase & (
   | { kind: 'mention' | 'reply' | 'comment' | 'reaction'; rootId: string; commentId: string; text: string; emoji?: string }
   | { kind: 'pageShare'; rootId: null; commentId: null; text: string | null }
   | { kind: 'pageEditAccessGranted'; rootId: null; commentId: null; text: null }
+  | { kind: 'buttonNotification'; rowId: string; rootId: null; commentId: null; text: string }
   | {
       kind: 'personAssigned';
       rowId: string;

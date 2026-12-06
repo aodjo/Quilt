@@ -4,6 +4,8 @@ import { DATABASE_BUTTON_TARGET_TYPES, type DbButtonEdit, type DbButtonSettings,
 import { databaseButtonUrl } from '../../../../worker/src/lib/database-button';
 import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
+import { fetchWorkspace, type WorkspaceMember } from '../../lib/api';
+import { useOptionalWorkspaces } from '../../workspaces';
 import { CellEditor } from './CellValue';
 
 type EditableType = DbButtonEdit['propertyType'];
@@ -45,6 +47,89 @@ function ButtonPropertyEdits({ edits = [], properties, label, disabled, onChange
         <option value="">{t('dbx.button.chooseProperty')}</option>
         {available.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
       </select>
+    </label>
+  </>;
+}
+
+type ButtonNotification = NonNullable<DbButtonSettings['notify']>;
+
+function ButtonNotificationSettings({ notify, properties, onChange }: {
+  notify: ButtonNotification;
+  properties: readonly DbProperty[];
+  onChange: (notify: ButtonNotification) => void;
+}) {
+  const { t } = useI18n();
+  const workspaceId = useOptionalWorkspaces()?.active.id;
+  const [directory, setDirectory] = useState<{ workspaceId: string; members?: WorkspaceMember[] }>();
+  const { recipients } = notify;
+  const fixed = recipients.kind === 'people';
+  useEffect(() => {
+    if (!workspaceId || !fixed) return;
+    let active = true;
+    void fetchWorkspace(workspaceId).then(
+      ({ members }) => {
+        if (active) setDirectory({ workspaceId, members });
+      },
+      () => {
+        if (active) setDirectory({ workspaceId });
+      },
+    );
+    return () => { active = false; };
+  }, [fixed, workspaceId]);
+  const members = directory?.workspaceId === workspaceId ? directory?.members : undefined;
+  const peopleProperties = properties.filter(({ type }) => type === 'person');
+  const updateRecipients = (recipients: ButtonNotification['recipients']) => onChange({ ...notify, recipients });
+  return <>
+    <label>
+      {t('dbx.button.notify.recipients')}
+      <select value={recipients.kind} onChange={(event) => updateRecipients(event.currentTarget.value === 'property'
+        ? { kind: 'property', propertyId: '' }
+        : { kind: 'people', userIds: [] })}>
+        <option value="people">{t('dbx.button.notify.people')}</option>
+        <option value="property">{t('dbx.button.notify.property')}</option>
+      </select>
+    </label>
+    {recipients.kind === 'people' ? <>
+      {recipients.userIds.map((userId) => {
+        const member = members?.find(({ id }) => id === userId);
+        const name = member?.name || member?.username || t('dbx.button.notify.unavailablePerson');
+        return <div key={userId} className="qdb-button-recipient">
+          <span>{name}</span>
+          <button type="button" className="qdb-property-icon-button"
+            aria-label={t('dbx.button.notify.removePerson', { name })}
+            onClick={() => updateRecipients({ kind: 'people', userIds: recipients.userIds.filter((id) => id !== userId) })}>
+            <Trash2 size={15} aria-hidden="true" />
+          </button>
+        </div>;
+      })}
+      <label>
+        {t('dbx.button.notify.addPerson')}
+        <select value="" disabled={!members?.length || recipients.userIds.length >= 20} onChange={(event) => {
+          const id = event.currentTarget.value;
+          if (id && !recipients.userIds.includes(id)) updateRecipients({ kind: 'people', userIds: [...recipients.userIds, id] });
+        }}>
+          <option value="">{t('dbx.button.notify.choosePerson')}</option>
+          {members?.filter(({ id }) => !recipients.userIds.includes(id)).map(({ id, name, username }) =>
+            <option key={id} value={id}>{name || username}</option>)}
+        </select>
+      </label>
+      {!members && <p className="qdb-property-help" role="status">
+        {t(workspaceId && directory?.workspaceId !== workspaceId ? 'common.loading' : 'dbx.button.notify.unavailable')}
+      </p>}
+    </> : (
+      <label>
+        {t('dbx.button.notify.property')}
+        <select value={recipients.propertyId}
+          onChange={(event) => updateRecipients({ kind: 'property', propertyId: event.currentTarget.value })}>
+          <option value="">{t('dbx.button.chooseProperty')}</option>
+          {peopleProperties.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+        </select>
+      </label>
+    )}
+    <label>
+      {t('dbx.button.notify.message')}
+      <textarea maxLength={2000} value={notify.message}
+        onChange={(event) => onChange({ ...notify, message: event.currentTarget.value })} />
     </label>
   </>;
 }
@@ -134,6 +219,15 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
           {t(remote?.id === targetId ? 'dbx.button.create.unavailable' : 'common.loading')}
         </p>}
       </>}
+      <label className="qdb-button-confirm-toggle">
+        <input type="checkbox" checked={!!settings.notify} onChange={(event) => onChange({
+          ...settings,
+          notify: event.currentTarget.checked ? { recipients: { kind: 'people', userIds: [] }, message: '' } : undefined,
+        })} />
+        {t('dbx.button.notify.enabled')}
+      </label>
+      {settings.notify && <ButtonNotificationSettings notify={settings.notify} properties={data.schema.properties}
+        onChange={(notify) => onChange({ ...settings, notify })} />}
       <label>
         {t('dbx.button.open')}
         <select value={destination?.kind ?? ''} onChange={(event) => chooseDestination(event.currentTarget.value)}>

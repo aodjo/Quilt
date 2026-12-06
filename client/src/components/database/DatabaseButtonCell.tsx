@@ -48,11 +48,12 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
         if (!tab) throw new Error(t('dbx.button.open.popupBlocked'));
         tab.opener = null;
       }
-      if (settings.create) {
+      const hasEffects = !!(settings.create || settings.notify);
+      if (hasEffects) {
         const signature = JSON.stringify(settings);
         if (press.current?.settings !== signature) press.current = { settings: signature, requestId: crypto.randomUUID() };
       }
-      const created = await run(property.id, settings, settings.create ? press.current?.requestId : undefined);
+      const created = await run(property.id, settings, hasEffects ? press.current?.requestId : undefined);
       if (tab && !tab.closed && url) tab.location.replace(url);
       if (destination?.kind === 'page') navigate(`/${encodeURIComponent(destination.pageId)}`);
       if (destination?.kind === 'created') {
@@ -86,7 +87,8 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
   return (
     <span className="qdb-button-cell">
       <button ref={button} type="button" className="qdb-button-trigger" data-database-button=""
-        disabled={!run || (!settings?.edits?.length && !settings?.open && !settings?.create) || busy} aria-busy={busy || undefined}
+        disabled={!run || (!settings?.edits?.length && !settings?.open && !settings?.create && !settings?.notify) || busy}
+        aria-busy={busy || undefined}
         aria-haspopup={settings?.confirm ? 'dialog' : undefined}
         onClick={(event) => {
           event.stopPropagation();
