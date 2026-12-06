@@ -480,6 +480,58 @@ test('button navigation resolves page variables in their phase and preserves the
   }
 });
 
+test('page icon buttons materialize and edit only the pressed row in the configured phase', async () => {
+  const f = await fixture();
+  try {
+    await f.addRow('pressed', 'Icon target');
+    await f.addRow('other', 'Other row');
+    const settings: DbButtonSettings = {
+      pageIcon: '⭐',
+      confirm: { message: 'Change icon?', accept: 'Yes', cancel: 'Cancel' },
+      order: ['confirm', 'pageIcon'],
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'icon-button', name: 'Set icon', type: 'button', button: settings } });
+    const press = (expected: DbButtonSettings) => ({
+      type: 'row.runButton', id: 'pressed', propertyId: 'icon-button', requestId: crypto.randomUUID(), expected,
+    }) as const;
+    const original = press(settings);
+    const [result, duplicate] = await Promise.all([f.mutate(original), f.mutate(original)]);
+    const pageId = result.rows[0].pageId;
+    assert.ok(pageId);
+    assert.equal(duplicate.rows[0].pageId, pageId);
+    assert.equal(result.rows[1].pageId, undefined);
+    assert.deepEqual(result.rowIcons, { pressed: '⭐' });
+    const readPage = async () => (await (await f.req('owner', `/api/pages/${pageId}`)).json()) as Page;
+    assert.equal((await readPage()).icon, '⭐');
+    assert.equal(f.db.sqlite.prepare('SELECT user_id FROM page_last_editors WHERE page_id=?').get(pageId)?.user_id, 'owner');
+
+    const empty = { ...settings, pageIcon: '' };
+    await f.mutate({ type: 'property.update', id: 'icon-button', patch: { button: empty } });
+    assert.deepEqual((await f.mutate(press(empty))).rowIcons, { pressed: '⭐' });
+
+    const staged: DbButtonSettings = {
+      pageIcon: '📌',
+      confirm: settings.confirm,
+      edits: [{ propertyId: 'title', propertyType: 'title', value: 'Confirmed' }],
+      order: ['pageIcon', 'confirm', 'editRow'],
+    };
+    await f.mutate({ type: 'property.update', id: 'icon-button', patch: { button: staged } });
+    const run = press(staged);
+    const early = await f.mutate({ ...run, phase: 'beforeConfirmation' });
+    assert.deepEqual(early.rowIcons, { pressed: '📌' });
+    assert.equal((await readPage()).title, 'Icon target');
+    const confirmed = await f.mutate({ ...run, phase: 'afterConfirmation' });
+    assert.deepEqual(confirmed.rowIcons, { pressed: '📌' });
+    assert.equal((await readPage()).title, 'Confirmed');
+
+    f.db.sqlite.prepare("UPDATE pages_meta SET icon='🚀' WHERE id=?").run(pageId);
+    await f.mutate({ ...run, phase: 'beforeConfirmation' });
+    assert.equal((await readPage()).icon, '🚀');
+  } finally {
+    await f.close();
+  }
+});
+
 test('database button notifications use the row values at the configured step', async () => {
   const f = await fixture();
   try {

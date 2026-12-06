@@ -566,6 +566,11 @@ function buttonSettings(raw: unknown): DbButtonSettings {
         return fail('Invalid button destination');
     }
   }
+  if (value.pageIcon !== undefined) {
+    const icon = text(value.pageIcon, 'button page icon', 100).trim();
+    if (/\p{Cc}/u.test(icon)) fail('Invalid button page icon');
+    settings.pageIcon = icon;
+  }
   const edits = buttonEdits(value.edits);
   if (edits) settings.edits = edits;
   if (value.editPages !== undefined) {
@@ -618,8 +623,7 @@ function buttonSettings(raw: unknown): DbButtonSettings {
 export function databaseButtonForRun(data: DbData, action: Extract<DbMutation, { type: 'row.runButton' }>) {
   const trigger = data.schema.properties.find(({ id }) => id === action.propertyId);
   const settings = trigger?.type === 'button' ? trigger.button : undefined;
-  if (!settings || (!settings.edits?.length && !settings.open && !settings.create && !settings.notify &&
-    !settings.editPages?.length && !settings.variables?.length))
+  if (!settings || !databaseButtonSteps(settings).some((step) => step !== 'confirm'))
     return fail('This button has no actions');
   if (JSON.stringify(settings) !== JSON.stringify(buttonSettings(action.expected)))
     return fail('This button changed. Open it again before running it.');

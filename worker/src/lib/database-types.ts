@@ -103,12 +103,13 @@ export type DbButtonVariable = {
   id: string;
   name: string;
 } & ({ formula: string; page?: never } | { page: DbButtonPageReference; formula?: never });
-export type DbButtonStep = 'confirm' | 'editRow' | `editPages:${number}` | 'create' | 'notify' | 'open' | `variables:${number}`;
+export type DbButtonStep = 'confirm' | 'editRow' | `editPages:${number}` | 'create' | 'pageIcon' | 'notify' | 'open' | `variables:${number}`;
 export type DbButtonPhase = 'beforeConfirmation' | 'afterConfirmation';
 export interface DbButtonSettings {
   label?: string;
   confirm?: { message: string; accept: string; cancel: string };
   open?: DbButtonOpen;
+  pageIcon?: string;
   edits?: DbButtonEdit[];
   editPages?: DbButtonEditPages[];
   variables?: DbButtonVariable[][];

@@ -639,6 +639,14 @@ interface DatabaseCommitOptions {
   materializingWithoutLinkAccess?: boolean;
   trackRowEdits?: boolean;
   buttonEditedPages?: string[];
+  buttonPageIcon?: ButtonPageIconWrite;
+}
+
+interface ButtonPageIconWrite {
+  rowId: string;
+  pageId: string;
+  value: string;
+  previous?: { createdAt: number; icon: string | null };
 }
 
 function buttonEditedPagesAvailable(page: Page, ids: string[], actor: string) {
@@ -792,7 +800,7 @@ async function prepareDatabaseCommit(
   repeatCreation?: RepeatCreation,
   activityActor?: ReturnType<typeof workspaceActivityActor>,
   { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
-    editorId, materializingActorId, materializingWithoutLinkAccess, trackRowEdits, buttonEditedPages }: DatabaseCommitOptions = {},
+    editorId, materializingActorId, materializingWithoutLinkAccess, trackRowEdits, buttonEditedPages, buttonPageIcon }: DatabaseCommitOptions = {},
 ): Promise<{ statements: D1PreparedStatement[]; token: string }> {
   const edited = recordEdit && databaseContentsChanged(old.data, next);
   const now = repeatCreation?.processedAt ?? Date.now(),
@@ -833,9 +841,10 @@ async function prepareDatabaseCommit(
   const previousTypes = new Map(old.data.schema.properties.map(({ id, type }) => [id, type]));
   const comparableProperties = trackRowEdits && new Set(next.schema.properties
     .filter(({ id, type }) => previousTypes.get(id) === type).map(({ id }) => id));
-  const rowEdits = edited && comparableProperties ? next.rows.filter((row) => {
+  const rowEdits = (edited || buttonPageIcon) && comparableProperties ? next.rows.filter((row) => {
+    if (buttonPageIcon?.rowId === row.id) return true;
     const previous = oldRows.get(row.id);
-    return !previous || rowContentsChanged(previous, row, comparableProperties);
+    return edited && (!previous || rowContentsChanged(previous, row, comparableProperties));
   }) : [];
   const newChildIds = new Set(children.map(({ pageId }) => pageId));
   const titleChanges = next.rows.flatMap((row) => {
@@ -854,6 +863,11 @@ async function prepareDatabaseCommit(
   const permissionActor = bulkActorId ?? editorId ?? materializingActorId;
   const buttonPreconditions = buttonEditedPages?.length
     ? buttonEditedPagesAvailable(page, buttonEditedPages, permissionActor!) : undefined;
+  const previousIcon = buttonPageIcon?.previous;
+  const iconPrecondition = buttonPageIcon && previousIcon
+    ? "AND EXISTS(SELECT 1 FROM pages_meta icon_page WHERE icon_page.id=? AND icon_page.created_at=? AND icon_page.icon IS ?)"
+    : '';
+  const iconValues = buttonPageIcon && previousIcon ? [buttonPageIcon.pageId, previousIcon.createdAt, previousIcon.icon] : [];
   const databasePlacement = `AND EXISTS(SELECT 1 FROM pages_meta live
     WHERE live.id=? AND live.created_at=? AND live.workspace_id IS ? AND live.parent_id IS ?
       AND live.scope IS ? AND live.owner_id IS ? AND live.team_id IS ?
@@ -885,13 +899,13 @@ async function prepareDatabaseCommit(
         ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql} ${linkedPrecondition.sql} ${databasePlacement}
         ${currentPermission} ${pastePrecondition}
         ${historyPrecondition.sql} ${copyPreconditions ? `AND ${copyPreconditions.sql}` : ''}
-        ${buttonPreconditions ? `AND ${buttonPreconditions.sql}` : ''}`,
+        ${buttonPreconditions ? `AND ${buttonPreconditions.sql}` : ''} ${iconPrecondition}`,
       )
       .bind(
         serialized, edited ? now : old.content.updatedAt, page.id, old.raw,
         ...childValues, ...repeatValues, ...archivePrecondition.values, ...linkedPrecondition.values,
         ...databasePlacementValues, ...currentPermissionValues, ...pasteKey, ...historyPrecondition.values,
-        ...(copyPreconditions?.values ?? []), ...(buttonPreconditions?.values ?? []),
+        ...(copyPreconditions?.values ?? []), ...(buttonPreconditions?.values ?? []), ...iconValues,
       ),
   ];
   if (pasteReceipt) statements.push(db.prepare(
@@ -1011,6 +1025,9 @@ async function prepareDatabaseCommit(
         .bind(now, titleChangesJson, page.id, ...condition),
     );
   }
+  if (buttonPageIcon) statements.push(db.prepare(
+    `UPDATE pages_meta SET icon=?,updated_at=MAX(updated_at,?) WHERE id=? AND parent_id=? AND ${gate}`,
+  ).bind(buttonPageIcon.value, now, buttonPageIcon.pageId, page.id, ...condition));
   if (editorId || children.length || removedRows.length) statements.push(...databaseRowCreatorStatements(
     db, page, token, editorId ? next.rows.filter(({ id }) => !oldRows.has(id)).map(({ id }) => id) : [],
     children.map(({ row, pageId }) => ({ rowId: row.id, pageId })), removedRows.map(({ id }) => id), editorId,
@@ -1906,6 +1923,7 @@ interface ButtonDatabaseWrite {
   data: DbData;
   children: Child[];
   editedPages: Set<string>;
+  pageIcon?: ButtonPageIconWrite;
 }
 
 interface ButtonFormulaRead {
@@ -2069,6 +2087,32 @@ async function prepareButtonPageEdits(
   }, actor);
 }
 
+async function prepareButtonPageIcon(c: Context<AppEnv>, source: ButtonDatabaseWrite, rowId: string, value: string) {
+  if (!value) return;
+  const row = source.data.rows.find(({ id }) => id === rowId)!;
+  if (row.pageId) {
+    const { sql, values } = buttonEditedPagesAvailable(source.page, [row.pageId], c.get('userId'));
+    const previous = await c.env.DB.prepare(`SELECT created_at AS createdAt,icon FROM pages_meta WHERE id=? AND ${sql}`)
+      .bind(row.pageId, ...values).first<{ createdAt: number; icon: string | null }>();
+    if (!previous) return deny('The pressed page cannot be edited', 403);
+    if (previous.icon === value) return;
+    source.editedPages.add(row.pageId);
+    source.pageIcon = { rowId, pageId: row.pageId, value, previous };
+    source.data = { ...source.data, revision: source.data.revision + 1 };
+    return;
+  }
+
+  const pageId = newId();
+  const materialized = { ...row, pageId };
+  source.children.push({ pageId, row: materialized, content: '' });
+  source.pageIcon = { rowId, pageId, value };
+  source.data = {
+    ...source.data,
+    revision: source.data.revision + 1,
+    rows: source.data.rows.map((entry) => entry.id === rowId ? materialized : entry),
+  };
+}
+
 async function databaseButtonReceipt(
   db: D1Database, source: Page, id: string, actor: string, hash: string,
 ): Promise<{ created?: DbButtonCreatedItem; variables?: Record<string, ButtonVariableValue>; opened?: DbButtonOpenTarget } | undefined> {
@@ -2207,6 +2251,8 @@ async function runButtonWithEffects(
         }, actor);
       } else if (step === 'create') {
         created = await prepareButtonItem(await loadTarget(settings.create!.databaseId), settings.create!, actor, ranAt, resolveCells);
+      } else if (step === 'pageIcon') {
+        await prepareButtonPageIcon(c, sourceWrite, action.id, settings.pageIcon!);
       } else if (step === 'notify') {
         notice = await prepareButtonNotification(c, sourceWrite, action.id, settings.notify!, activity.authorName, ranAt, resolveVariable);
       } else if (step === 'open') {
@@ -2263,6 +2309,7 @@ async function runButtonWithEffects(
       const write = await prepareDatabaseCommit(db, plan.page, plan.previous, plan.data, children,
         changed, undefined, activity, {
           bulkActorId: actor, editorId: actor, trackRowEdits: true, buttonEditedPages: [...plan.editedPages],
+          buttonPageIcon: plan.pageIcon,
         });
       writes.push({ ...write, id: plan.page.id });
     }

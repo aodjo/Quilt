@@ -13,6 +13,7 @@ export function databaseButtonSteps(settings: DbButtonSettings): DbButtonStep[] 
   if (settings.edits?.length) defaults.push('editRow');
   settings.editPages?.forEach((_, index) => defaults.push(`editPages:${index}`));
   if (settings.create) defaults.push('create');
+  if (settings.pageIcon !== undefined) defaults.push('pageIcon');
   if (settings.notify) defaults.push('notify');
   if (settings.open) defaults.push('open');
   if (!settings.order) return defaults;
@@ -30,7 +31,7 @@ export function databaseButtonPhaseSteps(settings: DbButtonSettings, phase?: DbB
 
 export function databaseButtonUsesSequence(settings?: DbButtonSettings) {
   return !!(settings?.order?.length || settings?.create || settings?.notify || settings?.editPages?.length ||
-    settings?.variables?.length || settings?.edits?.some(({ formula }) => formula !== undefined));
+    settings?.variables?.length || settings?.pageIcon !== undefined || settings?.edits?.some(({ formula }) => formula !== undefined));
 }
 
 export function databaseButtonVariableNames(variables: readonly DbButtonVariable[]) {
