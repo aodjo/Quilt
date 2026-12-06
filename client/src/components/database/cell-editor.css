@@ -31,6 +31,10 @@
 .qdb-button-confirm-dialog > .qdb-property-error {
   margin: 10px 16px;
 }
+.qdb-button-confirm-dialog h2 {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .qdb-cell-trigger {
   display: flex;
   align-items: flex-start;

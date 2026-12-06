@@ -149,7 +149,8 @@ export function PropertyEditor({
       !validButtonPageEdits(button.editPages) ||
       !validButtonEditFormulas(button, data.schema.properties) ||
       !!databaseButtonVariableError(button) ||
-      (!!button.confirm && Object.values(button.confirm).some((value) => !value.trim())) ||
+      (button.confirm && (!button.confirm.accept.trim() || !button.confirm.cancel.trim() ||
+        !validButtonMessage(button.confirm.message, data.schema.properties))) ||
       (button.open?.kind === 'page' && !button.open.pageId) ||
       (button.open?.kind === 'url' && !databaseButtonUrl(button.open.url)) ||
       (button.notify && (!validButtonMessage(button.notify.message, data.schema.properties) ||

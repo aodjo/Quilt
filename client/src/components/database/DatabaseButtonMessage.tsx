@@ -5,6 +5,7 @@ import {
   buttonMessageProperty,
   MAX_BUTTON_MESSAGE_LENGTH,
   MAX_BUTTON_MESSAGE_PARTS,
+  type DbButtonMessage,
   type DbButtonMessagePart,
   type DbButtonVariable,
   type DbProperty,
@@ -14,9 +15,7 @@ import { validateFormula } from '../../../../worker/src/lib/database-formula';
 import { useI18n } from '../../i18n';
 import type { WorkspaceMember } from '../../lib/api';
 
-export type ButtonMessage = string | DbButtonMessagePart[];
-
-export function validButtonMessage(message: ButtonMessage, properties: readonly DbProperty[]) {
+export function validButtonMessage(message: DbButtonMessage, properties: readonly DbProperty[]) {
   if (typeof message === 'string') return !!message.trim();
   return message.some((part) => part.type !== 'text' || part.text.trim()) &&
     message.every((part) => {
@@ -27,12 +26,14 @@ export function validButtonMessage(message: ButtonMessage, properties: readonly 
     });
 }
 
-export function DatabaseButtonMessage({ message, properties, members, variables, onChange }: {
-  message: ButtonMessage;
+export function DatabaseButtonMessage({ message, properties, members, variables, messageLabel, limit = MAX_BUTTON_MESSAGE_LENGTH, onChange }: {
+  message: DbButtonMessage;
   properties: readonly DbProperty[];
   members?: readonly WorkspaceMember[];
   variables: readonly DbButtonVariable[];
-  onChange: (message: ButtonMessage) => void;
+  messageLabel?: string;
+  limit?: number;
+  onChange: (message: DbButtonMessage) => void;
 }) {
   const { t } = useI18n();
   const fieldId = useId();
@@ -60,6 +61,15 @@ export function DatabaseButtonMessage({ message, properties, members, variables,
   const replace = (index: number, part: DbButtonMessagePart) => {
     if (typeof message === 'string' && part.type === 'text') onChange(part.text);
     else onChange(parts.map((old, at) => at === index ? part : old));
+  };
+  const insertFormulaReference = (index: number, source: string, kind: 'propId' | 'variable', id: string) => {
+    if (!id) return;
+    const field = inputs.current.get(index);
+    const start = field?.selectionStart ?? source.length;
+    const end = field?.selectionEnd ?? start;
+    const text = `${kind}(${JSON.stringify(id)})`;
+    nextFocus.current = { index, caret: start + text.length };
+    replace(index, { type: 'formula', source: source.slice(0, start) + text + source.slice(end) });
   };
   const insert = (part: DbButtonMessagePart) => {
     if (!canInsert) return;
@@ -110,9 +120,9 @@ export function DatabaseButtonMessage({ message, properties, members, variables,
             selection.current = { index, start: field.selectionStart, end: field.selectionEnd };
           };
           return <label key={index}>
-            {t(index === 0 ? 'dbx.button.notify.message' : 'dbx.button.notify.moreText')}
+            {index === 0 ? messageLabel ?? t('dbx.button.notify.message') : t('dbx.button.notify.moreText')}
             <textarea ref={(element) => { register(index, element); }}
-              maxLength={Math.max(0, MAX_BUTTON_MESSAGE_LENGTH - textLength + part.text.length)}
+              maxLength={Math.max(0, limit - textLength + part.text.length)}
               value={part.text} onFocus={(event) => remember(event.currentTarget)}
               onSelect={(event) => remember(event.currentTarget)}
               onChange={(event) => {
@@ -148,18 +158,16 @@ export function DatabaseButtonMessage({ message, properties, members, variables,
                 aria-describedby={error ? errorId : undefined}
                 onChange={(event) => replace(index, { type: 'formula', source: event.currentTarget.value })} />
             </label>
+            <label>
+              {t('dbx.button.formula.insertProperty')}
+              <select value="" onChange={(event) => insertFormulaReference(index, part.source, 'propId', event.currentTarget.value)}>
+                <option value="">{t('dbx.button.chooseProperty')}</option>
+                {sourceProperties.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            </label>
             {!!variables.length && <label>
               {t('dbx.button.variable.insert')}
-              <select value="" onChange={(event) => {
-                const id = event.currentTarget.value;
-                if (!id) return;
-                const field = inputs.current.get(index);
-                const start = field?.selectionStart ?? part.source.length;
-                const end = field?.selectionEnd ?? start;
-                const text = `variable(${JSON.stringify(id)})`;
-                nextFocus.current = { index, caret: start + text.length };
-                replace(index, { type: 'formula', source: part.source.slice(0, start) + text + part.source.slice(end) });
-              }}>
+              <select value="" onChange={(event) => insertFormulaReference(index, part.source, 'variable', event.currentTarget.value)}>
                 <option value="">{t('dbx.button.variable.choose')}</option>
                 {variables.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
               </select>

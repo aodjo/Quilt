@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Copy, GripVertical, Plus, Sigma, Trash2 } from 'lucide-react';
 import {
-  DATABASE_BUTTON_TARGET_TYPES, MAX_BUTTON_PAGE_EDIT_ACTIONS, MAX_BUTTON_VARIABLES, type DbButtonEdit, type DbButtonEditPages,
+  DATABASE_BUTTON_TARGET_TYPES, MAX_BUTTON_CONFIRMATION_LENGTH, MAX_BUTTON_PAGE_EDIT_ACTIONS, MAX_BUTTON_VARIABLES, type DbButtonEdit, type DbButtonEditPages,
   type DbButtonSettings, type DbButtonStep, type DbButtonVariable, type DbData, type DbProperty, type DbRowOpenMode,
 } from '../../../../worker/src/lib/database-types';
 import {
@@ -382,20 +382,11 @@ function ButtonPageEdits({ action, data, load, variables, disabled, onChange, on
   </fieldset>;
 }
 
-type ButtonNotification = NonNullable<DbButtonSettings['notify']>;
-
-function ButtonNotificationSettings({ notify, properties, variables, onChange }: {
-  notify: ButtonNotification;
-  properties: readonly DbProperty[];
-  variables: readonly DbButtonVariable[];
-  onChange: (notify: ButtonNotification) => void;
-}) {
-  const { t } = useI18n();
+function useButtonWorkspaceMembers(enabled: boolean) {
   const workspaceId = useOptionalWorkspaces()?.active.id;
   const [directory, setDirectory] = useState<{ workspaceId: string; members?: WorkspaceMember[] }>();
-  const { recipients } = notify;
   useEffect(() => {
-    if (!workspaceId) return;
+    if (!enabled || !workspaceId) return;
     let active = true;
     void fetchWorkspace(workspaceId).then(
       ({ members }) => {
@@ -406,8 +397,23 @@ function ButtonNotificationSettings({ notify, properties, variables, onChange }:
       },
     );
     return () => { active = false; };
-  }, [workspaceId]);
+  }, [enabled, workspaceId]);
   const members = directory?.workspaceId === workspaceId ? directory?.members : undefined;
+  return { members, loading: !!workspaceId && directory?.workspaceId !== workspaceId };
+}
+
+type ButtonNotification = NonNullable<DbButtonSettings['notify']>;
+
+function ButtonNotificationSettings({ notify, properties, variables, members, loadingMembers, onChange }: {
+  notify: ButtonNotification;
+  properties: readonly DbProperty[];
+  variables: readonly DbButtonVariable[];
+  members?: readonly WorkspaceMember[];
+  loadingMembers: boolean;
+  onChange: (notify: ButtonNotification) => void;
+}) {
+  const { t } = useI18n();
+  const { recipients } = notify;
   const peopleProperties = properties.filter(({ type }) => type === 'person');
   const updateRecipients = (recipients: ButtonNotification['recipients']) => onChange({ ...notify, recipients });
   return <>
@@ -445,7 +451,7 @@ function ButtonNotificationSettings({ notify, properties, variables, onChange }:
         </select>
       </label>
       {!members && <p className="qdb-property-help" role="status">
-        {t(workspaceId && directory?.workspaceId !== workspaceId ? 'common.loading' : 'dbx.button.notify.unavailable')}
+        {t(loadingMembers ? 'common.loading' : 'dbx.button.notify.unavailable')}
       </p>}
     </> : (
       <label>
@@ -472,6 +478,7 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
 }) {
   const { t } = useI18n();
   const { pages } = useAppContext();
+  const { members, loading: loadingMembers } = useButtonWorkspaceMembers(!!(settings.notify || settings.confirm));
   const create = settings.create;
   const { data: target, unavailable } = useButtonTarget(data, create?.databaseId, loadDatabase);
   const pageEdits = settings.editPages ?? [];
@@ -514,8 +521,8 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
     (destination?.kind === 'variable' && (!destinationVariable || destinationVariable.page?.kind !== 'page'));
   const addressErrorId = useId();
   const invalidAddress = destination?.kind === 'url' && !!destination.url && !databaseButtonUrl(destination.url);
-  const updateConfirmation = (field: 'message' | 'accept' | 'cancel', value: string) => {
-    if (settings.confirm) onChange({ ...settings, confirm: { ...settings.confirm, [field]: value } });
+  const updateConfirmation = (patch: Partial<NonNullable<DbButtonSettings['confirm']>>) => {
+    if (settings.confirm) onChange({ ...settings, confirm: { ...settings.confirm, ...patch } });
   };
   const chooseDestination = (kind: string) => {
     if (kind === 'row' || kind === 'created') onChange({ ...settings, open: { kind, mode: 'center' } });
@@ -598,7 +605,7 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         {t('dbx.button.notify.enabled')}
       </label>
       {settings.notify && <ButtonNotificationSettings notify={settings.notify} properties={data.schema.properties}
-        variables={variablesBefore('notify')}
+        variables={variablesBefore('notify')} members={members} loadingMembers={loadingMembers}
         onChange={(notify) => onChange({ ...settings, notify })} />}
       <label>
         {t('dbx.button.open')}
@@ -668,13 +675,19 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         })} />
         {t('dbx.button.requireConfirmation')}
       </label>
-      {settings.confirm && (['message', 'accept', 'cancel'] as const).map((field) => (
-        <label key={field}>
-          {t(`dbx.button.confirm.${field}`)}
-          <input value={settings.confirm![field]} maxLength={field === 'message' ? 500 : 60}
-            onChange={(event) => updateConfirmation(field, event.currentTarget.value)} />
-        </label>
-      ))}
+      {settings.confirm && <>
+        <DatabaseButtonMessage message={settings.confirm.message} messageLabel={t('dbx.button.confirm.message')}
+          limit={MAX_BUTTON_CONFIRMATION_LENGTH} properties={data.schema.properties} members={members}
+          variables={databaseButtonFormulaVariables(variablesBefore('confirm'))}
+          onChange={(message) => updateConfirmation({ message })} />
+        {(['accept', 'cancel'] as const).map((field) => (
+          <label key={field}>
+            {t(`dbx.button.confirm.${field}`)}
+            <input value={settings.confirm![field]} maxLength={60}
+              onChange={(event) => updateConfirmation({ [field]: event.currentTarget.value })} />
+          </label>
+        ))}
+      </>}
       <ButtonStepOrder settings={settings} disabled={disabled} onChange={(order) => onChange({ ...settings, order })} />
       {variableError && <p className="qdb-property-error" role="status">{t('dbx.button.variable.invalid')}</p>}
     </fieldset>

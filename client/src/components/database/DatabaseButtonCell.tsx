@@ -1,11 +1,11 @@
 import { useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { DbButtonPhase, DbButtonSettings, DbData, DbProperty } from '../../../../worker/src/lib/database-types';
-import { databaseButtonPhaseSteps, databaseButtonSteps, databaseButtonUrl, databaseButtonUsesSequence } from '../../../../worker/src/lib/database-button';
+import { databaseButtonNeedsBeforeConfirmation, databaseButtonPhaseSteps, databaseButtonSteps, databaseButtonUrl, databaseButtonUsesSequence } from '../../../../worker/src/lib/database-button';
 import { useI18n } from '../../i18n';
 import { databaseButtonNavigationOptions, useDatabaseButtonConfirmation } from './DatabaseButtonConfirmation';
 
-type ButtonResult = Pick<DbData, 'buttonCreatedItem' | 'buttonOpened'>;
+type ButtonResult = Pick<DbData, 'buttonCreatedItem' | 'buttonOpened' | 'buttonConfirmationMessage'>;
 
 export type RunDatabaseButton = (
   propertyId: string, expected: DbButtonSettings, requestId?: string, phase?: DbButtonPhase,
@@ -71,6 +71,7 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
         }
       }
       if (phase !== 'beforeConfirmation') press.current = undefined;
+      return result;
     } catch (cause) {
       tab?.close();
       throw cause;
@@ -84,15 +85,18 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
     setError('');
     if (!settings.confirm) return execute(settings);
     const trigger = button.current;
-    const staged = databaseButtonSteps(settings).indexOf('confirm') > 0;
-    if (staged) await execute(settings, 'beforeConfirmation');
+    const staged = databaseButtonNeedsBeforeConfirmation(settings);
+    const result = staged ? await execute(settings, 'beforeConfirmation') : undefined;
+    const message = typeof settings.confirm.message === 'string' ? settings.confirm.message : result?.buttonConfirmationMessage;
+    if (message === undefined) throw new Error(t('dbx.button.failed'));
     confirm({
       ...settings.confirm,
+      message: message || t('dbx.button.confirmDefault'),
       locationKey: location.key,
       navigationId: staged ? press.current?.requestId : undefined,
       trigger,
       fallbackError: t('dbx.button.failed'),
-      onAccept: () => execute(settings, staged ? 'afterConfirmation' : undefined),
+      onAccept: async () => { await execute(settings, staged ? 'afterConfirmation' : undefined); },
       onCancel: () => { press.current = undefined; },
     });
   };
@@ -101,7 +105,7 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
   return (
     <span className="qdb-button-cell">
       <button ref={button} type="button" className="qdb-button-trigger" data-database-button=""
-        disabled={!run || !settings || !databaseButtonSteps(settings).some((step) => step !== 'confirm') || busy}
+        disabled={!run || !settings || !databaseButtonSteps(settings).length || busy}
         aria-busy={busy || undefined}
         aria-haspopup={settings?.confirm ? 'dialog' : undefined}
         onClick={(event) => {
