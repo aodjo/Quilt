@@ -8,6 +8,7 @@ import { isLinkedViewId, linkedViewForCurrentSchema } from './database-linked';
 import { dependencySettingsForSchema, normalizeDatabase } from './database';
 import type {
   DbChartGroupScope,
+  DbDashboardFilter,
   DbData,
   DbFilter,
   DbFilterExpression,
@@ -325,6 +326,23 @@ function copyView(
         return copied ? [{ ...widget, sourceId: copied }] : [];
       });
       return widgets.length ? [{ ...row, widgets }] : [];
+    }),
+    dashboardFilters: view.dashboardFilters?.flatMap<DbDashboardFilter>((rule) => {
+      const target = rule.sourceId;
+      const copy = target && maps.pageIds.get(target);
+      if (target && !copy) return [];
+      if (rule.scope === 'source' && (!target || target === sourceId)) {
+        const condition = copyCondition(rule.condition);
+        return condition ? [{ ...rule, sourceId: undefined, condition }] : [];
+      }
+      const reference = target && maps.sourceDatabases?.get(target)?.schema.properties.find(({ id }) => id === rule.condition.propertyId);
+      const property = reference || { id: rule.condition.propertyId, name: rule.propertyName, type: rule.propertyType };
+      if (property.type === 'relation' && !property.relation && filterUsesValue(rule.condition.operator)) return [];
+      const mapper = operandMapper(property, maps);
+      const originalValue = rule.condition.value;
+      const value = mapper && originalValue !== undefined ? copyOperand(originalValue, mapper) : originalValue;
+      return originalValue !== undefined && value === undefined ? []
+        : [{ ...rule, sourceId: copy || undefined, condition: { ...rule.condition, value } }];
     }),
     filters: copyExpressions(view.filters),
     conditionalColors: view.conditionalColors?.flatMap((rule) => {

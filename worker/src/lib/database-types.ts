@@ -335,6 +335,14 @@ export interface DbDashboardRow {
   height: number;
   widgets: DbDashboardWidget[];
 }
+export interface DbDashboardFilter {
+  scope: 'shared' | 'source';
+  sourceId?: string;
+  propertyName: string;
+  propertyType: DbPropertyType;
+  /** Shared select and status choices use labels across independent schemas. */
+  condition: DbFilter;
+}
 export const FEED_LOAD_LIMITS = [10, 25, 50, 100] as const;
 export interface DatabaseFeedReaction {
   emoji: string;
@@ -566,6 +574,7 @@ export interface DbView {
   showPageIcons?: boolean;
   feedShowAuthor?: boolean;
   dashboard?: DbDashboardRow[];
+  dashboardFilters?: DbDashboardFilter[];
   feedWrapProperties?: boolean;
   feedLoadLimit?: (typeof FEED_LOAD_LIMITS)[number];
   wrappedProperties?: string[];
@@ -723,6 +732,7 @@ export type DbMutation =
       id: string;
       patch: Partial<DbView>;
       expectedDashboard?: DbDashboardRow[];
+      expectedDashboardFilters?: DbDashboardFilter[];
       formProperties?: DbFormNewProperty[];
       formPropertyEdits?: DbFormPropertyEdit[];
       subItemsEnabled?: boolean;

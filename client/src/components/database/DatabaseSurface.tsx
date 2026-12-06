@@ -35,7 +35,7 @@ import {
   walkSubItems,
   type SubItemOutline,
 } from '../../lib/databaseSubItems';
-import type { DbBulkRowMutation, DbChartSlice, DbDashboardRow, DbGroupSettings } from '../../../../worker/src/lib/database-types';
+import type { DbBulkRowMutation, DbChartSlice, DbDashboardFilter, DbDashboardRow, DbGroupSettings } from '../../../../worker/src/lib/database-types';
 import { splitDatabaseDate } from '../../../../worker/src/lib/database-date';
 import { createDatabaseDateFilterContext } from '../../../../worker/src/lib/database-date-filter';
 import { filterConditions } from '../../../../worker/src/lib/database-filters';
@@ -77,6 +77,7 @@ interface Props {
   onOpenRow?: (row: DbRow) => void;
   onOpenDashboardRow?: (row: DbRow, view: DbView) => void;
   onSaveDashboard?: (layout: DbDashboardRow[], expected: DbDashboardRow[]) => Promise<unknown>;
+  onSaveDashboardFilters?: (filters: DbDashboardFilter[], expected: DbDashboardFilter[]) => Promise<unknown>;
   dashboardStartsEditing?: boolean;
   propertyComments?: TablePropertyComments;
   rowDiscussions?: DatabaseRowDiscussions;
@@ -215,6 +216,7 @@ export function DatabaseSurface({
   onOpenRow,
   onOpenDashboardRow,
   onSaveDashboard,
+  onSaveDashboardFilters,
   dashboardStartsEditing,
   propertyComments,
   rowDiscussions,
@@ -261,7 +263,8 @@ export function DatabaseSurface({
   if (view.type === 'dashboard') {
     return <Suspense fallback={<p role="status" className="qdb-empty">{t('common.loading')}</p>}>
       <DatabaseDashboard data={data} view={view} query={query} databaseId={databaseId} readOnly={readOnly}
-        canLoadSource={!!databaseId && !publicLink} onSave={onSaveDashboard} startEditing={dashboardStartsEditing}
+        canLoadSource={!!databaseId && !publicLink} onSave={onSaveDashboard} onSaveFilters={onSaveDashboardFilters}
+        startEditing={dashboardStartsEditing}
         onOpen={onOpenDashboardRow ?? onOpenRow} onUpdate={onUpdate} />
     </Suspense>;
   }

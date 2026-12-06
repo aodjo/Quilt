@@ -1,6 +1,11 @@
 .qdb-dashboard { display: grid; gap: 14px; min-width: 0; padding-block: 10px 20px; }
-.qdb-dashboard-toolbar { display: flex; justify-content: flex-end; gap: 8px; }
-.qdb-dashboard-toolbar button, .qdb-dashboard-add-row, .qdb-dashboard-row-actions button, .qdb-dashboard-widget-controls button, .qdb-dashboard-picker button {
+.qdb-dashboard-toolbar { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px; }
+.qdb-dashboard-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.qdb-dashboard-filter-picker { min-width: min(250px, 90vw); }
+.qdb-dashboard-filter-picker input[type='search'] { width: 100%; }
+.qdb-dashboard-filter-source { display: flex; justify-content: space-between; gap: 10px; padding: 6px 8px 2px; color: var(--text-secondary); font-size: 12px; }
+.qdb-dashboard-filter-source span { font-size: 11px; }
+.qdb-dashboard-toolbar > button, .qdb-dashboard-add-row, .qdb-dashboard-row-actions button, .qdb-dashboard-widget-controls button, .qdb-dashboard-picker button {
   display: inline-flex;
   min-height: 28px;
   align-items: center;

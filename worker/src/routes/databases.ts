@@ -582,13 +582,24 @@ async function validateReferences(
     return targets.get(targetId)!;
   };
   for (const dashboard of next.views) {
-    const saved = previous.views.find(({ id }) => id === dashboard.id)?.dashboard;
+    const previousView = previous.views.find(({ id }) => id === dashboard.id);
+    const saved = previousView?.dashboard;
     const known = new Set(saved?.flatMap(({ widgets }) => widgets.map(({ sourceId, viewId }) => JSON.stringify([sourceId, viewId]))));
     for (const widget of dashboard.dashboard?.flatMap(({ widgets }) => widgets) ?? []) {
       if (known.has(JSON.stringify([widget.sourceId, widget.viewId]))) continue;
       const target = !widget.sourceId || widget.sourceId === page.id ? next : await resolveTarget(widget.sourceId);
       if (!target?.views.some(({ id, type }) => id === widget.viewId && canUseDashboardView(type)))
         deny('Dashboard widget view is unavailable', 403);
+    }
+    const oldFilters = new Map(previousView?.dashboardFilters?.map((rule) => [rule.condition.id, rule]));
+    const widgetSources = new Set(dashboard.dashboard?.flatMap(({ widgets }) => widgets.map(({ sourceId }) => sourceId ?? page.id)));
+    for (const rule of dashboard.dashboardFilters ?? []) {
+      if (rule.scope !== 'source' || equal(rule, oldFilters.get(rule.condition.id))) continue;
+      const databaseId = rule.sourceId ?? page.id;
+      if (!widgetSources.has(databaseId)) deny('Dashboard filter source has no widgets');
+      const target = databaseId === page.id ? next : await resolveTarget(databaseId);
+      if (!target?.schema.properties.some(({ id, type }) => id === rule.condition.propertyId && type === rule.propertyType))
+        deny('Dashboard filter property is unavailable', 403);
     }
   }
   const previousTabs = new Map(previous.rowLayoutTabs?.tabs.map((tab) => [tab.id, tab]));
@@ -1962,6 +1973,13 @@ databaseRouter.post('/:id/duplicate', async (c) => {
           ...view,
           dashboard: view.dashboard.map((row) => ({ ...row, widgets: row.widgets.map((widget) =>
             widget.sourceId === source.id ? { ...widget, sourceId: undefined } : widget) })),
+          dashboardFilters: view.dashboardFilters?.flatMap((rule) => {
+            if (rule.scope === 'shared') return [rule];
+            const hasWidget = view.dashboard?.some(({ widgets }) => widgets.some(({ sourceId }) =>
+              (sourceId ?? source.id) === (rule.sourceId ?? source.id)));
+            if (!hasWidget) return [];
+            return [rule.sourceId === source.id ? { ...rule, sourceId: undefined } : rule];
+          }),
         } : view)),
         schema: { properties: data.schema.properties.map((prop) => selfRelations.has(prop.id)
           ? { ...prop, relation: { databaseId: destination.id } } : prop) },

@@ -887,6 +887,7 @@ function DatabasePanel({
         rowOrder: undefined,
         chartSlices: undefined,
         dashboard: undefined,
+        dashboardFilters: undefined,
         form: undefined,
         defaultTemplateId: undefined,
         statusDisplay: undefined,
@@ -1187,6 +1188,8 @@ function DatabasePanel({
         dashboardStartsEditing={newDashboardView === view.id}
         onSaveDashboard={canConfigure && !publicLink && !archivedOnly ? (layout, expected) =>
           mutate({ type: 'view.update', id: view.id, patch: { dashboard: layout }, expectedDashboard: expected }) : undefined}
+        onSaveDashboardFilters={canConfigure && !publicLink && !archivedOnly ? (filters, expected) =>
+          mutate({ type: 'view.update', id: view.id, patch: { dashboardFilters: filters }, expectedDashboardFilters: expected }) : undefined}
         propertyComments={tableCommentsEnabled ? {
           counts: discussionCounts.properties, canComment: canCommentOnDatabase,
           onOpen: (row, property) => void openDiscussion(row, property),

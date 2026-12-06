@@ -1,13 +1,14 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Copy, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
 import * as api from '../../lib/api';
 import { rowOpenMode } from '../../lib/databaseView';
-import { canUseDashboardView } from '../../../../worker/src/lib/database-dashboard';
+import { canUseDashboardView, dashboardWidgetView } from '../../../../worker/src/lib/database-dashboard';
 import { DASHBOARD_ROW_WIDGET_LIMIT, DASHBOARD_WIDGET_LIMIT,
-  type DbDashboardRow, type DbDashboardWidget } from '../../../../worker/src/lib/database-types';
+  type DbDashboardFilter, type DbDashboardRow, type DbDashboardWidget } from '../../../../worker/src/lib/database-types';
+import { DashboardFilterBar, type DashboardFilterSource } from './DashboardFilterBar';
 import { DatabaseSurface } from './DatabaseSurface';
 import { RowDetail } from './RowDetail';
 import './database-dashboard.css';
@@ -17,6 +18,18 @@ type WidgetPickerTarget = { rowId?: string; widget?: DbDashboardWidget };
 type LocatedRow = (row: api.DbRow, view: api.DbView) => void;
 type UpdateCell = (row: api.DbRow, property: api.DbProperty, value: api.DbValue) => void;
 const noRows: DbDashboardRow[] = [];
+const noFilters: DbDashboardFilter[] = [];
+type FilterDraft = { expected: DbDashboardFilter[]; filters: DbDashboardFilter[] };
+
+function restoreFilterDraft(key?: string): FilterDraft | undefined {
+  if (!key) return;
+  try {
+    const draft = JSON.parse(localStorage.getItem(key) ?? 'null') as FilterDraft | null;
+    if (draft && Array.isArray(draft.expected) && Array.isArray(draft.filters) &&
+        draft.filters.every((rule) => typeof rule?.propertyName === 'string' &&
+          typeof rule.propertyType === 'string' && typeof rule.condition?.id === 'string')) return draft;
+  } catch { /* Local preferences are optional. */ }
+}
 
 function WidgetPicker({ target, databaseId, data, onSelect, onCancel }: {
   target: WidgetPickerTarget;
@@ -65,38 +78,32 @@ function WidgetPicker({ target, databaseId, data, onSelect, onCancel }: {
   </form>;
 }
 
-function DashboardWidget({ widget, data, databaseId, query, readOnly, canLoadSource, onOpen, onUpdate, controls }: {
+function DashboardWidget({ widget, source, databaseId, query, readOnly, canLoadSource, loading, filters,
+  onOpen, onUpdate, onRemoteData, controls }: {
   widget: DbDashboardWidget;
-  data: api.DbData;
+  source?: api.DbData;
   databaseId?: string;
   query?: string;
   readOnly: boolean;
   canLoadSource: boolean;
+  loading: boolean;
+  filters: DbDashboardFilter[];
   onOpen?: LocatedRow;
   onUpdate?: UpdateCell;
+  onRemoteData: (sourceId: string, data: api.DbData) => void;
   controls?: ReactNode;
 }) {
   const { t } = useI18n(), { theme, refreshPages } = useAppContext();
   const navigate = useNavigate();
-  const [remote, setRemote] = useState<{ sourceId: string; data?: api.DbData }>();
   const [peekId, setPeekId] = useState<string>();
   const [error, setError] = useState('');
   const isLocal = !widget.sourceId || widget.sourceId === databaseId;
   const sourceId = widget.sourceId ?? databaseId;
-  const source = isLocal ? data : remote?.sourceId === sourceId ? remote?.data : undefined;
   const view = source?.views.find(({ id, type }) => id === widget.viewId && canUseDashboardView(type));
-  const remoteLoading = !isLocal && canLoadSource && remote?.sourceId !== sourceId;
+  const filteredView = useMemo(() => source && view ? dashboardWidgetView(source, view, filters, sourceId, databaseId)
+    : undefined, [source, view, filters, sourceId, databaseId]);
   const peekRow = source?.rows.find(({ id }) => id === peekId);
   const canUpdate = !readOnly && (isLocal ? !!onUpdate : source?.permission === 'full' || source?.permission === 'edit');
-  useEffect(() => {
-    if (isLocal || !sourceId || !canLoadSource) return;
-    const request = new AbortController();
-    void api.fetchDatabase(sourceId, request.signal).then((data) => {
-      if (!request.signal.aborted) setRemote({ sourceId, data });
-    }).catch(() => { if (!request.signal.aborted) setRemote({ sourceId }); });
-    return () => request.abort();
-  }, [isLocal, sourceId, canLoadSource]);
-
   const open = async (row: api.DbRow) => {
     if (!view) return;
     if (isLocal && onOpen) return onOpen(row, view);
@@ -114,8 +121,7 @@ function DashboardWidget({ widget, data, databaseId, query, readOnly, canLoadSou
     if (!sourceId || !canUpdate) return;
     try {
       const updated = await api.mutateDatabase(sourceId, { type: 'row.update', id: row.id, cells: { [propertyId]: value } });
-      setRemote((current) => current?.sourceId === sourceId && (current.data?.revision ?? 0) <= updated.revision
-        ? { sourceId, data: updated } : current);
+      onRemoteData(sourceId, updated);
       setError('');
     } catch { setError(t('dbx.saveFailed')); }
   };
@@ -123,13 +129,13 @@ function DashboardWidget({ widget, data, databaseId, query, readOnly, canLoadSou
   return <article className="qdb-dashboard-widget" data-dashboard-widget={widget.id}>
     <header><h3>{view?.name ?? t('dbx.dashboard.unavailable')}</h3>{controls}</header>
     <div className="qdb-dashboard-widget-content">
-      {source && view ? <DatabaseSurface data={source} view={view} query={query} databaseId={canLoadSource ? sourceId : undefined}
+      {source && filteredView ? <DatabaseSurface data={source} view={filteredView} query={query} databaseId={canLoadSource ? sourceId : undefined}
         readOnly={!canUpdate} onOpenRow={controls || (!onOpen && !canLoadSource) ? undefined : (row) => void open(row)}
         onUpdate={canUpdate ? (row, property, value) => {
           if (isLocal) onUpdate?.(row, property, value);
           else void update(row, property.id, value);
         } : undefined}
-      /> : <p className="qdb-empty">{t(remoteLoading ? 'common.loading' : 'dbx.dashboard.unavailable')}</p>}
+      /> : <p className="qdb-empty">{t(loading ? 'common.loading' : 'dbx.dashboard.unavailable')}</p>}
       {error && <p role="alert">{error}</p>}
     </div>
     {sourceId && source && view && peekRow && !controls && <RowDetail databaseId={sourceId} row={peekRow} data={source}
@@ -140,7 +146,8 @@ function DashboardWidget({ widget, data, databaseId, query, readOnly, canLoadSou
   </article>;
 }
 
-export function DatabaseDashboard({ data, view, databaseId, query, readOnly, canLoadSource, startEditing, onSave, onOpen, onUpdate }: {
+export function DatabaseDashboard({ data, view, databaseId, query, readOnly, canLoadSource, startEditing,
+  onSave, onSaveFilters, onOpen, onUpdate }: {
   data: api.DbData;
   view: api.DbView;
   databaseId?: string;
@@ -149,11 +156,19 @@ export function DatabaseDashboard({ data, view, databaseId, query, readOnly, can
   canLoadSource: boolean;
   startEditing?: boolean;
   onSave?: (layout: DbDashboardRow[], expected: DbDashboardRow[]) => Promise<unknown>;
+  onSaveFilters?: (filters: DbDashboardFilter[], expected: DbDashboardFilter[]) => Promise<unknown>;
   onOpen?: LocatedRow;
   onUpdate?: UpdateCell;
 }) {
   const { t } = useI18n();
+  const { user } = useAppContext();
   const current = view.dashboard ?? noRows;
+  const savedFilters = view.dashboardFilters ?? noFilters;
+  const filterStorageKey = databaseId && canLoadSource && user
+    ? `quilt.dashboardFilters.${JSON.stringify([user.id, databaseId, view.id])}` : undefined;
+  const [filterDraft, setFilterDraft] = useState(() => restoreFilterDraft(filterStorageKey));
+  const [filterSaving, setFilterSaving] = useState(false);
+  const [remote, setRemote] = useState<Record<string, api.DbData | null>>({});
   const [edit, setEdit] = useState<{ expected: DbDashboardRow[]; rows: DbDashboardRow[] } | undefined>(() =>
     startEditing ? { rows: current, expected: current } : undefined);
   const [picker, setPicker] = useState<WidgetPickerTarget>();
@@ -161,7 +176,48 @@ export function DatabaseDashboard({ data, view, databaseId, query, readOnly, can
   const [error, setError] = useState('');
   const editing = !!edit && !!onSave;
   const rows = editing ? edit.rows : current;
-  const total = rows.reduce((count, row) => count + row.widgets.length, 0);
+  const filters = filterDraft?.filters ?? savedFilters;
+  const widgetList = rows.flatMap(({ widgets }) => widgets);
+  const remoteKey = JSON.stringify([...new Set(widgetList.flatMap(({ sourceId }) =>
+    sourceId && sourceId !== databaseId ? [sourceId] : []))].sort());
+  const acceptRemote = (id: string, result: api.DbData | null) => setRemote((previous) =>
+    result && (previous[id]?.revision ?? 0) > result.revision ? previous : { ...previous, [id]: result });
+  useEffect(() => {
+    if (!canLoadSource) return;
+    const ids = JSON.parse(remoteKey) as string[];
+    const request = new AbortController();
+    let generation = 0;
+    const load = () => {
+      const attempt = ++generation;
+      ids.forEach((id) => {
+        void api.fetchDatabase(id, request.signal).then((result) => {
+          if (!request.signal.aborted && attempt === generation) acceptRemote(id, result);
+        }).catch(() => { if (!request.signal.aborted && attempt === generation) acceptRemote(id, null); });
+      });
+    };
+    setRemote((previous) => Object.fromEntries(Object.entries(previous).filter(([id]) => ids.includes(id))));
+    load();
+    window.addEventListener('focus', load);
+    return () => { request.abort(); window.removeEventListener('focus', load); };
+  }, [canLoadSource, remoteKey]);
+  useEffect(() => {
+    if (!filterStorageKey) return;
+    try {
+      if (filterDraft) localStorage.setItem(filterStorageKey, JSON.stringify(filterDraft));
+      else localStorage.removeItem(filterStorageKey);
+    } catch { /* Local preferences are optional. */ }
+  }, [filterDraft, filterStorageKey]);
+  const sources = new Map<string | undefined, DashboardFilterSource>();
+  for (const widget of widgetList) {
+    const id = widget.sourceId === databaseId ? undefined : widget.sourceId;
+    const source = id ? remote[id] : data;
+    const savedView = source?.views.find(({ id, type }) => widget.viewId === id && canUseDashboardView(type));
+    if (!source || !savedView) continue;
+    const entry = sources.get(id) ?? { id, data: source, views: [] };
+    if (!entry.views.some(({ id }) => id === savedView.id)) entry.views.push(savedView);
+    sources.set(id, entry);
+  }
+  const total = widgetList.length;
   const revise = (next: DbDashboardRow[]) => {
     if (!saving) setEdit((old) => old && { ...old, rows: next });
   };
@@ -198,12 +254,24 @@ export function DatabaseDashboard({ data, view, databaseId, query, readOnly, can
     catch (reason) { setError(reason instanceof Error ? reason.message : t('dbx.saveFailed')); }
     finally { setSaving(false); }
   }
+  async function saveFilters() {
+    if (!filterDraft || !onSaveFilters || filterSaving) return;
+    setFilterSaving(true);
+    setError('');
+    try { await onSaveFilters(filterDraft.filters, filterDraft.expected); setFilterDraft(undefined); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : t('dbx.saveFailed')); }
+    finally { setFilterSaving(false); }
+  }
   return <section className="qdb-dashboard" aria-label={t('dbx.layout.dashboard')} data-dashboard-editing={editing || undefined}>
-    {onSave && <header className="qdb-dashboard-toolbar">
-      {editing ? <>
+    {(onSave || sources.size > 0 || filters.length > 0) && <header className="qdb-dashboard-toolbar">
+      {(sources.size > 0 || filters.length > 0) && <DashboardFilterBar sources={[...sources.values()]} databaseId={databaseId}
+        workspaceId={canLoadSource ? api.getWorkspaceId() : null} filters={filters} changed={!!filterDraft} saving={filterSaving}
+        onChange={(filters) => { if (!filterSaving) setFilterDraft({ filters, expected: filterDraft?.expected ?? savedFilters }); }}
+        onReset={() => { setFilterDraft(undefined); setError(''); }} onSave={onSaveFilters ? () => void saveFilters() : undefined} />}
+      {onSave && (editing ? <>
         <button type="button" onClick={() => { setPicker(undefined); setEdit(undefined); setError(''); }} disabled={saving}>{t('common.cancel')}</button>
         <button type="button" onClick={() => void save()} disabled={saving}>{t('dbx.dashboard.done')}</button>
-      </> : <button type="button" onClick={() => setEdit({ rows: current, expected: current })}><Pencil size={15} />{t('dbx.dashboard.edit')}</button>}
+      </> : <button type="button" onClick={() => setEdit({ rows: current, expected: current })}><Pencil size={15} />{t('dbx.dashboard.edit')}</button>)}
     </header>}
     {error && <p role="alert">{error}</p>}
     {rows.map((row) => <div className="qdb-dashboard-row" key={row.id} data-dashboard-row={row.id}>
@@ -211,8 +279,10 @@ export function DatabaseDashboard({ data, view, databaseId, query, readOnly, can
         gridTemplateColumns: row.widgets.map(({ width }) => `minmax(0, ${width}fr)`).join(' '), height: row.height,
       }}>
         {row.widgets.map((widget, index) => <DashboardWidget key={widget.id} widget={widget}
-          data={data} databaseId={databaseId} query={query} readOnly={readOnly || editing} canLoadSource={canLoadSource}
-          onOpen={onOpen} onUpdate={onUpdate} controls={editing && <div className="qdb-dashboard-widget-controls">
+          source={sources.get(widget.sourceId === databaseId ? undefined : widget.sourceId)?.data}
+          databaseId={databaseId} query={query} readOnly={readOnly || editing} canLoadSource={canLoadSource} filters={filters}
+          loading={!!(canLoadSource && widget.sourceId && widget.sourceId !== databaseId && remote[widget.sourceId] === undefined)}
+          onOpen={onOpen} onUpdate={onUpdate} onRemoteData={acceptRemote} controls={editing && <div className="qdb-dashboard-widget-controls">
             <button type="button" aria-label={t('dbx.dashboard.changeView')} onClick={() => setPicker({ rowId: row.id, widget })}>
               <Pencil size={14} /></button>
             <button type="button" aria-label={t('dbx.dashboard.moveLeft')} disabled={index === 0} onClick={() => swap(row, index, -1)}><ArrowLeft size={14} /></button>

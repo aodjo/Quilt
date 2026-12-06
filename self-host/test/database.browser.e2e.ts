@@ -10566,6 +10566,98 @@ try {
   assert.equal(await viewerDashboard.getByText('외부 위젯 항목', { exact: true }).count(), 0);
   console.log('Verified: dashboard editing, saved layout and widget access in Chromium');
 
+  stage = 'dashboard filters across sources and widget visibility';
+  const filterDashboard = await create('전체 필터 대시보드');
+  const filterDashboardSource = await create('외부 프로젝트 소스');
+  const dashboardFilterDate = new Date().toISOString();
+  for (const [source, prefix, propertyId] of [[filterDashboard, '로컬', 'phase-local'],
+    [filterDashboardSource, '외부', 'phase-external']] as const) {
+    const [table] = (await request<DbData>(owner, `/api/database/${source.id}`)).views;
+    await mutate({ type: 'property.add', property: { id: propertyId, type: 'status', name: '진행 상태', options: [
+      { id: `${propertyId}-ready`, name: '검토 중', color: 'blue', statusCategory: 'inProgress' },
+      { id: `${propertyId}-done`, name: '출시 완료', color: 'green', statusCategory: 'complete' },
+    ] } }, source.id);
+    for (const [suffix, name, option] of [['ready', '진행', 'ready'], ['done', '완료', 'done'], ['other', '제외', 'done']]) {
+      await mutate({ type: 'row.add', row: { id: `${propertyId}-${suffix}`,
+        cells: { title: `${prefix} ${name}`, [propertyId]: `${propertyId}-${option}` },
+        createdAt: dashboardFilterDate, updatedAt: dashboardFilterDate } }, source.id);
+    }
+    await mutate({ type: 'view.add', view: { ...table, type: 'list', id: 'filtered-list', name: `${prefix} 목록`,
+      filterMode: 'or', filters: ['완료', '진행'].map((title, i) => ({ id: `item-${i}`, propertyId: 'title',
+        operator: 'equals', value: `${prefix} ${title}` })) } }, source.id);
+    if (source.id === filterDashboardSource.id) await mutate({ type: 'view.add', view: {
+      ...table, type: 'list', id: 'hidden-status', name: '상태를 숨긴 보기', hiddenProperties: [propertyId],
+    } }, source.id);
+  }
+  const [dashboardTable] = (await request<DbData>(owner, `/api/database/${filterDashboard.id}`)).views;
+  await mutate({ type: 'view.add', view: { ...dashboardTable, id: 'shared-filter-dashboard', type: 'dashboard', name: '함께 보기',
+    dashboard: [{ id: 'filter-widgets', height: 360, widgets: [
+      { id: 'filter-local', viewId: 'filtered-list', width: 25 },
+      { id: 'filter-external', sourceId: filterDashboardSource.id, viewId: 'filtered-list', width: 25 },
+      { id: 'filter-hidden', sourceId: filterDashboardSource.id, viewId: 'hidden-status', width: 25 },
+    ] }] } }, filterDashboard.id);
+  const filterDashboardUrl = `${origin}/${filterDashboard.id}?view=shared-filter-dashboard`;
+  await page.goto(filterDashboardUrl);
+  const filteredDashboard = page.getByRole('region', { name: t('dbx.layout.dashboard'), exact: true });
+  const localFilterWidget = filteredDashboard.locator('[data-dashboard-widget="filter-local"]');
+  const remoteFilterWidget = filteredDashboard.locator('[data-dashboard-widget="filter-external"]');
+  const hiddenFilterWidget = filteredDashboard.locator('[data-dashboard-widget="filter-hidden"]');
+  await remoteFilterWidget.getByRole('button', { name: '외부 진행', exact: true }).waitFor();
+  await filteredDashboard.getByRole('button', { name: t('dbx.filters'), exact: true }).click();
+  const dashboardFilterPicker = filteredDashboard.getByRole('dialog', { name: t('dbx.header.chooseFilterProperty'), exact: true });
+  await dashboardFilterPicker.getByRole('button', { name: t('dbx.dashboard.filterMultiple'), exact: true }).click();
+  const sharedFilterSearch = dashboardFilterPicker.getByRole('combobox', { name: t('dbx.header.chooseFilterProperty'), exact: true });
+  await sharedFilterSearch.fill('진행 상태');
+  assert.match(await sharedFilterSearch.getAttribute('aria-activedescendant') ?? '', /^\S+$/);
+  await sharedFilterSearch.press('Enter');
+  const filterCondition = filteredDashboard.getByRole('dialog', { name: t('dbx.header.filterFor', { name: '진행 상태' }), exact: true });
+  await filterCondition.getByRole('button', { name: t('dbx.filterValue'), exact: true }).click();
+  const statusFilterValues = filteredDashboard.getByRole('dialog', { name: t('dbx.filterValue'), exact: true });
+  await statusFilterValues.getByRole('checkbox', { name: '출시 완료', exact: true }).check();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await localFilterWidget.getByRole('button', { name: '로컬 진행', exact: true }).waitFor({ state: 'hidden' });
+  await remoteFilterWidget.getByRole('button', { name: '외부 진행', exact: true }).waitFor({ state: 'hidden' });
+  await hiddenFilterWidget.getByRole('button', { name: '외부 진행', exact: true }).waitFor();
+  await localFilterWidget.getByRole('button', { name: '로컬 완료', exact: true }).waitFor();
+  await remoteFilterWidget.getByRole('button', { name: '외부 완료', exact: true }).waitFor();
+  assert.equal(await localFilterWidget.getByRole('button', { name: '로컬 제외', exact: true }).count(), 0);
+  const globalFilterView = async () => (await request<DbData>(owner, `/api/database/${filterDashboard.id}`))
+    .views.find(({ id }) => id === 'shared-filter-dashboard')!;
+  assert.equal((await globalFilterView()).dashboardFilters, undefined);
+  await page.reload();
+  await localFilterWidget.getByRole('button', { name: '로컬 완료', exact: true }).waitFor();
+  assert.equal(await localFilterWidget.getByRole('button', { name: '로컬 진행', exact: true }).count(), 0);
+  await filteredDashboard.getByRole('button', { name: t('dbx.header.saveForEveryone'), exact: true }).click();
+  await filteredDashboard.getByRole('button', { name: t('dbx.header.saveForEveryone'), exact: true }).waitFor({ state: 'hidden' });
+  const storedDashboardFilter = (await globalFilterView()).dashboardFilters?.[0];
+  assert.equal(storedDashboardFilter?.scope, 'shared');
+  assert.deepEqual(storedDashboardFilter?.condition.statusTargets, [{ type: 'option', value: '출시 완료' }]);
+  for (const database of [filterDashboard, filterDashboardSource])
+    await request(owner, `/api/pages/${database.id}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'view' });
+  await viewer.goto(filterDashboardUrl);
+  const memberRemoteWidget = viewer.locator('[data-dashboard-widget="filter-external"]');
+  await memberRemoteWidget.getByRole('button', { name: '외부 완료', exact: true }).waitFor();
+  assert.equal(await memberRemoteWidget.getByRole('button', { name: '외부 진행', exact: true }).count(), 0);
+  await filteredDashboard.getByRole('button', { name: /진행 상태.*출시 완료/ }).click();
+  await filterCondition.getByRole('button', { name: t('dbx.removeFilter'), exact: true }).click();
+  await filteredDashboard.getByRole('button', { name: t('dbx.filters'), exact: true }).click();
+  await dashboardFilterPicker.getByRole('group', { name: filterDashboardSource.title, exact: true })
+    .getByRole('button', { name: '진행 상태', exact: true }).click();
+  await filterCondition.getByRole('button', { name: t('dbx.filterValue'), exact: true }).click();
+  await statusFilterValues.getByRole('checkbox', { name: '검토 중', exact: true }).check();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await remoteFilterWidget.getByRole('button', { name: '외부 완료', exact: true }).waitFor({ state: 'hidden' });
+  await remoteFilterWidget.getByRole('button', { name: '외부 진행', exact: true }).waitFor();
+  await hiddenFilterWidget.getByRole('button', { name: '외부 완료', exact: true }).waitFor();
+  await localFilterWidget.getByRole('button', { name: '로컬 완료', exact: true }).waitFor();
+  await localFilterWidget.getByRole('button', { name: '로컬 진행', exact: true }).waitFor();
+  await filteredDashboard.getByRole('button', { name: t('dbx.header.resetView'), exact: true }).click();
+  await remoteFilterWidget.getByRole('button', { name: '외부 완료', exact: true }).waitFor();
+  await remoteFilterWidget.getByRole('button', { name: '외부 진행', exact: true }).waitFor({ state: 'hidden' });
+  console.log('Verified: dashboard filters map options across sources, preserve existing OR logic, skip hidden properties and save separately');
+
   stage = 'inserting and editing an inline dashboard with the slash command';
   const dashboardDoc = await request<Page>(owner, '/api/pages', 'POST', {
     title: '대시보드를 넣을 문서', type: 'doc', scope: 'personal',

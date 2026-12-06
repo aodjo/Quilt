@@ -77,6 +77,8 @@ export function snapshotDatabaseDateFilterContext(
 ): DbData['dateFilterSnapshot'] {
   const properties = data.schema.properties;
   if (!data.views.some((view) => viewHasDatabaseDateFilters(view, properties) ||
+      view.dashboardFilters?.some(({ condition, propertyName, propertyType }) => dateConditionInView(condition,
+        [{ id: condition.propertyId, name: propertyName, type: propertyType }])) ||
       view.conditionalColors?.some(({ condition }) => dateConditionInView(condition, properties)))) return;
   return { now: context.now.toISOString(), timeZone: context.timeZone, weekStartsOn: context.weekStartsOn };
 }

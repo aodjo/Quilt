@@ -3,7 +3,7 @@ import { useAppContext } from '../../App';
 import { fetchWorkspace, type DbData } from '../../lib/api';
 import type { CellChoice } from './CellValue';
 
-export function useDatabaseChoices(data: DbData | null, workspaceId: string | null) {
+export function useDatabaseChoices(data: Pick<DbData, 'schema' | 'relationOptions'> | null, workspaceId: string | null) {
   const { user } = useAppContext();
   const [members, setMembers] = useState<{ workspaceId: string; people: CellChoice[] }>();
   useEffect(() => {

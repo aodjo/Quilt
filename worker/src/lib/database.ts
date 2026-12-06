@@ -79,6 +79,7 @@ import {
   FEED_LOAD_LIMITS,
   DASHBOARD_WIDGET_LIMIT,
   DASHBOARD_ROW_WIDGET_LIMIT,
+  type DbDashboardFilter,
   type DbDashboardRow,
   DATABASE_CHART_TYPES,
   DATABASE_CHART_AGGREGATIONS,
@@ -1656,6 +1657,50 @@ function dashboardRows(value: unknown): DbDashboardRow[] {
   return rows;
 }
 
+function dashboardFilters(value: unknown): DbDashboardFilter[] {
+  if (value === undefined) return [];
+  const input = array(value, 'dashboard filters');
+  if (input.length > DATABASE_FILTER_LIMIT) fail('Too many dashboard filters');
+  const filters = input.map((raw): DbDashboardFilter => {
+    const entry = object(raw, 'dashboard filter');
+    const { scope } = entry;
+    if (scope !== 'source' && scope !== 'shared') return fail('Invalid dashboard filter scope');
+    if (scope === 'shared' && entry.sourceId !== undefined) return fail('A shared dashboard filter cannot target a source');
+    const type = entry.propertyType as DbPropertyType;
+    if (!TYPES.includes(type) || type === 'button') return fail('Invalid dashboard filter property type');
+    const name = text(entry.propertyName, 'dashboard filter property name', MAX_DATABASE_PROPERTY_NAME_LENGTH).trim();
+    if (!name) return fail('A dashboard filter needs a property name');
+    const condition = object(entry.condition, 'dashboard filter condition');
+    const propertyId = scope === 'shared' ? 'shared' : id(condition.propertyId);
+    const targets = condition.statusTargets === undefined ? undefined : array(condition.statusTargets, 'dashboard filter status targets');
+    if (targets && type !== 'status') return fail('Status targets require a status property');
+    // Shared status operands name choices that have different IDs in each database.
+    const labels = new Map<string, string>();
+    const statusTargets = scope === 'shared' ? targets?.map((value, index) => {
+      const target = object(value, 'dashboard status target');
+      if (target.type !== 'option') return target;
+      const label = text(target.value, 'dashboard status option', 2000).trim();
+      if (!label) return fail('A dashboard status option needs a name');
+      const key = String(index);
+      labels.set(key, label);
+      return { type: 'option', value: key };
+    }) : targets;
+    const parsed = databaseFilterReader([{ id: propertyId, name, type }], 'stored')
+      .readCondition({ ...condition, propertyId, statusTargets }, id(condition.id));
+    if (parsed.statusTargets) {
+      parsed.statusTargets = parsed.statusTargets.map((target) => target.type === 'option'
+        ? { ...target, value: labels.get(target.value) ?? target.value } : target);
+      unique(parsed.statusTargets.map(({ type, value }) => `${type}:${value}`), 'dashboard status targets');
+    }
+    if (!isCompleteDatabaseFilter(parsed)) return fail('Incomplete dashboard filter');
+    if (typeof parsed.value === 'string' && parsed.value.length > 2000) return fail('Dashboard filter value is too long');
+    return { scope, propertyName: name, propertyType: type, condition: parsed,
+      ...(entry.sourceId !== undefined && { sourceId: id(entry.sourceId) }) };
+  });
+  unique(filters.map(({ condition }) => condition.id), 'dashboard filter identifiers');
+  return filters;
+}
+
 function view(
   raw: unknown,
   properties: DbProperty[],
@@ -1722,7 +1767,11 @@ function view(
     widths,
   };
   if (result.type === 'form') result.form = formView(value.form, properties, previous);
-  if (result.type === 'dashboard') result.dashboard = dashboardRows(value.dashboard);
+  if (result.type === 'dashboard') {
+    result.dashboard = dashboardRows(value.dashboard);
+    const dashboardConditions = dashboardFilters(value.dashboardFilters);
+    if (dashboardConditions.length) result.dashboardFilters = dashboardConditions;
+  }
   const rawColors = value.conditionalColors === undefined ? previousView?.conditionalColors : value.conditionalColors;
   if (rawColors !== undefined) {
     const rules = array(rawColors, 'conditional colors');
@@ -3350,6 +3399,13 @@ export function applyDatabaseMutation(
             (current !== JSON.stringify(dashboardRows(action.expectedDashboard)) &&
              current !== JSON.stringify(dashboardRows(patch.dashboard))))
           fail('The dashboard layout has changed. Reopen layout editing to continue.');
+      }
+      if (action.expectedDashboardFilters !== undefined) {
+        const current = JSON.stringify(old.dashboardFilters ?? []);
+        if (old.type !== 'dashboard' || patch.dashboardFilters === undefined ||
+            (current !== JSON.stringify(dashboardFilters(action.expectedDashboardFilters)) &&
+             current !== JSON.stringify(dashboardFilters(patch.dashboardFilters))))
+          fail('The dashboard filters have changed. Refresh before saving.');
       }
       if (patch.id !== undefined && patch.id !== old.id) fail('View identifiers are immutable');
       if (patch.type === 'map' && old.type !== 'map') ensureMapPlace(data, old.id, action.mapPlaceName);

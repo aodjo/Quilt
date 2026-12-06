@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { Hono } from 'hono';
 import type { AppEnv, Comment, Page, Workspace, TrashPreview } from '../../worker/src/types';
 import type {
-  DbButtonSettings, DbConditionalColorOperation, DbConditionalColorRule, DbDashboardRow, DbData, DbDeletedProperty, DbFilter, DbFilterExpression,
+  DbButtonSettings, DbConditionalColorOperation, DbConditionalColorRule, DbDashboardFilter, DbDashboardRow, DbData, DbDeletedProperty, DbFilter, DbFilterExpression,
   DbFormSharing, DbLinkedPropertyOperation, DbMutation, DbRowPageOptions, DbRowPropertyPlacement,
   DbRowLayoutTabOperation, DbRowPropertyModuleOperation, DbRowPropertySectionOperation, DbTemplate, DbValue,
 } from '../../worker/src/lib/database-types';
@@ -7961,6 +7961,21 @@ test('dashboard layouts persist saved view references with access checks and red
     assert.equal((await perform(save([{ ...layout[0], widgets: Array.from({ length: 5 }, (_, index) =>
       ({ ...local, id: `widget-${index}` })) }]))).status, 400);
     assert.deepEqual(stored(await f.get()), layout);
+    const titleName = (await f.get()).schema.properties.find(({ type }) => type === 'title')!.name;
+    const sharedFilter: DbDashboardFilter = { scope: 'shared', propertyName: titleName, propertyType: 'title',
+      condition: { id: 'title-present', propertyId: 'shared', operator: 'is_not_empty' } };
+    const outsideFilter: DbDashboardFilter = { scope: 'source', sourceId: source.id, propertyName: titleName, propertyType: 'title',
+      condition: { id: 'source-title', propertyId: 'title', operator: 'contains', value: 'internal' } };
+    const updateFilters = (dashboardFilters: DbDashboardFilter[], expectedDashboardFilters?: DbDashboardFilter[]): DbMutation => ({
+      type: 'view.update', id: 'overview', patch: { dashboardFilters }, expectedDashboardFilters,
+    });
+    const savedFilters = [sharedFilter, outsideFilter];
+    const savedDashboard = await f.mutate(updateFilters(savedFilters, []));
+    assert.deepEqual(savedDashboard.views.find(({ id }) => id === 'overview')?.dashboardFilters, savedFilters);
+    assert.deepEqual(stored(savedDashboard), layout);
+    assert.equal((await perform(updateFilters([sharedFilter], []))).status, 400);
+    assert.equal((await perform(updateFilters([{ ...outsideFilter, sourceId: outside.id }], savedFilters))).status, 400);
+    assert.equal((await perform(updateFilters([{ ...outsideFilter, condition: { ...outsideFilter.condition, propertyId: 'missing' } }], savedFilters))).status, 403);
     const share = await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
       email: 'member@example.test', permission: 'view',
     });
@@ -7975,7 +7990,9 @@ test('dashboard layouts persist saved view references with access checks and red
     const { publication: { slug } } = await publication.json() as { publication: { slug: string } };
     const published = await f.req('', `/api/public/${slug}`);
     const { content } = await published.json() as { content: string };
-    assert.deepEqual(stored(JSON.parse(content) as DbData), [{ ...layout[0], widgets: [local] }]);
+    const publicDashboard = JSON.parse(content) as DbData;
+    assert.deepEqual(stored(publicDashboard), [{ ...layout[0], widgets: [local] }]);
+    assert.deepEqual(publicDashboard.views.find(({ id }) => id === 'overview')?.dashboardFilters, [sharedFilter]);
     assert.equal(content.includes(source.id), false);
   } finally {
     await f.close();
