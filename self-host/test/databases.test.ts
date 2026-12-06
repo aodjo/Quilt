@@ -5203,6 +5203,105 @@ test('duplicate database persists both content modes and remaps self relations a
   }
 });
 
+test('duplicating a database copies its owned sources and saves independent views of linked sources', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const childId = crypto.randomUUID(), externalView = crypto.randomUUID(), extraView = crypto.randomUUID();
+    const sourcePath = `/api/database/${childId}`;
+    const external = await f.create('Shared research');
+    assert.equal((await f.req('owner', `${f.endpoint}/owned-sources`, 'POST', { id: childId })).status, 201);
+    assert.equal((await f.req('owner', `/api/pages/${childId}`, 'PUT', { title: 'Research notes' })).status, 200);
+    assert.equal((await f.req('owner', `${f.endpoint}/linked-sources`, 'POST', { id: extraView, sourceId: childId, viewId: childId })).status, 200);
+    assert.equal((await f.req('owner', `${f.endpoint}/linked-sources`, 'POST', { id: externalView, sourceId: external.id })).status, 200);
+    await f.mutate({ type: 'property.add', property: {
+      id: 'notes', type: 'relation', name: 'Notes', relation: { databaseId: childId },
+    } });
+    const mutateSource = (action: DbMutation, id: string = childId) => f.req('owner', `/api/database/${id}/mutate`, 'POST', action);
+    assert.equal((await mutateSource({ type: 'property.add', property: {
+      id: 'project', type: 'relation', name: 'Project', relation: { databaseId: f.page.id },
+    } })).status, 200);
+    const saveRow = (id: string, title: string, databaseId: string) => {
+      const now = new Date().toISOString();
+      return mutateSource({ type: 'row.add', row: { id, cells: { title }, createdAt: now, updatedAt: now } }, databaseId);
+    };
+    assert.equal((await saveRow('note', 'Original note', childId)).status, 200);
+    assert.equal((await saveRow('shared', 'Shared source row', external.id)).status, 200);
+    await f.addRow('project', 'Original project');
+    await f.mutate({ type: 'row.update', id: 'project', cells: { notes: ['note'] } });
+    assert.equal((await mutateSource({ type: 'row.update', id: 'note', cells: { project: ['project'] } })).status, 200);
+    const { pageId } = await (await f.req('owner', `${sourcePath}/row/note/page`)).json() as { pageId: string };
+    const content = templateBody('The note body');
+    assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content })).status, 200);
+    const editable = `/api/database/linked/${externalView}`;
+    const existing = await (await f.req('owner', editable)).json() as { data: DbData; viewRevision: string };
+    assert.equal((await f.req('owner', editable, 'PATCH', {
+      viewRevision: existing.viewRevision, view: { ...existing.data.views[0], name: 'Shared filtered view',
+        filters: [{ id: 'defined', propertyId: 'title', operator: 'is_not_empty' }] },
+    })).status, 200);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST',
+      { email: 'member@example.test', permission: 'view' })).status, 200);
+    const duplicate = (withContent: boolean) => f.req('owner', `${f.endpoint}/duplicate`, 'POST', { withContent, requestId: crypto.randomUUID() });
+    const readDatabase = async (id: string) => (await (await f.req('owner', `/api/database/${id}`)).json()) as DbData;
+    let changedDuringCopy = false;
+    f.db.batch = async (statements) => {
+      if (!changedDuringCopy && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('duplicate_view_changed'))) {
+        changedDuringCopy = true;
+        f.db.sqlite.prepare("UPDATE linked_database_views SET view_json=json_set(view_json,'$.name',?) WHERE id=?")
+          .run('Renamed during duplication', externalView);
+      }
+      return batch(statements);
+    };
+    for (const withContent of [true, false]) {
+      const response = await duplicate(withContent);
+      assert.equal(response.status, 201, await response.clone().text());
+      const copy = await response.json() as Page;
+      const path = `/api/database/${copy.id}`;
+      const { views } = await (await f.req('owner', `${path}/linked-sources`)).json() as { views: DatabaseSourceView[] };
+      assert.equal(views.length, 3);
+      const clonedSource = views[0]!.sourceId!;
+      assert.ok(clonedSource && clonedSource !== childId);
+      assert.deepEqual(views.map(({ sourceId, owned }) => [sourceId, owned ?? false]),
+        [[clonedSource, true], [clonedSource, true], [external.id, false]]);
+      assert.equal(views[0]?.sourceTitle, 'Research notes');
+      assert.equal(views[2]?.view?.name, 'Renamed during duplication');
+      const originalViewIds = new Set<string>([childId, extraView, externalView]);
+      assert.equal(views.some(({ id }) => originalViewIds.has(id)), false);
+      assert.equal((await f.req('member', `/api/database/${clonedSource}`)).status, 403);
+      assert.equal((await f.req('owner', `/api/pages/${copy.id}/sharing/people`, 'POST',
+        { email: 'member@example.test', permission: 'view' })).status, 200);
+      assert.equal((await f.req('member', `/api/database/${clonedSource}`)).status, 200);
+      assert.equal((await f.req('member', `/api/database/linked/${views[2]!.id}`)).status, 403);
+      const [rootData, childData] = await Promise.all([readDatabase(copy.id), readDatabase(clonedSource)]);
+      assert.equal(rootData.schema.properties.find(({ id }) => id === 'notes')?.relation?.databaseId, clonedSource);
+      assert.equal(childData.schema.properties.find(({ id }) => id === 'project')?.relation?.databaseId, copy.id);
+      assert.equal(rootData.rows.length, Number(withContent));
+      assert.equal(childData.rows.length, Number(withContent));
+      const shared = await (await f.req('owner', `/api/database/linked/${views[2]!.id}`)).json() as { data: DbData };
+      assert.equal(shared.data.rows[0]?.cells.title, 'Shared source row');
+      assert.equal(shared.data.views[0]?.filters[0]?.id, 'defined');
+      if (withContent) {
+        assert.equal(f.db.sqlite.prepare("SELECT count(*) AS count FROM pages_meta WHERE title='Projects (1)'").get()?.count, 1);
+        assert.deepEqual(rootData.rows[0]?.cells.notes, ['note']);
+        assert.deepEqual(childData.rows[0]?.cells.project, ['project']);
+        const rowPageId = childData.rows[0]?.pageId;
+        assert.ok(rowPageId && rowPageId !== pageId);
+        const page = await (await f.req('owner', `/api/pages/${rowPageId}`)).json() as { content: string };
+        assert.equal(page.content, content);
+        assert.equal((await mutateSource({ type: 'row.update', id: 'note', cells: { title: 'Changed only in copy' } }, clonedSource)).status, 200);
+        assert.equal((await readDatabase(clonedSource)).rows[0]?.cells.title, 'Changed only in copy');
+      }
+    }
+    assert.equal((await readDatabase(childId)).rows[0]?.cells.title, 'Original note');
+    assert.equal((await readDatabase(f.page.id)).rows[0]?.cells.title, 'Original project');
+    assert.equal(changedDuringCopy, true);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});
+
 test('duplicate database checks the parent and rejects embedded row content without committing a partial page', async () => {
   const f = await fixture();
   try {

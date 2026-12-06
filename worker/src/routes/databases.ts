@@ -120,6 +120,7 @@ import {
   databaseDuplicateCanReadReferences,
   databaseDuplicateReceipt,
   databaseDuplicateSourceDocuments,
+  databaseDuplicateTopology,
   type DatabaseDuplicateDocument,
   type DatabaseDuplicateRequest,
 } from '../db/database-duplicate';
@@ -570,7 +571,7 @@ async function validateReferences(
   next: DbData,
   previous: DbData,
   rows = next.rows,
-  newDatabase = false,
+  plannedDatabases?: ReadonlyMap<string, DbData>,
 ) {
   const oldRows = new Map(previous.rows.map((row) => [row.id, row]));
   const oldTemplates = new Map(previous.templates?.map((entry) => [entry.id, entry]));
@@ -586,7 +587,8 @@ async function validateReferences(
       validateTemplateContent(template.content);
   const targets = new Map<string, DbData | null>();
   const resolveTarget = async (targetId: string) => {
-    if (newDatabase && targetId === page.id) return next;
+    const planned = plannedDatabases?.get(targetId);
+    if (planned) return planned;
     if (!targets.has(targetId)) targets.set(targetId, await relatedDatabase(db, actorId, page, targetId));
     return targets.get(targetId)!;
   };
@@ -2176,6 +2178,71 @@ async function allowedDatabaseDuplicate(c: Context<AppEnv>, id: string) {
   return { source, ownerId: actorId };
 }
 
+function duplicateDashboard(view: DbView, sourceId: string, ids: ReadonlyMap<string, string>): DbView {
+  if (!view.dashboard) return view;
+  const remap = (id: string | undefined) => id === sourceId ? undefined : id && (ids.get(id) ?? id);
+  return {
+    ...view,
+    dashboard: view.dashboard.map((row) => ({ ...row, widgets: row.widgets.map((widget) =>
+      ({ ...widget, sourceId: remap(widget.sourceId) })) })),
+    dashboardFilters: view.dashboardFilters?.flatMap((rule) => {
+      if (rule.scope === 'shared') return [rule];
+      const hasWidget = view.dashboard?.some(({ widgets }) => widgets.some(({ sourceId: widgetSource }) =>
+        (widgetSource ?? sourceId) === (rule.sourceId ?? sourceId)));
+      return hasWidget ? [{ ...rule, sourceId: remap(rule.sourceId) }] : [];
+    }),
+  };
+}
+
+async function planDatabaseDuplicateEntry(
+  db: D1Database, actor: string, source: Page, destination: Page, withContent: boolean, ids: ReadonlyMap<string, string>,
+) {
+  const { data, raw } = await stored(db, source, false);
+  const copiedRelations = new Set(data.schema.properties.flatMap(({ id, relation }) =>
+    relation && ids.has(relation.databaseId) ? [id] : []));
+  const rowTitles = titleProperty(data).id;
+  const sourceRows = withContent ? data.rows : [];
+  const documentIds = sourceRows.flatMap(({ pageId }) => pageId ? [pageId] : []);
+  const sourceDocuments = await databaseDuplicateSourceDocuments(db, source, documentIds, actor);
+  if (sourceDocuments.length !== documentIds.length) return deny('A row page is no longer available', 409);
+  if (sourceDocuments.some(({ unsupported }) => unsupported))
+    return deny('A row page contains a nested page or linked database that cannot be copied', 409);
+  const sourceById = new Map(sourceDocuments.map((doc) => [doc.sourceId, doc]));
+  const documents = new Map<string, DatabaseDuplicateDocument>();
+  const date = new Date(destination.createdAt).toISOString();
+  const rows = sourceRows.map((row, order) => {
+    const { pageId, templateRequestHash: _receipt, uniqueNumber: _uniqueNumber, ...copy } = row;
+    const doc = pageId && sourceById.get(pageId);
+    if (doc) documents.set(row.id, { id: newId(), sourceId: doc.sourceId, generation: doc.generation, title: doc.title, order });
+    return { ...copy, cells: doc ? { ...copy.cells, [rowTitles]: doc.title } : copy.cells,
+      createdAt: date, updatedAt: date, createdBy: actor, updatedBy: actor };
+  });
+  const rowLayoutTabs = data.rowLayoutTabs && { ...data.rowLayoutTabs, tabs: data.rowLayoutTabs.tabs.flatMap((tab) => {
+    const copy = ids.get(tab.sourceId);
+    if (copy) return [{ ...tab, sourceId: copy }];
+    // An external relation points to the original host database.
+    return tab.relationPropertyId ? [] : [tab];
+  }) };
+  const templates = data.templates?.map((template) => withContent ? template : {
+    ...template, cells: Object.fromEntries(Object.entries(template.cells).map(([id, cell]) => [id, copiedRelations.has(id) ? [] : cell])),
+  });
+  const draft = normalizeDatabase({ ...data, title: destination.title, revision: 0, rows, templates, rowLayoutTabs,
+    uniqueIdCounter: undefined, structureLock: undefined, dateFilterSnapshot: undefined, publishedRowLayout: undefined,
+    views: data.views.map((view) => withoutDatabaseFormSharing(duplicateDashboard(view, source.id, ids))),
+    schema: { properties: data.schema.properties.map((prop) => {
+      const databaseId = prop.relation && ids.get(prop.relation.databaseId);
+      return databaseId ? { ...prop, relation: { databaseId } } : prop;
+    }) },
+  });
+  const referencedIds = [
+    ...draft.schema.properties.flatMap(({ relation }) => relation ? [relation.databaseId] : []),
+    ...(draft.rowLayoutTabs?.tabs.map(({ sourceId }) => sourceId) ?? []),
+    ...draft.views.flatMap(({ dashboard }) => dashboard?.flatMap(({ widgets }) =>
+      widgets.flatMap(({ sourceId }) => sourceId ? [sourceId] : [])) ?? []),
+  ];
+  return { source, destination, raw, draft, documents, referencedIds };
+}
+
 databaseRouter.post('/:id/duplicate', async (c) => {
   try {
     const raw = await readBody(c) as Partial<DatabaseDuplicateRequest> | null;
@@ -2199,75 +2266,49 @@ databaseRouter.post('/:id/duplicate', async (c) => {
         return c.json(copy, 201);
       }
 
-      const original = await stored(db, source, false);
       const stamp = Date.now();
       const baseTitle = source.title.trimEnd().slice(0, 996).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
       const title = `${baseTitle || (c.get('locale') === 'ko' ? '제목 없음' : 'Untitled')} (1)`;
       const destination: Page = {
         ...source, id: crypto.randomUUID(), title, ownerId, wrappedKey: null, createdAt: stamp, updatedAt: stamp,
       };
-      const data = original.data;
-      const selfRelations = new Set(data.schema.properties.filter(({ relation }) => relation?.databaseId === source.id).map(({ id }) => id));
-      const rowTitles = titleProperty(data).id;
-      const sourceRows = request.withContent ? data.rows : [];
-      const documentIds = sourceRows.flatMap(({ pageId }) => pageId ? [pageId] : []);
-      const sourceDocuments = await databaseDuplicateSourceDocuments(db, source, documentIds, actor.id);
-      if (sourceDocuments.length !== documentIds.length) return deny('A row page is no longer available', 409);
-      if (sourceDocuments.some(({ unsupported }) => unsupported))
-        return deny('A row page contains a nested page or linked database that cannot be copied', 409);
-      const sourceById = new Map(sourceDocuments.map((doc) => [doc.sourceId, doc]));
-      const documents = new Map<string, DatabaseDuplicateDocument>();
-      const date = new Date(stamp).toISOString();
-      const rows = sourceRows.map((row, order) => {
-        const { pageId, templateRequestHash: _receipt, uniqueNumber: _uniqueNumber, ...copy } = row;
-        const doc = pageId && sourceById.get(pageId);
-        if (doc) documents.set(row.id, { id: newId(), sourceId: doc.sourceId, generation: doc.generation, title: doc.title, order });
-        return { ...copy, cells: doc ? { ...copy.cells, [rowTitles]: doc.title } : copy.cells,
-          createdAt: date, updatedAt: date, createdBy: actor.id, updatedBy: actor.id };
-      });
-      const rowLayoutTabs = data.rowLayoutTabs && { ...data.rowLayoutTabs, tabs: data.rowLayoutTabs.tabs.flatMap((tab) => {
-        if (tab.sourceId === source.id) return [{ ...tab, sourceId: destination.id }];
-        // An external relation points to the original host database.
-        return tab.relationPropertyId ? [] : [tab];
-      }) };
-      const templates = data.templates?.map((template) => request.withContent ? template : {
-        ...template, cells: Object.fromEntries(Object.entries(template.cells).map(([id, cell]) => [id, selfRelations.has(id) ? [] : cell])),
-      });
-      const draft = normalizeDatabase({ ...data, title, revision: 0, rows, templates, rowLayoutTabs, uniqueIdCounter: undefined,
-        structureLock: undefined, dateFilterSnapshot: undefined, publishedRowLayout: undefined,
-        views: data.views.map((view) => withoutDatabaseFormSharing(view.dashboard ? {
-          ...view,
-          dashboard: view.dashboard.map((row) => ({ ...row, widgets: row.widgets.map((widget) =>
-            widget.sourceId === source.id ? { ...widget, sourceId: undefined } : widget) })),
-          dashboardFilters: view.dashboardFilters?.flatMap((rule) => {
-            if (rule.scope === 'shared') return [rule];
-            const hasWidget = view.dashboard?.some(({ widgets }) => widgets.some(({ sourceId }) =>
-              (sourceId ?? source.id) === (rule.sourceId ?? source.id)));
-            if (!hasWidget) return [];
-            return [rule.sourceId === source.id ? { ...rule, sourceId: undefined } : rule];
-          }),
-        } : view)),
-        schema: { properties: data.schema.properties.map((prop) => selfRelations.has(prop.id)
-          ? { ...prop, relation: { databaseId: destination.id } } : prop) },
-      });
-      const externalIds = [...new Set([
-        ...draft.schema.properties.flatMap(({ relation }) => relation ? [relation.databaseId] : []),
-        ...(draft.rowLayoutTabs?.tabs.map(({ sourceId }) => sourceId) ?? []),
-        ...draft.views.flatMap(({ dashboard }) => dashboard?.flatMap(({ widgets }) =>
-          widgets.flatMap(({ sourceId }) => sourceId ? [sourceId] : [])) ?? []),
-      ])].filter((id) => id !== destination.id);
+      const topology = await databaseDuplicateTopology(db, source.id);
+      const owned = await Promise.all(topology.sourceIds.map((id) => getPage(db, id)));
+      if (owned.some((entry) => entry?.type !== 'database' || entry.parentId !== source.id ||
+          entry.workspaceId !== source.workspaceId || entry.wrappedKey)) continue;
+      const originals = [source, ...owned.filter((entry): entry is Page => entry !== null)];
+      const destinations = [destination, ...originals.slice(1).map((entry): Page => ({
+        ...entry, id: crypto.randomUUID(), parentId: destination.id, scope: destination.scope, teamId: destination.teamId,
+        ownerId, wrappedKey: null, createdAt: stamp, updatedAt: stamp,
+      }))];
+      const ids = new Map(originals.map((entry, index) => [entry.id, destinations[index]!.id]));
+      const drafts = await Promise.all(originals.map((entry, index) =>
+        planDatabaseDuplicateEntry(db, actor.id, entry, destinations[index]!, request.withContent, ids)));
+      const plannedDatabases = new Map(drafts.map(({ destination, draft }) => [destination.id, draft]));
+      const externalIds = [...new Set(drafts.flatMap(({ referencedIds }) => referencedIds.filter((id) => !plannedDatabases.has(id))))];
       if (!await databaseDuplicateCanReadReferences(db, source, externalIds, actor.id))
         return deny('A related database is not accessible', 403);
-      await validateReferences(db, actor.id, destination, draft, {
+      await Promise.all(drafts.map(({ destination, draft }) => validateReferences(db, actor.id, destination, draft, {
         ...draft, schema: { properties: [] }, rows: [], templates: undefined, rowLayoutTabs: undefined, views: [],
-      }, draft.rows, true);
-      for (const row of draft.rows) {
-        const doc = documents.get(row.id);
-        if (doc) row.pageId = doc.id;
-      }
-      const content = JSON.stringify(draft);
-      if (new TextEncoder().encode(content).byteLength > 4 * 1024 * 1024) return deny('Database is too large');
-      if (await commitDatabaseDuplicate(db, source, destination, request, actor, original.raw, content, [...documents.values()], externalIds)) {
+      }, draft.rows, plannedDatabases)));
+      const copies = drafts.map(({ source, destination, raw, draft, documents }) => {
+        for (const row of draft.rows) {
+          const doc = documents.get(row.id);
+          if (doc) row.pageId = doc.id;
+        }
+        const content = JSON.stringify(draft);
+        if (new TextEncoder().encode(content).byteLength > 4 * 1024 * 1024) return deny('Database is too large');
+        return { source, destination, raw, content, documents: [...documents.values()] };
+      });
+      const views = topology.views.map((view) => {
+        const copyId = crypto.randomUUID(), copySourceId = ids.get(view.sourceId) ?? view.sourceId;
+        const originalView = JSON.parse(view.viewJson) as DbView;
+        const copiedSource = plannedDatabases.get(copySourceId);
+        const copiedView = copiedSource
+          ? linkedViewForCurrentSchema(duplicateDashboard(originalView, view.sourceId, ids), copiedSource) : originalView;
+        return { ...view, copyId, copySourceId, copyViewJson: JSON.stringify({ ...copiedView, id: copyId }) };
+      });
+      if (await commitDatabaseDuplicate(db, copies[0]!, copies.slice(1), views, request, actor, externalIds)) {
         const committed = await getPage(db, destination.id);
         if (committed) return c.json(committed, 201);
       }
