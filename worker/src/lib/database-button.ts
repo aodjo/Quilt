@@ -1,5 +1,5 @@
 import { validateFormula } from './database-formula';
-import type { DbButtonCreatePage, DbButtonOpen, DbButtonPhase, DbButtonSettings, DbButtonStep, DbButtonVariable } from './database-types';
+import type { DbButtonConfirmation, DbButtonConfirmationPhase, DbButtonCreatePage, DbButtonOpen, DbButtonPhase, DbButtonSettings, DbButtonStep, DbButtonVariable } from './database-types';
 
 export const databaseButtonCreationStep = (id?: string): DbButtonStep => id === undefined ? 'create' : `createPage:${id}`;
 
@@ -17,6 +17,13 @@ export function databaseButtonOpenings(settings: DbButtonSettings) {
   return actions;
 }
 
+export function databaseButtonConfirmations(settings: DbButtonSettings) {
+  const actions = new Map<DbButtonStep, DbButtonConfirmation>();
+  if (settings.confirm) actions.set('confirm', settings.confirm);
+  for (const { id, ...action } of settings.confirmations ?? []) actions.set(`confirm:${id}`, action);
+  return actions;
+}
+
 export function databaseButtonEdits(settings: DbButtonSettings) {
   return [...(settings.edits ?? []), ...[...databaseButtonCreations(settings).values()].flatMap(({ edits }) => edits ?? []),
     ...(settings.editPages?.flatMap(({ edits }) => edits) ?? [])];
@@ -24,7 +31,7 @@ export function databaseButtonEdits(settings: DbButtonSettings) {
 
 export function databaseButtonSteps(settings: DbButtonSettings): DbButtonStep[] {
   const defaults: DbButtonStep[] = [];
-  if (settings.confirm) defaults.push('confirm');
+  defaults.push(...databaseButtonConfirmations(settings).keys());
   settings.variables?.forEach((_, index) => defaults.push(`variables:${index}`));
   if (settings.edits?.length) defaults.push('editRow');
   settings.editPages?.forEach((_, index) => defaults.push(`editPages:${index}`));
@@ -37,17 +44,42 @@ export function databaseButtonSteps(settings: DbButtonSettings): DbButtonStep[] 
   return [...active, ...defaults.filter((step) => !active.includes(step))];
 }
 
-export function databaseButtonPhaseSteps(settings: DbButtonSettings, phase?: DbButtonPhase) {
+interface ButtonExecution {
+  steps: DbButtonStep[];
+  previousPhase?: DbButtonPhase;
+  previousSteps?: DbButtonStep[];
+  confirmation?: DbButtonConfirmation;
+  nextPhase?: DbButtonConfirmationPhase;
+}
+
+export function databaseButtonExecution(settings: DbButtonSettings, phase?: DbButtonPhase): ButtonExecution | undefined {
   const steps = databaseButtonSteps(settings);
-  const confirmation = steps.indexOf('confirm');
-  if (phase === 'beforeConfirmation') return steps.slice(0, confirmation);
-  if (phase === 'afterConfirmation') return steps.slice(confirmation + 1);
-  return steps;
+  if (settings.confirmations?.length) {
+    const confirmations = databaseButtonConfirmations(settings);
+    const checkpoints = steps.flatMap((step, index) => confirmations.has(step) ? [index] : []);
+    const index = Number(phase?.slice('confirmation:'.length));
+    if (!Number.isInteger(index) || index < 0 || index > checkpoints.length || phase !== `confirmation:${index}`) return;
+    const start = index === 0 ? 0 : checkpoints[index - 1] + 1;
+    const end = checkpoints[index];
+    return {
+      steps: steps.slice(start, end),
+      ...(index > 0 && { previousPhase: `confirmation:${index - 1}`, previousSteps: steps.slice(0, start) }),
+      ...(end !== undefined && { confirmation: confirmations.get(steps[end]), nextPhase: `confirmation:${index + 1}` }),
+    };
+  }
+  const checkpoint = steps.indexOf('confirm');
+  if (!databaseButtonNeedsBeforeConfirmation(settings))
+    return phase === undefined ? { steps: steps.filter((step) => step !== 'confirm') } : undefined;
+  if (phase === 'beforeConfirmation') return { steps: steps.slice(0, checkpoint), confirmation: settings.confirm };
+  if (phase === 'afterConfirmation') return {
+    steps: steps.slice(checkpoint + 1), previousPhase: 'beforeConfirmation', previousSteps: steps.slice(0, checkpoint),
+  };
 }
 
 export function databaseButtonUsesSequence(settings?: DbButtonSettings) {
   return !!(settings?.order?.length || settings?.create || settings?.createPages?.length || settings?.notify || settings?.editPages?.length ||
-    settings?.openPages?.length || settings?.variables?.length || settings?.pageIcon !== undefined || Array.isArray(settings?.confirm?.message) ||
+    settings?.openPages?.length || settings?.variables?.length || settings?.pageIcon !== undefined || settings?.confirmations?.length ||
+    Array.isArray(settings?.confirm?.message) ||
     settings?.edits?.some(({ formula }) => formula !== undefined));
 }
 
@@ -93,6 +125,7 @@ export function databaseButtonVariableError(settings: DbButtonSettings): string 
   }
   const creations = databaseButtonCreations(settings);
   const openings = databaseButtonOpenings(settings);
+  const confirmations = databaseButtonConfirmations(settings);
   const created = new Set<DbButtonStep>();
   for (const [step, available] of databaseButtonVariableScopes(settings)) {
     const scalar = databaseButtonFormulaVariables(available);
@@ -109,8 +142,8 @@ export function databaseButtonVariableError(settings: DbButtonSettings): string 
         return 'Add the page before opening it.';
       if (destination.kind === 'variable' && !available.some(({ id, page }) => id === destination.variableId && !!page))
         return 'Define a page variable before opening it.';
-    } else if (step === 'notify' || step === 'confirm') {
-      const message = step === 'notify' ? settings.notify?.message : settings.confirm?.message;
+    } else if (step === 'notify' || confirmations.has(step)) {
+      const message = step === 'notify' ? settings.notify?.message : confirmations.get(step)?.message;
       if (Array.isArray(message)) {
         for (const part of message) {
           if (part.type === 'formula') formulae.push(part.source);

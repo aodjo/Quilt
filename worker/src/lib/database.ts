@@ -1,5 +1,6 @@
 import type {
   DbAggregation,
+  DbButtonConfirmation,
   DbButtonCreatePage,
   DbButtonEdit,
   DbButtonEditPages,
@@ -38,13 +39,14 @@ import type {
   DbView,
 } from './database-types';
 import { buttonFormulaOutputError, validateFormula } from './database-formula';
-import { databaseButtonEdits, databaseButtonOpeningOrderValid, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError } from './database-button';
+import { databaseButtonConfirmations, databaseButtonEdits, databaseButtonOpeningOrderValid, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError } from './database-button';
 import { isCompleteDatabaseFilter } from './database-filter-match';
 import {
   DATABASE_OPTION_COLORS as COLORS,
   DATABASE_BUTTON_TARGET_TYPES,
   BUTTON_MESSAGE_CONTEXT,
   MAX_BUTTON_CONFIRMATION_LENGTH,
+  MAX_BUTTON_CONFIRMATIONS,
   MAX_BUTTON_OPEN_ACTIONS,
   MAX_BUTTON_PAGE_CREATE_ACTIONS,
   MAX_BUTTON_MESSAGE_LENGTH,
@@ -571,6 +573,14 @@ function buttonOpenTarget(raw: unknown): DbButtonOpen {
   }
 }
 
+function buttonConfirmation(value: Record<string, unknown>): DbButtonConfirmation {
+  const message = buttonMessage(value.message, 'confirmation');
+  const accept = text(value.accept, 'confirmation button', 60).trim();
+  const cancel = text(value.cancel, 'cancel button', 60).trim();
+  if (!accept || !cancel) fail('Button confirmation requires a message and both labels');
+  return { message, accept, cancel };
+}
+
 function buttonSettings(raw: unknown): DbButtonSettings {
   const value = object(raw, 'button settings');
   const settings: DbButtonSettings = {};
@@ -578,15 +588,16 @@ function buttonSettings(raw: unknown): DbButtonSettings {
     const label = text(value.label, 'button label', 100).trim();
     if (label) settings.label = label;
   }
-  if (value.confirm !== undefined) {
-    const confirm = object(value.confirm, 'button confirmation');
-    settings.confirm = {
-      message: buttonMessage(confirm.message, 'confirmation'),
-      accept: text(confirm.accept, 'confirmation button', 60).trim(),
-      cancel: text(confirm.cancel, 'cancel button', 60).trim(),
-    };
-    if (!settings.confirm.accept || !settings.confirm.cancel)
-      fail('Button confirmation requires a message and both labels');
+  if (value.confirm !== undefined) settings.confirm = buttonConfirmation(object(value.confirm, 'button confirmation'));
+  if (value.confirmations !== undefined) {
+    const actions = array(value.confirmations, 'button confirmation actions');
+    if (actions.length + Number(!!settings.confirm) > MAX_BUTTON_CONFIRMATIONS) fail('Too many button confirmation actions');
+    const confirmations = actions.map((raw) => {
+      const action = object(raw, 'button confirmation');
+      return { id: id(action.id), ...buttonConfirmation(action) };
+    });
+    unique(confirmations.map(({ id }) => id), 'button confirmation actions');
+    if (confirmations.length) settings.confirmations = confirmations;
   }
   if (value.open !== undefined) settings.open = buttonOpenTarget(value.open);
   if (value.openPages !== undefined) {
@@ -2180,6 +2191,12 @@ export function applyDatabaseMutation(
       for (const part of settings.notify.message)
         if (part.type === 'property' && !buttonMessageProperty(findProperty(part.propertyId)))
           fail('This property cannot be mentioned in a button notification');
+    for (const { message } of databaseButtonConfirmations(settings).values()) {
+      if (!Array.isArray(message)) continue;
+      for (const part of message)
+        if (part.type === 'property' && !buttonMessageProperty(findProperty(part.propertyId)))
+          fail('This property cannot be mentioned in a button confirmation');
+    }
   };
   const applyRowEdits = (
     edits: Array<{ row: DbRow; cells: ReturnType<typeof normalizeCellEdits> }>,

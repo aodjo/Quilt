@@ -69,7 +69,7 @@ import {
 import { databaseRowLayoutTabRelation, databaseRowLayoutTabRows } from '../lib/database-row-layout';
 import { evaluateDatabase, evaluateDatabaseButtonValues } from '../lib/database-formula';
 import { renderDatabaseButtonMessage } from '../lib/database-button-message';
-import { databaseButtonCreations, databaseButtonNeedsBeforeConfirmation, databaseButtonOpenings, databaseButtonPhaseSteps, databaseButtonSteps, databaseButtonUsesSequence } from '../lib/database-button';
+import { databaseButtonCreations, databaseButtonExecution, databaseButtonOpenings, databaseButtonUsesSequence } from '../lib/database-button';
 import { compileFilterExpressions, filterConditions } from '../lib/database-filters';
 import { matchesDatabaseFilter } from '../lib/database-filter-match';
 import { databaseRowValue, projectChartGroupScopes } from '../lib/database-chart';
@@ -2209,7 +2209,8 @@ async function runButtonWithEffects(
   const actor = c.get('userId');
   const pressId = normalizeDatabaseHistoryId(action.requestId);
   const phase = action.phase;
-  if (phase !== undefined && phase !== 'beforeConfirmation' && phase !== 'afterConfirmation')
+  if (phase !== undefined && phase !== 'beforeConfirmation' && phase !== 'afterConfirmation' &&
+      (typeof phase !== 'string' || !/^confirmation:(?:0|[1-9]\d?)$/.test(phase)))
     return deny('Invalid button execution phase');
   // Request IDs supplied by callers cannot contain a colon.
   const requestId = phase ? `${pressId}:${phase}` : pressId;
@@ -2224,22 +2225,20 @@ async function runButtonWithEffects(
 
     const settings = databaseButtonForRun(old.data, action);
     if (!old.data.rows.some(({ id }) => id === action.id)) return deny('Row not found', 404);
-    const steps = databaseButtonSteps(settings);
-    const confirmationIndex = steps.indexOf('confirm');
-    if (databaseButtonNeedsBeforeConfirmation(settings) !== (phase !== undefined)) return deny('Invalid button execution phase', 409);
-    const previousPhase = phase === 'afterConfirmation'
-      ? await databaseButtonReceipt(db, source, `${pressId}:beforeConfirmation`, actor, hash)
+    const execution = databaseButtonExecution(settings, phase);
+    if (!execution) return deny('Invalid button execution phase', 409);
+    const previousRequestId = execution.previousPhase && `${pressId}:${execution.previousPhase}`;
+    const previousPhase = previousRequestId
+      ? await databaseButtonReceipt(db, source, previousRequestId, actor, hash)
       : undefined;
-    if (phase === 'afterConfirmation' && !previousPhase)
+    if (previousRequestId && !previousPhase)
       return deny('Run the steps before confirmation first', 409);
-    if (phase === 'afterConfirmation' && !previousPhase?.variables &&
-        steps.slice(0, confirmationIndex).some((step) => step.startsWith('variables:'))) {
+    if (!previousPhase?.variables && execution.previousSteps?.some((step) => step.startsWith('variables:'))) {
       // A successful concurrent continuation may have released the captured values.
       const finished = await databaseButtonReceipt(db, source, requestId, actor, hash);
       if (!finished) return deny('The captured button variables are unavailable', 409);
       return { page: source, data: (await stored(db, source)).data, ...await restoreDatabaseButtonResult(c, source, finished) };
     }
-    const activeSteps = databaseButtonPhaseSteps(settings, phase);
     const creationSteps = databaseButtonCreations(settings);
     const openingSteps = databaseButtonOpenings(settings);
     const sourceWrite: ButtonDatabaseWrite = {
@@ -2280,7 +2279,7 @@ async function runButtonWithEffects(
     let opened: DbButtonOpenTarget | undefined;
     let openedUrl: string | undefined;
     let notice: Awaited<ReturnType<typeof prepareButtonNotification>>;
-    for (const step of activeSteps) {
+    for (const step of execution.steps) {
       const creation = creationSteps.get(step);
       const destination = openingSteps.get(step);
       if (creation) {
@@ -2315,14 +2314,14 @@ async function runButtonWithEffects(
       } else if (step.startsWith('variables:')) {
         const definitions = settings.variables![Number(step.slice('variables:'.length))];
         for (const [id, value] of await prepareButtonVariables(c, evaluation, definitions)) variables.set(id, value);
-      } else if (step !== 'confirm') {
+      } else if (step.startsWith('editPages:')) {
         const edit = settings.editPages![Number(step.slice('editPages:'.length))];
         await prepareButtonPageEdits(c, await loadTarget(edit.databaseId), edit, plans, ranAt, resolveCells);
       }
     }
     let confirmation: ButtonConfirmationSnapshot | undefined;
-    const confirmationMessage = settings.confirm?.message;
-    if (phase === 'beforeConfirmation' && Array.isArray(confirmationMessage)) {
+    const confirmationMessage = execution.confirmation?.message;
+    if (Array.isArray(confirmationMessage)) {
       const dependencies = new Set<string>();
       const registerDependency = (id: string) => {
         if (id === source.id) return;
@@ -2350,7 +2349,7 @@ async function runButtonWithEffects(
       return write && (write.page.createdAt !== createdAt || write.previous.content.updatedAt !== updatedAt ||
         write.previous.token !== token);
     })) continue;
-    const resumedValues = phase === 'beforeConfirmation' && variables.size
+    const resumedValues = execution.confirmation && variables.size
       ? JSON.stringify(Object.fromEntries(variables)) : null;
     if (resumedValues && new TextEncoder().encode(resumedValues).byteLength > 256 * 1024)
       return deny('The button variable values are too large to continue after confirmation');
@@ -2409,10 +2408,10 @@ async function runButtonWithEffects(
       pageId: source.id, generation: source.createdAt, requestId, rowId: action.id,
       actorName: activity.authorName, ...notice, createdAt: ranAt.getTime(),
     })] : [];
-    const releaseSnapshot = phase === 'afterConfirmation' && (previousPhase?.variables || previousPhase?.confirmation) ? [
+    const releaseSnapshot = previousRequestId && (previousPhase?.variables || previousPhase?.confirmation) ? [
       db.prepare(`UPDATE database_button_runs SET variables_json=NULL,confirmation_json=NULL
         WHERE source_id=? AND source_created_at=? AND request_id=? AND actor_id=?`)
-        .bind(source.id, source.createdAt, `${pressId}:beforeConfirmation`, actor),
+        .bind(source.id, source.createdAt, previousRequestId, actor),
     ] : [];
     try {
       await db.batch([...writes.flatMap(({ statements }) => statements), receipt, ...notifications, ...releaseSnapshot]);

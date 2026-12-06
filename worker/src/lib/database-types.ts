@@ -91,6 +91,7 @@ export interface DbButtonEditPages {
 }
 export const MAX_BUTTON_MESSAGE_LENGTH = 2000;
 export const MAX_BUTTON_CONFIRMATION_LENGTH = 500;
+export const MAX_BUTTON_CONFIRMATIONS = 20;
 export const MAX_BUTTON_MESSAGE_PARTS = 24;
 export const MAX_BUTTON_VARIABLES = 20;
 export const BUTTON_MESSAGE_CONTEXT = ['row', 'creator', 'actor', 'runDate', 'runTime'] as const;
@@ -102,6 +103,11 @@ export type DbButtonMessagePart =
   | { type: 'formula'; source: string }
   | { type: 'context'; value: (typeof BUTTON_MESSAGE_CONTEXT)[number] };
 export type DbButtonMessage = string | DbButtonMessagePart[];
+export interface DbButtonConfirmation {
+  message: DbButtonMessage;
+  accept: string;
+  cancel: string;
+}
 export const buttonMessageProperty = (property: Pick<DbProperty, 'type'>) =>
   !['button', 'file', 'relation'].includes(property.type);
 export type DbButtonPageReference =
@@ -113,12 +119,14 @@ export type DbButtonVariable = {
   name: string;
 } & ({ formula: string; page?: never } | { page: DbButtonPageReference; formula?: never });
 export type DbButtonStep =
-  | 'confirm' | 'editRow' | `editPages:${number}` | 'create' | `createPage:${string}`
+  | 'confirm' | `confirm:${string}` | 'editRow' | `editPages:${number}` | 'create' | `createPage:${string}`
   | 'pageIcon' | 'notify' | 'open' | `openPage:${string}` | `variables:${number}`;
-export type DbButtonPhase = 'beforeConfirmation' | 'afterConfirmation';
+export type DbButtonConfirmationPhase = `confirmation:${number}`;
+export type DbButtonPhase = 'beforeConfirmation' | 'afterConfirmation' | DbButtonConfirmationPhase;
 export interface DbButtonSettings {
   label?: string;
-  confirm?: { message: DbButtonMessage; accept: string; cancel: string };
+  confirm?: DbButtonConfirmation;
+  confirmations?: Array<DbButtonConfirmation & { id: string }>;
   open?: DbButtonOpen;
   openPages?: Array<{ id: string; target: DbButtonOpen }>;
   pageIcon?: string;

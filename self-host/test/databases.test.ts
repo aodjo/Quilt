@@ -687,6 +687,49 @@ test('confirmation resolves mentions and formulas at its step and preserves the 
   }
 });
 
+test('multiple button confirmations gate each segment and preserve variables and atomic retries', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'quantity', name: 'Quantity', type: 'number' } });
+    await f.addRow('trigger', 'Original', { quantity: 4 });
+    const settings: DbButtonSettings = {
+      confirm: { message: 'Continue to the edit?', accept: 'Edit', cancel: 'Stop' },
+      confirmations: [{ id: 'second', message: [{ type: 'property', propertyId: 'title' },
+        { type: 'text', text: ' / ' }, { type: 'variable', variableId: 'amount' }], accept: 'Create', cancel: 'Stop here' }],
+      variables: [[{ id: 'amount', name: 'Amount', formula: 'propId("quantity") * 2' }]],
+      edits: [{ propertyId: 'title', propertyType: 'title', value: 'Ready' }],
+      create: { databaseId: null, edits: [{ propertyId: 'title', propertyType: 'title', formula: 'format(variable("amount"))' }] },
+      order: ['variables:0', 'confirm', 'editRow', 'confirm:second', 'create'],
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'confirm', name: 'Confirm', type: 'button', button: settings } });
+    const run = { type: 'row.runButton', id: 'trigger', propertyId: 'confirm', requestId: crypto.randomUUID(), expected: settings } as const;
+    const blocked = async (phase: string | undefined) => {
+      const response = await f.req('owner', f.endpoint + '/mutate', 'POST', { ...run, phase });
+      assert.equal(response.status, 409, await response.clone().text());
+    };
+    await blocked(undefined);
+    await blocked('afterConfirmation');
+    await blocked('confirmation:1');
+    await blocked('confirmation:2');
+    assert.equal((await f.mutate({ ...run, phase: 'confirmation:0' })).rows[0].cells.title, 'Original');
+    await blocked('confirmation:2');
+    await f.mutate({ type: 'row.update', id: 'trigger', cells: { quantity: 12 } });
+    const middle = { ...run, phase: 'confirmation:1' } as const;
+    const prepared = await Promise.all([f.mutate(middle), f.mutate(middle)]);
+    for (const result of prepared) {
+      assert.equal(result.buttonConfirmationMessage, 'Ready / 8');
+      assert.deepEqual(result.rows.map(({ cells }) => cells.title), ['Ready']);
+    }
+    const finish = { ...run, phase: 'confirmation:2' } as const;
+    const completed = await Promise.all([f.mutate(finish), f.mutate(finish)]);
+    assert.ok(completed[0].buttonCreatedItem?.pageId);
+    assert.deepEqual(completed[0].buttonCreatedItem, completed[1].buttonCreatedItem);
+    assert.deepEqual((await f.get()).rows.map(({ cells }) => cells.title), ['Ready', '8']);
+  } finally {
+    await f.close();
+  }
+});
+
 test('database button notifications use the row values at the configured step', async () => {
   const f = await fixture();
   try {
