@@ -2112,6 +2112,7 @@ test('database structure lock preserves row edits and scopes personal overrides 
       changeVisibility,
       { type: 'property.add', property: { id: 'cost', name: 'Cost', type: 'number' } },
       { type: 'property.option.add', id: 'status', option: { id: 'new', name: 'New', color: 'green' } },
+      { type: 'property.option.color', id: 'status', optionId: 'open', color: 'purple' },
     ]) {
       const blocked = await f.req('member', mutatePath, 'POST', action);
       assert.equal(blocked.status, 409, await blocked.clone().text());
