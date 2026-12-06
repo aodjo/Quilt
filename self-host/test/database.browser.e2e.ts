@@ -11087,6 +11087,39 @@ try {
   await ownedRowTitle.getByText('두 번째 소스에만 있는 행', { exact: true }).waitFor();
   console.log('Verified: moving an owned source to Trash confirms the view count and restore reopens its saved view and rows');
 
+  stage = 'moving a data source to a database and to a live document';
+  const moveDatabase = await create('소스를 받을 데이터베이스');
+  const moveDocument = await request<Page>(owner, '/api/pages', 'POST', { title: '소스를 받을 문서', type: 'doc' });
+  const liveMoveDoc = await owner.newPage();
+  liveMoveDoc.on('pageerror', (error) => errors.push(error.message));
+  await liveMoveDoc.goto(`${origin}/${moveDocument.id}`);
+  await liveMoveDoc.locator('.quilt-editable[contenteditable=true]').first().waitFor();
+  await page.reload();
+  const selectSourceDestination = async (title: string) => {
+    await manageSources(linkedTable);
+    await originalSources.getByRole('button', { name: t('dbx.dataSources.actions', { name: '계획 소스' }), exact: true }).click();
+    await page.getByRole('menuitem', { name: t('dbx.dataSources.move'), exact: true }).click();
+    const picker = page.getByRole('dialog', { name: t('dbx.dataSources.move'), exact: true });
+    await picker.getByRole('searchbox', { name: t('dbx.dataSources.moveSearch'), exact: true }).fill(title);
+    await picker.getByRole('button', { name: title, exact: true }).click();
+    return page.getByRole('dialog', { name: t('dbx.dataSources.moveTitle', { name: '계획 소스' }), exact: true });
+  };
+  const moveToDatabase = await selectSourceDestination(moveDatabase.title);
+  await moveToDatabase.getByRole('button', { name: t('dbx.dataSources.moveOnly'), exact: true }).click();
+  await sourceManager.getByRole('region', { name: t('dbx.dataSources.linked'), exact: true })
+    .getByText('계획 소스', { exact: true }).waitFor();
+  await sourceManager.getByRole('link', { name: t('dbx.dataSources.openMoved'), exact: true }).click();
+  assert.equal(new URL(page.url()).pathname, `/${moveDatabase.id}`);
+  await ownedRowTitle.getByText('두 번째 소스에만 있는 행', { exact: true }).waitFor();
+  const moveToDocument = await selectSourceDestination(moveDocument.title);
+  await moveToDocument.getByRole('button', { name: t('dbx.dataSources.moveBoth', { count: '1' }), exact: true }).click();
+  await sourceManager.getByRole('link', { name: t('dbx.dataSources.openMoved'), exact: true }).click();
+  assert.equal(new URL(page.url()).pathname, `/${ownedViewId}`);
+  await page.locator('td[data-property-id="title"]').getByText('두 번째 소스에만 있는 행', { exact: true }).waitFor();
+  await liveMoveDoc.locator(`[data-mention-id="${ownedViewId}"]`).waitFor();
+  await liveMoveDoc.close();
+  console.log('Verified: move destination selection, retained linked views, moved saved views, and live document insertion');
+
   stage = 'related pages in workspace forms and publicly accessible databases';
   const relationFormTarget = await create('연결할 프로젝트');
   const relationFormDb = await create('프로젝트 연결 양식');

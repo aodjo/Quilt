@@ -1197,6 +1197,15 @@ export function trashDatabaseSource(hostId: string, sourceId: string, viewCount:
   );
 }
 
+export function moveDatabaseSource(
+  hostId: string, sourceId: string, options: { id: string; destinationId: string; moveViews: boolean; viewCount: number },
+) {
+  return request<{ databaseId: string; viewId: string }>(
+    `${BASE}/database/${encodeURIComponent(hostId)}/owned-sources/${encodeURIComponent(sourceId)}/move`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(options) },
+  );
+}
+
 export function removeDatabaseSourceView(hostId: string, linkId: string, allViews = false) {
   const scope = allViews ? '?source=1' : '';
   return request<{ success: boolean }>(`${BASE}/database/${encodeURIComponent(hostId)}/linked-sources/${encodeURIComponent(linkId)}${scope}`,

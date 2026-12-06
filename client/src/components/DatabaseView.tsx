@@ -929,6 +929,16 @@ function DatabasePanel({
     if (activeLinked?.sourceId === sourceId && data) setView(data.defaultViewId);
     void context.refreshPages().catch(() => undefined);
   };
+  const moveSource = async (sourceId: string, destinationId: string, moveViews: boolean, viewCount: number, id: string) => {
+    const moved = await api.moveDatabaseSource(pageId, sourceId, { id, destinationId, moveViews, viewCount });
+    if (!active.current) return moved;
+    ++linkedRead.current;
+    setLinkedViews((views) => moveViews ? views.filter((entry) => entry.sourceId !== sourceId)
+      : views.map((entry) => entry.sourceId === sourceId ? { ...entry, owned: undefined } : entry));
+    if (moveViews && activeLinked?.sourceId === sourceId && data) setView(data.defaultViewId);
+    void context.refreshPages().catch(() => undefined);
+    return moved;
+  };
   const unlinkSource = async (id: string) => {
     await api.removeDatabaseSourceView(pageId, id, true);
     const removed = linkedViews.find((entry) => entry.id === id);
@@ -1681,6 +1691,7 @@ function DatabasePanel({
       {showDataSources && hasDatabaseSources && canConfigure && <DatabaseDataSources hostId={pageId} title={data.title}
         viewCount={data.views.length} views={linkedViews} workspaceId={workspaceId}
         onCreate={createSource} onLink={addSourceView} onRename={renameSource} onTrash={trashSource} onUnlink={unlinkSource}
+        onMove={data.permission === 'full' ? moveSource : undefined}
         onClose={() => setShowDataSources(false)} />}
       {canConfigure && showRowLayout && (
         <RowLayoutDialog sourceId={pageId} data={data} theme={theme} onMutation={mutate} onClose={() => setShowRowLayout(false)} />
