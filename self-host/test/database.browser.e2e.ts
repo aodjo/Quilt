@@ -737,18 +737,46 @@ try {
     .locator('.sidebar-database-views .sidebar-database-view');
   const sidebarView = (name: string) =>
     managedSidebarViews.and(managedPage.getByRole('link', { name, exact: true }));
+  const currentSidebarView = managedSidebarViews.and(managedPage.locator('[aria-current="step"]'));
   await sidebarView(copyView.name).waitFor();
-  assert.equal(await sidebarView(copyView.name).getAttribute('aria-current'), 'page');
+  await sidebarView(copyView.name).and(currentSidebarView).waitFor();
+  assert.equal(await managedDatabaseLink.getAttribute('aria-current'), 'page');
   await sidebarView(renamed).click();
   await managedPage.waitForURL((url) => url.searchParams.get('view') === managedView.id);
   await activeManagedTab(renamed).waitFor();
+  await sidebarView(renamed).and(currentSidebarView).waitFor();
+  assert.equal(await currentSidebarView.count(), 1);
   await managedDatabaseLink.click();
   await managedPage.waitForURL(`${origin}/${managedSource.id}`);
+  await activeManagedTab(renamed).waitFor();
   await managedDatabaseLink.and(managedPage.locator('[aria-current="page"]')).waitFor();
-  assert.equal(await managedSidebarViews.and(managedPage.locator('[aria-current="page"]')).count(), 0);
+  await sidebarView(renamed).and(currentSidebarView).waitFor();
+  await managedSidebarToggle.click();
+  await currentSidebarView.waitFor({ state: 'hidden' });
+  assert.equal(await managedDatabaseLink.getAttribute('aria-current'), 'page');
+  await managedSidebarToggle.click();
+  await sidebarView(renamed).and(currentSidebarView).waitFor();
   await sidebarView(renamed).click();
   await managedPage.waitForURL((url) => url.searchParams.get('view') === managedView.id);
   await screenshot('view-sidebar', managedPage);
+  const defaultManagedViewId = (await getManaged()).defaultViewId;
+  await managedPage.goto(`${origin}/${managedSource.id}?view=missing-view`);
+  await currentSidebarView.and(managedPage.locator(`[href="/${managedSource.id}?view=${defaultManagedViewId}"]`)).waitFor();
+  assert.equal(await managedDatabaseLink.getAttribute('aria-current'), 'page');
+  const sidebarLinkedHost = await request<Page>(owner, '/api/pages', 'POST', {
+    title: '연결 보기 사이드바 확인', type: 'doc', scope: 'personal',
+  });
+  const sidebarLinkedId = crypto.randomUUID();
+  await request(owner, `${managedEndpoint}/linked`, 'POST', {
+    id: sidebarLinkedId, pageId: sidebarLinkedHost.id, view: { ...copyView, id: sidebarLinkedId },
+  });
+  await managedPage.goto(`${origin}/${managedSource.id}?linkedView=${sidebarLinkedId}`);
+  await managedPage.locator('.qdb-page .qdb-list').waitFor();
+  await sidebarView(copyView.name).waitFor();
+  assert.equal(await currentSidebarView.count(), 0);
+  assert.equal(await managedDatabaseLink.getAttribute('aria-current'), 'page');
+  await managedPage.goto(`${origin}/${managedSource.id}?view=${managedView.id}`);
+  await activeManagedTab(renamed).waitFor();
 
   stage = 'personal view tab display and read-only view menu';
   await openManagedMenu(renamed);
