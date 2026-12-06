@@ -95,6 +95,28 @@ async function fixture() {
   };
 }
 
+test('publishing a form-only database neither publishes the form nor exposes its responses', async () => {
+  const f = await fixture();
+  try {
+    const page = await f.create('Intake');
+    const [table] = (await f.get(page)).views;
+    await f.mutate(page, { type: 'view.add', view: { ...table, id: 'intake', type: 'form',
+      form: { title: 'Internal questionnaire', questions: [{ propertyId: 'title' }], workspaceResponses: true } } });
+    const submitted = await f.req(`/api/database/${page.id}/forms/intake`, 'POST', {
+      submissionId: crypto.randomUUID(), answers: { title: 'Private response' },
+    });
+    assert.equal(submitted.status, 200);
+    const slug = await f.publish(page);
+    assert.deepEqual((await f.readPublic(slug)).data.views.map(({ id }) => id), [table.id]);
+    await f.mutate(page, { type: 'view.delete', id: table.id });
+    await f.publish(page);
+    const snapshot = await f.readPublic(slug);
+    assert.deepEqual(snapshot.data.rows, []);
+    assert.ok(!snapshot.content.includes('Private response') && !snapshot.content.includes('Internal questionnaire'));
+    assert.equal((await f.get(page)).rows[0]?.cells.title, 'Private response');
+  } finally { await f.close(); }
+});
+
 test('database publication freezes local formulas and exposes relation/rollup values only for publicly readable targets', async () => {
   const f = await fixture();
   try {

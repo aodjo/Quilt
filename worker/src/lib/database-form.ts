@@ -21,8 +21,9 @@ export function withoutDatabaseFormViews(data: DbData): DbData {
   if (views.length === data.views.length) return data;
   if (!views.length) {
     const original = data.views[0]!;
-    views.push({ id: original.id, type: 'table', name: 'Table', filters: [], filterMode: 'and', sorts: [],
-      widths: {}, hiddenProperties: [], propertyOrder: data.schema.properties.map(({ id }) => id) });
+    const empty: DbView = { id: original.id, type: 'table', name: 'Table', filters: [], filterMode: 'and', sorts: [],
+      widths: {}, hiddenProperties: [], propertyOrder: data.schema.properties.map(({ id }) => id) };
+    return { ...data, rows: [], views: [empty], defaultViewId: empty.id };
   }
   return { ...data, views, defaultViewId: views.find(({ id }) => id === data.defaultViewId)?.id ?? views[0]!.id };
 }
