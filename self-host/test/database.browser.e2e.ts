@@ -6950,7 +6950,25 @@ try {
     await openTemplateMenu();
     await templateMenuButton(t('dbx.templates.actions', { name })).click();
   };
+  const defaultScope = templatePage.locator('dialog.qdb-template-scope:modal');
+  const scopeButton = (label: string) => defaultScope.getByRole('button', { name: t(label), exact: true });
+  const openDefaultScope = async (name: string) => {
+    await openTemplateActions(name);
+    await templateMenuButton(t('dbx.templates.setDefault')).click();
+    await defaultScope.waitFor();
+  };
+  const primaryNew = templateToolbar.getByRole('button', { name: t('dbx.templates.createPage'), exact: true });
+  const toggleTemplates = templateToolbar.getByRole('button', { name: t('dbx.templates.menu'), exact: true });
+  const templateViewport = templatePage.viewportSize()!;
+  await primaryNew.locator('.qdb-template-new-label').waitFor();
+  await templatePage.setViewportSize({ width: 390, height: 800 });
+  await primaryNew.locator('.qdb-template-new-icon').waitFor();
+  assert.equal(await primaryNew.locator('.qdb-template-new-label').isVisible(), false);
+  await templatePage.setViewportSize(templateViewport);
   await openTemplateMenu();
+  assert.equal(await templateMenuButton(t('dbx.templates.empty')).count(), 0);
+  await templateMenu.getByText(t('dbx.templates.emptyNote'), { exact: true }).waitFor();
+  assert.equal((await request<DbData>(owner, templateEndpoint)).rows.length, 0);
   await templateMenuButton(t('dbx.templates.new')).click();
   await templateEditor.waitFor();
   await templateNameInput.fill(templateName);
@@ -7023,8 +7041,7 @@ try {
     await templateRowBody.locator('.quilt-editable').first().waitFor();
     assert.equal(await templateRowBody.getByText(templateAgenda, { exact: true }).count(), 0);
   };
-  const clickPrimaryNew = () =>
-    templateToolbar.getByRole('button', { name: t('dbx.newRow'), exact: true }).click();
+  const clickPrimaryNew = () => primaryNew.click();
   await openTemplateMenu();
   const firstTemplateCopy = await createTemplateRow(() => templateMenuButton(templateName).click());
   await inspectTemplateCopy(firstTemplateCopy);
@@ -7044,9 +7061,15 @@ try {
   assert.ok(firstCopyContent.content.includes(templateCopyEdit));
 
   stage = 'database template defaults per view and database';
-  await openTemplateActions(templateName);
+  await openDefaultScope(templateName);
+  await scopeButton('dbx.cancel').and(templatePage.locator(':focus')).waitFor();
+  await templatePage.keyboard.press('Escape');
+  await defaultScope.waitFor({ state: 'hidden' });
+  await toggleTemplates.and(templatePage.locator(':focus')).waitFor();
+  assert.equal((await request<DbData>(owner, templateEndpoint)).views[0].defaultTemplateId, undefined);
+  await openDefaultScope(templateName);
   const viewDefault = await templateAction('template.default', () =>
-    templateMenuButton(t('dbx.templates.setDefaultView')).click(),
+    scopeButton('dbx.templates.setDefaultView').click(),
   );
   assert.equal(
     viewDefault.views.find(({ id }) => id === templateTable.id)?.defaultTemplateId,
@@ -7062,9 +7085,13 @@ try {
   const otherViewBlank = await createTemplateRow(clickPrimaryNew);
   await inspectBlankTemplateRow(otherViewBlank);
   await closeTemplateRow();
-  await openTemplateActions(templateName);
+  await openDefaultScope(templateName);
+  const scopeBounds = await defaultScope.boundingBox();
+  assert.ok(scopeBounds && Math.abs(scopeBounds.x + scopeBounds.width / 2 - templateViewport.width / 2) <= 2 &&
+    Math.abs(scopeBounds.y + scopeBounds.height / 2 - templateViewport.height / 2) <= 2);
+  await screenshot('template-default-scope', templatePage);
   const databaseDefault = await templateAction('template.default', () =>
-    templateMenuButton(t('dbx.templates.setDefaultDatabase')).click(),
+    scopeButton('dbx.templates.setDefaultDatabase').click(),
   );
   assert.equal(databaseDefault.defaultTemplateId, savedTemplate.id);
   await templatePage.reload();
@@ -7078,9 +7105,9 @@ try {
   );
   await inspectBlankTemplateRow(explicitBlank);
   await closeTemplateRow();
-  await openTemplateMenu();
+  await openDefaultScope(t('dbx.templates.empty'));
   const blankDefault = await templateAction('template.default', () =>
-    templateMenuButton(t('dbx.templates.setBlankDefaultView')).click(),
+    scopeButton('dbx.templates.setDefaultView').click(),
   );
   assert.equal(
     blankDefault.views.find(({ id }) => id === 'other-template-view')?.defaultTemplateId,
@@ -7090,15 +7117,21 @@ try {
   const viewOverrideBlank = await createTemplateRow(clickPrimaryNew);
   await inspectBlankTemplateRow(viewOverrideBlank);
   await closeTemplateRow();
-  await openTemplateMenu();
+  await openDefaultScope(t('dbx.templates.empty'));
   const inheritedDefault = await templateAction('template.default', () =>
-    templateMenuButton(t('dbx.templates.inheritDefault')).click(),
+    scopeButton('dbx.templates.inheritDefault').click(),
   );
   assert.equal(
     inheritedDefault.views.find(({ id }) => id === 'other-template-view')?.defaultTemplateId,
     undefined,
   );
   assert.equal(inheritedDefault.defaultTemplateId, savedTemplate.id);
+  await openDefaultScope(t('dbx.templates.empty'));
+  const clearedDatabase = await templateAction('template.default', () => scopeButton('dbx.templates.setDefaultDatabase').click());
+  assert.equal(clearedDatabase.defaultTemplateId, undefined);
+  assert.equal(clearedDatabase.views.find(({ id }) => id === templateTable.id)?.defaultTemplateId, savedTemplate.id);
+  await openDefaultScope(templateName);
+  await templateAction('template.default', () => scopeButton('dbx.templates.setDefaultDatabase').click());
 
   stage = 'duplicate, edit, and delete a database template';
   await openTemplateActions(templateName);
@@ -7172,7 +7205,7 @@ try {
   const linkedTemplateCopy = await createTemplateRow(() =>
     templateLinkedView
       .locator('.quilt-linked-toolbar')
-      .getByRole('button', { name: t('dbx.newRow'), exact: true })
+      .getByRole('button', { name: t('dbx.templates.createPage'), exact: true })
       .click(),
   );
   assert.equal(linkedTemplateCopy.cells[templateTitleProperty.id], linkedTemplateTitle);
