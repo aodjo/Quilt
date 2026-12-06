@@ -23,7 +23,7 @@ import { PROPERTY_TYPES, randomDatabaseOptionColor } from '../../lib/databaseCel
 import './property-editor.css';
 
 type StatusCategory = (typeof DATABASE_STATUS_CATEGORIES)[number];
-type StatusReview = { kind: 'default' } | { kind: 'protected' } | { kind: 'remove'; option: DbOption };
+type PropertyReview = { kind: 'default' } | { kind: 'prefix' } | { kind: 'protected' } | { kind: 'remove'; option: DbOption };
 const STATUS_OPTION_COLORS: Record<StatusCategory, DbOptionColor> = {
   todo: 'gray',
   inProgress: 'blue',
@@ -110,11 +110,11 @@ export function PropertyEditor({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [statusReview, setStatusReview] = useState<StatusReview | null>(null);
+  const [review, setReview] = useState<PropertyReview | null>(null);
   const statusDefaultName = options.find(({ id }) => id === statusDefaultOptionId)?.name.trim();
-  const reviewStatusAction = (review: StatusReview) => {
+  const requestReview = (action: PropertyReview) => {
     reviewTrigger.current = document.activeElement as HTMLElement | null;
-    setStatusReview(review);
+    setReview(action);
   };
   const relationProperties = data.schema.properties.filter(
     (item) => item.type === 'relation' && item.id !== property?.id,
@@ -149,13 +149,13 @@ export function PropertyEditor({
     };
   }, []);
   useEffect(() => {
-    if (statusReview) reviewCancel.current?.focus();
+    if (review) reviewCancel.current?.focus();
     else if (reviewTrigger.current) {
       const trigger = reviewTrigger.current.isConnected ? reviewTrigger.current : defaultStatusControl.current;
       trigger?.focus({ preventScroll: true });
       reviewTrigger.current = null;
     }
-  }, [statusReview]);
+  }, [review]);
   useEffect(() => {
     const focus = nextOptionFocus.current;
     if (!focus) return;
@@ -230,11 +230,11 @@ export function PropertyEditor({
   const requestOptionRemoval = (option: DbOption) => {
     if (type === 'status') {
       if (option.id === statusDefaultOptionId || option.id === property?.statusDefaultOptionId) {
-        reviewStatusAction({ kind: 'protected' });
+        requestReview({ kind: 'protected' });
         return;
       }
       if (property?.options?.some(({ id }) => id === option.id)) {
-        reviewStatusAction({ kind: 'remove', option });
+        requestReview({ kind: 'remove', option });
         return;
       }
     }
@@ -243,7 +243,7 @@ export function PropertyEditor({
   const save = async (confirmed = false) => {
     if (
       busy ||
-      (statusReview && !confirmed) ||
+      (review && !confirmed) ||
       composing.current ||
       !name.trim() ||
       formulaError ||
@@ -253,7 +253,12 @@ export function PropertyEditor({
       return;
     if (!confirmed && property?.type === 'status' && type === 'status' &&
         (property.statusDefaultOptionId ?? '') !== statusDefaultOptionId) {
-      reviewStatusAction({ kind: 'default' });
+      requestReview({ kind: 'default' });
+      return;
+    }
+    if (!confirmed && property?.type === 'unique_id' && type === 'unique_id' &&
+        property.uniqueIdPrefix && property.uniqueIdPrefix !== prefix) {
+      requestReview({ kind: 'prefix' });
       return;
     }
     const result: DbProperty = { id: propertyId, name: name.trim(), type };
@@ -282,7 +287,7 @@ export function PropertyEditor({
       await onSave(result);
       onClose();
     } catch (cause) {
-      setStatusReview(null);
+      setReview(null);
       setError(cause instanceof Error ? cause.message : t('dbx.property.saveFailed'));
     } finally {
       setBusy(false);
@@ -421,13 +426,13 @@ export function PropertyEditor({
         event.preventDefault();
         event.stopPropagation();
         if (!busy && !composing.current) {
-          if (statusReview) setStatusReview(null);
+          if (review) setReview(null);
           else onClose();
         }
       }}
       onClick={(event) => {
         event.stopPropagation();
-        if (event.target === event.currentTarget && !busy && !statusReview) onClose();
+        if (event.target === event.currentTarget && !busy && !review) onClose();
       }}
     >
       <form
@@ -443,12 +448,12 @@ export function PropertyEditor({
             className="qdb-property-icon-button"
             aria-label={t('dbx.property.close')}
             onClick={onClose}
-            disabled={busy || !!statusReview}
+            disabled={busy || !!review}
           >
             <X size={18} />
           </button>
         </header>
-        <div className="qdb-property-fields" inert={!!statusReview}>
+        <div className="qdb-property-fields" inert={!!review}>
           <label>
             {t('dbx.property.name')}
             <input
@@ -689,44 +694,48 @@ export function PropertyEditor({
             </div>
           )}
         </div>
-        {statusReview?.kind === 'default' && (
-          <div className="qdb-property-default-confirm" role="group" aria-label={t('dbx.property.status.confirmDefault')}>
-            <p role="status">{statusDefaultName
-              ? t('dbx.property.status.defaultApplies', { name: statusDefaultName })
-              : t('dbx.property.status.defaultCleared')}</p>
-            <button ref={reviewCancel} type="button" disabled={busy} onClick={() => setStatusReview(null)}>
+        {(review?.kind === 'default' || review?.kind === 'prefix') && (
+          <div className="qdb-property-default-confirm" role="group" aria-label={t(
+            review.kind === 'prefix' ? 'dbx.property.confirmIdPrefix' : 'dbx.property.status.confirmDefault',
+          )}>
+            <p role="status">{review.kind === 'prefix' ? t('dbx.property.idPrefixChangeNotice') : (
+              statusDefaultName
+                ? t('dbx.property.status.defaultApplies', { name: statusDefaultName })
+                : t('dbx.property.status.defaultCleared')
+            )}</p>
+            <button ref={reviewCancel} type="button" disabled={busy} onClick={() => setReview(null)}>
               {t('dbx.property.cancel')}
             </button>
             <button type="button" className="qdb-property-primary" disabled={busy} onClick={() => void save(true)}>
-              {t('dbx.property.status.applyDefault')}
+              {t(review.kind === 'prefix' ? 'dbx.property.applyIdPrefix' : 'dbx.property.status.applyDefault')}
             </button>
           </div>
         )}
-        {statusReview?.kind === 'protected' && (
+        {review?.kind === 'protected' && (
           <div className="qdb-property-default-confirm">
             <p role="alert">{t('dbx.property.status.defaultProtected')}</p>
-            <button ref={reviewCancel} type="button" onClick={() => setStatusReview(null)}>
+            <button ref={reviewCancel} type="button" onClick={() => setReview(null)}>
               {t('dbx.property.status.dismissProtected')}
             </button>
           </div>
         )}
-        {statusReview?.kind === 'remove' && (
+        {review?.kind === 'remove' && (
           <div className="qdb-property-default-confirm" role="group" aria-label={t('dbx.property.status.confirmRemove')}>
             <p role="status">{t(statusDefaultOptionId ? 'dbx.property.status.removeOption' : 'dbx.property.status.removeWithoutDefault', {
-              name: statusReview.option.name.trim(),
+              name: review.option.name.trim(),
             })}</p>
-            <button ref={reviewCancel} type="button" onClick={() => setStatusReview(null)}>
+            <button ref={reviewCancel} type="button" onClick={() => setReview(null)}>
               {t('dbx.property.cancel')}
             </button>
             <button type="button" className="qdb-property-danger" onClick={() => {
-              removeOption(statusReview.option.id);
-              setStatusReview(null);
+              removeOption(review.option.id);
+              setReview(null);
             }}>
               {t('dbx.property.deleteConfirm')}
             </button>
           </div>
         )}
-        <footer inert={!!statusReview}>
+        <footer inert={!!review}>
           {onDuplicate && (
             <button type="button" disabled={busy || confirmDelete} onClick={() => void duplicate()}>
               <Copy size={14} aria-hidden="true" />
