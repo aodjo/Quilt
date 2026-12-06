@@ -115,6 +115,42 @@ test('formula text, numeric and list functions preserve explicit types and lazy 
   }
 });
 
+test('formulas read choice labels, keep tag order, and resolve implicit statuses without changing raw cells', () => {
+  const data = database([
+    { id: 'status-id', name: '상태', type: 'status', statusDefaultOptionId: 'queued-id', options: [
+      { id: 'queued-id', name: '대기', color: 'gray', statusCategory: 'todo' },
+      { id: 'done-id', name: '완료', color: 'green', statusCategory: 'complete' },
+    ] },
+    { id: 'priority-id', name: '우선순위', type: 'select', options: [
+      { id: 'high-id', name: '높음', color: 'orange' },
+    ] },
+    { id: 'tags-id', name: '태그', type: 'multi_select', options: [
+      { id: 'work-id', name: '업무', color: 'blue' },
+      { id: 'review-id', name: '검토', color: 'purple' },
+    ] },
+    { id: 'statusName', name: 'Status name', type: 'formula', formula: 'prop("상태")' },
+    { id: 'priorityName', name: 'Priority name', type: 'formula', formula: 'prop("priority-id")' },
+    { id: 'tagNames', name: 'Tag names', type: 'formula', formula: 'prop("태그")' },
+    { id: 'check', name: 'Check', type: 'formula',
+      formula: 'prop("Status name") == "완료" and prop("우선순위") == "높음" and prop("태그").includes("검토")' },
+  ], [
+    row('selected', { 'status-id': 'done-id', 'priority-id': 'high-id', 'tags-id': ['review-id', 'work-id'] }),
+    row('unset', {}),
+  ]);
+  const original = structuredClone(data);
+  const result = evaluateDatabase(data, {}, fixed);
+  assert.deepEqual({ ...result.computed.selected }, {
+    'status-id': 'done-id', 'priority-id': 'high-id', 'tags-id': ['review-id', 'work-id'],
+    statusName: '완료', priorityName: '높음', tagNames: ['검토', '업무'], check: true,
+  });
+  assert.equal(result.computed.unset!.statusName, '대기');
+  assert.equal(result.computed.unset!.priorityName, null);
+  assert.deepEqual(result.computed.unset!.tagNames, []);
+  assert.equal(result.computed.unset!.check, false);
+  assert.deepEqual(Object.keys(result.errors), []);
+  assert.deepEqual(data, original);
+});
+
 test('date math is deterministic in UTC, clamps month ends and rejects invalid calendar values', () => {
   const cases: Array<[string, DbValue]> = [
     ['today()', '2026-10-29'],
@@ -247,28 +283,29 @@ test('a property formula cannot capture another formula list context or inherit 
   const isolated = evaluateDatabase(contextLeak, {}, fixed);
   assert.match(isolated.errors.one!.outer!, /only available/);
   assert.match(isolated.errors.one!.inner!, /only available/);
+  const options = Array.from({ length: 200 }, (_, index) => ({ id: `tag-${index}`, name: `Tag ${index}`, color: 'gray' as const }));
+  const count = 'length(prop("items"))';
   const expensive = database(
     [
       {
         id: 'outer',
         name: 'Outer',
         type: 'formula',
-        formula:
-          'sum(prop("items")) + sum(prop("items")) + sum(prop("items")) + sum(prop("items")) + sum(prop("items")) + sum(prop("items")) + sum(prop("items")) + sum(prop("items")) + sum(prop("items")) + prop("Inner")',
+        formula: [...Array<string>(23).fill(count), 'prop("Inner")'].join(' + '),
       },
       {
         id: 'inner',
         name: 'Inner',
         type: 'formula',
-        formula: 'sum(prop("items")) + sum(prop("items"))',
+        formula: `${count} + ${count}`,
       },
-      { id: 'items', name: 'items', type: 'multi_select' },
+      { id: 'items', name: 'items', type: 'multi_select', options },
     ],
-    [row('one', { items: Array.from({ length: 1000 }, () => 1) })],
+    [row('one', { items: options.map(({ id }) => id) })],
   );
   const bounded = evaluateDatabase(expensive, {}, fixed);
   assert.match(bounded.errors.one!.outer!, /budget/);
-  assert.equal(bounded.computed.one!.inner, 2000);
+  assert.equal(bounded.computed.one!.inner, 400);
   assert.equal(bounded.errors.one!.inner, undefined);
 });
 

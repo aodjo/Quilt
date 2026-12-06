@@ -580,6 +580,7 @@ export function evaluateDatabase(
     failures = new Map<string, Error>(),
     active = new Set<string>(),
     parsed = new Map<string, Expr | Error>();
+  const optionNames = new WeakMap<DbProperty, Map<string, string>>();
   const databases = new Map<
     DbData,
     { id: number; properties: Map<string, DbProperty>; rows: Map<string, DbRow> }
@@ -604,6 +605,25 @@ export function evaluateDatabase(
     totalOperations += charge;
     if (budget.operations > LIMIT.operations) fail('Formula calculation budget exceeded.', true);
     if (totalOperations > LIMIT.total) fail('Database calculation budget exceeded.', true);
+  };
+  const formulaPropertyValue = (property: DbProperty, value: DbValue, budget: Budget, depth: number): DbValue => {
+    if (property.type !== 'status' && property.type !== 'select' && property.type !== 'multi_select')
+      return value;
+    let names = optionNames.get(property);
+    if (!names) {
+      names = new Map(property.options?.map(({ id, name }) => [id, name]));
+      optionNames.set(property, names);
+    }
+    if (property.type !== 'multi_select') return typeof value === 'string' ? names.get(value) ?? null : null;
+    if (!Array.isArray(value)) return [];
+    tick(budget, depth, value.length);
+    const selected: string[] = [];
+    for (const id of value) {
+      if (typeof id !== 'string') continue;
+      const name = names.get(id);
+      if (name !== undefined) selected.push(name);
+    }
+    return selected;
   };
   const references = (
     context: Context,
@@ -825,7 +845,10 @@ export function evaluateDatabase(
               (property) => property.name === reference,
             );
           if (properties.length > 1) fail(`Property name is ambiguous: ${reference}`);
-          return resolve(context, properties[0]?.id ?? reference, budget, depth + 1);
+          const property = properties[0] ?? metadata(context.database).properties.get(reference);
+          if (!property) return fail('Referenced property is unavailable.');
+          const value = resolve(context, property.id, budget, depth + 1);
+          return formulaPropertyValue(property, value, budget, depth + 1);
         }
         if (name === 'if') return bool(run(args[0])) ? run(args[1]) : args[2] ? run(args[2]) : null;
         if (name === 'ifs') {
