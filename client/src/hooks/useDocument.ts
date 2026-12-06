@@ -64,15 +64,16 @@ function flushContent(pageId: string, content: string, onFailure: (e: unknown) =
   if (!queued) keepaliveFetch();
 }
 
-export function useDocument(pageId: string) {
-  const [content, setContent] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+export function useDocument(pageId: string, initialContent?: string) {
+  const initial = useRef({ pageId, content: initialContent });
+  const [content, setContent] = useState<string | null>(initialContent ?? null);
+  const [loading, setLoading] = useState(initialContent === undefined);
   const [pending, setPending] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingContentRef = useRef<string | null>(null);
-  const inFlightSaves = useRef(0);
+  const saveInFlight = useRef<Promise<boolean> | null>(null);
   const editSequence = useRef(0);
   const pageIdRef = useRef(pageId);
   // Bumped by reload() so an in-flight save cannot re-queue superseded markdown.
@@ -111,65 +112,79 @@ export function useDocument(pageId: string) {
 
   useEffect(() => {
     if (!pageId) return;
-    setLoading(true);
-    setContent(null);
-
     let cancelled = false;
-    api
-      .fetchPage(pageId)
-      .then((data) => {
-        if (!cancelled) setContent(data.content);
-      })
-      .catch(() => {
-        if (!cancelled) setContent(null);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    if (initial.current.pageId !== pageId || initial.current.content === undefined) {
+      setLoading(true);
+      setContent(null);
+      api
+        .fetchPage(pageId)
+        .then((data) => {
+          if (!cancelled) setContent(data.content);
+        })
+        .catch(() => {
+          if (!cancelled) setContent(null);
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    }
 
     return () => {
       cancelled = true;
       // Flush pending save before clearing timeout (page change or unmount)
       const pending = cancelPendingSave();
       if (pending !== null) {
-        flushContent(pageIdRef.current, pending, reportSaveFailure);
+        const handoff = () => flushContent(pageId, pending, reportSaveFailure);
+        if (saveInFlight.current) void saveInFlight.current.then(handoff);
+        else handoff();
       }
     };
   }, [pageId, cancelPendingSave, reportSaveFailure]);
 
-  const save = useCallback(
-    (markdown: string) => {
-      const edit = ++editSequence.current;
-      pendingContentRef.current = markdown;
-      setPending(true);
-      if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-      saveTimeoutRef.current = setTimeout(async () => {
-        saveTimeoutRef.current = null;
-        pendingContentRef.current = null;
-        setPending(false);
-        const seq = reloadSeqRef.current;
-        inFlightSaves.current++;
-        setSaving(true);
-        try {
-          await api.saveContent(pageIdRef.current, markdown);
-          setSaveError(null);
-        } catch (e) {
-          // Re-queue the unsaved markdown so the next save/flush retries it
-          // instead of dropping the user's work on the floor — unless a reload
-          // has since replaced the document with a newer server copy.
-          if (seq === reloadSeqRef.current && edit === editSequence.current) {
-            pendingContentRef.current = markdown;
-            setPending(true);
+  const flush = useCallback(() => {
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    saveTimeoutRef.current = null;
+    if (saveInFlight.current) return saveInFlight.current;
+    if (pendingContentRef.current === null) return Promise.resolve(true);
+    const id = pageIdRef.current;
+    const request = (async () => {
+      setSaving(true);
+      try {
+        while (id === pageIdRef.current && pendingContentRef.current !== null) {
+          const markdown = pendingContentRef.current;
+          pendingContentRef.current = null;
+          setPending(false);
+          const seq = reloadSeqRef.current;
+          const edit = editSequence.current;
+          try {
+            await api.saveContent(id, markdown);
+            setSaveError(null);
+          } catch (error) {
+            if (seq === reloadSeqRef.current && edit === editSequence.current) {
+              pendingContentRef.current = markdown;
+              setPending(true);
+            }
+            reportSaveFailure(error);
+            if (pendingContentRef.current === null || edit === editSequence.current) return false;
           }
-          reportSaveFailure(e);
-        } finally {
-          inFlightSaves.current--;
-          setSaving(inFlightSaves.current > 0);
         }
-      }, SAVE_DEBOUNCE_MS);
-    },
-    [reportSaveFailure],
-  );
+        return true;
+      } finally {
+        saveInFlight.current = null;
+        setSaving(false);
+      }
+    })();
+    saveInFlight.current = request;
+    return request;
+  }, [reportSaveFailure]);
+
+  const save = useCallback((markdown: string) => {
+    editSequence.current++;
+    pendingContentRef.current = markdown;
+    setPending(true);
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    saveTimeoutRef.current = setTimeout(() => void flush(), SAVE_DEBOUNCE_MS);
+  }, [flush]);
 
   // 새로고침/탭 닫기 시 미저장 내용 즉시 저장
   useEffect(() => {
@@ -202,7 +217,7 @@ export function useDocument(pageId: string) {
   }, [cancelPendingSave]);
 
   const hasUnsavedChanges = useCallback(
-    () => pendingContentRef.current !== null || inFlightSaves.current > 0,
+    () => pendingContentRef.current !== null || !!saveInFlight.current,
     [],
   );
 
@@ -227,5 +242,5 @@ export function useDocument(pageId: string) {
     }
   }, [hasUnsavedChanges]);
 
-  return { content, loading, pending, saving, save, reload, reloadWhenClean, hasUnsavedChanges, saveError };
+  return { content, loading, pending, saving, save, flush, reload, reloadWhenClean, hasUnsavedChanges, saveError };
 }

@@ -126,6 +126,22 @@ export class CollaborationClient {
       this.stateListeners.delete(listener);
     };
   }
+  waitForPendingUpdates() {
+    if (this.state.error) return Promise.resolve(false);
+    if (!this.state.pending) return Promise.resolve(true);
+    return new Promise<boolean>((resolve) => {
+      const finish = (saved: boolean) => {
+        clearTimeout(timeout);
+        this.stateListeners.delete(listener);
+        resolve(saved);
+      };
+      const listener = (state: CollaborationState) => {
+        if (state.error || !state.pending) finish(!state.error);
+      };
+      const timeout = setTimeout(() => finish(false), 5000);
+      this.stateListeners.add(listener);
+    });
+  }
   private update(state: Partial<CollaborationState>) {
     this.state = { ...this.state, ...state };
     for (const listener of this.stateListeners) listener(this.state);
