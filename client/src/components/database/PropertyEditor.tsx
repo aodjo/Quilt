@@ -13,7 +13,7 @@ import type {
 } from '../../../../worker/src/lib/database-types';
 import { validateFormula } from '../../../../worker/src/lib/database-formula';
 import { isDatabaseIdPrefix, normalizeDatabaseIdPrefix, suggestDatabaseIdPrefix } from '../../../../worker/src/lib/database-unique-id';
-import { databaseButtonUrl, databaseButtonVariableError } from '../../../../worker/src/lib/database-button';
+import { databaseButtonOpeningOrderValid, databaseButtonOpenings, databaseButtonUrl, databaseButtonVariableError } from '../../../../worker/src/lib/database-button';
 import {
   DATABASE_STATUS_CATEGORIES,
   DEFAULT_NEW_STATUS_OPTION_ID,
@@ -151,8 +151,9 @@ export function PropertyEditor({
       !!databaseButtonVariableError(button) ||
       (button.confirm && (!button.confirm.accept.trim() || !button.confirm.cancel.trim() ||
         !validButtonMessage(button.confirm.message, data.schema.properties))) ||
-      (button.open?.kind === 'page' && !button.open.pageId) ||
-      (button.open?.kind === 'url' && !databaseButtonUrl(button.open.url)) ||
+      !databaseButtonOpeningOrderValid(button) ||
+      [...databaseButtonOpenings(button).values()].some((target) =>
+        (target.kind === 'page' && !target.pageId) || (target.kind === 'url' && !databaseButtonUrl(target.url))) ||
       (button.notify && (!validButtonMessage(button.notify.message, data.schema.properties) ||
         (recipients?.kind === 'people' && !recipients.userIds.length) ||
         (recipients?.kind === 'property' && !data.schema.properties.some(

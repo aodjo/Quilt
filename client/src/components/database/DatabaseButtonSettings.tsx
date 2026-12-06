@@ -1,12 +1,13 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Copy, GripVertical, Plus, Sigma, Trash2 } from 'lucide-react';
 import {
-  DATABASE_BUTTON_TARGET_TYPES, MAX_BUTTON_CONFIRMATION_LENGTH, MAX_BUTTON_PAGE_CREATE_ACTIONS, MAX_BUTTON_PAGE_EDIT_ACTIONS,
+  DATABASE_BUTTON_TARGET_TYPES, MAX_BUTTON_CONFIRMATION_LENGTH, MAX_BUTTON_OPEN_ACTIONS, MAX_BUTTON_PAGE_CREATE_ACTIONS, MAX_BUTTON_PAGE_EDIT_ACTIONS,
   MAX_BUTTON_VARIABLES, type DbButtonCreatePage, type DbButtonEdit, type DbButtonEditPages,
-  type DbButtonSettings, type DbButtonStep, type DbButtonVariable, type DbData, type DbProperty, type DbRowOpenMode,
+  type DbButtonOpen, type DbButtonSettings, type DbButtonStep, type DbButtonVariable, type DbData, type DbProperty, type DbRowOpenMode,
 } from '../../../../worker/src/lib/database-types';
 import {
-  databaseButtonCreations, databaseButtonEdits, databaseButtonFormulaVariables, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError,
+  databaseButtonCreations, databaseButtonEdits, databaseButtonFormulaVariables, databaseButtonOpeningOrderValid, databaseButtonOpenings,
+  databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError,
   databaseButtonVariableNames, databaseButtonVariableScopes,
 } from '../../../../worker/src/lib/database-button';
 import { buttonFormulaOutputError, validateFormula } from '../../../../worker/src/lib/database-formula';
@@ -35,6 +36,7 @@ function ButtonStepOrder({ settings, disabled, onChange }: {
   const [dragged, setDragged] = useState<DbButtonStep>();
   const order = databaseButtonSteps(settings);
   const creations = databaseButtonCreations(settings);
+  const openings = databaseButtonOpenings(settings);
   if (order.length < 2) return null;
   const move = (step: DbButtonStep, to: number) => {
     const from = order.indexOf(step);
@@ -56,6 +58,12 @@ function ButtonStepOrder({ settings, disabled, onChange }: {
     if (step === 'notify') return t('dbx.button.notify.enabled');
     if (step === 'confirm') return t('dbx.button.order.confirm');
     if (step === 'open') return t('dbx.button.open');
+    const opening = openings.get(step);
+    if (opening) {
+      const name = opening.kind === 'page' ? pages[opening.pageId]?.title || t('dbx.button.open.page')
+        : opening.kind === 'created' ? t('dbx.button.create.openCreated') : t(`dbx.button.open.${opening.kind}`);
+      return t('dbx.button.open.orderLabel', { name });
+    }
     if (step.startsWith('variables:')) {
       const group = settings.variables?.[Number(step.slice('variables:'.length))] ?? [];
       return t('dbx.button.variable.orderLabel', { names: group.map(({ name }) => name).join(', ') });
@@ -521,6 +529,92 @@ function ButtonNotificationSettings({ notify, properties, variables, members, lo
   </>;
 }
 
+function ButtonOpenSettings({ destination, openCreationChoices, variables, allowUrl, onChange }: {
+  destination?: DbButtonOpen;
+  openCreationChoices: readonly ButtonCreationChoice[];
+  variables: readonly DbButtonVariable[];
+  allowUrl: boolean;
+  onChange: (target: DbButtonOpen | undefined) => void;
+}) {
+  const { t } = useI18n();
+  const { pages } = useAppContext();
+  const openTarget = destination?.kind === 'created' ? creationChoiceValue(destination.creationId) : destination?.kind ?? '';
+  const missingOpenCreation = destination?.kind === 'created' && !openCreationChoices
+    .some(({ id }) => creationChoiceValue(id) === openTarget);
+  const pageVariables = variables.filter(({ page }) => !!page);
+  const destinationVariable = destination?.kind === 'variable' && pageVariables.find(({ id }) => id === destination.variableId);
+  const showOpenMode = destination?.kind === 'row' || destination?.kind === 'created' ||
+    (destination?.kind === 'variable' && (!destinationVariable || destinationVariable.page?.kind !== 'page'));
+  const addressErrorId = useId();
+  const invalidAddress = destination?.kind === 'url' && !!destination.url && !databaseButtonUrl(destination.url);
+  const chooseDestination = (kind: string) => {
+    if (kind === 'row' || kind === 'created') onChange({ kind, mode: 'center' });
+    else if (kind.startsWith('created:')) onChange({ kind: 'created', mode: 'center', creationId: kind.slice('created:'.length) });
+    else if (kind === 'page') onChange({ kind, pageId: '' });
+    else if (kind === 'url') onChange({ kind, url: '' });
+    else if (kind === 'variable') onChange({ kind, variableId: pageVariables[0]?.id ?? '', mode: 'center' });
+    else onChange(undefined);
+  };
+  return <>
+    <label>
+      {t('dbx.button.open')}
+      <select value={openTarget} onChange={(event) => chooseDestination(event.currentTarget.value)}>
+        <option value="">{t('dbx.button.open.none')}</option>
+        <option value="row">{t('dbx.button.open.row')}</option>
+        {missingOpenCreation && <option value={openTarget}>{t('dbx.button.open.unavailable')}</option>}
+        {openCreationChoices.map(({ id, label }) =>
+          <option key={creationChoiceValue(id)} value={creationChoiceValue(id)}>{label}</option>)}
+        <option value="page">{t('dbx.button.open.page')}</option>
+        {(allowUrl || destination?.kind === 'url') &&
+          <option value="url" disabled={!allowUrl}>{t('dbx.button.open.url')}</option>}
+        {!!(pageVariables.length || destination?.kind === 'variable') &&
+          <option value="variable">{t('dbx.button.open.variable')}</option>}
+      </select>
+    </label>
+    {destination?.kind === 'variable' && <label>
+      {t('dbx.button.open.variableTarget')}
+      <select value={destination.variableId} onChange={(event) => onChange({ ...destination, variableId: event.currentTarget.value })}>
+        <option value="">{t('dbx.button.variable.choose')}</option>
+        {!!destination.variableId && !destinationVariable &&
+          <option value={destination.variableId}>{t('dbx.button.variable.unavailable')}</option>}
+        {pageVariables.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+      </select>
+    </label>}
+    {showOpenMode && (
+      <label>
+        {t('dbx.button.open.mode')}
+        <select value={destination.mode} onChange={(event) => onChange({ ...destination, mode: event.currentTarget.value as DbRowOpenMode })}>
+          <option value="side">{t('dbx.button.open.side')}</option>
+          <option value="center">{t('dbx.button.open.center')}</option>
+          <option value="page">{t('dbx.button.open.full')}</option>
+        </select>
+      </label>
+    )}
+    {destination?.kind === 'page' && (
+      <label>
+        {t('dbx.button.open.destination')}
+        <select value={destination.pageId} onChange={(event) => onChange({ ...destination, pageId: event.currentTarget.value })}>
+          <option value="">{t('dbx.button.open.choosePage')}</option>
+          {destination.pageId && !pages[destination.pageId] &&
+            <option value={destination.pageId}>{t('dbx.button.open.unavailable')}</option>}
+          {Object.values(pages).sort((first, second) => first.title.localeCompare(second.title)).map(({ id, title }) =>
+            <option key={id} value={id}>{title || t('common.untitled')}</option>)}
+        </select>
+      </label>
+    )}
+    {destination?.kind === 'url' && (
+      <label>
+        {t('dbx.button.open.address')}
+        <input type="url" maxLength={2000} value={destination.url}
+          aria-label={t('dbx.button.open.address')} aria-invalid={invalidAddress}
+          aria-describedby={invalidAddress ? addressErrorId : undefined}
+          onChange={(event) => onChange({ ...destination, url: event.currentTarget.value })} />
+        {invalidAddress && <span id={addressErrorId} className="qdb-property-error">{t('dbx.button.open.invalidAddress')}</span>}
+      </label>
+    )}
+  </>;
+}
+
 export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled, onChange: update }: {
   settings: DbButtonSettings;
   data: DbData;
@@ -529,7 +623,6 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
   onChange: (settings: DbButtonSettings) => void;
 }) {
   const { t } = useI18n();
-  const { pages } = useAppContext();
   const { members, loading: loadingMembers } = useButtonWorkspaceMembers(!!(settings.notify || settings.confirm));
   const create = settings.create;
   const extraCreations = settings.createPages ?? [];
@@ -579,28 +672,11 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
     order: entries.length ? settings.order : removeStep('variables', index),
   });
   const destination = settings.open;
-  const openCreationChoices = choiceBefore('open');
-  const openTarget = destination?.kind === 'created' ? creationChoiceValue(destination.creationId) : destination?.kind ?? '';
-  const missingOpenCreation = destination?.kind === 'created' && !openCreationChoices
-    .some(({ id }) => creationChoiceValue(id) === openTarget);
-  const pageVariables = (destination ? variablesBefore('open') : allVariables).filter(({ page }) => !!page);
-  const destinationVariable = destination?.kind === 'variable' && pageVariables.find(({ id }) => id === destination.variableId);
-  const showOpenMode = destination?.kind === 'row' || destination?.kind === 'created' ||
-    (destination?.kind === 'variable' && (!destinationVariable || destinationVariable.page?.kind !== 'page'));
-  const addressErrorId = useId();
-  const invalidAddress = destination?.kind === 'url' && !!destination.url && !databaseButtonUrl(destination.url);
+  const extraOpenings = settings.openPages ?? [];
+  const openings = databaseButtonOpenings(settings);
+  const firstOpening = order.find((step) => openings.has(step));
   const updateConfirmation = (patch: Partial<NonNullable<DbButtonSettings['confirm']>>) => {
     if (settings.confirm) onChange({ ...settings, confirm: { ...settings.confirm, ...patch } });
-  };
-  const chooseDestination = (kind: string) => {
-    if (kind === 'row' || kind === 'created') onChange({ ...settings, open: { kind, mode: 'center' } });
-    else if (kind.startsWith('created:')) onChange({
-      ...settings, open: { kind: 'created', mode: 'center', creationId: kind.slice('created:'.length) },
-    });
-    else if (kind === 'page') onChange({ ...settings, open: { kind, pageId: '' } });
-    else if (kind === 'url') onChange({ ...settings, open: { kind, url: '' } });
-    else if (kind === 'variable') onChange({ ...settings, open: { kind, variableId: pageVariables[0]?.id ?? '', mode: 'center' } });
-    else onChange({ ...settings, open: undefined });
   };
   return (
     <fieldset className="qdb-button-settings" disabled={disabled}>
@@ -679,67 +755,30 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
       {settings.notify && <ButtonNotificationSettings notify={settings.notify} properties={data.schema.properties}
         variables={variablesBefore('notify')} members={members} loadingMembers={loadingMembers}
         onChange={(notify) => onChange({ ...settings, notify })} />}
-      <label>
-        {t('dbx.button.open')}
-        <select value={openTarget} onChange={(event) => chooseDestination(event.currentTarget.value)}>
-          <option value="">{t('dbx.button.open.none')}</option>
-          <option value="row">{t('dbx.button.open.row')}</option>
-          {missingOpenCreation && <option value={openTarget}>{t('dbx.button.open.unavailable')}</option>}
-          {openCreationChoices.map(({ id, label }) =>
-            <option key={creationChoiceValue(id)} value={creationChoiceValue(id)}>{label}</option>)}
-          <option value="page">{t('dbx.button.open.page')}</option>
-          <option value="url">{t('dbx.button.open.url')}</option>
-          {!!(pageVariables.length || destination?.kind === 'variable') &&
-            <option value="variable">{t('dbx.button.open.variable')}</option>}
-        </select>
-      </label>
-      {destination?.kind === 'variable' && <label>
-        {t('dbx.button.open.variableTarget')}
-        <select value={destination.variableId} onChange={(event) => onChange({
-          ...settings, open: { ...destination, variableId: event.currentTarget.value },
+      <ButtonOpenSettings destination={destination} openCreationChoices={choiceBefore('open')}
+        variables={destination ? variablesBefore('open') : allVariables}
+        allowUrl={firstOpening === 'open' || (!destination && (!settings.order || firstOpening === undefined))}
+        onChange={(open) => onChange({ ...settings, open })} />
+      {extraOpenings.map(({ id, target }) => {
+        const step = `openPage:${id}` as const;
+        const changeTarget = (next?: DbButtonOpen) => onChange({
+          ...settings, openPages: extraOpenings.flatMap((entry) => entry.id !== id ? [entry] : next ? [{ id, target: next }] : []),
+        });
+        return <fieldset key={id} className="qdb-button-settings">
+          <legend>{t('dbx.button.open')}</legend>
+          <ButtonOpenSettings destination={target} openCreationChoices={choiceBefore(step)}
+            variables={variablesBefore(step)} allowUrl={firstOpening === step} onChange={changeTarget} />
+          <button type="button" className="qdb-property-text-button" onClick={() => changeTarget()}>
+            <Trash2 size={15} aria-hidden="true" />{t('dbx.button.open.remove')}
+          </button>
+        </fieldset>;
+      })}
+      {openings.size > 0 && <button type="button" className="qdb-property-text-button" disabled={openings.size >= MAX_BUTTON_OPEN_ACTIONS}
+        onClick={() => onChange({
+          ...settings, openPages: [...extraOpenings, { id: crypto.randomUUID(), target: { kind: 'row', mode: 'center' } }],
         })}>
-          <option value="">{t('dbx.button.variable.choose')}</option>
-          {!!destination.variableId && !destinationVariable &&
-            <option value={destination.variableId}>{t('dbx.button.variable.unavailable')}</option>}
-          {pageVariables.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-        </select>
-      </label>}
-      {showOpenMode && (
-        <label>
-          {t('dbx.button.open.mode')}
-          <select value={destination.mode} onChange={(event) => onChange({
-            ...settings, open: { ...destination, mode: event.currentTarget.value as DbRowOpenMode },
-          })}>
-            <option value="side">{t('dbx.button.open.side')}</option>
-            <option value="center">{t('dbx.button.open.center')}</option>
-            <option value="page">{t('dbx.button.open.full')}</option>
-          </select>
-        </label>
-      )}
-      {destination?.kind === 'page' && (
-        <label>
-          {t('dbx.button.open.destination')}
-          <select value={destination.pageId} onChange={(event) => onChange({
-            ...settings, open: { ...destination, pageId: event.currentTarget.value },
-          })}>
-            <option value="">{t('dbx.button.open.choosePage')}</option>
-            {destination.pageId && !pages[destination.pageId] &&
-              <option value={destination.pageId}>{t('dbx.button.open.unavailable')}</option>}
-            {Object.values(pages).sort((first, second) => first.title.localeCompare(second.title)).map(({ id, title }) =>
-              <option key={id} value={id}>{title || t('common.untitled')}</option>)}
-          </select>
-        </label>
-      )}
-      {destination?.kind === 'url' && (
-        <label>
-          {t('dbx.button.open.address')}
-          <input type="url" maxLength={2000} value={destination.url}
-            aria-label={t('dbx.button.open.address')} aria-invalid={invalidAddress}
-            aria-describedby={invalidAddress ? addressErrorId : undefined}
-            onChange={(event) => onChange({ ...settings, open: { ...destination, url: event.currentTarget.value } })} />
-          {invalidAddress && <span id={addressErrorId} className="qdb-property-error">{t('dbx.button.open.invalidAddress')}</span>}
-        </label>
-      )}
+        <Plus size={15} aria-hidden="true" />{t('dbx.button.open.add')}
+      </button>}
       <label className="qdb-button-confirm-toggle">
         <input type="checkbox" checked={!!settings.confirm} onChange={(event) => onChange({
           ...settings,
@@ -763,6 +802,7 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         ))}
       </>}
       <ButtonStepOrder settings={settings} disabled={disabled} onChange={(order) => onChange({ ...settings, order })} />
+      {!databaseButtonOpeningOrderValid(settings) && <p className="qdb-property-error" role="status">{t('dbx.button.open.urlOrder')}</p>}
       {variableError && <p className="qdb-property-error" role="status">{t('dbx.button.variable.invalid')}</p>}
     </fieldset>
   );

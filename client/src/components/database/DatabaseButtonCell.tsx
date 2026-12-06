@@ -1,11 +1,12 @@
 import { useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { DbButtonPhase, DbButtonSettings, DbData, DbProperty } from '../../../../worker/src/lib/database-types';
-import { databaseButtonNeedsBeforeConfirmation, databaseButtonPhaseSteps, databaseButtonSteps, databaseButtonUrl, databaseButtonUsesSequence } from '../../../../worker/src/lib/database-button';
+import { databaseButtonNeedsBeforeConfirmation, databaseButtonOpenings, databaseButtonPhaseSteps, databaseButtonSteps, databaseButtonUrl, databaseButtonUsesSequence } from '../../../../worker/src/lib/database-button';
 import { useI18n } from '../../i18n';
 import { databaseButtonNavigationOptions, useDatabaseButtonConfirmation } from './DatabaseButtonConfirmation';
 
-type ButtonResult = Pick<DbData, 'buttonCreatedItem' | 'buttonCreatedItems' | 'buttonOpened' | 'buttonConfirmationMessage'>;
+type ButtonResult = Pick<DbData,
+  'buttonCreatedItem' | 'buttonCreatedItems' | 'buttonOpened' | 'buttonOpenedUrl' | 'buttonConfirmationMessage'>;
 
 export type RunDatabaseButton = (
   propertyId: string, expected: DbButtonSettings, requestId?: string, phase?: DbButtonPhase,
@@ -36,8 +37,11 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
     setError('');
     let tab: Window | null = null;
     try {
-      if (settings.open?.kind === 'url' && databaseButtonPhaseSteps(settings, phase).includes('open')) {
-        if (!databaseButtonUrl(settings.open.url)) throw new Error(t('dbx.button.open.invalidAddress'));
+      const openings = databaseButtonOpenings(settings);
+      const externalOpening = databaseButtonPhaseSteps(settings, phase)
+        .map((step) => openings.get(step)).find((target) => target?.kind === 'url');
+      if (externalOpening) {
+        if (!databaseButtonUrl(externalOpening.url)) throw new Error(t('dbx.button.open.invalidAddress'));
         // Reserve the tab in the click, before the asynchronous permission and write checks.
         tab = window.open('about:blank', '_blank');
         if (!tab) throw new Error(t('dbx.button.open.popupBlocked'));
@@ -53,7 +57,8 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
       const navigationId = phase === 'beforeConfirmation' ? press.current?.requestId : undefined;
       const navigation = databaseButtonNavigationOptions(navigationId);
       if (tab && !tab.closed) {
-        const url = destination?.kind === 'url' ? databaseButtonUrl(destination.url) : null;
+        const address = result.buttonOpenedUrl ?? (destination?.kind === 'url' ? destination.url : '');
+        const url = databaseButtonUrl(address);
         if (!url) throw new Error(t('dbx.button.open.invalidAddress'));
         tab.location.replace(url);
       }

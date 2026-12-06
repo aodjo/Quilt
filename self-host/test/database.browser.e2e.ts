@@ -663,8 +663,49 @@ try {
   assert.deepEqual(secondCreated.rows.map(({ cells }) => cells.title), ['후속 작업']);
   assert.ok(secondCreated.rows[0].pageId);
   await actionPage.waitForURL(`${origin}/${secondCreated.rows[0].pageId}`);
-  await actionPage.close();
   console.log('Verified: one button creates independent titled pages in two databases and opens the selected second result after reload.');
+
+  stage = 'multiple openings keep one URL and display the last page preview';
+  const multiOpenName = '연속 열기';
+  await mutate({ type: 'property.add', property: { id: 'multi-open', name: multiOpenName, type: 'button' } }, actionDb.id);
+  const actionOrigin = `${origin}/${actionDb.id}`;
+  await actionPage.goto(actionOrigin);
+  await openColumnPropertyEditor(actionPage, multiOpenName);
+  await openTarget.selectOption('url');
+  const multiAddress = `${origin}/healthz?multi-open=1`;
+  await actionEditor.getByRole('textbox', { name: t('dbx.button.open.address'), exact: true }).fill(multiAddress);
+  await actionEditor.getByRole('button', { name: t('dbx.button.open.add'), exact: true }).click();
+  const extraOpening = actionEditor.locator('fieldset').filter({
+    has: actionPage.getByRole('button', { name: t('dbx.button.open.remove'), exact: true }),
+  }).last();
+  const extraTarget = extraOpening.getByRole('combobox', { name: t('dbx.button.open'), exact: true });
+  assert.equal(await extraTarget.locator('option[value="url"]').count(), 0);
+  assert.equal(await extraTarget.inputValue(), 'row');
+  await saveOpen();
+  await actionEditor.waitFor({ state: 'hidden' });
+  const openMultiple = firstAction.getByRole('button', { name: multiOpenName, exact: true });
+  const [multiTab] = await Promise.all([actionPage.waitForEvent('popup'), openMultiple.click()]);
+  await multiTab.waitForURL(multiAddress);
+  const lastPreview = actionPage.locator('.qdb-row-overlay[data-mode="center"] .qdb-row-detail');
+  await lastPreview.getByRole('heading', { name: '첫 작업', exact: true }).waitFor();
+  await multiTab.close();
+  await actionPage.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await lastPreview.waitFor({ state: 'hidden' });
+
+  await openColumnPropertyEditor(actionPage, multiOpenName);
+  await openTarget.first().selectOption('page');
+  await actionEditor.getByRole('combobox', { name: t('dbx.button.open.destination'), exact: true }).selectOption(actionDocument.pageId);
+  await saveOpen();
+  await actionEditor.waitFor({ state: 'hidden' });
+  await openMultiple.click();
+  await lastPreview.getByRole('heading', { name: '첫 작업', exact: true }).waitFor();
+  assert.equal(new URL(actionPage.url()).pathname, new URL(actionOrigin).pathname);
+  assert.equal(await actionPage.locator('.qdb-row-overlay').count(), 1);
+  await actionPage.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await lastPreview.waitFor({ state: 'hidden' });
+  assert.equal(new URL(actionPage.url()).searchParams.has('row'), false);
+  await actionPage.close();
+  console.log('Verified: the first opening can launch a URL while the last internal opening controls the only active preview.');
 
   stage = 'button edits existing pages in a second database';
   const bulkButtonSource = await create('페이지 편집 버튼');
