@@ -921,6 +921,55 @@ try {
   await reviewPage.close();
   console.log('Verified: two confirmation steps save and run in order, follow a side preview, and prevent later changes when canceled.');
 
+  stage = 'repeated edits of the same row property before and after confirmation';
+  const repeatEditDb = await create('행 편집 반복');
+  await mutate({ type: 'property.add', property: { id: 'checked', name: '검토됨', type: 'checkbox' } }, repeatEditDb.id);
+  await mutate({ type: 'row.add', row: row('repeat-trigger', '검토 요청', { checked: false }) }, repeatEditDb.id);
+  await mutate({ type: 'row.add', row: row('other', '다른 요청', { checked: true }) }, repeatEditDb.id);
+  await mutate({ type: 'property.add', property: { id: 'repeat', name: '검토 순서', type: 'button', button: {
+    edits: [{ propertyId: 'checked', propertyType: 'checkbox', value: true }],
+    confirm: { message: '검토 표시를 해제할까요?', accept: '해제', cancel: '그대로 두기' },
+    order: ['editRow', 'confirm'],
+  } } }, repeatEditDb.id);
+  const repeatEditPage = await owner.newPage();
+  repeatEditPage.setDefaultTimeout(15000);
+  repeatEditPage.on('pageerror', (error) => errors.push(error.message));
+  await repeatEditPage.goto(`${origin}/${repeatEditDb.id}`);
+  await openColumnPropertyEditor(repeatEditPage, '검토 순서');
+  const repeatEditor = repeatEditPage.getByRole('dialog', { name: t('dbx.property.edit'), exact: true });
+  const saveRepeatEdit = repeatEditor.getByRole('button', { name: t('dbx.property.save'), exact: true });
+  await repeatEditor.getByRole('button', { name: t('dbx.button.editRow.duplicate'), exact: true }).click();
+  const secondEditName = t('dbx.button.editRow.step', { number: '2' });
+  const secondEdit = repeatEditor.getByRole('group', { name: secondEditName, exact: true });
+  const checkValue = secondEdit.getByRole('checkbox', { name: '검토됨', exact: true });
+  assert.equal(await checkValue.isChecked(), true);
+  await checkValue.click();
+  await repeatEditor.getByRole('button', { name: t('dbx.button.order.down', { name: secondEditName }), exact: true }).click();
+  await repeatEditor.getByRole('button', { name: t('dbx.button.editRow.add'), exact: true }).click();
+  const blankEdit = repeatEditor.getByRole('group', { name: t('dbx.button.editRow.step', { number: '3' }), exact: true });
+  assert.equal(await saveRepeatEdit.isDisabled(), true);
+  await blankEdit.getByRole('button', { name: t('dbx.button.editRow.remove'), exact: true }).click();
+  await saveRepeatEdit.click();
+  await repeatEditor.waitFor({ state: 'hidden' });
+  await repeatEditPage.reload({ waitUntil: 'domcontentloaded' });
+
+  const runRepeatEdit = repeatEditPage.locator('tr[data-row-id="repeat-trigger"] [data-database-button]');
+  const repeatConfirm = repeatEditPage.getByRole('dialog', { name: '검토 표시를 해제할까요?', exact: true });
+  const repeatValues = async () => (await request<DbData>(owner, `/api/database/${repeatEditDb.id}`))
+    .rows.map(({ cells }) => cells.checked);
+  await runRepeatEdit.click();
+  await repeatConfirm.waitFor();
+  assert.deepEqual(await repeatValues(), [true, true]);
+  await repeatConfirm.getByRole('button', { name: '그대로 두기', exact: true }).click();
+  await repeatConfirm.waitFor({ state: 'hidden' });
+  assert.deepEqual(await repeatValues(), [true, true]);
+  await runRepeatEdit.click();
+  await repeatConfirm.getByRole('button', { name: '해제', exact: true }).click();
+  await repeatConfirm.waitFor({ state: 'hidden' });
+  assert.deepEqual(await repeatValues(), [false, true]);
+  await repeatEditPage.close();
+  console.log('Verified: one button duplicates and reorders edits of the same property, commits the first edit before confirmation, and only runs the second after acceptance.');
+
   stage = 'database button formulas for edited and created property values';
   const valueSource = await create('수식 버튼 원본');
   const valueTarget = await create('수식 버튼 대상');

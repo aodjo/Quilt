@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import { ArrowDown, ArrowUp, Copy, GripVertical, Plus, Sigma, Trash2 } from 'lucide-react';
 import {
   DATABASE_BUTTON_TARGET_TYPES, MAX_BUTTON_CONFIRMATION_LENGTH, MAX_BUTTON_CONFIRMATIONS, MAX_BUTTON_OPEN_ACTIONS,
-  MAX_BUTTON_PAGE_CREATE_ACTIONS, MAX_BUTTON_PAGE_EDIT_ACTIONS, MAX_BUTTON_VARIABLES,
+  MAX_BUTTON_PAGE_CREATE_ACTIONS, MAX_BUTTON_PAGE_EDIT_ACTIONS, MAX_BUTTON_ROW_EDIT_ACTIONS, MAX_BUTTON_VARIABLES,
   type DbButtonConfirmation, type DbButtonCreatePage, type DbButtonEdit, type DbButtonEditPages,
   type DbButtonOpen, type DbButtonSettings, type DbButtonStep, type DbButtonVariable, type DbData, type DbProperty, type DbRowOpenMode,
 } from '../../../../worker/src/lib/database-types';
@@ -48,6 +48,10 @@ function ButtonStepOrder({ settings, disabled, onChange }: {
   };
   const stepLabel = (step: DbButtonStep) => {
     if (step === 'editRow') return t('dbx.button.editProperty');
+    if (step.startsWith('editRow:')) {
+      const index = settings.rowEdits?.findIndex(({ id }) => `editRow:${id}` === step) ?? 0;
+      return t('dbx.button.editRow.step', { number: index + 1 + Number(!!settings.edits?.length) });
+    }
     if (step === 'create') return t('dbx.button.create.enabled');
     const creation = creations.get(step);
     if (creation) {
@@ -223,7 +227,7 @@ function ButtonPropertyEdits({ edits = [], properties, source, variables, label,
     })}
     <label>
       {label}
-      <select value="" disabled={!available.length || edits.length >= 30} onChange={(event) => {
+      <select value="" disabled={disabled || !available.length || edits.length >= 30} onChange={(event) => {
         const target = available.find(({ id }) => id === event.currentTarget.value);
         if (target) onChange([...edits, { propertyId: target.id, propertyType: target.type as EditableType, value: null }]);
       }}>
@@ -673,6 +677,8 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
     });
   };
   const pageEdits = settings.editPages ?? [];
+  const rowEdits = settings.rowEdits ?? [];
+  const rowEditLimit = rowEdits.length + Number(!!settings.edits?.length) >= MAX_BUTTON_ROW_EDIT_ACTIONS;
   const variableGroups = settings.variables ?? [];
   const variableScopes = databaseButtonVariableScopes(settings);
   const variablesBefore = (step: DbButtonStep) => variableScopes.get(step) ?? [];
@@ -687,6 +693,12 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
   };
   const onChange = (next: DbButtonSettings) =>
     update(next.order ? { ...next, order: databaseButtonSteps(next) } : next);
+  const addRowEdit = (edits: DbButtonEdit[] = [], after?: DbButtonStep) => {
+    const id = crypto.randomUUID();
+    const nextOrder = [...order];
+    nextOrder.splice(after ? order.indexOf(after) + 1 : order.length, 0, `editRow:${id}`);
+    onChange({ ...settings, rowEdits: [...rowEdits, { id, edits }], order: nextOrder });
+  };
   const removeStep = (kind: 'editPages' | 'variables', index: number) =>
     settings.order?.flatMap((step): DbButtonStep[] => {
       if (!step.startsWith(`${kind}:`)) return [step];
@@ -733,8 +745,38 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         <Plus size={15} aria-hidden="true" />{t('dbx.button.variable.define')}
       </button>
       <ButtonPropertyEdits edits={settings.edits} properties={data.schema.properties} source={data.schema.properties}
-        variables={variablesBefore('editRow')} label={t('dbx.button.editProperty')} disabled={disabled}
+        variables={variablesBefore('editRow')} label={t('dbx.button.editProperty')}
+        disabled={disabled || (!settings.edits?.length && rowEditLimit)}
         onChange={(edits) => onChange({ ...settings, edits })} />
+      {!!settings.edits?.length && <button type="button" className="qdb-property-text-button" disabled={rowEditLimit}
+        onClick={() => addRowEdit(settings.edits, 'editRow')}>
+        <Copy size={15} aria-hidden="true" />{t('dbx.button.editRow.duplicate')}
+      </button>}
+      {rowEdits.map(({ id, edits }, index) => {
+        const step = `editRow:${id}` as const;
+        const number = index + 1 + Number(!!settings.edits?.length);
+        return <fieldset key={id} className="qdb-button-settings">
+          <legend>{t('dbx.button.editRow.step', { number })}</legend>
+          <ButtonPropertyEdits edits={edits} properties={data.schema.properties} source={data.schema.properties}
+            variables={variablesBefore(step)} label={t('dbx.button.editProperty')} disabled={disabled}
+            onChange={(next) => onChange({
+              ...settings, rowEdits: rowEdits.map((entry) => entry.id === id ? { id, edits: next } : entry),
+            })} />
+          <button type="button" className="qdb-property-text-button" disabled={rowEditLimit || !edits.length}
+            onClick={() => addRowEdit(edits, step)}>
+            <Copy size={15} aria-hidden="true" />{t('dbx.button.editRow.duplicate')}
+          </button>
+          <button type="button" className="qdb-property-text-button" onClick={() => onChange({
+            ...settings, rowEdits: rowEdits.filter((entry) => entry.id !== id),
+          })}>
+            <Trash2 size={15} aria-hidden="true" />{t('dbx.button.editRow.remove')}
+          </button>
+        </fieldset>;
+      })}
+      <button type="button" className="qdb-property-text-button" disabled={rowEditLimit}
+        onClick={() => addRowEdit()}>
+        <Plus size={15} aria-hidden="true" />{t('dbx.button.editRow.add')}
+      </button>
       {pageEdits.map((action, index) => <ButtonPageEdits key={index} action={action} data={data}
         load={loadDatabase} variables={variablesBefore(`editPages:${index}`)} disabled={disabled} onChange={(next) => onChange({
           ...settings, editPages: pageEdits.map((action, at) => at === index ? next : action),

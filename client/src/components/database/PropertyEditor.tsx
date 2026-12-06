@@ -146,6 +146,7 @@ export function PropertyEditor({
     (type === 'rollup' && (!relationId || !targetPropertyId)) ||
     (type === 'unique_id' && (invalidPrefix || hasOtherUniqueId)) ||
     (type === 'button' && (
+      button.rowEdits?.some(({ edits }) => !edits.length) ||
       !validButtonPageEdits(button.editPages) ||
       !validButtonEditFormulas(button, data.schema.properties) ||
       !!databaseButtonVariableError(button) ||
