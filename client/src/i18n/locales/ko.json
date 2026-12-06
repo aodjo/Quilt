@@ -1529,6 +1529,7 @@
   "dbx.button.label": "버튼 이름",
   "dbx.button.editProperty": "이 행에서 바꿀 속성",
   "dbx.button.people.mode": "담당자 변경 방식",
+  "dbx.button.list.mode": "{name} 변경 방식",
   "dbx.button.people.replace": "교체",
   "dbx.button.people.add": "추가",
   "dbx.button.people.remove": "제거",

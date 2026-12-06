@@ -1132,6 +1132,60 @@ try {
   await peopleConfig.close();
   console.log('Verified: real button presses add the runner once and remove only that person while preserving the previous assignee.');
 
+  stage = 'button adds and removes tags and relations without replacing existing values';
+  const linkDb = await create('연결할 페이지');
+  await mutate({ type: 'row.add', row: row('original-link', '기존 연결') }, linkDb.id);
+  await mutate({ type: 'row.add', row: row('added-link', '새 연결') }, linkDb.id);
+  const listEditDb = await create('태그와 연결 편집');
+  await mutate({ type: 'property.add', property: { id: 'tags', name: '작업 태그', type: 'multi_select', options: [
+    { id: 'original-tag', name: '기존 태그', color: 'gray' }, { id: 'added-tag', name: '새 태그', color: 'blue' },
+  ] } }, listEditDb.id);
+  await mutate({ type: 'property.add', property: { id: 'links', name: '관련 작업', type: 'relation', relation: { databaseId: linkDb.id } } }, listEditDb.id);
+  await mutate({ type: 'property.add', property: { id: 'list-button', name: '목록 편집 실행', type: 'button' } }, listEditDb.id);
+  await mutate({ type: 'row.add', row: row('task', '목록 테스트 행', { tags: ['original-tag'], links: ['original-link'] }) }, listEditDb.id);
+
+  const listEditPage = await owner.newPage();
+  listEditPage.setDefaultTimeout(15000);
+  listEditPage.on('pageerror', (error) => errors.push(error.message));
+  await listEditPage.goto(`${origin}/${listEditDb.id}`);
+  const listEditEditor = listEditPage.getByRole('dialog', { name: t('dbx.property.edit'), exact: true });
+  const listEditSave = listEditEditor.getByRole('button', { name: t('dbx.property.save'), exact: true });
+  await openColumnPropertyEditor(listEditPage, '목록 편집 실행');
+  const listMode = (name: string) => listEditEditor.getByRole('combobox', { name: t('dbx.button.list.mode', { name }), exact: true });
+  for (const [id, name, option] of [ ['tags', '작업 태그', '새 태그'], ['links', '관련 작업', '새 연결'] ]) {
+    await listEditEditor.getByRole('combobox', { name: t('dbx.button.editProperty'), exact: true }).selectOption(id);
+    await listMode(name).selectOption('add');
+    assert.equal(await listEditSave.isDisabled(), true);
+    await listEditEditor.getByRole('button', { name, exact: true }).click();
+    const picker = listEditPage.getByRole('dialog', { name, exact: true });
+    await picker.getByRole('option', { name: option, exact: true }).click();
+    await picker.getByRole('combobox', { name: t('dbx.cell.searchChoices'), exact: true }).press('Escape');
+    await picker.waitFor({ state: 'hidden' });
+  }
+  await listEditSave.click();
+  await listEditEditor.waitFor({ state: 'hidden' });
+  const pressListEdit = async () => {
+    const [response] = await Promise.all([
+      listEditPage.waitForResponse((entry) => entry.url() === `${origin}/api/database/${listEditDb.id}/mutate` &&
+        entry.request().method() === 'POST' && (entry.request().postDataJSON() as DbMutation).type === 'row.runButton'),
+      listEditPage.locator('tr[data-row-id="task"] [data-database-button]').click(),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    const { cells } = (await response.json() as DbData).rows[0];
+    return [cells.tags, cells.links];
+  };
+  await listEditPage.reload({ waitUntil: 'domcontentloaded' });
+  assert.deepEqual(await pressListEdit(), [['original-tag', 'added-tag'], ['original-link', 'added-link']]);
+  assert.deepEqual(await pressListEdit(), [['original-tag', 'added-tag'], ['original-link', 'added-link']]);
+  await openColumnPropertyEditor(listEditPage, '목록 편집 실행');
+  await listMode('작업 태그').selectOption('remove');
+  await listMode('관련 작업').selectOption('remove');
+  await listEditSave.click();
+  await listEditEditor.waitFor({ state: 'hidden' });
+  assert.deepEqual(await pressListEdit(), [['original-tag'], ['original-link']]);
+  await listEditPage.close();
+  console.log('Verified: button list settings persist and add or remove only the selected tags and relations.');
+
   stage = 'database button formulas for edited and created property values';
   const valueSource = await create('수식 버튼 원본');
   const valueTarget = await create('수식 버튼 대상');
