@@ -2,10 +2,52 @@ import type { Page } from '../types';
 import { DATABASE_CALENDAR_DAY_MS, databaseInstantAtWallTime, databaseWallTimeAt, databaseZoneClock } from '../lib/database-date';
 import type { AccountPageViewMode, PageAnalytics, PageAnalyticsPeriod, PageAnalyticsPerson,
   PageAnalyticsPoint, PageViewMode, PageViewPreference } from '../lib/page-analytics-types';
-import { pagePermissionRankQuery, permissionRank } from './permissions';
+import { linkPermissionRankQuery, pagePermissionRankQuery, permissionRank } from './permissions';
 
 const dayMs = DATABASE_CALENDAR_DAY_MS;
 const pageIdentity = 'p.id=? AND p.created_at=? AND p.workspace_id IS ? AND p.wrapped_key IS NULL';
+export type DeliveredPage =
+  | { kind: 'link'; id: string }
+  | { kind: 'publication'; slug: string; rowId?: string };
+type PageViewActor = { accountId: string } | { visitorId: string };
+
+// A row can be opened from a frozen publication only if its body was included.
+const publishedRow = `JOIN json_each(CASE WHEN json_valid(published.content)
+    THEN published.content END, '$.rows') AS item
+  JOIN json_each(CASE WHEN json_valid(published.content)
+    THEN published.content END, '$.publishedRowLayout.bodies') AS body
+    ON body.key=(item.value ->> '$.id')`;
+
+export async function deliveredPublicationPageId(db: D1Database, source: Extract<DeliveredPage, { kind: 'publication' }>) {
+  if (source.rowId === undefined)
+    return db.prepare('SELECT page_id FROM published_pages WHERE slug=?').bind(source.slug).first<string>('page_id');
+  return db.prepare(`SELECT item.value ->> '$.pageId' AS page_id
+    FROM published_pages published ${publishedRow} WHERE published.slug=? AND body.key=?`)
+    .bind(source.slug, source.rowId).first<string>('page_id');
+}
+
+function viewAccess(accountId: string | null, delivery?: DeliveredPage) {
+  if (!delivery) return {
+    sql: `(${pagePermissionRankQuery(true, 'p.id')})>=?`,
+    bindings: [accountId, accountId, accountId, accountId, permissionRank('view')],
+  };
+  if (delivery.kind === 'link') return {
+    sql: `p.id=? AND (${linkPermissionRankQuery('p.id')})>=?`,
+    bindings: [delivery.id, permissionRank('view')],
+  };
+  if (delivery.rowId === undefined) return {
+    sql: 'EXISTS(SELECT 1 FROM published_pages WHERE slug=? AND page_id=p.id)',
+    bindings: [delivery.slug],
+  };
+  return {
+    sql: `p.type='doc' AND EXISTS(SELECT 1 FROM published_pages published
+      JOIN pages_meta root ON root.id=published.page_id AND root.id=p.parent_id
+        AND root.workspace_id IS p.workspace_id AND root.type='database' AND root.wrapped_key IS NULL
+      ${publishedRow}
+      WHERE published.slug=? AND body.key=? AND (item.value ->> '$.pageId')=p.id)`,
+    bindings: [delivery.slug, delivery.rowId],
+  };
+}
 
 function pageBindings(page: Page, actorId: string, minimum: 'view' | 'edit') {
   return [page.id, page.createdAt, page.workspaceId ?? null, actorId, actorId, actorId, actorId, permissionRank(minimum)];
@@ -46,14 +88,17 @@ export async function setPageViewMode(db: D1Database, page: Page, actorId: strin
 }
 
 export async function recordPageView(
-  db: D1Database, page: Page, actorId: string, secret: string, eventId: string, now = Date.now(),
+  db: D1Database, page: Page, actor: PageViewActor, secret: string, eventId: string, delivery?: DeliveredPage,
 ) {
-  // Anonymous views share a key per account and page generation without exposing the account ID.
+  const accountId = 'accountId' in actor ? actor.accountId : null;
+  const principal = 'accountId' in actor ? ['page-view', actor.accountId] : ['public-page-view', actor.visitorId];
+  const access = viewAccess(accountId, delivery);
+  // Keep identities scoped to a page generation. The account namespace stays stable across delivery surfaces.
   const encoder = new TextEncoder();
   const signingKey = await crypto.subtle.importKey('raw', encoder.encode(secret),
     { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const anonymousKey = await crypto.subtle.sign('HMAC', signingKey,
-    encoder.encode(JSON.stringify(['page-view', page.id, page.createdAt, actorId])));
+    encoder.encode(JSON.stringify([principal[0], page.id, page.createdAt, principal[1]])));
   const key = Array.from(new Uint8Array(anonymousKey), (byte) => byte.toString(16).padStart(2, '0')).join('');
   const result = await db.prepare(`INSERT INTO page_view_events
       (page_id,page_created_at,event_id,viewed_at,viewer_key,viewer_id)
@@ -61,10 +106,11 @@ export async function recordPageView(
     FROM pages_meta p
     LEFT JOIN account_page_view_preferences account ON account.user_id=?
     LEFT JOIN page_view_preferences pref ON pref.user_id=? AND pref.page_id=p.id AND pref.page_created_at=p.created_at
-    WHERE ${pageIdentity} AND (${pagePermissionRankQuery(true, 'p.id')})>=?
+    WHERE ${pageIdentity} AND ${access.sql}
       AND COALESCE(account.mode,'anonymous')<>'off' AND COALESCE(pref.mode,'record')<>'off'
     ON CONFLICT(page_id,page_created_at,event_id) DO NOTHING`)
-    .bind(eventId, now, key, actorId, actorId, actorId, ...pageBindings(page, actorId, 'view')).run();
+    .bind(eventId, Date.now(), key, accountId, accountId, accountId,
+      page.id, page.createdAt, page.workspaceId ?? null, ...access.bindings).run();
   return Number(result.meta.changes) > 0;
 }
 

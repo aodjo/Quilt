@@ -7768,6 +7768,113 @@ test('page analytics records unique visits, respects both privacy preferences an
   }
 });
 
+test('anonymous public visits use a page-scoped browser key and only count while access is current', async () => {
+  const f = await fixture();
+  try {
+    const page = await f.create('Public analytics', 'doc');
+    const path = `/api/pages/${page.id}`;
+    const live = `/api/link-pages/${page.id}`;
+    const publishedPath = `/api/hosting/pages/${page.id}/publication`;
+    const linked = await f.req('owner', `${path}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+    assert.equal(linked.status, 200);
+    const published = await f.req('owner', publishedPath, 'PUT', { title: page.title, content: templateBody('Public body') });
+    assert.equal(published.status, 200, await published.clone().text());
+    const { publication: { slug } } = await published.json() as { publication: { slug: string } };
+    const site = `/api/public/${slug}`;
+    const stats = async () => {
+      const response = await f.req('owner', `${path}/analytics`);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as PageAnalytics;
+    };
+    const summary = async () => {
+      const { views, uniqueViewers, viewers } = await stats();
+      return { views, uniqueViewers, names: viewers.map(({ id }) => id) };
+    };
+    const visit = (url: string, options: { actor?: string; eventId?: string; headers?: Record<string, string> } = {}) =>
+      f.req(options.actor ?? '', `${url}/views`, 'POST', { eventId: options.eventId ?? crypto.randomUUID() }, options.headers);
+    for (const url of [site, live]) {
+      const preview = await f.req('', url);
+      assert.equal(preview.status, 200);
+      assert.doesNotMatch(preview.headers.get('Set-Cookie') ?? '', /quilt\.public-view/);
+      assert.equal((await visit(url, { headers: { Origin: 'https://example.test' } })).status, 403);
+      assert.equal((await visit(url, { eventId: 'malformed' })).status, 400);
+      const optedOut = await visit(url, { headers: { 'Sec-GPC': '1' } });
+      assert.deepEqual(await optedOut.json(), { recorded: false });
+      assert.equal(optedOut.headers.has('Set-Cookie'), false);
+    }
+    assert.deepEqual(await summary(), { views: 0, uniqueViewers: 0, names: [] });
+    const eventId = crypto.randomUUID();
+    const first = await visit(site, { eventId });
+    assert.equal(first.status, 200, await first.clone().text());
+    assert.deepEqual(await first.json(), { recorded: true });
+    const cookieHeader = first.headers.get('Set-Cookie')!;
+    assert.match(cookieHeader, /^quilt\.public-view=.*HttpOnly/i);
+    const cookie = cookieHeader.split(';')[0]!;
+    assert.deepEqual(await (await visit(site, { headers: { cookie }, eventId })).json(), { recorded: false });
+    assert.deepEqual(await (await visit(live, { headers: { cookie } })).json(), { recorded: true });
+    assert.deepEqual(await summary(), { views: 2, uniqueViewers: 1, names: [] });
+    assert.deepEqual(await (await visit(site)).json(), { recorded: true });
+    assert.deepEqual(await (await visit(site)).json(), { recorded: true });
+    assert.deepEqual(await summary(), { views: 4, uniqueViewers: 3, names: [] });
+    assert.equal((await f.req('owner', '/api/preferences/page-views', 'PUT', { mode: 'record' })).status, 200);
+    assert.deepEqual(await (await visit(path, { actor: 'owner' })).json(), { recorded: true });
+    const signedIn = await visit(site, { actor: 'owner' });
+    assert.deepEqual(await signedIn.json(), { recorded: true });
+    assert.equal(signedIn.headers.has('Set-Cookie'), false);
+    assert.deepEqual(await summary(), { views: 6, uniqueViewers: 4, names: ['owner'] });
+    assert.equal((await f.req('owner', `${path}/view-preferences`, 'PUT', { mode: 'off' })).status, 200);
+    for (const url of [site, live]) {
+      assert.deepEqual(await (await visit(url, { actor: 'owner' })).json(), { recorded: false });
+    }
+    assert.equal((await f.req('owner', publishedPath, 'DELETE')).status, 200);
+    assert.equal((await visit(site, { headers: { cookie } })).status, 404);
+    assert.equal((await f.req('owner', `${path}/sharing`, 'PUT', { access: 'restricted', permission: 'view' })).status, 200);
+    assert.equal((await visit(live, { headers: { cookie } })).status, 404);
+    assert.deepEqual(await summary(), { views: 6, uniqueViewers: 4, names: ['owner'] });
+  } finally {
+    await f.close();
+  }
+});
+
+test('a published database records visits only for row pages included in its frozen publication', async () => {
+  const f = await fixture();
+  try {
+    const createRow = async (rowId: string) => {
+      await f.addRow(rowId);
+      const result = await f.req('owner', `${f.endpoint}/row/${rowId}/page`);
+      assert.equal(result.status, 200, await result.clone().text());
+      const { pageId } = await result.json() as { pageId: string };
+      assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content: templateBody(rowId) })).status, 200);
+      return pageId;
+    };
+    const visible = await createRow('published-post');
+    const restricted = await createRow('private-post');
+    assert.equal((await f.req('owner', `/api/pages/${visible}/sharing`, 'PUT', {
+      access: 'link', permission: 'view',
+    })).status, 200);
+    const published = await f.req('owner', `/api/hosting/pages/${f.page.id}/publication`, 'PUT', { title: 'News', content: '{}' });
+    assert.equal(published.status, 200, await published.clone().text());
+    const { publication: { slug } } = await published.json() as { publication: { slug: string } };
+    const publishedApi = `/api/public/${slug}`;
+    const visitRow = (id: string) => f.req('', `${publishedApi}/rows/${id}/views`, 'POST', { eventId: crypto.randomUUID() });
+    const count = async (id: string) => (await (await f.req('owner', `/api/pages/${id}/analytics`)).json() as PageAnalytics).views;
+    assert.equal(await count(visible), 0);
+    assert.equal((await visitRow('private-post')).status, 404);
+    assert.equal((await visitRow(visible)).status, 404);
+    const visit = await visitRow('published-post');
+    assert.equal(visit.status, 200, await visit.clone().text());
+    assert.deepEqual(await visit.json(), { recorded: true });
+    assert.equal(await count(visible), 1);
+    assert.equal(await count(restricted), 0);
+    assert.equal(await count(f.page.id), 0);
+    assert.equal((await f.req('owner', `/api/hosting/pages/${f.page.id}/publication`, 'DELETE')).status, 200);
+    assert.equal((await visitRow('published-post')).status, 404);
+    assert.equal(await count(visible), 1);
+  } finally {
+    await f.close();
+  }
+});
+
 test('feed reactions are idempotent per viewer, respect page roles and follow the row through Trash', async () => {
   const f = await fixture();
   try {

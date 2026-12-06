@@ -10377,6 +10377,86 @@ try {
   await request(owner, '/api/preferences/page-views', 'PUT', { mode: 'anonymous' });
   console.log('Verified: the saved account privacy setting applies to the next full-page visit');
 
+  stage = 'analytics from anonymous public sites and live links';
+  const publicDoc = await request<Page>(owner, '/api/pages', 'POST', {
+    title: '공개 조회수 검증 문서', type: 'doc', scope: 'personal',
+  });
+  const publicBody = '공개 문서 본문입니다.';
+  const publicDocumentContent = JSON.stringify([{ id: 'public-analytics-content', type: 'paragraph',
+    props: {}, children: [], content: [{ type: 'text', text: publicBody, styles: {} }] }]);
+  await request(owner, `/api/pages/${publicDoc.id}/content`, 'PUT', { content: publicDocumentContent });
+  await request(owner, `/api/pages/${publicDoc.id}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+  const docPublication = `/api/hosting/pages/${publicDoc.id}/publication`;
+  const { publication: { slug: publicDocSlug } } = await request<{ publication: { slug: string } }>(
+    owner, docPublication, 'PUT', { title: publicDoc.title, content: publicDocumentContent },
+  );
+  const anonymousViews = await browser.newContext({ locale: 'ko-KR' });
+  const publicVisitor = await anonymousViews.newPage();
+  publicVisitor.setDefaultTimeout(6000);
+  publicVisitor.on('pageerror', (error) => errors.push(error.message));
+  const liveVisit = async (url: string, endpoint: string) => {
+    const [response] = await Promise.all([
+      publicVisitor.waitForResponse((response) =>
+        new URL(response.url()).pathname === endpoint && response.request().method() === 'POST'),
+      publicVisitor.goto(`${origin}${url}`),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    assert.deepEqual(await response.json(), { recorded: true });
+  };
+  await liveVisit(`/s/${publicDocSlug}`, `/api/public/${publicDocSlug}/views`);
+  await publicVisitor.getByText(publicBody, { exact: true }).waitFor();
+  assert.equal((await anonymousViews.cookies(`${origin}/api/`)).some(({ name, httpOnly }) =>
+    name === 'quilt.public-view' && httpOnly), true);
+  await liveVisit(`/l/${publicDoc.id}`, `/api/link-pages/${publicDoc.id}/views`);
+  await publicVisitor.getByText(publicBody, { exact: true }).waitFor();
+  const publicReadout = () => request<{ views: number; uniqueViewers: number; viewers: unknown[] }>(
+    owner, `/api/pages/${publicDoc.id}/analytics`,
+  );
+  const bothSurfaces = await publicReadout();
+  assert.deepEqual([bothSurfaces.views, bothSurfaces.uniqueViewers, bothSurfaces.viewers], [2, 1, []]);
+  await anonymousViews.clearCookies({ name: 'quilt.public-view' });
+  await liveVisit(`/s/${publicDocSlug}`, `/api/public/${publicDocSlug}/views`);
+  const withoutCookie = await publicReadout();
+  assert.deepEqual([withoutCookie.views, withoutCookie.uniqueViewers, withoutCookie.viewers], [3, 2, []]);
+  await request(owner, docPublication, 'DELETE');
+  await publicVisitor.reload();
+  await publicVisitor.getByRole('heading', { name: t('publish.unavailable'), exact: true }).waitFor();
+  assert.equal((await publicReadout()).views, 3);
+  console.log('Verified: public site and live-link opens use the same anonymous visitor, and unpublishing closes the counter');
+
+  stage = 'analytics for visible rows of a published database';
+  await request(owner, `/api/pages/${feedEntry}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+  const publicFeedApi = `/api/hosting/pages/${feedDb.id}/publication`;
+  const { publication: { slug: publicFeedSlug } } = await request<{ publication: { slug: string } }>(
+    owner, publicFeedApi, 'PUT', { title: '공개 피드', content: '{}' },
+  );
+  await liveVisit(`/s/${publicFeedSlug}?view=${feedView.id}`, `/api/public/${publicFeedSlug}/views`);
+  const publishedFeed = publicVisitor.getByRole('region', { name: t('dbx.layout.feed'), exact: true });
+  await publishedFeed.getByText(feedBody, { exact: true }).waitFor();
+  assert.equal((await feedPostStats()).views, 1);
+  const [publishedRowVisit] = await Promise.all([
+    publicVisitor.waitForResponse((response) =>
+      new URL(response.url()).pathname === `/api/public/${publicFeedSlug}/rows/post-1/views` && response.request().method() === 'POST'),
+    publishedFeed.getByRole('button', { name: '소식 1', exact: true }).click(),
+  ]);
+  assert.deepEqual(await publishedRowVisit.json(), { recorded: true });
+  const publishedPeek = publicVisitor.getByRole('dialog', { name: t('dbx.row.detail'), exact: true });
+  await publishedPeek.getByText(feedBody, { exact: true }).waitFor();
+  assert.equal((await feedPostStats()).views, 2);
+  const publicFeedStats = await request<{ views: number }>(owner, `/api/pages/${feedDb.id}/analytics`);
+  assert.ok(publicFeedStats.views >= 1);
+  const privateRowId = (await request<DbData>(owner, feedApi)).rows.find(({ id }) => id === 'post-2')?.pageId;
+  assert.ok(privateRowId);
+  const privateStats = await request<{ views: number }>(owner, `/api/pages/${privateRowId}/analytics`);
+  await publishedPeek.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await publishedFeed.getByRole('button', { name: '소식 2', exact: true }).click();
+  await publishedPeek.waitFor();
+  assert.equal((await request<{ views: number }>(owner, `/api/pages/${privateRowId}/analytics`)).views, privateStats.views);
+  await request(owner, publicFeedApi, 'DELETE');
+  await anonymousViews.close();
+  await page.bringToFront();
+  console.log('Verified: embedded previews do not count; opening a published feed row counts only when its page body was included');
+
   stage = 'related pages in workspace forms and publicly accessible databases';
   const relationFormTarget = await create('연결할 프로젝트');
   const relationFormDb = await create('프로젝트 연결 양식');

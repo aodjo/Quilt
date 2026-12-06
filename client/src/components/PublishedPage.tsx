@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import type { CollaborationClient } from '../lib/editor/collaboration';
 import { useParams } from 'react-router-dom';
+import { usePageViewRecording } from '../hooks/usePageViewRecording';
 import { parseDatabaseSnapshot, scopePublishedDatabaseView } from '../lib/databaseSnapshot';
 import { rowOpenMode } from '../lib/databaseView';
 import type { Block, InlineContent } from '../lib/editor/types';
@@ -229,7 +230,11 @@ function PublishedRowBody({ content }: { content: string }) {
   return <div data-published-row-body=""><ReadOnlyBlocks blocks={blocks} /></div>;
 }
 
-function PublishedDatabaseSnapshot({ content, shareView = false }: { content: string; shareView?: boolean }) {
+function PublishedDatabaseSnapshot({ content, shareView = false, publicationSlug }: {
+  content: string;
+  shareView?: boolean;
+  publicationSlug?: string;
+}) {
   const { t } = useI18n();
   const data = useMemo(() => parseDatabaseSnapshot(content), [content]);
   if (!data) return <p role="alert">{t('db.loadFailed')}</p>;
@@ -258,6 +263,7 @@ function PublishedDatabaseSnapshot({ content, shareView = false }: { content: st
             choices={snapshot.relationOptions}
             readOnly
             published
+            publicationSlug={body === undefined ? undefined : publicationSlug}
             theme={theme}
             mode={shareView && rowOpenMode(view) !== 'center' ? 'side' : 'center'}
             publishedBody={body === undefined ? undefined : <PublishedRowBody content={body} />}
@@ -282,16 +288,17 @@ function PublishedDatabaseSnapshot({ content, shareView = false }: { content: st
   );
 }
 
-export function PublishedPage() {
+export function PublishedPage({ sessionReady }: { sessionReady: boolean }) {
   const { slug = '' } = useParams();
-  return <PublishedContent key={slug} slug={slug} />;
+  return <PublishedContent key={slug} slug={slug} sessionReady={sessionReady} />;
 }
-function PublishedContent({ slug }: { slug: string }) {
+function PublishedContent({ slug, sessionReady }: { slug: string; sessionReady: boolean }) {
   const { t } = useI18n();
   const [page, setPage] = useState<{ title: string; blocks?: Block[]; database?: string } | null>(
     null,
   );
   const [failed, setFailed] = useState(false);
+  usePageViewRecording(page && sessionReady ? slug : undefined, undefined, 'publication');
   useEffect(() => {
     let active = true;
     fetch(`/api/public/${encodeURIComponent(slug ?? '')}`, { credentials: 'omit' })
@@ -330,7 +337,7 @@ function PublishedContent({ slug }: { slug: string }) {
         <article className={page.database ? 'published-database' : undefined}>
           <h1>{page.title || t('common.untitled')}</h1>
           {page.database ? (
-            <PublishedDatabaseSnapshot content={page.database} shareView />
+            <PublishedDatabaseSnapshot content={page.database} shareView publicationSlug={sessionReady ? slug : undefined} />
           ) : (
             renderBlocks(page.blocks ?? [])
           )}

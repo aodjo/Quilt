@@ -35,6 +35,7 @@ import { pageArchiveExistsSql, readPageArchive, setPageArchive } from '../db/pag
 import { isFeedReactionEmoji, readDatabaseFeedReactions, setDatabaseFeedReaction } from '../db/database-feed-reactions';
 import { readAccountPageViewMode, readPageAnalytics, readPageViewPreference, recordPageView, setAccountPageViewMode, setPageViewMode } from '../db/page-analytics';
 import { PAGE_ANALYTICS_PERIODS } from '../lib/page-analytics-types';
+import { isPageViewEventId } from './public-page-views';
 import { canAccessPage } from '../db/access';
 import {
   getPage,
@@ -348,10 +349,10 @@ apiRouter.post('/pages/:id/views', async (c) => {
   const got = await accessPage(c, c.req.param('id'), 'view');
   if ('response' in got) return got.response;
   const { eventId } = await readJson<{ eventId: unknown }>(c);
-  if (typeof eventId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(eventId))
+  if (!isPageViewEventId(eventId))
     return c.json({ error: t('api.invalidPageViewEvent') }, 400);
   c.header('Cache-Control', 'private, no-store');
-  return c.json({ recorded: await recordPageView(c.env.DB, got.page, c.get('userId'), secret, eventId) });
+  return c.json({ recorded: await recordPageView(c.env.DB, got.page, { accountId: c.get('userId') }, secret, eventId) });
 });
 
 apiRouter.get('/pages/:id/analytics', async (c) => {

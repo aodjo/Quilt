@@ -5,7 +5,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { randomBytes, createHash } from 'node:crypto';
 import worker, { CONTENT_SECURITY_POLICY } from '../../worker/src/index';
 import { i18nMiddleware } from '../../worker/src/middleware/i18n';
-import { requireAuth } from '../../worker/src/middleware/auth';
+import { attachUser, requireAuth } from '../../worker/src/middleware/auth';
 import { selectWorkspace } from '../../worker/src/middleware/workspace';
 import { getPage } from '../../worker/src/db/pages';
 import { canAccessPage } from '../../worker/src/db/access';
@@ -23,6 +23,7 @@ import { databaseDateFilterContextFromHeaders } from '../../worker/src/lib/datab
 import type { DbData } from '../../worker/src/lib/database-types';
 import { isDatabaseView } from '../../worker/src/lib/page-creation';
 import { convertPageToDatabase } from '../../worker/src/lib/page-conversion';
+import { recordDeliveredPageView } from '../../worker/src/routes/public-page-views';
 
 const contentTag = (content: string) => `"${createHash('sha256').update(content).digest('hex')}"`;
 
@@ -92,6 +93,10 @@ export function createHost(
   app.get('/api/auth/host-capabilities', (c) =>
     c.json({ selfHosted: true, collaboration: true, publishing: true }),
   );
+  app.post('/api/public/:slug/views', bodyLimit({ maxSize: 1024 }), attachUser(), (c) =>
+    recordDeliveredPageView(c, { kind: 'publication', slug: c.req.param('slug') }));
+  app.post('/api/public/:slug/rows/:rowId/views', bodyLimit({ maxSize: 1024 }), attachUser(), (c) =>
+    recordDeliveredPageView(c, { kind: 'publication', slug: c.req.param('slug'), rowId: c.req.param('rowId') }));
   app.get('/api/public/:slug', (c) => {
     const row = db.sqlite
       .prepare(

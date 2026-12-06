@@ -76,8 +76,8 @@ interface RowDetailContentProps {
 }
 
 export type RowDetailProps = RowDetailContentProps & (
-  | { databaseId: string; published?: false; publishedBody?: never }
-  | { databaseId?: never; published: true; publishedBody?: ReactNode }
+  | { databaseId: string; published?: false; publishedBody?: never; publicationSlug?: never }
+  | { databaseId?: never; published: true; publishedBody?: ReactNode; publicationSlug?: string }
 );
 const EDITOR_POPUPS =
   '.quilt-slash-menu,.quilt-context-menu,.quilt-mention-menu,.quilt-format-toolbar,.quilt-ai-prompt,dialog[open],.qdb-cell-popover:popover-open,.qdb-row-visibility-popover:popover-open,.qdb-row-property-menu:popover-open,[data-page-action-menu]:popover-open';
@@ -548,6 +548,7 @@ function RowPanel({
   snapshotRow = false,
   published = false,
   publishedBody,
+  publicationSlug,
   renderLinkedView,
   theme,
   mode,
@@ -623,6 +624,8 @@ function RowPanel({
   const analyticsPageId = !publicLink && !published && user && discussionPermission ? bodyPageId : undefined;
   const canReadAnalytics = discussionPermission === 'edit' || discussionPermission === 'full';
   usePageViewRecording(analyticsPageId, user?.id);
+  usePageViewRecording(publicLink && discussionPermission ? bodyPageId : undefined, undefined, 'link');
+  usePageViewRecording(publicationSlug, undefined, 'publication', row.id);
   if (analyticsPageId) actions.unshift({ id: 'page-analytics',
     label: t(canReadAnalytics ? 'page.analytics.title' : 'page.analytics.myViewHistory'),
     icon: <ChartNoAxesColumn size={16} />, run: () => setShowAnalytics(true) });

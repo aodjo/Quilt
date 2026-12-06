@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { recordOpenedPage } from '../lib/api';
+import { recordOpenedPage, type PageViewSurface } from '../lib/api';
 
 function newViewEventId() {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -11,18 +11,19 @@ function newViewEventId() {
 }
 
 /** Only mount on a rendered page surface. Data fetches and background tabs do not record opens. */
-export function usePageViewRecording(pageId?: string, actorId?: string) {
-  const current = useRef<{ pageId: string; actorId: string; eventId: string; sent: boolean } | null>(null);
+export function usePageViewRecording(id?: string, actorId?: string, surface: PageViewSurface = 'workspace', rowId?: string) {
+  const current = useRef<{ key: string; eventId: string; sent: boolean } | null>(null);
   useEffect(() => {
-    if (!pageId || !actorId) return;
-    if (current.current?.pageId !== pageId || current.current.actorId !== actorId) {
-      current.current = { pageId, actorId, eventId: newViewEventId(), sent: false };
+    if (!id || (surface === 'workspace' && !actorId)) return;
+    const key = JSON.stringify([id, actorId, surface, rowId]);
+    if (current.current?.key !== key) {
+      current.current = { key, eventId: newViewEventId(), sent: false };
     }
     const visit = current.current;
     const record = () => {
       if (visit.sent || document.visibilityState !== 'visible') return;
       visit.sent = true;
-      void recordOpenedPage(pageId, visit.eventId).catch(() => {});
+      void recordOpenedPage(id, visit.eventId, surface, rowId).catch(() => {});
     };
     const frame = window.requestAnimationFrame(record);
     document.addEventListener('visibilitychange', record);
@@ -30,5 +31,5 @@ export function usePageViewRecording(pageId?: string, actorId?: string) {
       window.cancelAnimationFrame(frame);
       document.removeEventListener('visibilitychange', record);
     };
-  }, [pageId, actorId]);
+  }, [id, actorId, surface, rowId]);
 }

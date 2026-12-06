@@ -496,8 +496,8 @@ export default function App() {
       <ErrorBoundary>
         <DatabaseButtonConfirmationProvider key={user?.id}>
           <Routes>
-            <Route path="/s/:slug" element={<PublishedPage />} />
-            <Route path="/l/:pageId" element={<LinkPage user={user ?? null} theme={theme} />} />
+            <Route path="/s/:slug" element={<PublishedPage sessionReady={user !== undefined} />} />
+            <Route path="/l/:pageId" element={<LinkPage user={user ?? null} theme={theme} sessionReady={user !== undefined} />} />
             <Route path="/forms/:databaseId/:viewId" element={user ? <DatabaseFormPage /> : <LoginRedirect />} />
             <Route path="/forms/:publicToken" element={<DatabaseFormPage />} />
             <Route path="/login" element={<LoginPage />} />

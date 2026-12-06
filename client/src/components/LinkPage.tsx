@@ -5,6 +5,7 @@ import { useCollaboration } from '../hooks/useCollaboration';
 import { commentNotificationIds, usePageComments } from '../hooks/usePageComments';
 import { useCommentPermalink, usePermalinkCommentLocation } from '../hooks/useCommentPermalink';
 import { usePublicRowLayoutHost, usePublicRowLayoutTabs } from '../hooks/usePublicRowLayoutTabs';
+import { usePageViewRecording } from '../hooks/usePageViewRecording';
 import { useI18n } from '../i18n';
 import { QuiltEditor, isParseError, parseContent, serializeBlocks } from '../lib/editor';
 import type { Block } from '../lib/editor';
@@ -80,7 +81,7 @@ function LinkDatabase({ page, actor, canEdit, theme }: {
     />
   );
 }
-export function LinkPage({ user, theme }: { user: User | null; theme: 'light' | 'dark' }) {
+export function LinkPage({ user, theme, sessionReady }: { user: User | null; theme: 'light' | 'dark'; sessionReady: boolean }) {
   const { pageId = '' } = useParams(),
     { t } = useI18n();
   const [loadedPage, setPage] = useState<LinkDocument | null>(null),
@@ -162,6 +163,7 @@ export function LinkPage({ user, theme }: { user: User | null; theme: 'light' | 
     [page?.content, page?.type],
   );
   const parseFailed = !!blocks && isParseError(blocks);
+  usePageViewRecording(page && !parseFailed && sessionReady ? page.id : undefined, undefined, 'link');
   const commentLocationReady = !!blocks &&
     (parseFailed || !canEdit || collaboration.mode === 'legacy' || collaboration.state?.synced);
   const title = page?.title;

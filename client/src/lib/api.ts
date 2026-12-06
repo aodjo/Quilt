@@ -910,8 +910,12 @@ export function updateDatabaseFeedReaction(pageId: string, emoji: string, active
   );
 }
 
-export function recordOpenedPage(pageId: string, eventId: string) {
-  return request<{ recorded: boolean }>(`${BASE}/pages/${encodeURIComponent(pageId)}/views`,
+export type PageViewSurface = 'workspace' | 'link' | 'publication';
+
+export function recordOpenedPage(id: string, eventId: string, surface: PageViewSurface, rowId?: string) {
+  const parent = surface === 'publication' ? 'public' : surface === 'link' ? 'link-pages' : 'pages';
+  const row = surface === 'publication' && rowId ? `/rows/${encodeURIComponent(rowId)}` : '';
+  return request<{ recorded: boolean }>(`${BASE}/${parent}/${encodeURIComponent(id)}${row}/views`,
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ eventId }) });
 }
 

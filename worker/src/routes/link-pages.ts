@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import type { AppEnv } from '../types';
 import { attachUser } from '../middleware/auth';
 import { getPage, getPageContent } from '../db/pages';
@@ -6,9 +7,12 @@ import { linkPermission, pagePermission } from '../db/permissions';
 import { linkVisitor } from '../lib/link-visitor';
 import { chartSafeDatabaseContent } from '../lib/database';
 import { databaseLinkTabRouter, linkRowDatabaseId } from './databases';
+import { recordDeliveredPageView } from './public-page-views';
 
 export const linkPagesRouter = new Hono<AppEnv>();
 linkPagesRouter.route('/', databaseLinkTabRouter);
+linkPagesRouter.post('/:id/views', bodyLimit({ maxSize: 1024 }), attachUser(), (c) =>
+  recordDeliveredPageView(c, { kind: 'link', id: c.req.param('id') }));
 linkPagesRouter.get('/:id', attachUser(), async (c) => {
   c.header('Cache-Control', 'no-store');
   c.header('X-Robots-Tag', 'noindex, nofollow');
