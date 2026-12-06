@@ -24,6 +24,7 @@ export interface Bindings {
   ASSETS: Fetcher;
   APPEND_LINKED_DATABASE_VIEW?: (write: LinkedDatabaseViewWrite, editorId: string) => void;
   INSERT_DATABASE_BLOCK?: (write: DatabaseBlockWrite, actor: User) => void;
+  MOVE_DATABASE_SOURCE_TO_DOCUMENT?: (write: import('./db/database-source-move').DatabaseSourceMoveWrite, actor: User) => void;
   RESTORE_LIVE_DOCUMENT?: (
     pageId: string,
     content: string,

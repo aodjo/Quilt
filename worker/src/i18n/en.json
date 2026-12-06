@@ -26,6 +26,7 @@
     "invalidOrder": "The database position is invalid.",
     "currentParentReadOnly": "You need edit access to the current parent page.",
     "inline": "An inline database cannot be moved independently.",
+    "ownedSource": "Move this data source from the settings of its containing database.",
     "invalidScope": "Choose a document in the same private or team space.",
     "destinationReadOnly": "You need edit access to the destination page.",
     "rootDenied": "You cannot move a database to this workspace root.",

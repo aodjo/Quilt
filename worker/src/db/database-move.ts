@@ -2,6 +2,7 @@ import type { Page, User } from '../types';
 import { getPage, rowToPage } from './pages';
 import { pagePermission, pagePermissionRankQuery, permissionRank } from './permissions';
 import { recordWorkspaceActivity, workspaceActivityActor } from './workspace-activity';
+import { ownedDatabaseSourceHost } from './database-owned-sources';
 
 export class DatabaseMoveError extends Error {
   constructor(message: string, readonly status: 400 | 403 | 409) {
@@ -44,6 +45,8 @@ export async function moveDatabase(
   if (order !== undefined && (!Number.isSafeInteger(order) || order < 0))
     throw new DatabaseMoveError('databaseMove.invalidOrder', 400);
   const reparent = page.parentId !== parentId;
+  if (reparent && await ownedDatabaseSourceHost(db, page.id))
+    throw new DatabaseMoveError('databaseMove.ownedSource', 409);
   const requiredSourcePermission = permissionRank(reparent || order === undefined ? 'full' : 'edit');
   if (permissionRank(await pagePermission(db, actor.id, page, false)) < requiredSourcePermission)
     throw new DatabaseMoveError('errors.forbidden', 403);
@@ -91,7 +94,8 @@ export async function moveDatabase(
       AND source.workspace_id IS ? AND source.scope=? AND source.owner_id IS ? AND source.team_id IS ?
       AND source.type='database' AND NULLIF(source.wrapped_key,'') IS NULL
       AND (${pagePermissionRankQuery(false, 'source.id', requestActor)})>=?
-      ${destinationGuard} ${currentParentGuard} ${reparent ? `AND NOT ${inlinePlacement}` : ''}`)
+      ${destinationGuard} ${currentParentGuard} ${reparent ? `AND NOT ${inlinePlacement}
+        AND NOT EXISTS(SELECT 1 FROM database_owned_sources WHERE source_id=source.id)` : ''}`)
     .bind(parentId, actor.id, order ?? null, stamp, page.id, page.createdAt, page.parentId, page.order,
       page.workspaceId ?? null, page.scope, page.ownerId, page.teamId, requiredSourcePermission,
       ...(target ? [target.createdAt] : []), ...(oldParent ? [oldParent.createdAt] : []));

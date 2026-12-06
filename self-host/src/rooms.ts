@@ -6,6 +6,7 @@ import type { PagePermission } from '../../worker/src/db/permissions';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../../worker/src/db/workspace-activity';
 import { recordPageEditor } from '../../worker/src/db/page-editors';
 import { databaseBlockStatements, type DatabaseBlockWrite } from '../../worker/src/db/database-blocks';
+import { DatabaseSourceMoveConflict, databaseSourceMoveStatements, type DatabaseSourceMoveWrite } from '../../worker/src/db/database-source-move';
 import {
   DatabaseBlockConflict, insertDatabaseBlock, readDatabaseBlockDocument,
 } from '../../worker/src/lib/database-block';
@@ -265,6 +266,33 @@ export class Rooms {
             throw new DatabaseBlockConflict('The document changed during insertion');
           const now = Math.max(Date.now(), Number(expected.updated_at) + 1);
           for (const change of databaseBlockStatements(this.db, write, actor, now)) change.execute();
+        },
+      });
+      if (!existing) this.rooms.set(pageId, room);
+    } catch (error) {
+      if (existing) this.scheduleIdle(room);
+      else {
+        clearTimeout(room.idle);
+        room.doc.destroy();
+      }
+      throw error;
+    }
+  }
+  moveDatabaseSourceToDocument(write: DatabaseSourceMoveWrite, actor: User) {
+    const pageId = write.destination.id;
+    if (!write.destinationBlocks || this.conversions.has(pageId))
+      throw new DatabaseSourceMoveConflict('The destination document changed');
+    const existing = this.rooms.get(pageId);
+    const synchronized = this.has(pageId);
+    const room = this.open(pageId, false);
+    try {
+      if (room.pending > 0 || (synchronized && JSON.stringify(readBlocks(room.doc)) !== write.destinationContent.content))
+        throw new DatabaseSourceMoveConflict('The destination document is still syncing');
+      this.writeBlocks(room, write.destinationBlocks, {
+        actor,
+        additionalWrite: () => {
+          const now = Math.max(Date.now(), write.destinationContent.updatedAt + 1);
+          for (const statement of databaseSourceMoveStatements(this.db, write, actor, now)) statement.execute();
         },
       });
       if (!existing) this.rooms.set(pageId, room);

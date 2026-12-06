@@ -8073,6 +8073,113 @@ test('owned data sources keep their rows and inherit the containing database per
   } finally { await f.close(); }
 });
 
+test('data source moves retain view choices, row identities, and destination permissions', async () => {
+  const f = await fixture();
+  try {
+    const sourceId = crypto.randomUUID();
+    const origin = `${f.endpoint}/owned-sources`, sourcePath = `/api/database/${sourceId}`;
+    const targetCreated = await f.req('owner', '/api/pages', 'POST', {
+      title: 'Receiving database', type: 'database', scope: 'team', teamId: f.workspace.defaultTeamId,
+    }, { 'X-Workspace-Id': f.workspace.id });
+    assert.equal(targetCreated.status, 200, await targetCreated.clone().text());
+    const target = await targetCreated.json() as Page, targetPath = `/api/database/${target.id}`;
+    const document = await f.create('Receiving page', 'doc');
+    const move = (host: string, destinationId: string, moveViews: boolean, viewCount = 1, id = crypto.randomUUID(), actor = 'owner') =>
+      f.req(actor, `${host}/owned-sources/${sourceId}/move`, 'POST', { id, destinationId, moveViews, viewCount });
+    assert.equal((await f.req('owner', origin, 'POST', { id: sourceId })).status, 201);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST',
+      { email: 'member@example.test', permission: 'edit' })).status, 200);
+    assert.equal((await f.req('owner', `/api/pages/${target.id}/sharing/people`, 'POST',
+      { email: 'other@example.test', permission: 'view' })).status, 200);
+    const now = new Date().toISOString();
+    assert.equal((await f.req('owner', `${sourcePath}/mutate`, 'POST', {
+      type: 'row.add', row: { id: 'entry', cells: { title: 'Canonical row' }, createdAt: now, updatedAt: now },
+    })).status, 200);
+    const { pageId: rowId } = await (await f.req('owner', `${sourcePath}/row/entry/page`)).json() as { pageId: string };
+    const existing = `/api/database/linked/${sourceId}`;
+    const { data, viewRevision } = await (await f.req('owner', existing)).json() as { data: DbData; viewRevision: string };
+    assert.equal((await f.req('owner', existing, 'PATCH', { viewRevision, view: {
+      ...data.views[0], name: 'Saved on original', filters: [{ id: 'original-filter', propertyId: 'title', operator: 'is_not_empty' }],
+    } })).status, 200);
+    assert.equal((await move(f.endpoint, target.id, false, 1, crypto.randomUUID(), 'member')).status, 403);
+    assert.equal((await move(f.endpoint, target.id, false, 2)).status, 409);
+    assert.equal((await move(f.endpoint, rowId, false)).status, 409);
+    assert.equal((await f.req('owner', `${sourcePath}/move`, 'POST', { parentId: document.id })).status, 409);
+    assert.equal((await f.req('owner', `${targetPath}/mutate`, 'POST', { type: 'database.lock', scope: 'everyone', locked: true })).status, 200);
+    assert.equal((await move(f.endpoint, target.id, false)).status, 409);
+    assert.equal((await f.req('owner', `${targetPath}/mutate`, 'POST', { type: 'database.lock', scope: 'everyone', locked: false })).status, 200);
+    const arrivalId = crypto.randomUUID();
+    const transfers = await Promise.all([move(f.endpoint, target.id, false, 1, arrivalId), move(f.endpoint, target.id, false, 1, arrivalId)]);
+    for (const transfer of transfers) {
+      assert.equal(transfer.status, 200, await transfer.clone().text());
+      assert.deepEqual(await transfer.json(), { databaseId: target.id, viewId: arrivalId });
+    }
+    const list = async (path: string) => (await (await f.req('owner', `${path}/linked-sources`)).json() as { views: DatabaseSourceView[] }).views;
+    assert.deepEqual((await list(f.endpoint)).map(({ id, owned }) => [id, owned ?? false]), [[sourceId, false]]);
+    assert.deepEqual((await list(targetPath)).map(({ id, owned }) => [id, owned ?? false]), [[arrivalId, true]]);
+    assert.equal((await f.req('member', existing)).status, 403);
+    assert.equal((await f.req('member', `/api/pages/${rowId}`)).status, 403);
+    assert.equal((await f.req('other', `/api/database/linked/${arrivalId}`)).status, 200);
+    assert.equal((await (await f.req('owner', `/api/pages/${rowId}`)).json() as Page).teamId, f.workspace.defaultTeamId);
+    const arrivedLink = `/api/database/linked/${arrivalId}`;
+    const arrival = await (await f.req('owner', arrivedLink)).json() as { data: DbData; viewRevision: string };
+    assert.equal(arrival.data.rows[0]?.pageId, rowId);
+    assert.deepEqual(arrival.data.views[0]?.filters, []);
+    assert.equal((await f.req('owner', arrivedLink, 'PATCH', { viewRevision: arrival.viewRevision, view: {
+      ...arrival.data.views[0], name: 'View that follows the source',
+    } })).status, 200);
+    const transferToPage = await move(targetPath, document.id, true);
+    assert.equal(transferToPage.status, 200, await transferToPage.clone().text());
+    assert.deepEqual(await transferToPage.json(), { databaseId: sourceId, viewId: arrivalId });
+    assert.deepEqual(await list(targetPath), []);
+    assert.equal((await f.req('other', sourcePath)).status, 403);
+    const movedDb = await (await f.req('owner', sourcePath)).json() as DbData;
+    assert.equal(movedDb.views.find(({ id }) => id === arrivalId)?.name, 'View that follows the source');
+    assert.equal(movedDb.rows[0]?.pageId, rowId);
+    assert.equal((await (await f.req('owner', `/api/pages/${rowId}`)).json() as Page).scope, 'personal');
+    const targetDoc = await (await f.req('owner', `/api/pages/${document.id}`)).json() as { content: string };
+    assert.ok(JSON.parse(targetDoc.content).some((block: { content: Array<{ type: string; id: string }> }) =>
+      block.content.some((part) => part.type === 'mention' && part.id === sourceId)));
+    const oldLink = await (await f.req('owner', existing)).json() as { data: DbData };
+    assert.equal(oldLink.data.views[0]?.name, 'Saved on original');
+  } finally { await f.close(); }
+});
+
+test('moving views to a database keeps their IDs and leaving them behind creates a fresh page view', async () => {
+  const f = await fixture();
+  try {
+    const sourceId = crypto.randomUUID(), viewId = crypto.randomUUID();
+    const database = await f.create('Database destination'), page = await f.create('Page destination', 'doc');
+    const targetPath = `/api/database/${database.id}`;
+    const linkedPath = `/api/database/linked/${viewId}`;
+    assert.equal((await f.req('owner', `${f.endpoint}/owned-sources`, 'POST', { id: sourceId })).status, 201);
+    assert.equal((await f.req('owner', `${f.endpoint}/linked-sources`, 'POST', { id: viewId, sourceId, viewId: sourceId })).status, 200);
+    const snapshot = await (await f.req('owner', linkedPath)).json() as { data: DbData; viewRevision: string };
+    assert.equal((await f.req('owner', linkedPath, 'PATCH', { viewRevision: snapshot.viewRevision, view: {
+      ...snapshot.data.views[0], name: 'Saved layout', filters: [{ id: 'saved-filter', propertyId: 'title', operator: 'is_not_empty' }],
+    } })).status, 200);
+    const moved = await f.req('owner', `${f.endpoint}/owned-sources/${sourceId}/move`, 'POST',
+      { id: crypto.randomUUID(), moveViews: true, viewCount: 2, destinationId: database.id });
+    assert.equal(moved.status, 200, await moved.clone().text());
+    assert.deepEqual(await (await f.req('owner', `${f.endpoint}/linked-sources`)).json(), { views: [] });
+    assert.equal((await f.req('owner', `${linkedPath}?hostPageId=${f.page.id}`)).status, 404);
+    const movedView = await f.req('owner', `${linkedPath}?hostPageId=${database.id}`);
+    assert.equal(movedView.status, 200);
+    const movedData = (await movedView.json() as { data: DbData }).data;
+    assert.equal(movedData.views[0]?.name, 'Saved layout');
+    assert.equal(movedData.views[0]?.filters[0]?.id, 'saved-filter');
+    const promotedId = crypto.randomUUID();
+    const promoted = await f.req('owner', `${targetPath}/owned-sources/${sourceId}/move`, 'POST',
+      { id: promotedId, moveViews: false, viewCount: 2, destinationId: page.id });
+    assert.equal(promoted.status, 200, await promoted.clone().text());
+    const local = await (await f.req('owner', `/api/database/${sourceId}`)).json() as DbData;
+    assert.equal(local.defaultViewId, promotedId);
+    assert.deepEqual(local.views.find(({ id }) => id === promotedId)?.filters, []);
+    const retained = await (await f.req('owner', `${targetPath}/linked-sources`)).json() as { views: DatabaseSourceView[] };
+    assert.deepEqual(retained.views.map(({ id, owned }) => [id, owned ?? false]), [[sourceId, false], [viewId, false]]);
+  } finally { await f.close(); }
+});
+
 test('dashboard layouts persist saved view references with access checks and redact external widgets from public snapshots', async () => {
   const f = await fixture();
   try {

@@ -128,8 +128,13 @@ import { DatabaseMoveError, moveDatabase } from '../db/database-move';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPageEditor } from '../db/page-editors';
 import { databaseHostedViewCount, insertOwnedDatabaseSource, ownedDatabaseSourceHost } from '../db/database-owned-sources';
+import {
+  commitDatabaseSourceMove, databaseSourceDestinationBlocks, DatabaseSourceMoveConflict, databaseSourceMoveReceipt,
+  type DatabaseSourceMoveView, type DatabaseSourceMoveWrite,
+} from '../db/database-source-move';
 import { LibraryPageActionError, trashOwnedSource } from '../db/library-page-actions';
 import { initialDatabaseData } from '../lib/page-creation';
+import { DatabaseBlockConflict } from '../lib/database-block';
 import { databaseRowCreatorStatements } from '../db/page-creators';
 import { databaseArchivedRowIds, pageArchiveExistsSql } from '../db/page-archives';
 import { canReadButtonDependencies, recordButtonNotifications, recordPersonAssignments } from '../db/inbox';
@@ -1654,6 +1659,88 @@ databaseRouter.delete('/:id/owned-sources/:sourceId', async (c) => {
     if (!Number.isInteger(count) || count < 1 || count > 30) return deny('Invalid number of data source views');
     return await trashOwnedDatabaseSource(c, c.req.param('sourceId'), c.req.param('id'), count);
   } catch (error) { return errorResponse(c, error); }
+});
+
+databaseRouter.post('/:id/owned-sources/:sourceId/move', async (c) => {
+  try {
+    const body = await readBody(c) as { id?: unknown; destinationId?: unknown; moveViews?: unknown; viewCount?: unknown } | null;
+    if (!isLinkedViewId(body?.id) || typeof body.destinationId !== 'string' || !body.destinationId ||
+        typeof body.moveViews !== 'boolean' || typeof body.viewCount !== 'number' ||
+        !Number.isSafeInteger(body.viewCount) || body.viewCount < 1 || body.viewCount > 30)
+      return deny('Invalid data source move');
+    const { id, destinationId, moveViews, viewCount } = body;
+    const hostId = c.req.param('id'), sourceId = c.req.param('sourceId');
+    if (destinationId === hostId || destinationId === sourceId) return deny('Choose a different destination');
+    const db = c.env.DB, actor = c.get('user');
+    const requestHash = await requestFingerprint(JSON.stringify([hostId, sourceId, destinationId, moveViews, viewCount]));
+    const receipt = async () => {
+      const record = await databaseSourceMoveReceipt(db, id);
+      if (!record) return null;
+      if (record.actorId !== actor.id || record.requestHash !== requestHash) return deny('Move identifier already used', 409);
+      return c.json({ databaseId: record.databaseId, viewId: record.viewId });
+    };
+    const previous = await receipt();
+    if (previous) return previous;
+    const { host, raw: hostContent } = await editableDatabaseSourceHost(c, hostId);
+    if (await pagePermission(db, actor.id, host, false) !== 'full') return deny('Full access is required to move a data source', 403);
+    if (await ownedDatabaseSourceHost(db, sourceId) !== host.id) return await receipt() ?? deny('Data source not found', 404);
+    const [source, destination] = await Promise.all([getPage(db, sourceId), getPage(db, destinationId)]);
+    if (source?.type !== 'database' || source.parentId !== host.id || source.wrappedKey)
+      return await receipt() ?? deny('Data source not found', 404);
+    if (!destination || destination.workspaceId !== host.workspaceId || destination.wrappedKey ||
+        permissionRank(await pagePermission(db, actor.id, destination, false)) < permissionRank('edit'))
+      return deny('Destination is unavailable', 403);
+    const destinationContent = await getPageContent(db, destination.id);
+    if (!destinationContent || destinationContent.type !== destination.type) return deny('Destination is unavailable', 409);
+    if (destination.type === 'database') {
+      if (await ownedDatabaseSourceHost(db, destination.id)) return deny('Choose the database that contains this source', 409);
+      const { data, raw } = await stored(db, destination, false);
+      if (raw !== destinationContent.content) return deny('Destination changed. Reload before moving the data source.', 409);
+      if (structureLockedFor(data, actor.id)) throw new DatabaseStructureLockedError();
+    }
+    const { data, raw: sourceContent } = await stored(db, source, false);
+    const { results: views } = await db.prepare(`SELECT id,view_json FROM linked_database_views
+      WHERE page_id=? AND source_id=? AND host_kind='database' ORDER BY rowid`)
+      .bind(host.id, source.id).all<DatabaseSourceMoveView>();
+    if (views.length !== viewCount) return await receipt() ?? deny('Source views changed. Open the settings again.', 409);
+    const savedViews = moveViews ? views.map(({ view_json }) => linkedViewForCurrentSchema(JSON.parse(view_json) as DbView, data)) : [];
+    const initialTable = initialDatabaseData(source.title, 'table', c.get('locale')).views[0]!;
+    const arrivalView = savedViews.some(({ type }) => type === 'table') ? undefined : validateLinkedDatabaseView({
+      ...initialTable, id, propertyOrder: data.schema.properties.map(({ id }) => id),
+    }, data);
+    const viewId = arrivalView?.id ?? savedViews[0]!.id;
+    const result = { databaseId: destination.type === 'database' ? destination.id : source.id, viewId };
+    const write: DatabaseSourceMoveWrite = { id, requestHash, host, source, destination, hostContent, sourceContent,
+      destinationContent, views, moveViews, arrivalView, result };
+    if (destination.type === 'doc') {
+      write.destinationBlocks = databaseSourceDestinationBlocks(destinationContent.content, id, source);
+      const moved = [...(arrivalView ? [arrivalView] : []), ...savedViews];
+      // Omit the unused backing table, but preserve views configured through its direct URL.
+      const baseline = JSON.stringify({ ...initialTable, name: '' });
+      const existing = data.views.filter((view) => !moved.some(({ id }) => id === view.id) &&
+        (!['표', 'Table'].includes(view.name) || JSON.stringify({ ...view, name: '' }) !== baseline));
+      const next = normalizeDatabase({ ...data, views: [...moved, ...existing], defaultViewId: viewId, revision: data.revision + 1 });
+      write.nextSourceContent = JSON.stringify(next);
+      if (new TextEncoder().encode(write.nextSourceContent).byteLength > 4 * 1024 * 1024)
+        return deny('Database is too large', 409);
+    }
+    try {
+      if (write.destinationBlocks && c.env.MOVE_DATABASE_SOURCE_TO_DOCUMENT)
+        c.env.MOVE_DATABASE_SOURCE_TO_DOCUMENT(write, actor);
+      else await commitDatabaseSourceMove(db, write, actor);
+    } catch (error) {
+      const replay = await receipt();
+      if (replay) return replay;
+      if (error instanceof DatabaseSourceMoveConflict || error instanceof DatabaseBlockConflict ||
+          (error instanceof Error && /malformed JSON|UNIQUE constraint failed/i.test(error.message)))
+        return deny('Source or destination changed. Reload before moving the data source.', 409);
+      throw error;
+    }
+    return c.json(result);
+  } catch (error) {
+    if (error instanceof DatabaseBlockConflict || error instanceof DatabaseSourceMoveConflict) return deny(error.message, 409);
+    return errorResponse(c, error);
+  }
 });
 
 databaseRouter.post('/:id/linked-sources', async (c) => {
