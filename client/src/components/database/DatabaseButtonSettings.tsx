@@ -1,10 +1,13 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, GripVertical, Plus, Sigma, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Copy, GripVertical, Plus, Sigma, Trash2 } from 'lucide-react';
 import {
-  DATABASE_BUTTON_TARGET_TYPES, MAX_BUTTON_PAGE_EDIT_ACTIONS, type DbButtonEdit, type DbButtonEditPages,
-  type DbButtonSettings, type DbButtonStep, type DbData, type DbProperty, type DbRowOpenMode,
+  DATABASE_BUTTON_TARGET_TYPES, MAX_BUTTON_PAGE_EDIT_ACTIONS, MAX_BUTTON_VARIABLES, type DbButtonEdit, type DbButtonEditPages,
+  type DbButtonSettings, type DbButtonStep, type DbButtonVariable, type DbData, type DbProperty, type DbRowOpenMode,
 } from '../../../../worker/src/lib/database-types';
-import { databaseButtonEdits, databaseButtonSteps, databaseButtonUrl } from '../../../../worker/src/lib/database-button';
+import {
+  databaseButtonEdits, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError,
+  databaseButtonVariableNames, databaseButtonVariableScopes,
+} from '../../../../worker/src/lib/database-button';
 import { buttonFormulaOutputError, validateFormula } from '../../../../worker/src/lib/database-formula';
 import { countFilterExpressions, filterConditions, pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
 import { isCompleteDatabaseFilter } from '../../../../worker/src/lib/database-filter-match';
@@ -42,6 +45,10 @@ function ButtonStepOrder({ settings, disabled, onChange }: {
     if (step === 'create') return t('dbx.button.create.enabled');
     if (step === 'notify') return t('dbx.button.notify.enabled');
     if (step === 'confirm') return t('dbx.button.order.confirm');
+    if (step.startsWith('variables:')) {
+      const group = settings.variables?.[Number(step.slice('variables:'.length))] ?? [];
+      return t('dbx.button.variable.orderLabel', { names: group.map(({ name }) => name).join(', ') });
+    }
     const target = settings.editPages?.[Number(step.slice('editPages:'.length))]?.databaseId;
     const name = target ? pages[target]?.title || t('dbx.button.create.unavailable') : t('dbx.button.create.current');
     return t('dbx.button.order.editPages', { name });
@@ -83,13 +90,15 @@ function ButtonStepOrder({ settings, disabled, onChange }: {
 
 export function validButtonEditFormulas(settings: DbButtonSettings, source: readonly DbProperty[]) {
   return databaseButtonEdits(settings).every(({ formula, propertyType }) => formula === undefined ||
-    (!!formula.trim() && !validateFormula(formula) && !buttonFormulaOutputError(formula, propertyType, source)));
+    (!!formula.trim() && !validateFormula(formula, true) && !buttonFormulaOutputError(formula, propertyType, source)));
 }
 
-function ButtonEditFormula({ formula, property, source, onChange }: {
+function ButtonEditFormula({ formula, label, expectedType, source, variables, onChange }: {
   formula: string;
-  property: DbProperty;
+  label: string;
+  expectedType?: DbProperty['type'];
   source: readonly DbProperty[];
+  variables: readonly DbButtonVariable[];
   onChange: (formula: string) => void;
 }) {
   const { t } = useI18n();
@@ -102,12 +111,13 @@ function ButtonEditFormula({ formula, property, source, onChange }: {
     input.current?.setSelectionRange(caret.current, caret.current);
     caret.current = undefined;
   }, [formula]);
-  const error = validateFormula(formula) ?? (buttonFormulaOutputError(formula, property.type, source)
-    ? t('dbx.button.formula.invalidResult', { type: t(`dbx.property.type.${property.type}`) }) : null);
+  const error = validateFormula(formula, databaseButtonVariableNames(variables)) ??
+    (expectedType && buttonFormulaOutputError(formula, expectedType, source)
+      ? t('dbx.button.formula.invalidResult', { type: t(`dbx.property.type.${expectedType}`) }) : null);
   return (
     <div className="qdb-button-edit-formula">
       <label>
-        {t('dbx.button.formula.editor', { name: property.name })}
+        {label}
         <textarea ref={input} value={formula} className="qdb-property-formula" maxLength={4000} spellCheck={false}
           aria-invalid={!!error} aria-describedby={feedback}
           onChange={(event) => onChange(event.currentTarget.value)} />
@@ -116,7 +126,10 @@ function ButtonEditFormula({ formula, property, source, onChange }: {
         {t('dbx.button.formula.insertProperty')}
         <select value="" onChange={(event) => {
           if (!event.currentTarget.value) return;
-          const text = `propId(${JSON.stringify(event.currentTarget.value)})`;
+          const value = event.currentTarget.value;
+          const text = value.startsWith('variable:')
+            ? `variable(${JSON.stringify(value.slice('variable:'.length))})`
+            : `propId(${JSON.stringify(value)})`;
           const start = input.current?.selectionStart ?? formula.length;
           const end = input.current?.selectionEnd ?? start;
           caret.current = start + text.length;
@@ -125,6 +138,9 @@ function ButtonEditFormula({ formula, property, source, onChange }: {
           <option value="">{t('dbx.button.chooseProperty')}</option>
           {source.filter(({ type }) => type !== 'button')
             .map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+          {!!variables.length && <optgroup label={t('dbx.button.variable.title')}>
+            {variables.map(({ id, name }) => <option key={id} value={`variable:${id}`}>{name}</option>)}
+          </optgroup>}
         </select>
       </label>
       <p id={feedback} className={error ? 'qdb-property-error' : 'qdb-property-help'} role={error ? 'status' : undefined}>
@@ -134,10 +150,11 @@ function ButtonEditFormula({ formula, property, source, onChange }: {
   );
 }
 
-function ButtonPropertyEdits({ edits = [], properties, source, label, disabled, onChange }: {
+function ButtonPropertyEdits({ edits = [], properties, source, variables, label, disabled, onChange }: {
   edits?: readonly DbButtonEdit[];
   properties: readonly DbProperty[];
   source: readonly DbProperty[];
+  variables: readonly DbButtonVariable[];
   label: string;
   disabled: boolean;
   onChange: (edits: DbButtonEdit[]) => void;
@@ -173,7 +190,8 @@ function ButtonPropertyEdits({ edits = [], properties, source, label, disabled, 
             <Trash2 size={15} aria-hidden="true" />
           </button>
           {target && edit.formula !== undefined &&
-            <ButtonEditFormula formula={edit.formula} property={target} source={source}
+            <ButtonEditFormula formula={edit.formula} expectedType={target.type} source={source} variables={variables}
+              label={t('dbx.button.formula.editor', { name })}
               onChange={(formula) => replace({ ...identity, formula })} />}
         </div>
       );
@@ -189,6 +207,49 @@ function ButtonPropertyEdits({ edits = [], properties, source, label, disabled, 
       </select>
     </label>
   </>;
+}
+
+function ButtonVariableGroup({ entries, available, source, create, full, onChange }: {
+  entries: DbButtonVariable[];
+  available: readonly DbButtonVariable[];
+  source: readonly DbProperty[];
+  create: () => DbButtonVariable;
+  full: boolean;
+  onChange: (entries: DbButtonVariable[]) => void;
+}) {
+  const { t } = useI18n();
+  return <fieldset className="qdb-button-settings qdb-button-variables">
+    <legend>{t('dbx.button.variable.define')}</legend>
+    {entries.map((entry) => {
+      const label = entry.name.trim() || t('dbx.button.variable.name');
+      const patch = (update: Partial<DbButtonVariable>) =>
+        onChange(entries.map((current) => current.id === entry.id ? { ...current, ...update } : current));
+      return <div className="qdb-button-variable" key={entry.id}>
+        <div className="qdb-button-variable-heading">
+          <label>
+            {t('dbx.button.variable.name')}
+            <input maxLength={100} value={entry.name} onChange={(event) => patch({ name: event.currentTarget.value })} />
+          </label>
+          <button type="button" className="qdb-property-icon-button" disabled={full}
+            aria-label={t('dbx.button.variable.duplicate', { name: label })}
+            onClick={() => onChange([...entries, { ...create(), formula: entry.formula }])}>
+            <Copy size={15} aria-hidden="true" />
+          </button>
+          <button type="button" className="qdb-property-icon-button"
+            aria-label={t('dbx.button.variable.remove', { name: label })}
+            onClick={() => onChange(entries.filter(({ id }) => id !== entry.id))}>
+            <Trash2 size={15} aria-hidden="true" />
+          </button>
+        </div>
+        <ButtonEditFormula label={t('dbx.button.variable.formula', { name: label })} formula={entry.formula}
+          source={source} variables={available} onChange={(formula) => patch({ formula })} />
+      </div>;
+    })}
+    <button type="button" className="qdb-property-text-button" disabled={full}
+      onClick={() => onChange([...entries, create()])}>
+      <Plus size={15} aria-hidden="true" />{t('dbx.button.variable.add')}
+    </button>
+  </fieldset>;
 }
 
 function useButtonTarget(data: DbData, targetId: string | null | undefined, load: (id: string) => Promise<DbData>) {
@@ -239,10 +300,11 @@ export function validButtonPageEdits(actions: DbButtonSettings['editPages']) {
   }) ?? true;
 }
 
-function ButtonPageEdits({ action, data, load, disabled, onChange, onRemove }: {
+function ButtonPageEdits({ action, data, load, variables, disabled, onChange, onRemove }: {
   action: DbButtonEditPages;
   data: DbData;
   load: (id: string) => Promise<DbData>;
+  variables: readonly DbButtonVariable[];
   disabled: boolean;
   onChange: (action: DbButtonEditPages) => void;
   onRemove: () => void;
@@ -279,7 +341,7 @@ function ButtonPageEdits({ action, data, load, disabled, onChange, onRemove }: {
           onChange({ ...action, selection: { kind: 'filtered', filters, mode, propertyTypes } });
         }} />}
       <ButtonPropertyEdits edits={action.edits} properties={properties} source={data.schema.properties} label={t('dbx.button.editPages.property')}
-        disabled={disabled} onChange={(edits) => onChange({ ...action, edits })} />
+        variables={variables} disabled={disabled} onChange={(edits) => onChange({ ...action, edits })} />
     </> : <p className="qdb-property-help" role="status">
       {t(target.unavailable ? 'dbx.button.create.unavailable' : 'common.loading')}
     </p>}
@@ -291,9 +353,10 @@ function ButtonPageEdits({ action, data, load, disabled, onChange, onRemove }: {
 
 type ButtonNotification = NonNullable<DbButtonSettings['notify']>;
 
-function ButtonNotificationSettings({ notify, properties, onChange }: {
+function ButtonNotificationSettings({ notify, properties, variables, onChange }: {
   notify: ButtonNotification;
   properties: readonly DbProperty[];
+  variables: readonly DbButtonVariable[];
   onChange: (notify: ButtonNotification) => void;
 }) {
   const { t } = useI18n();
@@ -363,7 +426,7 @@ function ButtonNotificationSettings({ notify, properties, onChange }: {
         </select>
       </label>
     )}
-    <DatabaseButtonMessage message={notify.message} properties={properties} members={members}
+    <DatabaseButtonMessage message={notify.message} properties={properties} members={members} variables={variables}
       onChange={(message) => onChange({ ...notify, message })} />
   </>;
 }
@@ -380,17 +443,37 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
   const create = settings.create;
   const { data: target, unavailable } = useButtonTarget(data, create?.databaseId, loadDatabase);
   const pageEdits = settings.editPages ?? [];
+  const variableGroups = settings.variables ?? [];
+  const variableScopes = databaseButtonVariableScopes(settings);
+  const variablesBefore = (step: DbButtonStep) => variableScopes.get(step) ?? [];
+  const allVariables = variableGroups.flat();
+  const variableLimit = allVariables.length >= MAX_BUTTON_VARIABLES;
+  const variableError = databaseButtonVariableError(settings);
+  const newVariable = (): DbButtonVariable => {
+    const names = databaseButtonVariableNames(allVariables);
+    let number = 1;
+    while (names.has(t('dbx.button.variable.defaultName', { number }))) number++;
+    return { id: crypto.randomUUID(), name: t('dbx.button.variable.defaultName', { number }), formula: '' };
+  };
   const onChange = (next: DbButtonSettings) =>
     update(next.order ? { ...next, order: databaseButtonSteps(next) } : next);
+  const removeStep = (kind: 'editPages' | 'variables', index: number) =>
+    settings.order?.flatMap((step): DbButtonStep[] => {
+      if (!step.startsWith(`${kind}:`)) return [step];
+      const at = Number(step.slice(kind.length + 1));
+      if (at === index) return [];
+      return [`${kind}:${at > index ? at - 1 : at}`];
+    });
   const removePageEdit = (index: number) => onChange({
     ...settings,
     editPages: pageEdits.filter((_, at) => at !== index),
-    order: settings.order?.flatMap((step): DbButtonStep[] => {
-      if (!step.startsWith('editPages:')) return [step];
-      const at = Number(step.slice('editPages:'.length));
-      if (at === index) return [];
-      return [`editPages:${at > index ? at - 1 : at}`];
-    }),
+    order: removeStep('editPages', index),
+  });
+  const changeVariables = (index: number, entries: DbButtonVariable[]) => onChange({
+    ...settings,
+    variables: entries.length ? variableGroups.map((group, at) => at === index ? entries : group)
+      : variableGroups.filter((_, at) => at !== index),
+    order: entries.length ? settings.order : removeStep('variables', index),
   });
   const destination = settings.open;
   const addressErrorId = useId();
@@ -412,10 +495,18 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         <input maxLength={100} value={settings.label ?? ''} onChange={(event) =>
           onChange({ ...settings, label: event.currentTarget.value })} />
       </label>
+      {variableGroups.map((entries, index) => <ButtonVariableGroup key={index} entries={entries}
+        available={variablesBefore(`variables:${index}`)} source={data.schema.properties}
+        full={variableLimit} create={newVariable} onChange={(entries) => changeVariables(index, entries)} />)}
+      <button type="button" className="qdb-property-text-button" disabled={variableLimit}
+        onClick={() => onChange({ ...settings, variables: [...variableGroups, [newVariable()]] })}>
+        <Plus size={15} aria-hidden="true" />{t('dbx.button.variable.define')}
+      </button>
       <ButtonPropertyEdits edits={settings.edits} properties={data.schema.properties} source={data.schema.properties}
-        label={t('dbx.button.editProperty')} disabled={disabled} onChange={(edits) => onChange({ ...settings, edits })} />
+        variables={variablesBefore('editRow')} label={t('dbx.button.editProperty')} disabled={disabled}
+        onChange={(edits) => onChange({ ...settings, edits })} />
       {pageEdits.map((action, index) => <ButtonPageEdits key={index} action={action} data={data}
-        load={loadDatabase} disabled={disabled} onChange={(next) => onChange({
+        load={loadDatabase} variables={variablesBefore(`editPages:${index}`)} disabled={disabled} onChange={(next) => onChange({
           ...settings, editPages: pageEdits.map((action, at) => at === index ? next : action),
         })} onRemove={() => removePageEdit(index)} />)}
       <button type="button" className="qdb-property-text-button" disabled={pageEdits.length >= MAX_BUTTON_PAGE_EDIT_ACTIONS}
@@ -449,7 +540,7 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
             </select>
           </label>
           <ButtonPropertyEdits edits={create.edits} properties={target.schema.properties} source={data.schema.properties}
-            label={t('dbx.button.create.preset')} disabled={disabled} onChange={(edits) =>
+            variables={variablesBefore('create')} label={t('dbx.button.create.preset')} disabled={disabled} onChange={(edits) =>
               onChange({ ...settings, create: { ...create, edits } })} />
         </> : <p role="status" className="qdb-property-help">
           {t(unavailable ? 'dbx.button.create.unavailable' : 'common.loading')}
@@ -463,6 +554,7 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         {t('dbx.button.notify.enabled')}
       </label>
       {settings.notify && <ButtonNotificationSettings notify={settings.notify} properties={data.schema.properties}
+        variables={variablesBefore('notify')}
         onChange={(notify) => onChange({ ...settings, notify })} />}
       <label>
         {t('dbx.button.open')}
@@ -527,6 +619,9 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         </label>
       ))}
       <ButtonStepOrder settings={settings} disabled={disabled} onChange={(order) => onChange({ ...settings, order })} />
+      {variableError && (variableGroups.length > 0 || variableError.startsWith('This variable')) && <p className="qdb-property-error" role="status">
+        {t('dbx.button.variable.invalid')}
+      </p>}
     </fieldset>
   );
 }

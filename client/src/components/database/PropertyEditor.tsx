@@ -13,7 +13,7 @@ import type {
 } from '../../../../worker/src/lib/database-types';
 import { validateFormula } from '../../../../worker/src/lib/database-formula';
 import { isDatabaseIdPrefix, normalizeDatabaseIdPrefix, suggestDatabaseIdPrefix } from '../../../../worker/src/lib/database-unique-id';
-import { databaseButtonUrl } from '../../../../worker/src/lib/database-button';
+import { databaseButtonUrl, databaseButtonVariableError } from '../../../../worker/src/lib/database-button';
 import {
   DATABASE_STATUS_CATEGORIES,
   DEFAULT_NEW_STATUS_OPTION_ID,
@@ -148,6 +148,7 @@ export function PropertyEditor({
     (type === 'button' && (
       !validButtonPageEdits(button.editPages) ||
       !validButtonEditFormulas(button, data.schema.properties) ||
+      !!databaseButtonVariableError(button) ||
       (!!button.confirm && Object.values(button.confirm).some((value) => !value.trim())) ||
       (button.open?.kind === 'page' && !button.open.pageId) ||
       (button.open?.kind === 'url' && !databaseButtonUrl(button.open.url)) ||

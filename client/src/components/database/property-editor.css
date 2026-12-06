@@ -133,6 +133,23 @@
 .qdb-button-edit-formula textarea {
   min-height: 56px;
 }
+.qdb-button-variable {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 5px;
+  background: var(--bg-secondary);
+}
+.qdb-button-variable-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: end;
+  gap: 6px;
+}
+.qdb-button-variable-heading label {
+  display: grid;
+  gap: 4px;
+}
 .qdb-button-page-edits .qdb-filter-mode {
   padding: 0;
   border: 0;

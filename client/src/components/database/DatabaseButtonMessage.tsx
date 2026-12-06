@@ -6,8 +6,10 @@ import {
   MAX_BUTTON_MESSAGE_LENGTH,
   MAX_BUTTON_MESSAGE_PARTS,
   type DbButtonMessagePart,
+  type DbButtonVariable,
   type DbProperty,
 } from '../../../../worker/src/lib/database-types';
+import { databaseButtonVariableNames } from '../../../../worker/src/lib/database-button';
 import { validateFormula } from '../../../../worker/src/lib/database-formula';
 import { useI18n } from '../../i18n';
 import type { WorkspaceMember } from '../../lib/api';
@@ -18,17 +20,18 @@ export function validButtonMessage(message: ButtonMessage, properties: readonly 
   if (typeof message === 'string') return !!message.trim();
   return message.some((part) => part.type !== 'text' || part.text.trim()) &&
     message.every((part) => {
-      if (part.type === 'formula') return !!part.source.trim() && !validateFormula(part.source);
+      if (part.type === 'formula') return !!part.source.trim() && !validateFormula(part.source, true);
       if (part.type === 'property')
         return properties.some((property) => property.id === part.propertyId && buttonMessageProperty(property));
       return true;
     });
 }
 
-export function DatabaseButtonMessage({ message, properties, members, onChange }: {
+export function DatabaseButtonMessage({ message, properties, members, variables, onChange }: {
   message: ButtonMessage;
   properties: readonly DbProperty[];
   members?: readonly WorkspaceMember[];
+  variables: readonly DbButtonVariable[];
   onChange: (message: ButtonMessage) => void;
 }) {
   const { t } = useI18n();
@@ -41,6 +44,7 @@ export function DatabaseButtonMessage({ message, properties, members, onChange }
   const textLength = parts.reduce((length, part) => part.type === 'text' ? length + part.text.length : length, 0);
   const canInsert = parts.length <= MAX_BUTTON_MESSAGE_PARTS - 2;
   const sourceProperties = properties.filter(buttonMessageProperty);
+  const variableNames = databaseButtonVariableNames(variables);
   const choose = useRef<HTMLSelectElement>(null);
   useLayoutEffect(() => {
     if (choosingMention) choose.current?.focus();
@@ -88,9 +92,11 @@ export function DatabaseButtonMessage({ message, properties, members, onChange }
     const context = BUTTON_MESSAGE_CONTEXT.find((key) => value === `context:${key}`);
     const property = sourceProperties.find(({ id }) => value === `property:${id}`);
     const user = members?.find(({ id }) => value === `user:${id}`);
+    const variable = variables.find(({ id }) => value === `variable:${id}`);
     if (context) insert({ type: 'context', value: context });
     else if (property) insert({ type: 'property', propertyId: property.id });
     else if (user) insert({ type: 'user', userId: user.id });
+    else if (variable) insert({ type: 'variable', variableId: variable.id });
   };
   const register = (index: number, element: HTMLTextAreaElement | null) => {
     if (element) inputs.current.set(index, element);
@@ -128,8 +134,9 @@ export function DatabaseButtonMessage({ message, properties, members, onChange }
         const user = part.type === 'user' ? members?.find(({ id }) => id === part.userId) : undefined;
         const label = part.type === 'context' ? t(`dbx.button.notify.context.${part.value}`) :
           part.type === 'property' ? properties.find(({ id }) => id === part.propertyId)?.name ?? t('dbx.button.missingProperty') :
+          part.type === 'variable' ? variables.find(({ id }) => id === part.variableId)?.name ?? t('dbx.button.variable.unavailable') :
           formula ? t('dbx.property.formula') : user?.name || user?.username || t('dbx.button.notify.unavailablePerson');
-        const error = formula ? validateFormula(part.source) : null;
+        const error = formula ? validateFormula(part.source, variableNames) : null;
         const errorId = `${fieldId}-${index}`;
         return <div className="qdb-button-message-part" key={index}>
           {formula ? <div className="qdb-button-message-formula">
@@ -141,6 +148,22 @@ export function DatabaseButtonMessage({ message, properties, members, onChange }
                 aria-describedby={error ? errorId : undefined}
                 onChange={(event) => replace(index, { type: 'formula', source: event.currentTarget.value })} />
             </label>
+            {!!variables.length && <label>
+              {t('dbx.button.variable.insert')}
+              <select value="" onChange={(event) => {
+                const id = event.currentTarget.value;
+                if (!id) return;
+                const field = inputs.current.get(index);
+                const start = field?.selectionStart ?? part.source.length;
+                const end = field?.selectionEnd ?? start;
+                const text = `variable(${JSON.stringify(id)})`;
+                nextFocus.current = { index, caret: start + text.length };
+                replace(index, { type: 'formula', source: part.source.slice(0, start) + text + part.source.slice(end) });
+              }}>
+                <option value="">{t('dbx.button.variable.choose')}</option>
+                {variables.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            </label>}
             {error && <span id={errorId} className="qdb-property-error" role="status">{error}</span>}
           </div> : <span><AtSign size={14} aria-hidden="true" />{label}</span>}
           <button type="button" className="qdb-property-icon-button"
@@ -179,6 +202,9 @@ export function DatabaseButtonMessage({ message, properties, members, onChange }
           </optgroup>
           {!!members?.length && <optgroup label={t('dbx.button.notify.people')}>
             {members.map(({ id, name, username }) => <option key={id} value={`user:${id}`}>{name || username}</option>)}
+          </optgroup>}
+          {!!variables.length && <optgroup label={t('dbx.button.variable.title')}>
+            {variables.map(({ id, name }) => <option key={id} value={`variable:${id}`}>{name}</option>)}
           </optgroup>}
         </select>
       </label>}

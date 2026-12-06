@@ -779,6 +779,74 @@ try {
   await valuePage.close();
   console.log('Verified: formula inputs validate return types, insert stable trigger properties, and persist calculated values across destinations.');
 
+  stage = 'button variables in edits and notifications after confirmation';
+  const variableDatabase = await create('변수 버튼 확인');
+  await request(owner, `/api/pages/${variableDatabase.id}/sharing/people`, 'POST', {
+    email: 'member@example.test', permission: 'view',
+  });
+  await mutate({ type: 'property.add', property: { id: 'quantity', name: '수량', type: 'number' } }, variableDatabase.id);
+  await mutate({ type: 'property.add', property: { id: 'result', name: '결과', type: 'number' } }, variableDatabase.id);
+  await mutate({ type: 'property.add', property: { id: 'calculate', name: '변수 실행', type: 'button' } }, variableDatabase.id);
+  await mutate({ type: 'row.add', row: row('variable-row', '변수 대상', { quantity: 4 }) }, variableDatabase.id);
+  const variablePage = await owner.newPage();
+  variablePage.on('pageerror', (error) => errors.push(error.message));
+  await variablePage.goto(`${origin}/${variableDatabase.id}`);
+  await openColumnPropertyEditor(variablePage, '변수 실행');
+  const variableEditor = variablePage.locator('.qdb-property-dialog');
+  await variableEditor.getByRole('button', { name: t('dbx.button.variable.define'), exact: true }).click();
+  await variableEditor.getByRole('textbox', { name: t('dbx.button.variable.name'), exact: true }).fill('금액 고정');
+  await variableEditor.getByRole('textbox', { name: t('dbx.button.variable.formula', { name: '금액 고정' }), exact: true })
+    .fill('propId("quantity") * 2');
+  await variableEditor.getByRole('combobox', { name: t('dbx.button.editProperty'), exact: true }).selectOption('result');
+  await variableEditor.getByRole('button', { name: t('dbx.button.formula.use', { name: '결과' }), exact: true }).click();
+  await variableEditor.locator('.qdb-button-edit-formula').last()
+    .getByRole('combobox', { name: t('dbx.button.formula.insertProperty'), exact: true }).selectOption({ label: '금액 고정' });
+  await variableEditor.getByRole('checkbox', { name: t('dbx.button.notify.enabled'), exact: true }).check();
+  await variableEditor.getByRole('combobox', { name: t('dbx.button.notify.addPerson'), exact: true }).selectOption('member');
+  const variableMessage = variableEditor.locator('.qdb-button-message');
+  await variableMessage.getByRole('textbox', { name: t('dbx.button.notify.message'), exact: true }).fill('계산값 ');
+  await variableMessage.getByRole('button', { name: t('dbx.button.notify.mention'), exact: true }).click();
+  await variableMessage.getByRole('combobox', { name: t('dbx.button.notify.chooseMention'), exact: true })
+    .selectOption({ label: '금액 고정' });
+  await variableMessage.getByRole('textbox', { name: t('dbx.button.notify.moreText'), exact: true }).fill(' / ');
+  await variableMessage.getByRole('button', { name: t('dbx.property.formula'), exact: true }).click();
+  const notificationFormula = variableMessage.getByRole('textbox', { name: t('dbx.property.formula'), exact: true });
+  await variableMessage.getByRole('combobox', { name: t('dbx.button.variable.insert'), exact: true }).selectOption({ label: '금액 고정' });
+  const reference = await notificationFormula.inputValue();
+  assert.match(reference, /^variable\("/);
+  await notificationFormula.fill(`format(${reference} * 2)`);
+  await variableEditor.getByRole('checkbox', { name: t('dbx.button.requireConfirmation'), exact: true }).check();
+  await variableEditor.getByRole('textbox', { name: t('dbx.button.confirm.message'), exact: true }).fill('변수를 적용할까요?');
+  const variableSave = variableEditor.getByRole('button', { name: t('dbx.property.save'), exact: true });
+  const definitionStep = variableEditor.locator('[data-button-step="variables:0"]');
+  const definitionLabel = t('dbx.button.variable.orderLabel', { names: '금액 고정' });
+  await definitionStep.getByRole('button', { name: t('dbx.button.order.down', { name: definitionLabel }), exact: true }).click();
+  assert.equal(await variableSave.isDisabled(), true);
+  const raiseDefinition = definitionStep.getByRole('button', {
+    name: t('dbx.button.order.up', { name: definitionLabel }), exact: true,
+  });
+  await raiseDefinition.click();
+  await raiseDefinition.click();
+  await variableSave.click();
+  await variableEditor.waitFor({ state: 'hidden' });
+  await variablePage.reload({ waitUntil: 'domcontentloaded' });
+  await variablePage.getByRole('button', { name: '변수 실행', exact: true }).and(variablePage.locator('[data-database-button]')).click();
+  const variableConfirmation = variablePage.getByRole('dialog', { name: '변수를 적용할까요?', exact: true });
+  await variableConfirmation.waitFor();
+  await mutate({ type: 'row.update', id: 'variable-row', cells: { quantity: 9 } }, variableDatabase.id);
+  await variableConfirmation.getByRole('button', { name: t('dbx.button.run'), exact: true }).click();
+  await variableConfirmation.waitFor({ state: 'hidden' });
+  const variableResult = await request<DbData>(owner, `/api/database/${variableDatabase.id}`);
+  assert.deepEqual([variableResult.rows[0].cells.quantity, variableResult.rows[0].cells.result], [9, 8]);
+  const variableInbox = await member.newPage();
+  variableInbox.on('pageerror', (error) => errors.push(error.message));
+  await variableInbox.goto(`${origin}/inbox`);
+  await variableInbox.locator('[data-inbox-item-kind="buttonNotification"]').getByText('계산값 8 / 16', { exact: true }).waitFor();
+  await request(owner, `/api/pages/${variableDatabase.id}/sharing/people/member`, 'DELETE');
+  await variableInbox.close();
+  await variablePage.close();
+  console.log('Verified: variable scopes update with step order, and a captured value survives confirmation for both edits and inbox mentions.');
+
   stage = 'delayed mutation and cell draft';
   let release!: () => void,
     started!: () => void,

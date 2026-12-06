@@ -88,7 +88,7 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
     <span className="qdb-button-cell">
       <button ref={button} type="button" className="qdb-button-trigger" data-database-button=""
         disabled={!run || (!settings?.edits?.length && !settings?.open && !settings?.create &&
-          !settings?.notify && !settings?.editPages?.length) || busy}
+          !settings?.notify && !settings?.editPages?.length && !settings?.variables?.length) || busy}
         aria-busy={busy || undefined}
         aria-haspopup={settings?.confirm ? 'dialog' : undefined}
         onClick={(event) => {
