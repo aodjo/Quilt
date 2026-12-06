@@ -47,7 +47,7 @@ import type { RunDatabaseRowButton } from './DatabaseButtonCell';
 import { useI18n } from '../../i18n';
 import './database.css';
 import './conditional-color.css';
-import { TableGrid, type TablePropertyComments } from './TableGrid';
+import { TableGrid, type ReorderTableRow, type TablePropertyComments, type TableRowDragHandle } from './TableGrid';
 import { TimelineGrid } from './TimelineGrid';
 import { DatabaseChart, type ChartGroupVisibilityChange } from './DatabaseChart';
 import type { LinkedDestination } from './ChartDrilldown';
@@ -94,6 +94,8 @@ interface Props {
   onTimelineTableVisibility?: (visible: boolean) => void;
   onMoveTimelineRow?: (rowId: string, beforeId: string | null) => void;
   onMoveBoardRow?: (rowId: string, beforeId: string | null) => void;
+  onReorderTableRow?: ReorderTableRow;
+  confirmTableReorderSorts?: boolean;
   onChangeGroups?: (axis: 'group' | 'subgroup', settings: DbGroupSettings) => void;
   onMoveTimelineColumn?: (propertyId: string, targetId: string, side: 'before' | 'after') => void;
   onTimelineAggregate?: (propertyId: string, operation: DbViewAggregation | '') => void;
@@ -120,6 +122,7 @@ const dayKey = (date: Date) =>
 function RowActions({
   rowId,
   tableHandle,
+  dragHandle,
   onDiscuss,
   onDuplicate,
   onDelete,
@@ -130,6 +133,7 @@ function RowActions({
 }: {
   rowId: string;
   tableHandle?: boolean;
+  dragHandle?: TableRowDragHandle;
   onDiscuss?: () => void;
   onDuplicate?: () => void;
   onDelete?: () => void;
@@ -160,6 +164,9 @@ function RowActions({
         popoverTarget={id}
         aria-label={t('dbx.rowActions')}
         aria-haspopup="menu"
+        aria-keyshortcuts={dragHandle ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+        draggable={!!dragHandle}
+        {...dragHandle}
         data-table-row-action-trigger={tableHandle ? rowId : undefined}
         data-row-discussion-trigger={onDiscuss ? rowId : undefined}
       >
@@ -237,6 +244,8 @@ export function DatabaseSurface({
   onTimelineTableVisibility,
   onMoveTimelineRow,
   onMoveBoardRow,
+  onReorderTableRow,
+  confirmTableReorderSorts,
   onChangeGroups,
   onMoveTimelineColumn,
   onTimelineAggregate,
@@ -329,7 +338,7 @@ export function DatabaseSurface({
       onChangeOptionColor={onChangeOptionColor}
     />
   );
-  const actions = (row: DbRow, showDiscussion = true, tableHandle = false) => {
+  const actions = (row: DbRow, showDiscussion = true, tableHandle = false, dragHandle?: TableRowDragHandle) => {
     const addSubItem = !readOnly && data.subItemsEnabled && onAddSubItem;
     const setParent = !readOnly && data.subItemsEnabled && onSetParent;
     const canDiscuss = showDiscussion && rowDiscussions?.canComment;
@@ -339,6 +348,7 @@ export function DatabaseSurface({
       <RowActions
         rowId={row.id}
         tableHandle={tableHandle}
+        dragHandle={dragHandle}
         onDiscuss={canDiscuss ? () => rowDiscussions.onOpen(row) : undefined}
         onDuplicate={!readOnly && onDuplicate ? () => onDuplicate(row) : undefined}
         onDelete={!readOnly && onDelete ? () => onDelete(row) : undefined}
@@ -738,7 +748,9 @@ export function DatabaseSurface({
         conditionalColor={conditionalColor}
         choices={propertyChoices}
         propertyIcon={propertyTypeIcon}
-        actions={(row) => actions(row, true, true)}
+        actions={(row, dragHandle) => actions(row, true, true, dragHandle)}
+        onReorderRow={onReorderTableRow}
+        confirmReorderSorts={confirmTableReorderSorts}
         columnActions={columnActions}
         onOpenRow={onOpenRow}
         propertyComments={propertyComments}

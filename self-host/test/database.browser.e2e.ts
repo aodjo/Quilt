@@ -11049,6 +11049,60 @@ try {
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: t('dbx.addProperty'), exact: true }).waitFor();
   console.log('Verified: row actions open from the left handle and right-click, while the add-property column has no row button');
+
+  stage = 'reordering table rows and confirming removal of a saved sort';
+  const tableRowIds = (table: Locator) => table.locator('tr[data-row-id]').evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute('data-row-id')),
+  );
+  const dragTableRowBefore = async (table: Locator, from: string, before: string) => {
+    const dragSource = table.locator(`tr[data-row-id="${from}"]`);
+    await dragSource.hover();
+    await dragSource.getByRole('button', { name: t('dbx.rowActions'), exact: true })
+      .dragTo(table.locator(`tr[data-row-id="${before}"] [data-property-id="title"]`), { targetPosition: { x: 30, y: 3 } });
+  };
+  const mainTable = page.locator('.qdb-page > .qdb-table-scroll .qdb-table');
+  const manualMove = page.waitForResponse((response) => response.url().endsWith(`${tasksSourceApi}/mutate`) &&
+    response.request().postDataJSON()?.type === 'view.row.move');
+  await dragTableRowBefore(mainTable, 'source-hidden', 'source-visible');
+  assert.equal((await manualMove).status(), 200);
+  await page.reload();
+  await mainTable.locator('tr[data-row-id="source-hidden"]').first().waitFor();
+  assert.deepEqual(await tableRowIds(mainTable), ['source-hidden', 'source-visible']);
+
+  const tableSort = [{ propertyId: 'title', direction: 'asc' as const }];
+  await mutate({ type: 'view.update', id: 'default', patch: { sorts: tableSort } }, tasksSource.id);
+  await page.reload();
+  await mainTable.locator('tr[data-row-id="source-hidden"]').first().waitFor();
+  const [sortHead, sortTail] = await tableRowIds(mainTable);
+  assert.ok(sortHead && sortTail);
+  const removeSortDialog = page.getByRole('dialog', { name: t('dbx.table.removeSorts'), exact: true });
+  await dragTableRowBefore(mainTable, sortTail, sortHead);
+  await removeSortDialog.getByRole('button', { name: t('dbx.table.keepSorts'), exact: true }).click();
+  assert.deepEqual(await tableRowIds(mainTable), [sortHead, sortTail]);
+  assert.deepEqual((await sourceData()).views[0]?.sorts, tableSort);
+  await dragTableRowBefore(mainTable, sortTail, sortHead);
+  await removeSortDialog.getByRole('button', { name: t('dbx.table.removeSortsConfirm'), exact: true }).click();
+  await removeSortDialog.waitFor({ state: 'detached' });
+  await page.reload();
+  await mainTable.locator('tr[data-row-id="source-hidden"]').first().waitFor();
+  assert.deepEqual(await tableRowIds(mainTable), [sortTail, sortHead]);
+  assert.deepEqual((await sourceData()).views[0]?.sorts, []);
+
+  const reorderLinkedHost = await create('연결 보기 행 순서');
+  const reorderLinkedId = crypto.randomUUID();
+  await request(owner, `/api/database/${reorderLinkedHost.id}/linked-sources`, 'POST', { id: reorderLinkedId, sourceId: tasksSource.id });
+  await page.goto(`${origin}/${reorderLinkedHost.id}?view=${reorderLinkedId}`);
+  await linkedTable.locator('tr[data-row-id="source-hidden"]').first().waitFor();
+  const underlyingOrder = (await sourceData()).views[0]?.rowOrder;
+  const linkedOrderSave = page.waitForResponse((response) => response.url().endsWith(`/api/database/linked/${reorderLinkedId}`) &&
+    response.request().method() === 'PATCH');
+  await dragTableRowBefore(linkedTable, 'source-hidden', 'source-visible');
+  assert.equal((await linkedOrderSave).status(), 200);
+  await page.reload();
+  await linkedTable.locator('tr[data-row-id="source-hidden"]').first().waitFor();
+  assert.deepEqual(await tableRowIds(linkedTable), ['source-hidden', 'source-visible']);
+  assert.deepEqual((await sourceData()).views[0]?.rowOrder, underlyingOrder);
+  console.log('Verified: table handles persist manual order, preserve sorting on cancel, and reorder a linked view independently');
   await page.goto(`${origin}/${sourcesHost.id}`);
 
   stage = 'choosing and dismissing a view when connecting an existing source';

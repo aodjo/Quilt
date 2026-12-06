@@ -246,6 +246,18 @@ export function visibleRows(
     return 0;
   });
 }
+export function databaseViewRowOrder(data: DbData, view: DbView, rowId: string, beforeId: string | null, keepSortedOrder = false) {
+  const rows = keepSortedOrder
+    ? visibleRows(data, { ...view, filters: [], chartSlices: [] }).map(({ id }) => id)
+    : [...new Set([...(view.rowOrder ?? []), ...data.rows.map(({ id }) => id)])];
+  if (rowId === beforeId || !rows.includes(rowId)) return;
+  const order = rows.filter((id) => id !== rowId);
+  const index = beforeId === null ? order.length : order.indexOf(beforeId);
+  if (index < 0) return;
+  order.splice(index, 0, rowId);
+  return order;
+}
+
 export function viewProperties(data: DbData, view: DbView): DbProperty[] {
   const order = [
     ...new Set([...view.propertyOrder, ...data.schema.properties.map((property) => property.id)]),

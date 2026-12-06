@@ -12,7 +12,7 @@ import { PageHeader } from '../PageHeader';
 import { WorkspaceNavigationButton } from '../WorkspaceNavigation';
 import * as api from '../../lib/api';
 import type { DbFilter, DbProperty, DbRow, DbValue, DbView } from '../../lib/api';
-import { createDatabaseOption, isCompleteDatabaseFilter, linkedDatabaseViewPath, rowOpenMode, seedNewRowStatus, visibleRows } from '../../lib/databaseView';
+import { createDatabaseOption, databaseViewRowOrder, isCompleteDatabaseFilter, linkedDatabaseViewPath, rowOpenMode, seedNewRowStatus, visibleRows } from '../../lib/databaseView';
 import { canDuplicateDatabaseProperty, changedPropertyPatch } from '../../lib/databaseCells';
 import { advancedColumnFilter, newColumnFilter } from '../../lib/databaseColumnFilters';
 import { onDatabaseRowPlacement } from '../../lib/databaseRowPlacement';
@@ -419,13 +419,14 @@ export function LinkedDatabaseBlock({
       await refresh.current();
     });
   };
-  const reorderLinkedRow = (rowId: string, beforeId: string | null) => {
-    const order = [...new Set([...(selectedView.rowOrder ?? []), ...data.rows.map(({ id }) => id)])]
-      .filter((id) => id !== rowId);
-    const index = beforeId ? order.indexOf(beforeId) : order.length;
-    if (index < 0) return;
-    order.splice(index, 0, rowId);
-    void changeLinkedView({ rowOrder: order });
+  const reorderLinkedRow = async (rowId: string, beforeId: string | null, clearSorts = false) => {
+    const rowOrder = databaseViewRowOrder(data, selectedView, rowId, beforeId, clearSorts);
+    if (!rowOrder) return;
+    if (!await changeLinkedView({ rowOrder, ...(clearSorts && { sorts: [] }) })) {
+      if (clearSorts) throw new Error(t('dbx.saveFailed'));
+      return;
+    }
+    if (clearSorts && draft?.sorts) updateDraft({ sorts: [] });
   };
   const addRow = async (
     cells: Record<string, DbValue> = {},
@@ -573,8 +574,12 @@ export function LinkedDatabaseBlock({
             : undefined
         }
         onMoveBoardRow={
-          !readOnly && result.canConfigure && !selectedView.sorts.length ? reorderLinkedRow : undefined
+          !readOnly && result.canConfigure && !selectedView.sorts.length
+            ? (rowId, beforeId) => void reorderLinkedRow(rowId, beforeId)
+            : undefined
         }
+        onReorderTableRow={!readOnly && result.canConfigure ? reorderLinkedRow : undefined}
+        confirmTableReorderSorts={!!sharedView.sorts.length}
         onDependencyChange={
           canEdit && data.dependencies
             ? async (predecessorId, id, enabled) => {

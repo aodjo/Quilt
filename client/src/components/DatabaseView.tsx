@@ -45,6 +45,7 @@ import {
   createDatabaseOption,
   databaseViewPath,
   databaseViewPreferenceKey,
+  databaseViewRowOrder,
   isCompleteDatabaseFilter,
   readDatabaseViewPreference,
   rowOpenMode,
@@ -1133,6 +1134,19 @@ function DatabasePanel({
   }
   const updateViewDraft = (patch: Partial<Pick<DbView, 'filters' | 'sorts'>>) =>
     setViewDrafts((current) => ({ ...current, [view.id]: { ...current[view.id], ...patch } }));
+  const reorderTableRow = async (rowId: string, beforeId: string | null, clearSorts: boolean) => {
+    if (!clearSorts) {
+      await mutate({ type: 'view.row.move', id: view.id, rowId, beforeId });
+      return;
+    }
+    const rowOrder = databaseViewRowOrder(data, view, rowId, beforeId, true);
+    if (!rowOrder) return;
+    await mutate({
+      type: 'view.update', id: view.id, patch: { sorts: [], rowOrder },
+      expectedViewPreferences: { sorts: savedView?.sorts ?? [] },
+    });
+    if (viewDraft?.sorts) updateViewDraft({ sorts: [] });
+  };
   const shownFilters = draftFilters ?? view.filters;
   const showFilterBar = shownFilters.length > 0 && collapsedFilterView !== view.id;
   const titleProperty = data.schema.properties.find((property) => property.type === 'title');
@@ -1418,6 +1432,8 @@ function DatabasePanel({
             ? (rowId, beforeId) => perform({ type: 'view.row.move', id: view.id, rowId, beforeId })
             : undefined
         }
+        onReorderTableRow={canConfigure && !archivedOnly ? reorderTableRow : undefined}
+        confirmTableReorderSorts={!!savedView?.sorts.length}
         onDependencyChange={canEdit && data.dependencies ? changeDependency : undefined}
         onTimelineTableVisibility={
           canConfigure

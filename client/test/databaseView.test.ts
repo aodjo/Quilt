@@ -4,6 +4,7 @@ import { normalizeDatabase } from '../../worker/src/lib/database';
 import {
   visibleRows,
   viewProperties,
+  databaseViewRowOrder,
   aggregate,
   rowValue,
   seedNewRowStatus,
@@ -88,6 +89,15 @@ test('view search uses displayed choices and computed values without exposing un
     rowValue(data, data.rows[0], data.schema.properties.find((p) => p.id === 'edited')!),
     data.rows[0].updatedAt,
   );
+});
+test('clearing a sort while reordering preserves the sorted positions of filtered rows', () => {
+  const { data, view } = fixture();
+  view.sorts = [{ propertyId: 'n', direction: 'asc' }];
+  view.filters = [{ id: 'done', propertyId: 'state', operator: 'equals', value: 'done' }];
+  assert.deepEqual(visibleRows(data, view).map(({ id }) => id), ['a', 'c']);
+  assert.deepEqual(databaseViewRowOrder(data, view, 'c', 'a', true), ['b', 'c', 'a']);
+  assert.deepEqual(databaseViewRowOrder(data, view, 'c', 'a'), ['c', 'a', 'b']);
+  assert.deepEqual(view.sorts, [{ propertyId: 'n', direction: 'asc' }]);
 });
 test('saved filters combine AND/OR with typed numbers, dates, checkboxes and option IDs', () => {
   const { data, view } = fixture();

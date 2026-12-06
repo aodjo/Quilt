@@ -4,7 +4,7 @@ import { useI18n } from '../../i18n';
 import './row-hierarchy.css';
 
 interface Props {
-  mode: 'rename' | 'delete' | 'deleteForm' | 'deleteProperty' | 'purgeProperty' | 'purgeProperties';
+  mode: 'rename' | 'delete' | 'deleteForm' | 'deleteProperty' | 'purgeProperty' | 'purgeProperties' | 'removeSorts';
   label: string;
   onConfirm: (name: string) => Promise<unknown>;
   onClose: () => void;
@@ -25,6 +25,9 @@ const destructiveActions = {
   },
   purgeProperties: {
     title: 'dbx.deletedProperties.purgeAllTitle', description: 'dbx.deletedProperties.purgeAllDescription', confirm: 'dbx.deletedProperties.confirmPurge',
+  },
+  removeSorts: {
+    title: 'dbx.table.removeSorts', description: undefined, confirm: 'dbx.table.removeSortsConfirm',
   },
 };
 
@@ -80,7 +83,7 @@ export function DatabaseViewActionDialog({ mode, label, onConfirm, onClose }: Pr
       </header>
       <section className="qdb-settings-content">
         {deletion ? (
-          <p>{t(deletion.description, { name: label })}</p>
+          deletion.description && <p>{t(deletion.description, { name: label })}</p>
         ) : (
           <label>
             {t('dbx.viewName')}
@@ -101,11 +104,11 @@ export function DatabaseViewActionDialog({ mode, label, onConfirm, onClose }: Pr
       </section>
       <footer>
         <button type="button" autoFocus={!!deletion} disabled={busy} onClick={onClose}>
-          {t('dbx.cancel')}
+          {t(mode === 'removeSorts' ? 'dbx.table.keepSorts' : 'dbx.cancel')}
         </button>
         <button
           type="button"
-          className={deletion ? 'qdb-danger' : 'qdb-primary'}
+          className={deletion && mode !== 'removeSorts' ? 'qdb-danger' : 'qdb-primary'}
           disabled={busy || (!deletion && !name.trim())}
           onClick={() => void submit()}
         >

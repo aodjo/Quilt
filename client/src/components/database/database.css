@@ -1145,6 +1145,10 @@
 .qdb-table .qdb-row-handle-cell .qdb-row-actions:hover {
   background: var(--bg-hover);
 }
+.qdb-table .qdb-row-handle-cell .qdb-row-actions[draggable='true'] { cursor: grab; }
+.qdb-table .qdb-row-handle-cell .qdb-row-actions[draggable='true']:active { cursor: grabbing; }
+.qdb-table tr[data-table-row-insert='before'] > td { box-shadow: inset 0 2px var(--accent); }
+.qdb-table tr[data-table-row-insert='after'] > td { box-shadow: inset 0 -2px var(--accent); }
 .qdb-value-cell,
 .qdb-title-cell {
   min-height: 34px;
