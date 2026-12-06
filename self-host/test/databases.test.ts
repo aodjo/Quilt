@@ -152,6 +152,14 @@ test('workspace forms expose questions only and accept idempotent, validated res
     await f.mutate({ type: 'view.add', view: { ...table, id: 'intake', name: 'Intake', type: 'form', form: settings } });
     const formPath = `${f.endpoint}/forms/intake`;
     assert.equal((await f.req('member', formPath)).status, 404);
+    const detail = { id: 'detail', type: 'text' as const, name: 'Detail' };
+    const orphan = { type: 'view.update', id: 'intake', patch: { form: settings }, formProperties: [detail] };
+    assert.equal((await f.req('owner', `${f.endpoint}/mutate`, 'POST', orphan)).status, 400);
+    assert.equal((await f.get()).schema.properties.some(({ id }) => id === detail.id), false);
+    const withDetail = { ...settings, questions: [...settings.questions, { propertyId: detail.id }] };
+    const changed = await f.mutate({ type: 'view.update', id: 'intake', patch: { form: withDetail }, formProperties: [detail] });
+    assert.equal(changed.schema.properties.find(({ id }) => id === detail.id)?.name, detail.name);
+    assert.deepEqual(changed.views.find(({ id }) => id === 'intake')?.form?.questions, withDetail.questions);
     await f.mutate({ type: 'view.update', id: 'intake', patch: { form: { ...settings, workspaceResponses: true } } });
     assert.equal((await f.req('member', f.endpoint)).status, 403);
     assert.equal((await f.req('other', formPath)).status, 404);

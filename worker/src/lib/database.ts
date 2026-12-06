@@ -3092,7 +3092,22 @@ export function applyDatabaseMutation(
       const old = findView(action.id),
         patch = object(action.patch, 'view patch');
       if (patch.id !== undefined && patch.id !== old.id) fail('View identifiers are immutable');
-      data.views[data.views.indexOf(old)] = view(
+      const formPropertyIds: string[] = [];
+      if (action.formProperties !== undefined) {
+        if (old.type !== 'form' || (patch.type !== undefined && patch.type !== 'form') || !patch.form)
+          fail('New question properties require a form update');
+        for (const raw of array(action.formProperties, 'new question properties')) {
+          const input = object(raw, 'question property');
+          const prop = property({ id: input.id, type: input.type, name: input.name });
+          if (prop.type === 'title' || !supportsDatabaseFormQuestion(prop.type)) fail('Unsupported form question property');
+          const existing = data.schema.properties.find(({ id }) => id === prop.id);
+          if (existing && JSON.stringify(existing) !== JSON.stringify(prop)) fail('Property already exists with a different definition');
+          if (!existing) data.schema.properties.push(prop);
+          formPropertyIds.push(prop.id);
+        }
+        unique(formPropertyIds, 'new question properties');
+      }
+      const updated = view(
         {
           ...old,
           ...patch,
@@ -3103,6 +3118,9 @@ export function applyDatabaseMutation(
         new Set(data.rows.map((row) => row.id)),
         old,
       );
+      if (formPropertyIds.some((id) => !updated.form?.questions.some(({ propertyId }) => propertyId === id)))
+        fail('New properties must be linked to a form question');
+      data.views[data.views.indexOf(old)] = updated;
       break;
     }
     case 'view.duplicate': {

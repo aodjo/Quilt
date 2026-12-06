@@ -610,6 +610,7 @@ export type DbMutation =
       type: 'view.update';
       id: string;
       patch: Partial<DbView>;
+      formProperties?: Pick<DbProperty, 'id' | 'type' | 'name'>[];
       subItemsEnabled?: boolean;
       dependencies?: DbDependencySettings | null;
     }
