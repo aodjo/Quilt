@@ -1,20 +1,22 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useNavigate } from 'react-router-dom';
-import type { DbButtonSettings, DbProperty } from '../../../../worker/src/lib/database-types';
+import { useLocation, useNavigate } from 'react-router-dom';
+import type { DbButtonCreatedItem, DbButtonSettings, DbProperty } from '../../../../worker/src/lib/database-types';
 import { databaseButtonUrl } from '../../../../worker/src/lib/database-button';
 import { useI18n } from '../../i18n';
 
-export type RunDatabaseButton = (propertyId: string, expected: DbButtonSettings) => Promise<unknown>;
-export type RunDatabaseRowButton = (rowId: string, propertyId: string, expected: DbButtonSettings) => Promise<unknown>;
+export type RunDatabaseButton = (propertyId: string, expected: DbButtonSettings, requestId?: string) => Promise<DbButtonCreatedItem | undefined>;
+export type RunDatabaseRowButton = (rowId: string, ...args: Parameters<RunDatabaseButton>) => ReturnType<RunDatabaseButton>;
 
 export function DatabaseButtonCell({ property, run }: { property: DbProperty; run?: RunDatabaseButton }) {
   const { t } = useI18n();
   const navigate = useNavigate();
+  const location = useLocation();
   const headingId = useId();
   const button = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef(false);
+  const press = useRef<{ settings: string; requestId: string } | undefined>(undefined);
   const [confirmation, setConfirmation] = useState<DbButtonSettings>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -46,9 +48,25 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
         if (!tab) throw new Error(t('dbx.button.open.popupBlocked'));
         tab.opener = null;
       }
-      await run(property.id, settings);
+      if (settings.create) {
+        const signature = JSON.stringify(settings);
+        if (press.current?.settings !== signature) press.current = { settings: signature, requestId: crypto.randomUUID() };
+      }
+      const created = await run(property.id, settings, settings.create ? press.current?.requestId : undefined);
       if (tab && !tab.closed && url) tab.location.replace(url);
       if (destination?.kind === 'page') navigate(`/${encodeURIComponent(destination.pageId)}`);
+      if (destination?.kind === 'created') {
+        if (!created) throw new Error(t('dbx.button.create.missingCreated'));
+        if (destination.mode === 'page') navigate(`/${encodeURIComponent(created.pageId)}`);
+        else {
+          const path = `/${encodeURIComponent(created.databaseId)}`;
+          const query = new URLSearchParams(location.pathname === path ? location.search : '');
+          query.set('row', created.rowId);
+          query.set('rowMode', destination.mode);
+          navigate(`${path}?${query}`);
+        }
+      }
+      press.current = undefined;
       setConfirmation(undefined);
     } catch (cause) {
       tab?.close();
@@ -68,7 +86,7 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
   return (
     <span className="qdb-button-cell">
       <button ref={button} type="button" className="qdb-button-trigger" data-database-button=""
-        disabled={!run || (!settings?.edits?.length && !settings?.open) || busy} aria-busy={busy || undefined}
+        disabled={!run || (!settings?.edits?.length && !settings?.open && !settings?.create) || busy} aria-busy={busy || undefined}
         aria-haspopup={settings?.confirm ? 'dialog' : undefined}
         onClick={(event) => {
           event.stopPropagation();

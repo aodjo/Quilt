@@ -1053,7 +1053,7 @@ export function TableGrid({
                 }}
                 onNavigate={(direction) => navigate(position, direction)}
                 onChange={(value) => onUpdate?.(row, property, value)}
-                onRunButton={!readOnly && onRunButton ? (id, settings) => onRunButton(row.id, id, settings) : undefined}
+                onRunButton={!readOnly && onRunButton ? (...args) => onRunButton(row.id, ...args) : undefined}
                 onUpload={onUpload}
                 onCreateOption={
                   onCreateOption ? (name) => onCreateOption(property, name) : undefined

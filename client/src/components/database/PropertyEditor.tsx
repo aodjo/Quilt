@@ -537,7 +537,7 @@ export function PropertyEditor({
             </fieldset>
           )}
           {type === 'button' && (
-            <DatabaseButtonSettings settings={button} properties={data.schema.properties}
+            <DatabaseButtonSettings settings={button} data={data} loadDatabase={loadDatabase}
               disabled={busy} onChange={setButton} />
           )}
           {type === 'unique_id' && (

@@ -1,32 +1,84 @@
-import { useId } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Trash2 } from 'lucide-react';
-import { DATABASE_BUTTON_TARGET_TYPES, type DbButtonSettings, type DbProperty, type DbRowOpenMode } from '../../../../worker/src/lib/database-types';
+import { DATABASE_BUTTON_TARGET_TYPES, type DbButtonEdit, type DbButtonSettings, type DbData, type DbProperty, type DbRowOpenMode } from '../../../../worker/src/lib/database-types';
 import { databaseButtonUrl } from '../../../../worker/src/lib/database-button';
 import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
 import { CellEditor } from './CellValue';
 
-type EditableType = (typeof DATABASE_BUTTON_TARGET_TYPES)[number];
+type EditableType = DbButtonEdit['propertyType'];
 
-export function DatabaseButtonSettings({ settings, properties, disabled, onChange }: {
-  settings: DbButtonSettings;
+function ButtonPropertyEdits({ edits = [], properties, label, disabled, onChange }: {
+  edits?: readonly DbButtonEdit[];
   properties: readonly DbProperty[];
+  label: string;
+  disabled: boolean;
+  onChange: (edits: DbButtonEdit[]) => void;
+}) {
+  const { t } = useI18n();
+  const available = properties.filter(({ type, id }) =>
+    DATABASE_BUTTON_TARGET_TYPES.includes(type as EditableType) && !edits.some((edit) => edit.propertyId === id));
+  return <>
+    {edits.map((edit) => {
+      const target = properties.find(({ id, type }) => id === edit.propertyId && type === edit.propertyType);
+      const name = target?.name ?? t('dbx.button.missingProperty');
+      return (
+        <div className="qdb-button-edit" key={edit.propertyId}>
+          <span>{name}</span>
+          {target && <CellEditor property={target} value={edit.value} readOnly={disabled}
+            onChange={(value) => onChange(edits.map((current) =>
+              current.propertyId === edit.propertyId ? { ...current, value } : current))} />}
+          <button type="button" className="qdb-property-icon-button"
+            aria-label={t('dbx.button.removeEdit', { name })}
+            onClick={() => onChange(edits.filter(({ propertyId }) => propertyId !== edit.propertyId))}>
+            <Trash2 size={15} aria-hidden="true" />
+          </button>
+        </div>
+      );
+    })}
+    <label>
+      {label}
+      <select value="" disabled={!available.length || edits.length >= 30} onChange={(event) => {
+        const target = available.find(({ id }) => id === event.currentTarget.value);
+        if (target) onChange([...edits, { propertyId: target.id, propertyType: target.type as EditableType, value: null }]);
+      }}>
+        <option value="">{t('dbx.button.chooseProperty')}</option>
+        {available.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+      </select>
+    </label>
+  </>;
+}
+
+export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled, onChange }: {
+  settings: DbButtonSettings;
+  data: DbData;
+  loadDatabase: (id: string) => Promise<DbData>;
   disabled: boolean;
   onChange: (settings: DbButtonSettings) => void;
 }) {
   const { t } = useI18n();
   const { pages } = useAppContext();
-  const edits = settings.edits ?? [];
+  const [remote, setRemote] = useState<{ id: string; data?: DbData }>();
+  const create = settings.create;
+  const targetId = create?.databaseId;
+  const target = !targetId ? data : (remote?.id === targetId ? remote.data : undefined);
+  useEffect(() => {
+    if (!targetId) return;
+    let current = true;
+    void loadDatabase(targetId).then(
+      (data) => { if (current) setRemote({ id: targetId, data }); },
+      () => { if (current) setRemote({ id: targetId }); },
+    );
+    return () => { current = false; };
+  }, [loadDatabase, targetId]);
   const destination = settings.open;
   const addressErrorId = useId();
   const invalidAddress = destination?.kind === 'url' && !!destination.url && !databaseButtonUrl(destination.url);
-  const available = properties.filter(({ type, id }) =>
-    DATABASE_BUTTON_TARGET_TYPES.includes(type as EditableType) && !edits.some((edit) => edit.propertyId === id));
   const updateConfirmation = (field: 'message' | 'accept' | 'cancel', value: string) => {
     if (settings.confirm) onChange({ ...settings, confirm: { ...settings.confirm, [field]: value } });
   };
   const chooseDestination = (kind: string) => {
-    if (kind === 'row') onChange({ ...settings, open: { kind, mode: 'center' } });
+    if (kind === 'row' || kind === 'created') onChange({ ...settings, open: { kind, mode: 'center' } });
     else if (kind === 'page') onChange({ ...settings, open: { kind, pageId: '' } });
     else if (kind === 'url') onChange({ ...settings, open: { kind, url: '' } });
     else onChange({ ...settings, open: undefined });
@@ -39,45 +91,60 @@ export function DatabaseButtonSettings({ settings, properties, disabled, onChang
         <input maxLength={100} value={settings.label ?? ''} onChange={(event) =>
           onChange({ ...settings, label: event.currentTarget.value })} />
       </label>
-      {edits.map((edit) => {
-        const target = properties.find(({ id, type }) => id === edit.propertyId && type === edit.propertyType);
-        const name = target?.name ?? t('dbx.button.missingProperty');
-        return (
-          <div className="qdb-button-edit" key={edit.propertyId}>
-            <span>{name}</span>
-            {target && <CellEditor property={target} value={edit.value} readOnly={disabled}
-              onChange={(value) => onChange({ ...settings, edits: edits.map((current) =>
-                current.propertyId === edit.propertyId ? { ...current, value } : current) })} />}
-            <button type="button" className="qdb-property-icon-button"
-              aria-label={t('dbx.button.removeEdit', { name })}
-              onClick={() => onChange({ ...settings, edits: edits.filter(({ propertyId }) => propertyId !== edit.propertyId) })}>
-              <Trash2 size={15} aria-hidden="true" />
-            </button>
-          </div>
-        );
-      })}
-      <label>
-        {t('dbx.button.editProperty')}
-        <select value="" disabled={!available.length || edits.length >= 30} onChange={(event) => {
-          const target = available.find(({ id }) => id === event.currentTarget.value);
-          if (target) onChange({
-            ...settings, edits: [...edits, { propertyId: target.id, propertyType: target.type as EditableType, value: null }],
-          });
-        }}>
-          <option value="">{t('dbx.button.chooseProperty')}</option>
-          {available.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-        </select>
+      <ButtonPropertyEdits edits={settings.edits} properties={data.schema.properties}
+        label={t('dbx.button.editProperty')} disabled={disabled} onChange={(edits) => onChange({ ...settings, edits })} />
+      <label className="qdb-button-confirm-toggle">
+        <input type="checkbox" checked={!!create} onChange={(event) => onChange({
+          ...settings,
+          create: event.currentTarget.checked ? { databaseId: null } : undefined,
+          open: !event.currentTarget.checked && settings.open?.kind === 'created' ? undefined : settings.open,
+        })} />
+        {t('dbx.button.create.enabled')}
       </label>
+      {create && <>
+        <label>
+          {t('dbx.button.create.database')}
+          <select value={create.databaseId ?? ''} onChange={(event) => onChange({
+            ...settings, create: { databaseId: event.currentTarget.value || null },
+          })}>
+            <option value="">{t('dbx.button.create.current')}</option>
+            {targetId && !pages[targetId] && <option value={targetId}>{t('dbx.button.create.unavailable')}</option>}
+            {Object.values(pages).filter(({ type, wrappedKey, permission }) =>
+              type === 'database' && !wrappedKey && permission !== 'view' && permission !== 'comment')
+              .map(({ id, title }) => <option key={id} value={id}>{title || t('common.untitled')}</option>)}
+          </select>
+        </label>
+        {target ? <>
+          <label>
+            {t('dbx.button.create.template')}
+            <select value={create.templateId === null ? 'blank' : create.templateId ? `template:${create.templateId}` : ''}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                onChange({ ...settings, create: { ...create, templateId: value === 'blank' ? null : value ? value.slice(9) : undefined } });
+              }}>
+              <option value="">{t('dbx.button.create.defaultTemplate')}</option>
+              <option value="blank">{t('dbx.button.create.blank')}</option>
+              {target.templates?.map(({ id, name }) => <option key={id} value={`template:${id}`}>{name}</option>)}
+            </select>
+          </label>
+          <ButtonPropertyEdits edits={create.edits} properties={target.schema.properties}
+            label={t('dbx.button.create.preset')} disabled={disabled} onChange={(edits) =>
+              onChange({ ...settings, create: { ...create, edits } })} />
+        </> : <p role="status" className="qdb-property-help">
+          {t(remote?.id === targetId ? 'dbx.button.create.unavailable' : 'common.loading')}
+        </p>}
+      </>}
       <label>
         {t('dbx.button.open')}
         <select value={destination?.kind ?? ''} onChange={(event) => chooseDestination(event.currentTarget.value)}>
           <option value="">{t('dbx.button.open.none')}</option>
           <option value="row">{t('dbx.button.open.row')}</option>
+          {create && <option value="created">{t('dbx.button.create.openCreated')}</option>}
           <option value="page">{t('dbx.button.open.page')}</option>
           <option value="url">{t('dbx.button.open.url')}</option>
         </select>
       </label>
-      {destination?.kind === 'row' && (
+      {(destination?.kind === 'row' || destination?.kind === 'created') && (
         <label>
           {t('dbx.button.open.mode')}
           <select value={destination.mode} onChange={(event) => onChange({

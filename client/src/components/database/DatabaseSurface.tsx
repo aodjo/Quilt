@@ -288,7 +288,7 @@ export function DatabaseSurface({
       readOnly={readOnly || !editable}
       onUpload={onUpload}
       onChange={(value) => onUpdate?.(row, property, value)}
-      onRunButton={!readOnly && editable && onRunButton ? (id, settings) => onRunButton(row.id, id, settings) : undefined}
+      onRunButton={!readOnly && editable && onRunButton ? (...args) => onRunButton(row.id, ...args) : undefined}
       onCreateOption={onCreateOption ? (name) => onCreateOption(property, name) : undefined}
       onEditStatusProperty={onProperty && property.type === 'status' ? () => onProperty(property) : undefined}
       onChangeOptionColor={onChangeOptionColor}

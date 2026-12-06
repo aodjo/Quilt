@@ -596,8 +596,40 @@ try {
   await buttonTab.waitForURL(`${origin}/healthz?button=1`);
   assert.equal(await buttonTab.evaluate(() => window.opener), null);
   await buttonTab.close();
-  await actionPage.close();
   console.log('Verified: database buttons open row previews, full row pages, selected pages and web addresses.');
+
+  stage = 'button creates a real item from a destination template';
+  const createTarget = await create('버튼 생성 대상');
+  await mutate({ type: 'template.add', template: {
+    id: 'button-template', name: '검토 서식', cells: {},
+    content: JSON.stringify([{ id: 'paragraph', type: 'paragraph', props: {},
+      content: [{ type: 'text', text: '버튼으로 복제된 템플릿 본문', styles: {} }], children: [] }]),
+  } }, createTarget.id);
+  await actionPage.goto(`${origin}/${actionDb.id}`);
+  await openColumnPropertyEditor(actionPage, openProperty);
+  await actionEditor.getByRole('checkbox', { name: t('dbx.button.create.enabled'), exact: true }).check();
+  await actionEditor.getByRole('combobox', { name: t('dbx.button.create.database'), exact: true }).selectOption(createTarget.id);
+  const templatePicker = actionEditor.getByRole('combobox', { name: t('dbx.button.create.template'), exact: true });
+  await templatePicker.selectOption('template:button-template');
+  await actionEditor.getByRole('combobox', { name: t('dbx.button.create.preset'), exact: true }).selectOption('title');
+  const newTitleEdit = actionEditor.locator('.qdb-button-edit .qdb-cell-trigger');
+  await newTitleEdit.click();
+  const newTitle = actionEditor.locator('.qdb-button-edit .qdb-cell-input');
+  await newTitle.fill('버튼으로 추가한 항목');
+  await newTitle.press('Enter');
+  await openTarget.selectOption('created');
+  await openingMode.selectOption('page');
+  await saveOpen();
+  await actionEditor.waitFor({ state: 'hidden' });
+  await openButton.click();
+  await actionPage.getByRole('heading', { name: '버튼으로 추가한 항목', exact: true }).waitFor();
+  await actionPage.getByText('버튼으로 복제된 템플릿 본문', { exact: true }).waitFor();
+  const createdFromButton = await request<DbData>(owner, `/api/database/${createTarget.id}`);
+  assert.equal(createdFromButton.rows.length, 1);
+  assert.ok(createdFromButton.rows[0].pageId);
+  await actionPage.waitForURL(`${origin}/${createdFromButton.rows[0].pageId}`);
+  await actionPage.close();
+  console.log('Verified: a database button creates and opens a real item with the chosen template and initial values.');
 
   stage = 'delayed mutation and cell draft';
   let release!: () => void,

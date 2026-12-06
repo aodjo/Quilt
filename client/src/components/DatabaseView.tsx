@@ -690,12 +690,13 @@ function DatabasePanel({
       navigatingRow.current = false;
     }
   };
-  const runButton: RunDatabaseRowButton = async (id, propertyId, expected) => {
-    const result = await mutate({ type: 'row.runButton', id, propertyId, expected });
+  const runButton: RunDatabaseRowButton = async (id, propertyId, expected, requestId) => {
+    const result = await mutate({ type: 'row.runButton', id, propertyId, expected, requestId });
     if (expected.open?.kind === 'row') {
       const item = result.rows.find((entry) => entry.id === id);
       if (item) await showRow(item, expected.open.mode);
     }
+    return result.buttonCreatedItem;
   };
   const updateCell = (row: DbRow, property: DbProperty, value: DbValue) =>
     perform({ type: 'row.update', id: row.id, cells: { [property.id]: value } });
@@ -1555,7 +1556,7 @@ function DatabasePanel({
           registerNavigationFlush={registerRowFlush}
           choices={choices}
           onRunButton={canEdit && !publicLink
-            ? (propertyId, expected) => runButton(row.id, propertyId, expected)
+            ? (...args) => runButton(row.id, ...args)
             : undefined}
           onUpload={upload}
           onCreateOption={canConfigure ? createOption : undefined}

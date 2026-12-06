@@ -331,13 +331,14 @@ export function LinkedDatabaseBlock({
     await mutate(action);
     await refresh.current();
   };
-  const runButton: RunDatabaseRowButton = async (id, propertyId, expected) => {
-    const updated = await mutate({ type: 'row.runButton', id, propertyId, expected });
+  const runButton: RunDatabaseRowButton = async (id, propertyId, expected, requestId) => {
+    const updated = await mutate({ type: 'row.runButton', id, propertyId, expected, requestId });
     await refresh.current();
     if (expected.open?.kind === 'row') {
       const item = updated.rows.find((entry) => entry.id === id);
       if (item) await openRow(item, updated.revision, expected.open.mode);
     }
+    return updated.buttonCreatedItem;
   };
   const changeOptionColor: ChangeOptionColor = (id, optionId, color) =>
     editSourceProperty({ type: 'property.option.color', id, optionId, color });
@@ -536,7 +537,7 @@ export function LinkedDatabaseBlock({
         registerNavigationFlush={registerRowFlush}
         onChange={(propertyId, value) => void update(currentRow, { [propertyId]: value })}
         onRunButton={canEditPeek
-          ? (propertyId, expected) => runButton(currentRow.id, propertyId, expected)
+          ? (...args) => runButton(currentRow.id, ...args)
           : undefined}
         onUpload={canEditPeek ? (files) => Promise.all(files.map(async (file) => (await api.uploadFile(file)).url)) : undefined}
         onCreateOption={canConfigurePeek ? (property, name) => createDatabaseOption(mutate, property, name, t('dbx.saveFailed')) : undefined}
