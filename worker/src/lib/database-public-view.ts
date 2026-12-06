@@ -54,6 +54,7 @@ export async function projectPublicDatabaseView(
   const privateIds = new Set(privateProperties(data).map(({ id }) => id));
   for (const collection of queue) {
     const properties = privateProperties(collection);
+    const hasUniqueId = collection.schema.properties.some(({ type }) => type === 'unique_id');
     const relations = collection.schema.properties.flatMap((property) => {
       const ids = property.relation && relatedRowIds.get(property.relation.databaseId);
       return ids ? [{ id: property.id, ids }] : [];
@@ -61,6 +62,7 @@ export async function projectPublicDatabaseView(
     for (const row of collection.rows) {
       delete row.createdBy;
       delete row.updatedBy;
+      if (!hasUniqueId) delete row.uniqueNumber;
       for (const property of properties) delete row.cells[property.id];
       for (const relation of relations) {
         const values = row.cells[relation.id];
@@ -142,6 +144,7 @@ export async function projectPublicDatabaseView(
   delete projected.rowLayoutTabs;
   delete projected.publishedRowLayout;
   delete projected.structureLock;
+  delete projected.uniqueIdCounter;
   for (const [id, options] of Object.entries(relationOptions)) {
     const referenced = new Set(rows.flatMap((row) => (row.cells[id] as string[] | undefined) ?? []));
     relationOptions[id] = options.filter((option) => referenced.has(option.id));

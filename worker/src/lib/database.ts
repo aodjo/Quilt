@@ -96,6 +96,7 @@ import {
   isDatabaseStatusCategory,
   statusCategoryForOption,
 } from './database-status';
+import { isDatabaseIdPrefix, normalizeDatabaseIdPrefix } from './database-unique-id';
 import { timelineColumns } from './database-timeline';
 import { dependencyOrder, pruneDependencyLinks, rescheduleDatabaseRows, rescheduleDependencies } from './database-dependencies';
 import type { Block } from '../../../client/src/lib/editor/block-types';
@@ -280,6 +281,7 @@ const TYPES: DbPropertyType[] = [
   'formula',
   'relation',
   'rollup',
+  'unique_id',
   'created_time',
   'last_edited_time',
   'created_by',
@@ -309,6 +311,7 @@ const VIEW_AGGREGATIONS: DbViewAggregation[] = [
 const DERIVED = new Set<DbPropertyType>([
   'formula',
   'rollup',
+  'unique_id',
   'created_time',
   'last_edited_time',
   'created_by',
@@ -374,6 +377,11 @@ function property(
   if (value.description !== undefined)
     result.description = text(value.description, 'property description', 2000);
   if (value.icon !== undefined) result.icon = text(value.icon, 'property icon', 64);
+  if (type === 'unique_id' && value.uniqueIdPrefix !== undefined) {
+    const prefix = normalizeDatabaseIdPrefix(text(value.uniqueIdPrefix, 'ID prefix', 80));
+    if (!isDatabaseIdPrefix(prefix)) fail('Invalid ID prefix');
+    if (prefix) result.uniqueIdPrefix = prefix;
+  }
   if (OPTION_TYPES.has(type)) {
     const seededStatus = type === 'status' && seedStatus && value.options === undefined;
     const previousOptions = previous?.type === 'status' && type === 'status'
@@ -616,6 +624,11 @@ function normalizeRow(raw: unknown, properties: DbProperty[], legacy: boolean): 
       updatedAt: '',
     };
   result.updatedAt = timestamp(value.updatedAt, result.createdAt);
+  if (value.uniqueNumber !== undefined) {
+    if (typeof value.uniqueNumber !== 'number' || !Number.isSafeInteger(value.uniqueNumber) || value.uniqueNumber < 1)
+      return fail('Invalid row identification number');
+    result.uniqueNumber = value.uniqueNumber;
+  }
   if (value.createdBy !== undefined) result.createdBy = id(value.createdBy);
   if (value.updatedBy !== undefined) result.updatedBy = id(value.updatedBy);
   if (value.pageId !== undefined) result.pageId = id(value.pageId);
@@ -1453,6 +1466,8 @@ export function normalizeDatabase(raw: unknown, previous?: DbData): DbData {
     properties.map((prop) => prop.id),
     'property identifiers',
   );
+  const uniqueIdProperties = properties.filter(({ type }) => type === 'unique_id');
+  if (uniqueIdProperties.length > 1) fail('A database can have only one ID property');
   for (const prop of properties)
     if (
       prop.rollup &&
@@ -1469,6 +1484,35 @@ export function normalizeDatabase(raw: unknown, previous?: DbData): DbData {
     rows.flatMap((row) => (row.pageId ? [row.pageId] : [])),
     'row page references',
   );
+  const rawCounter = previous ? previous.uniqueIdCounter : value.uniqueIdCounter;
+  if (rawCounter !== undefined && (typeof rawCounter !== 'number' || !Number.isSafeInteger(rawCounter) || rawCounter < 0))
+    fail('Invalid ID counter');
+  let uniqueIdCounter = rawCounter as number | undefined;
+  if (previous) {
+    const numbers = new Map(previous.rows.map(({ id, uniqueNumber }) => [id, uniqueNumber]));
+    for (const row of rows) {
+      const number = numbers.get(row.id);
+      if (number === undefined) delete row.uniqueNumber;
+      else row.uniqueNumber = number;
+    }
+  }
+  const assignedNumbers = new Set<number>();
+  for (const { uniqueNumber } of rows) {
+    if (uniqueNumber === undefined) continue;
+    if (assignedNumbers.has(uniqueNumber) || (rawCounter !== undefined && uniqueNumber > (rawCounter as number)))
+      fail('Invalid assigned database ID');
+    assignedNumbers.add(uniqueNumber);
+    uniqueIdCounter = Math.max(uniqueIdCounter ?? 0, uniqueNumber);
+  }
+  if (uniqueIdProperties.length) {
+    uniqueIdCounter ??= 0;
+    const unassigned = rows.filter((row) => row.uniqueNumber === undefined)
+      .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt));
+    for (const row of unassigned) {
+      if (uniqueIdCounter >= Number.MAX_SAFE_INTEGER) fail('No database ID numbers remain');
+      row.uniqueNumber = ++uniqueIdCounter;
+    }
+  }
   if (rows.some((row) => row.parentRowId)) validateRowHierarchy(rows);
   if (rows.some((row) => row.dependsOn) && !dependencyOrder(rows))
     fail('Dependencies cannot contain cycles or missing rows');
@@ -1603,6 +1647,7 @@ export function normalizeDatabase(raw: unknown, previous?: DbData): DbData {
     title: text(value.title === undefined ? '' : value.title, 'database title', 1000),
     schema: { properties },
     rows,
+    ...(uniqueIdCounter !== undefined && { uniqueIdCounter }),
     views,
     defaultViewId,
     ...(templates.length && { templates }),
@@ -2159,7 +2204,7 @@ export function applyDatabaseMutation(
       break;
     }
     case 'row.add': {
-      const row = normalizeRow(action.row, data.schema.properties, false);
+      const row = normalizeRow({ ...action.row, uniqueNumber: undefined }, data.schema.properties, false);
       if (row.pageId) fail('Row pages are assigned by the server');
       const existing = data.rows.find((entry) => entry.id === row.id);
       if (existing) {
@@ -2365,7 +2410,7 @@ export function applyDatabaseMutation(
     }
     case 'property.duplicate': {
       const source = findProperty(action.id);
-      if (source.type === 'title' || source.type === 'relation') fail('This property cannot be duplicated');
+      if (source.type === 'title' || source.type === 'relation' || source.type === 'unique_id') fail('This property cannot be duplicated');
       const newId = id(action.newId);
       if (newId === source.id) fail('Use a different property identifier');
       const optionNames = new Set<string>();
@@ -2457,6 +2502,7 @@ export function applyDatabaseMutation(
         (old.type !== 'title' && next.type === 'title')
       )
         fail('Title type is immutable');
+      if (old.type === 'unique_id' && next.type !== 'unique_id') fail('ID type is immutable');
       for (const row of data.rows) {
         const stored = row.cells[old.id];
         if (old.type === 'status' && next.type === 'status' && stored === undefined) continue;

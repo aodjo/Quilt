@@ -1,6 +1,7 @@
 import type { DbAggregation, DbData, DbProperty, DbRow, DbValue } from './database-types';
 import { splitDatabaseDate } from './database-date';
 import { databaseStatusValue } from './database-status';
+import { databaseUniqueId } from './database-unique-id';
 
 type Scalar = string | number | boolean | null;
 type Expr =
@@ -757,6 +758,7 @@ export function evaluateDatabase(
       else if (property.type === 'created_by') value = context.row.createdBy || null;
       else if (property.type === 'last_edited_by')
         value = context.row.updatedBy || context.row.createdBy || null;
+      else if (property.type === 'unique_id') value = databaseUniqueId(property, context.row);
       else value = databaseStatusValue(property, Object.hasOwn(context.row.cells, id) ? context.row.cells[id] : undefined);
       value = valid(value);
       cache.set(key, value);

@@ -389,6 +389,7 @@ export function copyWorkspaceDatabase(
     revision: 0,
     schema,
     rows: data.rows.flatMap(copyRow),
+    uniqueIdCounter: undefined,
     templates: data.templates?.map((template) => ({
       ...template,
       cells: copyCells(template.cells, originalProperties, activeIds, maps),

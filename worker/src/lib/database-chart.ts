@@ -8,11 +8,13 @@ import type {
 } from './database-types';
 import { DATABASE_DATE_TYPES, splitDatabaseDate } from './database-date';
 import { databaseStatusValue } from './database-status';
+import { databaseUniqueId } from './database-unique-id';
 
 export const EMPTY_CHART_GROUP = '@empty';
 export const chartValueKey = (value: string | number | boolean) => `value:${JSON.stringify(value)}`;
 
 export function databaseRowValue(data: DbData, row: DbRow, property: DbProperty): DbValue {
+  if (property.type === 'unique_id') return databaseUniqueId(property, row);
   if (property.type === 'created_time') return row.createdAt;
   if (property.type === 'last_edited_time') return row.updatedAt;
   if (property.type === 'created_by') return row.createdBy ?? null;

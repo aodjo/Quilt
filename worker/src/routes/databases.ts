@@ -1703,7 +1703,7 @@ databaseRouter.post('/:id/duplicate', async (c) => {
       const documents = new Map<string, DatabaseDuplicateDocument>();
       const date = new Date(stamp).toISOString();
       const rows = sourceRows.map((row, order) => {
-        const { pageId, templateRequestHash: _receipt, ...copy } = row;
+        const { pageId, templateRequestHash: _receipt, uniqueNumber: _uniqueNumber, ...copy } = row;
         const doc = pageId && sourceById.get(pageId);
         if (doc) documents.set(row.id, { id: newId(), sourceId: doc.sourceId, generation: doc.generation, title: doc.title, order });
         return { ...copy, cells: doc ? { ...copy.cells, [rowTitles]: doc.title } : copy.cells,
@@ -1717,7 +1717,7 @@ databaseRouter.post('/:id/duplicate', async (c) => {
       const templates = data.templates?.map((template) => request.withContent ? template : {
         ...template, cells: Object.fromEntries(Object.entries(template.cells).map(([id, cell]) => [id, selfRelations.has(id) ? [] : cell])),
       });
-      const draft = normalizeDatabase({ ...data, title, revision: 0, rows, templates, rowLayoutTabs,
+      const draft = normalizeDatabase({ ...data, title, revision: 0, rows, templates, rowLayoutTabs, uniqueIdCounter: undefined,
         structureLock: undefined, dateFilterSnapshot: undefined, publishedRowLayout: undefined,
         schema: { properties: data.schema.properties.map((prop) => selfRelations.has(prop.id)
           ? { ...prop, relation: { databaseId: destination.id } } : prop) },

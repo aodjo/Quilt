@@ -17,6 +17,7 @@ export type DbPropertyType =
   | 'formula'
   | 'relation'
   | 'rollup'
+  | 'unique_id'
   | 'created_time'
   | 'last_edited_time'
   | 'created_by'
@@ -65,6 +66,7 @@ export interface DbProperty {
   rollup?: { relationPropertyId: string; propertyId: string; aggregation: DbAggregation };
   numberFormat?: 'number' | 'percent' | 'currency';
   personNotifications?: 'users' | 'none';
+  uniqueIdPrefix?: string;
 }
 export interface DbDeletedProperty {
   id: string;
@@ -75,6 +77,8 @@ export interface DbDeletedProperty {
 }
 export interface DbRow {
   id: string;
+  /** Assigned by the source database. Independent of view order and display prefix. */
+  uniqueNumber?: number;
   cells: Record<string, DbValue>;
   createdAt: string;
   updatedAt: string;
@@ -330,6 +334,8 @@ export interface DbData {
   title: string;
   schema: { properties: DbProperty[] };
   rows: DbRow[];
+  /** Highest ID allocated in this database, including numbers of removed rows. */
+  uniqueIdCounter?: number;
   /** Direct archive state of materialized row pages, projected by the server. */
   archivedRowIds?: string[];
   /** Included only in the response to a recorded or reversed cell edit. */

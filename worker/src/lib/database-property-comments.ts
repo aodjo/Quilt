@@ -2,7 +2,7 @@ import type { DbProperty, DbPropertyType, DbRow } from './database-types';
 import { databaseStatusValue } from './database-status';
 
 const EXCLUDED_TYPES = new Set<DbPropertyType>([
-  'title', 'formula', 'rollup', 'created_time', 'created_by', 'last_edited_time', 'last_edited_by',
+  'title', 'formula', 'rollup', 'unique_id', 'created_time', 'created_by', 'last_edited_time', 'last_edited_by',
 ]);
 
 export interface DatabaseRowPropertyCommentTarget {

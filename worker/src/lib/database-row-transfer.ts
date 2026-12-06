@@ -8,7 +8,7 @@ export const hasRowTransferValue = (value: DbValue | undefined): value is DbValu
   value !== null && value !== undefined && value !== '' && (!Array.isArray(value) || value.length > 0);
 
 const computedTypes = new Set<DbProperty['type']>([
-  'formula', 'rollup', 'created_time', 'last_edited_time', 'created_by', 'last_edited_by',
+  'formula', 'rollup', 'unique_id', 'created_time', 'last_edited_time', 'created_by', 'last_edited_by',
 ]);
 
 function compatibleProperty(source: DbProperty, target: DbProperty) {

@@ -138,7 +138,8 @@ async function removeFromDestination(target: DatabaseSnapshot, undo: StoredMoveU
 
   const pristine = await rowMoveRawFingerprint(target.raw) === expected.afterFingerprint;
   const data = pristine && expected.previousLayout
-    ? { ...expected.previousLayout, title: target.data.title, revision: target.data.revision, rows }
+    ? { ...expected.previousLayout, title: target.data.title, revision: target.data.revision, rows,
+        uniqueIdCounter: target.data.uniqueIdCounter }
     : { ...target.data, rows };
   return { data, removed, titleId };
 }
