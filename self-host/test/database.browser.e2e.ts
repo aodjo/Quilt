@@ -9815,7 +9815,7 @@ try {
   await viewer.goto(`${origin}${await formLink.getAttribute('href')}`);
   await viewer.getByRole('textbox', { name: '요청 이름', exact: true }).fill('담당자 배정');
   await viewer.getByText(t('dbx.form.chooseUpTo', { count: '1' }), { exact: true }).waitFor();
-  await viewer.locator('.qdb-form-people summary').click();
+  await viewer.locator('[data-form-reference="person"] summary').click();
   const peopleSearch = viewer.getByRole('textbox', { name: t('dbx.form.searchPeople'), exact: true });
   await peopleSearch.fill('OwN');
   await viewer.getByRole('checkbox', { name: 'Owner', exact: true }).check();
@@ -9823,8 +9823,8 @@ try {
   await peopleSearch.fill('Member');
   await viewer.getByRole('checkbox', { name: 'Member', exact: true }).check();
   await peopleSearch.press('Escape');
-  await viewer.getByRole('button', { name: t('dbx.form.removePerson', { name: 'Member' }), exact: true }).waitFor();
-  assert.equal(await viewer.getByRole('button', { name: t('dbx.form.removePerson', { name: 'Owner' }), exact: true }).count(), 0);
+  await viewer.getByRole('button', { name: t('dbx.form.removeReference', { name: 'Member' }), exact: true }).waitFor();
+  assert.equal(await viewer.getByRole('button', { name: t('dbx.form.removeReference', { name: 'Owner' }), exact: true }).count(), 0);
   await viewer.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
   await viewer.getByRole('status').getByText(t('dbx.form.submitted'), { exact: true }).waitFor();
   const peopleData = await request<DbData>(owner, `/api/database/${peopleFormDb.id}`);
@@ -9897,6 +9897,73 @@ try {
     ['title', 'notes']);
   assert.deepEqual(afterAddingExisting.schema.properties, beforeBlankForm.schema.properties);
   console.log('Verified: supported question count, cancelled view creation, title-only initialization, and later linking to an existing property');
+
+  stage = 'related pages in workspace forms and publicly accessible databases';
+  const relationFormTarget = await create('연결할 프로젝트');
+  const relationFormDb = await create('프로젝트 연결 양식');
+  const relationFormEndpoint = `/api/database/${relationFormDb.id}`;
+  const relationSeedDate = new Date().toISOString();
+  for (const [id, title] of [['alpha', '알파 프로젝트'], ['beta', '베타 프로젝트']]) {
+    await mutate({ type: 'row.add', row: { id, cells: { title }, createdAt: relationSeedDate, updatedAt: relationSeedDate } }, relationFormTarget.id);
+  }
+  const relationTargetSharing = `/api/pages/${relationFormTarget.id}/sharing`;
+  await request(owner, `${relationTargetSharing}/people`, 'POST', { email: 'member@example.test', permission: 'view' });
+  await mutate({ type: 'property.add', property: { id: 'project', name: '연결 프로젝트', type: 'relation',
+    relation: { databaseId: relationFormTarget.id } } }, relationFormDb.id);
+  await page.goto(`${origin}/${relationFormDb.id}`);
+  await showInitialQuestionChoices();
+  await formSettings.getByRole('button', { name: t('dbx.form.generateOneQuestion'), exact: true }).click();
+  const relationQuestion = formEditor.locator('.qdb-form-question-card').filter({ hasText: '연결 프로젝트' });
+  await relationQuestion.getByRole('checkbox', { name: t('dbx.form.required'), exact: true }).check();
+  await relationQuestion.getByText(t('dbx.form.questionSettings'), { exact: true }).click();
+  await relationQuestion.getByRole('spinbutton', { name: t('dbx.form.choiceLimit'), exact: true }).fill('1');
+  await formEditor.getByRole('button', { name: t('dbx.form.save'), exact: true }).click();
+  await formEditor.getByRole('status').getByText(t('dbx.form.saved'), { exact: true }).waitFor();
+  await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
+  await formLink.waitFor();
+  await viewer.goto(`${origin}${await formLink.getAttribute('href')}`);
+  await viewer.getByRole('textbox', { name: '제목', exact: true }).fill('내부 연결 요청');
+  const relationPicker = '[data-form-reference="relation"] summary';
+  await viewer.locator(relationPicker).click();
+  const relationSearch = viewer.getByRole('textbox', { name: t('dbx.form.searchRelatedPages'), exact: true });
+  await relationSearch.fill('알파');
+  await viewer.getByRole('checkbox', { name: '알파 프로젝트', exact: true }).check();
+  assert.equal(await viewer.getByRole('checkbox', { name: '베타 프로젝트', exact: true }).count(), 0);
+  await relationSearch.fill('베타');
+  await viewer.getByRole('checkbox', { name: '베타 프로젝트', exact: true }).check();
+  await relationSearch.press('Escape');
+  await viewer.getByRole('button', { name: t('dbx.form.removeReference', { name: '베타 프로젝트' }), exact: true }).waitFor();
+  assert.equal(await viewer.getByRole('button', { name: t('dbx.form.removeReference', { name: '알파 프로젝트' }), exact: true }).count(), 0);
+  await viewer.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
+  await viewer.getByRole('status').getByText(t('dbx.form.submitted'), { exact: true }).waitFor();
+
+  await audience.selectOption('public');
+  await shareDialog.getByRole('alert').getByText('연결 프로젝트', { exact: true }).waitFor();
+  await shareDialog.getByRole('button', { name: t('dbx.form.confirmPublic'), exact: true }).click();
+  await saveAudience.click();
+  await formLink.and(page.locator(`a[href^="/forms/"]:not([href*="${relationFormDb.id}"])`)).waitFor();
+  const publicRelationPath = await formLink.getAttribute('href');
+  await shareDialog.getByRole('button', { name: t('dbx.close'), exact: true }).click();
+  await relationQuestion.getByText(t('dbx.form.publicRelationHidden'), { exact: true }).waitFor();
+  const relationVisitor = await browser.newPage({ locale: 'ko-KR' });
+  await relationVisitor.addInitScript(() => localStorage.setItem('quilt.locale', 'ko'));
+  await relationVisitor.goto(`${origin}${publicRelationPath}`);
+  await relationVisitor.getByRole('textbox', { name: '제목', exact: true }).waitFor();
+  assert.equal(await relationVisitor.locator(relationPicker).count(), 0);
+  await request(owner, relationTargetSharing, 'PUT', { access: 'link', permission: 'view' });
+  await relationVisitor.reload();
+  await relationVisitor.getByRole('textbox', { name: '제목', exact: true }).fill('공개 연결 요청');
+  await relationVisitor.locator(relationPicker).click();
+  await relationVisitor.getByRole('checkbox', { name: '알파 프로젝트', exact: true }).check();
+  await relationVisitor.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
+  await relationVisitor.getByRole('status').getByText(t('dbx.form.submitted'), { exact: true }).waitFor();
+  assert.deepEqual((await request<DbData>(owner, relationFormEndpoint)).rows.map(({ cells }) => cells.project), [['beta'], ['alpha']]);
+  await request(owner, relationTargetSharing, 'PUT', { access: 'restricted', permission: 'view' });
+  await relationVisitor.reload();
+  await relationVisitor.getByRole('textbox', { name: '제목', exact: true }).waitFor();
+  assert.equal(await relationVisitor.locator(relationPicker).count(), 0);
+  await relationVisitor.close();
+  console.log('Verified: relation search, selection limit, public exclusions, link-accessible relation answers, and revocation');
 
   assert.deepEqual(errors, []);
   rmSync(join(root, '.playwright-mcp/database-failure.png'), { force: true });

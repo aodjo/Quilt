@@ -1,7 +1,7 @@
 import { getPreferredLocale } from '../i18n/locale';
 import { databaseReaderCalendarHeaders } from './databaseCalendar';
 import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
-import type { DbConditionalColorOperation, DbConditionalColorRule, DbFormAudience, DbFormEmailPreference, DbFormPerson, DbFormResponseSchema, DbFormSharing,
+import type { DbConditionalColorOperation, DbConditionalColorRule, DbFormAudience, DbFormEmailPreference, DbFormReference, DbFormResponseSchema, DbFormSharing,
   DbFormSubmissionAccess, DbFormSubmissionPage, DbFormSubmitResult, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
 import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-types';
@@ -1189,7 +1189,19 @@ export function getDatabaseForm(databaseId: string, viewId: string, signal?: Abo
 
 export function searchDatabaseFormPeople(databaseId: string, viewId: string, q: string, signal: AbortSignal, preview = false) {
   const query = new URLSearchParams({ q, ...(preview && { preview: 'true' }) });
-  return request<DbFormPerson[]>(`${databaseFormPath(databaseId, viewId)}/people?${query}`, { signal });
+  return request<DbFormReference[]>(`${databaseFormPath(databaseId, viewId)}/people?${query}`, { signal });
+}
+
+export function searchDatabaseFormRelations(
+  form: { publicToken: string } | { databaseId: string; viewId: string; preview?: boolean; publicPreview?: boolean },
+  propertyId: string, q: string, signal: AbortSignal,
+) {
+  const isPublic = 'publicToken' in form;
+  const path = isPublic ? publicDatabaseFormApi(form.publicToken) : databaseFormPath(form.databaseId, form.viewId);
+  const query = new URLSearchParams({ q, ...(!isPublic && form.preview && { preview: 'true' }),
+    ...(!isPublic && form.publicPreview && { public: 'true' }) });
+  return request<DbFormReference[]>(`${path}/relations/${encodeURIComponent(propertyId)}?${query}`,
+    { signal, ...(isPublic && { credentials: 'omit' }) });
 }
 
 export function submitDatabaseForm(
@@ -1252,7 +1264,11 @@ export function getDatabaseFormSubmission(pageId: string, signal?: AbortSignal) 
 }
 
 export function searchDatabaseFormSubmissionPeople(pageId: string, q: string, signal: AbortSignal) {
-  return request<DbFormPerson[]>(`${databaseSubmissionPagePath(pageId)}/people?${new URLSearchParams({ q })}`, { signal });
+  return request<DbFormReference[]>(`${databaseSubmissionPagePath(pageId)}/people?${new URLSearchParams({ q })}`, { signal });
+}
+
+export function searchDatabaseFormSubmissionRelations(pageId: string, propertyId: string, q: string, signal: AbortSignal) {
+  return request<DbFormReference[]>(`${databaseSubmissionPagePath(pageId)}/relations/${encodeURIComponent(propertyId)}?${new URLSearchParams({ q })}`, { signal });
 }
 
 export function updateDatabaseFormSubmission(pageId: string, changes: Record<string, { before: DbValue; after: DbValue }>) {

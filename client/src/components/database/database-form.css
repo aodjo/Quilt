@@ -277,13 +277,13 @@
   background: var(--bg-primary);
 }
 
-.qdb-form-person-selection {
+.qdb-form-reference-selection {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.qdb-form-person-selection > span {
+.qdb-form-reference-selection > span {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -293,13 +293,13 @@
   font-size: 14px;
 }
 
-.qdb-form-person-selection .modal-btn {
+.qdb-form-reference-selection .modal-btn {
   display: grid;
   place-items: center;
   padding: 4px;
 }
 
-.qdb-form-people-options {
+.qdb-form-reference-options {
   display: grid;
   gap: 6px;
   margin-top: 4px;
@@ -308,7 +308,7 @@
   border-radius: 6px;
 }
 
-.qdb-form-people-results {
+.qdb-form-reference-results {
   display: grid;
   gap: 6px;
   max-height: 180px;

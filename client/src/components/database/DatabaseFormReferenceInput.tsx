@@ -1,15 +1,16 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, X } from 'lucide-react';
-import type { DbFormPerson, DbFormResponseQuestion, DbValue } from '../../../../worker/src/lib/database-types';
+import type { DbFormReference, DbFormResponseQuestion, DbValue } from '../../../../worker/src/lib/database-types';
 import { useI18n } from '../../i18n';
 
-export type SearchFormPeople = (query: string, signal: AbortSignal) => Promise<DbFormPerson[]>;
+export type SearchFormReferences = (query: string, signal: AbortSignal) => Promise<DbFormReference[]>;
+export type SearchFormRelations = (propertyId: string, query: string, signal: AbortSignal) => Promise<DbFormReference[]>;
 
-export function DatabaseFormPersonInput({ question, value, people, searchPeople, onChange }: {
+export function DatabaseFormReferenceInput({ question, value, references, search, onChange }: {
   question: DbFormResponseQuestion;
   value: DbValue | undefined;
-  people?: DbFormPerson[];
-  searchPeople?: SearchFormPeople;
+  references?: DbFormReference[];
+  search?: SearchFormReferences;
   onChange: (value: DbValue) => void;
 }) {
   const { t } = useI18n();
@@ -18,21 +19,25 @@ export function DatabaseFormPersonInput({ question, value, people, searchPeople,
   const picker = useRef<HTMLDetailsElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [matches, setMatches] = useState<DbFormPerson[]>([]);
-  const [known, setKnown] = useState<DbFormPerson[]>([]);
+  const [matches, setMatches] = useState<DbFormReference[]>([]);
+  const [known, setKnown] = useState<DbFormReference[]>([]);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const selected = Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
-  const names = new Map([...known, ...(people ?? []), ...matches].map(({ id, name }) => [id, name]));
+  const names = new Map([...known, ...(references ?? []), ...matches].map(({ id, name }) => [id, name]));
+  const relation = question.type === 'relation';
+  const searchLabel = t(relation ? 'dbx.form.searchRelatedPages' : 'dbx.form.searchPeople');
+  const unknownReference = t(relation ? 'dbx.form.unavailableRelatedPage' : 'dbx.cell.unknownPerson');
+  const rowLabel = (name: string) => name || t('common.untitled');
   const single = question.maxChoices === 1;
   const atLimit = !single && question.maxChoices !== undefined && selected.length >= question.maxChoices;
   const remove = (id: string) => onChange(selected.filter((previous) => previous !== id));
 
   useEffect(() => {
-    if (!open || !searchPeople) return;
+    if (!open || !search) return;
     const controller = new AbortController();
     setState('loading');
     const timer = window.setTimeout(() => {
-      void searchPeople(query, controller.signal).then((found) => {
+      void search(query, controller.signal).then((found) => {
         if (!controller.signal.aborted) {
           setMatches(found);
           setState('ready');
@@ -40,33 +45,33 @@ export function DatabaseFormPersonInput({ question, value, people, searchPeople,
       }, () => { if (!controller.signal.aborted) setState('error'); });
     }, query ? 160 : 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [open, query, searchPeople]);
+  }, [open, query, search]);
 
   useEffect(() => {
     if (!open) return;
-    const closeOnOutsideClick = (event: PointerEvent) => {
+    const closeOnOutsideClick = (event: MouseEvent) => {
       if (picker.current && event.target instanceof Node && !picker.current.contains(event.target)) picker.current.open = false;
     };
-    document.addEventListener('pointerdown', closeOnOutsideClick, true);
-    return () => document.removeEventListener('pointerdown', closeOnOutsideClick, true);
+    document.addEventListener('click', closeOnOutsideClick, true);
+    return () => document.removeEventListener('click', closeOnOutsideClick, true);
   }, [open]);
 
   return <div className="qdb-form-question">
     <span id={label}>{question.label}{question.required && <span aria-hidden="true" className="qdb-form-required"> *</span>}</span>
     {question.description && <div className="qdb-form-question-notes">{question.description}</div>}
     {question.maxChoices !== undefined && <div className="qdb-form-question-notes">{t('dbx.form.chooseUpTo', { count: question.maxChoices })}</div>}
-    {selected.length > 0 && <div className="qdb-form-person-selection">
+    {selected.length > 0 && <div className="qdb-form-reference-selection">
       {selected.map((id) => {
-        const name = names.get(id) ?? t('dbx.cell.unknownPerson');
+        const name = rowLabel(names.get(id) ?? unknownReference);
         return <span key={id}>
           {name}
-          <button type="button" className="modal-btn" aria-label={t('dbx.form.removePerson', { name })} onClick={() => remove(id)}>
+          <button type="button" className="modal-btn" aria-label={t('dbx.form.removeReference', { name })} onClick={() => remove(id)}>
             <X size={13} aria-hidden="true" />
           </button>
         </span>;
       })}
     </div>}
-    {searchPeople && <details ref={picker} className="qdb-form-choice-dropdown qdb-form-people"
+    {search && <details ref={picker} className="qdb-form-choice-dropdown" data-form-reference={question.type}
       onToggle={(event) => {
         setOpen(event.currentTarget.open);
         if (event.currentTarget.open) input.current?.focus();
@@ -80,22 +85,22 @@ export function DatabaseFormPersonInput({ question, value, people, searchPeople,
         event.currentTarget.querySelector('summary')?.focus();
       }}>
       <summary aria-describedby={label}><span>{t('dbx.form.choose')}</span><ChevronDown size={15} aria-hidden="true" /></summary>
-      <div className="qdb-form-people-options">
-        <input ref={input} value={query} aria-label={t('dbx.form.searchPeople')} placeholder={t('dbx.form.searchPeople')}
+      <div className="qdb-form-reference-options">
+        <input ref={input} value={query} aria-label={searchLabel} placeholder={searchLabel}
           onChange={(event) => setQuery(event.currentTarget.value)} />
         {state === 'loading' && <p role="status">{t('common.loading')}</p>}
-        {state === 'error' && <p role="alert">{t('dbx.form.peopleUnavailable')}</p>}
-        {state === 'ready' && (!matches.length ? <p role="status">{t('dbx.form.peopleEmpty')}</p>
-          : <div className="qdb-form-people-results">
-            {matches.map((person) => <label key={person.id} className="qdb-form-check">
-              <input type="checkbox" checked={selected.includes(person.id)}
-                disabled={atLimit && !selected.includes(person.id)} onChange={(event) => {
-                  if (!event.currentTarget.checked) remove(person.id);
+        {state === 'error' && <p role="alert">{t(relation ? 'dbx.form.relatedPagesUnavailable' : 'dbx.form.peopleUnavailable')}</p>}
+        {state === 'ready' && (!matches.length ? <p role="status">{t(relation ? 'dbx.form.relatedPagesEmpty' : 'dbx.form.peopleEmpty')}</p>
+          : <div className="qdb-form-reference-results">
+            {matches.map((reference) => <label key={reference.id} className="qdb-form-check">
+              <input type="checkbox" checked={selected.includes(reference.id)}
+                disabled={atLimit && !selected.includes(reference.id)} onChange={(event) => {
+                  if (!event.currentTarget.checked) remove(reference.id);
                   else {
-                    setKnown((previous) => [...previous.filter(({ id }) => id !== person.id), person]);
-                    onChange(single ? [person.id] : [...selected, person.id]);
+                    setKnown((previous) => [...previous.filter(({ id }) => id !== reference.id), reference]);
+                    onChange(single ? [reference.id] : [...selected, reference.id]);
                   }
-                }} />{person.name}
+                }} />{rowLabel(reference.name)}
             </label>)}
           </div>)}
       </div>
