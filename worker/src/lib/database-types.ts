@@ -321,7 +321,7 @@ export type DbRowPropertySectionOperation =
 export const MAX_ROW_PINNED_PROPERTIES = 15;
 export const DATABASE_VIEW_TYPES = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart', 'form'] as const;
 export const DATABASE_FORM_PROPERTY_TYPES = [
-  'title', 'text', 'number', 'select', 'multi_select', 'date', 'checkbox', 'url', 'email', 'phone_number', 'file',
+  'title', 'text', 'number', 'select', 'multi_select', 'date', 'checkbox', 'url', 'email', 'phone_number', 'file', 'person',
 ] as const;
 export type DbFormPropertyType = (typeof DATABASE_FORM_PROPERTY_TYPES)[number];
 export type DbFormChoiceDisplay = 'list' | 'dropdown';
@@ -379,6 +379,7 @@ export interface DbFormSharing {
   publicToken?: string;
   workspaceAnonymous?: true;
   submissionAccess?: Exclude<DbFormSubmissionAccess, 'none'>;
+  publicExcludedQuestions?: string[];
 }
 
 export interface DbFormEmailPreference {
@@ -391,6 +392,11 @@ export interface DbFormResponseQuestion extends Omit<DbFormQuestion, 'syncProper
   label: string;
   type: DbFormPropertyType;
   options?: Pick<DbOption, 'id' | 'name' | 'color'>[];
+}
+
+export interface DbFormPerson {
+  id: string;
+  name: string;
 }
 
 export interface DbFormResponseSchema {
@@ -410,6 +416,7 @@ export interface DbFormSubmissionPage {
   questions: DbFormResponseQuestion[];
   cells: Record<string, DbValue>;
   canEdit: boolean;
+  people?: DbFormPerson[];
 }
 export const TIMELINE_LOAD_LIMITS = [10, 25, 50, 100, 250] as const;
 export const DATABASE_CHART_TYPES = ['vertical', 'horizontal', 'line', 'donut', 'number'] as const;

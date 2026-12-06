@@ -505,6 +505,79 @@ test('form attachments are staged for one response and downloaded through row or
   } finally { await f.close(); }
 });
 
+test('people questions enforce member selection and disappear from public forms', async () => {
+  const f = await fixture();
+  try {
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    await f.mutate({ type: 'property.add', property: { id: 'contact', name: 'Contact', type: 'person' } });
+    const [table] = (await f.get()).views;
+    const view = { ...table, id: 'contacts', type: 'form' as const, form: { questions: [
+      { propertyId: 'title' }, { propertyId: 'contact', label: 'Contact person', maxChoices: 1, required: true as const },
+    ] } };
+    await f.mutate({ type: 'view.add', view });
+    const form = `${f.endpoint}/forms/contacts`;
+    const people = form + '/people';
+    const member = { id: 'member', name: 'Member' };
+    const owner = { id: 'owner', name: 'Owner' };
+    const setSharing = async (audience: 'workspace' | 'public') => {
+      const response = await f.req('owner', form + '/sharing', 'PUT', { audience, submissionAccess: 'edit' });
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as { publicToken?: string; publicExcludedQuestions: string[] };
+    };
+    assert.equal((await f.req('owner', people)).status, 404);
+    assert.deepEqual(await (await f.req('owner', people + '?preview=true&q=Mem')).json(), [member]);
+    assert.deepEqual((await setSharing('workspace')).publicExcludedQuestions, ['Contact person']);
+    assert.equal((await f.req('', people)).status, 401);
+    assert.equal((await f.req('other', people)).status, 404);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'other@example.test', permission: 'view',
+    })).status, 200);
+    assert.equal((await f.req('other', people + '?preview=true')).status, 403);
+    assert.deepEqual(await (await f.req('other', people)).json(), [{ id: 'other', name: 'Other' }]);
+    const roster = await f.req('member', people);
+    assert.equal(roster.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await roster.json(), [member, owner]);
+    assert.deepEqual(await (await f.req('member', people + '?q=oWne')).json(), [owner]);
+    const submit = (actor: string, path: string, contact?: string[]) => f.req(actor, path, 'POST', {
+      submissionId: crypto.randomUUID(), answers: { title: 'A response', ...(contact && { contact }) },
+    });
+    for (const selection of [undefined, ['member', 'owner'], ['other'], ['unknown']])
+      assert.equal((await submit('member', form, selection)).status, 400);
+    assert.equal((await submit('other', form, ['owner'])).status, 400);
+    const submitted = await submit('member', form, ['owner']);
+    assert.equal(submitted.status, 200, await submitted.clone().text());
+    const { responsePageId } = await submitted.json() as { responsePageId: string };
+    assert.ok(responsePageId);
+    const responsePath = `/api/database/submission-pages/${responsePageId}`;
+    assert.equal((await f.req('other', responsePath + '/people')).status, 403);
+    const scoped = await (await f.req('member', responsePath)).json() as { people: unknown; cells: Record<string, unknown> };
+    assert.deepEqual(scoped.people, [owner]);
+    assert.deepEqual(scoped.cells.contact, ['owner']);
+    assert.deepEqual(await (await f.req('member', responsePath + '/people?q=mem')).json(), [member]);
+    const update = (after: string[]) => f.req('member', responsePath, 'PUT', { changes: { contact: { before: ['owner'], after } } });
+    assert.equal((await update(['other'])).status, 400);
+    const edited = await update(['member']);
+    assert.equal(edited.status, 200, await edited.clone().text());
+    assert.deepEqual((await edited.json() as { people: unknown }).people, [member]);
+    assert.equal((await update(['owner'])).status, 409);
+
+    const shared = await setSharing('public');
+    assert.ok(shared.publicToken);
+    assert.deepEqual(shared.publicExcludedQuestions, ['Contact person']);
+    const publicPath = `/api/form-responses/${shared.publicToken}`;
+    const publicForm = await (await f.req('', publicPath)).json() as { questions: Array<{ propertyId: string }> };
+    assert.deepEqual(publicForm.questions.map(({ propertyId }) => propertyId), ['title']);
+    assert.equal((await f.req('', publicPath + '/people')).status, 401);
+    assert.equal((await f.req('member', publicPath + '/people')).status, 404);
+    assert.equal((await f.req('member', people)).status, 404);
+    assert.equal((await submit('', publicPath, ['owner'])).status, 400);
+    assert.equal((await submit('', publicPath)).status, 200);
+    const saved = await f.get();
+    assert.equal(saved.views.find(({ id }) => id === view.id)?.form?.questions[1].maxChoices, 1);
+    assert.deepEqual(saved.rows.map(({ cells }) => cells.contact), [['member'], undefined]);
+  } finally { await f.close(); }
+});
+
 test('conditional form questions validate, store, and share only the selected branches', async () => {
   const f = await fixture();
   try {

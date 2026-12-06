@@ -60,7 +60,10 @@ import {
   validateButtonPageSelection,
   validateTemplateContent,
 } from '../lib/database';
-import { databaseFormResponseQuestions, databaseFormResponseSchema, visibleDatabaseFormQuestions, withoutDatabaseFormSharing } from '../lib/database-form';
+import {
+  databaseFormResponseQuestions, databaseFormResponseSchema, supportsPublicFormQuestion, visibleDatabaseFormQuestions, withoutDatabaseFormSharing,
+} from '../lib/database-form';
+import { formPeopleAreSelectable, formPeoplePreconditions, formPersonIds, recordedFormPeople, searchFormPeople } from '../db/database-form-people';
 import { formEmailAvailable, formEmailCopy } from '../lib/database-form-email';
 import {
   addFormEmailSubscription, hasFormEmailSubscription, recordFormEmailCopies, removeFormEmailSubscription, type FormEmailCopy,
@@ -672,6 +675,7 @@ interface DatabaseCommitOptions {
   formOwnerActor?: string;
   formResponse?: DatabaseFormAdmission;
   formEmail?: FormEmailCopy;
+  formPeople?: { actorId: string; ids: string[] };
   formUpload?: FormUploadCommit;
   formSubmission?: DatabaseFormSubmissionGrant;
   formSubmissionEdit?: DatabaseFormSubmissionEdit;
@@ -839,7 +843,7 @@ async function prepareDatabaseCommit(
   activityActor?: ReturnType<typeof workspaceActivityActor>,
   { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
     editorId, materializingActorId, materializingWithoutLinkAccess, formOwnerActor, formResponse, formEmail, formSubmission, formSubmissionEdit, trackRowEdits,
-    buttonEditedPages, buttonPageIcon, formUpload }: DatabaseCommitOptions = {},
+    buttonEditedPages, buttonPageIcon, formUpload, formPeople }: DatabaseCommitOptions = {},
 ): Promise<{ statements: D1PreparedStatement[]; token: string }> {
   const edited = recordEdit && databaseContentsChanged(old.data, next);
   const now = repeatCreation?.processedAt ?? Date.now(),
@@ -920,6 +924,7 @@ async function prepareDatabaseCommit(
     permissionActor, permissionRank(formOwnerActor ? 'full' : materializingActorId ? 'view' : 'edit')] : [];
   const formPreconditions = formResponsePreconditions(page, formResponse);
   const uploadPreconditions = formUploadPreconditions(page, formUpload, now);
+  const peoplePreconditions = formPeoplePreconditions(page, formPeople);
   const submissionPreconditions = formSubmissionEditPreconditions(page, formSubmissionEdit);
   const repeat = repeatCreation?.repeat;
   const repeatPreconditions = repeat
@@ -939,14 +944,16 @@ async function prepareDatabaseCommit(
       .prepare(
         `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=?
         ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql} ${linkedPrecondition.sql} ${databasePlacement}
-        ${currentPermission} ${formPreconditions.sql} ${uploadPreconditions.sql} ${submissionPreconditions.sql} ${pastePrecondition}
+        ${currentPermission} ${formPreconditions.sql} ${uploadPreconditions.sql} ${peoplePreconditions.sql}
+        ${submissionPreconditions.sql} ${pastePrecondition}
         ${historyPrecondition.sql} ${copyPreconditions ? `AND ${copyPreconditions.sql}` : ''}
         ${buttonPreconditions ? `AND ${buttonPreconditions.sql}` : ''} ${iconPrecondition}`,
       )
       .bind(
         serialized, edited ? now : old.content.updatedAt, page.id, old.raw,
         ...childValues, ...repeatValues, ...archivePrecondition.values, ...linkedPrecondition.values,
-        ...databasePlacementValues, ...currentPermissionValues, ...formPreconditions.values, ...uploadPreconditions.values, ...submissionPreconditions.values,
+        ...databasePlacementValues, ...currentPermissionValues, ...formPreconditions.values, ...uploadPreconditions.values,
+        ...peoplePreconditions.values, ...submissionPreconditions.values,
         ...pasteKey, ...historyPrecondition.values,
         ...(copyPreconditions?.values ?? []), ...(buttonPreconditions?.values ?? []), ...iconValues,
       ),
@@ -2691,20 +2698,23 @@ async function activeDatabaseForm(db: D1Database, request: FormRequest) {
   return { ...result, sharing, publication, anonymous: !!publication || sharing?.workspace_anonymous === 1 };
 }
 
-function responseSharing(view: DbView, share: DatabaseFormSharingRow | null, canChange: boolean): DbFormSharing {
+function responseSharing(view: DbView, data: DbData, share: DatabaseFormSharingRow | null, canChange: boolean): DbFormSharing {
+  const excluded = databaseFormResponseQuestions(view.form?.questions ?? [], data.schema.properties)
+    .filter(({ type }) => !supportsPublicFormQuestion(type)).map(({ label }) => label);
   return { audience: formAudience(view, share), canChange, ...(share?.public_token && { publicToken: share.public_token }),
     ...(share?.submission_access && share.submission_access !== 'none' && { submissionAccess: share.submission_access }),
-    ...(share?.workspace_anonymous === 1 && { workspaceAnonymous: true }) };
+    ...(share?.workspace_anonymous === 1 && { workspaceAnonymous: true }),
+    ...(excluded.length && { publicExcludedQuestions: excluded }) };
 }
 
 databaseRouter.get('/:id/forms/:viewId/sharing', async (c) => {
   try {
     const page = await allowed(c, c.req.param('id'));
-    const { view } = await storedForm(c.env.DB, page, c.req.param('viewId'));
+    const { old, view } = await storedForm(c.env.DB, page, c.req.param('viewId'));
     const canChange = await pagePermission(c.env.DB, c.get('userId'), page, false) === 'full';
     const share = await readDatabaseFormSharing(c.env.DB, page, view.id);
     c.header('Cache-Control', 'no-store');
-    return c.json(responseSharing(view, share, canChange));
+    return c.json(responseSharing(view, old.data, share, canChange));
   } catch (error) {
     return errorResponse(c, error);
   }
@@ -2728,7 +2738,27 @@ databaseRouter.put('/:id/forms/:viewId/sharing', async (c) => {
       { workspaceAnonymous, submissionAccess: access });
     if (!share) return deny('The form changed. Reload and try again.', 409);
     c.header('Cache-Control', 'no-store');
-    return c.json(responseSharing(view, share, true));
+    return c.json(responseSharing(view, old.data, share, true));
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+databaseRouter.get('/:id/forms/:viewId/people', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  try {
+    const db = c.env.DB;
+    const databaseId = c.req.param('id');
+    const viewId = c.req.param('viewId');
+    const actorId = c.get('userId');
+    const preview = c.req.query('preview') === 'true';
+    const result = preview
+      ? await storedForm(db, await allowed(c, databaseId, true), viewId)
+      : await activeDatabaseForm(db, { databaseId, viewId, actorId });
+    if (!preview && !databaseFormResponseQuestions(result.view.form?.questions ?? [], result.old.data.schema.properties)
+      .some(({ type }) => type === 'person')) return formNotAvailable();
+    const { results } = await searchFormPeople(db, result.page, actorId, (c.req.query('q') ?? '').trim().slice(0, 120));
+    return c.json(results);
   } catch (error) {
     return errorResponse(c, error);
   }
@@ -2867,7 +2897,7 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
       const responseIdentity = anonymous ? { kind: 'anonymous' as const } : {
         kind: 'named' as const, name: c.get('user').name || c.get('user').username,
       };
-      return c.json({ ...databaseFormResponseSchema(view, old.data.schema.properties, old.data.title), responseIdentity });
+      return c.json({ ...databaseFormResponseSchema(view, old.data.schema.properties, old.data.title, 'token' in request), responseIdentity });
     }
     const { requestId, answers, expectedAnonymous } = await readFormSubmission(c);
     const actorId = 'actorId' in request ? request.actorId : undefined;
@@ -2884,7 +2914,11 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
           await pagePermission(db, actorId!, responsePage, false);
         return c.json<DbFormSubmitResult>({ success: true, ...(granted && { responsePageId: responsePage.id }) });
       }
-      const cells = databaseFormResponseCells(old.data, view, answers);
+      const publicForm = 'token' in request;
+      const cells = databaseFormResponseCells(old.data, view, answers, publicForm);
+      const formPeople = actorId ? { actorId, ids: formPersonIds(old.data.schema.properties, cells) } : undefined;
+      if (formPeople && !await formPeopleAreSelectable(db, page, formPeople))
+        return deny('A selected person is no longer available', 400);
       const now = new Date(), stamp = now.toISOString();
       const creditedActor = anonymous ? undefined : actorId;
       const next = applyDatabaseMutation(old.data, {
@@ -2931,10 +2965,16 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
             grantedBy: sharing?.submission_granted_by ?? null, propertyIds };
         }
       }
-      const formEmail = formEmailAvailable(c.env)
-        ? formEmailCopy(rowId, databaseFormResponseSchema(view, old.data.schema.properties, old.data.title), cells) : undefined;
+      let formEmail: FormEmailCopy | undefined;
+      if (formEmailAvailable(c.env)) {
+        const form = databaseFormResponseSchema(view, old.data.schema.properties, old.data.title, publicForm);
+        const selected = await recordedFormPeople(db, formPeople?.ids ?? []);
+        const options = selected.map(({ id, name }) => ({ id, name, color: 'default' as const }));
+        formEmail = formEmailCopy(rowId, { ...form, questions: form.questions.map((question) =>
+          question.type === 'person' ? { ...question, options } : question) }, cells);
+      }
       if (await commit(db, page, old, next, children, true, undefined, creditedActor ? workspaceActivityActor(c.get('user')) : undefined,
-        { formResponse, formEmail, formSubmission, formUpload, editorId: creditedActor, trackRowEdits: !!creditedActor }))
+        { formResponse, formEmail, formPeople, formSubmission, formUpload, editorId: creditedActor, trackRowEdits: !!creditedActor }))
         return c.json<DbFormSubmitResult>({ success: true, ...(formSubmission && { responsePageId: formSubmission.pageId }) });
     }
     return deny('The database changed repeatedly. Please retry.', 409);
@@ -2975,17 +3015,32 @@ async function scopedFormSubmission(c: Context<AppEnv>, pageId: string) {
   return { page, child, old, row, questions, actorId, canEdit };
 }
 
-function projectFormSubmission(
-  { canEdit, questions }: Awaited<ReturnType<typeof scopedFormSubmission>>, row: DbRow,
-): DbFormSubmissionPage {
-  return { questions, canEdit, cells: Object.fromEntries(questions.map(({ propertyId }) => [propertyId, row.cells[propertyId] ?? null])) };
+async function projectFormSubmission(
+  db: D1Database, { canEdit, questions }: Awaited<ReturnType<typeof scopedFormSubmission>>, row: DbRow,
+): Promise<DbFormSubmissionPage> {
+  const cells = Object.fromEntries(questions.map(({ propertyId }) => [propertyId, row.cells[propertyId] ?? null]));
+  const ids = formPersonIds(questions.map(({ propertyId: id, type }) => ({ id, type })), cells);
+  const people = await recordedFormPeople(db, ids);
+  return { questions, canEdit, cells, ...(people.length && { people }) };
 }
 
 databaseRouter.get('/submission-pages/:pageId', async (c) => {
   try {
     const scope = await scopedFormSubmission(c, c.req.param('pageId'));
     c.header('Cache-Control', 'no-store');
-    return c.json(projectFormSubmission(scope, scope.row));
+    return c.json(await projectFormSubmission(c.env.DB, scope, scope.row));
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+databaseRouter.get('/submission-pages/:pageId/people', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  try {
+    const { page, actorId, canEdit, questions } = await scopedFormSubmission(c, c.req.param('pageId'));
+    if (!canEdit || !questions.some(({ type }) => type === 'person')) return deny('People search is unavailable', 403);
+    const { results } = await searchFormPeople(c.env.DB, page, actorId, (c.req.query('q') ?? '').trim().slice(0, 120));
+    return c.json(results);
   } catch (error) {
     return errorResponse(c, error);
   }
@@ -3036,9 +3091,12 @@ databaseRouter.put('/submission-pages/:pageId', async (c) => {
         }
         cells[key] = change.after;
       }
-      if (!Object.keys(cells).length) return c.json(projectFormSubmission(scope, row));
+      if (!Object.keys(cells).length) return c.json(await projectFormSubmission(c.env.DB, scope, row));
       const next = applyDatabaseMutation(old.data, { type: 'row.update', id: row.id, cells }, actorId);
-      if (next.revision === old.data.revision) return c.json(projectFormSubmission(scope, row));
+      if (next.revision === old.data.revision) return c.json(await projectFormSubmission(c.env.DB, scope, row));
+      const updated = next.rows.find(({ id }) => id === row.id)!;
+      const formPeople = { actorId, ids: formPersonIds(old.data.schema.properties, updated.cells, row.cells) };
+      if (!await formPeopleAreSelectable(c.env.DB, page, formPeople)) return deny('A selected person is no longer available', 400);
       let formUpload: FormUploadCommit | undefined;
       if (files.length) {
         if (new Set(files.map(({ key }) => key)).size !== files.length) return deny('A file was used more than once');
@@ -3049,9 +3107,8 @@ databaseRouter.put('/submission-pages/:pageId', async (c) => {
         }
       }
       if (await commit(c.env.DB, page, old, next, [], true, undefined, workspaceActivityActor(c.get('user')),
-        { editorId: actorId, trackRowEdits: true, formUpload, formSubmissionEdit: { page: child, actorId, rowId: row.id } })) {
-        const updated = next.rows.find(({ id }) => id === row.id)!;
-        return c.json(projectFormSubmission(scope, updated));
+        { editorId: actorId, trackRowEdits: true, formUpload, formPeople, formSubmissionEdit: { page: child, actorId, rowId: row.id } })) {
+        return c.json(await projectFormSubmission(c.env.DB, scope, updated));
       }
     }
     return deny('The response changed repeatedly. Please retry.', 409);

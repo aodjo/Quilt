@@ -13,6 +13,10 @@ export function supportsDatabaseFormQuestion(type: DbProperty['type']): type is 
   return DATABASE_FORM_PROPERTY_TYPES.some((supported) => supported === type);
 }
 
+export function supportsPublicFormQuestion(type: DbFormPropertyType) {
+  return type !== 'person';
+}
+
 export function isDatabaseFormChoice(type: DbProperty['type']): type is 'select' | 'multi_select' {
   return type === 'select' || type === 'multi_select';
 }
@@ -104,11 +108,14 @@ export function databaseFormResponseQuestions(questions: DbFormQuestion[], prope
   }), (propertyId) => propertiesById.get(propertyId)?.options);
 }
 
-export function databaseFormResponseSchema(view: DbView, properties: DbProperty[], databaseTitle: string): DbFormResponseSchema {
+export function databaseFormResponseSchema(
+  view: DbView, properties: DbProperty[], databaseTitle: string, publicForm = false,
+): DbFormResponseSchema {
+  const questions = databaseFormResponseQuestions(view.form?.questions ?? [], properties);
   return {
     title: view.form?.title || databaseTitle,
     description: view.form?.description,
-    questions: databaseFormResponseQuestions(view.form?.questions ?? [], properties),
+    questions: publicForm ? questions.filter(({ type }) => supportsPublicFormQuestion(type)) : questions,
     ...(view.form?.submitScreen && { submitScreen: view.form.submitScreen }),
   };
 }

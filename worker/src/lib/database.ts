@@ -910,9 +910,9 @@ function normalizeStoredCells(raw: unknown, properties: DbProperty[], legacy = f
   return cells;
 }
 
-export function databaseFormResponseCells(data: DbData, view: DbView, raw: unknown): DbRow['cells'] {
+export function databaseFormResponseCells(data: DbData, view: DbView, raw: unknown, publicForm = false): DbRow['cells'] {
   const incoming = object(raw, 'form response');
-  const { questions } = databaseFormResponseSchema(view, data.schema.properties, data.title);
+  const { questions } = databaseFormResponseSchema(view, data.schema.properties, data.title, publicForm);
   if (!questions.length) fail('This form has no questions');
   const propertyIds = new Set(questions.map(({ propertyId }) => propertyId));
   if (Object.keys(incoming).some((key) => !propertyIds.has(key))) fail('Unknown form question');
@@ -1573,7 +1573,7 @@ function formView(raw: unknown, properties: DbProperty[], previous?: DbView | 's
       ...(propertyType === 'text' && typeof longAnswer === 'boolean' && { longAnswer }),
       ...(question.syncPropertyName === false && { syncPropertyName: false }),
       ...(isDatabaseFormChoice(propertyType) && choiceDisplay && { choiceDisplay }),
-      ...(propertyType === 'multi_select' && maxChoices !== undefined && { maxChoices }),
+      ...((propertyType === 'multi_select' || propertyType === 'person') && maxChoices !== undefined && { maxChoices }),
       ...(showWhen && { showWhen }),
     }];
   });
