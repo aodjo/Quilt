@@ -527,6 +527,7 @@ export function LinkedDatabaseBlock({
         onChange={(propertyId, value) => void update(currentRow, { [propertyId]: value })}
         onUpload={canEditPeek ? (files) => Promise.all(files.map(async (file) => (await api.uploadFile(file)).url)) : undefined}
         onCreateOption={canConfigurePeek ? (property, name) => createDatabaseOption(mutate, property, name, t('dbx.saveFailed')) : undefined}
+        onEditStatusProperty={canConfigurePeek ? (property) => setPropertyEditor({ property }) : undefined}
         onChangeOptionColor={canConfigurePeek ? changeOptionColor : undefined}
         onDuplicateProperty={canConfigurePeek ? (id) => editSourceProperty({ type: 'property.duplicate', id, newId: crypto.randomUUID() }) : undefined}
         onVisibilityChange={canConfigurePeek ? (propertyId, visibility) => editSourceProperty({ type: 'database.propertyVisibility', propertyId, visibility }) : undefined}

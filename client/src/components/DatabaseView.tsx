@@ -741,6 +741,10 @@ function DatabasePanel({
   };
   const createOption = (property: DbProperty, name: string) =>
     createDatabaseOption(mutate, property, name, t('dbx.saveFailed'));
+  const editProperty = (property: DbProperty) => {
+    setPlacement(undefined);
+    setPropertyDialog(property);
+  };
   const changeOptionColor: ChangeOptionColor = (id, optionId, color) =>
     mutate({ type: 'property.option.color', id, optionId, color });
   const upload = async (files: File[]) =>
@@ -1195,14 +1199,7 @@ function DatabasePanel({
         onAdd={archivedOnly ? undefined : addRow}
         onAddSubItem={canEdit && data.subItemsEnabled ? addSubItem : undefined}
         onSetParent={canEdit && data.subItemsEnabled ? setParent : undefined}
-        onProperty={
-          canConfigure
-            ? (property) => {
-                setPlacement(undefined);
-                setPropertyDialog(property);
-              }
-            : undefined
-        }
+        onProperty={canConfigure ? editProperty : undefined}
         onAddProperty={canConfigure ? (anchor) => setPropertyPicker({ viewId: view.id, anchor }) : undefined}
         columnActions={
           canConfigure
@@ -1212,10 +1209,7 @@ function DatabasePanel({
                 updateView: (patch) => perform({ type: 'view.update', id: view.id, patch }),
                 filter: selectColumnFilter,
                 sort: (sorts) => updateViewDraft({ sorts }),
-                edit: (property) => {
-                  setPlacement(undefined);
-                  setPropertyDialog(property);
-                },
+                edit: editProperty,
                 duplicate: (property) => perform({ type: 'property.duplicate', id: property.id, newId: crypto.randomUUID(), viewId: view.id }),
                 remove: setPropertyToDelete,
                 insert: (property, side, anchor) =>
@@ -1550,6 +1544,7 @@ function DatabasePanel({
           choices={choices}
           onUpload={upload}
           onCreateOption={canConfigure ? createOption : undefined}
+          onEditStatusProperty={canConfigure && view.type !== 'chart' ? editProperty : undefined}
           onChangeOptionColor={canConfigure ? changeOptionColor : undefined}
           onDuplicateProperty={canConfigure && view.type !== 'chart'
             ? (id) => mutate({ type: 'property.duplicate', id, newId: crypto.randomUUID() })

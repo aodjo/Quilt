@@ -49,6 +49,7 @@ interface RowDetailContentProps {
   onChange: (propertyId: string, value: DbValue) => void;
   onUpload?: (files: File[]) => Promise<string[]>;
   onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
+  onEditStatusProperty?: (property: DbProperty) => void;
   onChangeOptionColor?: ChangeOptionColor;
   onDuplicateProperty?: (propertyId: string) => Promise<unknown>;
   onVisibilityChange?: (propertyId: string, visibility: DbRowPropertyVisibility) => Promise<unknown>;
@@ -550,6 +551,7 @@ function RowPanel({
   onChange,
   onUpload,
   onCreateOption,
+  onEditStatusProperty,
   onChangeOptionColor,
   onDuplicateProperty,
   onVisibilityChange,
@@ -857,6 +859,7 @@ function RowPanel({
                 onChange={onChange}
                 onUpload={onUpload}
                 onCreateOption={onCreateOption}
+                onEditStatusProperty={onEditStatusProperty}
                 onChangeOptionColor={onChangeOptionColor}
                 onDuplicateProperty={onDuplicateProperty}
                 onVisibilityChange={onVisibilityChange}

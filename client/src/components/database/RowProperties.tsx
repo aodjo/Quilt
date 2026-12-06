@@ -314,6 +314,7 @@ type Props = LayoutProps & (
     onChange?: never;
     onUpload?: never;
     onCreateOption?: never;
+    onEditStatusProperty?: never;
     onChangeOptionColor?: never;
     onRowPageWidthChange?: never;
   }
@@ -326,6 +327,7 @@ type Props = LayoutProps & (
     onChange: (propertyId: string, value: DbValue) => void;
     onUpload?: (files: File[]) => Promise<string[]>;
     onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
+    onEditStatusProperty?: (property: DbProperty) => void;
     onChangeOptionColor?: ChangeOptionColor;
     onRowPageWidthChange?: (rowFullWidth: boolean | null) => Promise<unknown>;
   }
@@ -341,6 +343,7 @@ export function RowProperties({
   onChange,
   onUpload,
   onCreateOption,
+  onEditStatusProperty,
   onChangeOptionColor,
   applyVisibility = true,
   pinnedSlot,
@@ -974,6 +977,7 @@ export function RowProperties({
               }}
               onUpload={onUpload}
               onCreateOption={onCreateOption ? (name) => onCreateOption(property, name) : undefined}
+              onEditStatusProperty={onEditStatusProperty && property.type === 'status' ? () => onEditStatusProperty(property) : undefined}
               onChangeOptionColor={onChangeOptionColor}
             />
             {emptyValue && <span className="qdb-row-property-empty">{t('dbx.cell.empty')}</span>}

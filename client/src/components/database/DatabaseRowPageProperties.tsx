@@ -4,10 +4,12 @@ import { databaseRowDescendants, structureLockedFor } from '../../../../worker/s
 import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
 import * as api from '../../lib/api';
-import type { Comment, DbData, DbMutation, DbRow } from '../../lib/api';
+import type { Comment, DbData, DbMutation, DbProperty, DbRow } from '../../lib/api';
+import { changedPropertyPatch } from '../../lib/databaseCells';
 import { onDatabaseRowPlacement } from '../../lib/databaseRowPlacement';
 import { createDatabaseOption } from '../../lib/databaseView';
 import { RowProperties } from './RowProperties';
+import { PropertyEditor } from './PropertyEditor';
 import { RowDependencyLinks } from './RowDependencyLinks';
 import { RowHierarchyDialog } from './RowHierarchyDialog';
 import { RowLayoutTabs } from './RowLayoutTabs';
@@ -39,10 +41,12 @@ export function DatabaseRowPageProperties({
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const actorId = useAppContext().user?.id;
+  const { user, pages } = useAppContext();
+  const actorId = user?.id;
   const [snapshot, setSnapshot] = useState<{ id: string; data: DbData }>();
   const [error, setError] = useState<{ id: string; message: string }>();
   const [changingParent, setChangingParent] = useState<string>();
+  const [editingStatus, setEditingStatus] = useState<{ databaseId: string; pageId: string; property: DbProperty }>();
   const data = snapshot && snapshot.id === databaseId ? snapshot.data : null;
   const [workspaceId] = useState(api.getWorkspaceId);
   const choices = useDatabaseChoices(data, databaseId ? workspaceId : null);
@@ -138,6 +142,8 @@ export function DatabaseRowPageProperties({
     );
   }
   const canConfigure = canEdit && !structureLockedFor(data, actorId);
+  const statusProperty = canConfigure && editingStatus?.databaseId === databaseId && editingStatus.pageId === pageId
+    ? editingStatus.property : undefined;
   const canEditHierarchy = canEdit && !!data.subItemsEnabled;
   const openRow = (target: DbRow) =>
     navigate(`/${databaseId}?row=${encodeURIComponent(target.id)}`);
@@ -182,6 +188,7 @@ export function DatabaseRowPageProperties({
             ? (property, name) => createDatabaseOption(mutate, property, name, t('dbx.saveFailed'))
             : undefined
         }
+        onEditStatusProperty={canConfigure ? (property) => setEditingStatus({ databaseId, pageId, property }) : undefined}
         onChangeOptionColor={canConfigure
           ? (id, optionId, color) => mutate({ type: 'property.option.color', id, optionId, color })
           : undefined}
@@ -262,13 +269,29 @@ export function DatabaseRowPageProperties({
     </>
   );
   return withDiscussions(
-    <RowLayoutTabs
-      layout={data.rowLayoutTabs}
-      theme={theme}
-      rowContext={{ databaseId, rowId: row.id }}
-      renderProperties={renderProperties}
-    >
-      {body}
-    </RowLayoutTabs>
+    <>
+      <RowLayoutTabs
+        layout={data.rowLayoutTabs}
+        theme={theme}
+        rowContext={{ databaseId, rowId: row.id }}
+        renderProperties={renderProperties}
+      >
+        {body}
+      </RowLayoutTabs>
+      {statusProperty && (
+        <PropertyEditor
+          data={data}
+          property={statusProperty}
+          databases={Object.values(pages)
+            .filter((entry) => entry.type === 'database' && !entry.wrappedKey)
+            .map((entry) => ({ id: entry.id, title: entry.title || t('common.untitled') }))}
+          loadDatabase={api.fetchDatabase}
+          onSave={async (property) => {
+            await mutate({ type: 'property.update', id: property.id, patch: changedPropertyPatch(statusProperty, property) });
+          }}
+          onClose={() => setEditingStatus(undefined)}
+        />
+      )}
+    </>
   );
 }
