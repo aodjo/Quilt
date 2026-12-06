@@ -481,7 +481,8 @@ export default function App() {
   if (
     user === undefined &&
     !window.location.pathname.startsWith('/s/') &&
-    !window.location.pathname.startsWith('/l/')
+    !window.location.pathname.startsWith('/l/') &&
+    !/^\/forms\/[^/]+$/.test(window.location.pathname)
   ) {
     return (
       <div className="app-loading">
@@ -498,6 +499,7 @@ export default function App() {
             <Route path="/s/:slug" element={<PublishedPage />} />
             <Route path="/l/:pageId" element={<LinkPage user={user ?? null} theme={theme} />} />
             <Route path="/forms/:databaseId/:viewId" element={user ? <DatabaseFormPage /> : <LoginRedirect />} />
+            <Route path="/forms/:publicToken" element={<DatabaseFormPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route
               path="/admin"

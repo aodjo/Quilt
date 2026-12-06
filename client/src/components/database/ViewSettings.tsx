@@ -373,7 +373,8 @@ export function ViewSettings({
               />
             </label>}
             <div className="qdb-layout-grid">
-              {DATABASE_VIEW_TYPES.filter((type) => creating || (view.type === 'form' ? type === 'form' : type !== 'form')).map((type) => (
+              {DATABASE_VIEW_TYPES.filter((type) => view.type === 'form' && !creating ? type === 'form'
+                : type !== 'form' || (creating && data.permission === 'full')).map((type) => (
                 <button
                   type="button"
                   key={type}

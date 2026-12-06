@@ -132,3 +132,30 @@
 .qdb-form-response form > .modal-btn {
   margin-top: 22px;
 }
+
+.qdb-form-sharing {
+  width: min(460px, calc(100vw - 32px));
+  box-sizing: border-box;
+  padding: 24px;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+}
+
+.qdb-form-sharing::backdrop {
+  background: rgb(0 0 0 / 38%);
+}
+
+.qdb-form-sharing h2 {
+  margin: 0 0 18px;
+  font-size: 18px;
+}
+
+.qdb-form-sharing .qdb-form-actions {
+  margin-top: 16px;
+}
+
+.qdb-form-sharing-footer {
+  justify-content: flex-end;
+}

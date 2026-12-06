@@ -1,7 +1,7 @@
 import { getPreferredLocale } from '../i18n/locale';
 import { databaseReaderCalendarHeaders } from './databaseCalendar';
 import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
-import type { DbConditionalColorOperation, DbConditionalColorRule, DbFormResponseSchema, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
+import type { DbConditionalColorOperation, DbConditionalColorRule, DbFormAudience, DbFormResponseSchema, DbFormSharing, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
 import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-types';
 import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
@@ -49,9 +49,9 @@ export function getWorkspaceId() {
 async function requestResponse(url: string, options?: RequestInit): Promise<Response> {
   const locale = getPreferredLocale();
   const headers = new Headers(options?.headers || undefined);
-  if (selectedWorkspaceId && !headers.has('X-Workspace-Id'))
+  if (options?.credentials !== 'omit' && selectedWorkspaceId && !headers.has('X-Workspace-Id'))
     headers.set('X-Workspace-Id', selectedWorkspaceId);
-  if (selectedLinkPageId && !headers.has('X-Link-Page-Id'))
+  if (options?.credentials !== 'omit' && selectedLinkPageId && !headers.has('X-Link-Page-Id'))
     headers.set('X-Link-Page-Id', selectedLinkPageId);
   headers.set('x-app-locale', locale);
   if (!headers.has('accept-language')) {
@@ -64,7 +64,7 @@ async function requestResponse(url: string, options?: RequestInit): Promise<Resp
     const message = body.error || 'Unauthorized';
     const isLoginRequest = url.includes('/auth/login');
     const isOnLoginPage = typeof window !== 'undefined' && window.location.pathname === '/login';
-    if (!isLoginRequest && !isOnLoginPage && !headers.has('X-Link-Page-Id')) {
+    if (!isLoginRequest && !isOnLoginPage && options?.credentials !== 'omit' && !headers.has('X-Link-Page-Id')) {
       window.location.href = '/login';
     }
     throw new ApiError(message, res.status);
@@ -1165,6 +1165,7 @@ export function updateLinkedDatabaseColorRule(id: string, colorOperation: DbCond
 
 const databaseFormPath = (databaseId: string, viewId: string) =>
   `${BASE}/database/${encodeURIComponent(databaseId)}/forms/${encodeURIComponent(viewId)}`;
+const publicDatabaseFormApi = (token: string) => `${BASE}/form-responses/${encodeURIComponent(token)}`;
 
 export function getDatabaseForm(databaseId: string, viewId: string, signal?: AbortSignal) {
   return request<DbFormResponseSchema>(databaseFormPath(databaseId, viewId), { signal });
@@ -1175,6 +1176,31 @@ export function submitDatabaseForm(databaseId: string, viewId: string, submissio
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ submissionId, answers }),
+  });
+}
+
+export function getPublicDatabaseForm(token: string, signal?: AbortSignal) {
+  return request<DbFormResponseSchema>(publicDatabaseFormApi(token), { signal, credentials: 'omit' });
+}
+
+export function submitPublicDatabaseForm(token: string, submissionId: string, answers: Record<string, DbValue>) {
+  return request<{ success: true }>(publicDatabaseFormApi(token), {
+    method: 'POST',
+    credentials: 'omit',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ submissionId, answers }),
+  });
+}
+
+export function getDatabaseFormSharing(databaseId: string, viewId: string, signal?: AbortSignal) {
+  return request<DbFormSharing>(`${databaseFormPath(databaseId, viewId)}/sharing`, { signal });
+}
+
+export function setDatabaseFormSharing(databaseId: string, viewId: string, audience: DbFormAudience) {
+  return request<DbFormSharing>(`${databaseFormPath(databaseId, viewId)}/sharing`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ audience }),
   });
 }
 

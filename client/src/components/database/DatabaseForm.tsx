@@ -1,19 +1,24 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { ArrowDown, ArrowUp, ExternalLink, Link2, Plus, Trash2 } from 'lucide-react';
 import { useParams } from 'react-router-dom';
-import { getDatabaseForm, submitDatabaseForm } from '../../lib/api';
-import { databaseFormResponsePath } from '../../lib/databaseFormPath';
+import {
+  getDatabaseForm, getDatabaseFormSharing, getPublicDatabaseForm, setDatabaseFormSharing,
+  submitDatabaseForm, submitPublicDatabaseForm,
+} from '../../lib/api';
+import { databaseFormResponsePath, publicDatabaseFormResponsePath } from '../../lib/databaseFormPath';
 import { useI18n } from '../../i18n';
 import { databaseFormResponseSchema, supportsDatabaseFormQuestion } from '../../../../worker/src/lib/database-form';
 import { DATABASE_FORM_PROPERTY_TYPES } from '../../../../worker/src/lib/database-types';
 import type {
-  DbData, DbFormPropertyType, DbFormQuestion, DbFormResponseQuestion, DbFormResponseSchema, DbFormView, DbProperty, DbValue, DbView,
+  DbData, DbFormAudience, DbFormPropertyType, DbFormQuestion, DbFormResponseQuestion, DbFormResponseSchema,
+  DbFormSharing, DbFormView, DbProperty, DbValue, DbView,
 } from '../../../../worker/src/lib/database-types';
 import './database-form.css';
 
 type NewQuestionProperty = Pick<DbProperty, 'id' | 'type' | 'name'>;
 type SaveForm = (form: DbFormView, newProperties: NewQuestionProperty[]) => Promise<unknown>;
 const newQuestionTypes = DATABASE_FORM_PROPERTY_TYPES.filter((type) => !['title', 'select', 'multi_select'].includes(type));
+const audiences = ['closed', 'workspace', 'public'] as const;
 
 function QuestionInput({ question, value, onChange }: {
   question: DbFormResponseQuestion;
@@ -56,9 +61,10 @@ function QuestionInput({ question, value, onChange }: {
   </div>;
 }
 
-function ResponseForm({ schema, onSubmit }: {
+function ResponseForm({ schema, onSubmit, anonymous }: {
   schema: DbFormResponseSchema;
   onSubmit?: (id: string, answers: Record<string, DbValue>) => Promise<unknown>;
+  anonymous?: boolean;
 }) {
   const { t } = useI18n();
   const [answers, setAnswers] = useState<Record<string, DbValue>>({});
@@ -98,6 +104,7 @@ function ResponseForm({ schema, onSubmit }: {
     <h1>{schema.title || t('dbx.layout.form')}</h1>
     {schema.description && <p className="qdb-form-description">{schema.description}</p>}
     {!onSubmit && <p className="qdb-form-hint">{t('dbx.form.previewNotice')}</p>}
+    {anonymous && <p className="qdb-form-hint">{t('dbx.form.anonymous')}</p>}
     {status === 'sent' ? <>
       <p role="status">{t('dbx.form.submitted')}</p>
       <button type="button" className="modal-btn" onClick={() => {
@@ -123,6 +130,86 @@ function ResponseForm({ schema, onSubmit }: {
   </section>;
 }
 
+function FormSharingDialog({ databaseId, viewId, onClose }: { databaseId: string; viewId: string; onClose: () => void }) {
+  const { t } = useI18n();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useId();
+  const audienceId = useId();
+  const [sharing, setSharing] = useState<DbFormSharing>();
+  const [draft, setDraft] = useState<DbFormAudience>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    if (!dialog.current?.open) dialog.current?.showModal();
+    void getDatabaseFormSharing(databaseId, viewId, controller.signal).then((settings) => {
+      if (!controller.signal.aborted) setSharing(settings);
+    }, () => {
+      if (!controller.signal.aborted) setError(t('dbx.form.unavailable'));
+    });
+    return () => controller.abort();
+  }, [databaseId, viewId, t]);
+
+  const audience = draft ?? sharing?.audience;
+  const changed = sharing && audience !== sharing.audience;
+  const href = changed ? undefined : sharing?.audience === 'workspace' ? databaseFormResponsePath(databaseId, viewId)
+    : sharing?.publicToken ? publicDatabaseFormResponsePath(sharing.publicToken) : undefined;
+
+  async function save() {
+    if (!audience || !changed) return;
+    setBusy(true);
+    setError('');
+    try {
+      const saved = await setDatabaseFormSharing(databaseId, viewId, audience);
+      setSharing(saved);
+      setDraft(undefined);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : t('dbx.saveFailed'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <dialog className="qdb-form-sharing" ref={dialog} aria-labelledby={heading} onClose={onClose}>
+    <h2 id={heading}>{t('dbx.form.share')}</h2>
+    {sharing ? <div className="qdb-form-question">
+      <label htmlFor={audienceId}>{t('dbx.form.audience')}</label>
+      <select id={audienceId} disabled={!sharing.canChange || busy} value={audience} onChange={(event) => {
+        setDraft(audiences.find((option) => option === event.target.value));
+        setCopied(false);
+      }}>
+        {audiences.map((option) => <option key={option} value={option}>{t(`dbx.form.audience.${option}`)}</option>)}
+      </select>
+    </div> : !error && <p role="status">{t('common.loading')}</p>}
+    {audience === 'public' && <p className="qdb-form-hint">{t('dbx.form.anonymous')}</p>}
+    {href && <div className="qdb-form-actions">
+      <a className="modal-btn" href={href} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} />{t('dbx.form.open')}</a>
+      <button type="button" className="modal-btn" onClick={() => {
+        void navigator.clipboard.writeText(new URL(href, location.origin).href)
+          .then(() => setCopied(true)).catch(() => setError(t('dbx.saveFailed')));
+      }}><Link2 size={14} />{t('dbx.form.copyLink')}</button>
+    </div>}
+    {copied && <p role="status">{t('dbx.form.copied')}</p>}
+    {error && <p role="alert">{error}</p>}
+    <div className="qdb-form-actions qdb-form-sharing-footer">
+      <button type="button" className="modal-btn" onClick={() => dialog.current?.close()}>{t('dbx.close')}</button>
+      {sharing?.canChange && <button type="button" className="modal-btn primary" disabled={!changed || busy}
+        onClick={() => void save()}>{t('dbx.form.saveSharing')}</button>}
+    </div>
+  </dialog>;
+}
+
+function FormSharing({ databaseId, viewId }: { databaseId: string; viewId: string }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  return <>
+    <button type="button" className="modal-btn" aria-haspopup="dialog" onClick={() => setOpen(true)}>{t('dbx.form.share')}</button>
+    {open && <FormSharingDialog databaseId={databaseId} viewId={viewId} onClose={() => setOpen(false)} />}
+  </>;
+}
+
 function FormEditor({ databaseId, data, view, onSave }: {
   databaseId: string;
   data: DbData;
@@ -142,7 +229,6 @@ function FormEditor({ databaseId, data, view, onSave }: {
   const schema = databaseFormResponseSchema({ ...view, form }, properties, data.title);
   const eligible = properties.filter(({ type }) => supportsDatabaseFormQuestion(type));
   const available = eligible.filter(({ id }) => !form.questions.some(({ propertyId }) => propertyId === id));
-  const href = databaseFormResponsePath(databaseId, view.id);
 
   const change = (patch: Partial<DbFormView>) => {
     setNotice('');
@@ -182,13 +268,7 @@ function FormEditor({ databaseId, data, view, onSave }: {
       <button className="modal-btn" type="button" aria-pressed={preview} onClick={() => setPreview(!preview)}>
         {t(preview ? 'dbx.form.editor' : 'dbx.form.preview')}
       </button>
-      {view.form?.workspaceResponses && <>
-        <a className="modal-btn" href={href} target="_blank" rel="noopener"><ExternalLink size={14} />{t('dbx.form.open')}</a>
-        <button type="button" className="modal-btn" onClick={() => {
-          void navigator.clipboard.writeText(new URL(href, location.origin).href)
-            .then(() => setNotice(t('dbx.form.copied'))).catch(() => setError(t('dbx.saveFailed')));
-        }}><Link2 size={14} />{t('dbx.form.copyLink')}</button>
-      </>}
+      <FormSharing databaseId={databaseId} viewId={view.id} />
       <button type="button" className="modal-btn primary" disabled={!draft || busy} onClick={() => void save()}>
         {t('dbx.form.save')}
       </button>
@@ -264,8 +344,6 @@ function FormEditor({ databaseId, data, view, onSave }: {
           <Plus size={14} />{t('dbx.form.createQuestion')}
         </button>
       </div>}
-      <label className="qdb-form-check"><input type="checkbox" checked={!!form.workspaceResponses}
-        onChange={(event) => change({ workspaceResponses: event.target.checked || undefined })} />{t('dbx.form.share')}</label>
     </fieldset>}
   </section>;
 }
@@ -273,31 +351,32 @@ function FormEditor({ databaseId, data, view, onSave }: {
 export function DatabaseFormView({ databaseId, data, view, onSave }: {
   databaseId: string; data: DbData; view: DbView; onSave?: SaveForm;
 }) {
-  const { t } = useI18n();
   if (onSave) return <FormEditor databaseId={databaseId} data={data} view={view} onSave={onSave} />;
   return <div className="qdb-form-editor">
-    {view.form?.workspaceResponses
-      ? <a className="modal-btn" href={databaseFormResponsePath(databaseId, view.id)}>{t('dbx.form.open')}</a>
-      : <p>{t('dbx.form.unavailable')}</p>}
+    <FormSharing databaseId={databaseId} viewId={view.id} />
   </div>;
 }
 
 export function DatabaseFormPage() {
-  const { databaseId = '', viewId = '' } = useParams();
+  const { databaseId = '', viewId = '', publicToken } = useParams();
   const { t } = useI18n();
   const [result, setResult] = useState<{ key: string; schema?: DbFormResponseSchema }>();
-  const key = `${databaseId}:${viewId}`;
+  const key = publicToken ?? `${databaseId}:${viewId}`;
   useEffect(() => {
     const controller = new AbortController();
-    void getDatabaseForm(databaseId, viewId, controller.signal).then((schema) => setResult({ key, schema }), () => {
+    const load = publicToken ? getPublicDatabaseForm(publicToken, controller.signal) : getDatabaseForm(databaseId, viewId, controller.signal);
+    void load.then((schema) => {
+      if (!controller.signal.aborted) setResult({ key, schema });
+    }, () => {
       if (!controller.signal.aborted) setResult({ key });
     });
     return () => controller.abort();
-  }, [databaseId, viewId, key]);
+  }, [databaseId, viewId, publicToken, key]);
   return <main className="qdb-form-page">
     {result?.key !== key ? <p role="status">{t('common.loading')}</p>
-      : result.schema ? <ResponseForm key={key} schema={result.schema}
-        onSubmit={(id, answers) => submitDatabaseForm(databaseId, viewId, id, answers)} />
+      : result.schema ? <ResponseForm key={key} schema={result.schema} anonymous={!!publicToken}
+        onSubmit={(id, answers) => publicToken ? submitPublicDatabaseForm(publicToken, id, answers)
+          : submitDatabaseForm(databaseId, viewId, id, answers)} />
       : <p role="alert">{t('dbx.form.unavailable')}</p>}
   </main>;
 }

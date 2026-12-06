@@ -9406,9 +9406,13 @@ try {
   await formEditor.getByRole('button', { name: t('dbx.form.createQuestion'), exact: true }).click();
   await formEditor.getByLabel(t('dbx.form.newQuestionName'), { exact: true }).fill('요청 상세');
   await formEditor.getByRole('button', { name: t('dbx.form.createQuestion'), exact: true }).click();
-  await formEditor.getByLabel(t('dbx.form.share'), { exact: true }).check();
   await formEditor.getByRole('button', { name: t('dbx.form.save'), exact: true }).click();
-  const formLink = formEditor.getByRole('link', { name: t('dbx.form.open'), exact: true });
+  await formEditor.getByRole('status').getByText(t('dbx.form.saved'), { exact: true }).waitFor();
+  await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
+  const shareDialog = page.getByRole('dialog', { name: t('dbx.form.share'), exact: true });
+  const audience = shareDialog.getByLabel(t('dbx.form.audience'), { exact: true });
+  const saveAudience = shareDialog.getByRole('button', { name: t('dbx.form.saveSharing'), exact: true });
+  const formLink = shareDialog.getByRole('link', { name: t('dbx.form.open'), exact: true });
   await formLink.waitFor();
   const responsePath = await formLink.getAttribute('href');
   assert.ok(responsePath?.startsWith(`/forms/${intake.id}/`));
@@ -9431,6 +9435,36 @@ try {
   await formEditor.getByLabel(t('dbx.form.title'), { exact: true }).waitFor();
   assert.equal(await formEditor.getByLabel(t('dbx.form.title'), { exact: true }).inputValue(), '워크스페이스 설문');
   console.log('Verified: form builder, preview, saved questions, authenticated submit-only link and persisted response');
+
+  stage = 'anonymous public form sharing and revocation';
+  await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
+  await audience.selectOption('public');
+  await saveAudience.click();
+  await formLink.waitFor();
+  const publicResponsePath = await formLink.getAttribute('href');
+  assert.match(publicResponsePath ?? '', /^\/forms\/[0-9a-f-]+$/);
+  assert.ok(!publicResponsePath?.includes(intake.id));
+  const formVisitor = await browser.newPage({ locale: 'ko-KR' });
+  await formVisitor.addInitScript(() => localStorage.setItem('quilt.locale', 'ko'));
+  await formVisitor.goto(`${origin}${publicResponsePath}`);
+  await formVisitor.getByText(t('dbx.form.anonymous'), { exact: true }).waitFor();
+  await formVisitor.getByRole('textbox', { name: '요청 제목' }).fill('외부 사용자의 응답');
+  await formVisitor.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
+  await formVisitor.getByRole('status').getByText(t('dbx.form.submitted')).waitFor();
+  const afterPublic = await request<DbData>(owner, intakeEndpoint);
+  assert.equal(afterPublic.rows.length, 2);
+  assert.equal(afterPublic.rows[1].cells.title, '외부 사용자의 응답');
+  assert.equal(afterPublic.rows[1].createdBy, undefined);
+  await audience.selectOption('closed');
+  const [closed] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith('/sharing') && response.request().method() === 'PUT'),
+    saveAudience.click(),
+  ]);
+  assert.equal(closed.ok(), true, await closed.text());
+  await formVisitor.reload();
+  await formVisitor.getByRole('alert').getByText(t('dbx.form.unavailable')).waitFor();
+  await formVisitor.close();
+  console.log('Verified: public form link works without signing in, writes an anonymous row, and stops serving responses after closing');
 
   assert.deepEqual(errors, []);
   rmSync(join(root, '.playwright-mcp/database-failure.png'), { force: true });
