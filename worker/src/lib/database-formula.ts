@@ -1217,10 +1217,10 @@ export function evaluateDatabase(
 
 export function evaluateDatabaseRowMessage(
   data: DbData, databaseId: string, now: Date, resolveVariable?: (name: string) => DbValue,
+  context?: { related: Record<string, DbData>; onReference: (id: string) => void },
 ) {
-  // The notice is delivered to viewers of this database. Keep the evaluation
-  // within that database so a sender's access to other sources cannot leak.
-  const evaluation = databaseEvaluation(data, { [databaseId]: data }, now, undefined, resolveVariable);
+  // Notifications run with just the source database. Confirmations can use the actor's authorized sources.
+  const evaluation = databaseEvaluation(data, context?.related ?? { [databaseId]: data }, now, context?.onReference, resolveVariable);
   return {
     property: evaluation.property,
     expression: (row: DbRow, source: string) => format(evaluation.expression(row, source)),

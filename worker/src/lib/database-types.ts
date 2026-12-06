@@ -83,6 +83,7 @@ export interface DbButtonEditPages {
   edits: DbButtonEdit[];
 }
 export const MAX_BUTTON_MESSAGE_LENGTH = 2000;
+export const MAX_BUTTON_CONFIRMATION_LENGTH = 500;
 export const MAX_BUTTON_MESSAGE_PARTS = 24;
 export const MAX_BUTTON_VARIABLES = 20;
 export const BUTTON_MESSAGE_CONTEXT = ['row', 'creator', 'actor', 'runDate', 'runTime'] as const;
@@ -93,6 +94,7 @@ export type DbButtonMessagePart =
   | { type: 'variable'; variableId: string }
   | { type: 'formula'; source: string }
   | { type: 'context'; value: (typeof BUTTON_MESSAGE_CONTEXT)[number] };
+export type DbButtonMessage = string | DbButtonMessagePart[];
 export const buttonMessageProperty = (property: Pick<DbProperty, 'type'>) =>
   !['button', 'file', 'relation'].includes(property.type);
 export type DbButtonPageReference =
@@ -107,7 +109,7 @@ export type DbButtonStep = 'confirm' | 'editRow' | `editPages:${number}` | 'crea
 export type DbButtonPhase = 'beforeConfirmation' | 'afterConfirmation';
 export interface DbButtonSettings {
   label?: string;
-  confirm?: { message: string; accept: string; cancel: string };
+  confirm?: { message: DbButtonMessage; accept: string; cancel: string };
   open?: DbButtonOpen;
   pageIcon?: string;
   edits?: DbButtonEdit[];
@@ -116,7 +118,7 @@ export interface DbButtonSettings {
   order?: DbButtonStep[];
   notify?: {
     recipients: { kind: 'people'; userIds: string[] } | { kind: 'property'; propertyId: string };
-    message: string | DbButtonMessagePart[];
+    message: DbButtonMessage;
   };
   create?: {
     databaseId: string | null;
@@ -417,6 +419,7 @@ export interface DbData {
   buttonCreatedItem?: DbButtonCreatedItem;
   /** Navigation requested by the button phase that just completed. */
   buttonOpened?: DbButtonOpenTarget;
+  buttonConfirmationMessage?: string;
   views: DbView[];
   defaultViewId: string;
   templates?: DbTemplate[];

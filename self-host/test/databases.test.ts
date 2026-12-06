@@ -532,6 +532,60 @@ test('page icon buttons materialize and edit only the pressed row in the configu
   }
 });
 
+test('confirmation resolves mentions and formulas at its step and preserves the message on retry', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'quantity', name: 'Quantity', type: 'number' } });
+    await f.addRow('trigger', 'Original', { quantity: 4 });
+    const settings: DbButtonSettings = {
+      edits: [{ propertyId: 'title', propertyType: 'title', value: 'Ready' }],
+      variables: [[{ id: 'amount', name: 'Amount', formula: 'propId("quantity") * 2' }]],
+      confirm: { message: [{ type: 'context', value: 'row' }, { type: 'text', text: ' / ' },
+        { type: 'variable', variableId: 'amount' }, { type: 'text', text: ' / ' },
+        { type: 'formula', source: 'format(variable("amount") + propId("quantity"))' }],
+        accept: 'Create', cancel: 'Cancel' },
+      create: { databaseId: null, templateId: null, edits: [
+        { propertyId: 'title', propertyType: 'title', formula: 'format(variable("amount"))' },
+      ] },
+      order: ['editRow', 'variables:0', 'confirm', 'create'],
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'confirm', name: 'Confirm', type: 'button', button: settings } });
+    const run = { type: 'row.runButton', id: 'trigger', propertyId: 'confirm', requestId: crypto.randomUUID(), expected: settings } as const;
+    const before = { ...run, phase: 'beforeConfirmation' } as const;
+    const prepared = await f.mutate(before);
+    assert.equal(prepared.buttonConfirmationMessage, 'Ready / 8 / 12');
+    assert.equal(prepared.rows.length, 1);
+    await f.mutate({ type: 'row.update', id: 'trigger', cells: { quantity: 12, title: 'Updated' } });
+    assert.equal((await f.mutate(before)).buttonConfirmationMessage, 'Ready / 8 / 12');
+    const effects = await f.mutate({ ...run, phase: 'afterConfirmation' });
+    assert.equal(effects.buttonConfirmationMessage, undefined);
+    assert.deepEqual(effects.rows.map(({ cells }) => cells.title), ['Updated', '8']);
+    assert.equal(f.db.sqlite.prepare('SELECT confirmation_json FROM database_button_runs WHERE request_id=?')
+      .get(`${run.requestId}:beforeConfirmation`)?.confirmation_json, null);
+
+    const first: DbButtonSettings = { confirm: {
+      message: [{ type: 'property', propertyId: 'title' }, { type: 'formula', source: 'format(propId("quantity"))' }],
+      accept: 'OK', cancel: 'Cancel',
+    } };
+    await f.mutate({ type: 'property.update', id: 'confirm', patch: { button: first } });
+    const standalone = { ...run, expected: first, requestId: crypto.randomUUID() };
+    for (const phase of [undefined, 'afterConfirmation']) {
+      const response = await f.req('owner', f.endpoint + '/mutate', 'POST', { ...standalone, phase });
+      assert.equal(response.status, 409);
+    }
+    assert.equal((await f.mutate({ ...standalone, phase: 'beforeConfirmation' })).buttonConfirmationMessage, 'Updated12');
+    assert.equal((await f.mutate({ ...standalone, phase: 'afterConfirmation' })).rows.length, 2);
+
+    const invalid = { ...settings, order: ['confirm', 'editRow', 'variables:0', 'create'] };
+    const rejected = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+      type: 'property.update', id: 'confirm', patch: { button: invalid },
+    });
+    assert.equal(rejected.status, 400);
+  } finally {
+    await f.close();
+  }
+});
+
 test('database button notifications use the row values at the configured step', async () => {
   const f = await fixture();
   try {
@@ -749,7 +803,7 @@ test('button variable groups capture typed values and reuse them after confirmat
   }
 });
 
-test('notifications with variables require access to the related calculation data', async () => {
+test('button notifications and cached confirmations require access to related calculation data', async () => {
   const f = await fixture();
   try {
     const headers = { 'X-Workspace-Id': f.workspace.id };
@@ -757,7 +811,7 @@ test('notifications with variables require access to the related calculation dat
     for (const user of ['member', 'other']) {
       f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,?,'member',1)").run(f.workspace.id, user);
       assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
-        email: `${user}@example.test`, permission: 'view',
+        email: `${user}@example.test`, permission: user === 'member' ? 'edit' : 'view',
       }, headers)).status, 200);
     }
     const relatedSharing = `/api/pages/${related.id}/sharing/people`;
@@ -797,8 +851,19 @@ test('notifications with variables require access to the related calculation dat
     };
     assert.deepEqual(await inbox('member'), ['Total 26']);
     assert.deepEqual(await inbox('other'), []);
+    const confirmation: DbButtonSettings = {
+      confirm: { message: [{ type: 'formula', source: '"Review " + format(propId("rollup"))' }],
+        accept: 'Review', cancel: 'Cancel' },
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'prompt', name: 'Review result', type: 'button', button: confirmation } });
+    const press = { type: 'row.runButton', id: 'trigger', propertyId: 'prompt', requestId: crypto.randomUUID(),
+      phase: 'beforeConfirmation', expected: confirmation } as const;
+    assert.equal((await f.mutate(press, 'member')).buttonConfirmationMessage, 'Review 13');
     assert.equal((await f.req('owner', relatedSharing + '/member', 'DELETE', undefined, headers)).status, 200);
     assert.deepEqual(await inbox('member'), []);
+    const retry = await f.req('member', f.endpoint + '/mutate', 'POST', press);
+    assert.equal(retry.status, 403);
+    assert.doesNotMatch(await retry.text(), /Review 13/);
   } finally {
     await f.close();
   }

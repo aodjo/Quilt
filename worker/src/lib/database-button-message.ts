@@ -2,7 +2,7 @@ import { evaluateDatabaseRowMessage } from './database-formula';
 import {
   buttonMessageProperty,
   MAX_BUTTON_MESSAGE_LENGTH,
-  type DbButtonMessagePart,
+  type DbButtonMessage,
   type DbData,
   type DbRow,
   type DbValue,
@@ -16,13 +16,18 @@ export async function renderDatabaseButtonMessage(
   source: { id: string; workspaceId?: string | null },
   data: DbData,
   row: DbRow,
-  message: string | DbButtonMessagePart[],
+  message: DbButtonMessage,
   authorName: string,
   now: Date,
   resolveVariable?: (name: string) => DbValue,
+  options?: {
+    limit: number;
+    related: Record<string, DbData>;
+    onReference: (id: string) => void;
+  },
 ) {
   if (typeof message === 'string') return message;
-  const evaluation = evaluateDatabaseRowMessage(data, source.id, now, resolveVariable);
+  const evaluation = evaluateDatabaseRowMessage(data, source.id, now, resolveVariable, options);
   const properties = new Map(data.schema.properties.map((property) => [property.id, property]));
   const title = data.schema.properties.find(({ type }) => type === 'title');
   const instant = now.toISOString();
@@ -42,13 +47,13 @@ export async function renderDatabaseButtonMessage(
       case 'user':
         return { users: [part.userId] };
       case 'variable':
-        if (!resolveVariable) throw new Error('A notification variable is unavailable.');
+        if (!resolveVariable) throw new Error('A button message variable is unavailable.');
         return display(resolveVariable(part.variableId));
       case 'formula':
         return evaluation.expression(row, part.source);
       case 'property': {
         const property = properties.get(part.propertyId);
-        if (!property || !buttonMessageProperty(property)) throw new Error('A notification property is unavailable.');
+        if (!property || !buttonMessageProperty(property)) throw new Error('A button message property is unavailable.');
         const value = evaluation.property(row, property);
         if (property.type === 'person' || property.type === 'created_by' || property.type === 'last_edited_by') {
           const users = Array.isArray(value) ? value : [value];
@@ -69,6 +74,6 @@ export async function renderDatabaseButtonMessage(
   }
   const rendered = parts.map((part) => typeof part === 'string' ? part :
     part.users.map((id) => names.get(id)).filter(Boolean).join(', ')).join('').trim();
-  if (rendered.length > MAX_BUTTON_MESSAGE_LENGTH) throw new Error('The notification message is too long.');
+  if (rendered.length > (options?.limit ?? MAX_BUTTON_MESSAGE_LENGTH)) throw new Error('The button message is too long.');
   return rendered;
 }

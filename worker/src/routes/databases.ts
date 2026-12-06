@@ -6,6 +6,7 @@ import type { AppEnv, Page } from '../types';
 import {
   DATABASE_ROW_LAYOUT_FIELDS,
   DATABASE_VIEW_TYPES,
+  MAX_BUTTON_CONFIRMATION_LENGTH,
   type DbData,
   type DbButtonCreatedItem,
   type DbButtonEdit,
@@ -67,7 +68,7 @@ import {
 import { databaseRowLayoutTabRelation, databaseRowLayoutTabRows } from '../lib/database-row-layout';
 import { evaluateDatabase, evaluateDatabaseButtonValues } from '../lib/database-formula';
 import { renderDatabaseButtonMessage } from '../lib/database-button-message';
-import { databaseButtonPhaseSteps, databaseButtonSteps, databaseButtonUsesSequence } from '../lib/database-button';
+import { databaseButtonNeedsBeforeConfirmation, databaseButtonPhaseSteps, databaseButtonSteps, databaseButtonUsesSequence } from '../lib/database-button';
 import { compileFilterExpressions, filterConditions } from '../lib/database-filters';
 import { matchesDatabaseFilter } from '../lib/database-filter-match';
 import { databaseRowValue, projectChartGroupScopes } from '../lib/database-chart';
@@ -1841,6 +1842,7 @@ interface DatabaseMutationResult {
   rowHistory?: DbRowHistoryResult;
   buttonCreatedItem?: DbButtonCreatedItem;
   buttonOpened?: DbButtonOpenTarget;
+  buttonConfirmationMessage?: string;
 }
 
 type RecordRowHistory = Omit<Extract<DatabaseRowHistoryWrite, { type: 'record' }>, 'changed' | 'diff'>;
@@ -1967,21 +1969,30 @@ function buttonFormulaCell(property: DbProperty, value: DbValue): DbValue {
   return value === '' ? null : option(value as string);
 }
 
-async function buttonFormulaEvaluator(c: Context<AppEnv>, context: ButtonEvaluationContext) {
-  const { source, rowId, plans, reads, now, resolveVariable } = context;
+async function buttonFormulaSources(c: Context<AppEnv>, context: ButtonEvaluationContext) {
+  const { source, plans, reads } = context;
   const data = source.data;
-  const trigger = data.rows.find(({ id }) => id === rowId)!;
   const snapshots = new Map<string, ButtonFormulaRead>();
   const { related } = await loadDatabaseFormulaGraph(c, source.page, data,
     new Map(Array.from(plans, ([id, plan]) => [id, plan.data])),
     (snapshot) => snapshots.set(snapshot.id, snapshot));
-  return (onDependency?: (id: string) => void) => evaluateDatabaseButtonValues(data, related, trigger, now, (id) => {
-    if (id !== source.page.id) onDependency?.(id);
+  const recordRead = (id: string) => {
     const snapshot = snapshots.get(id);
     if (snapshot) {
       snapshots.delete(id);
       reads.push(snapshot);
     }
+  };
+  return { related, recordRead };
+}
+
+async function buttonFormulaEvaluator(c: Context<AppEnv>, context: ButtonEvaluationContext) {
+  const { source, rowId, now, resolveVariable } = context;
+  const trigger = source.data.rows.find(({ id }) => id === rowId)!;
+  const { related, recordRead } = await buttonFormulaSources(c, context);
+  return (onDependency?: (id: string) => void) => evaluateDatabaseButtonValues(source.data, related, trigger, now, (id) => {
+    if (id !== source.page.id) onDependency?.(id);
+    recordRead(id);
   }, (name) => resolveVariable(name, onDependency));
 }
 
@@ -2113,14 +2124,19 @@ async function prepareButtonPageIcon(c: Context<AppEnv>, source: ButtonDatabaseW
   };
 }
 
+interface ButtonConfirmationSnapshot {
+  message: string;
+  dependencies: string[];
+}
+
 async function databaseButtonReceipt(
   db: D1Database, source: Page, id: string, actor: string, hash: string,
-): Promise<{ created?: DbButtonCreatedItem; variables?: Record<string, ButtonVariableValue>; opened?: DbButtonOpenTarget } | undefined> {
-  const existing = await db.prepare(`SELECT actor_id,request_hash,variables_json,open_target_json,
+) {
+  const existing = await db.prepare(`SELECT actor_id,request_hash,variables_json,open_target_json,confirmation_json,
     target_id AS databaseId,row_id AS rowId,child_id AS pageId
     FROM database_button_runs WHERE source_id=? AND source_created_at=? AND request_id=?`)
     .bind(source.id, source.createdAt, id).first<{ actor_id: string; request_hash: string; variables_json: string | null;
-      open_target_json: string | null } &
+      open_target_json: string | null; confirmation_json: string | null } &
       { [Key in keyof DbButtonCreatedItem]: string | null }>();
   if (!existing) return;
   if (existing.actor_id !== actor || existing.request_hash !== hash)
@@ -2130,6 +2146,7 @@ async function databaseButtonReceipt(
     created: databaseId && rowId && pageId ? { databaseId, rowId, pageId } : undefined,
     variables: existing.variables_json ? JSON.parse(existing.variables_json) as Record<string, ButtonVariableValue> : undefined,
     opened: existing.open_target_json ? JSON.parse(existing.open_target_json) as DbButtonOpenTarget : undefined,
+    confirmation: existing.confirmation_json ? JSON.parse(existing.confirmation_json) as ButtonConfirmationSnapshot : undefined,
   };
 }
 
@@ -2185,14 +2202,19 @@ async function runButtonWithEffects(
     if (existing) {
       if (existing.created) await validateButtonOpenPage(c, source, existing.created.pageId);
       if (existing.opened?.kind === 'page') await validateButtonOpenPage(c, source, existing.opened.pageId);
-      return { page: source, data: old.data, buttonCreatedItem: existing.created, buttonOpened: existing.opened };
+      const dependencies = existing.confirmation?.dependencies;
+      if (dependencies?.length && !await db.prepare(`SELECT 1 WHERE ${canReadButtonDependencies('?', '?', '?', true)}`)
+        .bind(JSON.stringify(dependencies), source.workspaceId ?? null, actor, actor, actor, actor).first())
+        return deny('A source used by the confirmation is no longer accessible', 403);
+      return { page: source, data: old.data, buttonCreatedItem: existing.created, buttonOpened: existing.opened,
+        buttonConfirmationMessage: existing.confirmation?.message };
     }
 
     const settings = databaseButtonForRun(old.data, action);
     if (!old.data.rows.some(({ id }) => id === action.id)) return deny('Row not found', 404);
     const steps = databaseButtonSteps(settings);
     const confirmationIndex = steps.indexOf('confirm');
-    if ((confirmationIndex > 0) !== (phase !== undefined)) return deny('Invalid button execution phase', 409);
+    if (databaseButtonNeedsBeforeConfirmation(settings) !== (phase !== undefined)) return deny('Invalid button execution phase', 409);
     const previousPhase = phase === 'afterConfirmation'
       ? await databaseButtonReceipt(db, source, `${pressId}:beforeConfirmation`, actor, hash)
       : undefined;
@@ -2277,6 +2299,30 @@ async function runButtonWithEffects(
     if (previousPhase?.created && opened?.kind === 'created')
       await validateButtonOpenPage(c, source, previousPhase.created.pageId);
 
+    let confirmation: ButtonConfirmationSnapshot | undefined;
+    const confirmationMessage = settings.confirm?.message;
+    if (phase === 'beforeConfirmation' && Array.isArray(confirmationMessage)) {
+      const dependencies = new Set<string>();
+      const registerDependency = (id: string) => {
+        if (id === source.id) return;
+        dependencies.add(id);
+        usedDependencies.add(id);
+      };
+      const { related, recordRead } = await buttonFormulaSources(c, evaluation);
+      const row = sourceWrite.data.rows.find(({ id }) => id === action.id)!;
+      try {
+        const message = await renderDatabaseButtonMessage(db, source, sourceWrite.data, row, confirmationMessage,
+          activity.authorName, ranAt, (name) => resolveVariable(name, registerDependency), {
+            limit: MAX_BUTTON_CONFIRMATION_LENGTH,
+            related,
+            onReference: (id) => { recordRead(id); registerDependency(id); },
+          });
+        confirmation = { message, dependencies: [...dependencies] };
+      } catch (error) {
+        return deny(error instanceof Error ? error.message : 'The confirmation message could not be calculated.', 400);
+      }
+    }
+
     // For sources also being written, their compare-and-swap verifies the read.
     if (reads.some(({ id, createdAt, updatedAt, token }) => {
       const write = plans.get(id);
@@ -2328,30 +2374,31 @@ async function runButtonWithEffects(
     // Publishing the receipt requires every write. A failed compare-and-swap
     // trips the NOT NULL constraint and rolls the entire D1 batch back.
     const receipt = db.prepare(`INSERT INTO database_button_runs
-      (source_id,source_created_at,request_id,actor_id,request_hash,target_id,row_id,child_id,variables_json,open_target_json)
+      (source_id,source_created_at,request_id,actor_id,request_hash,target_id,row_id,child_id,variables_json,open_target_json,confirmation_json)
       VALUES (?,?,?,?,CASE WHEN ${writes.map(() => tokenExists).join(' AND ')} ${readsUnchanged}
-        ${allowedDependencies ? `AND ${allowedDependencies}` : ''} THEN ? END,?,?,?,?,?)`)
+        ${allowedDependencies ? `AND ${allowedDependencies}` : ''} THEN ? END,?,?,?,?,?,?)`)
       .bind(...key, actor, ...writes.flatMap(({ id, token }) => [id, token]),
         ...(externalReads.length ? [JSON.stringify(externalReads), source.workspaceId ?? null, actor, actor, actor, actor] : []),
         ...dependencyArgs, hash, created?.databaseId ?? null, created?.rowId ?? null, created?.pageId ?? null,
-        resumedValues, opened ? JSON.stringify(opened) : null);
+        resumedValues, opened ? JSON.stringify(opened) : null, confirmation ? JSON.stringify(confirmation) : null);
     const notifications = notice ? [recordButtonNotifications(db, {
       pageId: source.id, generation: source.createdAt, requestId, rowId: action.id,
       actorName: activity.authorName, ...notice, createdAt: ranAt.getTime(),
     })] : [];
-    const releaseVariables = phase === 'afterConfirmation' && previousPhase?.variables ? [
-      db.prepare(`UPDATE database_button_runs SET variables_json=NULL
+    const releaseSnapshot = phase === 'afterConfirmation' && (previousPhase?.variables || previousPhase?.confirmation) ? [
+      db.prepare(`UPDATE database_button_runs SET variables_json=NULL,confirmation_json=NULL
         WHERE source_id=? AND source_created_at=? AND request_id=? AND actor_id=?`)
         .bind(source.id, source.createdAt, `${pressId}:beforeConfirmation`, actor),
     ] : [];
     try {
-      await db.batch([...writes.flatMap(({ statements }) => statements), receipt, ...notifications, ...releaseVariables]);
+      await db.batch([...writes.flatMap(({ statements }) => statements), receipt, ...notifications, ...releaseSnapshot]);
     } catch (error) {
       if (error instanceof Error && /(?:NOT NULL constraint failed: database_button_runs\.request_hash|UNIQUE constraint failed: database_button_runs\.source_id)/.test(error.message))
         continue;
       throw error;
     }
-    return { page: source, data: sourceWrite.data, buttonCreatedItem: created, buttonOpened: opened };
+    return { page: source, data: sourceWrite.data, buttonCreatedItem: created, buttonOpened: opened,
+      buttonConfirmationMessage: confirmation?.message };
   }
   return deny('The database changed repeatedly. Please retry.', 409);
 }
@@ -2548,7 +2595,8 @@ databaseRouter.post('/:id/mutate', async (c) => {
     const data = await decorate(c, result.page, result.data);
     return c.json({ ...data, ...(result.rowHistory && { rowHistory: result.rowHistory }),
       ...(result.buttonCreatedItem && { buttonCreatedItem: result.buttonCreatedItem }),
-      ...(result.buttonOpened && { buttonOpened: result.buttonOpened }) });
+      ...(result.buttonOpened && { buttonOpened: result.buttonOpened }),
+      ...(result.buttonConfirmationMessage !== undefined && { buttonConfirmationMessage: result.buttonConfirmationMessage }) });
   } catch (error) {
     return errorResponse(c, error);
   }

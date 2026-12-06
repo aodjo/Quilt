@@ -31,7 +31,12 @@ export function databaseButtonPhaseSteps(settings: DbButtonSettings, phase?: DbB
 
 export function databaseButtonUsesSequence(settings?: DbButtonSettings) {
   return !!(settings?.order?.length || settings?.create || settings?.notify || settings?.editPages?.length ||
-    settings?.variables?.length || settings?.pageIcon !== undefined || settings?.edits?.some(({ formula }) => formula !== undefined));
+    settings?.variables?.length || settings?.pageIcon !== undefined || Array.isArray(settings?.confirm?.message) ||
+    settings?.edits?.some(({ formula }) => formula !== undefined));
+}
+
+export function databaseButtonNeedsBeforeConfirmation(settings: DbButtonSettings) {
+  return !!settings.confirm && (Array.isArray(settings.confirm.message) || databaseButtonSteps(settings).indexOf('confirm') > 0);
 }
 
 export function databaseButtonVariableNames(variables: readonly DbButtonVariable[]) {
@@ -79,11 +84,14 @@ export function databaseButtonVariableError(settings: DbButtonSettings): string 
       if (destination?.kind === 'created' && !created) return 'Add the page before opening it.';
       if (destination?.kind === 'variable' && !available.some(({ id, page }) => id === destination.variableId && !!page))
         return 'Define a page variable before opening it.';
-    } else if (step === 'notify' && Array.isArray(settings.notify?.message)) {
-      for (const part of settings.notify.message) {
-        if (part.type === 'formula') formulae.push(part.source);
-        if (part.type === 'variable' && !scalar.some(({ id }) => id === part.variableId))
-          return 'This variable must be defined in an earlier action.';
+    } else if (step === 'notify' || step === 'confirm') {
+      const message = step === 'notify' ? settings.notify?.message : settings.confirm?.message;
+      if (Array.isArray(message)) {
+        for (const part of message) {
+          if (part.type === 'formula') formulae.push(part.source);
+          if (part.type === 'variable' && !scalar.some(({ id }) => id === part.variableId))
+            return 'This variable must be defined in an earlier action.';
+        }
       }
     } else {
       const edits = step === 'editRow' ? settings.edits : step === 'create' ? settings.create?.edits :

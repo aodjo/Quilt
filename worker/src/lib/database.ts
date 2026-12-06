@@ -2,6 +2,7 @@ import type {
   DbAggregation,
   DbButtonEdit,
   DbButtonEditPages,
+  DbButtonMessage,
   DbButtonMessagePart,
   DbButtonSettings,
   DbButtonStep,
@@ -41,6 +42,7 @@ import {
   DATABASE_OPTION_COLORS as COLORS,
   DATABASE_BUTTON_TARGET_TYPES,
   BUTTON_MESSAGE_CONTEXT,
+  MAX_BUTTON_CONFIRMATION_LENGTH,
   MAX_BUTTON_MESSAGE_LENGTH,
   MAX_BUTTON_MESSAGE_PARTS,
   MAX_BUTTON_PAGE_EDIT_ACTIONS,
@@ -415,20 +417,22 @@ function buttonEdits(raw: unknown): DbButtonEdit[] | undefined {
   return result;
 }
 
-function buttonMessage(raw: unknown): string | DbButtonMessagePart[] {
+function buttonMessage(raw: unknown, purpose: 'notification' | 'confirmation' = 'notification'): DbButtonMessage {
+  const label = `${purpose} message`;
+  const limit = purpose === 'confirmation' ? MAX_BUTTON_CONFIRMATION_LENGTH : MAX_BUTTON_MESSAGE_LENGTH;
   if (typeof raw === 'string') {
-    const message = text(raw, 'notification message', MAX_BUTTON_MESSAGE_LENGTH).trim();
-    if (!message) fail('A button notification needs a message');
+    const message = text(raw, label, limit).trim();
+    if (!message) fail(`A button ${purpose} needs a message`);
     return message;
   }
-  const parts = array(raw, 'notification message');
-  if (!parts.length || parts.length > MAX_BUTTON_MESSAGE_PARTS) fail('Invalid notification message length');
+  const parts = array(raw, label);
+  if (!parts.length || parts.length > MAX_BUTTON_MESSAGE_PARTS) fail(`Invalid ${label} length`);
   let characters = 0;
   const message = parts.map((raw): DbButtonMessagePart => {
-    const part = object(raw, 'notification message part');
+    const part = object(raw, `${label} part`);
     switch (part.type) {
       case 'text': {
-        const value = text(part.text, 'notification message', MAX_BUTTON_MESSAGE_LENGTH);
+        const value = text(part.text, label, limit);
         characters += value.length;
         return { type: 'text', text: value };
       }
@@ -440,21 +444,21 @@ function buttonMessage(raw: unknown): string | DbButtonMessagePart[] {
         return { type: 'variable', variableId: id(part.variableId) };
       case 'context': {
         const value = BUTTON_MESSAGE_CONTEXT.find((value) => value === part.value);
-        if (!value) return fail('Invalid notification mention');
+        if (!value) return fail(`Invalid ${purpose} mention`);
         return { type: 'context', value };
       }
       case 'formula': {
-        const source = text(part.source, 'notification formula', 4000).trim();
+        const source = text(part.source, `${purpose} formula`, 4000).trim();
         const error = validateFormula(source, true);
-        if (!source || error) return fail(error ?? 'A notification formula is required');
+        if (!source || error) return fail(error ?? `A ${purpose} formula is required`);
         return { type: 'formula', source };
       }
       default:
-        return fail('Invalid notification message part');
+        return fail(`Invalid ${label} part`);
     }
   });
-  if (characters > MAX_BUTTON_MESSAGE_LENGTH || !message.some((part) => part.type !== 'text' || part.text.trim()))
-    fail('Invalid notification message length');
+  if (characters > limit || !message.some((part) => part.type !== 'text' || part.text.trim()))
+    fail(`Invalid ${label} length`);
   return message;
 }
 
@@ -534,11 +538,11 @@ function buttonSettings(raw: unknown): DbButtonSettings {
   if (value.confirm !== undefined) {
     const confirm = object(value.confirm, 'button confirmation');
     settings.confirm = {
-      message: text(confirm.message, 'confirmation message', 500).trim(),
+      message: buttonMessage(confirm.message, 'confirmation'),
       accept: text(confirm.accept, 'confirmation button', 60).trim(),
       cancel: text(confirm.cancel, 'cancel button', 60).trim(),
     };
-    if (!settings.confirm.message || !settings.confirm.accept || !settings.confirm.cancel)
+    if (!settings.confirm.accept || !settings.confirm.cancel)
       fail('Button confirmation requires a message and both labels');
   }
   if (value.open !== undefined) {
@@ -623,7 +627,7 @@ function buttonSettings(raw: unknown): DbButtonSettings {
 export function databaseButtonForRun(data: DbData, action: Extract<DbMutation, { type: 'row.runButton' }>) {
   const trigger = data.schema.properties.find(({ id }) => id === action.propertyId);
   const settings = trigger?.type === 'button' ? trigger.button : undefined;
-  if (!settings || !databaseButtonSteps(settings).some((step) => step !== 'confirm'))
+  if (!settings || !databaseButtonSteps(settings).length)
     return fail('This button has no actions');
   if (JSON.stringify(settings) !== JSON.stringify(buttonSettings(action.expected)))
     return fail('This button changed. Open it again before running it.');
