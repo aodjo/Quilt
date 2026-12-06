@@ -9395,12 +9395,17 @@ try {
     { id: 'client', name: '클라이언트', color: 'default' }, { id: 'server', name: '서버', color: 'default' },
     { id: 'deployment', name: '배포', color: 'default' },
   ] } }, intake.id);
+  await mutate({ type: 'property.add', property: { id: 'reviewState', name: '검토 상태', type: 'status' } }, intake.id);
   await page.goto(`${origin}/${intake.id}`);
   await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
   const formSettings = page.locator('dialog.qdb-settings');
   await formSettings.getByRole('button', { name: t('dbx.layout.form'), exact: true }).click();
-  await formSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await formSettings.getByText(t('dbx.form.chooseInitialQuestions'), { exact: true }).waitFor();
+  await formSettings.getByRole('button', { name: t('dbx.form.generateQuestions', { count: '2' }), exact: true }).click();
   const formEditor = page.locator('.qdb-form-editor');
+  await formEditor.getByLabel(t('dbx.form.questionLabel'), { exact: true }).first().waitFor();
+  assert.equal(await formEditor.getByLabel(t('dbx.form.questionLabel'), { exact: true }).count(), 3);
+  assert.equal(await formEditor.getByText('검토 상태', { exact: true }).count(), 0);
   await formEditor.getByLabel(t('dbx.form.title'), { exact: true }).fill('워크스페이스 설문');
   await formEditor.getByLabel(t('dbx.form.questionLabel'), { exact: true }).first().fill('요청 제목');
   await formEditor.getByLabel(t('dbx.form.required'), { exact: true }).first().check();
@@ -9631,7 +9636,7 @@ try {
   await page.goto(`${origin}/${submissionsDb.id}`);
   await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
   await formSettings.getByRole('button', { name: t('dbx.layout.form'), exact: true }).click();
-  await formSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.form.generateQuestions', { count: '2' }), exact: true }).click();
   await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
   const submissionAccess = shareDialog.getByRole('combobox', { name: t('dbx.form.submissionAccess'), exact: true });
   await submissionAccess.waitFor();
@@ -9709,7 +9714,7 @@ try {
   await page.goto(`${origin}/${conditionalDb.id}`);
   await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
   await formSettings.getByRole('button', { name: t('dbx.layout.form'), exact: true }).click();
-  await formSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.form.generateQuestions', { count: '2' }), exact: true }).click();
   await formEditor.getByRole('button', { name: t('dbx.form.addCondition', { option: '디자인' }), exact: true }).click();
   const designBranch = formEditor.getByRole('group', { name: t('dbx.form.conditionGroup', { option: '디자인' }), exact: true });
   await designBranch.getByRole('combobox', { name: t('dbx.form.selectFollowUp'), exact: true }).selectOption('detail');
@@ -9851,6 +9856,47 @@ try {
   await noPeopleVisitor.getByRole('status').getByText(t('dbx.form.submitted'), { exact: true }).waitFor();
   await noPeopleVisitor.close();
   console.log('Verified: people search and single selection, disclosure confirmation, public preview, and anonymous submission');
+
+  stage = 'start an existing database form with only its title question';
+  const blankFormDb = await create('기존 속성으로 폼 만들기');
+  const blankFormEndpoint = `/api/database/${blankFormDb.id}`;
+  await mutate({ type: 'property.add', property: { id: 'notes', name: '기존 메모', type: 'text' } }, blankFormDb.id);
+  await mutate({ type: 'property.add', property: { id: 'workflow', name: '기존 상태', type: 'status' } }, blankFormDb.id);
+  const blankFormSeedDate = new Date().toISOString();
+  const beforeBlankForm = await mutate({ type: 'row.add', row: { id: 'existing', cells: { title: '보관할 행', notes: '기존 답변' },
+    createdAt: blankFormSeedDate, updatedAt: blankFormSeedDate } }, blankFormDb.id);
+  await page.goto(`${origin}/${blankFormDb.id}`);
+  async function showInitialQuestionChoices() {
+    await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
+    await formSettings.getByRole('button', { name: t('dbx.layout.form'), exact: true }).click();
+    await formSettings.getByRole('button', { name: t('dbx.form.generateOneQuestion'), exact: true }).waitFor();
+  }
+  await showInitialQuestionChoices();
+  await formSettings.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+  const afterCancel = await request<DbData>(owner, blankFormEndpoint);
+  assert.deepEqual(afterCancel.views, beforeBlankForm.views);
+  await showInitialQuestionChoices();
+  await formSettings.getByRole('button', { name: t('dbx.form.startFromScratch'), exact: true }).click();
+  const blankQuestions = formEditor.getByLabel(t('dbx.form.questionLabel'), { exact: true });
+  await blankQuestions.first().waitFor();
+  assert.equal(await blankQuestions.count(), 1);
+  const createdBlankForm = await request<DbData>(owner, blankFormEndpoint);
+  const blankForm = createdBlankForm.views.find(({ type }) => type === 'form')!;
+  assert.deepEqual(blankForm.form, { questions: [{ propertyId: 'title' }], workspaceResponses: true });
+  assert.deepEqual(createdBlankForm.schema.properties, beforeBlankForm.schema.properties);
+  assert.deepEqual(createdBlankForm.rows, beforeBlankForm.rows);
+  const blankFormResponse = await request<{ questions: { propertyId: string }[] }>(owner, `${blankFormEndpoint}/forms/${blankForm.id}`);
+  assert.deepEqual(blankFormResponse.questions.map(({ propertyId }) => propertyId), ['title']);
+  const addExistingQuestion = formEditor.getByRole('combobox', { name: t('dbx.form.addQuestion'), exact: true });
+  assert.equal(await addExistingQuestion.locator('option[value="workflow"]').count(), 0);
+  await addExistingQuestion.selectOption('notes');
+  await formEditor.getByRole('button', { name: t('dbx.form.save'), exact: true }).click();
+  await formEditor.getByRole('status').getByText(t('dbx.form.saved'), { exact: true }).waitFor();
+  const afterAddingExisting = await request<DbData>(owner, blankFormEndpoint);
+  assert.deepEqual(afterAddingExisting.views.find(({ id }) => id === blankForm.id)?.form?.questions.map(({ propertyId }) => propertyId),
+    ['title', 'notes']);
+  assert.deepEqual(afterAddingExisting.schema.properties, beforeBlankForm.schema.properties);
+  console.log('Verified: supported question count, cancelled view creation, title-only initialization, and later linking to an existing property');
 
   assert.deepEqual(errors, []);
   rmSync(join(root, '.playwright-mcp/database-failure.png'), { force: true });

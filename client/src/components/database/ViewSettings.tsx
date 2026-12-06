@@ -8,10 +8,12 @@ import {
   type DbConditionalColorOperation,
   type DbConditionalColorRule,
   type DbDependencySettings,
+  type DbFormView,
 } from '../../../../worker/src/lib/database-types';
 import { DATABASE_DATE_TYPES } from '../../../../worker/src/lib/database-date';
 import { supportsDatabaseConditionalColor } from '../../../../worker/src/lib/database-conditional-colors';
 import { pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
+import { supportsDatabaseFormQuestion } from '../../../../worker/src/lib/database-form';
 import {
   DEFAULT_DATABASE_GROUP_RANGE,
   getGroupProperty,
@@ -96,6 +98,9 @@ export function ViewSettings({
   const tab = blocked ? 'overview' : selectedTab;
   const overview = panel && tab === 'overview';
   const properties = data.schema.properties;
+  const initialQuestionCount = creating && draft.type === 'form'
+    ? properties.filter(({ type }) => type !== 'title' && supportsDatabaseFormQuestion(type)).length
+    : 0;
   const valueProperties = properties.filter(({ type }) => type !== 'button');
   const computedDateProperties = useMemo(() => computedDatabaseDateProperties({ schema: data.schema, computed: data.computed }),
     [data.schema, data.computed]);
@@ -197,7 +202,7 @@ export function ViewSettings({
       setBusy(false);
     }
   };
-  const save = async () => {
+  const save = async (form?: DbFormView) => {
     setBusy(true);
     setError('');
     try {
@@ -217,7 +222,7 @@ export function ViewSettings({
             condition: condition.statusTargets?.length === 0 ? { ...condition, statusTargets: undefined } : condition,
           };
         }) : []);
-      await onSave({ ...draft, filters, conditionalColors }, {
+      await onSave({ ...draft, filters, conditionalColors, ...(form && { form }) }, {
         subItemsEnabled: changeSubItems,
         dependencies: canConfigureDatabase ? dependencyDraft : undefined,
       });
@@ -765,12 +770,15 @@ export function ViewSettings({
           </p>
         )}
       </section>
+      {initialQuestionCount > 0 && (
+        <p className="qdb-form-start-description">{t('dbx.form.chooseInitialQuestions')}</p>
+      )}
       {(!overview || overviewChanged) && (tab === 'editProperties' || (tab === 'color.settings' && immediateColors) ? (
         <footer>
           <button type="button" onClick={onClose} disabled={busy}>{t('dbx.close')}</button>
         </footer>
       ) : (
-        <footer>
+        <footer data-form-question-choices={initialQuestionCount > 0 || undefined}>
           {onDelete && !readOnly && (
             <button
               type="button"
@@ -785,13 +793,25 @@ export function ViewSettings({
           <button type="button" onClick={onClose} disabled={busy}>
             {t('dbx.cancel')}
           </button>
+          {initialQuestionCount > 0 && <button
+            type="button"
+            disabled={busy || invalidGroupRange || !draft.name.trim()}
+            onClick={() => void save({
+              questions: properties.filter(({ type }) => type === 'title').map(({ id }) => ({ propertyId: id })),
+              workspaceResponses: true,
+            })}
+          >
+            {t('dbx.form.startFromScratch')}
+          </button>}
           <button
             type="button"
             className="qdb-primary"
             disabled={busy || invalidGroupRange || !draft.name.trim()}
             onClick={() => void save()}
           >
-            {t(readOnly ? 'dbx.apply' : 'dbx.save')}
+            {initialQuestionCount > 0
+              ? t(initialQuestionCount === 1 ? 'dbx.form.generateOneQuestion' : 'dbx.form.generateQuestions', { count: initialQuestionCount })
+              : t(readOnly ? 'dbx.apply' : 'dbx.save')}
           </button>
         </footer>
       ))}

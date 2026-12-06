@@ -992,6 +992,13 @@
 .qdb-property-rule input[type='number'] {
   width: 78px;
 }
+.qdb-form-start-description {
+  margin: 0;
+  padding: 0 18px 14px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
 .qdb-settings > footer {
   display: flex;
   align-items: center;
@@ -999,6 +1006,9 @@
   gap: 8px;
   padding: 12px 18px;
   border-top: 1px solid var(--border-color);
+}
+.qdb-settings > footer[data-form-question-choices] {
+  flex-wrap: wrap;
 }
 .qdb-settings > footer > button {
   display: flex;
