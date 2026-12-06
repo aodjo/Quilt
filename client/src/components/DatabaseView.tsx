@@ -1155,6 +1155,8 @@ function DatabasePanel({
       {view.type === 'form' && !archivedOnly ? <DatabaseFormView key={view.id} databaseId={pageId} view={view} data={data}
         respondentName={context.user?.name || context.user?.username}
         initialSettingsOpen={newFormSettingsView === view.id}
+        onRename={canConfigure && !publicLink ? (name) => mutate({ type: 'view.update', id: view.id, patch: { name } }) : undefined}
+        onDelete={canConfigure && !publicLink && !fixedViewId && data.views.length > 1 ? () => deleteView(view.id) : undefined}
         onSave={canConfigure && !publicLink ? (form, formProperties, formPropertyEdits) =>
           mutate({ type: 'view.update', id: view.id, patch: { form },
             ...(formProperties.length && { formProperties }), ...(formPropertyEdits.length && { formPropertyEdits }),

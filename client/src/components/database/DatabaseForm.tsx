@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, Copy, ExternalLink, GitBranch, Link2, Paperclip, Plus, Settings2, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, Copy, ExternalLink, GitBranch, Link2, Paperclip, Plus, Trash2 } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ApiError, getDatabaseForm, getDatabaseFormEmailPreference, getDatabaseFormSharing, getPublicDatabaseForm,
@@ -25,6 +25,7 @@ import type {
 } from '../../../../worker/src/lib/database-types';
 import { DatabaseFormReferenceInput, type SearchFormReferences, type SearchFormRelations } from './DatabaseFormReferenceInput';
 import { DatabaseFormAppearance, DatabaseFormCover, DatabaseFormIcon } from './DatabaseFormAppearance';
+import { DatabaseFormSettings } from './DatabaseFormSettings';
 import './database-form.css';
 
 type SaveForm = (form: DbFormView, newProperties: DbFormNewProperty[], propertyEdits: DbFormPropertyEdit[]) => Promise<unknown>;
@@ -521,11 +522,13 @@ function FormEmailPreference({ databaseId, viewId }: { databaseId: string; viewI
   </div>;
 }
 
-function FormEditor({ databaseId, data, view, onSave, respondentName, initialSettingsOpen }: {
+function FormEditor({ databaseId, data, view, onSave, onRename, onDelete, respondentName, initialSettingsOpen }: {
   databaseId: string;
   data: DbData;
   view: DbView;
   onSave: SaveForm;
+  onRename: (name: string) => Promise<unknown>;
+  onDelete?: () => Promise<void>;
   respondentName?: string;
   initialSettingsOpen?: boolean;
 }) {
@@ -536,8 +539,6 @@ function FormEditor({ databaseId, data, view, onSave, respondentName, initialSet
   const [newQuestion, setNewQuestion] = useState<{ name: string; type: DbFormPropertyType; showWhen?: DbFormQuestionCondition }>();
   const [editingBranch, setEditingBranch] = useState<DbFormQuestionCondition>();
   const [preview, setPreview] = useState(false);
-  const [showSubmitScreen, setShowSubmitScreen] = useState(initialSettingsOpen ?? false);
-  const submitScreenId = useId();
   const [previewSharing, setPreviewSharing] = useState<DbFormSharing>();
   const [busy, setBusy] = useState(false);
   const [uploadingAppearance, setUploadingAppearance] = useState(false);
@@ -678,6 +679,10 @@ function FormEditor({ databaseId, data, view, onSave, respondentName, initialSet
     change({ questions: [...form.questions, { ...newDatabaseFormQuestion(property.id, property.type),
       ...(newQuestion.showWhen && { showWhen: newQuestion.showWhen }) }] });
     setNewQuestion(undefined);
+  }
+  function addExistingQuestion(id: string) {
+    const property = available.find((entry) => entry.id === id);
+    if (property) change({ questions: [...form.questions, newDatabaseFormQuestion(property.id, property.type)] });
   }
   async function save() {
     const changes = Object.values(edits);
@@ -844,7 +849,7 @@ function FormEditor({ databaseId, data, view, onSave, respondentName, initialSet
   function renderNewQuestion(condition?: DbFormQuestionCondition) {
     if (newQuestion && (condition ? sameCondition(newQuestion.showWhen, condition) : !newQuestion.showWhen)) return <div className="qdb-form-question-card">
         <label className="qdb-form-question">{t('dbx.form.newQuestionName')}
-          <input value={newQuestion.name} maxLength={MAX_DATABASE_PROPERTY_NAME_LENGTH}
+          <input autoFocus value={newQuestion.name} maxLength={MAX_DATABASE_PROPERTY_NAME_LENGTH}
             onChange={(event) => setNewQuestion({ ...newQuestion, name: event.target.value })} />
         </label>
         <label className="qdb-form-question">{t('dbx.form.newQuestionType')}
@@ -871,12 +876,39 @@ function FormEditor({ databaseId, data, view, onSave, respondentName, initialSet
     </div>;
   }
 
+  const submitSettings = <fieldset className="qdb-form-submit-settings" aria-label={t('dbx.form.submitScreen')} disabled={busy}>
+    <div className="qdb-form-submit-settings-fields">
+      <label className="qdb-form-question">{t('dbx.form.submitButtonText')}
+        <input value={form.submitScreen?.buttonText ?? ''} placeholder={t('dbx.form.submit')} maxLength={200}
+          onChange={(event) => updateSubmitScreen({ buttonText: event.target.value })} />
+      </label>
+      <label className="qdb-form-question">{t('dbx.form.submitButtonColor')}
+        <select value={form.submitScreen?.buttonColor ?? 'default'} onChange={(event) => {
+          const buttonColor = DATABASE_OPTION_COLORS.find((color) => color === event.target.value);
+          updateSubmitScreen({ buttonColor });
+        }}>
+          {DATABASE_OPTION_COLORS.map((color) => <option key={color} value={color}>{t(`dbx.property.color.${color}`)}</option>)}
+        </select>
+      </label>
+      <label className="qdb-form-question">{t('dbx.form.confirmationTitle')}
+        <input value={form.submitScreen?.confirmationTitle ?? ''} placeholder={t('dbx.form.submitted')} maxLength={200}
+          onChange={(event) => updateSubmitScreen({ confirmationTitle: event.target.value })} />
+      </label>
+      <label className="qdb-form-question">{t('dbx.form.confirmationBody')}
+        <textarea value={form.submitScreen?.confirmationBody ?? ''} maxLength={4000}
+          onChange={(event) => updateSubmitScreen({ confirmationBody: event.target.value })} />
+      </label>
+      <FormEmailPreference key={view.id} databaseId={databaseId} viewId={view.id} />
+    </div>
+  </fieldset>;
+
   return <section className="qdb-form-editor">
     <div className="qdb-form-actions">
-      {!preview && <button className="modal-btn" type="button" aria-expanded={showSubmitScreen} aria-controls={submitScreenId}
-        onClick={() => setShowSubmitScreen(!showSubmitScreen)}>
-        <Settings2 size={15} aria-hidden="true" />{t('dbx.form.settings')}
-      </button>}
+      <DatabaseFormSettings name={view.name} initialOpen={initialSettingsOpen} hidden={preview} available={available}
+        onRename={onRename} onAddExisting={addExistingQuestion} onDelete={onDelete}
+        onCreateQuestion={(type) => setNewQuestion((current) => ({ name: current?.showWhen ? '' : current?.name ?? '', type }))}>
+        {submitSettings}
+      </DatabaseFormSettings>
       <button className="modal-btn" type="button" aria-pressed={preview} disabled={uploadingAppearance} onClick={() => setPreview(!preview)}>
         {t(preview ? 'dbx.form.editor' : 'dbx.form.preview')}
       </button>
@@ -887,32 +919,6 @@ function FormEditor({ databaseId, data, view, onSave, respondentName, initialSet
     </div>
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
-    {!preview && <fieldset className="qdb-form-submit-settings" id={submitScreenId} disabled={busy} hidden={!showSubmitScreen}>
-      <legend>{t('dbx.form.submitScreen')}</legend>
-      <div className="qdb-form-submit-settings-fields">
-        <label className="qdb-form-question">{t('dbx.form.submitButtonText')}
-          <input value={form.submitScreen?.buttonText ?? ''} placeholder={t('dbx.form.submit')} maxLength={200}
-            onChange={(event) => updateSubmitScreen({ buttonText: event.target.value })} />
-        </label>
-        <label className="qdb-form-question">{t('dbx.form.submitButtonColor')}
-          <select value={form.submitScreen?.buttonColor ?? 'default'} onChange={(event) => {
-            const buttonColor = DATABASE_OPTION_COLORS.find((color) => color === event.target.value);
-            updateSubmitScreen({ buttonColor });
-          }}>
-            {DATABASE_OPTION_COLORS.map((color) => <option key={color} value={color}>{t(`dbx.property.color.${color}`)}</option>)}
-          </select>
-        </label>
-        <label className="qdb-form-question">{t('dbx.form.confirmationTitle')}
-          <input value={form.submitScreen?.confirmationTitle ?? ''} placeholder={t('dbx.form.submitted')} maxLength={200}
-            onChange={(event) => updateSubmitScreen({ confirmationTitle: event.target.value })} />
-        </label>
-        <label className="qdb-form-question">{t('dbx.form.confirmationBody')}
-          <textarea value={form.submitScreen?.confirmationBody ?? ''} maxLength={4000}
-            onChange={(event) => updateSubmitScreen({ confirmationBody: event.target.value })} />
-        </label>
-        {showSubmitScreen && <FormEmailPreference key={view.id} databaseId={databaseId} viewId={view.id} />}
-      </div>
-    </fieldset>}
     {preview ? <ResponseForm schema={{ ...schema, responseIdentity: previewIdentity,
       questions: publicPreview ? schema.questions.filter(({ type, propertyId }) =>
         supportsPublicFormQuestion(type, previewSharing?.publicRelationQuestions?.includes(propertyId))) : schema.questions,
@@ -927,10 +933,7 @@ function FormEditor({ databaseId, data, view, onSave, respondentName, initialSet
       {renderQuestionList(form.questions.filter(({ showWhen }) => !showWhen))}
       {!!available.length && <label className="qdb-form-question">
         <span><Plus size={14} /> {t('dbx.form.addQuestion')}</span>
-        <select value="" onChange={(event) => {
-          const property = available.find(({ id }) => id === event.target.value);
-          if (property) change({ questions: [...form.questions, newDatabaseFormQuestion(property.id, property.type)] });
-        }}>
+        <select value="" onChange={(event) => addExistingQuestion(event.target.value)}>
           <option value="">{t('dbx.form.choose')}</option>
           {available.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
         </select>
@@ -940,11 +943,13 @@ function FormEditor({ databaseId, data, view, onSave, respondentName, initialSet
   </section>;
 }
 
-export function DatabaseFormView({ databaseId, data, view, onSave, respondentName, initialSettingsOpen }: {
+export function DatabaseFormView({ databaseId, data, view, onSave, onRename, onDelete, respondentName, initialSettingsOpen }: {
   databaseId: string; data: DbData; view: DbView; onSave?: SaveForm; respondentName?: string;
+  onRename?: (name: string) => Promise<unknown>;
+  onDelete?: () => Promise<void>;
   initialSettingsOpen?: boolean;
 }) {
-  if (onSave) return <FormEditor databaseId={databaseId} data={data} view={view} onSave={onSave}
+  if (onSave && onRename) return <FormEditor databaseId={databaseId} data={data} view={view} onSave={onSave} onRename={onRename} onDelete={onDelete}
     respondentName={respondentName} initialSettingsOpen={initialSettingsOpen} />;
   return <div className="qdb-form-editor">
     <FormSharing databaseId={databaseId} viewId={view.id} />
