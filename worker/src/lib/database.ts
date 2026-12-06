@@ -5,6 +5,7 @@ import type {
   DbButtonEditPages,
   DbButtonMessage,
   DbButtonMessagePart,
+  DbButtonOpen,
   DbButtonSettings,
   DbButtonStep,
   DbButtonVariable,
@@ -37,13 +38,14 @@ import type {
   DbView,
 } from './database-types';
 import { buttonFormulaOutputError, validateFormula } from './database-formula';
-import { databaseButtonEdits, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError } from './database-button';
+import { databaseButtonEdits, databaseButtonOpeningOrderValid, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError } from './database-button';
 import { isCompleteDatabaseFilter } from './database-filter-match';
 import {
   DATABASE_OPTION_COLORS as COLORS,
   DATABASE_BUTTON_TARGET_TYPES,
   BUTTON_MESSAGE_CONTEXT,
   MAX_BUTTON_CONFIRMATION_LENGTH,
+  MAX_BUTTON_OPEN_ACTIONS,
   MAX_BUTTON_PAGE_CREATE_ACTIONS,
   MAX_BUTTON_MESSAGE_LENGTH,
   MAX_BUTTON_MESSAGE_PARTS,
@@ -542,6 +544,30 @@ function buttonPageCreation(create: Record<string, unknown>): DbButtonCreatePage
   };
 }
 
+function buttonOpenTarget(raw: unknown): DbButtonOpen {
+  const open = object(raw, 'button destination');
+  switch (open.kind) {
+    case 'row':
+    case 'created':
+      if (open.mode !== 'side' && open.mode !== 'center' && open.mode !== 'page') return fail('Invalid button page mode');
+      return open.kind === 'row' ? { kind: 'row', mode: open.mode } : {
+        kind: 'created', mode: open.mode, ...(open.creationId !== undefined && { creationId: id(open.creationId) }),
+      };
+    case 'page':
+      return { kind: 'page', pageId: id(open.pageId) };
+    case 'variable':
+      if (open.mode !== 'side' && open.mode !== 'center' && open.mode !== 'page') return fail('Invalid button page mode');
+      return { kind: 'variable', variableId: id(open.variableId), mode: open.mode };
+    case 'url': {
+      const url = databaseButtonUrl(text(open.url, 'button URL', 2000));
+      if (!url) return fail('A button URL must be an HTTP or HTTPS address');
+      return { kind: 'url', url };
+    }
+    default:
+      return fail('Invalid button destination');
+  }
+}
+
 function buttonSettings(raw: unknown): DbButtonSettings {
   const value = object(raw, 'button settings');
   const settings: DbButtonSettings = {};
@@ -559,32 +585,17 @@ function buttonSettings(raw: unknown): DbButtonSettings {
     if (!settings.confirm.accept || !settings.confirm.cancel)
       fail('Button confirmation requires a message and both labels');
   }
-  if (value.open !== undefined) {
-    const open = object(value.open, 'button destination');
-    switch (open.kind) {
-      case 'row':
-      case 'created':
-        if (open.mode !== 'side' && open.mode !== 'center' && open.mode !== 'page') return fail('Invalid button page mode');
-        settings.open = open.kind === 'row' ? { kind: 'row', mode: open.mode } : {
-          kind: 'created', mode: open.mode, ...(open.creationId !== undefined && { creationId: id(open.creationId) }),
-        };
-        break;
-      case 'page':
-        settings.open = { kind: 'page', pageId: id(open.pageId) };
-        break;
-      case 'variable':
-        if (open.mode !== 'side' && open.mode !== 'center' && open.mode !== 'page') return fail('Invalid button page mode');
-        settings.open = { kind: 'variable', variableId: id(open.variableId), mode: open.mode };
-        break;
-      case 'url': {
-        const url = databaseButtonUrl(text(open.url, 'button URL', 2000));
-        if (!url) return fail('A button URL must be an HTTP or HTTPS address');
-        settings.open = { kind: 'url', url };
-        break;
-      }
-      default:
-        return fail('Invalid button destination');
-    }
+  if (value.open !== undefined) settings.open = buttonOpenTarget(value.open);
+  if (value.openPages !== undefined) {
+    const actions = array(value.openPages, 'button opening actions');
+    if (actions.length + Number(!!settings.open) > MAX_BUTTON_OPEN_ACTIONS)
+      fail('Too many button opening actions');
+    const openings = actions.map((raw) => {
+      const action = object(raw, 'button opening action');
+      return { id: id(action.id), target: buttonOpenTarget(action.target) };
+    });
+    unique(openings.map(({ id }) => id), 'button opening actions');
+    if (openings.length) settings.openPages = openings;
   }
   if (value.pageIcon !== undefined) {
     const icon = text(value.pageIcon, 'button page icon', 100).trim();
@@ -637,6 +648,7 @@ function buttonSettings(raw: unknown): DbButtonSettings {
       return fail('The button step order must include every step once');
     if (requested.some((step, index) => step !== steps[index])) settings.order = requested;
   }
+  if (!databaseButtonOpeningOrderValid(settings)) fail('A URL can only be the first opening action');
   const variableError = databaseButtonVariableError(settings);
   if (variableError) fail(variableError);
   return settings;

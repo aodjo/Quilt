@@ -480,6 +480,50 @@ test('button navigation resolves page variables in their phase and preserves the
   }
 });
 
+test('ordered button openings retain the first URL, select the last page and respect confirmation', async () => {
+  const f = await fixture();
+  try {
+    const document = await f.create('Intermediate', 'doc');
+    await f.addRow('trigger', 'Source');
+    const url = 'https://example.test/guide';
+    const settings: DbButtonSettings = {
+      open: { kind: 'url', url },
+      openPages: [
+        { id: 'document', target: { kind: 'page', pageId: document.id } },
+        { id: 'row', target: { kind: 'row', mode: 'center' } },
+      ],
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'links', name: 'Open links', type: 'button', button: settings } });
+    const press = { type: 'row.runButton', id: 'trigger', propertyId: 'links', expected: settings, requestId: crypto.randomUUID() } as const;
+    for (const result of await Promise.all([f.mutate(press), f.mutate(press)])) {
+      assert.deepEqual(result.buttonOpened, { kind: 'row', mode: 'center' });
+      assert.equal(result.buttonOpenedUrl, url);
+    }
+    const tooLate: DbButtonSettings = { ...settings, order: ['openPage:document', 'open', 'openPage:row'] };
+    const rejected = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+      type: 'property.update', id: 'links', patch: { button: tooLate },
+    });
+    assert.equal(rejected.status, 400);
+
+    const split: DbButtonSettings = {
+      open: { kind: 'row', mode: 'side' },
+      openPages: [{ id: 'website', target: { kind: 'url', url } }],
+      confirm: { message: 'Continue?', accept: 'Continue', cancel: 'Cancel' },
+      order: ['openPage:website', 'confirm', 'open'],
+    };
+    await f.mutate({ type: 'property.update', id: 'links', patch: { button: split } });
+    const phased = { ...press, expected: split, requestId: crypto.randomUUID() };
+    const before = await f.mutate({ ...phased, phase: 'beforeConfirmation' });
+    assert.deepEqual(before.buttonOpened, { kind: 'url', url });
+    assert.equal(before.buttonOpenedUrl, undefined);
+    const after = await f.mutate({ ...phased, phase: 'afterConfirmation' });
+    assert.deepEqual(after.buttonOpened, { kind: 'row', mode: 'side' });
+    assert.equal(after.buttonOpenedUrl, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
 test('button page creation steps keep independent destinations and references across confirmation', async () => {
   const f = await fixture();
   try {

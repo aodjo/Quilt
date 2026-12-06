@@ -1,5 +1,5 @@
 import { validateFormula } from './database-formula';
-import type { DbButtonCreatePage, DbButtonPhase, DbButtonSettings, DbButtonStep, DbButtonVariable } from './database-types';
+import type { DbButtonCreatePage, DbButtonOpen, DbButtonPhase, DbButtonSettings, DbButtonStep, DbButtonVariable } from './database-types';
 
 export const databaseButtonCreationStep = (id?: string): DbButtonStep => id === undefined ? 'create' : `createPage:${id}`;
 
@@ -7,6 +7,13 @@ export function databaseButtonCreations(settings: DbButtonSettings) {
   const actions = new Map<DbButtonStep, DbButtonCreatePage & { id?: string }>();
   if (settings.create) actions.set('create', settings.create);
   for (const action of settings.createPages ?? []) actions.set(databaseButtonCreationStep(action.id), action);
+  return actions;
+}
+
+export function databaseButtonOpenings(settings: DbButtonSettings) {
+  const actions = new Map<DbButtonStep, DbButtonOpen>();
+  if (settings.open) actions.set('open', settings.open);
+  for (const { id, target } of settings.openPages ?? []) actions.set(`openPage:${id}`, target);
   return actions;
 }
 
@@ -24,7 +31,7 @@ export function databaseButtonSteps(settings: DbButtonSettings): DbButtonStep[] 
   defaults.push(...databaseButtonCreations(settings).keys());
   if (settings.pageIcon !== undefined) defaults.push('pageIcon');
   if (settings.notify) defaults.push('notify');
-  if (settings.open) defaults.push('open');
+  defaults.push(...databaseButtonOpenings(settings).keys());
   if (!settings.order) return defaults;
   const active = settings.order.filter((step) => defaults.includes(step));
   return [...active, ...defaults.filter((step) => !active.includes(step))];
@@ -40,8 +47,14 @@ export function databaseButtonPhaseSteps(settings: DbButtonSettings, phase?: DbB
 
 export function databaseButtonUsesSequence(settings?: DbButtonSettings) {
   return !!(settings?.order?.length || settings?.create || settings?.createPages?.length || settings?.notify || settings?.editPages?.length ||
-    settings?.variables?.length || settings?.pageIcon !== undefined || Array.isArray(settings?.confirm?.message) ||
+    settings?.openPages?.length || settings?.variables?.length || settings?.pageIcon !== undefined || Array.isArray(settings?.confirm?.message) ||
     settings?.edits?.some(({ formula }) => formula !== undefined));
+}
+
+export function databaseButtonOpeningOrderValid(settings: DbButtonSettings) {
+  const openings = databaseButtonOpenings(settings);
+  const ordered = databaseButtonSteps(settings).filter((step) => openings.has(step));
+  return !ordered.slice(1).some((step) => openings.get(step)?.kind === 'url');
 }
 
 export function databaseButtonNeedsBeforeConfirmation(settings: DbButtonSettings) {
@@ -79,21 +92,22 @@ export function databaseButtonVariableError(settings: DbButtonSettings): string 
     names.add(label);
   }
   const creations = databaseButtonCreations(settings);
+  const openings = databaseButtonOpenings(settings);
   const created = new Set<DbButtonStep>();
   for (const [step, available] of databaseButtonVariableScopes(settings)) {
     const scalar = databaseButtonFormulaVariables(available);
     const scope = databaseButtonVariableNames(scalar);
+    const destination = openings.get(step);
     let formulae: string[] = [];
     if (step.startsWith('variables:')) {
       const definitions = settings.variables![Number(step.slice('variables:'.length))];
       if (definitions.some(({ page }) => page?.kind === 'created' && !created.has(databaseButtonCreationStep(page.creationId))))
         return 'Add the page before assigning it to a variable.';
       formulae = definitions.flatMap(({ formula }) => formula === undefined ? [] : [formula]);
-    } else if (step === 'open') {
-      const destination = settings.open;
-      if (destination?.kind === 'created' && !created.has(databaseButtonCreationStep(destination.creationId)))
+    } else if (destination) {
+      if (destination.kind === 'created' && !created.has(databaseButtonCreationStep(destination.creationId)))
         return 'Add the page before opening it.';
-      if (destination?.kind === 'variable' && !available.some(({ id, page }) => id === destination.variableId && !!page))
+      if (destination.kind === 'variable' && !available.some(({ id, page }) => id === destination.variableId && !!page))
         return 'Define a page variable before opening it.';
     } else if (step === 'notify' || step === 'confirm') {
       const message = step === 'notify' ? settings.notify?.message : settings.confirm?.message;

@@ -62,6 +62,7 @@ export type DbButtonOpenTarget =
   | { kind: 'page'; pageId: string }
   | { kind: 'url'; url: string };
 export type DbButtonOpen = DbButtonOpenTarget | { kind: 'variable'; variableId: string; mode: DbRowOpenMode };
+export const MAX_BUTTON_OPEN_ACTIONS = 5;
 export type DbButtonEdit = {
   propertyId: string;
   propertyType: (typeof DATABASE_BUTTON_TARGET_TYPES)[number];
@@ -113,12 +114,13 @@ export type DbButtonVariable = {
 } & ({ formula: string; page?: never } | { page: DbButtonPageReference; formula?: never });
 export type DbButtonStep =
   | 'confirm' | 'editRow' | `editPages:${number}` | 'create' | `createPage:${string}`
-  | 'pageIcon' | 'notify' | 'open' | `variables:${number}`;
+  | 'pageIcon' | 'notify' | 'open' | `openPage:${string}` | `variables:${number}`;
 export type DbButtonPhase = 'beforeConfirmation' | 'afterConfirmation';
 export interface DbButtonSettings {
   label?: string;
   confirm?: { message: DbButtonMessage; accept: string; cancel: string };
   open?: DbButtonOpen;
+  openPages?: Array<{ id: string; target: DbButtonOpen }>;
   pageIcon?: string;
   edits?: DbButtonEdit[];
   editPages?: DbButtonEditPages[];
@@ -425,6 +427,7 @@ export interface DbData {
   buttonCreatedItems?: Record<string, DbButtonCreatedItem>;
   /** Navigation requested by the button phase that just completed. */
   buttonOpened?: DbButtonOpenTarget;
+  buttonOpenedUrl?: string;
   buttonConfirmationMessage?: string;
   views: DbView[];
   defaultViewId: string;
