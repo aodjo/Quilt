@@ -58,6 +58,7 @@ import {
 } from '../lib/database-property-comments';
 import { databaseRowLayoutTabRelation, databaseRowLayoutTabRows } from '../lib/database-row-layout';
 import { evaluateDatabase } from '../lib/database-formula';
+import { renderDatabaseButtonMessage } from '../lib/database-button-message';
 import { projectChartGroupScopes } from '../lib/database-chart';
 import { conditionalColorUsesPeople, projectDatabaseConditionalColors } from '../lib/database-conditional-colors';
 import { projectDatabaseGroupSettings } from '../lib/database-grouping';
@@ -1891,6 +1892,7 @@ async function runButtonWithEffects(
   const actor = c.get('userId');
   const requestId = normalizeDatabaseHistoryId(action.requestId);
   const hash = await requestFingerprint(JSON.stringify([action.id, action.propertyId, action.expected]));
+  const ranAt = new Date();
   for (let attempt = 0; attempt < 8; attempt++) {
     const source = await allowed(c, databaseId, true);
     const old = await stored(db, source);
@@ -1921,15 +1923,25 @@ async function runButtonWithEffects(
     const next = createdHere?.next ?? edited;
     if (!createdHere && edited.revision !== old.data.revision) await validateReferences(db, actor, source, edited, old.data);
     const recipients = settings.notify?.recipients;
+    const trigger = edited.rows.find(({ id }) => id === action.id)!;
     let recipientIds: string[] | undefined;
     if (recipients?.kind === 'people') recipientIds = recipients.userIds;
     else if (recipients?.kind === 'property') {
       if (!edited.schema.properties.some(({ id, type }) => id === recipients.propertyId && type === 'person'))
         return deny('The button People property is unavailable', 409);
-      const values = edited.rows.find(({ id }) => id === action.id)?.cells[recipients.propertyId];
+      const values = trigger.cells[recipients.propertyId];
       recipientIds = Array.isArray(values) ? values.filter((value): value is string => typeof value === 'string') : [];
     }
     const activity = workspaceActivityActor(c.get('user'));
+    let message: string | undefined;
+    if (settings.notify && recipientIds?.length) {
+      try {
+        message = await renderDatabaseButtonMessage(db, source, edited, trigger, settings.notify.message,
+          activity.authorName, ranAt);
+      } catch (error) {
+        return deny(error instanceof Error ? error.message : 'The notification message could not be calculated.', 400);
+      }
+    }
     const options = { bulkActorId: actor, editorId: actor, trackRowEdits: true };
     const sourceWrite = await prepareDatabaseCommit(db, source, old, next, createdHere ? [createdHere.child] : [],
       next.revision !== old.data.revision, undefined, activity, options);
@@ -1944,12 +1956,12 @@ async function runButtonWithEffects(
       .bind(...key, actor, source.id, sourceWrite.token,
         ...(targetWrite && remote ? [remote.target.id, targetWrite.token] : []),
         hash, created?.result.databaseId ?? null, created?.result.rowId ?? null, created?.result.pageId ?? null);
-    const reminders = settings.notify && recipientIds?.length ? [recordButtonNotifications(db, {
+    const notifications = message !== undefined && recipientIds ? [recordButtonNotifications(db, {
       pageId: source.id, generation: source.createdAt, requestId, rowId: action.id,
-      actorName: activity.authorName, message: settings.notify.message, recipientIds, createdAt: Date.now(),
+      actorName: activity.authorName, message, recipientIds, createdAt: ranAt.getTime(),
     })] : [];
     try {
-      await db.batch([...sourceWrite.statements, ...(targetWrite?.statements ?? []), receipt, ...reminders]);
+      await db.batch([...sourceWrite.statements, ...(targetWrite?.statements ?? []), receipt, ...notifications]);
     } catch (error) {
       if (error instanceof Error && /(?:NOT NULL constraint failed: database_button_runs\.request_hash|UNIQUE constraint failed: database_button_runs\.source_id)/.test(error.message))
         continue;

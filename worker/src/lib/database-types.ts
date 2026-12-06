@@ -71,6 +71,17 @@ export interface DbButtonCreatedItem {
   rowId: string;
   pageId: string;
 }
+export const MAX_BUTTON_MESSAGE_LENGTH = 2000;
+export const MAX_BUTTON_MESSAGE_PARTS = 24;
+export const BUTTON_MESSAGE_CONTEXT = ['row', 'creator', 'actor', 'runDate', 'runTime'] as const;
+export type DbButtonMessagePart =
+  | { type: 'text'; text: string }
+  | { type: 'property'; propertyId: string }
+  | { type: 'user'; userId: string }
+  | { type: 'formula'; source: string }
+  | { type: 'context'; value: (typeof BUTTON_MESSAGE_CONTEXT)[number] };
+export const buttonMessageProperty = (property: Pick<DbProperty, 'type'>) =>
+  !['button', 'file', 'relation'].includes(property.type);
 export interface DbButtonSettings {
   label?: string;
   confirm?: { message: string; accept: string; cancel: string };
@@ -78,7 +89,7 @@ export interface DbButtonSettings {
   edits?: DbButtonEdit[];
   notify?: {
     recipients: { kind: 'people'; userIds: string[] } | { kind: 'property'; propertyId: string };
-    message: string;
+    message: string | DbButtonMessagePart[];
   };
   create?: {
     databaseId: string | null;

@@ -567,16 +567,11 @@ interface Budget {
 }
 
 /** Pure evaluation: only the supplied authorized related databases are traversed. */
-export function evaluateDatabase(
+function databaseEvaluation(
   data: DbData,
   related: Record<string, DbData>,
-  now: Date = new Date(),
-): {
-  computed: Record<string, Record<string, DbValue>>;
-  errors: Record<string, Record<string, string>>;
-} {
-  const computed: Record<string, Record<string, DbValue>> = Object.create(null),
-    errors: Record<string, Record<string, string>> = Object.create(null);
+  now: Date,
+) {
   const cache = new Map<string, DbValue>(),
     failures = new Map<string, Error>(),
     active = new Set<string>(),
@@ -599,6 +594,19 @@ export function evaluateDatabase(
       databases.set(database, result);
     }
     return result;
+  };
+  const parse = (source: string) => {
+    let ast = parsed.get(source);
+    if (!ast) {
+      try {
+        ast = new Parser(source).parse();
+      } catch (error) {
+        ast = error instanceof Error ? error : new FormulaError('Invalid formula.');
+      }
+      parsed.set(source, ast);
+    }
+    if (ast instanceof Error) throw ast;
+    return ast;
   };
   const tick = (budget: Budget, depth: number, charge = 1) => {
     if (depth > LIMIT.depth) fail('Calculation nesting is too deep.', true);
@@ -718,24 +726,7 @@ export function evaluateDatabase(
         const source = property.formula ?? '';
         if (!source.trim()) value = null;
         // A property owns its context; it cannot capture a caller's map current/index.
-        else {
-          let ast = parsed.get(source);
-          if (!ast) {
-            try {
-              ast = new Parser(source).parse();
-            } catch (error) {
-              ast = error instanceof Error ? error : new FormulaError('Invalid formula.');
-            }
-            parsed.set(source, ast);
-          }
-          if (ast instanceof Error) throw ast;
-          value = evaluate(
-            ast,
-            { database: context.database, row: context.row },
-            budget,
-            depth + 1,
-          );
-        }
+        else value = evaluate(parse(source), { database: context.database, row: context.row }, budget, depth + 1);
       } else if (property.type === 'relation')
         value = references(context, property).rows.map((row) => row.id);
       else if (property.type === 'rollup') {
@@ -1084,12 +1075,37 @@ export function evaluateDatabase(
       }
     }
   };
+  return {
+    cell(row: DbRow, id: string) {
+      return resolve({ database: data, row }, id, { operations: 0 }, 0);
+    },
+    property(row: DbRow, property: DbProperty) {
+      const budget = { operations: 0 };
+      return formulaPropertyValue(property, resolve({ database: data, row }, property.id, budget, 0), budget, 0);
+    },
+    expression(row: DbRow, source: string) {
+      return evaluate(parse(source), { database: data, row }, { operations: 0 }, 0);
+    },
+  };
+}
+
+export function evaluateDatabase(
+  data: DbData,
+  related: Record<string, DbData>,
+  now: Date = new Date(),
+): {
+  computed: Record<string, Record<string, DbValue>>;
+  errors: Record<string, Record<string, string>>;
+} {
+  const computed: Record<string, Record<string, DbValue>> = Object.create(null);
+  const errors: Record<string, Record<string, string>> = Object.create(null);
+  const evaluation = databaseEvaluation(data, related, now);
   for (const row of data.rows) {
     const cells: Record<string, DbValue> = Object.create(null);
     computed[row.id] = cells;
     for (const property of data.schema.properties) {
       try {
-        cells[property.id] = resolve({ database: data, row }, property.id, { operations: 0 }, 0);
+        cells[property.id] = evaluation.cell(row, property.id);
       } catch (error) {
         cells[property.id] = null;
         (errors[row.id] ??= Object.create(null))[property.id] =
@@ -1098,4 +1114,14 @@ export function evaluateDatabase(
     }
   }
   return { computed, errors };
+}
+
+export function evaluateDatabaseRowMessage(data: DbData, databaseId: string, now: Date) {
+  // The notice is delivered to viewers of this database. Keep the evaluation
+  // within that database so a sender's access to other sources cannot leak.
+  const evaluation = databaseEvaluation(data, { [databaseId]: data }, now);
+  return {
+    property: evaluation.property,
+    expression: (row: DbRow, source: string) => format(evaluation.expression(row, source)),
+  };
 }

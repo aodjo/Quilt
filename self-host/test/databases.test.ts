@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { Hono } from 'hono';
 import type { AppEnv, Comment, Page, Workspace, TrashPreview } from '../../worker/src/types';
 import type {
-  DbConditionalColorOperation, DbConditionalColorRule, DbData, DbDeletedProperty, DbFilter, DbFilterExpression,
+  DbButtonSettings, DbConditionalColorOperation, DbConditionalColorRule, DbData, DbDeletedProperty, DbFilter, DbFilterExpression,
   DbLinkedPropertyOperation, DbMutation, DbRowPageOptions, DbRowPropertyPlacement,
   DbRowLayoutTabOperation, DbRowPropertyModuleOperation, DbRowPropertySectionOperation, DbTemplate, DbValue,
 } from '../../worker/src/lib/database-types';
@@ -267,6 +267,67 @@ test('database button notifications reach eligible fixed or row recipients once 
     assert.equal((await unread('member')).length, 1);
     await f.mutate({ type: 'row.delete', id: 'task' });
     assert.deepEqual(await unread('member'), []);
+  } finally {
+    await f.close();
+  }
+});
+
+test('database button messages resolve mentions and formulas from the committed trigger row', async () => {
+  const f = await fixture();
+  try {
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    }, headers)).status, 200);
+    await f.mutate({ type: 'property.add', property: { id: 'units', name: 'Units', type: 'number' } });
+    await f.mutate({ type: 'property.add', property: {
+      id: 'status', name: 'Status', type: 'select', options: [{ id: 'ready', name: 'Ready', color: 'green' }],
+    } });
+    await f.mutate({ type: 'property.add', property: {
+      id: 'people', name: 'Assignees', type: 'person', personNotifications: 'none',
+    } });
+    await f.addRow('product', 'Gadget', { units: 12, status: 'ready' });
+    await f.mutate({ type: 'row.update', id: 'product', cells: { people: ['member'] } });
+    const settings: DbButtonSettings = {
+      edits: [{ propertyId: 'units', propertyType: 'number', value: 15 }],
+      notify: {
+        recipients: { kind: 'property', propertyId: 'people' },
+        message: [
+          { type: 'context', value: 'row' }, { type: 'text', text: ' is ' },
+          { type: 'property', propertyId: 'status' }, { type: 'text', text: ' for ' },
+          { type: 'property', propertyId: 'people' }, { type: 'text', text: ' at ' },
+          { type: 'formula', source: 'prop("Units") * 2' }, { type: 'text', text: ' units. By ' },
+          { type: 'context', value: 'actor' },
+        ],
+      },
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'send', name: 'Send', type: 'button', button: settings } });
+    await f.mutate({ type: 'property.update', id: 'status', patch: { name: 'Renamed status' } });
+    const press = {
+      type: 'row.runButton', id: 'product', propertyId: 'send', expected: settings, requestId: crypto.randomUUID(),
+    } as const;
+    const data = await f.mutate(press);
+    assert.equal(data.rows[0].cells.units, 15);
+    const inbox = await f.req('member', '/api/inbox?status=unread', 'GET', undefined, headers);
+    assert.equal(inbox.status, 200);
+    const { items } = await inbox.json() as { items: Array<{ kind: string; text: string }> };
+    assert.deepEqual(items.filter(({ kind }) => kind === 'buttonNotification').map(({ text }) => text),
+      ['Gadget is Ready for Member at 30 units. By Owner']);
+
+    const invalid: DbButtonSettings = {
+      ...settings,
+      edits: [{ propertyId: 'units', propertyType: 'number', value: 99 }],
+      notify: { ...settings.notify!, message: [{ type: 'formula', source: 'prop("Units") / 0' }] },
+    };
+    await f.mutate({ type: 'property.update', id: 'send', patch: { button: invalid } });
+    const failed = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+      ...press, expected: invalid, requestId: crypto.randomUUID(),
+    });
+    assert.equal(failed.status, 400, await failed.clone().text());
+    assert.match(await failed.text(), /divide by zero/);
+    assert.equal((await f.get()).rows[0].cells.units, 15);
+    assert.equal(f.db.sqlite.prepare("SELECT count(*) AS count FROM comment_inbox WHERE kind='buttonNotification'").get()?.count, 1);
   } finally {
     await f.close();
   }

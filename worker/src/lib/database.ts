@@ -1,6 +1,7 @@
 import type {
   DbAggregation,
   DbButtonEdit,
+  DbButtonMessagePart,
   DbButtonSettings,
   DbChartConfig,
   DbConditionalColorRule,
@@ -35,6 +36,10 @@ import { databaseButtonUrl } from './database-button';
 import {
   DATABASE_OPTION_COLORS as COLORS,
   DATABASE_BUTTON_TARGET_TYPES,
+  BUTTON_MESSAGE_CONTEXT,
+  MAX_BUTTON_MESSAGE_LENGTH,
+  MAX_BUTTON_MESSAGE_PARTS,
+  buttonMessageProperty,
   DATABASE_VIEW_TYPES,
   DATABASE_FILTER_DEPTH,
   DATABASE_FILTER_LIMIT,
@@ -394,6 +399,47 @@ function buttonEdits(raw: unknown): DbButtonEdit[] | undefined {
   return result;
 }
 
+function buttonMessage(raw: unknown): string | DbButtonMessagePart[] {
+  if (typeof raw === 'string') {
+    const message = text(raw, 'notification message', MAX_BUTTON_MESSAGE_LENGTH).trim();
+    if (!message) fail('A button notification needs a message');
+    return message;
+  }
+  const parts = array(raw, 'notification message');
+  if (!parts.length || parts.length > MAX_BUTTON_MESSAGE_PARTS) fail('Invalid notification message length');
+  let characters = 0;
+  const message = parts.map((raw): DbButtonMessagePart => {
+    const part = object(raw, 'notification message part');
+    switch (part.type) {
+      case 'text': {
+        const value = text(part.text, 'notification message', MAX_BUTTON_MESSAGE_LENGTH);
+        characters += value.length;
+        return { type: 'text', text: value };
+      }
+      case 'property':
+        return { type: 'property', propertyId: id(part.propertyId) };
+      case 'user':
+        return { type: 'user', userId: id(part.userId) };
+      case 'context': {
+        const value = BUTTON_MESSAGE_CONTEXT.find((value) => value === part.value);
+        if (!value) return fail('Invalid notification mention');
+        return { type: 'context', value };
+      }
+      case 'formula': {
+        const source = text(part.source, 'notification formula', 4000).trim();
+        const error = validateFormula(source);
+        if (!source || error) return fail(error ?? 'A notification formula is required');
+        return { type: 'formula', source };
+      }
+      default:
+        return fail('Invalid notification message part');
+    }
+  });
+  if (characters > MAX_BUTTON_MESSAGE_LENGTH || !message.some((part) => part.type !== 'text' || part.text.trim()))
+    fail('Invalid notification message length');
+  return message;
+}
+
 function buttonSettings(raw: unknown): DbButtonSettings {
   const value = object(raw, 'button settings');
   const settings: DbButtonSettings = {};
@@ -437,8 +483,7 @@ function buttonSettings(raw: unknown): DbButtonSettings {
   if (value.notify !== undefined) {
     const notify = object(value.notify, 'button notification');
     const recipients = object(notify.recipients, 'button recipients');
-    const message = text(notify.message, 'notification message', 2000).trim();
-    if (!message) fail('A button notification needs a message');
+    const message = buttonMessage(notify.message);
     if (recipients.kind === 'property') {
       settings.notify = { recipients: { kind: 'property', propertyId: id(recipients.propertyId) }, message };
     } else if (recipients.kind === 'people') {
@@ -1949,6 +1994,10 @@ export function applyDatabaseMutation(
     const recipients = settings.notify?.recipients;
     if (recipients?.kind === 'property' && findProperty(recipients.propertyId).type !== 'person')
       fail('Button recipients must use a People property');
+    if (Array.isArray(settings.notify?.message))
+      for (const part of settings.notify.message)
+        if (part.type === 'property' && !buttonMessageProperty(findProperty(part.propertyId)))
+          fail('This property cannot be mentioned in a button notification');
   };
   const applyRowEdits = (
     edits: Array<{ row: DbRow; cells: ReturnType<typeof normalizeCellEdits> }>,
