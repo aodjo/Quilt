@@ -33,7 +33,7 @@ import { sidebarRouter } from './sidebar';
 import { pageAccessRequestsRouter } from './page-access-requests';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPageEditor } from '../db/page-editors';
-import { ownedDatabaseSourceHost } from '../db/database-owned-sources';
+import { databasePrimarySourceRetired, ownedDatabaseSourceHost } from '../db/database-owned-sources';
 import { pageCreationTimestamp, recordPageCreator } from '../db/page-creators';
 import { pageArchiveExistsSql, readPageArchive, setPageArchive } from '../db/page-archives';
 import { isFeedReactionEmoji, readDatabaseFeedReactions, setDatabaseFeedReaction } from '../db/database-feed-reactions';
@@ -229,6 +229,8 @@ async function accessPage(
   ) {
     return { response: c.json({ error: t('errors.forbidden') }, 403) };
   }
+  if (history && page.type === 'database' && await databasePrimarySourceRetired(c.env.DB, page))
+    return { response: c.json({ error: t('errors.notFound') }, 404) };
   return { page };
 }
 
@@ -1160,6 +1162,8 @@ apiRouter.post('/trash/:id/restore', async (c) => {
   const t = c.get('t');
   const denied = await accessTrash(c, c.req.param('id'));
   if (denied) return denied;
+  const primary = await c.env.DB.prepare('SELECT host_id FROM database_retired_primary_sources WHERE trash_id=?')
+    .bind(c.req.param('id')).first<{ host_id: string }>();
   let page;
   try {
     page = await restoreFromTrash(c.env.DB, c.req.param('id'), c.get('userId'));
@@ -1171,7 +1175,9 @@ apiRouter.post('/trash/:id/restore', async (c) => {
   const hostId = page.type === 'database' ? await ownedDatabaseSourceHost(c.env.DB, page.id) : null;
   const sourceView = hostId ? await c.env.DB.prepare(`SELECT page_id AS databaseId,id AS viewId
       FROM linked_database_views WHERE page_id=? AND source_id=? AND host_kind='database'
-      ORDER BY rowid LIMIT 1`).bind(hostId, page.id).first<{ databaseId: string; viewId: string }>() : null;
+      ORDER BY rowid LIMIT 1`).bind(hostId, page.id).first<{ databaseId: string; viewId: string }>()
+    : primary?.host_id === page.id ? await c.env.DB.prepare(`SELECT page_id AS databaseId,content ->> '$.defaultViewId' AS viewId
+        FROM page_content WHERE page_id=? AND type='database'`).bind(page.id).first<{ databaseId: string; viewId: string }>() : null;
   return c.json({ success: true, page, ...(sourceView && { sourceView }) });
 });
 

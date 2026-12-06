@@ -595,6 +595,8 @@ export interface DbData {
   title: string;
   schema: { properties: DbProperty[] };
   rows: DbRow[];
+  /** The database contains other sources while its original source is in Trash. */
+  primaryRetired?: boolean;
   /** Highest ID allocated in this database, including numbers of removed rows. */
   uniqueIdCounter?: number;
   /** Direct archive state of materialized row pages, projected by the server. */

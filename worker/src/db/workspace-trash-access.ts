@@ -16,6 +16,8 @@ export const archiveMeta = (alias: string) => `CASE WHEN json_valid(${alias}.pag
 export function workspaceTrashPrivateSql(alias: string) {
   const meta = archiveMeta(alias);
   return `json_extract(${meta},'$._databaseRow') IS NULL
+    AND json_extract(${meta},'$._databasePrimarySource') IS NULL
+    AND json_extract(${meta},'$._databasePrimarySourceChild') IS NULL
     AND NOT EXISTS(SELECT 1 FROM database_owned_sources WHERE source_id=${alias}.page_id) AND (
     json_extract(${meta},'$.ownerId')=? OR (
       COALESCE(json_extract(${meta},'$.wrappedKey'),'')='' AND (

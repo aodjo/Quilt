@@ -3,7 +3,7 @@ import type { Block } from '../../../client/src/lib/editor/block-types';
 import type { DbView } from '../lib/database-types';
 import { readDatabaseBlockDocument } from '../lib/database-block';
 import { flattenDocumentBlocks } from '../lib/document-blocks';
-import { databaseHostedViewCount } from './database-owned-sources';
+import { databaseHostedViewCount, otherOwnedDatabaseSourceSql, retiredPrimarySourceSql } from './database-owned-sources';
 import { pageArchiveExistsSql } from './page-archives';
 import { recordPageEditor } from './page-editors';
 import { pagePermissionRankQuery, permissionRank } from './permissions';
@@ -82,6 +82,7 @@ export function databaseSourceMoveStatements<Statement>(
           AND source_body.content=? AND source.workspace_id IS host.workspace_id AND source.scope=host.scope
           AND source.team_id IS host.team_id AND source.owner_id IS host.owner_id
           AND host.id=? AND host.created_at=? AND host.type='database' AND host.wrapped_key IS NULL AND host_body.content=?
+          AND (NOT ${retiredPrimarySourceSql('host.id', 'host.created_at')} OR ${otherOwnedDatabaseSourceSql('host.id', 'source.id')})
           AND destination.id<>host.id AND destination.created_at=? AND destination.type=? AND destination.wrapped_key IS NULL
           AND destination.workspace_id IS host.workspace_id AND destination.scope IN ('personal','team')
           AND destination_body.content=? AND destination_body.updated_at=?

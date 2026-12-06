@@ -176,6 +176,9 @@ export async function commitDatabaseDuplicate(
       ...storedRequestKey, owned.length, topologies.get(source.id)!.views, ...documentValues(documents), ...(externalGuard?.values ?? [])),
   db.prepare(`INSERT INTO page_access_settings(page_id,general_access,permission) SELECT ?,'restricted','view' WHERE ${committed}`)
     .bind(destination.id, ...rootKey),
+  db.prepare(`INSERT INTO database_retired_primary_sources(host_id,host_created_at)
+    SELECT ?,? FROM database_retired_primary_sources original WHERE original.host_id=? AND original.host_created_at=? AND ${committed}`)
+    .bind(destination.id, now, source.id, source.createdAt, ...rootKey),
   ...copyDatabaseContents(db, root, rootKey, actorId, request.withContent)];
   for (const entry of owned) {
     statements.push(

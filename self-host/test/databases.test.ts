@@ -8196,7 +8196,6 @@ test('owned data sources keep their rows and inherit the containing database per
     assert.equal((await f.req('owner', `/api/database/${unrelatedHost.id}/linked-sources`, 'POST',
       { id: externalView, sourceId: id })).status, 200);
     const deleteSource = (views: number, actor = 'owner') => f.req(actor, `${ownedPath}/${id}?views=${views}`, 'DELETE');
-    assert.equal((await f.req('owner', `${ownedPath}/${f.page.id}?views=1`, 'DELETE')).status, 404);
     assert.equal((await f.req('owner', `/api/database/${unrelatedHost.id}/owned-sources/${id}?views=2`, 'DELETE')).status, 404);
     assert.equal((await deleteSource(1)).status, 409);
     await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
@@ -8245,6 +8244,63 @@ test('owned data sources keep their rows and inherit the containing database per
     assert.equal((await f.req('owner', `/api/trash/${permanentId}`, 'DELETE')).status, 200);
     assert.equal(f.db.sqlite.prepare('SELECT 1 FROM database_owned_sources WHERE source_id=?').get(id), undefined);
     assert.equal(f.db.sqlite.prepare('SELECT count(*) AS count FROM linked_database_views WHERE source_id=?').get(id)?.count, 0);
+  } finally { await f.close(); }
+});
+
+test('the primary data source can be trashed and restored without changing its containing database ID', async () => {
+  const f = await fixture();
+  try {
+    const ownedId = crypto.randomUUID(), externalLinkId = crypto.randomUUID();
+    const links = `${f.endpoint}/linked-sources`, owned = `${f.endpoint}/owned-sources`;
+    const trashPrimary = (count = 1) => f.req('owner', `${owned}/${f.page.id}?views=${count}`, 'DELETE');
+    assert.equal((await trashPrimary()).status, 409);
+    assert.equal((await f.req('owner', owned, 'POST', { id: ownedId })).status, 201);
+    const host = await f.create('Other database linking the original source');
+    assert.equal((await f.req('owner', `/api/database/${host.id}/linked-sources`, 'POST', { id: externalLinkId, sourceId: f.page.id })).status, 200);
+    await f.addRow('legacy-row', 'Primary row');
+    const { pageId } = await (await f.req('owner', `${f.endpoint}/row/legacy-row/page`)).json() as { pageId: string };
+    assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content: 'Primary row notes' })).status, 200);
+    const stamp = new Date().toISOString();
+    assert.equal((await f.req('owner', `/api/database/${ownedId}/mutate`, 'POST',
+      { type: 'row.add', row: { id: 'remain', cells: { title: 'Remaining row' }, createdAt: stamp, updatedAt: stamp } })).status, 200);
+    const shared = await f.req('owner', `/api/hosting/pages/${f.page.id}/publication`, 'PUT', { title: 'Public database', content: '{}' });
+    assert.equal(shared.status, 200);
+    const { publication: { slug } } = await shared.json() as { publication: { slug: string } };
+    assert.equal((await trashPrimary(2)).status, 409);
+    const response = await trashPrimary();
+    assert.equal(response.status, 200, await response.clone().text());
+    const { trashId } = await response.json() as { trashId: string };
+    const remaining = await (await f.req('owner', links)).json() as { primaryRetired: boolean; views: DatabaseSourceView[] };
+    assert.equal(remaining.primaryRetired, true);
+    assert.deepEqual(remaining.views.map(({ id, owned }) => [id, owned]), [[ownedId, true]]);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}`)).status, 200);
+    assert.equal((await f.req('owner', `/api/pages/${pageId}`)).status, 404);
+    assert.equal((await f.req('owner', `/api/database/linked/${externalLinkId}`)).status, 404);
+    assert.equal((await f.req('', `/api/public/${slug}`)).status, 404);
+    assert.equal((await f.req('owner', `/api/history/${f.page.id}`)).status, 404);
+    assert.equal((await f.req('owner', `${owned}/${ownedId}?views=1`, 'DELETE')).status, 409);
+    const deniedMove = await f.req('owner', `${owned}/${ownedId}/move`, 'POST', {
+      id: crypto.randomUUID(), destinationId: host.id, moveViews: true, viewCount: 1,
+    });
+    assert.equal(deniedMove.status, 409);
+    const preserved = await (await f.req('owner', `/api/database/${ownedId}`)).json() as DbData;
+    assert.equal(preserved.rows[0]?.cells.title, 'Remaining row');
+    const copied = await f.req('owner', `${f.endpoint}/duplicate`, 'POST', { withContent: true, requestId: 'retired-primary-copy' });
+    assert.equal(copied.status, 201, await copied.clone().text());
+    const { id: copiedHost } = await copied.json() as Page;
+    assert.equal((await (await f.req('owner', `/api/database/${copiedHost}/linked-sources`)).json() as { primaryRetired: boolean }).primaryRetired, true);
+    const restored = await f.req('owner', `/api/trash/${trashId}/restore`, 'POST');
+    assert.equal(restored.status, 200, await restored.clone().text());
+    assert.deepEqual((await restored.json() as { sourceView: unknown }).sourceView, { databaseId: f.page.id, viewId: 'default' });
+    assert.deepEqual((await f.get()).rows.map(({ pageId, cells }) => [pageId, cells.title]), [[pageId, 'Primary row']]);
+    assert.equal((await (await f.req('owner', `/api/pages/${pageId}`)).json() as { content: string }).content, 'Primary row notes');
+    assert.equal((await f.req('owner', `/api/database/linked/${externalLinkId}`)).status, 200);
+    const trashAgain = await trashPrimary();
+    assert.equal(trashAgain.status, 200, await trashAgain.clone().text());
+    const { trashId: purgedId } = await trashAgain.json() as { trashId: string };
+    assert.equal((await f.req('owner', `/api/trash/${purgedId}`, 'DELETE')).status, 200);
+    assert.equal(f.db.sqlite.prepare('SELECT 1 FROM trash_meta WHERE page_id=?').get(pageId), undefined);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}`)).status, 200);
   } finally { await f.close(); }
 });
 

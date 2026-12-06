@@ -28,6 +28,7 @@ export interface LinkedDatabaseViewData {
   data: DbData;
   viewRevision: string;
   canConfigure: boolean;
+  container?: boolean;
 }
 
 export interface DatabaseSourceView {

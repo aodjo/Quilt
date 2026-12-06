@@ -11,6 +11,19 @@ export const databaseHostedViewCount = (host: string) => `(SELECT count(*) FROM 
       AND NOT EXISTS(SELECT 1 FROM pages_meta live WHERE live.id=owned.source_id)
   ))`;
 
+export const retiredPrimarySourceSql = (host: string, generation: string) => `EXISTS(
+  SELECT 1 FROM database_retired_primary_sources retired WHERE retired.host_id=${host} AND retired.host_created_at=${generation}
+)`;
+
+export const otherOwnedDatabaseSourceSql = (host: string, excluded: string) => `EXISTS(
+  SELECT 1 FROM database_owned_sources owned JOIN pages_meta child ON child.id=owned.source_id
+  WHERE owned.host_id=${host} AND child.id<>${excluded} AND child.parent_id=owned.host_id AND child.type='database'
+)`;
+
+export async function databasePrimarySourceRetired(db: D1Database, host: Pick<Page, 'id' | 'createdAt'>) {
+  return !!await db.prepare(`SELECT 1 WHERE ${retiredPrimarySourceSql('?', '?')}`).bind(host.id, host.createdAt).first();
+}
+
 export async function ownedDatabaseSourceHost(db: D1Database, sourceId: string) {
   const record = await db.prepare('SELECT host_id FROM database_owned_sources WHERE source_id=?')
     .bind(sourceId).first<{ host_id: string }>();

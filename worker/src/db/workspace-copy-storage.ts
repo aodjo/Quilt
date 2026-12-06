@@ -9,6 +9,7 @@ import { assertLibraryDestination, type LibraryDestinationPlacement, type MovePa
 import { pageArchiveExistsSql } from './page-archives';
 import { pagePermissionRankQuery } from './permissions';
 import { workspaceActivityActor } from './workspace-activity';
+import { retiredPrimarySourceSql } from './database-owned-sources';
 
 export type CopyFault = 'notFound' | 'forbidden' | 'protected' | 'changed' | 'invalidDestination' | 'capacity' | 'attachment';
 export class WorkspaceCopyError extends Error {
@@ -24,6 +25,7 @@ export interface WorkspaceCopySource {
   parentId: string | null;
   parentType: 'doc' | 'database' | null;
   sourceHostId: string | null;
+  primaryRetired: number;
   type: 'doc' | 'database';
   scope: 'personal' | 'team';
   ownerId: string | null;
@@ -41,6 +43,7 @@ export interface WorkspaceCopyEntry {
   id: string;
   parentId: string | null;
   ownedSource?: boolean;
+  primaryRetired?: boolean;
   type: 'doc' | 'database';
   title: string;
   icon: string;
@@ -100,6 +103,7 @@ const sourceQuery = `
   cohort AS MATERIALIZED (
     SELECT tree.root_id AS rootId,root.position AS rootPosition,(tree.root_id=tree.id) AS isRoot,
       p.id,p.title,p.parent_id AS parentId,parent.type AS parentType,owned.host_id AS sourceHostId,
+      (${retiredPrimarySourceSql('p.id', 'p.created_at')}) AS primaryRetired,
       p.type,p.scope,p.owner_id AS ownerId,p.team_id AS teamId,
       p.icon,p.cover,p.sort_order AS sortOrder,p.created_at AS createdAt,
       body.type AS bodyType,body.content AS body,archive.archived_at AS archivedAt
@@ -263,6 +267,7 @@ export async function commitWorkspaceCopy(db: D1Database, user: User, request: C
         OR p.created_at IS NOT wanted.value ->> '$.createdAt' OR p.parent_id IS NOT wanted.value ->> '$.parentId'
         OR p.scope IS NOT wanted.value ->> '$.scope' OR p.team_id IS NOT wanted.value ->> '$.teamId'
         OR parent.type IS NOT wanted.value ->> '$.parentType' OR owned.host_id IS NOT wanted.value ->> '$.sourceHostId'
+        OR (${retiredPrimarySourceSql('p.id', 'p.created_at')}) IS NOT wanted.value ->> '$.primaryRetired'
         OR p.owner_id IS NOT wanted.value ->> '$.ownerId' OR p.type IS NOT wanted.value ->> '$.type'
         OR p.title IS NOT wanted.value ->> '$.title' OR p.icon IS NOT wanted.value ->> '$.icon'
         OR p.cover IS NOT wanted.value ->> '$.cover' OR p.sort_order IS NOT wanted.value ->> '$.sortOrder'
@@ -341,6 +346,9 @@ export async function commitWorkspaceCopy(db: D1Database, user: User, request: C
   for (const chunk of jsonChunks(ownedSources)) statements.push(db.prepare(`
     INSERT INTO database_owned_sources(source_id,host_id)
     SELECT value ->> '$[0]', value ->> '$[1]' FROM json_each(?) WHERE ${committed}`).bind(chunk, ...scoped));
+  for (const chunk of jsonChunks(request.entries.filter((entry) => entry.primaryRetired).map(({ id }) => id)))
+    statements.push(db.prepare(`INSERT INTO database_retired_primary_sources(host_id,host_created_at)
+      SELECT value,? FROM json_each(?) WHERE ${committed}`).bind(request.stamp, chunk, ...scoped));
 
   for (const chunk of jsonChunks(request.links)) statements.push(db.prepare(`
     INSERT INTO linked_database_views(id,source_id,page_id,view_json,request_hash,host_kind)

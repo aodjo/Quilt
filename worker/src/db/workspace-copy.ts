@@ -107,6 +107,7 @@ function transformWorkspaceCopy(
       order: page.isRoot ? ++appended : page.sortOrder ?? 0,
       isRoot: page.isRoot === 1, body, archivedAt: page.archivedAt,
       ...(page.sourceHostId && { ownedSource: true }),
+      ...(page.primaryRetired && { primaryRetired: true }),
     };
   });
   const copiedLinks = links.map<WorkspaceCopyLink>((link) => {

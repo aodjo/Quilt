@@ -115,6 +115,9 @@ export function copyDatabaseDuplicateSubtree(
     );
     if (sourceHostId) statements.push(db.prepare(`INSERT INTO database_owned_sources(source_id,host_id)
       SELECT ?,? WHERE ${committed}`).bind(id, parentId, ...root));
+    if (page.type === 'database') statements.push(db.prepare(`INSERT INTO database_retired_primary_sources(host_id,host_created_at)
+      SELECT ?,? FROM database_retired_primary_sources original WHERE original.host_id=? AND original.host_created_at=? AND ${committed}`)
+      .bind(id, stamp, page.id, page.createdAt, ...root));
   }
   return statements;
 }

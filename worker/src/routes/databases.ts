@@ -131,12 +131,14 @@ import { workspaceRole } from '../db/workspaces';
 import { DatabaseMoveError, moveDatabase } from '../db/database-move';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPageEditor } from '../db/page-editors';
-import { databaseHostedViewCount, insertOwnedDatabaseSource, ownedDatabaseSourceHost } from '../db/database-owned-sources';
+import {
+  databaseHostedViewCount, databasePrimarySourceRetired, insertOwnedDatabaseSource, ownedDatabaseSourceHost, retiredPrimarySourceSql,
+} from '../db/database-owned-sources';
 import {
   commitDatabaseSourceMove, databaseSourceDestinationBlocks, DatabaseSourceMoveConflict, databaseSourceMoveReceipt,
   type DatabaseSourceMoveView, type DatabaseSourceMoveWrite,
 } from '../db/database-source-move';
-import { LibraryPageActionError, trashOwnedSource } from '../db/library-page-actions';
+import { LibraryPageActionError, trashDatabasePrimarySource, trashOwnedSource } from '../db/library-page-actions';
 import { initialDatabaseData } from '../lib/page-creation';
 import { DatabaseBlockConflict, readDatabaseBlockDocument } from '../lib/database-block';
 import { flattenDocumentBlocks } from '../lib/document-blocks';
@@ -292,7 +294,8 @@ async function readRelatedDatabase(
     target.type !== 'database' ||
     target.wrappedKey ||
     target.workspaceId !== page.workspaceId ||
-    !(await pagePermission(db, actorId, target))
+    !(await pagePermission(db, actorId, target)) ||
+    await databasePrimarySourceRetired(db, target)
   )
     return null;
   try {
@@ -1469,6 +1472,7 @@ async function runTemplateRepeat(db: D1Database, repeat: StoredTemplateRepeat, n
       await removeTemplateRepeatSlot(db, repeat);
       return false;
     }
+    if (await databasePrimarySourceRetired(db, page)) return false;
     const old = await stored(db, page);
     if (!old.data.templates?.some((template) => template.id === repeat.template_id)) {
       await removeTemplateRepeatSlot(db, repeat);
@@ -1512,7 +1516,9 @@ async function runTemplateRepeat(db: D1Database, repeat: StoredTemplateRepeat, n
 export async function runDueDatabaseTemplates(env: AppEnv['Bindings'], now = Date.now()) {
   const db = env.DB;
   const { results } = await db.prepare(
-    'SELECT * FROM database_template_repeats WHERE available_at<=? ORDER BY available_at,page_id,template_id LIMIT 8',
+    `SELECT repeat.* FROM database_template_repeats repeat JOIN pages_meta page ON page.id=repeat.page_id
+      WHERE repeat.available_at<=? AND NOT ${retiredPrimarySourceSql('page.id', 'page.created_at')}
+      ORDER BY repeat.available_at,repeat.page_id,repeat.template_id LIMIT 8`,
   ).bind(now).all<StoredTemplateRepeat>();
   let created = 0;
   for (const repeat of results) {
@@ -1546,22 +1552,25 @@ async function openLinkedView(c: Context<AppEnv>, id: string, hostPageId?: strin
   if (hostPageId !== undefined && link.page_id !== hostPageId)
     return deny('Linked database view not found', 404);
   const source = await allowed(c, link.source_id);
+  const retired = await databasePrimarySourceRetired(c.env.DB, source);
   const page = (await getPage(c.env.DB, link.page_id)) ?? deny('Linked database view not found', 404);
   const permission = await pagePermission(c.env.DB, c.get('userId'), page);
   if ((page.type !== 'doc' && page.type !== 'database') || page.wrappedKey || page.workspaceId !== source.workspaceId || !permission)
     return deny('Linked database view not found', 404);
   if (page.type === 'database') {
-    if (link.host_kind !== 'database' || page.id === source.id) return deny('Linked database view not found', 404);
+    if (link.host_kind !== 'database' || page.id === source.id || retired) return deny('Linked database view not found', 404);
     const { data, raw } = await stored(c.env.DB, page, false);
-    return { source, link, destination: page, destinationContent: raw,
+    return { source, link, destination: page, destinationContent: raw, container: false,
       canConfigure: permissionRank(permission) >= 3 && !structureLockedFor(data, c.get('userId')) };
   }
   const content = await getPageContent(c.env.DB, page.id);
   if (link.host_kind !== 'document' || content?.type !== 'doc' || !content.content.includes(id) || !containsLinkedView(parseContent(content.content), id))
     return deny('Linked database view not found', 404);
+  const container = retired && id === source.id && source.parentId === page.id;
+  if (retired && !container) return deny('Linked database view not found', 404);
   return {
-    source, link, destination: page, destinationContent: content.content,
-    canConfigure: permissionRank(permission) >= 3,
+    source, link, destination: page, destinationContent: content.content, container,
+    canConfigure: !container && permissionRank(permission) >= 3,
   };
 }
 
@@ -1584,6 +1593,7 @@ databaseRouter.get('/:id/linked-sources', async (c) => {
   try {
     const host = await databaseSourceHost(c);
     const db = c.env.DB, actor = c.get('userId');
+    const primaryRetired = await databasePrimarySourceRetired(db, host);
     const canManage = permissionRank(await pagePermission(db, actor, host)) >= permissionRank('edit');
     const { results } = await db.prepare(`SELECT view.id,view.source_id,view.view_json,(owned.source_id IS NOT NULL) AS owned
       FROM linked_database_views view LEFT JOIN database_owned_sources owned
@@ -1595,7 +1605,8 @@ databaseRouter.get('/:id/linked-sources', async (c) => {
       if (!sources.has(record.source_id)) sources.set(record.source_id, (async () => {
         const page = await getPage(db, record.source_id);
         return page?.type === 'database' && page.id !== host.id && !page.wrappedKey &&
-          page.workspaceId === host.workspaceId && await pagePermission(db, actor, page) ? page : null;
+          page.workspaceId === host.workspaceId && await pagePermission(db, actor, page) &&
+          !await databasePrimarySourceRetired(db, page) ? page : null;
       })());
       const source = await sources.get(record.source_id);
       if (!source) return canManage && !record.owned ? { id: record.id } : null;
@@ -1604,7 +1615,7 @@ databaseRouter.get('/:id/linked-sources', async (c) => {
         ...(record.owned && { owned: true }) };
     }));
     c.header('Cache-Control', 'no-store');
-    return c.json({ views: views.filter((view) => view !== null) });
+    return c.json({ views: views.filter((view) => view !== null), ...(primaryRetired && { primaryRetired }) });
   } catch (error) { return errorResponse(c, error); }
 });
 
@@ -1663,7 +1674,25 @@ databaseRouter.delete('/:id/owned-sources/:sourceId', async (c) => {
   try {
     const count = Number(c.req.query('views'));
     if (!Number.isInteger(count) || count < 1 || count > 30) return deny('Invalid number of data source views');
-    return await trashOwnedDatabaseSource(c, c.req.param('sourceId'), c.req.param('id'), count);
+    const hostId = c.req.param('id'), sourceId = c.req.param('sourceId');
+    if (sourceId !== hostId) return await trashOwnedDatabaseSource(c, sourceId, hostId, count);
+    const { host, raw } = await editableDatabaseSourceHost(c);
+    const db = c.env.DB, actor = c.get('userId');
+    const { data, raw: current } = await stored(db, host, false);
+    if (current !== raw || data.views.length !== count || await databasePrimarySourceRetired(db, host))
+      return deny('Data source changed. Open the settings again.', 409);
+    const empty = initialDatabaseData(host.title, 'table', c.get('locale'));
+    try {
+      const { trashIds } = await trashDatabasePrimarySource(db, { userId: actor, workspaceId: host.workspaceId ?? null }, {
+        host, raw, empty: JSON.stringify({ ...empty, structureLock: data.structureLock, revision: data.revision + 1 }),
+        rowPageIds: data.rows.flatMap((row) => row.pageId ? [row.pageId] : []),
+      });
+      if (!trashIds[0]) return deny('Data source not found', 404);
+      return c.json({ success: true, trashId: trashIds[0] });
+    } catch (error) {
+      if (error instanceof LibraryPageActionError) return deny('Keep at least one data source in the database. Reload the settings before retrying.', 409);
+      throw error;
+    }
   } catch (error) { return errorResponse(c, error); }
 });
 
@@ -1757,6 +1786,7 @@ databaseRouter.post('/:id/linked-sources', async (c) => {
         (body.viewId !== undefined && !isLinkedViewId(body.viewId))) return deny('Invalid linked data source');
     const db = c.env.DB, actor = c.get('userId');
     const source = await allowed(c, body.sourceId);
+    if (await databasePrimarySourceRetired(db, source)) return deny('Choose an active data source', 409);
     if (source.workspaceId !== host.workspaceId) return deny('Linked data source is unavailable', 404);
     const requestHash = await requestFingerprint(JSON.stringify(['database-source', host.id, source.id, body.viewId]));
     const matches = (entry: StoredLinkedView | null) => entry && entry.page_id === host.id &&
@@ -1898,7 +1928,7 @@ databaseRouter.post('/linked/:linkId/properties', async (c) => {
 
 databaseRouter.get('/linked/:linkId', async (c) => {
   try {
-    const { source, link, canConfigure } = await openLinkedView(c, c.req.param('linkId'), c.req.query('hostPageId'));
+    const { source, link, canConfigure, container } = await openLinkedView(c, c.req.param('linkId'), c.req.query('hostPageId'));
     const { data } = await stored(c.env.DB, source);
     const view = linkedViewForCurrentSchema(JSON.parse(link.view_json) as DbView, data);
     const editsSourceView = view.type === 'form' || view.type === 'dashboard';
@@ -1909,6 +1939,7 @@ databaseRouter.get('/linked/:linkId', async (c) => {
         canConfigure && !editsSourceView, data),
       viewRevision: await requestFingerprint(link.view_json),
       canConfigure: canConfigure && !editsSourceView,
+      ...(container && { container }),
     });
   } catch (error) {
     return errorResponse(c, error);
@@ -2138,7 +2169,8 @@ databaseRouter.get('/:id', async (c) => {
     const { data } = await stored(c.env.DB, page);
     c.header('ETag', `"db-${data.revision}"`);
     c.header('Cache-Control', 'no-store');
-    return c.json(await decorate(c, page, data));
+    const primaryRetired = await databasePrimarySourceRetired(c.env.DB, page);
+    return c.json({ ...await decorate(c, page, data), ...(primaryRetired && { primaryRetired }) });
   } catch (error) {
     return errorResponse(c, error);
   }
@@ -2994,9 +3026,14 @@ async function requiredFormOwner(c: Context<AppEnv>, page: Page, before: DbData,
 }
 
 async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req.param('id')!): Promise<DatabaseMutationResult> {
-  if (action?.type === 'row.history') return reversedRowHistory(c, databaseId, action);
-  if (action?.type === 'row.runButton' && (action.phase !== undefined || databaseButtonUsesSequence(action.expected)))
-    return runButtonWithEffects(c, databaseId, action);
+  const special = action?.type === 'row.history' || (action?.type === 'row.runButton' &&
+    (action.phase !== undefined || databaseButtonUsesSequence(action.expected)));
+  if (special) {
+    const page = await allowed(c, databaseId, true);
+    if (await databasePrimarySourceRetired(c.env.DB, page)) return deny('Choose an active data source', 409);
+    if (action.type === 'row.history') return reversedRowHistory(c, databaseId, action);
+    if (action.type === 'row.runButton') return runButtonWithEffects(c, databaseId, action);
+  }
   let bulkDeleteReceipt: string | undefined;
   let pasteReceipt: DatabaseCommitOptions['pasteReceipt'];
   let pasteDatabaseGeneration: number | undefined;
@@ -3006,6 +3043,8 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
     const page = await allowed(c, databaseId, true);
     const actorId = c.get('userId');
     const old = await stored(c.env.DB, page);
+    if (action?.type !== 'database.lock' && await databasePrimarySourceRetired(c.env.DB, page))
+      return deny('Choose an active data source', 409);
     historyIntent ??= await requestedRowHistory(action, actorId);
     if (historyIntent) {
       historyGeneration ??= page.createdAt;
@@ -3881,6 +3920,7 @@ async function allowedPropertyArchive(c: Context<AppEnv>) {
   if ((workspace && workspace !== page.workspaceId) ||
       permissionRank(await pagePermission(c.env.DB, c.get('userId'), page, false)) < permissionRank('edit'))
     return deny('Access denied', 403);
+  if (await databasePrimarySourceRetired(c.env.DB, page)) return deny('Choose an active data source', 409);
   c.header('Cache-Control', 'no-store');
   return page;
 }
