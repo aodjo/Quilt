@@ -1,11 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Copy, GripVertical, Plus, Sigma, Trash2 } from 'lucide-react';
 import {
-  DATABASE_BUTTON_TARGET_TYPES, MAX_BUTTON_CONFIRMATION_LENGTH, MAX_BUTTON_PAGE_EDIT_ACTIONS, MAX_BUTTON_VARIABLES, type DbButtonEdit, type DbButtonEditPages,
+  DATABASE_BUTTON_TARGET_TYPES, MAX_BUTTON_CONFIRMATION_LENGTH, MAX_BUTTON_PAGE_CREATE_ACTIONS, MAX_BUTTON_PAGE_EDIT_ACTIONS,
+  MAX_BUTTON_VARIABLES, type DbButtonCreatePage, type DbButtonEdit, type DbButtonEditPages,
   type DbButtonSettings, type DbButtonStep, type DbButtonVariable, type DbData, type DbProperty, type DbRowOpenMode,
 } from '../../../../worker/src/lib/database-types';
 import {
-  databaseButtonEdits, databaseButtonFormulaVariables, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError,
+  databaseButtonCreations, databaseButtonEdits, databaseButtonFormulaVariables, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError,
   databaseButtonVariableNames, databaseButtonVariableScopes,
 } from '../../../../worker/src/lib/database-button';
 import { buttonFormulaOutputError, validateFormula } from '../../../../worker/src/lib/database-formula';
@@ -33,6 +34,7 @@ function ButtonStepOrder({ settings, disabled, onChange }: {
   const { pages } = useAppContext();
   const [dragged, setDragged] = useState<DbButtonStep>();
   const order = databaseButtonSteps(settings);
+  const creations = databaseButtonCreations(settings);
   if (order.length < 2) return null;
   const move = (step: DbButtonStep, to: number) => {
     const from = order.indexOf(step);
@@ -44,6 +46,12 @@ function ButtonStepOrder({ settings, disabled, onChange }: {
   const stepLabel = (step: DbButtonStep) => {
     if (step === 'editRow') return t('dbx.button.editProperty');
     if (step === 'create') return t('dbx.button.create.enabled');
+    const creation = creations.get(step);
+    if (creation) {
+      const name = creation.databaseId ? pages[creation.databaseId]?.title || t('dbx.button.create.unavailable')
+        : t('dbx.button.create.current');
+      return t('dbx.button.create.orderLabel', { name });
+    }
     if (step === 'pageIcon') return t('dbx.button.icon.action');
     if (step === 'notify') return t('dbx.button.notify.enabled');
     if (step === 'confirm') return t('dbx.button.order.confirm');
@@ -213,12 +221,16 @@ function ButtonPropertyEdits({ edits = [], properties, source, variables, label,
   </>;
 }
 
-function ButtonVariableGroup({ entries, available, source, create, createsPage, full, onChange }: {
+type ButtonCreationChoice = { id?: string; label: string };
+
+const creationChoiceValue = (id?: string) => id === undefined ? 'created' : `created:${id}`;
+
+function ButtonVariableGroup({ entries, available, source, create, creationChoices, full, onChange }: {
   entries: DbButtonVariable[];
   available: readonly DbButtonVariable[];
   source: readonly DbProperty[];
   create: () => DbButtonVariable;
-  createsPage: boolean;
+  creationChoices: readonly ButtonCreationChoice[];
   full: boolean;
   onChange: (entries: DbButtonVariable[]) => void;
 }) {
@@ -230,6 +242,8 @@ function ButtonVariableGroup({ entries, available, source, create, createsPage, 
     {entries.map((entry) => {
       const label = entry.name.trim() || t('dbx.button.variable.name');
       const { id, name, page } = entry;
+      const selectedCreation = page?.kind === 'created' ? creationChoiceValue(page.creationId) : undefined;
+      const unavailableCreation = !!selectedCreation && !creationChoices.some(({ id }) => creationChoiceValue(id) === selectedCreation);
       const replace = (next: DbButtonVariable) => onChange(entries.map((current) => current.id === id ? next : current));
       return <div className="qdb-button-variable" key={entry.id}>
         <div className="qdb-button-variable-heading">
@@ -261,13 +275,16 @@ function ButtonVariableGroup({ entries, available, source, create, createsPage, 
         </label>
         {page ? <label>
           {t('dbx.button.variable.reference')}
-          <select value={page.kind === 'page' ? `page:${page.pageId}` : page.kind} onChange={(event) => {
+          <select value={selectedCreation ?? (page.kind === 'page' ? `page:${page.pageId}` : page.kind)} onChange={(event) => {
             const value = event.currentTarget.value;
-            replace({ id, name, page: value === 'row' || value === 'created'
-              ? { kind: value } : { kind: 'page', pageId: value.slice('page:'.length) } });
+            if (value === 'row' || value === 'created') replace({ id, name, page: { kind: value } });
+            else if (value.startsWith('created:')) replace({ id, name, page: { kind: 'created', creationId: value.slice('created:'.length) } });
+            else replace({ id, name, page: { kind: 'page', pageId: value.slice('page:'.length) } });
           }}>
             <option value="row">{t('dbx.button.open.row')}</option>
-            {(createsPage || page.kind === 'created') && <option value="created">{t('dbx.button.create.openCreated')}</option>}
+            {unavailableCreation && <option value={selectedCreation}>{t('dbx.button.open.unavailable')}</option>}
+            {creationChoices.map(({ id, label }) =>
+              <option key={creationChoiceValue(id)} value={creationChoiceValue(id)}>{label}</option>)}
             {page.kind === 'page' && !pages[page.pageId] &&
               <option value={`page:${page.pageId}`}>{t('dbx.button.open.unavailable')}</option>}
             {sortedPages.map(({ id, title }) => <option key={id} value={`page:${id}`}>{title || t('common.untitled')}</option>)}
@@ -318,6 +335,41 @@ function ButtonDatabasePicker({ label, databaseId, onChange }: {
       {available.map(({ id, title }) => <option key={id} value={id}>{title || t('common.untitled')}</option>)}
     </select>
   </label>;
+}
+
+function ButtonCreatePageSettings({ action, data, load, variables, disabled, onChange }: {
+  action: DbButtonCreatePage;
+  data: DbData;
+  load: (id: string) => Promise<DbData>;
+  variables: readonly DbButtonVariable[];
+  disabled: boolean;
+  onChange: (action: DbButtonCreatePage) => void;
+}) {
+  const { t } = useI18n();
+  const { data: target, unavailable } = useButtonTarget(data, action.databaseId, load);
+  return <>
+    <ButtonDatabasePicker label={t('dbx.button.create.database')} databaseId={action.databaseId}
+      onChange={(databaseId) => onChange({ databaseId })} />
+    {target ? <>
+      <label>
+        {t('dbx.button.create.template')}
+        <select value={action.templateId === null ? 'blank' : action.templateId ? `template:${action.templateId}` : ''}
+          onChange={(event) => {
+            const value = event.currentTarget.value;
+            onChange({ ...action, templateId: value === 'blank' ? null : value ? value.slice('template:'.length) : undefined });
+          }}>
+          <option value="">{t('dbx.button.create.defaultTemplate')}</option>
+          <option value="blank">{t('dbx.button.create.blank')}</option>
+          {target.templates?.map(({ id, name }) => <option key={id} value={`template:${id}`}>{name}</option>)}
+        </select>
+      </label>
+      <ButtonPropertyEdits edits={action.edits} properties={target.schema.properties} source={data.schema.properties}
+        variables={variables} label={t('dbx.button.create.preset')} disabled={disabled}
+        onChange={(edits) => onChange({ ...action, edits })} />
+    </> : <p role="status" className="qdb-property-help">
+      {t(unavailable ? 'dbx.button.create.unavailable' : 'common.loading')}
+    </p>}
+  </>;
 }
 
 export function validButtonPageEdits(actions: DbButtonSettings['editPages']) {
@@ -480,7 +532,19 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
   const { pages } = useAppContext();
   const { members, loading: loadingMembers } = useButtonWorkspaceMembers(!!(settings.notify || settings.confirm));
   const create = settings.create;
-  const { data: target, unavailable } = useButtonTarget(data, create?.databaseId, loadDatabase);
+  const extraCreations = settings.createPages ?? [];
+  const creations = databaseButtonCreations(settings);
+  const order = databaseButtonSteps(settings);
+  const choiceBefore = (step: DbButtonStep): ButtonCreationChoice[] => {
+    const index = order.indexOf(step);
+    return (index === -1 ? order : order.slice(0, index)).flatMap((item, position) => {
+      const creation = creations.get(item);
+      if (!creation) return [];
+      const label = creations.size === 1 && creation.id === undefined ? t('dbx.button.create.openCreated')
+        : t('dbx.button.create.openStep', { step: position + 1 });
+      return [{ id: creation.id, label }];
+    });
+  };
   const pageEdits = settings.editPages ?? [];
   const variableGroups = settings.variables ?? [];
   const variableScopes = databaseButtonVariableScopes(settings);
@@ -515,6 +579,10 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
     order: entries.length ? settings.order : removeStep('variables', index),
   });
   const destination = settings.open;
+  const openCreationChoices = choiceBefore('open');
+  const openTarget = destination?.kind === 'created' ? creationChoiceValue(destination.creationId) : destination?.kind ?? '';
+  const missingOpenCreation = destination?.kind === 'created' && !openCreationChoices
+    .some(({ id }) => creationChoiceValue(id) === openTarget);
   const pageVariables = (destination ? variablesBefore('open') : allVariables).filter(({ page }) => !!page);
   const destinationVariable = destination?.kind === 'variable' && pageVariables.find(({ id }) => id === destination.variableId);
   const showOpenMode = destination?.kind === 'row' || destination?.kind === 'created' ||
@@ -526,6 +594,9 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
   };
   const chooseDestination = (kind: string) => {
     if (kind === 'row' || kind === 'created') onChange({ ...settings, open: { kind, mode: 'center' } });
+    else if (kind.startsWith('created:')) onChange({
+      ...settings, open: { kind: 'created', mode: 'center', creationId: kind.slice('created:'.length) },
+    });
     else if (kind === 'page') onChange({ ...settings, open: { kind, pageId: '' } });
     else if (kind === 'url') onChange({ ...settings, open: { kind, url: '' } });
     else if (kind === 'variable') onChange({ ...settings, open: { kind, variableId: pageVariables[0]?.id ?? '', mode: 'center' } });
@@ -541,7 +612,8 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
       </label>
       {variableGroups.map((entries, index) => <ButtonVariableGroup key={index} entries={entries}
         available={variablesBefore(`variables:${index}`)} source={data.schema.properties}
-        full={variableLimit} create={newVariable} createsPage={!!create} onChange={(entries) => changeVariables(index, entries)} />)}
+        full={variableLimit} create={newVariable} creationChoices={choiceBefore(`variables:${index}`)}
+        onChange={(entries) => changeVariables(index, entries)} />)}
       <button type="button" className="qdb-property-text-button" disabled={variableLimit}
         onClick={() => onChange({ ...settings, variables: [...variableGroups, [newVariable()]] })}>
         <Plus size={15} aria-hidden="true" />{t('dbx.button.variable.define')}
@@ -563,33 +635,33 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         <input type="checkbox" checked={!!create} onChange={(event) => onChange({
           ...settings,
           create: event.currentTarget.checked ? { databaseId: null } : undefined,
-          open: !event.currentTarget.checked && settings.open?.kind === 'created' ? undefined : settings.open,
+          open: !event.currentTarget.checked && settings.open?.kind === 'created' && settings.open.creationId === undefined
+            ? undefined : settings.open,
         })} />
         {t('dbx.button.create.enabled')}
       </label>
-      {create && <>
-        <ButtonDatabasePicker label={t('dbx.button.create.database')} databaseId={create.databaseId}
-          onChange={(databaseId) => onChange({ ...settings, create: { databaseId } })} />
-        {target ? <>
-          <label>
-            {t('dbx.button.create.template')}
-            <select value={create.templateId === null ? 'blank' : create.templateId ? `template:${create.templateId}` : ''}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                onChange({ ...settings, create: { ...create, templateId: value === 'blank' ? null : value ? value.slice(9) : undefined } });
-              }}>
-              <option value="">{t('dbx.button.create.defaultTemplate')}</option>
-              <option value="blank">{t('dbx.button.create.blank')}</option>
-              {target.templates?.map(({ id, name }) => <option key={id} value={`template:${id}`}>{name}</option>)}
-            </select>
-          </label>
-          <ButtonPropertyEdits edits={create.edits} properties={target.schema.properties} source={data.schema.properties}
-            variables={variablesBefore('create')} label={t('dbx.button.create.preset')} disabled={disabled} onChange={(edits) =>
-              onChange({ ...settings, create: { ...create, edits } })} />
-        </> : <p role="status" className="qdb-property-help">
-          {t(unavailable ? 'dbx.button.create.unavailable' : 'common.loading')}
-        </p>}
-      </>}
+      {create && <ButtonCreatePageSettings action={create} data={data} load={loadDatabase} disabled={disabled}
+        variables={variablesBefore('create')} onChange={(create) => onChange({ ...settings, create })} />}
+      {extraCreations.map((action) => <fieldset key={action.id} className="qdb-button-settings">
+        <legend>{t('dbx.button.create.enabled')}</legend>
+        <ButtonCreatePageSettings action={action} data={data} load={loadDatabase} disabled={disabled}
+          variables={variablesBefore(`createPage:${action.id}`)} onChange={(next) => onChange({
+            ...settings, createPages: extraCreations.map((current) => current.id === action.id ? { ...next, id: action.id } : current),
+          })} />
+        <button type="button" className="qdb-property-text-button" onClick={() => onChange({
+          ...settings,
+          createPages: extraCreations.filter(({ id }) => id !== action.id),
+          open: destination?.kind === 'created' && destination.creationId === action.id ? undefined : destination,
+        })}>
+          <Trash2 size={15} aria-hidden="true" />{t('dbx.button.create.remove')}
+        </button>
+      </fieldset>)}
+      {creations.size > 0 && <button type="button" className="qdb-property-text-button"
+        disabled={creations.size >= MAX_BUTTON_PAGE_CREATE_ACTIONS} onClick={() => onChange({
+          ...settings, createPages: [...extraCreations, { id: crypto.randomUUID(), databaseId: null }],
+        })}>
+        <Plus size={15} aria-hidden="true" />{t('dbx.button.create.add')}
+      </button>}
       <label className="qdb-button-confirm-toggle">
         <input type="checkbox" checked={settings.pageIcon !== undefined} onChange={(event) =>
           onChange({ ...settings, pageIcon: event.currentTarget.checked ? '' : undefined })} />
@@ -609,10 +681,12 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         onChange={(notify) => onChange({ ...settings, notify })} />}
       <label>
         {t('dbx.button.open')}
-        <select value={destination?.kind ?? ''} onChange={(event) => chooseDestination(event.currentTarget.value)}>
+        <select value={openTarget} onChange={(event) => chooseDestination(event.currentTarget.value)}>
           <option value="">{t('dbx.button.open.none')}</option>
           <option value="row">{t('dbx.button.open.row')}</option>
-          {create && <option value="created">{t('dbx.button.create.openCreated')}</option>}
+          {missingOpenCreation && <option value={openTarget}>{t('dbx.button.open.unavailable')}</option>}
+          {openCreationChoices.map(({ id, label }) =>
+            <option key={creationChoiceValue(id)} value={creationChoiceValue(id)}>{label}</option>)}
           <option value="page">{t('dbx.button.open.page')}</option>
           <option value="url">{t('dbx.button.open.url')}</option>
           {!!(pageVariables.length || destination?.kind === 'variable') &&

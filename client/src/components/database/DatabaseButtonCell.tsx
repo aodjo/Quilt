@@ -5,7 +5,7 @@ import { databaseButtonNeedsBeforeConfirmation, databaseButtonPhaseSteps, databa
 import { useI18n } from '../../i18n';
 import { databaseButtonNavigationOptions, useDatabaseButtonConfirmation } from './DatabaseButtonConfirmation';
 
-type ButtonResult = Pick<DbData, 'buttonCreatedItem' | 'buttonOpened' | 'buttonConfirmationMessage'>;
+type ButtonResult = Pick<DbData, 'buttonCreatedItem' | 'buttonCreatedItems' | 'buttonOpened' | 'buttonConfirmationMessage'>;
 
 export type RunDatabaseButton = (
   propertyId: string, expected: DbButtonSettings, requestId?: string, phase?: DbButtonPhase,
@@ -59,7 +59,8 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
       }
       if (destination?.kind === 'page') navigate(`/${encodeURIComponent(destination.pageId)}`, navigation);
       if (destination?.kind === 'created') {
-        const created = result.buttonCreatedItem;
+        const created = destination.creationId === undefined ? result.buttonCreatedItem :
+          Object.entries(result.buttonCreatedItems ?? {}).find(([id]) => id === destination.creationId)?.[1];
         if (!created) throw new Error(t('dbx.button.create.missingCreated'));
         if (destination.mode === 'page') navigate(`/${encodeURIComponent(created.pageId)}`, navigation);
         else {

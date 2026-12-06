@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium, type BrowserContext, type Page as BrowserPage, type Request as BrowserRequest } from 'playwright';
+import { chromium, type BrowserContext, type Locator, type Page as BrowserPage, type Request as BrowserRequest } from 'playwright';
 import { Hono } from 'hono';
 import { getRequestListener } from '@hono/node-server';
 import worker from '../../worker/src/index';
@@ -628,8 +628,43 @@ try {
   assert.equal(createdFromButton.rows.length, 1);
   assert.ok(createdFromButton.rows[0].pageId);
   await actionPage.waitForURL(`${origin}/${createdFromButton.rows[0].pageId}`);
-  await actionPage.close();
   console.log('Verified: a database button creates and opens a real item with the chosen template and initial values.');
+
+  stage = 'one button creates multiple pages and opens the selected creation result';
+  const firstCreation = await create('첫 추가 대상');
+  const secondCreation = await create('두 번째 추가 대상');
+  await actionPage.goto(`${origin}/${actionDb.id}`);
+  await openColumnPropertyEditor(actionPage, openProperty);
+  const setCreationTitle = async (editor: Locator, title: string) => {
+    await editor.getByRole('combobox', { name: t('dbx.button.create.preset'), exact: true }).selectOption('title');
+    await editor.locator('.qdb-button-edit .qdb-cell-trigger').click();
+    const titleEditor = editor.locator('.qdb-button-edit .qdb-cell-input');
+    await titleEditor.fill(title);
+    await titleEditor.press('Enter');
+  };
+  await actionEditor.getByRole('combobox', { name: t('dbx.button.create.database'), exact: true }).selectOption(firstCreation.id);
+  await setCreationTitle(actionEditor, '첫 작업');
+  await actionEditor.getByRole('button', { name: t('dbx.button.create.add'), exact: true }).click();
+  const additionalCreation = actionEditor.locator('fieldset').filter({
+    has: actionPage.getByRole('button', { name: t('dbx.button.create.remove'), exact: true }),
+  }).last();
+  await additionalCreation.getByRole('combobox', { name: t('dbx.button.create.database'), exact: true }).selectOption(secondCreation.id);
+  await setCreationTitle(additionalCreation, '후속 작업');
+  await openTarget.selectOption({ label: t('dbx.button.create.openStep', { step: '2' }) });
+  await openingMode.selectOption('page');
+  await saveOpen();
+  await actionEditor.waitFor({ state: 'hidden' });
+  await actionPage.reload({ waitUntil: 'domcontentloaded' });
+  await openButton.click();
+  await actionPage.getByRole('heading', { name: '후속 작업', exact: true }).waitFor();
+  const [firstCreated, secondCreated] = await Promise.all([firstCreation, secondCreation].map(({ id }) =>
+    request<DbData>(owner, `/api/database/${id}`)));
+  assert.deepEqual(firstCreated.rows.map(({ cells }) => cells.title), ['첫 작업']);
+  assert.deepEqual(secondCreated.rows.map(({ cells }) => cells.title), ['후속 작업']);
+  assert.ok(secondCreated.rows[0].pageId);
+  await actionPage.waitForURL(`${origin}/${secondCreated.rows[0].pageId}`);
+  await actionPage.close();
+  console.log('Verified: one button creates independent titled pages in two databases and opens the selected second result after reload.');
 
   stage = 'button edits existing pages in a second database';
   const bulkButtonSource = await create('페이지 편집 버튼');
