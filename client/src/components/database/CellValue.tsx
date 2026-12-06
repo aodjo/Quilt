@@ -1,7 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ChangeEvent, KeyboardEvent, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, FileText, LoaderCircle, Minus, Paperclip, Plus, Search, X } from 'lucide-react';
+import { Check, ChevronLeft, FileText, LoaderCircle, Minus, Paperclip, Plus, Search, X } from 'lucide-react';
+import { DATABASE_OPTION_COLORS } from '../../../../worker/src/lib/database-types';
 import type {
   DbColor,
   DbOption,
@@ -33,11 +34,13 @@ interface DisplayProps {
   statusDisplay?: 'checkbox';
 }
 type Direction = 'next' | 'previous' | 'down' | 'up';
+export type ChangeOptionColor = (propertyId: string, optionId: string, color: DbColor) => Promise<unknown>;
 export interface CellEditorProps extends DisplayProps {
   onChange: (value: DbValue) => void;
   readOnly?: boolean;
   onUpload?: (files: File[]) => Promise<string[]>;
   onCreateOption?: (name: string) => Promise<DbOption>;
+  onChangeOptionColor?: ChangeOptionColor;
   editing?: boolean;
   initialInput?: string;
   pageIcon?: string;
@@ -548,16 +551,19 @@ function ChoiceEditor({
   choices = [],
   onChange,
   onCreateOption,
+  onChangeOptionColor,
   finish,
 }: CellEditorProps & { finish: Finish }) {
   const { t } = useI18n(),
     id = useId(),
     search = useRef<HTMLInputElement>(null),
+    colorChoices = useRef<HTMLDivElement>(null),
     mounted = useRef(true),
     creating = useRef(false);
   const [query, setQuery] = useState(''),
     [highlight, setHighlight] = useState(0),
     [selected, setSelected] = useState(() => listValue(value));
+  const [colorOptionId, setColorOptionId] = useState<string>();
   const [created, setCreated] = useState<DbOption[]>([]),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
@@ -577,6 +583,8 @@ function ChoiceEditor({
   const filtered = options.filter((option) =>
     option.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
   );
+  const colorOption = onChangeOptionColor && options.find((option) => option.id === colorOptionId);
+  const showingColors = !!colorOption;
   const unavailable = !query
     ? selected
         .filter((key) => !options.some((option) => option.id === key))
@@ -617,7 +625,11 @@ function ChoiceEditor({
   }, []);
   useEffect(() => {
     document.getElementById(`${id}-${at}`)?.scrollIntoView({ block: 'nearest' });
-  }, [id, at]);
+  }, [id, at, showingColors]);
+  useLayoutEffect(() => {
+    if (showingColors) colorChoices.current?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus();
+    else search.current?.focus({ preventScroll: true });
+  }, [showingColors]);
   const choose = (key: string) => {
     const next = multiple
       ? selected.includes(key)
@@ -628,6 +640,31 @@ function ChoiceEditor({
     onChange(multiple ? next : key);
     setError('');
     if (!multiple) finish(true);
+  };
+  const canEditColor = (key: string) =>
+    !!onChangeOptionColor && !multiple && selected.includes(key) && options.some(({ id }) => id === key);
+  const activateOption = (key: string) => {
+    if (canEditColor(key)) {
+      setError('');
+      setColorOptionId(key);
+    } else choose(key);
+  };
+  const changeColor = async (color: DbColor) => {
+    if (!colorOption || !onChangeOptionColor || busy) return;
+    if (color === colorOption.color) {
+      setColorOptionId(undefined);
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await onChangeOptionColor(property.id, colorOption.id, color);
+      if (mounted.current) setColorOptionId(undefined);
+    } catch (cause) {
+      if (mounted.current) setError(cause instanceof Error ? cause.message : t('dbx.saveFailed'));
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
   };
   const create = async () => {
     if (!canCreate || creating.current || !onCreateOption) return;
@@ -671,7 +708,7 @@ function ChoiceEditor({
     if (event.key === 'Enter') {
       event.preventDefault();
       if (!busy) {
-        if (at < visible.length) choose(visible[at].id);
+        if (at < visible.length) activateOption(visible[at].id);
         else if (canCreate) void create();
       }
     }
@@ -689,11 +726,12 @@ function ChoiceEditor({
         id={`${id}-${index}`}
         key={option.id}
         aria-selected={selected.includes(option.id)}
+        title={canEditColor(option.id) ? t('dbx.cell.optionColors') : undefined}
         className={`qdb-cell-option${at === index ? ' active' : ''}`}
         disabled={busy}
         onMouseEnter={() => setHighlight(index ?? 0)}
         onMouseDown={(event) => event.preventDefault()}
-        onClick={() => choose(option.id)}
+        onClick={() => activateOption(option.id)}
       >
         <span className={`qdb-cell-chip qdb-color-${option.color ?? 'gray'}`}>
           {option.title || t('common.untitled')}
@@ -702,6 +740,52 @@ function ChoiceEditor({
       </button>
     );
   };
+  if (colorOption) {
+    const currentColor = colorOption.color ?? 'gray';
+    const back = () => {
+      setError('');
+      setColorOptionId(undefined);
+    };
+    return (
+      <div
+        role="group"
+        aria-label={t('dbx.cell.optionColors')}
+        aria-busy={busy || undefined}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            if (!busy) back();
+          }
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            const buttons = Array.from(colorChoices.current?.querySelectorAll('button') ?? []);
+            const index = buttons.findIndex((button) => button === event.target);
+            if (index < 0) return;
+            event.preventDefault();
+            buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+          }
+        }}
+      >
+        <div className="qdb-cell-option-color-header">
+          <button type="button" aria-label={t('dbx.cell.backToOptions')} disabled={busy} onClick={back}>
+            <ChevronLeft size={16} aria-hidden="true" />
+          </button>
+          <span className={`qdb-cell-chip qdb-color-${currentColor}`}>{colorOption.title}</span>
+        </div>
+        <div className="qdb-cell-choice-list" ref={colorChoices}>
+          {DATABASE_OPTION_COLORS.map((color) => (
+            <button key={color} type="button" className="qdb-cell-option"
+              aria-pressed={color === currentColor} aria-disabled={busy || undefined}
+              onClick={() => void changeColor(color)}>
+              <span className={`qdb-cell-option-swatch qdb-color-${color}`} aria-hidden="true" />
+              <span>{t(`dbx.property.color.${color}`)}</span>
+              {color === currentColor && <Check size={15} aria-hidden="true" />}
+            </button>
+          ))}
+        </div>
+        {error && <p className="qdb-cell-error qdb-cell-popover-error" role="alert">{error}</p>}
+      </div>
+    );
+  }
   return (
     <>
       <div className="qdb-cell-popover-search">

@@ -39,7 +39,7 @@ import { splitDatabaseDate } from '../../../../worker/src/lib/database-date';
 import { createDatabaseDateFilterContext } from '../../../../worker/src/lib/database-date-filter';
 import { filterConditions } from '../../../../worker/src/lib/database-filters';
 import { useDatabaseDayClock } from '../../hooks/useDatabaseDayClock';
-import { CellDisplay, CellEditor, type CellChoice } from './CellValue';
+import { CellDisplay, CellEditor, type CellChoice, type ChangeOptionColor } from './CellValue';
 import { useI18n } from '../../i18n';
 import './database.css';
 import './conditional-color.css';
@@ -95,6 +95,7 @@ interface Props {
   onAggregate?: (property: DbProperty, operation: DbViewAggregation | '') => void;
   onResize?: (property: DbProperty, width: number) => Promise<unknown>;
   onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
+  onChangeOptionColor?: ChangeOptionColor;
   onUpload?: (files: File[]) => Promise<string[]>;
 }
 const dayKey = (date: Date) =>
@@ -225,6 +226,7 @@ export function DatabaseSurface({
   onAggregate,
   onResize,
   onCreateOption,
+  onChangeOptionColor,
   onUpload,
 }: Props) {
   const { t, locale } = useI18n();
@@ -284,6 +286,7 @@ export function DatabaseSurface({
       onUpload={onUpload}
       onChange={(value) => onUpdate?.(row, property, value)}
       onCreateOption={onCreateOption ? (name) => onCreateOption(property, name) : undefined}
+      onChangeOptionColor={onChangeOptionColor}
     />
   );
   const actions = (row: DbRow, showDiscussion = true) => {
@@ -697,6 +700,7 @@ export function DatabaseSurface({
         onAggregate={onAggregate}
         onResize={onResize}
         onCreateOption={onCreateOption}
+        onChangeOptionColor={onChangeOptionColor}
         onUpload={onUpload}
         onAdd={
           onAdd

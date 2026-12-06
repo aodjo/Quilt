@@ -21,16 +21,8 @@ export type DbPropertyType =
   | 'last_edited_time'
   | 'created_by'
   | 'last_edited_by';
-export type DbColor =
-  | 'gray'
-  | 'brown'
-  | 'orange'
-  | 'yellow'
-  | 'green'
-  | 'blue'
-  | 'purple'
-  | 'pink'
-  | 'red';
+export const DATABASE_OPTION_COLORS = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'] as const;
+export type DbColor = (typeof DATABASE_OPTION_COLORS)[number];
 export type DbStatusCategory = 'todo' | 'inProgress' | 'complete';
 export interface DbOption {
   id: string;
@@ -449,6 +441,7 @@ export type DbMutation =
   | { type: 'property.update'; id: string; patch: Partial<DbProperty> }
   | { type: 'property.duplicate'; id: string; newId: string; viewId?: string }
   | { type: 'property.option.add'; id: string; option: DbOption }
+  | { type: 'property.option.color'; id: string; optionId: string; color: DbColor }
   | { type: 'property.delete'; id: string }
   | { type: 'property.reorder'; ids: string[] }
   | {

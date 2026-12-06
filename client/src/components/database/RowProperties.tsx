@@ -22,7 +22,7 @@ import { canCommentOnProperty } from '../../../../worker/src/lib/database-proper
 import { useI18n } from '../../i18n';
 import { canDuplicateDatabaseProperty, propertyTypeIcon } from '../../lib/databaseCells';
 import { rowValue } from '../../lib/databaseView';
-import { CellEditor, type CellChoice } from './CellValue';
+import { CellEditor, type CellChoice, type ChangeOptionColor } from './CellValue';
 import { useRowPropertySectionCollapse } from './useRowPropertySectionCollapse';
 import { COMMENT_LOCATION_EVENT, type CommentLocationDetail } from './commentLocation';
 import { RowCommentContext } from './rowCommentContext';
@@ -314,6 +314,7 @@ type Props = LayoutProps & (
     onChange?: never;
     onUpload?: never;
     onCreateOption?: never;
+    onChangeOptionColor?: never;
     onRowPageWidthChange?: never;
   }
   | {
@@ -325,6 +326,7 @@ type Props = LayoutProps & (
     onChange: (propertyId: string, value: DbValue) => void;
     onUpload?: (files: File[]) => Promise<string[]>;
     onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
+    onChangeOptionColor?: ChangeOptionColor;
     onRowPageWidthChange?: (rowFullWidth: boolean | null) => Promise<unknown>;
   }
 );
@@ -339,6 +341,7 @@ export function RowProperties({
   onChange,
   onUpload,
   onCreateOption,
+  onChangeOptionColor,
   applyVisibility = true,
   pinnedSlot,
   emptySettingsSlot,
@@ -971,6 +974,7 @@ export function RowProperties({
               }}
               onUpload={onUpload}
               onCreateOption={onCreateOption ? (name) => onCreateOption(property, name) : undefined}
+              onChangeOptionColor={onChangeOptionColor}
             />
             {emptyValue && <span className="qdb-row-property-empty">{t('dbx.cell.empty')}</span>}
             {discussions && (canStartDiscussion || !!roots?.length) && (

@@ -24,7 +24,7 @@ import {
 } from '../../lib/databaseGrouping';
 import type { SubItemOutline } from '../../lib/databaseSubItems';
 import { allowedCellAggregations } from '../../lib/databaseCells';
-import { CellEditor, type CellChoice } from './CellValue';
+import { CellEditor, type CellChoice, type ChangeOptionColor } from './CellValue';
 import { useI18n } from '../../i18n';
 import { TableColumnMenu, type TableColumnActions } from './TableColumnMenu';
 import { TableBulkRowActions } from './TableBulkRowActions';
@@ -75,6 +75,7 @@ interface Props {
   onAggregate?: (property: DbProperty, operation: DbViewAggregation | '') => void;
   onResize?: (property: DbProperty, width: number) => Promise<unknown>;
   onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
+  onChangeOptionColor?: ChangeOptionColor;
   onUpload?: (files: File[]) => Promise<string[]>;
 }
 interface RowPlacement {
@@ -253,6 +254,7 @@ export function TableGrid({
   onAggregate,
   onResize,
   onCreateOption,
+  onChangeOptionColor,
   onUpload,
 }: Props) {
   const { t, locale } = useI18n();
@@ -1050,6 +1052,7 @@ export function TableGrid({
                 onCreateOption={
                   onCreateOption ? (name) => onCreateOption(property, name) : undefined
                 }
+                onChangeOptionColor={onChangeOptionColor}
               />
               {title && <RowDiscussionMarker discussions={rowDiscussions} row={row} name={name} />}
               {canOpenComment && (

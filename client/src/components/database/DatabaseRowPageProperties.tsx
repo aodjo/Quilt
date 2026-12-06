@@ -182,6 +182,9 @@ export function DatabaseRowPageProperties({
             ? (property, name) => createDatabaseOption(mutate, property, name, t('dbx.saveFailed'))
             : undefined
         }
+        onChangeOptionColor={canConfigure
+          ? (id, optionId, color) => mutate({ type: 'property.option.color', id, optionId, color })
+          : undefined}
         onDuplicateProperty={canConfigure
           ? (id) => mutate({ type: 'property.duplicate', id, newId: crypto.randomUUID() })
           : undefined}

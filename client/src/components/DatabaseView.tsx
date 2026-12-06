@@ -66,6 +66,7 @@ import { useCommentPermalink } from '../hooks/useCommentPermalink';
 import { pageArchiveChanged, usePageArchive } from '../hooks/usePageArchive';
 import { commentNotificationIds, usePageComments } from '../hooks/usePageComments';
 import { DatabaseSurface } from './database/DatabaseSurface';
+import type { ChangeOptionColor } from './database/CellValue';
 import { DatabaseViewActionDialog } from './database/DatabaseViewActionDialog';
 import { DatabaseViewTabs } from './database/DatabaseViewTabs';
 import { canPinSidebarView } from '../../../worker/src/lib/sidebar-types';
@@ -180,6 +181,7 @@ function mutationIdentity(action: DbMutation) {
     case 'view.timeline.column.move':
     case 'view.timeline.column.aggregate': target = action.propertyId; break;
     case 'property.option.add': target = action.option.id; break;
+    case 'property.option.color': target = action.optionId; break;
   }
   return `${action.type}:${id}:${target}`;
 }
@@ -739,6 +741,8 @@ function DatabasePanel({
   };
   const createOption = (property: DbProperty, name: string) =>
     createDatabaseOption(mutate, property, name, t('dbx.saveFailed'));
+  const changeOptionColor: ChangeOptionColor = (id, optionId, color) =>
+    mutate({ type: 'property.option.color', id, optionId, color });
   const upload = async (files: File[]) =>
     Promise.all(files.map(async (file) => (await api.uploadFile(file)).url));
   const editTemplate = (template?: DbTemplate) =>
@@ -1221,6 +1225,7 @@ function DatabasePanel({
         }
         onUpload={upload}
         onCreateOption={canConfigure ? createOption : undefined}
+        onChangeOptionColor={canConfigure ? changeOptionColor : undefined}
         onResize={
           canConfigure
             ? (property, width) =>
@@ -1545,6 +1550,7 @@ function DatabasePanel({
           choices={choices}
           onUpload={upload}
           onCreateOption={canConfigure ? createOption : undefined}
+          onChangeOptionColor={canConfigure ? changeOptionColor : undefined}
           onDuplicateProperty={canConfigure && view.type !== 'chart'
             ? (id) => mutate({ type: 'property.duplicate', id, newId: crypto.randomUUID() })
             : undefined}

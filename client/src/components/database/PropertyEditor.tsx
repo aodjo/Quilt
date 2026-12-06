@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronUp, Copy, Plus, Trash2, X } from 'lucide-react';
+import { DATABASE_OPTION_COLORS } from '../../../../worker/src/lib/database-types';
 import type {
   DbAggregation,
   DbColor,
@@ -19,17 +20,6 @@ import { useI18n } from '../../i18n';
 import { PROPERTY_TYPES } from '../../lib/databaseCells';
 import './property-editor.css';
 
-const COLORS: DbColor[] = [
-  'gray',
-  'brown',
-  'orange',
-  'yellow',
-  'green',
-  'blue',
-  'purple',
-  'pink',
-  'red',
-];
 type StatusCategory = (typeof DATABASE_STATUS_CATEGORIES)[number];
 const STATUS_OPTION_COLORS: Record<StatusCategory, DbColor> = {
   todo: 'gray',
@@ -286,7 +276,7 @@ export function PropertyEditor({
         disabled={busy}
         onChange={(event) => editOption(option.id, { color: event.currentTarget.value as DbColor })}
       >
-        {COLORS.map((color) => (
+        {DATABASE_OPTION_COLORS.map((color) => (
           <option key={color} value={color}>
             {t(`dbx.property.color.${color}`)}
           </option>

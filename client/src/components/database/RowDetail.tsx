@@ -27,7 +27,7 @@ import type { CollaborationClient } from '../../lib/editor/collaboration';
 import { ReadOnlyBlocks } from '../PublishedPage';
 import { PageActionMenu, type PageActionMenuItem } from '../PageActionMenu';
 import { PageArchiveBanner } from '../PageArchiveBanner';
-import type { CellChoice } from './CellValue';
+import type { CellChoice, ChangeOptionColor } from './CellValue';
 import { RowLayoutTabs } from './RowLayoutTabs';
 import { RowCommentScope, RowPageDiscussion } from './RowComments';
 import { RowProperties } from './RowProperties';
@@ -49,6 +49,7 @@ interface RowDetailContentProps {
   onChange: (propertyId: string, value: DbValue) => void;
   onUpload?: (files: File[]) => Promise<string[]>;
   onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
+  onChangeOptionColor?: ChangeOptionColor;
   onDuplicateProperty?: (propertyId: string) => Promise<unknown>;
   onVisibilityChange?: (propertyId: string, visibility: DbRowPropertyVisibility) => Promise<unknown>;
   onMoveProperty?: (propertyId: string, targetId: string, position: DbRowPropertyMovePosition, scope?: 'pinned' | 'section') => Promise<unknown>;
@@ -549,6 +550,7 @@ function RowPanel({
   onChange,
   onUpload,
   onCreateOption,
+  onChangeOptionColor,
   onDuplicateProperty,
   onVisibilityChange,
   onMoveProperty,
@@ -855,6 +857,7 @@ function RowPanel({
                 onChange={onChange}
                 onUpload={onUpload}
                 onCreateOption={onCreateOption}
+                onChangeOptionColor={onChangeOptionColor}
                 onDuplicateProperty={onDuplicateProperty}
                 onVisibilityChange={onVisibilityChange}
                 onMoveProperty={onMoveProperty}

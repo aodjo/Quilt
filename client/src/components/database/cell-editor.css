@@ -346,6 +346,38 @@
   cursor: wait;
   opacity: 0.6;
 }
+.qdb-cell-option-color-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-color);
+}
+.qdb-cell-option-color-header .qdb-cell-chip {
+  min-width: 0;
+}
+.qdb-cell-option-color-header button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.qdb-cell-option-color-header button:hover {
+  background: var(--bg-hover);
+}
+.qdb-cell-option-swatch {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+}
 .qdb-cell-create > span {
   overflow: hidden;
   text-overflow: ellipsis;

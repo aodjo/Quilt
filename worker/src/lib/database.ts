@@ -30,6 +30,7 @@ import type {
 } from './database-types';
 import { validateFormula } from './database-formula';
 import {
+  DATABASE_OPTION_COLORS as COLORS,
   DATABASE_VIEW_TYPES,
   DATABASE_FILTER_DEPTH,
   DATABASE_FILTER_LIMIT,
@@ -281,17 +282,6 @@ const TYPES: DbPropertyType[] = [
   'last_edited_time',
   'created_by',
   'last_edited_by',
-];
-const COLORS: DbColor[] = [
-  'gray',
-  'brown',
-  'orange',
-  'yellow',
-  'green',
-  'blue',
-  'purple',
-  'pink',
-  'red',
 ];
 const AGGREGATIONS: DbAggregation[] = [
   'show_original',
@@ -2427,6 +2417,16 @@ export function applyDatabaseMutation(
       }
       if (prop.options!.length >= 200) fail('Too many options');
       prop.options!.push(added);
+      break;
+    }
+    case 'property.option.color': {
+      const prop = findProperty(action.id);
+      if (!OPTION_TYPES.has(prop.type)) fail('This property does not support options');
+      if (!COLORS.includes(action.color)) fail('Invalid option color');
+      const optionId = id(action.optionId);
+      const entry = prop.options?.find((item) => item.id === optionId) ?? fail('Option not found');
+      if (entry.color === action.color) return data;
+      entry.color = action.color;
       break;
     }
     case 'property.update': {

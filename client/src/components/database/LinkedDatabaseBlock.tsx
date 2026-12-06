@@ -23,6 +23,7 @@ import { PageActionMenu } from '../PageActionMenu';
 import { DatabaseNewRow } from './DatabaseNewRow';
 import { DatabaseToolbar } from './DatabaseToolbar';
 import { DatabaseSurface } from './DatabaseSurface';
+import type { ChangeOptionColor } from './CellValue';
 import { canMoveDatabaseRow, databaseRowMoveItem, DatabaseRowMoveDialog, type DatabaseRowMoveItem } from './DatabaseRowMoveDialog';
 import { useDatabaseRowHistory } from './useDatabaseRowHistory';
 import { useDatabaseHistoryShortcuts } from './useDatabaseHistoryShortcuts';
@@ -329,6 +330,8 @@ export function LinkedDatabaseBlock({
     await mutate(action);
     await refresh.current();
   };
+  const changeOptionColor: ChangeOptionColor = (id, optionId, color) =>
+    editSourceProperty({ type: 'property.option.color', id, optionId, color });
   const runColumnAction = (work: () => Promise<unknown>) => {
     setError('');
     void work().catch(async (cause) => {
@@ -504,6 +507,7 @@ export function LinkedDatabaseBlock({
             ? (property, name) => createDatabaseOption(mutate, property, name, t('dbx.saveFailed'))
             : undefined
         }
+        onChangeOptionColor={canEdit && !structureLockedFor(data, actorId) ? changeOptionColor : undefined}
         onUpload={
           canEdit
             ? (files) => Promise.all(files.map(async (file) => (await api.uploadFile(file)).url))
@@ -523,6 +527,7 @@ export function LinkedDatabaseBlock({
         onChange={(propertyId, value) => void update(currentRow, { [propertyId]: value })}
         onUpload={canEditPeek ? (files) => Promise.all(files.map(async (file) => (await api.uploadFile(file)).url)) : undefined}
         onCreateOption={canConfigurePeek ? (property, name) => createDatabaseOption(mutate, property, name, t('dbx.saveFailed')) : undefined}
+        onChangeOptionColor={canConfigurePeek ? changeOptionColor : undefined}
         onDuplicateProperty={canConfigurePeek ? (id) => editSourceProperty({ type: 'property.duplicate', id, newId: crypto.randomUUID() }) : undefined}
         onVisibilityChange={canConfigurePeek ? (propertyId, visibility) => editSourceProperty({ type: 'database.propertyVisibility', propertyId, visibility }) : undefined}
         onMoveProperty={canConfigurePeek ? (propertyId, targetId, position, scope) => editSourceProperty({ type: 'database.rowProperty.move', propertyId, targetId, position, scope }) : undefined}

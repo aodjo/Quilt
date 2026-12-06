@@ -1469,6 +1469,8 @@
   "dbx.cell.unknownPerson": "Person",
   "dbx.cell.invalidNumber": "Enter a valid number.",
   "dbx.cell.searchChoices": "Search choices",
+  "dbx.cell.optionColors": "Option colors",
+  "dbx.cell.backToOptions": "Back to options",
   "dbx.cell.unknownChoice": "Unavailable choice",
   "dbx.cell.noChoices": "No choices available.",
   "dbx.cell.clear": "Clear",
