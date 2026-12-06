@@ -22,7 +22,7 @@ import {
 } from '../../../../worker/src/lib/database-status';
 import { useI18n } from '../../i18n';
 import { PROPERTY_TYPES, randomDatabaseOptionColor } from '../../lib/databaseCells';
-import { DatabaseButtonSettings, validButtonEditFormulas, validButtonPageEdits } from './DatabaseButtonSettings';
+import { DatabaseButtonSettings, validButtonEdits, validButtonPageEdits } from './DatabaseButtonSettings';
 import { validButtonMessage } from './DatabaseButtonMessage';
 import './property-editor.css';
 
@@ -148,7 +148,7 @@ export function PropertyEditor({
     (type === 'button' && (
       button.rowEdits?.some(({ edits }) => !edits.length) ||
       !validButtonPageEdits(button.editPages) ||
-      !validButtonEditFormulas(button, data.schema.properties) ||
+      !validButtonEdits(button, data.schema.properties) ||
       !!databaseButtonVariableError(button) ||
       [...databaseButtonConfirmations(button).values()].some(({ accept, cancel, message }) =>
         !accept.trim() || !cancel.trim() || !validButtonMessage(message, data.schema.properties)) ||

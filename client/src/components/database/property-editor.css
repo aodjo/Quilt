@@ -172,6 +172,21 @@
   gap: 6px;
   min-width: 0;
 }
+.qdb-button-people {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.qdb-button-people label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.qdb-button-people select {
+  width: auto;
+}
 .qdb-button-edit-formula {
   grid-column: 1 / -1;
   display: grid;

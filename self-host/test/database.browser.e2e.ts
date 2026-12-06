@@ -1079,6 +1079,59 @@ try {
   await insertionPage.close();
   console.log('Verified: action copies inherit settings next to the original, can be edited independently, and run without deleted steps after reload.');
 
+  stage = 'button adds and removes the current runner from a People property';
+  const peopleDb = await create('실행자 담당자 편집');
+  await mutate({ type: 'property.add', property: { id: 'assignees', name: '담당자', type: 'person', personNotifications: 'none' } }, peopleDb.id);
+  await mutate({ type: 'property.add', property: { id: 'assign', name: '내 담당자 편집', type: 'button' } }, peopleDb.id);
+  await mutate({ type: 'row.add', row: { ...row('task', '검토할 작업'), cells: { title: '검토할 작업', assignees: ['owner'] } } }, peopleDb.id);
+  await request(owner, `/api/pages/${peopleDb.id}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'edit' });
+  const peopleConfig = await owner.newPage();
+  peopleConfig.setDefaultTimeout(15000);
+  peopleConfig.on('pageerror', (error) => errors.push(error.message));
+  await peopleConfig.goto(`${origin}/${peopleDb.id}`);
+  const peopleEditor = peopleConfig.getByRole('dialog', { name: t('dbx.property.edit'), exact: true });
+  const peopleMode = peopleEditor.getByRole('combobox', { name: t('dbx.button.people.mode'), exact: true });
+  const selectActor = peopleEditor.getByRole('checkbox', { name: t('dbx.button.notify.includeActor'), exact: true });
+  const savePeople = peopleEditor.getByRole('button', { name: t('dbx.property.save'), exact: true });
+  await openColumnPropertyEditor(peopleConfig, '내 담당자 편집');
+  await peopleEditor.getByRole('combobox', { name: t('dbx.button.editProperty'), exact: true }).selectOption('assignees');
+  await peopleMode.selectOption('add');
+  assert.equal(await savePeople.isDisabled(), true);
+  await selectActor.check();
+  await savePeople.click();
+  await peopleEditor.waitFor({ state: 'hidden' });
+
+  const peopleRunner = await member.newPage();
+  peopleRunner.setDefaultTimeout(15000);
+  peopleRunner.on('pageerror', (error) => errors.push(error.message));
+  await peopleRunner.goto(`${origin}/${peopleDb.id}`);
+  const pressPeople = async () => {
+    const [response] = await Promise.all([
+      peopleRunner.waitForResponse((entry) => entry.url() === `${origin}/api/database/${peopleDb.id}/mutate` &&
+        entry.request().method() === 'POST' && (entry.request().postDataJSON() as DbMutation).type === 'row.runButton'),
+      peopleRunner.locator('tr[data-row-id="task"] [data-database-button]').click(),
+    ]);
+    assert.equal(response.ok(), true, await response.text());
+    return (await response.json() as DbData).rows[0].cells.assignees;
+  };
+  assert.deepEqual(await pressPeople(), ['owner', 'member']);
+  const assignees = peopleRunner.locator('tr[data-row-id="task"] td[data-property-id="assignees"]');
+  await assignees.getByText('Member', { exact: true }).waitFor();
+  assert.deepEqual(await pressPeople(), ['owner', 'member']);
+
+  await openColumnPropertyEditor(peopleConfig, '내 담당자 편집');
+  assert.equal(await selectActor.isChecked(), true);
+  await peopleMode.selectOption('remove');
+  await savePeople.click();
+  await peopleEditor.waitFor({ state: 'hidden' });
+  await peopleRunner.reload({ waitUntil: 'domcontentloaded' });
+  assert.deepEqual(await pressPeople(), ['owner']);
+  await assignees.getByText('Member', { exact: true }).waitFor({ state: 'hidden' });
+  await assignees.getByText('Owner', { exact: true }).waitFor();
+  await peopleRunner.close();
+  await peopleConfig.close();
+  console.log('Verified: real button presses add the runner once and remove only that person while preserving the previous assignee.');
+
   stage = 'database button formulas for edited and created property values';
   const valueSource = await create('수식 버튼 원본');
   const valueTarget = await create('수식 버튼 대상');
