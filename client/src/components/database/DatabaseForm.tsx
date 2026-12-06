@@ -7,6 +7,7 @@ import {
   submitDatabaseForm, submitPublicDatabaseForm, uploadDatabaseFormFile,
 } from '../../lib/api';
 import { databaseFormResponsePath, publicDatabaseFormResponsePath } from '../../lib/databaseFormPath';
+import { formFileUrls, stageSelectedFormFiles, type FormFileUploadCache } from '../../lib/databaseFormFiles';
 import { useI18n } from '../../i18n';
 import { duplicatePropertyName } from '../../../../worker/src/lib/database';
 import { formUploadName, MAX_FORM_FILE_BYTES, MAX_FORM_FILES_PER_QUESTION } from '../../../../worker/src/lib/database-form-files';
@@ -40,8 +41,7 @@ interface FormQuestionInputProps {
 
 export function FormFileLinks({ value, onRemove }: { value: DbValue | undefined; onRemove?: (values: string[]) => void }) {
   const { t } = useI18n();
-  const values = (Array.isArray(value) ? value : [value]).filter((entry): entry is string =>
-    typeof entry === 'string' && /^(?:\/uploads\/|https?:\/\/)/i.test(entry));
+  const values = formFileUrls(value);
   if (!values.length) return <span>—</span>;
   return <ul className="qdb-form-files">{values.map((url) => {
     const key = url.split('/').at(-1) ?? url;
@@ -59,10 +59,12 @@ function FileQuestionInput({ question, value, files = [], onFilesChange, onChang
   const input = useRef<HTMLInputElement>(null);
   const inputId = useId();
   const [error, setError] = useState('');
+  const fileCount = formFileUrls(value).length + files.length;
   return <div className="qdb-form-question">
     <label htmlFor={onFilesChange ? inputId : undefined}>{question.label}{question.required && <span aria-hidden="true"> *</span>}</label>
     {question.description && <div className="qdb-form-question-notes">{question.description}</div>}
-    {!onFilesChange ? <FormFileLinks value={value} onRemove={onChange} /> : <>
+    {(!onFilesChange || formFileUrls(value).length > 0) && <FormFileLinks value={value} onRemove={onChange} />}
+    {onFilesChange && <>
       <input id={inputId} ref={input} type="file" multiple hidden aria-required={question.required} onChange={(event) => {
         const selected = [...(event.currentTarget.files ?? [])];
         event.currentTarget.value = '';
@@ -70,7 +72,7 @@ function FileQuestionInput({ question, value, files = [], onFilesChange, onChang
           setError(t('dbx.form.fileSizeError'));
           return;
         }
-        if (files.length + selected.length > MAX_FORM_FILES_PER_QUESTION) {
+        if (fileCount + selected.length > MAX_FORM_FILES_PER_QUESTION) {
           setError(t('dbx.form.fileCountError'));
           return;
         }
@@ -78,7 +80,7 @@ function FileQuestionInput({ question, value, files = [], onFilesChange, onChang
         onFilesChange([...files, ...selected]);
       }} />
       <div className="qdb-form-actions">
-        <button type="button" className="modal-btn" disabled={files.length >= MAX_FORM_FILES_PER_QUESTION}
+        <button type="button" className="modal-btn" disabled={fileCount >= MAX_FORM_FILES_PER_QUESTION}
           onClick={() => input.current?.click()}><Paperclip size={14} aria-hidden="true" />{t('dbx.form.uploadFile')}</button>
         <span className="qdb-form-hint">{t('dbx.form.fileLimits')}</span>
       </div>
@@ -204,7 +206,7 @@ function ResponseForm({ schema, onSubmit, onUpload }: {
   const [responsePageId, setResponsePageId] = useState<string>();
   const [error, setError] = useState('');
   const attemptId = useRef<string>(undefined);
-  const uploaded = useRef(new WeakMap<File, { submissionId: string; propertyId: string; url: string }>());
+  const uploaded = useRef<FormFileUploadCache>(new WeakMap());
   const pending = useRef(false);
   const submitScreen = schema.submitScreen;
   const questions = visibleDatabaseFormQuestions(schema.questions, answers);
@@ -232,17 +234,8 @@ function ResponseForm({ schema, onSubmit, onUpload }: {
       if (onUpload) for (const { propertyId, type } of questions) {
         const files = filesByProperty[propertyId];
         if (type !== 'file' || !files?.length) continue;
-        const urls: string[] = [];
-        for (const file of files) {
-          const cached = uploaded.current.get(file);
-          if (cached?.submissionId === submissionId && cached.propertyId === propertyId) urls.push(cached.url);
-          else {
-            const { url } = await onUpload(submissionId, propertyId, file);
-            uploaded.current.set(file, { submissionId, propertyId, url });
-            urls.push(url);
-          }
-        }
-        visibleAnswers[propertyId] = urls;
+        visibleAnswers[propertyId] = await stageSelectedFormFiles(files, uploaded.current, submissionId, propertyId,
+          (file) => onUpload(submissionId, propertyId, file));
       }
       const submitted = await onSubmit(submissionId, visibleAnswers);
       setResponsePageId(submitted.responsePageId);

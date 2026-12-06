@@ -9627,6 +9627,7 @@ try {
   const submissionsDb = await create('제출물 사용 권한');
   const submissionsEndpoint = `/api/database/${submissionsDb.id}`;
   await mutate({ type: 'property.add', property: { id: 'answer', name: '자기 답변', type: 'text' } }, submissionsDb.id);
+  await mutate({ type: 'property.add', property: { id: 'attachment', name: '첨부 파일', type: 'file' } }, submissionsDb.id);
   await page.goto(`${origin}/${submissionsDb.id}`);
   await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
   await formSettings.getByRole('button', { name: t('dbx.layout.form'), exact: true }).click();
@@ -9646,14 +9647,23 @@ try {
     const title = `제출물 ${role}`;
     await viewer.getByRole('textbox', { name: '제목', exact: true }).fill(title);
     await viewer.getByRole('textbox', { name: '자기 답변', exact: true }).fill('처음 보낸 답변');
+    await viewer.locator('input[type=file]').setInputFiles({
+      name: '처음 파일.txt', mimeType: 'text/plain', buffer: Buffer.from('Original submission attachment'),
+    });
     await viewer.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
     await ownResponse.click();
     await submissionPage.waitFor();
+    await submissionPage.getByRole('link', { name: '처음 파일.txt', exact: true }).waitFor();
     if (role === 'view') {
       await submissionPage.getByText('처음 보낸 답변', { exact: true }).waitFor();
       assert.equal(await submissionPage.getByRole('textbox').count(), 0);
+      assert.equal(await submissionPage.locator('input[type=file]').count(), 0);
     } else {
       await submissionPage.getByRole('textbox', { name: '자기 답변', exact: true }).fill('수정한 답변');
+      await submissionPage.getByRole('button', { name: t('dbx.form.removeAttachment', { name: '처음 파일.txt' }), exact: true }).click();
+      await submissionPage.locator('input[type=file]').setInputFiles({
+        name: '교체한 파일.txt', mimeType: 'text/plain', buffer: Buffer.from('Edited submission attachment'),
+      });
       const [saved] = await Promise.all([
         viewer.waitForResponse((response) => response.url().includes('/database/submission-pages/') && response.request().method() === 'PUT'),
         submissionPage.getByRole('button', { name: t('dbx.save'), exact: true }).click(),
@@ -9661,6 +9671,11 @@ try {
       assert.equal(saved.ok(), true, await saved.text());
       await viewer.reload();
       assert.equal(await submissionPage.getByRole('textbox', { name: '자기 답변', exact: true }).inputValue(), '수정한 답변');
+      const editedFile = submissionPage.getByRole('link', { name: '교체한 파일.txt', exact: true });
+      const editedFileUrl = await editedFile.getAttribute('href');
+      assert.ok(editedFileUrl);
+      assert.equal(await (await member.request.get(`${origin}${editedFileUrl}`)).text(), 'Edited submission attachment');
+      assert.equal(await submissionPage.getByRole('link', { name: '처음 파일.txt', exact: true }).count(), 0);
       const actual = await request<DbData>(owner, submissionsEndpoint);
       const row = actual.rows.find(({ cells }) => cells.title === title);
       assert.ok(row);
@@ -9673,11 +9688,13 @@ try {
       await viewer.reload();
       await submissionPage.getByRole('textbox', { name: '자기 답변', exact: true }).waitFor();
       assert.equal(await submissionPage.getByRole('textbox', { name: '자기 답변', exact: true }).inputValue(), '수정한 답변');
+      assert.equal(await editedFile.getAttribute('href'), editedFileUrl);
+      assert.equal(await (await member.request.get(`${origin}${editedFileUrl}`)).text(), 'Edited submission attachment');
       assert.equal((await member.request.get(`${origin}/api/database/${destination.id}`)).status(), 403);
     }
     assert.equal((await member.request.get(`${origin}${submissionsEndpoint}`)).status(), 403);
   }
-  console.log('Verified: submission links expose only the respondent’s own answers before and after a database move');
+  console.log('Verified: scoped submission links distinguish read-only files from editable attachments and preserve them after a database move');
 
   stage = 'conditional follow-up questions in the editor, preview, and response link';
   const conditionalDb = await create('질문 분기');

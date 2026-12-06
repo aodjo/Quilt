@@ -1142,6 +1142,7 @@
   "dbx.form.fileCountError": "You can attach up to 20 files to each question.",
   "dbx.form.removeAttachment": "Remove attachment {name}",
   "dbx.form.expiredAttachment": "An attachment expired. Submit again to upload it again.",
+  "dbx.form.expiredEditedAttachment": "An attachment expired. Save again to upload it again.",
   "dbx.form.questionDescription": "Question description",
   "dbx.form.syncPropertyName": "Sync with property name",
   "dbx.form.multipleChoice": "Multiple choice",

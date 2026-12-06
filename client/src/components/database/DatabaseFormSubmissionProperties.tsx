@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { DbFormResponseQuestion, DbFormSubmissionPage, DbValue } from '../../../../worker/src/lib/database-types';
 import { useI18n } from '../../i18n';
-import { updateDatabaseFormSubmission } from '../../lib/api';
+import { ApiError, updateDatabaseFormSubmission, uploadDatabaseFormSubmissionFile } from '../../lib/api';
+import { formFileUrls, stageSelectedFormFiles, type FormFileUploadCache } from '../../lib/databaseFormFiles';
 import { FormFileLinks, QuestionInput } from './DatabaseForm';
 
 interface AnswerEdit {
@@ -24,19 +25,43 @@ export function DatabaseFormSubmissionProperties({ pageId, submission, readOnly,
 }) {
   const { t } = useI18n();
   const [edits, setEdits] = useState<Record<string, AnswerEdit>>({});
+  const [filesByProperty, setFilesByProperty] = useState<Record<string, File[]>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const uploaded = useRef<FormFileUploadCache>(new WeakMap());
   const canEdit = submission.canEdit && !readOnly;
+  const hasDraft = Object.keys(edits).length > 0 || Object.values(filesByProperty).some((files) => files.length);
   if (!submission.questions.length) return null;
+
+  function clearDraft() {
+    setEdits({});
+    setFilesByProperty({});
+    uploaded.current = new WeakMap();
+    setError('');
+  }
 
   async function save() {
     setSaving(true);
     setError('');
     try {
-      onSaved(await updateDatabaseFormSubmission(pageId, edits));
-      setEdits({});
+      const changes = { ...edits };
+      for (const [propertyId, files] of Object.entries(filesByProperty)) {
+        if (!files.length) continue;
+        const change = changes[propertyId] ?? {
+          before: submission.cells[propertyId] ?? null,
+          after: submission.cells[propertyId] ?? null,
+        };
+        const urls = await stageSelectedFormFiles(files, uploaded.current, pageId, propertyId,
+          (file) => uploadDatabaseFormSubmissionFile(pageId, propertyId, file));
+        changes[propertyId] = { before: change.before, after: [...formFileUrls(change.after), ...urls] };
+      }
+      onSaved(await updateDatabaseFormSubmission(pageId, changes));
+      clearDraft();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : t('dbx.saveFailed'));
+      if (failure instanceof ApiError && (failure.details as { code?: string } | undefined)?.code === 'form_attachment_unavailable') {
+        uploaded.current = new WeakMap();
+        setError(t('dbx.form.expiredEditedAttachment'));
+      } else setError(failure instanceof Error ? failure.message : t('dbx.saveFailed'));
     } finally { setSaving(false); }
   }
 
@@ -45,6 +70,10 @@ export function DatabaseFormSubmissionProperties({ pageId, submission, readOnly,
       <fieldset className="qdb-form-fields" disabled={saving}>
         {submission.questions.map((question) => <QuestionInput key={question.propertyId} question={question}
           value={edits[question.propertyId] ? edits[question.propertyId].after : submission.cells[question.propertyId]}
+          files={filesByProperty[question.propertyId]} onFilesChange={(files) => {
+            setFilesByProperty((current) => ({ ...current, [question.propertyId]: files }));
+            setError('');
+          }}
           onChange={(after) => {
             setEdits((current) => {
               const id = question.propertyId;
@@ -58,8 +87,8 @@ export function DatabaseFormSubmissionProperties({ pageId, submission, readOnly,
           }} />)}
       </fieldset>
       {error && <p role="alert">{error}</p>}
-      {!!Object.keys(edits).length && <div className="qdb-form-actions">
-        <button className="modal-btn" type="button" disabled={saving} onClick={() => { setEdits({}); setError(''); }}>{t('dbx.cancel')}</button>
+      {hasDraft && <div className="qdb-form-actions">
+        <button className="modal-btn" type="button" disabled={saving} onClick={clearDraft}>{t('dbx.cancel')}</button>
         <button className="modal-btn primary" type="button" disabled={saving} onClick={() => void save()}>{t('dbx.save')}</button>
       </div>}
     </> : <dl>
