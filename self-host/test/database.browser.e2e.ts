@@ -3877,8 +3877,9 @@ try {
   await showVisibilityRow('visibility-empty');
   await visibilityDetail.getByRole('button', { name: t('dbx.row.openPage'), exact: true }).click();
   await visibilityPage.waitForURL(`${origin}/${visibilityFullPageId}`);
-  await pinnedProperty('internalNote').getByText(updatedPinnedNote, { exact: true }).waitFor();
-  assert.deepEqual(await displayedPins(), expectedPins);
+  const fullPagePins = visibilityPage.locator('.document-page [data-row-pinned-properties] [data-row-pinned-property]');
+  await fullPagePins.filter({ hasText: updatedPinnedNote }).waitFor();
+  assert.deepEqual(await fullPagePins.evaluateAll((fields) => fields.map((field) => field.getAttribute('data-row-pinned-property'))), expectedPins);
 
   await readVisibilityPage.goto(`${origin}/${visibilitySource.id}`);
   await showVisibilityRow('visibility-empty', readVisibilityPage);
