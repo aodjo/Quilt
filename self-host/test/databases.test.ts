@@ -393,6 +393,82 @@ test('moving a form response carries its answer scope through the destination, u
   } finally { await f.close(); }
 });
 
+test('form icons and covers are stored per view and uploaded images follow form access', async () => {
+  const f = await fixture();
+  try {
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    const [table] = (await f.get()).views;
+    const coverColor = '#d8e8ee';
+    const form = { questions: [{ propertyId: 'title' }], workspaceResponses: true as const };
+    await f.mutate({ type: 'view.add', view: { ...table, id: 'styled', type: 'form', form } });
+    await f.mutate({ type: 'view.add', view: { ...table, id: 'plain', type: 'form', form } });
+    const formPath = `${f.endpoint}/forms/styled`;
+    const edit = (appearance: object) => f.req('owner', `${f.endpoint}/mutate`, 'POST', {
+      type: 'view.update', id: 'styled', patch: { form: { ...form, ...appearance } },
+    });
+    const getForm = async (actor: string, path: string) => {
+      const response = await f.req(actor, path);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as { icon?: string; cover?: string };
+    };
+    assert.equal((await edit({ icon: '🎯', cover: coverColor })).status, 200);
+    const themed = await getForm('member', formPath);
+    assert.equal(themed.icon, '🎯');
+    assert.equal(themed.cover, coverColor);
+    const plain = await getForm('member', `${f.endpoint}/forms/plain`);
+    assert.equal(plain.icon, undefined);
+    assert.equal(plain.cover, undefined);
+    const page = await (await f.req('owner', `/api/pages/${f.page.id}`)).json() as Page;
+    assert.equal(page.icon, f.page.icon);
+    assert.equal(page.cover, f.page.cover);
+    assert.equal((await edit({ cover: 'url(https://example.test/track)' })).status, 400);
+    assert.equal((await edit({ icon: 'image:javascript:alert(1)' })).status, 400);
+    assert.equal((await edit({ cover: 'image:101:https://example.test/a.png' })).status, 400);
+    const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==', 'base64');
+    const upload = async (actor: string) => {
+      const body = new FormData();
+      body.append('file', new File([new Uint8Array(bytes)], 'decoration.png', { type: 'image/png' }));
+      const response = await f.host.fetch(new Request('http://localhost/api/upload', { method: 'POST', body,
+        headers: { cookie: f.cookies[actor], 'X-Workspace-Id': f.workspace.id } }));
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as { url: string }).url;
+    };
+    const url = await upload('owner');
+    const otherUpload = await upload('member');
+    assert.equal((await edit({ cover: `image:0:${otherUpload}` })).status, 403);
+    const updated = await edit({ icon: `image:${url}`, cover: `image:0:${url}` });
+    assert.equal(updated.status, 200, await updated.clone().text());
+    const key = url.split('/').at(-1)!;
+    const imageForm = await getForm('member', formPath);
+    assert.equal(imageForm.icon, `image:${formPath}/appearance/icon/${key}`);
+    assert.equal(imageForm.cover, `image:0:${formPath}/appearance/cover/${key}`);
+    assert.equal((await f.req('anonymous', `${formPath}/appearance/cover/${key}`)).status, 401);
+    assert.deepEqual(Buffer.from(await (await f.req('member', `${formPath}/appearance/cover/${key}`)).arrayBuffer()), bytes);
+    const share = async (audience: 'public' | 'closed') => {
+      const response = await f.req('owner', `${formPath}/sharing`, 'PUT', { audience });
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as { publicToken?: string };
+    };
+    const publicPath = `/api/form-responses/${(await share('public')).publicToken}`;
+    const publicForm = await getForm('anonymous', publicPath);
+    assert.equal(publicForm.cover, `image:0:${publicPath}/appearance/cover/${key}`);
+    const publicCover = await f.req('anonymous', `${publicPath}/appearance/cover/${key}`);
+    assert.equal(publicCover.headers.get('cache-control'), 'no-store');
+    assert.equal(publicCover.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await publicCover.arrayBuffer()), bytes);
+    assert.equal((await f.req('anonymous', url)).status, 404);
+    assert.equal((await f.req('anonymous', `${publicPath}/appearance/cover/${otherUpload.split('/').at(-1)}`)).status, 404);
+    const duplicate = await f.mutate({ type: 'view.duplicate', id: 'styled', newId: 'styled-copy' });
+    assert.equal(duplicate.views.find(({ id }) => id === 'styled-copy')?.form?.cover, `image:0:${url}`);
+    assert.equal((await f.req('member', `${f.endpoint}/forms/styled-copy`)).status, 404);
+    assert.equal((await edit({ icon: `image:${url}` })).status, 200);
+    assert.equal((await f.req('anonymous', `${publicPath}/appearance/cover/${key}`)).status, 404);
+    assert.equal((await f.req('anonymous', `${publicPath}/appearance/icon/${key}`)).status, 200);
+    await share('closed');
+    assert.equal((await f.req('anonymous', `${publicPath}/appearance/icon/${key}`)).status, 404);
+  } finally { await f.close(); }
+});
+
 test('form attachments are staged for one response and downloaded through row or database permissions', async () => {
   const f = await fixture();
   try {

@@ -42,6 +42,7 @@ import type {
 } from './database-types';
 import { databaseFormResponseSchema, isDatabaseFormChoice, newDatabaseFormQuestion, supportsDatabaseFormQuestion,
   orderDatabaseFormQuestions, visibleDatabaseFormQuestions, withoutDatabaseFormSharing, withoutDatabaseFormViews } from './database-form';
+import { validFormCover, validFormIcon } from './database-form-appearance';
 import { buttonFormulaOutputError, validateFormula } from './database-formula';
 import { databaseButtonConfirmations, databaseButtonEdits, databaseButtonOpeningOrderValid, databaseButtonRowEdits, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError } from './database-button';
 import { isCompleteDatabaseFilter } from './database-filter-match';
@@ -1592,9 +1593,15 @@ function formView(raw: unknown, properties: DbProperty[], previous?: DbView | 's
   if (previous !== 'stored' && ordered.length !== normalized.length) return fail('Circular form question conditions');
   const title = input.title === undefined ? undefined : text(input.title, 'form title', 200).trim();
   const description = input.description === undefined ? undefined : text(input.description, 'form description', 4000).trim();
+  const icon = input.icon === undefined ? undefined : text(input.icon, 'form icon', 2048).trim();
+  const cover = input.cover === undefined ? undefined : text(input.cover, 'form cover', 2048).trim();
+  const iconValid = !!icon && validFormIcon(icon);
+  const coverValid = !!cover && validFormCover(cover);
+  if (previous !== 'stored' && ((icon && !iconValid) || (cover && !coverValid))) fail('Invalid form appearance');
   const submitScreen = formSubmitScreen(input.submitScreen);
   if (input.workspaceResponses !== undefined && typeof input.workspaceResponses !== 'boolean') fail('Invalid form audience');
   return { questions: ordered, ...(title && { title }), ...(description && { description }),
+    ...(iconValid && { icon }), ...(coverValid && { cover }),
     ...(submitScreen && { submitScreen }),
     ...(input.workspaceResponses === true && { workspaceResponses: true }) };
 }

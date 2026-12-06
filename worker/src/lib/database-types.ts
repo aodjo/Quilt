@@ -348,6 +348,8 @@ export interface DbFormQuestionCondition {
 export interface DbFormView {
   title?: string;
   description?: string;
+  icon?: string;
+  cover?: string;
   questions: DbFormQuestion[];
   workspaceResponses?: true;
   submitScreen?: DbFormSubmitScreen;
@@ -403,6 +405,8 @@ export interface DbFormReference {
 export interface DbFormResponseSchema {
   title: string;
   description?: string;
+  icon?: string;
+  cover?: string;
   questions: DbFormResponseQuestion[];
   submitScreen?: DbFormSubmitScreen;
   responseIdentity?: { kind: 'anonymous' } | { kind: 'named'; name: string };

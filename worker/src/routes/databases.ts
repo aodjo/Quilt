@@ -65,6 +65,8 @@ import {
   databaseFormResponseQuestions, databaseFormResponseSchema, supportsPublicFormQuestion, visibleDatabaseFormQuestions, withoutDatabaseFormSharing,
 } from '../lib/database-form';
 import { formPeopleAreSelectable, formPeoplePreconditions, formPersonIds, recordedFormPeople, searchFormPeople } from '../db/database-form-people';
+import { formCoverImage, formImageAsset } from '../lib/database-form-appearance';
+import { serveUpload, uploadExtension } from '../lib/r2';
 import { formEmailAvailable, formEmailCopy } from '../lib/database-form-email';
 import {
   addFormEmailSubscription, hasFormEmailSubscription, recordFormEmailCopies, removeFormEmailSubscription, type FormEmailCopy,
@@ -627,6 +629,14 @@ async function validateReferences(
     WHERE asset_key IN (SELECT value FROM json_each(?)) AND workspace_id IS NOT NULL AND workspace_id IS NOT ? LIMIT 1`)
     .bind(JSON.stringify([...assets]), page.workspaceId ?? null).first())
     deny('File belongs to another workspace', 403);
+  const formAssetKeys = ({ views }: DbData) => views.flatMap(({ form }) =>
+    (['icon', 'cover'] as const).flatMap((kind) => formImageAsset(form, kind) ?? []));
+  const previousFormAssets = new Set(formAssetKeys(previous));
+  const newFormAssets = [...new Set(formAssetKeys(next).filter((key) => !previousFormAssets.has(key)))];
+  if (newFormAssets.length && await db.prepare(`SELECT 1 FROM json_each(?) requested WHERE NOT EXISTS(
+    SELECT 1 FROM uploaded_assets asset WHERE asset.asset_key=requested.value AND asset.workspace_id=? AND asset.created_by=?) LIMIT 1`)
+    .bind(JSON.stringify(newFormAssets), page.workspaceId ?? null, actorId).first())
+    deny('Upload form images in this workspace before adding them', 403);
   const childIds = new Set<string>();
   for (const row of rows)
     if (row.pageId) {
@@ -2705,6 +2715,11 @@ async function storedForm(db: D1Database, page: Page, viewId: string) {
 
 type FormRequest = { databaseId: string; viewId: string; actorId: string } | { token: string };
 
+function formAppearancePath(request: FormRequest) {
+  return 'token' in request ? `/api/form-responses/${encodeURIComponent(request.token)}/appearance`
+    : `/api/database/${encodeURIComponent(request.databaseId)}/forms/${encodeURIComponent(request.viewId)}/appearance`;
+}
+
 async function formResponseRowId(page: Page, viewId: string, request: FormRequest, requestId: string) {
   const respondent = 'token' in request ? request.token : request.actorId;
   return `form-${await requestFingerprint(JSON.stringify([page.createdAt, viewId, respondent, requestId]))}`;
@@ -2727,6 +2742,26 @@ async function activeDatabaseForm(db: D1Database, request: FormRequest) {
   const sharing = 'actorId' in request ? await readDatabaseFormSharing(db, page, viewId) : publication;
   if ('actorId' in request && formAudience(result.view, sharing) !== 'workspace') return formNotAvailable();
   return { ...result, sharing, publication, anonymous: !!publication || sharing?.workspace_anonymous === 1 };
+}
+
+async function serveFormAppearance(c: Context<AppEnv>, request: FormRequest, kind: string, key: string) {
+  c.header('Cache-Control', 'no-store');
+  c.header('X-Robots-Tag', 'noindex, nofollow');
+  try {
+    if (kind !== 'icon' && kind !== 'cover') return formNotAvailable();
+    const { DB: db, BUCKET: bucket } = c.env;
+    const { page, view } = await activeDatabaseForm(db, request);
+    if (formImageAsset(view.form, kind) !== key || !await db.prepare(
+      'SELECT 1 FROM uploaded_assets WHERE asset_key=? AND workspace_id=?',
+    ).bind(key, page.workspaceId).first()) return formNotAvailable();
+    const response = await serveUpload(bucket, key);
+    if (!response.ok || !uploadExtension(response.headers.get('Content-Type'))) return formNotAvailable();
+    response.headers.set('Cache-Control', 'no-store');
+    response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+    return response;
+  } catch (error) {
+    return errorResponse(c, error);
+  }
 }
 
 async function publicFormRelations(db: D1Database, page: Page, properties: DbProperty[]) {
@@ -3030,7 +3065,13 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
         kind: 'named' as const, name: c.get('user').name || c.get('user').username,
       };
       const publicRelations = 'token' in request ? await publicFormRelations(db, page, old.data.schema.properties) : undefined;
-      return c.json({ ...databaseFormResponseSchema(view, old.data.schema.properties, old.data.title, publicRelations), responseIdentity });
+      const schema = databaseFormResponseSchema(view, old.data.schema.properties, old.data.title, publicRelations);
+      const icon = formImageAsset(view.form, 'icon'), cover = formImageAsset(view.form, 'cover');
+      const path = formAppearancePath(request);
+      return c.json({ ...schema, responseIdentity,
+        ...(icon && { icon: `image:${path}/icon/${encodeURIComponent(icon)}` }),
+        ...(cover && { cover: `image:${formCoverImage(schema.cover)!.position}:${path}/cover/${encodeURIComponent(cover)}` }),
+      });
     }
     const { requestId, answers, expectedAnonymous } = await readFormSubmission(c);
     const actorId = 'actorId' in request ? request.actorId : undefined;
@@ -3124,6 +3165,10 @@ databaseRouter.on(['GET', 'POST'], '/:id/forms/:viewId', (c) => databaseFormResp
 }, c.req.method === 'POST'));
 publicDatabaseFormRouter.on(['GET', 'POST'], '/:token', (c) => databaseFormResponse(c,
   { token: c.req.param('token') }, c.req.method === 'POST'));
+databaseRouter.get('/:id/forms/:viewId/appearance/:kind/:key', (c) => serveFormAppearance(c,
+  { databaseId: c.req.param('id'), viewId: c.req.param('viewId'), actorId: c.get('userId') }, c.req.param('kind'), c.req.param('key')));
+publicDatabaseFormRouter.get('/:token/appearance/:kind/:key', (c) => serveFormAppearance(c,
+  { token: c.req.param('token') }, c.req.param('kind'), c.req.param('key')));
 databaseRouter.post('/:id/forms/:viewId/files/:submissionId/:propertyId', (c) => uploadDatabaseFormFile(c, {
   databaseId: c.req.param('id'), viewId: c.req.param('viewId'), actorId: c.get('userId'),
 }));

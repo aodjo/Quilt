@@ -115,6 +115,8 @@ export function databaseFormResponseSchema(
   return {
     title: view.form?.title || databaseTitle,
     description: view.form?.description,
+    ...(view.form?.icon && { icon: view.form.icon }),
+    ...(view.form?.cover && { cover: view.form.cover }),
     questions: publicRelations ? questions.filter(({ type, propertyId }) =>
       supportsPublicFormQuestion(type, publicRelations.has(propertyId))) : questions,
     ...(view.form?.submitScreen && { submitScreen: view.form.submitScreen }),
