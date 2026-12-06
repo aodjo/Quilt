@@ -29,6 +29,7 @@ import { RowCommentContext } from './rowCommentContext';
 import './row-detail.css';
 
 const AUDIT_PROPERTIES = new Set([
+  'unique_id',
   'created_time',
   'last_edited_time',
   'created_by',

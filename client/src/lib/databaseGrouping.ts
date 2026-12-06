@@ -219,7 +219,7 @@ export function groupCellValue(
   current?: DbValue,
   from?: DbValue,
 ): DbValue | undefined {
-  if (['formula', 'rollup', 'created_time', 'last_edited_time', 'created_by', 'last_edited_by']
+  if (['formula', 'rollup', 'unique_id', 'created_time', 'last_edited_time', 'created_by', 'last_edited_by']
     .includes(property.type)) return undefined;
   if (!['multi_select', 'relation', 'person', 'file'].includes(property.type)) return value;
   if (Array.isArray(value)) return value;

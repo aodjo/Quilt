@@ -11,6 +11,7 @@ import type {
   DbPropertyType,
 } from '../../../../worker/src/lib/database-types';
 import { validateFormula } from '../../../../worker/src/lib/database-formula';
+import { isDatabaseIdPrefix, normalizeDatabaseIdPrefix } from '../../../../worker/src/lib/database-unique-id';
 import {
   DATABASE_STATUS_CATEGORIES,
   DEFAULT_NEW_STATUS_OPTION_ID,
@@ -92,6 +93,7 @@ export function PropertyEditor({
     property?.statusDefaultOptionId ?? (!property && initialType === 'status' ? DEFAULT_NEW_STATUS_OPTION_ID : ''),
   );
   const [formula, setFormula] = useState(property?.formula ?? '');
+  const [uniqueIdPrefix, setUniqueIdPrefix] = useState(property?.uniqueIdPrefix ?? '');
   const [databaseId, setDatabaseId] = useState(property?.relation?.databaseId ?? '');
   const [relationId, setRelationId] = useState(property?.rollup?.relationPropertyId ?? '');
   const [targetPropertyId, setTargetPropertyId] = useState(property?.rollup?.propertyId ?? '');
@@ -125,13 +127,17 @@ export function PropertyEditor({
   const formulaError = type === 'formula' ? validateFormula(formula) : null;
   const selectable = ['select', 'multi_select', 'status'].includes(type);
   const titleProperty = property?.type === 'title';
+  const hasOtherUniqueId = data.schema.properties.some(({ id, type }) => id !== propertyId && type === 'unique_id');
+  const prefix = normalizeDatabaseIdPrefix(uniqueIdPrefix);
+  const invalidPrefix = type === 'unique_id' && !isDatabaseIdPrefix(prefix);
   const invalidOptions =
     selectable &&
     (options.some((option) => !option.name.trim()) ||
       new Set(options.map((option) => option.name.trim())).size !== options.length);
   const invalidConfiguration =
     (type === 'relation' && !databaseId) ||
-    (type === 'rollup' && (!relationId || !targetPropertyId));
+    (type === 'rollup' && (!relationId || !targetPropertyId)) ||
+    (type === 'unique_id' && (invalidPrefix || hasOtherUniqueId));
 
   useEffect(() => {
     const element = dialog.current!,
@@ -266,6 +272,7 @@ export function PropertyEditor({
     if (type === 'person' && (personNotifications === 'none' || property?.personNotifications === 'none'))
       result.personNotifications = personNotifications;
     if (type === 'formula') result.formula = formula.trim();
+    if (type === 'unique_id') result.uniqueIdPrefix = prefix;
     if (type === 'relation') result.relation = { databaseId };
     if (type === 'rollup')
       result.rollup = { relationPropertyId: relationId, propertyId: targetPropertyId, aggregation };
@@ -457,11 +464,11 @@ export function PropertyEditor({
             <select
               value={type}
               onChange={(event) => changeType(event.target.value as DbPropertyType)}
-              disabled={busy || titleProperty}
+              disabled={busy || titleProperty || property?.type === 'unique_id'}
             >
               {titleProperty && <option value="title">{t('dbx.property.type.title')}</option>}
               {PROPERTY_TYPES.map((value) => (
-                <option key={value} value={value}>
+                <option key={value} value={value} disabled={value === 'unique_id' && hasOtherUniqueId}>
                   {t(`dbx.property.type.${value}`)}
                 </option>
               ))}
@@ -512,6 +519,15 @@ export function PropertyEditor({
                 <p className="qdb-property-help">{t('dbx.property.uniqueOptions')}</p>
               )}
             </fieldset>
+          )}
+          {type === 'unique_id' && (
+            <label>
+              {t('dbx.property.idPrefix')}
+              <input value={uniqueIdPrefix} onChange={(event) => setUniqueIdPrefix(event.target.value)}
+                maxLength={10} disabled={busy} aria-invalid={invalidPrefix || undefined} />
+              {invalidPrefix ? <span className="qdb-property-error" role="status">{t('dbx.property.invalidIdPrefix')}</span>
+                : <span className="qdb-property-help">{prefix ? `${prefix}-1, ${prefix}-2, ${prefix}-3, …` : '1, 2, 3, …'}</span>}
+            </label>
           )}
           {type === 'number' && (
             <label>

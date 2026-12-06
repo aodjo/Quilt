@@ -108,6 +108,7 @@ interface CellSelectionPointer {
 const derived = new Set([
   'formula',
   'rollup',
+  'unique_id',
   'created_time',
   'last_edited_time',
   'created_by',

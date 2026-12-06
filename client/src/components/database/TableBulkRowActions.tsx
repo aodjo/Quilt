@@ -30,7 +30,7 @@ type BulkValue = { mode: ValueMode; value: DbValue };
 
 const directPropertyCount = 6;
 const excludedProperties = new Set<DbProperty['type']>([
-  'title', 'formula', 'rollup', 'created_time', 'last_edited_time', 'created_by', 'last_edited_by',
+  'title', 'formula', 'rollup', 'unique_id', 'created_time', 'last_edited_time', 'created_by', 'last_edited_by',
 ]);
 const multipleProperties = new Set<DbProperty['type']>(['multi_select', 'person', 'relation', 'file']);
 

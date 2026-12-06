@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight, AtSign, CalendarClock, CalendarDays, CircleChevronDown, Hash, History, Layers3,
-  Link2, List, Loader, Paperclip, Phone, Search, Sigma, Smile, SquareCheck, Text, UserRoundPen,
+  Link2, List, ListOrdered, Loader, Paperclip, Phone, Search, Sigma, Smile, SquareCheck, Text, UserRoundPen,
   UserRoundPlus, UsersRound, type LucideIcon,
 } from 'lucide-react';
 import { DEFAULT_NEW_STATUS_OPTION_ID, defaultStatusOptions } from '../../../../worker/src/lib/database-status';
@@ -31,6 +31,7 @@ const propertyIcons: Record<PickerPropertyType, LucideIcon> = {
   relation: ArrowUpRight,
   rollup: Layers3,
   formula: Sigma,
+  unique_id: ListOrdered,
   created_time: CalendarClock,
   last_edited_time: History,
   created_by: UserRoundPlus,
@@ -59,6 +60,7 @@ export function PropertyTypePicker({ anchor, side, properties, onCreate, onConfi
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const hasUniqueId = properties.some(({ type }) => type === 'unique_id');
   const term = normalizeSearch(query);
   const groups = PROPERTY_TYPE_GROUPS.map((group) => group.filter((type) =>
     normalizeSearch(t(`dbx.property.type.${type}`)).includes(term) || type.includes(term) || type.replaceAll('_', ' ').includes(term),
@@ -87,7 +89,7 @@ export function PropertyTypePicker({ anchor, side, properties, onCreate, onConfi
     onClose();
   };
   const select = async (type: DbPropertyType) => {
-    if (pending.current) return;
+    if (pending.current || (type === 'unique_id' && hasUniqueId)) return;
     const property: DbProperty = {
       id: propertyId, type,
       name: name.trim() || unusedDatabasePropertyName(
@@ -177,7 +179,7 @@ export function PropertyTypePicker({ anchor, side, properties, onCreate, onConfi
         {groups.map((group) => <div className="qdb-property-type-group" key={group[0]}>
           {group.map((type) => {
             const Icon = propertyIcons[type];
-            return <button type="button" key={type} data-property-type={type} disabled={busy}
+            return <button type="button" key={type} data-property-type={type} disabled={busy || (type === 'unique_id' && hasUniqueId)}
               onClick={() => void select(type)}>
               <span className="qdb-property-type-icon"><Icon aria-hidden="true" size={16} /></span>
               <span>{t(`dbx.property.type.${type}`)}</span>

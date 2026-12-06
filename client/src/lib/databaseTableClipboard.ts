@@ -25,7 +25,7 @@ export interface TableClipboardCell {
 }
 
 const computedTypes = new Set<DbProperty['type']>([
-  'created_by', 'created_time', 'last_edited_by', 'last_edited_time', 'formula', 'rollup',
+  'created_by', 'created_time', 'last_edited_by', 'last_edited_time', 'formula', 'rollup', 'unique_id',
 ]);
 const optionTypes = new Set<DbProperty['type']>(['select', 'multi_select', 'status']);
 const scopedReferenceTypes = new Set<DbProperty['type']>([

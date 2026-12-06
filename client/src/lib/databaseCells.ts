@@ -16,6 +16,7 @@ const PROPERTY_TYPE_ICONS: Record<string, string> = {
   date: '▦',
   checkbox: '☑',
   formula: '∑',
+  unique_id: '№',
   relation: '↗',
   rollup: '∑',
   url: '↗',
@@ -28,7 +29,7 @@ export function propertyTypeIcon(type: string) {
 }
 
 export function canDuplicateDatabaseProperty(property: DbProperty): boolean {
-  return property.type !== 'title' && property.type !== 'relation';
+  return property.type !== 'title' && property.type !== 'relation' && property.type !== 'unique_id';
 }
 
 export function unusedDatabasePropertyName(properties: readonly DbProperty[], label: string): string {
@@ -40,7 +41,7 @@ export function unusedDatabasePropertyName(properties: readonly DbProperty[], la
 
 export const PROPERTY_TYPE_GROUPS = [
   ['text', 'number', 'select', 'multi_select', 'status', 'date', 'person', 'file', 'checkbox', 'url', 'phone_number', 'email'],
-  ['relation', 'rollup', 'formula'],
+  ['relation', 'rollup', 'formula', 'unique_id'],
   ['created_time', 'last_edited_time', 'created_by', 'last_edited_by'],
 ] as const satisfies readonly (readonly DbPropertyType[])[];
 export const PROPERTY_TYPES = PROPERTY_TYPE_GROUPS.flat();

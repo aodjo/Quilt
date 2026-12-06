@@ -53,6 +53,7 @@ export interface CellEditorProps extends DisplayProps {
 const COMPUTED = new Set([
   'formula',
   'rollup',
+  'unique_id',
   'created_time',
   'last_edited_time',
   'created_by',
