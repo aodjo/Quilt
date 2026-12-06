@@ -11030,6 +11030,27 @@ try {
   assert.equal((await sourceData()).rows.length, 2);
   console.log('Verified: linking an existing source adds an independent tab, synchronizes row edits, and respects source access');
 
+  stage = 'row actions use the left handle instead of the add-property column';
+  await page.goto(`${origin}/${tasksSource.id}`);
+  const rowWithHandle = page.locator('tr[data-row-id="source-visible"]');
+  const rowNameCell = rowWithHandle.locator('td[data-property-id="title"]');
+  await rowNameCell.hover();
+  const tableRowHandle = rowWithHandle.getByRole('button', { name: t('dbx.rowActions'), exact: true });
+  assert.equal(await rowWithHandle.locator('.qdb-action-column button').count(), 0);
+  const handleBox = await tableRowHandle.boundingBox();
+  const nameBox = await rowNameCell.boundingBox();
+  assert.ok(handleBox && nameBox && handleBox.x + handleBox.width <= nameBox.x + 1);
+  await tableRowHandle.click();
+  const duplicateAction = page.getByRole('menuitem', { name: t('dbx.duplicate'), exact: true });
+  await duplicateAction.waitFor();
+  await page.keyboard.press('Escape');
+  await rowNameCell.click({ button: 'right' });
+  await duplicateAction.waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: t('dbx.addProperty'), exact: true }).waitFor();
+  console.log('Verified: row actions open from the left handle and right-click, while the add-property column has no row button');
+  await page.goto(`${origin}/${sourcesHost.id}`);
+
   stage = 'choosing and dismissing a view when connecting an existing source';
   for (const copySavedView of [true, false]) {
     const host = await create(copySavedView ? '원본 보기를 복제할 데이터베이스' : '보기 선택을 닫을 데이터베이스');

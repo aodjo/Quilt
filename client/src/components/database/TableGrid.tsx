@@ -367,14 +367,19 @@ export function TableGrid({
     currentInteraction.current = activeInteraction;
   }, [activeInteraction]);
   const columnWidth = (property: DbProperty) => widths[property.id] ?? widthFor(view, property);
+  const hasRowActions = !readOnly || !!rowDiscussions?.canComment;
+  const rowHandleWidth = hasRowActions ? 24 : 0;
+  const hasPropertyActions = !readOnly && !!onAddProperty;
   const frozenIndex = properties.findIndex((property) => property.id === view.frozenThrough);
   const offsets = [0];
   for (const property of properties)
     offsets.push(offsets[offsets.length - 1] + columnWidth(property));
-  const canFreeze = (index: number, width: number) => offsets[index + 1] + 100 <= width;
+  const canFreeze = (index: number, width: number) => offsets[index + 1] + rowHandleWidth + 100 <= width;
+  const freezeRowHandle = hasRowActions && frozenIndex >= 0 && canFreeze(frozenIndex, scrollWidth);
+  const rowHandleClass = freezeRowHandle ? 'qdb-row-handle-cell qdb-frozen-row-handle' : 'qdb-row-handle-cell';
   const sticky = (index: number): CSSProperties | undefined =>
     index <= frozenIndex && canFreeze(frozenIndex, scrollWidth)
-      ? { left: offsets[index] }
+      ? { left: offsets[index] + rowHandleWidth }
       : undefined;
   useEffect(() => () => resizing.current?.(), []);
   useEffect(() => {
@@ -463,8 +468,7 @@ export function TableGrid({
       setAdding(false);
     }
   };
-  const hasRowActions = !readOnly || !!rowDiscussions?.canComment;
-  const columnCount = properties.length + (hasRowActions ? 2 : 1);
+  const columnCount = properties.length + Number(hasRowActions) + Number(hasPropertyActions) + 1;
   const hasSummary = properties.some((property) => view.aggregations?.[property.id]);
   const positionFrom = (target: EventTarget | null): Position | undefined => {
     if (!(target instanceof Element)) return;
@@ -688,6 +692,7 @@ export function TableGrid({
     : checked ? <Check size={12} aria-hidden="true" /> : null;
   const renderHeader = (groupKey: string | null = null) => (
     <tr className="qdb-property-row">
+      {hasRowActions && <th role="presentation" className={rowHandleClass} />}
       {properties.map((property, index) => (
         <th
           key={property.id}
@@ -799,9 +804,9 @@ export function TableGrid({
           )}
         </th>
       ))}
-      {hasRowActions && (
+      {hasPropertyActions && (
         <th className="qdb-action-column">
-          {!readOnly && onAddProperty && (
+          {onAddProperty && (
             <button
               type="button"
               className="qdb-add-property"
@@ -830,8 +835,9 @@ export function TableGrid({
       aria-selected={selection.enabled ? selected : undefined}
       data-conditional-color={colors?.row}
       data-subitem-depth={outline?.entries.get(row.id)?.depth}
-      onContextMenu={rowDiscussions?.canComment ? (event) => openTableRowMenu(event, placement) : undefined}
+      onContextMenu={hasRowActions ? (event) => openTableRowMenu(event, placement) : undefined}
     >
+      {hasRowActions && <td role="presentation" className={rowHandleClass}>{actions(row)}</td>}
       {properties.map((property, columnIndex) => {
         const position = { placementKey: key, propertyId: property.id },
           active = same(activeInteraction?.position, position),
@@ -1107,7 +1113,7 @@ export function TableGrid({
           </td>
         );
       })}
-      {hasRowActions && <td className="qdb-action-column">{actions(row)}</td>}
+      {hasPropertyActions && <td className="qdb-action-column" />}
       <td className="qdb-table-spacer" />
     </tr>;
   };
@@ -1131,6 +1137,7 @@ export function TableGrid({
   const renderSummary = (sectionRows: DbRow[]) =>
     hasSummary && (
       <tr className="qdb-summary-row">
+        {hasRowActions && <td role="presentation" className={rowHandleClass} />}
         {properties.map((property, index) => (
           <td
             key={property.id}
@@ -1150,7 +1157,7 @@ export function TableGrid({
             />
           </td>
         ))}
-        {hasRowActions && <td className="qdb-action-column" />}
+        {hasPropertyActions && <td className="qdb-action-column" />}
         <td className="qdb-table-spacer" />
       </tr>
     );
@@ -1203,18 +1210,19 @@ export function TableGrid({
         style={{
           width: properties.reduce(
             (sum, property) => sum + (widths[property.id] ?? widthFor(view, property)),
-            hasRowActions ? 84 : 44,
+            44 + rowHandleWidth + (hasPropertyActions ? 40 : 0),
           ),
         }}
       >
         <colgroup>
+          {hasRowActions && <col style={{ width: rowHandleWidth }} />}
           {properties.map((property) => (
             <col
               key={property.id}
               style={{ width: widths[property.id] ?? widthFor(view, property) }}
             />
           ))}
-          {hasRowActions && <col style={{ width: 40 }} />}
+          {hasPropertyActions && <col style={{ width: 40 }} />}
           <col />
         </colgroup>
         {(!grouped || !sortedGroups.length) && <thead>{renderHeader()}</thead>}

@@ -8,6 +8,7 @@ import {
   CornerDownRight,
   FolderInput,
   GitFork,
+  GripVertical,
   MessageCircle,
   MoreHorizontal,
   Plus,
@@ -118,6 +119,7 @@ const dayKey = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 function RowActions({
   rowId,
+  tableHandle,
   onDiscuss,
   onDuplicate,
   onDelete,
@@ -127,6 +129,7 @@ function RowActions({
   onSetParent,
 }: {
   rowId: string;
+  tableHandle?: boolean;
   onDiscuss?: () => void;
   onDuplicate?: () => void;
   onDelete?: () => void;
@@ -157,9 +160,10 @@ function RowActions({
         popoverTarget={id}
         aria-label={t('dbx.rowActions')}
         aria-haspopup="menu"
+        data-table-row-action-trigger={tableHandle ? rowId : undefined}
         data-row-discussion-trigger={onDiscuss ? rowId : undefined}
       >
-        <MoreHorizontal size={16} />
+        {tableHandle ? <GripVertical size={15} aria-hidden="true" /> : <MoreHorizontal size={16} aria-hidden="true" />}
       </button>
       <div
         ref={menu}
@@ -174,7 +178,7 @@ function RowActions({
           if (!rect) return;
           const { width, height } = popover.getBoundingClientRect();
           popover.style.top = `${Math.max(8, Math.min(innerHeight - height - 8, rect.bottom + 4))}px`;
-          popover.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, rect.right - width))}px`;
+          popover.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, tableHandle ? rect.left : rect.right - width))}px`;
         }}
       >
         {commands.map(
@@ -325,7 +329,7 @@ export function DatabaseSurface({
       onChangeOptionColor={onChangeOptionColor}
     />
   );
-  const actions = (row: DbRow, showDiscussion = true) => {
+  const actions = (row: DbRow, showDiscussion = true, tableHandle = false) => {
     const addSubItem = !readOnly && data.subItemsEnabled && onAddSubItem;
     const setParent = !readOnly && data.subItemsEnabled && onSetParent;
     const canDiscuss = showDiscussion && rowDiscussions?.canComment;
@@ -334,6 +338,7 @@ export function DatabaseSurface({
     return (
       <RowActions
         rowId={row.id}
+        tableHandle={tableHandle}
         onDiscuss={canDiscuss ? () => rowDiscussions.onOpen(row) : undefined}
         onDuplicate={!readOnly && onDuplicate ? () => onDuplicate(row) : undefined}
         onDelete={!readOnly && onDelete ? () => onDelete(row) : undefined}
@@ -733,7 +738,7 @@ export function DatabaseSurface({
         conditionalColor={conditionalColor}
         choices={propertyChoices}
         propertyIcon={propertyTypeIcon}
-        actions={actions}
+        actions={(row) => actions(row, true, true)}
         columnActions={columnActions}
         onOpenRow={onOpenRow}
         propertyComments={propertyComments}

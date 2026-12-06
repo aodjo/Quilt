@@ -1123,14 +1123,27 @@
   width: 40px;
   border-right: 1px solid var(--border-color);
 }
-.qdb-table .qdb-action-column .qdb-row-actions {
-  opacity: 0;
-  margin: 2px;
-  padding: 6px;
+.qdb-table :is(th,td).qdb-row-handle-cell {
+  padding: 0;
+  border: 0;
+  background: var(--bg-primary);
 }
-.qdb-table tr:hover .qdb-action-column .qdb-row-actions,
-.qdb-table .qdb-action-column:focus-within .qdb-row-actions {
+.qdb-table .qdb-frozen-row-handle {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 2;
+}
+.qdb-table .qdb-row-handle-cell .qdb-row-actions {
+  opacity: 0;
+  margin: 5px 0;
+  padding: 4px;
+}
+.qdb-table tr:hover .qdb-row-handle-cell .qdb-row-actions,
+.qdb-table .qdb-row-handle-cell:focus-within .qdb-row-actions {
   opacity: 1;
+}
+.qdb-table .qdb-row-handle-cell .qdb-row-actions:hover {
+  background: var(--bg-hover);
 }
 .qdb-value-cell,
 .qdb-title-cell {
@@ -1301,7 +1314,7 @@
 }
 @media (hover: none) {
   .qdb-summary > button,
-  .qdb-table .qdb-action-column .qdb-row-actions,
+  .qdb-table .qdb-row-handle-cell .qdb-row-actions,
   .qdb-title-cell > .qdb-open-row {
     opacity: 1;
   }

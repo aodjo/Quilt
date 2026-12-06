@@ -24,8 +24,9 @@ export function openRowDiscussionMenu(event: MouseEvent<HTMLElement>, openSelect
   const tableCellControl = row.matches('tr') && control?.matches('.qdb-cell-trigger,.qdb-cell-checkbox-button') &&
     !control.closest('.qdb-editing-cell');
   if (control && !tableCellControl) return;
-  const trigger = Array.from(row.querySelectorAll<HTMLButtonElement>('[data-row-discussion-trigger]'))
-    .find((button) => button.dataset.rowDiscussionTrigger === row.dataset.rowId);
+  const selector = row.matches('tr') ? '[data-table-row-action-trigger]' : '[data-row-discussion-trigger]';
+  const trigger = Array.from(row.querySelectorAll<HTMLButtonElement>(selector))
+    .find((button) => (button.dataset.tableRowActionTrigger ?? button.dataset.rowDiscussionTrigger) === row.dataset.rowId);
   if (!trigger) return;
   event.preventDefault();
   event.stopPropagation();
