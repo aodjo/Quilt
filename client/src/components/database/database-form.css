@@ -38,6 +38,65 @@
   overflow-wrap: anywhere;
 }
 
+.qdb-form-submit-settings {
+  min-width: 0;
+  margin: 0 0 24px;
+  padding: 12px 16px 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+}
+
+.qdb-form-submit-settings legend {
+  padding: 0 6px;
+  color: var(--text-secondary);
+}
+
+.qdb-form-submit-settings-fields {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 12px;
+}
+
+.qdb-form-submit-settings-fields > label:nth-child(n+3) {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 440px) {
+  .qdb-form-submit-settings-fields {
+    grid-template-columns: 1fr;
+  }
+}
+
+.qdb-form-response .qdb-form-submit.primary {
+  background: var(--qdb-form-submit-color, var(--accent));
+  border-color: var(--qdb-form-submit-color, var(--accent));
+}
+
+.qdb-form-submit[data-color='gray'] { --qdb-form-submit-color: #595f67; }
+.qdb-form-submit[data-color='brown'] { --qdb-form-submit-color: #865538; }
+.qdb-form-submit[data-color='orange'] { --qdb-form-submit-color: #a04a16; }
+.qdb-form-submit[data-color='yellow'] { --qdb-form-submit-color: #7d5b06; }
+.qdb-form-submit[data-color='green'] { --qdb-form-submit-color: #2c7654; }
+.qdb-form-submit[data-color='blue'] { --qdb-form-submit-color: #245f9c; }
+.qdb-form-submit[data-color='purple'] { --qdb-form-submit-color: #73479d; }
+.qdb-form-submit[data-color='pink'] { --qdb-form-submit-color: #95376c; }
+.qdb-form-submit[data-color='red'] { --qdb-form-submit-color: #a53443; }
+
+.qdb-form-confirmation {
+  margin-block: 22px;
+  overflow-wrap: anywhere;
+}
+
+.qdb-form-confirmation h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.qdb-form-confirmation p {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+}
+
 .qdb-form-fields,
 .qdb-form-question {
   min-width: 0;

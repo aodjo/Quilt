@@ -512,6 +512,21 @@ test('public form links accept anonymous responses, revoke independently of data
     assert.deepEqual(await response.json(), { title: 'Public intake', responseIdentity: { kind: 'anonymous' }, questions: [
       { propertyId: 'title', label: 'Subject', type: 'title', required: true },
     ] });
+    const submitScreen = { buttonText: 'Send feedback', buttonColor: 'purple' as const,
+      confirmationTitle: 'Thanks for your feedback', confirmationBody: 'Your response was saved.\nWe will review it.' };
+    const setSubmitScreen = (input: unknown) => f.req('owner', `${f.endpoint}/mutate`, 'POST', {
+      type: 'view.update', id: 'intake', patch: { form: { ...view.form, submitScreen: input } },
+    });
+    assert.equal((await setSubmitScreen({ buttonColor: 'transparent' })).status, 400);
+    assert.equal((await setSubmitScreen({ confirmationBody: 'a'.repeat(4001) })).status, 400);
+    const savedScreen = await setSubmitScreen({ ...submitScreen, buttonText: '  Send feedback  ' });
+    assert.equal(savedScreen.status, 200, await savedScreen.clone().text());
+    const readSubmitScreen = async () => (await (await f.req('anonymous', publicPath)).json() as { submitScreen?: unknown }).submitScreen;
+    assert.deepEqual(await readSubmitScreen(), submitScreen);
+    const duplicate = await f.mutate({ type: 'view.duplicate', id: 'intake', newId: 'intake-copy' });
+    assert.deepEqual(duplicate.views.find(({ id }) => id === 'intake-copy')?.form?.submitScreen, submitScreen);
+    assert.equal((await setSubmitScreen({ buttonColor: 'default', buttonText: '  ', confirmationBody: '' })).status, 200);
+    assert.equal(await readSubmitScreen(), undefined);
     assert.equal((await f.req('anonymous', f.endpoint)).status, 401);
     assert.equal((await f.req('owner', `${f.endpoint}/forms/intake`)).status, 404);
     const submissionId = crypto.randomUUID();

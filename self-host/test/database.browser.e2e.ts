@@ -9544,17 +9544,39 @@ try {
   const publicResponsePath = await formLink.getAttribute('href');
   assert.match(publicResponsePath ?? '', /^\/forms\/[0-9a-f-]+$/);
   assert.ok(!publicResponsePath?.includes(intake.id));
+  await shareDialog.getByRole('button', { name: t('dbx.close'), exact: true }).click();
+  await formEditor.getByRole('button', { name: t('dbx.form.settings'), exact: true }).click();
+  const submitSettings = formEditor.getByRole('group', { name: t('dbx.form.submitScreen'), exact: true });
+  const customSubmit = '의견 보내기';
+  const confirmationTitle = '의견을 받았습니다';
+  const confirmationBody = '응답해 주셔서 감사합니다.\n다음 회의에서 검토할게요.';
+  await submitSettings.getByLabel(t('dbx.form.submitButtonText'), { exact: true }).fill(customSubmit);
+  await submitSettings.getByRole('combobox', { name: t('dbx.form.submitButtonColor'), exact: true }).selectOption('purple');
+  await submitSettings.getByLabel(t('dbx.form.confirmationTitle'), { exact: true }).fill(confirmationTitle);
+  await submitSettings.getByLabel(t('dbx.form.confirmationBody'), { exact: true }).fill(confirmationBody);
+  await formEditor.getByRole('button', { name: t('dbx.form.preview'), exact: true }).click();
+  const previewSubmit = formEditor.getByRole('button', { name: customSubmit, exact: true });
+  assert.equal(await previewSubmit.isDisabled(), true);
+  assert.equal(await previewSubmit.getAttribute('data-color'), 'purple');
+  await formEditor.getByRole('button', { name: t('dbx.form.editor'), exact: true }).click();
+  await formEditor.getByRole('button', { name: t('dbx.form.save'), exact: true }).click();
+  await formEditor.getByRole('status').getByText(t('dbx.form.saved'), { exact: true }).waitFor();
   const formVisitor = await browser.newPage({ locale: 'ko-KR' });
   await formVisitor.addInitScript(() => localStorage.setItem('quilt.locale', 'ko'));
   await formVisitor.goto(`${origin}${publicResponsePath}`);
   await formVisitor.getByText(t('dbx.form.anonymous'), { exact: true }).waitFor();
   await formVisitor.getByRole('textbox', { name: '요청 제목' }).fill('외부 사용자의 응답');
-  await formVisitor.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
-  await formVisitor.getByRole('status').getByText(t('dbx.form.submitted')).waitFor();
+  const publicSubmit = formVisitor.getByRole('button', { name: customSubmit, exact: true });
+  assert.equal(await publicSubmit.evaluate((button) => getComputedStyle(button).backgroundColor), 'rgb(115, 71, 157)');
+  await publicSubmit.click();
+  const confirmation = formVisitor.getByRole('status');
+  await confirmation.getByRole('heading', { name: confirmationTitle, exact: true }).waitFor();
+  assert.equal(await confirmation.locator('p').textContent(), confirmationBody);
   const afterPublic = await request<DbData>(owner, intakeEndpoint);
   assert.equal(afterPublic.rows.length, 4);
   assert.equal(afterPublic.rows[3].cells.title, '외부 사용자의 응답');
   assert.equal(afterPublic.rows[3].createdBy, undefined);
+  await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
   await audience.selectOption('closed');
   const [closed] = await Promise.all([
     page.waitForResponse((response) => response.url().endsWith('/sharing') && response.request().method() === 'PUT'),
@@ -9564,7 +9586,7 @@ try {
   await formVisitor.reload();
   await formVisitor.getByRole('alert').getByText(t('dbx.form.unavailable')).waitFor();
   await formVisitor.close();
-  console.log('Verified: public form link works without signing in, writes an anonymous row, and stops serving responses after closing');
+  console.log('Verified: public form links use the saved submit label, color and confirmation, accept anonymous responses, and close independently');
 
   stage = 'submission pages have independent read and edit access';
   const submissionsDb = await create('제출물 사용 권한');

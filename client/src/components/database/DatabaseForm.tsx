@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ExternalLink, Link2, Plus, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, ExternalLink, Link2, Plus, Settings2, Trash2 } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ApiError, getDatabaseForm, getDatabaseFormSharing, getPublicDatabaseForm, setDatabaseFormSharing,
@@ -10,11 +10,12 @@ import { useI18n } from '../../i18n';
 import { databaseFormChoiceDisplay, databaseFormResponseSchema, isDatabaseFormChoice,
   supportsDatabaseFormQuestion } from '../../../../worker/src/lib/database-form';
 import {
-  DATABASE_FORM_PROPERTY_TYPES, DATABASE_FORM_SUBMISSION_ACCESS, MAX_DATABASE_PROPERTY_NAME_LENGTH, MAX_DATABASE_PROPERTY_OPTIONS,
+  DATABASE_FORM_PROPERTY_TYPES, DATABASE_FORM_SUBMISSION_ACCESS, DATABASE_OPTION_COLORS,
+  MAX_DATABASE_PROPERTY_NAME_LENGTH, MAX_DATABASE_PROPERTY_OPTIONS,
 } from '../../../../worker/src/lib/database-types';
 import type {
   DbData, DbFormAudience, DbFormChoiceDisplay, DbFormNewProperty, DbFormPropertyEdit, DbFormPropertyType, DbFormQuestion,
-  DbFormResponseQuestion, DbFormResponseSchema, DbFormSharing, DbFormSubmissionAccess, DbFormSubmitResult,
+  DbFormResponseQuestion, DbFormResponseSchema, DbFormSharing, DbFormSubmissionAccess, DbFormSubmitResult, DbFormSubmitScreen,
   DbFormView, DbOption, DbValue, DbView,
 } from '../../../../worker/src/lib/database-types';
 import './database-form.css';
@@ -139,6 +140,7 @@ function ResponseForm({ schema, onSubmit }: {
   const [error, setError] = useState('');
   const attemptId = useRef<string>(undefined);
   const pending = useRef(false);
+  const submitScreen = schema.submitScreen;
 
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -177,7 +179,10 @@ function ResponseForm({ schema, onSubmit }: {
       {t('dbx.form.namedResponse', { name: schema.responseIdentity.name })}
     </p>}
     {status === 'sent' ? <>
-      <p role="status">{t('dbx.form.submitted')}</p>
+      <div role="status" aria-atomic="true" className="qdb-form-confirmation">
+        <h2>{submitScreen?.confirmationTitle || t('dbx.form.submitted')}</h2>
+        {submitScreen?.confirmationBody && <p>{submitScreen.confirmationBody}</p>}
+      </div>
       <div className="qdb-form-actions">
         {responsePageId && <Link className="modal-btn primary" to={`/${encodeURIComponent(responsePageId)}`}>{t('dbx.form.viewSubmission')}</Link>}
         <button type="button" className="modal-btn" onClick={() => {
@@ -198,8 +203,9 @@ function ResponseForm({ schema, onSubmit }: {
       </fieldset>
       {!schema.questions.length && <p>{t('dbx.form.empty')}</p>}
       {error && <p role="alert">{error}</p>}
-      <button type="submit" className="modal-btn primary" disabled={!onSubmit || !schema.questions.length || status === 'sending'}>
-        {t('dbx.form.submit')}
+      <button type="submit" className="modal-btn primary qdb-form-submit" data-color={submitScreen?.buttonColor}
+        disabled={!onSubmit || !schema.questions.length || status === 'sending'}>
+        {submitScreen?.buttonText || t('dbx.form.submit')}
       </button>
     </form>}
   </section>;
@@ -360,6 +366,8 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
   const [edits, setEdits] = useState<Record<string, DbFormPropertyEdit>>({});
   const [newQuestion, setNewQuestion] = useState<{ name: string; type: DbFormPropertyType }>();
   const [preview, setPreview] = useState(false);
+  const [showSubmitScreen, setShowSubmitScreen] = useState(false);
+  const submitScreenId = useId();
   const [previewSharing, setPreviewSharing] = useState<DbFormSharing>();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -397,6 +405,8 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
   };
   const updateQuestion = (propertyId: string, patch: Partial<DbFormQuestion>) =>
     change({ questions: form.questions.map((question) => question.propertyId === propertyId ? { ...question, ...patch } : question) });
+  const updateSubmitScreen = (patch: DbFormSubmitScreen) =>
+    change({ submitScreen: { ...form.submitScreen, ...patch } });
   const editProperty = (id: string, patch: { name?: string; options?: DbOption[] }) => {
     setNotice('');
     setError('');
@@ -459,6 +469,10 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
   }
   return <section className="qdb-form-editor">
     <div className="qdb-form-actions">
+      {!preview && <button className="modal-btn" type="button" aria-expanded={showSubmitScreen} aria-controls={submitScreenId}
+        onClick={() => setShowSubmitScreen(!showSubmitScreen)}>
+        <Settings2 size={15} aria-hidden="true" />{t('dbx.form.settings')}
+      </button>}
       <button className="modal-btn" type="button" aria-pressed={preview} onClick={() => setPreview(!preview)}>
         {t(preview ? 'dbx.form.editor' : 'dbx.form.preview')}
       </button>
@@ -469,6 +483,31 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
     </div>
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
+    {!preview && <fieldset className="qdb-form-submit-settings" id={submitScreenId} disabled={busy} hidden={!showSubmitScreen}>
+      <legend>{t('dbx.form.submitScreen')}</legend>
+      <div className="qdb-form-submit-settings-fields">
+        <label className="qdb-form-question">{t('dbx.form.submitButtonText')}
+          <input value={form.submitScreen?.buttonText ?? ''} placeholder={t('dbx.form.submit')} maxLength={200}
+            onChange={(event) => updateSubmitScreen({ buttonText: event.target.value })} />
+        </label>
+        <label className="qdb-form-question">{t('dbx.form.submitButtonColor')}
+          <select value={form.submitScreen?.buttonColor ?? 'default'} onChange={(event) => {
+            const buttonColor = DATABASE_OPTION_COLORS.find((color) => color === event.target.value);
+            updateSubmitScreen({ buttonColor });
+          }}>
+            {DATABASE_OPTION_COLORS.map((color) => <option key={color} value={color}>{t(`dbx.property.color.${color}`)}</option>)}
+          </select>
+        </label>
+        <label className="qdb-form-question">{t('dbx.form.confirmationTitle')}
+          <input value={form.submitScreen?.confirmationTitle ?? ''} placeholder={t('dbx.form.submitted')} maxLength={200}
+            onChange={(event) => updateSubmitScreen({ confirmationTitle: event.target.value })} />
+        </label>
+        <label className="qdb-form-question">{t('dbx.form.confirmationBody')}
+          <textarea value={form.submitScreen?.confirmationBody ?? ''} maxLength={4000}
+            onChange={(event) => updateSubmitScreen({ confirmationBody: event.target.value })} />
+        </label>
+      </div>
+    </fieldset>}
     {preview ? <ResponseForm schema={{ ...schema, responseIdentity: previewIdentity }} /> : <fieldset className="qdb-form-fields" disabled={busy}>
       <label className="qdb-form-question">{t('dbx.form.title')}
         <input value={form.title ?? ''} placeholder={data.title} maxLength={200} onChange={(event) => change({ title: event.target.value })} />

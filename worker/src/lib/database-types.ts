@@ -343,6 +343,14 @@ export interface DbFormView {
   description?: string;
   questions: DbFormQuestion[];
   workspaceResponses?: true;
+  submitScreen?: DbFormSubmitScreen;
+}
+
+export interface DbFormSubmitScreen {
+  buttonText?: string;
+  buttonColor?: DbOptionColor;
+  confirmationTitle?: string;
+  confirmationBody?: string;
 }
 
 export type DbFormNewProperty = Pick<DbProperty, 'id' | 'type' | 'name' | 'options'>;
@@ -376,6 +384,7 @@ export interface DbFormResponseSchema {
   title: string;
   description?: string;
   questions: DbFormResponseQuestion[];
+  submitScreen?: DbFormSubmitScreen;
   responseIdentity?: { kind: 'anonymous' } | { kind: 'named'; name: string };
 }
 

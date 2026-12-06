@@ -20,6 +20,7 @@ import type {
   DbDependencySettings,
   DbFilter,
   DbFilterExpression,
+  DbFormSubmitScreen,
   DbFormView,
   DbGroupMode,
   DbGroupSettings,
@@ -1514,6 +1515,21 @@ function editedFormProperty(current: DbProperty, edit: Record<string, unknown>):
   return property({ ...current, name, options });
 }
 
+function formSubmitScreen(raw: unknown): DbFormSubmitScreen | undefined {
+  if (raw === undefined) return;
+  const input = object(raw, 'form submit screen');
+  const buttonText = input.buttonText === undefined ? undefined : text(input.buttonText, 'submit button text', 200).trim();
+  const confirmationTitle = input.confirmationTitle === undefined ? undefined : text(input.confirmationTitle, 'confirmation title', 200).trim();
+  const confirmationBody = input.confirmationBody === undefined ? undefined : text(input.confirmationBody, 'confirmation body', 4000).trim();
+  const buttonColor = COLORS.find((color) => color === input.buttonColor);
+  if (input.buttonColor !== undefined && !buttonColor) return fail('Invalid submit button color');
+  const customColor = buttonColor && buttonColor !== 'default' ? buttonColor : undefined;
+  if (buttonText || confirmationTitle || confirmationBody || customColor) return {
+    ...(buttonText && { buttonText }), ...(customColor && { buttonColor: customColor }),
+    ...(confirmationTitle && { confirmationTitle }), ...(confirmationBody && { confirmationBody }),
+  };
+}
+
 function formView(raw: unknown, properties: DbProperty[], previous?: DbView | 'stored'): DbFormView {
   const supported = new Map(properties.filter(({ type }) => supportsDatabaseFormQuestion(type)).map(({ id, type }) => [id, type]));
   const configured = raw === undefined && previous !== 'stored' ? previous?.form : raw;
@@ -1551,8 +1567,10 @@ function formView(raw: unknown, properties: DbProperty[], previous?: DbView | 's
   });
   const title = input.title === undefined ? undefined : text(input.title, 'form title', 200).trim();
   const description = input.description === undefined ? undefined : text(input.description, 'form description', 4000).trim();
+  const submitScreen = formSubmitScreen(input.submitScreen);
   if (input.workspaceResponses !== undefined && typeof input.workspaceResponses !== 'boolean') fail('Invalid form audience');
   return { questions: normalized, ...(title && { title }), ...(description && { description }),
+    ...(submitScreen && { submitScreen }),
     ...(input.workspaceResponses === true && { workspaceResponses: true }) };
 }
 

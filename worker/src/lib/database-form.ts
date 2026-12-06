@@ -61,5 +61,6 @@ export function databaseFormResponseSchema(view: DbView, properties: DbProperty[
     title: view.form?.title || databaseTitle,
     description: view.form?.description,
     questions: databaseFormResponseQuestions(view.form?.questions ?? [], properties),
+    ...(view.form?.submitScreen && { submitScreen: view.form.submitScreen }),
   };
 }
