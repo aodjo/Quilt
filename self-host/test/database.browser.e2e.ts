@@ -1843,8 +1843,73 @@ try {
   assert.equal((await defaultStatusGet()).computed?.['explicit-status']?.['status-copy'], doneStatus.id);
   await saveStatusDefault(initialStatus.id);
   await defaultStatusCell('explicit-status').getByText(initialStatus.name, { exact: true }).waitFor();
-  await defaultStatusPage.close();
   console.log('Verified: defaults follow schema changes, deleting the default is blocked, and removed statuses fall back to the default');
+
+  stage = 'status cell search offers the property editor instead of implicitly creating a status';
+  const statusEditAction = defaultStatusChoices.getByRole('option', { name: t('dbx.property.edit'), exact: true });
+  const statusSearchField = defaultStatusChoices.getByRole('combobox');
+  const customStatusName = '승인 대기 중';
+  const originalStatusRows = (await defaultStatusGet()).rows;
+  await defaultStatusCell('explicit-status').locator('.qdb-cell-trigger').click();
+  await statusSearchField.fill(customStatusName);
+  assert.deepEqual(await defaultStatusChoices.getByRole('option').allTextContents(), [t('dbx.property.edit')]);
+  assert.equal(await defaultStatusChoices.locator('.qdb-cell-current-status').textContent(), initialStatus.name);
+  assert.deepEqual(await storedOptions(), [initialStatus.id, doneStatus.id]);
+  await screenshot('status-unmatched-search', defaultStatusPage);
+  await statusSearchField.press('Enter');
+  await defaultStatusChoices.waitFor({ state: 'hidden' });
+  await defaultStatusEditor.waitFor();
+
+  const inProgressStatusOptions = defaultStatusEditor.locator('[data-status-category="inProgress"]');
+  await inProgressStatusOptions.locator('[data-add-status-option="inProgress"]').click();
+  await inProgressStatusOptions.getByRole('textbox').fill(customStatusName);
+  const savedCustomStatus = await groupAction('property.update', () => defaultStatusEditor.getByRole('button', {
+    name: t('dbx.property.save'), exact: true,
+  }).click(), defaultStatusPage, defaultStatusEndpoint);
+  assert.deepEqual(savedCustomStatus.data.rows, originalStatusRows);
+  const configuredStatus = savedCustomStatus.data.schema.properties.find(({ id }) => id === defaultStatusProperty.id)
+    ?.options?.find(({ name }) => name === customStatusName);
+  assert.ok(configuredStatus);
+  assert.equal(configuredStatus.statusCategory, 'inProgress');
+  await defaultStatusEditor.waitFor({ state: 'hidden' });
+  await defaultStatusCell('explicit-status').and(defaultStatusPage.locator(':focus')).waitFor();
+  await defaultStatusCell('explicit-status').locator('.qdb-cell-trigger').click();
+  await statusSearchField.fill('승인');
+  assert.deepEqual(await defaultStatusChoices.getByRole('option').allTextContents(), [customStatusName, t('dbx.property.edit')]);
+  await defaultStatusChoices.getByRole('option', { name: customStatusName, exact: true }).click();
+  await defaultStatusCell('explicit-status').getByText(customStatusName, { exact: true }).waitFor();
+
+  const statusRowDetails = defaultStatusPage.locator('.qdb-row-detail');
+  const rowStatusField = defaultStatusPage.locator(`.qdb-row-property[data-property-id="${defaultStatusProperty.id}"] .qdb-cell-trigger`);
+  await defaultStatusPage.locator('tr[data-row-id="explicit-status"] .qdb-open-row').click();
+  await statusRowDetails.waitFor();
+  await rowStatusField.click();
+  await statusEditAction.click();
+  await defaultStatusEditor.waitFor();
+  await defaultStatusPage.keyboard.press('Escape');
+  await defaultStatusEditor.waitFor({ state: 'hidden' });
+  await rowStatusField.and(defaultStatusPage.locator(':focus')).waitFor();
+  await statusRowDetails.getByRole('button', { name: t('dbx.row.openPage'), exact: true }).click();
+  await statusRowDetails.waitFor({ state: 'hidden' });
+  await rowStatusField.click();
+  await statusEditAction.click();
+  await defaultStatusEditor.waitFor();
+  await inProgressStatusOptions.getByRole('textbox').fill('승인 검토 중');
+  await groupAction('property.update', () => defaultStatusEditor.getByRole('button', {
+    name: t('dbx.property.save'), exact: true,
+  }).click(), defaultStatusPage, defaultStatusEndpoint);
+  await defaultStatusEditor.waitFor({ state: 'hidden' });
+  await rowStatusField.getByText('승인 검토 중', { exact: true }).waitFor();
+  assert.equal((await defaultStatusGet()).rows.find(({ id }) => id === 'explicit-status')?.cells[defaultStatusProperty.id],
+    configuredStatus.id);
+
+  await mutate({ type: 'database.lock', scope: 'everyone', locked: true }, defaultStatusSource.id);
+  await defaultStatusPage.goto(`${origin}/${defaultStatusSource.id}`);
+  await defaultStatusCell('explicit-status').locator('.qdb-cell-trigger').click();
+  await statusSearchField.fill('등록되지 않은 상태');
+  assert.equal(await defaultStatusChoices.getByRole('option').count(), 0);
+  await defaultStatusPage.close();
+  console.log('Verified: status search opens explicit editing from table cells, peeks and full pages; locked settings stay unavailable');
 
   stage = 'status categories in the property and cell editors';
   const statusSource = await create('상태 범주 검증');
