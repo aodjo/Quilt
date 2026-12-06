@@ -277,10 +277,10 @@ try {
   const newPropertyName = addPropertyPicker.getByRole('textbox', { name: t('dbx.property.name'), exact: true });
   await newPropertyName.waitFor();
   assert.equal(await newPropertyName.evaluate((input) => input === document.activeElement), true);
-  assert.equal(await addPropertyPicker.locator('[data-property-type]').count(), 19);
+  assert.equal(await addPropertyPicker.locator('[data-property-type]').count(), 20);
   const pickerTypeIcons = addPropertyPicker.locator('[data-property-type] .qdb-property-type-icon > svg');
   const iconShapes = await pickerTypeIcons.evaluateAll((icons) => icons.map((icon) => icon.innerHTML));
-  assert.equal(new Set(iconShapes).size, 19, 'Each property type should have a distinct icon');
+  assert.equal(new Set(iconShapes).size, 20, 'Each property type should have a distinct icon');
   for (const [type, icon] of [
     ['file', 'paperclip'], ['url', 'link-2'], ['phone_number', 'phone'], ['email', 'at-sign'],
     ['rollup', 'layers'], ['formula', 'sigma'], ['created_by', 'user-round-plus'], ['last_edited_by', 'user-round-pen'],
@@ -333,6 +333,51 @@ try {
     'Idle rows must display values rather than a permanently open form',
   );
   console.log('Verified: anchored property picker renders distinct property icons in light and dark modes, searches types, and persists the chosen name and icon');
+
+  stage = 'unique ID numbers and editable prefix';
+  const idSource = await create('식별 번호 검증');
+  const idEndpoint = `/api/database/${idSource.id}`;
+  await mutate({ type: 'row.add', row: row('item-first', '첫 번째 항목') }, idSource.id);
+  await mutate({ type: 'row.add', row: row('item-second', '두 번째 항목') }, idSource.id);
+  const idPage = await owner.newPage();
+  idPage.on('pageerror', (error) => errors.push(error.message));
+  await idPage.goto(`${origin}/${idSource.id}`);
+  const openIdPicker = () => idPage.getByRole('button', { name: t('dbx.addProperty'), exact: true }).click();
+  const idPicker = idPage.locator('.qdb-property-type-picker:popover-open');
+  const idType = idPicker.locator('[data-property-type="unique_id"]');
+  await openIdPicker();
+  await idType.click();
+  await idPicker.waitFor({ state: 'hidden' });
+  const idData = await request<DbData>(owner, idEndpoint);
+  const idProperty = idData.schema.properties.find(({ type }) => type === 'unique_id');
+  assert.ok(idProperty);
+  const idCell = (rowId: string) => idPage.locator(`tr[data-row-id="${rowId}"] [data-property-id="${idProperty.id}"]`);
+  await idCell('item-first').getByText('1', { exact: true }).waitFor();
+  await idCell('item-second').getByText('2', { exact: true }).waitFor();
+  await idCell('item-first').dblclick();
+  assert.equal(await idCell('item-first').getByRole('textbox').count(), 0);
+  await openIdPicker();
+  assert.equal(await idType.isDisabled(), true);
+  await idPage.keyboard.press('Escape');
+  await idPicker.waitFor({ state: 'hidden' });
+  await openColumnPropertyEditor(idPage, idProperty.name);
+  const idEditor = idPage.locator('dialog.qdb-property-dialog');
+  const prefixField = idEditor.getByRole('textbox', { name: t('dbx.property.idPrefix'), exact: false });
+  const saveIdProperty = idEditor.getByRole('button', { name: t('dbx.property.save'), exact: true });
+  await prefixField.fill('QA!');
+  assert.equal(await saveIdProperty.isDisabled(), true);
+  await prefixField.fill('qa');
+  await saveIdProperty.click();
+  await idEditor.waitFor({ state: 'hidden' });
+  await idCell('item-first').getByText('QA-1', { exact: true }).waitFor();
+  await idCell('item-second').getByText('QA-2', { exact: true }).waitFor();
+  await mutate({ type: 'row.delete', id: 'item-second' }, idSource.id);
+  await mutate({ type: 'row.add', row: row('item-third', '세 번째 항목') }, idSource.id);
+  await idPage.reload();
+  await idCell('item-third').getByText('QA-3', { exact: true }).waitFor();
+  assert.equal(await idCell('item-second').count(), 0);
+  await idPage.close();
+  console.log('Verified: one read-only ID property backfills existing rows, updates its prefix, and never reuses deleted numbers');
 
   stage = 'delayed mutation and cell draft';
   let release!: () => void,
