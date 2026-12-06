@@ -10035,6 +10035,45 @@ try {
   await appearanceVisitor.close();
   console.log('Verified: form icons, cover upload and positioning, reload, public rendering on mobile, and removal');
 
+  stage = 'form question type changes and previous answers';
+  const questionTypeDb = await create('질문 유형 전환');
+  const questionTypeEndpoint = `/api/database/${questionTypeDb.id}`;
+  await mutate({ type: 'property.add', property: { id: 'choice', name: '요청 분류', type: 'multi_select', options: [
+    { id: 'option2', name: '옵션 2', color: 'blue' }, { id: 'other', name: '기타', color: 'gray' },
+  ] } }, questionTypeDb.id);
+  const typeTestStamp = new Date().toISOString();
+  await mutate({ type: 'row.add', row: { id: 'prior-answer', cells: { title: '유형 변경 전 응답', choice: ['option2'] },
+    createdAt: typeTestStamp, updatedAt: typeTestStamp } }, questionTypeDb.id);
+  await page.goto(`${origin}/${questionTypeDb.id}`);
+  await showInitialQuestionChoices();
+  await formSettings.getByRole('button', { name: t('dbx.form.generateOneQuestion'), exact: true }).click();
+  const questionTypeCard = formEditor.locator('.qdb-form-question-card').filter({ hasText: '요청 분류' });
+  await questionTypeCard.getByText(t('dbx.form.questionSettings'), { exact: true }).click();
+  const pickerForType = questionTypeCard.getByRole('combobox', { name: t('dbx.form.questionType'), exact: true });
+  const saveQuestionType = async (type: string) => {
+    await pickerForType.selectOption(type);
+    await formEditor.getByRole('button', { name: t('dbx.form.save'), exact: true }).click();
+    await formEditor.getByRole('status').getByText(t('dbx.form.saved'), { exact: true }).waitFor();
+    return await request<DbData>(owner, questionTypeEndpoint);
+  };
+  const asText = await saveQuestionType('text');
+  assert.equal(asText.rows[0].cells.choice, '옵션 2');
+  assert.equal(asText.schema.properties.find(({ id }) => id === 'choice')?.type, 'text');
+  const asNumber = await saveQuestionType('number');
+  assert.equal(asNumber.rows[0].cells.choice, 2);
+  const restoredText = await saveQuestionType('text');
+  assert.equal(restoredText.rows[0].cells.choice, '옵션 2');
+  await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
+  await formLink.waitFor();
+  await viewer.goto(`${origin}${await formLink.getAttribute('href')}`);
+  await viewer.getByRole('textbox', { name: '제목', exact: true }).fill('유형 변경 후 응답');
+  await viewer.getByRole('textbox', { name: '요청 분류', exact: true }).fill('새 텍스트 응답');
+  await viewer.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
+  await viewer.getByRole('status').getByText(t('dbx.form.submitted'), { exact: true }).waitFor();
+  assert.deepEqual((await request<DbData>(owner, questionTypeEndpoint)).rows.map(({ cells }) => cells.choice),
+    ['옵션 2', '새 텍스트 응답']);
+  console.log('Verified: type changes from the form builder preserve the property, restore earlier answers, and accept the new input type');
+
   assert.deepEqual(errors, []);
   rmSync(join(root, '.playwright-mcp/database-failure.png'), { force: true });
   console.log('Verified: database browser smoke completed without browser runtime errors');

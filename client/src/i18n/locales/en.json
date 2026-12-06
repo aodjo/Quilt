@@ -1146,6 +1146,7 @@
   "dbx.form.description": "Description (optional)",
   "dbx.form.questionLabel": "Question label",
   "dbx.form.questionSettings": "Question settings",
+  "dbx.form.questionType": "Question type",
   "dbx.form.longAnswer": "Long answer",
   "dbx.form.uploadFile": "Upload",
   "dbx.form.fileLimits": "Up to 5 MB per file and 20 files per question",

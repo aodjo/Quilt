@@ -11,10 +11,10 @@ import { formFileUrls, stageSelectedFormFiles, type FormFileUploadCache } from '
 import { useI18n } from '../../i18n';
 import { duplicatePropertyName } from '../../../../worker/src/lib/database';
 import { formUploadName, MAX_FORM_FILE_BYTES, MAX_FORM_FILES_PER_QUESTION } from '../../../../worker/src/lib/database-form-files';
-import { databaseFormChoiceDisplay, databaseFormResponseSchema, isDatabaseFormChoice, newDatabaseFormQuestion,
+import { DATABASE_FORM_QUESTION_TYPES, databaseFormChoiceDisplay, databaseFormResponseSchema, isDatabaseFormChoice, newDatabaseFormQuestion,
   orderDatabaseFormQuestions, supportsDatabaseFormQuestion, supportsPublicFormQuestion, visibleDatabaseFormQuestions } from '../../../../worker/src/lib/database-form';
 import {
-  DATABASE_FORM_PROPERTY_TYPES, DATABASE_FORM_SUBMISSION_ACCESS, DATABASE_OPTION_COLORS,
+  DATABASE_FORM_SUBMISSION_ACCESS, DATABASE_OPTION_COLORS,
   MAX_DATABASE_PROPERTY_NAME_LENGTH, MAX_DATABASE_PROPERTY_OPTIONS,
 } from '../../../../worker/src/lib/database-types';
 import type {
@@ -28,7 +28,7 @@ import { DatabaseFormAppearance, DatabaseFormCover, DatabaseFormIcon } from './D
 import './database-form.css';
 
 type SaveForm = (form: DbFormView, newProperties: DbFormNewProperty[], propertyEdits: DbFormPropertyEdit[]) => Promise<unknown>;
-const newQuestionTypes = DATABASE_FORM_PROPERTY_TYPES.filter((type) => type !== 'title' && type !== 'select' && type !== 'relation');
+const newQuestionTypes = DATABASE_FORM_QUESTION_TYPES;
 const audiences = ['closed', 'workspace', 'public'] as const;
 const sameCondition = (a: DbFormQuestionCondition | undefined, b: DbFormQuestionCondition) =>
   a?.propertyId === b.propertyId && a.optionId === b.optionId;
@@ -544,10 +544,12 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
   const [error, setError] = useState('');
   const form = draft ?? view.form ?? { questions: [] };
   const stagedIds = new Set(newProperties.map(({ id }) => id));
-  const properties = [...data.schema.properties.filter(({ id }) => !stagedIds.has(id)).map((property) => ({
-    ...property, name: edits[property.id]?.name?.after ?? property.name,
-    options: edits[property.id]?.options?.after ?? property.options,
-  })), ...newProperties];
+  const properties = [...data.schema.properties.filter(({ id }) => !stagedIds.has(id)).map((property) => {
+    const edit = edits[property.id];
+    const type = edit?.typeAfter ?? property.type;
+    return { ...property, type, name: edit?.name?.after ?? property.name,
+      options: edit?.typeAfter && !isDatabaseFormChoice(type) ? undefined : edit?.options?.after ?? property.options };
+  }), ...newProperties];
   const schema = databaseFormResponseSchema({ ...view, form }, properties, data.title);
   const eligible = properties.filter(({ type }) => supportsDatabaseFormQuestion(type));
   const available = eligible.filter(({ id }) => !form.questions.some(({ propertyId }) => propertyId === id));
@@ -607,6 +609,27 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
     [questions[from], questions[to]] = [questions[to]!, questions[from]!];
     change({ questions });
   };
+  function changeQuestionType(propertyId: string, type: DbFormPropertyType) {
+    const original = data.schema.properties.find(({ id }) => id === propertyId);
+    const choice = isDatabaseFormChoice(type);
+    if (stagedIds.has(propertyId)) {
+      setNewProperties((current) => current.map((property) => property.id === propertyId
+        ? { ...property, type, options: choice ? property.options ?? [] : undefined } : property));
+    } else if (original) {
+      setEdits((current) => ({ ...current, [propertyId]: {
+        ...current[propertyId], id: propertyId, type: original.type,
+        typeAfter: original.type === type ? undefined : type,
+        options: choice ? current[propertyId]?.options : undefined,
+      } }));
+    }
+    if (!choice && editingBranch?.propertyId === propertyId) setEditingBranch(undefined);
+    if (!choice && newQuestion?.showWhen?.propertyId === propertyId) setNewQuestion(undefined);
+    change({ questions: form.questions.map((question) => {
+      if (question.propertyId === propertyId) return { ...question, longAnswer: undefined, choiceDisplay: undefined,
+        maxChoices: undefined, ...newDatabaseFormQuestion(propertyId, type) };
+      return !choice && question.showWhen?.propertyId === propertyId ? { ...question, showWhen: undefined } : question;
+    }) });
+  }
   function removeQuestions(propertyIds: string[]) {
     const removed = new Set(propertyIds);
     for (const { propertyId, showWhen } of form.questions) {
@@ -728,6 +751,17 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
             <details className="qdb-form-question-settings">
               <summary>{t('dbx.form.questionSettings')}</summary>
               <div>
+                {property.type !== 'title' && <label className="qdb-form-question">{t('dbx.form.questionType')}
+                  <select value={property.type === 'select' ? 'multi_select' : property.type} onChange={(event) => {
+                    const type = newQuestionTypes.find((option) => option === event.currentTarget.value);
+                    if (type && type !== property.type) changeQuestionType(propertyId, type);
+                  }}>
+                    {property.type === 'relation' && <option value="relation">{t('dbx.property.type.relation')}</option>}
+                    {newQuestionTypes.map((type) => <option key={type} value={type}>
+                      {t(type === 'multi_select' ? 'dbx.form.multipleChoice' : `dbx.property.type.${type}`)}
+                    </option>)}
+                  </select>
+                </label>}
                 <label className="qdb-form-check"><input type="checkbox" checked={nameSynced} onChange={(event) => {
                   updateQuestion(propertyId, event.target.checked ? { syncPropertyName: undefined, label: undefined }
                     : { syncPropertyName: false, label: property.name });
