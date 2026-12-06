@@ -1,5 +1,5 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
-import { MoreHorizontal, Plus } from 'lucide-react';
+import { Copy, MoreHorizontal, Plus, Trash2 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { positionPropertyPopover } from './propertyPopover';
 
@@ -8,11 +8,13 @@ export interface ButtonStepAddition {
   add: () => void;
 }
 
-export function DatabaseButtonStepInsertion({ label, index, disabled, actionsAt }: {
+export function DatabaseButtonStepMenu({ label, index, disabled, actionsAt, duplicate, remove }: {
   label: string;
   index: number;
   disabled: boolean;
   actionsAt: (index: number) => ButtonStepAddition[];
+  duplicate?: () => void;
+  remove: () => void;
 }) {
   const { t } = useI18n();
   const id = useId();
@@ -36,8 +38,12 @@ export function DatabaseButtonStepInsertion({ label, index, disabled, actionsAt 
     setPosition(undefined);
     setQuery('');
   };
+  const run = (action: () => void) => {
+    panel.current?.hidePopover();
+    action();
+  };
   return <>
-    <button ref={trigger} type="button" className="qdb-property-icon-button" popoverTarget={id}
+    <button ref={trigger} type="button" className="qdb-property-icon-button" data-button-step-menu="" popoverTarget={id}
       aria-label={menuLabel} aria-haspopup="dialog" disabled={disabled}>
       <MoreHorizontal size={16} aria-hidden="true" />
     </button>
@@ -45,7 +51,7 @@ export function DatabaseButtonStepInsertion({ label, index, disabled, actionsAt 
       aria-label={position === undefined ? menuLabel : t('dbx.button.order.chooseAction')}
       onToggle={(event) => event.currentTarget.matches(':popover-open') ? positionAndFocus() : reset()}
       onKeyDown={(event) => {
-        if (event.key !== 'Escape') return;
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
         event.preventDefault();
         event.stopPropagation();
         if (position !== undefined) reset();
@@ -61,6 +67,12 @@ export function DatabaseButtonStepInsertion({ label, index, disabled, actionsAt 
         <button type="button" onClick={() => setPosition(index + 1)}>
           <Plus size={15} aria-hidden="true" />{t('dbx.button.order.addAfter')}
         </button>
+        {duplicate && <button type="button" onClick={() => run(duplicate)}>
+          <Copy size={15} aria-hidden="true" />{t('dbx.button.order.duplicate')}
+        </button>}
+        <button type="button" onClick={() => run(remove)}>
+          <Trash2 size={15} aria-hidden="true" />{t('dbx.button.order.remove')}
+        </button>
       </> : <>
         <input type="search" value={query} aria-label={t('dbx.button.order.searchActions')}
           placeholder={t('dbx.button.order.searchActions')} onChange={(event) => setQuery(event.currentTarget.value)}
@@ -70,10 +82,7 @@ export function DatabaseButtonStepInsertion({ label, index, disabled, actionsAt 
             if (actions.length === 1) panel.current?.querySelector<HTMLButtonElement>('.qdb-property-choices button')?.click();
           }} />
         <div className="qdb-property-choices">
-          {actions.map(({ label, add }) => <button key={label} type="button" onClick={() => {
-            panel.current?.hidePopover();
-            add();
-          }}>{label}</button>)}
+          {actions.map(({ label, add }) => <button key={label} type="button" onClick={() => run(add)}>{label}</button>)}
           {!actions.length && <p role="status">{t('dbx.button.order.noActions')}</p>}
         </div>
       </>}

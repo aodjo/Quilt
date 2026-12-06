@@ -1040,8 +1040,44 @@ try {
   await finalInserted.getByRole('button', { name: t('dbx.button.run'), exact: true }).click();
   await finalInserted.waitFor({ state: 'hidden' });
   assert.equal((await savedInsert()).rows[0].cells.done, true);
-  await insertionPage.close();
   console.log('Verified: contextual step insertion saves exact positions, focuses the new editor, and runs the saved sequence.');
+
+  stage = 'duplicating and deleting button steps preserves neighboring execution order';
+  await mutate({ type: 'row.update', id: 'task', cells: { done: false } }, insertActionDb.id);
+  await openColumnPropertyEditor(insertionPage, '작업 순서 실행');
+  await referenceMenu.click();
+  await insertionEditor.getByRole('button', { name: t('dbx.button.order.duplicate'), exact: true }).click();
+  const editedSteps = insertionEditor.locator('[data-button-step]');
+  const copiedStep = await editedSteps.nth(2).getAttribute('data-button-step');
+  assert.ok(copiedStep?.startsWith('confirm:'));
+  assert.notEqual(copiedStep, displayedSteps[2]);
+  const copiedFields = insertionEditor.locator(`[data-button-step-settings="${copiedStep}"]`);
+  const copiedText = copiedFields.getByRole('textbox', { name: t('dbx.button.confirm.message'), exact: true });
+  assert.equal(await copiedText.inputValue(), '기준 작업 확인');
+  assert.equal(await copiedText.evaluate((element) => document.activeElement === element), true);
+  assert.equal(await copiedFields.getByRole('textbox', { name: t('dbx.button.confirm.accept'), exact: true }).inputValue(), '계속');
+  await copiedText.fill('복제한 확인');
+  await editedSteps.nth(3).locator('[data-button-step-menu]').click();
+  await insertionEditor.getByRole('button', { name: t('dbx.button.order.remove'), exact: true }).click();
+  const stepsAfterDelete = [displayedSteps[0], 'confirm', copiedStep, displayedSteps[3]];
+  assert.deepEqual(await editedSteps.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-button-step'))), stepsAfterDelete);
+  assert.equal(await editedSteps.nth(3).locator('[data-button-step-menu]').evaluate((element) => document.activeElement === element), true);
+  await insertionEditor.getByRole('button', { name: t('dbx.property.save'), exact: true }).click();
+  await insertionEditor.waitFor({ state: 'hidden' });
+  assert.deepEqual((await savedInsert()).schema.properties.find(({ id }) => id === 'insert')?.button?.order, stepsAfterDelete);
+  await insertionPage.reload({ waitUntil: 'domcontentloaded' });
+  await insertionPage.locator('[data-database-button]').click();
+  await insertionPage.getByRole('dialog', { name: '위에 넣은 확인', exact: true })
+    .getByRole('button', { name: t('dbx.button.run'), exact: true }).click();
+  await insertionPage.getByRole('dialog', { name: '기준 작업 확인', exact: true })
+    .getByRole('button', { name: '계속', exact: true }).click();
+  const copiedConfirmation = insertionPage.getByRole('dialog', { name: '복제한 확인', exact: true });
+  await copiedConfirmation.getByRole('button', { name: '계속', exact: true }).click();
+  await copiedConfirmation.waitFor({ state: 'hidden' });
+  assert.equal(await finalInserted.isVisible(), false);
+  assert.equal((await savedInsert()).rows[0].cells.done, true);
+  await insertionPage.close();
+  console.log('Verified: action copies inherit settings next to the original, can be edited independently, and run without deleted steps after reload.');
 
   stage = 'database button formulas for edited and created property values';
   const valueSource = await create('수식 버튼 원본');
