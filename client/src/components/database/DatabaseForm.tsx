@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { ArrowDown, ArrowUp, ExternalLink, Link2, Plus, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, ExternalLink, Link2, Plus, Trash2 } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import {
   getDatabaseForm, getDatabaseFormSharing, getPublicDatabaseForm, setDatabaseFormSharing,
@@ -7,10 +7,11 @@ import {
 } from '../../lib/api';
 import { databaseFormResponsePath, publicDatabaseFormResponsePath } from '../../lib/databaseFormPath';
 import { useI18n } from '../../i18n';
-import { databaseFormResponseSchema, supportsDatabaseFormQuestion } from '../../../../worker/src/lib/database-form';
-import { DATABASE_FORM_PROPERTY_TYPES } from '../../../../worker/src/lib/database-types';
+import { databaseFormChoiceDisplay, databaseFormResponseSchema, isDatabaseFormChoice,
+  supportsDatabaseFormQuestion } from '../../../../worker/src/lib/database-form';
+import { DATABASE_FORM_PROPERTY_TYPES, MAX_DATABASE_PROPERTY_OPTIONS } from '../../../../worker/src/lib/database-types';
 import type {
-  DbData, DbFormAudience, DbFormPropertyType, DbFormQuestion, DbFormResponseQuestion, DbFormResponseSchema,
+  DbData, DbFormAudience, DbFormChoiceDisplay, DbFormPropertyType, DbFormQuestion, DbFormResponseQuestion, DbFormResponseSchema,
   DbFormSharing, DbFormView, DbProperty, DbValue, DbView,
 } from '../../../../worker/src/lib/database-types';
 import './database-form.css';
@@ -20,41 +21,105 @@ type SaveForm = (form: DbFormView, newProperties: NewQuestionProperty[]) => Prom
 const newQuestionTypes = DATABASE_FORM_PROPERTY_TYPES.filter((type) => !['title', 'select', 'multi_select'].includes(type));
 const audiences = ['closed', 'workspace', 'public'] as const;
 
-function QuestionInput({ question, value, onChange }: {
+interface FormQuestionInputProps {
   question: DbFormResponseQuestion;
   value: DbValue | undefined;
   onChange: (value: DbValue) => void;
-}) {
+}
+
+function ChoiceQuestionInput({ question, value, onChange }: FormQuestionInputProps) {
   const { t } = useI18n();
   const inputId = useId();
+  const popup = useRef<HTMLDetailsElement>(null);
+  const options = question.options ?? [];
+  const multiple = question.type === 'multi_select';
+  const single = !multiple || question.maxChoices === 1;
+  const display = databaseFormChoiceDisplay(question.type, question.choiceDisplay);
+  const selected = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+  const notesId = question.description || question.maxChoices ? `${inputId}-notes` : undefined;
   const label = <>{question.label}{question.required && <span aria-hidden="true" className="qdb-form-required"> *</span>}</>;
-  if (question.type === 'multi_select') {
-    const values = Array.isArray(value) ? value : [];
-    return <fieldset className="qdb-form-question">
-      <legend>{label}</legend>
-      {question.options?.map((option) => <label className="qdb-form-check" key={option.id}>
-        <input type="checkbox" checked={values.includes(option.id)}
-          onChange={(event) => onChange(event.target.checked ? [...values, option.id] : values.filter((id) => id !== option.id))} />
-        {option.name}
-      </label>)}
-    </fieldset>;
+  const selectOne = (id: string) => onChange(multiple ? id ? [id] : [] : id || null);
+  const notes = notesId && <div className="qdb-form-question-notes" id={notesId}>
+    {question.description && <div>{question.description}</div>}
+    {question.maxChoices !== undefined && <div>{t('dbx.form.chooseUpTo', { count: question.maxChoices })}</div>}
+  </div>;
+
+  useEffect(() => {
+    const details = popup.current;
+    if (!details) return;
+    const outside = (event: PointerEvent) => {
+      if (details.open && event.target instanceof Node && !details.contains(event.target)) details.open = false;
+    };
+    document.addEventListener('pointerdown', outside, true);
+    return () => document.removeEventListener('pointerdown', outside, true);
+  }, [display, single]);
+
+  if (display === 'dropdown' && single) {
+    return <div className="qdb-form-question">
+      <label htmlFor={inputId}>{label}</label>
+      {notes}
+      <select id={inputId} value={String(selected[0] ?? '')} required={question.required} aria-describedby={notesId}
+        onChange={(event) => selectOne(event.currentTarget.value)}>
+        <option value="">{t('dbx.form.choose')}</option>
+        {options.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+      </select>
+    </div>;
   }
+
+  const atLimit = !single && question.maxChoices !== undefined && selected.length >= question.maxChoices;
+  const choices = options.map(({ id, name }) => {
+    const checked = selected.includes(id);
+    return <label className="qdb-form-check" key={id}>
+      <input type={single ? 'radio' : 'checkbox'} name={single ? inputId : undefined} checked={checked}
+        disabled={atLimit && !checked} required={single && question.required} onChange={(event) => {
+          if (single) return selectOne(id);
+          if (!event.currentTarget.checked) onChange(selected.filter((option) => option !== id));
+          else if (!atLimit) onChange([...selected, id]);
+        }} />
+      {name}
+    </label>;
+  });
+  return <fieldset className="qdb-form-question" aria-describedby={notesId}>
+    <legend>{label}</legend>
+    {notes}
+    {display === 'dropdown' ? <details ref={popup} className="qdb-form-choice-dropdown" onKeyDown={(event) => {
+      if (event.key !== 'Escape' || !event.currentTarget.open) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.currentTarget.open = false;
+      event.currentTarget.querySelector('summary')?.focus();
+    }} onBlur={(event) => {
+      if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+    }}>
+      <summary>
+        <span>{options.filter(({ id }) => selected.includes(id)).map(({ name }) => name).join(', ') || t('dbx.form.choose')}</span>
+        <ChevronDown size={15} aria-hidden="true" />
+      </summary>
+      <div className="qdb-form-choice-options">{choices}</div>
+    </details> : choices}
+    {single && !question.required && selected.length > 0 && <button type="button" className="modal-btn qdb-form-clear-choice"
+      onClick={() => selectOne('')}>{t('dbx.form.clearChoice')}</button>}
+  </fieldset>;
+}
+
+function QuestionInput({ question, value, onChange }: FormQuestionInputProps) {
+  const { t } = useI18n();
+  const inputId = useId();
+  if (isDatabaseFormChoice(question.type)) return <ChoiceQuestionInput question={question} value={value} onChange={onChange} />;
+  const descriptionId = question.description ? `${inputId}-notes` : undefined;
   return <div className="qdb-form-question">
-    <label htmlFor={inputId}>{label}</label>
+    <label htmlFor={inputId}>{question.label}{question.required && <span aria-hidden="true" className="qdb-form-required"> *</span>}</label>
+    {question.description && <div className="qdb-form-question-notes" id={descriptionId}>{question.description}</div>}
     {question.type === 'checkbox' ? <select id={inputId} value={typeof value === 'boolean' ? String(value) : ''}
-      required={question.required} onChange={(event) => onChange(event.target.value ? event.target.value === 'true' : null)}>
+      required={question.required} aria-describedby={descriptionId} onChange={(event) => onChange(event.target.value ? event.target.value === 'true' : null)}>
       <option value="">{t('dbx.form.choose')}</option>
       <option value="true">{t('dbx.form.yes')}</option>
       <option value="false">{t('dbx.form.no')}</option>
-    </select> : question.type === 'select' ? <select id={inputId} value={String(value ?? '')}
-      required={question.required} onChange={(event) => onChange(event.target.value || null)}>
-      <option value="">{t('dbx.form.choose')}</option>
-      {question.options?.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
     </select> : question.type === 'text' ? <textarea id={inputId} maxLength={20000} value={String(value ?? '')}
-      required={question.required} onChange={(event) => onChange(event.target.value)} />
+      required={question.required} aria-describedby={descriptionId} onChange={(event) => onChange(event.target.value)} />
     : <input id={inputId} type={question.type === 'title' ? 'text' : question.type === 'phone_number' ? 'tel' : question.type}
       maxLength={question.type === 'title' ? 1000 : 20000} required={question.required} value={String(value ?? '')}
-      step={question.type === 'number' ? 'any' : undefined} onChange={(event) => {
+      step={question.type === 'number' ? 'any' : undefined} aria-describedby={descriptionId} onChange={(event) => {
         const input = event.target;
         onChange(question.type === 'number' ? input.value ? input.valueAsNumber : null : input.value);
       }} />}
@@ -283,7 +348,7 @@ function FormEditor({ databaseId, data, view, onSave }: {
         <textarea value={form.description ?? ''} maxLength={4000} onChange={(event) => change({ description: event.target.value })} />
       </label>
       <ol className="qdb-form-question-list">
-        {form.questions.map(({ propertyId, label, required }, index) => {
+        {form.questions.map(({ propertyId, label, description, required, choiceDisplay, maxChoices }, index) => {
           const property = eligible.find(({ id }) => id === propertyId);
           if (!property) return null;
           return <li className="qdb-form-question-card" key={propertyId}>
@@ -309,13 +374,41 @@ function FormEditor({ databaseId, data, view, onSave }: {
             </label>
             <label className="qdb-form-check"><input type="checkbox" checked={!!required}
               onChange={(event) => updateQuestion(propertyId, { required: event.target.checked || undefined })} />{t('dbx.form.required')}</label>
+            <details className="qdb-form-question-settings">
+              <summary>{t('dbx.form.questionSettings')}</summary>
+              <div>
+                <label className="qdb-form-question" htmlFor={`${view.id}-${propertyId}-description`}>{t('dbx.form.questionDescription')}</label>
+                <textarea id={`${view.id}-${propertyId}-description`} value={description ?? ''} maxLength={4000}
+                  onChange={(event) => updateQuestion(propertyId, { description: event.target.value })} />
+                {isDatabaseFormChoice(property.type) && <div className="qdb-form-question">
+                  <label htmlFor={`${view.id}-${propertyId}-display`}>{t('dbx.form.choiceDisplay')}</label>
+                  <select id={`${view.id}-${propertyId}-display`} value={databaseFormChoiceDisplay(property.type, choiceDisplay)}
+                    onChange={(event) => updateQuestion(propertyId, { choiceDisplay: event.target.value as DbFormChoiceDisplay })}>
+                    <option value="list">{t('dbx.form.choiceList')}</option>
+                    <option value="dropdown">{t('dbx.form.choiceDropdown')}</option>
+                  </select>
+                </div>}
+                {property.type === 'multi_select' && <div className="qdb-form-question">
+                  <label htmlFor={`${view.id}-${propertyId}-limit`}>{t('dbx.form.choiceLimit')}</label>
+                  <input id={`${view.id}-${propertyId}-limit`} type="number" min={1} max={MAX_DATABASE_PROPERTY_OPTIONS}
+                    value={maxChoices ?? ''} placeholder={t('dbx.form.unlimitedChoice')}
+                    onChange={(event) => {
+                      const input = event.currentTarget;
+                      if (input.validity.valid) updateQuestion(propertyId, { maxChoices: input.value ? input.valueAsNumber : undefined });
+                    }} />
+                </div>}
+              </div>
+            </details>
           </li>;
         })}
       </ol>
       {!!available.length && <label className="qdb-form-question">
         <span><Plus size={14} /> {t('dbx.form.addQuestion')}</span>
         <select value="" onChange={(event) => {
-          if (event.target.value) change({ questions: [...form.questions, { propertyId: event.target.value }] });
+          const property = available.find(({ id }) => id === event.target.value);
+          if (property) change({ questions: [...form.questions, { propertyId: property.id,
+            ...(isDatabaseFormChoice(property.type) && { choiceDisplay: 'list' }),
+          }] });
         }}>
           <option value="">{t('dbx.form.choose')}</option>
           {available.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}

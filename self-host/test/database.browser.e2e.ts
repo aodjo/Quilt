@@ -9390,6 +9390,10 @@ try {
   const intake = await create('폼 검증');
   const intakeEndpoint = `/api/database/${intake.id}`;
   await mutate({ type: 'property.add', property: { id: 'score', name: '평점', type: 'number' } }, intake.id);
+  await mutate({ type: 'property.add', property: { id: 'area', name: '관심 분야', type: 'multi_select', options: [
+    { id: 'client', name: '클라이언트', color: 'default' }, { id: 'server', name: '서버', color: 'default' },
+    { id: 'deployment', name: '배포', color: 'default' },
+  ] } }, intake.id);
   await page.goto(`${origin}/${intake.id}`);
   await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
   const formSettings = page.locator('dialog.qdb-settings');
@@ -9399,10 +9403,43 @@ try {
   await formEditor.getByLabel(t('dbx.form.title'), { exact: true }).fill('워크스페이스 설문');
   await formEditor.getByLabel(t('dbx.form.questionLabel'), { exact: true }).first().fill('요청 제목');
   await formEditor.getByLabel(t('dbx.form.required'), { exact: true }).first().check();
+  const choiceSettings = formEditor.locator('.qdb-form-question-card').filter({ hasText: '관심 분야' });
+  await choiceSettings.getByText(t('dbx.form.questionSettings'), { exact: true }).click();
+  await choiceSettings.getByLabel(t('dbx.form.questionDescription'), { exact: true }).fill('개발하고 싶은 영역을 선택해 주세요.');
+  const maxFormChoices = choiceSettings.getByRole('spinbutton', { name: t('dbx.form.choiceLimit'), exact: true });
+  await maxFormChoices.fill('2');
   await formEditor.getByRole('button', { name: t('dbx.form.preview'), exact: true }).click();
   await formEditor.getByRole('heading', { name: '워크스페이스 설문' }).waitFor();
   assert.equal(await formEditor.getByRole('button', { name: t('dbx.form.submit'), exact: true }).isDisabled(), true);
+  const previewChoices = formEditor.getByRole('group', { name: '관심 분야' });
+  await previewChoices.getByRole('checkbox', { name: '클라이언트', exact: true }).check();
+  await previewChoices.getByRole('checkbox', { name: '서버', exact: true }).check();
+  assert.equal(await previewChoices.getByRole('checkbox', { name: '배포', exact: true }).isDisabled(), true);
+  await previewChoices.getByRole('checkbox', { name: '클라이언트', exact: true }).uncheck();
+  assert.equal(await previewChoices.getByRole('checkbox', { name: '배포', exact: true }).isEnabled(), true);
   await formEditor.getByRole('button', { name: t('dbx.form.editor'), exact: true }).click();
+  await choiceSettings.getByText(t('dbx.form.questionSettings'), { exact: true }).click();
+  const displayFormChoices = choiceSettings.getByLabel(t('dbx.form.choiceDisplay'), { exact: true });
+  await displayFormChoices.selectOption('dropdown');
+  await formEditor.getByRole('button', { name: t('dbx.form.preview'), exact: true }).click();
+  await previewChoices.locator('summary').click();
+  const nestedChoice = previewChoices.getByRole('checkbox', { name: '서버', exact: true });
+  await nestedChoice.check();
+  await nestedChoice.press('Escape');
+  assert.equal(await previewChoices.locator('details').getAttribute('open'), null);
+  assert.equal(await previewChoices.locator('summary').innerText(), '서버');
+  await formEditor.getByRole('button', { name: t('dbx.form.editor'), exact: true }).click();
+  await choiceSettings.getByText(t('dbx.form.questionSettings'), { exact: true }).click();
+  await displayFormChoices.selectOption('list');
+  await maxFormChoices.fill('1');
+  await formEditor.getByRole('button', { name: t('dbx.form.preview'), exact: true }).click();
+  const firstRadio = previewChoices.getByRole('radio', { name: '클라이언트', exact: true });
+  await firstRadio.check();
+  await previewChoices.getByRole('radio', { name: '서버', exact: true }).check();
+  assert.equal(await firstRadio.isChecked(), false);
+  await formEditor.getByRole('button', { name: t('dbx.form.editor'), exact: true }).click();
+  await choiceSettings.getByText(t('dbx.form.questionSettings'), { exact: true }).click();
+  await displayFormChoices.selectOption('dropdown');
   await formEditor.getByRole('button', { name: t('dbx.form.createQuestion'), exact: true }).click();
   await formEditor.getByLabel(t('dbx.form.newQuestionName'), { exact: true }).fill('요청 상세');
   await formEditor.getByRole('button', { name: t('dbx.form.createQuestion'), exact: true }).click();
@@ -9423,6 +9460,8 @@ try {
   assert.equal(await viewer.locator('input:invalid').count(), 1);
   await viewer.getByRole('textbox', { name: '요청 제목' }).fill('응답 한 건');
   await viewer.getByRole('spinbutton', { name: '평점' }).fill('0');
+  await viewer.getByRole('combobox', { name: '관심 분야', exact: true }).selectOption('server');
+  await viewer.getByText('개발하고 싶은 영역을 선택해 주세요.', { exact: true }).waitFor();
   await viewer.getByRole('textbox', { name: '요청 상세' }).fill('신규 속성으로 저장');
   await viewer.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
   await viewer.getByRole('status').getByText(t('dbx.form.submitted')).waitFor();
@@ -9430,7 +9469,8 @@ try {
   assert.equal(submitted.rows.length, 1);
   const detailProperty = submitted.schema.properties.find(({ name }) => name === '요청 상세');
   assert.ok(detailProperty);
-  assert.deepEqual(submitted.rows[0].cells, { title: '응답 한 건', score: 0, [detailProperty.id]: '신규 속성으로 저장' });
+  assert.deepEqual(submitted.rows[0].cells, { title: '응답 한 건', score: 0, area: ['server'],
+    [detailProperty.id]: '신규 속성으로 저장' });
   await page.reload();
   await formEditor.getByLabel(t('dbx.form.title'), { exact: true }).waitFor();
   assert.equal(await formEditor.getByLabel(t('dbx.form.title'), { exact: true }).inputValue(), '워크스페이스 설문');

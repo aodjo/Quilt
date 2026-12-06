@@ -82,7 +82,9 @@
   vertical-align: -2px;
 }
 
-.qdb-form-question :is(input:not([type='checkbox']), textarea, select) {
+.qdb-form-question :is(input:not([type='checkbox'], [type='radio']), textarea, select),
+.qdb-form-question-settings textarea,
+.qdb-form-choice-dropdown summary {
   width: 100%;
   padding: 8px 10px;
   border: 1px solid var(--border-color);
@@ -97,6 +99,66 @@
 .qdb-form-question textarea {
   min-height: 70px;
   resize: vertical;
+}
+
+.qdb-form-question-notes {
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 400;
+  white-space: pre-wrap;
+}
+
+.qdb-form-question-settings > div {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.qdb-form-question-settings summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+
+.qdb-form-question-settings textarea {
+  min-height: 60px;
+  resize: vertical;
+}
+
+.qdb-form-choice-dropdown summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.qdb-form-choice-dropdown summary svg {
+  flex: none;
+}
+
+.qdb-form-choice-dropdown[open] summary svg {
+  transform: rotate(180deg);
+}
+
+.qdb-form-choice-options {
+  display: grid;
+  gap: 6px;
+  max-height: 240px;
+  overflow: auto;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-primary);
+}
+
+.qdb-form-check:has(input:disabled) {
+  color: var(--text-secondary);
+}
+
+.qdb-form-clear-choice {
+  justify-self: start;
 }
 
 .qdb-form-check {
