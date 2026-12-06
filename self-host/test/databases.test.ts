@@ -578,6 +578,96 @@ test('people questions enforce member selection and disappear from public forms'
   } finally { await f.close(); }
 });
 
+test('form relation answers only use readable, live rows from the configured target', async () => {
+  const f = await fixture();
+  try {
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    const target = await f.create('Related projects');
+    const targetPath = `/api/database/${target.id}`;
+    const targetSharing = `/api/pages/${target.id}/sharing`;
+    const setTargetVisibility = async (access: 'link' | 'restricted') => {
+      assert.equal((await f.req('owner', targetSharing, 'PUT', { access, permission: 'view' })).status, 200);
+    };
+    const stamp = new Date().toISOString();
+    for (const [id, title] of [['alpha', 'Alpha project'], ['beta', 'Beta project'], ['hidden', 'Archived project']]) {
+      const created = await f.req('owner', `${targetPath}/mutate`, 'POST', {
+        type: 'row.add', row: { id, cells: { title }, createdAt: stamp, updatedAt: stamp },
+      });
+      assert.equal(created.status, 200, await created.clone().text());
+    }
+    const openRow = async (id: string) => {
+      const result = await f.req('owner', `${targetPath}/row/${id}/page`);
+      assert.equal(result.status, 200);
+      return (await result.json() as { pageId: string }).pageId;
+    };
+    await openRow('alpha');
+    const archived = await openRow('hidden');
+    assert.equal((await f.req('owner', `/api/pages/${archived}/archive`, 'PUT', { archived: true })).status, 200);
+    await f.mutate({ type: 'property.add', property: { id: 'project', name: 'Related project', type: 'relation',
+      relation: { databaseId: target.id } } });
+    const [table] = (await f.get()).views;
+    await f.mutate({ type: 'view.add', view: { ...table, id: 'relations', type: 'form', form: { questions: [
+      { propertyId: 'title' }, { propertyId: 'project', required: true, maxChoices: 1 },
+    ] } } });
+    const form = `${f.endpoint}/forms/relations`;
+    const pickPath = `${form}/relations/project`;
+    const openForm = async (audience: 'workspace' | 'public') => {
+      const opened = await f.req('owner', `${form}/sharing`, 'PUT', { audience, submissionAccess: 'edit' });
+      assert.equal(opened.status, 200, await opened.clone().text());
+      return await opened.json() as { publicToken?: string; publicExcludedQuestions?: string[]; publicRelationQuestions?: string[] };
+    };
+    await openForm('workspace');
+    const alpha = { id: 'alpha', name: 'Alpha project' };
+    assert.deepEqual(await (await f.req('owner', `${pickPath}?preview=true&q=AlPhA`)).json(), [alpha]);
+    assert.deepEqual(await (await f.req('member', pickPath)).json(), []);
+    const submit = (actor: string, path: string, project?: string[]) => f.req(actor, path, 'POST', {
+      submissionId: crypto.randomUUID(), answers: { title: 'Request', ...(project && { project }) },
+    });
+    assert.equal((await submit('member', form, ['alpha'])).status, 400);
+    assert.equal((await f.req('owner', `${targetSharing}/people`, 'POST', { email: 'member@example.test', permission: 'view' })).status, 200);
+    const allowed = await f.req('member', pickPath);
+    assert.equal(allowed.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await allowed.json(), [alpha, { id: 'beta', name: 'Beta project' }]);
+    for (const invalid of [undefined, ['unknown'], ['hidden'], ['alpha', 'beta']])
+      assert.equal((await submit('member', form, invalid)).status, 400);
+    const response = await submit('member', form, ['alpha']);
+    assert.equal(response.status, 200, await response.clone().text());
+    const { responsePageId } = await response.json() as { responsePageId: string };
+    const receipt = `/api/database/submission-pages/${responsePageId}`;
+    assert.deepEqual((await (await f.req('member', receipt)).json() as { relatedPages: unknown }).relatedPages, { project: [alpha] });
+    assert.deepEqual(await (await f.req('member', `${receipt}/relations/project?q=beta`)).json(), [{ id: 'beta', name: 'Beta project' }]);
+    const edit = await f.req('member', receipt, 'PUT', { changes: { project: { before: ['alpha'], after: ['beta'] } } });
+    assert.equal(edit.status, 200, await edit.clone().text());
+    assert.deepEqual((await edit.json() as { cells: Record<string, unknown> }).cells.project, ['beta']);
+
+    const shared = await openForm('public');
+    assert.ok(shared.publicToken);
+    assert.deepEqual(shared.publicExcludedQuestions, ['Related project']);
+    const publicPath = `/api/form-responses/${shared.publicToken}`;
+    const publicQuestions = async () => (
+      (await (await f.req('', publicPath)).json()) as { questions: Array<{ propertyId: string }> }
+    ).questions.map(({ propertyId }) => propertyId);
+    const publicPickPath = `${publicPath}/relations/project`;
+    assert.deepEqual(await publicQuestions(), ['title']);
+    assert.equal((await f.req('owner', publicPickPath)).status, 404);
+    assert.equal((await submit('', publicPath, ['alpha'])).status, 400);
+    assert.equal((await submit('', publicPath)).status, 200);
+    await setTargetVisibility('link');
+    assert.deepEqual((await openForm('public')).publicRelationQuestions, ['project']);
+    assert.deepEqual(await publicQuestions(), ['title', 'project']);
+    assert.deepEqual(await (await f.req('', publicPickPath + '?q=alpha')).json(), [alpha]);
+    assert.equal((await submit('', publicPath)).status, 400);
+    assert.equal((await submit('', publicPath, ['hidden'])).status, 400);
+    const publicAnswer = await submit('', publicPath, ['alpha']);
+    assert.equal(publicAnswer.status, 200, await publicAnswer.clone().text());
+    await setTargetVisibility('restricted');
+    assert.deepEqual(await publicQuestions(), ['title']);
+    assert.equal((await f.req('', publicPickPath)).status, 404);
+    assert.equal((await submit('', publicPath, ['alpha'])).status, 400);
+    assert.deepEqual((await f.get()).rows.map(({ cells }) => cells.project), [['beta'], undefined, ['alpha']]);
+  } finally { await f.close(); }
+});
+
 test('conditional form questions validate, store, and share only the selected branches', async () => {
   const f = await fixture();
   try {

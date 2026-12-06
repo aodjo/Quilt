@@ -11,6 +11,7 @@ import {
   type DbData,
   type DbFormAudience,
   type DbFormEmailPreference,
+  type DbFormReference,
   type DbFormSharing,
   type DbFormSubmissionAccess,
   type DbFormSubmissionPage,
@@ -137,7 +138,7 @@ import {
 } from '../db/database-deleted-properties';
 import { restoreDatabaseProperty } from '../lib/database-deleted-properties';
 import { getUserById } from '../db/users';
-import { linkPermission, pagePermission, pagePermissionRankQuery, permissionRank } from '../db/permissions';
+import { linkPermission, linkPermissionRankQuery, pagePermission, pagePermissionRankQuery, permissionRank } from '../db/permissions';
 import { appendLinkedViewToDocument } from '../db/linked-views';
 import {
   getTemplateRepeat,
@@ -676,6 +677,7 @@ interface DatabaseCommitOptions {
   formResponse?: DatabaseFormAdmission;
   formEmail?: FormEmailCopy;
   formPeople?: { actorId: string; ids: string[] };
+  formRelations?: FormRelationSelection;
   formUpload?: FormUploadCommit;
   formSubmission?: DatabaseFormSubmissionGrant;
   formSubmissionEdit?: DatabaseFormSubmissionEdit;
@@ -712,6 +714,34 @@ function rowCopySourcesAvailable(page: Page, sourceIds: string[], actorId: strin
         OR COALESCE(original.scope,'') NOT IN ('personal','team')
         OR COALESCE((${pagePermissionRankQuery(true, 'original.id')}),0)<1)`,
     values: [JSON.stringify(sourceIds), page.id, page.workspaceId ?? null, actorId, actorId, actorId, actorId],
+  };
+}
+
+interface FormRelationSelection {
+  actorId: string | null;
+  targets: Array<{ id: string; createdAt: number; updatedAt: number; token: string | null; pageIds: string[] }>;
+}
+
+function formRelationPreconditions(page: Page, selection?: FormRelationSelection) {
+  if (!selection?.targets.length) return { sql: '', values: [] };
+  return {
+    sql: `AND NOT EXISTS(SELECT 1 FROM json_each(?) selection CROSS JOIN (SELECT ? AS actor) request
+      LEFT JOIN pages_meta target ON target.id=(selection.value ->> 'id')
+      LEFT JOIN page_content content ON content.page_id=target.id AND content.type='database'
+      WHERE target.id IS NULL OR content.page_id IS NULL OR target.workspace_id IS NOT ?
+        OR target.created_at IS NOT (selection.value ->> 'createdAt')
+        OR content.updated_at IS NOT (selection.value ->> 'updatedAt')
+        OR (content.content ->> '_commit') IS NOT (selection.value ->> 'token')
+        OR target.type<>'database' OR NULLIF(target.wrapped_key,'') IS NOT NULL OR COALESCE(target.scope,'') NOT IN ('personal','team')
+        OR ${pageArchiveExistsSql('target.id')}
+        OR COALESCE(CASE WHEN request.actor IS NULL THEN (${linkPermissionRankQuery('target.id')})
+          ELSE (${pagePermissionRankQuery(true, 'target.id', 'request.actor')}) END,0)<1
+        OR EXISTS(SELECT 1 FROM json_each(selection.value -> 'pageIds') selected
+          LEFT JOIN pages_meta child ON child.id=selected.value
+          WHERE child.id IS NULL OR child.parent_id IS NOT target.id OR child.workspace_id IS NOT target.workspace_id
+            OR child.type<>'doc' OR NULLIF(child.wrapped_key,'') IS NOT NULL OR COALESCE(child.scope,'') NOT IN ('personal','team')
+            OR ${pageArchiveExistsSql('child.id')}))`,
+    values: [JSON.stringify(selection.targets), selection.actorId, page.workspaceId ?? null],
   };
 }
 
@@ -843,7 +873,7 @@ async function prepareDatabaseCommit(
   activityActor?: ReturnType<typeof workspaceActivityActor>,
   { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
     editorId, materializingActorId, materializingWithoutLinkAccess, formOwnerActor, formResponse, formEmail, formSubmission, formSubmissionEdit, trackRowEdits,
-    buttonEditedPages, buttonPageIcon, formUpload, formPeople }: DatabaseCommitOptions = {},
+    buttonEditedPages, buttonPageIcon, formUpload, formPeople, formRelations }: DatabaseCommitOptions = {},
 ): Promise<{ statements: D1PreparedStatement[]; token: string }> {
   const edited = recordEdit && databaseContentsChanged(old.data, next);
   const now = repeatCreation?.processedAt ?? Date.now(),
@@ -925,6 +955,7 @@ async function prepareDatabaseCommit(
   const formPreconditions = formResponsePreconditions(page, formResponse);
   const uploadPreconditions = formUploadPreconditions(page, formUpload, now);
   const peoplePreconditions = formPeoplePreconditions(page, formPeople);
+  const relationPreconditions = formRelationPreconditions(page, formRelations);
   const submissionPreconditions = formSubmissionEditPreconditions(page, formSubmissionEdit);
   const repeat = repeatCreation?.repeat;
   const repeatPreconditions = repeat
@@ -945,7 +976,7 @@ async function prepareDatabaseCommit(
         `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=?
         ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql} ${linkedPrecondition.sql} ${databasePlacement}
         ${currentPermission} ${formPreconditions.sql} ${uploadPreconditions.sql} ${peoplePreconditions.sql}
-        ${submissionPreconditions.sql} ${pastePrecondition}
+        ${relationPreconditions.sql} ${submissionPreconditions.sql} ${pastePrecondition}
         ${historyPrecondition.sql} ${copyPreconditions ? `AND ${copyPreconditions.sql}` : ''}
         ${buttonPreconditions ? `AND ${buttonPreconditions.sql}` : ''} ${iconPrecondition}`,
       )
@@ -953,7 +984,7 @@ async function prepareDatabaseCommit(
         serialized, edited ? now : old.content.updatedAt, page.id, old.raw,
         ...childValues, ...repeatValues, ...archivePrecondition.values, ...linkedPrecondition.values,
         ...databasePlacementValues, ...currentPermissionValues, ...formPreconditions.values, ...uploadPreconditions.values,
-        ...peoplePreconditions.values, ...submissionPreconditions.values,
+        ...peoplePreconditions.values, ...relationPreconditions.values, ...submissionPreconditions.values,
         ...pasteKey, ...historyPrecondition.values,
         ...(copyPreconditions?.values ?? []), ...(buttonPreconditions?.values ?? []), ...iconValues,
       ),
@@ -2698,13 +2729,90 @@ async function activeDatabaseForm(db: D1Database, request: FormRequest) {
   return { ...result, sharing, publication, anonymous: !!publication || sharing?.workspace_anonymous === 1 };
 }
 
-function responseSharing(view: DbView, data: DbData, share: DatabaseFormSharingRow | null, canChange: boolean): DbFormSharing {
+async function publicFormRelations(db: D1Database, page: Page, properties: DbProperty[]) {
+  const relations = properties.flatMap(({ id, relation }) => relation ? [{ id, target: relation.databaseId }] : []);
+  if (!relations.length) return new Set<string>();
+  const targets = [...new Set(relations.map(({ target }) => target))];
+  const { results } = await db.prepare(`SELECT target.id FROM pages_meta target
+    JOIN page_content content ON content.page_id=target.id AND content.type='database'
+    WHERE target.id IN (SELECT value FROM json_each(?)) AND target.workspace_id IS ?
+      AND target.type='database' AND NULLIF(target.wrapped_key,'') IS NULL AND target.scope IN ('personal','team')
+      AND NOT ${pageArchiveExistsSql('target.id')} AND COALESCE((${linkPermissionRankQuery('target.id')}),0)>=1`)
+    .bind(JSON.stringify(targets), page.workspaceId ?? null).all<{ id: string }>();
+  const readable = new Set(results.map(({ id }) => id));
+  return new Set(relations.filter(({ target }) => readable.has(target)).map(({ id }) => id));
+}
+
+async function readFormRelationTarget(db: D1Database, page: Page, id: string, actorId: string | null) {
+  const target = actorId ? await readRelatedDatabase(db, actorId, page, id) : await linkReadableDatabase(db, id, page);
+  if (!target || !await db.prepare(`SELECT 1 WHERE NOT ${pageArchiveExistsSql('?')}`).bind(id).first()) return null;
+  const snapshot = 'data' in target ? target : { page: target, ...await stored(db, target) };
+  const targetPage = snapshot.page;
+  const pageIds = snapshot.data.rows.flatMap(({ pageId }) => pageId ? [pageId] : []);
+  const selectable = pageIds.length ? new Set((await db.prepare(`SELECT child.id FROM pages_meta child
+    LEFT JOIN page_archives marker ON marker.page_id=child.id AND marker.page_created_at=child.created_at
+    WHERE child.id IN (SELECT value FROM json_each(?)) AND child.parent_id=? AND child.workspace_id IS ?
+      AND child.type='doc' AND NULLIF(child.wrapped_key,'') IS NULL AND child.scope IN ('personal','team') AND marker.page_id IS NULL`)
+    .bind(JSON.stringify(pageIds), targetPage.id, targetPage.workspaceId ?? null).all<{ id: string }>()).results.map(({ id }) => id)) : undefined;
+  return { ...snapshot, rows: snapshot.data.rows.filter(({ pageId }) => !pageId || selectable?.has(pageId)) };
+}
+
+async function formRelationOptions(db: D1Database, page: Page, data: DbData, actorId: string | null, propertyId: string,
+  filter: (reference: DbFormReference) => boolean, limit?: number,
+) {
+  const targetId = data.schema.properties.find(({ id }) => id === propertyId)?.relation?.databaseId;
+  const target = targetId && await readFormRelationTarget(db, page, targetId, actorId);
+  if (!target) return [];
+  const choices: DbFormReference[] = [];
+  for (const row of target.rows) {
+    const option = { id: row.id, name: rowTitle(target.data, row) };
+    if (filter(option)) choices.push(option);
+    if (choices.length === limit) break;
+  }
+  return choices;
+}
+
+async function formRelationAnswers(db: D1Database, page: Page, actorId: string | null, properties: DbProperty[],
+  cells: Record<string, DbValue>, before?: Record<string, DbValue>,
+) {
+  const selection: FormRelationSelection = { actorId, targets: [] };
+  const answers = new Map<string, DbFormReference[]>();
+  const targets = new Map<string, NonNullable<Awaited<ReturnType<typeof readFormRelationTarget>>>>();
+  for (const { id, relation } of properties) {
+    const current = cells[id], previous = before?.[id];
+    if (!relation || !Array.isArray(current)) continue;
+    const added = current.filter((value) => !Array.isArray(previous) || !previous.includes(value));
+    if (!added.length) continue;
+    const targetId = relation.databaseId;
+    let target = targets.get(targetId);
+    if (!target) {
+      target = await readFormRelationTarget(db, page, targetId, actorId) ?? deny('A related database is no longer available', 400);
+      targets.set(targetId, target);
+    }
+    const rows = new Map(target.rows.map((row) => [row.id, row]));
+    const selected = added.map((rowId) => rows.get(String(rowId)) ?? deny('A related page is no longer available', 400));
+    let guard = selection.targets.find(({ id }) => id === targetId);
+    if (!guard) {
+      guard = { id: targetId, createdAt: target.page.createdAt, updatedAt: target.content.updatedAt, token: target.token, pageIds: [] };
+      selection.targets.push(guard);
+    }
+    for (const { pageId } of selected) if (pageId && !guard.pageIds.includes(pageId)) guard.pageIds.push(pageId);
+    answers.set(id, selected.map((row) => ({ id: row.id, name: rowTitle(target.data, row) })));
+  }
+  return { selection, answers };
+}
+
+async function responseSharing(db: D1Database, page: Page, view: DbView, data: DbData,
+  share: DatabaseFormSharingRow | null, canChange: boolean,
+): Promise<DbFormSharing> {
+  const publicRelations = await publicFormRelations(db, page, data.schema.properties);
   const excluded = databaseFormResponseQuestions(view.form?.questions ?? [], data.schema.properties)
-    .filter(({ type }) => !supportsPublicFormQuestion(type)).map(({ label }) => label);
+    .filter(({ type, propertyId }) => !supportsPublicFormQuestion(type, publicRelations.has(propertyId))).map(({ label }) => label);
   return { audience: formAudience(view, share), canChange, ...(share?.public_token && { publicToken: share.public_token }),
     ...(share?.submission_access && share.submission_access !== 'none' && { submissionAccess: share.submission_access }),
     ...(share?.workspace_anonymous === 1 && { workspaceAnonymous: true }),
-    ...(excluded.length && { publicExcludedQuestions: excluded }) };
+    ...(excluded.length && { publicExcludedQuestions: excluded }),
+    ...(publicRelations.size && { publicRelationQuestions: [...publicRelations] }) };
 }
 
 databaseRouter.get('/:id/forms/:viewId/sharing', async (c) => {
@@ -2714,7 +2822,7 @@ databaseRouter.get('/:id/forms/:viewId/sharing', async (c) => {
     const canChange = await pagePermission(c.env.DB, c.get('userId'), page, false) === 'full';
     const share = await readDatabaseFormSharing(c.env.DB, page, view.id);
     c.header('Cache-Control', 'no-store');
-    return c.json(responseSharing(view, old.data, share, canChange));
+    return c.json(await responseSharing(c.env.DB, page, view, old.data, share, canChange));
   } catch (error) {
     return errorResponse(c, error);
   }
@@ -2738,7 +2846,7 @@ databaseRouter.put('/:id/forms/:viewId/sharing', async (c) => {
       { workspaceAnonymous, submissionAccess: access });
     if (!share) return deny('The form changed. Reload and try again.', 409);
     c.header('Cache-Control', 'no-store');
-    return c.json(responseSharing(view, old.data, share, true));
+    return c.json(await responseSharing(c.env.DB, page, view, old.data, share, true));
   } catch (error) {
     return errorResponse(c, error);
   }
@@ -2763,6 +2871,30 @@ databaseRouter.get('/:id/forms/:viewId/people', async (c) => {
     return errorResponse(c, error);
   }
 });
+
+async function searchFormRelation(c: Context<AppEnv>, request: FormRequest, propertyId: string, preview = false) {
+  c.header('Cache-Control', 'no-store');
+  c.header('X-Robots-Tag', 'noindex, nofollow');
+  try {
+    const db = c.env.DB;
+    const editorPreview = preview && 'actorId' in request;
+    const { page, view, old } = editorPreview
+      ? await storedForm(db, await allowed(c, request.databaseId, true), request.viewId)
+      : await activeDatabaseForm(db, request);
+    const publicRelations = 'token' in request ? await publicFormRelations(db, page, old.data.schema.properties) : undefined;
+    if (!editorPreview && !databaseFormResponseSchema(view, old.data.schema.properties, old.data.title, publicRelations).questions
+      .some((question) => question.propertyId === propertyId && question.type === 'relation')) return formNotAvailable();
+    const query = (c.req.query('q') ?? '').trim().slice(0, 120).toLowerCase();
+    const actorId = 'token' in request || (editorPreview && c.req.query('public') === 'true') ? null : request.actorId;
+    return c.json(await formRelationOptions(db, page, old.data, actorId, propertyId, ({ name }) => name.toLowerCase().includes(query), 50));
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+}
+
+databaseRouter.get('/:id/forms/:viewId/relations/:propertyId', (c) => searchFormRelation(c,
+  { databaseId: c.req.param('id'), viewId: c.req.param('viewId'), actorId: c.get('userId') },
+  c.req.param('propertyId'), c.req.query('preview') === 'true'));
 
 databaseRouter.on(['GET', 'PUT'], '/:id/forms/:viewId/email-copy', async (c) => {
   c.header('Cache-Control', 'no-store');
@@ -2893,11 +3025,12 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
   try {
     const db = c.env.DB;
     if (!submit) {
-      const { old, view, anonymous } = await activeDatabaseForm(db, request);
+      const { page, old, view, anonymous } = await activeDatabaseForm(db, request);
       const responseIdentity = anonymous ? { kind: 'anonymous' as const } : {
         kind: 'named' as const, name: c.get('user').name || c.get('user').username,
       };
-      return c.json({ ...databaseFormResponseSchema(view, old.data.schema.properties, old.data.title, 'token' in request), responseIdentity });
+      const publicRelations = 'token' in request ? await publicFormRelations(db, page, old.data.schema.properties) : undefined;
+      return c.json({ ...databaseFormResponseSchema(view, old.data.schema.properties, old.data.title, publicRelations), responseIdentity });
     }
     const { requestId, answers, expectedAnonymous } = await readFormSubmission(c);
     const actorId = 'actorId' in request ? request.actorId : undefined;
@@ -2914,11 +3047,12 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
           await pagePermission(db, actorId!, responsePage, false);
         return c.json<DbFormSubmitResult>({ success: true, ...(granted && { responsePageId: responsePage.id }) });
       }
-      const publicForm = 'token' in request;
-      const cells = databaseFormResponseCells(old.data, view, answers, publicForm);
+      const publicRelations = 'token' in request ? await publicFormRelations(db, page, old.data.schema.properties) : undefined;
+      const cells = databaseFormResponseCells(old.data, view, answers, publicRelations);
       const formPeople = actorId ? { actorId, ids: formPersonIds(old.data.schema.properties, cells) } : undefined;
       if (formPeople && !await formPeopleAreSelectable(db, page, formPeople))
         return deny('A selected person is no longer available', 400);
+      const relations = await formRelationAnswers(db, page, actorId ?? null, old.data.schema.properties, cells);
       const now = new Date(), stamp = now.toISOString();
       const creditedActor = anonymous ? undefined : actorId;
       const next = applyDatabaseMutation(old.data, {
@@ -2967,14 +3101,16 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
       }
       let formEmail: FormEmailCopy | undefined;
       if (formEmailAvailable(c.env)) {
-        const form = databaseFormResponseSchema(view, old.data.schema.properties, old.data.title, publicForm);
-        const selected = await recordedFormPeople(db, formPeople?.ids ?? []);
-        const options = selected.map(({ id, name }) => ({ id, name, color: 'default' as const }));
-        formEmail = formEmailCopy(rowId, { ...form, questions: form.questions.map((question) =>
-          question.type === 'person' ? { ...question, options } : question) }, cells);
+        const form = databaseFormResponseSchema(view, old.data.schema.properties, old.data.title, publicRelations);
+        const people = await recordedFormPeople(db, formPeople?.ids ?? []);
+        formEmail = formEmailCopy(rowId, { ...form, questions: form.questions.map((question) => {
+          const references = question.type === 'person' ? people : relations.answers.get(question.propertyId);
+          return references ? { ...question, options: references.map(({ id, name }) => ({ id, name, color: 'default' as const })) } : question;
+        }) }, cells);
       }
       if (await commit(db, page, old, next, children, true, undefined, creditedActor ? workspaceActivityActor(c.get('user')) : undefined,
-        { formResponse, formEmail, formPeople, formSubmission, formUpload, editorId: creditedActor, trackRowEdits: !!creditedActor }))
+        { formResponse, formEmail, formPeople, formRelations: relations.selection, formSubmission, formUpload,
+          editorId: creditedActor, trackRowEdits: !!creditedActor }))
         return c.json<DbFormSubmitResult>({ success: true, ...(formSubmission && { responsePageId: formSubmission.pageId }) });
     }
     return deny('The database changed repeatedly. Please retry.', 409);
@@ -2992,6 +3128,8 @@ databaseRouter.post('/:id/forms/:viewId/files/:submissionId/:propertyId', (c) =>
   databaseId: c.req.param('id'), viewId: c.req.param('viewId'), actorId: c.get('userId'),
 }));
 publicDatabaseFormRouter.post('/:token/files/:submissionId/:propertyId', (c) => uploadDatabaseFormFile(c, { token: c.req.param('token') }));
+publicDatabaseFormRouter.get('/:token/relations/:propertyId', (c) => searchFormRelation(c,
+  { token: c.req.param('token') }, c.req.param('propertyId')));
 
 async function scopedFormSubmission(c: Context<AppEnv>, pageId: string) {
   const db = c.env.DB;
@@ -3016,12 +3154,18 @@ async function scopedFormSubmission(c: Context<AppEnv>, pageId: string) {
 }
 
 async function projectFormSubmission(
-  db: D1Database, { canEdit, questions }: Awaited<ReturnType<typeof scopedFormSubmission>>, row: DbRow,
+  db: D1Database, { actorId, page, old, canEdit, questions }: Awaited<ReturnType<typeof scopedFormSubmission>>, row: DbRow,
 ): Promise<DbFormSubmissionPage> {
   const cells = Object.fromEntries(questions.map(({ propertyId }) => [propertyId, row.cells[propertyId] ?? null]));
   const ids = formPersonIds(questions.map(({ propertyId: id, type }) => ({ id, type })), cells);
   const people = await recordedFormPeople(db, ids);
-  return { questions, canEdit, cells, ...(people.length && { people }) };
+  const relatedPages = Object.fromEntries(await Promise.all(questions.flatMap(({ type, propertyId }) => {
+    const value = cells[propertyId];
+    return type === 'relation' && Array.isArray(value) && value.length
+      ? [formRelationOptions(db, page, old.data, actorId, propertyId, ({ id }) => value.includes(id))
+        .then((options) => [propertyId, options] as const)] : [];
+  })));
+  return { questions, canEdit, cells, ...(people.length && { people }), ...(Object.keys(relatedPages).length && { relatedPages }) };
 }
 
 databaseRouter.get('/submission-pages/:pageId', async (c) => {
@@ -3041,6 +3185,21 @@ databaseRouter.get('/submission-pages/:pageId/people', async (c) => {
     if (!canEdit || !questions.some(({ type }) => type === 'person')) return deny('People search is unavailable', 403);
     const { results } = await searchFormPeople(c.env.DB, page, actorId, (c.req.query('q') ?? '').trim().slice(0, 120));
     return c.json(results);
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+databaseRouter.get('/submission-pages/:pageId/relations/:propertyId', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  try {
+    const { page, actorId, old, canEdit, questions } = await scopedFormSubmission(c, c.req.param('pageId'));
+    const propertyId = c.req.param('propertyId');
+    if (!canEdit || !questions.some((question) => question.propertyId === propertyId && question.type === 'relation'))
+      return deny('Related pages search is unavailable', 403);
+    const query = (c.req.query('q') ?? '').trim().slice(0, 120).toLowerCase();
+    return c.json(await formRelationOptions(c.env.DB, page, old.data, actorId, propertyId,
+      ({ name }) => name.toLowerCase().includes(query), 50));
   } catch (error) {
     return errorResponse(c, error);
   }
@@ -3097,6 +3256,7 @@ databaseRouter.put('/submission-pages/:pageId', async (c) => {
       const updated = next.rows.find(({ id }) => id === row.id)!;
       const formPeople = { actorId, ids: formPersonIds(old.data.schema.properties, updated.cells, row.cells) };
       if (!await formPeopleAreSelectable(c.env.DB, page, formPeople)) return deny('A selected person is no longer available', 400);
+      const relations = await formRelationAnswers(c.env.DB, page, actorId, old.data.schema.properties, updated.cells, row.cells);
       let formUpload: FormUploadCommit | undefined;
       if (files.length) {
         if (new Set(files.map(({ key }) => key)).size !== files.length) return deny('A file was used more than once');
@@ -3107,7 +3267,8 @@ databaseRouter.put('/submission-pages/:pageId', async (c) => {
         }
       }
       if (await commit(c.env.DB, page, old, next, [], true, undefined, workspaceActivityActor(c.get('user')),
-        { editorId: actorId, trackRowEdits: true, formUpload, formPeople, formSubmissionEdit: { page: child, actorId, rowId: row.id } })) {
+        { editorId: actorId, trackRowEdits: true, formUpload, formPeople, formRelations: relations.selection,
+          formSubmissionEdit: { page: child, actorId, rowId: row.id } })) {
         return c.json(await projectFormSubmission(c.env.DB, scope, updated));
       }
     }

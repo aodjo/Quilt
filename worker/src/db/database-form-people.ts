@@ -1,4 +1,4 @@
-import type { DbFormPerson, DbProperty, DbValue } from '../lib/database-types';
+import type { DbFormReference, DbProperty, DbValue } from '../lib/database-types';
 import type { Page } from '../types';
 
 const selectablePerson = `(person.id=? OR (
@@ -12,13 +12,13 @@ export function searchFormPeople(db: D1Database, page: Page, actor: string, quer
   return db.prepare(`SELECT person.id,${displayName} AS name FROM users person
     WHERE ${selectablePerson} AND instr(lower(${displayName}),lower(?))>0
     ORDER BY name COLLATE NOCASE,person.id LIMIT 50`)
-    .bind(...scope(page, actor), query).all<DbFormPerson>();
+    .bind(...scope(page, actor), query).all<DbFormReference>();
 }
 
 export async function recordedFormPeople(db: D1Database, ids: string[]) {
   if (!ids.length) return [];
   return (await db.prepare(`SELECT person.id,${displayName} AS name FROM users person
-    WHERE person.id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(ids)).all<DbFormPerson>()).results;
+    WHERE person.id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(ids)).all<DbFormReference>()).results;
 }
 
 export function formPersonIds(properties: ReadonlyArray<{ id: string; type: DbProperty['type'] }>,

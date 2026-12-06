@@ -123,17 +123,16 @@ export async function sharingDetails(db: D1Database, page: Page, userId: string)
   };
 }
 
+export const linkPermissionRankQuery = (page = '?') => `
+  WITH RECURSIVE ancestors(id,parent_id,workspace_id) AS (
+    SELECT id,parent_id,workspace_id FROM pages_meta WHERE id=${page}
+    UNION SELECT p.id,p.parent_id,p.workspace_id FROM pages_meta p JOIN ancestors a ON p.id=a.parent_id AND p.workspace_id IS a.workspace_id
+  ) SELECT MAX(${rankSql('s.permission')}) AS rank FROM page_access_settings s JOIN ancestors a ON a.id=s.page_id WHERE s.general_access='link'
+`;
+
 /** Link access is unlisted and never creates workspace membership. */
 export async function linkPermission(db: D1Database, page: Page): Promise<PagePermission | null> {
   if (page.wrappedKey || !['personal', 'team'].includes(page.scope ?? '')) return null;
-  const row = await db
-    .prepare(
-      `WITH RECURSIVE ancestors(id,parent_id,workspace_id) AS (
-    SELECT id,parent_id,workspace_id FROM pages_meta WHERE id=?
-    UNION SELECT p.id,p.parent_id,p.workspace_id FROM pages_meta p JOIN ancestors a ON p.id=a.parent_id AND p.workspace_id IS a.workspace_id
-  ) SELECT MAX(${rankSql('s.permission')}) AS rank FROM page_access_settings s JOIN ancestors a ON a.id=s.page_id WHERE s.general_access='link'`,
-    )
-    .bind(page.id)
-    .first<{ rank: number | null }>();
+  const row = await db.prepare(linkPermissionRankQuery()).bind(page.id).first<{ rank: number | null }>();
   return permissions[(row?.rank ?? 0) - 1] ?? null;
 }
