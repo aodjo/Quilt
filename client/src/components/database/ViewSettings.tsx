@@ -96,6 +96,7 @@ export function ViewSettings({
   const tab = blocked ? 'overview' : selectedTab;
   const overview = panel && tab === 'overview';
   const properties = data.schema.properties;
+  const valueProperties = properties.filter(({ type }) => type !== 'button');
   const computedDateProperties = useMemo(() => computedDatabaseDateProperties({ schema: data.schema, computed: data.computed }),
     [data.schema, data.computed]);
   const tableColumns = timelineColumns(properties, draft.timelineColumns);
@@ -564,7 +565,7 @@ export function ViewSettings({
             <DatabaseFilterSettings
               filters={draft.filters}
               mode={draft.filterMode}
-              properties={properties}
+              properties={valueProperties}
               computedDateProperties={computedDateProperties}
               onChange={(filters, filterMode) => patch({ filters, filterMode })}
             />
@@ -585,7 +586,7 @@ export function ViewSettings({
                     })
                   }
                 >
-                  {properties
+                  {valueProperties
                     .filter(
                       (property) =>
                         property.id === sort.propertyId ||
@@ -622,7 +623,7 @@ export function ViewSettings({
                 </button>
               </div>
             ))}
-            {draft.sorts.length < properties.length && (
+            {draft.sorts.length < valueProperties.length && (
               <button
                 type="button"
                 className="qdb-text-button"
@@ -631,7 +632,7 @@ export function ViewSettings({
                     sorts: [
                       ...draft.sorts,
                       {
-                        propertyId: properties.find(
+                        propertyId: valueProperties.find(
                           (property) =>
                             !draft.sorts.some((sort) => sort.propertyId === property.id),
                         )!.id,

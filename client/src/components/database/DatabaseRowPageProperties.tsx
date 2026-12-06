@@ -177,6 +177,9 @@ export function DatabaseRowPageProperties({
         pinnedSlot={pinnedSlot}
         readOnly={!canEdit}
         choices={choices}
+        onRunButton={canEdit
+          ? (propertyId, expected) => mutate({ type: 'row.runButton', id: row.id, propertyId, expected })
+          : undefined}
         onChange={(propertyId, value) =>
           void mutate({ type: 'row.update', id: row.id, cells: { [propertyId]: value } })
         }

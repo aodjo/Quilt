@@ -23,6 +23,7 @@ import { useI18n } from '../../i18n';
 import { canDuplicateDatabaseProperty, propertyTypeIcon } from '../../lib/databaseCells';
 import { rowValue } from '../../lib/databaseView';
 import { CellEditor, type CellChoice, type ChangeOptionColor } from './CellValue';
+import type { RunDatabaseButton } from './DatabaseButtonCell';
 import { useRowPropertySectionCollapse } from './useRowPropertySectionCollapse';
 import { COMMENT_LOCATION_EVENT, type CommentLocationDetail } from './commentLocation';
 import { RowCommentContext } from './rowCommentContext';
@@ -40,6 +41,7 @@ const PROPERTY_DRAG_TYPE = 'application/x-quilt-row-property';
 const EDITING_POPUPS = '.qdb-cell-popover:popover-open,.qdb-row-visibility-popover:popover-open,.qdb-row-property-menu:popover-open,dialog[open],.quilt-slash-menu,.quilt-context-menu,.quilt-mention-menu,.quilt-format-toolbar,.quilt-ai-prompt';
 
 function hasPropertyValue(property: DbProperty, value: DbValue, error?: string) {
+  if (property.type === 'button') return true;
   if (error) return true;
   if (property.type === 'checkbox') return value === true;
   if (property.type === 'formula' || property.type === 'rollup')
@@ -313,6 +315,7 @@ type Props = LayoutProps & (
     propertyCommentPageId?: never;
     choices?: never;
     onChange?: never;
+    onRunButton?: never;
     onUpload?: never;
     onCreateOption?: never;
     onEditStatusProperty?: never;
@@ -326,6 +329,7 @@ type Props = LayoutProps & (
     propertyCommentPageId?: string;
     choices?: Record<string, CellChoice[]>;
     onChange: (propertyId: string, value: DbValue) => void;
+    onRunButton?: RunDatabaseButton;
     onUpload?: (files: File[]) => Promise<string[]>;
     onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
     onEditStatusProperty?: (property: DbProperty) => void;
@@ -342,6 +346,7 @@ export function RowProperties({
   propertyCommentPageId,
   choices,
   onChange,
+  onRunButton,
   onUpload,
   onCreateOption,
   onEditStatusProperty,
@@ -930,7 +935,7 @@ export function RowProperties({
     const collapsed = sectionCollapsed || (!pinned && !standalone && hidden && !expanded);
     const surface = pinned ? 'pinned' : 'row';
     const reorderable = !standalone && canReorderProperty(property.id, surface);
-    const emptyValue = (pinned || standalone) && !error && property.type !== 'checkbox' &&
+    const emptyValue = (pinned || standalone) && !error && property.type !== 'checkbox' && property.type !== 'button' &&
       (value === null || value === '' || (Array.isArray(value) && !value.length));
     const roots = discussions?.propertyRoots.get(property.id);
     const canStartDiscussion = !!(discussions?.canComment && row && canCommentOnProperty(row, property, 'page'));
@@ -977,6 +982,7 @@ export function RowProperties({
                 onChange?.(property.id, next);
               }}
               onUpload={onUpload}
+              onRunButton={!readOnly ? onRunButton : undefined}
               onCreateOption={onCreateOption ? (name) => onCreateOption(property, name) : undefined}
               onEditStatusProperty={onEditStatusProperty && property.type === 'status' ? () => onEditStatusProperty(property) : undefined}
               onChangeOptionColor={onChangeOptionColor}

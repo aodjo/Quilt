@@ -479,6 +479,9 @@ export function LinkedDatabaseBlock({
           canEdit ? (row, property, value) => void update(row, { [property.id]: value }) : undefined
         }
         onUpdateCells={canEdit ? (row, cells) => void update(row, cells) : undefined}
+        onRunButton={canEdit
+          ? (id, propertyId, expected) => editSourceProperty({ type: 'row.runButton', id, propertyId, expected })
+          : undefined}
         onBulkMutate={canEdit && actorId ? async (action) => {
           const updated = await mutate(action);
           await refresh.current();
@@ -525,6 +528,9 @@ export function LinkedDatabaseBlock({
         choices={choices}
         registerNavigationFlush={registerRowFlush}
         onChange={(propertyId, value) => void update(currentRow, { [propertyId]: value })}
+        onRunButton={canEditPeek
+          ? (propertyId, expected) => editSourceProperty({ type: 'row.runButton', id: currentRow.id, propertyId, expected })
+          : undefined}
         onUpload={canEditPeek ? (files) => Promise.all(files.map(async (file) => (await api.uploadFile(file)).url)) : undefined}
         onCreateOption={canConfigurePeek ? (property, name) => createDatabaseOption(mutate, property, name, t('dbx.saveFailed')) : undefined}
         onEditStatusProperty={canConfigurePeek ? (property) => setPropertyEditor({ property }) : undefined}

@@ -25,6 +25,7 @@ import {
 import type { SubItemOutline } from '../../lib/databaseSubItems';
 import { allowedCellAggregations } from '../../lib/databaseCells';
 import { CellEditor, type CellChoice, type ChangeOptionColor } from './CellValue';
+import type { RunDatabaseRowButton } from './DatabaseButtonCell';
 import { useI18n } from '../../i18n';
 import { TableColumnMenu, type TableColumnActions } from './TableColumnMenu';
 import { TableBulkRowActions } from './TableBulkRowActions';
@@ -65,6 +66,7 @@ interface Props {
   propertyComments?: TablePropertyComments;
   rowDiscussions?: DatabaseRowDiscussions;
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
+  onRunButton?: RunDatabaseRowButton;
   onBulkMutate?: (action: DbBulkRowMutation) => Promise<DbData>;
   onMoveRows?: (rows: DbRow[]) => void;
   canMoveRow?: (row: DbRow) => boolean;
@@ -109,6 +111,7 @@ const derived = new Set([
   'formula',
   'rollup',
   'unique_id',
+  'button',
   'created_time',
   'last_edited_time',
   'created_by',
@@ -245,6 +248,7 @@ export function TableGrid({
   propertyComments,
   rowDiscussions,
   onUpdate,
+  onRunButton,
   onBulkMutate,
   onMoveRows,
   canMoveRow,
@@ -890,7 +894,7 @@ export function TableGrid({
               };
             }}
             onFocusCapture={(event) => {
-              if ((event.target as HTMLElement).closest('[data-row-discussion-marker],[data-select-table-row],[data-copy-database-id]')) return;
+              if ((event.target as HTMLElement).closest('[data-row-discussion-marker],[data-select-table-row],[data-copy-database-id],[data-database-button]')) return;
               if (!active && !same(currentInteraction.current?.position, position))
                 setCellInteraction({ position, editing: false }, true);
             }}
@@ -908,7 +912,7 @@ export function TableGrid({
               if (
                 event.defaultPrevented ||
                 currentInteraction.current?.editing ||
-                (event.target as HTMLElement).closest('.qdb-open-row,.qdb-subitem-toggle,[data-table-property-comment],[data-row-discussion-marker],[data-select-table-row],[data-copy-database-id],a[href]')
+                (event.target as HTMLElement).closest('.qdb-open-row,.qdb-subitem-toggle,[data-table-property-comment],[data-row-discussion-marker],[data-select-table-row],[data-copy-database-id],[data-database-button],a[href]')
               )
                 return;
               if (canOpenComment && event.shiftKey && !event.altKey && (event.ctrlKey || event.metaKey) &&
@@ -1049,6 +1053,7 @@ export function TableGrid({
                 }}
                 onNavigate={(direction) => navigate(position, direction)}
                 onChange={(value) => onUpdate?.(row, property, value)}
+                onRunButton={!readOnly && onRunButton ? (id, settings) => onRunButton(row.id, id, settings) : undefined}
                 onUpload={onUpload}
                 onCreateOption={
                   onCreateOption ? (name) => onCreateOption(property, name) : undefined

@@ -52,6 +52,35 @@
   gap: 6px;
   color: var(--text-secondary);
 }
+.qdb-button-settings {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+}
+.qdb-button-settings > label {
+  display: grid;
+  gap: 5px;
+}
+.qdb-button-settings > .qdb-button-confirm-toggle {
+  display: flex;
+  align-items: center;
+}
+.qdb-button-confirm-toggle input {
+  width: auto;
+}
+.qdb-button-edit {
+  display: grid;
+  grid-template-columns: minmax(80px, 1fr) minmax(0, 2fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 4px;
+  background: var(--bg-secondary);
+}
 .qdb-property-fields input,
 .qdb-property-fields select,
 .qdb-property-fields textarea {

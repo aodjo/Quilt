@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, Copy, Plus, Trash2, X } from 'lucide-react';
 import { DATABASE_OPTION_COLORS } from '../../../../worker/src/lib/database-types';
 import type {
   DbAggregation,
+  DbButtonSettings,
   DbData,
   DbOption,
   DbOptionColor,
@@ -20,6 +21,7 @@ import {
 } from '../../../../worker/src/lib/database-status';
 import { useI18n } from '../../i18n';
 import { PROPERTY_TYPES, randomDatabaseOptionColor } from '../../lib/databaseCells';
+import { DatabaseButtonSettings } from './DatabaseButtonSettings';
 import './property-editor.css';
 
 type StatusCategory = (typeof DATABASE_STATUS_CATEGORIES)[number];
@@ -95,6 +97,7 @@ export function PropertyEditor({
   );
   const [formula, setFormula] = useState(property?.formula ?? '');
   const [uniqueIdPrefix, setUniqueIdPrefix] = useState(property?.uniqueIdPrefix ?? '');
+  const [button, setButton] = useState<DbButtonSettings>(property?.button ?? {});
   const [databaseId, setDatabaseId] = useState(property?.relation?.databaseId ?? '');
   const [relationId, setRelationId] = useState(property?.rollup?.relationPropertyId ?? '');
   const [targetPropertyId, setTargetPropertyId] = useState(property?.rollup?.propertyId ?? '');
@@ -138,7 +141,8 @@ export function PropertyEditor({
   const invalidConfiguration =
     (type === 'relation' && !databaseId) ||
     (type === 'rollup' && (!relationId || !targetPropertyId)) ||
-    (type === 'unique_id' && (invalidPrefix || hasOtherUniqueId));
+    (type === 'unique_id' && (invalidPrefix || hasOtherUniqueId)) ||
+    (type === 'button' && !!button.confirm && Object.values(button.confirm).some((value) => !value.trim()));
 
   useEffect(() => {
     const element = dialog.current!,
@@ -279,6 +283,7 @@ export function PropertyEditor({
       result.personNotifications = personNotifications;
     if (type === 'formula') result.formula = formula.trim();
     if (type === 'unique_id') result.uniqueIdPrefix = prefix;
+    if (type === 'button') result.button = button;
     if (type === 'relation') result.relation = { databaseId };
     if (type === 'rollup')
       result.rollup = { relationPropertyId: relationId, propertyId: targetPropertyId, aggregation };
@@ -525,6 +530,10 @@ export function PropertyEditor({
                 <p className="qdb-property-help">{t('dbx.property.uniqueOptions')}</p>
               )}
             </fieldset>
+          )}
+          {type === 'button' && (
+            <DatabaseButtonSettings settings={button} properties={data.schema.properties}
+              disabled={busy} onChange={setButton} />
           )}
           {type === 'unique_id' && (
             <>

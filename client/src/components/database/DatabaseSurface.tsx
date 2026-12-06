@@ -40,6 +40,7 @@ import { createDatabaseDateFilterContext } from '../../../../worker/src/lib/data
 import { filterConditions } from '../../../../worker/src/lib/database-filters';
 import { useDatabaseDayClock } from '../../hooks/useDatabaseDayClock';
 import { CellDisplay, CellEditor, type CellChoice, type ChangeOptionColor } from './CellValue';
+import type { RunDatabaseRowButton } from './DatabaseButtonCell';
 import { useI18n } from '../../i18n';
 import './database.css';
 import './conditional-color.css';
@@ -69,6 +70,7 @@ interface Props {
   propertyComments?: TablePropertyComments;
   rowDiscussions?: DatabaseRowDiscussions;
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
+  onRunButton?: RunDatabaseRowButton;
   onUpdateCells?: (row: DbRow, cells: Record<string, DbValue>) => void;
   onBulkMutate?: (action: DbBulkRowMutation) => Promise<DbData>;
   onMoveRows?: (items: DbRow[]) => void;
@@ -200,6 +202,7 @@ export function DatabaseSurface({
   propertyComments,
   rowDiscussions,
   onUpdate,
+  onRunButton,
   onUpdateCells,
   onBulkMutate,
   onMoveRows,
@@ -285,6 +288,7 @@ export function DatabaseSurface({
       readOnly={readOnly || !editable}
       onUpload={onUpload}
       onChange={(value) => onUpdate?.(row, property, value)}
+      onRunButton={!readOnly && editable && onRunButton ? (id, settings) => onRunButton(row.id, id, settings) : undefined}
       onCreateOption={onCreateOption ? (name) => onCreateOption(property, name) : undefined}
       onEditStatusProperty={onProperty && property.type === 'status' ? () => onProperty(property) : undefined}
       onChangeOptionColor={onChangeOptionColor}
@@ -380,7 +384,7 @@ export function DatabaseSurface({
         .map((property) => (
           <div className="qdb-card-property" key={property.id}>
             <span>{property.name}</span>
-            {statusDisplay(property) === 'checkbox' ? (
+            {property.type === 'button' || statusDisplay(property) === 'checkbox' ? (
               cell(row, property)
             ) : (
               <CellDisplay
@@ -688,6 +692,7 @@ export function DatabaseSurface({
         propertyComments={propertyComments}
         rowDiscussions={rowDiscussions}
         onUpdate={onUpdate}
+        onRunButton={onRunButton}
         onBulkMutate={onBulkMutate}
         onMoveRows={onMoveRows}
         canMoveRow={canMoveRow}

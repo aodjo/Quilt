@@ -1133,6 +1133,9 @@ function DatabasePanel({
           onOpen: (row) => void openDiscussion(row),
         } : undefined}
         onUpdate={updateCell}
+        onRunButton={canEdit && !publicLink && !archivedOnly
+          ? (id, propertyId, expected) => mutate({ type: 'row.runButton', id, propertyId, expected })
+          : undefined}
         onUpdateCells={(row, cells) => perform({ type: 'row.update', id: row.id, cells })}
         onBulkMutate={canEdit && actorId && !publicLink && !readOnly ? (action) => {
           if (action.type !== 'row.paste' || !action.append?.length) return mutate(action);
@@ -1538,6 +1541,9 @@ function DatabasePanel({
           mode={openMode === 'center' ? 'center' : 'side'}
           registerNavigationFlush={registerRowFlush}
           choices={choices}
+          onRunButton={canEdit && !publicLink
+            ? (propertyId, expected) => mutate({ type: 'row.runButton', id: row.id, propertyId, expected })
+            : undefined}
           onUpload={upload}
           onCreateOption={canConfigure ? createOption : undefined}
           onEditStatusProperty={canConfigure && view.type !== 'chart' ? editProperty : undefined}

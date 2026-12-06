@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight, AtSign, CalendarClock, CalendarDays, CircleChevronDown, Hash, History, Layers3,
-  Link2, List, ListOrdered, Loader, Paperclip, Phone, Search, Sigma, Smile, SquareCheck, Text, UserRoundPen,
+  Link2, List, ListOrdered, Loader, MousePointerClick, Paperclip, Phone, Search, Sigma, Smile, SquareCheck, Text, UserRoundPen,
   UserRoundPlus, UsersRound, type LucideIcon,
 } from 'lucide-react';
 import { DEFAULT_NEW_STATUS_OPTION_ID, defaultStatusOptions } from '../../../../worker/src/lib/database-status';
@@ -32,6 +32,7 @@ const propertyIcons: Record<PickerPropertyType, LucideIcon> = {
   rollup: Layers3,
   formula: Sigma,
   unique_id: ListOrdered,
+  button: MousePointerClick,
   created_time: CalendarClock,
   last_edited_time: History,
   created_by: UserRoundPlus,

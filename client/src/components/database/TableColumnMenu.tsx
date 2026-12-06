@@ -145,11 +145,12 @@ export function TableColumnMenu({
   const { t } = useI18n();
   const { updateProperty, edit, insert, duplicate, remove } = actions;
   const title = property.type === 'title';
+  const dataColumn = property.type !== 'button';
   const icon = property.icon || propertyIcon;
-  const canGroup = property.type !== 'file' &&
+  const canGroup = dataColumn && property.type !== 'file' &&
     (property.type !== 'formula' || !!property.formula) &&
     (property.type !== 'rollup' || !!property.rollup);
-  const canWrap = property.type !== 'checkbox';
+  const canWrap = dataColumn && property.type !== 'checkbox';
   const canDuplicate = !title && property.type !== 'relation' && !!duplicate;
   const visibleCalculationGroups = calculationGroupKeys.filter((key) =>
     calculations.some((operation) => calculationGroups[key].includes(operation)),
@@ -371,7 +372,7 @@ export function TableColumnMenu({
           </button>
         )}
         <hr />
-        <button
+        {dataColumn && <button
           type="button"
           className="qdb-column-action"
           onClick={() => {
@@ -381,8 +382,8 @@ export function TableColumnMenu({
         >
           <Filter size={16} />
           {t('dbx.filters')}
-        </button>
-        <button
+        </button>}
+        {dataColumn && <button
           type="button"
           className="qdb-column-action"
           data-submenu
@@ -395,7 +396,7 @@ export function TableColumnMenu({
           <ArrowDownUp size={16} />
           {t('dbx.sorts')}
           <ChevronRight size={14} className="qdb-column-chevron" />
-        </button>
+        </button>}
         {(canGroup || grouped) && (
           <button
             type="button"

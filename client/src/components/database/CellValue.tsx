@@ -18,6 +18,7 @@ import {
   statusCategoryForOption,
 } from '../../../../worker/src/lib/database-status';
 import { useI18n } from '../../i18n';
+import { DatabaseButtonCell, type RunDatabaseButton } from './DatabaseButtonCell';
 import './cell-editor.css';
 
 export interface CellChoice {
@@ -37,6 +38,7 @@ type Direction = 'next' | 'previous' | 'down' | 'up';
 export type ChangeOptionColor = (propertyId: string, optionId: string, color: DbOptionColor) => Promise<unknown>;
 export interface CellEditorProps extends DisplayProps {
   onChange: (value: DbValue) => void;
+  onRunButton?: RunDatabaseButton;
   readOnly?: boolean;
   onUpload?: (files: File[]) => Promise<string[]>;
   onCreateOption?: (name: string) => Promise<DbOption>;
@@ -54,6 +56,7 @@ const COMPUTED = new Set([
   'formula',
   'rollup',
   'unique_id',
+  'button',
   'created_time',
   'last_edited_time',
   'created_by',
@@ -1364,6 +1367,7 @@ export function CellEditor(props: CellEditorProps) {
       if (index >= 0) elements[index + (direction === 'previous' ? -1 : 1)]?.focus();
     }
   };
+  if (property.type === 'button') return <DatabaseButtonCell property={property} run={props.onRunButton} />;
   if (property.type === 'unique_id' && !error && (typeof value === 'number' || (typeof value === 'string' && value)))
     return <CopyableId key={value} value={String(value)} />;
   if (!editable)

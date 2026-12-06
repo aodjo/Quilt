@@ -277,13 +277,14 @@ try {
   const newPropertyName = addPropertyPicker.getByRole('textbox', { name: t('dbx.property.name'), exact: true });
   await newPropertyName.waitFor();
   assert.equal(await newPropertyName.evaluate((input) => input === document.activeElement), true);
-  assert.equal(await addPropertyPicker.locator('[data-property-type]').count(), 20);
+  assert.equal(await addPropertyPicker.locator('[data-property-type]').count(), 21);
   const pickerTypeIcons = addPropertyPicker.locator('[data-property-type] .qdb-property-type-icon > svg');
   const iconShapes = await pickerTypeIcons.evaluateAll((icons) => icons.map((icon) => icon.innerHTML));
-  assert.equal(new Set(iconShapes).size, 20, 'Each property type should have a distinct icon');
+  assert.equal(new Set(iconShapes).size, 21, 'Each property type should have a distinct icon');
   for (const [type, icon] of [
     ['file', 'paperclip'], ['url', 'link-2'], ['phone_number', 'phone'], ['email', 'at-sign'],
-    ['rollup', 'layers'], ['formula', 'sigma'], ['created_by', 'user-round-plus'], ['last_edited_by', 'user-round-pen'],
+    ['rollup', 'layers'], ['formula', 'sigma'], ['button', 'mouse-pointer-click'],
+    ['created_by', 'user-round-plus'], ['last_edited_by', 'user-round-pen'],
   ]) {
     assert.equal(await addPropertyPicker.locator(`[data-property-type="${type}"] svg.lucide-${icon}`).count(), 1, type);
   }
@@ -484,6 +485,56 @@ try {
   assert.equal(await clipboardId(), '1');
   await idPage.close();
   console.log('Verified: ID copy works in tables and item pages, and ID links and prefix changes preserve row numbers.');
+
+  stage = 'button action configuration, cancellation, and row update';
+  const actionDb = await create('버튼 동작 확인');
+  await mutate({ type: 'property.add', property: { id: 'done', name: '검토 완료', type: 'checkbox' } }, actionDb.id);
+  await mutate({ type: 'row.add', row: row('action-first', '첫 작업', { done: false }) }, actionDb.id);
+  await mutate({ type: 'row.add', row: row('action-second', '두 번째 작업', { done: false }) }, actionDb.id);
+  const actionPage = await owner.newPage();
+  actionPage.on('pageerror', (error) => errors.push(error.message));
+  await actionPage.goto(`${origin}/${actionDb.id}`);
+  await actionPage.getByRole('button', { name: t('dbx.addProperty'), exact: true }).click();
+  await actionPage.locator('.qdb-property-type-picker:popover-open [data-property-type="button"]').click();
+  const firstAction = actionPage.locator('tr[data-row-id="action-first"]');
+  const defaultAction = firstAction.getByRole('button', { name: t('dbx.property.type.button'), exact: true });
+  await defaultAction.waitFor();
+  assert.equal(await defaultAction.isDisabled(), true);
+  await openColumnPropertyEditor(actionPage, t('dbx.property.type.button'));
+  const actionEditor = actionPage.locator('.qdb-property-dialog');
+  await actionEditor.getByRole('textbox', { name: t('dbx.button.label'), exact: true }).fill('검토 처리');
+  await actionEditor.getByRole('combobox', { name: t('dbx.button.editProperty'), exact: true }).selectOption('done');
+  await actionEditor.getByRole('checkbox', { name: '검토 완료', exact: true }).click();
+  await actionEditor.getByRole('checkbox', { name: t('dbx.button.requireConfirmation'), exact: true }).check();
+  await actionEditor.getByRole('textbox', { name: t('dbx.button.confirm.message'), exact: true }).fill('검토를 완료할까요?');
+  await actionEditor.getByRole('textbox', { name: t('dbx.button.confirm.accept'), exact: true }).fill('완료 처리');
+  await actionEditor.getByRole('button', { name: t('dbx.property.save'), exact: true }).click();
+  await actionEditor.waitFor({ state: 'hidden' });
+  const runAction = firstAction.getByRole('button', { name: '검토 처리', exact: true });
+  const confirmAction = actionPage.getByRole('dialog', { name: '검토를 완료할까요?', exact: true });
+  await runAction.click();
+  await confirmAction.getByRole('button', { name: t('dbx.property.cancel'), exact: true }).click();
+  await confirmAction.waitFor({ state: 'hidden' });
+  const editedCell = firstAction.getByRole('checkbox', { name: '검토 완료', exact: true });
+  assert.equal(await editedCell.getAttribute('aria-checked'), 'false');
+  await runAction.press('Enter');
+  await confirmAction.getByRole('button', { name: '완료 처리', exact: true }).press('Enter');
+  await confirmAction.waitFor({ state: 'hidden' });
+  assert.equal(await editedCell.getAttribute('aria-checked'), 'true');
+  assert.equal(await actionPage.locator('tr[data-row-id="action-second"]')
+    .getByRole('checkbox', { name: '검토 완료', exact: true }).getAttribute('aria-checked'), 'false');
+  const buttonData = await request<DbData>(owner, `/api/database/${actionDb.id}`);
+  assert.equal(buttonData.rows.find(({ id }) => id === 'action-first')?.cells.done, true);
+  const actionDocument = await request<{ pageId: string }>(owner, `/api/database/${actionDb.id}/row/action-second/page`);
+  await actionPage.goto(`${origin}/${actionDocument.pageId}`);
+  const documentAction = actionPage.locator('.document-page').getByRole('button', { name: '검토 처리', exact: true });
+  await documentAction.click();
+  await confirmAction.getByRole('button', { name: '완료 처리', exact: true }).click();
+  await confirmAction.waitFor({ state: 'hidden' });
+  const updatedActionDb = await request<DbData>(owner, `/api/database/${actionDb.id}`);
+  assert.equal(updatedActionDb.rows.find(({ id }) => id === 'action-second')?.cells.done, true);
+  await actionPage.close();
+  console.log('Verified: an unset button is disabled, and confirmation and cancellation control edits to the pressed row.');
 
   stage = 'delayed mutation and cell draft';
   let release!: () => void,

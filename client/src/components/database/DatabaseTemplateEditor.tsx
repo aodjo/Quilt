@@ -24,6 +24,7 @@ const COMPUTED = new Set([
   'formula',
   'rollup',
   'unique_id',
+  'button',
   'created_time',
   'last_edited_time',
   'created_by',

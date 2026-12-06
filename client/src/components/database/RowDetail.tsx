@@ -32,6 +32,7 @@ import { RowLayoutTabs } from './RowLayoutTabs';
 import { RowCommentScope, RowPageDiscussion } from './RowComments';
 import { RowProperties } from './RowProperties';
 import { RowDependencyLinks } from './RowDependencyLinks';
+import type { RunDatabaseButton } from './DatabaseButtonCell';
 import { SubItemRowLinks } from './SubItemRowLinks';
 import './row-detail.css';
 
@@ -47,6 +48,7 @@ interface RowDetailContentProps {
   mode: 'side' | 'center';
   choices?: Record<string, CellChoice[]>;
   onChange: (propertyId: string, value: DbValue) => void;
+  onRunButton?: RunDatabaseButton;
   onUpload?: (files: File[]) => Promise<string[]>;
   onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
   onEditStatusProperty?: (property: DbProperty) => void;
@@ -549,6 +551,7 @@ function RowPanel({
   mode,
   choices = {},
   onChange,
+  onRunButton,
   onUpload,
   onCreateOption,
   onEditStatusProperty,
@@ -857,6 +860,7 @@ function RowPanel({
                 readOnly={readOnly}
                 choices={choices}
                 onChange={onChange}
+                onRunButton={!readOnly ? onRunButton : undefined}
                 onUpload={onUpload}
                 onCreateOption={onCreateOption}
                 onEditStatusProperty={onEditStatusProperty}

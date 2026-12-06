@@ -17,6 +17,7 @@ const PROPERTY_TYPE_ICONS: Record<string, string> = {
   checkbox: '☑',
   formula: '∑',
   unique_id: '№',
+  button: '▣',
   relation: '↗',
   rollup: '∑',
   url: '↗',
@@ -41,7 +42,7 @@ export function unusedDatabasePropertyName(properties: readonly DbProperty[], la
 
 export const PROPERTY_TYPE_GROUPS = [
   ['text', 'number', 'select', 'multi_select', 'status', 'date', 'person', 'file', 'checkbox', 'url', 'phone_number', 'email'],
-  ['relation', 'rollup', 'formula', 'unique_id'],
+  ['relation', 'rollup', 'formula', 'button', 'unique_id'],
   ['created_time', 'last_edited_time', 'created_by', 'last_edited_by'],
 ] as const satisfies readonly (readonly DbPropertyType[])[];
 export const PROPERTY_TYPES = PROPERTY_TYPE_GROUPS.flat();
@@ -67,6 +68,7 @@ export function allowedCellAggregations(
   property: DbProperty,
   values: DbValue[],
 ): DbViewAggregation[] {
+  if (property.type === 'button') return [];
   const result: DbViewAggregation[] = [
     'count', 'count_values', 'count_unique', 'count_empty', 'count_not_empty', 'percent_empty', 'percent_not_empty',
   ];

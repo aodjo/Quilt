@@ -4,6 +4,33 @@
   width: 100%;
   line-height: 22px;
 }
+.qdb-button-cell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  max-width: 100%;
+}
+.qdb-button-trigger {
+  padding: 2px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.qdb-button-trigger:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.qdb-button-trigger:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+.qdb-button-confirm-dialog > .qdb-property-error {
+  margin: 10px 16px;
+}
 .qdb-cell-trigger {
   display: flex;
   align-items: flex-start;

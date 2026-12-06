@@ -16,7 +16,7 @@ export function DatabasePropertyChoices({ label, listLabel, properties, onSelect
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const term = normalizeSearch(query);
-  const matches = properties.filter(({ name }) => normalizeSearch(name).includes(term));
+  const matches = properties.filter(({ type, name }) => type !== 'button' && normalizeSearch(name).includes(term));
   const activeProperty = matches[activeIndex];
   const listId = `${id}-properties`;
 

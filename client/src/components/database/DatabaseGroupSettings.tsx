@@ -56,9 +56,10 @@ function GroupAxis({
   const range = settings?.range ?? DEFAULT_DATABASE_GROUP_RANGE;
   const invalidRange = mode === 'numberRange' && !isDatabaseGroupRange(range);
   const properties = data.schema.properties.filter(
-    (candidate) =>
+    (candidate) => candidate.type !== 'button' && (
       view.type !== 'board' ||
-      (isBoardGroupProperty(candidate) && (!subgroup || candidate.id !== primaryProperty?.id)),
+      (isBoardGroupProperty(candidate) && (!subgroup || candidate.id !== primaryProperty?.id))
+    ),
   );
   const groups = property && !invalidRange
     ? groupBuckets(data, data.rows, property, settings, {
