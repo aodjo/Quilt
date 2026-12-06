@@ -1,4 +1,11 @@
-import type { DbPlace } from './database-types';
+import type { DbData, DbPlace, DbView } from './database-types';
+
+export const DATABASE_MAP_PIN_LIMIT = 100;
+
+export function databaseMapProperty(data: Pick<DbData, 'schema'>, view: Pick<DbView, 'mapBy'>) {
+  const places = data.schema.properties.filter(({ type }) => type === 'place');
+  return places.find(({ id }) => id === view.mapBy) ?? places[0];
+}
 
 export function databaseCoordinates(latitude: unknown, longitude: unknown): [number, number] | undefined {
   if (typeof latitude !== 'number' || typeof longitude !== 'number' || !Number.isFinite(latitude) || !Number.isFinite(longitude) ||

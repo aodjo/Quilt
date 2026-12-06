@@ -915,6 +915,55 @@ test('form relation answers only use readable, live rows from the configured tar
   } finally { await f.close(); }
 });
 
+test('map views create a location once and remember only a valid place property', async () => {
+  const f = await fixture();
+  try {
+    await f.addRow('old-row', 'Unmapped row');
+    const before = await f.get();
+    const [table] = before.views;
+    const map: DbMutation = { type: 'view.add', view: { ...table, id: 'map-view', type: 'map', name: 'Destinations' }, mapPlaceName: '위치' };
+    const created = await f.mutate(map);
+    const [first] = created.schema.properties.filter(({ type }) => type === 'place');
+    assert.equal(first.name, '위치');
+    assert.deepEqual(created.rows, before.rows);
+    assert.equal((await f.mutate(map)).revision, created.revision);
+    await f.mutate({ type: 'property.add', property: { id: 'alternative', type: 'place', name: 'Alternative' } });
+    const change = (mapBy: string) => f.req('owner', `${f.endpoint}/mutate`, 'POST', {
+      type: 'view.update', id: 'map-view', patch: { mapBy },
+    });
+    assert.equal((await change(table.propertyOrder[0])).status, 400);
+    assert.equal((await change('alternative')).status, 200);
+    assert.equal((await f.get()).views.find(({ id }) => id === 'map-view')?.mapBy, 'alternative');
+    const linkHost = await f.create('Linked map host', 'doc');
+    const link = crypto.randomUUID();
+    const linked = await f.req('owner', `${f.endpoint}/linked`, 'POST', {
+      id: link, pageId: linkHost.id, view: { ...map.view, id: link, mapBy: 'alternative' },
+    });
+    assert.equal(linked.status, 200, await linked.clone().text());
+    const readLink = async () => (await (await f.req('owner', `/api/database/linked/${link}`)).json() as { data: DbData }).data;
+    assert.equal((await readLink()).views[0].mapBy, 'alternative');
+    await f.mutate({ type: 'property.delete', id: 'alternative' });
+    assert.equal((await f.get()).views.find(({ id }) => id === 'map-view')?.mapBy, undefined);
+    assert.equal((await readLink()).views[0].mapBy, undefined);
+    assert.equal((await f.get()).schema.properties.filter(({ type }) => type === 'place').length, 1);
+
+    const host = await f.create('Map command', 'doc');
+    const anchorId = 'map-anchor';
+    const documentPath = `/api/pages/${host.id}`;
+    assert.equal((await f.req('owner', `${documentPath}/content`, 'PUT', {
+      content: JSON.stringify([{ id: anchorId, type: 'paragraph', props: {}, content: [], children: [] }]),
+    })).status, 200);
+    const mapId = crypto.randomUUID();
+    const insert = await f.req('owner', `${documentPath}/database-block`, 'POST', { id: mapId, anchorId, mode: 'map' }, { 'X-App-Locale': 'ko' });
+    assert.equal(insert.status, 200, await insert.clone().text());
+    const source = await f.req('owner', `/api/database/${mapId}`);
+    const data = await source.json() as DbData;
+    assert.equal(data.views[0].type, 'map');
+    assert.equal(data.views[0].mapBy, 'location');
+    assert.equal(data.schema.properties.find(({ id }) => id === 'location')?.type, 'place');
+  } finally { await f.close(); }
+});
+
 test('conditional form questions validate, store, and share only the selected branches', async () => {
   const f = await fixture();
   try {

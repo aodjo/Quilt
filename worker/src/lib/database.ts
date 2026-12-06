@@ -1835,6 +1835,11 @@ function view(
       fail('Calendar and timeline require a date property');
     result[key] = propertyId;
   }
+  if (result.type === 'map' && value.mapBy !== undefined && value.mapBy !== '') {
+    const propertyId = id(value.mapBy);
+    if (properties.some(({ id, type }) => id === propertyId && type === 'place')) result.mapBy = propertyId;
+    else if (previous !== 'stored' && previousView?.mapBy !== propertyId) fail('Map views require a place property');
+  }
   if (value.timelineTableVisible !== undefined) {
     if (typeof value.timelineTableVisible !== 'boolean') fail('Invalid timeline table visibility');
     result.timelineTableVisible = value.timelineTableVisible as boolean;
@@ -2358,6 +2363,8 @@ function applyPropertyChange(data: DbData, old: DbProperty, next: DbProperty, fo
       if (view.dateProperty === old.id) delete view.dateProperty;
       if (view.timelineEndProperty === old.id) delete view.timelineEndProperty;
     }
+  if (old.type === 'place' && next.type !== 'place')
+    for (const view of data.views) if (view.mapBy === old.id) delete view.mapBy;
 }
 
 function clearChangedFormConditions(raw: unknown, properties: DbProperty[], retyped: ReadonlySet<string>) {
@@ -2433,6 +2440,22 @@ export function applyDatabaseConditionalColorOperation(
   if (next.length) updated.conditionalColors = next;
   else delete updated.conditionalColors;
   return updated;
+}
+
+function ensureMapPlace(data: DbData, viewId: string, label?: string) {
+  if (data.schema.properties.some(({ type }) => type === 'place')) return;
+  const base = label === undefined ? 'Location' : text(label, 'map property name', MAX_DATABASE_PROPERTY_NAME_LENGTH).trim();
+  if (!base) fail('Property name is required');
+  const prefix = `map-${data.revision}-${viewId}`.slice(0, 108);
+  const properties = data.schema.properties;
+  let propertyId = prefix;
+  for (let index = 2; properties.some(({ id }) => id === propertyId); index++) propertyId = `${prefix}-${index}`;
+  let name = base;
+  for (let index = 2; properties.some((property) => property.name === name); index++) {
+    const suffix = ` ${index}`;
+    name = `${base.slice(0, MAX_DATABASE_PROPERTY_NAME_LENGTH - suffix.length)}${suffix}`;
+  }
+  properties.push(property({ id: propertyId, type: 'place', name }));
 }
 
 /** Granular replay against the latest revision; also used for client optimism. */
@@ -3224,6 +3247,7 @@ export function applyDatabaseMutation(
         if (view.subGroupSettings?.propertyId === prop.id) delete view.subGroupSettings;
         if (view.dateProperty === prop.id) delete view.dateProperty;
         if (view.timelineEndProperty === prop.id) delete view.timelineEndProperty;
+        if (view.mapBy === prop.id) delete view.mapBy;
         if (view.timelineColumns)
           view.timelineColumns = view.timelineColumns.filter((column) => column.propertyId !== prop.id);
         if (view.chart?.categoryProperty === prop.id) delete view.chart.categoryProperty;
@@ -3249,6 +3273,7 @@ export function applyDatabaseMutation(
       if (action.dependencies !== undefined) configureDependencies(action.dependencies);
       const input = object(action.view, 'view');
       const existing = data.views.find((view) => view.id === input.id);
+      if (input.type === 'map' && !existing) ensureMapPlace(data, id(input.id), action.mapPlaceName);
       const entry = view(input, data.schema.properties, new Set(data.rows.map((row) => row.id)), existing);
       if (entry.form && input.form === undefined && (existing?.form?.workspaceResponses || !existing))
         entry.form.workspaceResponses = true;
@@ -3268,6 +3293,7 @@ export function applyDatabaseMutation(
       const old = findView(action.id),
         patch = object(action.patch, 'view patch');
       if (patch.id !== undefined && patch.id !== old.id) fail('View identifiers are immutable');
+      if (patch.type === 'map' && old.type !== 'map') ensureMapPlace(data, old.id, action.mapPlaceName);
       const formPropertyIds: string[] = [];
       const retyped = new Set<string>();
       if ((action.formProperties !== undefined || action.formPropertyEdits !== undefined) &&

@@ -14,6 +14,7 @@ import { DATABASE_DATE_TYPES } from '../../../../worker/src/lib/database-date';
 import { supportsDatabaseConditionalColor } from '../../../../worker/src/lib/database-conditional-colors';
 import { pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
 import { supportsDatabaseFormQuestion } from '../../../../worker/src/lib/database-form';
+import { databaseMapProperty } from '../../../../worker/src/lib/database-place';
 import {
   DEFAULT_DATABASE_GROUP_RANGE,
   getGroupProperty,
@@ -42,6 +43,7 @@ const ROW_OPEN_MODES = ['side', 'center', 'page'] as const;
 export interface DatabaseViewSettingsChanges {
   subItemsEnabled?: boolean;
   dependencies?: DbDependencySettings | null;
+  mapPlaceName?: string;
 }
 
 export function ViewSettings({
@@ -226,6 +228,7 @@ export function ViewSettings({
       await onSave({ ...draft, filters, conditionalColors, ...(form && { form }) }, {
         subItemsEnabled: changeSubItems,
         dependencies: canConfigureDatabase ? dependencyDraft : undefined,
+        ...(canConfigureDatabase && draft.type === 'map' && (creating || view.type !== 'map') && { mapPlaceName: t('dbx.map.defaultProperty') }),
       });
       onClose();
     } catch (error) {
@@ -456,6 +459,13 @@ export function ViewSettings({
               aria-haspopup="dialog" disabled={busy} onClick={onRowLayout}>
               {t('dbx.row.layoutSettings')}
             </button>}
+            {draft.type === 'map' && <label>{t('dbx.map.by')}
+              <select aria-label={t('dbx.map.by')} value={databaseMapProperty(data, draft)?.id ?? ''}
+                disabled={readOnly || !databaseMapProperty(data, draft)} onChange={(event) => patch({ mapBy: event.target.value })}>
+                {!databaseMapProperty(data, draft) && <option value="">{t('dbx.map.defaultProperty')}</option>}
+                {properties.filter(({ type }) => type === 'place').map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            </label>}
             {(draft.type === 'calendar' || draft.type === 'timeline') && (
               <label>
                 {t(draft.type === 'timeline' ? 'dbx.timeline.startProperty' : 'dbx.dateProperty')}

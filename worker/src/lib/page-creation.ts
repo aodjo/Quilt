@@ -99,6 +99,7 @@ export function initialDatabaseData(
     calendar: ko ? '캘린더' : 'Calendar',
     timeline: ko ? '타임라인' : 'Timeline',
     chart: ko ? '차트' : 'Chart',
+    map: ko ? '지도' : 'Map',
     form: ko ? '양식 작성기' : 'Form builder',
   }[type];
   const view: DbView = {
@@ -129,6 +130,9 @@ export function initialDatabaseData(
   } else if (type === 'calendar' || type === 'timeline') {
     properties.push({ id: 'date', name: ko ? '날짜' : 'Date', type: 'date' });
     view.dateProperty = 'date';
+  } else if (type === 'map') {
+    properties.push({ id: 'location', name: ko ? '위치' : 'Location', type: 'place' });
+    view.mapBy = 'location';
   } else if (type === 'form') {
     properties[0] = { id: 'title', name: ko ? '질문 1' : 'Question 1', type: 'title' };
     properties.push({ id: 'respondent', name: ko ? '응답자' : 'Respondent', type: 'created_by' }, {

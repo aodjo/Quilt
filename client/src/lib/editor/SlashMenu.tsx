@@ -13,7 +13,7 @@ import { AiPromptInput } from './AiPromptInput';
 import type { BlockType, BlockProps, QuiltEditorProps } from './types';
 import type { DatabaseBlockMode } from '../../../../worker/src/lib/database-block';
 import { focusBlock } from './selection';
-import { ClipboardList, Database, Sparkles, Table2 } from 'lucide-react';
+import { ClipboardList, Database, Map as MapIcon, Sparkles, Table2 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 
 /** Search aliases mapping labels to searchable terms. */
@@ -33,6 +33,7 @@ const SEARCH_ALIASES: Record<string, string[]> = {
   'dbx.create.inline': ['database', 'database inline', 'inline database', 'table view', '데이터베이스', '인라인', '표 보기'],
   'dbx.create.page': ['database', 'database full page', 'full page database', '데이터베이스', '전체 페이지'],
   'dbx.create.form': ['form', 'survey', '폼', '양식', '설문'],
+  'dbx.create.map': ['map', '지도'],
   // AI items
   'slash.ai.continue': ['ai', 'continue', '이어', '이어쓰기'],
   'slash.ai.write': ['ai', 'write', '작성', '무엇'],
@@ -134,6 +135,8 @@ const CREATE_DATABASE_ITEMS: SlashItem[] = [
     icon: <Database size={18} strokeWidth={1.75} />, databaseMode: 'page' },
   { type: 'linkedDatabase', labelKey: 'dbx.create.form', searchAliasKey: 'dbx.create.form',
     icon: <ClipboardList size={18} strokeWidth={1.75} />, databaseMode: 'form' },
+  { type: 'linkedDatabase', labelKey: 'dbx.create.map', searchAliasKey: 'dbx.create.map',
+    icon: <MapIcon size={18} strokeWidth={1.75} />, databaseMode: 'map' },
 ];
 const RECENT_KEY = 'quilt.slash.recent';
 const DEFAULT_SUGGESTIONS = [

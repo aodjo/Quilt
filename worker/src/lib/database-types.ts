@@ -321,7 +321,7 @@ export type DbRowPropertySectionOperation =
   | { type: 'move'; id: string; targetId: string; position: DbRowPropertyMovePosition }
   | { type: 'assign'; propertyId: string; sectionId: string };
 export const MAX_ROW_PINNED_PROPERTIES = 15;
-export const DATABASE_VIEW_TYPES = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart', 'form'] as const;
+export const DATABASE_VIEW_TYPES = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart', 'map', 'form'] as const;
 export const DATABASE_FORM_PROPERTY_TYPES = [
   'title', 'text', 'number', 'select', 'multi_select', 'date', 'checkbox', 'url', 'email', 'phone_number', 'file', 'person', 'relation', 'place',
 ] as const;
@@ -533,6 +533,7 @@ export interface DbView {
   subGroupBy?: string;
   subGroupSettings?: DbGroupSettings | null;
   dateProperty?: string;
+  mapBy?: string;
   timelineEndProperty?: string;
   timelineTableVisible?: boolean;
   timelineColumns?: DbTimelineColumn[];
@@ -691,6 +692,7 @@ export type DbMutation =
       view: DbView;
       subItemsEnabled?: boolean;
       dependencies?: DbDependencySettings | null;
+      mapPlaceName?: string;
     }
   | {
       type: 'view.update';
@@ -700,6 +702,7 @@ export type DbMutation =
       formPropertyEdits?: DbFormPropertyEdit[];
       subItemsEnabled?: boolean;
       dependencies?: DbDependencySettings | null;
+      mapPlaceName?: string;
     }
   | {
       type: 'view.chart.group.visibility';

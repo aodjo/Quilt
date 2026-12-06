@@ -1,4 +1,4 @@
-import { useState, useRef, useId, useMemo, type ReactNode } from 'react';
+import { lazy, Suspense, useState, useRef, useId, useMemo, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Archive,
@@ -54,6 +54,8 @@ import { BoardGrid } from './BoardGrid';
 import { DatabaseCardGroups, type DatabaseCardRowDrag } from './DatabaseCardGroups';
 import { RowDiscussionMarker } from './RowDiscussionMarker';
 import { openRowDiscussionMenu, rowDiscussionCount, type DatabaseRowDiscussions } from './rowDiscussions';
+
+const DatabaseMap = lazy(() => import('./DatabaseMap').then(({ DatabaseMap }) => ({ default: DatabaseMap })));
 
 export type { DatabaseRowDiscussions } from './rowDiscussions';
 
@@ -509,6 +511,12 @@ export function DatabaseSurface({
         {!rows.length && <p className="qdb-empty">{t('dbx.noRows')}</p>}
       </>
     );
+  }
+  if (view.type === 'map') {
+    return <Suspense fallback={<p role="status" className="qdb-empty">{t('common.loading')}</p>}>
+      <DatabaseMap data={displayData} view={view} rows={rows} rowTitle={rowTitle} onOpenRow={onOpenRow}
+        onAdd={readOnly ? undefined : onAdd} />
+    </Suspense>;
   }
   if (view.type === 'chart') {
     return <DatabaseChart

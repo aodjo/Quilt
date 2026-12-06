@@ -181,6 +181,7 @@ export function linkedViewForCurrentSchema(view: DbView, data: DbData): DbView {
     subGroupSettings: groupSettings(view.subGroupSettings, 'subgroup'),
     dateProperty: date(view.dateProperty),
     timelineEndProperty: date(view.timelineEndProperty),
+    mapBy: view.type === 'map' && view.mapBy && properties.get(view.mapBy)?.type === 'place' ? view.mapBy : undefined,
     timelineColumns: view.timelineColumns?.filter(({ propertyId }) => properties.has(propertyId)),
     wrappedProperties: view.wrappedProperties?.filter((id) => properties.has(id)),
     frozenThrough: present(view.frozenThrough),

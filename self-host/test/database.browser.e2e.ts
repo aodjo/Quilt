@@ -10,7 +10,7 @@ import { Hono } from 'hono';
 import { getRequestListener } from '@hono/node-server';
 import worker from '../../worker/src/index';
 import type { AppEnv, Comment, CommentTextRange, Page } from '../../worker/src/types';
-import type { DbData, DbFilter, DbMutation, DbProperty, DbValue } from '../../worker/src/lib/database-types';
+import type { DbData, DbFilter, DbMutation, DbProperty, DbRow, DbValue } from '../../worker/src/lib/database-types';
 import type { DbTemplateRepeat } from '../../worker/src/lib/database-recurrence';
 import { startSession } from '../../worker/src/lib/session';
 import { createWorkspace } from '../../worker/src/db/workspaces';
@@ -10095,6 +10095,97 @@ try {
   await page.locator('.qdb-place-cell').getByText('파리 에펠탑', { exact: true }).waitFor();
   await placeVisitor.close();
   console.log('Verified: public place search, required selection, map coordinates, editing the label and persisted table values');
+
+  stage = 'map views create locations, show filtered pins, and open their pages';
+  const mappedDatabase = await create('여행 경로');
+  const mappedPath = `/api/database/${mappedDatabase.id}`;
+  await page.route('https://tile.openstreetmap.org/**', (route) => route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGMQLjgARAwQCgAgrgUNrMDB8wAAAABJRU5ErkJggg==', 'base64',
+  ) }));
+  await page.goto(`${origin}/${mappedDatabase.id}`);
+  await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.layout.map'), exact: true }).click();
+  assert.equal(await formSettings.getByRole('combobox', { name: t('dbx.map.by'), exact: true }).isDisabled(), true);
+  await formSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  const mapCanvas = page.locator('.qdb-map-canvas');
+  await mapCanvas.waitFor();
+  const emptyMap = await request<DbData>(owner, mappedPath);
+  const mapView = emptyMap.views.find(({ type }) => type === 'map')!;
+  const firstPlace = emptyMap.schema.properties.find(({ type }) => type === 'place')!;
+  assert.equal(firstPlace.name, '위치');
+  await mutate({ type: 'property.add', property: { id: 'destination', name: '도착지', type: 'place' } }, mappedDatabase.id);
+  const mapStamp = new Date().toISOString();
+  for (const [id, cells] of [
+    ['empty-map-row', { title: '미정인 일정' }],
+    ['france', { title: '파리 일정', [firstPlace.id]: ['에펠탑', 'Paris', 48.8584, 2.2945], destination: ['서울특별시청', '서울', 37.5668, 126.9784] }],
+    ['korea', { title: '서울 일정', [firstPlace.id]: ['서울역', '서울', 37.5559, 126.9722] }],
+  ] as Array<[string, DbRow['cells']]>) {
+    await mutate({ type: 'row.add', row: { id, cells, createdAt: mapStamp, updatedAt: mapStamp } }, mappedDatabase.id);
+  }
+  await page.goto(`${origin}/${mappedDatabase.id}?view=${mapView.id}`);
+  const mapRegion = page.getByRole('region', { name: t('dbx.layout.map'), exact: true });
+  const noLocation = mapRegion.getByText(t('dbx.map.unplaced', { count: '1' }), { exact: true });
+  await noLocation.click();
+  await mapRegion.getByRole('searchbox', { name: t('dbx.map.searchRows'), exact: true }).fill('미정');
+  await mapRegion.getByRole('button', { name: '미정인 일정', exact: true }).waitFor();
+  await noLocation.click();
+  await mapRegion.getByRole('button', { name: '파리 일정', exact: true }).click();
+  const mapRowDetail = page.getByRole('dialog', { name: t('dbx.row.detail'), exact: true });
+  await mapRowDetail.waitFor();
+  assert.equal(await page.locator('.qdb-row-overlay').getAttribute('data-mode'), 'center');
+  await mapRowDetail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await mapRowDetail.waitFor({ state: 'hidden' });
+  const mapTab = page.locator('.qdb-view-tabs').getByRole('tab', { name: t('dbx.layout.map'), exact: true });
+  await mapTab.click();
+  await page.locator('.qdb-view-menu').getByRole('menuitem', { name: t('dbx.viewMenu.edit'), exact: true }).click();
+  const mapSettings = page.getByRole('dialog', { name: t('dbx.viewSettings'), exact: true });
+  await mapSettings.getByRole('combobox', { name: t('dbx.map.by'), exact: true }).selectOption('destination');
+  await mapSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await mapRegion.getByText(t('dbx.map.unplaced', { count: '2' }), { exact: true }).waitFor();
+  assert.equal(await mapRegion.getByRole('button', { name: '서울 일정', exact: true }).count(), 0);
+  assert.equal((await request<DbData>(owner, mappedPath)).views.find(({ id }) => id === mapView.id)?.mapBy, 'destination');
+  await mutate({ type: 'view.update', id: mapView.id, patch: {
+    filters: [{ id: 'only-unplaced', propertyId: 'title', operator: 'equals', value: '미정인 일정' }],
+  } }, mappedDatabase.id);
+  await page.reload();
+  await noLocation.waitFor();
+  assert.equal(await mapRegion.getByRole('button', { name: '파리 일정', exact: true }).count(), 0);
+  await mutate({ type: 'view.update', id: mapView.id, patch: { filters: [] } }, mappedDatabase.id);
+  await page.reload();
+  await mapRegion.getByRole('button', { name: '파리 일정', exact: true }).waitFor();
+  await page.route('**/api/places?*', (route) => route.fulfill({ json: [] }));
+  await mapRegion.getByRole('button', { name: t('dbx.map.addPin'), exact: true }).click();
+  await mapCanvas.click({ position: { x: 90, y: 120 } });
+  await mapRowDetail.waitFor();
+  const pinnedRows = (await request<DbData>(owner, mappedPath)).rows;
+  const pinned = pinnedRows.find(({ id }) => !['empty-map-row', 'france', 'korea'].includes(id));
+  assert.ok(Array.isArray(pinned?.cells.destination) && typeof pinned.cells.destination[2] === 'number');
+  await mapRowDetail.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  console.log('Verified: map location creation, unmapped rows, marker opening, alternate place property and pin placement');
+
+  stage = 'inserting a map with the slash command';
+  const mapDoc = await request<Page>(owner, '/api/pages', 'POST', { title: '지도를 넣을 문서', type: 'doc', scope: 'personal' });
+  const mapAnchor = 'map-command-anchor';
+  await request(owner, `/api/pages/${mapDoc.id}/content`, 'PUT', { content: JSON.stringify([
+    { id: mapAnchor, type: 'paragraph', props: {}, content: [], children: [] },
+  ]) });
+  await page.goto(`${origin}/${mapDoc.id}`);
+  const slashAnchor = page.locator(`[data-block-id="${mapAnchor}"] .quilt-editable[contenteditable=true]`);
+  await slashAnchor.click();
+  await slashAnchor.press('/');
+  await page.getByRole('combobox', { name: t('slash.search'), exact: true }).fill('지도');
+  const [insertedMap] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith(`/pages/${mapDoc.id}/database-block`) && response.request().method() === 'POST'),
+    page.locator('.quilt-slash-menu').getByRole('option', { name: t('dbx.create.map'), exact: true }).click(),
+  ]);
+  assert.equal(insertedMap.ok(), true, await insertedMap.text());
+  const { sourceId: inlineMapId } = await insertedMap.json() as { sourceId: string };
+  assert.equal(new URL(page.url()).pathname, `/${mapDoc.id}`);
+  await mapCanvas.waitFor();
+  const linkedMapData = await request<DbData>(owner, `/api/database/${inlineMapId}`);
+  assert.equal(linkedMapData.views[0].type, 'map');
+  assert.equal(linkedMapData.views[0].mapBy, 'location');
+  console.log('Verified: slash command inserts a linked map with its own place property');
 
   stage = 'related pages in workspace forms and publicly accessible databases';
   const relationFormTarget = await create('연결할 프로젝트');

@@ -12,6 +12,7 @@ import {
   LayoutGrid,
   Link2,
   List,
+  Map as MapIcon,
   Pencil,
   Pin,
   PinOff,
@@ -53,6 +54,7 @@ const icons = {
   calendar: CalendarDays,
   timeline: ChartGantt,
   chart: ChartColumnIncreasing,
+  map: MapIcon,
   form: ClipboardList,
 };
 

@@ -843,7 +843,8 @@ function DatabasePanel({
     }
     if (!viewDialog) return;
     if (viewDialog.creating) {
-      const name = view.type === 'form' && view.name === t('dbx.newView') ? t('dbx.form.editor') : view.name;
+      const name = view.name !== t('dbx.newView') ? view.name
+        : view.type === 'form' ? t('dbx.form.editor') : view.type === 'map' ? t('dbx.layout.map') : view.name;
       await mutate({ type: 'view.add', view: { ...view, name }, ...settings });
     }
     else {
