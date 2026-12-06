@@ -9483,7 +9483,14 @@ try {
   await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
   const shareDialog = page.getByRole('dialog', { name: t('dbx.form.share'), exact: true });
   const audience = shareDialog.getByLabel(t('dbx.form.audience'), { exact: true });
-  const saveAudience = shareDialog.getByRole('button', { name: t('dbx.form.saveSharing'), exact: true });
+  const updateFormSharing = async (change: () => Promise<unknown>) => {
+    const [saved] = await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith('/sharing') && response.request().method() === 'PUT'),
+      change(),
+    ]);
+    assert.equal(saved.ok(), true, await saved.text());
+    await shareDialog.and(page.locator('[aria-busy="false"]')).waitFor();
+  };
   const formLink = shareDialog.getByRole('link', { name: t('dbx.form.open'), exact: true });
   await formLink.waitFor();
   const responsePath = await formLink.getAttribute('href');
@@ -9530,9 +9537,35 @@ try {
 
   stage = 'workspace form anonymity and identity changes';
   await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
-  const anonymousToggle = shareDialog.getByRole('checkbox', { name: t('dbx.form.anonymousResponses'), exact: true });
+  const anonymousToggle = shareDialog.getByRole('switch', { name: t('dbx.form.anonymousResponses'), exact: true });
+  await anonymousToggle.waitFor();
+  const sharingUrl = `**${intakeEndpoint}/forms/*/sharing`;
+  const sharingError = '공유 설정을 저장하지 못했습니다.';
+  await page.route(sharingUrl, (route) => route.fulfill({ status: 409, json: { error: sharingError } }), { times: 1 });
   await anonymousToggle.check();
-  await saveAudience.click();
+  await shareDialog.getByRole('alert').getByText(sharingError, { exact: true }).waitFor();
+  assert.equal(await anonymousToggle.isChecked(), false);
+  assert.equal(await formLink.getAttribute('href'), responsePath);
+
+  let releaseSharing!: () => void;
+  const sharingReleased = new Promise<void>((resolve) => { releaseSharing = resolve; });
+  await page.route(sharingUrl, async (route) => {
+    await sharingReleased;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await anonymousToggle.check();
+    await shareDialog.getByRole('button', { name: t('dbx.close'), exact: true }).click();
+    await shareDialog.waitFor({ state: 'hidden' });
+    await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
+    await shareDialog.getByRole('status').getByText(t('common.loading'), { exact: true }).waitFor();
+  } finally {
+    releaseSharing();
+  }
+  await anonymousToggle.and(shareDialog.getByRole('switch', { checked: true })).waitFor();
+  await page.reload();
+  await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
+  await anonymousToggle.and(shareDialog.getByRole('switch', { checked: true })).waitFor();
   await formLink.waitFor();
   assert.equal(await formLink.getAttribute('href'), responsePath);
   await shareDialog.getByRole('button', { name: t('dbx.close'), exact: true }).click();
@@ -9554,8 +9587,7 @@ try {
   const retainedAnswer = viewer.getByRole('textbox', { name: '요청 제목' });
   await retainedAnswer.fill('표시 설정 확인 뒤 제출');
   await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
-  await anonymousToggle.uncheck();
-  await saveAudience.click();
+  await updateFormSharing(() => anonymousToggle.uncheck());
   await formLink.waitFor();
   await viewer.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
   await viewer.getByRole('alert').getByText(t('dbx.form.identityChanged'), { exact: true }).waitFor();
@@ -9569,8 +9601,7 @@ try {
   console.log('Verified: signed-in forms may save anonymous rows; changing attribution prompts explicit resubmission and retains the answer');
 
   stage = 'anonymous public form sharing and revocation';
-  await audience.selectOption('public');
-  await saveAudience.click();
+  await updateFormSharing(() => audience.selectOption('public'));
   await formLink.waitFor();
   const publicResponsePath = await formLink.getAttribute('href');
   assert.match(publicResponsePath ?? '', /^\/forms\/[0-9a-f-]+$/);
@@ -9617,12 +9648,11 @@ try {
   await emailCopy.click();
   await submitSettings.getByRole('checkbox', { name: t('dbx.form.emailCopy'), checked: false }).waitFor();
   await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
-  await audience.selectOption('closed');
-  const [closed] = await Promise.all([
-    page.waitForResponse((response) => response.url().endsWith('/sharing') && response.request().method() === 'PUT'),
-    saveAudience.click(),
-  ]);
-  assert.equal(closed.ok(), true, await closed.text());
+  await updateFormSharing(() => audience.selectOption('closed'));
+  await owner.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await shareDialog.getByRole('button', { name: t('dbx.form.copyLink'), exact: true }).click();
+  await shareDialog.getByText(t('dbx.form.copied'), { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), `${origin}${responsePath}`);
   await formVisitor.reload();
   await formVisitor.getByRole('alert').getByText(t('dbx.form.unavailable')).waitFor();
   await formVisitor.close();
@@ -9645,13 +9675,14 @@ try {
   const submissionPage = viewer.getByRole('region', { name: t('dbx.form.submissionAnswers'), exact: true });
   const ownResponse = viewer.getByRole('link', { name: t('dbx.form.viewSubmission'), exact: true });
   for (const role of ['view', 'edit'] as const) {
-    await submissionAccess.selectOption(role);
-    const [savedSharing] = await Promise.all([
-      page.waitForResponse((response) => response.url().includes(`${submissionsEndpoint}/forms/`) &&
-        response.url().endsWith('/sharing') && response.request().method() === 'PUT'),
-      saveAudience.click(),
-    ]);
-    assert.equal(savedSharing.ok(), true, await savedSharing.text());
+    await updateFormSharing(() => submissionAccess.selectOption(role));
+    if (role === 'view') {
+      await updateFormSharing(() => anonymousToggle.check());
+      assert.equal(await submissionAccess.isDisabled(), true);
+      assert.equal(await submissionAccess.inputValue(), 'none');
+      await updateFormSharing(() => anonymousToggle.uncheck());
+      assert.equal(await submissionAccess.inputValue(), role);
+    }
     const href = await formLink.getAttribute('href');
     await viewer.goto(`${origin}${href}`);
     const title = `제출물 ${role}`;
@@ -9763,8 +9794,7 @@ try {
   await formEditor.getByRole('button', { name: t('dbx.form.save'), exact: true }).click();
   await formEditor.getByRole('status').getByText(t('dbx.form.saved'), { exact: true }).waitFor();
   await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
-  await audience.selectOption('public');
-  await saveAudience.click();
+  await updateFormSharing(() => audience.selectOption('public'));
   await formLink.waitFor();
   const attachmentVisitor = await browser.newPage({ locale: 'ko-KR' });
   await attachmentVisitor.addInitScript(() => localStorage.setItem('quilt.locale', 'ko'));
@@ -9837,8 +9867,7 @@ try {
   await exclusion.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
   assert.equal(await audience.inputValue(), 'workspace');
   await audience.selectOption('public');
-  await exclusion.getByRole('button', { name: t('dbx.form.confirmPublic'), exact: true }).click();
-  await saveAudience.click();
+  await updateFormSharing(() => exclusion.getByRole('button', { name: t('dbx.form.confirmPublic'), exact: true }).click());
   await formLink.and(page.locator(`a[href^="/forms/"]:not([href*="${peopleFormDb.id}"])`)).waitFor();
   const publicPeoplePath = await formLink.getAttribute('href');
   assert.match(publicPeoplePath ?? '', /^\/forms\/[0-9a-f-]+$/);
@@ -9939,8 +9968,7 @@ try {
 
   await audience.selectOption('public');
   await shareDialog.getByRole('alert').getByText('연결 프로젝트', { exact: true }).waitFor();
-  await shareDialog.getByRole('button', { name: t('dbx.form.confirmPublic'), exact: true }).click();
-  await saveAudience.click();
+  await updateFormSharing(() => shareDialog.getByRole('button', { name: t('dbx.form.confirmPublic'), exact: true }).click());
   await formLink.and(page.locator(`a[href^="/forms/"]:not([href*="${relationFormDb.id}"])`)).waitFor();
   const publicRelationPath = await formLink.getAttribute('href');
   await shareDialog.getByRole('button', { name: t('dbx.close'), exact: true }).click();
@@ -10020,8 +10048,7 @@ try {
   await appearance.locator(iconArtwork).waitFor();
   assert.equal(await appearance.locator(coverArtwork).evaluate((element) => getComputedStyle(element).objectPosition), '50% 0%');
   await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
-  await audience.selectOption('public');
-  await saveAudience.click();
+  await updateFormSharing(() => audience.selectOption('public'));
   await formLink.and(page.locator(`a[href^="/forms/"]:not([href*="${appearanceDb.id}"])`)).waitFor();
   const publicAppearancePath = await formLink.getAttribute('href');
   const appearanceVisitor = await browser.newPage({ locale: 'ko-KR', viewport: { width: 390, height: 800 } });

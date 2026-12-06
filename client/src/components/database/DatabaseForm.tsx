@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, Copy, ExternalLink, GitBranch, Link2, Paperclip, Plus, Settings2, Trash2 } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
@@ -18,9 +18,9 @@ import {
   MAX_DATABASE_PROPERTY_NAME_LENGTH, MAX_DATABASE_PROPERTY_OPTIONS,
 } from '../../../../worker/src/lib/database-types';
 import type {
-  DbData, DbFormAudience, DbFormChoiceDisplay, DbFormEmailPreference, DbFormNewProperty, DbFormPropertyEdit, DbFormPropertyType, DbFormReference,
+  DbData, DbFormChoiceDisplay, DbFormEmailPreference, DbFormNewProperty, DbFormPropertyEdit, DbFormPropertyType, DbFormReference,
   DbFormQuestion, DbFormQuestionCondition,
-  DbFormResponseQuestion, DbFormResponseSchema, DbFormSharing, DbFormSubmissionAccess, DbFormSubmitResult, DbFormSubmitScreen,
+  DbFormResponseQuestion, DbFormResponseSchema, DbFormSharing, DbFormSubmitResult, DbFormSubmitScreen,
   DbFormView, DbOption, DbValue, DbView,
 } from '../../../../worker/src/lib/database-types';
 import { DatabaseFormReferenceInput, type SearchFormReferences, type SearchFormRelations } from './DatabaseFormReferenceInput';
@@ -315,8 +315,11 @@ function ResponseForm({ schema, onSubmit, onUpload, searchPeople, searchRelatedP
   </section>;
 }
 
-function FormSharingDialog({ databaseId, viewId, onClose, onChange }: {
+type FormSharingSettings = Parameters<typeof setDatabaseFormSharing>[2];
+
+function FormSharingDialog({ databaseId, viewId, inFlight, onClose, onChange }: {
   databaseId: string; viewId: string; onClose: () => void; onChange?: (sharing: DbFormSharing) => void;
+  inFlight: RefObject<Promise<DbFormSharing> | undefined>;
 }) {
   const { t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -324,10 +327,7 @@ function FormSharingDialog({ databaseId, viewId, onClose, onChange }: {
   const audienceId = useId();
   const accessId = useId();
   const [sharing, setSharing] = useState<DbFormSharing>();
-  const [draft, setDraft] = useState<DbFormAudience>();
-  const [anonymousDraft, setAnonymousDraft] = useState<boolean>();
-  const [accessDraft, setAccessDraft] = useState<DbFormSubmissionAccess>();
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<FormSharingSettings>();
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const [confirmPublic, setConfirmPublic] = useState(false);
@@ -335,54 +335,55 @@ function FormSharingDialog({ databaseId, viewId, onClose, onChange }: {
   useEffect(() => {
     const controller = new AbortController();
     if (!dialog.current?.open) dialog.current?.showModal();
-    void getDatabaseFormSharing(databaseId, viewId, controller.signal).then((settings) => {
+    async function load() {
+      await inFlight.current?.catch(() => undefined);
+      if (controller.signal.aborted) return;
+      const settings = await getDatabaseFormSharing(databaseId, viewId, controller.signal);
       if (!controller.signal.aborted) setSharing(settings);
-    }, () => {
+    }
+    void load().catch(() => {
       if (!controller.signal.aborted) setError(t('dbx.form.unavailable'));
     });
     return () => controller.abort();
-  }, [databaseId, viewId, t]);
+  }, [databaseId, viewId, inFlight, t]);
 
-  const audience = draft ?? sharing?.audience;
-  const workspaceAnonymous = anonymousDraft ?? !!sharing?.workspaceAnonymous;
-  const submissionAccess = accessDraft ?? sharing?.submissionAccess ?? 'none';
-  const changed = sharing && (audience !== sharing.audience ||
-    (audience === 'workspace' && (workspaceAnonymous !== !!sharing.workspaceAnonymous ||
-      (!workspaceAnonymous && submissionAccess !== (sharing.submissionAccess ?? 'none')))));
-  const href = changed ? undefined : sharing?.audience === 'workspace' ? databaseFormResponsePath(databaseId, viewId)
-    : sharing?.publicToken ? publicDatabaseFormResponsePath(sharing.publicToken) : undefined;
+  const busy = !!pending;
+  const audience = pending?.audience ?? sharing?.audience;
+  const workspaceAnonymous = pending?.workspaceAnonymous ?? !!sharing?.workspaceAnonymous;
+  const submissionAccess = pending?.submissionAccess ?? sharing?.submissionAccess ?? 'none';
+  const href = sharing?.audience === 'public' ? (sharing.publicToken && publicDatabaseFormResponsePath(sharing.publicToken))
+    : sharing && databaseFormResponsePath(databaseId, viewId);
 
-  async function save() {
-    if (!audience || !changed) return;
-    setBusy(true);
+  async function save(settings: FormSharingSettings) {
+    if (!sharing?.canChange || inFlight.current) return;
+    setPending(settings);
     setError('');
+    setCopied(false);
     try {
-      const saved = await setDatabaseFormSharing(databaseId, viewId, { audience,
-        ...(audience === 'workspace' && { workspaceAnonymous, ...(workspaceAnonymous ? {} : { submissionAccess }) }) });
+      inFlight.current = setDatabaseFormSharing(databaseId, viewId, settings);
+      const saved = await inFlight.current;
       setSharing(saved);
-      setDraft(undefined);
-      setAnonymousDraft(undefined);
-      setAccessDraft(undefined);
       onChange?.(saved);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : t('dbx.saveFailed'));
     } finally {
-      setBusy(false);
+      inFlight.current = undefined;
+      setPending(undefined);
     }
   }
 
-  return <dialog className="qdb-form-sharing" ref={dialog} aria-labelledby={heading} onClose={onClose}>
+  return <dialog className="qdb-form-sharing" ref={dialog} aria-labelledby={heading} aria-busy={busy} onClose={onClose}>
     <h2 id={heading}>{t('dbx.form.share')}</h2>
     {sharing ? <div className="qdb-form-question">
       <label htmlFor={audienceId}>{t('dbx.form.audience')}</label>
-      <select id={audienceId} disabled={!sharing.canChange || busy} value={audience} onChange={(event) => {
+      <select id={audienceId} disabled={!sharing.canChange || busy || confirmPublic} value={audience} onChange={(event) => {
         const next = audiences.find((option) => option === event.target.value);
+        if (!next || next === audience) return;
         if (next === 'public' && sharing.audience !== 'public' && sharing.publicExcludedQuestions?.length) {
           setConfirmPublic(true);
           return;
         }
-        setDraft(next);
-        setCopied(false);
+        void save({ audience: next });
       }}>
         {audiences.map((option) => <option key={option} value={option}>{t(`dbx.form.audience.${option}`)}</option>)}
       </select>
@@ -393,25 +394,22 @@ function FormSharingDialog({ databaseId, viewId, onClose, onChange }: {
       <div className="qdb-form-actions">
         <button type="button" className="modal-btn" onClick={() => setConfirmPublic(false)}>{t('dbx.cancel')}</button>
         <button type="button" className="modal-btn primary" onClick={() => {
-          setDraft('public');
-          setCopied(false);
           setConfirmPublic(false);
+          void save({ audience: 'public' });
         }}>{t('dbx.form.confirmPublic')}</button>
       </div>
     </div>}
     {audience === 'workspace' && <label className="qdb-form-check qdb-form-sharing-anonymity">
-      <input type="checkbox" checked={workspaceAnonymous} disabled={!sharing?.canChange || busy} onChange={(event) => {
-        setAnonymousDraft(event.currentTarget.checked);
-        setCopied(false);
-      }} />
+      <input type="checkbox" role="switch" checked={workspaceAnonymous} disabled={!sharing?.canChange || busy || confirmPublic}
+        onChange={(event) => void save({ audience: 'workspace', workspaceAnonymous: event.currentTarget.checked })} />
       {t('dbx.form.anonymousResponses')}
     </label>}
     {audience === 'workspace' && <div className="qdb-form-question qdb-form-sharing-submission">
       <label htmlFor={accessId}>{t('dbx.form.submissionAccess')}</label>
       <select id={accessId} value={workspaceAnonymous ? 'none' : submissionAccess}
-        disabled={!sharing?.canChange || busy || workspaceAnonymous} onChange={(event) => {
-          setAccessDraft(DATABASE_FORM_SUBMISSION_ACCESS.find((permission) => permission === event.currentTarget.value));
-          setCopied(false);
+        disabled={!sharing?.canChange || busy || confirmPublic || workspaceAnonymous} onChange={(event) => {
+          const next = DATABASE_FORM_SUBMISSION_ACCESS.find((permission) => permission === event.currentTarget.value);
+          if (next && next !== submissionAccess) void save({ audience: 'workspace', submissionAccess: next });
         }}>
         {DATABASE_FORM_SUBMISSION_ACCESS.map((permission) => <option key={permission} value={permission}>
           {t(`dbx.form.submissionAccess.${permission}`)}
@@ -420,8 +418,10 @@ function FormSharingDialog({ databaseId, viewId, onClose, onChange }: {
     </div>}
     {audience === 'public' && <p className="qdb-form-hint">{t('dbx.form.anonymous')}</p>}
     {href && <div className="qdb-form-actions">
-      <a className="modal-btn" href={href} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} />{t('dbx.form.open')}</a>
-      <button type="button" className="modal-btn" onClick={() => {
+      {audience !== 'closed' && !busy && <a className="modal-btn" href={href} target="_blank" rel="noopener noreferrer">
+        <ExternalLink size={14} />{t('dbx.form.open')}
+      </a>}
+      <button type="button" className="modal-btn" disabled={busy} onClick={() => {
         void navigator.clipboard.writeText(new URL(href, location.origin).href)
           .then(() => setCopied(true)).catch(() => setError(t('dbx.saveFailed')));
       }}><Link2 size={14} />{t('dbx.form.copyLink')}</button>
@@ -430,8 +430,6 @@ function FormSharingDialog({ databaseId, viewId, onClose, onChange }: {
     {error && <p role="alert">{error}</p>}
     <div className="qdb-form-actions qdb-form-sharing-footer">
       <button type="button" className="modal-btn" onClick={() => dialog.current?.close()}>{t('dbx.close')}</button>
-      {sharing?.canChange && <button type="button" className="modal-btn primary" disabled={!changed || busy || confirmPublic}
-        onClick={() => void save()}>{t('dbx.form.saveSharing')}</button>}
     </div>
   </dialog>;
 }
@@ -441,9 +439,11 @@ function FormSharing({ databaseId, viewId, onChange }: {
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const inFlight = useRef<Promise<DbFormSharing>>(undefined);
   return <>
     <button type="button" className="modal-btn" aria-haspopup="dialog" onClick={() => setOpen(true)}>{t('dbx.form.share')}</button>
-    {open && <FormSharingDialog databaseId={databaseId} viewId={viewId} onChange={onChange} onClose={() => setOpen(false)} />}
+    {open && <FormSharingDialog databaseId={databaseId} viewId={viewId} inFlight={inFlight} onChange={onChange}
+      onClose={() => setOpen(false)} />}
   </>;
 }
 

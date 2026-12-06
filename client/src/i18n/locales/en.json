@@ -1226,7 +1226,6 @@
   "dbx.form.submissionAnswers": "Submitted answers",
   "dbx.form.namedResponse": "Submitting as {name}.",
   "dbx.form.identityChanged": "The response identity setting changed. Review it and submit again.",
-  "dbx.form.saveSharing": "Save sharing settings",
   "dbx.form.copyLink": "Copy response link",
   "dbx.form.copied": "Response link copied.",
   "dbx.form.open": "Fill out form",

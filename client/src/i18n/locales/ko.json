@@ -1226,7 +1226,6 @@
   "dbx.form.submissionAnswers": "제출한 답변",
   "dbx.form.namedResponse": "{name} 이름으로 제출합니다.",
   "dbx.form.identityChanged": "응답자 표시 설정이 바뀌었습니다. 새 설정을 확인하고 다시 제출해 주세요.",
-  "dbx.form.saveSharing": "공유 설정 저장",
   "dbx.form.copyLink": "응답 링크 복사",
   "dbx.form.copied": "응답 링크를 복사했습니다.",
   "dbx.form.open": "응답하기",
