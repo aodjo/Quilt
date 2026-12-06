@@ -844,8 +844,59 @@ try {
   await variableInbox.locator('[data-inbox-item-kind="buttonNotification"]').getByText('계산값 8 / 16', { exact: true }).waitFor();
   await request(owner, `/api/pages/${variableDatabase.id}/sharing/people/member`, 'DELETE');
   await variableInbox.close();
-  await variablePage.close();
   console.log('Verified: variable scopes update with step order, and a captured value survives confirmation for both edits and inbox mentions.');
+
+  stage = 'opening a page variable and a URL before confirmation';
+  await mutate({ type: 'property.add', property: { id: 'open-variable', name: '페이지 열기 실행', type: 'button' } }, variableDatabase.id);
+  await variablePage.reload({ waitUntil: 'domcontentloaded' });
+  await openColumnPropertyEditor(variablePage, '페이지 열기 실행');
+  await variableEditor.getByRole('button', { name: t('dbx.button.variable.define'), exact: true }).click();
+  await variableEditor.getByRole('textbox', { name: t('dbx.button.variable.name'), exact: true }).fill('현재 페이지');
+  await variableEditor.getByRole('combobox', { name: t('dbx.button.variable.valueKind'), exact: true }).selectOption('page');
+  const variableOpenTarget = variableEditor.getByRole('combobox', { name: t('dbx.button.open'), exact: true });
+  await variableOpenTarget.selectOption('variable');
+  const selectedVariable = variableEditor.getByRole('combobox', { name: t('dbx.button.open.variableTarget'), exact: true });
+  assert.equal(await selectedVariable.locator('option:checked').textContent(), '현재 페이지');
+  const openStep = variableEditor.locator('[data-button-step="open"]');
+  const moveOpenUp = openStep.getByRole('button', {
+    name: t('dbx.button.order.up', { name: t('dbx.button.open') }), exact: true,
+  });
+  await moveOpenUp.click();
+  assert.equal(await variableSave.isDisabled(), true);
+  await openStep.getByRole('button', {
+    name: t('dbx.button.order.down', { name: t('dbx.button.open') }), exact: true,
+  }).click();
+  await variableSave.click();
+  await variableEditor.waitFor({ state: 'hidden' });
+  const openVariable = variablePage.getByRole('button', { name: '페이지 열기 실행', exact: true })
+    .and(variablePage.locator('[data-database-button]'));
+  await openVariable.click();
+  const rowPreview = variablePage.locator('.qdb-row-overlay[data-mode="center"] .qdb-row-detail');
+  await rowPreview.waitFor();
+  await rowPreview.getByRole('heading', { name: '변수 대상', exact: true }).waitFor();
+  await variablePage.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await rowPreview.waitFor({ state: 'hidden' });
+
+  await openColumnPropertyEditor(variablePage, '페이지 열기 실행');
+  await variableOpenTarget.selectOption('url');
+  const earlyAddress = `${origin}/healthz?step=before-confirmation`;
+  await variableEditor.getByRole('textbox', { name: t('dbx.button.open.address'), exact: true }).fill(earlyAddress);
+  await variableEditor.getByRole('checkbox', { name: t('dbx.button.requireConfirmation'), exact: true }).check();
+  await variableEditor.getByRole('textbox', { name: t('dbx.button.confirm.message'), exact: true }).fill('주소를 연 뒤 계속할까요?');
+  await moveOpenUp.click();
+  await moveOpenUp.click();
+  assert.equal(await moveOpenUp.isDisabled(), true);
+  await variableSave.click();
+  await variableEditor.waitFor({ state: 'hidden' });
+  const [earlyTab] = await Promise.all([variablePage.waitForEvent('popup'), openVariable.click()]);
+  await earlyTab.waitForURL(earlyAddress);
+  const afterOpen = variablePage.getByRole('dialog', { name: '주소를 연 뒤 계속할까요?', exact: true });
+  await afterOpen.waitFor();
+  await earlyTab.close();
+  await afterOpen.getByRole('button', { name: t('dbx.button.run'), exact: true }).click();
+  await afterOpen.waitFor({ state: 'hidden' });
+  await variablePage.close();
+  console.log('Verified: a page variable opens the trigger row, and a URL can open before confirmation.');
 
   stage = 'delayed mutation and cell draft';
   let release!: () => void,

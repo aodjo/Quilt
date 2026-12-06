@@ -24,7 +24,7 @@ import { DatabaseNewRow } from './DatabaseNewRow';
 import { DatabaseToolbar } from './DatabaseToolbar';
 import { DatabaseSurface } from './DatabaseSurface';
 import type { ChangeOptionColor } from './CellValue';
-import type { RunDatabaseRowButton } from './DatabaseButtonCell';
+import { databaseButtonDestination, type RunDatabaseRowButton } from './DatabaseButtonCell';
 import { canMoveDatabaseRow, databaseRowMoveItem, DatabaseRowMoveDialog, type DatabaseRowMoveItem } from './DatabaseRowMoveDialog';
 import { useDatabaseRowHistory } from './useDatabaseRowHistory';
 import { useDatabaseHistoryShortcuts } from './useDatabaseHistoryShortcuts';
@@ -334,11 +334,12 @@ export function LinkedDatabaseBlock({
   const runButton: RunDatabaseRowButton = async (id, propertyId, expected, requestId, phase) => {
     const updated = await mutate({ type: 'row.runButton', id, propertyId, expected, requestId, phase });
     await refresh.current();
-    if (phase !== 'beforeConfirmation' && expected.open?.kind === 'row') {
+    const destination = databaseButtonDestination(updated, expected, phase);
+    if (destination?.kind === 'row') {
       const item = updated.rows.find((entry) => entry.id === id);
-      if (item) await openRow(item, updated.revision, expected.open.mode);
+      if (item) await openRow(item, updated.revision, destination.mode);
     }
-    return updated.buttonCreatedItem;
+    return updated;
   };
   const changeOptionColor: ChangeOptionColor = (id, optionId, color) =>
     editSourceProperty({ type: 'property.option.color', id, optionId, color });

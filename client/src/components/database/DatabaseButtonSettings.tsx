@@ -5,7 +5,7 @@ import {
   type DbButtonSettings, type DbButtonStep, type DbButtonVariable, type DbData, type DbProperty, type DbRowOpenMode,
 } from '../../../../worker/src/lib/database-types';
 import {
-  databaseButtonEdits, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError,
+  databaseButtonEdits, databaseButtonFormulaVariables, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError,
   databaseButtonVariableNames, databaseButtonVariableScopes,
 } from '../../../../worker/src/lib/database-button';
 import { buttonFormulaOutputError, validateFormula } from '../../../../worker/src/lib/database-formula';
@@ -45,6 +45,7 @@ function ButtonStepOrder({ settings, disabled, onChange }: {
     if (step === 'create') return t('dbx.button.create.enabled');
     if (step === 'notify') return t('dbx.button.notify.enabled');
     if (step === 'confirm') return t('dbx.button.order.confirm');
+    if (step === 'open') return t('dbx.button.open');
     if (step.startsWith('variables:')) {
       const group = settings.variables?.[Number(step.slice('variables:'.length))] ?? [];
       return t('dbx.button.variable.orderLabel', { names: group.map(({ name }) => name).join(', ') });
@@ -111,7 +112,8 @@ function ButtonEditFormula({ formula, label, expectedType, source, variables, on
     input.current?.setSelectionRange(caret.current, caret.current);
     caret.current = undefined;
   }, [formula]);
-  const error = validateFormula(formula, databaseButtonVariableNames(variables)) ??
+  const formulaVariables = databaseButtonFormulaVariables(variables);
+  const error = validateFormula(formula, databaseButtonVariableNames(formulaVariables)) ??
     (expectedType && buttonFormulaOutputError(formula, expectedType, source)
       ? t('dbx.button.formula.invalidResult', { type: t(`dbx.property.type.${expectedType}`) }) : null);
   return (
@@ -138,8 +140,8 @@ function ButtonEditFormula({ formula, label, expectedType, source, variables, on
           <option value="">{t('dbx.button.chooseProperty')}</option>
           {source.filter(({ type }) => type !== 'button')
             .map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-          {!!variables.length && <optgroup label={t('dbx.button.variable.title')}>
-            {variables.map(({ id, name }) => <option key={id} value={`variable:${id}`}>{name}</option>)}
+          {!!formulaVariables.length && <optgroup label={t('dbx.button.variable.title')}>
+            {formulaVariables.map(({ id, name }) => <option key={id} value={`variable:${id}`}>{name}</option>)}
           </optgroup>}
         </select>
       </label>
@@ -209,30 +211,36 @@ function ButtonPropertyEdits({ edits = [], properties, source, variables, label,
   </>;
 }
 
-function ButtonVariableGroup({ entries, available, source, create, full, onChange }: {
+function ButtonVariableGroup({ entries, available, source, create, createsPage, full, onChange }: {
   entries: DbButtonVariable[];
   available: readonly DbButtonVariable[];
   source: readonly DbProperty[];
   create: () => DbButtonVariable;
+  createsPage: boolean;
   full: boolean;
   onChange: (entries: DbButtonVariable[]) => void;
 }) {
   const { t } = useI18n();
+  const { pages } = useAppContext();
+  const sortedPages = Object.values(pages).sort((first, second) => first.title.localeCompare(second.title));
   return <fieldset className="qdb-button-settings qdb-button-variables">
     <legend>{t('dbx.button.variable.define')}</legend>
     {entries.map((entry) => {
       const label = entry.name.trim() || t('dbx.button.variable.name');
-      const patch = (update: Partial<DbButtonVariable>) =>
-        onChange(entries.map((current) => current.id === entry.id ? { ...current, ...update } : current));
+      const { id, name, page } = entry;
+      const replace = (next: DbButtonVariable) => onChange(entries.map((current) => current.id === id ? next : current));
       return <div className="qdb-button-variable" key={entry.id}>
         <div className="qdb-button-variable-heading">
           <label>
             {t('dbx.button.variable.name')}
-            <input maxLength={100} value={entry.name} onChange={(event) => patch({ name: event.currentTarget.value })} />
+            <input maxLength={100} value={name} onChange={(event) => replace({ ...entry, name: event.currentTarget.value })} />
           </label>
           <button type="button" className="qdb-property-icon-button" disabled={full}
             aria-label={t('dbx.button.variable.duplicate', { name: label })}
-            onClick={() => onChange([...entries, { ...create(), formula: entry.formula }])}>
+            onClick={() => {
+              const { id, name } = create();
+              onChange([...entries, page ? { id, name, page } : { id, name, formula: entry.formula }]);
+            }}>
             <Copy size={15} aria-hidden="true" />
           </button>
           <button type="button" className="qdb-property-icon-button"
@@ -241,8 +249,29 @@ function ButtonVariableGroup({ entries, available, source, create, full, onChang
             <Trash2 size={15} aria-hidden="true" />
           </button>
         </div>
-        <ButtonEditFormula label={t('dbx.button.variable.formula', { name: label })} formula={entry.formula}
-          source={source} variables={available} onChange={(formula) => patch({ formula })} />
+        <label>
+          {t('dbx.button.variable.valueKind')}
+          <select value={page ? 'page' : 'formula'} onChange={(event) =>
+            replace(event.currentTarget.value === 'page' ? { id, name, page: { kind: 'row' } } : { id, name, formula: '' })}>
+            <option value="formula">{t('dbx.button.variable.formulaValue')}</option>
+            <option value="page">{t('dbx.button.variable.pageValue')}</option>
+          </select>
+        </label>
+        {page ? <label>
+          {t('dbx.button.variable.reference')}
+          <select value={page.kind === 'page' ? `page:${page.pageId}` : page.kind} onChange={(event) => {
+            const value = event.currentTarget.value;
+            replace({ id, name, page: value === 'row' || value === 'created'
+              ? { kind: value } : { kind: 'page', pageId: value.slice('page:'.length) } });
+          }}>
+            <option value="row">{t('dbx.button.open.row')}</option>
+            {(createsPage || page.kind === 'created') && <option value="created">{t('dbx.button.create.openCreated')}</option>}
+            {page.kind === 'page' && !pages[page.pageId] &&
+              <option value={`page:${page.pageId}`}>{t('dbx.button.open.unavailable')}</option>}
+            {sortedPages.map(({ id, title }) => <option key={id} value={`page:${id}`}>{title || t('common.untitled')}</option>)}
+          </select>
+        </label> : <ButtonEditFormula label={t('dbx.button.variable.formula', { name: label })} formula={entry.formula}
+          source={source} variables={available} onChange={(formula) => replace({ id, name, formula })} />}
       </div>;
     })}
     <button type="button" className="qdb-property-text-button" disabled={full}
@@ -426,7 +455,8 @@ function ButtonNotificationSettings({ notify, properties, variables, onChange }:
         </select>
       </label>
     )}
-    <DatabaseButtonMessage message={notify.message} properties={properties} members={members} variables={variables}
+    <DatabaseButtonMessage message={notify.message} properties={properties} members={members}
+      variables={databaseButtonFormulaVariables(variables)}
       onChange={(message) => onChange({ ...notify, message })} />
   </>;
 }
@@ -476,6 +506,10 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
     order: entries.length ? settings.order : removeStep('variables', index),
   });
   const destination = settings.open;
+  const pageVariables = (destination ? variablesBefore('open') : allVariables).filter(({ page }) => !!page);
+  const destinationVariable = destination?.kind === 'variable' && pageVariables.find(({ id }) => id === destination.variableId);
+  const showOpenMode = destination?.kind === 'row' || destination?.kind === 'created' ||
+    (destination?.kind === 'variable' && (!destinationVariable || destinationVariable.page?.kind !== 'page'));
   const addressErrorId = useId();
   const invalidAddress = destination?.kind === 'url' && !!destination.url && !databaseButtonUrl(destination.url);
   const updateConfirmation = (field: 'message' | 'accept' | 'cancel', value: string) => {
@@ -485,6 +519,7 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
     if (kind === 'row' || kind === 'created') onChange({ ...settings, open: { kind, mode: 'center' } });
     else if (kind === 'page') onChange({ ...settings, open: { kind, pageId: '' } });
     else if (kind === 'url') onChange({ ...settings, open: { kind, url: '' } });
+    else if (kind === 'variable') onChange({ ...settings, open: { kind, variableId: pageVariables[0]?.id ?? '', mode: 'center' } });
     else onChange({ ...settings, open: undefined });
   };
   return (
@@ -497,7 +532,7 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
       </label>
       {variableGroups.map((entries, index) => <ButtonVariableGroup key={index} entries={entries}
         available={variablesBefore(`variables:${index}`)} source={data.schema.properties}
-        full={variableLimit} create={newVariable} onChange={(entries) => changeVariables(index, entries)} />)}
+        full={variableLimit} create={newVariable} createsPage={!!create} onChange={(entries) => changeVariables(index, entries)} />)}
       <button type="button" className="qdb-property-text-button" disabled={variableLimit}
         onClick={() => onChange({ ...settings, variables: [...variableGroups, [newVariable()]] })}>
         <Plus size={15} aria-hidden="true" />{t('dbx.button.variable.define')}
@@ -564,9 +599,22 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
           {create && <option value="created">{t('dbx.button.create.openCreated')}</option>}
           <option value="page">{t('dbx.button.open.page')}</option>
           <option value="url">{t('dbx.button.open.url')}</option>
+          {!!(pageVariables.length || destination?.kind === 'variable') &&
+            <option value="variable">{t('dbx.button.open.variable')}</option>}
         </select>
       </label>
-      {(destination?.kind === 'row' || destination?.kind === 'created') && (
+      {destination?.kind === 'variable' && <label>
+        {t('dbx.button.open.variableTarget')}
+        <select value={destination.variableId} onChange={(event) => onChange({
+          ...settings, open: { ...destination, variableId: event.currentTarget.value },
+        })}>
+          <option value="">{t('dbx.button.variable.choose')}</option>
+          {!!destination.variableId && !destinationVariable &&
+            <option value={destination.variableId}>{t('dbx.button.variable.unavailable')}</option>}
+          {pageVariables.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+        </select>
+      </label>}
+      {showOpenMode && (
         <label>
           {t('dbx.button.open.mode')}
           <select value={destination.mode} onChange={(event) => onChange({
@@ -619,9 +667,7 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         </label>
       ))}
       <ButtonStepOrder settings={settings} disabled={disabled} onChange={(order) => onChange({ ...settings, order })} />
-      {variableError && (variableGroups.length > 0 || variableError.startsWith('This variable')) && <p className="qdb-property-error" role="status">
-        {t('dbx.button.variable.invalid')}
-      </p>}
+      {variableError && <p className="qdb-property-error" role="status">{t('dbx.button.variable.invalid')}</p>}
     </fieldset>
   );
 }

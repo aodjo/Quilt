@@ -69,7 +69,7 @@ import { commentNotificationIds, usePageComments } from '../hooks/usePageComment
 import { DatabaseSurface } from './database/DatabaseSurface';
 import type { ChangeOptionColor } from './database/CellValue';
 import type { DbRowOpenMode } from '../../../worker/src/lib/database-types';
-import type { RunDatabaseRowButton } from './database/DatabaseButtonCell';
+import { databaseButtonDestination, type RunDatabaseRowButton } from './database/DatabaseButtonCell';
 import { DatabaseViewActionDialog } from './database/DatabaseViewActionDialog';
 import { DatabaseViewTabs } from './database/DatabaseViewTabs';
 import { canPinSidebarView } from '../../../worker/src/lib/sidebar-types';
@@ -692,11 +692,12 @@ function DatabasePanel({
   };
   const runButton: RunDatabaseRowButton = async (id, propertyId, expected, requestId, phase) => {
     const result = await mutate({ type: 'row.runButton', id, propertyId, expected, requestId, phase });
-    if (phase !== 'beforeConfirmation' && expected.open?.kind === 'row') {
+    const destination = databaseButtonDestination(result, expected, phase);
+    if (destination?.kind === 'row') {
       const item = result.rows.find((entry) => entry.id === id);
-      if (item) await showRow(item, expected.open.mode);
+      if (item) await showRow(item, destination.mode);
     }
-    return result.buttonCreatedItem;
+    return result;
   };
   const updateCell = (row: DbRow, property: DbProperty, value: DbValue) =>
     perform({ type: 'row.update', id: row.id, cells: { [property.id]: value } });

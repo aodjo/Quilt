@@ -1,14 +1,22 @@
 import { useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import type { DbButtonCreatedItem, DbButtonPhase, DbButtonSettings, DbProperty } from '../../../../worker/src/lib/database-types';
-import { databaseButtonSteps, databaseButtonUrl, databaseButtonUsesSequence } from '../../../../worker/src/lib/database-button';
+import type { DbButtonPhase, DbButtonSettings, DbData, DbProperty } from '../../../../worker/src/lib/database-types';
+import { databaseButtonPhaseSteps, databaseButtonSteps, databaseButtonUrl, databaseButtonUsesSequence } from '../../../../worker/src/lib/database-button';
 import { useI18n } from '../../i18n';
 import { useDatabaseButtonConfirmation } from './DatabaseButtonConfirmation';
 
+type ButtonResult = Pick<DbData, 'buttonCreatedItem' | 'buttonOpened'>;
+
 export type RunDatabaseButton = (
   propertyId: string, expected: DbButtonSettings, requestId?: string, phase?: DbButtonPhase,
-) => Promise<DbButtonCreatedItem | undefined>;
+) => Promise<ButtonResult>;
 export type RunDatabaseRowButton = (rowId: string, ...args: Parameters<RunDatabaseButton>) => ReturnType<RunDatabaseButton>;
+
+export function databaseButtonDestination(result: ButtonResult, settings: DbButtonSettings, phase?: DbButtonPhase) {
+  if (result.buttonOpened) return result.buttonOpened;
+  if (phase !== 'beforeConfirmation' && !databaseButtonUsesSequence(settings) && settings.open?.kind !== 'variable')
+    return settings.open;
+}
 
 export function DatabaseButtonCell({ property, run }: { property: DbProperty; run?: RunDatabaseButton }) {
   const { t } = useI18n();
@@ -28,10 +36,8 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
     setError('');
     let tab: Window | null = null;
     try {
-      const destination = phase === 'beforeConfirmation' ? undefined : settings.open;
-      const url = destination?.kind === 'url' ? databaseButtonUrl(destination.url) : null;
-      if (destination?.kind === 'url') {
-        if (!url) throw new Error(t('dbx.button.open.invalidAddress'));
+      if (settings.open?.kind === 'url' && databaseButtonPhaseSteps(settings, phase).includes('open')) {
+        if (!databaseButtonUrl(settings.open.url)) throw new Error(t('dbx.button.open.invalidAddress'));
         // Reserve the tab in the click, before the asynchronous permission and write checks.
         tab = window.open('about:blank', '_blank');
         if (!tab) throw new Error(t('dbx.button.open.popupBlocked'));
@@ -42,11 +48,16 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
         const signature = JSON.stringify(settings);
         if (press.current?.settings !== signature) press.current = { settings: signature, requestId: crypto.randomUUID() };
       }
-      const created = await run(property.id, settings, needsReceipt ? press.current?.requestId : undefined, phase);
-      if (phase === 'beforeConfirmation') return;
-      if (tab && !tab.closed && url) tab.location.replace(url);
+      const result = await run(property.id, settings, needsReceipt ? press.current?.requestId : undefined, phase);
+      const destination = databaseButtonDestination(result, settings, phase);
+      if (tab && !tab.closed) {
+        const url = destination?.kind === 'url' ? databaseButtonUrl(destination.url) : null;
+        if (!url) throw new Error(t('dbx.button.open.invalidAddress'));
+        tab.location.replace(url);
+      }
       if (destination?.kind === 'page') navigate(`/${encodeURIComponent(destination.pageId)}`);
       if (destination?.kind === 'created') {
+        const created = result.buttonCreatedItem;
         if (!created) throw new Error(t('dbx.button.create.missingCreated'));
         if (destination.mode === 'page') navigate(`/${encodeURIComponent(created.pageId)}`);
         else {
@@ -57,7 +68,7 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
           navigate(`${path}?${query}`);
         }
       }
-      press.current = undefined;
+      if (phase !== 'beforeConfirmation') press.current = undefined;
     } catch (cause) {
       tab?.close();
       throw cause;

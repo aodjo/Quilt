@@ -8,6 +8,7 @@ import type { Comment, DbData, DbMutation, DbProperty, DbRow } from '../../lib/a
 import { changedPropertyPatch } from '../../lib/databaseCells';
 import { onDatabaseRowPlacement } from '../../lib/databaseRowPlacement';
 import { createDatabaseOption } from '../../lib/databaseView';
+import { databaseButtonDestination } from './DatabaseButtonCell';
 import { RowProperties } from './RowProperties';
 import { PropertyEditor } from './PropertyEditor';
 import { RowDependencyLinks } from './RowDependencyLinks';
@@ -180,12 +181,12 @@ export function DatabaseRowPageProperties({
         onRunButton={canEdit
           ? async (propertyId, expected, requestId, phase) => {
               const result = await mutate({ type: 'row.runButton', id: row.id, propertyId, expected, requestId, phase });
-              if (phase !== 'beforeConfirmation' && currentDatabase.current === databaseId &&
-                  expected.open?.kind === 'row' && expected.open.mode !== 'page') {
-                const query = new URLSearchParams({ row: row.id, rowMode: expected.open.mode });
+              const destination = databaseButtonDestination(result, expected, phase);
+              if (currentDatabase.current === databaseId && destination?.kind === 'row' && destination.mode !== 'page') {
+                const query = new URLSearchParams({ row: row.id, rowMode: destination.mode });
                 navigate(`/${encodeURIComponent(databaseId)}?${query}`);
               }
-              return result.buttonCreatedItem;
+              return result;
             }
           : undefined}
         onChange={(propertyId, value) =>
