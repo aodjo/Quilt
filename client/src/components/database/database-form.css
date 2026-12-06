@@ -84,6 +84,7 @@
 
 .qdb-form-question :is(input:not([type='checkbox'], [type='radio']), textarea, select),
 .qdb-form-question-settings textarea,
+.qdb-form-option-edit input,
 .qdb-form-choice-dropdown summary {
   width: 100%;
   padding: 8px 10px;
@@ -94,6 +95,29 @@
   font: inherit;
   font-weight: 400;
   box-sizing: border-box;
+}
+
+.qdb-form-option-editor {
+  display: grid;
+  gap: 6px;
+}
+
+.qdb-form-option-edit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.qdb-form-option-edit input {
+  min-width: 0;
+}
+
+.qdb-form-option-edit button {
+  flex: none;
+}
+
+.qdb-form-option-editor > button {
+  justify-self: start;
 }
 
 .qdb-form-question textarea {

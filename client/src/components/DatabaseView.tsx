@@ -1143,8 +1143,10 @@ function DatabasePanel({
         </div>
       )}
       {view.type === 'form' && !archivedOnly ? <DatabaseFormView key={view.id} databaseId={pageId} view={view} data={data}
-        onSave={canConfigure && !publicLink ? (form, formProperties) =>
-          mutate({ type: 'view.update', id: view.id, patch: { form }, ...(formProperties.length && { formProperties }) }) : undefined} /> : <DatabaseSurface
+        onSave={canConfigure && !publicLink ? (form, formProperties, formPropertyEdits) =>
+          mutate({ type: 'view.update', id: view.id, patch: { form },
+            ...(formProperties.length && { formProperties }), ...(formPropertyEdits.length && { formPropertyEdits }),
+          }) : undefined} /> : <DatabaseSurface
         key={`${view.id}:${archivedOnly}`}
         databaseId={pageId}
         data={displayData}
