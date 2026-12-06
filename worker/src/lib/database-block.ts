@@ -3,10 +3,12 @@ import { isParseError, parseContent } from '../../../client/src/lib/editor/seria
 import { containsLinkedView } from './database-linked';
 import { flattenDocumentBlocks } from './document-blocks';
 
+export type DatabaseBlockMode = 'inline' | 'page' | 'form';
+
 export interface DatabaseBlockRequest {
   id: string;
   anchorId: string;
-  mode: 'inline' | 'page';
+  mode: DatabaseBlockMode;
 }
 
 export class DatabaseBlockConflict extends Error {}
@@ -45,7 +47,7 @@ export function insertDatabaseBlock(
   allowUninitialized = false,
 ): Block[] {
   const { blockId } = databaseBlockResult(id);
-  const paragraphId = `paragraph_${id}`;
+  const paragraphId = `paragraph_${mode === 'form' ? crypto.randomUUID() : id}`;
   const positions = flattenDocumentBlocks(blocks);
   if (positions.has(blockId) || positions.has(paragraphId) || containsLinkedView(blocks, id))
     throw new DatabaseBlockConflict('The database block identifier is already in use');

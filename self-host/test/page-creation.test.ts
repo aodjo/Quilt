@@ -104,7 +104,7 @@ async function fixture(origin = 'http://localhost:8788') {
 test('direct database creation seeds all layouts without sample rows and validates before inserting', async () => {
   const f = await fixture();
   try {
-    for (const layout of ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart']) {
+    for (const layout of ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart', 'form']) {
       const page = await f.create({
         type: 'database',
         title: 'Named ' + layout,
@@ -124,6 +124,11 @@ test('direct database creation seeds all layouts without sample rows and validat
         assert.equal(data.views[0]?.dateProperty, 'date');
         assert.equal(data.schema.properties.find((p) => p.id === 'date')?.type, 'date');
       }
+      if (layout === 'form') {
+        assert.deepEqual(data.views.map(({ type }) => type), ['form', 'table']);
+        assert.deepEqual(data.views[0]?.form?.questions.map(({ propertyId }) => propertyId), ['title', 'question-2']);
+        assert.equal(data.schema.properties.find(({ id }) => id === 'respondent')?.type, 'created_by');
+      }
     }
     const before = f.db.sqlite.prepare('SELECT COUNT(*) AS n FROM pages_meta').get()!.n;
     for (const body of [
@@ -139,6 +144,72 @@ test('direct database creation seeds all layouts without sample rows and validat
   } finally {
     await f.close();
   }
+});
+
+test('an inline form creates its response database once and records the respondent without exposing responses in the document publication', async () => {
+  const f = await fixture();
+  try {
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    const host = await f.create({ title: 'Survey document' });
+    const hostPath = `/api/pages/${host.id}`;
+    const initial = JSON.stringify([...text, ...blank]);
+    assert.equal((await f.req(`${hostPath}/content`, 'PUT', { content: initial })).status, 200);
+    const id = crypto.randomUUID();
+    const insert = (mode: string, actor = 'owner', anchorId = 'blank') =>
+      f.req(`${hostPath}/database-block`, 'POST', { id, mode, anchorId }, actor, { 'X-Workspace-Id': f.workspace.id });
+    assert.equal((await insert('form', 'member')).status, 403);
+    assert.equal((await insert('form', 'owner', text[0].id)).status, 409);
+    const attempts = await Promise.all([insert('form'), insert('form')]);
+    for (const response of attempts) {
+      assert.equal(response.status, 200, await response.clone().text());
+      assert.deepEqual(await response.json(), { sourceId: id, linkId: id, blockId: `linked_${id}` });
+    }
+    assert.equal((await insert('inline')).status, 409);
+    assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) AS n FROM pages_meta WHERE parent_id=?').get(host.id)!.n, 1);
+    const child = await (await f.req(`/api/pages/${id}`)).json() as Page;
+    assert.equal(child.parentId, host.id);
+    assert.equal(child.type, 'database');
+    const body = String(f.content(host.id).content);
+    const blocks = JSON.parse(body) as Array<{ id: string; type: string; props: { linkedViewId?: string } }>;
+    assert.deepEqual(blocks[0], text[0]);
+    assert.equal(blocks[1]?.props.linkedViewId, id);
+    assert.equal(blocks[2]?.type, 'paragraph');
+
+    const source = `/api/database/${id}`;
+    const form = `${source}/forms/default`;
+    const questions = (await (await f.req(form, 'GET', undefined, 'member')).json()) as {
+      questions: Array<{ propertyId: string; maxChoices?: number; options?: unknown[] }>;
+    };
+    assert.deepEqual(questions.questions.map(({ propertyId }) => propertyId), ['title', 'question-2']);
+    assert.equal(questions.questions[1]?.maxChoices, 1);
+    assert.equal(questions.questions[1]?.options?.length, 3);
+    assert.equal((await f.req(source, 'GET', undefined, 'member')).status, 403);
+    const submit = (title: string) => f.req(form, 'POST', { submissionId: crypto.randomUUID(),
+      answers: { title, 'question-2': ['option-2'] } }, 'member');
+    assert.equal((await submit('Private named response')).status, 200);
+    assert.equal((await f.req(`${form}/sharing`, 'PUT', { audience: 'workspace', workspaceAnonymous: true })).status, 200);
+    assert.equal((await submit('Private anonymous response')).status, 200);
+    const saved = await (await f.req(source)).json() as DbData;
+    assert.deepEqual(saved.views.map(({ id, type }) => [id, type]), [['default', 'form'], ['responses', 'table']]);
+    assert.deepEqual(saved.rows.map(({ createdBy }) => createdBy), ['member', undefined]);
+    assert.deepEqual(saved.rows.map(({ id }) => saved.computed?.[id]?.respondent), ['member', null]);
+    const linkedPath = `/api/database/linked/${id}`;
+    const linked = await (await f.req(linkedPath)).json() as { data: DbData; viewRevision: string };
+    assert.deepEqual(linked.data.rows, []);
+    assert.equal(linked.data.views[0]?.type, 'form');
+    assert.equal((await f.req(linkedPath, 'PATCH', { viewRevision: linked.viewRevision,
+      view: { ...linked.data.views[0], type: 'table' } })).status, 400);
+
+    assert.equal((await f.req(`${hostPath}/sharing`, 'PUT', { access: 'link', permission: 'view' })).status, 200);
+    const published = await f.req(`/api/hosting/pages/${host.id}/publication`, 'PUT', { title: host.title, content: body });
+    assert.equal(published.status, 200, await published.clone().text());
+    const { publication: { slug } } = await published.json() as { publication: { slug: string } };
+    const snapshot = await (await f.req(`/api/public/${slug}`, 'GET', undefined, 'anonymous')).json() as { content: string };
+    assert.ok(snapshot.content.includes('Must survive'));
+    assert.ok(!snapshot.content.includes('Private named response'));
+    assert.ok(!snapshot.content.includes('linkedSnapshot'));
+    assert.ok(!snapshot.content.includes(id));
+  } finally { await f.close(); }
 });
 
 test('creation UUID retries atomically acknowledge the same request and reject scope or layout collisions', async () => {

@@ -24,8 +24,9 @@ export interface DatabaseBlockWrite extends DatabaseBlockRequest {
 export async function planDatabaseBlock(
   pageId: string, request: DatabaseBlockRequest, actor: User, locale: Locale, workspaceId?: string,
 ): Promise<DatabaseBlockWrite> {
-  const data = initialDatabaseData('', 'table', locale);
+  const data = initialDatabaseData('', request.mode === 'form' ? 'form' : 'table', locale);
   const id = request.id;
+  const { form: _form, ...initialView } = data.views[0]!;
   const hash = await crypto.subtle.digest(
     'SHA-256', encoder.encode(JSON.stringify(['database-block', actor.id, request.anchorId, request.mode])),
   );
@@ -35,7 +36,7 @@ export async function planDatabaseBlock(
     pageId,
     workspaceId,
     sourceContent: JSON.stringify(data),
-    link: { id, sourceId: id, pageId, requestHash, viewJson: JSON.stringify({ ...data.views[0], id }) },
+    link: { id, sourceId: id, pageId, requestHash, viewJson: JSON.stringify({ ...initialView, id }) },
   };
 }
 

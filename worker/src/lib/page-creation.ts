@@ -112,6 +112,7 @@ export function initialDatabaseData(
     propertyOrder: ['title'],
     widths: {},
   };
+  const views = [view];
   if (type === 'board') {
     const optionIds = { todo: 'todo', inProgress: 'doing', complete: 'done' };
     properties.push({
@@ -128,6 +129,16 @@ export function initialDatabaseData(
   } else if (type === 'calendar' || type === 'timeline') {
     properties.push({ id: 'date', name: ko ? '날짜' : 'Date', type: 'date' });
     view.dateProperty = 'date';
+  } else if (type === 'form') {
+    properties[0] = { id: 'title', name: ko ? '질문 1' : 'Question 1', type: 'title' };
+    properties.push({ id: 'respondent', name: ko ? '응답자' : 'Respondent', type: 'created_by' }, {
+      id: 'question-2', name: ko ? '질문 2' : 'Question 2', type: 'multi_select',
+      options: [1, 2, 3].map((index) => ({ id: `option-${index}`, name: `${ko ? '옵션' : 'Option'} ${index}`, color: 'default' })),
+    });
+    view.propertyOrder = properties.map(({ id }) => id);
+    view.form = { questions: [{ propertyId: 'title' }, { propertyId: 'question-2', choiceDisplay: 'list', maxChoices: 1 }],
+      workspaceResponses: true };
+    views.push({ ...view, id: 'responses', name: ko ? '응답' : 'Responses', type: 'table', form: undefined });
   }
   return normalizeDatabase({
     version: 2,
@@ -135,7 +146,7 @@ export function initialDatabaseData(
     title,
     schema: { properties },
     rows: [],
-    views: [view],
+    views,
     defaultViewId: 'default',
   });
 }
