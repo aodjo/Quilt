@@ -9655,8 +9655,46 @@ try {
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), `${origin}${responsePath}`);
   await formVisitor.reload();
   await formVisitor.getByRole('alert').getByText(t('dbx.form.unavailable')).waitFor();
-  await formVisitor.close();
   console.log('Verified: public form links use the saved submit label, color and confirmation, accept anonymous responses, and close independently');
+
+  stage = 'confirm deletion of a form view while keeping submitted rows';
+  await updateFormSharing(() => audience.selectOption('public'));
+  const deletionResponsePath = await formLink.getAttribute('href');
+  assert.ok(deletionResponsePath && deletionResponsePath !== publicResponsePath);
+  await shareDialog.getByRole('button', { name: t('dbx.close'), exact: true }).click();
+  await formVisitor.goto(`${origin}${deletionResponsePath}`);
+  await formVisitor.getByRole('textbox', { name: '요청 제목', exact: true }).waitFor();
+  const intakeView = afterPublic.views.find(({ type }) => type === 'form')!;
+  const intakeFormTab = page.locator('.qdb-view-tabs').getByRole('tab', { name: intakeView.name, exact: true });
+  const intakeViewMenu = page.locator('.qdb-view-menu');
+  const formDeleteDialog = page.getByRole('dialog', {
+    name: t('dbx.form.deleteViewTitle', { name: intakeView.name }), exact: true,
+  });
+  const deleteFormDescription = formDeleteDialog.getByText(t('dbx.form.deleteViewDescription'), { exact: true });
+  await intakeFormTab.click();
+  await intakeViewMenu.getByRole('menuitem', { name: t('dbx.viewMenu.delete'), exact: true }).click();
+  await deleteFormDescription.waitFor();
+  await formDeleteDialog.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+  await intakeFormTab.waitFor();
+  await formVisitor.reload();
+  await formVisitor.getByRole('textbox', { name: '요청 제목', exact: true }).waitFor();
+
+  await intakeFormTab.click();
+  await intakeViewMenu.getByRole('menuitem', { name: t('dbx.viewMenu.edit'), exact: true }).click();
+  const intakeViewSettings = page.getByRole('dialog', { name: t('dbx.viewSettings'), exact: true });
+  await intakeViewSettings.getByRole('button', { name: t('dbx.deleteView'), exact: true }).click();
+  await deleteFormDescription.waitFor();
+  await formDeleteDialog.getByRole('button', { name: t('dbx.form.deleteViewConfirm'), exact: true }).click();
+  await formDeleteDialog.waitFor({ state: 'detached' });
+  await intakeFormTab.waitFor({ state: 'detached' });
+  await page.locator('.qdb-page').getByText('외부 사용자의 응답', { exact: true }).waitFor();
+  const afterFormDeletion = await request<DbData>(owner, intakeEndpoint);
+  assert.deepEqual(afterFormDeletion.rows, afterPublic.rows);
+  assert.ok(!afterFormDeletion.views.some(({ id }) => id === intakeView.id));
+  await formVisitor.reload();
+  await formVisitor.getByRole('alert').getByText(t('dbx.form.unavailable')).waitFor();
+  await formVisitor.close();
+  console.log('Verified: form deletion explains response retention, supports cancellation, and retires the link when confirmed');
 
   stage = 'submission pages have independent read and edit access';
   const submissionsDb = await create('제출물 사용 권한');

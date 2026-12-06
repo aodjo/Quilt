@@ -32,6 +32,7 @@ import { DatabaseDependencySettings } from './DatabaseDependencySettings';
 import { DatabaseFilterSettings } from './DatabaseFilterSettings';
 import { DatabaseGroupSettings } from './DatabaseGroupSettings';
 import { DatabasePropertyManager, type DatabasePropertyManagement } from './DatabasePropertyManager';
+import { DatabaseViewActionDialog } from './DatabaseViewActionDialog';
 import { ViewSettingsOverview, type ViewSettingsLock } from './ViewSettingsOverview';
 import './view-settings-panel.css';
 import './row-hierarchy.css';
@@ -248,7 +249,7 @@ export function ViewSettings({
       setBusy(false);
     }
   };
-  return createPortal(
+  const settingsDialog = createPortal(
     <dialog
       ref={dialog}
       className={`qdb-settings${panel ? ' qdb-view-settings-panel' : ''}`}
@@ -783,11 +784,11 @@ export function ViewSettings({
             <button
               type="button"
               className="qdb-danger"
-              onClick={() => void remove()}
+              onClick={view.type === 'form' ? () => setConfirm(true) : () => void remove()}
               disabled={busy}
             >
               <Trash2 size={14} />
-              {t(confirm ? 'dbx.confirmDeleteView' : 'dbx.deleteView')}
+              {t(confirm && view.type !== 'form' ? 'dbx.confirmDeleteView' : 'dbx.deleteView')}
             </button>
           )}
           <button type="button" onClick={onClose} disabled={busy}>
@@ -818,4 +819,11 @@ export function ViewSettings({
     </dialog>,
     document.body,
   );
+  return <>
+    {settingsDialog}
+    {view.type === 'form' && confirm && onDelete && !readOnly && (
+      <DatabaseViewActionDialog mode="deleteForm" label={view.name}
+        onConfirm={async () => { await onDelete(); onClose(); }} onClose={() => setConfirm(false)} />
+    )}
+  </>;
 }

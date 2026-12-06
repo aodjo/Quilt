@@ -4,7 +4,7 @@ import { useI18n } from '../../i18n';
 import './row-hierarchy.css';
 
 interface Props {
-  mode: 'rename' | 'delete' | 'deleteProperty' | 'purgeProperty' | 'purgeProperties';
+  mode: 'rename' | 'delete' | 'deleteForm' | 'deleteProperty' | 'purgeProperty' | 'purgeProperties';
   label: string;
   onConfirm: (name: string) => Promise<unknown>;
   onClose: () => void;
@@ -13,6 +13,9 @@ interface Props {
 const destructiveActions = {
   delete: {
     title: 'dbx.viewMenu.delete', description: 'dbx.viewMenu.deleteDescription', confirm: 'dbx.viewMenu.confirmDelete',
+  },
+  deleteForm: {
+    title: 'dbx.form.deleteViewTitle', description: 'dbx.form.deleteViewDescription', confirm: 'dbx.form.deleteViewConfirm',
   },
   deleteProperty: {
     title: 'dbx.property.delete', description: 'dbx.property.confirmDelete', confirm: 'dbx.property.deleteConfirm',
@@ -33,7 +36,7 @@ export function DatabaseViewActionDialog({ mode, label, onConfirm, onClose }: Pr
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const deletion = mode === 'rename' ? undefined : destructiveActions[mode];
-  const title = t(deletion?.title ?? 'dbx.viewMenu.rename');
+  const title = t(deletion?.title ?? 'dbx.viewMenu.rename', { name: label });
 
   useEffect(() => {
     const element = dialog.current!;

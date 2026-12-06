@@ -232,7 +232,7 @@ function DatabasePanel({
   const [viewAction, setViewAction] = useState<{
     id: string;
     label: string;
-    mode: 'rename' | 'delete';
+    mode: 'rename' | 'delete' | 'deleteForm';
   }>();
   const [copiedViewLink, setCopiedViewLink] = useState(false);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -1066,7 +1066,7 @@ function DatabasePanel({
           } : undefined}
           onDuplicate={canConfigure ? (entry) => void duplicateView(entry) : undefined}
           onDelete={canConfigure && data.views.length > 1 ? (entry) => {
-            setViewAction({ id: entry.id, label: viewLabel(entry), mode: 'delete' });
+            setViewAction({ id: entry.id, label: viewLabel(entry), mode: entry.type === 'form' ? 'deleteForm' : 'delete' });
           } : undefined}
           onMove={canConfigure ? (id, beforeId) => perform({ type: 'view.move', id, beforeId }) : undefined}
           onCopy={(entry) => void copyViewLink(entry)}
@@ -1526,9 +1526,9 @@ function DatabasePanel({
           mode={viewAction.mode}
           label={viewAction.label}
           onConfirm={(name) =>
-            viewAction.mode === 'delete'
-              ? deleteView(viewAction.id)
-              : mutate({ type: 'view.update', id: viewAction.id, patch: { name } })
+            viewAction.mode === 'rename'
+              ? mutate({ type: 'view.update', id: viewAction.id, patch: { name } })
+              : deleteView(viewAction.id)
           }
           onClose={() => setViewAction(undefined)}
         />

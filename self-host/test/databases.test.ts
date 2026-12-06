@@ -322,7 +322,11 @@ test('form submission roles grant only the submitted page and allow only its cap
     assert.equal((await f.req('other', `/api/database/submission-pages/${pages.view}`)).status, 404);
     await share('full', true);
     assert.deepEqual((await submit('Anonymous has no page')).result, { success: true });
-    await f.mutate({ type: 'view.delete', id: 'survey' });
+    const existingResponses = (await f.get()).rows;
+    const afterDeletion = await f.mutate({ type: 'view.delete', id: 'survey' });
+    assert.deepEqual(afterDeletion.rows, existingResponses);
+    assert.equal((await f.req('member', path)).status, 404);
+    assert.equal((await post({ submissionId: crypto.randomUUID(), answers: { title: 'After deletion' } })).status, 404);
     assert.equal((await f.req('member', editPath)).status, 200);
   } finally { await f.close(); }
 });
