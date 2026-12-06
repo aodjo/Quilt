@@ -5302,7 +5302,7 @@ test('duplicating a database copies its owned sources and saves independent view
   }
 });
 
-test('duplicate database checks the parent and rejects embedded row content without committing a partial page', async () => {
+test('duplicate database checks the parent and rejects missing embedded view references without committing a partial page', async () => {
   const f = await fixture();
   try {
     const parent = await f.create('Parent', 'doc');
@@ -5342,6 +5342,7 @@ test('duplicate database checks the parent and rejects embedded row content with
     assert.equal((await f.req('owner', `${f.endpoint}/linked`, 'POST', {
       id: linkId, pageId, view: { ...allowedView, id: linkId },
     })).status, 200);
+    f.db.sqlite.prepare('DELETE FROM linked_database_views WHERE id=?').run(linkId);
     const count = () => f.db.sqlite.prepare('SELECT count(*) AS count FROM pages_meta WHERE parent_id=?').get(parent.id)?.count;
     const before = count();
     assert.equal((await duplicate(true, 'embedded')).status, 409);
@@ -5354,6 +5355,81 @@ test('duplicate database checks the parent and rejects embedded row content with
   } finally {
     await f.close();
   }
+});
+
+test('duplicating a database copies nested row documents and keeps inline database layouts empty', async () => {
+  const f = await fixture();
+  try {
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    await f.addRow('row', 'Parent row');
+    const { pageId } = await (await f.req('owner', `${f.endpoint}/row/row/page`)).json() as { pageId: string };
+    const create = async (title: string, parentId: string) => {
+      const response = await f.req('owner', '/api/pages', 'POST', { title, parentId }, headers);
+      assert.equal(response.status, 200, await response.clone().text());
+      return response.json() as Promise<Page>;
+    };
+    const child = await create('Subpage', pageId);
+    const deeper = await create('Another level', child.id);
+    const childBody = templateBody('Subpage content');
+    const deepBody = templateBody('Deeper content');
+    assert.equal((await f.req('owner', `/api/pages/${child.id}/content`, 'PUT', { content: childBody }, headers)).status, 200);
+    assert.equal((await f.req('owner', `/api/pages/${deeper.id}/content`, 'PUT', { content: deepBody }, headers)).status, 200);
+    const rowBody = JSON.stringify([
+      { id: 'child', type: 'paragraph', props: {}, children: [], content: [{ type: 'mention', mentionType: 'page', id: child.id, name: 'Subpage' }] },
+      { id: 'nested-table', type: 'paragraph', props: {}, children: [], content: [] },
+    ]);
+    assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content: rowBody }, headers)).status, 200);
+    const databaseId = crypto.randomUUID();
+    const embedded = await f.req('owner', `/api/pages/${pageId}/database-block`, 'POST',
+      { id: databaseId, anchorId: 'nested-table', mode: 'inline' }, headers);
+    assert.equal(embedded.status, 200, await embedded.clone().text());
+    const databasePath = `/api/database/${databaseId}`;
+    const now = new Date().toISOString();
+    assert.equal((await f.req('owner', databasePath + '/mutate', 'POST',
+      { type: 'property.add', property: { id: 'inner', type: 'text', name: 'Inner notes' } }, headers)).status, 200);
+    assert.equal((await f.req('owner', databasePath + '/mutate', 'POST',
+      { type: 'row.add', row: { id: 'inner', cells: { title: 'Nested row' }, createdAt: now, updatedAt: now } }, headers)).status, 200);
+    const externalView = crypto.randomUUID(), external = await f.create('Shared reference');
+    const externalData = await (await f.req('owner', `/api/database/${external.id}`, 'GET', undefined, headers)).json() as DbData;
+    assert.equal((await f.req('owner', `/api/database/${external.id}/linked`, 'POST',
+      { id: externalView, pageId, view: { ...externalData.views[0], id: externalView } }, headers)).status, 200);
+    const duplicate = (withContent: boolean) => f.req('owner', `${f.endpoint}/duplicate`, 'POST',
+      { withContent, requestId: crypto.randomUUID() }, headers);
+    const result = await duplicate(true);
+    assert.equal(result.status, 201, await result.clone().text());
+    const copy = await result.json() as Page;
+    const getDatabase = async (id: string) => (await (await f.req('owner', `/api/database/${id}`, 'GET', undefined, headers)).json()) as DbData;
+    const getPage = async (id: string) => (await (await f.req('owner', `/api/pages/${id}`, 'GET', undefined, headers)).json()) as Page & { content: string };
+    const rowCopyId = (await getDatabase(copy.id)).rows[0]?.pageId;
+    assert.ok(rowCopyId && rowCopyId !== pageId);
+    const rowCopy = await getPage(rowCopyId);
+    const blocks = JSON.parse(rowCopy.content) as { type: string; props: { linkedViewId?: string }; content: Array<{ id: string }> }[];
+    const childCopyId = blocks.find(({ content }) => content[0]?.id)?.content[0]?.id;
+    assert.ok(childCopyId && childCopyId !== child.id);
+    const childCopy = await getPage(childCopyId);
+    assert.equal(childCopy.parentId, rowCopyId);
+    assert.equal(childCopy.content, childBody);
+    const deeperCopy = f.db.sqlite.prepare('SELECT id FROM pages_meta WHERE parent_id=?').get(childCopyId)?.id;
+    assert.equal(typeof deeperCopy, 'string');
+    assert.equal((await getPage(String(deeperCopy))).content, deepBody);
+    const copiedLinks = blocks.flatMap(({ props }) => props.linkedViewId ? [props.linkedViewId] : []);
+    assert.equal(copiedLinks.length, 2);
+    assert.notEqual(copiedLinks[0], databaseId);
+    assert.notEqual(copiedLinks[1], externalView);
+    const embeddedResponse = await f.req('owner', `/api/database/linked/${copiedLinks[0]}`, 'GET', undefined, headers);
+    assert.equal(embeddedResponse.status, 200);
+    const copiedEmbedded = await embeddedResponse.json() as { sourceId: string; data: DbData };
+    assert.notEqual(copiedEmbedded.sourceId, databaseId);
+    assert.deepEqual(copiedEmbedded.data.rows, []);
+    assert.equal(copiedEmbedded.data.schema.properties.some(({ id }) => id === 'inner'), true);
+    assert.equal((await getPage(copiedEmbedded.sourceId)).parentId, rowCopyId);
+    assert.equal((await getDatabase(databaseId)).rows[0]?.cells.title, 'Nested row');
+    const linked = await (await f.req('owner', `/api/database/linked/${copiedLinks[1]}`, 'GET', undefined, headers)).json() as { sourceId: string };
+    assert.equal(linked.sourceId, external.id);
+    const withoutContent = await duplicate(false);
+    assert.equal(withoutContent.status, 201, await withoutContent.clone().text());
+    assert.deepEqual((await getDatabase((await withoutContent.json() as Page).id)).rows, []);
+  } finally { await f.close(); }
 });
 
 test('linked table property operations update the source schema and only the targeted linked placement', async () => {
