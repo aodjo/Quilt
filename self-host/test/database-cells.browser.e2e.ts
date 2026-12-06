@@ -11,6 +11,7 @@ import { chromium, type BrowserContext, type Page as BrowserPage } from 'playwri
 import { Hono } from 'hono';
 import { getRequestListener } from '@hono/node-server';
 import type { AppEnv, Comment, Page } from '../../worker/src/types';
+import { DATABASE_COLORS } from '../../worker/src/lib/database-types';
 import type { DbData, DbMutation, DbProperty, DbRow } from '../../worker/src/lib/database-types';
 import { startSession } from '../../worker/src/lib/session';
 import { createWorkspace } from '../../worker/src/db/workspaces';
@@ -3573,12 +3574,10 @@ try {
       (property) => property.id === 'tags',
     )!.options!;
     assert.ok(options.some((option) => option.id === 'concurrent-option'));
-    assert.ok(options.find((option) => option.id === optionId)!.color);
-    assert.ok(
-      mutations.some(
-        (action) => action.type === 'property.option.add' && action.option.name === '새 태그',
-      ),
-    );
+    const creation = mutations.find((action) => action.type === 'property.option.add' && action.option.name === '새 태그');
+    assert.ok(creation?.type === 'property.option.add');
+    assert.ok(DATABASE_COLORS.some((color) => color === creation.option.color));
+    assert.equal(options.find((option) => option.id === optionId)?.color, creation.option.color);
     await current.keyboard.press('Escape');
     assert.ok((await cell('alpha', 'tags').innerText()).includes('새 태그'));
   } finally {

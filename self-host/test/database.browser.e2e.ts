@@ -433,20 +433,33 @@ try {
   await tagSearch.waitFor();
   assert.equal(await tagSearch.inputValue(), '백엔드');
   await tags.getByTitle(t('dbx.cell.changeOptionColor', { name: '백엔드' }), { exact: true }).click();
-  await tagColors.getByRole('button', { name: t('dbx.property.color.blue'), exact: true }).click();
+  const defaultSwatch = tagColors.getByRole('button', { name: t('dbx.property.color.default'), exact: true });
+  const graySwatch = tagColors.getByRole('button', { name: t('dbx.property.color.gray'), exact: true });
+  const swatchFill = (button: typeof defaultSwatch) =>
+    button.locator('.qdb-cell-option-swatch').evaluate((swatch) => getComputedStyle(swatch).backgroundColor);
+  assert.notEqual(await swatchFill(defaultSwatch), await swatchFill(graySwatch));
+  await defaultSwatch.click();
   await tagColors.waitFor({ state: 'hidden' });
-  await tags.getByRole('option', { name: '백엔드', exact: true }).locator('.qdb-color-blue').waitFor();
+  await tags.getByRole('option', { name: '백엔드', exact: true }).locator('.qdb-color-default').waitFor();
   await poll((data) => {
     const tag = data.schema.properties.find(({ id }) => id === 'tags')?.options?.find(({ id }) => id === 'backend');
-    return tag?.color === 'blue' &&
+    return tag?.color === 'default' &&
       JSON.stringify(data.rows.find(({ id }) => id === 'alpha')?.cells.tags) === '["frontend","backend"]';
   }, 'Recoloring must preserve both selected tags');
   await page.keyboard.press('Escape');
   await tags.waitFor({ state: 'hidden' });
   await page.reload();
-  const backendChips = page.locator('.qdb-table [data-property-id="tags"] .qdb-color-blue').filter({ hasText: '백엔드' });
+  const backendChips = page.locator('.qdb-table [data-property-id="tags"] .qdb-color-default').filter({ hasText: '백엔드' });
   await backendChips.first().waitFor();
   assert.equal(await backendChips.count(), 2);
+  await openColumnPropertyEditor(page, '태그');
+  const optionColor = (id: string) => propertyDialog.locator(`[data-option-id="${id}"] select`);
+  assert.equal(await optionColor('backend').inputValue(), 'default');
+  await optionColor('frontend').selectOption('gray');
+  await propertyDialog.getByRole('button', { name: t('dbx.property.save'), exact: true }).click();
+  await propertyDialog.waitFor({ state: 'hidden' });
+  assert.deepEqual((await get()).schema.properties.find(({ id }) => id === 'tags')?.options?.map(({ color }) => color),
+    ['gray', 'default']);
   const changedDue = `${today.slice(0, 7)}-17`;
   await activate('due');
   const date = page.getByRole('dialog', { name: '마감일', exact: true });
@@ -5537,6 +5550,14 @@ try {
   const background = (cell: ReturnType<typeof colorCell>) => cell.evaluate((element) => getComputedStyle(element).backgroundColor);
   assert.notEqual(await background(colorCell('color-high', 'title')), await background(colorCell('color-neutral', 'title')));
   await screenshot('conditional-color-table', colorPage);
+  await mutate({ type: 'property.option.color', id: 'color-tags', optionId: 'color-green', color: 'default' }, colorDatabase.id);
+  await colorPage.reload();
+  await colorCell('color-high', 'color-tags').locator('.qdb-color-default').waitFor();
+  await assertColor(colorCell('color-high', 'color-tags'));
+  await assertColor(colorCell('color-high', 'title'), 'blue', 'row');
+  await mutate({ type: 'property.option.color', id: 'color-tags', optionId: 'color-green', color: 'green' }, colorDatabase.id);
+  await colorPage.reload();
+  await assertColor(colorCell('color-high', 'color-tags'), 'green', 'property');
 
   await openColorSettings();
   await configureColorCondition(colorRuleFields.nth(0), 'is_checked');
