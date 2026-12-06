@@ -71,6 +71,17 @@ export interface DbButtonCreatedItem {
   rowId: string;
   pageId: string;
 }
+export const MAX_BUTTON_PAGE_EDIT_ACTIONS = 5;
+export interface DbButtonEditPages {
+  databaseId: string | null;
+  selection: { kind: 'all' } | {
+    kind: 'filtered';
+    mode: DbFilterMode;
+    filters: DbFilterExpression[];
+    propertyTypes: Record<string, DbPropertyType>;
+  };
+  edits: DbButtonEdit[];
+}
 export const MAX_BUTTON_MESSAGE_LENGTH = 2000;
 export const MAX_BUTTON_MESSAGE_PARTS = 24;
 export const BUTTON_MESSAGE_CONTEXT = ['row', 'creator', 'actor', 'runDate', 'runTime'] as const;
@@ -87,6 +98,7 @@ export interface DbButtonSettings {
   confirm?: { message: string; accept: string; cancel: string };
   open?: DbButtonOpen;
   edits?: DbButtonEdit[];
+  editPages?: DbButtonEditPages[];
   notify?: {
     recipients: { kind: 'people'; userIds: string[] } | { kind: 'property'; propertyId: string };
     message: string | DbButtonMessagePart[];

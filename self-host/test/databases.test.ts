@@ -272,6 +272,102 @@ test('database button notifications reach eligible fixed or row recipients once 
   }
 });
 
+test('database button page edits apply matching and all-page actions atomically across destinations', async () => {
+  const f = await fixture();
+  try {
+    const reviews = await f.create('Reviews');
+    const queue = await f.create('Queue');
+    const endpoint = (page: Page) => `/api/database/${page.id}`;
+    const mutate = async (database: Page, action: DbMutation) => {
+      const response = await f.req('owner', endpoint(database) + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as DbData;
+    };
+    const read = async (database: Page) => await (await f.req('owner', endpoint(database))).json() as DbData;
+    const stamp = '2026-12-06T00:00:00.000Z';
+    const row = (id: string, cells: Record<string, DbValue> = {}) => ({
+      id, cells: { title: id, ...cells }, createdAt: stamp, updatedAt: stamp,
+    });
+    for (const database of [f.page, reviews, queue])
+      await mutate(database, { type: 'property.add', property: { id: 'done', name: 'Done', type: 'checkbox' } });
+    await mutate(reviews, { type: 'property.add', property: { id: 'priority', name: 'Priority', type: 'number' } });
+    await mutate(f.page, { type: 'row.add', row: row('launch') });
+    for (const entry of [
+      row('review-urgent', { priority: 0 }), row('review-high', { priority: 10 }),
+      row('review-other', { priority: 0 }), row('review-archive', { priority: 10 }),
+    ]) await mutate(reviews, { type: 'row.add', row: entry });
+    for (const id of ['first', 'second']) await mutate(queue, { type: 'row.add', row: row(id) });
+    const rowPage = async (id: string) => {
+      const response = await f.req('owner', `${endpoint(reviews)}/row/${id}/page`);
+      assert.equal(response.status, 200);
+      return (await response.json() as { pageId: string }).pageId;
+    };
+    await rowPage('review-high');
+    assert.equal((await f.req('owner', `/api/pages/${await rowPage('review-archive')}/archive`, 'PUT',
+      { archived: true })).status, 200);
+    const edits = [{ propertyId: 'done', propertyType: 'checkbox', value: true }] as const;
+    const settings: DbButtonSettings = {
+      edits: [...edits],
+      editPages: [
+        {
+          databaseId: reviews.id,
+          selection: { kind: 'filtered', mode: 'and', propertyTypes: { title: 'title', priority: 'number' }, filters: [
+            { id: 'choices', type: 'group', mode: 'or', filters: [
+              { id: 'name', propertyId: 'title', operator: 'contains', value: 'urgent' },
+              { id: 'score', propertyId: 'priority', operator: 'gte', value: 10 },
+            ] },
+          ] },
+          edits: [...edits],
+        },
+        { databaseId: queue.id, selection: { kind: 'all' }, edits: [...edits] },
+      ],
+      create: { databaseId: reviews.id, templateId: null,
+        edits: [{ propertyId: 'title', propertyType: 'title', value: 'New urgent item' }] },
+    };
+    await mutate(f.page, { type: 'property.add', property: { id: 'action', name: 'Apply', type: 'button', button: settings } });
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'edit',
+    })).status, 200);
+    const press = {
+      type: 'row.runButton', id: 'launch', propertyId: 'action', requestId: crypto.randomUUID(), expected: settings,
+    } as const;
+    const blocked = await f.req('member', endpoint(f.page) + '/mutate', 'POST', press);
+    assert.equal(blocked.status, 403, await blocked.clone().text());
+    assert.equal((await f.get()).rows[0].cells.done, undefined);
+    f.db.sqlite.exec(`CREATE TEMP TRIGGER force_edit_pages_conflict BEFORE UPDATE ON page_content
+      WHEN OLD.page_id='${queue.id}' BEGIN SELECT RAISE(IGNORE); END`);
+    try {
+      const conflicted = await f.req('owner', endpoint(f.page) + '/mutate', 'POST', press);
+      assert.equal(conflicted.status, 409, await conflicted.clone().text());
+      assert.equal((await f.get()).rows[0].cells.done, undefined);
+      assert.deepEqual((await read(reviews)).rows.map(({ cells }) => cells.done), [undefined, undefined, undefined, undefined]);
+    } finally {
+      f.db.sqlite.exec('DROP TRIGGER force_edit_pages_conflict');
+    }
+    const [first, duplicate] = await Promise.all([f.mutate(press), f.mutate(press)]);
+    assert.equal(first.rows[0].cells.done, true);
+    assert.ok(first.buttonCreatedItem?.pageId);
+    assert.deepEqual(duplicate.buttonCreatedItem, first.buttonCreatedItem);
+    const allReviews = await read(reviews);
+    assert.deepEqual(allReviews.rows.map(({ cells }) => [cells.title, cells.done]), [
+      ['review-urgent', true], ['review-high', true], ['review-other', undefined], ['review-archive', undefined],
+      ['New urgent item', undefined],
+    ]);
+    assert.deepEqual((await read(queue)).rows.map(({ cells }) => cells.done), [true, true]);
+    await mutate(reviews, { type: 'row.add', row: row('another-urgent') });
+    await f.mutate(press);
+    assert.equal((await read(reviews)).rows.find(({ id }) => id === 'another-urgent')?.cells.done, undefined);
+
+    await mutate(reviews, { type: 'property.update', id: 'priority', patch: { type: 'text' } });
+    const stale = await f.req('owner', endpoint(f.page) + '/mutate', 'POST', { ...press, requestId: crypto.randomUUID() });
+    assert.equal(stale.status, 400, await stale.clone().text());
+    assert.match(await stale.text(), /filter property/);
+    assert.equal((await read(reviews)).rows.length, 6);
+  } finally {
+    await f.close();
+  }
+});
+
 test('database button messages resolve mentions and formulas from the committed trigger row', async () => {
   const f = await fixture();
   try {

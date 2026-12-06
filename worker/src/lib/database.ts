@@ -1,6 +1,7 @@
 import type {
   DbAggregation,
   DbButtonEdit,
+  DbButtonEditPages,
   DbButtonMessagePart,
   DbButtonSettings,
   DbChartConfig,
@@ -33,12 +34,14 @@ import type {
 } from './database-types';
 import { validateFormula } from './database-formula';
 import { databaseButtonUrl } from './database-button';
+import { isCompleteDatabaseFilter } from './database-filter-match';
 import {
   DATABASE_OPTION_COLORS as COLORS,
   DATABASE_BUTTON_TARGET_TYPES,
   BUTTON_MESSAGE_CONTEXT,
   MAX_BUTTON_MESSAGE_LENGTH,
   MAX_BUTTON_MESSAGE_PARTS,
+  MAX_BUTTON_PAGE_EDIT_ACTIONS,
   buttonMessageProperty,
   DATABASE_VIEW_TYPES,
   DATABASE_FILTER_DEPTH,
@@ -440,6 +443,50 @@ function buttonMessage(raw: unknown): string | DbButtonMessagePart[] {
   return message;
 }
 
+function buttonPageEdits(raw: unknown): DbButtonEditPages[] {
+  const actions = array(raw, 'button page edits');
+  if (actions.length > MAX_BUTTON_PAGE_EDIT_ACTIONS) return fail('Too many database edit actions');
+  return actions.map((raw) => {
+    const action = object(raw, 'button page edit');
+    const databaseId = action.databaseId === null ? null : id(action.databaseId);
+    const edits = buttonEdits(action.edits);
+    if (!edits?.length) return fail('Choose a property to edit on matching pages');
+    const where = object(action.selection, 'button edit selection');
+    if (where.kind === 'all') return { databaseId, edits, selection: { kind: 'all' } };
+    if (where.kind !== 'filtered' || (where.mode !== 'and' && where.mode !== 'or'))
+      return fail('Choose how to select the pages to edit');
+    const filters = databaseFilterReader(undefined, undefined, true).readFilters(where.filters, 1);
+    const conditions = filterConditions(filters);
+    if (!conditions.length || conditions.some((filter) => !isCompleteDatabaseFilter(filter)))
+      return fail('Complete the button filters before saving');
+    const seen = new Set(conditions.map(({ propertyId }) => propertyId));
+    const types = object(where.propertyTypes, 'button filter property types');
+    const propertyTypes = Object.fromEntries([...seen].map((propertyId) => {
+      const type = types[propertyId] as DbPropertyType;
+      if (!TYPES.includes(type)) return fail('A button filter needs its property type');
+      return [propertyId, type];
+    }));
+    return { databaseId, edits, selection: { kind: 'filtered', mode: where.mode, filters, propertyTypes } };
+  });
+}
+
+export function validateButtonPageSelection(
+  selection: Extract<DbButtonEditPages['selection'], { kind: 'filtered' }>,
+  properties: readonly DbProperty[],
+) {
+  const filters = databaseFilterReader(properties, undefined, true).readFilters(selection.filters, 1);
+  const byId = new Map(properties.map((property) => [property.id, property]));
+  for (const filter of filterConditions(filters)) {
+    const property = byId.get(filter.propertyId);
+    if (!property || property.type !== selection.propertyTypes[filter.propertyId])
+      return fail('A button filter property was removed or changed type');
+    if (['select', 'multi_select', 'status'].includes(property.type) && filter.value !== undefined &&
+        !property.options?.some(({ id }) => id === filter.value))
+      return fail('A button filter option is unavailable');
+  }
+  return filters;
+}
+
 function buttonSettings(raw: unknown): DbButtonSettings {
   const value = object(raw, 'button settings');
   const settings: DbButtonSettings = {};
@@ -480,6 +527,10 @@ function buttonSettings(raw: unknown): DbButtonSettings {
   }
   const edits = buttonEdits(value.edits);
   if (edits) settings.edits = edits;
+  if (value.editPages !== undefined) {
+    const editPages = buttonPageEdits(value.editPages);
+    if (editPages.length) settings.editPages = editPages;
+  }
   if (value.notify !== undefined) {
     const notify = object(value.notify, 'button notification');
     const recipients = object(notify.recipients, 'button recipients');
@@ -1116,24 +1167,17 @@ export function validateLinkedDatabaseView(raw: unknown, data: DbData, previous?
   return parsed;
 }
 
-function view(
-  raw: unknown,
-  properties: DbProperty[],
-  rowIds: Set<string>,
+function databaseFilterReader(
+  properties?: readonly DbProperty[],
   previous?: DbView | 'stored',
-  changedConditionalProperties?: ReadonlySet<string>,
-): DbView {
-  const value = object(raw, 'view'),
-    propertyIds = properties.map((prop) => prop.id),
-    allowed = new Set(propertyIds);
+  strict = false,
+) {
+  const allowed = properties && new Set(properties.map(({ id }) => id));
   const requireProperty = (raw: unknown) => {
-    const value = id(raw);
-    if (!allowed.has(value)) fail('Unknown view property');
-    return value;
+    const propertyId = id(raw);
+    if (allowed && !allowed.has(propertyId)) fail('Unknown filter property');
+    return propertyId;
   };
-  const type = value.type ?? 'table';
-  if (!DATABASE_VIEW_TYPES.includes(type as DbView['type']))
-    fail('Unsupported view type');
   const filterIds = new Set<string>();
   const previousView = previous === 'stored' ? undefined : previous;
   const previousFilters = previousView
@@ -1148,8 +1192,8 @@ function view(
     if (!DATABASE_FILTER_OPERATORS.includes(operator)) fail('Invalid filter operator');
     if (isTypedDatabaseDateFilter({ ...entry, operator })) {
       const propertyId = requireProperty(entry.propertyId);
-      const property = properties.find(({ id }) => id === propertyId)!;
-      if (!databaseDateFilterPropertyAllowed(property) || !isDatabaseDateFilterOperator(operator) ||
+      const property = properties?.find(({ id }) => id === propertyId)!;
+      if ((properties && (!property || !databaseDateFilterPropertyAllowed(property))) || !isDatabaseDateFilterOperator(operator) ||
           entry.statusTargets !== undefined)
         return fail('Invalid date filter property or operator');
       const { dateEndpoint } = entry;
@@ -1178,7 +1222,7 @@ function view(
       if (operator !== 'equals' && operator !== 'not_equals') fail('Invalid status filter operator');
       if (entry.value !== undefined) fail('Status filter targets cannot use a legacy value');
       const propertyId = id(entry.propertyId);
-      const property = properties.find(({ id }) => id === propertyId);
+      const property = properties?.find(({ id }) => id === propertyId);
       const targets = array(entry.statusTargets, 'status filter targets');
       if (!targets.length || targets.length > MAX_DATABASE_STATUS_FILTER_TARGETS)
         fail('Invalid status filter target count');
@@ -1191,7 +1235,7 @@ function view(
       });
       unique(statusTargets.map(({ type, value }) => `${type}:${value}`), 'status filter targets');
       const previousFilter = previousStatus?.get(filterId);
-      if (!readStored && statusTargets.some((target) =>
+      if (properties && !readStored && statusTargets.some((target) =>
         !hasDatabaseStatusFilterTarget(property, target) &&
         !(previousFilter?.propertyId === propertyId && previousFilter.statusTargets?.some((existing) =>
           existing.type === target.type && existing.value === target.value,
@@ -1221,10 +1265,11 @@ function view(
         const mode = entry.mode;
         if (mode !== 'and' && mode !== 'or') return fail('Invalid filter group mode');
         const filters = readFilters(entry.filters, depth + 1);
+        if (strict && !filters.length) return fail('A button filter group needs a condition');
         return filters.length ? [{ type: 'group', id: filterId, mode, filters }] : [];
       }
       if (isTypedDatabaseDateFilter({ ...entry, operator: entry.operator as DbFilter['operator'] })) {
-        const property = properties.find(({ id }) => id === entry.propertyId);
+        const property = properties?.find(({ id }) => id === entry.propertyId);
         const old = previousFilters?.get(filterId);
         const unchanged = old?.propertyId === entry.propertyId && old?.operator === entry.operator &&
           old?.dateEndpoint === entry.dateEndpoint &&
@@ -1236,6 +1281,29 @@ function view(
       }
       return [readCondition(entry, filterId)];
     });
+  return { readCondition, readFilters };
+}
+
+function view(
+  raw: unknown,
+  properties: DbProperty[],
+  rowIds: Set<string>,
+  previous?: DbView | 'stored',
+  changedConditionalProperties?: ReadonlySet<string>,
+): DbView {
+  const value = object(raw, 'view'),
+    propertyIds = properties.map((prop) => prop.id),
+    allowed = new Set(propertyIds);
+  const requireProperty = (raw: unknown) => {
+    const value = id(raw);
+    if (!allowed.has(value)) fail('Unknown view property');
+    return value;
+  };
+  const type = value.type ?? 'table';
+  if (!DATABASE_VIEW_TYPES.includes(type as DbView['type']))
+    fail('Unsupported view type');
+  const previousView = previous === 'stored' ? undefined : previous;
+  const { readCondition, readFilters } = databaseFilterReader(properties, previous);
   const filters = readFilters(value.filters === undefined ? [] : value.filters, 1);
   const sorts = (value.sorts === undefined ? [] : array(value.sorts, 'sorts')).map((raw) => {
     const entry = object(raw, 'sort');
@@ -2391,7 +2459,7 @@ export function applyDatabaseMutation(
     case 'row.runButton': {
       const trigger = findProperty(action.propertyId);
       const settings = trigger.type === 'button' ? trigger.button : undefined;
-      if (!settings || (!settings.edits?.length && !settings.open && !settings.create && !settings.notify))
+      if (!settings || (!settings.edits?.length && !settings.open && !settings.create && !settings.notify && !settings.editPages?.length))
         return fail('This button has no actions');
       if (JSON.stringify(settings) !== JSON.stringify(buttonSettings(action.expected)))
         return fail('This button changed. Open it again before running it.');
