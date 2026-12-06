@@ -6,6 +6,7 @@ import type { PagePermission } from '../../worker/src/db/permissions';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../../worker/src/db/workspace-activity';
 import { recordPageEditor } from '../../worker/src/db/page-editors';
 import { databaseBlockStatements, type DatabaseBlockWrite } from '../../worker/src/db/database-blocks';
+import { linkedViewDocumentAccess, linkedViewDocumentAccessValues } from '../../worker/src/db/linked-views';
 import { DatabaseSourceMoveConflict, databaseSourceMoveStatements, type DatabaseSourceMoveWrite } from '../../worker/src/db/database-source-move';
 import {
   DatabaseBlockConflict, insertDatabaseBlock, readDatabaseBlockDocument,
@@ -229,17 +230,27 @@ export class Rooms {
   }
   appendLinkedView(write: LinkedDatabaseViewWrite, editorId: string) {
     if (this.conversions.has(write.pageId)) throw new Error('The destination is changing type');
-    const room = this.open(write.pageId);
-    this.writeBlocks(room, appendLinkedViewBlock(readBlocks(room.doc), write.id), {
-      editorId,
-      additionalWrite: () => {
-        const source = this.db.sqlite.prepare(
-          "SELECT 1 FROM pages_meta source JOIN pages_meta dest ON dest.id=? AND source.workspace_id IS dest.workspace_id WHERE source.id=? AND source.type='database' AND source.wrapped_key IS NULL",
-        ).get(write.pageId, write.sourceId);
-        if (!source) throw new Error('The source database is unavailable');
-        this.db.sqlite.prepare(LINKED_VIEW_INSERT).run(...linkedViewInsertValues(write));
-      },
-    });
+    const existing = this.rooms.get(write.pageId);
+    const room = this.open(write.pageId, false);
+    try {
+      this.writeBlocks(room, appendLinkedViewBlock(readBlocks(room.doc), write.id, write.anchorId), {
+        editorId,
+        additionalWrite: () => {
+          const source = this.db.sqlite.prepare(`SELECT 1 WHERE ${linkedViewDocumentAccess}`)
+            .get(...linkedViewDocumentAccessValues(write, editorId));
+          if (!source) throw new Error('The source database is unavailable');
+          this.db.sqlite.prepare(LINKED_VIEW_INSERT).run(...linkedViewInsertValues(write));
+        },
+      });
+      if (!existing) this.rooms.set(write.pageId, room);
+    } catch (error) {
+      if (existing) this.scheduleIdle(room);
+      else {
+        clearTimeout(room.idle);
+        room.doc.destroy();
+      }
+      throw error;
+    }
   }
   insertDatabaseBlock(write: DatabaseBlockWrite, actor: User) {
     const { pageId } = write;

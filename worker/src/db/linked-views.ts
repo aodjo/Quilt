@@ -7,6 +7,19 @@ import {
 } from '../lib/database-linked';
 import { recordPageEditor } from './page-editors';
 import { getPageContent } from './pages';
+import { retiredPrimarySourceSql } from './database-owned-sources';
+import { pagePermissionRankQuery, permissionRank } from './permissions';
+
+export const linkedViewDocumentAccess = `EXISTS(SELECT 1 FROM pages_meta dest
+  JOIN pages_meta source ON source.id=? AND source.workspace_id IS dest.workspace_id
+  WHERE dest.id=? AND dest.type='doc' AND dest.wrapped_key IS NULL
+    AND source.type='database' AND source.wrapped_key IS NULL
+    AND NOT ${retiredPrimarySourceSql('source.id', 'source.created_at')}
+    AND (${pagePermissionRankQuery(true, 'dest.id')})>=${permissionRank('edit')}
+    AND (${pagePermissionRankQuery(true, 'source.id')})>=${permissionRank('view')})`;
+
+export const linkedViewDocumentAccessValues = (write: LinkedDatabaseViewWrite, actor: string) =>
+  [write.sourceId, write.pageId, actor, actor, actor, actor, actor, actor, actor, actor];
 
 export async function appendLinkedViewToDocument(db: D1Database, write: LinkedDatabaseViewWrite, editorId: string) {
   for (let attempt = 0; attempt < 6; attempt++) {
@@ -22,9 +35,9 @@ export async function appendLinkedViewToDocument(db: D1Database, write: LinkedDa
         throw new Error('Invalid destination document');
     }
     const blocks = parseContent(previous.content);
-    if (isParseError(blocks) || blocks.length >= 9998)
+    if (isParseError(blocks) || (!write.anchorId && blocks.length >= 9998))
       throw new Error('Invalid destination document');
-    const next = JSON.stringify(appendLinkedViewBlock(blocks, write.id));
+    const next = JSON.stringify(appendLinkedViewBlock(blocks, write.id, write.anchorId));
     if (new TextEncoder().encode(next).length > 4 * 1024 * 1024)
       throw new Error('Document size limit exceeded');
     const now = Math.max(Date.now(), previous.updatedAt + 1);
@@ -33,9 +46,10 @@ export async function appendLinkedViewToDocument(db: D1Database, write: LinkedDa
         db.prepare(LINKED_VIEW_INSERT).bind(...linkedViewInsertValues(write)),
         db
           .prepare(
-            "UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='doc' AND content=? AND updated_at=? AND EXISTS(SELECT 1 FROM pages_meta dest JOIN pages_meta source ON source.id=? WHERE dest.id=? AND dest.type='doc' AND dest.wrapped_key IS NULL AND source.type='database' AND source.workspace_id IS dest.workspace_id)",
+            `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='doc' AND content=? AND updated_at=?
+              AND ${linkedViewDocumentAccess}`,
           )
-          .bind(next, now, write.pageId, previous.content, previous.updatedAt, write.sourceId, write.pageId),
+          .bind(next, now, write.pageId, previous.content, previous.updatedAt, ...linkedViewDocumentAccessValues(write, editorId)),
         db.prepare("SELECT CASE WHEN changes()=1 THEN 1 ELSE json('linked_view_conflict') END"),
         recordPageEditor(db, write.pageId, editorId, now),
         db.prepare('UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=?').bind(now, write.pageId),

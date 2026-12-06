@@ -1,6 +1,6 @@
 import type { Block } from '../../../client/src/lib/editor/block-types';
 import { isParseError, parseContent } from '../../../client/src/lib/editor/serialization';
-import { containsLinkedView } from './database-linked';
+import { containsLinkedView, isUnconfiguredDatabaseBlock } from './database-linked';
 import { flattenDocumentBlocks } from './document-blocks';
 
 export const DATABASE_BLOCK_MODES = ['inline', 'page', 'form', 'map', 'feed', 'dashboard'] as const;
@@ -69,8 +69,9 @@ export function insertDatabaseBlock(
     if (allowUninitialized && blocks.length === 0) return [database, paragraph];
     throw new DatabaseBlockConflict('The insertion paragraph is no longer here');
   }
+  const placeholder = mode === 'inline' && isUnconfiguredDatabaseBlock(anchor.block);
   if (
-    anchor.block.type !== 'paragraph' ||
+    (anchor.block.type !== 'paragraph' && !placeholder) ||
     anchor.block.children.length ||
     anchor.block.content.some((item) => item.type !== 'text' || item.text.length > 0)
   )

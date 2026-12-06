@@ -21,6 +21,7 @@ export interface LinkedDatabaseViewWrite {
   pageId: string;
   viewJson: string;
   requestHash: string;
+  anchorId?: string;
 }
 
 export interface LinkedDatabaseViewData {
@@ -42,6 +43,10 @@ export interface DatabaseSourceView {
   view?: Pick<DbView, 'id' | 'name' | 'type'>;
 }
 
+export class LinkedDatabaseBlockPendingError extends Error {
+  constructor() { super('The database block is not in the saved document yet'); }
+}
+
 export const LINKED_VIEW_INSERT =
   'INSERT INTO linked_database_views(id,source_id,page_id,view_json,request_hash) VALUES (?,?,?,?,?)';
 
@@ -53,6 +58,10 @@ export function isLinkedViewId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value);
 }
 
+export function isUnconfiguredDatabaseBlock(block: Block): boolean {
+  return block.type === 'linkedDatabase' && block.props.linkedViewId === undefined && block.props.linkedDisplay === undefined;
+}
+
 export function containsLinkedView(blocks: Block[], id: string): boolean {
   return blocks.some(
     (block) =>
@@ -61,7 +70,24 @@ export function containsLinkedView(blocks: Block[], id: string): boolean {
   );
 }
 
-export function appendLinkedViewBlock(blocks: Block[], id: string): Block[] {
+export function appendLinkedViewBlock(blocks: Block[], id: string, anchorId?: string): Block[] {
+  if (anchorId) {
+    function connect(list: Block[]): Block[] | undefined {
+      for (const [index, block] of list.entries()) {
+        if (block.id === anchorId) {
+          if (!isUnconfiguredDatabaseBlock(block) || block.content.length)
+            throw new Error('The database block already has a source');
+          const connected = { ...block, props: { ...block.props, linkedViewId: id } };
+          return [...list.slice(0, index), connected, ...list.slice(index + 1)];
+        }
+        const children = connect(block.children);
+        if (children) return [...list.slice(0, index), { ...block, children }, ...list.slice(index + 1)];
+      }
+    }
+    const next = connect(blocks);
+    if (!next) throw new LinkedDatabaseBlockPendingError();
+    return next;
+  }
   const blockId = `linked_${id}`;
   const contains = (list: Block[]): boolean =>
     list.some((block) => block.id === blockId || contains(block.children));

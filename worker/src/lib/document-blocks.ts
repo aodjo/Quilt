@@ -1,5 +1,5 @@
 import type { Block } from '../../../client/src/lib/editor/block-types';
-import { isLinkedViewId } from './database-linked';
+import { isLinkedViewId, isUnconfiguredDatabaseBlock } from './database-linked';
 
 export const DOCUMENT_BLOCK_TYPES = new Set([
   'paragraph',
@@ -25,8 +25,8 @@ export function isDocumentBlockId(value: unknown): value is string {
 }
 
 export function isLinkedDatabaseBlock(block: Block): boolean {
-  return isLinkedViewId(block.props.linkedViewId) &&
-    (block.props.linkedDisplay === undefined || block.props.linkedDisplay === 'page');
+  return isUnconfiguredDatabaseBlock(block) || (isLinkedViewId(block.props.linkedViewId) &&
+    (block.props.linkedDisplay === undefined || block.props.linkedDisplay === 'page'));
 }
 
 export function flattenDocumentBlocks(

@@ -8346,6 +8346,60 @@ test('a linked table can copy an original saved view while retaining its own set
   } finally { await f.close(); }
 });
 
+test('a saved document table connects one source in place and can copy its view', async () => {
+  const f = await fixture();
+  try {
+    const document = await f.create('Linked document', 'doc'), anchorId = 'database-placeholder';
+    const other = await f.create('Other candidate');
+    const [table] = (await f.get()).views;
+    await f.mutate({ type: 'view.add', view: { ...table!, id: 'seed', name: 'Document source view',
+      filters: [{ id: 'source-filter', propertyId: 'title', operator: 'is_not_empty' }],
+    } });
+    const connect = (source: string, id: string) => f.req('owner', `/api/database/${source}/linked`, 'POST', {
+      id, pageId: document.id, anchorId, view: { ...table, id },
+    });
+    const first = crypto.randomUUID(), second = crypto.randomUUID();
+    const notYetSaved = await connect(f.page.id, first);
+    assert.equal(notYetSaved.status, 409);
+    assert.equal((await notYetSaved.json() as { code: string }).code, 'database-block-pending');
+    assert.equal((await f.req('owner', `/api/pages/${document.id}/content`, 'PUT', {
+      content: JSON.stringify([
+        { id: 'before-link', type: 'paragraph', props: {}, content: [{ type: 'text', text: 'Before', styles: {} }], children: [] },
+        { id: anchorId, type: 'linkedDatabase', props: {}, content: [], children: [] },
+        { id: 'after-link', type: 'paragraph', props: {}, content: [{ type: 'text', text: 'After', styles: {} }], children: [] },
+      ]),
+    })).status, 200);
+    const attempts = await Promise.all([connect(f.page.id, first), connect(other.id, second)]);
+    const index = attempts.findIndex((response) => response.status === 200);
+    assert.notEqual(index, -1, await Promise.all(attempts.map((response) => response.clone().text())).then(JSON.stringify));
+    assert.equal(attempts[1 - index]?.status, 409);
+    const won = index === 0 ? first : second;
+    const currentSource = index === 0 ? f.page.id : other.id;
+    assert.equal((await connect(currentSource, won)).status, 200);
+    assert.equal(f.db.sqlite.prepare('SELECT count(*) AS count FROM linked_database_views WHERE page_id=?').get(document.id)?.count, 1);
+    const saved = await (await f.req('owner', `/api/pages/${document.id}`)).json() as { content: string };
+    assert.deepEqual(JSON.parse(saved.content).map(({ id, props }: { id: string; props: { linkedViewId?: string } }) => [id, props.linkedViewId]),
+      [['before-link', undefined], [anchorId, won], ['after-link', undefined]]);
+
+    const copiedDoc = await f.create('Copy into document without a room', 'doc');
+    delete f.host.bindings.APPEND_LINKED_DATABASE_VIEW;
+    assert.equal((await f.req('owner', `/api/pages/${copiedDoc.id}/content`, 'PUT', {
+      content: JSON.stringify([{ id: anchorId, type: 'linkedDatabase', props: {}, content: [], children: [] }]),
+    })).status, 200);
+    const freshId = crypto.randomUUID();
+    assert.equal((await f.req('owner', `${f.endpoint}/linked`, 'POST', {
+      id: freshId, pageId: copiedDoc.id, anchorId, view: { ...table, id: freshId },
+    })).status, 200);
+    const linked = `/api/database/linked/${freshId}`;
+    const { viewRevision } = await (await f.req('owner', `${linked}/copy-views`)).json() as { viewRevision: string };
+    const copied = await f.req('owner', `${linked}/copy-view`, 'POST', { viewRevision, sourceViewId: 'seed' });
+    assert.equal(copied.status, 200, await copied.clone().text());
+    const { data } = await (await f.req('owner', linked)).json() as { data: DbData };
+    assert.equal(data.views[0]?.name, 'Document source view');
+    assert.equal(data.views[0]?.filters[0]?.id, 'source-filter');
+  } finally { await f.close(); }
+});
+
 test('a linked secondary source offers the views saved in its containing database', async () => {
   const f = await fixture();
   try {

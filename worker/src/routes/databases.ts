@@ -141,7 +141,7 @@ import {
 import { LibraryPageActionError, trashDatabasePrimarySource, trashOwnedSource } from '../db/library-page-actions';
 import { initialDatabaseData } from '../lib/page-creation';
 import { DatabaseBlockConflict, readDatabaseBlockDocument } from '../lib/database-block';
-import { flattenDocumentBlocks } from '../lib/document-blocks';
+import { flattenDocumentBlocks, isDocumentBlockId } from '../lib/document-blocks';
 import { databaseRowCreatorStatements } from '../db/page-creators';
 import { databaseArchivedRowIds, pageArchiveExistsSql } from '../db/page-archives';
 import { canReadButtonDependencies, recordButtonNotifications, recordPersonAssignments } from '../db/inbox';
@@ -175,6 +175,7 @@ import {
   containsLinkedView,
   isLinkedViewId,
   linkedViewForCurrentSchema,
+  LinkedDatabaseBlockPendingError,
   LINKED_VIEW_INSERT,
   linkedViewInsertValues,
   visibleDatabaseSourceViews,
@@ -1998,7 +1999,7 @@ async function sourceViewTemplates(db: D1Database, source: Page, data: DbData) {
 databaseRouter.get('/linked/:linkId/copy-views', async (c) => {
   try {
     const { source, link, canConfigure } = await openLinkedView(c, c.req.param('linkId'));
-    if (!canConfigure || link.host_kind !== 'database') return deny('Linked view cannot be configured', 403);
+    if (!canConfigure) return deny('Linked view cannot be configured', 403);
     const { data } = await stored(c.env.DB, source, false);
     const { entries } = await sourceViewTemplates(c.env.DB, source, data);
     c.header('Cache-Control', 'no-store');
@@ -2013,7 +2014,7 @@ databaseRouter.post('/linked/:linkId/copy-view', async (c) => {
   try {
     const id = c.req.param('linkId');
     const { source, link, canConfigure, destination, destinationContent } = await openLinkedView(c, id);
-    if (!canConfigure || link.host_kind !== 'database') return deny('Linked view cannot be configured', 403);
+    if (!canConfigure) return deny('Linked view cannot be configured', 403);
     const body = await readBody(c) as { sourceViewId?: unknown; viewRevision?: unknown } | null;
     if (typeof body?.sourceViewId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(body.sourceViewId) ||
         typeof body.viewRevision !== 'string') return deny('Invalid source view selection');
@@ -2034,11 +2035,11 @@ databaseRouter.post('/linked/:linkId/copy-view', async (c) => {
     const original = template.record && owner ? { ...template.record, owner } : null;
     const now = Date.now();
     const [updated] = await db.batch([
-      db.prepare(`UPDATE linked_database_views SET view_json=? WHERE id=? AND view_json=? AND host_kind='database'
+      db.prepare(`UPDATE linked_database_views SET view_json=? WHERE id=? AND view_json=? AND host_kind=?
         AND source_id=? AND page_id=?
         AND EXISTS(SELECT 1 FROM pages_meta dest JOIN page_content content ON dest.id=content.page_id
-          WHERE dest.id=? AND dest.created_at=? AND dest.type='database' AND dest.wrapped_key IS NULL
-            AND content.content=? AND (${pagePermissionRankQuery(false, 'dest.id')})>=?)
+          WHERE dest.id=? AND dest.created_at=? AND dest.type=? AND dest.wrapped_key IS NULL
+            AND content.type=dest.type AND content.content=? AND (${pagePermissionRankQuery(false, 'dest.id')})>=?)
         AND EXISTS(SELECT 1 FROM pages_meta source JOIN page_content content ON source.id=content.page_id
           WHERE source.id=? AND source.created_at=? AND source.type='database' AND source.wrapped_key IS NULL
             AND content.content=? AND NOT ${retiredPrimarySourceSql('source.id', 'source.created_at')}
@@ -2047,7 +2048,7 @@ databaseRouter.post('/linked/:linkId/copy-view', async (c) => {
           JOIN linked_database_views template ON template.page_id=owned.host_id AND template.source_id=owned.source_id
           WHERE owned.source_id=? AND owned.host_id=? AND template.id=? AND template.view_json=? AND template.host_kind='database')`
           : 'AND NOT EXISTS(SELECT 1 FROM database_owned_sources WHERE source_id=?)'}`)
-        .bind(next, id, link.view_json, source.id, destination.id, destination.id, destination.createdAt, destinationContent,
+        .bind(next, id, link.view_json, link.host_kind, source.id, destination.id, destination.id, destination.createdAt, destination.type, destinationContent,
           actor, actor, actor, actor, permissionRank('edit'), source.id, source.createdAt, raw, actor, actor, actor, actor,
           ...(original ? [source.id, original.owner, original.id, original.view_json] : [source.id])),
       db.prepare('UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=? AND changes()=1').bind(now, destination.id),
@@ -2140,10 +2141,11 @@ databaseRouter.post('/:id/linked', async (c) => {
   try {
     const source = await allowed(c, c.req.param('id'));
     const body = (await readBody(c)) as {
-      id?: unknown; pageId?: unknown; view?: unknown; insertInEditor?: unknown;
+      id?: unknown; pageId?: unknown; view?: unknown; insertInEditor?: unknown; anchorId?: unknown;
     } | null;
     if (!body || !isLinkedViewId(body.id) || typeof body.pageId !== 'string' ||
-        (body.insertInEditor !== undefined && typeof body.insertInEditor !== 'boolean'))
+        (body.insertInEditor !== undefined && typeof body.insertInEditor !== 'boolean') ||
+        (body.anchorId !== undefined && (!isDocumentBlockId(body.anchorId) || body.insertInEditor)))
       return deny('Invalid linked database view');
     const page = await getPage(c.env.DB, body.pageId);
     if (!page || page.type !== 'doc' || page.wrappedKey || source.workspaceId !== page.workspaceId ||
@@ -2151,7 +2153,7 @@ databaseRouter.post('/:id/linked', async (c) => {
       return deny('Destination is not an editable document in this workspace', 403);
     const id = body.id;
     const requestHash = await requestFingerprint(
-      (body.insertInEditor ? 'editor:' : '') + JSON.stringify(body.view ?? null),
+      (body.insertInEditor ? 'editor:' : body.anchorId ? `anchor:${body.anchorId}:` : '') + JSON.stringify(body.view ?? null),
     );
     const matches = (link: StoredLinkedView) =>
       link.host_kind === 'document' && link.source_id === source.id && link.page_id === page.id && link.request_hash === requestHash;
@@ -2160,13 +2162,14 @@ databaseRouter.post('/:id/linked', async (c) => {
       if (!matches(initial)) return deny('Linked database view ID already used', 409);
       return c.json({ id, pageId: page.id });
     }
+    if (await databasePrimarySourceRetired(c.env.DB, source)) return deny('Choose an active data source', 409);
     const { data } = await stored(c.env.DB, source);
     const view = validateLinkedDatabaseView(
       await linkedSettingsWithTemplateAccess(c, source, body.view),
       data,
     );
     if (view.id !== id) return deny('Invalid linked database view ID');
-    const write = { id, sourceId: source.id, pageId: page.id, viewJson: JSON.stringify(view), requestHash };
+    const write = { id, sourceId: source.id, pageId: page.id, viewJson: JSON.stringify(view), requestHash, anchorId: body.anchorId };
     try {
       if (body.insertInEditor)
         await c.env.DB.prepare(LINKED_VIEW_INSERT).bind(...linkedViewInsertValues(write)).run();
@@ -2174,8 +2177,11 @@ databaseRouter.post('/:id/linked', async (c) => {
       else await appendLinkedViewToDocument(c.env.DB, write, c.get('userId'));
     } catch (error) {
       const committed = await linkedView(c.env.DB, id);
-      if (!committed || !matches(committed))
+      if (!committed || !matches(committed)) {
+        if (error instanceof LinkedDatabaseBlockPendingError)
+          return c.json({ error: error.message, code: 'database-block-pending' }, 409);
         return deny(error instanceof Error ? error.message : 'Could not save linked database view', 409);
+      }
     }
     return c.json({ id, pageId: page.id });
   } catch (error) {
