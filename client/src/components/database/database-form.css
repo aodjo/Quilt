@@ -245,3 +245,7 @@
 .qdb-form-sharing-footer {
   justify-content: flex-end;
 }
+
+.qdb-form-sharing-anonymity {
+  margin-top: 14px;
+}

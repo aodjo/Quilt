@@ -1143,6 +1143,7 @@ function DatabasePanel({
         </div>
       )}
       {view.type === 'form' && !archivedOnly ? <DatabaseFormView key={view.id} databaseId={pageId} view={view} data={data}
+        respondentName={context.user?.name || context.user?.username}
         onSave={canConfigure && !publicLink ? (form, formProperties, formPropertyEdits) =>
           mutate({ type: 'view.update', id: view.id, patch: { form },
             ...(formProperties.length && { formProperties }), ...(formPropertyEdits.length && { formPropertyEdits }),

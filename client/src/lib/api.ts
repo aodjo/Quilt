@@ -1171,11 +1171,13 @@ export function getDatabaseForm(databaseId: string, viewId: string, signal?: Abo
   return request<DbFormResponseSchema>(databaseFormPath(databaseId, viewId), { signal });
 }
 
-export function submitDatabaseForm(databaseId: string, viewId: string, submissionId: string, answers: Record<string, DbValue>) {
+export function submitDatabaseForm(
+  databaseId: string, viewId: string, submissionId: string, answers: Record<string, DbValue>, expectedAnonymous?: boolean,
+) {
   return request<{ success: true }>(databaseFormPath(databaseId, viewId), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ submissionId, answers }),
+    body: JSON.stringify({ submissionId, answers, expectedAnonymous }),
   });
 }
 
@@ -1196,11 +1198,11 @@ export function getDatabaseFormSharing(databaseId: string, viewId: string, signa
   return request<DbFormSharing>(`${databaseFormPath(databaseId, viewId)}/sharing`, { signal });
 }
 
-export function setDatabaseFormSharing(databaseId: string, viewId: string, audience: DbFormAudience) {
+export function setDatabaseFormSharing(databaseId: string, viewId: string, audience: DbFormAudience, workspaceAnonymous?: boolean) {
   return request<DbFormSharing>(`${databaseFormPath(databaseId, viewId)}/sharing`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ audience }),
+    body: JSON.stringify({ audience, workspaceAnonymous }),
   });
 }
 

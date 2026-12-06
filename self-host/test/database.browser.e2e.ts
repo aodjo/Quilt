@@ -9469,6 +9469,7 @@ try {
   assert.equal((await member.request.get(`${origin}${intakeEndpoint}`)).status(), 403);
   await viewer.goto(`${origin}${responsePath}`);
   await viewer.getByRole('heading', { name: '워크스페이스 설문' }).waitFor();
+  await viewer.getByText(t('dbx.form.namedResponse', { name: 'Member' }), { exact: true }).waitFor();
   await viewer.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
   assert.equal(await viewer.locator('input:invalid').count(), 1);
   await viewer.getByRole('textbox', { name: '요청 제목' }).fill('응답 한 건');
@@ -9496,8 +9497,47 @@ try {
   assert.equal(await materialQuestion.getByLabel(t('dbx.form.questionLabel'), { exact: true }).inputValue(), '선호하는 자료');
   console.log('Verified: form builder, preview, saved questions, authenticated submit-only link and persisted response');
 
-  stage = 'anonymous public form sharing and revocation';
+  stage = 'workspace form anonymity and identity changes';
   await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
+  const anonymousToggle = shareDialog.getByRole('checkbox', { name: t('dbx.form.anonymousResponses'), exact: true });
+  await anonymousToggle.check();
+  await saveAudience.click();
+  await formLink.waitFor();
+  assert.equal(await formLink.getAttribute('href'), responsePath);
+  await shareDialog.getByRole('button', { name: t('dbx.close'), exact: true }).click();
+  await formEditor.getByRole('button', { name: t('dbx.form.preview'), exact: true }).click();
+  await formEditor.getByText(t('dbx.form.anonymous'), { exact: true }).waitFor();
+  await formEditor.getByRole('button', { name: t('dbx.form.editor'), exact: true }).click();
+
+  await viewer.reload();
+  await viewer.getByText(t('dbx.form.anonymous'), { exact: true }).waitFor();
+  await viewer.getByRole('textbox', { name: '요청 제목' }).fill('팀 내부 익명 응답');
+  await viewer.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
+  await viewer.getByRole('status').getByText(t('dbx.form.submitted')).waitFor();
+  const afterWorkspaceAnonymous = await request<DbData>(owner, intakeEndpoint);
+  assert.equal(afterWorkspaceAnonymous.rows[1].cells.title, '팀 내부 익명 응답');
+  assert.equal(afterWorkspaceAnonymous.rows[1].createdBy, undefined);
+  assert.equal(afterWorkspaceAnonymous.rows[1].updatedBy, undefined);
+
+  await viewer.getByRole('button', { name: t('dbx.form.submitAnother'), exact: true }).click();
+  const retainedAnswer = viewer.getByRole('textbox', { name: '요청 제목' });
+  await retainedAnswer.fill('표시 설정 확인 뒤 제출');
+  await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
+  await anonymousToggle.uncheck();
+  await saveAudience.click();
+  await formLink.waitFor();
+  await viewer.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
+  await viewer.getByRole('alert').getByText(t('dbx.form.identityChanged'), { exact: true }).waitFor();
+  await viewer.getByText(t('dbx.form.namedResponse', { name: 'Member' }), { exact: true }).waitFor();
+  assert.equal(await retainedAnswer.inputValue(), '표시 설정 확인 뒤 제출');
+  assert.equal((await request<DbData>(owner, intakeEndpoint)).rows.length, 2);
+  await viewer.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
+  await viewer.getByRole('status').getByText(t('dbx.form.submitted')).waitFor();
+  const afterIdentityConfirmation = await request<DbData>(owner, intakeEndpoint);
+  assert.equal(afterIdentityConfirmation.rows[2].createdBy, 'member');
+  console.log('Verified: signed-in forms may save anonymous rows; changing attribution prompts explicit resubmission and retains the answer');
+
+  stage = 'anonymous public form sharing and revocation';
   await audience.selectOption('public');
   await saveAudience.click();
   await formLink.waitFor();
@@ -9512,9 +9552,9 @@ try {
   await formVisitor.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
   await formVisitor.getByRole('status').getByText(t('dbx.form.submitted')).waitFor();
   const afterPublic = await request<DbData>(owner, intakeEndpoint);
-  assert.equal(afterPublic.rows.length, 2);
-  assert.equal(afterPublic.rows[1].cells.title, '외부 사용자의 응답');
-  assert.equal(afterPublic.rows[1].createdBy, undefined);
+  assert.equal(afterPublic.rows.length, 4);
+  assert.equal(afterPublic.rows[3].cells.title, '외부 사용자의 응답');
+  assert.equal(afterPublic.rows[3].createdBy, undefined);
   await audience.selectOption('closed');
   const [closed] = await Promise.all([
     page.waitForResponse((response) => response.url().endsWith('/sharing') && response.request().method() === 'PUT'),
