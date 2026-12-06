@@ -1,11 +1,11 @@
-.qdb-dashboard { display: grid; gap: 14px; min-width: 0; padding-block: 10px 20px; }
+.qdb-dashboard { --qdb-dashboard-stacked: 0; --qdb-dashboard-widget-gap: 12px; display: grid; gap: 14px; min-width: 0; padding-block: 10px 20px; }
 .qdb-dashboard-toolbar { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px; }
 .qdb-dashboard-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .qdb-dashboard-filter-picker { min-width: min(250px, 90vw); }
 .qdb-dashboard-filter-picker input[type='search'] { width: 100%; }
 .qdb-dashboard-filter-source { display: flex; justify-content: space-between; gap: 10px; padding: 6px 8px 2px; color: var(--text-secondary); font-size: 12px; }
 .qdb-dashboard-filter-source span { font-size: 11px; }
-.qdb-dashboard-toolbar > button, .qdb-dashboard-add-row, .qdb-dashboard-row-actions button, .qdb-dashboard-widget-controls button, .qdb-dashboard-picker button {
+.qdb-dashboard-toolbar > button, .qdb-dashboard-add-row, .qdb-dashboard-row-actions button, .qdb-dashboard-picker button {
   display: inline-flex;
   min-height: 28px;
   align-items: center;
@@ -20,9 +20,11 @@
   cursor: pointer;
 }
 .qdb-dashboard button:disabled { cursor: default; }
-.qdb-dashboard-grid { display: grid; gap: 12px; min-width: 0; }
+.qdb-dashboard-row, .qdb-dashboard-widget-slot { position: relative; min-width: 0; min-height: 0; }
+.qdb-dashboard-grid { display: grid; gap: var(--qdb-dashboard-widget-gap); min-width: 0; height: var(--qdb-dashboard-row-height); }
 .qdb-dashboard-widget {
   display: flex;
+  height: 100%;
   min-width: 0;
   min-height: 0;
   flex-direction: column;
@@ -31,10 +33,20 @@
   background: var(--bg-primary);
   overflow: hidden;
 }
-.qdb-dashboard-widget > header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 7px; padding: 8px 10px; }
+.qdb-dashboard-widget > header { display: flex; align-items: center; gap: 5px; padding: 8px 10px; }
 .qdb-dashboard-widget h3 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
+.qdb-dashboard-grip, .qdb-dashboard-widget-name {
+  display: inline-grid; place-items: center; border: 0; border-radius: 4px; background: transparent; color: inherit;
+  font: inherit; min-width: 0;
+}
+.qdb-dashboard-grip { color: var(--text-secondary); cursor: grab; padding: 3px; touch-action: none; user-select: none; }
+.qdb-dashboard-grip:active { cursor: grabbing; }
+.qdb-dashboard-widget-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; cursor: pointer; padding: 2px 4px; }
+.qdb-dashboard-grip:hover, .qdb-dashboard-widget-name:hover { background: var(--bg-hover); }
 .qdb-dashboard-widget-content { min-height: 0; overflow: auto; padding: 0 10px 10px; }
-.qdb-dashboard-widget-controls, .qdb-dashboard-row-actions, .qdb-dashboard-picker { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.qdb-dashboard-widget-controls { display: grid; gap: 4px; }
+.qdb-dashboard-widget-controls label { padding: 4px 6px; }
+.qdb-dashboard-row-actions, .qdb-dashboard-picker { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .qdb-dashboard-widget-controls label, .qdb-dashboard-row-actions label, .qdb-dashboard-picker label { display: inline-flex; align-items: center; gap: 5px; color: var(--text-secondary); font-size: 12px; }
 .qdb-dashboard input[type='number'], .qdb-dashboard select { color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 4px; background: var(--bg-primary); font: inherit; }
 .qdb-dashboard input[type='number'] { width: 56px; }
@@ -42,7 +54,34 @@
 .qdb-dashboard-add-row { justify-self: start; }
 .qdb-dashboard-picker { min-width: 0; padding: 12px; border: 1px solid var(--border-color); border-radius: 8px; }
 .qdb-dashboard-picker select { max-width: min(220px, 40vw); }
+.qdb-dashboard-resize { position: relative; touch-action: none; user-select: none; outline-offset: -2px; }
+.qdb-dashboard-resize::after { content: ''; position: absolute; border-radius: 2px; background: currentColor; opacity: 0; }
+.qdb-dashboard-resize:hover, .qdb-dashboard-resize:focus-visible, .qdb-dashboard-resize:active { color: var(--accent); }
+.qdb-dashboard-resize:hover::after, .qdb-dashboard-resize:focus-visible::after, .qdb-dashboard-resize:active::after { opacity: 1; }
+.qdb-dashboard-resize-x {
+  position: absolute; inset-block: 0; inset-inline-end: calc(-1 * var(--qdb-dashboard-widget-gap));
+  width: var(--qdb-dashboard-widget-gap); cursor: col-resize;
+}
+.qdb-dashboard-resize-x::after { inset-block: 8px; inset-inline-start: calc(50% - 1px); width: 2px; }
+.qdb-dashboard-resize-y { height: 10px; cursor: row-resize; }
+.qdb-dashboard-resize-y::after { inset-inline: 8px; top: calc(50% - 1px); height: 2px; }
+.qdb-dashboard-row-drop { position: absolute; inset-inline: 0; top: -13px; height: 13px; pointer-events: none; z-index: 1; }
+.qdb-dashboard-row-drop-end { top: auto; bottom: -13px; }
+.qdb-dashboard[data-dashboard-dragging] .qdb-dashboard-row-drop { pointer-events: auto; }
+.qdb-dashboard-widget-slot[data-dragged] > article { opacity: 0.45; }
+.qdb-dashboard-row-drop[data-drop-active]::after, .qdb-dashboard-widget-slot[data-insert]::after {
+  content: ''; position: absolute; background: var(--accent); border-radius: 2px; pointer-events: none;
+}
+.qdb-dashboard-row-drop[data-drop-active]::after { inset-inline: 0; top: calc(50% - 1px); height: 2px; }
+.qdb-dashboard-widget-slot[data-insert]::after { inset-block: 0; width: 2px; }
+.qdb-dashboard-widget-slot[data-insert='before']::after { inset-inline-start: -4px; }
+.qdb-dashboard-widget-slot[data-insert='after']::after { inset-inline-end: -4px; }
 @media (max-width: 720px) {
-  .qdb-dashboard-grid { grid-template-columns: 1fr !important; height: auto !important; }
-  .qdb-dashboard-widget { min-height: 230px; max-height: 400px; }
+  .qdb-dashboard { --qdb-dashboard-stacked: 1; }
+  .qdb-dashboard-grid { grid-template-columns: 1fr !important; height: auto; }
+  .qdb-dashboard-widget-slot { height: var(--qdb-dashboard-row-height); }
+  .qdb-dashboard-resize-x { display: none; }
+  .qdb-dashboard-widget-slot[data-insert]::after { inset: auto 0; width: auto; height: 2px; }
+  .qdb-dashboard-widget-slot[data-insert='before']::after { top: -4px; }
+  .qdb-dashboard-widget-slot[data-insert='after']::after { bottom: -4px; }
 }

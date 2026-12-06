@@ -10534,8 +10534,11 @@ try {
   await picker.getByRole('combobox', { name: t('dbx.dashboard.widgetView'), exact: true }).selectOption('widget-list');
   await picker.getByRole('button', { name: t('dbx.dashboard.addWidget'), exact: true }).click();
   const dashboardWidgets = dashboard.locator('[data-dashboard-widget]');
+  await dashboardWidgets.nth(1).getByRole('button', { name: '위젯 목록', exact: true }).click();
   await dashboardWidgets.nth(1).getByRole('button', { name: t('dbx.dashboard.moveLeft'), exact: true }).click();
+  await dashboardWidgets.first().getByRole('button', { name: '위젯 목록', exact: true }).click();
   await dashboardWidgets.first().getByRole('spinbutton', { name: t('dbx.dashboard.width'), exact: true }).fill('65');
+  await page.keyboard.press('Escape');
   await dashboard.getByRole('spinbutton', { name: t('dbx.dashboard.height'), exact: true }).fill('420');
   await dashboard.getByRole('button', { name: t('dbx.dashboard.done'), exact: true }).click();
   await dashboard.getByRole('button', { name: t('dbx.dashboard.edit'), exact: true }).waitFor();
@@ -10565,6 +10568,133 @@ try {
   assert.equal(await viewerDashboard.getByRole('button', { name: t('dbx.dashboard.edit'), exact: true }).count(), 0);
   assert.equal(await viewerDashboard.getByText('외부 위젯 항목', { exact: true }).count(), 0);
   console.log('Verified: dashboard editing, saved layout and widget access in Chromium');
+
+  stage = 'dashboard widget dragging and divider resizing';
+  const layoutDashboard = await create('배치를 바꿀 대시보드');
+  const [layoutTable] = (await request<DbData>(owner, `/api/database/${layoutDashboard.id}`)).views;
+  const layoutWidgets = (names: string[]) => names.map((id) => ({ id, viewId: layoutTable.id, width: 25 }));
+  await mutate({ type: 'view.add', view: { ...layoutTable, id: 'drag-dashboard', name: '위젯 배치', type: 'dashboard',
+    dashboard: [{ id: 'drag-row-1', height: 270, widgets: layoutWidgets(['drag-left', 'drag-right']) },
+      { id: 'drag-row-2', height: 240, widgets: layoutWidgets(['drag-a', 'drag-b', 'drag-c', 'drag-d']) }],
+  } }, layoutDashboard.id);
+  const layoutDashboardUrl = `${origin}/${layoutDashboard.id}?view=drag-dashboard`;
+  await page.goto(layoutDashboardUrl);
+  const layoutRegion = page.getByRole('region', { name: t('dbx.layout.dashboard'), exact: true });
+  await layoutRegion.getByRole('button', { name: t('dbx.dashboard.edit'), exact: true }).click();
+  const firstDashboardLayoutRow = layoutRegion.locator('[data-dashboard-row="drag-row-1"]');
+  const secondLayoutRow = layoutRegion.locator('[data-dashboard-row="drag-row-2"]');
+  const layoutWidget = (id: string) => layoutRegion.locator(`[data-dashboard-widget="${id}"]`);
+  const pointerBox = async (locator: Locator) => {
+    await locator.waitFor();
+    const rect = await locator.boundingBox();
+    assert.ok(rect);
+    return rect;
+  };
+  const resizeBy = async (locator: Locator, x: number, y: number) => {
+    const rect = await pointerBox(locator);
+    await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(rect.x + rect.width / 2 + x, rect.y + rect.height / 2 + y, { steps: 8 });
+    await page.mouse.up();
+  };
+  const widthsBefore = await pointerBox(layoutWidget('drag-left'));
+  const columnDivider = firstDashboardLayoutRow.getByRole('separator', { name: t('dbx.dashboard.resizeWidgets'), exact: true });
+  await resizeBy(columnDivider, 75, 0);
+  const adjustedWeight = Number(await columnDivider.getAttribute('aria-valuenow'));
+  assert.ok(adjustedWeight > 25);
+  assert.ok((await pointerBox(layoutWidget('drag-left'))).width > widthsBefore.width + 50);
+  await columnDivider.press('ArrowLeft');
+  assert.equal(Number(await columnDivider.getAttribute('aria-valuenow')), adjustedWeight - 2);
+  const firstRowDivider = firstDashboardLayoutRow.getByRole('separator', { name: t('dbx.dashboard.resizeRow', { count: '1' }), exact: true });
+  await resizeBy(firstRowDivider, 0, 65);
+  assert.equal(await firstRowDivider.getAttribute('aria-valuenow'), '335');
+  assert.equal((await pointerBox(layoutWidget('drag-left'))).height, 335);
+  const dragWidgetTo = async (source: string, target: Locator, x: number, confirmTarget?: Locator) => {
+    const grip = layoutWidget(source).getByRole('button', { name: t('dbx.dashboard.dragWidget'), exact: true });
+    const from = await pointerBox(grip), to = await pointerBox(target);
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    try {
+      await page.mouse.move(to.x + to.width * x, to.y + Math.min(90, to.height / 2), { steps: 12 });
+      if (confirmTarget) await confirmTarget.waitFor();
+    } finally { await page.mouse.up(); }
+  };
+  const rowOrder = (row: Locator) => row.locator('[data-dashboard-widget]').evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute('data-dashboard-widget')));
+  await dragWidgetTo('drag-right', layoutWidget('drag-left'), 0.15,
+    firstDashboardLayoutRow.locator('[data-dashboard-slot="drag-left"][data-insert="before"]'));
+  assert.deepEqual(await rowOrder(firstDashboardLayoutRow), ['drag-right', 'drag-left']);
+  await dragWidgetTo('drag-left', layoutWidget('drag-a'), 0.2);
+  assert.deepEqual(await rowOrder(secondLayoutRow), ['drag-a', 'drag-b', 'drag-c', 'drag-d']);
+  await layoutWidget('drag-d').click({ button: 'right' });
+  await layoutWidget('drag-d').getByRole('button', { name: t('dbx.dashboard.removeWidget'), exact: true }).click();
+  await dragWidgetTo('drag-left', layoutWidget('drag-a'), 0.2,
+    secondLayoutRow.locator('[data-dashboard-slot="drag-a"][data-insert="before"]'));
+  assert.deepEqual(await rowOrder(firstDashboardLayoutRow), ['drag-right']);
+  assert.deepEqual(await rowOrder(secondLayoutRow), ['drag-left', 'drag-a', 'drag-b', 'drag-c']);
+  const betweenRows = secondLayoutRow.locator('[data-dashboard-drop-before="drag-row-2"]');
+  await dragWidgetTo('drag-b', betweenRows, 0.5, betweenRows.locator('xpath=self::*[@data-drop-active="true"]'));
+  const insertedRow = layoutRegion.locator('[data-dashboard-row]').nth(1);
+  assert.deepEqual(await rowOrder(insertedRow), ['drag-b']);
+  await layoutRegion.getByRole('button', { name: t('dbx.dashboard.done'), exact: true }).click();
+  await layoutRegion.getByRole('button', { name: t('dbx.dashboard.edit'), exact: true }).waitFor();
+  const savedDragView = (await request<DbData>(owner, `/api/database/${layoutDashboard.id}`)).views.find(({ id }) => id === 'drag-dashboard');
+  assert.deepEqual(savedDragView?.dashboard?.map(({ widgets }) => widgets.map(({ id }) => id)),
+    [['drag-right'], ['drag-b'], ['drag-left', 'drag-a', 'drag-c']]);
+  assert.equal(savedDragView?.dashboard?.[0].height, 335);
+  assert.equal(savedDragView?.dashboard?.[2].widgets[0].width, adjustedWeight - 2);
+  await page.reload();
+  await layoutWidget('drag-b').waitFor();
+  assert.equal(await layoutRegion.locator('[data-dashboard-resize]').count(), 0);
+  assert.deepEqual(await rowOrder(insertedRow), ['drag-b']);
+  await layoutRegion.getByRole('button', { name: t('dbx.dashboard.edit'), exact: true }).click();
+  const cancelDividerRect = await pointerBox(firstRowDivider);
+  await page.mouse.move(cancelDividerRect.x + cancelDividerRect.width / 2, cancelDividerRect.y + cancelDividerRect.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(cancelDividerRect.x + cancelDividerRect.width / 2, cancelDividerRect.y + cancelDividerRect.height / 2 + 35, { steps: 8 });
+  assert.equal(await firstRowDivider.getAttribute('aria-valuenow'), '370');
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.equal(await firstRowDivider.getAttribute('aria-valuenow'), '335');
+  await resizeBy(firstRowDivider, 0, 35);
+  assert.equal(await firstRowDivider.getAttribute('aria-valuenow'), '370');
+  await layoutRegion.getByRole('button', { name: t('common.cancel'), exact: true }).click();
+  assert.equal((await pointerBox(layoutWidget('drag-right'))).height, 335);
+
+  const dashboardTouchContext = await browser.newContext({
+    storageState: await owner.storageState(), locale: 'ko-KR', hasTouch: true, viewport: { width: 620, height: 1100 },
+  });
+  try {
+    const touchPage = await dashboardTouchContext.newPage();
+    await touchPage.goto(layoutDashboardUrl);
+    const touchRegion = touchPage.getByRole('region', { name: t('dbx.layout.dashboard'), exact: true });
+    await touchRegion.getByRole('button', { name: t('dbx.dashboard.edit'), exact: true }).click();
+    assert.equal(await touchRegion.getByRole('separator', { name: t('dbx.dashboard.resizeWidgets'), exact: true }).count(), 0);
+    const touch = await dashboardTouchContext.newCDPSession(touchPage);
+    const swipe = async (from: { x: number; y: number }, to: { x: number; y: number }, beforeRelease?: () => Promise<void>) => {
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] });
+      try {
+        for (let step = 1; step <= 8; step++) await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [
+          { x: from.x + (to.x - from.x) * step / 8, y: from.y + (to.y - from.y) * step / 8 },
+        ] });
+        await beforeRelease?.();
+      } finally { await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); }
+    };
+    const touchRowDivider = touchRegion.getByRole('separator', { name: t('dbx.dashboard.resizeRow', { count: '1' }), exact: true });
+    const dividerRect = await pointerBox(touchRowDivider);
+    const origin = { x: dividerRect.x + dividerRect.width / 2, y: dividerRect.y + dividerRect.height / 2 };
+    await swipe(origin, { ...origin, y: origin.y + 32 });
+    assert.equal(await touchRowDivider.getAttribute('aria-valuenow'), '367');
+    const movingGrip = await pointerBox(touchRegion.locator('[data-dashboard-widget="drag-b"]')
+      .getByRole('button', { name: t('dbx.dashboard.dragWidget'), exact: true }));
+    const touchTarget = touchRegion.locator('[data-dashboard-slot="drag-right"]');
+    const targetRect = await pointerBox(touchTarget);
+    await swipe({ x: movingGrip.x + movingGrip.width / 2, y: movingGrip.y + movingGrip.height / 2 },
+      { x: targetRect.x + targetRect.width / 2, y: targetRect.y + targetRect.height * 0.75 },
+      () => touchTarget.locator('xpath=self::*[@data-insert="after"]').waitFor());
+    assert.deepEqual(await rowOrder(touchRegion.locator('[data-dashboard-row="drag-row-1"]')), ['drag-right', 'drag-b']);
+  } finally { await dashboardTouchContext.close(); }
+  console.log('Verified: widget dragging within and across rows, inserting a row, both resize axes, keyboard and touch, save and cancel');
 
   stage = 'dashboard filters across sources and widget visibility';
   const filterDashboard = await create('전체 필터 대시보드');

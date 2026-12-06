@@ -79,6 +79,9 @@ import {
   FEED_LOAD_LIMITS,
   DASHBOARD_WIDGET_LIMIT,
   DASHBOARD_ROW_WIDGET_LIMIT,
+  DASHBOARD_MIN_ROW_HEIGHT,
+  DASHBOARD_MAX_ROW_HEIGHT,
+  DASHBOARD_MAX_WIDGET_WEIGHT,
   type DbDashboardFilter,
   type DbDashboardRow,
   DATABASE_CHART_TYPES,
@@ -1640,11 +1643,11 @@ function dashboardRows(value: unknown): DbDashboardRow[] {
     const widgets = array(row.widgets, 'dashboard widgets');
     if (!widgets.length || widgets.length > DASHBOARD_ROW_WIDGET_LIMIT) fail('Invalid dashboard row widget count');
     return {
-      id: id(row.id), height: dimension(row.height, 180, 1000, 'row height'),
+      id: id(row.id), height: dimension(row.height, DASHBOARD_MIN_ROW_HEIGHT, DASHBOARD_MAX_ROW_HEIGHT, 'row height'),
       widgets: widgets.map((rawWidget) => {
         const widget = object(rawWidget, 'dashboard widget');
         return {
-          id: id(widget.id), viewId: id(widget.viewId), width: dimension(widget.width, 1, 100, 'widget width'),
+          id: id(widget.id), viewId: id(widget.viewId), width: dimension(widget.width, 1, DASHBOARD_MAX_WIDGET_WEIGHT, 'widget width'),
           ...(widget.sourceId !== undefined && { sourceId: id(widget.sourceId) }),
         };
       }),

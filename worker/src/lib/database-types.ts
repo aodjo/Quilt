@@ -324,6 +324,9 @@ export const MAX_ROW_PINNED_PROPERTIES = 15;
 export const DATABASE_VIEW_TYPES = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart', 'map', 'feed', 'dashboard', 'form'] as const;
 export const DASHBOARD_WIDGET_LIMIT = 12;
 export const DASHBOARD_ROW_WIDGET_LIMIT = 4;
+export const DASHBOARD_MIN_ROW_HEIGHT = 180;
+export const DASHBOARD_MAX_ROW_HEIGHT = 1000;
+export const DASHBOARD_MAX_WIDGET_WEIGHT = 100;
 export interface DbDashboardWidget {
   id: string;
   sourceId?: string;
