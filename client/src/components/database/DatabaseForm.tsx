@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, Copy, ExternalLink, Link2, Plus, Settings2, Trash2 } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { ArrowDown, ArrowUp, ChevronDown, Copy, ExternalLink, GitBranch, Link2, Plus, Settings2, Trash2 } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ApiError, getDatabaseForm, getDatabaseFormEmailPreference, getDatabaseFormSharing, getPublicDatabaseForm,
@@ -10,13 +10,14 @@ import { databaseFormResponsePath, publicDatabaseFormResponsePath } from '../../
 import { useI18n } from '../../i18n';
 import { duplicatePropertyName } from '../../../../worker/src/lib/database';
 import { databaseFormChoiceDisplay, databaseFormResponseSchema, isDatabaseFormChoice, newDatabaseFormQuestion,
-  supportsDatabaseFormQuestion } from '../../../../worker/src/lib/database-form';
+  orderDatabaseFormQuestions, supportsDatabaseFormQuestion, visibleDatabaseFormQuestions } from '../../../../worker/src/lib/database-form';
 import {
   DATABASE_FORM_PROPERTY_TYPES, DATABASE_FORM_SUBMISSION_ACCESS, DATABASE_OPTION_COLORS,
   MAX_DATABASE_PROPERTY_NAME_LENGTH, MAX_DATABASE_PROPERTY_OPTIONS,
 } from '../../../../worker/src/lib/database-types';
 import type {
-  DbData, DbFormAudience, DbFormChoiceDisplay, DbFormEmailPreference, DbFormNewProperty, DbFormPropertyEdit, DbFormPropertyType, DbFormQuestion,
+  DbData, DbFormAudience, DbFormChoiceDisplay, DbFormEmailPreference, DbFormNewProperty, DbFormPropertyEdit, DbFormPropertyType,
+  DbFormQuestion, DbFormQuestionCondition,
   DbFormResponseQuestion, DbFormResponseSchema, DbFormSharing, DbFormSubmissionAccess, DbFormSubmitResult, DbFormSubmitScreen,
   DbFormView, DbOption, DbValue, DbView,
 } from '../../../../worker/src/lib/database-types';
@@ -25,6 +26,8 @@ import './database-form.css';
 type SaveForm = (form: DbFormView, newProperties: DbFormNewProperty[], propertyEdits: DbFormPropertyEdit[]) => Promise<unknown>;
 const newQuestionTypes = DATABASE_FORM_PROPERTY_TYPES.filter((type) => type !== 'title' && type !== 'select');
 const audiences = ['closed', 'workspace', 'public'] as const;
+const sameCondition = (a: DbFormQuestionCondition | undefined, b: DbFormQuestionCondition) =>
+  a?.propertyId === b.propertyId && a.optionId === b.optionId;
 
 interface FormQuestionInputProps {
   question: DbFormResponseQuestion;
@@ -143,11 +146,12 @@ function ResponseForm({ schema, onSubmit }: {
   const attemptId = useRef<string>(undefined);
   const pending = useRef(false);
   const submitScreen = schema.submitScreen;
+  const questions = visibleDatabaseFormQuestions(schema.questions, answers);
 
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!onSubmit || pending.current) return;
-    const missing = schema.questions.find(({ required, propertyId }) => {
+    const missing = questions.find(({ required, propertyId }) => {
       const answer = answers[propertyId];
       return required && (answer == null || (typeof answer === 'string' && !answer.trim()) ||
         (Array.isArray(answer) && !answer.length));
@@ -161,7 +165,9 @@ function ResponseForm({ schema, onSubmit }: {
     setStatus('sending');
     setError('');
     try {
-      const submitted = await onSubmit(attemptId.current, answers);
+      const visibleAnswers = Object.fromEntries(questions.filter(({ propertyId }) => Object.hasOwn(answers, propertyId))
+        .map(({ propertyId }) => [propertyId, answers[propertyId]]));
+      const submitted = await onSubmit(attemptId.current, visibleAnswers);
       setResponsePageId(submitted.responsePageId);
       setStatus('sent');
     } catch (failure) {
@@ -196,7 +202,7 @@ function ResponseForm({ schema, onSubmit }: {
       </div>
     </> : <form onSubmit={(event) => void send(event)}>
       <fieldset className="qdb-form-fields" disabled={status === 'sending'}>
-        {schema.questions.map((question) => <QuestionInput key={question.propertyId} question={question}
+        {questions.map((question) => <QuestionInput key={question.propertyId} question={question}
           value={answers[question.propertyId]} onChange={(value) => {
             attemptId.current = undefined;
             setError('');
@@ -327,10 +333,11 @@ function FormSharing({ databaseId, viewId, onChange }: {
   </>;
 }
 
-function FormChoiceEditor({ options, existingIds, onChange }: {
+function FormChoiceEditor({ options, existingIds, onChange, onBranch }: {
   options: DbOption[];
   existingIds: ReadonlySet<string>;
   onChange: (options: DbOption[]) => void;
+  onBranch: (optionId: string) => void;
 }) {
   const { t } = useI18n();
   const focusOption = useRef<string>(undefined);
@@ -342,6 +349,9 @@ function FormChoiceEditor({ options, existingIds, onChange }: {
           focusOption.current = undefined;
           input.focus();
         }} onChange={(event) => onChange(options.map((item) => item.id === option.id ? { ...item, name: event.target.value } : item))} />
+      <button type="button" className="modal-btn" disabled={!option.name.trim()}
+        title={t('dbx.form.addCondition', { option: option.name })} aria-label={t('dbx.form.addCondition', { option: option.name })}
+        onClick={() => onBranch(option.id)}><GitBranch size={14} /></button>
       {!existingIds.has(option.id) && <button type="button" className="modal-btn"
         aria-label={t('dbx.form.removeOption', { count: index + 1 })}
         onClick={() => onChange(options.filter(({ id }) => id !== option.id))}><Trash2 size={14} /></button>}
@@ -408,7 +418,8 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
   const [draft, setDraft] = useState<DbFormView>();
   const [newProperties, setNewProperties] = useState<DbFormNewProperty[]>([]);
   const [edits, setEdits] = useState<Record<string, DbFormPropertyEdit>>({});
-  const [newQuestion, setNewQuestion] = useState<{ name: string; type: DbFormPropertyType }>();
+  const [newQuestion, setNewQuestion] = useState<{ name: string; type: DbFormPropertyType; showWhen?: DbFormQuestionCondition }>();
+  const [editingBranch, setEditingBranch] = useState<DbFormQuestionCondition>();
   const [preview, setPreview] = useState(false);
   const [showSubmitScreen, setShowSubmitScreen] = useState(false);
   const submitScreenId = useId();
@@ -425,6 +436,7 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
   const schema = databaseFormResponseSchema({ ...view, form }, properties, data.title);
   const eligible = properties.filter(({ type }) => supportsDatabaseFormQuestion(type));
   const available = eligible.filter(({ id }) => !form.questions.some(({ propertyId }) => propertyId === id));
+  const questionsById = new Map(form.questions.map((question) => [question.propertyId, question]));
 
   useEffect(() => {
     if (!preview) return;
@@ -445,7 +457,9 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
   const change = (patch: Partial<DbFormView>) => {
     setNotice('');
     setError('');
-    setDraft({ ...form, ...patch });
+    setDraft({ ...form, ...patch, ...(patch.questions && {
+      questions: orderDatabaseFormQuestions(patch.questions, (id) => properties.find((property) => property.id === id)?.options),
+    }) });
   };
   const updateQuestion = (propertyId: string, patch: Partial<DbFormQuestion>) =>
     change({ questions: form.questions.map((question) => question.propertyId === propertyId ? { ...question, ...patch } : question) });
@@ -473,6 +487,25 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
     [questions[from], questions[to]] = [questions[to]!, questions[from]!];
     change({ questions });
   };
+  function removeQuestions(propertyIds: string[]) {
+    const removed = new Set(propertyIds);
+    for (const { propertyId, showWhen } of form.questions) {
+      if (showWhen && removed.has(showWhen.propertyId)) removed.add(propertyId);
+    }
+    setNewProperties((current) => current.filter(({ id }) => !removed.has(id)));
+    setEdits((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !removed.has(id))));
+    if (newQuestion?.showWhen && removed.has(newQuestion.showWhen.propertyId)) setNewQuestion(undefined);
+    change({ questions: form.questions.filter(({ propertyId }) => !removed.has(propertyId)) });
+  }
+
+  function editChoices(propertyId: string, options: DbOption[]) {
+    editProperty(propertyId, { options });
+    const optionIds = new Set(options.map(({ id }) => id));
+    const removed = form.questions.filter(({ showWhen }) => showWhen?.propertyId === propertyId && !optionIds.has(showWhen.optionId));
+    if (removed.length) removeQuestions(removed.map((question) => question.propertyId));
+    if (newQuestion?.showWhen?.propertyId === propertyId && !optionIds.has(newQuestion.showWhen.optionId)) setNewQuestion(undefined);
+    if (editingBranch?.propertyId === propertyId && !optionIds.has(editingBranch.optionId)) setEditingBranch(undefined);
+  }
   function duplicateQuestion(index: number) {
     const question = form.questions[index];
     const property = properties.find(({ id }) => id === question.propertyId);
@@ -495,10 +528,11 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
   function addQuestionProperty() {
     if (!newQuestion?.name.trim()) return;
     const choice = isDatabaseFormChoice(newQuestion.type);
-    const property: DbFormNewProperty = { ...newQuestion, name: newQuestion.name.trim(), id: crypto.randomUUID(),
+    const property: DbFormNewProperty = { type: newQuestion.type, name: newQuestion.name.trim(), id: crypto.randomUUID(),
       ...(choice && { options: [] }) };
     setNewProperties([...newProperties, property]);
-    change({ questions: [...form.questions, newDatabaseFormQuestion(property.id, property.type)] });
+    change({ questions: [...form.questions, { ...newDatabaseFormQuestion(property.id, property.type),
+      ...(newQuestion.showWhen && { showWhen: newQuestion.showWhen }) }] });
     setNewQuestion(undefined);
   }
   async function save() {
@@ -530,6 +564,153 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
       setBusy(false);
     }
   }
+  function renderQuestionList(siblings: DbFormQuestion[]): ReactNode {
+    return <ol className="qdb-form-question-list">
+      {siblings.map((question, index) => {
+        const { propertyId, label, description, required, longAnswer, choiceDisplay, maxChoices, syncPropertyName, showWhen } = question;
+        const property = eligible.find(({ id }) => id === propertyId);
+        if (!property) return null;
+        const position = form.questions.indexOf(question);
+        const nameSynced = syncPropertyName !== false && label === undefined;
+        const existingOptions = edits[propertyId]?.options?.before ?? data.schema.properties.find(({ id }) => id === propertyId)?.options ?? [];
+        return <li className="qdb-form-question-item" key={propertyId}>
+          <div className="qdb-form-question-card">
+            <div className="qdb-form-card-title">
+              <span>{property.name}</span>
+              <div className="qdb-form-actions">
+                <button className="modal-btn" type="button" title={t('dbx.form.moveUp')} aria-label={t('dbx.form.moveUp')}
+                  disabled={index === 0} onClick={() => moveQuestion(position, form.questions.indexOf(siblings[index - 1]))}><ArrowUp size={15} /></button>
+                <button className="modal-btn" type="button" title={t('dbx.form.moveDown')} aria-label={t('dbx.form.moveDown')}
+                  disabled={index === siblings.length - 1} onClick={() => moveQuestion(position, form.questions.indexOf(siblings[index + 1]))}><ArrowDown size={15} /></button>
+                <button className="modal-btn" type="button" title={t('dbx.form.removeQuestion')} aria-label={t('dbx.form.removeQuestion')}
+                  onClick={() => removeQuestions([propertyId])}>
+                  <Trash2 size={15} />
+                </button>
+              </div>
+            </div>
+            <label className="qdb-form-question">{t('dbx.form.questionLabel')}
+              <input value={nameSynced ? property.name : label ?? ''} placeholder={property.name}
+                maxLength={nameSynced ? MAX_DATABASE_PROPERTY_NAME_LENGTH : 500} onChange={(event) => {
+                  const name = event.target.value;
+                  if (nameSynced) editProperty(propertyId, { name });
+                  else updateQuestion(propertyId, { label: name, syncPropertyName: false });
+                }} />
+            </label>
+            <label className="qdb-form-check"><input type="checkbox" checked={!!required}
+              onChange={(event) => updateQuestion(propertyId, { required: event.target.checked || undefined })} />{t('dbx.form.required')}</label>
+            {isDatabaseFormChoice(property.type) && <FormChoiceEditor options={property.options ?? []}
+              existingIds={new Set(existingOptions.map(({ id }) => id))} onChange={(options) => editChoices(propertyId, options)}
+              onBranch={(optionId) => setEditingBranch({ propertyId, optionId })} />}
+            <details className="qdb-form-question-settings">
+              <summary>{t('dbx.form.questionSettings')}</summary>
+              <div>
+                <label className="qdb-form-check"><input type="checkbox" checked={nameSynced} onChange={(event) => {
+                  updateQuestion(propertyId, event.target.checked ? { syncPropertyName: undefined, label: undefined }
+                    : { syncPropertyName: false, label: property.name });
+                }} />{t('dbx.form.syncPropertyName')}</label>
+                <label className="qdb-form-question" htmlFor={`${view.id}-${propertyId}-description`}>{t('dbx.form.questionDescription')}</label>
+                <textarea id={`${view.id}-${propertyId}-description`} value={description ?? ''} maxLength={4000}
+                  onChange={(event) => updateQuestion(propertyId, { description: event.target.value })} />
+                {property.type === 'text' && <label className="qdb-form-check">
+                  <input type="checkbox" checked={longAnswer !== false}
+                    onChange={(event) => updateQuestion(propertyId, { longAnswer: event.target.checked })} />
+                  {t('dbx.form.longAnswer')}
+                </label>}
+                {isDatabaseFormChoice(property.type) && <div className="qdb-form-question">
+                  <label htmlFor={`${view.id}-${propertyId}-display`}>{t('dbx.form.choiceDisplay')}</label>
+                  <select id={`${view.id}-${propertyId}-display`} value={databaseFormChoiceDisplay(property.type, choiceDisplay)}
+                    onChange={(event) => updateQuestion(propertyId, { choiceDisplay: event.target.value as DbFormChoiceDisplay })}>
+                    <option value="list">{t('dbx.form.choiceList')}</option>
+                    <option value="dropdown">{t('dbx.form.choiceDropdown')}</option>
+                  </select>
+                </div>}
+                {property.type === 'multi_select' && <div className="qdb-form-question">
+                  <label htmlFor={`${view.id}-${propertyId}-limit`}>{t('dbx.form.choiceLimit')}</label>
+                  <input id={`${view.id}-${propertyId}-limit`} type="number" min={1} max={MAX_DATABASE_PROPERTY_OPTIONS}
+                    value={maxChoices ?? ''} placeholder={t('dbx.form.unlimitedChoice')}
+                    onChange={(event) => {
+                      const input = event.currentTarget;
+                      if (input.validity.valid) updateQuestion(propertyId, { maxChoices: input.value ? input.valueAsNumber : undefined });
+                    }} />
+                </div>}
+                {(property.type !== 'title' || showWhen) && <div className="qdb-form-actions">
+                  {property.type !== 'title' && <button type="button" className="modal-btn" disabled={!property.name.trim()} onClick={() => duplicateQuestion(position)}>
+                    <Copy size={14} aria-hidden="true" />{t('dbx.form.duplicateQuestion')}
+                  </button>}
+                  {showWhen && <button type="button" className="modal-btn" onClick={() => updateQuestion(propertyId, { showWhen: undefined })}>
+                    {t('dbx.form.removeCondition')}
+                  </button>}
+                </div>}
+              </div>
+            </details>
+          </div>
+          {isDatabaseFormChoice(property.type) && renderFollowUps(propertyId, property.options ?? [])}
+        </li>;
+      })}
+    </ol>;
+  }
+  function renderFollowUps(propertyId: string, options: DbOption[]) {
+    const ancestors = new Set([propertyId]);
+    let ancestor = questionsById.get(propertyId)?.showWhen;
+    while (ancestor && !ancestors.has(ancestor.propertyId)) {
+      ancestors.add(ancestor.propertyId);
+      ancestor = questionsById.get(ancestor.propertyId)?.showWhen;
+    }
+    return options.map((option) => {
+      const condition = { propertyId, optionId: option.id };
+      const followUps = form.questions.filter(({ showWhen }) => sameCondition(showWhen, condition));
+      if (!followUps.length && !sameCondition(editingBranch, condition)) return null;
+      const choices = eligible.filter(({ id }) => !ancestors.has(id) && !sameCondition(questionsById.get(id)?.showWhen, condition));
+      const label = t('dbx.form.conditionGroup', { option: option.name });
+      return <div className="qdb-form-branch" role="group" aria-label={label} key={option.id}>
+        <div className="qdb-form-branch-label"><GitBranch size={14} aria-hidden="true" />{label}</div>
+        {!!followUps.length && renderQuestionList(followUps)}
+        {!!choices.length && <label className="qdb-form-question">{t('dbx.form.selectFollowUp')}
+          <select value="" onChange={(event) => {
+            const id = event.currentTarget.value;
+            const choice = choices.find((entry) => entry.id === id);
+            if (!choice) return;
+            if (questionsById.has(id)) updateQuestion(id, { showWhen: condition });
+            else change({ questions: [...form.questions, { ...newDatabaseFormQuestion(id, choice.type), showWhen: condition }] });
+          }}>
+            <option value="">{t('dbx.form.choose')}</option>
+            {choices.map(({ id, name }) => <option key={id} value={id}>{questionsById.get(id)?.label || name}</option>)}
+          </select>
+        </label>}
+        {renderNewQuestion(condition)}
+      </div>;
+    });
+  }
+  function renderNewQuestion(condition?: DbFormQuestionCondition) {
+    if (newQuestion && (condition ? sameCondition(newQuestion.showWhen, condition) : !newQuestion.showWhen)) return <div className="qdb-form-question-card">
+        <label className="qdb-form-question">{t('dbx.form.newQuestionName')}
+          <input value={newQuestion.name} maxLength={MAX_DATABASE_PROPERTY_NAME_LENGTH}
+            onChange={(event) => setNewQuestion({ ...newQuestion, name: event.target.value })} />
+        </label>
+        <label className="qdb-form-question">{t('dbx.form.newQuestionType')}
+          <select value={newQuestion.type} onChange={(event) => {
+            const type = newQuestionTypes.find((option) => option === event.target.value);
+            if (type) setNewQuestion({ ...newQuestion, type });
+          }}>
+            {newQuestionTypes.map((type) => <option key={type} value={type}>
+              {t(type === 'multi_select' ? 'dbx.form.multipleChoice' : `dbx.property.type.${type}`)}
+            </option>)}
+          </select>
+        </label>
+        <div className="qdb-form-actions">
+          <button type="button" className="modal-btn" onClick={() => setNewQuestion(undefined)}>{t('dbx.cancel')}</button>
+          <button type="button" className="modal-btn primary" disabled={!newQuestion.name.trim()} onClick={addQuestionProperty}>
+            {t('dbx.form.createQuestion')}
+          </button>
+        </div>
+      </div>;
+    return <div className="qdb-form-actions">
+      <button type="button" className="modal-btn" onClick={() => setNewQuestion({ name: '', type: 'text', showWhen: condition })}>
+        <Plus size={14} />{t('dbx.form.createQuestion')}
+      </button>
+    </div>;
+  }
+
   return <section className="qdb-form-editor">
     <div className="qdb-form-actions">
       {!preview && <button className="modal-btn" type="button" aria-expanded={showSubmitScreen} aria-controls={submitScreenId}
@@ -579,88 +760,7 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
       <label className="qdb-form-question">{t('dbx.form.description')}
         <textarea value={form.description ?? ''} maxLength={4000} onChange={(event) => change({ description: event.target.value })} />
       </label>
-      <ol className="qdb-form-question-list">
-        {form.questions.map(({ propertyId, label, description, required, longAnswer, choiceDisplay, maxChoices, syncPropertyName }, index) => {
-          const property = eligible.find(({ id }) => id === propertyId);
-          if (!property) return null;
-          const nameSynced = syncPropertyName !== false && label === undefined;
-          const existingOptions = edits[propertyId]?.options?.before ?? data.schema.properties.find(({ id }) => id === propertyId)?.options ?? [];
-          return <li className="qdb-form-question-card" key={propertyId}>
-            <div className="qdb-form-card-title">
-              <span>{property.name}</span>
-              <div className="qdb-form-actions">
-                <button className="modal-btn" type="button" title={t('dbx.form.moveUp')} aria-label={t('dbx.form.moveUp')}
-                  disabled={index === 0} onClick={() => moveQuestion(index, index - 1)}><ArrowUp size={15} /></button>
-                <button className="modal-btn" type="button" title={t('dbx.form.moveDown')} aria-label={t('dbx.form.moveDown')}
-                  disabled={index === form.questions.length - 1} onClick={() => moveQuestion(index, index + 1)}><ArrowDown size={15} /></button>
-                <button className="modal-btn" type="button" title={t('dbx.form.removeQuestion')} aria-label={t('dbx.form.removeQuestion')}
-                  onClick={() => {
-                    setNewProperties(newProperties.filter(({ id }) => id !== propertyId));
-                    setEdits((current) => {
-                      const next = { ...current };
-                      delete next[propertyId];
-                      return next;
-                    });
-                    change({ questions: form.questions.filter((question) => question.propertyId !== propertyId) });
-                  }}>
-                  <Trash2 size={15} />
-                </button>
-              </div>
-            </div>
-            <label className="qdb-form-question">{t('dbx.form.questionLabel')}
-              <input value={nameSynced ? property.name : label ?? ''} placeholder={property.name}
-                maxLength={nameSynced ? MAX_DATABASE_PROPERTY_NAME_LENGTH : 500} onChange={(event) => {
-                  const name = event.target.value;
-                  if (nameSynced) editProperty(propertyId, { name });
-                  else updateQuestion(propertyId, { label: name, syncPropertyName: false });
-                }} />
-            </label>
-            <label className="qdb-form-check"><input type="checkbox" checked={!!required}
-              onChange={(event) => updateQuestion(propertyId, { required: event.target.checked || undefined })} />{t('dbx.form.required')}</label>
-            {isDatabaseFormChoice(property.type) && <FormChoiceEditor options={property.options ?? []}
-              existingIds={new Set(existingOptions.map(({ id }) => id))} onChange={(options) => editProperty(propertyId, { options })} />}
-            <details className="qdb-form-question-settings">
-              <summary>{t('dbx.form.questionSettings')}</summary>
-              <div>
-                <label className="qdb-form-check"><input type="checkbox" checked={nameSynced} onChange={(event) => {
-                  updateQuestion(propertyId, event.target.checked ? { syncPropertyName: undefined, label: undefined }
-                    : { syncPropertyName: false, label: property.name });
-                }} />{t('dbx.form.syncPropertyName')}</label>
-                <label className="qdb-form-question" htmlFor={`${view.id}-${propertyId}-description`}>{t('dbx.form.questionDescription')}</label>
-                <textarea id={`${view.id}-${propertyId}-description`} value={description ?? ''} maxLength={4000}
-                  onChange={(event) => updateQuestion(propertyId, { description: event.target.value })} />
-                {property.type === 'text' && <label className="qdb-form-check">
-                  <input type="checkbox" checked={longAnswer !== false}
-                    onChange={(event) => updateQuestion(propertyId, { longAnswer: event.target.checked })} />
-                  {t('dbx.form.longAnswer')}
-                </label>}
-                {isDatabaseFormChoice(property.type) && <div className="qdb-form-question">
-                  <label htmlFor={`${view.id}-${propertyId}-display`}>{t('dbx.form.choiceDisplay')}</label>
-                  <select id={`${view.id}-${propertyId}-display`} value={databaseFormChoiceDisplay(property.type, choiceDisplay)}
-                    onChange={(event) => updateQuestion(propertyId, { choiceDisplay: event.target.value as DbFormChoiceDisplay })}>
-                    <option value="list">{t('dbx.form.choiceList')}</option>
-                    <option value="dropdown">{t('dbx.form.choiceDropdown')}</option>
-                  </select>
-                </div>}
-                {property.type === 'multi_select' && <div className="qdb-form-question">
-                  <label htmlFor={`${view.id}-${propertyId}-limit`}>{t('dbx.form.choiceLimit')}</label>
-                  <input id={`${view.id}-${propertyId}-limit`} type="number" min={1} max={MAX_DATABASE_PROPERTY_OPTIONS}
-                    value={maxChoices ?? ''} placeholder={t('dbx.form.unlimitedChoice')}
-                    onChange={(event) => {
-                      const input = event.currentTarget;
-                      if (input.validity.valid) updateQuestion(propertyId, { maxChoices: input.value ? input.valueAsNumber : undefined });
-                    }} />
-                </div>}
-                {property.type !== 'title' && <div className="qdb-form-actions">
-                  <button type="button" className="modal-btn" disabled={!property.name.trim()} onClick={() => duplicateQuestion(index)}>
-                    <Copy size={14} aria-hidden="true" />{t('dbx.form.duplicateQuestion')}
-                  </button>
-                </div>}
-              </div>
-            </details>
-          </li>;
-        })}
-      </ol>
+      {renderQuestionList(form.questions.filter(({ showWhen }) => !showWhen))}
       {!!available.length && <label className="qdb-form-question">
         <span><Plus size={14} /> {t('dbx.form.addQuestion')}</span>
         <select value="" onChange={(event) => {
@@ -671,32 +771,7 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
           {available.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
         </select>
       </label>}
-      {newQuestion ? <div className="qdb-form-question-card">
-        <label className="qdb-form-question">{t('dbx.form.newQuestionName')}
-          <input value={newQuestion.name} maxLength={MAX_DATABASE_PROPERTY_NAME_LENGTH}
-            onChange={(event) => setNewQuestion({ ...newQuestion, name: event.target.value })} />
-        </label>
-        <label className="qdb-form-question">{t('dbx.form.newQuestionType')}
-          <select value={newQuestion.type} onChange={(event) => {
-            const type = newQuestionTypes.find((option) => option === event.target.value);
-            if (type) setNewQuestion({ ...newQuestion, type });
-          }}>
-            {newQuestionTypes.map((type) => <option key={type} value={type}>
-              {t(type === 'multi_select' ? 'dbx.form.multipleChoice' : `dbx.property.type.${type}`)}
-            </option>)}
-          </select>
-        </label>
-        <div className="qdb-form-actions">
-          <button type="button" className="modal-btn" onClick={() => setNewQuestion(undefined)}>{t('dbx.cancel')}</button>
-          <button type="button" className="modal-btn primary" disabled={!newQuestion.name.trim()} onClick={addQuestionProperty}>
-            {t('dbx.form.createQuestion')}
-          </button>
-        </div>
-      </div> : <div className="qdb-form-actions">
-        <button type="button" className="modal-btn" onClick={() => setNewQuestion({ name: '', type: 'text' })}>
-          <Plus size={14} />{t('dbx.form.createQuestion')}
-        </button>
-      </div>}
+      {renderNewQuestion()}
     </fieldset>}
   </section>;
 }

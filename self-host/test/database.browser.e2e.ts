@@ -9679,6 +9679,48 @@ try {
   }
   console.log('Verified: submission links expose only the respondent’s own answers before and after a database move');
 
+  stage = 'conditional follow-up questions in the editor, preview, and response link';
+  const conditionalDb = await create('질문 분기');
+  await mutate({ type: 'property.add', property: { id: 'topic', name: '요청 유형', type: 'multi_select',
+    options: [{ id: 'design', name: '디자인', color: 'default' }, { id: 'other', name: '기타', color: 'default' }] } }, conditionalDb.id);
+  await mutate({ type: 'property.add', property: { id: 'detail', name: '시안 설명', type: 'text' } }, conditionalDb.id);
+  await page.goto(`${origin}/${conditionalDb.id}`);
+  await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.layout.form'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await formEditor.getByRole('button', { name: t('dbx.form.addCondition', { option: '디자인' }), exact: true }).click();
+  const designBranch = formEditor.getByRole('group', { name: t('dbx.form.conditionGroup', { option: '디자인' }), exact: true });
+  await designBranch.getByRole('combobox', { name: t('dbx.form.selectFollowUp'), exact: true }).selectOption('detail');
+  await designBranch.getByRole('checkbox', { name: t('dbx.form.required'), exact: true }).check();
+  await designBranch.getByRole('button', { name: t('dbx.form.createQuestion'), exact: true }).click();
+  await designBranch.getByRole('textbox', { name: t('dbx.form.newQuestionName'), exact: true }).fill('추가 참고');
+  await designBranch.getByRole('button', { name: t('dbx.form.createQuestion'), exact: true }).click();
+  await formEditor.getByRole('button', { name: t('dbx.form.preview'), exact: true }).click();
+  const previewDetail = formEditor.getByRole('textbox', { name: '시안 설명', exact: true });
+  assert.equal(await previewDetail.count(), 0);
+  await formEditor.getByRole('checkbox', { name: '디자인', exact: true }).check();
+  await previewDetail.waitFor();
+  await formEditor.getByRole('textbox', { name: '추가 참고', exact: true }).waitFor();
+  await formEditor.getByRole('button', { name: t('dbx.form.editor'), exact: true }).click();
+  await formEditor.getByRole('button', { name: t('dbx.form.save'), exact: true }).click();
+  await formEditor.getByRole('status').getByText(t('dbx.form.saved'), { exact: true }).waitFor();
+  await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
+  await formLink.waitFor();
+  await viewer.goto(`${origin}${await formLink.getAttribute('href')}`);
+  const detailResponse = viewer.getByRole('textbox', { name: '시안 설명', exact: true });
+  await viewer.getByRole('checkbox', { name: '디자인', exact: true }).check();
+  assert.equal(await detailResponse.getAttribute('required'), '');
+  await detailResponse.fill('선택에서 제외될 답변');
+  await viewer.getByRole('checkbox', { name: '기타', exact: true }).check();
+  await viewer.getByRole('checkbox', { name: '디자인', exact: true }).uncheck();
+  await detailResponse.waitFor({ state: 'detached' });
+  await viewer.getByRole('textbox', { name: '제목', exact: true }).fill('기타 요청');
+  await viewer.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
+  await viewer.getByRole('status').getByText(t('dbx.form.submitted')).waitFor();
+  const savedConditional = await request<DbData>(owner, `/api/database/${conditionalDb.id}`);
+  assert.deepEqual(savedConditional.rows.map(({ cells }) => cells), [{ title: '기타 요청', topic: ['other'] }]);
+  console.log('Verified: authored and existing follow-up questions, conditional preview, and omission of hidden answers');
+
   assert.deepEqual(errors, []);
   rmSync(join(root, '.playwright-mcp/database-failure.png'), { force: true });
   console.log('Verified: database browser smoke completed without browser runtime errors');
