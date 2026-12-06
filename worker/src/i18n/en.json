@@ -58,6 +58,7 @@
     "invalidPageViewPreference": "Invalid view history preference.",
     "invalidPageViewEvent": "Invalid page view event.",
     "invalidPageAnalyticsPeriod": "Invalid analytics date range.",
+    "invalidWorkspaceAnalyticsPolicy": "Invalid workspace analytics setting.",
     "fileRequired": "No file provided.",
     "imageOnly": "Only image files can be uploaded.",
     "pageParentChanged": "The parent page changed. Reload and try again.",

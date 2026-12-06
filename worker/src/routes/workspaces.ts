@@ -8,6 +8,7 @@ import { getSsoConfig } from '../db/config';
 import { isBlockedIdentity } from '../lib/access-policy';
 import { workspaceContentCsv } from '../lib/workspace-content-csv';
 import { getWorkspaceTrashRetention, parseWorkspaceTrashRetention, updateWorkspaceTrashRetention } from '../db/trash-retention';
+import { readWorkspacePageAnalytics, setWorkspacePageAnalytics } from '../db/page-analytics';
 import { purgeWorkspaceContent, workspaceContentPermissions } from '../db/workspace-content';
 import { parseWorkspaceContentFilters, readWorkspaceContentCursor, searchWorkspaceContent, workspaceContentFacets } from '../db/workspace-content-search';
 import { DatabaseRowRestoreConflict, WorkspaceTrashRestoreConflict, restoreWorkspaceTrash } from '../db/trash';
@@ -51,8 +52,22 @@ const requireWorkspaceOwner: MiddlewareHandler<AppEnv> = async (c, next) => {
   return next();
 };
 workspaceRouter.use('/workspaces/:id/retention', requireWorkspaceOwner);
+workspaceRouter.use('/workspaces/:id/page-analytics', requireWorkspaceOwner);
 workspaceRouter.use('/workspaces/:id/content-search', requireWorkspaceOwner);
 workspaceRouter.use('/workspaces/:id/content-search/*', requireWorkspaceOwner);
+
+workspaceRouter.get('/workspaces/:id/page-analytics', async (c) => {
+  const policy = await readWorkspacePageAnalytics(c.env.DB, c.req.param('id'));
+  return policy ? c.json(policy) : c.json({ error: c.get('t')('errors.notFound') }, 404);
+});
+
+workspaceRouter.put('/workspaces/:id/page-analytics', async (c) => {
+  const body = await c.req.json<{ enabled?: unknown }>().catch(() => null);
+  if (typeof body?.enabled !== 'boolean')
+    return c.json({ error: c.get('t')('api.invalidWorkspaceAnalyticsPolicy') }, 400);
+  const policy = await setWorkspacePageAnalytics(c.env.DB, c.req.param('id'), c.get('userId'), body.enabled);
+  return policy ? c.json(policy) : c.json({ error: c.get('t')('errors.forbidden') }, 403);
+});
 
 workspaceRouter.get('/workspaces/:id/retention', async (c) => {
   const policy = await getWorkspaceTrashRetention(c.env.DB, c.req.param('id'));

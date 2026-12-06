@@ -1,11 +1,12 @@
 import type { Page } from '../types';
 import { DATABASE_CALENDAR_DAY_MS, databaseInstantAtWallTime, databaseWallTimeAt, databaseZoneClock } from '../lib/database-date';
 import type { AccountPageViewMode, PageAnalytics, PageAnalyticsPeriod, PageAnalyticsPerson,
-  PageAnalyticsPoint, PageViewMode, PageViewPreference } from '../lib/page-analytics-types';
+  PageAnalyticsPoint, PageViewMode, PageViewPreference, WorkspacePageAnalyticsPolicy } from '../lib/page-analytics-types';
 import { linkPermissionRankQuery, pagePermissionRankQuery, permissionRank } from './permissions';
 
 const dayMs = DATABASE_CALENDAR_DAY_MS;
 const pageIdentity = 'p.id=? AND p.created_at=? AND p.workspace_id IS ? AND p.wrapped_key IS NULL';
+const analyticsEnabled = 'NOT EXISTS(SELECT 1 FROM workspaces w WHERE w.id=p.workspace_id AND w.page_analytics_enabled=0)';
 export type DeliveredPage =
   | { kind: 'link'; id: string }
   | { kind: 'publication'; slug: string; rowId?: string };
@@ -63,14 +64,31 @@ export async function setAccountPageViewMode(db: D1Database, actorId: string, mo
     ON CONFLICT(user_id) DO UPDATE SET mode=excluded.mode`).bind(actorId, mode).run();
 }
 
+export async function readWorkspacePageAnalytics(db: D1Database, workspaceId: string): Promise<WorkspacePageAnalyticsPolicy | null> {
+  const row = await db.prepare('SELECT page_analytics_enabled AS enabled FROM workspaces WHERE id=?')
+    .bind(workspaceId).first<{ enabled: number }>();
+  return row ? { enabled: row.enabled === 1 } : null;
+}
+
+export async function setWorkspacePageAnalytics(
+  db: D1Database, workspaceId: string, actorId: string, enabled: boolean,
+): Promise<WorkspacePageAnalyticsPolicy | null> {
+  const row = await db.prepare(`UPDATE workspaces SET page_analytics_enabled=? WHERE id=?
+    AND EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=workspaces.id AND user_id=? AND role='owner')
+    RETURNING page_analytics_enabled AS enabled`).bind(Number(enabled), workspaceId, actorId).first<{ enabled: number }>();
+  return row ? { enabled: row.enabled === 1 } : null;
+}
+
 export async function readPageViewPreference(db: D1Database, page: Page, actorId: string): Promise<PageViewPreference | null> {
-  return db.prepare(`SELECT COALESCE(account.mode,'anonymous') AS accountMode,
-      COALESCE(pref.mode,'default') AS pageMode
+  const preference = await db.prepare(`SELECT COALESCE(account.mode,'anonymous') AS accountMode,
+      COALESCE(pref.mode,'default') AS pageMode, ${analyticsEnabled} AS workspaceEnabled
     FROM pages_meta p
     LEFT JOIN account_page_view_preferences account ON account.user_id=?
     LEFT JOIN page_view_preferences pref ON pref.user_id=? AND pref.page_id=p.id AND pref.page_created_at=p.created_at
     WHERE ${pageIdentity} AND (${pagePermissionRankQuery(true, 'p.id')})>=?`)
-    .bind(actorId, actorId, ...pageBindings(page, actorId, 'view')).first<PageViewPreference>();
+    .bind(actorId, actorId, ...pageBindings(page, actorId, 'view'))
+    .first<Omit<PageViewPreference, 'workspaceEnabled'> & { workspaceEnabled: number }>();
+  return preference ? { ...preference, workspaceEnabled: preference.workspaceEnabled === 1 } : null;
 }
 
 export async function setPageViewMode(db: D1Database, page: Page, actorId: string, mode: PageViewMode) {
@@ -106,7 +124,7 @@ export async function recordPageView(
     FROM pages_meta p
     LEFT JOIN account_page_view_preferences account ON account.user_id=?
     LEFT JOIN page_view_preferences pref ON pref.user_id=? AND pref.page_id=p.id AND pref.page_created_at=p.created_at
-    WHERE ${pageIdentity} AND ${access.sql}
+    WHERE ${pageIdentity} AND ${access.sql} AND ${analyticsEnabled}
       AND COALESCE(account.mode,'anonymous')<>'off' AND COALESCE(pref.mode,'record')<>'off'
     ON CONFLICT(page_id,page_created_at,event_id) DO NOTHING`)
     .bind(eventId, Date.now(), key, accountId, accountId, accountId,
@@ -128,7 +146,7 @@ export async function readPageAnalytics(
       databaseInstantAtWallTime(clock, wallTime + dayMs)];
   });
   const target = `WITH target AS (
-    SELECT p.id,p.created_at FROM pages_meta p WHERE ${pageIdentity}
+    SELECT p.id,p.created_at FROM pages_meta p WHERE ${pageIdentity} AND ${analyticsEnabled}
       AND (${pagePermissionRankQuery(false, 'p.id')})>=?
   )`;
   const binds = pageBindings(page, actorId, 'edit');

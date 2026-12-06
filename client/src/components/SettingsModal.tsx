@@ -7,6 +7,7 @@ import { useI18n } from '../i18n';
 import { useWorkspaces } from '../workspaces';
 import { WorkspaceContentSearch } from './WorkspaceContentSearch';
 import { WorkspaceRetention } from './WorkspaceRetention';
+import { WorkspacePageAnalyticsSettings } from './WorkspacePageAnalyticsSettings';
 import { AccountPageViewSettings } from './PageAnalytics';
 import './workspace-admin-settings.css';
 
@@ -15,7 +16,7 @@ interface Props {
   onClose: () => void;
 }
 
-const settingsSections = ['account', 'security', 'content-search'] as const;
+const settingsSections = ['account', 'general', 'security', 'content-search'] as const;
 
 function WorkspaceSettingsSections({ workspace, onClose, children }: {
   workspace: api.Workspace;
@@ -35,8 +36,10 @@ function WorkspaceSettingsSections({ workspace, onClose, children }: {
         </button>
       ))}
     </nav>
-    {section === 'account' ? children : section === 'security' ? <WorkspaceRetention workspaceId={workspace.id} workspaceName={workspace.name} />
-      : <WorkspaceContentSearch workspaceId={workspace.id} workspaceName={workspace.name} onClose={onClose} />}
+    {section === 'account' && children}
+    {section === 'general' && <WorkspacePageAnalyticsSettings workspaceId={workspace.id} />}
+    {section === 'security' && <WorkspaceRetention workspaceId={workspace.id} workspaceName={workspace.name} />}
+    {section === 'content-search' && <WorkspaceContentSearch workspaceId={workspace.id} workspaceName={workspace.name} onClose={onClose} />}
   </>;
 }
 

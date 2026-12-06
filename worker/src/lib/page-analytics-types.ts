@@ -6,6 +6,11 @@ export type PageViewMode = 'default' | 'record' | 'off';
 export interface PageViewPreference {
   accountMode: AccountPageViewMode;
   pageMode: PageViewMode;
+  workspaceEnabled: boolean;
+}
+
+export interface WorkspacePageAnalyticsPolicy {
+  enabled: boolean;
 }
 
 export interface PageAnalyticsPoint {

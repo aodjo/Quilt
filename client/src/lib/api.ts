@@ -6,7 +6,8 @@ import type { DatabaseFeedReaction, DbConditionalColorOperation, DbConditionalCo
   DbFormSubmissionAccess, DbFormSubmissionPage, DbFormSubmitResult, DbLinkedPropertyOperation, DbPlace } from '../../../worker/src/lib/database-types';
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
 import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-types';
-import type { AccountPageViewMode, PageAnalytics, PageAnalyticsPeriod, PageViewMode, PageViewPreference } from '../../../worker/src/lib/page-analytics-types';
+import type { AccountPageViewMode, PageAnalytics, PageAnalyticsPeriod, PageViewMode, PageViewPreference,
+  WorkspacePageAnalyticsPolicy } from '../../../worker/src/lib/page-analytics-types';
 import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
 import type { LibraryResult, LibraryPreferences, LibraryTrashResult } from '../../../worker/src/lib/library-types';
 import type { LibraryMoveDestination, LibraryMoveResult } from '../../../worker/src/lib/library-move-types';
@@ -706,6 +707,24 @@ export function answerWorkspaceInvitation(id: string, accept: boolean) {
 export interface WorkspaceRetentionPolicy {
   trashDays: number;
   deletedDays: number;
+}
+
+export function fetchWorkspacePageAnalytics(workspaceId: string, signal?: AbortSignal) {
+  return request<WorkspacePageAnalyticsPolicy>(`${BASE}/workspaces/${encodeURIComponent(workspaceId)}/page-analytics`,
+    { signal, cache: 'no-store' });
+}
+
+export const workspacePageAnalyticsChannel = 'quilt:workspace-page-analytics';
+
+export async function updateWorkspacePageAnalytics(workspaceId: string, enabled: boolean) {
+  const policy = await request<WorkspacePageAnalyticsPolicy>(`${BASE}/workspaces/${encodeURIComponent(workspaceId)}/page-analytics`,
+    { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) });
+  if (typeof BroadcastChannel !== 'undefined') {
+    const channel = new BroadcastChannel(workspacePageAnalyticsChannel);
+    channel.postMessage(workspaceId);
+    channel.close();
+  }
+  return policy;
 }
 
 export function fetchWorkspaceRetention(workspaceId: string, signal?: AbortSignal) {

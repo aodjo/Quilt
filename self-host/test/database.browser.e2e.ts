@@ -10457,6 +10457,59 @@ try {
   await page.bringToFront();
   console.log('Verified: embedded previews do not count; opening a published feed row counts only when its page body was included');
 
+  stage = 'workspace-wide page analytics setting from General settings';
+  await page.getByRole('button', { name: t('page.actions.label'), exact: true }).click();
+  await page.getByRole('menuitem', { name: t('page.analytics.title'), exact: true }).click();
+  const existingWorkspaceViews = postAnalytics.locator('[data-page-analytics-views]');
+  await existingWorkspaceViews.waitFor();
+  const historyBeforePause = await existingWorkspaceViews.innerText();
+  const policyPage = await owner.newPage();
+  policyPage.setDefaultTimeout(6000);
+  policyPage.on('pageerror', (error) => errors.push(error.message));
+  await policyPage.goto(`${origin}/${feedDoc.id}`);
+  const policyPath = `/api/workspaces/${workspace.id}/page-analytics`;
+  const general = policyPage.getByRole('dialog', { name: t('settings.title'), exact: true });
+  const openPolicy = async () => {
+    await policyPage.getByRole('button', { name: t('workspace.switcher'), exact: true }).click();
+    await policyPage.locator('.workspace-menu-actions').getByRole('button', { name: t('sidebar.settings'), exact: true }).click();
+    await general.getByRole('button', { name: t('workspace.settings.general'), exact: true }).click();
+  };
+  await openPolicy();
+  const policySwitch = general.getByRole('switch', { name: t('workspace.analytics.label'), exact: true });
+  await policySwitch.waitFor();
+  assert.equal(await policySwitch.getAttribute('aria-checked'), 'true');
+  const changeWorkspaceAnalytics = async (enabled: boolean) => {
+    await policyPage.bringToFront();
+    const [changed] = await Promise.all([
+      policyPage.waitForResponse((response) =>
+        new URL(response.url()).pathname === policyPath && response.request().method() === 'PUT'),
+      policySwitch.click(),
+    ]);
+    assert.deepEqual(await changed.json(), { enabled });
+  };
+  await changeWorkspaceAnalytics(false);
+  await page.bringToFront();
+  await postAnalytics.getByText(t('page.analytics.workspaceOff'), { exact: true }).waitFor();
+  assert.equal(await existingWorkspaceViews.count(), 0);
+  await policyPage.bringToFront();
+  await general.getByRole('button', { name: t('publish.close'), exact: true }).click();
+  const [workspaceOptedOutVisit] = await Promise.all([
+    policyPage.waitForResponse((response) =>
+      response.url().endsWith(`/api/pages/${analyticDoc.id}/views`) && response.request().method() === 'POST'),
+    policyPage.goto(`${origin}/${analyticDoc.id}`),
+  ]);
+  assert.deepEqual(await workspaceOptedOutVisit.json(), { recorded: false });
+  await openPolicy();
+  await policySwitch.waitFor();
+  assert.equal(await policySwitch.getAttribute('aria-checked'), 'false');
+  await changeWorkspaceAnalytics(true);
+  await page.bringToFront();
+  await existingWorkspaceViews.waitFor();
+  assert.equal(await existingWorkspaceViews.innerText(), historyBeforePause);
+  await postAnalytics.getByRole('button', { name: t('publish.close'), exact: true }).click();
+  await policyPage.close();
+  console.log('Verified: an owner can pause and resume workspace analytics from General settings; existing reports hide and return');
+
   stage = 'related pages in workspace forms and publicly accessible databases';
   const relationFormTarget = await create('연결할 프로젝트');
   const relationFormDb = await create('프로젝트 연결 양식');

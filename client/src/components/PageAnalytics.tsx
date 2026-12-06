@@ -4,7 +4,7 @@ import { X } from 'lucide-react';
 import { PAGE_ANALYTICS_PERIODS } from '../../../worker/src/lib/page-analytics-types';
 import {
   fetchAccountPageViewMode, fetchPageAnalytics, fetchPageViewPreference, updateAccountPageViewMode,
-  updatePageViewPreference, type AccountPageViewMode, type PageAnalytics, type PageAnalyticsPeriod,
+  updatePageViewPreference, workspacePageAnalyticsChannel, type AccountPageViewMode, type PageAnalytics, type PageAnalyticsPeriod,
   type PageViewMode, type PageViewPreference,
 } from '../lib/api';
 import { useI18n } from '../i18n';
@@ -107,6 +107,8 @@ export function PageAnalyticsDialog({ pageId, canReadAnalytics, onClose, theme }
   const [preference, setPreference] = useState<PageViewPreference>();
   const [preferenceError, setPreferenceError] = useState(false);
   const [saving, setSaving] = useState(false);
+  const preferenceRequest = useRef<AbortController>(null);
+  const workspaceEnabled = preference?.workspaceEnabled;
   const analytics = result?.period === period ? result.analytics : undefined;
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -121,24 +123,43 @@ export function PageAnalyticsDialog({ pageId, canReadAnalytics, onClose, theme }
     };
   }, []);
   useEffect(() => {
-    if (!canReadAnalytics) return;
+    if (!canReadAnalytics || workspaceEnabled !== true) return;
     const request = new AbortController();
     void fetchPageAnalytics(pageId, period, request.signal).then((data) => {
       if (request.signal.aborted) return;
       setResult({ period, analytics: data });
       setViewError(undefined);
-    }).catch(() => { if (!request.signal.aborted) setViewError(period); });
+    }).catch(() => {
+      if (request.signal.aborted) return;
+      setResult(undefined);
+      setViewError(period);
+    });
     return () => request.abort();
-  }, [pageId, period, canReadAnalytics]);
+  }, [pageId, period, canReadAnalytics, workspaceEnabled]);
   useEffect(() => {
-    const request = new AbortController();
-    void fetchPageViewPreference(pageId, request.signal).then((data) => {
-      if (!request.signal.aborted) setPreference(data);
-    }).catch(() => { if (!request.signal.aborted) setPreferenceError(true); });
-    return () => request.abort();
+    const refresh = () => {
+      preferenceRequest.current?.abort();
+      const request = new AbortController();
+      preferenceRequest.current = request;
+      void fetchPageViewPreference(pageId, request.signal).then((data) => {
+        if (request.signal.aborted) return;
+        setPreference(data);
+        setPreferenceError(false);
+      }).catch(() => { if (!request.signal.aborted) setPreferenceError(true); });
+    };
+    refresh();
+    const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(workspacePageAnalyticsChannel);
+    channel?.addEventListener('message', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      channel?.close();
+      window.removeEventListener('focus', refresh);
+      preferenceRequest.current?.abort();
+    };
   }, [pageId]);
 
   async function changeMode(mode: PageViewMode) {
+    preferenceRequest.current?.abort();
     setSaving(true);
     setPreferenceError(false);
     try { setPreference(await updatePageViewPreference(pageId, mode)); }
@@ -155,7 +176,8 @@ export function PageAnalyticsDialog({ pageId, canReadAnalytics, onClose, theme }
           <h2 id={title}>{t(canReadAnalytics ? 'page.analytics.title' : 'page.analytics.myViewHistory')}</h2>
           <button type="button" aria-label={t('publish.close')} onClick={onClose}><X size={19} /></button>
         </header>
-        {canReadAnalytics && <>
+        {workspaceEnabled === false && <p role="status">{t('page.analytics.workspaceOff')}</p>}
+        {canReadAnalytics && workspaceEnabled === true && <>
           <label className="page-analytics-period">
             {t('page.analytics.period')}
             <select value={period} onChange={(event) => {

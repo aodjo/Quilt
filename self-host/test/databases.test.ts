@@ -7768,6 +7768,65 @@ test('page analytics records unique visits, respects both privacy preferences an
   }
 });
 
+test('only a workspace owner can pause page analytics across all delivery surfaces', async () => {
+  const f = await fixture();
+  try {
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    const other = await (await f.req('owner', '/api/workspaces', 'POST', { name: 'Separate workspace' })).json() as { workspace: Workspace };
+    const page = await f.create('Workspace analytics', 'doc');
+    const separate = await f.create('Independent analytics', 'doc', other.workspace.id);
+    const path = `/api/pages/${page.id}`;
+    const policy = `/api/workspaces/${f.workspace.id}/page-analytics`;
+    const live = `/api/link-pages/${page.id}`;
+    const stats = async (pagePath = path) => {
+      const response = await f.req('owner', `${pagePath}/analytics`);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as PageAnalytics;
+    };
+    const visit = (target: string, user: string, headers?: Record<string, string>) =>
+      f.req(user, `${target}/views`, 'POST', { eventId: crypto.randomUUID() }, headers);
+    await f.req('owner', `${path}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+    await f.req('owner', `${path}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'edit' });
+    const published = await f.req('owner', `/api/hosting/pages/${page.id}/publication`, 'PUT',
+      { title: page.title, content: templateBody('Workspace public body') });
+    assert.equal(published.status, 200, await published.clone().text());
+    const { publication: { slug } } = await published.json() as { publication: { slug: string } };
+    const publicSite = `/api/public/${slug}`;
+
+    assert.deepEqual(await (await f.req('owner', policy)).json(), { enabled: true });
+    assert.equal((await f.req('member', policy)).status, 403);
+    assert.equal((await f.req('member', policy, 'PUT', { enabled: false })).status, 403);
+    assert.equal((await f.req('owner', policy, 'PUT', { enabled: 0 })).status, 400);
+    assert.deepEqual(await (await visit(path, 'owner')).json(), { recorded: true });
+    assert.equal((await f.req('member', `${path}/analytics`)).status, 200);
+    assert.equal((await stats()).views, 1);
+    assert.deepEqual(await (await f.req('owner', policy, 'PUT', { enabled: false })).json(), { enabled: false });
+    assert.deepEqual(await (await f.req('owner', policy)).json(), { enabled: false });
+    const scopeHeader = { 'X-Workspace-Id': other.workspace.id };
+    assert.equal((await f.req('owner', `${path}/analytics`, 'GET', undefined, scopeHeader)).status, 403);
+    assert.equal((await f.req('member', `${path}/analytics`)).status, 403);
+    assert.deepEqual(await (await f.req('owner', `${path}/view-preferences`)).json(),
+      { accountMode: 'anonymous', pageMode: 'default', workspaceEnabled: false });
+    for (const [target, actor] of [[path, 'owner'], [live, ''], [publicSite, '']] as const) {
+      const stillReadable = await f.req(actor, target);
+      assert.equal(stillReadable.status, 200);
+      const suppressed = await visit(target, actor, actor ? scopeHeader : undefined);
+      assert.equal(suppressed.status, 200);
+      assert.deepEqual(await suppressed.json(), { recorded: false });
+      assert.equal(suppressed.headers.has('Set-Cookie'), false);
+    }
+    assert.deepEqual(await (await visit(`/api/pages/${separate.id}`, 'owner')).json(), { recorded: true });
+    assert.equal((await stats(`/api/pages/${separate.id}`)).views, 1);
+    assert.deepEqual(await (await f.req('owner', policy, 'PUT', { enabled: true })).json(), { enabled: true });
+    assert.equal((await stats()).views, 1);
+    assert.deepEqual(await (await visit(publicSite, '')).json(), { recorded: true });
+    const resumed = await stats();
+    assert.deepEqual([resumed.views, resumed.uniqueViewers], [2, 2]);
+  } finally {
+    await f.close();
+  }
+});
+
 test('anonymous public visits use a page-scoped browser key and only count while access is current', async () => {
   const f = await fixture();
   try {
