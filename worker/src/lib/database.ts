@@ -39,7 +39,8 @@ import type {
   DbValue,
   DbView,
 } from './database-types';
-import { databaseFormResponseSchema, supportsDatabaseFormQuestion, withoutDatabaseFormSharing, withoutDatabaseFormViews } from './database-form';
+import { databaseFormResponseSchema, isDatabaseFormChoice, supportsDatabaseFormQuestion,
+  withoutDatabaseFormSharing, withoutDatabaseFormViews } from './database-form';
 import { buttonFormulaOutputError, validateFormula } from './database-formula';
 import { databaseButtonConfirmations, databaseButtonEdits, databaseButtonOpeningOrderValid, databaseButtonRowEdits, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError } from './database-button';
 import { isCompleteDatabaseFilter } from './database-filter-match';
@@ -60,6 +61,7 @@ import {
   MAX_BUTTON_VARIABLES,
   buttonMessageProperty,
   DATABASE_VIEW_TYPES,
+  MAX_DATABASE_PROPERTY_OPTIONS,
   DATABASE_FILTER_DEPTH,
   DATABASE_FILTER_LIMIT,
   DATABASE_SORT_LIMIT,
@@ -760,7 +762,7 @@ function property(
       result.options.map((entry) => entry.name),
       'option names',
     );
-    if (result.options.length > 200) fail('Too many options');
+    if (result.options.length > MAX_DATABASE_PROPERTY_OPTIONS) fail('Too many options');
     if (type === 'status') {
       const previousDefault = previous?.statusDefaultOptionId;
       if (previousDefault && !result.options.some(({ id }) => id === previousDefault))
@@ -919,6 +921,8 @@ export function databaseFormResponseCells(data: DbData, view: DbView, raw: unkno
       fail(`Required answer missing: ${question.label}`);
     if (question.type === 'date' && typeof answer === 'string' && !/^\d{4}-\d{2}-\d{2}$/.test(answer))
       fail('Invalid form date');
+    if (question.maxChoices !== undefined && Array.isArray(answer) && answer.length > question.maxChoices)
+      fail(`Choose up to ${question.maxChoices} options for ${question.label}`);
   }
   return normalizeStoredCells(response, data.schema.properties);
 }
@@ -1472,9 +1476,12 @@ function databaseFilterReader(
 }
 
 function formView(raw: unknown, properties: DbProperty[], previous?: DbView | 'stored'): DbFormView {
-  const supported = new Set(properties.filter(({ type }) => supportsDatabaseFormQuestion(type)).map(({ id }) => id));
-  if (raw === undefined) return { questions: [...supported].map((propertyId) => ({ propertyId })) };
-  const input = object(raw, 'form settings');
+  const supported = new Map(properties.filter(({ type }) => supportsDatabaseFormQuestion(type)).map(({ id, type }) => [id, type]));
+  const configured = raw === undefined && previous !== 'stored' ? previous?.form : raw;
+  if (configured === undefined) return { questions: [...supported].map(([propertyId, type]) => ({
+    propertyId, ...(!previous && isDatabaseFormChoice(type) && { choiceDisplay: 'list' }),
+  })) };
+  const input = object(configured, 'form settings');
   const questions = array(input.questions, 'form questions');
   const oldIds = new Set(previous && previous !== 'stored' ? previous.form?.questions.map(({ propertyId }) => propertyId) : []);
   const seen = new Set<string>();
@@ -1483,13 +1490,23 @@ function formView(raw: unknown, properties: DbProperty[], previous?: DbView | 's
     const propertyId = id(question.propertyId);
     if (seen.has(propertyId)) fail('Duplicate form question');
     seen.add(propertyId);
-    if (!supported.has(propertyId)) {
+    const propertyType = supported.get(propertyId);
+    if (!propertyType) {
       if (previous === 'stored' || oldIds.has(propertyId)) return [];
       return fail('Unsupported form question property');
     }
     const label = question.label === undefined ? undefined : text(question.label, 'form question label', 500).trim();
+    const description = question.description === undefined ? undefined : text(question.description, 'form question description', 4000).trim();
     if (question.required !== undefined && typeof question.required !== 'boolean') fail('Invalid form question requirement');
-    return [{ propertyId, ...(label && { label }), ...(question.required === true && { required: true }) }];
+    const { choiceDisplay, maxChoices } = question;
+    if (choiceDisplay !== undefined && choiceDisplay !== 'list' && choiceDisplay !== 'dropdown') return fail('Invalid form choice display');
+    if (maxChoices !== undefined && (typeof maxChoices !== 'number' || !Number.isInteger(maxChoices) ||
+        maxChoices < 1 || maxChoices > MAX_DATABASE_PROPERTY_OPTIONS)) return fail('Invalid form choice limit');
+    return [{ propertyId, ...(label && { label }), ...(description && { description }),
+      ...(question.required === true && { required: true }),
+      ...(isDatabaseFormChoice(propertyType) && choiceDisplay && { choiceDisplay }),
+      ...(propertyType === 'multi_select' && maxChoices !== undefined && { maxChoices }),
+    }];
   });
   const title = input.title === undefined ? undefined : text(input.title, 'form title', 200).trim();
   const description = input.description === undefined ? undefined : text(input.description, 'form description', 4000).trim();
@@ -2935,7 +2952,7 @@ export function applyDatabaseMutation(
           fail('Status option already exists in a different category');
         return data;
       }
-      if (prop.options!.length >= 200) fail('Too many options');
+      if (prop.options!.length >= MAX_DATABASE_PROPERTY_OPTIONS) fail('Too many options');
       prop.options!.push(added);
       break;
     }

@@ -1,5 +1,6 @@
 import {
   DATABASE_FORM_PROPERTY_TYPES,
+  type DbFormChoiceDisplay,
   type DbFormPropertyType,
   type DbFormResponseSchema,
   type DbData,
@@ -9,6 +10,16 @@ import {
 
 export function supportsDatabaseFormQuestion(type: DbProperty['type']): type is DbFormPropertyType {
   return DATABASE_FORM_PROPERTY_TYPES.some((supported) => supported === type);
+}
+
+export function isDatabaseFormChoice(type: DbProperty['type']): type is 'select' | 'multi_select' {
+  return type === 'select' || type === 'multi_select';
+}
+
+export function databaseFormChoiceDisplay(
+  type: DbProperty['type'], display?: DbFormChoiceDisplay,
+): DbFormChoiceDisplay {
+  return display ?? (type === 'multi_select' ? 'list' : 'dropdown');
 }
 
 export function withoutDatabaseFormSharing(view: DbView): DbView {

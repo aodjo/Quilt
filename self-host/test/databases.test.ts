@@ -195,6 +195,45 @@ test('workspace forms expose questions only and accept idempotent, validated res
   } finally { await f.close(); }
 });
 
+test('choice questions persist display and description and enforce cardinality only on new form responses', async () => {
+  const f = await fixture();
+  try {
+    const options = ['red', 'green', 'blue'].map((id) => ({ id, name: id, color: 'default' as const }));
+    await f.mutate({ type: 'property.add', property: { id: 'tags', name: 'Tags', type: 'multi_select', options } });
+    const allTags = options.map(({ id }) => id);
+    const stamp = new Date().toISOString();
+    await f.mutate({ type: 'row.add', row: { id: 'before-form', cells: { title: 'Existing', tags: allTags },
+      createdAt: stamp, updatedAt: stamp } });
+    const [table] = (await f.get()).views;
+    const question = { propertyId: 'tags', required: true as const, description: 'Pick a color.',
+      choiceDisplay: 'dropdown' as const, maxChoices: 1 };
+    const form = { title: 'Choices', questions: [question], workspaceResponses: true as const };
+    await f.mutate({ type: 'view.add', view: { ...table, id: 'form', type: 'form', form } });
+    const formPath = `${f.endpoint}/forms/form`;
+    const schema = await f.req('owner', formPath);
+    assert.equal(schema.status, 200);
+    assert.deepEqual(await schema.json(), { title: 'Choices', questions: [{ ...question, label: 'Tags',
+      type: 'multi_select', options }] });
+    const submissionId = crypto.randomUUID();
+    const send = (tags: string[]) => f.req('owner', formPath, 'POST', { submissionId, answers: { tags } });
+    assert.equal((await send([])).status, 400);
+    assert.equal((await send(['red', 'green'])).status, 400);
+    assert.equal((await send(['stale-option-id'])).status, 400);
+    assert.equal((await send(['green'])).status, 200);
+    assert.deepEqual((await f.get()).rows.map(({ cells }) => cells.tags), [allTags, ['green']]);
+    const update = (questions: object[]) => f.req('owner', `${f.endpoint}/mutate`, 'POST', {
+      type: 'view.update', id: 'form', patch: { form: { ...form, questions } },
+    });
+    assert.equal((await update([{ ...question, maxChoices: 0 }])).status, 400);
+    assert.equal((await update([{ ...question, choiceDisplay: 'other' }])).status, 400);
+    const duplicated = await f.mutate({ type: 'view.duplicate', id: 'form', newId: 'form-copy' });
+    assert.deepEqual(duplicated.views.find(({ id }) => id === 'form-copy')?.form?.questions, [question]);
+    const converted = await f.mutate({ type: 'property.update', id: 'tags', patch: { type: 'text' } });
+    assert.deepEqual(converted.views.find(({ id }) => id === 'form')?.form?.questions,
+      [{ propertyId: 'tags', required: true, description: 'Pick a color.' }]);
+  } finally { await f.close(); }
+});
+
 test('public form links accept anonymous responses, revoke independently of database contents, and are controlled by full access', async () => {
   const f = await fixture();
   try {

@@ -324,11 +324,16 @@ export const DATABASE_FORM_PROPERTY_TYPES = [
   'title', 'text', 'number', 'select', 'multi_select', 'date', 'checkbox', 'url', 'email', 'phone_number',
 ] as const;
 export type DbFormPropertyType = (typeof DATABASE_FORM_PROPERTY_TYPES)[number];
+export type DbFormChoiceDisplay = 'list' | 'dropdown';
+export const MAX_DATABASE_PROPERTY_OPTIONS = 200;
 
 export interface DbFormQuestion {
   propertyId: string;
   label?: string;
+  description?: string;
   required?: true;
+  choiceDisplay?: DbFormChoiceDisplay;
+  maxChoices?: number;
 }
 
 export interface DbFormView {
