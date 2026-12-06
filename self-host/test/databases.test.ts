@@ -460,7 +460,7 @@ test('button navigation resolves page variables in their phase and preserves the
     const document = await f.create('Open this page', 'doc');
     const early: DbButtonSettings = {
       variables: [[{ id: 'doc', name: 'Document', page: { kind: 'page', pageId: document.id } }]],
-      open: { kind: 'variable', variableId: 'doc', mode: 'page' },
+      open: { kind: 'variable', variableId: 'doc', mode: 'side' },
       confirm: settings.confirm,
       order: ['variables:0', 'open', 'confirm', 'editRow'],
       edits: [{ propertyId: 'title', propertyType: 'title', value: 'Confirmed' }],
@@ -469,7 +469,7 @@ test('button navigation resolves page variables in their phase and preserves the
     const earlyRun = { ...run, expected: early, requestId: crypto.randomUUID() };
     const openFirst = { ...earlyRun, phase: 'beforeConfirmation' } as const;
     for (const result of await Promise.all([f.mutate(openFirst), f.mutate(openFirst)])) {
-      assert.deepEqual(result.buttonOpened, { kind: 'page', pageId: document.id });
+      assert.deepEqual(result.buttonOpened, { kind: 'page', pageId: document.id, mode: 'side' });
       assert.equal(result.rows[0].cells.title, 'Source');
     }
     const confirmed = await f.mutate({ ...earlyRun, phase: 'afterConfirmation' });

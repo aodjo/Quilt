@@ -2301,7 +2301,7 @@ async function runButtonWithEffects(
         if (destination.kind === 'variable') {
           const reference = variables.get(destination.variableId)?.page;
           if (!reference) return deny('This button page variable is unavailable', 409);
-          target = reference.kind === 'page' ? reference : { ...reference, mode: destination.mode };
+          target = reference.kind === 'page' && destination.mode === 'page' ? reference : { ...reference, mode: destination.mode };
         } else target = destination;
         if (target.kind === 'page') await validateButtonOpenPage(c, source, target.pageId);
         if (target.kind === 'url') openedUrl = target.url;

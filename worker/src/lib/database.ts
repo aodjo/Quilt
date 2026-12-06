@@ -553,8 +553,11 @@ function buttonOpenTarget(raw: unknown): DbButtonOpen {
       return open.kind === 'row' ? { kind: 'row', mode: open.mode } : {
         kind: 'created', mode: open.mode, ...(open.creationId !== undefined && { creationId: id(open.creationId) }),
       };
-    case 'page':
-      return { kind: 'page', pageId: id(open.pageId) };
+    case 'page': {
+      const mode = open.mode;
+      if (mode !== undefined && mode !== 'side' && mode !== 'center' && mode !== 'page') return fail('Invalid button page mode');
+      return { kind: 'page', pageId: id(open.pageId), ...(mode !== undefined && { mode }) };
+    }
     case 'variable':
       if (open.mode !== 'side' && open.mode !== 'center' && open.mode !== 'page') return fail('Invalid button page mode');
       return { kind: 'variable', variableId: id(open.variableId), mode: open.mode };

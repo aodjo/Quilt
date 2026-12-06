@@ -59,7 +59,7 @@ export const DATABASE_BUTTON_TARGET_TYPES = [
 export type DbButtonOpenTarget =
   | { kind: 'row'; mode: DbRowOpenMode }
   | { kind: 'created'; mode: DbRowOpenMode; creationId?: string }
-  | { kind: 'page'; pageId: string }
+  | { kind: 'page'; pageId: string; mode?: DbRowOpenMode }
   | { kind: 'url'; url: string };
 export type DbButtonOpen = DbButtonOpenTarget | { kind: 'variable'; variableId: string; mode: DbRowOpenMode };
 export const MAX_BUTTON_OPEN_ACTIONS = 5;
