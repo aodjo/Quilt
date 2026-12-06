@@ -65,6 +65,7 @@ export function ViewSettings({
   propertyManagement,
   onRowLayout,
   onViewArchived,
+  onManageSources,
   databaseLock,
   onConditionalColorsChange,
   onSave,
@@ -87,6 +88,7 @@ export function ViewSettings({
   propertyManagement?: DatabasePropertyManagement;
   onRowLayout?: () => void;
   onViewArchived?: () => void;
+  onManageSources?: () => void;
   databaseLock?: ViewSettingsLock<Promise<unknown>>;
   onConditionalColorsChange?: (operation: DbConditionalColorOperation, rules: DbConditionalColorRule[]) => Promise<DbConditionalColorRule[]>;
   onSave: (view: DbView, settings: DatabaseViewSettingsChanges) => Promise<void>;
@@ -303,6 +305,7 @@ export function ViewSettings({
           copied={copied} onName={(name) => patch({ name })}
           onSection={(section) => { lastSection.current = section; setError(''); setTab(section); }}
           onCopy={copyPath ? () => void copyView() : undefined} onArchive={onViewArchived}
+          onManageSources={onManageSources ? () => { onClose(); onManageSources(); } : undefined}
           databaseLock={databaseLock && {
             ...databaseLock,
             onChange: databaseLock.onChange ? (scope, locked) => void changeDatabaseLock(scope, locked) : undefined,

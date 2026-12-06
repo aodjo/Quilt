@@ -7934,6 +7934,55 @@ test('a published database records visits only for row pages included in its fro
   }
 });
 
+test('database-hosted linked views retain source permissions and keep their settings on the host', async () => {
+  const f = await fixture();
+  try {
+    const source = await f.create('Linked tasks');
+    const sourcePath = `/api/database/${source.id}`;
+    const linksPath = `${f.endpoint}/linked-sources`;
+    const id = crypto.randomUUID();
+    const linkPath = `/api/database/linked/${id}`;
+    const record = { id, sourceId: source.id };
+    const sourceShare = `/api/pages/${source.id}/sharing/people`;
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'edit',
+    })).status, 200);
+    assert.equal((await f.req('member', linksPath, 'POST', record)).status, 403);
+    const attached = await f.req('owner', linksPath, 'POST', record);
+    assert.equal(attached.status, 200, await attached.clone().text());
+    assert.deepEqual(await attached.json(), { id });
+    assert.equal((await f.req('owner', linksPath, 'POST', record)).status, 200);
+    assert.equal((await f.req('owner', linksPath, 'POST', { id: crypto.randomUUID(), sourceId: f.page.id })).status, 400);
+    assert.deepEqual(await (await f.req('member', linksPath)).json(), { views: [{ id }] });
+    assert.equal((await f.req('member', linkPath)).status, 403);
+    assert.equal((await f.req('owner', sourceShare, 'POST', { email: 'member@example.test', permission: 'view' })).status, 200);
+    const linked = await f.req('member', linkPath);
+    assert.equal(linked.status, 200, await linked.clone().text());
+    const { data, viewRevision, canConfigure } = await linked.json() as { data: DbData; viewRevision: string; canConfigure: boolean };
+    assert.equal(data.permission, 'view');
+    assert.equal(canConfigure, true);
+    assert.equal((await f.req('member', linkPath, 'PATCH', { viewRevision, view: {
+      ...data.views[0], name: 'Local linked settings', filters: [{ id: 'host-only', propertyId: 'title', operator: 'is_not_empty' }],
+    } })).status, 200);
+    const original = await (await f.req('owner', sourcePath)).json() as DbData;
+    assert.deepEqual(original.views[0].filters, []);
+    assert.equal((await f.get()).views.length, 1);
+    const duplicateId = crypto.randomUUID();
+    const duplicate = await f.req('owner', linksPath, 'POST', { id: duplicateId, sourceId: source.id, viewId: id });
+    assert.equal(duplicate.status, 200, await duplicate.clone().text());
+    const ownerList = await (await f.req('owner', linksPath)).json() as { views: Array<{ view: { name: string } }> };
+    assert.deepEqual(ownerList.views.map(({ view }) => view.name), ['Local linked settings', 'Local linked settings (1)']);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await f.req('owner', `${linksPath}/${id}?source=1`, 'DELETE')).status, 409);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+    assert.equal((await f.req('owner', `${linksPath}/${id}?source=1`, 'DELETE')).status, 200);
+    assert.deepEqual(await (await f.req('owner', linksPath)).json(), { views: [] });
+    assert.equal((await f.req('owner', linkPath)).status, 404);
+    assert.equal((await f.req('owner', `/api/database/linked/${duplicateId}`)).status, 404);
+    assert.equal((await f.req('member', sourcePath)).status, 200);
+  } finally { await f.close(); }
+});
+
 test('dashboard layouts persist saved view references with access checks and redact external widgets from public snapshots', async () => {
   const f = await fixture();
   try {

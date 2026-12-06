@@ -27,6 +27,15 @@
 .quilt-inline-dashboard > header { display: flex; justify-content: flex-end; }
 .quilt-inline-dashboard > header > a { display: inline-flex; padding: 4px; color: var(--text-secondary); border-radius: 4px; }
 .quilt-inline-dashboard > header > a:hover { background: var(--bg-hover); color: var(--text-primary); }
+.quilt-linked-database.quilt-database-source-view { margin-block: 0; border: 0; }
+.quilt-database-source-view .quilt-linked-toolbar { padding-inline: 0; }
+
+.quilt-source-manager h2 { flex: 1; }
+.quilt-source-manager h3 { margin: 12px 0 6px; color: var(--text-secondary); font-size: 12px; }
+.quilt-source-manager-row { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.quilt-source-manager-row small { margin-inline-start: auto; color: var(--text-secondary); white-space: nowrap; }
+.quilt-source-manager-row > button { border: 0; border-radius: 4px; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.quilt-source-manager-row > button:hover { background: var(--bg-hover); }
 
 .quilt-linked-database {
   min-width: 0;

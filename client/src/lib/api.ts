@@ -1172,6 +1172,24 @@ export function fetchLinkedDatabaseView(id: string, signal?: AbortSignal,
   );
 }
 
+export function fetchDatabaseSourceViews(hostId: string, signal?: AbortSignal) {
+  return request<{ views: import('../../../worker/src/lib/database-linked').DatabaseSourceView[] }>(
+    `${BASE}/database/${encodeURIComponent(hostId)}/linked-sources`, { signal },
+  );
+}
+
+export function addDatabaseSourceView(hostId: string, sourceId: string, id: string, viewId?: string) {
+  return request<{ id: string }>(`${BASE}/database/${encodeURIComponent(hostId)}/linked-sources`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, sourceId, viewId }),
+  });
+}
+
+export function removeDatabaseSourceView(hostId: string, linkId: string, allViews = false) {
+  const scope = allViews ? '?source=1' : '';
+  return request<{ success: boolean }>(`${BASE}/database/${encodeURIComponent(hostId)}/linked-sources/${encodeURIComponent(linkId)}${scope}`,
+    { method: 'DELETE' });
+}
+
 export function saveLinkedDatabaseView(
   sourceId: string, pageId: string, view: DbView, workspaceId?: string | null, insertInEditor = false,
 ) {

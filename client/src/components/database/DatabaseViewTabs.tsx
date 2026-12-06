@@ -30,21 +30,24 @@ import './database-view-tabs.css';
 
 type ViewDisplay = 'both' | 'icon' | 'text';
 type Menu = { kind: 'view'; id: string } | { kind: 'overflow' };
+type TabView = Pick<DbView, 'id' | 'name' | 'type'>;
 
-interface Props {
-  views: DbView[];
+interface Props<T extends TabView> {
+  views: T[];
   activeId: string;
-  label: (view: DbView) => string;
+  label: (view: T) => string;
   display: ViewDisplay;
   onSelect: (id: string) => void;
   onAdd?: () => void;
-  onEdit?: (view: DbView) => void;
-  onRename?: (view: DbView) => void;
-  onDuplicate?: (view: DbView) => void;
-  onDelete?: (view: DbView) => void;
+  onEdit?: (view: T) => void;
+  onRename?: (view: T) => void;
+  onDuplicate?: (view: T) => void;
+  onDelete?: (view: T) => void;
+  canDelete?: (id: string) => boolean;
   onMove?: (id: string, beforeId: string | null) => void;
-  onCopy: (view: DbView) => void;
-  sidebarPin?: (view: DbView) => SidebarPinAction | undefined;
+  canMove?: (id: string) => boolean;
+  onCopy: (view: T) => void;
+  sidebarPin?: (view: T) => SidebarPinAction | undefined;
   onDisplay: (display: ViewDisplay) => void;
 }
 
@@ -83,7 +86,7 @@ function positionMenu(element: HTMLDivElement, anchor: HTMLButtonElement) {
   element.style.left = `${Math.max(margin, Math.min(rect.left, innerWidth - width - margin))}px`;
 }
 
-export function DatabaseViewTabs({
+export function DatabaseViewTabs<T extends TabView>({
   views,
   activeId,
   label,
@@ -94,11 +97,13 @@ export function DatabaseViewTabs({
   onRename,
   onDuplicate,
   onDelete,
+  canDelete,
   onMove,
+  canMove,
   onCopy,
   sidebarPin,
   onDisplay,
-}: Props) {
+}: Props<T>) {
   const { t } = useI18n();
   const menuId = useId();
   const navigation = useRef<HTMLDivElement>(null);
@@ -293,21 +298,21 @@ export function DatabaseViewTabs({
     viewPin && { label: viewPin.pinned ? 'sidebar.layout.removePin' : 'sidebar.layout.addPin',
       icon: viewPin.pinned ? PinOff : Pin, run: viewPin.run, disabled: viewPin.disabled,
       sidebarPin: viewPin.pinned ? 'delete' : 'add' },
-    onMove &&
+    onMove && (!canMove || canMove(menuView.id)) &&
       views.length > 1 && {
         label: 'dbx.viewMenu.moveLeft',
         icon: ArrowLeft,
         disabled: menuIndex === 0,
         run: () => onMove(menuView.id, views[menuIndex - 1].id),
       },
-    onMove &&
+    onMove && (!canMove || canMove(menuView.id)) &&
       views.length > 1 && {
         label: 'dbx.viewMenu.moveRight',
         icon: ArrowRight,
         disabled: menuIndex === views.length - 1,
         run: () => onMove(menuView.id, views[menuIndex + 2]?.id ?? null),
       },
-    onDelete &&
+    onDelete && (!canDelete || canDelete(menuView.id)) &&
       views.length > 1 && {
         label: 'dbx.viewMenu.delete',
         icon: Trash2,
@@ -380,7 +385,7 @@ export function DatabaseViewTabs({
                 aria-selected={selected}
                 tabIndex={selected ? 0 : -1}
                 data-view-id={view.id}
-                draggable={!!onMove && views.length > 1}
+                draggable={!!onMove && (!canMove || canMove(view.id)) && views.length > 1}
                 onClick={(event) => {
                   if (selected) openMenu({ kind: 'view', id: view.id }, event.currentTarget);
                   else onSelect(view.id);

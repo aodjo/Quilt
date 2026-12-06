@@ -55,6 +55,7 @@ export interface WorkspaceCopyLink {
   pageId: string;
   viewJson: string;
   requestHash: string;
+  hostKind: 'document' | 'database';
 }
 
 export type CopyCommitResult = WorkspaceCopyResult['copies'][number] & {
@@ -141,9 +142,10 @@ export async function readWorkspaceCopySource(db: D1Database, workspaceId: strin
 
 export async function readWorkspaceCopyLinks(db: D1Database, pageIds: readonly string[]) {
   const result = await db.prepare(`WITH wanted(id) AS (SELECT value FROM json_each(?))
-    SELECT link.id,link.source_id AS sourceId,link.page_id AS pageId,link.view_json AS viewJson,link.request_hash AS requestHash
+    SELECT link.id,link.source_id AS sourceId,link.page_id AS pageId,link.view_json AS viewJson,
+      link.request_hash AS requestHash,link.host_kind AS hostKind
     FROM linked_database_views link JOIN wanted host ON host.id=link.page_id JOIN wanted source ON source.id=link.source_id
-    ORDER BY link.id`).bind(JSON.stringify(pageIds)).all<WorkspaceCopyLink>();
+    ORDER BY link.rowid`).bind(JSON.stringify(pageIds)).all<WorkspaceCopyLink>();
   return result.results;
 }
 
@@ -279,7 +281,7 @@ export async function commitWorkspaceCopy(db: D1Database, user: User, request: C
       SELECT 1 FROM json_each(?) input LEFT JOIN linked_database_views source ON source.id=input.value ->> '$.id'
       WHERE source.id IS NULL OR source.page_id IS NOT input.value ->> '$.pageId'
         OR source.source_id IS NOT input.value ->> '$.sourceId' OR source.view_json IS NOT input.value ->> '$.viewJson'
-        OR source.request_hash IS NOT input.value ->> '$.requestHash'
+        OR source.request_hash IS NOT input.value ->> '$.requestHash' OR source.host_kind IS NOT input.value ->> '$.hostKind'
     ) THEN 1 ELSE json('workspace_copy_link_changed') END`).bind(...scoped, chunk));
 
   if (request.assets.size) statements.push(db.prepare(`
@@ -330,9 +332,9 @@ export async function commitWorkspaceCopy(db: D1Database, user: User, request: C
     FROM json_each(?) item WHERE ${committed}`).bind(request.stamp, chunk, ...scoped));
 
   for (const chunk of jsonChunks(request.links)) statements.push(db.prepare(`
-    INSERT INTO linked_database_views(id,source_id,page_id,view_json,request_hash)
+    INSERT INTO linked_database_views(id,source_id,page_id,view_json,request_hash,host_kind)
     SELECT item.value ->> '$.id',item.value ->> '$.sourceId',item.value ->> '$.pageId',item.value ->> '$.viewJson',
-      item.value ->> '$.requestHash' FROM json_each(?) item WHERE ${committed}`).bind(chunk, ...scoped));
+      item.value ->> '$.requestHash',item.value ->> '$.hostKind' FROM json_each(?) item WHERE ${committed}`).bind(chunk, ...scoped));
 
   const created = JSON.stringify(request.entries.map(({ id, archivedAt }) => [id, archivedAt]));
   statements.push(

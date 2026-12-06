@@ -30,6 +30,13 @@ export interface LinkedDatabaseViewData {
   canConfigure: boolean;
 }
 
+export interface DatabaseSourceView {
+  id: string;
+  sourceId?: string;
+  sourceTitle?: string;
+  view?: Pick<DbView, 'id' | 'name' | 'type'>;
+}
+
 export const LINKED_VIEW_INSERT =
   'INSERT INTO linked_database_views(id,source_id,page_id,view_json,request_hash) VALUES (?,?,?,?,?)';
 

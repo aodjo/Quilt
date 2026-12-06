@@ -70,12 +70,20 @@ export function LinkedDatabaseBlock({
   linkId,
   display,
   expectedSourceId,
+  databaseHostId,
+  settingsRequest,
+  onManageSources,
+  onViewUpdated,
   readOnly = false,
   live = true,
 }: {
   linkId?: string;
   display?: 'page';
   expectedSourceId?: string;
+  databaseHostId?: string;
+  settingsRequest?: string;
+  onManageSources?: () => void;
+  onViewUpdated?: (linkId: string, view: Pick<DbView, 'id' | 'name' | 'type'>) => void;
   readOnly?: boolean;
   live?: boolean;
 }) {
@@ -90,6 +98,7 @@ export function LinkedDatabaseBlock({
   const element = useRef<HTMLElement>(null);
   const workspaceId = useRef(api.getWorkspaceId());
   const scrolled = useRef(false);
+  const openedRequest = useRef<string>(undefined);
   const [result, setResult] = useState<LinkedResult>();
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState('');
@@ -139,7 +148,7 @@ export function LinkedDatabaseBlock({
       window.clearTimeout(retry);
       const sequence = ++request;
       try {
-        const next = await api.fetchLinkedDatabaseView(linkId, controller.signal);
+        const next = await api.fetchLinkedDatabaseView(linkId, controller.signal, { hostPageId: databaseHostId });
         if (controller.signal.aborted || sequence !== request) return;
         if (expectedSourceId && next.sourceId !== expectedSourceId) {
           setResult(undefined);
@@ -178,7 +187,17 @@ export function LinkedDatabaseBlock({
       window.clearInterval(timer);
       window.removeEventListener('focus', load);
     };
-  }, [linkId, live, expectedSourceId]);
+  }, [linkId, live, expectedSourceId, databaseHostId]);
+
+  useEffect(() => {
+    if (!result || !linkId) return;
+    const view = result.data.views[0];
+    if (view) onViewUpdated?.(linkId, view);
+    if (settingsRequest && settingsRequest !== openedRequest.current && result.canConfigure && !readOnly) {
+      openedRequest.current = settingsRequest;
+      setSettings({ ...result, tab: 'layout' });
+    }
+  }, [linkId, result, settingsRequest, readOnly, onViewUpdated]);
 
   useEffect(() => sourceId && live ? onDatabaseRowPlacement(workspaceId.current, sourceId, () => void refresh.current()) : undefined,
     [sourceId, live]);
@@ -418,7 +437,7 @@ export function LinkedDatabaseBlock({
   return (
     <section
       ref={element}
-      className="quilt-linked-database"
+      className={`quilt-linked-database${databaseHostId ? ' quilt-database-source-view' : ''}`}
       id={`linked-${linkId}`}
       contentEditable={false}
       data-database-history-surface=""
@@ -426,9 +445,8 @@ export function LinkedDatabaseBlock({
       aria-busy={history.busy || undefined}
     >
       <header className="quilt-linked-toolbar">
-        <Table2 size={16} aria-hidden="true" />
-        <strong>{selectedView.name}</strong>
-        {pinAction && (pinAction.pinned || canPinSidebarView(sharedView, data.schema.properties)) &&
+        {!databaseHostId && <><Table2 size={16} aria-hidden="true" /><strong>{selectedView.name}</strong></>}
+        {!databaseHostId && pinAction && (pinAction.pinned || canPinSidebarView(sharedView, data.schema.properties)) &&
           <span data-linked-sidebar-pin-menu=""><PageActionMenu label={t('dbx.viewMenu.actions', { name: sharedView.name })}
             groups={[[{ id: pinAction.pinned ? 'sidebar-pin-delete' : 'sidebar-pin-add',
               label: t(pinAction.pinned ? 'sidebar.layout.removePin' : 'sidebar.layout.addPin'),
@@ -642,7 +660,9 @@ export function LinkedDatabaseBlock({
           view={draft ? selectedView : settings.data.views[0]}
           initialTab={settings.tab}
           anchor={settings.anchor}
-          copyPath={settings.anchor ? linkedDatabaseViewPath(loadedSourceId, linkId) : undefined}
+          copyPath={settings.anchor ? databaseHostId ? `/${encodeURIComponent(databaseHostId)}?view=${encodeURIComponent(linkId)}`
+            : linkedDatabaseViewPath(loadedSourceId, linkId) : undefined}
+          onManageSources={onManageSources}
           showTemplateDefault={
             canEdit &&
             (!!settings.data.templates?.length || settings.data.views[0].defaultTemplateId !== undefined)

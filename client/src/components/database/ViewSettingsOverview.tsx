@@ -30,7 +30,7 @@ export interface ViewSettingsLock<Result = void> {
 }
 
 export function ViewSettingsOverview({ data, draft, sections, readOnly, busy, copied,
-  onName, onSection, onCopy, onArchive, databaseLock }: {
+  onName, onSection, onCopy, onArchive, onManageSources, databaseLock }: {
   data: DbData;
   draft: DbView;
   sections: string[];
@@ -41,6 +41,7 @@ export function ViewSettingsOverview({ data, draft, sections, readOnly, busy, co
   onSection: (section: string) => void;
   onCopy?: () => void;
   onArchive?: () => void;
+  onManageSources?: () => void;
   databaseLock?: ViewSettingsLock;
 }) {
   const { t } = useI18n();
@@ -89,6 +90,9 @@ export function ViewSettingsOverview({ data, draft, sections, readOnly, busy, co
       {onArchive && <button type="button" className="qdb-view-panel-row" data-database-view-archived=""
         disabled={busy} onClick={onArchive}>
         <Archive size={17} aria-hidden="true" /><span>{t('page.archive.viewDatabase')}</span>
+      </button>}
+      {onManageSources && <button type="button" className="qdb-view-panel-row" disabled={busy} onClick={onManageSources}>
+        <Database size={17} aria-hidden="true" /><span>{t('dbx.dataSources.manage')}</span><ChevronRight size={14} aria-hidden="true" />
       </button>}
       {databaseLock?.locked && <div className="qdb-view-panel-row qdb-view-panel-source" data-database-lock-status="">
         <LockKeyhole size={17} aria-hidden="true" /><span>{t('dbx.databaseLocked')}</span>

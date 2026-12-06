@@ -67,7 +67,9 @@ function retainedWorkspaceLinks(source: readonly WorkspaceCopySource[], links: W
   const parsed = new Map<string, ReturnType<typeof parseContent>>();
   return links.filter((link) => {
     const host = byId.get(link.pageId);
-    if (host?.type !== 'doc' || !databases.has(link.sourceId)) return false;
+    if (!databases.has(link.sourceId)) return false;
+    if (link.hostKind === 'database') return host?.type === 'database' && host.id !== link.sourceId;
+    if (host?.type !== 'doc') return false;
     if (!parsed.has(host.id)) parsed.set(host.id, parseContent(host.body ?? ''));
     return containsLinkedView(parsed.get(host.id)!, link.id);
   });
@@ -111,7 +113,7 @@ function transformWorkspaceCopy(
     const view = copyWorkspaceDatabaseView(JSON.parse(link.viewJson) as DbView, data, link.sourceId, maps);
     return {
       id, sourceId: maps.pageIds.get(link.sourceId)!, pageId: maps.pageIds.get(link.pageId)!,
-      viewJson: JSON.stringify({ ...view, id }), requestHash: crypto.randomUUID(),
+      viewJson: JSON.stringify({ ...view, id }), requestHash: crypto.randomUUID(), hostKind: link.hostKind,
     };
   });
   return { entries, links: copiedLinks };

@@ -35,6 +35,9 @@ import {
   type DbTemplate,
 } from '../../../worker/src/lib/database-types';
 import type { DbTemplateRepeat } from '../../../worker/src/lib/database-recurrence';
+import type { DatabaseSourceView } from '../../../worker/src/lib/database-linked';
+import { DatabaseDataSources } from './database/DatabaseDataSources';
+import { LinkedDatabaseBlock } from './database/LinkedDatabaseBlock';
 import {
   countFilterExpressions, filterConditions, isFilterGroup, pruneFilterExpressions,
 } from '../../../worker/src/lib/database-filters';
@@ -219,6 +222,11 @@ function DatabasePanel({
     [error, setError] = useState(''),
     [denied, setDenied] = useState(false),
     [saving, setSaving] = useState(false);
+  const [linkedViews, setLinkedViews] = useState<DatabaseSourceView[]>([]);
+  const [linkedViewsReady, setLinkedViewsReady] = useState(false);
+  const [showDataSources, setShowDataSources] = useState(false);
+  const [linkedSettings, setLinkedSettings] = useState<{ id: string; request: string }>();
+  const linkedRead = useRef(0);
   const [workspaceId] = useState(api.getWorkspaceId);
   const selectionKey = databaseViewPreferenceKey(pageId, context.user?.id, workspaceId);
   const displayKey = `${selectionKey}:display`;
@@ -309,6 +317,34 @@ function DatabasePanel({
     active = useRef(true),
     failed = useRef<DbMutation[]>([]);
   const actorId = context.user?.id;
+  const hasDatabaseSources = !!actorId && !publicLink && !fixedViewId;
+  const refreshLinkedViews = useCallback(async (signal?: AbortSignal) => {
+    const readId = ++linkedRead.current;
+    const { views } = await api.fetchDatabaseSourceViews(pageId, signal);
+    if (!signal?.aborted && readId === linkedRead.current) {
+      setLinkedViews(views);
+      setLinkedViewsReady(true);
+    }
+  }, [pageId]);
+  useEffect(() => {
+    if (!hasDatabaseSources) return;
+    const controller = new AbortController();
+    const load = () => void refreshLinkedViews(controller.signal).catch((reason) => {
+      if (controller.signal.aborted) return;
+      setLinkedViewsReady(true);
+      if (reason instanceof api.ApiError && [403, 404].includes(reason.status)) setLinkedViews([]);
+    });
+    load();
+    window.addEventListener('focus', load);
+    return () => { controller.abort(); window.removeEventListener('focus', load); };
+  }, [hasDatabaseSources, refreshLinkedViews]);
+  const updateLinkedView = useCallback((id: string, view: Pick<DbView, 'id' | 'name' | 'type'>) => {
+    setLinkedViews((current) => {
+      const old = current.find((entry) => entry.id === id);
+      if (!old?.view || (old.view.name === view.name && old.view.type === view.type)) return current;
+      return current.map((entry) => entry !== old ? entry : { ...entry, view: { id: view.id, name: view.name, type: view.type } });
+    });
+  }, []);
   const showArchiveView = !!actorId && !publicLink && !fixedViewId;
   const pageArchive = usePageArchive(!embedded && showArchiveView ? pageId : undefined, context.pages[pageId]?.archive);
   const rowArchiveRequest = useRef<AbortController>(null);
@@ -541,9 +577,13 @@ function DatabasePanel({
   const canChangeMetadata = canEdit && !embedded;
   const shareViewInUrl = !fixedViewId && (!embedded || publicLink);
   const viewFromUrl = shareViewInUrl ? params.get('view') : null;
-  const validUrlView = viewFromUrl && data?.views.some(({ id }) => id === viewFromUrl) ? viewFromUrl : null;
+  const visibleLinkedViews = hasDatabaseSources ? linkedViews.flatMap(({ view }) => view ? [view] : []) : [];
+  const validUrlView = viewFromUrl && (data?.views.some(({ id }) => id === viewFromUrl) ||
+    visibleLinkedViews.some(({ id }) => id === viewFromUrl)) ? viewFromUrl : null;
   if (validUrlView && validUrlView !== selected) setSelected(validUrlView);
   const selectedId = viewFromUrl ?? selected;
+  const waitingForLinkedView = hasDatabaseSources && !linkedViewsReady && !!selectedId && !data?.views.some(({ id }) => id === selectedId);
+  const activeLinked = hasDatabaseSources && !archivedOnly ? linkedViews.find(({ view }) => view?.id === selectedId) : undefined;
   useEffect(() => {
     if (!validUrlView) return;
     try {
@@ -608,6 +648,7 @@ function DatabasePanel({
     }
   };
   const setView = (id: string) => {
+    setLinkedSettings(undefined);
     setNewFormSettingsView(undefined);
     setNewDashboardView(undefined);
     openingDiscussion.current = undefined;
@@ -619,6 +660,10 @@ function DatabasePanel({
       setParams((current) => {
         const next = new URLSearchParams(current);
         next.set('view', id);
+        if (activeLinked || visibleLinkedViews.some((entry) => entry.id === id)) {
+          next.delete('row');
+          next.delete('rowMode');
+        }
         return next;
       }, { replace: true });
     try {
@@ -635,7 +680,7 @@ function DatabasePanel({
       /* Optional view preference. */
     }
   };
-  const copyViewLink = async (entry: DbView) => {
+  const copyViewLink = async (entry: Pick<DbView, 'id'>) => {
     try {
       await navigator.clipboard.writeText(
         new URL(databaseViewPath(pageId, entry.id, publicLink), window.location.origin).href,
@@ -649,7 +694,7 @@ function DatabasePanel({
     }
   };
   const inlineDocument = embedded && !publicLink && !fixedViewId;
-  const rowId = fixedViewId || inlineDocument ? null : params.get('row'),
+  const rowId = fixedViewId || inlineDocument || activeLinked ? null : params.get('row'),
     row = data?.rows.find((row) => row.id === rowId);
   const hierarchyRow = hierarchyDialog && data?.rows.find((row) => row.id === hierarchyDialog.id);
   const viewOpenMode = view ? rowOpenMode(view) : 'side';
@@ -813,7 +858,7 @@ function DatabasePanel({
     };
     if (Object.keys(patch).length) await mutate({ type: 'template.update', id: template.id, patch });
   };
-  const viewLabel = (view: DbView) =>
+  const viewLabel = (view: Pick<DbView, 'id' | 'name'>) =>
     view.id === 'default' && view.name === 'Table' ? t('dbx.layout.table') : view.name;
   const duplicateView = async (entry: DbView) => {
     let name: string | undefined;
@@ -835,10 +880,32 @@ function DatabasePanel({
     }
   };
   const deleteView = async (id: string) => {
+    if (visibleLinkedViews.some((view) => view.id === id)) {
+      await api.removeDatabaseSourceView(pageId, id);
+      setLinkedViews((views) => views.filter((entry) => entry.id !== id));
+      if (activeLinked?.id === id && data) setView(data.defaultViewId);
+      return;
+    }
     const next = await mutate({ type: 'view.delete', id });
     clearViewDraft(id);
     if (view?.id === id) setView(next.defaultViewId);
   };
+  const addSourceView = async (sourceId: string, id: string, templateId?: string) => {
+    const added = await api.addDatabaseSourceView(pageId, sourceId, id, templateId);
+    await refreshLinkedViews();
+    setView(added.id);
+  };
+  const unlinkSource = async (id: string) => {
+    await api.removeDatabaseSourceView(pageId, id, true);
+    const removed = linkedViews.find((entry) => entry.id === id);
+    const includesRemoved = (entry: DatabaseSourceView) => entry.id === id || !!removed?.sourceId && entry.sourceId === removed.sourceId;
+    setLinkedViews((views) => views.filter((entry) => !includesRemoved(entry)));
+    if (activeLinked && includesRemoved(activeLinked) && data) setView(data.defaultViewId);
+  };
+  function openLinkedSettings(id: string) {
+    setView(id);
+    setLinkedSettings({ id, request: crypto.randomUUID() });
+  }
   const saveView = async (view: DbView, settings: DatabaseViewSettingsChanges) => {
     if (structureLocked) return;
     if (!canEdit) {
@@ -1069,32 +1136,49 @@ function DatabasePanel({
       )}
       <div className="qdb-toolbar">
         {!fixedViewId && <DatabaseViewTabs
-          views={data.views}
-          activeId={view.id}
+          views={archivedOnly ? data.views : [...data.views, ...visibleLinkedViews]}
+          activeId={activeLinked?.id ?? view.id}
           label={viewLabel}
           display={viewDisplay}
           onSelect={setView}
           onAdd={canConfigure ? addView : undefined}
           onEdit={canConfigure ? (entry) => {
+            if (visibleLinkedViews.some(({ id }) => id === entry.id)) { openLinkedSettings(entry.id); return; }
+            const fullView = data.views.find(({ id }) => id === entry.id);
             if (entry.id === view.id) editView('layout');
-            else setViewDialog({ view: entry, savedView: entry, tab: 'layout' });
+            else if (fullView) setViewDialog({ view: fullView, savedView: fullView, tab: 'layout' });
           } : undefined}
           onRename={canConfigure ? (entry) => {
+            if (visibleLinkedViews.some(({ id }) => id === entry.id)) { openLinkedSettings(entry.id); return; }
             setViewAction({ id: entry.id, label: viewLabel(entry), mode: 'rename' });
           } : undefined}
-          onDuplicate={canConfigure ? (entry) => void duplicateView(entry) : undefined}
-          onDelete={canConfigure && data.views.length > 1 ? (entry) => {
+          onDuplicate={canConfigure ? (entry) => {
+            const linked = linkedViews.find(({ id }) => id === entry.id);
+            if (linked?.sourceId) {
+              void addSourceView(linked.sourceId, crypto.randomUUID(), linked.id).catch((cause) =>
+                setError(cause instanceof Error ? cause.message : t('dbx.saveFailed')));
+              return;
+            }
+            const fullView = data.views.find(({ id }) => id === entry.id);
+            if (fullView) void duplicateView(fullView);
+          } : undefined}
+          onDelete={canConfigure && data.views.length + visibleLinkedViews.length > 1 ? (entry) => {
             setViewAction({ id: entry.id, label: viewLabel(entry), mode: entry.type === 'form' ? 'deleteForm' : 'delete' });
           } : undefined}
-          onMove={canConfigure ? (id, beforeId) => perform({ type: 'view.move', id, beforeId }) : undefined}
+          canDelete={(id) => data.views.length > 1 || visibleLinkedViews.some((entry) => entry.id === id)}
+          canMove={(id) => data.views.some((entry) => entry.id === id)}
+          onMove={canConfigure ? (id, beforeId) => perform({ type: 'view.move', id,
+            beforeId: data.views.some((entry) => entry.id === beforeId) ? beforeId : null }) : undefined}
           onCopy={(entry) => void copyViewLink(entry)}
           sidebarPin={publicLink ? undefined : (entry) => {
+            const saved = data.views.find(({ id }) => id === entry.id);
+            if (!saved) return;
             const option = sidebarPinAction(sidebarLayout, { kind: 'database', databaseId: pageId, viewId: entry.id });
-            return option?.pinned || canPinSidebarView(entry, data.schema.properties) ? option : undefined;
+            return option?.pinned || canPinSidebarView(saved, data.schema.properties) ? option : undefined;
           }}
           onDisplay={changeViewDisplay}
         />}
-        {(view.type !== 'form' || archivedOnly) && <DatabaseToolbar
+        {!activeLinked && !waitingForLinkedView && (view.type !== 'form' || archivedOnly) && <DatabaseToolbar
           query={query}
           onQueryChange={setQuery}
           filters={!fixedViewId && !structureLocked && view.type !== 'dashboard' ? {
@@ -1131,6 +1215,11 @@ function DatabasePanel({
       {copiedViewLink && (
         <p className="qdb-view-link-status" role="status">{t('dbx.viewMenu.copied')}</p>
       )}
+      {waitingForLinkedView ? <p role="status">{t('common.loading')}</p> : activeLinked ?
+        <LinkedDatabaseBlock key={activeLinked.id} linkId={activeLinked.id} databaseHostId={pageId}
+        expectedSourceId={activeLinked.sourceId} readOnly={!canEdit} onViewUpdated={updateLinkedView}
+        settingsRequest={linkedSettings?.id === activeLinked.id ? linkedSettings.request : undefined}
+        onManageSources={canConfigure ? () => setShowDataSources(true) : undefined} /> : <>
       {view.type !== 'form' && view.type !== 'dashboard' && canConfigure && (grouping || showFilterBar || draftChanged) && (
         <div className="qdb-quick-view" aria-label={t('dbx.header.quickSettings')}>
           {grouping && (
@@ -1317,6 +1406,7 @@ function DatabasePanel({
           </button>
         </div>
       )}
+      </>}
     </>
   );
   return (
@@ -1520,6 +1610,7 @@ function DatabasePanel({
           canConfigureDatabase={canConfigure}
           onRowLayout={canConfigure && !viewDialog.creating ? () => setShowRowLayout(true) : undefined}
           onViewArchived={showArchiveView && !archivedOnly ? () => { setArchivedOnly(true); setViewDialog(null); } : undefined}
+          onManageSources={hasDatabaseSources && canConfigure ? () => setShowDataSources(true) : undefined}
           databaseLock={viewDialog.anchor ? {
             locked: !!data.structureLock,
             blocked: structureLocked,
@@ -1548,6 +1639,9 @@ function DatabasePanel({
           onClose={() => setViewDialog(null)}
         />
       )}
+      {showDataSources && hasDatabaseSources && canConfigure && <DatabaseDataSources hostId={pageId} title={data.title}
+        viewCount={data.views.length} views={linkedViews} workspaceId={workspaceId} onLink={addSourceView} onUnlink={unlinkSource}
+        onClose={() => setShowDataSources(false)} />}
       {canConfigure && showRowLayout && (
         <RowLayoutDialog sourceId={pageId} data={data} theme={theme} onMutation={mutate} onClose={() => setShowRowLayout(false)} />
       )}

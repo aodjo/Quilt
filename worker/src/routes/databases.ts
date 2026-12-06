@@ -162,6 +162,7 @@ import {
   linkedViewForCurrentSchema,
   LINKED_VIEW_INSERT,
   linkedViewInsertValues,
+  type DatabaseSourceView,
 } from '../lib/database-linked';
 import { parseContent } from '../../../client/src/lib/editor/serialization';
 import {
@@ -821,12 +822,12 @@ function linkedPropertyPreconditions(page: Page, linked?: LinkedPropertyCommit) 
       AND EXISTS(SELECT 1 FROM pages_meta AS source JOIN pages_meta AS destination
         ON source.workspace_id IS destination.workspace_id
         WHERE source.id=? AND source.created_at=? AND source.type='database' AND NULLIF(source.wrapped_key,'') IS NULL
-        AND destination.id=? AND destination.created_at=? AND destination.type='doc' AND NULLIF(destination.wrapped_key,'') IS NULL)
-      AND EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND type='doc' AND content=?)
+        AND destination.id=? AND destination.created_at=? AND destination.type=? AND NULLIF(destination.wrapped_key,'') IS NULL)
+      AND EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND type=? AND content=?)
       AND (${pagePermissionRankQuery(false)})>=?
       AND (${pagePermissionRankQuery(false)})>=?`,
     values: [id, page.id, destination.id, oldViewJson,
-      page.id, page.createdAt, destination.id, destination.createdAt, destination.id, destinationContent,
+      page.id, page.createdAt, destination.id, destination.createdAt, destination.type, destination.id, destination.type, destinationContent,
       ...access(page.id), ...access(destination.id)],
   };
 }
@@ -1318,9 +1319,10 @@ type StoredLinkedView = {
   page_id: string;
   view_json: string;
   request_hash: string;
+  host_kind: 'document' | 'database';
 };
 const linkedView = (db: D1Database, id: string) => db.prepare(
-  'SELECT source_id,page_id,view_json,request_hash FROM linked_database_views WHERE id=?',
+  'SELECT source_id,page_id,view_json,request_hash,host_kind FROM linked_database_views WHERE id=?',
 ).bind(id).first<StoredLinkedView>();
 
 async function requestFingerprint(input: string) {
@@ -1532,16 +1534,124 @@ async function openLinkedView(c: Context<AppEnv>, id: string, hostPageId?: strin
   const source = await allowed(c, link.source_id);
   const page = (await getPage(c.env.DB, link.page_id)) ?? deny('Linked database view not found', 404);
   const permission = await pagePermission(c.env.DB, c.get('userId'), page);
-  if (page.type !== 'doc' || page.wrappedKey || page.workspaceId !== source.workspaceId || !permission)
+  if ((page.type !== 'doc' && page.type !== 'database') || page.wrappedKey || page.workspaceId !== source.workspaceId || !permission)
     return deny('Linked database view not found', 404);
+  if (page.type === 'database') {
+    if (link.host_kind !== 'database' || page.id === source.id) return deny('Linked database view not found', 404);
+    const { data, raw } = await stored(c.env.DB, page, false);
+    return { source, link, destination: page, destinationContent: raw,
+      canConfigure: permissionRank(permission) >= 3 && !structureLockedFor(data, c.get('userId')) };
+  }
   const content = await getPageContent(c.env.DB, page.id);
-  if (!content?.content.includes(id) || !containsLinkedView(parseContent(content.content), id))
+  if (link.host_kind !== 'document' || content?.type !== 'doc' || !content.content.includes(id) || !containsLinkedView(parseContent(content.content), id))
     return deny('Linked database view not found', 404);
   return {
     source, link, destination: page, destinationContent: content.content,
     canConfigure: permissionRank(permission) >= 3,
   };
 }
+
+async function databaseSourceHost(c: Context<AppEnv>, edit = false) {
+  const host = await allowed(c, c.req.param('id') ?? '', edit);
+  const workspaceId = c.get('workspaceId');
+  if (workspaceId && host.workspaceId !== workspaceId) deny('Access denied', 403);
+  return host;
+}
+
+async function editableDatabaseSourceHost(c: Context<AppEnv>) {
+  const host = await databaseSourceHost(c, true);
+  const { data, raw } = await stored(c.env.DB, host, false);
+  if (structureLockedFor(data, c.get('userId'))) throw new DatabaseStructureLockedError();
+  return { host, raw };
+}
+
+/** A database-hosted view is authorized by both pages and has settings of its own. */
+databaseRouter.get('/:id/linked-sources', async (c) => {
+  try {
+    const host = await databaseSourceHost(c);
+    const db = c.env.DB, actor = c.get('userId');
+    const canManage = permissionRank(await pagePermission(db, actor, host)) >= permissionRank('edit');
+    const { results } = await db.prepare(`SELECT id,source_id,view_json FROM linked_database_views
+      WHERE page_id=? AND host_kind='database' ORDER BY rowid`).bind(host.id)
+      .all<{ id: string; source_id: string; view_json: string }>();
+    const sources = new Map<string, Promise<Page | null>>();
+    const views = await Promise.all(results.map(async (record): Promise<DatabaseSourceView | null> => {
+      if (!sources.has(record.source_id)) sources.set(record.source_id, (async () => {
+        const page = await getPage(db, record.source_id);
+        return page?.type === 'database' && page.id !== host.id && !page.wrappedKey &&
+          page.workspaceId === host.workspaceId && await pagePermission(db, actor, page) ? page : null;
+      })());
+      const source = await sources.get(record.source_id);
+      if (!source) return canManage ? { id: record.id } : null;
+      const { id, name, type } = JSON.parse(record.view_json) as DbView;
+      return { id: record.id, sourceId: source.id, sourceTitle: source.title, view: { id, name, type } };
+    }));
+    c.header('Cache-Control', 'no-store');
+    return c.json({ views: views.filter((view) => view !== null) });
+  } catch (error) { return errorResponse(c, error); }
+});
+
+databaseRouter.post('/:id/linked-sources', async (c) => {
+  try {
+    const { host, raw } = await editableDatabaseSourceHost(c);
+    const body = await readBody(c) as { id?: unknown; sourceId?: unknown; viewId?: unknown } | null;
+    if (!body || !isLinkedViewId(body.id) || typeof body.sourceId !== 'string' || body.sourceId === host.id ||
+        (body.viewId !== undefined && !isLinkedViewId(body.viewId))) return deny('Invalid linked data source');
+    const db = c.env.DB, actor = c.get('userId');
+    const source = await allowed(c, body.sourceId);
+    if (source.workspaceId !== host.workspaceId) return deny('Linked data source is unavailable', 404);
+    const requestHash = await requestFingerprint(JSON.stringify(['database-source', host.id, source.id, body.viewId]));
+    const matches = (entry: StoredLinkedView | null) => entry && entry.page_id === host.id &&
+      entry.host_kind === 'database' && entry.source_id === source.id && entry.request_hash === requestHash;
+    const previous = await linkedView(db, body.id);
+    if (previous) return matches(previous) ? c.json({ id: body.id }) : deny('Linked view ID already used', 409);
+    const { data } = await stored(db, source, false);
+    const original = body.viewId ? await linkedView(db, body.viewId) : null;
+    if (body.viewId && (!original || original.host_kind !== 'database' || original.page_id !== host.id || original.source_id !== source.id))
+      return deny('Linked view not found', 404);
+    const sourceView = original ? linkedViewForCurrentSchema(JSON.parse(original.view_json) as DbView, data) : undefined;
+    const base = sourceView ? { ...sourceView, name: `${sourceView.name.slice(0, 95)} (1)` } : {
+      name: c.get('locale') === 'ko' ? '표' : 'Table', type: 'table', filters: [], sorts: [],
+    };
+    const view = validateLinkedDatabaseView(await linkedSettingsWithTemplateAccess(c, source, { ...base, id: body.id }), data);
+    const result = await db.prepare(`INSERT OR IGNORE INTO linked_database_views(id,source_id,page_id,view_json,request_hash,host_kind)
+      SELECT ?,source.id,host.id,?,?,'database'
+      FROM pages_meta host JOIN page_content content ON content.page_id=host.id AND content.type='database'
+      JOIN pages_meta source ON source.workspace_id IS host.workspace_id
+      WHERE host.id=? AND host.created_at=? AND host.type='database' AND host.wrapped_key IS NULL AND content.content=?
+        AND source.id=? AND source.created_at=? AND source.type='database' AND source.wrapped_key IS NULL
+        AND (${pagePermissionRankQuery(false, 'host.id')})>=?
+        AND (${pagePermissionRankQuery(true, 'source.id')})>=1
+        AND (SELECT count(*) FROM linked_database_views WHERE page_id=host.id AND host_kind='database')<30`)
+      .bind(body.id, JSON.stringify(view), requestHash, host.id, host.createdAt, raw, source.id, source.createdAt,
+        actor, actor, actor, actor, permissionRank('edit'), actor, actor, actor, actor).run();
+    if (!result.meta.changes && !matches(await linkedView(db, body.id))) return deny('Data sources changed. Open the settings again.', 409);
+    return c.json({ id: body.id });
+  } catch (error) { return errorResponse(c, error); }
+});
+
+databaseRouter.delete('/:id/linked-sources/:linkId', async (c) => {
+  try {
+    const { host, raw } = await editableDatabaseSourceHost(c);
+    const linkId = c.req.param('linkId');
+    if (!isLinkedViewId(linkId)) return deny('Invalid linked view identifier');
+    const db = c.env.DB, actor = c.get('userId');
+    const existing = await linkedView(db, linkId);
+    if (existing?.page_id !== host.id || existing.host_kind !== 'database') return c.json({ success: true });
+    const result = await db.prepare(`DELETE FROM linked_database_views WHERE page_id=? AND host_kind='database'
+      AND (id=? OR (?=1 AND source_id=?))
+      AND EXISTS(SELECT 1 FROM pages_meta host JOIN page_content content ON content.page_id=host.id AND content.type='database'
+        WHERE host.id=? AND host.created_at=? AND host.type='database' AND host.wrapped_key IS NULL AND content.content=?
+          AND (${pagePermissionRankQuery(false, 'host.id')})>=?)`)
+      .bind(host.id, linkId, c.req.query('source') === '1' ? 1 : 0, existing.source_id, host.id, host.createdAt, raw,
+        actor, actor, actor, actor, permissionRank('edit')).run();
+    if (!result.meta.changes) {
+      const existing = await linkedView(db, linkId);
+      if (existing?.page_id === host.id) return deny('Data sources changed. Open the settings again.', 409);
+    }
+    return c.json({ success: true });
+  } catch (error) { return errorResponse(c, error); }
+});
 
 databaseRouter.post('/linked/:linkId/properties', async (c) => {
   try {
@@ -1701,11 +1811,11 @@ databaseRouter.patch('/linked/:linkId', async (c) => {
     const changedColors = body.colorOperation !== undefined || !equal(previous.conditionalColors, view.conditionalColors);
     const db = c.env.DB, actorId = c.get('userId'), now = Date.now();
     const update = db.prepare(`UPDATE linked_database_views SET view_json=? WHERE id=? AND view_json=?
-        AND EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND created_at=? AND type='doc' AND wrapped_key IS NULL)
-        AND EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND type='doc' AND content=?)
+        AND EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND created_at=? AND type=? AND wrapped_key IS NULL)
+        AND EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND type=? AND content=?)
         AND (${pagePermissionRankQuery(true)})>=?
         ${changedColors ? "AND EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND type='database' AND content=?)" : ''}`)
-      .bind(serialized, id, link.view_json, destination.id, destination.createdAt, destination.id, destinationContent,
+      .bind(serialized, id, link.view_json, destination.id, destination.createdAt, destination.type, destination.id, destination.type, destinationContent,
         destination.id, actorId, actorId, actorId, actorId, permissionRank('edit'),
         ...(changedColors ? [source.id, sourceRevision] : []));
     const [committed] = await db.batch([update,
@@ -1737,7 +1847,7 @@ databaseRouter.post('/:id/linked', async (c) => {
       (body.insertInEditor ? 'editor:' : '') + JSON.stringify(body.view ?? null),
     );
     const matches = (link: StoredLinkedView) =>
-      link.source_id === source.id && link.page_id === page.id && link.request_hash === requestHash;
+      link.host_kind === 'document' && link.source_id === source.id && link.page_id === page.id && link.request_hash === requestHash;
     const initial = await linkedView(c.env.DB, id);
     if (initial) {
       if (!matches(initial)) return deny('Linked database view ID already used', 409);

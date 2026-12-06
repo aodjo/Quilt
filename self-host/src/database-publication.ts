@@ -184,7 +184,7 @@ export async function freezeLinkedDatabaseBlocks(
   const resolve = async (id: string) => {
     if (snapshots.has(id)) return snapshots.get(id);
     const link = await db
-      .prepare(`SELECT source_id,view_json FROM linked_database_views WHERE id=? AND page_id=?
+      .prepare(`SELECT source_id,view_json FROM linked_database_views WHERE id=? AND page_id=? AND host_kind='document'
         AND (view_json ->> 'type') IS NOT 'form'`)
       .bind(id, page.id)
       .first<{ source_id: string; view_json: string }>();
