@@ -355,12 +355,15 @@ export interface DbFormPropertyEdit {
 }
 
 export type DbFormAudience = 'closed' | 'workspace' | 'public';
+export const DATABASE_FORM_SUBMISSION_ACCESS = ['none', 'view', 'comment', 'edit', 'full'] as const;
+export type DbFormSubmissionAccess = (typeof DATABASE_FORM_SUBMISSION_ACCESS)[number];
 
 export interface DbFormSharing {
   audience: DbFormAudience;
   canChange: boolean;
   publicToken?: string;
   workspaceAnonymous?: true;
+  submissionAccess?: Exclude<DbFormSubmissionAccess, 'none'>;
 }
 
 export interface DbFormResponseQuestion extends Omit<DbFormQuestion, 'syncPropertyName'> {
@@ -374,6 +377,17 @@ export interface DbFormResponseSchema {
   description?: string;
   questions: DbFormResponseQuestion[];
   responseIdentity?: { kind: 'anonymous' } | { kind: 'named'; name: string };
+}
+
+export interface DbFormSubmitResult {
+  success: true;
+  responsePageId?: string;
+}
+
+export interface DbFormSubmissionPage {
+  questions: DbFormResponseQuestion[];
+  cells: Record<string, DbValue>;
+  canEdit: boolean;
 }
 export const TIMELINE_LOAD_LIMITS = [10, 25, 50, 100, 250] as const;
 export const DATABASE_CHART_TYPES = ['vertical', 'horizontal', 'line', 'donut', 'number'] as const;

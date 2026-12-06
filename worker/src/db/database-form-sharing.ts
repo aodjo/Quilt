@@ -1,6 +1,6 @@
 import { pageArchiveExistsSql } from './page-archives';
 import { pagePermissionRankQuery, permissionRank } from './permissions';
-import type { DbFormAudience } from '../lib/database-types';
+import type { DbFormAudience, DbFormSubmissionAccess } from '../lib/database-types';
 import type { Page } from '../types';
 
 export interface DatabaseFormSharingRow {
@@ -12,12 +12,14 @@ export interface DatabaseFormSharingRow {
   response_window: number;
   response_count: number;
   workspace_anonymous: number;
+  submission_access: DbFormSubmissionAccess;
+  submission_granted_by: string | null;
 }
 
 export const PUBLIC_FORM_RESPONSE_LIMIT = 90;
 
 export type DatabaseFormAdmission =
-  | { kind: 'workspace'; viewId: string; actorId: string; anonymous: boolean }
+  | { kind: 'workspace'; viewId: string; actorId: string; anonymous: boolean; submissionAccess: DbFormSubmissionAccess }
   | { kind: 'public'; viewId: string; token: string; window: number };
 
 export function readDatabaseFormSharing(db: D1Database, page: Page, viewId: string) {
@@ -49,8 +51,9 @@ export function formResponsePreconditions(page: Page, response?: DatabaseFormAdm
     return {
       sql: `${live} AND ${access.sql}
         AND COALESCE((SELECT audience FROM database_form_sharing WHERE ${share}), 'workspace')='workspace'
-        AND COALESCE((SELECT workspace_anonymous FROM database_form_sharing WHERE ${share}), 0)=?`,
-      values: [...access.values, ...scope, ...scope, Number(response.anonymous)],
+        AND COALESCE((SELECT workspace_anonymous FROM database_form_sharing WHERE ${share}), 0)=?
+        AND COALESCE((SELECT submission_access FROM database_form_sharing WHERE ${share}), 'none')=?`,
+      values: [...access.values, ...scope, ...scope, Number(response.anonymous), ...scope, response.submissionAccess],
     };
   }
   return {
@@ -72,13 +75,14 @@ export function recordPublicFormResponse(
 
 export async function saveDatabaseFormSharing(
   db: D1Database, page: Page, viewId: string, actorId: string, expectedContent: string, audience: DbFormAudience,
-  workspaceAnonymous?: boolean,
+  { workspaceAnonymous, submissionAccess }: { workspaceAnonymous?: boolean; submissionAccess?: DbFormSubmissionAccess },
 ) {
   const token = audience === 'public' ? crypto.randomUUID() : null;
   const anonymous = workspaceAnonymous === undefined ? null : Number(workspaceAnonymous);
+  const grantor = submissionAccess === undefined ? null : actorId;
   return db.prepare(`INSERT INTO database_form_sharing
-    (database_id,database_created_at,view_id,audience,public_token,workspace_anonymous)
-    SELECT page.id,page.created_at,?,?,?,COALESCE(?,0) FROM pages_meta page
+    (database_id,database_created_at,view_id,audience,public_token,workspace_anonymous,submission_access,submission_granted_by)
+    SELECT page.id,page.created_at,?,?,?,COALESCE(?,0),COALESCE(?,'none'),? FROM pages_meta page
     JOIN page_content body ON body.page_id=page.id AND body.type='database'
     WHERE page.id=? AND page.created_at=? AND page.workspace_id IS ? AND page.type='database'
       AND NULLIF(page.wrapped_key,'') IS NULL AND body.content=?
@@ -89,10 +93,15 @@ export async function saveDatabaseFormSharing(
       audience=excluded.audience,
       workspace_anonymous=COALESCE(?,CASE WHEN database_form_sharing.database_created_at=excluded.database_created_at
         THEN database_form_sharing.workspace_anonymous ELSE 0 END),
+      submission_access=COALESCE(?,CASE WHEN database_form_sharing.database_created_at=excluded.database_created_at
+        THEN database_form_sharing.submission_access ELSE 'none' END),
+      submission_granted_by=COALESCE(excluded.submission_granted_by,CASE
+        WHEN database_form_sharing.database_created_at=excluded.database_created_at THEN database_form_sharing.submission_granted_by END),
       public_token=CASE WHEN database_form_sharing.database_created_at=excluded.database_created_at
         AND database_form_sharing.audience='public' AND excluded.audience='public'
         THEN database_form_sharing.public_token ELSE excluded.public_token END
     RETURNING *`)
-    .bind(viewId, audience, token, anonymous, page.id, page.createdAt, page.workspaceId, expectedContent,
-      actorId, actorId, actorId, actorId, permissionRank('full'), anonymous).first<DatabaseFormSharingRow>();
+    .bind(viewId, audience, token, anonymous, submissionAccess ?? null, grantor, page.id, page.createdAt, page.workspaceId,
+      expectedContent, actorId, actorId, actorId, actorId, permissionRank('full'), anonymous, submissionAccess ?? null)
+    .first<DatabaseFormSharingRow>();
 }

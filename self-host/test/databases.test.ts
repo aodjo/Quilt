@@ -257,6 +257,73 @@ test('workspace anonymity omits author metadata and rejects a changed identity b
   } finally { await f.close(); }
 });
 
+test('form submission roles grant only the submitted page and allow only its captured answers', async () => {
+  const f = await fixture();
+  try {
+    for (const user of ['member', 'other'])
+      f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,?,'member',1)").run(f.workspace.id, user);
+    await f.mutate({ type: 'property.add', property: { id: 'details', type: 'text', name: 'Details' } });
+    await f.mutate({ type: 'property.add', property: { id: 'internal', type: 'text', name: 'Internal' } });
+    const [table] = (await f.get()).views;
+    await f.mutate({ type: 'view.add', view: { ...table, id: 'survey', type: 'form', form: {
+      questions: [{ propertyId: 'title' }, { propertyId: 'details' }], workspaceResponses: true,
+    } } });
+    const path = `${f.endpoint}/forms/survey`;
+    const share = async (submissionAccess: string, workspaceAnonymous = false) => {
+      const response = await f.req('owner', `${path}/sharing`, 'PUT', { audience: 'workspace', workspaceAnonymous, submissionAccess });
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    const post = (body: object) => f.req('member', path, 'POST', body);
+    const submit = async (title: string) => {
+      const body = { submissionId: crypto.randomUUID(), answers: { title, details: 'Original answer' } };
+      const response = await post(body);
+      assert.equal(response.status, 200, await response.clone().text());
+      return { body, result: await response.json() as { success: boolean; responsePageId?: string } };
+    };
+    const none = await submit('No grant');
+    assert.deepEqual(none.result, { success: true });
+    const pages: Record<string, string> = {};
+    for (const role of ['view', 'comment', 'edit', 'full'] as const) {
+      await share(role);
+      const { body, result } = await submit(`Response: ${role}`);
+      assert.ok(result.responsePageId);
+      pages[role] = result.responsePageId;
+      assert.deepEqual(await (await post(body)).json(), result);
+      const url = `/api/pages/${result.responsePageId}`;
+      assert.equal((await (await f.req('member', url)).json() as Page).permission, role);
+      assert.equal((await f.req('other', url)).status, 403);
+      const scoped = `/api/database/submission-pages/${result.responsePageId}`;
+      assert.equal((await f.req('other', scoped)).status, 404);
+      const page = await (await f.req('member', scoped)).json();
+      assert.deepEqual(page, { canEdit: role === 'edit' || role === 'full', cells: { details: 'Original answer' },
+        questions: [{ propertyId: 'details', type: 'text', label: 'Details' }] });
+    }
+    assert.equal((await f.req('member', f.endpoint)).status, 403);
+    assert.equal((await f.req('member', `/api/comments/${pages.view}`, 'POST', { text: 'Read-only comment' })).status, 403);
+    assert.equal((await f.req('member', `/api/comments/${pages.comment}`, 'POST', { text: 'My page comment' })).status, 200);
+    const editPath = `/api/database/submission-pages/${pages.edit}`;
+    const changed = { changes: { details: { before: 'Original answer', after: 'Updated answer' } } };
+    assert.equal((await f.req('member', `/api/database/submission-pages/${pages.comment}`, 'PUT', changed)).status, 403);
+    assert.equal((await f.req('member', editPath, 'PUT', { changes: { internal: { before: null, after: 'Injected' } } })).status, 400);
+    assert.equal((await f.req('member', editPath, 'PUT', changed)).status, 200);
+    const updated = (await f.get()).rows.find(({ pageId }) => pageId === pages.edit)!;
+    assert.equal(updated.cells.details, 'Updated answer');
+    assert.equal((await f.req('member', editPath, 'PUT', { changes: { details: { before: 'Original answer', after: 'Stale' } } })).status, 409);
+    await f.mutate({ type: 'row.update', id: updated.id, cells: { internal: 'Private review notes' } });
+    assert.ok(!(await (await f.req('member', editPath)).text()).includes('Private review notes'));
+    const invite = { email: 'other@example.test', permission: 'view' };
+    assert.equal((await f.req('member', `/api/pages/${pages.edit}/sharing/people`, 'POST', invite)).status, 403);
+    assert.equal((await f.req('member', `/api/pages/${pages.full}/sharing/people`, 'POST', invite)).status, 200);
+    assert.equal((await f.req('other', `/api/database/submission-pages/${pages.full}`)).status, 200);
+    assert.equal((await f.req('other', f.endpoint)).status, 403);
+    assert.equal((await f.req('other', `/api/database/submission-pages/${pages.view}`)).status, 404);
+    await share('full', true);
+    assert.deepEqual((await submit('Anonymous has no page')).result, { success: true });
+    await f.mutate({ type: 'view.delete', id: 'survey' });
+    assert.equal((await f.req('member', editPath)).status, 200);
+  } finally { await f.close(); }
+});
+
 test('choice questions persist display and description and enforce cardinality only on new form responses', async () => {
   const f = await fixture();
   try {

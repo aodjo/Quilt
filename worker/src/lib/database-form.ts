@@ -1,6 +1,7 @@
 import {
   DATABASE_FORM_PROPERTY_TYPES,
   type DbFormChoiceDisplay,
+  type DbFormQuestion,
   type DbFormPropertyType,
   type DbFormResponseSchema,
   type DbData,
@@ -39,9 +40,9 @@ export function withoutDatabaseFormViews(data: DbData): DbData {
   return { ...data, views, defaultViewId: views.find(({ id }) => id === data.defaultViewId)?.id ?? views[0]!.id };
 }
 
-export function databaseFormResponseSchema(view: DbView, properties: DbProperty[], databaseTitle: string): DbFormResponseSchema {
+export function databaseFormResponseQuestions(questions: DbFormQuestion[], properties: DbProperty[]) {
   const propertiesById = new Map(properties.map((property) => [property.id, property]));
-  const questions = (view.form?.questions ?? []).flatMap(({ syncPropertyName: _syncPropertyName, ...question }) => {
+  return questions.flatMap(({ syncPropertyName: _syncPropertyName, ...question }) => {
     const property = propertiesById.get(question.propertyId);
     if (!property || !supportsDatabaseFormQuestion(property.type)) return [];
     return [{
@@ -53,9 +54,12 @@ export function databaseFormResponseSchema(view: DbView, properties: DbProperty[
       }),
     }];
   });
+}
+
+export function databaseFormResponseSchema(view: DbView, properties: DbProperty[], databaseTitle: string): DbFormResponseSchema {
   return {
     title: view.form?.title || databaseTitle,
     description: view.form?.description,
-    questions,
+    questions: databaseFormResponseQuestions(view.form?.questions ?? [], properties),
   };
 }

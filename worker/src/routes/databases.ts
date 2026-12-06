@@ -4,12 +4,16 @@ import { Hono, type Context } from 'hono';
 import { customAlphabet } from 'nanoid';
 import type { AppEnv, Page } from '../types';
 import {
+  DATABASE_FORM_SUBMISSION_ACCESS,
   DATABASE_ROW_LAYOUT_FIELDS,
   DATABASE_VIEW_TYPES,
   MAX_BUTTON_CONFIRMATION_LENGTH,
   type DbData,
   type DbFormAudience,
   type DbFormSharing,
+  type DbFormSubmissionAccess,
+  type DbFormSubmissionPage,
+  type DbFormSubmitResult,
   type DbButtonCreatePage,
   type DbButtonCreatedItem,
   type DbButtonEdit,
@@ -55,12 +59,16 @@ import {
   validateButtonPageSelection,
   validateTemplateContent,
 } from '../lib/database';
-import { databaseFormResponseSchema, withoutDatabaseFormSharing } from '../lib/database-form';
+import { databaseFormResponseQuestions, databaseFormResponseSchema, withoutDatabaseFormSharing } from '../lib/database-form';
 import {
   formResponsePreconditions, PUBLIC_FORM_RESPONSE_LIMIT, readDatabaseFormSharing, readPublicDatabaseForm,
   recordPublicFormResponse, saveDatabaseFormSharing, workspaceFormAdmission,
   type DatabaseFormAdmission, type DatabaseFormSharingRow,
 } from '../db/database-form-sharing';
+import {
+  formSubmissionEditPreconditions, formSubmissionScope, recordFormSubmission,
+  type DatabaseFormSubmissionEdit, type DatabaseFormSubmissionGrant,
+} from '../db/database-form-submissions';
 import { pruneDependencyLinks } from '../lib/database-dependencies';
 import { databaseUniqueId, parseDatabaseUniqueId } from '../lib/database-unique-id';
 import { applyDatabaseRowHistory, databaseRowHistoryDiff, DatabaseRowHistoryConflictError } from '../lib/database-row-history';
@@ -653,6 +661,8 @@ interface DatabaseCommitOptions {
   materializingWithoutLinkAccess?: boolean;
   formOwnerActor?: string;
   formResponse?: DatabaseFormAdmission;
+  formSubmission?: DatabaseFormSubmissionGrant;
+  formSubmissionEdit?: DatabaseFormSubmissionEdit;
   trackRowEdits?: boolean;
   buttonEditedPages?: string[];
   buttonPageIcon?: ButtonPageIconWrite;
@@ -816,7 +826,7 @@ async function prepareDatabaseCommit(
   repeatCreation?: RepeatCreation,
   activityActor?: ReturnType<typeof workspaceActivityActor>,
   { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
-    editorId, materializingActorId, materializingWithoutLinkAccess, formOwnerActor, formResponse, trackRowEdits,
+    editorId, materializingActorId, materializingWithoutLinkAccess, formOwnerActor, formResponse, formSubmission, formSubmissionEdit, trackRowEdits,
     buttonEditedPages, buttonPageIcon }: DatabaseCommitOptions = {},
 ): Promise<{ statements: D1PreparedStatement[]; token: string }> {
   const edited = recordEdit && databaseContentsChanged(old.data, next);
@@ -877,7 +887,7 @@ async function prepareDatabaseCommit(
   const copyPreconditions = copiedChildren.length ? rowCopySourcesAvailable(page, copiedChildren, bulkActorId!) : undefined;
   if (copyPreconditions && !(await db.prepare(`SELECT 1 WHERE ${copyPreconditions.sql}`).bind(...copyPreconditions.values).first()))
     deny('A source row page is no longer available', 409);
-  const permissionActor = formResponse ? undefined : formOwnerActor ?? bulkActorId ?? editorId ?? materializingActorId;
+  const permissionActor = formResponse || formSubmissionEdit ? undefined : formOwnerActor ?? bulkActorId ?? editorId ?? materializingActorId;
   const buttonPreconditions = buttonEditedPages?.length
     ? buttonEditedPagesAvailable(page, buttonEditedPages, permissionActor!) : undefined;
   const previousIcon = buttonPageIcon?.previous;
@@ -897,6 +907,7 @@ async function prepareDatabaseCommit(
   const currentPermissionValues = permissionActor ? [page.id, permissionActor, permissionActor, permissionActor,
     permissionActor, permissionRank(formOwnerActor ? 'full' : materializingActorId ? 'view' : 'edit')] : [];
   const formPreconditions = formResponsePreconditions(page, formResponse);
+  const submissionPreconditions = formSubmissionEditPreconditions(page, formSubmissionEdit);
   const repeat = repeatCreation?.repeat;
   const repeatPreconditions = repeat
     ? `AND EXISTS(SELECT 1 FROM database_template_repeats WHERE ${templateRepeatSlot})
@@ -915,14 +926,15 @@ async function prepareDatabaseCommit(
       .prepare(
         `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=?
         ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql} ${linkedPrecondition.sql} ${databasePlacement}
-        ${currentPermission} ${formPreconditions.sql} ${pastePrecondition}
+        ${currentPermission} ${formPreconditions.sql} ${submissionPreconditions.sql} ${pastePrecondition}
         ${historyPrecondition.sql} ${copyPreconditions ? `AND ${copyPreconditions.sql}` : ''}
         ${buttonPreconditions ? `AND ${buttonPreconditions.sql}` : ''} ${iconPrecondition}`,
       )
       .bind(
         serialized, edited ? now : old.content.updatedAt, page.id, old.raw,
         ...childValues, ...repeatValues, ...archivePrecondition.values, ...linkedPrecondition.values,
-        ...databasePlacementValues, ...currentPermissionValues, ...formPreconditions.values, ...pasteKey, ...historyPrecondition.values,
+        ...databasePlacementValues, ...currentPermissionValues, ...formPreconditions.values, ...submissionPreconditions.values,
+        ...pasteKey, ...historyPrecondition.values,
         ...(copyPreconditions?.values ?? []), ...(buttonPreconditions?.values ?? []), ...iconValues,
       ),
   ];
@@ -1034,6 +1046,7 @@ async function prepareDatabaseCommit(
         .bind(metadata, ...condition),
     );
   }
+  if (formSubmission) statements.push(...recordFormSubmission(db, page, formSubmission, token, now));
   if (titleChangesJson) {
     statements.push(
       db
@@ -2655,11 +2668,12 @@ async function activeDatabaseForm(db: D1Database, request: FormRequest) {
   const result = await storedForm(db, page, viewId);
   const sharing = 'actorId' in request ? await readDatabaseFormSharing(db, page, viewId) : publication;
   if ('actorId' in request && formAudience(result.view, sharing) !== 'workspace') return formNotAvailable();
-  return { ...result, publication, anonymous: !!publication || sharing?.workspace_anonymous === 1 };
+  return { ...result, sharing, publication, anonymous: !!publication || sharing?.workspace_anonymous === 1 };
 }
 
 function responseSharing(view: DbView, share: DatabaseFormSharingRow | null, canChange: boolean): DbFormSharing {
   return { audience: formAudience(view, share), canChange, ...(share?.public_token && { publicToken: share.public_token }),
+    ...(share?.submission_access && share.submission_access !== 'none' && { submissionAccess: share.submission_access }),
     ...(share?.workspace_anonymous === 1 && { workspaceAnonymous: true }) };
 }
 
@@ -2678,15 +2692,20 @@ databaseRouter.get('/:id/forms/:viewId/sharing', async (c) => {
 
 databaseRouter.put('/:id/forms/:viewId/sharing', async (c) => {
   try {
-    const { audience, workspaceAnonymous } = (await readBody(c) ?? {}) as { audience?: unknown; workspaceAnonymous?: unknown };
+    const { audience, workspaceAnonymous, submissionAccess } = (await readBody(c) ?? {}) as {
+      audience?: unknown; workspaceAnonymous?: unknown; submissionAccess?: unknown;
+    };
     if (audience !== 'closed' && audience !== 'workspace' && audience !== 'public') return deny('Invalid form audience');
     if (workspaceAnonymous !== undefined && typeof workspaceAnonymous !== 'boolean') return deny('Invalid form anonymity setting');
+    const access = DATABASE_FORM_SUBMISSION_ACCESS.find((permission) => permission === submissionAccess);
+    if (submissionAccess !== undefined && !access) return deny('Invalid form submission access');
     const page = await allowed(c, c.req.param('id'));
     const actorId = c.get('userId');
     if (!page.workspaceId || await pagePermission(c.env.DB, actorId, page, false) !== 'full')
       return deny('Full database access is required to change form sharing', 403);
     const { old, view } = await storedForm(c.env.DB, page, c.req.param('viewId'));
-    const share = await saveDatabaseFormSharing(c.env.DB, page, view.id, actorId, old.raw, audience, workspaceAnonymous);
+    const share = await saveDatabaseFormSharing(c.env.DB, page, view.id, actorId, old.raw, audience,
+      { workspaceAnonymous, submissionAccess: access });
     if (!share) return deny('The form changed. Reload and try again.', 409);
     c.header('Cache-Control', 'no-store');
     return c.json(responseSharing(view, share, true));
@@ -2740,7 +2759,7 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
     const { requestId, answers, expectedAnonymous } = await readFormSubmission(c);
     const actorId = 'actorId' in request ? request.actorId : undefined;
     for (let attempt = 0; attempt < 8; attempt++) {
-      const { page, old, view, publication, anonymous } = await activeDatabaseForm(db, request);
+      const { page, old, view, sharing, publication, anonymous } = await activeDatabaseForm(db, request);
       const key = 'token' in request ? [page.createdAt, view.id, request.token, requestId] : [page.createdAt, view.id, actorId, requestId];
       const rowId = `form-${await requestFingerprint(JSON.stringify(key))}`;
       const existing = old.data.rows.find(({ id }) => id === rowId);
@@ -2753,17 +2772,34 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
       const next = applyDatabaseMutation(old.data, {
         type: 'row.add', row: { id: rowId, cells, createdAt: stamp, updatedAt: stamp }, templateId: null,
       }, creditedActor, now);
-      if (existing) return c.json({ success: true });
+      if (existing) {
+        const responsePage = actorId && existing.pageId ? await getPage(db, existing.pageId) : null;
+        const granted = responsePage && await formSubmissionScope(db, responsePage) &&
+          await pagePermission(db, actorId!, responsePage, false);
+        return c.json<DbFormSubmitResult>({ success: true, ...(granted && { responsePageId: responsePage.id }) });
+      }
       const window = Math.floor(now.getTime() / 60_000);
       if (publication?.response_window === window && publication.response_count >= PUBLIC_FORM_RESPONSE_LIMIT) {
         c.header('Retry-After', String(Math.ceil(((window + 1) * 60_000 - now.getTime()) / 1000)));
         return deny('Too many responses. Try again shortly.', 429);
       }
+      const submissionAccess: DbFormSubmissionAccess = sharing?.submission_access ?? 'none';
       const formResponse: DatabaseFormAdmission = 'token' in request
         ? { kind: 'public', token: request.token, viewId: view.id, window }
-        : { kind: 'workspace', viewId: view.id, actorId: request.actorId, anonymous };
-      if (await commit(db, page, old, next, [], true, undefined, creditedActor ? workspaceActivityActor(c.get('user')) : undefined,
-        { formResponse, editorId: creditedActor, trackRowEdits: !!creditedActor })) return c.json({ success: true });
+        : { kind: 'workspace', viewId: view.id, actorId: request.actorId, anonymous, submissionAccess };
+      const children: Child[] = [];
+      let formSubmission: DatabaseFormSubmissionGrant | undefined;
+      if (creditedActor && submissionAccess !== 'none') {
+        const row = next.rows.find(({ id }) => id === rowId)!;
+        const pageId = row.pageId = newId();
+        const propertyIds = view.form?.questions.map(({ propertyId }) => propertyId) ?? [];
+        children.push({ pageId, row, content: '' });
+        formSubmission = { pageId, rowId, actorId: creditedActor, permission: submissionAccess,
+          grantedBy: sharing?.submission_granted_by ?? null, propertyIds };
+      }
+      if (await commit(db, page, old, next, children, true, undefined, creditedActor ? workspaceActivityActor(c.get('user')) : undefined,
+        { formResponse, formSubmission, editorId: creditedActor, trackRowEdits: !!creditedActor }))
+        return c.json<DbFormSubmitResult>({ success: true, ...(formSubmission && { responsePageId: formSubmission.pageId }) });
     }
     return deny('The database changed repeatedly. Please retry.', 409);
   } catch (error) {
@@ -2776,6 +2812,78 @@ databaseRouter.on(['GET', 'POST'], '/:id/forms/:viewId', (c) => databaseFormResp
 }, c.req.method === 'POST'));
 publicDatabaseFormRouter.on(['GET', 'POST'], '/:token', (c) => databaseFormResponse(c,
   { token: c.req.param('token') }, c.req.method === 'POST'));
+
+async function scopedFormSubmission(c: Context<AppEnv>, pageId: string) {
+  const db = c.env.DB;
+  const actorId = c.get('userId');
+  const child = await getPage(db, pageId);
+  if (child?.type !== 'doc' || child.wrappedKey || !child.parentId) return deny('Submission page not found', 404);
+  const scope = await formSubmissionScope(db, child);
+  const permission = scope && await pagePermission(db, actorId, child, false);
+  if (!scope || !permission) return deny('Submission page not found', 404);
+  const page = await getPage(db, scope.database_id);
+  if (page?.type !== 'database' || page.wrappedKey || page.createdAt !== scope.database_created_at ||
+      page.workspaceId !== child.workspaceId) return deny('Submission page not found', 404);
+  const old = await stored(db, page, false);
+  const row = old.data.rows.find(({ id, pageId: rowPageId }) => id === scope.row_id && rowPageId === child.id);
+  if (!row) return deny('Submission page not found', 404);
+  const properties = old.data.schema.properties.filter(({ type }) => type !== 'title');
+  const questions = databaseFormResponseQuestions((JSON.parse(scope.property_ids) as string[]).map((propertyId) => ({ propertyId })), properties);
+  const canEdit = permissionRank(permission) >= permissionRank('edit') && !!await db.prepare(
+    `SELECT 1 WHERE NOT ${pageArchiveExistsSql('?')}`,
+  ).bind(child.id).first();
+  return { page, child, old, row, questions, actorId, canEdit };
+}
+
+function projectFormSubmission(
+  { canEdit, questions }: Awaited<ReturnType<typeof scopedFormSubmission>>, row: DbRow,
+): DbFormSubmissionPage {
+  return { questions, canEdit, cells: Object.fromEntries(questions.map(({ propertyId }) => [propertyId, row.cells[propertyId] ?? null])) };
+}
+
+databaseRouter.get('/submission-pages/:pageId', async (c) => {
+  try {
+    const scope = await scopedFormSubmission(c, c.req.param('pageId'));
+    c.header('Cache-Control', 'no-store');
+    return c.json(projectFormSubmission(scope, scope.row));
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+databaseRouter.put('/submission-pages/:pageId', async (c) => {
+  try {
+    const { changes } = (await readBody(c) ?? {}) as { changes?: Record<string, { before: DbValue; after: DbValue }> };
+    if (!changes || typeof changes !== 'object' || Array.isArray(changes)) return deny('Invalid submission answers');
+    c.header('Cache-Control', 'no-store');
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const scope = await scopedFormSubmission(c, c.req.param('pageId'));
+      const { page, child, old, row, actorId } = scope;
+      if (!scope.canEdit) return deny('Access denied', 403);
+      const fields = new Set(scope.questions.map(({ propertyId }) => propertyId));
+      const cells: Record<string, DbValue> = Object.create(null);
+      for (const [key, change] of Object.entries(changes)) {
+        if (!fields.has(key) || !change || !Object.hasOwn(change, 'before') || !Object.hasOwn(change, 'after'))
+          return deny('Unknown or invalid submission answer');
+        const saved = row.cells[key] ?? null;
+        if (equal(saved, change.after)) continue;
+        if (!equal(saved, change.before)) return deny('The response changed. Reload before saving.', 409);
+        cells[key] = change.after;
+      }
+      if (!Object.keys(cells).length) return c.json(projectFormSubmission(scope, row));
+      const next = applyDatabaseMutation(old.data, { type: 'row.update', id: row.id, cells }, actorId);
+      if (next.revision === old.data.revision) return c.json(projectFormSubmission(scope, row));
+      if (await commit(c.env.DB, page, old, next, [], true, undefined, workspaceActivityActor(c.get('user')),
+        { editorId: actorId, trackRowEdits: true, formSubmissionEdit: { page: child, actorId, rowId: row.id } })) {
+        const updated = next.rows.find(({ id }) => id === row.id)!;
+        return c.json(projectFormSubmission(scope, updated));
+      }
+    }
+    return deny('The response changed repeatedly. Please retry.', 409);
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
 
 /** Generic page trash must use the database's row deletion transaction. */
 export async function deleteDatabaseRowPage(
