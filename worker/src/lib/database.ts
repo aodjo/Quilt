@@ -20,6 +20,7 @@ import type {
   DbDependencySettings,
   DbFilter,
   DbFilterExpression,
+  DbFormView,
   DbGroupMode,
   DbGroupSettings,
   DbMutation,
@@ -38,6 +39,7 @@ import type {
   DbValue,
   DbView,
 } from './database-types';
+import { databaseFormResponseSchema, supportsDatabaseFormQuestion, withoutDatabaseFormSharing, withoutDatabaseFormViews } from './database-form';
 import { buttonFormulaOutputError, validateFormula } from './database-formula';
 import { databaseButtonConfirmations, databaseButtonEdits, databaseButtonOpeningOrderValid, databaseButtonRowEdits, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError } from './database-button';
 import { isCompleteDatabaseFilter } from './database-filter-match';
@@ -904,6 +906,23 @@ function normalizeStoredCells(raw: unknown, properties: DbProperty[], legacy = f
   return cells;
 }
 
+export function databaseFormResponseCells(data: DbData, view: DbView, raw: unknown): DbRow['cells'] {
+  const response = object(raw, 'form response');
+  const { questions } = databaseFormResponseSchema(view, data.schema.properties, data.title);
+  if (!questions.length) fail('This form has no questions');
+  const propertyIds = new Set(questions.map(({ propertyId }) => propertyId));
+  if (Object.keys(response).some((key) => !propertyIds.has(key))) fail('Unknown form question');
+  for (const question of questions) {
+    const answer = Object.hasOwn(response, question.propertyId) ? response[question.propertyId] : undefined;
+    if (question.required && (answer === undefined || answer === null ||
+        (typeof answer === 'string' && !answer.trim()) || (Array.isArray(answer) && !answer.length)))
+      fail(`Required answer missing: ${question.label}`);
+    if (question.type === 'date' && typeof answer === 'string' && !/^\d{4}-\d{2}-\d{2}$/.test(answer))
+      fail('Invalid form date');
+  }
+  return normalizeStoredCells(response, data.schema.properties);
+}
+
 function normalizeTemplate(raw: unknown, properties: DbProperty[]): DbTemplate {
   const value = object(raw, 'template');
   const name = text(value.name, 'template name', 200).trim();
@@ -1169,8 +1188,8 @@ function copyDatabaseRow(data: DbData, source: DbRow, copyId: string, copyIds: M
   return row;
 }
 /** Generic page previews lack authorization-scoped values. */
-export function chartSafeDatabaseContent(content: string): string {
-  let redacted = content;
+export function chartSafeDatabaseContent(content: string, hideFormViews = false): string {
+  let redacted = hideFormViews ? '' : content;
   try {
     const raw = object(JSON.parse(content), 'database') as unknown as DbData;
     let projected = projectDatabaseConditionalColors(projectDatabaseTemplates(raw));
@@ -1180,8 +1199,10 @@ export function chartSafeDatabaseContent(content: string): string {
       delete projected.rowLayoutTabs;
       if (enabled) projected.rowLayoutTabs = { enabled, tabs: [] };
     }
-    if (projected !== raw) redacted = JSON.stringify(projected);
-    const data = normalizeDatabase(projected);
+    if (!hideFormViews && projected !== raw) redacted = JSON.stringify(projected);
+    const normalized = normalizeDatabase(projected);
+    const data = hideFormViews ? withoutDatabaseFormViews(normalized) : normalized;
+    if (hideFormViews) redacted = data !== normalized || projected !== raw ? JSON.stringify(data) : content;
     const safe = projectDatabaseGroupSettings(
       projectChartGroupScopes(projectDatabaseStructureLock(data)),
     );
@@ -1328,6 +1349,7 @@ function normalizeRowLayoutTabs(raw: unknown): DbRowLayoutTabs | undefined {
 
 export function validateLinkedDatabaseView(raw: unknown, data: DbData, previous?: DbView): DbView {
   const parsed = view(raw, data.schema.properties, new Set(data.rows.map((row) => row.id)), previous);
+  if (parsed.type === 'form') fail('Forms are only available in the original database');
   if (parsed.defaultTemplateId) templateById(data, parsed.defaultTemplateId);
   return parsed;
 }
@@ -1449,6 +1471,33 @@ function databaseFilterReader(
   return { readCondition, readFilters };
 }
 
+function formView(raw: unknown, properties: DbProperty[], previous?: DbView | 'stored'): DbFormView {
+  const supported = new Set(properties.filter(({ type }) => supportsDatabaseFormQuestion(type)).map(({ id }) => id));
+  if (raw === undefined) return { questions: [...supported].map((propertyId) => ({ propertyId })) };
+  const input = object(raw, 'form settings');
+  const questions = array(input.questions, 'form questions');
+  const oldIds = new Set(previous && previous !== 'stored' ? previous.form?.questions.map(({ propertyId }) => propertyId) : []);
+  const seen = new Set<string>();
+  const normalized = questions.flatMap<DbFormView['questions'][number]>((entry) => {
+    const question = object(entry, 'form question');
+    const propertyId = id(question.propertyId);
+    if (seen.has(propertyId)) fail('Duplicate form question');
+    seen.add(propertyId);
+    if (!supported.has(propertyId)) {
+      if (previous === 'stored' || oldIds.has(propertyId)) return [];
+      return fail('Unsupported form question property');
+    }
+    const label = question.label === undefined ? undefined : text(question.label, 'form question label', 500).trim();
+    if (question.required !== undefined && typeof question.required !== 'boolean') fail('Invalid form question requirement');
+    return [{ propertyId, ...(label && { label }), ...(question.required === true && { required: true }) }];
+  });
+  const title = input.title === undefined ? undefined : text(input.title, 'form title', 200).trim();
+  const description = input.description === undefined ? undefined : text(input.description, 'form description', 4000).trim();
+  if (input.workspaceResponses !== undefined && typeof input.workspaceResponses !== 'boolean') fail('Invalid form audience');
+  return { questions: normalized, ...(title && { title }), ...(description && { description }),
+    ...(input.workspaceResponses === true && { workspaceResponses: true }) };
+}
+
 function view(
   raw: unknown,
   properties: DbProperty[],
@@ -1514,6 +1563,7 @@ function view(
     propertyOrder: [...order, ...propertyIds.filter((key) => !order.includes(key))],
     widths,
   };
+  if (result.type === 'form') result.form = formView(value.form, properties, previous);
   const rawColors = value.conditionalColors === undefined ? previousView?.conditionalColors : value.conditionalColors;
   if (rawColors !== undefined) {
     const rules = array(rawColors, 'conditional colors');
@@ -3060,7 +3110,7 @@ export function applyDatabaseMutation(
       const newId = id(action.newId);
       if (newId === source.id) fail('Use a different view identifier');
       const copy = view(
-        { ...source, id: newId, name: action.name === undefined ? source.name : action.name },
+        { ...withoutDatabaseFormSharing(source), id: newId, name: action.name === undefined ? source.name : action.name },
         data.schema.properties,
         new Set(data.rows.map((row) => row.id)),
         source,

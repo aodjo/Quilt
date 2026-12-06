@@ -29,6 +29,7 @@ import {
 import {
   normalizeDatabase,
   databaseButtonForRun,
+  databaseFormResponseCells,
   applyDatabaseConditionalColorOperation,
   applyDatabaseMutation,
   databaseBulkRowCopyGroups,
@@ -51,6 +52,7 @@ import {
   validateButtonPageSelection,
   validateTemplateContent,
 } from '../lib/database';
+import { databaseFormResponseSchema, withoutDatabaseFormSharing } from '../lib/database-form';
 import { pruneDependencyLinks } from '../lib/database-dependencies';
 import { databaseUniqueId, parseDatabaseUniqueId } from '../lib/database-unique-id';
 import { applyDatabaseRowHistory, databaseRowHistoryDiff, DatabaseRowHistoryConflictError } from '../lib/database-row-history';
@@ -90,7 +92,7 @@ import { DatabaseMoveError, moveDatabase } from '../db/database-move';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPageEditor } from '../db/page-editors';
 import { databaseRowCreatorStatements } from '../db/page-creators';
-import { databaseArchivedRowIds } from '../db/page-archives';
+import { databaseArchivedRowIds, pageArchiveExistsSql } from '../db/page-archives';
 import { canReadButtonDependencies, recordButtonNotifications, recordPersonAssignments } from '../db/inbox';
 import {
   deletedDatabaseProperty,
@@ -259,7 +261,7 @@ async function readableRowLayoutTabIds(
   const ids = await Promise.all(tabs.map(async (tab) => {
     if (!sources.has(tab.sourceId)) sources.set(tab.sourceId, resolve(tab.sourceId));
     const source = await sources.get(tab.sourceId);
-    return source?.views.some(({ id }) => id === tab.viewId) &&
+    return source?.views.some(({ id, type }) => id === tab.viewId && type !== 'form') &&
       (includeInvalidRelations || !tab.relationPropertyId || databaseRowLayoutTabRelation(source, hostId, tab.relationPropertyId))
       ? [tab.id]
       : [];
@@ -332,7 +334,7 @@ databaseLinkTabRouter.get('/:id/database-tabs/:tabId', async (c) => {
       : undefined;
     if (!host || !loaded || !tab) return deny('Database tab link not found', 404);
     const source = tab.sourceId === host.id ? loaded : await readLinkTabSource(db, host, tab.sourceId);
-    const view = source?.data.views.find(({ id }) => id === tab.viewId);
+    const view = source?.data.views.find(({ id, type }) => id === tab.viewId && type !== 'form');
     if (!source || !view) return deny('Database tab link not found', 404);
     let selection: Map<string, string[]> | undefined;
     if (tab.relationPropertyId) {
@@ -640,6 +642,7 @@ interface DatabaseCommitOptions {
   editorId?: string;
   materializingActorId?: string;
   materializingWithoutLinkAccess?: boolean;
+  formResponderId?: string;
   trackRowEdits?: boolean;
   buttonEditedPages?: string[];
   buttonPageIcon?: ButtonPageIconWrite;
@@ -803,7 +806,7 @@ async function prepareDatabaseCommit(
   repeatCreation?: RepeatCreation,
   activityActor?: ReturnType<typeof workspaceActivityActor>,
   { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
-    editorId, materializingActorId, materializingWithoutLinkAccess, trackRowEdits, buttonEditedPages, buttonPageIcon }: DatabaseCommitOptions = {},
+    editorId, materializingActorId, materializingWithoutLinkAccess, formResponderId, trackRowEdits, buttonEditedPages, buttonPageIcon }: DatabaseCommitOptions = {},
 ): Promise<{ statements: D1PreparedStatement[]; token: string }> {
   const edited = recordEdit && databaseContentsChanged(old.data, next);
   const now = repeatCreation?.processedAt ?? Date.now(),
@@ -863,7 +866,7 @@ async function prepareDatabaseCommit(
   const copyPreconditions = copiedChildren.length ? rowCopySourcesAvailable(page, copiedChildren, bulkActorId!) : undefined;
   if (copyPreconditions && !(await db.prepare(`SELECT 1 WHERE ${copyPreconditions.sql}`).bind(...copyPreconditions.values).first()))
     deny('A source row page is no longer available', 409);
-  const permissionActor = bulkActorId ?? editorId ?? materializingActorId;
+  const permissionActor = formResponderId ? undefined : bulkActorId ?? editorId ?? materializingActorId;
   const buttonPreconditions = buttonEditedPages?.length
     ? buttonEditedPagesAvailable(page, buttonEditedPages, permissionActor!) : undefined;
   const previousIcon = buttonPageIcon?.previous;
@@ -882,6 +885,10 @@ async function prepareDatabaseCommit(
     : '';
   const currentPermissionValues = permissionActor ? [page.id, permissionActor, permissionActor, permissionActor,
     permissionActor, permissionRank(materializingActorId ? 'view' : 'edit')] : [];
+  const formMembership = formResponderId
+    ? `AND EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=?)
+       AND NOT ${pageArchiveExistsSql('page_content.page_id')}` : '';
+  const formMembershipValues = formResponderId ? [page.workspaceId, formResponderId] : [];
   const repeat = repeatCreation?.repeat;
   const repeatPreconditions = repeat
     ? `AND EXISTS(SELECT 1 FROM database_template_repeats WHERE ${templateRepeatSlot})
@@ -900,14 +907,14 @@ async function prepareDatabaseCommit(
       .prepare(
         `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=?
         ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql} ${linkedPrecondition.sql} ${databasePlacement}
-        ${currentPermission} ${pastePrecondition}
+        ${currentPermission} ${formMembership} ${pastePrecondition}
         ${historyPrecondition.sql} ${copyPreconditions ? `AND ${copyPreconditions.sql}` : ''}
         ${buttonPreconditions ? `AND ${buttonPreconditions.sql}` : ''} ${iconPrecondition}`,
       )
       .bind(
         serialized, edited ? now : old.content.updatedAt, page.id, old.raw,
         ...childValues, ...repeatValues, ...archivePrecondition.values, ...linkedPrecondition.values,
-        ...databasePlacementValues, ...currentPermissionValues, ...pasteKey, ...historyPrecondition.values,
+        ...databasePlacementValues, ...currentPermissionValues, ...formMembershipValues, ...pasteKey, ...historyPrecondition.values,
         ...(copyPreconditions?.values ?? []), ...(buttonPreconditions?.values ?? []), ...iconValues,
       ),
   ];
@@ -1633,7 +1640,7 @@ databaseRouter.get('/:id/views', async (c) => {
       if (typeof view.id !== 'string' || typeof view.name !== 'string' || !type)
         return deny('Stored database views are invalid', 409);
       return { id: view.id, name: view.name, type };
-    });
+    }).filter(({ type }) => !relatedTo || type !== 'form');
     const relations = relationHost && Array.isArray(properties)
       ? properties.flatMap((raw: Partial<DbProperty> | null) =>
         raw?.type === 'relation' && raw.relation?.databaseId === relatedTo &&
@@ -1643,7 +1650,7 @@ databaseRouter.get('/:id/views', async (c) => {
     c.header('Cache-Control', 'no-store');
     return c.json({
       views,
-      defaultViewId: views.find(({ id }) => id === defaultViewId)?.id ?? views[0]!.id,
+      defaultViewId: views.find(({ id }) => id === defaultViewId)?.id ?? views[0]?.id ?? '',
       ...(relatedTo !== undefined && { relations }),
     });
   } catch (error) {
@@ -1809,6 +1816,7 @@ databaseRouter.post('/:id/duplicate', async (c) => {
       });
       const draft = normalizeDatabase({ ...data, title, revision: 0, rows, templates, rowLayoutTabs, uniqueIdCounter: undefined,
         structureLock: undefined, dateFilterSnapshot: undefined, publishedRowLayout: undefined,
+        views: data.views.map(withoutDatabaseFormSharing),
         schema: { properties: data.schema.properties.map((prop) => selfRelations.has(prop.id)
           ? { ...prop, relation: { databaseId: destination.id } } : prop) },
       });
@@ -2594,6 +2602,56 @@ async function linkedRowPage(
   const row = data.rows.find((row) => row.pageId === page.id);
   return row ? { databaseId: parent.id, rowId: row.id } : null;
 }
+
+async function activeDatabaseForm(c: Context<AppEnv>, databaseId: string, viewId: string) {
+  const page = await getPage(c.env.DB, databaseId);
+  if (page?.type !== 'database' || page.wrappedKey || !page.workspaceId ||
+      !['personal', 'team'].includes(page.scope ?? '') ||
+      !await c.env.DB.prepare(`SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=?
+        AND NOT ${pageArchiveExistsSql('?')}`).bind(page.workspaceId, c.get('userId'), page.id).first())
+    return deny('Form is not available', 404);
+  const old = await stored(c.env.DB, page, false);
+  const view = old.data.views.find(({ id, type }) => id === viewId && type === 'form');
+  if (!view?.form?.workspaceResponses) return deny('Form is not available', 404);
+  return { page, old, view };
+}
+
+databaseRouter.get('/:id/forms/:viewId', async (c) => {
+  try {
+    const { old, view } = await activeDatabaseForm(c, c.req.param('id'), c.req.param('viewId'));
+    c.header('Cache-Control', 'no-store');
+    return c.json(databaseFormResponseSchema(view, old.data.schema.properties, old.data.title));
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+databaseRouter.post('/:id/forms/:viewId', async (c) => {
+  try {
+    const body = await readBody(c) as { submissionId?: unknown; answers?: unknown } | null;
+    if (typeof body?.submissionId !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.submissionId))
+      return deny('Invalid form submission');
+    const actorId = c.get('userId');
+    const requestId = body.submissionId.toLowerCase();
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const { page, old, view } = await activeDatabaseForm(c, c.req.param('id'), c.req.param('viewId'));
+      const rowId = `form-${await requestFingerprint(JSON.stringify([page.createdAt, view.id, actorId, requestId]))}`;
+      const cells = databaseFormResponseCells(old.data, view, body.answers);
+      const existing = old.data.rows.find(({ id }) => id === rowId);
+      if (existing && existing.createdBy !== actorId) return deny('This submission identifier was already used', 409);
+      const now = new Date(), stamp = now.toISOString();
+      const next = applyDatabaseMutation(old.data, {
+        type: 'row.add', row: { id: rowId, cells, createdAt: stamp, updatedAt: stamp }, templateId: null,
+      }, actorId, now);
+      if (existing || await commit(c.env.DB, page, old, next, [], true, undefined, workspaceActivityActor(c.get('user')),
+        { formResponderId: actorId, editorId: actorId, trackRowEdits: true })) return c.json({ success: true });
+    }
+    return deny('The database changed repeatedly. Please retry.', 409);
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
 
 /** Generic page trash must use the database's row deletion transaction. */
 export async function deleteDatabaseRowPage(

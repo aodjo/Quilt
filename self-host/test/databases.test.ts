@@ -137,6 +137,56 @@ async function fixture() {
   };
 }
 
+test('workspace forms expose questions only and accept idempotent, validated responses without database access', async () => {
+  const f = await fixture();
+  try {
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    await f.mutate({ type: 'property.add', property: { id: 'internal', name: 'Private notes', type: 'text' } });
+    await f.mutate({ type: 'property.add', property: { id: 'score', name: 'Score', type: 'number' } });
+    await f.addRow('existing', 'Hidden response', { internal: 'Private value' });
+    const [table] = (await f.get()).views;
+    const settings = { title: 'Intake', questions: [
+      { propertyId: 'score', required: true as const },
+      { propertyId: 'title', label: 'Subject', required: true as const },
+    ] };
+    await f.mutate({ type: 'view.add', view: { ...table, id: 'intake', name: 'Intake', type: 'form', form: settings } });
+    const formPath = `${f.endpoint}/forms/intake`;
+    assert.equal((await f.req('member', formPath)).status, 404);
+    await f.mutate({ type: 'view.update', id: 'intake', patch: { form: { ...settings, workspaceResponses: true } } });
+    assert.equal((await f.req('member', f.endpoint)).status, 403);
+    assert.equal((await f.req('other', formPath)).status, 404);
+    assert.equal((await f.req('anonymous', formPath)).status, 401);
+    const form = await f.req('member', formPath);
+    assert.equal(form.status, 200);
+    assert.deepEqual(await form.json(), { title: 'Intake', questions: [
+      { propertyId: 'score', label: 'Score', type: 'number', required: true },
+      { propertyId: 'title', label: 'Subject', type: 'title', required: true },
+    ] });
+    const submissionId = crypto.randomUUID();
+    const post = (answers: object) => f.req('member', formPath, 'POST', { submissionId, answers });
+    assert.equal((await post({ score: 0 })).status, 400);
+    assert.equal((await post({ score: 0, title: '  ' })).status, 400);
+    assert.equal((await post({ score: '0', title: 'Response' })).status, 400);
+    assert.equal((await post({ score: 0, title: 'Response', internal: 'No' })).status, 400);
+    const answers = { title: 'Response', score: 0 };
+    const results = await Promise.all([post(answers), post(answers)]);
+    for (const result of results) assert.deepEqual(await result.json(), { success: true });
+    const rows = (await f.get()).rows;
+    assert.equal(rows.length, 2);
+    assert.deepEqual(rows[1].cells, answers);
+    assert.equal(rows[1].createdBy, 'member');
+    await f.mutate({ type: 'view.duplicate', id: 'intake', newId: 'copy' });
+    assert.equal((await f.req('member', `${f.endpoint}/forms/copy`)).status, 404);
+    const archive = await f.req('owner', `/api/pages/${f.page.id}/archive`, 'PUT', { archived: true });
+    assert.equal(archive.status, 200);
+    assert.equal((await f.req('member', formPath)).status, 404);
+    assert.equal((await post(answers)).status, 404);
+    await f.req('owner', `/api/pages/${f.page.id}/archive`, 'PUT', { archived: false });
+    await f.mutate({ type: 'view.update', id: 'intake', patch: { form: settings } });
+    assert.equal((await post(answers)).status, 404);
+  } finally { await f.close(); }
+});
+
 test('database buttons create template pages atomically with source edits and deduplicate retries', async () => {
   const f = await fixture();
   try {

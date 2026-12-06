@@ -2,6 +2,7 @@ import type { Block, InlineContent } from '../../../client/src/lib/editor/block-
 import { isParseError, parseContent } from '../../../client/src/lib/editor/serialization';
 import { chartValueKey } from './database-chart';
 import { filterUsesValue, isFilterGroup } from './database-filters';
+import { withoutDatabaseFormSharing } from './database-form';
 import { decodeDatabaseGroupKey } from './database-grouping';
 import { isLinkedViewId, linkedViewForCurrentSchema } from './database-linked';
 import { dependencySettingsForSchema, normalizeDatabase } from './database';
@@ -401,6 +402,6 @@ export function copyWorkspaceDatabase(
   };
   return normalizeDatabase({
     ...destination,
-    views: data.views.map((view) => copyView(view, data, destination, sourceId, maps)),
+    views: data.views.map((view) => copyView(withoutDatabaseFormSharing(view), data, destination, sourceId, maps)),
   });
 }

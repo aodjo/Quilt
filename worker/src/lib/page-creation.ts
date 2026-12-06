@@ -99,6 +99,7 @@ export function initialDatabaseData(
     calendar: ko ? '캘린더' : 'Calendar',
     timeline: ko ? '타임라인' : 'Timeline',
     chart: ko ? '차트' : 'Chart',
+    form: ko ? '양식 작성기' : 'Form builder',
   }[type];
   const view: DbView = {
     id: 'default',

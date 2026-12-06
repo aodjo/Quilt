@@ -28,7 +28,7 @@ linkPagesRouter.get('/:id', attachUser(), async (c) => {
     icon: page.icon,
     cover: page.cover,
     content: content?.type === 'database'
-      ? chartSafeDatabaseContent(content.content)
+      ? chartSafeDatabaseContent(content.content, true)
       : content?.content ?? '',
     permission: user
       ? await pagePermission(c.env.DB, user.id, page)

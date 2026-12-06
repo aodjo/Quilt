@@ -7,6 +7,7 @@ import {
   normalizeDatabase, projectDatabaseRowLayoutTabs, projectDatabaseStructureLock, projectDatabaseTemplates,
 } from '../../worker/src/lib/database';
 import { pruneDependencyLinks } from '../../worker/src/lib/database-dependencies';
+import { withoutDatabaseFormViews } from '../../worker/src/lib/database-form';
 import { evaluateDatabase } from '../../worker/src/lib/database-formula';
 import { getPage, getPageContent } from '../../worker/src/db/pages';
 import { linkPermission, pagePermission } from '../../worker/src/db/permissions';
@@ -42,7 +43,7 @@ export async function databasePublication(
   publisherId?: string,
   dateContext: DatabaseDateFilterContext = createDatabaseDateFilterContext(),
 ): Promise<DbData> {
-  const data = normalizeDatabase(await read(page.id)),
+  const data = withoutDatabaseFormViews(normalizeDatabase(await read(page.id))),
     related: Record<string, DbData> = Object.assign(Object.create(null), { [page.id]: data });
   const sources = new Map<string, Promise<DbData | null>>();
   const resolveSource = (id: string) => {
@@ -54,7 +55,7 @@ export async function databasePublication(
       if (target?.type !== 'database' || target.wrappedKey || target.workspaceId !== page.workspaceId ||
           !(await linkPermission(db, target))) return null;
       try {
-        return normalizeDatabase(await read(id));
+        return withoutDatabaseFormViews(normalizeDatabase(await read(id)));
       } catch {
         return null;
       }

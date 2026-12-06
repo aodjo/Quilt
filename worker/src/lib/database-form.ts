@@ -1,0 +1,49 @@
+import {
+  DATABASE_FORM_PROPERTY_TYPES,
+  type DbFormPropertyType,
+  type DbFormResponseSchema,
+  type DbData,
+  type DbProperty,
+  type DbView,
+} from './database-types';
+
+export function supportsDatabaseFormQuestion(type: DbProperty['type']): type is DbFormPropertyType {
+  return DATABASE_FORM_PROPERTY_TYPES.some((supported) => supported === type);
+}
+
+export function withoutDatabaseFormSharing(view: DbView): DbView {
+  if (!view.form?.workspaceResponses) return view;
+  return { ...view, form: { ...view.form, workspaceResponses: undefined } };
+}
+
+export function withoutDatabaseFormViews(data: DbData): DbData {
+  const views = data.views.filter(({ type }) => type !== 'form');
+  if (views.length === data.views.length) return data;
+  if (!views.length) {
+    const original = data.views[0]!;
+    views.push({ id: original.id, type: 'table', name: 'Table', filters: [], filterMode: 'and', sorts: [],
+      widths: {}, hiddenProperties: [], propertyOrder: data.schema.properties.map(({ id }) => id) });
+  }
+  return { ...data, views, defaultViewId: views.find(({ id }) => id === data.defaultViewId)?.id ?? views[0]!.id };
+}
+
+export function databaseFormResponseSchema(view: DbView, properties: DbProperty[], databaseTitle: string): DbFormResponseSchema {
+  const propertiesById = new Map(properties.map((property) => [property.id, property]));
+  const questions = (view.form?.questions ?? []).flatMap((question) => {
+    const property = propertiesById.get(question.propertyId);
+    if (!property || !supportsDatabaseFormQuestion(property.type)) return [];
+    return [{
+      ...question,
+      label: question.label || property.name,
+      type: property.type,
+      ...(property.options && {
+        options: property.options.map(({ id, name, color }) => ({ id, name, color })),
+      }),
+    }];
+  });
+  return {
+    title: view.form?.title || databaseTitle,
+    description: view.form?.description,
+    questions,
+  };
+}

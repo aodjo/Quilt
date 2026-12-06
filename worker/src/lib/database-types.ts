@@ -319,7 +319,36 @@ export type DbRowPropertySectionOperation =
   | { type: 'move'; id: string; targetId: string; position: DbRowPropertyMovePosition }
   | { type: 'assign'; propertyId: string; sectionId: string };
 export const MAX_ROW_PINNED_PROPERTIES = 15;
-export const DATABASE_VIEW_TYPES = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart'] as const;
+export const DATABASE_VIEW_TYPES = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart', 'form'] as const;
+export const DATABASE_FORM_PROPERTY_TYPES = [
+  'title', 'text', 'number', 'select', 'multi_select', 'date', 'checkbox', 'url', 'email', 'phone_number',
+] as const;
+export type DbFormPropertyType = (typeof DATABASE_FORM_PROPERTY_TYPES)[number];
+
+export interface DbFormQuestion {
+  propertyId: string;
+  label?: string;
+  required?: true;
+}
+
+export interface DbFormView {
+  title?: string;
+  description?: string;
+  questions: DbFormQuestion[];
+  workspaceResponses?: true;
+}
+
+export interface DbFormResponseQuestion extends DbFormQuestion {
+  label: string;
+  type: DbFormPropertyType;
+  options?: Pick<DbOption, 'id' | 'name' | 'color'>[];
+}
+
+export interface DbFormResponseSchema {
+  title: string;
+  description?: string;
+  questions: DbFormResponseQuestion[];
+}
 export const TIMELINE_LOAD_LIMITS = [10, 25, 50, 100, 250] as const;
 export const DATABASE_CHART_TYPES = ['vertical', 'horizontal', 'line', 'donut', 'number'] as const;
 export const DATABASE_CHART_AGGREGATIONS = [
@@ -424,6 +453,7 @@ export interface DbView {
   timelineLoadLimit?: number;
   rowOrder?: string[];
   chart?: DbChartConfig;
+  form?: DbFormView;
   chartSlices?: DbChartSlice[];
   aggregations?: Record<string, DbViewAggregation>;
   compactCounts?: string[];
