@@ -434,6 +434,19 @@ function buttonSettings(raw: unknown): DbButtonSettings {
   }
   const edits = buttonEdits(value.edits);
   if (edits) settings.edits = edits;
+  if (value.notify !== undefined) {
+    const notify = object(value.notify, 'button notification');
+    const recipients = object(notify.recipients, 'button recipients');
+    const message = text(notify.message, 'notification message', 2000).trim();
+    if (!message) fail('A button notification needs a message');
+    if (recipients.kind === 'property') {
+      settings.notify = { recipients: { kind: 'property', propertyId: id(recipients.propertyId) }, message };
+    } else if (recipients.kind === 'people') {
+      const userIds = unique(array(recipients.userIds, 'button recipients').map(id), 'button recipients');
+      if (!userIds.length || userIds.length > 20) fail('Select between one and twenty button recipients');
+      settings.notify = { recipients: { kind: 'people', userIds }, message };
+    } else fail('Invalid button recipient type');
+  }
   if (value.create !== undefined) {
     const create = object(value.create, 'button page creation');
     const initial = buttonEdits(create.edits);
@@ -1931,6 +1944,12 @@ export function applyDatabaseMutation(
     if (target.type !== propertyType) return fail('A button target property has changed type');
     return [propertyId, cell(target, value)!] as const;
   });
+  const validateButton = (settings: DbButtonSettings) => {
+    buttonCells(settings);
+    const recipients = settings.notify?.recipients;
+    if (recipients?.kind === 'property' && findProperty(recipients.propertyId).type !== 'person')
+      fail('Button recipients must use a People property');
+  };
   const applyRowEdits = (
     edits: Array<{ row: DbRow; cells: ReturnType<typeof normalizeCellEdits> }>,
     mode: 'replace' | 'add' | 'remove',
@@ -2323,7 +2342,8 @@ export function applyDatabaseMutation(
     case 'row.runButton': {
       const trigger = findProperty(action.propertyId);
       const settings = trigger.type === 'button' ? trigger.button : undefined;
-      if (!settings || (!settings.edits?.length && !settings.open && !settings.create)) return fail('This button has no actions');
+      if (!settings || (!settings.edits?.length && !settings.open && !settings.create && !settings.notify))
+        return fail('This button has no actions');
       if (JSON.stringify(settings) !== JSON.stringify(buttonSettings(action.expected)))
         return fail('This button changed. Open it again before running it.');
       const cells = buttonCells(settings);
@@ -2490,7 +2510,7 @@ export function applyDatabaseMutation(
         fail('Property already exists with a different definition');
       }
       if (prop.type === 'title') fail('Title is immutable');
-      if (prop.button) buttonCells(prop.button);
+      if (prop.button) validateButton(prop.button);
       if (action.placement !== undefined) {
         const placement = object(action.placement, 'property placement');
         const target =
@@ -2605,7 +2625,7 @@ export function applyDatabaseMutation(
       )
         fail('Title type is immutable');
       if (old.type === 'unique_id' && next.type !== 'unique_id') fail('ID type is immutable');
-      if (next.button && patch.button !== undefined) buttonCells(next.button);
+      if (next.button && patch.button !== undefined) validateButton(next.button);
       for (const row of data.rows) {
         const stored = row.cells[old.id];
         if (old.type === 'status' && next.type === 'status' && stored === undefined) continue;

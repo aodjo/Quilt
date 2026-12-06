@@ -140,6 +140,10 @@ async function fixture() {
 test('database buttons create template pages atomically with source edits and deduplicate retries', async () => {
   const f = await fixture();
   try {
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    })).status, 200);
     await f.mutate({ type: 'property.add', property: { id: 'done', name: 'Done', type: 'checkbox' } });
     await f.addRow('first');
     const target = await f.create('Button destination');
@@ -154,11 +158,14 @@ test('database buttons create template pages atomically with source edits and de
         edits: [{ propertyId: 'title', propertyType: 'title', value: 'Created from button' } as const],
       },
       edits: [{ propertyId: 'done', propertyType: 'checkbox', value: true } as const],
+      notify: { recipients: { kind: 'people' as const, userIds: ['member'] }, message: 'Review created' },
       open: { kind: 'created', mode: 'page' } as const,
     };
     await f.mutate({ type: 'property.add', property: { id: 'launch', name: 'Add item', type: 'button', button: settings } });
     const press = { type: 'row.runButton', id: 'first', propertyId: 'launch', expected: settings,
       requestId: crypto.randomUUID() } as const;
+    const noticeCount = () => f.db.sqlite.prepare(`SELECT count(*) AS count FROM comment_inbox
+      WHERE kind='buttonNotification' AND button_request_id=?`).get(press.requestId)?.count;
     f.db.sqlite.exec(`CREATE TEMP TRIGGER force_button_target_conflict BEFORE UPDATE ON page_content
       WHEN OLD.page_id='${target.id}' BEGIN SELECT RAISE(IGNORE); END`);
     try {
@@ -167,6 +174,7 @@ test('database buttons create template pages atomically with source edits and de
       assert.equal((await f.get()).rows[0].cells.done, undefined);
       const unchanged = await (await f.req('owner', targetEndpoint)).json() as DbData;
       assert.equal(unchanged.rows.length, 0);
+      assert.equal(noticeCount(), 0);
     } finally {
       f.db.sqlite.exec('DROP TRIGGER force_button_target_conflict');
     }
@@ -175,6 +183,7 @@ test('database buttons create template pages atomically with source edits and de
     const added = first.buttonCreatedItem;
     assert.ok(added);
     assert.deepEqual(retry.buttonCreatedItem, added);
+    assert.equal(noticeCount(), 1);
     assert.equal(added.databaseId, target.id);
     const saved = await (await f.req('owner', targetEndpoint)).json() as DbData;
     assert.deepEqual(saved.rows.map(({ id, pageId, cells }) => [id, pageId, cells.title]),
@@ -193,6 +202,71 @@ test('database buttons create template pages atomically with source edits and de
     assert.equal(selfRun.buttonCreatedItem?.databaseId, f.page.id);
     assert.equal(selfRun.rows.length, 2);
     assert.ok(selfRun.rows[1].pageId);
+  } finally {
+    await f.close();
+  }
+});
+
+test('database button notifications reach eligible fixed or row recipients once per press', async () => {
+  const f = await fixture();
+  try {
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    for (const user of ['member', 'other'])
+      f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,?,'member',1)").run(f.workspace.id, user);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    }, headers)).status, 200);
+    await f.mutate({
+      type: 'property.add', property: { id: 'assignee', type: 'person', name: 'Assignee', personNotifications: 'none' },
+    });
+    await f.addRow('task');
+    await f.mutate({ type: 'row.update', id: 'task', cells: { assignee: ['member', 'other'] } });
+    const fixed = { notify: {
+      recipients: { kind: 'people' as const, userIds: ['member', 'other'] },
+      message: 'Please review',
+    } };
+    const dynamic = { notify: {
+      recipients: { kind: 'property' as const, propertyId: 'assignee' },
+      message: 'A row for you',
+    } };
+    await f.mutate({
+      type: 'property.add', property: { id: 'send', name: 'Send', type: 'button', button: fixed },
+    });
+    await f.mutate({
+      type: 'property.add', property: { id: 'sendToRow', name: 'Notify assignees', type: 'button', button: dynamic },
+    });
+    const press = {
+      type: 'row.runButton', id: 'task', propertyId: 'send', expected: fixed, requestId: crypto.randomUUID(),
+    } as const;
+    const prior = await f.get();
+    const [first, duplicate] = await Promise.all([f.mutate(press), f.mutate(press)]);
+    assert.equal(first.revision, prior.revision);
+    assert.deepEqual(first.rows, prior.rows);
+    assert.equal(duplicate.buttonCreatedItem, undefined);
+    const { items: fixedItems } = await (await f.req('member', '/api/inbox?status=unread', 'GET', undefined, headers)).json() as {
+      items: Array<{ id: string; kind: string; pageId: string; rowId?: string; text: string | null; authorName: string }>;
+    };
+    const notices = fixedItems.filter(({ kind }) => kind === 'buttonNotification');
+    assert.deepEqual(notices.map(({ rowId, pageId, text, authorName }) => [rowId, pageId, text, authorName]),
+      [['task', f.page.id, 'Please review', 'Owner']]);
+    const read = await f.req('member', `/api/inbox/${notices[0].id}`, 'PATCH', { read: true }, headers);
+    assert.equal(read.status, 200, await read.text());
+    const dynamicPress = { ...press, propertyId: 'sendToRow', expected: dynamic, requestId: crypto.randomUUID() };
+    await f.mutate(dynamicPress);
+    const unread = async (user: string) => {
+      const result = await f.req(user, '/api/inbox?status=unread', 'GET', undefined, headers);
+      assert.equal(result.status, 200, await result.clone().text());
+      return (await result.json() as { items: typeof fixedItems }).items.filter(({ kind }) => kind === 'buttonNotification');
+    };
+    assert.deepEqual((await unread('member')).map(({ text }) => text), ['A row for you']);
+    assert.deepEqual(await unread('other'), []);
+    assert.equal(f.db.sqlite.prepare("SELECT count(*) AS count FROM comment_inbox WHERE kind='buttonNotification'").get()?.count, 2);
+
+    await f.mutate({ type: 'row.add', row: { ...prior.rows[0], id: 'unassigned', cells: { title: 'Unassigned' } } });
+    await f.mutate({ ...dynamicPress, id: 'unassigned', requestId: crypto.randomUUID() });
+    assert.equal((await unread('member')).length, 1);
+    await f.mutate({ type: 'row.delete', id: 'task' });
+    assert.deepEqual(await unread('member'), []);
   } finally {
     await f.close();
   }

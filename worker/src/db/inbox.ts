@@ -218,6 +218,32 @@ export function recordPersonAssignments(db: D1Database, event: PersonAssignmentC
     event.actorId, event.authorName, event.commitToken, event.createdAt, event.actorId);
 }
 
+export function recordButtonNotifications(db: D1Database, event: {
+  pageId: string;
+  generation: number;
+  requestId: string;
+  rowId: string;
+  actorName: string;
+  message: string;
+  recipientIds: readonly string[];
+  createdAt: number;
+}): D1PreparedStatement {
+  return db.prepare(`
+    INSERT INTO comment_inbox (id, recipient_id, workspace_id, page_id, kind,
+      button_row_id, button_request_id, button_actor_name, button_message, created_at)
+    SELECT lower(hex(randomblob(16))), member.user_id, page.workspace_id, page.id, 'buttonNotification',
+      ?, receipt.request_id, ?, ?, ?
+    FROM database_button_runs receipt JOIN pages_meta page
+      ON page.id=receipt.source_id AND page.created_at=receipt.source_created_at
+    JOIN workspace_members member ON member.workspace_id=page.workspace_id
+      AND member.user_id IN (SELECT value FROM json_each(?))
+    WHERE receipt.source_id=? AND receipt.source_created_at=? AND receipt.request_id=?
+      AND (${pagePermissionRankQuery(false, 'page.id', 'member.user_id')})>0
+    ON CONFLICT (recipient_id, page_id, button_request_id) WHERE kind='buttonNotification' DO NOTHING
+  `).bind(event.rowId, event.actorName, event.message, event.createdAt, JSON.stringify(event.recipientIds),
+    event.pageId, event.generation, event.requestId);
+}
+
 const PERSON_DOCUMENT = "CASE WHEN json_valid(person_source.content) THEN person_source.content ELSE '{}' END";
 const PERSON_ROW = "CASE WHEN person_row.type = 'object' THEN person_row.value ELSE '{}' END";
 const PERSON_PROPERTY = "CASE WHEN person_prop.type = 'object' THEN person_prop.value ELSE '{}' END";
@@ -249,6 +275,12 @@ const VISIBLE_INBOX = `
   AND (${pagePermissionRankQuery(false, 'notice.page_id', 'notice.recipient_id')}) >=
     CASE notice.kind WHEN 'pageAccessRequest' THEN 4 WHEN 'pageEditAccessGranted' THEN 3 ELSE 1 END
   AND CASE WHEN notice.kind = 'personAssigned' THEN EXISTS (SELECT 1 ${PERSON_TARGET}) ELSE 1 END
+  AND CASE WHEN notice.kind = 'buttonNotification' THEN EXISTS (
+    SELECT 1 FROM page_content button_source
+    JOIN json_each(CASE WHEN json_valid(button_source.content) THEN button_source.content ELSE '{}' END, '$.rows') row
+    WHERE button_source.page_id = notice.page_id AND button_source.type = 'database'
+      AND CASE WHEN row.type = 'object' THEN row.value ->> 'id' END = notice.button_row_id
+  ) ELSE 1 END
 `;
 const CURRENT_INBOX_WORKSPACE = `EXISTS (
   SELECT 1 FROM pages_meta p WHERE p.id = notice.page_id AND p.workspace_id = notice.workspace_id
@@ -277,7 +309,7 @@ interface InboxRow {
   createdAt: number;
   read: number;
   archived: number;
-  kind: 'mention' | 'reply' | 'comment' | 'reaction' | 'pageShare' | 'pageAccessRequest' | 'pageEditAccessGranted' | 'personAssigned';
+  kind: 'mention' | 'reply' | 'comment' | 'reaction' | 'pageShare' | 'pageAccessRequest' | 'pageEditAccessGranted' | 'personAssigned' | 'buttonNotification';
   emoji: string | null;
   requestId: string | null;
   requestStatus: 'pending' | 'approved' | 'declined' | null;
@@ -304,13 +336,15 @@ export async function listCommentInbox(
     db.prepare(`
       SELECT notice.id, notice.page_id AS pageId, p.title AS pageTitle, notice.root_id AS rootId,
         notice.comment_id AS commentId, CASE WHEN notice.kind = 'pageEditAccessGranted' THEN req.decided_by_name
-          ELSE COALESCE(req.requester_name, notice.share_actor_name, r.user_name, c.author_name, notice.assignment_actor_name) END AS authorName,
-        CASE WHEN notice.kind <> 'pageEditAccessGranted' THEN COALESCE(req.message, notice.share_message, c.text) END AS text,
+          ELSE COALESCE(req.requester_name, notice.share_actor_name, r.user_name, c.author_name, notice.assignment_actor_name,
+            notice.button_actor_name) END AS authorName,
+        CASE WHEN notice.kind <> 'pageEditAccessGranted' THEN COALESCE(req.message, notice.share_message, c.text, notice.button_message) END AS text,
         notice.kind, notice.reaction_emoji AS emoji, notice.created_at AS createdAt,
         CASE WHEN notice.kind = 'pageAccessRequest' THEN req.id END AS requestId,
         CASE WHEN notice.kind = 'pageAccessRequest' THEN req.status END AS requestStatus,
         CASE WHEN notice.kind = 'pageAccessRequest' AND req.requested_permission = 'edit' THEN 'edit' END AS requestedPermission,
-        notice.assignment_row_id AS rowId, notice.assignment_property_id AS propertyId, ${PERSON_TARGET_LABELS} AS personLabels,
+        COALESCE(notice.assignment_row_id, notice.button_row_id) AS rowId,
+        notice.assignment_property_id AS propertyId, ${PERSON_TARGET_LABELS} AS personLabels,
         notice.read_at IS NOT NULL AS read, notice.archived_at IS NOT NULL AS archived
       FROM comment_inbox notice JOIN pages_meta p ON p.id = notice.page_id AND p.workspace_id = notice.workspace_id
       LEFT JOIN comments c ON c.page_id = notice.page_id AND c.comment_id = notice.comment_id
@@ -337,7 +371,7 @@ export async function listCommentInbox(
     return {
       ...row, ...(emoji !== null && { emoji }), ...(requestId !== null && { requestId, requestStatus }),
       ...(requestedPermission !== null && { requestedPermission }),
-      ...(rowId !== null && propertyId !== null && { rowId, propertyId }),
+      ...(rowId !== null && { rowId }), ...(propertyId !== null && { propertyId }),
       ...(typeof labels?.rowTitle === 'string' && labels.rowTitle && { rowTitle: labels.rowTitle }),
       ...(typeof labels?.propertyName === 'string' && labels.propertyName && { propertyName: labels.propertyName }),
       read: row.read === 1, archived: row.archived === 1,

@@ -76,6 +76,10 @@ export interface DbButtonSettings {
   confirm?: { message: string; accept: string; cancel: string };
   open?: DbButtonOpen;
   edits?: DbButtonEdit[];
+  notify?: {
+    recipients: { kind: 'people'; userIds: string[] } | { kind: 'property'; propertyId: string };
+    message: string;
+  };
   create?: {
     databaseId: string | null;
     templateId?: string | null;
