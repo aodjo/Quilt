@@ -79,7 +79,7 @@ test('new status properties seed localized choices without replacing historical 
   assert.deepEqual(board.views[0].groupSettings, { propertyId: 'status', mode: 'statusCategory' });
 });
 
-test('replacing or removing a status default preserves explicit options and validates the next default', () => {
+test('changing a status default preserves explicit options and protects the configured default from deletion', () => {
   const initial = initialDatabaseData('Tasks', 'board');
   const withRows = normalizeDatabase({
     ...initial,
@@ -97,11 +97,26 @@ test('replacing or removing a status default preserves explicit options and vali
   assert.deepEqual(effective(updated), ['done', 'done', 'todo']);
   assert.deepEqual(updated.rows, withRows.rows);
   assert.throws(() => update(updated, { statusDefaultOptionId: 'unknown' }), /Default status option not found/);
+  const optionsWithoutDefault = updated.schema.properties[1].options?.filter(({ id }) => id !== 'done');
+  for (const statusDefaultOptionId of [undefined, null, 'doing']) {
+    assert.throws(() => update(updated, { options: optionsWithoutDefault, statusDefaultOptionId }),
+      /The default status option cannot be deleted/);
+  }
+  const replacement = structuredClone(updated);
+  replacement.schema.properties[1].options = optionsWithoutDefault;
+  delete replacement.schema.properties[1].statusDefaultOptionId;
+  assert.throws(() => normalizeDatabase(replacement, updated), /The default status option cannot be deleted/);
+
+  const withoutDefault = update(updated, { statusDefaultOptionId: null });
+  assert.deepEqual(effective(withoutDefault), [null, null, 'todo']);
+  assert.equal(withoutDefault.schema.properties[1].statusDefaultOptionId, undefined);
+
   const removed = update(updated, {
-    options: updated.schema.properties[1].options?.filter(({ id }) => id !== 'done'),
+    options: updated.schema.properties[1].options?.filter(({ id }) => id !== 'todo'),
   });
-  assert.deepEqual(effective(removed), [null, null, 'todo']);
-  assert.equal(removed.schema.properties[1].statusDefaultOptionId, undefined);
+  assert.deepEqual(effective(removed), ['done', 'done', 'done']);
+  assert.equal(removed.rows.find(({ id }) => id === 'assigned')?.cells.status, null);
+  assert.deepEqual(effective(update(removed, { statusDefaultOptionId: 'doing' })), ['doing', 'doing', 'doing']);
 });
 
 test('status checkboxes expose the category state and toggle to the first option in the target category', () => {

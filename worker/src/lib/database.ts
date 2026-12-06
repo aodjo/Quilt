@@ -392,12 +392,15 @@ function property(
     );
     if (result.options.length > 200) fail('Too many options');
     if (type === 'status') {
+      const previousDefault = previous?.statusDefaultOptionId;
+      if (previousDefault && !result.options.some(({ id }) => id === previousDefault))
+        fail('The default status option cannot be deleted');
       const defaultId = value.statusDefaultOptionId === undefined && seededStatus
         ? DEFAULT_NEW_STATUS_OPTION_ID : value.statusDefaultOptionId;
       if (defaultId !== undefined && defaultId !== null) {
         const optionId = id(defaultId);
-        if (result.options.some((entry) => entry.id === optionId)) result.statusDefaultOptionId = optionId;
-        else if (previous?.statusDefaultOptionId !== optionId) fail('Default status option not found');
+        if (!result.options.some(({ id }) => id === optionId)) fail('Default status option not found');
+        result.statusDefaultOptionId = optionId;
       }
     }
   }
