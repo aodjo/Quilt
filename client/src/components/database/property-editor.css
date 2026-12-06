@@ -114,6 +114,25 @@
   border-radius: 4px;
   background: var(--bg-secondary);
 }
+.qdb-button-edit-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.qdb-button-edit-formula {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.qdb-button-edit-formula label {
+  display: grid;
+  gap: 4px;
+}
+.qdb-button-edit-formula textarea {
+  min-height: 56px;
+}
 .qdb-button-page-edits .qdb-filter-mode {
   padding: 0;
   border: 0;

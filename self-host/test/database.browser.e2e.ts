@@ -725,6 +725,60 @@ try {
   await bulkButtonPage.close();
   console.log('Verified: button step order survives reload, cancellation stops later actions, and confirmation survives a filtered-out trigger row.');
 
+  stage = 'database button formulas for edited and created property values';
+  const valueSource = await create('수식 버튼 원본');
+  const valueTarget = await create('수식 버튼 대상');
+  await mutate({ type: 'property.add', property: { id: 'quantity', name: '수량', type: 'number' } }, valueSource.id);
+  await mutate({ type: 'property.add', property: { id: 'run-formula', name: '수식 실행', type: 'button' } }, valueSource.id);
+  await mutate({ type: 'row.add', row: row('formula-trigger', '수식 기준 행', { quantity: 4 }) }, valueSource.id);
+  await mutate({ type: 'property.add', property: { id: 'total', name: '합계', type: 'number' } }, valueTarget.id);
+  await mutate({ type: 'row.add', row: row('formula-existing', '기존 항목', { total: 0 }) }, valueTarget.id);
+  const valuePage = await owner.newPage();
+  valuePage.on('pageerror', (error) => errors.push(error.message));
+  await valuePage.goto(`${origin}/${valueSource.id}`);
+  await openColumnPropertyEditor(valuePage, '수식 실행');
+  const valueEditor = valuePage.locator('.qdb-property-dialog');
+  const valueSave = valueEditor.getByRole('button', { name: t('dbx.property.save'), exact: true });
+  const setFormula = async (name: string) => {
+    await valueEditor.getByRole('button', { name: t('dbx.button.formula.use', { name }), exact: true }).click();
+    return valueEditor.getByRole('textbox', { name: t('dbx.button.formula.editor', { name }), exact: true });
+  };
+  await valueEditor.getByRole('combobox', { name: t('dbx.button.editProperty'), exact: true }).selectOption('quantity');
+  const quantityFormula = await setFormula('수량');
+  await quantityFormula.fill('"숫자가 아닌 값"');
+  assert.equal(await valueSave.isDisabled(), true);
+  await valueEditor.getByText(t('dbx.button.formula.invalidResult', { type: t('dbx.property.type.number') }), { exact: true }).waitFor();
+  await quantityFormula.fill('');
+  await valueEditor.getByRole('combobox', { name: t('dbx.button.formula.insertProperty'), exact: true }).selectOption('quantity');
+  assert.equal(await quantityFormula.inputValue(), 'propId("quantity")');
+  await quantityFormula.fill('propId("quantity") + 1');
+  await valueEditor.getByRole('button', { name: t('dbx.button.editPages.add'), exact: true }).click();
+  await valueEditor.getByRole('combobox', { name: t('dbx.button.editPages.database'), exact: true }).selectOption(valueTarget.id);
+  await valueEditor.getByRole('combobox', { name: t('dbx.button.editPages.property'), exact: true }).selectOption('total');
+  await (await setFormula('합계')).fill('propId("quantity") * 2');
+  await valueEditor.getByRole('checkbox', { name: t('dbx.button.create.enabled'), exact: true }).check();
+  await valueEditor.getByRole('combobox', { name: t('dbx.button.create.database'), exact: true }).selectOption(valueTarget.id);
+  await valueEditor.getByRole('combobox', { name: t('dbx.button.create.preset'), exact: true }).selectOption('title');
+  const valueTargetData = await request<DbData>(owner, `/api/database/${valueTarget.id}`);
+  await (await setFormula(valueTargetData.schema.properties.find(({ id }) => id === 'title')!.name))
+    .fill('"생성 " + format(propId("quantity"))');
+  await valueSave.click();
+  await valueEditor.waitFor({ state: 'hidden' });
+  await mutate({ type: 'row.update', id: 'formula-trigger', cells: { quantity: 6 } }, valueSource.id);
+  await valuePage.reload({ waitUntil: 'domcontentloaded' });
+  const [formulaResponse] = await Promise.all([
+    valuePage.waitForResponse((response) => response.url().endsWith(`/api/database/${valueSource.id}/mutate`) &&
+      response.request().method() === 'POST'),
+    valuePage.getByRole('button', { name: '수식 실행', exact: true }).and(valuePage.locator('[data-database-button]')).click(),
+  ]);
+  assert.equal(formulaResponse.ok(), true, await formulaResponse.text());
+  const calculatedSource = await formulaResponse.json() as DbData;
+  assert.equal(calculatedSource.rows[0].cells.quantity, 7);
+  const calculatedTarget = await request<DbData>(owner, `/api/database/${valueTarget.id}`);
+  assert.deepEqual(calculatedTarget.rows.map(({ cells }) => [cells.title, cells.total]), [['기존 항목', 14], ['생성 7', undefined]]);
+  await valuePage.close();
+  console.log('Verified: formula inputs validate return types, insert stable trigger properties, and persist calculated values across destinations.');
+
   stage = 'delayed mutation and cell draft';
   let release!: () => void,
     started!: () => void,

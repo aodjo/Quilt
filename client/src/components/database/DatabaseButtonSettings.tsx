@@ -1,10 +1,11 @@
-import { useEffect, useId, useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, GripVertical, Plus, Trash2 } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, GripVertical, Plus, Sigma, Trash2 } from 'lucide-react';
 import {
   DATABASE_BUTTON_TARGET_TYPES, MAX_BUTTON_PAGE_EDIT_ACTIONS, type DbButtonEdit, type DbButtonEditPages,
   type DbButtonSettings, type DbButtonStep, type DbData, type DbProperty, type DbRowOpenMode,
 } from '../../../../worker/src/lib/database-types';
-import { databaseButtonSteps, databaseButtonUrl } from '../../../../worker/src/lib/database-button';
+import { databaseButtonEdits, databaseButtonSteps, databaseButtonUrl } from '../../../../worker/src/lib/database-button';
+import { buttonFormulaOutputError, validateFormula } from '../../../../worker/src/lib/database-formula';
 import { countFilterExpressions, filterConditions, pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
 import { isCompleteDatabaseFilter } from '../../../../worker/src/lib/database-filter-match';
 import { useAppContext } from '../../App';
@@ -80,9 +81,63 @@ function ButtonStepOrder({ settings, disabled, onChange }: {
   </fieldset>;
 }
 
-function ButtonPropertyEdits({ edits = [], properties, label, disabled, onChange }: {
+export function validButtonEditFormulas(settings: DbButtonSettings, source: readonly DbProperty[]) {
+  return databaseButtonEdits(settings).every(({ formula, propertyType }) => formula === undefined ||
+    (!!formula.trim() && !validateFormula(formula) && !buttonFormulaOutputError(formula, propertyType, source)));
+}
+
+function ButtonEditFormula({ formula, property, source, onChange }: {
+  formula: string;
+  property: DbProperty;
+  source: readonly DbProperty[];
+  onChange: (formula: string) => void;
+}) {
+  const { t } = useI18n();
+  const feedback = useId();
+  const input = useRef<HTMLTextAreaElement>(null);
+  const caret = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (caret.current === undefined) return;
+    input.current?.focus();
+    input.current?.setSelectionRange(caret.current, caret.current);
+    caret.current = undefined;
+  }, [formula]);
+  const error = validateFormula(formula) ?? (buttonFormulaOutputError(formula, property.type, source)
+    ? t('dbx.button.formula.invalidResult', { type: t(`dbx.property.type.${property.type}`) }) : null);
+  return (
+    <div className="qdb-button-edit-formula">
+      <label>
+        {t('dbx.button.formula.editor', { name: property.name })}
+        <textarea ref={input} value={formula} className="qdb-property-formula" maxLength={4000} spellCheck={false}
+          aria-invalid={!!error} aria-describedby={feedback}
+          onChange={(event) => onChange(event.currentTarget.value)} />
+      </label>
+      <label>
+        {t('dbx.button.formula.insertProperty')}
+        <select value="" onChange={(event) => {
+          if (!event.currentTarget.value) return;
+          const text = `propId(${JSON.stringify(event.currentTarget.value)})`;
+          const start = input.current?.selectionStart ?? formula.length;
+          const end = input.current?.selectionEnd ?? start;
+          caret.current = start + text.length;
+          onChange(formula.slice(0, start) + text + formula.slice(end));
+        }}>
+          <option value="">{t('dbx.button.chooseProperty')}</option>
+          {source.filter(({ type }) => type !== 'button')
+            .map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+        </select>
+      </label>
+      <p id={feedback} className={error ? 'qdb-property-error' : 'qdb-property-help'} role={error ? 'status' : undefined}>
+        {error || t('dbx.button.formula.sourceHelp')}
+      </p>
+    </div>
+  );
+}
+
+function ButtonPropertyEdits({ edits = [], properties, source, label, disabled, onChange }: {
   edits?: readonly DbButtonEdit[];
   properties: readonly DbProperty[];
+  source: readonly DbProperty[];
   label: string;
   disabled: boolean;
   onChange: (edits: DbButtonEdit[]) => void;
@@ -94,17 +149,32 @@ function ButtonPropertyEdits({ edits = [], properties, label, disabled, onChange
     {edits.map((edit) => {
       const target = properties.find(({ id, type }) => id === edit.propertyId && type === edit.propertyType);
       const name = target?.name ?? t('dbx.button.missingProperty');
+      const identity = { propertyId: edit.propertyId, propertyType: edit.propertyType };
+      const replace = (next: DbButtonEdit) => onChange(edits.map((entry) => entry.propertyId === edit.propertyId ? next : entry));
       return (
         <div className="qdb-button-edit" key={edit.propertyId}>
           <span>{name}</span>
-          {target && <CellEditor property={target} value={edit.value} readOnly={disabled}
-            onChange={(value) => onChange(edits.map((current) =>
-              current.propertyId === edit.propertyId ? { ...current, value } : current))} />}
+          <div className="qdb-button-edit-value">
+            {target && (edit.formula === undefined ? <>
+              <CellEditor property={target} value={edit.value} readOnly={disabled}
+                onChange={(value) => replace({ ...identity, value })} />
+              <button type="button" className="qdb-property-icon-button"
+                aria-label={t('dbx.button.formula.use', { name })} onClick={() => replace({ ...identity, formula: '' })}>
+                <Sigma size={15} aria-hidden="true" />
+              </button>
+            </> : <button type="button" className="qdb-property-text-button"
+              onClick={() => replace({ ...identity, value: null })}>
+              {t('dbx.button.formula.manual')}
+            </button>)}
+          </div>
           <button type="button" className="qdb-property-icon-button"
             aria-label={t('dbx.button.removeEdit', { name })}
             onClick={() => onChange(edits.filter(({ propertyId }) => propertyId !== edit.propertyId))}>
             <Trash2 size={15} aria-hidden="true" />
           </button>
+          {target && edit.formula !== undefined &&
+            <ButtonEditFormula formula={edit.formula} property={target} source={source}
+              onChange={(formula) => replace({ ...identity, formula })} />}
         </div>
       );
     })}
@@ -208,7 +278,7 @@ function ButtonPageEdits({ action, data, load, disabled, onChange, onRemove }: {
             .map(({ id, type }) => [id, type]));
           onChange({ ...action, selection: { kind: 'filtered', filters, mode, propertyTypes } });
         }} />}
-      <ButtonPropertyEdits edits={action.edits} properties={properties} label={t('dbx.button.editPages.property')}
+      <ButtonPropertyEdits edits={action.edits} properties={properties} source={data.schema.properties} label={t('dbx.button.editPages.property')}
         disabled={disabled} onChange={(edits) => onChange({ ...action, edits })} />
     </> : <p className="qdb-property-help" role="status">
       {t(target.unavailable ? 'dbx.button.create.unavailable' : 'common.loading')}
@@ -342,7 +412,7 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         <input maxLength={100} value={settings.label ?? ''} onChange={(event) =>
           onChange({ ...settings, label: event.currentTarget.value })} />
       </label>
-      <ButtonPropertyEdits edits={settings.edits} properties={data.schema.properties}
+      <ButtonPropertyEdits edits={settings.edits} properties={data.schema.properties} source={data.schema.properties}
         label={t('dbx.button.editProperty')} disabled={disabled} onChange={(edits) => onChange({ ...settings, edits })} />
       {pageEdits.map((action, index) => <ButtonPageEdits key={index} action={action} data={data}
         load={loadDatabase} disabled={disabled} onChange={(next) => onChange({
@@ -378,7 +448,7 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
               {target.templates?.map(({ id, name }) => <option key={id} value={`template:${id}`}>{name}</option>)}
             </select>
           </label>
-          <ButtonPropertyEdits edits={create.edits} properties={target.schema.properties}
+          <ButtonPropertyEdits edits={create.edits} properties={target.schema.properties} source={data.schema.properties}
             label={t('dbx.button.create.preset')} disabled={disabled} onChange={(edits) =>
               onChange({ ...settings, create: { ...create, edits } })} />
         </> : <p role="status" className="qdb-property-help">
