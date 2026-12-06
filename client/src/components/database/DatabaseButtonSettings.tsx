@@ -23,15 +23,17 @@ import { useOptionalWorkspaces } from '../../workspaces';
 import { CellEditor } from './CellValue';
 import { DatabaseButtonIconPicker } from './DatabaseButtonIconPicker';
 import { DatabaseButtonMessage } from './DatabaseButtonMessage';
+import { DatabaseButtonStepInsertion, type ButtonStepAddition } from './DatabaseButtonStepInsertion';
 import { DatabaseFilterSettings } from './DatabaseFilterSettings';
 import { useDatabaseChoices } from './useDatabaseChoices';
 
 type EditableType = DbButtonEdit['propertyType'];
 
-function ButtonStepOrder({ settings, disabled, onChange }: {
+function ButtonStepOrder({ settings, disabled, onChange, actionsAt }: {
   settings: DbButtonSettings;
   disabled: boolean;
   onChange: (order: DbButtonStep[]) => void;
+  actionsAt: (index: number) => ButtonStepAddition[];
 }) {
   const { t } = useI18n();
   const { pages } = useAppContext();
@@ -39,7 +41,7 @@ function ButtonStepOrder({ settings, disabled, onChange }: {
   const order = databaseButtonSteps(settings);
   const creations = databaseButtonCreations(settings);
   const openings = databaseButtonOpenings(settings);
-  if (order.length < 2) return null;
+  if (!order.length) return null;
   const move = (step: DbButtonStep, to: number) => {
     const from = order.indexOf(step);
     if (disabled || from === -1 || to < 0 || to >= order.length || from === to) return;
@@ -95,7 +97,7 @@ function ButtonStepOrder({ settings, disabled, onChange }: {
           move(dragged, index);
           setDragged(undefined);
         }}>
-          <span className="qdb-button-order-handle" draggable={!disabled} onDragStart={(event) => {
+          <span className="qdb-button-order-handle" draggable={!disabled && order.length > 1} onDragStart={(event) => {
             setDragged(step);
             event.dataTransfer.effectAllowed = 'move';
             event.dataTransfer.setData('text/plain', step);
@@ -111,6 +113,7 @@ function ButtonStepOrder({ settings, disabled, onChange }: {
             aria-label={t('dbx.button.order.down', { name: label })} onClick={() => move(step, index + 1)}>
             <ArrowDown size={14} aria-hidden="true" />
           </button>
+          <DatabaseButtonStepInsertion label={label} index={index} disabled={disabled} actionsAt={actionsAt} />
         </li>;
       })}
     </ol>
@@ -243,7 +246,8 @@ type ButtonCreationChoice = { id?: string; label: string };
 
 const creationChoiceValue = (id?: string) => id === undefined ? 'created' : `created:${id}`;
 
-function ButtonVariableGroup({ entries, available, source, create, creationChoices, full, onChange }: {
+function ButtonVariableGroup({ step, entries, available, source, create, creationChoices, full, onChange }: {
+  step: DbButtonStep;
   entries: DbButtonVariable[];
   available: readonly DbButtonVariable[];
   source: readonly DbProperty[];
@@ -255,7 +259,7 @@ function ButtonVariableGroup({ entries, available, source, create, creationChoic
   const { t } = useI18n();
   const { pages } = useAppContext();
   const sortedPages = Object.values(pages).sort((first, second) => first.title.localeCompare(second.title));
-  return <fieldset className="qdb-button-settings qdb-button-variables">
+  return <fieldset className="qdb-button-settings qdb-button-variables" data-button-step-settings={step}>
     <legend>{t('dbx.button.variable.define')}</legend>
     {entries.map((entry) => {
       const label = entry.name.trim() || t('dbx.button.variable.name');
@@ -401,7 +405,8 @@ export function validButtonPageEdits(actions: DbButtonSettings['editPages']) {
   }) ?? true;
 }
 
-function ButtonPageEdits({ action, data, load, variables, disabled, onChange, onRemove }: {
+function ButtonPageEdits({ step, action, data, load, variables, disabled, onChange, onRemove }: {
+  step: DbButtonStep;
   action: DbButtonEditPages;
   data: DbData;
   load: (id: string) => Promise<DbData>;
@@ -417,7 +422,7 @@ function ButtonPageEdits({ action, data, load, variables, disabled, onChange, on
   const properties = target.data?.schema.properties ?? [];
   const dates = useMemo(() => target.data ? computedDatabaseDateProperties(target.data) : new Set<string>(), [target.data]);
   const choices = useDatabaseChoices(target.data ?? null, selection.kind === 'filtered' ? workspaceId : null);
-  return <fieldset className="qdb-button-settings qdb-button-page-edits">
+  return <fieldset className="qdb-button-settings qdb-button-page-edits" data-button-step-settings={step}>
     <legend>{t('dbx.button.editPages.action')}</legend>
     <ButtonDatabasePicker label={t('dbx.button.editPages.database')} databaseId={action.databaseId}
       onChange={(databaseId) => onChange({ databaseId, selection: { kind: 'all' }, edits: [] })} />
@@ -668,6 +673,16 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
   onChange: (settings: DbButtonSettings) => void;
 }) {
   const { t } = useI18n();
+  const form = useRef<HTMLFieldSetElement>(null);
+  const focusStep = useRef<DbButtonStep | undefined>(undefined);
+  useLayoutEffect(() => {
+    const step = focusStep.current;
+    if (!step) return;
+    focusStep.current = undefined;
+    const fields = form.current?.querySelector(`[data-button-step-settings="${CSS.escape(step)}"]`);
+    const control = fields?.querySelector<HTMLElement>('input:enabled, textarea:enabled, select:enabled, button:enabled');
+    control?.focus();
+  }, [settings]);
   const extraConfirmations = settings.confirmations ?? [];
   const { members, loading: loadingMembers } = useButtonWorkspaceMembers(!!(settings.notify || settings.confirm || extraConfirmations.length));
   const create = settings.create;
@@ -701,11 +716,15 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
   };
   const onChange = (next: DbButtonSettings) =>
     update(next.order ? { ...next, order: databaseButtonSteps(next) } : next);
+  const insertStep = (index: number, step: DbButtonStep, patch: Partial<DbButtonSettings>, focus = false) => {
+    const nextOrder = [...order];
+    nextOrder.splice(index, 0, step);
+    if (focus) focusStep.current = step;
+    onChange({ ...settings, ...patch, order: nextOrder });
+  };
   const addRowEdit = (edits: DbButtonEdit[] = [], after?: DbButtonStep) => {
     const id = crypto.randomUUID();
-    const nextOrder = [...order];
-    nextOrder.splice(after ? order.indexOf(after) + 1 : order.length, 0, `editRow:${id}`);
-    onChange({ ...settings, rowEdits: [...rowEdits, { id, edits }], order: nextOrder });
+    insertStep(after ? order.indexOf(after) + 1 : order.length, `editRow:${id}`, { rowEdits: [...rowEdits, { id, edits }] });
   };
   const removeStep = (kind: 'editPages' | 'variables', index: number) =>
     settings.order?.flatMap((step): DbButtonStep[] => {
@@ -734,17 +753,60 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
   });
   const addConfirmation = () => {
     const id = crypto.randomUUID();
-    onChange({ ...settings, confirmations: [...extraConfirmations, { id, ...defaultConfirmation() }], order: [...order, `confirm:${id}`] });
+    insertStep(order.length, `confirm:${id}`, { confirmations: [...extraConfirmations, { id, ...defaultConfirmation() }] });
+  };
+  const actionsAt = (index: number): ButtonStepAddition[] => {
+    const actions: ButtonStepAddition[] = [];
+    const offer = (label: string, add: () => void) => actions.push({ label: t(label), add });
+    if (!rowEditLimit) offer('dbx.button.editProperty', () => {
+      const id = crypto.randomUUID();
+      insertStep(index, `editRow:${id}`, { rowEdits: [...rowEdits, { id, edits: [] }] }, true);
+    });
+    if (creations.size < MAX_BUTTON_PAGE_CREATE_ACTIONS) offer('dbx.button.create.enabled', () => {
+      if (!create) insertStep(index, 'create', { create: { databaseId: null } }, true);
+      else {
+        const id = crypto.randomUUID();
+        insertStep(index, `createPage:${id}`, { createPages: [...extraCreations, { id, databaseId: null }] }, true);
+      }
+    });
+    if (pageEdits.length < MAX_BUTTON_PAGE_EDIT_ACTIONS) offer('dbx.button.editPages.action', () => {
+      const action: DbButtonEditPages = { databaseId: null, selection: { kind: 'all' }, edits: [] };
+      insertStep(index, `editPages:${pageEdits.length}`, { editPages: [...pageEdits, action] }, true);
+    });
+    if (settings.pageIcon === undefined) offer('dbx.button.icon.action', () => insertStep(index, 'pageIcon', { pageIcon: '' }, true));
+    if (!settings.notify) offer('dbx.button.notify.enabled', () => insertStep(index, 'notify', {
+      notify: { recipients: { kind: 'people', userIds: [] }, message: '' },
+    }, true));
+    if (extraConfirmations.length + Number(!!settings.confirm) < MAX_BUTTON_CONFIRMATIONS) offer('dbx.button.order.confirm', () => {
+      if (!settings.confirm) insertStep(index, 'confirm', { confirm: defaultConfirmation() }, true);
+      else {
+        const id = crypto.randomUUID();
+        insertStep(index, `confirm:${id}`, { confirmations: [...extraConfirmations, { id, ...defaultConfirmation() }] }, true);
+      }
+    });
+    const precedesUrl = firstOpening !== undefined && openings.get(firstOpening)?.kind === 'url' && index <= order.indexOf(firstOpening);
+    if (openings.size < MAX_BUTTON_OPEN_ACTIONS && !precedesUrl) offer('dbx.button.open', () => {
+      const target = { kind: 'row', mode: 'center' } as const;
+      if (!destination) insertStep(index, 'open', { open: target }, true);
+      else {
+        const id = crypto.randomUUID();
+        insertStep(index, `openPage:${id}`, { openPages: [...extraOpenings, { id, target }] }, true);
+      }
+    });
+    if (!variableLimit) offer('dbx.button.variable.define', () => insertStep(index, `variables:${variableGroups.length}`, {
+      variables: [...variableGroups, [newVariable()]],
+    }, true));
+    return actions;
   };
   return (
-    <fieldset className="qdb-button-settings" disabled={disabled}>
+    <fieldset ref={form} className="qdb-button-settings" disabled={disabled}>
       <legend>{t('dbx.button.settings')}</legend>
       <label>
         {t('dbx.button.label')}
         <input maxLength={100} value={settings.label ?? ''} onChange={(event) =>
           onChange({ ...settings, label: event.currentTarget.value })} />
       </label>
-      {variableGroups.map((entries, index) => <ButtonVariableGroup key={index} entries={entries}
+      {variableGroups.map((entries, index) => <ButtonVariableGroup key={index} step={`variables:${index}`} entries={entries}
         available={variablesBefore(`variables:${index}`)} source={data.schema.properties}
         full={variableLimit} create={newVariable} creationChoices={choiceBefore(`variables:${index}`)}
         onChange={(entries) => changeVariables(index, entries)} />)}
@@ -763,7 +825,7 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
       {rowEdits.map(({ id, edits }, index) => {
         const step = `editRow:${id}` as const;
         const number = index + 1 + Number(!!settings.edits?.length);
-        return <fieldset key={id} className="qdb-button-settings">
+        return <fieldset key={id} className="qdb-button-settings" data-button-step-settings={step}>
           <legend>{t('dbx.button.editRow.step', { number })}</legend>
           <ButtonPropertyEdits edits={edits} properties={data.schema.properties} source={data.schema.properties}
             variables={variablesBefore(step)} label={t('dbx.button.editProperty')} disabled={disabled}
@@ -785,7 +847,7 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         onClick={() => addRowEdit()}>
         <Plus size={15} aria-hidden="true" />{t('dbx.button.editRow.add')}
       </button>
-      {pageEdits.map((action, index) => <ButtonPageEdits key={index} action={action} data={data}
+      {pageEdits.map((action, index) => <ButtonPageEdits key={index} step={`editPages:${index}`} action={action} data={data}
         load={loadDatabase} variables={variablesBefore(`editPages:${index}`)} disabled={disabled} onChange={(next) => onChange({
           ...settings, editPages: pageEdits.map((action, at) => at === index ? next : action),
         })} onRemove={() => removePageEdit(index)} />)}
@@ -804,9 +866,12 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         })} />
         {t('dbx.button.create.enabled')}
       </label>
-      {create && <ButtonCreatePageSettings action={create} data={data} load={loadDatabase} disabled={disabled}
-        variables={variablesBefore('create')} onChange={(create) => onChange({ ...settings, create })} />}
-      {extraCreations.map((action) => <fieldset key={action.id} className="qdb-button-settings">
+      {create && <div className="qdb-button-step-fields" data-button-step-settings="create">
+        <ButtonCreatePageSettings action={create} data={data} load={loadDatabase} disabled={disabled}
+          variables={variablesBefore('create')} onChange={(create) => onChange({ ...settings, create })} />
+      </div>}
+      {extraCreations.map((action) => <fieldset key={action.id} className="qdb-button-settings"
+        data-button-step-settings={`createPage:${action.id}`}>
         <legend>{t('dbx.button.create.enabled')}</legend>
         <ButtonCreatePageSettings action={action} data={data} load={loadDatabase} disabled={disabled}
           variables={variablesBefore(`createPage:${action.id}`)} onChange={(next) => onChange({
@@ -831,8 +896,9 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
           onChange({ ...settings, pageIcon: event.currentTarget.checked ? '' : undefined })} />
         {t('dbx.button.icon.action')}
       </label>
-      {settings.pageIcon !== undefined && <DatabaseButtonIconPicker icon={settings.pageIcon}
-        onChange={(pageIcon) => onChange({ ...settings, pageIcon })} />}
+      {settings.pageIcon !== undefined && <div data-button-step-settings="pageIcon">
+        <DatabaseButtonIconPicker icon={settings.pageIcon} onChange={(pageIcon) => onChange({ ...settings, pageIcon })} />
+      </div>}
       <label className="qdb-button-confirm-toggle">
         <input type="checkbox" checked={!!settings.notify} onChange={(event) => onChange({
           ...settings,
@@ -840,19 +906,23 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         })} />
         {t('dbx.button.notify.enabled')}
       </label>
-      {settings.notify && <ButtonNotificationSettings notify={settings.notify} properties={data.schema.properties}
-        variables={variablesBefore('notify')} members={members} loadingMembers={loadingMembers}
-        onChange={(notify) => onChange({ ...settings, notify })} />}
-      <ButtonOpenSettings destination={destination} openCreationChoices={choiceBefore('open')}
-        variables={destination ? variablesBefore('open') : allVariables}
-        allowUrl={firstOpening === 'open' || (!destination && (!settings.order || firstOpening === undefined))}
-        onChange={(open) => onChange({ ...settings, open })} />
+      {settings.notify && <div className="qdb-button-step-fields" data-button-step-settings="notify">
+        <ButtonNotificationSettings notify={settings.notify} properties={data.schema.properties}
+          variables={variablesBefore('notify')} members={members} loadingMembers={loadingMembers}
+          onChange={(notify) => onChange({ ...settings, notify })} />
+      </div>}
+      <div className="qdb-button-step-fields" data-button-step-settings="open">
+        <ButtonOpenSettings destination={destination} openCreationChoices={choiceBefore('open')}
+          variables={destination ? variablesBefore('open') : allVariables}
+          allowUrl={firstOpening === 'open' || (!destination && (!settings.order || firstOpening === undefined))}
+          onChange={(open) => onChange({ ...settings, open })} />
+      </div>
       {extraOpenings.map(({ id, target }) => {
         const step = `openPage:${id}` as const;
         const changeTarget = (next?: DbButtonOpen) => onChange({
           ...settings, openPages: extraOpenings.flatMap((entry) => entry.id !== id ? [entry] : next ? [{ id, target: next }] : []),
         });
-        return <fieldset key={id} className="qdb-button-settings">
+        return <fieldset key={id} className="qdb-button-settings" data-button-step-settings={step}>
           <legend>{t('dbx.button.open')}</legend>
           <ButtonOpenSettings destination={target} openCreationChoices={choiceBefore(step)}
             variables={variablesBefore(step)} allowUrl={firstOpening === step} onChange={changeTarget} />
@@ -875,9 +945,12 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         })} />
         {t('dbx.button.requireConfirmation')}
       </label>
-      {settings.confirm && <ButtonConfirmationFields action={settings.confirm} properties={data.schema.properties}
-        members={members} variables={variablesBefore('confirm')} onChange={(confirm) => onChange({ ...settings, confirm })} />}
-      {extraConfirmations.map(({ id, ...action }, index) => <fieldset key={id} className="qdb-button-settings">
+      {settings.confirm && <div className="qdb-button-step-fields" data-button-step-settings="confirm">
+        <ButtonConfirmationFields action={settings.confirm} properties={data.schema.properties}
+          members={members} variables={variablesBefore('confirm')} onChange={(confirm) => onChange({ ...settings, confirm })} />
+      </div>}
+      {extraConfirmations.map(({ id, ...action }, index) => <fieldset key={id} className="qdb-button-settings"
+        data-button-step-settings={`confirm:${id}`}>
         <legend>{t('dbx.button.confirm.step', { number: index + 1 + Number(!!settings.confirm) })}</legend>
         <ButtonConfirmationFields action={action} properties={data.schema.properties}
           members={members} variables={variablesBefore(`confirm:${id}`)} onChange={(next) => onChange({
@@ -893,7 +966,7 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
         disabled={extraConfirmations.length + Number(!!settings.confirm) >= MAX_BUTTON_CONFIRMATIONS} onClick={addConfirmation}>
         <Plus size={15} aria-hidden="true" />{t('dbx.button.confirm.add')}
       </button>}
-      <ButtonStepOrder settings={settings} disabled={disabled} onChange={(order) => onChange({ ...settings, order })} />
+      <ButtonStepOrder settings={settings} disabled={disabled} actionsAt={actionsAt} onChange={(order) => onChange({ ...settings, order })} />
       {!databaseButtonOpeningOrderValid(settings) && <p className="qdb-property-error" role="status">{t('dbx.button.open.urlOrder')}</p>}
       {variableError && <p className="qdb-property-error" role="status">{t('dbx.button.variable.invalid')}</p>}
     </fieldset>

@@ -970,6 +970,79 @@ try {
   await repeatEditPage.close();
   console.log('Verified: one button duplicates and reorders edits of the same property, commits the first edit before confirmation, and only runs the second after acceptance.');
 
+  stage = 'button actions insert immediately before and after a selected step';
+  const insertActionDb = await create('작업 삽입');
+  await mutate({ type: 'property.add', property: { id: 'done', name: '처리됨', type: 'checkbox' } }, insertActionDb.id);
+  await mutate({ type: 'row.add', row: row('task', '작업 순서 검토', { done: false }) }, insertActionDb.id);
+  await mutate({ type: 'property.add', property: { id: 'insert', name: '작업 순서 실행', type: 'button', button: {
+    confirm: { message: '기준 작업 확인', accept: '계속', cancel: '중단' },
+  } } }, insertActionDb.id);
+  const insertionPage = await owner.newPage();
+  insertionPage.setDefaultTimeout(15000);
+  insertionPage.on('pageerror', (error) => errors.push(error.message));
+  await insertionPage.goto(`${origin}/${insertActionDb.id}`);
+  await openColumnPropertyEditor(insertionPage, '작업 순서 실행');
+  const insertionEditor = insertionPage.getByRole('dialog', { name: t('dbx.property.edit'), exact: true });
+  const confirmLabel = t('dbx.button.order.confirm');
+  const referenceMenu = insertionEditor.locator('[data-button-step="confirm"]').getByRole('button', {
+    name: t('dbx.button.order.actions', { name: confirmLabel }), exact: true,
+  });
+  const actionChooser = insertionPage.getByRole('dialog', { name: t('dbx.button.order.chooseAction'), exact: true });
+  const searchActions = actionChooser.getByRole('searchbox', { name: t('dbx.button.order.searchActions'), exact: true });
+  const showPosition = async (position: 'addBefore' | 'addAfter') => {
+    await referenceMenu.click();
+    await insertionEditor.getByRole('button', { name: t(`dbx.button.order.${position}`), exact: true }).click();
+    await searchActions.waitFor();
+  };
+  await showPosition('addBefore');
+  await searchActions.fill('존재하지 않는 작업');
+  await actionChooser.getByText(t('dbx.button.order.noActions'), { exact: true }).waitFor();
+  await searchActions.press('Escape');
+  await insertionEditor.getByRole('button', { name: t('dbx.button.order.addBefore'), exact: true }).press('Escape');
+  assert.equal(await referenceMenu.evaluate((element) => document.activeElement === element), true);
+  assert.equal(await insertionEditor.isVisible(), true);
+
+  await showPosition('addBefore');
+  await searchActions.fill(confirmLabel);
+  await searchActions.press('Enter');
+  const firstInserted = insertionEditor.locator('[data-button-step-settings^="confirm:"]').first()
+    .getByRole('textbox', { name: t('dbx.button.confirm.message'), exact: true });
+  assert.equal(await firstInserted.evaluate((element) => document.activeElement === element), true);
+  await firstInserted.fill('위에 넣은 확인');
+
+  await showPosition('addAfter');
+  await actionChooser.getByRole('button', { name: t('dbx.button.editProperty'), exact: true }).click();
+  const insertedEdit = insertionEditor.locator('[data-button-step-settings^="editRow:"]');
+  await insertedEdit.getByRole('combobox', { name: t('dbx.button.editProperty'), exact: true }).selectOption('done');
+  await insertedEdit.getByRole('checkbox', { name: '처리됨', exact: true }).click();
+
+  await showPosition('addAfter');
+  await actionChooser.getByRole('button', { name: confirmLabel, exact: true }).click();
+  await insertionEditor.locator('[data-button-step-settings^="confirm:"]').last()
+    .getByRole('textbox', { name: t('dbx.button.confirm.message'), exact: true }).fill('아래에 넣은 확인');
+  const displayedSteps = await insertionEditor.locator('[data-button-step]').evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute('data-button-step')));
+  assert.deepEqual(displayedSteps.map((step) => step?.split(':')[0]), ['confirm', 'confirm', 'confirm', 'editRow']);
+  assert.equal(displayedSteps[1], 'confirm');
+  await insertionEditor.getByRole('button', { name: t('dbx.property.save'), exact: true }).click();
+  await insertionEditor.waitFor({ state: 'hidden' });
+  const savedInsert = () => request<DbData>(owner, `/api/database/${insertActionDb.id}`);
+  assert.deepEqual((await savedInsert()).schema.properties.find(({ id }) => id === 'insert')?.button?.order, displayedSteps);
+  await insertionPage.reload({ waitUntil: 'domcontentloaded' });
+  await insertionPage.locator('[data-database-button]').click();
+  await insertionPage.getByRole('dialog', { name: '위에 넣은 확인', exact: true })
+    .getByRole('button', { name: t('dbx.button.run'), exact: true }).click();
+  await insertionPage.getByRole('dialog', { name: '기준 작업 확인', exact: true })
+    .getByRole('button', { name: '계속', exact: true }).click();
+  const finalInserted = insertionPage.getByRole('dialog', { name: '아래에 넣은 확인', exact: true });
+  await finalInserted.waitFor();
+  assert.equal((await savedInsert()).rows[0].cells.done, false);
+  await finalInserted.getByRole('button', { name: t('dbx.button.run'), exact: true }).click();
+  await finalInserted.waitFor({ state: 'hidden' });
+  assert.equal((await savedInsert()).rows[0].cells.done, true);
+  await insertionPage.close();
+  console.log('Verified: contextual step insertion saves exact positions, focuses the new editor, and runs the saved sequence.');
+
   stage = 'database button formulas for edited and created property values';
   const valueSource = await create('수식 버튼 원본');
   const valueTarget = await create('수식 버튼 대상');

@@ -61,7 +61,13 @@
   border: 1px solid var(--border-color);
   border-radius: 5px;
 }
-.qdb-button-settings > label {
+.qdb-button-step-fields {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.qdb-button-settings > label,
+.qdb-button-step-fields > label {
   display: grid;
   gap: 5px;
 }
@@ -127,7 +133,7 @@
 }
 .qdb-button-order li {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) auto auto;
+  grid-template-columns: 22px minmax(0, 1fr) repeat(3, auto);
   align-items: center;
   gap: 4px;
   min-height: 30px;
