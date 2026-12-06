@@ -10,6 +10,7 @@ import {
   MAX_BUTTON_CONFIRMATION_LENGTH,
   type DbData,
   type DbFormAudience,
+  type DbFormEmailPreference,
   type DbFormSharing,
   type DbFormSubmissionAccess,
   type DbFormSubmissionPage,
@@ -60,6 +61,10 @@ import {
   validateTemplateContent,
 } from '../lib/database';
 import { databaseFormResponseQuestions, databaseFormResponseSchema, withoutDatabaseFormSharing } from '../lib/database-form';
+import { formEmailAvailable, formEmailCopy } from '../lib/database-form-email';
+import {
+  addFormEmailSubscription, hasFormEmailSubscription, recordFormEmailCopies, removeFormEmailSubscription, type FormEmailCopy,
+} from '../db/database-form-email';
 import {
   formResponsePreconditions, PUBLIC_FORM_RESPONSE_LIMIT, readDatabaseFormSharing, readPublicDatabaseForm,
   recordPublicFormResponse, saveDatabaseFormSharing, workspaceFormAdmission,
@@ -661,6 +666,7 @@ interface DatabaseCommitOptions {
   materializingWithoutLinkAccess?: boolean;
   formOwnerActor?: string;
   formResponse?: DatabaseFormAdmission;
+  formEmail?: FormEmailCopy;
   formSubmission?: DatabaseFormSubmissionGrant;
   formSubmissionEdit?: DatabaseFormSubmissionEdit;
   trackRowEdits?: boolean;
@@ -826,7 +832,7 @@ async function prepareDatabaseCommit(
   repeatCreation?: RepeatCreation,
   activityActor?: ReturnType<typeof workspaceActivityActor>,
   { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
-    editorId, materializingActorId, materializingWithoutLinkAccess, formOwnerActor, formResponse, formSubmission, formSubmissionEdit, trackRowEdits,
+    editorId, materializingActorId, materializingWithoutLinkAccess, formOwnerActor, formResponse, formEmail, formSubmission, formSubmissionEdit, trackRowEdits,
     buttonEditedPages, buttonPageIcon }: DatabaseCommitOptions = {},
 ): Promise<{ statements: D1PreparedStatement[]; token: string }> {
   const edited = recordEdit && databaseContentsChanged(old.data, next);
@@ -1003,6 +1009,7 @@ async function prepareDatabaseCommit(
     );
   }
   if (formResponse?.kind === 'public') statements.push(recordPublicFormResponse(db, formResponse, page, token));
+  if (formResponse && formEmail) statements.push(recordFormEmailCopies(db, page, formResponse.viewId, token, now, formEmail));
   if (linkedProperty && editorId) statements.push(db.prepare(
     `UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=? AND ${editorCommitGate}`,
   ).bind(now, linkedProperty.destination.id, page.id, token),
@@ -2714,6 +2721,35 @@ databaseRouter.put('/:id/forms/:viewId/sharing', async (c) => {
   }
 });
 
+databaseRouter.on(['GET', 'PUT'], '/:id/forms/:viewId/email-copy', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  try {
+    const { DB: db } = c.env;
+    const user = c.get('user');
+    const page = await allowed(c, c.req.param('id'), true);
+    if (!page.workspaceId || permissionRank(await pagePermission(db, user.id, page, false)) < permissionRank('edit'))
+      return deny('Database edit access is required to change email copies', 403);
+    const { old, view } = await storedForm(db, page, c.req.param('viewId'));
+    const mailConfigured = formEmailAvailable(c.env);
+    const emailVerified = user.emailVerified && !!user.email;
+    if (c.req.method === 'PUT') {
+      const { enabled } = (await readBody(c) ?? {}) as { enabled?: unknown };
+      if (typeof enabled !== 'boolean') return deny('Invalid form email preference');
+      if (enabled) {
+        if (!mailConfigured) return deny('Form email is not configured', 409);
+        if (!emailVerified) return deny('A verified email address is required', 409);
+        if (!await addFormEmailSubscription(db, page, view.id, user.id, old.raw))
+          return deny('The form changed. Reload and try again.', 409);
+      } else await removeFormEmailSubscription(db, page, view.id, user.id);
+    }
+    return c.json<DbFormEmailPreference>({
+      mailConfigured, emailVerified, enabled: await hasFormEmailSubscription(db, page, view.id, user.id),
+    });
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
 async function readFormSubmission(c: Context<AppEnv>) {
   const limit = 256 * 1024;
   const size = Number(c.req.header('Content-Length'));
@@ -2797,8 +2833,10 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
         formSubmission = { pageId, rowId, actorId: creditedActor, permission: submissionAccess,
           grantedBy: sharing?.submission_granted_by ?? null, propertyIds };
       }
+      const formEmail = formEmailAvailable(c.env)
+        ? formEmailCopy(rowId, databaseFormResponseSchema(view, old.data.schema.properties, old.data.title), cells) : undefined;
       if (await commit(db, page, old, next, children, true, undefined, creditedActor ? workspaceActivityActor(c.get('user')) : undefined,
-        { formResponse, formSubmission, editorId: creditedActor, trackRowEdits: !!creditedActor }))
+        { formResponse, formEmail, formSubmission, editorId: creditedActor, trackRowEdits: !!creditedActor }))
         return c.json<DbFormSubmitResult>({ success: true, ...(formSubmission && { responsePageId: formSubmission.pageId }) });
     }
     return deny('The database changed repeatedly. Please retry.', 409);

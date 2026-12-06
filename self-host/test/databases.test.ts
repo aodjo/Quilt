@@ -17,6 +17,7 @@ import { visibleRows } from '../../client/src/lib/databaseView';
 import { subItemViewRows } from '../../client/src/lib/databaseSubItems';
 import { normalizeDatabase, applyDatabaseMutation, databaseRowPropertyOrder } from '../../worker/src/lib/database';
 import { chartValueKey } from '../../worker/src/lib/database-chart';
+import { sendPendingFormEmails } from '../../worker/src/lib/database-form-email';
 import { canCommentOnProperty, supportsPropertyComments } from '../../worker/src/lib/database-property-comments';
 import type { DbTemplateRepeat } from '../../worker/src/lib/database-recurrence';
 import { runDueDatabaseTemplates } from '../../worker/src/routes/databases';
@@ -44,7 +45,7 @@ const templateBody = (value: string) => JSON.stringify([{
   }],
 }]);
 
-async function fixture() {
+async function fixture(mail: Pick<AppEnv['Bindings'], 'FORM_EMAIL_FROM' | 'RESEND_API_KEY'> = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'quilt-databases-'));
   const db = new SqliteDatabase(join(directory, 'quilt.sqlite'), resolve('../worker/migrations'));
   db.sqlite.exec(
@@ -53,7 +54,7 @@ async function fixture() {
   const host = createHost(
     db,
     new FileBucket(join(directory, 'uploads')),
-    { SESSION_SECRET: 'database-tests-secret-at-least-32-characters' },
+    { SESSION_SECRET: 'database-tests-secret-at-least-32-characters', ...mail },
     '/nonexistent',
   );
   const auth = new Hono<AppEnv>();
@@ -426,6 +427,80 @@ test('choice questions persist display and description and enforce cardinality o
     const converted = await f.mutate({ type: 'property.update', id: 'tags', patch: { type: 'text' } });
     assert.deepEqual(converted.views.find(({ id }) => id === 'form')?.form?.questions,
       [{ propertyId: 'tags', required: true, description: 'Pick a color.' }]);
+  } finally { await f.close(); }
+});
+
+test('form email copies follow committed submissions, current permissions, and recipient preferences', async () => {
+  const f = await fixture({ FORM_EMAIL_FROM: 'Quilt <forms@example.test>', RESEND_API_KEY: 'test-only' });
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'color', name: 'Color', type: 'multi_select',
+      options: [{ id: 'violet_internal_id', name: 'Violet', color: 'purple' }] } });
+    const [table] = (await f.get()).views;
+    await f.mutate({ type: 'view.add', view: { ...table, id: 'feedback', type: 'form', form: {
+      title: 'Feedback', questions: [{ propertyId: 'title', label: 'Comment' }, { propertyId: 'color' }],
+    } } });
+    for (const [user, permission] of [['member', 'edit'], ['other', 'view']]) {
+      assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+        email: `${user}@example.test`, permission,
+      })).status, 200);
+    }
+    const shared = await f.req('owner', `${f.endpoint}/forms/feedback/sharing`, 'PUT', { audience: 'public' });
+    assert.equal(shared.status, 200, await shared.clone().text());
+    const { publicToken } = await shared.json() as { publicToken: string };
+    const preference = `${f.endpoint}/forms/feedback/email-copy`;
+    const subscribe = (user: string, enabled = true) => f.req(user, preference, 'PUT', { enabled, recipient: 'ignored@example.test' });
+    assert.equal((await subscribe('anonymous')).status, 401);
+    assert.equal((await subscribe('other')).status, 403);
+    assert.deepEqual(await (await f.req('owner', preference)).json(), { enabled: false, mailConfigured: true, emailVerified: true });
+    f.db.sqlite.prepare("UPDATE users SET email_verified=0 WHERE id='member'").run();
+    assert.equal((await subscribe('member')).status, 409);
+    f.db.sqlite.prepare("UPDATE users SET email_verified=1 WHERE id='member'").run();
+    for (const user of ['owner', 'member']) {
+      const subscription = await subscribe(user);
+      assert.equal(subscription.status, 200, await subscription.clone().text());
+      assert.deepEqual(await subscription.json(), { enabled: true, mailConfigured: true, emailVerified: true });
+    }
+    const post = (submissionId: string, title: string, color = ['violet_internal_id']) =>
+      f.req('anonymous', `/api/form-responses/${publicToken}`, 'POST', { submissionId, answers: { title, color } });
+    const firstId = crypto.randomUUID();
+    assert.equal((await post(crypto.randomUUID(), 'Invalid color', ['invalid'])).status, 400);
+    const saved = await Promise.all([post(firstId, 'One response'), post(firstId, 'One response')]);
+    assert.ok(saved.every(({ status }) => status === 200));
+    assert.equal((await f.get()).rows.length, 1);
+    assert.equal(f.db.sqlite.prepare('SELECT count(*) AS count FROM database_form_email_outbox').get()?.count, 2);
+    f.db.sqlite.prepare("DELETE FROM page_permissions WHERE page_id=? AND user_id='member'").run(f.page.id);
+    const deliveries: Array<{ key: string | null; body: object }> = [];
+    let fail = true;
+    const transport = async (url: string, options: RequestInit) => {
+      assert.equal(url, 'https://api.resend.com/emails');
+      const headers = new Headers(options.headers);
+      assert.equal(headers.get('Authorization'), 'Bearer test-only');
+      deliveries.push({ key: headers.get('Idempotency-Key'), body: JSON.parse(String(options.body)) });
+      if (fail) throw new Error('Connection timed out after sending request');
+      return Response.json({ id: 'accepted-copy' });
+    };
+    const now = Date.now();
+    await Promise.all([sendPendingFormEmails(f.host.bindings, now, transport), sendPendingFormEmails(f.host.bindings, now, transport)]);
+    assert.equal(deliveries.length, 1);
+    assert.deepEqual(deliveries[0].body, {
+      from: 'Quilt <forms@example.test>', to: ['owner@example.test'], subject: 'Quilt · Feedback',
+      text: 'Feedback\n\nComment\nOne response\n\nColor\nViolet',
+    });
+    fail = false;
+    await sendPendingFormEmails(f.host.bindings, now + 30_000, transport);
+    assert.equal(deliveries.length, 1);
+    await sendPendingFormEmails(f.host.bindings, now + 120_000, transport);
+    assert.equal(deliveries.length, 2);
+    assert.match(deliveries[0].key ?? '', /^quilt-form\//);
+    assert.deepEqual(deliveries[1], deliveries[0]);
+    assert.equal(f.db.sqlite.prepare('SELECT count(*) AS count FROM database_form_email_outbox').get()?.count, 0);
+    assert.equal((await post(crypto.randomUUID(), 'Queued before opting out')).status, 200);
+    assert.equal((await subscribe('owner', false)).status, 200);
+    assert.equal((await subscribe('owner')).status, 200);
+    await sendPendingFormEmails(f.host.bindings, now + 120_000, transport);
+    assert.equal(deliveries.length, 2);
+    await f.mutate({ type: 'view.delete', id: 'feedback' });
+    assert.equal(f.db.sqlite.prepare('SELECT count(*) AS count FROM database_form_email_subscriptions').get()?.count, 0);
   } finally { await f.close(); }
 });
 

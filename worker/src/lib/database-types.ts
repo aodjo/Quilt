@@ -374,6 +374,12 @@ export interface DbFormSharing {
   submissionAccess?: Exclude<DbFormSubmissionAccess, 'none'>;
 }
 
+export interface DbFormEmailPreference {
+  enabled: boolean;
+  mailConfigured: boolean;
+  emailVerified: boolean;
+}
+
 export interface DbFormResponseQuestion extends Omit<DbFormQuestion, 'syncPropertyName'> {
   label: string;
   type: DbFormPropertyType;

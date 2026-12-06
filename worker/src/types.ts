@@ -60,6 +60,9 @@ export interface Bindings {
    * production. Unset in production, where the request URL is already right.
    */
   PUBLIC_ORIGIN?: string;
+  /** Optional outbound form mail. FORM_EMAIL_FROM must belong to a domain verified in Resend. */
+  FORM_EMAIL_FROM?: string;
+  RESEND_API_KEY?: string;
   NODE_ENV?: string;
 }
 

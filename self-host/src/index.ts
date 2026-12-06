@@ -21,6 +21,8 @@ const host = createHost(
     GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
     ADMIN_EMAIL: process.env.ADMIN_EMAIL,
     SSO_ALLOWED_DOMAINS: process.env.SSO_ALLOWED_DOMAINS,
+    FORM_EMAIL_FROM: process.env.FORM_EMAIL_FROM,
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
     PUBLIC_ORIGIN: process.env.PUBLIC_ORIGIN || 'http://localhost:8788',
     NODE_ENV: process.env.NODE_ENV || 'production',
   },
