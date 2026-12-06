@@ -1,5 +1,7 @@
 import type { Page } from './api';
 
+export const databaseSourceRestored = 'quilt:database-source-restored';
+
 export function linkedDatabasePages(
   pages: Record<string, Page>,
   type: Page['type'],

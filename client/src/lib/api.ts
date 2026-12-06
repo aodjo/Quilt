@@ -1190,6 +1190,13 @@ export function createDatabaseSource(hostId: string, id: string) {
   });
 }
 
+export function trashDatabaseSource(hostId: string, sourceId: string, viewCount: number) {
+  return request<{ success: boolean; trashId: string }>(
+    `${BASE}/database/${encodeURIComponent(hostId)}/owned-sources/${encodeURIComponent(sourceId)}?views=${viewCount}`,
+    { method: 'DELETE' },
+  );
+}
+
 export function removeDatabaseSourceView(hostId: string, linkId: string, allViews = false) {
   const scope = allViews ? '?source=1' : '';
   return request<{ success: boolean }>(`${BASE}/database/${encodeURIComponent(hostId)}/linked-sources/${encodeURIComponent(linkId)}${scope}`,
@@ -1502,9 +1509,11 @@ export function fetchTrashPreview(trashId: string, workspaceId: string, signal?:
 }
 
 export function restoreTrash(trashId: string, workspaceId?: string) {
-  return request<{ success: boolean; page: Page }>(`${BASE}/trash/${encodeURIComponent(trashId)}/restore`, {
-    method: 'POST', headers: workspaceId ? { 'X-Workspace-Id': workspaceId } : undefined,
-  });
+  return request<{ success: boolean; page: Page; sourceView?: { databaseId: string; viewId: string } }>(
+    `${BASE}/trash/${encodeURIComponent(trashId)}/restore`, {
+      method: 'POST', headers: workspaceId ? { 'X-Workspace-Id': workspaceId } : undefined,
+    },
+  );
 }
 
 export function permanentDeleteTrash(trashId: string, workspaceId?: string) {

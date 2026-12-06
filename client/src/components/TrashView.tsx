@@ -8,6 +8,7 @@ import { useI18n } from '../i18n';
 import * as api from '../lib/api';
 import type { TrashItem, TrashPreview } from '../lib/api';
 import { isParseError, parseContent } from '../lib/editor/serialization';
+import { databaseSourceRestored } from '../lib/linkedDatabasePages';
 import { useWorkspaces } from '../workspaces';
 import { ReadOnlyBlocks } from './PublishedPage';
 import { DatabaseSnapshot } from './database/DatabaseSurface';
@@ -379,11 +380,13 @@ function TrashWorkspace({ workspaceId, onRestored, popup, previewId, filters }: 
     const current = () => alive.current && api.getWorkspaceId() === workspaceId;
     try {
       if (kind === 'restore') {
-        const { page } = await api.restoreTrash(item.trashId, workspaceId);
+        const { page, sourceView } = await api.restoreTrash(item.trashId, workspaceId);
         if (!current()) return;
         void onRestored().catch(() => {});
         setConfirm(undefined);
-        navigate('/' + encodeURIComponent(page.id), { replace: !!previewId });
+        if (sourceView) window.dispatchEvent(new CustomEvent(databaseSourceRestored, { detail: sourceView.databaseId }));
+        navigate(sourceView ? `/${encodeURIComponent(sourceView.databaseId)}?view=${encodeURIComponent(sourceView.viewId)}`
+          : '/' + encodeURIComponent(page.id), { replace: !!previewId });
       } else {
         await api.permanentDeleteTrash(item.trashId, workspaceId);
         if (!current()) return;

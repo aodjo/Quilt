@@ -55,7 +55,7 @@ import { getGroupProperty } from '../lib/databaseGrouping';
 import { canDuplicateDatabaseProperty, changedPropertyPatch, changedViewPatch } from '../lib/databaseCells';
 import { advancedColumnFilter, newColumnFilter } from '../lib/databaseColumnFilters';
 import { computedDatabaseDateProperties } from '../lib/databaseDateFilters';
-import { linkedDatabasePages } from '../lib/linkedDatabasePages';
+import { databaseSourceRestored, linkedDatabasePages } from '../lib/linkedDatabasePages';
 import { onDatabaseRowPlacement } from '../lib/databaseRowPlacement';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
@@ -336,8 +336,16 @@ function DatabasePanel({
     });
     load();
     window.addEventListener('focus', load);
-    return () => { controller.abort(); window.removeEventListener('focus', load); };
-  }, [hasDatabaseSources, refreshLinkedViews]);
+    const onSourceRestored = (event: Event) => {
+      if (event instanceof CustomEvent && event.detail === pageId) load();
+    };
+    window.addEventListener(databaseSourceRestored, onSourceRestored);
+    return () => {
+      controller.abort();
+      window.removeEventListener('focus', load);
+      window.removeEventListener(databaseSourceRestored, onSourceRestored);
+    };
+  }, [hasDatabaseSources, pageId, refreshLinkedViews]);
   const updateLinkedView = useCallback((id: string, view: Pick<DbView, 'id' | 'name' | 'type'>) => {
     setLinkedViews((current) => {
       const old = current.find((entry) => entry.id === id);
@@ -905,6 +913,20 @@ function DatabasePanel({
     const page = await api.updatePage(id, { title: name });
     setLinkedViews((views) => views.map((entry) => entry.sourceId === page.id
       ? { ...entry, sourceTitle: page.title } : entry));
+    void context.refreshPages().catch(() => undefined);
+  };
+  const trashSource = async (sourceId: string, viewCount: number) => {
+    try {
+      await api.trashDatabaseSource(pageId, sourceId, viewCount);
+    } catch (problem) {
+      if (problem instanceof api.ApiError && [404, 409].includes(problem.status))
+        void refreshLinkedViews().catch(() => undefined);
+      throw problem;
+    }
+    if (!active.current) return;
+    ++linkedRead.current;
+    setLinkedViews((views) => views.filter((entry) => entry.sourceId !== sourceId));
+    if (activeLinked?.sourceId === sourceId && data) setView(data.defaultViewId);
     void context.refreshPages().catch(() => undefined);
   };
   const unlinkSource = async (id: string) => {
@@ -1658,7 +1680,7 @@ function DatabasePanel({
       )}
       {showDataSources && hasDatabaseSources && canConfigure && <DatabaseDataSources hostId={pageId} title={data.title}
         viewCount={data.views.length} views={linkedViews} workspaceId={workspaceId}
-        onCreate={createSource} onLink={addSourceView} onRename={renameSource} onUnlink={unlinkSource}
+        onCreate={createSource} onLink={addSourceView} onRename={renameSource} onTrash={trashSource} onUnlink={unlinkSource}
         onClose={() => setShowDataSources(false)} />}
       {canConfigure && showRowLayout && (
         <RowLayoutDialog sourceId={pageId} data={data} theme={theme} onMutation={mutate} onClose={() => setShowRowLayout(false)} />

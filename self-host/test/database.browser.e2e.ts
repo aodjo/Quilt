@@ -11047,7 +11047,8 @@ try {
   await hostTabs.getByRole('tab', { selected: false }).click();
   await manageSources(linkedTable);
   const originalSources = sourceManager.getByRole('region', { name: t('dbx.dataSources.original'), exact: true });
-  await originalSources.getByRole('button', { name: t('dbx.dataSources.renameNamed', { name: '새 데이터 소스' }), exact: true }).click();
+  await originalSources.getByRole('button', { name: t('dbx.dataSources.actions', { name: '새 데이터 소스' }), exact: true }).click();
+  await page.getByRole('menuitem', { name: t('dbx.dataSources.rename'), exact: true }).click();
   const renameSourceDialog = page.getByRole('dialog', { name: t('dbx.dataSources.rename'), exact: true });
   await renameSourceDialog.getByRole('textbox', { name: t('dbx.dataSources.name'), exact: true }).fill('계획 소스');
   await renameSourceDialog.getByRole('button', { name: t('dbx.save'), exact: true }).click();
@@ -11062,6 +11063,29 @@ try {
   await viewer.locator('.quilt-database-source-view').getByText('두 번째 소스에만 있는 행', { exact: true }).waitFor();
   assert.equal(await viewer.getByRole('button', { name: t('dbx.newRow'), exact: true }).count(), 0);
   console.log('Verified: creating, renaming, and reloading an owned source preserves its own rows and inherited read access');
+
+  stage = 'trashing and restoring an owned data source';
+  await manageSources(linkedTable);
+  const openSourceTrash = async () => {
+    await originalSources.getByRole('button', { name: t('dbx.dataSources.actions', { name: '계획 소스' }), exact: true }).click();
+    await page.getByRole('menuitem', { name: t('page.actions.trash'), exact: true }).click();
+    return page.getByRole('dialog', { name: t('dbx.dataSources.trashTitle', { name: '계획 소스' }), exact: true });
+  };
+  const sourceTrashDialog = await openSourceTrash();
+  await sourceTrashDialog.getByText(t('dbx.dataSources.trashMessage', { count: '1' }), { exact: true }).waitFor();
+  await sourceTrashDialog.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+  await originalSources.getByText('계획 소스', { exact: true }).waitFor();
+  await openSourceTrash();
+  await sourceTrashDialog.getByRole('button', { name: t('dbx.dataSources.trashConfirm'), exact: true }).click();
+  await sourceManager.getByRole('button', { name: t('dbx.close'), exact: true }).click();
+  await linkedTable.waitFor({ state: 'detached' });
+  assert.equal(await hostTabs.getByRole('tab').count(), 1);
+  await page.goto(`${origin}/trash?q=${encodeURIComponent('계획 소스')}`);
+  const sourceTrashEntry = page.locator('[data-trash-id]').filter({ hasText: '계획 소스' });
+  await sourceTrashEntry.locator('[data-trash-restore]').click();
+  await page.waitForURL(`${origin}/${sourcesHost.id}?view=${ownedViewId}`);
+  await ownedRowTitle.getByText('두 번째 소스에만 있는 행', { exact: true }).waitFor();
+  console.log('Verified: moving an owned source to Trash confirms the view count and restore reopens its saved view and rows');
 
   stage = 'related pages in workspace forms and publicly accessible databases';
   const relationFormTarget = await create('연결할 프로젝트');
