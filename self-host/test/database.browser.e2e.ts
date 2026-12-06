@@ -1774,8 +1774,8 @@ try {
   const newDefaultRowId = addedWithDefault.action.row.id;
   await defaultStatusCell(newDefaultRowId).getByText(doneStatus.name, { exact: true }).waitFor();
   const defaultSnapshot = await defaultStatusGet();
-  assert.equal(defaultSnapshot.computed?.['implicit-status']?.['status-copy'], doneStatus.id);
-  assert.equal(defaultSnapshot.computed?.['explicit-status']?.['status-copy'], activeStatus.id);
+  assert.equal(defaultSnapshot.computed?.['implicit-status']?.['status-copy'], doneStatus.name);
+  assert.equal(defaultSnapshot.computed?.['explicit-status']?.['status-copy'], activeStatus.name);
   assert.ok(defaultSnapshot.rows.find(({ id }) => id === newDefaultRowId)?.cells[defaultStatusProperty.id] == null);
   await defaultStatusPage.reload();
   await defaultStatusCell(newDefaultRowId).getByText(doneStatus.name, { exact: true }).waitFor();
@@ -1840,7 +1840,7 @@ try {
   await defaultStatusPage.reload();
   await defaultStatusCell('explicit-status').getByText(doneStatus.name, { exact: true }).waitFor();
   assert.deepEqual(await storedOptions(), [initialStatus.id, doneStatus.id]);
-  assert.equal((await defaultStatusGet()).computed?.['explicit-status']?.['status-copy'], doneStatus.id);
+  assert.equal((await defaultStatusGet()).computed?.['explicit-status']?.['status-copy'], doneStatus.name);
   await saveStatusDefault(initialStatus.id);
   await defaultStatusCell('explicit-status').getByText(initialStatus.name, { exact: true }).waitFor();
   console.log('Verified: defaults follow schema changes, deleting the default is blocked, and removed statuses fall back to the default');
@@ -1900,8 +1900,27 @@ try {
   }).click(), defaultStatusPage, defaultStatusEndpoint);
   await defaultStatusEditor.waitFor({ state: 'hidden' });
   await rowStatusField.getByText('승인 검토 중', { exact: true }).waitFor();
+  assert.equal((await defaultStatusGet()).computed?.['explicit-status']?.['status-copy'], '승인 검토 중');
   assert.equal((await defaultStatusGet()).rows.find(({ id }) => id === 'explicit-status')?.cells[defaultStatusProperty.id],
     configuredStatus.id);
+
+  stage = 'status, select, and tag formulas evaluate using the visible names';
+  for (const property of [
+    { id: 'choice-priority', name: '검증 우선순위', type: 'select', options: [{ id: 'critical', name: '긴급', color: 'red' }] },
+    { id: 'choice-tags', name: '검증 태그', type: 'multi_select', options: [{ id: 'review', name: '검토', color: 'blue' }] },
+    { id: 'choice-comparison', name: '옵션 비교 수식', type: 'formula',
+      formula: `if(prop("${statusName}") == "승인 검토 중" and prop("검증 우선순위") == "긴급" and prop("검증 태그").includes("검토"), "일치", "불일치")` },
+  ] satisfies DbProperty[]) await mutate({ type: 'property.add', property }, defaultStatusSource.id);
+  await mutate({ type: 'row.update', id: 'explicit-status', cells: {
+    'choice-priority': 'critical', 'choice-tags': ['review'],
+  } }, defaultStatusSource.id);
+  await defaultStatusPage.goto(`${origin}/${defaultStatusSource.id}`);
+  const formulaCell = (rowId: string, propertyId = 'choice-comparison') =>
+    defaultStatusPage.locator(`tr[data-row-id="${rowId}"] [data-property-id="${propertyId}"]`);
+  await formulaCell('explicit-status').getByText('일치', { exact: true }).waitFor();
+  await formulaCell('implicit-status').getByText('불일치', { exact: true }).waitFor();
+  await formulaCell('explicit-status', 'status-copy').getByText('승인 검토 중', { exact: true }).waitFor();
+  console.log('Verified: formulas compare choice names, display renamed statuses, and keep stored choice IDs');
 
   await mutate({ type: 'database.lock', scope: 'everyone', locked: true }, defaultStatusSource.id);
   await defaultStatusPage.goto(`${origin}/${defaultStatusSource.id}`);
