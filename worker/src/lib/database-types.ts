@@ -56,6 +56,8 @@ export interface DbProperty {
   name: string;
   type: DbPropertyType;
   options?: DbOption[];
+  /** Status shown when a row has no explicit option. */
+  statusDefaultOptionId?: string | null;
   description?: string;
   icon?: string;
   formula?: string;

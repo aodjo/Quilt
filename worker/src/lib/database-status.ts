@@ -4,6 +4,11 @@ import type {
 
 export const DATABASE_STATUS_CATEGORIES = ['todo', 'inProgress', 'complete'] as const;
 export const MAX_DATABASE_STATUS_FILTER_TARGETS = 200 + DATABASE_STATUS_CATEGORIES.length;
+export const DEFAULT_NEW_STATUS_OPTION_ID = 'status_todo';
+
+export function databaseStatusValue(property: DbProperty, stored: DbValue | undefined): DbValue {
+  return stored ?? (property.type === 'status' ? property.statusDefaultOptionId ?? null : null);
+}
 
 export function isDatabaseStatusCategory(value: unknown): value is DbStatusCategory {
   return DATABASE_STATUS_CATEGORIES.some((category) => category === value);
@@ -74,7 +79,7 @@ export function databaseStatusFilterMatch(
 }
 
 const defaultOptions: Record<DbStatusCategory, { id: string; en: string; ko: string; color: DbColor }> = {
-  todo: { id: 'status_todo', en: 'Not started', ko: '시작 전', color: 'gray' },
+  todo: { id: DEFAULT_NEW_STATUS_OPTION_ID, en: 'Not started', ko: '시작 전', color: 'gray' },
   inProgress: { id: 'status_in_progress', en: 'In progress', ko: '진행 중', color: 'blue' },
   complete: { id: 'status_complete', en: 'Done', ko: '완료', color: 'green' },
 };

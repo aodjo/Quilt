@@ -1,6 +1,6 @@
 import { pruneDependencyLinks } from './database-dependencies';
 import type { DatabaseRowMoveStructureLoss } from './database-row-move-types';
-import { defaultStatusOption } from './database-status';
+import { databaseStatusValue, defaultStatusOption } from './database-status';
 import type { DbData, DbProperty, DbRow, DbValue } from './database-types';
 
 const normalizedName = (name: string) => name.normalize('NFKC').trim().toLowerCase();
@@ -72,7 +72,7 @@ function convertValue(from: DbProperty, to: DbProperty, value: DbValue, referenc
     const mapped = mappedOption(from, to, value);
     return {
       value: mapped ?? (to.type === 'status' && references.statusFallback !== false
-        ? defaultStatusOption(to, 'todo')?.id ?? to.options?.[0]?.id : undefined),
+        ? to.statusDefaultOptionId ?? defaultStatusOption(to, 'todo')?.id ?? to.options?.[0]?.id : undefined),
       lost: mapped === undefined,
     };
   }
@@ -95,11 +95,16 @@ export function rowTransferCells(
 ) {
   const losses = new Set<string>();
   const properties = new Map(source.schema.properties.map((property) => [property.id, property]));
+  const defaultStatusIds = source.schema.properties
+    .filter((property) => property.type === 'status' && property.statusDefaultOptionId)
+    .map(({ id }) => id);
   const cellsByRow = new Map(rows.map((row) => {
     const cells: DbRow['cells'] = {};
-    for (const [id, value] of Object.entries(row.cells)) {
+    for (const id of new Set([...Object.keys(row.cells), ...defaultStatusIds])) {
       const from = properties.get(id);
-      if (!from || computedTypes.has(from.type) || !hasRowTransferValue(value)) continue;
+      if (!from || computedTypes.has(from.type)) continue;
+      const value = databaseStatusValue(from, row.cells[id]);
+      if (!hasRowTransferValue(value)) continue;
       const to = mappings.get(id);
       if (!to) {
         if (from.type !== 'title') losses.add(from.name);

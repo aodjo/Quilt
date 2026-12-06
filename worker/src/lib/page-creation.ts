@@ -117,6 +117,7 @@ export function initialDatabaseData(
       id: 'status',
       name: ko ? '상태' : 'Status',
       type: 'status',
+      statusDefaultOptionId: optionIds.todo,
       options: defaultStatusOptions(locale).map((option) => ({
         ...option, id: optionIds[option.statusCategory],
       })),

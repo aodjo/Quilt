@@ -7,6 +7,7 @@ import type {
   DbValue,
 } from './database-types';
 import { DATABASE_DATE_TYPES, splitDatabaseDate } from './database-date';
+import { databaseStatusValue } from './database-status';
 
 export const EMPTY_CHART_GROUP = '@empty';
 export const chartValueKey = (value: string | number | boolean) => `value:${JSON.stringify(value)}`;
@@ -18,7 +19,7 @@ export function databaseRowValue(data: DbData, row: DbRow, property: DbProperty)
   if (property.type === 'last_edited_by') return row.updatedBy ?? null;
   if (property.type === 'formula' || property.type === 'rollup')
     return data.computed?.[row.id]?.[property.id] ?? null;
-  return row.cells[property.id] ?? null;
+  return databaseStatusValue(property, row.cells[property.id]);
 }
 
 export function chartDateBucket(property: DbProperty, bucket: DbChartConfig['dateBucket']) {

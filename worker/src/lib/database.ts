@@ -88,7 +88,9 @@ import {
   normalizeDatabaseRelativeDate,
 } from './database-date-filter';
 import {
+  DEFAULT_NEW_STATUS_OPTION_ID,
   MAX_DATABASE_STATUS_FILTER_TARGETS,
+  databaseStatusValue,
   defaultStatusOptions,
   hasDatabaseStatusFilterTarget,
   isDatabaseStatusCategory,
@@ -373,11 +375,12 @@ function property(
     result.description = text(value.description, 'property description', 2000);
   if (value.icon !== undefined) result.icon = text(value.icon, 'property icon', 64);
   if (OPTION_TYPES.has(type)) {
+    const seededStatus = type === 'status' && seedStatus && value.options === undefined;
     const previousOptions = previous?.type === 'status' && type === 'status'
       ? new Map(previous.options?.map((entry) => [entry.id, entry]))
       : undefined;
     result.options = value.options === undefined
-      ? type === 'status' && seedStatus ? defaultStatusOptions() : []
+      ? seededStatus ? defaultStatusOptions() : []
       : array(value.options, 'options').map((entry) => option(entry, propertyId, type, previousOptions));
     unique(
       result.options.map((entry) => entry.id),
@@ -388,6 +391,15 @@ function property(
       'option names',
     );
     if (result.options.length > 200) fail('Too many options');
+    if (type === 'status') {
+      const defaultId = value.statusDefaultOptionId === undefined && seededStatus
+        ? DEFAULT_NEW_STATUS_OPTION_ID : value.statusDefaultOptionId;
+      if (defaultId !== undefined && defaultId !== null) {
+        const optionId = id(defaultId);
+        if (result.options.some((entry) => entry.id === optionId)) result.statusDefaultOptionId = optionId;
+        else if (previous?.statusDefaultOptionId !== optionId) fail('Default status option not found');
+      }
+    }
   }
   if (type === 'formula') {
     result.formula = text(value.formula ?? '', 'formula', 4000);
@@ -2325,7 +2337,7 @@ export function applyDatabaseMutation(
       if (existing) {
         if (JSON.stringify(existing) === JSON.stringify(prop)) return data;
         if (prop.type === 'status' && action.property.options === undefined && existing.options?.length === 0 &&
-            JSON.stringify(existing) === JSON.stringify({ ...prop, options: [] })) return data;
+            JSON.stringify(existing) === JSON.stringify({ ...prop, options: [], statusDefaultOptionId: undefined })) return data;
         fail('Property already exists with a different definition');
       }
       if (prop.type === 'title') fail('Title is immutable');
@@ -2443,7 +2455,10 @@ export function applyDatabaseMutation(
       )
         fail('Title type is immutable');
       for (const row of data.rows) {
-        const converted = convertValue(old, next, row.cells[old.id]);
+        const stored = row.cells[old.id];
+        if (old.type === 'status' && next.type === 'status' && stored === undefined) continue;
+        const converted = convertValue(old, next,
+          old.type === 'status' && next.type !== 'status' ? databaseStatusValue(old, stored) : stored);
         if (converted === undefined) delete row.cells[old.id];
         else row.cells[old.id] = converted;
       }

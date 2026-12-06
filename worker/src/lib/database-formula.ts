@@ -1,5 +1,6 @@
 import type { DbAggregation, DbData, DbProperty, DbRow, DbValue } from './database-types';
 import { splitDatabaseDate } from './database-date';
+import { databaseStatusValue } from './database-status';
 
 type Scalar = string | number | boolean | null;
 type Expr =
@@ -736,7 +737,7 @@ export function evaluateDatabase(
       else if (property.type === 'created_by') value = context.row.createdBy || null;
       else if (property.type === 'last_edited_by')
         value = context.row.updatedBy || context.row.createdBy || null;
-      else value = Object.hasOwn(context.row.cells, id) ? valid(context.row.cells[id]) : null;
+      else value = databaseStatusValue(property, Object.hasOwn(context.row.cells, id) ? context.row.cells[id] : undefined);
       value = valid(value);
       cache.set(key, value);
       return value;

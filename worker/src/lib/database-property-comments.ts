@@ -1,4 +1,5 @@
 import type { DbProperty, DbPropertyType, DbRow } from './database-types';
+import { databaseStatusValue } from './database-status';
 
 const EXCLUDED_TYPES = new Set<DbPropertyType>([
   'title', 'formula', 'rollup', 'created_time', 'created_by', 'last_edited_time', 'last_edited_by',
@@ -23,6 +24,6 @@ function assigned(value: string | number | boolean | null): boolean {
 
 export function canCommentOnProperty(row: DbRow, property: DbProperty, surface: 'table' | 'page' = 'page'): boolean {
   if (!supportsPropertyComments(property, surface)) return false;
-  const value = row.cells[property.id] ?? null;
+  const value = databaseStatusValue(property, row.cells[property.id]);
   return Array.isArray(value) ? value.some(assigned) : assigned(value);
 }
