@@ -1225,7 +1225,8 @@ export function removeDatabaseSourceView(hostId: string, linkId: string, allView
 }
 
 export function saveLinkedDatabaseView(
-  sourceId: string, pageId: string, view: DbView, workspaceId?: string | null, insertInEditor = false,
+  sourceId: string, pageId: string, view: DbView, workspaceId?: string | null,
+  options?: { anchorId: string; signal: AbortSignal },
 ) {
   return request<{ id: string; pageId: string }>(`${BASE}/database/${sourceId}/linked`, {
     method: 'POST',
@@ -1233,7 +1234,8 @@ export function saveLinkedDatabaseView(
       'Content-Type': 'application/json',
       ...(workspaceId ? { 'X-Workspace-Id': workspaceId } : {}),
     },
-    body: JSON.stringify({ id: view.id, pageId, view, ...(insertInEditor && { insertInEditor }) }),
+    body: JSON.stringify({ id: view.id, pageId, view, ...(options && { anchorId: options.anchorId }) }),
+    signal: options?.signal,
   });
 }
 

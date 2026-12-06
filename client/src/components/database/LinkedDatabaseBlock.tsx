@@ -40,6 +40,7 @@ import { RowHierarchyDialog } from './RowHierarchyDialog';
 import { ViewSettings } from './ViewSettings';
 import { useDatabaseChoices } from './useDatabaseChoices';
 import { InlineDashboardCreationContext } from './InlineDashboardCreationContext';
+import { linkedDatabaseViewCopied } from '../../lib/linkedDatabasePages';
 import './linked-database.css';
 
 type LinkedResult = Awaited<ReturnType<typeof api.fetchLinkedDatabaseView>>;
@@ -74,6 +75,7 @@ export function LinkedDatabaseBlock({
   ownedSourceTitle,
   settingsRequest,
   onManageSources,
+  onConnectSource,
   onViewUpdated,
   readOnly = false,
   live = true,
@@ -85,6 +87,7 @@ export function LinkedDatabaseBlock({
   ownedSourceTitle?: string;
   settingsRequest?: string;
   onManageSources?: () => void;
+  onConnectSource?: () => void;
   onViewUpdated?: (linkId: string, view: Pick<DbView, 'id' | 'name' | 'type'>) => void;
   readOnly?: boolean;
   live?: boolean;
@@ -182,12 +185,17 @@ export function LinkedDatabaseBlock({
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void load();
     }, 4500);
+    const onCopied = (event: Event) => {
+      if (event instanceof CustomEvent && event.detail === linkId) void load();
+    };
     window.addEventListener('focus', load);
+    window.addEventListener(linkedDatabaseViewCopied, onCopied);
     return () => {
       controller.abort();
       window.clearTimeout(retry);
       window.clearInterval(timer);
       window.removeEventListener('focus', load);
+      window.removeEventListener(linkedDatabaseViewCopied, onCopied);
     };
   }, [linkId, live, expectedSourceId, databaseHostId]);
 
@@ -210,7 +218,13 @@ export function LinkedDatabaseBlock({
     element.current?.scrollIntoView({ block: 'nearest' });
   }, [hash, linkId, result]);
 
-  if (!live || !linkId || (!result && failed)) {
+  if (!linkId) return <section className="quilt-linked-database quilt-unconfigured-database" contentEditable={false}>
+    <span>{t('dbx.link.unconfiguredTable')}</span>
+    {!readOnly && onConnectSource && <button data-connect-database type="button" onClick={onConnectSource}>
+      {t('dbx.link.connectSource')}
+    </button>}
+  </section>;
+  if (!live || (!result && failed)) {
     return <p className="quilt-linked-database-unavailable">{t('dbx.link.unavailable')}</p>;
   }
   if (!result) return <p role="status">{t('common.loading')}</p>;

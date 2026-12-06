@@ -4,7 +4,7 @@
  * Wraps all editor functionality including the block list, menus,
  * and format toolbar. Provides context for all child components.
  */
-import { useCallback, useRef, useEffect, useState } from 'react';
+import { useCallback, useRef, useEffect } from 'react';
 import { EditorProvider, useEditorContext } from './EditorContext';
 import { BlockList } from './BlockList';
 import { ContextMenu } from './ContextMenu';
@@ -35,13 +35,27 @@ function EditorInner({ theme, linkedDatabasePageId, onCreateDatabase, collaborat
   onCreateDatabase?: QuiltEditorProps['onCreateDatabase'];
   collaboration?: QuiltEditorProps['collaboration'];
 }) {
-  const { openFormatToolbar, closeFormatToolbar, formatToolbar, undo, redo, dispatch } = useEditorContext();
-  const [linkedAnchor, setLinkedAnchor] = useState<string>();
+  const { openFormatToolbar, closeFormatToolbar, formatToolbar, undo, redo, dispatch, state,
+    linkedDatabaseAnchor, setLinkedDatabaseAnchor } = useEditorContext();
   const editorRef = useRef<HTMLDivElement>(null);
   useRowTextCommentShortcut(editorRef, collaboration, closeFormatToolbar);
   const dismissPicker = () => {
-    setLinkedAnchor(undefined);
-    if (linkedAnchor) requestAnimationFrame(() => focusBlock(linkedAnchor, 'end'));
+    setLinkedDatabaseAnchor?.(undefined);
+    if (!linkedDatabaseAnchor) return;
+    const index = state.blocks.findIndex(({ id }) => id === linkedDatabaseAnchor);
+    const next = index < 0 ? undefined : state.blocks[index + 1];
+    requestAnimationFrame(() => {
+      const placeholder = editorRef.current?.querySelector<HTMLButtonElement>(
+        `[data-block-id="${CSS.escape(linkedDatabaseAnchor)}"] [data-connect-database]`,
+      );
+      if (placeholder) placeholder.focus();
+      else if (next) focusBlock(next.id, 'start');
+    });
+  };
+  const addDatabasePlaceholder = (beforeId: string) => {
+    const block = createBlock('linkedDatabase');
+    dispatch({ type: 'INSERT_LINKED_VIEW', beforeId, block, trailing: createBlock('paragraph') });
+    setLinkedDatabaseAnchor?.(block.id);
   };
 
   /**
@@ -190,22 +204,22 @@ function EditorInner({ theme, linkedDatabasePageId, onCreateDatabase, collaborat
       <BlockList />
       <ContextMenu />
       <SlashMenu
-        onLinkedDatabase={linkedDatabasePageId ? setLinkedAnchor : undefined}
+        onLinkedDatabase={linkedDatabasePageId ? addDatabasePlaceholder : undefined}
         onCreateDatabase={onCreateDatabase}
       />
-      {linkedDatabasePageId && linkedAnchor && (
+      {linkedDatabasePageId && linkedDatabaseAnchor && (
         <LinkedDatabasePicker
+          key={linkedDatabaseAnchor}
           pageId={linkedDatabasePageId}
+          anchorId={linkedDatabaseAnchor}
           onClose={dismissPicker}
-          onInsert={(id) => {
-            dispatch({
-              type: 'INSERT_LINKED_VIEW',
-              beforeId: linkedAnchor,
-              block: { ...createBlock('linkedDatabase', { props: { linkedViewId: id } }), id: `linked_${id}` },
-              trailing: createBlock('paragraph'),
-            });
-            dismissPicker();
+          onConnect={(id) => {
+            if (!collaboration) dispatch({ type: 'UPDATE_BLOCK_PROPS', id: linkedDatabaseAnchor, props: { linkedViewId: id } });
           }}
+          onCreateEmpty={onCreateDatabase ? () => {
+            dismissPicker();
+            onCreateDatabase(linkedDatabaseAnchor, 'inline', { waitForSave: true });
+          } : undefined}
         />
       )}
       <MentionMenu />
@@ -238,6 +252,7 @@ export function QuiltEditor({
     <EditorProvider
       initialBlocks={initialBlocks}
       collaboration={collaboration}
+      canLinkDatabase={!!linkedDatabasePageId}
       onChange={onChange}
       customBlockRenderers={customBlockRenderers}
       mentionPages={mentionPages}

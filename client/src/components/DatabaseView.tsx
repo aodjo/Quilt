@@ -55,7 +55,7 @@ import { getGroupProperty } from '../lib/databaseGrouping';
 import { canDuplicateDatabaseProperty, changedPropertyPatch, changedViewPatch } from '../lib/databaseCells';
 import { advancedColumnFilter, newColumnFilter } from '../lib/databaseColumnFilters';
 import { computedDatabaseDateProperties } from '../lib/databaseDateFilters';
-import { databaseSourceRestored, linkedDatabasePages } from '../lib/linkedDatabasePages';
+import { databaseSourceRestored, linkedDatabasePages, notifyLinkedDatabaseViewCopied } from '../lib/linkedDatabasePages';
 import { onDatabaseRowPlacement } from '../lib/databaseRowPlacement';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
@@ -224,7 +224,6 @@ function DatabasePanel({
     [saving, setSaving] = useState(false);
   const [linkedViews, setLinkedViews] = useState<DatabaseSourceView[]>([]);
   const [linkedViewsReady, setLinkedViewsReady] = useState(false);
-  const [copiedView, setCopiedView] = useState<{ id: string; revision: string }>();
   const [retiredInSources, setPrimaryRetired] = useState(false);
   const primaryRetiredInContent = !!data?.primaryRetired;
   const primaryRetired = retiredInSources || primaryRetiredInContent;
@@ -928,9 +927,9 @@ function DatabasePanel({
     setView(added.id);
   };
   const copyLinkedView = async (id: string, sourceViewId: string, viewRevision: string) => {
-    const { viewRevision: revision } = await api.copySourceView(id, sourceViewId, viewRevision);
+    await api.copySourceView(id, sourceViewId, viewRevision);
     if (!active.current) return;
-    setCopiedView({ id, revision });
+    notifyLinkedDatabaseViewCopied(id);
     await refreshLinkedViews();
   };
   const createSource = async (id: string) => {
@@ -1317,8 +1316,7 @@ function DatabasePanel({
         <p className="qdb-view-link-status" role="status">{t('dbx.viewMenu.copied')}</p>
       )}
       {waitingForLinkedView ? <p role="status">{t('common.loading')}</p> : activeLinked ?
-        <LinkedDatabaseBlock key={copiedView?.id === activeLinked.id ? `${activeLinked.id}:${copiedView.revision}` : activeLinked.id}
-          linkId={activeLinked.id} databaseHostId={pageId}
+        <LinkedDatabaseBlock key={activeLinked.id} linkId={activeLinked.id} databaseHostId={pageId}
         expectedSourceId={activeLinked.sourceId} readOnly={!canEdit} onViewUpdated={updateLinkedView}
         ownedSourceTitle={activeLinked.owned ? activeLinked.sourceTitle || t('common.untitled') : undefined}
         settingsRequest={linkedSettings?.id === activeLinked.id ? linkedSettings.request : undefined}

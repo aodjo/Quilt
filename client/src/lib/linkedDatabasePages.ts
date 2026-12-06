@@ -1,6 +1,11 @@
 import type { Page } from './api';
 
 export const databaseSourceRestored = 'quilt:database-source-restored';
+export const linkedDatabaseViewCopied = 'quilt:linked-database-view-copied';
+
+export function notifyLinkedDatabaseViewCopied(linkId: string) {
+  window.dispatchEvent(new CustomEvent(linkedDatabaseViewCopied, { detail: linkId }));
+}
 
 export function linkedDatabasePages(
   pages: Record<string, Page>,

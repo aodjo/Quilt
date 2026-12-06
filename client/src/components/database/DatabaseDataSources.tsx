@@ -1,16 +1,15 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Database, FileText, FolderInput, Link2, Pencil, Plus, Table2, Trash2, X } from 'lucide-react';
+import { ArrowLeft, Database, FileText, FolderInput, Link2, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
 import { linkedDatabasePages } from '../../lib/linkedDatabasePages';
 import { normalizeSearch } from '../../lib/searchText';
-import { fetchSourceViewCopies } from '../../lib/api';
 import type { DatabaseSourceView } from '../../../../worker/src/lib/database-linked';
 import { PageActionMenu } from '../PageActionMenu';
 import { pageMoveAncestors } from '../PageMoveDialog';
-import { databaseViewIcons } from './database-view-icons';
+import { DatabaseSourceViewChoices } from './DatabaseSourceViewChoices';
 import './linked-database.css';
 
 export function DatabaseDataSources({ hostId, title, viewCount, views, workspaceId, onCreate, onLink, onCopyView, onRename, onMove, onTrash, onUnlink, onClose }: {
@@ -37,8 +36,6 @@ export function DatabaseDataSources({ hostId, title, viewCount, views, workspace
   const creationId = useRef<string>(undefined);
   const [mode, setMode] = useState<'manage' | 'add' | 'link' | 'linkView' | 'rename' | 'trash' | 'move' | 'moveConfirm'>('manage');
   const [newLink, setNewLink] = useState<string>();
-  const [copyChoices, setCopyChoices] = useState<Awaited<ReturnType<typeof fetchSourceViewCopies>>>();
-  const [copyChoicesFailed, setCopyChoicesFailed] = useState(false);
   const [actionSource, setActionSource] = useState<{ id: string; title: string; count: number }>();
   const [destination, setDestination] = useState<{ id: string; path: string }>();
   const [moved, setMoved] = useState<{ databaseId: string; viewId: string }>();
@@ -50,16 +47,6 @@ export function DatabaseDataSources({ hostId, title, viewCount, views, workspace
     element?.showModal();
     return () => element?.close();
   }, []);
-  useEffect(() => {
-    if (mode !== 'linkView' || !newLink) return;
-    const controller = new AbortController();
-    void fetchSourceViewCopies(newLink, controller.signal).then((choices) => {
-      if (!controller.signal.aborted) setCopyChoices(choices);
-    }, () => {
-      if (!controller.signal.aborted) setCopyChoicesFailed(true);
-    });
-    return () => controller.abort();
-  }, [mode, newLink]);
 
   const groups = new Map<string, { id: string; sourceId?: string; title: string; count: number; owned?: boolean }>();
   for (const view of views) {
@@ -188,20 +175,11 @@ export function DatabaseDataSources({ hostId, title, viewCount, views, workspace
           {!candidates.length && <p>{t('dbx.link.noDatabases')}</p>}
         </div>
       </>}
-      {mode === 'linkView' && newLink && <div className="quilt-linked-picker-options">
-        <button type="button" autoFocus disabled={busy} onClick={onClose}>
-          <Table2 size={15} aria-hidden="true" />{t('dbx.dataSources.newTableView')}
-        </button>
-        {copyChoicesFailed && <p role="status">{t('dbx.dataSources.copyViewsUnavailable')}</p>}
-        {!copyChoices && !copyChoicesFailed && <p role="status">{t('common.loading')}</p>}
-        {copyChoices?.views.map((view) => {
-          const Icon = databaseViewIcons[view.type];
-          return <button key={view.id} type="button" disabled={busy} onClick={() => void perform(async () => {
-            await onCopyView(newLink, view.id, copyChoices.viewRevision);
-            onClose();
-          })}><Icon size={15} aria-hidden="true" />{view.name || t('dbx.layout.' + view.type)}</button>;
-        })}
-      </div>}
+      {mode === 'linkView' && newLink && <DatabaseSourceViewChoices linkId={newLink} busy={busy} onKeep={onClose}
+        onCopy={(viewId, revision) => void perform(async () => {
+          await onCopyView(newLink, viewId, revision);
+          onClose();
+        })} />}
       {mode === 'manage' && <>
         {moved && <p role="status">
           <Link to={`/${encodeURIComponent(moved.databaseId)}?view=${encodeURIComponent(moved.viewId)}`} onClick={onClose}>

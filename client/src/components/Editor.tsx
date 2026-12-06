@@ -235,13 +235,16 @@ export function Editor({ pageId, preview }: Props) {
     [ready, parseFailed, readOnly, save, collaboration.mode],
   );
 
-  const createDatabase = async (anchorId: string, mode: DatabaseBlockMode, name?: string) => {
+  const createDatabase = async (anchorId: string, mode: DatabaseBlockMode, name?: string, waitForSave = false) => {
     if (databaseInFlight.current) return;
-    const live = collaboration.client?.state;
     const focusAnchor = () => requestAnimationFrame(() => {
       if (mounted.current) focusBlock(anchorId, 'end');
     });
-    if (hasUnsavedChanges() || (collaboration.mode === 'live' && (!live?.connected || !live.synced || live.pending))) {
+    const hasPendingChanges = () => {
+      const live = collaboration.client?.state;
+      return hasUnsavedChanges() || (collaboration.mode === 'live' && (!live?.connected || !live.synced || live.pending));
+    };
+    if (!waitForSave && hasPendingChanges()) {
       setDatabaseError(t('dbx.create.waitForSave'));
       focusAnchor();
       return;
@@ -257,6 +260,16 @@ export function Editor({ pageId, preview }: Props) {
     setDatabaseBusy(true);
     setDatabaseError('');
     try {
+      if (waitForSave) {
+        const saved = await flush();
+        const synced = saved && (await collaboration.client?.waitForPendingUpdates() ?? true);
+        if (!mounted.current) return;
+        if (!synced || hasPendingChanges()) {
+          setDatabaseError(t('dbx.create.waitForSave'));
+          focusAnchor();
+          return;
+        }
+      }
       if (mode === 'dashboard') setNewDashboard({ pageId, linkId: id });
       const result = await createDatabaseBlock(pageId, id, anchorId, mode, name);
       databaseAttempt.current = null;
@@ -614,7 +627,9 @@ export function Editor({ pageId, preview }: Props) {
                       initialBlocks={initialBlocks}
                       linkedDatabasePageId={page?.type === 'doc' && !page.wrappedKey ? pageId : undefined}
                       onCreateDatabase={page?.type === 'doc' && !page.wrappedKey &&
-                        (permission === 'edit' || permission === 'full') ? createDatabase : undefined}
+                        (permission === 'edit' || permission === 'full')
+                        ? (anchorId, mode, options) => void createDatabase(anchorId, mode, undefined, options?.waitForSave)
+                        : undefined}
                       collaboration={collaboration.client ?? undefined}
                       onChange={handleChange}
                       theme={theme}

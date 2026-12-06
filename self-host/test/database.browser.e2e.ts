@@ -8853,7 +8853,7 @@ try {
   await linkedPicker.getByRole('searchbox', { name: t('dbx.link.searchDatabases') }).fill('예산');
   await linkedPicker.getByRole('button', { name: '예산', exact: true }).click();
   await linkedPicker.getByRole('button', {
-    name: t('dbx.link.copyView', { name: t('dbx.layout.table') }), exact: true,
+    name: t('dbx.layout.table'), exact: true,
   }).click();
   await linkedPicker.waitFor({ state: 'hidden' });
   const linkedBudget = page.locator('.quilt-linked-database').filter({
@@ -11051,6 +11051,57 @@ try {
   }
   await page.goto(`${origin}/${sourcesHost.id}`);
   console.log('Verified: linking copies the chosen saved view or retains the new table when the choice is dismissed');
+
+  stage = 'leaving and reconnecting placeholder tables in documents';
+  for (const choice of ['copy', 'escape', 'blank'] as const) {
+    const doc = await request<Page>(owner, '/api/pages', 'POST', { title: `문서 인라인 연결 ${choice}`, type: 'doc' });
+    await page.goto(`${origin}/${doc.id}`);
+    const editor = page.locator('.quilt-editor');
+    await editor.locator('.quilt-editable[contenteditable=true]').first().press('/');
+    await page.getByRole('combobox', { name: t('slash.search'), exact: true }).fill('linked');
+    await page.getByRole('option', { name: t('dbx.link.insert'), exact: true }).click();
+    const documentPicker = page.getByRole('dialog', { name: t('dbx.link.insert'), exact: true });
+    const placeholder = editor.getByRole('button', { name: t('dbx.link.connectSource'), exact: true });
+    await documentPicker.waitFor();
+    if (choice === 'blank') {
+      await documentPicker.getByRole('button', { name: t('dbx.dataSources.empty'), exact: true }).click();
+      const emptyTable = editor.locator('.quilt-linked-database').getByRole('grid', { name: t('dbx.layout.table'), exact: true });
+      await emptyTable.waitFor();
+      assert.equal(await placeholder.count(), 0);
+      await page.reload();
+      await emptyTable.waitFor();
+      continue;
+    }
+    if (choice === 'copy') {
+      await page.keyboard.press('Escape');
+      await placeholder.waitFor();
+      await page.waitForFunction(async (id) => {
+        const res = await fetch(`/api/pages/${id}`);
+        if (!res.ok) return false;
+        const { content } = await res.json() as { content: string };
+        return JSON.parse(content).some((block: { type: string; props: { linkedViewId?: string } }) =>
+          block.type === 'linkedDatabase' && !block.props.linkedViewId);
+      }, doc.id);
+      await page.reload();
+      await placeholder.click();
+    }
+    await documentPicker.getByRole('searchbox', { name: t('dbx.link.searchDatabases'), exact: true }).fill(tasksSource.title);
+    await documentPicker.getByRole('button', { name: tasksSource.title, exact: true }).click();
+    const template = documentPicker.getByRole('button', { name: '원본에서 거른 보기', exact: true });
+    await template.waitFor();
+    if (choice === 'copy') await template.click();
+    else await page.keyboard.press('Escape');
+    await documentPicker.waitFor({ state: 'hidden' });
+    const connected = editor.locator('.quilt-linked-database');
+    await connected.locator('[data-row-id="source-visible"]').waitFor();
+    assert.equal(await placeholder.count(), 0);
+    if (choice === 'copy') await connected.locator('[data-row-id="source-hidden"]').waitFor({ state: 'detached' });
+    await page.reload();
+    await connected.locator('[data-row-id="source-visible"]').waitFor();
+    assert.equal(await connected.locator('[data-row-id="source-hidden"]').count(), choice === 'copy' ? 0 : 1);
+  }
+  await page.goto(`${origin}/${sourcesHost.id}`);
+  console.log('Verified: inline tables survive cancellation, reconnect in place, copy a source view, or create an empty database');
 
   stage = 'creating owned data sources';
   await manageSources(page.locator('.qdb-page > .qdb-toolbar'));

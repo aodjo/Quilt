@@ -289,6 +289,9 @@ interface EditorContextValue {
   updateSlashFilter: (filter: string) => void;
   /** Closes the slash menu */
   closeSlashMenu: () => void;
+  /** Pending database block whose source picker is open. */
+  linkedDatabaseAnchor: string | undefined;
+  setLinkedDatabaseAnchor?: (id: string | undefined) => void;
   /** Current format toolbar state, null when closed */
   formatToolbar: FormatToolbarState | null;
   /** Opens format toolbar at specified position */
@@ -347,6 +350,7 @@ export function useEditorContext() {
  */
 interface EditorProviderProps {
   collaboration?: CollaborationClient;
+  canLinkDatabase?: boolean;
   initialBlocks: Block[];
   onChange?: (blocks: Block[]) => void;
   customBlockRenderers?: Record<string, CustomBlockRenderer>;
@@ -367,6 +371,7 @@ interface EditorProviderProps {
 export function EditorProvider({
   initialBlocks,
   collaboration,
+  canLinkDatabase = false,
   onChange,
   customBlockRenderers,
   mentionPages,
@@ -560,6 +565,7 @@ export function EditorProvider({
 
   // --- Slash Menu State ---
   const [slashMenu, setSlashMenu] = useState<SlashMenuState | null>(null);
+  const [linkedDatabaseAnchor, setLinkedDatabaseAnchor] = useState<string>();
 
   /**
    * Opens the slash command menu at the specified position.
@@ -675,6 +681,8 @@ export function EditorProvider({
         openSlashMenu,
         updateSlashFilter,
         closeSlashMenu,
+        linkedDatabaseAnchor,
+        setLinkedDatabaseAnchor: canLinkDatabase ? setLinkedDatabaseAnchor : undefined,
         formatToolbar,
         openFormatToolbar,
         closeFormatToolbar,

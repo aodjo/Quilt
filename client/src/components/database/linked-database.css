@@ -44,6 +44,25 @@
   border-radius: 8px;
 }
 
+.quilt-unconfigured-database {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  color: var(--text-secondary);
+}
+.quilt-unconfigured-database button {
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  padding: 4px 7px;
+  color: var(--text-primary);
+  background: transparent;
+  cursor: pointer;
+}
+.quilt-unconfigured-database button:hover { background: var(--bg-hover); }
+
 .quilt-database-page-link {
   display: inline-flex;
   align-items: center;

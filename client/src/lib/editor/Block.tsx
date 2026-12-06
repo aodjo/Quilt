@@ -61,6 +61,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
     openMentionMenu,
     updateMentionFilter,
     closeMentionMenu,
+    setLinkedDatabaseAnchor,
   } = useEditorContext();
 
   /**
@@ -444,7 +445,8 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
           />
         );
       case 'linkedDatabase':
-        return <LinkedDatabaseBlock key={block.props.linkedViewId} linkId={block.props.linkedViewId} display={block.props.linkedDisplay} />;
+        return <LinkedDatabaseBlock key={block.props.linkedViewId} linkId={block.props.linkedViewId} display={block.props.linkedDisplay}
+          onConnectSource={!block.props.linkedViewId && setLinkedDatabaseAnchor ? () => setLinkedDatabaseAnchor(block.id) : undefined} />;
       case 'paragraph':
       default:
         return (
