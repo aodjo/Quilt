@@ -392,6 +392,60 @@ test('moving a form response carries its answer scope through the destination, u
   } finally { await f.close(); }
 });
 
+test('conditional form questions validate, store, and share only the selected branches', async () => {
+  const f = await fixture();
+  try {
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    const option = (id: string) => ({ id, name: id, color: 'default' as const });
+    await f.mutate({ type: 'property.add', property: { id: 'topic', name: 'Topic', type: 'multi_select', options: ['a', 'b'].map(option) } });
+    await f.mutate({ type: 'property.add', property: { id: 'more', name: 'More', type: 'select', options: ['yes', 'no'].map(option) } });
+    for (const id of ['details', 'cost']) await f.mutate({ type: 'property.add', property: { id, name: id, type: 'text' } });
+    const [table] = (await f.get()).views;
+    const questions = [
+      { propertyId: 'title' },
+      { propertyId: 'topic', required: true as const },
+      { propertyId: 'cost', required: true as const, showWhen: { propertyId: 'topic', optionId: 'b' } },
+      { propertyId: 'more', required: true as const, showWhen: { propertyId: 'topic', optionId: 'a' } },
+      { propertyId: 'details', required: true as const, showWhen: { propertyId: 'more', optionId: 'yes' } },
+    ];
+    const form = { questions, workspaceResponses: true as const };
+    const added = await f.mutate({ type: 'view.add', view: { ...table, id: 'conditional', type: 'form', form } });
+    assert.deepEqual(added.views.find(({ id }) => id === 'conditional')?.form?.questions.map(({ propertyId }) => propertyId),
+      ['title', 'topic', 'more', 'details', 'cost']);
+    const url = f.endpoint + '/forms/conditional';
+    const sharing = await f.req('owner', url + '/sharing', 'PUT', { audience: 'workspace', submissionAccess: 'edit' });
+    assert.equal(sharing.status, 200);
+    const post = (answers: object) => f.req('member', url, 'POST', {
+      submissionId: crypto.randomUUID(), answers: { title: 'Request', ...answers },
+    });
+    assert.equal((await post({ topic: ['a'] })).status, 400);
+    assert.equal((await post({ topic: ['a', 'b'], more: 'no' })).status, 400);
+    assert.equal((await post({ topic: ['a'], more: 'yes' })).status, 400);
+    const observed = await post({ topic: ['b'], cost: '100', more: 'yes', details: 'Hidden answer' });
+    assert.equal(observed.status, 200, await observed.clone().text());
+    const { responsePageId } = await observed.json() as { responsePageId: string };
+    const scoped = await (await f.req('member', `/api/database/submission-pages/${responsePageId}`)).json() as { cells: object };
+    assert.deepEqual(scoped.cells, { topic: ['b'], cost: '100' });
+    const both = await post({ topic: ['a', 'b'], more: 'yes', details: 'Visible nested answer', cost: '200' });
+    assert.equal(both.status, 200, await both.clone().text());
+    assert.deepEqual((await f.get()).rows.map(({ cells }) => cells), [
+      { title: 'Request', topic: ['b'], cost: '100' },
+      { title: 'Request', topic: ['a', 'b'], more: 'yes', details: 'Visible nested answer', cost: '200' },
+    ]);
+    const update = (nextQuestions: object[]) => f.req('owner', f.endpoint + '/mutate', 'POST', {
+      type: 'view.update', id: 'conditional', patch: { form: { ...form, questions: nextQuestions } },
+    });
+    assert.equal((await update(questions.map((question) => question.propertyId === 'topic'
+      ? { ...question, showWhen: { propertyId: 'more', optionId: 'yes' } } : question))).status, 400);
+    assert.equal((await update(questions.map((question) => question.propertyId === 'cost'
+      ? { ...question, showWhen: { propertyId: 'topic', optionId: 'absent' } } : question))).status, 400);
+    const changed = await f.mutate({ type: 'property.update', id: 'topic', patch: { options: [option('b')] } });
+    assert.deepEqual(changed.views.find(({ id }) => id === 'conditional')?.form?.questions.map(({ propertyId }) => propertyId),
+      ['title', 'topic', 'cost']);
+    assert.equal(changed.rows[1].cells.details, 'Visible nested answer');
+  } finally { await f.close(); }
+});
+
 test('new text questions use single-line answers and configured or older multiline questions retain line breaks', async () => {
   const f = await fixture();
   try {

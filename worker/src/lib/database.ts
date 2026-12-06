@@ -41,7 +41,7 @@ import type {
   DbView,
 } from './database-types';
 import { databaseFormResponseSchema, isDatabaseFormChoice, newDatabaseFormQuestion, supportsDatabaseFormQuestion,
-  withoutDatabaseFormSharing, withoutDatabaseFormViews } from './database-form';
+  orderDatabaseFormQuestions, visibleDatabaseFormQuestions, withoutDatabaseFormSharing, withoutDatabaseFormViews } from './database-form';
 import { buttonFormulaOutputError, validateFormula } from './database-formula';
 import { databaseButtonConfirmations, databaseButtonEdits, databaseButtonOpeningOrderValid, databaseButtonRowEdits, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError } from './database-button';
 import { isCompleteDatabaseFilter } from './database-filter-match';
@@ -911,22 +911,25 @@ function normalizeStoredCells(raw: unknown, properties: DbProperty[], legacy = f
 }
 
 export function databaseFormResponseCells(data: DbData, view: DbView, raw: unknown): DbRow['cells'] {
-  const response = { ...object(raw, 'form response') };
+  const incoming = object(raw, 'form response');
   const { questions } = databaseFormResponseSchema(view, data.schema.properties, data.title);
   if (!questions.length) fail('This form has no questions');
   const propertyIds = new Set(questions.map(({ propertyId }) => propertyId));
-  if (Object.keys(response).some((key) => !propertyIds.has(key))) fail('Unknown form question');
-  for (const question of questions) {
-    const answer = Object.hasOwn(response, question.propertyId) ? response[question.propertyId] : undefined;
+  if (Object.keys(incoming).some((key) => !propertyIds.has(key))) fail('Unknown form question');
+  const response: Record<string, unknown> = Object.create(null);
+  for (const question of visibleDatabaseFormQuestions(questions, incoming)) {
+    const { propertyId } = question;
+    const answer = Object.hasOwn(incoming, propertyId) ? incoming[propertyId] : undefined;
     if (question.required && (answer === undefined || answer === null ||
         (typeof answer === 'string' && !answer.trim()) || (Array.isArray(answer) && !answer.length)))
       fail(`Required answer missing: ${question.label}`);
     if (question.type === 'date' && typeof answer === 'string' && !/^\d{4}-\d{2}-\d{2}$/.test(answer))
       fail('Invalid form date');
-    if (question.type === 'text' && question.longAnswer === false && typeof answer === 'string')
-      response[question.propertyId] = answer.replace(/\r\n?|\n/g, ' ');
     if (question.maxChoices !== undefined && Array.isArray(answer) && answer.length > question.maxChoices)
       fail(`Choose up to ${question.maxChoices} options for ${question.label}`);
+    if (answer !== undefined)
+      response[propertyId] = question.type === 'text' && question.longAnswer === false && typeof answer === 'string'
+        ? answer.replace(/\r\n?|\n/g, ' ') : answer;
   }
   return normalizeStoredCells(response, data.schema.properties);
 }
@@ -1563,19 +1566,34 @@ function formView(raw: unknown, properties: DbProperty[], previous?: DbView | 's
     // Earlier forms always used multiline text. Apply the short default only to new questions.
     const longAnswer = question.longAnswer ?? oldQuestions.get(propertyId)?.longAnswer ??
       (previous === 'stored' || oldQuestions.has(propertyId) ? undefined : false);
+    const condition = question.showWhen === undefined ? undefined : object(question.showWhen, 'form question condition');
+    const showWhen = condition && { propertyId: id(condition.propertyId), optionId: id(condition.optionId) };
     return [{ propertyId, ...(label && { label }), ...(description && { description }),
       ...(question.required === true && { required: true }),
       ...(propertyType === 'text' && typeof longAnswer === 'boolean' && { longAnswer }),
       ...(question.syncPropertyName === false && { syncPropertyName: false }),
       ...(isDatabaseFormChoice(propertyType) && choiceDisplay && { choiceDisplay }),
       ...(propertyType === 'multi_select' && maxChoices !== undefined && { maxChoices }),
+      ...(showWhen && { showWhen }),
     }];
   });
+  const configuredIds = new Set(normalized.map(({ propertyId }) => propertyId));
+  const propertiesById = new Map(properties.map((property) => [property.id, property]));
+  const ordered = orderDatabaseFormQuestions(normalized.filter(({ propertyId, showWhen }) => {
+    if (!showWhen) return true;
+    const parent = propertiesById.get(showWhen.propertyId);
+    const valid = parent && parent.id !== propertyId && configuredIds.has(parent.id) &&
+      isDatabaseFormChoice(parent.type) && parent.options?.some(({ id }) => id === showWhen.optionId);
+    if (!valid && previous !== 'stored') return fail('Invalid form question condition');
+    return !!valid;
+  }), (propertyId) => propertiesById.get(propertyId)?.options);
+  // Deleting a source question or choice outside the builder unlinks its dependent questions.
+  if (previous !== 'stored' && ordered.length !== normalized.length) return fail('Circular form question conditions');
   const title = input.title === undefined ? undefined : text(input.title, 'form title', 200).trim();
   const description = input.description === undefined ? undefined : text(input.description, 'form description', 4000).trim();
   const submitScreen = formSubmitScreen(input.submitScreen);
   if (input.workspaceResponses !== undefined && typeof input.workspaceResponses !== 'boolean') fail('Invalid form audience');
-  return { questions: normalized, ...(title && { title }), ...(description && { description }),
+  return { questions: ordered, ...(title && { title }), ...(description && { description }),
     ...(submitScreen && { submitScreen }),
     ...(input.workspaceResponses === true && { workspaceResponses: true }) };
 }

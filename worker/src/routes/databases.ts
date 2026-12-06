@@ -60,7 +60,7 @@ import {
   validateButtonPageSelection,
   validateTemplateContent,
 } from '../lib/database';
-import { databaseFormResponseQuestions, databaseFormResponseSchema, withoutDatabaseFormSharing } from '../lib/database-form';
+import { databaseFormResponseQuestions, databaseFormResponseSchema, visibleDatabaseFormQuestions, withoutDatabaseFormSharing } from '../lib/database-form';
 import { formEmailAvailable, formEmailCopy } from '../lib/database-form-email';
 import {
   addFormEmailSubscription, hasFormEmailSubscription, recordFormEmailCopies, removeFormEmailSubscription, type FormEmailCopy,
@@ -2828,7 +2828,7 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
       if (creditedActor && submissionAccess !== 'none') {
         const row = next.rows.find(({ id }) => id === rowId)!;
         const pageId = row.pageId = newId();
-        const propertyIds = view.form?.questions.map(({ propertyId }) => propertyId) ?? [];
+        const propertyIds = visibleDatabaseFormQuestions(view.form?.questions ?? [], cells).map(({ propertyId }) => propertyId);
         children.push({ pageId, row, content: '' });
         formSubmission = { pageId, rowId, actorId: creditedActor, permission: submissionAccess,
           grantedBy: sharing?.submission_granted_by ?? null, propertyIds };

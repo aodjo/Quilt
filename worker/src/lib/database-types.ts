@@ -337,6 +337,12 @@ export interface DbFormQuestion {
   choiceDisplay?: DbFormChoiceDisplay;
   maxChoices?: number;
   syncPropertyName?: false;
+  showWhen?: DbFormQuestionCondition;
+}
+
+export interface DbFormQuestionCondition {
+  propertyId: string;
+  optionId: string;
 }
 
 export interface DbFormView {
