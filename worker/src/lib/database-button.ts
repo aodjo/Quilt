@@ -1,5 +1,5 @@
 import { validateFormula } from './database-formula';
-import type { DbButtonSettings, DbButtonStep, DbButtonVariable } from './database-types';
+import type { DbButtonPhase, DbButtonSettings, DbButtonStep, DbButtonVariable } from './database-types';
 
 export function databaseButtonEdits(settings: DbButtonSettings) {
   return [...(settings.edits ?? []), ...(settings.create?.edits ?? []),
@@ -14,9 +14,18 @@ export function databaseButtonSteps(settings: DbButtonSettings): DbButtonStep[] 
   settings.editPages?.forEach((_, index) => defaults.push(`editPages:${index}`));
   if (settings.create) defaults.push('create');
   if (settings.notify) defaults.push('notify');
+  if (settings.open) defaults.push('open');
   if (!settings.order) return defaults;
   const active = settings.order.filter((step) => defaults.includes(step));
   return [...active, ...defaults.filter((step) => !active.includes(step))];
+}
+
+export function databaseButtonPhaseSteps(settings: DbButtonSettings, phase?: DbButtonPhase) {
+  const steps = databaseButtonSteps(settings);
+  const confirmation = steps.indexOf('confirm');
+  if (phase === 'beforeConfirmation') return steps.slice(0, confirmation);
+  if (phase === 'afterConfirmation') return steps.slice(confirmation + 1);
+  return steps;
 }
 
 export function databaseButtonUsesSequence(settings?: DbButtonSettings) {
@@ -26,6 +35,10 @@ export function databaseButtonUsesSequence(settings?: DbButtonSettings) {
 
 export function databaseButtonVariableNames(variables: readonly DbButtonVariable[]) {
   return new Set(variables.flatMap(({ id, name }) => [id, name.trim()]));
+}
+
+export function databaseButtonFormulaVariables(variables: readonly DbButtonVariable[]) {
+  return variables.filter(({ formula }) => formula !== undefined);
 }
 
 export function databaseButtonVariableScopes(settings: DbButtonSettings) {
@@ -42,21 +55,33 @@ export function databaseButtonVariableScopes(settings: DbButtonSettings) {
 export function databaseButtonVariableError(settings: DbButtonSettings): string | null {
   const variables = settings.variables?.flat() ?? [];
   const names = new Set<string>();
-  for (const { id, name, formula } of variables) {
+  for (const { id, name, formula, page } of variables) {
     const label = name.trim();
-    if (!label || !formula.trim()) return 'Every variable needs a name and a formula.';
+    if (!label || (!page && !formula?.trim())) return 'Every variable needs a name and a value.';
+    if (page?.kind === 'page' && !page.pageId) return 'Choose the page for the variable.';
     if (names.has(id) || names.has(label)) return 'Variable names and identifiers must be unique.';
     names.add(id);
     names.add(label);
   }
+  let created = false;
   for (const [step, available] of databaseButtonVariableScopes(settings)) {
-    const scope = databaseButtonVariableNames(available);
+    const scalar = databaseButtonFormulaVariables(available);
+    const scope = databaseButtonVariableNames(scalar);
     let formulae: string[] = [];
-    if (step.startsWith('variables:')) formulae = settings.variables![Number(step.slice('variables:'.length))].map(({ formula }) => formula);
-    else if (step === 'notify' && Array.isArray(settings.notify?.message)) {
+    if (step.startsWith('variables:')) {
+      const definitions = settings.variables![Number(step.slice('variables:'.length))];
+      if (!created && definitions.some(({ page }) => page?.kind === 'created'))
+        return 'Add the page before assigning it to a variable.';
+      formulae = definitions.flatMap(({ formula }) => formula === undefined ? [] : [formula]);
+    } else if (step === 'open') {
+      const destination = settings.open;
+      if (destination?.kind === 'created' && !created) return 'Add the page before opening it.';
+      if (destination?.kind === 'variable' && !available.some(({ id, page }) => id === destination.variableId && !!page))
+        return 'Define a page variable before opening it.';
+    } else if (step === 'notify' && Array.isArray(settings.notify?.message)) {
       for (const part of settings.notify.message) {
         if (part.type === 'formula') formulae.push(part.source);
-        if (part.type === 'variable' && !available.some(({ id }) => id === part.variableId))
+        if (part.type === 'variable' && !scalar.some(({ id }) => id === part.variableId))
           return 'This variable must be defined in an earlier action.';
       }
     } else {
@@ -64,6 +89,7 @@ export function databaseButtonVariableError(settings: DbButtonSettings): string 
         step.startsWith('editPages:') ? settings.editPages![Number(step.slice('editPages:'.length))].edits : undefined;
       formulae = edits?.flatMap(({ formula }) => formula === undefined ? [] : [formula]) ?? [];
     }
+    if (step === 'create') created = true;
     for (const formula of formulae) {
       const error = validateFormula(formula, scope);
       if (error) return error;

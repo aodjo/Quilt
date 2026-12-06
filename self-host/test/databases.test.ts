@@ -399,6 +399,7 @@ test('reordered database button steps apply edits to newly created pages and pau
     const [first, retried] = await Promise.all([f.mutate(before), f.mutate(before)]);
     assert.ok(first.buttonCreatedItem);
     assert.deepEqual(retried.buttonCreatedItem, first.buttonCreatedItem);
+    assert.equal(first.buttonOpened, undefined);
     assert.equal(first.rows[0].cells.started, undefined);
     const created = first.buttonCreatedItem;
     const afterEarly = await readTarget();
@@ -412,8 +413,68 @@ test('reordered database button steps apply edits to newly created pages and pau
     assert.equal(continued.rows[0].cells.started, true);
     assert.deepEqual(continued.buttonCreatedItem, created);
     assert.deepEqual(repeated.buttonCreatedItem, created);
+    assert.deepEqual(continued.buttonOpened, settings.open);
+    assert.deepEqual(repeated.buttonOpened, settings.open);
     assert.equal((await readTarget()).rows.length, 1);
-    assert.deepEqual((await f.get()).schema.properties.find(({ id }) => id === 'sequence')?.button?.order, settings.order);
+    assert.deepEqual((await f.get()).schema.properties.find(({ id }) => id === 'sequence')?.button?.order, [...settings.order!, 'open']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('button navigation resolves page variables in their phase and preserves the target on retries', async () => {
+  const f = await fixture();
+  try {
+    await f.addRow('source', 'Source');
+    const settings: DbButtonSettings = {
+      create: { databaseId: null, templateId: null },
+      variables: [[{ id: 'item', name: 'Created task', page: { kind: 'created' } }]],
+      confirm: { message: 'Open?', accept: 'Open', cancel: 'Cancel' },
+      open: { kind: 'variable', variableId: 'item', mode: 'center' },
+      order: ['create', 'variables:0', 'confirm', 'open'],
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'navigate', name: 'Navigate', type: 'button', button: settings } });
+    const run = { type: 'row.runButton', id: 'source', propertyId: 'navigate', expected: settings,
+      requestId: crypto.randomUUID() } as const;
+    const before = await f.mutate({ ...run, phase: 'beforeConfirmation' });
+    assert.equal(before.buttonOpened, undefined);
+    assert.ok(before.buttonCreatedItem?.pageId);
+    const finish = { ...run, phase: 'afterConfirmation' } as const;
+    for (const result of await Promise.all([f.mutate(finish), f.mutate(finish)])) {
+      assert.deepEqual(result.buttonOpened, { kind: 'created', mode: 'center' });
+      assert.deepEqual(result.buttonCreatedItem, before.buttonCreatedItem);
+      assert.equal(result.rows.length, 2);
+    }
+
+    for (const button of [
+      { ...settings, order: ['variables:0', 'create', 'confirm', 'open'] },
+      { ...settings, order: ['create', 'open', 'variables:0', 'confirm'] },
+      { ...settings, variables: [[{ id: 'item', name: 'Text address', formula: '"https://example.test/"' }]] },
+    ]) {
+      const response = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+        type: 'property.update', id: 'navigate', patch: { button },
+      });
+      assert.equal(response.status, 400);
+    }
+
+    const document = await f.create('Open this page', 'doc');
+    const early: DbButtonSettings = {
+      variables: [[{ id: 'doc', name: 'Document', page: { kind: 'page', pageId: document.id } }]],
+      open: { kind: 'variable', variableId: 'doc', mode: 'page' },
+      confirm: settings.confirm,
+      order: ['variables:0', 'open', 'confirm', 'editRow'],
+      edits: [{ propertyId: 'title', propertyType: 'title', value: 'Confirmed' }],
+    };
+    await f.mutate({ type: 'property.update', id: 'navigate', patch: { button: early } });
+    const earlyRun = { ...run, expected: early, requestId: crypto.randomUUID() };
+    const openFirst = { ...earlyRun, phase: 'beforeConfirmation' } as const;
+    for (const result of await Promise.all([f.mutate(openFirst), f.mutate(openFirst)])) {
+      assert.deepEqual(result.buttonOpened, { kind: 'page', pageId: document.id });
+      assert.equal(result.rows[0].cells.title, 'Source');
+    }
+    const confirmed = await f.mutate({ ...earlyRun, phase: 'afterConfirmation' });
+    assert.equal(confirmed.buttonOpened, undefined);
+    assert.equal(confirmed.rows[0].cells.title, 'Confirmed');
   } finally {
     await f.close();
   }

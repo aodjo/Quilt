@@ -510,8 +510,14 @@ function buttonVariables(raw: unknown): DbButtonVariable[][] {
     if (!group.length || group.length > MAX_BUTTON_VARIABLES) return fail('Invalid button variable group size');
     return group.map((raw): DbButtonVariable => {
       const variable = object(raw, 'button variable');
-      return { id: id(variable.id), name: text(variable.name, 'variable name', 100).trim(),
-        formula: text(variable.formula, 'variable formula', 4000).trim() };
+      const identity = { id: id(variable.id), name: text(variable.name, 'variable name', 100).trim() };
+      if (variable.page === undefined)
+        return { ...identity, formula: text(variable.formula, 'variable formula', 4000).trim() };
+      if (variable.formula !== undefined) return fail('Provide a formula or a page for the variable');
+      const page = object(variable.page, 'button page variable');
+      if (page.kind === 'row' || page.kind === 'created') return { ...identity, page: { kind: page.kind } };
+      if (page.kind === 'page') return { ...identity, page: { kind: 'page', pageId: id(page.pageId) } };
+      return fail('Unknown button page variable target');
     });
   });
   if (result.flat().length > MAX_BUTTON_VARIABLES) fail('Too many button variables');
@@ -545,6 +551,10 @@ function buttonSettings(raw: unknown): DbButtonSettings {
         break;
       case 'page':
         settings.open = { kind: 'page', pageId: id(open.pageId) };
+        break;
+      case 'variable':
+        if (open.mode !== 'side' && open.mode !== 'center' && open.mode !== 'page') return fail('Invalid button page mode');
+        settings.open = { kind: 'variable', variableId: id(open.variableId), mode: open.mode };
         break;
       case 'url': {
         const url = databaseButtonUrl(text(open.url, 'button URL', 2000));
@@ -594,6 +604,8 @@ function buttonSettings(raw: unknown): DbButtonSettings {
       if (typeof step !== 'string' || !steps.includes(step as DbButtonStep)) return fail('Unknown button step');
       return step as DbButtonStep;
     });
+    // Orders saved before navigation became a step opened the destination last.
+    if (settings.open && !requested.includes('open') && requested.length === steps.length - 1) requested.push('open');
     if (requested.length !== steps.length || new Set(requested).size !== steps.length)
       return fail('The button step order must include every step once');
     if (requested.some((step, index) => step !== steps[index])) settings.order = requested;

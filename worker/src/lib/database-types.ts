@@ -56,11 +56,12 @@ export type DbViewAggregation =
 export const DATABASE_BUTTON_TARGET_TYPES = [
   'title', 'text', 'number', 'select', 'multi_select', 'status', 'date', 'checkbox', 'url', 'email', 'phone_number',
 ] as const;
-export type DbButtonOpen =
+export type DbButtonOpenTarget =
   | { kind: 'row'; mode: DbRowOpenMode }
   | { kind: 'created'; mode: DbRowOpenMode }
   | { kind: 'page'; pageId: string }
   | { kind: 'url'; url: string };
+export type DbButtonOpen = DbButtonOpenTarget | { kind: 'variable'; variableId: string; mode: DbRowOpenMode };
 export type DbButtonEdit = {
   propertyId: string;
   propertyType: (typeof DATABASE_BUTTON_TARGET_TYPES)[number];
@@ -94,12 +95,15 @@ export type DbButtonMessagePart =
   | { type: 'context'; value: (typeof BUTTON_MESSAGE_CONTEXT)[number] };
 export const buttonMessageProperty = (property: Pick<DbProperty, 'type'>) =>
   !['button', 'file', 'relation'].includes(property.type);
-export interface DbButtonVariable {
+export type DbButtonPageReference =
+  | { kind: 'row' }
+  | { kind: 'created' }
+  | { kind: 'page'; pageId: string };
+export type DbButtonVariable = {
   id: string;
   name: string;
-  formula: string;
-}
-export type DbButtonStep = 'confirm' | 'editRow' | `editPages:${number}` | 'create' | 'notify' | `variables:${number}`;
+} & ({ formula: string; page?: never } | { page: DbButtonPageReference; formula?: never });
+export type DbButtonStep = 'confirm' | 'editRow' | `editPages:${number}` | 'create' | 'notify' | 'open' | `variables:${number}`;
 export type DbButtonPhase = 'beforeConfirmation' | 'afterConfirmation';
 export interface DbButtonSettings {
   label?: string;
@@ -410,6 +414,8 @@ export interface DbData {
   rowHistory?: DbRowHistoryResult;
   /** Only returned by the button mutation that created the item. */
   buttonCreatedItem?: DbButtonCreatedItem;
+  /** Navigation requested by the button phase that just completed. */
+  buttonOpened?: DbButtonOpenTarget;
   views: DbView[];
   defaultViewId: string;
   templates?: DbTemplate[];
