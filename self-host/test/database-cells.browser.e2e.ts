@@ -3506,8 +3506,16 @@ try {
       .count(),
     0,
   );
-  await popup().getByRole('combobox').fill('프런트');
-  await popup().getByRole('combobox').press('Enter');
+  const tagSearch = popup().getByRole('combobox');
+  await tagSearch.fill('프런트');
+  await tagSearch.press('Enter');
+  assert.equal(await popup().getByRole('option', { name: '프런트엔드', exact: true }).getAttribute('aria-selected'), 'true');
+  await popup().getByRole('button', { name: t('dbx.cell.removeOption', { name: '프런트엔드' }), exact: true }).click();
+  await waitValue('alpha', 'tags', ['back']);
+  await tagSearch.fill('');
+  await tagSearch.press('Backspace');
+  await waitValue('alpha', 'tags', []);
+  await popup().getByRole('option', { name: '백엔드', exact: true }).click();
   await waitValue('alpha', 'tags', ['back']);
   await popup()
     .getByRole('button', { name: t('dbx.cell.clear'), exact: true })

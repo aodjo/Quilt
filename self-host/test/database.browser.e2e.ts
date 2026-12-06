@@ -414,8 +414,39 @@ try {
       '["frontend","backend"]',
     'Multi-select must save immediately while its picker stays open',
   );
+  const backTag = tags.getByRole('option', { name: '백엔드', exact: true });
+  await backTag.click();
+  assert.equal(await backTag.getAttribute('aria-selected'), 'true');
+  const removeBackTag = tags.getByRole('button', { name: t('dbx.cell.removeOption', { name: '백엔드' }), exact: true });
+  await removeBackTag.click();
+  assert.equal(await backTag.getAttribute('aria-selected'), 'false');
+  await poll((data) => JSON.stringify(data.rows.find(({ id }) => id === 'alpha')?.cells.tags) === '["frontend"]',
+    'Removing a token should leave the other tag selected');
+  await backTag.click();
+  await removeBackTag.waitFor();
+  const tagSearch = tags.getByRole('combobox');
+  const tagColors = tags.getByRole('group', { name: t('dbx.cell.optionColors'), exact: true });
+  await tagSearch.fill('백엔드');
+  await tagSearch.press('Alt+Enter');
+  await tagColors.getByRole('button', { name: t('dbx.property.color.orange'), exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await tagSearch.waitFor();
+  assert.equal(await tagSearch.inputValue(), '백엔드');
+  await tags.getByTitle(t('dbx.cell.changeOptionColor', { name: '백엔드' }), { exact: true }).click();
+  await tagColors.getByRole('button', { name: t('dbx.property.color.blue'), exact: true }).click();
+  await tagColors.waitFor({ state: 'hidden' });
+  await tags.getByRole('option', { name: '백엔드', exact: true }).locator('.qdb-color-blue').waitFor();
+  await poll((data) => {
+    const tag = data.schema.properties.find(({ id }) => id === 'tags')?.options?.find(({ id }) => id === 'backend');
+    return tag?.color === 'blue' &&
+      JSON.stringify(data.rows.find(({ id }) => id === 'alpha')?.cells.tags) === '["frontend","backend"]';
+  }, 'Recoloring must preserve both selected tags');
   await page.keyboard.press('Escape');
   await tags.waitFor({ state: 'hidden' });
+  await page.reload();
+  const backendChips = page.locator('.qdb-table [data-property-id="tags"] .qdb-color-blue').filter({ hasText: '백엔드' });
+  await backendChips.first().waitFor();
+  assert.equal(await backendChips.count(), 2);
   const changedDue = `${today.slice(0, 7)}-17`;
   await activate('due');
   const date = page.getByRole('dialog', { name: '마감일', exact: true });
@@ -438,7 +469,7 @@ try {
     ),
   );
   console.log(
-    'Verified: select/status IDs, multi-select IDs, dates and booleans use real persisted typed values',
+    'Verified: typed cells persist, selected tags remain selected on repeat click, tokens remove individually, and option colors survive reload across rows',
   );
 
   stage = 'formula and relation rollup';
