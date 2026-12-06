@@ -1712,6 +1712,100 @@ try {
   await groupPage.close();
   console.log('Verified: individual tag placements, shared table edits, prefilled cards, and isolated timeline membership moves');
 
+  stage = 'default status follows changes for existing unset and newly created rows';
+  const defaultStatusSource = await create('기본 상태 검증');
+  const defaultStatusEndpoint = `/api/database/${defaultStatusSource.id}`;
+  const defaultStatusGet = () => request<DbData>(owner, defaultStatusEndpoint);
+  for (const entry of [row('implicit-status', '상태 미지정'), row('explicit-status', '상태 직접 지정')])
+    await mutate({ type: 'row.add', row: entry }, defaultStatusSource.id);
+  const defaultStatusPage = await owner.newPage();
+  defaultStatusPage.setDefaultTimeout(15000);
+  defaultStatusPage.on('pageerror', (error) => errors.push(error.message));
+  await defaultStatusPage.goto(`${origin}/${defaultStatusSource.id}`);
+  await defaultStatusPage.getByRole('button', { name: t('dbx.addProperty'), exact: true }).click();
+  const defaultStatusTypePicker = defaultStatusPage.locator('.qdb-property-type-picker:popover-open');
+  const statusName = t('dbx.property.type.status');
+  await defaultStatusTypePicker.locator('[data-property-type="status"]').click();
+  await defaultStatusTypePicker.waitFor({ state: 'hidden' });
+  const defaultStatusProperty = (await defaultStatusGet()).schema.properties.find(({ type }) => type === 'status')!;
+  const [initialStatus, activeStatus, doneStatus] = defaultStatusProperty.options!;
+  assert.equal(defaultStatusProperty.statusDefaultOptionId, initialStatus.id);
+  const defaultStatusCell = (id: string) => defaultStatusPage.locator(
+    `tr[data-row-id="${id}"] [data-property-id="${defaultStatusProperty.id}"]`,
+  );
+  await defaultStatusCell('implicit-status').getByText(initialStatus.name, { exact: true }).waitFor();
+  await defaultStatusCell('explicit-status').locator('.qdb-cell-trigger').click();
+  const defaultStatusChoices = defaultStatusPage.getByRole('dialog', { name: statusName, exact: true });
+  await defaultStatusChoices.getByRole('option', { name: activeStatus.name, exact: true }).click();
+  await defaultStatusChoices.waitFor({ state: 'hidden' });
+  await mutate({ type: 'property.add', property: {
+    id: 'status-copy', name: '기본 상태 수식', type: 'formula', formula: `prop("${statusName}")`,
+  } }, defaultStatusSource.id);
+  await defaultStatusPage.reload();
+
+  const defaultStatusEditor = defaultStatusPage.locator('dialog.qdb-property-dialog');
+  const defaultReview = defaultStatusEditor.getByRole('group', {
+    name: t('dbx.property.status.confirmDefault'), exact: true,
+  });
+  const saveStatusDefault = async (choice: string, verifyCancel = false) => {
+    await openColumnPropertyEditor(defaultStatusPage, statusName);
+    await defaultStatusEditor.getByRole('combobox', { name: t('dbx.property.status.default'), exact: true }).selectOption(choice);
+    const save = defaultStatusEditor.getByRole('button', { name: t('dbx.property.save'), exact: true });
+    await save.click();
+    await defaultReview.waitFor();
+    if (verifyCancel) {
+      await defaultReview.getByRole('button', { name: t('dbx.property.cancel'), exact: true }).click();
+      await defaultReview.waitFor({ state: 'hidden' });
+      assert.equal((await defaultStatusGet()).schema.properties.find(({ id }) =>
+        id === defaultStatusProperty.id)?.statusDefaultOptionId, initialStatus.id);
+      await save.click();
+    }
+    await groupAction('property.update', () => defaultReview.getByRole('button', {
+      name: t('dbx.property.status.applyDefault'), exact: true,
+    }).click(), defaultStatusPage, defaultStatusEndpoint);
+    await defaultStatusEditor.waitFor({ state: 'hidden' });
+  };
+  await saveStatusDefault(doneStatus.id, true);
+  await defaultStatusCell('implicit-status').getByText(doneStatus.name, { exact: true }).waitFor();
+  await defaultStatusCell('explicit-status').getByText(activeStatus.name, { exact: true }).waitFor();
+  const addedWithDefault = await groupAction('row.add', () => defaultStatusPage.locator('.qdb-add-row').click(),
+    defaultStatusPage, defaultStatusEndpoint);
+  assert.equal(addedWithDefault.action.type, 'row.add');
+  const newDefaultRowId = addedWithDefault.action.row.id;
+  await defaultStatusCell(newDefaultRowId).getByText(doneStatus.name, { exact: true }).waitFor();
+  const defaultSnapshot = await defaultStatusGet();
+  assert.equal(defaultSnapshot.computed?.['implicit-status']?.['status-copy'], doneStatus.id);
+  assert.equal(defaultSnapshot.computed?.['explicit-status']?.['status-copy'], activeStatus.id);
+  assert.ok(defaultSnapshot.rows.find(({ id }) => id === newDefaultRowId)?.cells[defaultStatusProperty.id] == null);
+  await defaultStatusPage.reload();
+  await defaultStatusCell(newDefaultRowId).getByText(doneStatus.name, { exact: true }).waitFor();
+
+  const defaultStatusView = defaultSnapshot.views[0];
+  await mutate({ type: 'view.update', id: defaultStatusView.id, patch: { filters: [{
+    id: 'filter-effective-status', propertyId: defaultStatusProperty.id, operator: 'equals',
+    statusTargets: [{ type: 'option', value: doneStatus.id }],
+  }] } }, defaultStatusSource.id);
+  await defaultStatusPage.reload();
+  await defaultStatusCell('implicit-status').getByText(doneStatus.name, { exact: true }).waitFor();
+  await defaultStatusCell(newDefaultRowId).getByText(doneStatus.name, { exact: true }).waitFor();
+  assert.equal(await defaultStatusCell('explicit-status').count(), 0);
+  await mutate({ type: 'view.update', id: defaultStatusView.id, patch: { filters: [] } }, defaultStatusSource.id);
+  await defaultStatusPage.reload();
+
+  await defaultStatusCell(newDefaultRowId).locator('.qdb-cell-trigger').click();
+  await defaultStatusChoices.getByRole('option', { name: activeStatus.name, exact: true }).click();
+  await defaultStatusChoices.waitFor({ state: 'hidden' });
+  await defaultStatusCell(newDefaultRowId).locator('.qdb-cell-trigger').click();
+  await defaultStatusChoices.getByRole('button', { name: t('dbx.cell.resetStatusToDefault'), exact: true }).click();
+  await defaultStatusChoices.waitFor({ state: 'hidden' });
+  await defaultStatusCell(newDefaultRowId).getByText(doneStatus.name, { exact: true }).waitFor();
+  await saveStatusDefault('');
+  await defaultStatusCell('implicit-status').locator('.qdb-cell-empty').waitFor();
+  await defaultStatusCell(newDefaultRowId).locator('.qdb-cell-empty').waitFor();
+  await defaultStatusCell('explicit-status').getByText(activeStatus.name, { exact: true }).waitFor();
+  await defaultStatusPage.close();
+  console.log('Verified: status defaults follow schema changes without rewriting explicitly selected statuses');
+
   stage = 'status categories in the property and cell editors';
   const statusSource = await create('상태 범주 검증');
   const statusEndpoint = `/api/database/${statusSource.id}`;

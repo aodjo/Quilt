@@ -5,11 +5,12 @@ import {
   normalizeDatabase,
   validateLinkedDatabaseView,
 } from '../../worker/src/lib/database';
-import { chartValueKey, EMPTY_CHART_GROUP } from '../../worker/src/lib/database-chart';
+import { chartValueKey, databaseRowValue, EMPTY_CHART_GROUP } from '../../worker/src/lib/database-chart';
 import { databaseFixedGroupMembers, databaseGroupMembers } from '../../worker/src/lib/database-grouping';
 import { linkedViewForCurrentSchema } from '../../worker/src/lib/database-linked';
 import {
   databaseStatusCheckboxState,
+  DEFAULT_NEW_STATUS_OPTION_ID,
   defaultStatusOption,
   defaultStatusOptions,
   nextDatabaseStatusCheckboxValue,
@@ -62,17 +63,45 @@ test('new status properties seed localized choices without replacing historical 
   const add = { type: 'property.add' as const, property: { id: 'status', name: 'Status', type: 'status' as const } };
   const created = applyDatabaseMutation(initial, add);
   assert.deepEqual(created.schema.properties[1].options, defaultStatusOptions());
+  assert.equal(created.schema.properties[1].statusDefaultOptionId, DEFAULT_NEW_STATUS_OPTION_ID);
   assert.deepEqual(applyDatabaseMutation(created, add), created);
   const priorEmpty = applyDatabaseMutation(initial, {
     ...add, property: { ...add.property, options: [] },
   });
   assert.deepEqual(priorEmpty.schema.properties[1].options, []);
+  assert.equal(priorEmpty.schema.properties[1].statusDefaultOptionId, undefined);
   assert.deepEqual(applyDatabaseMutation(priorEmpty, add), priorEmpty);
   const board = initialDatabaseData('Tasks', 'board', 'ko');
+  assert.equal(board.schema.properties[1].statusDefaultOptionId, 'todo');
   assert.deepEqual(board.schema.properties[1].options?.map(({ id, name, statusCategory }) => [id, name, statusCategory]), [
     ['todo', '시작 전', 'todo'], ['doing', '진행 중', 'inProgress'], ['done', '완료', 'complete'],
   ]);
   assert.deepEqual(board.views[0].groupSettings, { propertyId: 'status', mode: 'statusCategory' });
+});
+
+test('replacing or removing a status default preserves explicit options and validates the next default', () => {
+  const initial = initialDatabaseData('Tasks', 'board');
+  const withRows = normalizeDatabase({
+    ...initial,
+    rows: [
+      { id: 'missing', cells: { title: 'Missing' } },
+      { id: 'null-status', cells: { title: 'Reset', status: null } },
+      { id: 'assigned', cells: { title: 'Assigned', status: 'todo' } },
+    ],
+  });
+  const update = (data: typeof withRows, patch: Partial<DbProperty>) =>
+    applyDatabaseMutation(data, { type: 'property.update', id: 'status', patch });
+  const effective = (data: typeof withRows) =>
+    data.rows.map((row) => databaseRowValue(data, row, data.schema.properties[1]));
+  const updated = update(withRows, { statusDefaultOptionId: 'done' });
+  assert.deepEqual(effective(updated), ['done', 'done', 'todo']);
+  assert.deepEqual(updated.rows, withRows.rows);
+  assert.throws(() => update(updated, { statusDefaultOptionId: 'unknown' }), /Default status option not found/);
+  const removed = update(updated, {
+    options: updated.schema.properties[1].options?.filter(({ id }) => id !== 'done'),
+  });
+  assert.deepEqual(effective(removed), [null, null, 'todo']);
+  assert.equal(removed.schema.properties[1].statusDefaultOptionId, undefined);
 });
 
 test('status checkboxes expose the category state and toggle to the first option in the target category', () => {
