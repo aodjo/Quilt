@@ -1,8 +1,17 @@
 import { validateFormula } from './database-formula';
-import type { DbButtonPhase, DbButtonSettings, DbButtonStep, DbButtonVariable } from './database-types';
+import type { DbButtonCreatePage, DbButtonPhase, DbButtonSettings, DbButtonStep, DbButtonVariable } from './database-types';
+
+export const databaseButtonCreationStep = (id?: string): DbButtonStep => id === undefined ? 'create' : `createPage:${id}`;
+
+export function databaseButtonCreations(settings: DbButtonSettings) {
+  const actions = new Map<DbButtonStep, DbButtonCreatePage & { id?: string }>();
+  if (settings.create) actions.set('create', settings.create);
+  for (const action of settings.createPages ?? []) actions.set(databaseButtonCreationStep(action.id), action);
+  return actions;
+}
 
 export function databaseButtonEdits(settings: DbButtonSettings) {
-  return [...(settings.edits ?? []), ...(settings.create?.edits ?? []),
+  return [...(settings.edits ?? []), ...[...databaseButtonCreations(settings).values()].flatMap(({ edits }) => edits ?? []),
     ...(settings.editPages?.flatMap(({ edits }) => edits) ?? [])];
 }
 
@@ -12,7 +21,7 @@ export function databaseButtonSteps(settings: DbButtonSettings): DbButtonStep[] 
   settings.variables?.forEach((_, index) => defaults.push(`variables:${index}`));
   if (settings.edits?.length) defaults.push('editRow');
   settings.editPages?.forEach((_, index) => defaults.push(`editPages:${index}`));
-  if (settings.create) defaults.push('create');
+  defaults.push(...databaseButtonCreations(settings).keys());
   if (settings.pageIcon !== undefined) defaults.push('pageIcon');
   if (settings.notify) defaults.push('notify');
   if (settings.open) defaults.push('open');
@@ -30,7 +39,7 @@ export function databaseButtonPhaseSteps(settings: DbButtonSettings, phase?: DbB
 }
 
 export function databaseButtonUsesSequence(settings?: DbButtonSettings) {
-  return !!(settings?.order?.length || settings?.create || settings?.notify || settings?.editPages?.length ||
+  return !!(settings?.order?.length || settings?.create || settings?.createPages?.length || settings?.notify || settings?.editPages?.length ||
     settings?.variables?.length || settings?.pageIcon !== undefined || Array.isArray(settings?.confirm?.message) ||
     settings?.edits?.some(({ formula }) => formula !== undefined));
 }
@@ -69,19 +78,21 @@ export function databaseButtonVariableError(settings: DbButtonSettings): string 
     names.add(id);
     names.add(label);
   }
-  let created = false;
+  const creations = databaseButtonCreations(settings);
+  const created = new Set<DbButtonStep>();
   for (const [step, available] of databaseButtonVariableScopes(settings)) {
     const scalar = databaseButtonFormulaVariables(available);
     const scope = databaseButtonVariableNames(scalar);
     let formulae: string[] = [];
     if (step.startsWith('variables:')) {
       const definitions = settings.variables![Number(step.slice('variables:'.length))];
-      if (!created && definitions.some(({ page }) => page?.kind === 'created'))
+      if (definitions.some(({ page }) => page?.kind === 'created' && !created.has(databaseButtonCreationStep(page.creationId))))
         return 'Add the page before assigning it to a variable.';
       formulae = definitions.flatMap(({ formula }) => formula === undefined ? [] : [formula]);
     } else if (step === 'open') {
       const destination = settings.open;
-      if (destination?.kind === 'created' && !created) return 'Add the page before opening it.';
+      if (destination?.kind === 'created' && !created.has(databaseButtonCreationStep(destination.creationId)))
+        return 'Add the page before opening it.';
       if (destination?.kind === 'variable' && !available.some(({ id, page }) => id === destination.variableId && !!page))
         return 'Define a page variable before opening it.';
     } else if (step === 'notify' || step === 'confirm') {
@@ -94,11 +105,11 @@ export function databaseButtonVariableError(settings: DbButtonSettings): string 
         }
       }
     } else {
-      const edits = step === 'editRow' ? settings.edits : step === 'create' ? settings.create?.edits :
-        step.startsWith('editPages:') ? settings.editPages![Number(step.slice('editPages:'.length))].edits : undefined;
+      const edits = step === 'editRow' ? settings.edits :
+        step.startsWith('editPages:') ? settings.editPages![Number(step.slice('editPages:'.length))].edits : creations.get(step)?.edits;
       formulae = edits?.flatMap(({ formula }) => formula === undefined ? [] : [formula]) ?? [];
     }
-    if (step === 'create') created = true;
+    if (creations.has(step)) created.add(step);
     for (const formula of formulae) {
       const error = validateFormula(formula, scope);
       if (error) return error;

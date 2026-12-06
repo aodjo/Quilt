@@ -8,6 +8,7 @@ import {
   DATABASE_VIEW_TYPES,
   MAX_BUTTON_CONFIRMATION_LENGTH,
   type DbData,
+  type DbButtonCreatePage,
   type DbButtonCreatedItem,
   type DbButtonEdit,
   type DbButtonEditPages,
@@ -68,7 +69,7 @@ import {
 import { databaseRowLayoutTabRelation, databaseRowLayoutTabRows } from '../lib/database-row-layout';
 import { evaluateDatabase, evaluateDatabaseButtonValues } from '../lib/database-formula';
 import { renderDatabaseButtonMessage } from '../lib/database-button-message';
-import { databaseButtonNeedsBeforeConfirmation, databaseButtonPhaseSteps, databaseButtonSteps, databaseButtonUsesSequence } from '../lib/database-button';
+import { databaseButtonCreations, databaseButtonNeedsBeforeConfirmation, databaseButtonPhaseSteps, databaseButtonSteps, databaseButtonUsesSequence } from '../lib/database-button';
 import { compileFilterExpressions, filterConditions } from '../lib/database-filters';
 import { matchesDatabaseFilter } from '../lib/database-filter-match';
 import { databaseRowValue, projectChartGroupScopes } from '../lib/database-chart';
@@ -1841,6 +1842,7 @@ interface DatabaseMutationResult {
   data: DbData;
   rowHistory?: DbRowHistoryResult;
   buttonCreatedItem?: DbButtonCreatedItem;
+  buttonCreatedItems?: Record<string, DbButtonCreatedItem>;
   buttonOpened?: DbButtonOpenTarget;
   buttonConfirmationMessage?: string;
 }
@@ -2031,7 +2033,7 @@ async function buttonTargetCells(
 }
 
 async function prepareButtonItem(
-  target: ButtonDatabaseWrite, create: NonNullable<DbButtonSettings['create']>, actor: string, now: Date,
+  target: ButtonDatabaseWrite, create: DbButtonCreatePage, actor: string, now: Date,
   resolveCells: ButtonCellsResolver,
 ): Promise<DbButtonCreatedItem> {
   const data = target.data;
@@ -2132,11 +2134,11 @@ interface ButtonConfirmationSnapshot {
 async function databaseButtonReceipt(
   db: D1Database, source: Page, id: string, actor: string, hash: string,
 ) {
-  const existing = await db.prepare(`SELECT actor_id,request_hash,variables_json,open_target_json,confirmation_json,
+  const existing = await db.prepare(`SELECT actor_id,request_hash,variables_json,open_target_json,confirmation_json,created_items_json,
     target_id AS databaseId,row_id AS rowId,child_id AS pageId
     FROM database_button_runs WHERE source_id=? AND source_created_at=? AND request_id=?`)
     .bind(source.id, source.createdAt, id).first<{ actor_id: string; request_hash: string; variables_json: string | null;
-      open_target_json: string | null; confirmation_json: string | null } &
+      open_target_json: string | null; confirmation_json: string | null; created_items_json: string | null } &
       { [Key in keyof DbButtonCreatedItem]: string | null }>();
   if (!existing) return;
   if (existing.actor_id !== actor || existing.request_hash !== hash)
@@ -2144,10 +2146,27 @@ async function databaseButtonReceipt(
   const { databaseId, rowId, pageId } = existing;
   return {
     created: databaseId && rowId && pageId ? { databaseId, rowId, pageId } : undefined,
+    createdItems: existing.created_items_json ? JSON.parse(existing.created_items_json) as Record<string, DbButtonCreatedItem> : undefined,
     variables: existing.variables_json ? JSON.parse(existing.variables_json) as Record<string, ButtonVariableValue> : undefined,
     opened: existing.open_target_json ? JSON.parse(existing.open_target_json) as DbButtonOpenTarget : undefined,
     confirmation: existing.confirmation_json ? JSON.parse(existing.confirmation_json) as ButtonConfirmationSnapshot : undefined,
   };
+}
+
+async function restoreDatabaseButtonResult(
+  c: Context<AppEnv>, source: Page, receipt: NonNullable<Awaited<ReturnType<typeof databaseButtonReceipt>>>,
+) {
+  const { created, createdItems, opened, confirmation } = receipt;
+  if (created) await validateButtonOpenPage(c, source, created.pageId);
+  for (const item of Object.values(createdItems ?? {})) await validateButtonOpenPage(c, source, item.pageId);
+  if (opened?.kind === 'page') await validateButtonOpenPage(c, source, opened.pageId);
+  const dependencies = confirmation?.dependencies;
+  const actor = c.get('userId');
+  if (dependencies?.length && !await c.env.DB.prepare(`SELECT 1 WHERE ${canReadButtonDependencies('?', '?', '?', true)}`)
+    .bind(JSON.stringify(dependencies), source.workspaceId ?? null, actor, actor, actor, actor).first())
+    return deny('A source used by the confirmation is no longer accessible', 403);
+  return { buttonCreatedItem: created, buttonCreatedItems: createdItems, buttonOpened: opened,
+    buttonConfirmationMessage: confirmation?.message };
 }
 
 async function prepareButtonNotification(
@@ -2199,16 +2218,7 @@ async function runButtonWithEffects(
     const old = await stored(db, source);
     const key = [source.id, source.createdAt, requestId];
     const existing = await databaseButtonReceipt(db, source, requestId, actor, hash);
-    if (existing) {
-      if (existing.created) await validateButtonOpenPage(c, source, existing.created.pageId);
-      if (existing.opened?.kind === 'page') await validateButtonOpenPage(c, source, existing.opened.pageId);
-      const dependencies = existing.confirmation?.dependencies;
-      if (dependencies?.length && !await db.prepare(`SELECT 1 WHERE ${canReadButtonDependencies('?', '?', '?', true)}`)
-        .bind(JSON.stringify(dependencies), source.workspaceId ?? null, actor, actor, actor, actor).first())
-        return deny('A source used by the confirmation is no longer accessible', 403);
-      return { page: source, data: old.data, buttonCreatedItem: existing.created, buttonOpened: existing.opened,
-        buttonConfirmationMessage: existing.confirmation?.message };
-    }
+    if (existing) return { page: source, data: old.data, ...await restoreDatabaseButtonResult(c, source, existing) };
 
     const settings = databaseButtonForRun(old.data, action);
     if (!old.data.rows.some(({ id }) => id === action.id)) return deny('Row not found', 404);
@@ -2225,11 +2235,10 @@ async function runButtonWithEffects(
       // A successful concurrent continuation may have released the captured values.
       const finished = await databaseButtonReceipt(db, source, requestId, actor, hash);
       if (!finished) return deny('The captured button variables are unavailable', 409);
-      if (finished.created) await validateButtonOpenPage(c, source, finished.created.pageId);
-      if (finished.opened?.kind === 'page') await validateButtonOpenPage(c, source, finished.opened.pageId);
-      return { page: source, data: (await stored(db, source)).data, buttonCreatedItem: finished.created, buttonOpened: finished.opened };
+      return { page: source, data: (await stored(db, source)).data, ...await restoreDatabaseButtonResult(c, source, finished) };
     }
     const activeSteps = databaseButtonPhaseSteps(settings, phase);
+    const creationSteps = databaseButtonCreations(settings);
     const sourceWrite: ButtonDatabaseWrite = {
       page: source, previous: old, data: old.data, children: [], editedPages: new Set(),
     };
@@ -2263,16 +2272,21 @@ async function runButtonWithEffects(
     const resolveCells: ButtonCellsResolver = (edits, destination) => buttonTargetCells(c, evaluation, edits, destination);
     const activity = workspaceActivityActor(c.get('user'));
     let created = previousPhase?.created;
+    const previousItems = new Map(Object.entries(previousPhase?.createdItems ?? {}));
+    const createdItems = new Map(previousItems);
     let opened: DbButtonOpenTarget | undefined;
     let notice: Awaited<ReturnType<typeof prepareButtonNotification>>;
     for (const step of activeSteps) {
-      if (step === 'editRow') {
+      const creation = creationSteps.get(step);
+      if (creation) {
+        const item = await prepareButtonItem(await loadTarget(creation.databaseId), creation, actor, ranAt, resolveCells);
+        if (creation.id === undefined) created = item;
+        else createdItems.set(creation.id, item);
+      } else if (step === 'editRow') {
         const data = sourceWrite.data;
         sourceWrite.data = applyDatabaseMutation(data, {
           type: 'row.update', id: action.id, cells: await resolveCells(settings.edits!, data),
         }, actor);
-      } else if (step === 'create') {
-        created = await prepareButtonItem(await loadTarget(settings.create!.databaseId), settings.create!, actor, ranAt, resolveCells);
       } else if (step === 'pageIcon') {
         await prepareButtonPageIcon(c, sourceWrite, action.id, settings.pageIcon!);
       } else if (step === 'notify') {
@@ -2283,10 +2297,15 @@ async function runButtonWithEffects(
         if (destination.kind === 'variable') {
           const reference = variables.get(destination.variableId)?.page;
           if (!reference) return deny('This button page variable is unavailable', 409);
-          target = reference.kind === 'page' ? reference : { kind: reference.kind, mode: destination.mode };
+          target = reference.kind === 'page' ? reference : { ...reference, mode: destination.mode };
         } else target = destination;
         if (target.kind === 'page') await validateButtonOpenPage(c, source, target.pageId);
-        if (target.kind === 'created' && !created) return deny('Add the page before opening it', 409);
+        if (target.kind === 'created') {
+          const item = target.creationId === undefined ? created : createdItems.get(target.creationId);
+          if (!item) return deny('Add the page before opening it', 409);
+          const previous = target.creationId === undefined ? previousPhase?.created : previousItems.get(target.creationId);
+          if (previous) await validateButtonOpenPage(c, source, previous.pageId);
+        }
         opened = target;
       } else if (step.startsWith('variables:')) {
         const definitions = settings.variables![Number(step.slice('variables:'.length))];
@@ -2296,9 +2315,6 @@ async function runButtonWithEffects(
         await prepareButtonPageEdits(c, await loadTarget(edit.databaseId), edit, plans, ranAt, resolveCells);
       }
     }
-    if (previousPhase?.created && opened?.kind === 'created')
-      await validateButtonOpenPage(c, source, previousPhase.created.pageId);
-
     let confirmation: ButtonConfirmationSnapshot | undefined;
     const confirmationMessage = settings.confirm?.message;
     if (phase === 'beforeConfirmation' && Array.isArray(confirmationMessage)) {
@@ -2373,14 +2389,16 @@ async function runButtonWithEffects(
     )` : '';
     // Publishing the receipt requires every write. A failed compare-and-swap
     // trips the NOT NULL constraint and rolls the entire D1 batch back.
+    const additionalItems = createdItems.size ? Object.fromEntries(createdItems) : undefined;
     const receipt = db.prepare(`INSERT INTO database_button_runs
-      (source_id,source_created_at,request_id,actor_id,request_hash,target_id,row_id,child_id,variables_json,open_target_json,confirmation_json)
+      (source_id,source_created_at,request_id,actor_id,request_hash,target_id,row_id,child_id,variables_json,open_target_json,confirmation_json,created_items_json)
       VALUES (?,?,?,?,CASE WHEN ${writes.map(() => tokenExists).join(' AND ')} ${readsUnchanged}
-        ${allowedDependencies ? `AND ${allowedDependencies}` : ''} THEN ? END,?,?,?,?,?,?)`)
+        ${allowedDependencies ? `AND ${allowedDependencies}` : ''} THEN ? END,?,?,?,?,?,?,?)`)
       .bind(...key, actor, ...writes.flatMap(({ id, token }) => [id, token]),
         ...(externalReads.length ? [JSON.stringify(externalReads), source.workspaceId ?? null, actor, actor, actor, actor] : []),
         ...dependencyArgs, hash, created?.databaseId ?? null, created?.rowId ?? null, created?.pageId ?? null,
-        resumedValues, opened ? JSON.stringify(opened) : null, confirmation ? JSON.stringify(confirmation) : null);
+        resumedValues, opened ? JSON.stringify(opened) : null, confirmation ? JSON.stringify(confirmation) : null,
+        additionalItems ? JSON.stringify(additionalItems) : null);
     const notifications = notice ? [recordButtonNotifications(db, {
       pageId: source.id, generation: source.createdAt, requestId, rowId: action.id,
       actorName: activity.authorName, ...notice, createdAt: ranAt.getTime(),
@@ -2397,7 +2415,7 @@ async function runButtonWithEffects(
         continue;
       throw error;
     }
-    return { page: source, data: sourceWrite.data, buttonCreatedItem: created, buttonOpened: opened,
+    return { page: source, data: sourceWrite.data, buttonCreatedItem: created, buttonCreatedItems: additionalItems, buttonOpened: opened,
       buttonConfirmationMessage: confirmation?.message };
   }
   return deny('The database changed repeatedly. Please retry.', 409);
@@ -2595,6 +2613,7 @@ databaseRouter.post('/:id/mutate', async (c) => {
     const data = await decorate(c, result.page, result.data);
     return c.json({ ...data, ...(result.rowHistory && { rowHistory: result.rowHistory }),
       ...(result.buttonCreatedItem && { buttonCreatedItem: result.buttonCreatedItem }),
+      ...(result.buttonCreatedItems && { buttonCreatedItems: result.buttonCreatedItems }),
       ...(result.buttonOpened && { buttonOpened: result.buttonOpened }),
       ...(result.buttonConfirmationMessage !== undefined && { buttonConfirmationMessage: result.buttonConfirmationMessage }) });
   } catch (error) {

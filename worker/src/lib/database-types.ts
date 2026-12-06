@@ -58,7 +58,7 @@ export const DATABASE_BUTTON_TARGET_TYPES = [
 ] as const;
 export type DbButtonOpenTarget =
   | { kind: 'row'; mode: DbRowOpenMode }
-  | { kind: 'created'; mode: DbRowOpenMode }
+  | { kind: 'created'; mode: DbRowOpenMode; creationId?: string }
   | { kind: 'page'; pageId: string }
   | { kind: 'url'; url: string };
 export type DbButtonOpen = DbButtonOpenTarget | { kind: 'variable'; variableId: string; mode: DbRowOpenMode };
@@ -71,6 +71,12 @@ export interface DbButtonCreatedItem {
   rowId: string;
   pageId: string;
 }
+export interface DbButtonCreatePage {
+  databaseId: string | null;
+  templateId?: string | null;
+  edits?: DbButtonEdit[];
+}
+export const MAX_BUTTON_PAGE_CREATE_ACTIONS = 5;
 export const MAX_BUTTON_PAGE_EDIT_ACTIONS = 5;
 export interface DbButtonEditPages {
   databaseId: string | null;
@@ -99,13 +105,15 @@ export const buttonMessageProperty = (property: Pick<DbProperty, 'type'>) =>
   !['button', 'file', 'relation'].includes(property.type);
 export type DbButtonPageReference =
   | { kind: 'row' }
-  | { kind: 'created' }
+  | { kind: 'created'; creationId?: string }
   | { kind: 'page'; pageId: string };
 export type DbButtonVariable = {
   id: string;
   name: string;
 } & ({ formula: string; page?: never } | { page: DbButtonPageReference; formula?: never });
-export type DbButtonStep = 'confirm' | 'editRow' | `editPages:${number}` | 'create' | 'pageIcon' | 'notify' | 'open' | `variables:${number}`;
+export type DbButtonStep =
+  | 'confirm' | 'editRow' | `editPages:${number}` | 'create' | `createPage:${string}`
+  | 'pageIcon' | 'notify' | 'open' | `variables:${number}`;
 export type DbButtonPhase = 'beforeConfirmation' | 'afterConfirmation';
 export interface DbButtonSettings {
   label?: string;
@@ -120,11 +128,8 @@ export interface DbButtonSettings {
     recipients: { kind: 'people'; userIds: string[] } | { kind: 'property'; propertyId: string };
     message: DbButtonMessage;
   };
-  create?: {
-    databaseId: string | null;
-    templateId?: string | null;
-    edits?: DbButtonEdit[];
-  };
+  create?: DbButtonCreatePage;
+  createPages?: Array<DbButtonCreatePage & { id: string }>;
 }
 export interface DbProperty {
   id: string;
@@ -417,6 +422,7 @@ export interface DbData {
   rowHistory?: DbRowHistoryResult;
   /** Only returned by the button mutation that created the item. */
   buttonCreatedItem?: DbButtonCreatedItem;
+  buttonCreatedItems?: Record<string, DbButtonCreatedItem>;
   /** Navigation requested by the button phase that just completed. */
   buttonOpened?: DbButtonOpenTarget;
   buttonConfirmationMessage?: string;

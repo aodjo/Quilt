@@ -480,6 +480,63 @@ test('button navigation resolves page variables in their phase and preserves the
   }
 });
 
+test('button page creation steps keep independent destinations and references across confirmation', async () => {
+  const f = await fixture();
+  try {
+    const firstTarget = await f.create('First destination');
+    const otherTarget = await f.create('Follow-up destination');
+    await f.addRow('trigger', 'Trigger');
+    const settings: DbButtonSettings = {
+      create: { databaseId: firstTarget.id, templateId: null,
+        edits: [{ propertyId: 'title', propertyType: 'title', value: 'Main task' }] },
+      createPages: [{ id: 'follow-up', databaseId: otherTarget.id, templateId: null,
+        edits: [{ propertyId: 'title', propertyType: 'title', value: 'Follow-up task' }] }],
+      variables: [[{ id: 'created-page', name: 'Follow-up page', page: { kind: 'created', creationId: 'follow-up' } }]],
+      confirm: { message: 'Continue?', accept: 'Continue', cancel: 'Cancel' },
+      open: { kind: 'variable', variableId: 'created-page', mode: 'center' },
+      order: ['createPage:follow-up', 'variables:0', 'confirm', 'create', 'open'],
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'launch', name: 'Create two pages', type: 'button', button: settings } });
+    const run = { type: 'row.runButton', id: 'trigger', propertyId: 'launch', expected: settings, requestId: crypto.randomUUID() } as const;
+    const before = await f.mutate({ ...run, phase: 'beforeConfirmation' });
+    const followUp = before.buttonCreatedItems?.['follow-up'];
+    assert.ok(followUp);
+    assert.equal(followUp.databaseId, otherTarget.id);
+    assert.equal(before.buttonCreatedItem, undefined);
+    assert.equal(before.buttonOpened, undefined);
+    const finish = { ...run, phase: 'afterConfirmation' } as const;
+    for (const result of await Promise.all([f.mutate(finish), f.mutate(finish)])) {
+      assert.equal(result.buttonCreatedItem?.databaseId, firstTarget.id);
+      assert.deepEqual(result.buttonCreatedItems, { 'follow-up': followUp });
+      assert.deepEqual(result.buttonOpened, { kind: 'created', creationId: 'follow-up', mode: 'center' });
+    }
+    const read = async (id: string) => (await (await f.req('owner', `/api/database/${id}`)).json()) as DbData;
+    assert.deepEqual((await read(firstTarget.id)).rows.map(({ cells }) => cells.title), ['Main task']);
+    assert.deepEqual((await read(otherTarget.id)).rows.map(({ pageId, cells }) => [pageId, cells.title]),
+      [[followUp.pageId, 'Follow-up task']]);
+
+    const premature = { ...settings, variables: undefined, open: { kind: 'created', creationId: 'follow-up', mode: 'page' },
+      order: ['open', 'createPage:follow-up', 'confirm', 'create'] };
+    const invalid = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+      type: 'property.update', id: 'launch', patch: { button: premature },
+    });
+    assert.equal(invalid.status, 400);
+
+    const unavailable: DbButtonSettings = {
+      create: settings.create,
+      createPages: [{ id: 'unavailable', databaseId: 'missing-target' }],
+    };
+    await f.mutate({ type: 'property.update', id: 'launch', patch: { button: unavailable } });
+    const failed = await f.req('owner', f.endpoint + '/mutate', 'POST',
+      { ...run, expected: unavailable, requestId: crypto.randomUUID() });
+    assert.equal(failed.status, 404);
+    assert.equal((await read(firstTarget.id)).rows.length, 1);
+    assert.equal((await read(otherTarget.id)).rows.length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
 test('page icon buttons materialize and edit only the pressed row in the configured phase', async () => {
   const f = await fixture();
   try {

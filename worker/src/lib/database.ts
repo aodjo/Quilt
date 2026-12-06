@@ -1,5 +1,6 @@
 import type {
   DbAggregation,
+  DbButtonCreatePage,
   DbButtonEdit,
   DbButtonEditPages,
   DbButtonMessage,
@@ -43,6 +44,7 @@ import {
   DATABASE_BUTTON_TARGET_TYPES,
   BUTTON_MESSAGE_CONTEXT,
   MAX_BUTTON_CONFIRMATION_LENGTH,
+  MAX_BUTTON_PAGE_CREATE_ACTIONS,
   MAX_BUTTON_MESSAGE_LENGTH,
   MAX_BUTTON_MESSAGE_PARTS,
   MAX_BUTTON_PAGE_EDIT_ACTIONS,
@@ -519,13 +521,25 @@ function buttonVariables(raw: unknown): DbButtonVariable[][] {
         return { ...identity, formula: text(variable.formula, 'variable formula', 4000).trim() };
       if (variable.formula !== undefined) return fail('Provide a formula or a page for the variable');
       const page = object(variable.page, 'button page variable');
-      if (page.kind === 'row' || page.kind === 'created') return { ...identity, page: { kind: page.kind } };
+      if (page.kind === 'row') return { ...identity, page: { kind: 'row' } };
+      if (page.kind === 'created') return { ...identity, page: {
+        kind: 'created', ...(page.creationId !== undefined && { creationId: id(page.creationId) }),
+      } };
       if (page.kind === 'page') return { ...identity, page: { kind: 'page', pageId: id(page.pageId) } };
       return fail('Unknown button page variable target');
     });
   });
   if (result.flat().length > MAX_BUTTON_VARIABLES) fail('Too many button variables');
   return result;
+}
+
+function buttonPageCreation(create: Record<string, unknown>): DbButtonCreatePage {
+  const edits = buttonEdits(create.edits);
+  return {
+    databaseId: create.databaseId === null ? null : id(create.databaseId),
+    ...(create.templateId !== undefined && { templateId: create.templateId === null ? null : id(create.templateId) }),
+    ...(edits && { edits }),
+  };
 }
 
 function buttonSettings(raw: unknown): DbButtonSettings {
@@ -551,7 +565,9 @@ function buttonSettings(raw: unknown): DbButtonSettings {
       case 'row':
       case 'created':
         if (open.mode !== 'side' && open.mode !== 'center' && open.mode !== 'page') return fail('Invalid button page mode');
-        settings.open = { kind: open.kind, mode: open.mode };
+        settings.open = open.kind === 'row' ? { kind: 'row', mode: open.mode } : {
+          kind: 'created', mode: open.mode, ...(open.creationId !== undefined && { creationId: id(open.creationId) }),
+        };
         break;
       case 'page':
         settings.open = { kind: 'page', pageId: id(open.pageId) };
@@ -597,16 +613,18 @@ function buttonSettings(raw: unknown): DbButtonSettings {
       settings.notify = { recipients: { kind: 'people', userIds }, message };
     } else fail('Invalid button recipient type');
   }
-  if (value.create !== undefined) {
-    const create = object(value.create, 'button page creation');
-    const initial = buttonEdits(create.edits);
-    settings.create = {
-      databaseId: create.databaseId === null ? null : id(create.databaseId),
-      ...(create.templateId !== undefined && { templateId: create.templateId === null ? null : id(create.templateId) }),
-      ...(initial && { edits: initial }),
-    };
+  if (value.create !== undefined) settings.create = buttonPageCreation(object(value.create, 'button page creation'));
+  if (value.createPages !== undefined) {
+    const actions = array(value.createPages, 'button page creation actions');
+    if (actions.length + Number(!!settings.create) > MAX_BUTTON_PAGE_CREATE_ACTIONS)
+      fail('Too many button page creation actions');
+    const creations = actions.map((raw) => {
+      const create = object(raw, 'button page creation');
+      return { id: id(create.id), ...buttonPageCreation(create) };
+    });
+    unique(creations.map(({ id }) => id), 'button page creation actions');
+    if (creations.length) settings.createPages = creations;
   }
-  if (settings.open?.kind === 'created' && !settings.create) fail('The button must create a page before opening it');
   if (value.order !== undefined) {
     const steps = databaseButtonSteps(settings);
     const requested = array(value.order, 'button step order').map((step) => {
