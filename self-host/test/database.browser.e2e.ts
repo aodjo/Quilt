@@ -278,6 +278,15 @@ try {
   await newPropertyName.waitFor();
   assert.equal(await newPropertyName.evaluate((input) => input === document.activeElement), true);
   assert.equal(await addPropertyPicker.locator('[data-property-type]').count(), 19);
+  const pickerTypeIcons = addPropertyPicker.locator('[data-property-type] .qdb-property-type-icon > svg');
+  const iconShapes = await pickerTypeIcons.evaluateAll((icons) => icons.map((icon) => icon.innerHTML));
+  assert.equal(new Set(iconShapes).size, 19, 'Each property type should have a distinct icon');
+  for (const [type, icon] of [
+    ['file', 'paperclip'], ['url', 'link-2'], ['phone_number', 'phone'], ['email', 'at-sign'],
+    ['rollup', 'layers'], ['formula', 'sigma'], ['created_by', 'user-round-plus'], ['last_edited_by', 'user-round-pen'],
+  ]) {
+    assert.equal(await addPropertyPicker.locator(`[data-property-type="${type}"] svg.lucide-${icon}`).count(), 1, type);
+  }
   await newPropertyName.fill('설명');
   const textType = addPropertyPicker.locator('[data-property-type="text"]');
   const numberType = addPropertyPicker.locator('[data-property-type="number"]');
@@ -295,6 +304,22 @@ try {
   await typeSearch.press('Enter');
   await addPropertyPicker.waitFor({ state: 'hidden' });
   assert.equal((await get()).schema.properties.find(({ name }) => name === '설명')?.icon, '📌');
+  await page.evaluate(() => localStorage.setItem('theme', 'dark'));
+  await page.reload();
+  await page.locator('.qdb-page[data-theme="dark"]').waitFor();
+  await page.getByRole('button', { name: t('dbx.addProperty'), exact: true }).click();
+  await newPropertyName.waitFor();
+  const darkIcon = await pickerTypeIcons.first().evaluate((icon) => {
+    const { width, height, color } = getComputedStyle(icon);
+    return { width, height, color, containerColor: getComputedStyle(icon.parentElement!).color };
+  });
+  assert.deepEqual([darkIcon.width, darkIcon.height], ['16px', '16px']);
+  assert.equal(darkIcon.color, darkIcon.containerColor);
+  await addPropertyPicker.screenshot({ path: join(root, '.playwright-mcp/database-property-picker-dark.png') });
+  await page.keyboard.press('Escape');
+  await addPropertyPicker.waitFor({ state: 'hidden' });
+  await page.evaluate(() => localStorage.setItem('theme', 'light'));
+  await page.reload();
   await openColumnPropertyEditor(page, '설명');
   await propertyDialog.getByLabel(t('dbx.property.name'), { exact: true }).fill('메모');
   await propertyDialog.getByRole('button', { name: t('dbx.property.save'), exact: true }).click();
@@ -307,7 +332,7 @@ try {
     0,
     'Idle rows must display values rather than a permanently open form',
   );
-  console.log('Verified: anchored property picker focuses the name, searches its two-column types, and persists the chosen name and icon');
+  console.log('Verified: anchored property picker renders distinct property icons in light and dark modes, searches types, and persists the chosen name and icon');
 
   stage = 'delayed mutation and cell draft';
   let release!: () => void,
