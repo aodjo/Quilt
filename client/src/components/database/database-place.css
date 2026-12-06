@@ -1,0 +1,87 @@
+.qdb-place-input {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px;
+}
+
+.qdb-place-input input {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  font: inherit;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+}
+
+.qdb-place-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.qdb-place-actions .modal-btn,
+.qdb-place-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.qdb-place-selected,
+.qdb-place-results .modal-btn {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  text-align: start;
+}
+
+.qdb-place-selected > span,
+.qdb-place-results span {
+  display: grid;
+  overflow-wrap: anywhere;
+}
+
+.qdb-place-selected small,
+.qdb-place-results small,
+.qdb-place-credit {
+  color: var(--text-secondary);
+}
+
+.qdb-place-results {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow: auto;
+  max-height: 220px;
+}
+
+.qdb-place-results .modal-btn {
+  width: 100%;
+}
+
+.qdb-place-input p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.qdb-place-credit {
+  justify-self: end;
+  font-size: 11px;
+}
+
+.qdb-place-cell {
+  min-width: 0;
+}
+
+.qdb-place-map {
+  width: 100%;
+  height: 180px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  box-sizing: border-box;
+}

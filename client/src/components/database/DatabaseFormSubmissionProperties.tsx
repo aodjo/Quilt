@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import type { DbFormReference, DbFormResponseQuestion, DbFormSubmissionPage, DbValue } from '../../../../worker/src/lib/database-types';
+import { databasePlaceText } from '../../../../worker/src/lib/database-place';
 import { useI18n } from '../../i18n';
 import { ApiError, searchDatabaseFormSubmissionPeople, searchDatabaseFormSubmissionRelations,
   updateDatabaseFormSubmission, uploadDatabaseFormSubmissionFile } from '../../lib/api';
@@ -14,6 +15,7 @@ interface AnswerEdit {
 function answerText(question: DbFormResponseQuestion, value: DbValue, references: DbFormReference[] | undefined,
   unknownReference: string, untitled: string) {
   if (value == null) return '';
+  if (question.type === 'place') return databasePlaceText(value);
   if (question.type === 'person' || question.type === 'relation') {
     const names = new Map(references?.map(({ id, name }) => [id, name || untitled]));
     return Array.isArray(value) ? value.map((id) => names.get(String(id)) ?? unknownReference).join(', ') : '';

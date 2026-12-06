@@ -1,5 +1,6 @@
 /** Shared database contract. Stored cells contain values, never executable code. */
 export type DbValue = string | number | boolean | null | Array<string | number | boolean | null>;
+export type DbPlace = [name: string, address: string, latitude: number | null, longitude: number | null];
 export type DbPropertyType =
   | 'title'
   | 'text'
@@ -12,6 +13,7 @@ export type DbPropertyType =
   | 'url'
   | 'email'
   | 'phone_number'
+  | 'place'
   | 'person'
   | 'file'
   | 'formula'
@@ -321,7 +323,7 @@ export type DbRowPropertySectionOperation =
 export const MAX_ROW_PINNED_PROPERTIES = 15;
 export const DATABASE_VIEW_TYPES = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart', 'form'] as const;
 export const DATABASE_FORM_PROPERTY_TYPES = [
-  'title', 'text', 'number', 'select', 'multi_select', 'date', 'checkbox', 'url', 'email', 'phone_number', 'file', 'person', 'relation',
+  'title', 'text', 'number', 'select', 'multi_select', 'date', 'checkbox', 'url', 'email', 'phone_number', 'file', 'person', 'relation', 'place',
 ] as const;
 export type DbFormPropertyType = (typeof DATABASE_FORM_PROPERTY_TYPES)[number];
 export type DbFormChoiceDisplay = 'list' | 'dropdown';

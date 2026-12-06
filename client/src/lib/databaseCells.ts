@@ -23,6 +23,7 @@ const PROPERTY_TYPE_ICONS: Record<string, string> = {
   url: '↗',
   person: '♙',
   file: '↗',
+  place: '⌖',
 };
 
 export function propertyTypeIcon(type: string) {
@@ -42,7 +43,7 @@ export function unusedDatabasePropertyName(properties: readonly DbProperty[], la
 
 export const PROPERTY_TYPE_GROUPS = [
   ['text', 'number', 'select', 'multi_select', 'status', 'date', 'person', 'file', 'checkbox', 'url', 'phone_number', 'email'],
-  ['relation', 'rollup', 'formula', 'button', 'unique_id'],
+  ['relation', 'rollup', 'formula', 'button', 'unique_id', 'place'],
   ['created_time', 'last_edited_time', 'created_by', 'last_edited_by'],
 ] as const satisfies readonly (readonly DbPropertyType[])[];
 export const PROPERTY_TYPES = PROPERTY_TYPE_GROUPS.flat();

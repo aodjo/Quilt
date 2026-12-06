@@ -10030,6 +10030,72 @@ try {
   assert.deepEqual(afterAddingExisting.schema.properties, beforeBlankForm.schema.properties);
   console.log('Verified: supported question count, cancelled view creation, title-only initialization, and later linking to an existing property');
 
+  stage = 'place questions search, choose and persist coordinates in a public form';
+  const placeFormDb = await create('장소 설문');
+  const placeEndpoint = `/api/database/${placeFormDb.id}`;
+  await page.goto(`${origin}/${placeFormDb.id}`);
+  await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.layout.form'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await openQuestionTypes();
+  await questionTypes.getByRole('button', { name: t('dbx.property.type.place'), exact: true }).click();
+  await formEditor.getByRole('textbox', { name: t('dbx.form.newQuestionName'), exact: true }).fill('방문할 장소');
+  await formEditor.getByRole('button', { name: t('dbx.form.createQuestion'), exact: true }).click();
+  const placeQuestion = formEditor.locator('.qdb-form-question-card').filter({ hasText: '방문할 장소' });
+  await placeQuestion.getByRole('checkbox', { name: t('dbx.form.required'), exact: true }).check();
+  await formEditor.getByRole('button', { name: t('dbx.form.save'), exact: true }).click();
+  await formEditor.getByRole('status').getByText(t('dbx.form.saved'), { exact: true }).waitFor();
+  await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
+  await updateFormSharing(() => audience.selectOption('public'));
+  const placePath = await formLink.getAttribute('href');
+  const placeVisitor = await browser.newPage({ locale: 'ko-KR' });
+  placeVisitor.setDefaultTimeout(8000);
+  await placeVisitor.addInitScript(() => localStorage.setItem('quilt.locale', 'ko'));
+  await placeVisitor.route('https://www.openstreetmap.org/export/embed.html?*', (route) => route.fulfill({
+    contentType: 'text/html', body: '<p>Map preview fixture</p>',
+  }));
+  await placeVisitor.route('**/api/form-responses/*/places?*', (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.has('q')) {
+      assert.equal(query.get('q'), 'Eiffel Tower');
+      return route.fulfill({ json: [['에펠탑', 'Paris, France', 48.8584, 2.2945]] });
+    }
+    assert.equal(query.get('lat'), '37.5668');
+    assert.equal(query.get('lon'), '126.9784');
+    return route.fulfill({ json: [['서울특별시청', '서울', 37.5667, 126.9783]] });
+  });
+  await placeVisitor.goto(`${origin}${placePath}`);
+  await placeVisitor.getByRole('textbox', { name: '제목', exact: true }).fill('파리 방문');
+  const submitPlace = placeVisitor.getByRole('button', { name: t('dbx.form.submit'), exact: true });
+  await submitPlace.click();
+  await placeVisitor.getByRole('alert').getByText(t('dbx.form.requiredMissing', { question: '방문할 장소' })).waitFor();
+  await placeVisitor.context().grantPermissions(['geolocation'], { origin });
+  await placeVisitor.context().setGeolocation({ latitude: 37.5668, longitude: 126.9784 });
+  await placeVisitor.getByRole('button', { name: t('dbx.place.current'), exact: true }).click();
+  await placeVisitor.getByText('서울특별시청', { exact: true }).waitFor();
+  await placeVisitor.getByRole('button', { name: t('dbx.place.change'), exact: true }).click();
+  await placeVisitor.getByRole('searchbox', { name: t('dbx.place.search'), exact: true }).fill('Eiffel Tower');
+  await placeVisitor.getByRole('button', { name: /에펠탑.*Paris/ }).click();
+  const mapLink = await placeVisitor.getByRole('link', { name: t('dbx.place.map'), exact: true }).getAttribute('href');
+  assert.equal(new URL(mapLink!).searchParams.get('mlat'), '48.8584');
+  await placeVisitor.getByRole('button', { name: t('dbx.place.preview'), exact: true }).click();
+  const mapFrame = placeVisitor.locator('iframe.qdb-place-map');
+  assert.equal(new URL((await mapFrame.getAttribute('src'))!).searchParams.get('marker'), '48.8584,2.2945');
+  await mapFrame.contentFrame().getByText('Map preview fixture').waitFor();
+  await placeVisitor.getByRole('button', { name: t('dbx.place.rename'), exact: true }).click();
+  const placeName = placeVisitor.getByRole('textbox', { name: t('dbx.place.rename'), exact: true });
+  await placeName.fill('파리 에펠탑');
+  await placeName.press('Enter');
+  await submitPlace.click();
+  await placeVisitor.getByRole('status').getByText(t('dbx.form.submitted'), { exact: true }).waitFor();
+  const savedPlaces = await request<DbData>(owner, placeEndpoint);
+  const placeProperty = savedPlaces.schema.properties.find(({ type }) => type === 'place')!;
+  assert.deepEqual(savedPlaces.rows[0].cells[placeProperty.id], ['파리 에펠탑', 'Paris, France', 48.8584, 2.2945]);
+  await page.goto(`${origin}/${placeFormDb.id}?view=${savedPlaces.defaultViewId}`);
+  await page.locator('.qdb-place-cell').getByText('파리 에펠탑', { exact: true }).waitFor();
+  await placeVisitor.close();
+  console.log('Verified: public place search, required selection, map coordinates, editing the label and persisted table values');
+
   stage = 'related pages in workspace forms and publicly accessible databases';
   const relationFormTarget = await create('연결할 프로젝트');
   const relationFormDb = await create('프로젝트 연결 양식');

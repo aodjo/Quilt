@@ -4,6 +4,7 @@ import { splitDatabaseDate } from './database-date';
 import { matchesDatabaseDateFilter, type DatabaseDateFilterContext } from './database-date-filter';
 import { filterUsesValue } from './database-filters';
 import { databaseStatusFilterMatch } from './database-status';
+import { databasePlaceText } from './database-place';
 
 export function isCompleteDatabaseFilter(filter: DbFilter) {
   if (filter.operator === 'is_relative') return !!filter.relativeDate;
@@ -14,6 +15,7 @@ export function isCompleteDatabaseFilter(filter: DbFilter) {
 }
 
 export function valueText(data: DbData, property: DbProperty, value: DbValue): string {
+  if (property.type === 'place') return databasePlaceText(value);
   const labels = new Map([
     ...(property.options ?? []).map((option) => [option.id, option.name] as const),
     ...(data.relationOptions?.[property.id] ?? []).map(
@@ -42,7 +44,8 @@ export function matchesDatabaseFilter(
   if (dateMatch !== undefined) return dateMatch;
   const expected = filter.value ?? null;
   const empty = actual === null || actual === '' || (Array.isArray(actual) && actual.length === 0);
-  const raw = normalizeSearch(Array.isArray(actual) ? actual.join(' ') : String(actual ?? ''));
+  const raw = normalizeSearch(property.type === 'place' ? databasePlaceText(actual)
+    : Array.isArray(actual) ? actual.join(' ') : String(actual ?? ''));
   const label = normalizeSearch(valueText(data, property, actual));
   const needle = normalizeSearch(String(expected ?? ''));
   switch (filter.operator) {
@@ -63,11 +66,11 @@ export function matchesDatabaseFilter(
     case 'ends_with':
       return raw.endsWith(needle) || label.endsWith(needle);
     case 'equals':
-      return Array.isArray(actual)
+      return Array.isArray(actual) && property.type !== 'place'
         ? actual.some((value) => String(value) === String(expected))
         : raw === needle || label === needle;
     case 'not_equals':
-      return Array.isArray(actual)
+      return Array.isArray(actual) && property.type !== 'place'
         ? !actual.some((value) => String(value) === String(expected))
         : raw !== needle && label !== needle;
     case 'gt':

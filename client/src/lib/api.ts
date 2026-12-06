@@ -3,7 +3,7 @@ import { databaseReaderCalendarHeaders } from './databaseCalendar';
 import type { DatabaseBlockMode } from '../../../worker/src/lib/database-block';
 import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
 import type { DbConditionalColorOperation, DbConditionalColorRule, DbFormAudience, DbFormEmailPreference, DbFormReference, DbFormResponseSchema, DbFormSharing,
-  DbFormSubmissionAccess, DbFormSubmissionPage, DbFormSubmitResult, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
+  DbFormSubmissionAccess, DbFormSubmissionPage, DbFormSubmitResult, DbLinkedPropertyOperation, DbPlace } from '../../../worker/src/lib/database-types';
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
 import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-types';
 import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
@@ -1168,6 +1168,15 @@ export function updateLinkedDatabaseColorRule(id: string, colorOperation: DbCond
 const databaseFormPath = (databaseId: string, viewId: string) =>
   `${BASE}/database/${encodeURIComponent(databaseId)}/forms/${encodeURIComponent(viewId)}`;
 const publicDatabaseFormApi = (token: string) => `${BASE}/form-responses/${encodeURIComponent(token)}`;
+
+export function searchDatabasePlaces(input: string | [number, number], lang: string, signal: AbortSignal, token?: string) {
+  const path = token ? `${publicDatabaseFormApi(token)}/places` : `${BASE}/places`;
+  const query = new URLSearchParams(typeof input === 'string' ? { q: input, lang }
+    : { lat: String(input[0]), lon: String(input[1]), lang });
+  return request<DbPlace[]>(`${path}?${query}`, {
+    signal, ...(token && { credentials: 'omit' }),
+  });
+}
 
 function uploadFormFile(path: string, file: File, anonymous = false) {
   return request<{ url: string }>(path, {

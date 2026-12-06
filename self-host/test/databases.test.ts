@@ -727,6 +727,58 @@ test('people questions enforce member selection and disappear from public forms'
   } finally { await f.close(); }
 });
 
+test('place questions store validated coordinates and only active public forms can search places', async (context) => {
+  const f = await fixture();
+  try {
+    const lookups: URL[] = [];
+    context.mock.method(globalThis, 'fetch', async (input: URL | string) => {
+      const url = new URL(input);
+      lookups.push(url);
+      return Response.json({ features: [
+        { geometry: { type: 'Point', coordinates: [2.2945, 48.8584] }, properties: { name: 'Eiffel Tower', city: 'Paris', country: 'France' } },
+        { geometry: { type: 'Point', coordinates: [190, 50] }, properties: { name: 'Invalid' } },
+      ] });
+    });
+    const [table] = (await f.get()).views;
+    await f.mutate({ type: 'property.add', property: { id: 'visit', name: 'Visit', type: 'place' } });
+    await f.mutate({ type: 'view.add', view: { ...table, id: 'visit-form', type: 'form', form: {
+      questions: [{ propertyId: 'title' }, { propertyId: 'visit', required: true }], workspaceResponses: true,
+    } } });
+    const workspacePath = `${f.endpoint}/forms/visit-form`;
+    const publication = await f.req('owner', `${workspacePath}/sharing`, 'PUT', { audience: 'public' });
+    assert.equal(publication.status, 200);
+    const { publicToken } = await publication.json() as DbFormSharing;
+    const target = `/api/form-responses/${publicToken}`;
+    assert.equal((await f.req('anonymous', '/api/places?q=Eiffel')).status, 401);
+    assert.equal((await f.req('anonymous', '/api/form-responses/missing/places?q=Eiffel')).status, 404);
+    assert.equal((await f.req('anonymous', `${target}/places?lat=99&lon=2`)).status, 400);
+    assert.equal(lookups.length, 0);
+    const location = ['Eiffel Tower', 'Paris, France', 48.8584, 2.2945];
+    const response = await f.req('anonymous', `${target}/places?${new URLSearchParams({ q: '에펠탑', lang: 'ko' })}`);
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.deepEqual(await response.json(), [location]);
+    assert.equal(lookups[0].host, 'photon.komoot.io');
+    assert.equal(lookups[0].searchParams.get('q'), '에펠탑');
+    assert.equal(lookups[0].searchParams.has('lang'), false);
+    const reverse = await f.req('owner', '/api/places?lat=48.8584&lon=2.2945&lang=en');
+    assert.equal(reverse.status, 200);
+    assert.equal(lookups[1].pathname, '/reverse');
+    assert.equal(lookups[1].searchParams.get('lang'), 'en');
+
+    const respond = (visit: unknown) => f.req('anonymous', target, 'POST', {
+      submissionId: crypto.randomUUID(), answers: { title: 'Trip', visit },
+    });
+    for (const invalid of [null, 'Paris', ['Paris', '', 91, 2], ['Paris', '', null, null]])
+      assert.equal((await respond(invalid)).status, 400);
+    const submitted = await respond(location);
+    assert.equal(submitted.status, 200, await submitted.clone().text());
+    assert.deepEqual((await f.get()).rows[0].cells.visit, location);
+    assert.equal((await f.req('owner', `${workspacePath}/sharing`, 'PUT', { audience: 'closed' })).status, 200);
+    assert.equal((await f.req('anonymous', `${target}/places?q=Eiffel`)).status, 404);
+    assert.equal(lookups.length, 2);
+  } finally { await f.close(); }
+});
+
 test('form relation answers only use readable, live rows from the configured target', async () => {
   const f = await fixture();
   try {

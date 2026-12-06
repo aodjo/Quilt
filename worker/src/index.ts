@@ -27,6 +27,7 @@ import { aiRouter } from './routes/ai';
 import { serveAuthorizedUpload } from './lib/upload-access';
 import { linkPagesRouter } from './routes/link-pages';
 import { publicDatabaseFormRouter } from './routes/databases';
+import { searchPlaces } from './lib/place-search';
 import { runScheduledMaintenance } from './lib/scheduled-maintenance';
 
 /**
@@ -71,8 +72,8 @@ export const CONTENT_SECURITY_POLICY = [
   "connect-src 'self' https://www.googleapis.com https://accounts.google.com",
   "media-src 'self' data: blob:",
   "object-src 'none'",
-  // Google Identity Services renders its consent flow in a frame it injects.
-  'frame-src https://accounts.google.com',
+  // Google sign-in consent and on-demand OpenStreetMap previews use frames.
+  'frame-src https://accounts.google.com https://www.openstreetmap.org',
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -208,6 +209,7 @@ app.use('/api/*', async (c, next) => {
 });
 
 app.route('/api/ai', aiRouter);
+app.get('/api/places', searchPlaces);
 app.route('/api', apiRouter);
 
 // An unmatched /api path must not fall through to the SPA, which would answer

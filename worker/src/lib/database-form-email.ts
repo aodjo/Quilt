@@ -1,6 +1,7 @@
 import { canSendFormEmailCopy, claimFormEmailCopies, removeFormEmailCopy, type FormEmailCopy } from '../db/database-form-email';
 import type { Bindings } from '../types';
 import type { DbFormResponseQuestion, DbFormResponseSchema, DbValue } from './database-types';
+import { databasePlaceText } from './database-place';
 
 function formEmailTransport(env: Bindings) {
   const apiKey = env.RESEND_API_KEY?.trim();
@@ -13,6 +14,7 @@ export function formEmailAvailable(env: Bindings) {
 }
 
 function formatAnswer(question: DbFormResponseQuestion, value: DbValue) {
+  if (question.type === 'place') return databasePlaceText(value);
   const option = (id: string) => question.options?.find((entry) => entry.id === id)?.name ?? id;
   if (Array.isArray(value)) return value.map((id) => option(String(id ?? ''))).join(', ');
   return typeof value === 'string' ? option(value) : String(value);

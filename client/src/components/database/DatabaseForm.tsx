@@ -26,6 +26,7 @@ import type {
 import { DatabaseFormReferenceInput, type SearchFormReferences, type SearchFormRelations } from './DatabaseFormReferenceInput';
 import { DatabaseFormAppearance, DatabaseFormCover, DatabaseFormIcon } from './DatabaseFormAppearance';
 import { DatabaseFormSettings } from './DatabaseFormSettings';
+import { DatabasePlaceInput } from './DatabasePlaceInput';
 import './database-form.css';
 
 type SaveForm = (form: DbFormView, newProperties: DbFormNewProperty[], propertyEdits: DbFormPropertyEdit[]) => Promise<unknown>;
@@ -44,6 +45,7 @@ interface FormQuestionInputProps {
   relatedPages?: DbFormReference[];
   searchPeople?: SearchFormReferences;
   searchRelatedPages?: SearchFormRelations;
+  publicToken?: string;
 }
 
 export function FormFileLinks({ value, onRemove }: { value: DbValue | undefined; onRemove?: (values: string[]) => void }) {
@@ -177,7 +179,7 @@ function ChoiceQuestionInput({ question, value, onChange }: FormQuestionInputPro
 }
 
 export function QuestionInput({ question, value, onChange, files, onFilesChange,
-  people, relatedPages, searchPeople, searchRelatedPages }: FormQuestionInputProps) {
+  people, relatedPages, searchPeople, searchRelatedPages, publicToken }: FormQuestionInputProps) {
   const { t } = useI18n();
   const inputId = useId();
   const searchRelation = useCallback((query: string, signal: AbortSignal) =>
@@ -191,7 +193,8 @@ export function QuestionInput({ question, value, onChange, files, onFilesChange,
   return <div className="qdb-form-question">
     <label htmlFor={inputId}>{question.label}{question.required && <span aria-hidden="true" className="qdb-form-required"> *</span>}</label>
     {question.description && <div className="qdb-form-question-notes" id={descriptionId}>{question.description}</div>}
-    {question.type === 'checkbox' ? <select id={inputId} value={typeof value === 'boolean' ? String(value) : ''}
+    {question.type === 'place' ? <DatabasePlaceInput id={inputId} value={value} onChange={onChange} publicToken={publicToken} descriptionId={descriptionId} />
+    : question.type === 'checkbox' ? <select id={inputId} value={typeof value === 'boolean' ? String(value) : ''}
       required={question.required} aria-describedby={descriptionId} onChange={(event) => onChange(event.target.value ? event.target.value === 'true' : null)}>
       <option value="">{t('dbx.form.choose')}</option>
       <option value="true">{t('dbx.form.yes')}</option>
@@ -207,12 +210,13 @@ export function QuestionInput({ question, value, onChange, files, onFilesChange,
   </div>;
 }
 
-function ResponseForm({ schema, onSubmit, onUpload, searchPeople, searchRelatedPages }: {
+function ResponseForm({ schema, onSubmit, onUpload, searchPeople, searchRelatedPages, publicToken }: {
   schema: DbFormResponseSchema;
   onSubmit?: (id: string, answers: Record<string, DbValue>) => Promise<DbFormSubmitResult>;
   onUpload?: (id: string, propertyId: string, file: File) => Promise<{ url: string }>;
   searchPeople?: SearchFormReferences;
   searchRelatedPages?: SearchFormRelations;
+  publicToken?: string;
 }) {
   const { t } = useI18n();
   const [answers, setAnswers] = useState<Record<string, DbValue>>({});
@@ -294,7 +298,7 @@ function ResponseForm({ schema, onSubmit, onUpload, searchPeople, searchRelatedP
     </> : <form onSubmit={(event) => void send(event)}>
       <fieldset className="qdb-form-fields" disabled={status === 'sending'}>
         {questions.map((question) => <QuestionInput key={question.propertyId} question={question} searchPeople={searchPeople}
-          searchRelatedPages={searchRelatedPages}
+          searchRelatedPages={searchRelatedPages} publicToken={publicToken}
           files={filesByProperty[question.propertyId]} onFilesChange={(files) => {
             attemptId.current = undefined;
             setError('');
@@ -993,7 +997,7 @@ export function DatabaseFormPage() {
   return <main className="qdb-form-page">
     {result?.key !== key ? <p role="status">{t('common.loading')}</p>
       : result.schema ? <ResponseForm key={key} schema={result.schema} onSubmit={submit} searchPeople={publicToken ? undefined : searchPeople}
-        searchRelatedPages={searchRelatedPages}
+        searchRelatedPages={searchRelatedPages} publicToken={publicToken}
         onUpload={(id, propertyId, file) =>
         uploadDatabaseFormFile(publicToken ? { publicToken } : { databaseId, viewId }, id, propertyId, file)} />
       : <p role="alert">{t('dbx.form.unavailable')}</p>}

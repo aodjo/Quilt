@@ -69,6 +69,7 @@ import { formPeopleAreSelectable, formPeoplePreconditions, formPersonIds, record
 import { formPropertyHistoryStatements, readFormPropertyHistory, snapshotFormPropertyChanges } from '../db/database-form-property-history';
 import { formCoverImage, formImageAsset } from '../lib/database-form-appearance';
 import { serveUpload, uploadExtension } from '../lib/r2';
+import { searchPlaces } from '../lib/place-search';
 import { formEmailAvailable, formEmailCopy } from '../lib/database-form-email';
 import {
   addFormEmailSubscription, hasFormEmailSubscription, recordFormEmailCopies, removeFormEmailSubscription, type FormEmailCopy,
@@ -3239,6 +3240,16 @@ databaseRouter.post('/:id/forms/:viewId/files/:submissionId/:propertyId', (c) =>
 publicDatabaseFormRouter.post('/:token/files/:submissionId/:propertyId', (c) => uploadDatabaseFormFile(c, { token: c.req.param('token') }));
 publicDatabaseFormRouter.get('/:token/relations/:propertyId', (c) => searchFormRelation(c,
   { token: c.req.param('token') }, c.req.param('propertyId')));
+publicDatabaseFormRouter.get('/:token/places', async (c) => {
+  try {
+    const { old, view } = await activeDatabaseForm(c.env.DB, { token: c.req.param('token') });
+    if (!databaseFormResponseQuestions(view.form?.questions ?? [], old.data.schema.properties).some(({ type }) => type === 'place'))
+      return formNotAvailable();
+    return searchPlaces(c);
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
 
 async function scopedFormSubmission(c: Context<AppEnv>, pageId: string) {
   const db = c.env.DB;

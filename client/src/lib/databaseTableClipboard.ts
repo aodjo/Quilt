@@ -2,6 +2,7 @@ import type {
   DbData, DbProperty, DbRow, DbValue,
 } from '../../../worker/src/lib/database-types';
 import { splitDatabaseDate, validDatabaseDate } from '../../../worker/src/lib/database-date';
+import { databasePlace } from '../../../worker/src/lib/database-place';
 import { rowValue, valueText } from './databaseView';
 
 export const TABLE_CLIPBOARD_MIME = 'application/x-quilt-database-cells+json';
@@ -33,7 +34,7 @@ const scopedReferenceTypes = new Set<DbProperty['type']>([
 ]);
 const propertyTypes = new Set<string>([
   ...computedTypes, ...optionTypes, 'title', 'text', 'number', 'date', 'checkbox', 'url',
-  'email', 'phone_number', 'person', 'file', 'relation',
+  'email', 'phone_number', 'person', 'file', 'relation', 'place',
 ]);
 
 const object = (value: unknown): value is Record<string, unknown> =>
@@ -304,6 +305,8 @@ export function tableClipboardCell(
       return undefined;
     case 'date':
       return dateCell(typeof source?.value === 'string' ? source.value : text);
+    case 'place':
+      return source?.type === 'place' ? databasePlace(source.value) : undefined;
     case 'file':
       if (source?.type !== 'file' || source.databaseId !== databaseId || !Array.isArray(source.value))
         return undefined;

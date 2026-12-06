@@ -2,7 +2,7 @@ import { PageIconMark } from '../PageIconMark';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ChangeEvent, KeyboardEvent, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronLeft, Copy, FileText, LoaderCircle, Minus, Palette, Paperclip, Plus, Search, Settings2, X } from 'lucide-react';
+import { Check, ChevronLeft, Copy, FileText, LoaderCircle, MapPin, Minus, Palette, Paperclip, Plus, Search, Settings2, X } from 'lucide-react';
 import { DATABASE_OPTION_COLORS } from '../../../../worker/src/lib/database-types';
 import type {
   DbOption,
@@ -13,6 +13,7 @@ import type {
 } from '../../../../worker/src/lib/database-types';
 import { splitDatabaseDate } from '../../../../worker/src/lib/database-date';
 import { formUploadName } from '../../../../worker/src/lib/database-form-files';
+import { databasePlace } from '../../../../worker/src/lib/database-place';
 import {
   DATABASE_STATUS_CATEGORIES,
   databaseStatusCheckboxState,
@@ -21,6 +22,7 @@ import {
 } from '../../../../worker/src/lib/database-status';
 import { useI18n } from '../../i18n';
 import { DatabaseButtonCell, type RunDatabaseButton } from './DatabaseButtonCell';
+import { DatabasePlaceInput } from './DatabasePlaceInput';
 import './cell-editor.css';
 
 export interface CellChoice {
@@ -233,6 +235,10 @@ export function CellDisplay({ property, value, error, choices = [], statusDispla
         })}
       </span>
     );
+  if (property.type === 'place') {
+    const place = databasePlace(value);
+    return place ? <span className="qdb-place-cell" title={place[1]}><MapPin size={14} aria-hidden="true" />{place[0]}</span> : null;
+  }
   if (property.type === 'file')
     return (
       <span className="qdb-cell-files">
@@ -1533,6 +1539,8 @@ export function CellEditor(props: CellEditorProps) {
             <DateEditor {...props} finish={finish} />
           ) : property.type === 'file' ? (
             <FileEditor {...props} />
+          ) : property.type === 'place' ? (
+            <DatabasePlaceInput value={value} autoFocus onChange={(next) => { onChange(next); finish(true); }} />
           ) : (
             <ChoiceEditor {...props} onEditStatusProperty={editStatusProperty} finish={finish} />
           )}

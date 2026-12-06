@@ -43,6 +43,7 @@ import type {
 } from './database-types';
 import { DATABASE_FORM_QUESTION_TYPES, databaseFormResponseSchema, isDatabaseFormChoice, newDatabaseFormQuestion, supportsDatabaseFormQuestion,
   orderDatabaseFormQuestions, visibleDatabaseFormQuestions, withoutDatabaseFormViews } from './database-form';
+import { databasePlace, databasePlaceText } from './database-place';
 import { validFormCover, validFormIcon } from './database-form-appearance';
 import { buttonFormulaOutputError, validateFormula } from './database-formula';
 import { databaseButtonConfirmations, databaseButtonEdits, databaseButtonOpeningOrderValid, databaseButtonRowEdits, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError } from './database-button';
@@ -311,6 +312,7 @@ const TYPES: DbPropertyType[] = [
   'url',
   'email',
   'phone_number',
+  'place',
   'person',
   'file',
   'formula',
@@ -873,6 +875,7 @@ function cell(prop: DbProperty, raw: unknown, legacy = false): DbValue | undefin
   if (prop.type === 'checkbox')
     return typeof raw === 'boolean' ? raw : fail('Checkbox values must be boolean');
   if (prop.type === 'person' || prop.type === 'relation') return strings(raw).map(id);
+  if (prop.type === 'place') return databasePlace(raw) ?? fail('Invalid place');
   if (prop.type === 'file') {
     const values = typeof raw === 'string' ? [raw] : strings(raw);
     for (const value of values)
@@ -927,6 +930,10 @@ export function databaseFormResponseCells(data: DbData, view: DbView, raw: unkno
       fail(`Required answer missing: ${question.label}`);
     if (question.type === 'date' && typeof answer === 'string' && !/^\d{4}-\d{2}-\d{2}$/.test(answer))
       fail('Invalid form date');
+    if (question.type === 'place' && answer !== undefined && answer !== null) {
+      const place = databasePlace(answer);
+      if (!place || place[2] === null) fail('Select a place with a location');
+    }
     if (question.maxChoices !== undefined && Array.isArray(answer) && answer.length > question.maxChoices)
       fail(`Choose up to ${question.maxChoices} options for ${question.label}`);
     if (answer !== undefined)
@@ -2238,8 +2245,13 @@ function convertValue(
   }
   const labels = (entry: unknown) =>
     old.options?.find((option) => option.id === entry)?.name ?? String(entry);
+  if (next.type === 'place') {
+    if (old.type === 'place') return cell(next, value);
+    const name = (Array.isArray(value) ? value.map(labels).join(', ') : labels(value)).trim();
+    return name ? cell(next, [name.slice(0, 300), name.slice(0, 800), null, null]) : null;
+  }
   if (['text', 'title', 'url', 'email', 'phone_number', 'date'].includes(next.type))
-    return cell(next, Array.isArray(value) ? value.map(labels).join(', ') : labels(value));
+    return cell(next, old.type === 'place' ? databasePlaceText(value) : Array.isArray(value) ? value.map(labels).join(', ') : labels(value));
   if (next.type === 'number') {
     const number = typeof value === 'number' ? value : Number(value);
     if (!Number.isFinite(number)) fail('This value cannot be converted to a number');
