@@ -10788,6 +10788,119 @@ try {
   await remoteFilterWidget.getByRole('button', { name: '외부 진행', exact: true }).waitFor({ state: 'hidden' });
   console.log('Verified: dashboard filters map options across sources, preserve existing OR logic, skip hidden properties and save separately');
 
+  stage = 'creating widget views and sharing source view settings';
+  const widgetSettingsHost = await create('위젯 보기 편집');
+  const widgetSettingsSource = await create('위젯 설정 원본');
+  const settingsStamp = new Date().toISOString();
+  const widgetViewData = (sourceId: string) => request<DbData>(owner, `/api/database/${sourceId}`);
+  const [widgetSettingsBase] = (await widgetViewData(widgetSettingsHost.id)).views;
+  await mutate({ type: 'view.add', view: { ...widgetSettingsBase, id: 'configurable-dashboard', name: '설정 확인', type: 'dashboard' } }, widgetSettingsHost.id);
+  await mutate({ type: 'property.add', property: { id: 'widget-region', name: '지역', type: 'select', options: [
+    { id: 'east', name: '동부 지역', color: 'blue' }, { id: 'west', name: '서부 지역', color: 'green' },
+  ] } }, widgetSettingsSource.id);
+  for (const title of ['동부 A', '동부 B', '서부 A']) await mutate({ type: 'row.add', row: {
+    id: crypto.randomUUID(), cells: { title, 'widget-region': title.startsWith('동부') ? 'east' : 'west' },
+    createdAt: settingsStamp, updatedAt: settingsStamp,
+  } }, widgetSettingsSource.id);
+  const widgetSettingsUrl = `${origin}/${widgetSettingsHost.id}?view=configurable-dashboard`;
+  await page.goto(widgetSettingsUrl);
+  const settingsDashboard = page.getByRole('region', { name: t('dbx.layout.dashboard'), exact: true });
+  const widgetSettingsPicker = settingsDashboard.locator('form.qdb-dashboard-picker');
+  const addWidgetView = widgetSettingsPicker.getByRole('button', { name: t('dbx.dashboard.createWidgetView'), exact: true });
+  const newWidgetSettings = page.getByRole('dialog', { name: t('dbx.newView'), exact: true });
+  await settingsDashboard.getByRole('button', { name: t('dbx.dashboard.edit'), exact: true }).click();
+  await settingsDashboard.getByRole('button', { name: t('dbx.dashboard.addRow'), exact: true }).click();
+  await addWidgetView.click();
+  await newWidgetSettings.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+  assert.equal((await widgetViewData(widgetSettingsHost.id)).views.length, 2);
+  const createWidgetList = async (name: string) => {
+    await addWidgetView.click();
+    await newWidgetSettings.getByRole('textbox', { name: t('dbx.viewName'), exact: true }).fill(name);
+    await newWidgetSettings.getByRole('button', { name: t('dbx.layout.list'), exact: true }).click();
+    assert.equal(await newWidgetSettings.getByRole('button', { name: t('dbx.layout.dashboard'), exact: true }).count(), 0);
+    assert.equal(await newWidgetSettings.getByRole('button', { name: t('dbx.layout.form'), exact: true }).count(), 0);
+    await newWidgetSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+    await newWidgetSettings.waitFor({ state: 'detached' });
+  };
+  const widgetLocalViewName = '대시보드 로컬 목록', widgetRemoteViewName = '대시보드 원격 목록';
+  await createWidgetList(widgetLocalViewName);
+  const localNewWidgetView = (await widgetViewData(widgetSettingsHost.id)).views.find(({ name }) => name === widgetLocalViewName);
+  assert.equal(localNewWidgetView?.type, 'list');
+  assert.deepEqual((await widgetViewData(widgetSettingsHost.id)).views.find(({ id }) => id === 'configurable-dashboard')?.dashboard, []);
+  await settingsDashboard.getByRole('button', { name: t('dbx.dashboard.addWidget'), exact: true }).click();
+  await widgetSettingsPicker.getByRole('combobox', { name: t('dbx.dashboard.source'), exact: true }).selectOption(widgetSettingsSource.id);
+  await createWidgetList(widgetRemoteViewName);
+  const remoteNewWidgetView = (await widgetViewData(widgetSettingsSource.id)).views.find(({ name }) => name === widgetRemoteViewName);
+  assert.equal(remoteNewWidgetView?.type, 'list');
+  const remoteSettingsWidgets = settingsDashboard.locator('[data-dashboard-widget]').filter({
+    has: page.getByRole('button', { name: widgetRemoteViewName, exact: true }),
+  });
+  const openWidgetMenu = async (widget: Locator, name: string, action: string) => {
+    await widget.getByRole('button', { name, exact: true }).click();
+    await widget.getByRole('dialog', { name: t('dbx.dashboard.widgetActions', { name }), exact: true })
+      .getByRole('button', { name: action, exact: true }).click();
+  };
+  await openWidgetMenu(remoteSettingsWidgets.first(), widgetRemoteViewName, t('dbx.duplicate'));
+  await settingsDashboard.getByRole('button', { name: t('dbx.dashboard.done'), exact: true }).click();
+  await settingsDashboard.getByRole('button', { name: t('dbx.dashboard.edit'), exact: true }).waitFor();
+  const widgetSettingsDialog = page.getByRole('dialog', { name: t('dbx.viewSettings'), exact: true });
+  await openWidgetMenu(remoteSettingsWidgets.first(), widgetRemoteViewName, t('dbx.viewSettings'));
+  await widgetSettingsDialog.getByRole('button', { name: t('dbx.filters'), exact: true }).click();
+  await widgetSettingsDialog.getByRole('button', { name: t('dbx.addFilter'), exact: true }).click();
+  await widgetSettingsDialog.getByRole('textbox', { name: t('dbx.filterValue'), exact: true }).fill('동부');
+  await widgetSettingsDialog.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await widgetSettingsDialog.waitFor({ state: 'detached' });
+  assert.equal((await widgetViewData(widgetSettingsSource.id)).views.find(({ id }) => id === remoteNewWidgetView?.id)?.filters.length, 1);
+  for (const widget of [remoteSettingsWidgets.first(), remoteSettingsWidgets.last()]) {
+    await widget.getByRole('button', { name: '동부 B', exact: true }).waitFor();
+    assert.equal(await widget.getByRole('button', { name: '서부 A', exact: true }).count(), 0);
+  }
+  await openWidgetMenu(remoteSettingsWidgets.first(), widgetRemoteViewName, t('dbx.sorts'));
+  await widgetSettingsDialog.getByRole('button', { name: t('dbx.addSort'), exact: true }).click();
+  await widgetSettingsDialog.getByRole('combobox', { name: t('dbx.direction'), exact: true }).selectOption('desc');
+  await widgetSettingsDialog.getByRole('button', { name: t('dbx.apply'), exact: true }).click();
+  await page.reload();
+  await remoteSettingsWidgets.last().getByRole('button', { name: '동부 A', exact: true }).waitFor();
+  assert.equal(await remoteSettingsWidgets.first().locator('.qdb-list-title').first().innerText(), '동부 B');
+  assert.equal(await remoteSettingsWidgets.last().locator('.qdb-list-title').first().innerText(), '동부 A');
+  assert.deepEqual((await widgetViewData(widgetSettingsSource.id)).views.find(({ id }) => id === remoteNewWidgetView?.id)?.sorts, []);
+  const sharedWidgetSort = page.waitForResponse((response) => response.url().endsWith(`/database/${widgetSettingsSource.id}/mutate`) &&
+    response.request().method() === 'POST');
+  await openWidgetMenu(remoteSettingsWidgets.first(), widgetRemoteViewName, t('dbx.header.saveForEveryone'));
+  assert.ok((await sharedWidgetSort).ok());
+  await remoteSettingsWidgets.last().locator('.qdb-list-title').first()
+    .and(page.getByRole('button', { name: '동부 B', exact: true })).waitFor();
+  assert.deepEqual((await widgetViewData(widgetSettingsSource.id)).views.find(({ id }) => id === remoteNewWidgetView?.id)?.sorts,
+    [{ propertyId: 'title', direction: 'desc' }]);
+  for (const source of [widgetSettingsHost, widgetSettingsSource]) await request(owner, `/api/pages/${source.id}/sharing/people`, 'POST',
+    { email: 'member@example.test', permission: 'view' });
+  await viewer.goto(widgetSettingsUrl);
+  const memberWidget = viewer.locator('[data-dashboard-widget]').filter({
+    has: viewer.getByRole('button', { name: widgetRemoteViewName, exact: true }),
+  }).first();
+  await memberWidget.getByRole('button', { name: widgetRemoteViewName, exact: true }).click();
+  const memberWidgetMenu = memberWidget.getByRole('dialog', { name: t('dbx.dashboard.widgetActions', { name: widgetRemoteViewName }), exact: true });
+  assert.equal(await memberWidgetMenu.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).count(), 0);
+  await memberWidgetMenu.getByRole('button', { name: t('dbx.filters'), exact: true }).click();
+  const memberWidgetSettings = viewer.getByRole('dialog', { name: t('dbx.viewSettings'), exact: true });
+  await memberWidgetSettings.getByRole('textbox', { name: t('dbx.filterValue'), exact: true }).fill('동부 A');
+  await memberWidgetSettings.getByRole('button', { name: t('dbx.apply'), exact: true }).click();
+  await memberWidget.getByRole('button', { name: '동부 B', exact: true }).waitFor({ state: 'hidden' });
+  await memberWidget.getByRole('button', { name: '동부 A', exact: true }).waitFor();
+  await openWidgetMenu(remoteSettingsWidgets.first(), widgetRemoteViewName, t('dbx.viewSettings'));
+  await widgetSettingsDialog.getByRole('button', { name: t('dbx.layout.board'), exact: true }).click();
+  await widgetSettingsDialog.getByRole('button', { name: t('dbx.group.settings'), exact: true }).click();
+  await widgetSettingsDialog.getByRole('combobox', { name: t('dbx.group.property'), exact: true }).selectOption('widget-region');
+  await widgetSettingsDialog.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await widgetSettingsDialog.waitFor({ state: 'detached' });
+  await remoteSettingsWidgets.last().locator('.qdb-board').waitFor();
+  const updatedWidgetBoard = (await widgetViewData(widgetSettingsSource.id)).views.find(({ id }) => id === remoteNewWidgetView?.id);
+  assert.equal(updatedWidgetBoard?.type, 'board');
+  assert.equal(updatedWidgetBoard?.groupBy, 'widget-region');
+  assert.deepEqual(updatedWidgetBoard?.sorts, [{ propertyId: 'title', direction: 'desc' }]);
+  assert.equal(updatedWidgetBoard?.filters.length, 1);
+  console.log('Verified: local and external widget views, source filter/layout/group editing, personal preferences, shared settings, and read-only access');
+
   stage = 'inserting and editing an inline dashboard with the slash command';
   const dashboardDoc = await request<Page>(owner, '/api/pages', 'POST', {
     title: '대시보드를 넣을 문서', type: 'doc', scope: 'personal',

@@ -1182,6 +1182,7 @@
   "dbx.layout.dashboard": "Dashboard",
   "dbx.dashboard.source": "Data source",
   "dbx.dashboard.widgetView": "Saved view",
+  "dbx.dashboard.createWidgetView": "Create a new view",
   "dbx.dashboard.noViews": "No available views",
   "dbx.dashboard.addWidget": "Add widget",
   "dbx.dashboard.unavailable": "View unavailable",

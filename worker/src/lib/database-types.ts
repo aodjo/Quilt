@@ -251,6 +251,7 @@ export interface DbFilterGroup {
   filters: DbFilterExpression[];
 }
 export type DbFilterExpression = DbFilter | DbFilterGroup;
+export type DbViewPreferences = Pick<DbView, 'filters' | 'filterMode' | 'sorts'>;
 export interface DbConditionalColorRule {
   condition: DbFilter;
   color: DbColor | 'default' | 'property';
@@ -736,6 +737,7 @@ export type DbMutation =
       patch: Partial<DbView>;
       expectedDashboard?: DbDashboardRow[];
       expectedDashboardFilters?: DbDashboardFilter[];
+      expectedViewPreferences?: Partial<DbViewPreferences>;
       formProperties?: DbFormNewProperty[];
       formPropertyEdits?: DbFormPropertyEdit[];
       subItemsEnabled?: boolean;

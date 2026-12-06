@@ -7999,6 +7999,29 @@ test('dashboard layouts persist saved view references with access checks and red
   }
 });
 
+test('sharing widget view preferences preserves unrelated edits and rejects stale replacements', async () => {
+  const f = await fixture();
+  try {
+    const [view] = (await f.get()).views;
+    const filters: DbFilter[] = [{ id: 'first', propertyId: 'title', operator: 'contains', value: 'Confirmed' }];
+    const save: DbMutation = { type: 'view.update', id: view.id, patch: { filters }, expectedViewPreferences: { filters: [] } };
+    const renamed = await f.mutate({ type: 'view.update', id: view.id, patch: { name: 'Latest name',
+      sorts: [{ propertyId: 'title', direction: 'desc' }] } });
+    assert.equal(renamed.views[0].name, 'Latest name');
+    const shared = await f.mutate(save);
+    assert.equal(shared.views[0].name, 'Latest name');
+    assert.deepEqual(shared.views[0].sorts, renamed.views[0].sorts);
+    assert.deepEqual(shared.views[0].filters, filters);
+    assert.deepEqual((await f.mutate(save)).views[0].filters, filters);
+    const conflict = await f.req('owner', `${f.endpoint}/mutate`, 'POST', { ...save, patch: { filters: [
+      { ...filters[0], value: 'Outdated version' },
+    ] } });
+    assert.equal(conflict.status, 400);
+    assert.match(await conflict.text(), /saved view has changed/i);
+    assert.deepEqual((await f.get()).views[0].filters, filters);
+  } finally { await f.close(); }
+});
+
 test('inline dashboard creation stores a named source view once and publishes its current local widgets', async () => {
   const f = await fixture();
   try {

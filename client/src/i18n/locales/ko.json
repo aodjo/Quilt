@@ -1182,6 +1182,7 @@
   "dbx.layout.dashboard": "대시보드",
   "dbx.dashboard.source": "데이터 소스",
   "dbx.dashboard.widgetView": "저장된 보기",
+  "dbx.dashboard.createWidgetView": "새 보기 만들기",
   "dbx.dashboard.noViews": "사용할 수 있는 보기 없음",
   "dbx.dashboard.addWidget": "위젯 추가",
   "dbx.dashboard.unavailable": "보기를 사용할 수 없음",

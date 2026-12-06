@@ -36,6 +36,7 @@ import {
   type SubItemOutline,
 } from '../../lib/databaseSubItems';
 import type { DbBulkRowMutation, DbChartSlice, DbDashboardFilter, DbDashboardRow, DbGroupSettings } from '../../../../worker/src/lib/database-types';
+import type { DashboardViewMutation } from './DashboardWidgetViewSettings';
 import { splitDatabaseDate } from '../../../../worker/src/lib/database-date';
 import { createDatabaseDateFilterContext } from '../../../../worker/src/lib/database-date-filter';
 import { filterConditions } from '../../../../worker/src/lib/database-filters';
@@ -78,6 +79,7 @@ interface Props {
   onOpenDashboardRow?: (row: DbRow, view: DbView) => void;
   onSaveDashboard?: (layout: DbDashboardRow[], expected: DbDashboardRow[]) => Promise<unknown>;
   onSaveDashboardFilters?: (filters: DbDashboardFilter[], expected: DbDashboardFilter[]) => Promise<unknown>;
+  onMutateDashboardSourceView?: (action: DashboardViewMutation) => Promise<DbData>;
   dashboardStartsEditing?: boolean;
   propertyComments?: TablePropertyComments;
   rowDiscussions?: DatabaseRowDiscussions;
@@ -217,6 +219,7 @@ export function DatabaseSurface({
   onOpenDashboardRow,
   onSaveDashboard,
   onSaveDashboardFilters,
+  onMutateDashboardSourceView,
   dashboardStartsEditing,
   propertyComments,
   rowDiscussions,
@@ -264,6 +267,7 @@ export function DatabaseSurface({
     return <Suspense fallback={<p role="status" className="qdb-empty">{t('common.loading')}</p>}>
       <DatabaseDashboard data={data} view={view} query={query} databaseId={databaseId} readOnly={readOnly}
         canLoadSource={!!databaseId && !publicLink} onSave={onSaveDashboard} onSaveFilters={onSaveDashboardFilters}
+        onMutateSourceView={onMutateDashboardSourceView}
         startEditing={dashboardStartsEditing}
         onOpen={onOpenDashboardRow ?? onOpenRow} onUpdate={onUpdate} />
     </Suspense>;

@@ -36,6 +36,7 @@ import { DatabaseGroupSettings } from './DatabaseGroupSettings';
 import { DatabasePropertyManager, type DatabasePropertyManagement } from './DatabasePropertyManager';
 import { DatabaseViewActionDialog } from './DatabaseViewActionDialog';
 import { ViewSettingsOverview, type ViewSettingsLock } from './ViewSettingsOverview';
+import type { CellChoice } from './CellValue';
 import './view-settings-panel.css';
 import './row-hierarchy.css';
 
@@ -58,6 +59,9 @@ export function ViewSettings({
   showTemplateDefault = false,
   canConfigureDatabase = false,
   allowDashboard = true,
+  allowForm = true,
+  personalView = false,
+  choices,
   propertyManagement,
   onRowLayout,
   onViewArchived,
@@ -77,6 +81,9 @@ export function ViewSettings({
   showTemplateDefault?: boolean;
   canConfigureDatabase?: boolean;
   allowDashboard?: boolean;
+  allowForm?: boolean;
+  personalView?: boolean;
+  choices?: Record<string, CellChoice[]>;
   propertyManagement?: DatabasePropertyManagement;
   onRowLayout?: () => void;
   onViewArchived?: () => void;
@@ -119,7 +126,7 @@ export function ViewSettings({
   const showColorSettings = !readOnly && supportsDatabaseConditionalColor(draft.type) &&
     (!immediateColors || draft.type === view.type);
   const nestedSubItems = ['table', 'list', 'timeline'].includes(draft.type);
-  const sections = blocked ? [] : [
+  const sections = blocked ? [] : personalView ? ['filters', 'sorts'] : [
     'layout', ...(draft.type === 'dashboard' ? [] : ['filters', 'sorts', ...(draft.type === 'chart' ? [] : ['properties'])]),
     ...(propertyManagement && !creating ? ['editProperties'] : []),
     ...(supportsDatabaseGrouping(draft.type) ? ['group.settings'] : []),
@@ -385,7 +392,7 @@ export function ViewSettings({
               />
             </label>}
             <div className="qdb-layout-grid">
-              {DATABASE_VIEW_TYPES.filter((type) => allowDashboard || type !== 'dashboard')
+              {DATABASE_VIEW_TYPES.filter((type) => (allowDashboard || type !== 'dashboard') && (allowForm || type !== 'form'))
                 .filter((type) => view.type === 'form' && !creating ? type === 'form'
                   : type !== 'form' || (creating && data.permission === 'full')).map((type) => (
                 <button
@@ -622,6 +629,7 @@ export function ViewSettings({
               mode={draft.filterMode}
               properties={valueProperties}
               computedDateProperties={computedDateProperties}
+              choices={choices}
               onChange={(filters, filterMode) => patch({ filters, filterMode })}
             />
           </>

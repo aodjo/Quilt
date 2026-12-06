@@ -1190,6 +1190,7 @@ function DatabasePanel({
           mutate({ type: 'view.update', id: view.id, patch: { dashboard: layout }, expectedDashboard: expected }) : undefined}
         onSaveDashboardFilters={canConfigure && !publicLink && !archivedOnly ? (filters, expected) =>
           mutate({ type: 'view.update', id: view.id, patch: { dashboardFilters: filters }, expectedDashboardFilters: expected }) : undefined}
+        onMutateDashboardSourceView={canConfigure && !publicLink && !archivedOnly ? mutate : undefined}
         propertyComments={tableCommentsEnabled ? {
           counts: discussionCounts.properties, canComment: canCommentOnDatabase,
           onOpen: (row, property) => void openDiscussion(row, property),

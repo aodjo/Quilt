@@ -3410,6 +3410,15 @@ export function applyDatabaseMutation(
              current !== JSON.stringify(dashboardFilters(patch.dashboardFilters))))
           fail('The dashboard filters have changed. Refresh before saving.');
       }
+      if (action.expectedViewPreferences !== undefined) {
+        const expected = object(action.expectedViewPreferences, 'saved view preferences');
+        for (const key of Object.keys(expected)) {
+          if (key !== 'filters' && key !== 'filterMode' && key !== 'sorts') return fail('Invalid view preference');
+          const current = JSON.stringify(old[key]);
+          if (!Object.hasOwn(patch, key) || (current !== JSON.stringify(expected[key]) && current !== JSON.stringify(patch[key])))
+            return fail('The saved view has changed. Reset your view preferences before saving.');
+        }
+      }
       if (patch.id !== undefined && patch.id !== old.id) fail('View identifiers are immutable');
       if (patch.type === 'map' && old.type !== 'map') ensureMapPlace(data, old.id, action.mapPlaceName);
       const formPropertyIds: string[] = [];
