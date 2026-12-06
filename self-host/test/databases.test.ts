@@ -23,6 +23,7 @@ import type { PageAnalytics } from '../../worker/src/lib/page-analytics-types';
 import { sendPendingFormEmails } from '../../worker/src/lib/database-form-email';
 import { canCommentOnProperty, supportsPropertyComments } from '../../worker/src/lib/database-property-comments';
 import type { DbTemplateRepeat } from '../../worker/src/lib/database-recurrence';
+import type { DatabaseSourceView } from '../../worker/src/lib/database-linked';
 import { runDueDatabaseTemplates } from '../../worker/src/routes/databases';
 import { restoreExpiredTrash, restoreFromTrash, DatabaseRowRestoreConflict } from '../../worker/src/db/trash';
 import { startSession } from '../../worker/src/lib/session';
@@ -7980,6 +7981,53 @@ test('database-hosted linked views retain source permissions and keep their sett
     assert.equal((await f.req('owner', linkPath)).status, 404);
     assert.equal((await f.req('owner', `/api/database/linked/${duplicateId}`)).status, 404);
     assert.equal((await f.req('member', sourcePath)).status, 200);
+  } finally { await f.close(); }
+});
+
+test('owned data sources keep their rows and inherit the containing database permissions after restore', async () => {
+  const f = await fixture();
+  try {
+    const id = crypto.randomUUID(), extraView = crypto.randomUUID();
+    const sourcePath = `/api/database/${id}`, ownedPath = `${f.endpoint}/owned-sources`, linksPath = `${f.endpoint}/linked-sources`;
+    const share = `/api/pages/${f.page.id}/sharing/people`;
+    assert.equal((await f.req('owner', share, 'POST', { email: 'member@example.test', permission: 'edit' })).status, 200);
+    assert.equal((await f.req('other', ownedPath, 'POST', { id })).status, 403);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: true });
+    assert.equal((await f.req('member', ownedPath, 'POST', { id })).status, 409);
+    await f.mutate({ type: 'database.lock', scope: 'everyone', locked: false });
+    const created = await Promise.all([f.req('member', ownedPath, 'POST', { id }), f.req('member', ownedPath, 'POST', { id })]);
+    assert.deepEqual(created.map(({ status }) => status).sort(), [200, 201], (await Promise.all(created.map((r) => r.clone().text()))).join('\n'));
+    for (const response of created) assert.deepEqual(await response.json(), { id, sourceId: id });
+    assert.equal((await f.req('owner', ownedPath, 'POST', { id })).status, 409);
+    assert.equal((await f.req('member', `${sourcePath}/owned-sources`, 'POST', { id: extraView })).status, 409);
+    assert.equal((await f.req('member', sourcePath)).status, 200);
+    assert.equal((await f.req('other', sourcePath)).status, 403);
+    assert.equal((await f.req('owner', `/api/pages/${id}/sharing`, 'PUT', { access: 'link', permission: 'view' })).status, 403);
+    assert.equal((await f.req('owner', `/api/hosting/pages/${id}/publication`, 'PUT', { title: 'Public', content: '{}' })).status, 404);
+    const { views } = await (await f.req('member', linksPath)).json() as { views: DatabaseSourceView[] };
+    assert.deepEqual(views.map((view) => [view.sourceId, view.owned, view.view?.type]), [[id, true, 'table']]);
+    const now = new Date().toISOString();
+    const addRow: DbMutation = { type: 'row.add', row: { id: 'secondary', cells: { title: 'Independent row' }, createdAt: now, updatedAt: now } };
+    const added = await f.req('member', `${sourcePath}/mutate`, 'POST', addRow);
+    assert.equal(added.status, 200, await added.clone().text());
+    assert.equal((await f.get()).rows.length, 0);
+    const linked = await (await f.req('member', `/api/database/linked/${id}`)).json() as { data: DbData };
+    assert.equal(linked.data.rows[0]?.cells.title, 'Independent row');
+    assert.equal((await f.req('owner', `${linksPath}/${id}?source=1`, 'DELETE')).status, 409);
+    assert.equal((await f.req('owner', `${linksPath}/${id}`, 'DELETE')).status, 409);
+    assert.equal((await f.req('owner', linksPath, 'POST', { id: extraView, sourceId: id, viewId: id })).status, 200);
+    assert.equal((await f.req('owner', `${linksPath}/${extraView}`, 'DELETE')).status, 200);
+    assert.equal((await f.req('owner', `${share}/member`, 'DELETE')).status, 200);
+    assert.equal((await f.req('member', sourcePath)).status, 403);
+    assert.equal((await f.req('owner', `/api/pages/${id}`, 'DELETE')).status, 200);
+    assert.deepEqual(await (await f.req('owner', linksPath)).json(), { views: [] });
+    const item = f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(id) as { trash_id: string };
+    const restored = await f.req('owner', `/api/trash/${item.trash_id}/restore`, 'POST');
+    assert.equal(restored.status, 200, await restored.clone().text());
+    const restoredSource = await (await f.req('owner', sourcePath)).json() as DbData;
+    assert.equal(restoredSource.rows[0]?.cells.title, 'Independent row');
+    assert.equal((await f.req('owner', `/api/database/linked/${id}`)).status, 200);
+    assert.equal((await f.req('member', sourcePath)).status, 403);
   } finally { await f.close(); }
 });
 

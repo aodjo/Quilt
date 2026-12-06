@@ -23,6 +23,7 @@ export interface WorkspaceCopySource {
   title: string;
   parentId: string | null;
   parentType: 'doc' | 'database' | null;
+  sourceHostId: string | null;
   type: 'doc' | 'database';
   scope: 'personal' | 'team';
   ownerId: string | null;
@@ -39,6 +40,7 @@ export interface WorkspaceCopySource {
 export interface WorkspaceCopyEntry {
   id: string;
   parentId: string | null;
+  ownedSource?: boolean;
   type: 'doc' | 'database';
   title: string;
   icon: string;
@@ -97,11 +99,13 @@ const sourceQuery = `
   ),
   cohort AS MATERIALIZED (
     SELECT tree.root_id AS rootId,root.position AS rootPosition,(tree.root_id=tree.id) AS isRoot,
-      p.id,p.title,p.parent_id AS parentId,parent.type AS parentType,p.type,p.scope,p.owner_id AS ownerId,p.team_id AS teamId,
+      p.id,p.title,p.parent_id AS parentId,parent.type AS parentType,owned.host_id AS sourceHostId,
+      p.type,p.scope,p.owner_id AS ownerId,p.team_id AS teamId,
       p.icon,p.cover,p.sort_order AS sortOrder,p.created_at AS createdAt,
       body.type AS bodyType,body.content AS body,archive.archived_at AS archivedAt
     FROM tree JOIN roots root ON root.id=tree.root_id JOIN pages_meta p ON p.id=tree.id
       LEFT JOIN pages_meta parent ON parent.id=p.parent_id
+      LEFT JOIN database_owned_sources owned ON owned.source_id=p.id
       LEFT JOIN page_content body ON body.page_id=p.id
       LEFT JOIN page_archives archive ON archive.page_id=p.id AND archive.page_created_at=p.created_at
   ),
@@ -252,12 +256,13 @@ export async function commitWorkspaceCopy(db: D1Database, user: User, request: C
     SELECT CASE WHEN NOT (${committed}) OR NOT EXISTS(
       SELECT 1 FROM json_each(?) wanted LEFT JOIN pages_meta p ON p.id=wanted.value ->> '$.id'
       LEFT JOIN pages_meta parent ON parent.id=p.parent_id
+      LEFT JOIN database_owned_sources owned ON owned.source_id=p.id
       LEFT JOIN page_content body ON body.page_id=p.id
       LEFT JOIN page_archives archive ON archive.page_id=p.id AND archive.page_created_at=p.created_at
       WHERE p.id IS NULL OR p.workspace_id IS NOT ?
         OR p.created_at IS NOT wanted.value ->> '$.createdAt' OR p.parent_id IS NOT wanted.value ->> '$.parentId'
         OR p.scope IS NOT wanted.value ->> '$.scope' OR p.team_id IS NOT wanted.value ->> '$.teamId'
-        OR parent.type IS NOT wanted.value ->> '$.parentType'
+        OR parent.type IS NOT wanted.value ->> '$.parentType' OR owned.host_id IS NOT wanted.value ->> '$.sourceHostId'
         OR p.owner_id IS NOT wanted.value ->> '$.ownerId' OR p.type IS NOT wanted.value ->> '$.type'
         OR p.title IS NOT wanted.value ->> '$.title' OR p.icon IS NOT wanted.value ->> '$.icon'
         OR p.cover IS NOT wanted.value ->> '$.cover' OR p.sort_order IS NOT wanted.value ->> '$.sortOrder'
@@ -330,6 +335,12 @@ export async function commitWorkspaceCopy(db: D1Database, user: User, request: C
     INSERT INTO page_content(page_id,type,content,updated_at)
     SELECT item.value ->> '$.id',item.value ->> '$.type',item.value ->> '$.body',?
     FROM json_each(?) item WHERE ${committed}`).bind(request.stamp, chunk, ...scoped));
+
+  const ownedSources = request.entries.filter((entry) => entry.ownedSource)
+    .map(({ id, parentId }) => [id, parentId]);
+  for (const chunk of jsonChunks(ownedSources)) statements.push(db.prepare(`
+    INSERT INTO database_owned_sources(source_id,host_id)
+    SELECT value ->> '$[0]', value ->> '$[1]' FROM json_each(?) WHERE ${committed}`).bind(chunk, ...scoped));
 
   for (const chunk of jsonChunks(request.links)) statements.push(db.prepare(`
     INSERT INTO linked_database_views(id,source_id,page_id,view_json,request_hash,host_kind)

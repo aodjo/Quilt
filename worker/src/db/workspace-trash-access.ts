@@ -15,7 +15,8 @@ export const archiveMeta = (alias: string) => `CASE WHEN json_valid(${alias}.pag
 /** A move into personal pages must not transfer another person's private page or key. */
 export function workspaceTrashPrivateSql(alias: string) {
   const meta = archiveMeta(alias);
-  return `json_extract(${meta},'$._databaseRow') IS NULL AND (
+  return `json_extract(${meta},'$._databaseRow') IS NULL
+    AND NOT EXISTS(SELECT 1 FROM database_owned_sources WHERE source_id=${alias}.page_id) AND (
     json_extract(${meta},'$.ownerId')=? OR (
       COALESCE(json_extract(${meta},'$.wrappedKey'),'')='' AND (
         json_extract(${meta},'$.scope')='team' OR EXISTS (

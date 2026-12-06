@@ -64,6 +64,30 @@ async function fixture() {
   } };
 }
 
+test('workspace duplication keeps owned data sources and their rows in the copied database', async () => {
+  const f = await fixture();
+  try {
+    const root = await f.page('Database with sources', { type: 'database' });
+    const sourceId = crypto.randomUUID();
+    await f.json('owner', `/api/database/${root.id}/owned-sources`, 'POST', { id: sourceId }, f.source.id);
+    const stamp = new Date().toISOString();
+    await f.json('owner', `/api/database/${sourceId}/mutate`, 'POST', {
+      type: 'row.add', row: { id: 'secondary', cells: { title: 'Secondary row' }, createdAt: stamp, updatedAt: stamp },
+    }, f.source.id);
+    const response = await f.copy({ ids: [root.id], targetWorkspaceId: f.target.id,
+      destination: { kind: 'private' }, requestId: crypto.randomUUID() });
+    assert.equal(response.status, 200, await response.clone().text());
+    const { copies } = await response.json() as WorkspaceCopyResult;
+    const { views } = await f.json<{ views: Array<{ sourceId: string; owned: boolean }> }>(
+      'owner', `/api/database/${copies[0]!.pageId}/linked-sources`, 'GET', undefined, f.target.id);
+    assert.equal(views.length, 1);
+    assert.equal(views[0]?.owned, true);
+    assert.notEqual(views[0]?.sourceId, sourceId);
+    const copied = await f.json<DbData>('owner', `/api/database/${views[0]!.sourceId}`, 'GET', undefined, f.target.id);
+    assert.equal(copied.rows[0]?.cells.title, 'Secondary row');
+  } finally { await f.close(); }
+});
+
 test('workspace duplication copies a real nested database and its saved attachments, without sharing or mutating the original', async () => {
   const f = await fixture();
   try {

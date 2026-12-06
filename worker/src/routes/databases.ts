@@ -127,6 +127,8 @@ import { workspaceRole } from '../db/workspaces';
 import { DatabaseMoveError, moveDatabase } from '../db/database-move';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPageEditor } from '../db/page-editors';
+import { insertOwnedDatabaseSource, ownedDatabaseSourceHost } from '../db/database-owned-sources';
+import { initialDatabaseData } from '../lib/page-creation';
 import { databaseRowCreatorStatements } from '../db/page-creators';
 import { databaseArchivedRowIds, pageArchiveExistsSql } from '../db/page-archives';
 import { canReadButtonDependencies, recordButtonNotifications, recordPersonAssignments } from '../db/inbox';
@@ -1571,9 +1573,11 @@ databaseRouter.get('/:id/linked-sources', async (c) => {
     const host = await databaseSourceHost(c);
     const db = c.env.DB, actor = c.get('userId');
     const canManage = permissionRank(await pagePermission(db, actor, host)) >= permissionRank('edit');
-    const { results } = await db.prepare(`SELECT id,source_id,view_json FROM linked_database_views
-      WHERE page_id=? AND host_kind='database' ORDER BY rowid`).bind(host.id)
-      .all<{ id: string; source_id: string; view_json: string }>();
+    const { results } = await db.prepare(`SELECT view.id,view.source_id,view.view_json,(owned.source_id IS NOT NULL) AS owned
+      FROM linked_database_views view LEFT JOIN database_owned_sources owned
+        ON owned.source_id=view.source_id AND owned.host_id=view.page_id
+      WHERE view.page_id=? AND view.host_kind='database' ORDER BY view.rowid`).bind(host.id)
+      .all<{ id: string; source_id: string; view_json: string; owned: number }>();
     const sources = new Map<string, Promise<Page | null>>();
     const views = await Promise.all(results.map(async (record): Promise<DatabaseSourceView | null> => {
       if (!sources.has(record.source_id)) sources.set(record.source_id, (async () => {
@@ -1582,12 +1586,43 @@ databaseRouter.get('/:id/linked-sources', async (c) => {
           page.workspaceId === host.workspaceId && await pagePermission(db, actor, page) ? page : null;
       })());
       const source = await sources.get(record.source_id);
-      if (!source) return canManage ? { id: record.id } : null;
+      if (!source) return canManage && !record.owned ? { id: record.id } : null;
       const { id, name, type } = JSON.parse(record.view_json) as DbView;
-      return { id: record.id, sourceId: source.id, sourceTitle: source.title, view: { id, name, type } };
+      return { id: record.id, sourceId: source.id, sourceTitle: source.title, view: { id, name, type },
+        ...(record.owned && { owned: true }) };
     }));
     c.header('Cache-Control', 'no-store');
     return c.json({ views: views.filter((view) => view !== null) });
+  } catch (error) { return errorResponse(c, error); }
+});
+
+databaseRouter.post('/:id/owned-sources', async (c) => {
+  try {
+    const { host, raw } = await editableDatabaseSourceHost(c);
+    const body = await readBody(c) as { id?: unknown } | null;
+    if (!isLinkedViewId(body?.id) || body.id === host.id) return deny('Invalid data source identifier');
+    const { id } = body;
+    const db = c.env.DB, actor = c.get('user');
+    const requestHash = await requestFingerprint(JSON.stringify(['owned-database-source', host.id, host.createdAt, actor.id, id]));
+    const matches = (entry: StoredLinkedView | null) => entry && entry.page_id === host.id &&
+      entry.host_kind === 'database' && entry.source_id === id && entry.request_hash === requestHash;
+    const previous = await linkedView(db, id);
+    if (previous) {
+      if (matches(previous) && await getPage(db, id)) return c.json({ id, sourceId: id });
+      return deny('Data source identifier already used', 409);
+    }
+    if (await ownedDatabaseSourceHost(db, host.id)) return deny('Add the data source to its containing database', 409);
+    const locale = c.get('locale');
+    const initial = initialDatabaseData(locale === 'ko' ? '새 데이터 소스' : 'New data source', 'table', locale);
+    try {
+      await insertOwnedDatabaseSource(db, host, raw, id, initial, actor, requestHash);
+    } catch (error) {
+      if (matches(await linkedView(db, id)) && await getPage(db, id)) return c.json({ id, sourceId: id });
+      if (error instanceof Error && /malformed JSON|UNIQUE constraint failed/i.test(error.message))
+        return deny('Data sources changed. Open the settings again.', 409);
+      throw error;
+    }
+    return c.json({ id, sourceId: id }, 201);
   } catch (error) { return errorResponse(c, error); }
 });
 
@@ -1638,13 +1673,17 @@ databaseRouter.delete('/:id/linked-sources/:linkId', async (c) => {
     const db = c.env.DB, actor = c.get('userId');
     const existing = await linkedView(db, linkId);
     if (existing?.page_id !== host.id || existing.host_kind !== 'database') return c.json({ success: true });
+    const allViews = c.req.query('source') === '1' ? 1 : 0;
     const result = await db.prepare(`DELETE FROM linked_database_views WHERE page_id=? AND host_kind='database'
       AND (id=? OR (?=1 AND source_id=?))
+      AND (NOT EXISTS(SELECT 1 FROM database_owned_sources owned WHERE owned.source_id=? AND owned.host_id=?)
+        OR (?=0 AND (SELECT count(*) FROM linked_database_views sibling
+          WHERE sibling.page_id=? AND sibling.source_id=? AND sibling.host_kind='database')>1))
       AND EXISTS(SELECT 1 FROM pages_meta host JOIN page_content content ON content.page_id=host.id AND content.type='database'
         WHERE host.id=? AND host.created_at=? AND host.type='database' AND host.wrapped_key IS NULL AND content.content=?
           AND (${pagePermissionRankQuery(false, 'host.id')})>=?)`)
-      .bind(host.id, linkId, c.req.query('source') === '1' ? 1 : 0, existing.source_id, host.id, host.createdAt, raw,
-        actor, actor, actor, actor, permissionRank('edit')).run();
+      .bind(host.id, linkId, allViews, existing.source_id, existing.source_id, host.id, allViews,
+        host.id, existing.source_id, host.id, host.createdAt, raw, actor, actor, actor, actor, permissionRank('edit')).run();
     if (!result.meta.changes) {
       const existing = await linkedView(db, linkId);
       if (existing?.page_id === host.id) return deny('Data sources changed. Open the settings again.', 409);
@@ -3581,6 +3620,8 @@ export async function rejectDatabaseRowPageMove(
 ): Promise<Response | null> {
   if (nextParentId === page.parentId) return null;
   try {
+    if (page.type === 'database' && await ownedDatabaseSourceHost(c.env.DB, page.id))
+      return c.json({ error: 'Move the data source through its containing database' }, 409);
     return (await linkedRowPage(c, page))
       ? c.json(
           {

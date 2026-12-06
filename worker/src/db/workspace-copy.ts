@@ -53,7 +53,8 @@ function databaseSnapshots(source: readonly WorkspaceCopySource[]) {
         if (child.parentId !== page.id || child.type !== 'doc' || linkedPages.has(child.id)) throw new WorkspaceCopyError('protected');
         linkedPages.add(child.id);
       }
-      if (source.some((child) => child.parentId === page.id && !linkedPages.has(child.id))) throw new WorkspaceCopyError('protected');
+      if (source.some((child) => child.parentId === page.id && !linkedPages.has(child.id) &&
+          (child.type !== 'database' || child.sourceHostId !== page.id))) throw new WorkspaceCopyError('protected');
       snapshots.set(page.id, data);
     } else if (page.bodyType !== null && page.bodyType !== 'doc') {
       throw new WorkspaceCopyError('protected');
@@ -105,6 +106,7 @@ function transformWorkspaceCopy(
       cover: page.cover ? copyWorkspaceAssetUrl(page.cover, maps) ?? '' : '',
       order: page.isRoot ? ++appended : page.sortOrder ?? 0,
       isRoot: page.isRoot === 1, body, archivedAt: page.archivedAt,
+      ...(page.sourceHostId && { ownedSource: true }),
     };
   });
   const copiedLinks = links.map<WorkspaceCopyLink>((link) => {

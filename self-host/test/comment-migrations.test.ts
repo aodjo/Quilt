@@ -256,13 +256,17 @@ test('Inbox schema migrations preserve stored shares, reactions, requests and li
     const reactionMigration = '0019_comment_reaction_inbox.sql';
     copyFileSync(join(migrations, reactionMigration), join(earlier, reactionMigration));
     const withReactions = new SqliteDatabase(file, earlier);
-    let reactionId: string;
+    const reactionId = 'e'.repeat(32);
     try {
-      assert.equal(await toggleReaction(withReactions.binding(), 'page', 'target', '👍', 'reactor', 'Reactor'), true);
-      const reaction = withReactions.sqlite.prepare("SELECT id FROM comment_inbox WHERE kind = 'reaction'").get();
-      assert.ok(typeof reaction?.id === 'string');
-      reactionId = reaction.id;
-      withReactions.sqlite.prepare('UPDATE comment_inbox SET read_at = 9, archived_at = 10 WHERE id = ?').run(reactionId);
+      withReactions.sqlite.exec(`
+        INSERT INTO comment_reactions(page_id,comment_id,emoji,user_id,user_name,position)
+        VALUES ('page','target','👍','reactor','Reactor',0);
+      `);
+      withReactions.sqlite.prepare(`
+        INSERT INTO comment_inbox(id,recipient_id,workspace_id,page_id,root_id,comment_id,kind,
+          reaction_emoji,reaction_user_id,created_at,read_at,archived_at)
+        VALUES (?,'reader','workspace','page','target','target','reaction','👍','reactor',?,9,10)
+      `).run(reactionId, Date.now());
     } finally {
       withReactions.close();
     }

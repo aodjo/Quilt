@@ -10,6 +10,7 @@ import { selectWorkspace } from '../../worker/src/middleware/workspace';
 import { getPage } from '../../worker/src/db/pages';
 import { canAccessPage } from '../../worker/src/db/access';
 import { pagePermission, permissionRank, visiblePages } from '../../worker/src/db/permissions';
+import { ownedDatabaseSourceHost } from '../../worker/src/db/database-owned-sources';
 import type { AppEnv, Bindings, User } from '../../worker/src/types';
 import { parseContent, isParseError } from '../../client/src/lib/editor/serialization';
 import { SqliteDatabase, FileBucket } from './storage';
@@ -173,7 +174,7 @@ export function createHost(
       .get(page.id);
     return c.json({
       publication: publication ? { ...publication, url: `${origin}/s/${publication.slug}` } : null,
-      canPublish: page.ownerId === c.get('userId'),
+      canPublish: page.ownerId === c.get('userId') && !await ownedDatabaseSourceHost(c.env.DB, page.id),
     });
   });
   app.put('/api/hosting/pages/:pageId/publication', async (c) => {
@@ -182,6 +183,7 @@ export function createHost(
     if (
       !page ||
       page.ownerId !== c.get('userId') ||
+      await ownedDatabaseSourceHost(c.env.DB, page.id) ||
       !(await canAccessPage(c.env.DB, c.get('userId'), page))
     )
       return c.json({ error: 'Page not found' }, 404);

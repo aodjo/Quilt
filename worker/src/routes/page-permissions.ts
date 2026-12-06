@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { nanoid } from 'nanoid';
 import type { AppEnv } from '../types';
 import { getPage } from '../db/pages';
+import { ownedDatabaseSourceHost } from '../db/database-owned-sources';
 import { isPermission, pagePermission, pagePermissionRankQuery, sharingDetails } from '../db/permissions';
 import { workspaceRole } from '../db/workspaces';
 import { getUserByEmail, insertUser } from '../db/users';
@@ -19,6 +20,8 @@ pagePermissionsRouter.use('/pages/:id/sharing*', async (c, next) => {
     return c.json({ error: c.get('t')('errors.forbidden') }, 403);
   if (c.req.method !== 'GET' && page.wrappedKey)
     return c.json({ error: c.get('t')('sharing.encrypted') }, 409);
+  if (c.req.method !== 'GET' && await ownedDatabaseSourceHost(c.env.DB, page.id))
+    return c.json({ error: c.get('t')('errors.forbidden') }, 403);
   return next();
 });
 pagePermissionsRouter.get('/pages/:id/sharing', async (c) =>

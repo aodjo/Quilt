@@ -10,14 +10,16 @@ export const isPermission = (value: unknown): value is PagePermission =>
 const rankSql = (column: string) =>
   `CASE ${column} WHEN 'full' THEN 4 WHEN 'edit' THEN 3 WHEN 'comment' THEN 2 WHEN 'view' THEN 1 ELSE 0 END`;
 // Membership and a page grant are separate: guests receive no team membership.
-const seed = (includeLink = false, actor = '?') => `MAX(
+const seed = (includeLink = false, actor = '?') => `CASE
+  WHEN EXISTS(SELECT 1 FROM database_owned_sources WHERE source_id=p.id) THEN 0
+  ELSE MAX(
   ${includeLink ? `CASE WHEN s.general_access='link' THEN ${rankSql('s.permission')} ELSE 0 END` : '0'},
   CASE WHEN p.owner_id=${actor} AND (p.workspace_id IS NULL OR wm.user_id IS NOT NULL) THEN 4 ELSE 0 END,
   ${rankSql('gr.permission')},
   CASE WHEN s.general_access='workspace' AND wm.user_id IS NOT NULL THEN ${rankSql('s.permission')}
        WHEN s.page_id IS NULL AND p.scope='team' AND tm.user_id IS NOT NULL AND (p.workspace_id IS NULL OR wm.user_id IS NOT NULL)
          AND NOT EXISTS(SELECT 1 FROM pages_meta parent WHERE parent.id=p.parent_id AND parent.scope='team' AND parent.team_id IS p.team_id AND parent.workspace_id IS p.workspace_id) THEN 3 ELSE 0 END
-)`;
+) END`;
 const joinPermissions = (actor = '?') => `LEFT JOIN page_access_settings s ON s.page_id=p.id
   LEFT JOIN page_permissions gr ON gr.page_id=p.id AND gr.user_id=${actor}
   LEFT JOIN workspace_members wm ON wm.workspace_id=p.workspace_id AND wm.user_id=${actor}

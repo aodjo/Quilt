@@ -28,6 +28,7 @@ import { recordPageEditor } from './page-editors';
 import { trashWindowSql } from './trash-retention';
 import type { WorkspaceRestoreDestination } from '../lib/workspace-content-types';
 import { workspaceTrashOriginalSql, workspaceTrashOwnerSql, workspaceTrashPrivateSql, type WorkspaceTrashActor } from './workspace-trash-access';
+import { ownedDatabaseSourceHost } from './database-owned-sources';
 
 export { canAccessTrashMeta } from './access';
 
@@ -801,6 +802,9 @@ async function restoreTrashSnapshot(
 
   const pageId = item.pageId;
   const meta = item.pageMeta;
+  const sourceHost = meta.type === 'database' ? await ownedDatabaseSourceHost(db, pageId) : null;
+  if (sourceHost && (sourceHost !== meta.parentId || toPrivate))
+    throw new WorkspaceTrashRestoreConflict(toPrivate ? 'privateUnavailable' : 'originalUnavailable');
   const metadataRow = await db
     .prepare('SELECT page_meta_json FROM trash_meta WHERE trash_id=?')
     .bind(id)
@@ -909,14 +913,14 @@ async function restoreTrashSnapshot(
     .flatMap(({ favorites }) => favorites.map(({ userId }) => userId).filter(Boolean)))];
 
   const parentCreatedAt = databaseRestore?.createdAt ?? metadata._pageTreeParentCreatedAt ?? null;
-  const rowRestoreActor = databaseRestore ? restoringActorId : undefined;
+  const rowRestoreActor = databaseRestore || sourceHost ? restoringActorId : undefined;
   const parentPlacement = `FROM pages_meta parent WHERE parent.id=? AND parent.workspace_id IS ?
     AND parent.scope IS ? AND parent.team_id IS ? AND (parent.scope='team' OR parent.owner_id IS ?)
     AND (? IS NULL OR parent.created_at=?) AND parent.type=?
     ${rowRestoreActor ? `AND NULLIF(parent.wrapped_key,'') IS NULL
       AND (${pagePermissionRankQuery(false, 'parent.id')})>=3` : ''}`;
   const parentValues = [meta.parentId, meta.workspaceId, meta.scope, meta.teamId, meta.ownerId,
-    parentCreatedAt, parentCreatedAt, databaseRestore ? 'database' : 'doc',
+    parentCreatedAt, parentCreatedAt, databaseRestore || sourceHost ? 'database' : 'doc',
     ...(rowRestoreActor ? [rowRestoreActor, rowRestoreActor, rowRestoreActor, rowRestoreActor] : [])];
   const checks: D1PreparedStatement[] = [
     db.prepare(`SELECT 1 AS ok ${parentPlacement}`).bind(...parentValues),
@@ -932,6 +936,8 @@ async function restoreTrashSnapshot(
   const results = await db.batch(checks);
   const contentRow = subtree ? subtree.content : rawContent ?? undefined;
   const parentExists = ((results[0]?.results ?? []) as unknown[]).length > 0;
+  if (sourceHost && !parentExists)
+    throw new DatabaseRowRestoreConflict('Restore the containing database before restoring this data source.');
   const teamExists = ((results[1]?.results ?? []) as unknown[]).length > 0;
   const liveUserIds = new Set<string>();
   for (let i = 0; i < favoriteChunks.length; i += 1) {

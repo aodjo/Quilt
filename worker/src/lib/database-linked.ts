@@ -34,6 +34,7 @@ export interface DatabaseSourceView {
   id: string;
   sourceId?: string;
   sourceTitle?: string;
+  owned?: boolean;
   view?: Pick<DbView, 'id' | 'name' | 'type'>;
 }
 
