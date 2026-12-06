@@ -12,6 +12,8 @@ import { Sidebar } from './components/Sidebar';
 import { SidebarLayoutProvider } from './components/SidebarLayoutProvider';
 import { Editor } from './components/Editor';
 import { DatabaseView } from './components/DatabaseView';
+import { DatabaseFormPage } from './components/database/DatabaseForm';
+import { isDatabaseFormResponsePath } from './lib/databaseFormPath';
 import { LinkedDatabasePage } from './components/database/LinkedDatabaseBlock';
 import { DatabaseRowMoveNoticeProvider } from './components/database/DatabaseRowMoveNotice';
 import { TrashPopup, TrashView } from './components/TrashView';
@@ -244,7 +246,8 @@ function LoginRedirect() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   useEffect(() => {
-    const query = parseDatabaseUniqueId(pathname.slice(1)) ? `?${new URLSearchParams({ redirect: pathname })}` : '';
+    const query = parseDatabaseUniqueId(pathname.slice(1)) || isDatabaseFormResponsePath(pathname)
+      ? `?${new URLSearchParams({ redirect: pathname })}` : '';
     navigate(`/login${query}`, { replace: true });
   }, [navigate, pathname]);
   return null;
@@ -494,6 +497,7 @@ export default function App() {
           <Routes>
             <Route path="/s/:slug" element={<PublishedPage />} />
             <Route path="/l/:pageId" element={<LinkPage user={user ?? null} theme={theme} />} />
+            <Route path="/forms/:databaseId/:viewId" element={user ? <DatabaseFormPage /> : <LoginRedirect />} />
             <Route path="/login" element={<LoginPage />} />
             <Route
               path="/admin"

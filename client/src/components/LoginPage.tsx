@@ -4,6 +4,7 @@ import type { LoginBranding, BrowserAccount } from '../lib/api';
 import { useI18n } from '../i18n';
 import { AsciiGlobe } from './AsciiGlobe';
 import { parseDatabaseUniqueId } from '../../../worker/src/lib/database-unique-id';
+import { isDatabaseFormResponsePath } from '../lib/databaseFormPath';
 
 /**
  * The sign-in screen.
@@ -53,7 +54,8 @@ export function LoginPage() {
   const [accounts, setAccounts] = useState<BrowserAccount[]>([]);
   const logoIsImage = isLogoImage(branding.logo);
   const redirect = new URLSearchParams(window.location.search).get('redirect') ?? '';
-  const destination = redirect.startsWith('/') && parseDatabaseUniqueId(redirect.slice(1)) ? redirect : '/';
+  const destination = (redirect.startsWith('/') && parseDatabaseUniqueId(redirect.slice(1))) ||
+    isDatabaseFormResponsePath(redirect) ? redirect : '/';
   const googleSignIn = destination === '/' ? api.GOOGLE_SIGN_IN_URL
     : `${api.GOOGLE_SIGN_IN_URL}?${new URLSearchParams({ redirect: destination })}`;
 

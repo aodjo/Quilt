@@ -1,7 +1,7 @@
 import { getPreferredLocale } from '../i18n/locale';
 import { databaseReaderCalendarHeaders } from './databaseCalendar';
 import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
-import type { DbConditionalColorOperation, DbConditionalColorRule, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
+import type { DbConditionalColorOperation, DbConditionalColorRule, DbFormResponseSchema, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
 import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-types';
 import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
@@ -1161,6 +1161,21 @@ export function updateLinkedDatabaseColorRule(id: string, colorOperation: DbCond
       body: JSON.stringify({ colorOperation, viewRevision }),
     },
   );
+}
+
+const databaseFormPath = (databaseId: string, viewId: string) =>
+  `${BASE}/database/${encodeURIComponent(databaseId)}/forms/${encodeURIComponent(viewId)}`;
+
+export function getDatabaseForm(databaseId: string, viewId: string, signal?: AbortSignal) {
+  return request<DbFormResponseSchema>(databaseFormPath(databaseId, viewId), { signal });
+}
+
+export function submitDatabaseForm(databaseId: string, viewId: string, submissionId: string, answers: Record<string, DbValue>) {
+  return request<{ success: true }>(databaseFormPath(databaseId, viewId), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ submissionId, answers }),
+  });
 }
 
 export function saveDatabase(id: string, data: DbData) {

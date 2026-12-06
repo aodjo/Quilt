@@ -69,6 +69,7 @@ import { useCommentPermalink } from '../hooks/useCommentPermalink';
 import { pageArchiveChanged, usePageArchive } from '../hooks/usePageArchive';
 import { commentNotificationIds, usePageComments } from '../hooks/usePageComments';
 import { DatabaseSurface } from './database/DatabaseSurface';
+import { DatabaseFormView } from './database/DatabaseForm';
 import type { ChangeOptionColor } from './database/CellValue';
 import type { DbRowOpenMode } from '../../../worker/src/lib/database-types';
 import { databaseButtonDestination, type RunDatabaseRowButton } from './database/DatabaseButtonCell';
@@ -831,7 +832,10 @@ function DatabasePanel({
       return;
     }
     if (!viewDialog) return;
-    if (viewDialog.creating) await mutate({ type: 'view.add', view, ...settings });
+    if (viewDialog.creating) {
+      const name = view.type === 'form' && view.name === t('dbx.newView') ? t('dbx.form.editor') : view.name;
+      await mutate({ type: 'view.add', view: { ...view, name }, ...settings });
+    }
     else {
       const patch = changedViewPatch(viewDialog.savedView ?? viewDialog.view, view);
       // Conditional color controls persist independently of the rest of the view dialog.
@@ -864,6 +868,7 @@ function DatabasePanel({
         rowOpenMode: undefined,
         rowOrder: undefined,
         chartSlices: undefined,
+        form: undefined,
         defaultTemplateId: undefined,
         statusDisplay: undefined,
       },
@@ -1069,7 +1074,7 @@ function DatabasePanel({
           }}
           onDisplay={changeViewDisplay}
         />}
-        <DatabaseToolbar
+        {(view.type !== 'form' || archivedOnly) && <DatabaseToolbar
           query={query}
           onQueryChange={setQuery}
           filters={!fixedViewId && !structureLocked ? {
@@ -1095,7 +1100,7 @@ function DatabasePanel({
               onMutate={canConfigure ? perform : undefined}
             />
           )}
-        </DatabaseToolbar>
+        </DatabaseToolbar>}
       </div>
       {archivedOnly && <div className="qdb-archive-view-toolbar" data-database-archive-mode="">
         <strong>{t('page.archive.databaseTitle')}</strong>
@@ -1106,7 +1111,7 @@ function DatabasePanel({
       {copiedViewLink && (
         <p className="qdb-view-link-status" role="status">{t('dbx.viewMenu.copied')}</p>
       )}
-      {canConfigure && (grouping || showFilterBar || draftChanged) && (
+      {view.type !== 'form' && canConfigure && (grouping || showFilterBar || draftChanged) && (
         <div className="qdb-quick-view" aria-label={t('dbx.header.quickSettings')}>
           {grouping && (
             <div className="qdb-group-setting">
@@ -1137,11 +1142,14 @@ function DatabasePanel({
             }} onReset={() => clearViewDraft(view.id)} onSave={() => void applyViewDraft()} />
         </div>
       )}
-      <DatabaseSurface
+      {view.type === 'form' && !archivedOnly ? <DatabaseFormView key={view.id} databaseId={pageId} view={view} data={data}
+        onSave={canConfigure && !publicLink ? (form, formProperties) =>
+          mutate({ type: 'view.update', id: view.id, patch: { form }, ...(formProperties.length && { formProperties }) }) : undefined} /> : <DatabaseSurface
         key={`${view.id}:${archivedOnly}`}
         databaseId={pageId}
         data={displayData}
-        view={archivedOnly ? { ...view, filters: [], subItemsFilter: 'all', chartSlices: undefined } : view}
+        view={archivedOnly ? { ...view, type: view.type === 'form' ? 'table' : view.type,
+          filters: [], subItemsFilter: 'all', chartSlices: undefined } : view}
         query={query}
         readOnly={!canEdit || archivedOnly}
         archivedOnly={archivedOnly}
@@ -1263,8 +1271,8 @@ function DatabasePanel({
               }
             : undefined
         }
-      />
-      {canConfigure && view.type !== 'table' && view.type !== 'chart' && (
+      />}
+      {canConfigure && view.type !== 'table' && view.type !== 'chart' && view.type !== 'form' && (
         <div className="qdb-bottom">
           <button type="button" aria-haspopup="dialog"
             onClick={(event) => setPropertyPicker({ viewId: view.id, anchor: event.currentTarget })}>

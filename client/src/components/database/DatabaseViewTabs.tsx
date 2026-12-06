@@ -5,6 +5,7 @@ import {
   CalendarDays,
   ChartColumnIncreasing,
   ChartGantt,
+  ClipboardList,
   Columns3,
   Copy,
   Ellipsis,
@@ -52,6 +53,7 @@ const icons = {
   calendar: CalendarDays,
   timeline: ChartGantt,
   chart: ChartColumnIncreasing,
+  form: ClipboardList,
 };
 
 const displayOptions = [

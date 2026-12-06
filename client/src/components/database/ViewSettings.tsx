@@ -373,7 +373,7 @@ export function ViewSettings({
               />
             </label>}
             <div className="qdb-layout-grid">
-              {DATABASE_VIEW_TYPES.map((type) => (
+              {DATABASE_VIEW_TYPES.filter((type) => creating || (view.type === 'form' ? type === 'form' : type !== 'form')).map((type) => (
                 <button
                   type="button"
                   key={type}
@@ -385,7 +385,7 @@ export function ViewSettings({
                 </button>
               ))}
             </div>
-            {showTemplateDefault && draft.type !== 'chart' && (
+            {showTemplateDefault && draft.type !== 'chart' && draft.type !== 'form' && (
               <label>
                 {t('dbx.templates.defaultForView')}
                 <select

@@ -1,0 +1,134 @@
+.qdb-form-editor,
+.qdb-form-page {
+  width: min(100%, 660px);
+  margin-inline: auto;
+  box-sizing: border-box;
+  padding: 24px 20px 64px;
+}
+
+.qdb-form-page {
+  padding-top: clamp(28px, 10vh, 96px);
+  color: var(--text-primary);
+}
+
+.qdb-form-editor .modal-btn,
+.qdb-form-response .modal-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+}
+
+.qdb-form-actions,
+.qdb-form-card-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qdb-form-editor > .qdb-form-actions {
+  justify-content: flex-end;
+  margin-bottom: 22px;
+}
+
+.qdb-form-card-title {
+  justify-content: space-between;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.qdb-form-fields,
+.qdb-form-question {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.qdb-form-fields,
+.qdb-form-question-list {
+  display: grid;
+  gap: 18px;
+}
+
+.qdb-form-question-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.qdb-form-question-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+}
+
+.qdb-form-question {
+  display: grid;
+  gap: 7px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.qdb-form-question legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+
+.qdb-form-question span > svg {
+  vertical-align: -2px;
+}
+
+.qdb-form-question :is(input:not([type='checkbox']), textarea, select) {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 400;
+  box-sizing: border-box;
+}
+
+.qdb-form-question textarea {
+  min-height: 70px;
+  resize: vertical;
+}
+
+.qdb-form-check {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-weight: 400;
+}
+
+.qdb-form-check input {
+  accent-color: var(--accent);
+}
+
+.qdb-form-required {
+  color: var(--accent);
+}
+
+.qdb-form-response h1 {
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+
+.qdb-form-description {
+  margin: 0 0 24px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.qdb-form-hint {
+  color: var(--text-secondary);
+}
+
+.qdb-form-response form > .modal-btn {
+  margin-top: 22px;
+}
