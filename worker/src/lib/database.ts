@@ -407,7 +407,7 @@ function buttonEdits(raw: unknown): DbButtonEdit[] | undefined {
     if (!DATABASE_BUTTON_TARGET_TYPES.includes(propertyType)) fail('Invalid button target type');
     const propertyId = id(edit.propertyId);
     if (propertyType === 'person') {
-      if (edit.value !== undefined || edit.formula !== undefined) return fail('Invalid button people edit');
+      if (edit.value !== undefined || edit.formula !== undefined || edit.mode !== undefined) return fail('Invalid button people edit');
       const people = object(edit.people, 'button people edit');
       const { mode } = people;
       if (mode !== 'replace' && mode !== 'add' && mode !== 'remove') return fail('Invalid button people edit mode');
@@ -418,20 +418,32 @@ function buttonEdits(raw: unknown): DbButtonEdit[] | undefined {
       if (count > MAX_BUTTON_PERSON_TARGETS || (mode !== 'replace' && !count)) return fail('Invalid number of button people targets');
       return { propertyId, propertyType, people: { mode, userIds, ...(includeActor && { includeActor }) } };
     }
+    const requestedMode = edit.mode;
+    if (requestedMode !== undefined && ((propertyType !== 'multi_select' && propertyType !== 'relation') ||
+        (requestedMode !== 'replace' && requestedMode !== 'add' && requestedMode !== 'remove')))
+      return fail('Invalid button list edit mode');
+    const mode = requestedMode === 'add' || requestedMode === 'remove' ? requestedMode : undefined;
     const rawValue = edit.value;
     if (edit.formula !== undefined) {
+      if (propertyType === 'relation') return fail('Choose the related pages for this button');
       if (rawValue !== undefined) return fail('Choose either a manual value or a formula for the button');
       const formula = text(edit.formula, 'button edit formula', 4000).trim();
       const error = validateFormula(formula, true);
       if (!formula || error) return fail(error ?? 'A button edit formula is required');
       if (buttonFormulaOutputError(formula, propertyType))
         return fail('The button formula must return a value compatible with the target property');
-      return { propertyId, propertyType, formula };
+      return { propertyId, propertyType, formula, ...(mode && { mode }) };
     }
     if (Array.isArray(rawValue) && rawValue.length > 200) fail('Too many button values');
+    if (mode && (!Array.isArray(rawValue) || !rawValue.length)) return fail('Choose a value for the button list edit');
+    if (propertyType === 'relation') return {
+      propertyId, propertyType, value: rawValue === null ? null : unique(array(rawValue, 'button related pages').map(id), 'button related pages'),
+      ...(mode && { mode }),
+    };
     return {
       propertyId, propertyType,
       value: Array.isArray(rawValue) ? rawValue.map(literal) : literal(rawValue),
+      ...(mode && { mode }),
     };
   });
   unique(result.map(({ propertyId }) => propertyId), 'button target properties');
@@ -2621,7 +2633,7 @@ export function applyDatabaseMutation(
     case 'row.runButton': {
       const settings = databaseButtonForRun(data, action);
       if (action.phase || settings.order || settings.rowEdits?.length ||
-          settings.edits?.some(({ formula, propertyType }) => formula !== undefined || propertyType === 'person')) return data;
+          settings.edits?.some(({ formula, propertyType, mode }) => formula !== undefined || propertyType === 'person' || mode)) return data;
       const cells = buttonCells(settings.edits ?? []);
       if (!applyRowEdits([{ row: findRow(action.id), cells }], 'replace')) return data;
       break;

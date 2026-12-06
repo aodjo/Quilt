@@ -11,10 +11,10 @@ import {
   type DbButtonCreatePage,
   type DbButtonCreatedItem,
   type DbButtonEdit,
+  type DbButtonEditMode,
   type DbButtonEditPages,
   type DbButtonOpenTarget,
   type DbButtonPageReference,
-  type DbButtonPersonEdit,
   type DbButtonSettings,
   type DbButtonVariable,
   type DbLinkedPropertyOperation,
@@ -1955,8 +1955,7 @@ interface ButtonEvaluationContext {
 }
 
 const buttonEditModes = ['replace', 'add', 'remove'] as const;
-type ButtonEditMode = DbButtonPersonEdit['people']['mode'];
-type ButtonCells = Record<ButtonEditMode, Record<string, DbValue>>;
+type ButtonCells = Record<DbButtonEditMode, Record<string, DbValue>>;
 type ButtonCellsResolver = (edits: DbButtonEdit[], destination: DbData) => Promise<ButtonCells>;
 
 function buttonFormulaCell(property: DbProperty, value: DbValue): DbValue {
@@ -2037,7 +2036,7 @@ async function buttonTargetCells(
       const { mode, userIds, includeActor } = edit.people;
       cells[mode][property.id] = includeActor ? [...new Set([...userIds, c.get('userId')])] : userIds;
     } else {
-      cells.replace[property.id] = edit.formula === undefined ? edit.value
+      cells[edit.mode ?? 'replace'][property.id] = edit.formula === undefined ? edit.value
         : buttonFormulaCell(property, buttonFormulaValue(evaluate!, edit.formula));
     }
   }

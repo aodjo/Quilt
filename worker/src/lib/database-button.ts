@@ -87,7 +87,7 @@ export function databaseButtonUsesSequence(settings?: DbButtonSettings) {
   return !!(settings?.order?.length || settings?.create || settings?.createPages?.length || settings?.notify || settings?.editPages?.length ||
     settings?.openPages?.length || settings?.variables?.length || settings?.pageIcon !== undefined || settings?.confirmations?.length ||
     Array.isArray(settings?.confirm?.message) || settings?.rowEdits?.length ||
-    settings?.edits?.some(({ formula, propertyType }) => formula !== undefined || propertyType === 'person'));
+    settings?.edits?.some(({ formula, propertyType, mode }) => formula !== undefined || propertyType === 'person' || mode));
 }
 
 export function databaseButtonOpeningOrderValid(settings: DbButtonSettings) {

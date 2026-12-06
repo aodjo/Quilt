@@ -402,6 +402,66 @@ test('button people modes apply to each selected page and preserve the created p
   }
 });
 
+test('button list modes preserve existing tags and relations, including formula results and legacy replacement', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Linked tasks');
+    for (const id of ['old-link', 'new-link']) {
+      const response = await f.req('owner', `/api/database/${target.id}/mutate`, 'POST', {
+        type: 'row.add', row: { id, cells: { title: id }, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+      });
+      assert.equal(response.status, 200, await response.text());
+    }
+    await f.mutate({ type: 'property.add', property: { id: 'labels', name: 'Tags', type: 'multi_select', options: [
+      { id: 'keep', name: 'Existing', color: 'gray' }, { id: 'change', name: 'New', color: 'blue' },
+    ] } });
+    await f.mutate({ type: 'property.add', property: { id: 'links', name: 'Links', type: 'relation', relation: { databaseId: target.id } } });
+    await f.addRow('task');
+    await f.mutate({ type: 'row.update', id: 'task', cells: { labels: ['keep'], links: ['old-link'] } });
+    await f.mutate({ type: 'property.add', property: { id: 'button', name: 'Edit lists', type: 'button' } });
+
+    const button = (mode?: 'add' | 'remove', linkedRow = 'new-link'): DbButtonSettings => ({ edits: [
+      { propertyId: 'labels', propertyType: 'multi_select', formula: '["New"]', mode },
+      { propertyId: 'links', propertyType: 'relation', value: [linkedRow], mode },
+    ] });
+    const configure = (settings: DbButtonSettings) => f.mutate({ type: 'property.update', id: 'button', patch: { button: settings } });
+    const action = (expected: DbButtonSettings) => ({
+      type: 'row.runButton', id: 'task', propertyId: 'button', expected, requestId: crypto.randomUUID(),
+    } as const);
+    const check = async (labels: string[], links: string[]) => {
+      const { cells } = (await f.get()).rows[0];
+      assert.deepEqual(cells.labels, labels);
+      assert.deepEqual(cells.links, links);
+    };
+
+    const add = button('add');
+    await configure(add);
+    const first = action(add);
+    await f.mutate(first);
+    await f.mutate(first);
+    await f.mutate(action(add));
+    await check(['keep', 'change'], ['old-link', 'new-link']);
+
+    const remove = button('remove');
+    await configure(remove);
+    await f.mutate(action(remove));
+    await check(['keep'], ['old-link']);
+
+    const invalid = button('add', 'missing-link');
+    await configure(invalid);
+    const rejected = await f.req('owner', `${f.endpoint}/mutate`, 'POST', action(invalid));
+    assert.equal(rejected.status, 400);
+    await check(['keep'], ['old-link']);
+
+    const legacy = button();
+    await configure(legacy);
+    await f.mutate(action(legacy));
+    await check(['change'], ['new-link']);
+  } finally {
+    await f.close();
+  }
+});
+
 test('database button page edits apply matching and all-page actions atomically across destinations', async () => {
   const f = await fixture();
   try {
