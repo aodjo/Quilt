@@ -360,6 +360,7 @@ export interface DbFormSharing {
   audience: DbFormAudience;
   canChange: boolean;
   publicToken?: string;
+  workspaceAnonymous?: true;
 }
 
 export interface DbFormResponseQuestion extends Omit<DbFormQuestion, 'syncPropertyName'> {
@@ -372,6 +373,7 @@ export interface DbFormResponseSchema {
   title: string;
   description?: string;
   questions: DbFormResponseQuestion[];
+  responseIdentity?: { kind: 'anonymous' } | { kind: 'named'; name: string };
 }
 export const TIMELINE_LOAD_LIMITS = [10, 25, 50, 100, 250] as const;
 export const DATABASE_CHART_TYPES = ['vertical', 'horizontal', 'line', 'donut', 'number'] as const;

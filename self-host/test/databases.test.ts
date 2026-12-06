@@ -166,7 +166,7 @@ test('workspace forms expose questions only and accept idempotent, validated res
     assert.equal((await f.req('anonymous', formPath)).status, 401);
     const form = await f.req('member', formPath);
     assert.equal(form.status, 200);
-    assert.deepEqual(await form.json(), { title: 'Intake', questions: [
+    assert.deepEqual(await form.json(), { title: 'Intake', responseIdentity: { kind: 'named', name: 'Member' }, questions: [
       { propertyId: 'score', label: 'Score', type: 'number', required: true },
       { propertyId: 'title', label: 'Subject', type: 'title', required: true },
     ] });
@@ -195,6 +195,68 @@ test('workspace forms expose questions only and accept idempotent, validated res
   } finally { await f.close(); }
 });
 
+test('workspace anonymity omits author metadata and rejects a changed identity before committing', async (context) => {
+  const f = await fixture();
+  try {
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    const [table] = (await f.get()).views;
+    const questions = [{ propertyId: 'title', required: true as const }];
+    await f.mutate({ type: 'view.add', view: { ...table, id: 'anonymous-intake', type: 'form', form: { questions } } });
+    const formPath = `${f.endpoint}/forms/anonymous-intake`;
+    const sharingPath = `${formPath}/sharing`;
+    const share = (workspaceAnonymous: boolean, audience = 'workspace') =>
+      f.req('owner', sharingPath, 'PUT', { audience, workspaceAnonymous });
+    assert.equal((await f.req('member', sharingPath, 'PUT', { audience: 'workspace', workspaceAnonymous: true })).status, 403);
+    assert.equal((await f.req('owner', sharingPath, 'PUT', { audience: 'workspace', workspaceAnonymous: 'true' })).status, 400);
+    assert.deepEqual(await (await share(true)).json(), { audience: 'workspace', canChange: true, workspaceAnonymous: true });
+    assert.equal((await f.req('anonymous', formPath)).status, 401);
+    assert.equal((await f.req('member', f.endpoint)).status, 403);
+    assert.deepEqual((await (await f.req('member', formPath)).json() as { responseIdentity: unknown }).responseIdentity,
+      { kind: 'anonymous' });
+    const snapshotEditor = () => f.db.sqlite.prepare('SELECT user_id,edited_at FROM page_last_editors WHERE page_id=?').get(f.page.id);
+    assert.equal(snapshotEditor()?.user_id, 'owner');
+    const first = { submissionId: crypto.randomUUID(), answers: { title: 'Anonymous workspace response' }, expectedAnonymous: true };
+    const success = await f.req('member', formPath, 'POST', first);
+    assert.equal(success.status, 200, await success.clone().text());
+    const [row] = (await f.get()).rows;
+    assert.equal(row.cells.title, first.answers.title);
+    assert.equal(row.createdBy, undefined);
+    assert.equal(row.updatedBy, undefined);
+    assert.equal(snapshotEditor(), undefined);
+    assert.equal(f.db.sqlite.prepare('SELECT 1 FROM workspace_activity WHERE page_id=? AND actor_id=?').get(f.page.id, 'member'), undefined);
+    assert.equal(f.db.sqlite.prepare('SELECT 1 FROM database_row_creators WHERE database_id=? AND row_id=?').get(f.page.id, row.id), undefined);
+    assert.equal(f.db.sqlite.prepare('SELECT 1 FROM database_row_last_editors WHERE database_id=? AND row_id=?').get(f.page.id, row.id), undefined);
+
+    // Change the setting after the response reads it and right before the compare-and-swap.
+    const batch = f.db.batch.bind(f.db);
+    let raced = false;
+    const batchMock = context.mock.method(f.db, 'batch', (statements: Parameters<typeof batch>[0]) => {
+      if (!raced) {
+        raced = true;
+        f.db.sqlite.prepare('UPDATE database_form_sharing SET workspace_anonymous=0 WHERE database_id=?').run(f.page.id);
+      }
+      return batch(statements);
+    });
+    const second = { ...first, submissionId: crypto.randomUUID(), answers: { title: 'Review before attribution' } };
+    const changed = await f.req('member', formPath, 'POST', second);
+    batchMock.mock.restore();
+    assert.equal(raced, true);
+    assert.equal(changed.status, 409);
+    assert.equal((await changed.json() as { code: string }).code, 'form_identity_changed');
+    assert.deepEqual((await f.get()).rows.map(({ id }) => id), [row.id]);
+    assert.equal((await f.req('member', formPath, 'POST', first)).status, 200, 'a replay must leave original attribution intact');
+    assert.deepEqual((await (await f.req('member', formPath)).json() as { responseIdentity: unknown }).responseIdentity,
+      { kind: 'named', name: 'Member' });
+    assert.equal((await f.req('member', formPath, 'POST', { ...second, expectedAnonymous: false })).status, 200);
+    assert.deepEqual((await f.get()).rows.map(({ createdBy }) => createdBy), [undefined, 'member']);
+    await share(true);
+    assert.equal((await f.req('owner', sharingPath, 'PUT', { audience: 'closed' })).status, 200);
+    assert.equal((await f.req('owner', sharingPath, 'PUT', { audience: 'workspace' })).status, 200);
+    assert.deepEqual((await (await f.req('member', formPath)).json() as { responseIdentity: unknown }).responseIdentity,
+      { kind: 'anonymous' });
+  } finally { await f.close(); }
+});
+
 test('choice questions persist display and description and enforce cardinality only on new form responses', async () => {
   const f = await fixture();
   try {
@@ -212,7 +274,7 @@ test('choice questions persist display and description and enforce cardinality o
     const formPath = `${f.endpoint}/forms/form`;
     const schema = await f.req('owner', formPath);
     assert.equal(schema.status, 200);
-    assert.deepEqual(await schema.json(), { title: 'Choices', questions: [{ ...question, label: 'Tags',
+    assert.deepEqual(await schema.json(), { title: 'Choices', responseIdentity: { kind: 'named', name: 'Owner' }, questions: [{ ...question, label: 'Tags',
       type: 'multi_select', options }] });
     const submissionId = crypto.randomUUID();
     const send = (tags: string[]) => f.req('owner', formPath, 'POST', { submissionId, answers: { tags } });
@@ -314,7 +376,7 @@ test('public form links accept anonymous responses, revoke independently of data
     const response = await f.req('anonymous', publicPath);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('cache-control'), 'no-store');
-    assert.deepEqual(await response.json(), { title: 'Public intake', questions: [
+    assert.deepEqual(await response.json(), { title: 'Public intake', responseIdentity: { kind: 'anonymous' }, questions: [
       { propertyId: 'title', label: 'Subject', type: 'title', required: true },
     ] });
     assert.equal((await f.req('anonymous', f.endpoint)).status, 401);

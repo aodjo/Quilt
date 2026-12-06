@@ -2653,13 +2653,14 @@ async function activeDatabaseForm(db: D1Database, request: FormRequest) {
   if (!await db.prepare(`SELECT 1 WHERE ${access.sql} AND NOT ${pageArchiveExistsSql('?')}`)
     .bind(...access.values, page.id).first()) return formNotAvailable();
   const result = await storedForm(db, page, viewId);
-  if ('actorId' in request && formAudience(result.view, await readDatabaseFormSharing(db, page, viewId)) !== 'workspace')
-    return formNotAvailable();
-  return { ...result, publication };
+  const sharing = 'actorId' in request ? await readDatabaseFormSharing(db, page, viewId) : publication;
+  if ('actorId' in request && formAudience(result.view, sharing) !== 'workspace') return formNotAvailable();
+  return { ...result, publication, anonymous: !!publication || sharing?.workspace_anonymous === 1 };
 }
 
 function responseSharing(view: DbView, share: DatabaseFormSharingRow | null, canChange: boolean): DbFormSharing {
-  return { audience: formAudience(view, share), canChange, ...(share?.public_token && { publicToken: share.public_token }) };
+  return { audience: formAudience(view, share), canChange, ...(share?.public_token && { publicToken: share.public_token }),
+    ...(share?.workspace_anonymous === 1 && { workspaceAnonymous: true }) };
 }
 
 databaseRouter.get('/:id/forms/:viewId/sharing', async (c) => {
@@ -2677,14 +2678,15 @@ databaseRouter.get('/:id/forms/:viewId/sharing', async (c) => {
 
 databaseRouter.put('/:id/forms/:viewId/sharing', async (c) => {
   try {
-    const { audience } = (await readBody(c) ?? {}) as { audience?: unknown };
+    const { audience, workspaceAnonymous } = (await readBody(c) ?? {}) as { audience?: unknown; workspaceAnonymous?: unknown };
     if (audience !== 'closed' && audience !== 'workspace' && audience !== 'public') return deny('Invalid form audience');
+    if (workspaceAnonymous !== undefined && typeof workspaceAnonymous !== 'boolean') return deny('Invalid form anonymity setting');
     const page = await allowed(c, c.req.param('id'));
     const actorId = c.get('userId');
     if (!page.workspaceId || await pagePermission(c.env.DB, actorId, page, false) !== 'full')
       return deny('Full database access is required to change form sharing', 403);
     const { old, view } = await storedForm(c.env.DB, page, c.req.param('viewId'));
-    const share = await saveDatabaseFormSharing(c.env.DB, page, view.id, actorId, old.raw, audience);
+    const share = await saveDatabaseFormSharing(c.env.DB, page, view.id, actorId, old.raw, audience, workspaceAnonymous);
     if (!share) return deny('The form changed. Reload and try again.', 409);
     c.header('Cache-Control', 'no-store');
     return c.json(responseSharing(view, share, true));
@@ -2715,9 +2717,10 @@ async function readFormSubmission(c: Context<AppEnv>) {
     }
   } finally { reader.releaseLock(); }
   try {
-    const body = JSON.parse(text + decoder.decode()) as { submissionId?: unknown; answers?: unknown } | null;
+    const body = JSON.parse(text + decoder.decode()) as { submissionId?: unknown; answers?: unknown; expectedAnonymous?: unknown } | null;
     const requestId = typeof body?.submissionId === 'string' ? body.submissionId.toLowerCase() : '';
-    if (body && formUuidPattern.test(requestId)) return { requestId, answers: body.answers };
+    if (body && formUuidPattern.test(requestId) && (body.expectedAnonymous === undefined || typeof body.expectedAnonymous === 'boolean'))
+      return { requestId, answers: body.answers, expectedAnonymous: body.expectedAnonymous };
   } catch { /* Invalid JSON is reported as an invalid submission. */ }
   return deny('Invalid form submission');
 }
@@ -2728,22 +2731,28 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
   try {
     const db = c.env.DB;
     if (!submit) {
-      const { old, view } = await activeDatabaseForm(db, request);
-      return c.json(databaseFormResponseSchema(view, old.data.schema.properties, old.data.title));
+      const { old, view, anonymous } = await activeDatabaseForm(db, request);
+      const responseIdentity = anonymous ? { kind: 'anonymous' as const } : {
+        kind: 'named' as const, name: c.get('user').name || c.get('user').username,
+      };
+      return c.json({ ...databaseFormResponseSchema(view, old.data.schema.properties, old.data.title), responseIdentity });
     }
-    const { requestId, answers } = await readFormSubmission(c);
+    const { requestId, answers, expectedAnonymous } = await readFormSubmission(c);
     const actorId = 'actorId' in request ? request.actorId : undefined;
     for (let attempt = 0; attempt < 8; attempt++) {
-      const { page, old, view, publication } = await activeDatabaseForm(db, request);
+      const { page, old, view, publication, anonymous } = await activeDatabaseForm(db, request);
       const key = 'token' in request ? [page.createdAt, view.id, request.token, requestId] : [page.createdAt, view.id, actorId, requestId];
       const rowId = `form-${await requestFingerprint(JSON.stringify(key))}`;
-      const cells = databaseFormResponseCells(old.data, view, answers);
       const existing = old.data.rows.find(({ id }) => id === rowId);
-      if (existing && existing.createdBy !== actorId) return deny('This submission identifier was already used', 409);
+      if (existing?.createdBy && existing.createdBy !== actorId) return deny('This submission identifier was already used', 409);
+      if (!existing && expectedAnonymous !== undefined && expectedAnonymous !== anonymous)
+        return c.json({ code: 'form_identity_changed', error: 'The form’s response identity setting changed.' }, 409);
+      const cells = databaseFormResponseCells(old.data, view, answers);
       const now = new Date(), stamp = now.toISOString();
+      const creditedActor = anonymous ? undefined : actorId;
       const next = applyDatabaseMutation(old.data, {
         type: 'row.add', row: { id: rowId, cells, createdAt: stamp, updatedAt: stamp }, templateId: null,
-      }, actorId, now);
+      }, creditedActor, now);
       if (existing) return c.json({ success: true });
       const window = Math.floor(now.getTime() / 60_000);
       if (publication?.response_window === window && publication.response_count >= PUBLIC_FORM_RESPONSE_LIMIT) {
@@ -2752,9 +2761,9 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
       }
       const formResponse: DatabaseFormAdmission = 'token' in request
         ? { kind: 'public', token: request.token, viewId: view.id, window }
-        : { kind: 'workspace', viewId: view.id, actorId: request.actorId };
-      if (await commit(db, page, old, next, [], true, undefined, actorId ? workspaceActivityActor(c.get('user')) : undefined,
-        { formResponse, editorId: actorId, trackRowEdits: !!actorId })) return c.json({ success: true });
+        : { kind: 'workspace', viewId: view.id, actorId: request.actorId, anonymous };
+      if (await commit(db, page, old, next, [], true, undefined, creditedActor ? workspaceActivityActor(c.get('user')) : undefined,
+        { formResponse, editorId: creditedActor, trackRowEdits: !!creditedActor })) return c.json({ success: true });
     }
     return deny('The database changed repeatedly. Please retry.', 409);
   } catch (error) {
