@@ -216,6 +216,11 @@ export function LinkedDatabaseBlock({
   if (!result) return <p role="status">{t('common.loading')}</p>;
 
   const { data, sourceId: loadedSourceId } = result;
+  if (result.container && display !== 'page') {
+    return <section ref={element} className="quilt-linked-database" id={`linked-${linkId}`} contentEditable={false}>
+      <DatabaseView pageId={loadedSourceId} readOnly={!sourceEditable} embedded />
+    </section>;
+  }
   if (data.views[0]?.type === 'dashboard') {
     return <section ref={element} className="quilt-linked-database quilt-inline-dashboard"
       id={`linked-${linkId}`} contentEditable={false}>

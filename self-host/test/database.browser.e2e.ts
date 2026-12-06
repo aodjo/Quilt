@@ -11186,6 +11186,37 @@ try {
   assert.equal(await linkedTable.locator('tr[data-row-id]').count(), 0);
   console.log('Verified: duplicate modes keep source tabs and recreate rows, child pages, and empty nested database layouts');
 
+  stage = 'trashing the primary source in place';
+  const primaryTrashHost = await create('기본 소스 휴지통 검증');
+  const survivingSource = crypto.randomUUID();
+  await request(owner, `/api/database/${primaryTrashHost.id}/owned-sources`, 'POST', { id: survivingSource });
+  await mutate({ type: 'row.add', row: { id: 'primary-entry', cells: { title: '사라졌다 돌아올 기본 행' },
+    createdAt: cloneStamp, updatedAt: cloneStamp } }, primaryTrashHost.id);
+  await mutate({ type: 'row.add', row: { id: 'survives-primary-trash', cells: { title: '남아 있는 두 번째 소스의 행' },
+    createdAt: cloneStamp, updatedAt: cloneStamp } }, survivingSource);
+  await page.goto(`${origin}/${primaryTrashHost.id}`);
+  await page.getByText('사라졌다 돌아올 기본 행', { exact: true }).waitFor();
+  await manageSources(page.locator('.qdb-page > .qdb-toolbar'));
+  await originalSources.getByRole('button', { name: t('dbx.dataSources.actions', { name: primaryTrashHost.title }), exact: true }).click();
+  await page.getByRole('menuitem', { name: t('page.actions.trash'), exact: true }).click();
+  const primaryConfirmation = page.getByRole('dialog', {
+    name: t('dbx.dataSources.trashTitle', { name: primaryTrashHost.title }), exact: true,
+  });
+  await primaryConfirmation.getByRole('button', { name: t('dbx.dataSources.trashConfirm'), exact: true }).click();
+  await sourceManager.getByRole('button', { name: t('dbx.close'), exact: true }).click();
+  await linkedTable.getByText('남아 있는 두 번째 소스의 행', { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, `/${primaryTrashHost.id}`);
+  assert.equal(await hostTabs.getByRole('tab').count(), 1);
+  await page.reload();
+  await linkedTable.getByText('남아 있는 두 번째 소스의 행', { exact: true }).waitFor();
+  assert.equal(await page.getByText('사라졌다 돌아올 기본 행', { exact: true }).count(), 0);
+  await page.goto(`${origin}/trash?q=${encodeURIComponent(primaryTrashHost.title)}`);
+  await page.locator('[data-trash-id]').filter({ hasText: primaryTrashHost.title }).locator('[data-trash-restore]').click();
+  await page.waitForURL(`${origin}/${primaryTrashHost.id}?view=default`);
+  await page.getByText('사라졌다 돌아올 기본 행', { exact: true }).waitFor();
+  await hostTabs.getByRole('tab').nth(1).waitFor();
+  console.log('Verified: trash and restore the primary source while keeping the database URL and its remaining source');
+
   stage = 'related pages in workspace forms and publicly accessible databases';
   const relationFormTarget = await create('연결할 프로젝트');
   const relationFormDb = await create('프로젝트 연결 양식');

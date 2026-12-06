@@ -1173,7 +1173,7 @@ export function fetchLinkedDatabaseView(id: string, signal?: AbortSignal,
 }
 
 export function fetchDatabaseSourceViews(hostId: string, signal?: AbortSignal) {
-  return request<{ views: import('../../../worker/src/lib/database-linked').DatabaseSourceView[] }>(
+  return request<{ views: import('../../../worker/src/lib/database-linked').DatabaseSourceView[]; primaryRetired?: boolean }>(
     `${BASE}/database/${encodeURIComponent(hostId)}/linked-sources`, { signal },
   );
 }

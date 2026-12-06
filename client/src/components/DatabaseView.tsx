@@ -224,6 +224,9 @@ function DatabasePanel({
     [saving, setSaving] = useState(false);
   const [linkedViews, setLinkedViews] = useState<DatabaseSourceView[]>([]);
   const [linkedViewsReady, setLinkedViewsReady] = useState(false);
+  const [retiredInSources, setPrimaryRetired] = useState(false);
+  const primaryRetiredInContent = !!data?.primaryRetired;
+  const primaryRetired = retiredInSources || primaryRetiredInContent;
   const [showDataSources, setShowDataSources] = useState(false);
   const [linkedSettings, setLinkedSettings] = useState<{ id: string; request: string }>();
   const linkedRead = useRef(0);
@@ -320,9 +323,10 @@ function DatabasePanel({
   const hasDatabaseSources = !!actorId && !publicLink && !fixedViewId;
   const refreshLinkedViews = useCallback(async (signal?: AbortSignal) => {
     const readId = ++linkedRead.current;
-    const { views } = await api.fetchDatabaseSourceViews(pageId, signal);
+    const { views, primaryRetired } = await api.fetchDatabaseSourceViews(pageId, signal);
     if (!signal?.aborted && readId === linkedRead.current) {
       setLinkedViews(views);
+      setPrimaryRetired(!!primaryRetired);
       setLinkedViewsReady(true);
     }
   }, [pageId]);
@@ -346,6 +350,10 @@ function DatabasePanel({
       window.removeEventListener(databaseSourceRestored, onSourceRestored);
     };
   }, [hasDatabaseSources, pageId, refreshLinkedViews]);
+  useEffect(() => {
+    if (hasDatabaseSources && linkedViewsReady && retiredInSources !== primaryRetiredInContent)
+      void refreshLinkedViews().catch(() => undefined);
+  }, [hasDatabaseSources, linkedViewsReady, primaryRetiredInContent, refreshLinkedViews, retiredInSources]);
   const updateLinkedView = useCallback((id: string, view: Pick<DbView, 'id' | 'name' | 'type'>) => {
     setLinkedViews((current) => {
       const old = current.find((entry) => entry.id === id);
@@ -427,12 +435,18 @@ function DatabasePanel({
       if (fetching) refreshAgain = true;
       else void refresh();
     };
+    const onSourceRestored = (event: Event) => {
+      if (event instanceof CustomEvent && event.detail === pageId) requestRefresh();
+    };
     void refresh();
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') void refresh();
     }, 2000);
     window.addEventListener('focus', refresh);
-    if (!publicLink) window.addEventListener(pageArchiveChanged, requestRefresh);
+    if (!publicLink) {
+      window.addEventListener(pageArchiveChanged, requestRefresh);
+      window.addEventListener(databaseSourceRestored, onSourceRestored);
+    }
     const stopWatchingMoves = publicLink ? undefined : onDatabaseRowPlacement(workspaceId, pageId, requestRefresh);
     return () => {
       active.current = false;
@@ -443,6 +457,7 @@ function DatabasePanel({
       clearInterval(interval);
       window.removeEventListener('focus', refresh);
       window.removeEventListener(pageArchiveChanged, requestRefresh);
+      window.removeEventListener(databaseSourceRestored, onSourceRestored);
       stopWatchingMoves?.();
     };
   }, [pageId, accept, publicLink, t, workspaceId]);
@@ -586,12 +601,17 @@ function DatabasePanel({
   const shareViewInUrl = !fixedViewId && (!embedded || publicLink);
   const viewFromUrl = shareViewInUrl ? params.get('view') : null;
   const visibleLinkedViews = hasDatabaseSources ? linkedViews.flatMap(({ view }) => view ? [view] : []) : [];
-  const validUrlView = viewFromUrl && (data?.views.some(({ id }) => id === viewFromUrl) ||
+  const primaryViews = primaryRetired ? [] : data?.views ?? [];
+  const validUrlView = viewFromUrl && (primaryViews.some(({ id }) => id === viewFromUrl) ||
     visibleLinkedViews.some(({ id }) => id === viewFromUrl)) ? viewFromUrl : null;
   if (validUrlView && validUrlView !== selected) setSelected(validUrlView);
   const selectedId = viewFromUrl ?? selected;
-  const waitingForLinkedView = hasDatabaseSources && !linkedViewsReady && !!selectedId && !data?.views.some(({ id }) => id === selectedId);
-  const activeLinked = hasDatabaseSources && !archivedOnly ? linkedViews.find(({ view }) => view?.id === selectedId) : undefined;
+  const waitingForLinkedView = hasDatabaseSources && !linkedViewsReady &&
+    (primaryRetired || !!selectedId && !primaryViews.some(({ id }) => id === selectedId));
+  const activeLinked = hasDatabaseSources && !archivedOnly
+    ? linkedViews.find(({ view }) => view?.id === selectedId) ??
+      (primaryRetired ? linkedViews.find((entry) => entry.owned && entry.view) : undefined)
+    : undefined;
   useEffect(() => {
     if (!validUrlView) return;
     try {
@@ -926,7 +946,14 @@ function DatabasePanel({
     if (!active.current) return;
     ++linkedRead.current;
     setLinkedViews((views) => views.filter((entry) => entry.sourceId !== sourceId));
-    if (activeLinked?.sourceId === sourceId && data) setView(data.defaultViewId);
+    if (sourceId === pageId) {
+      setPrimaryRetired(true);
+      const remaining = linkedViews.find((entry) => entry.owned && entry.view);
+      if (remaining?.view) setView(remaining.view.id);
+    } else if (activeLinked?.sourceId === sourceId && data) {
+      const remaining = primaryRetired ? linkedViews.find((entry) => entry.owned && entry.sourceId !== sourceId && entry.view) : undefined;
+      setView(remaining?.view?.id ?? data.defaultViewId);
+    }
     void context.refreshPages().catch(() => undefined);
   };
   const moveSource = async (sourceId: string, destinationId: string, moveViews: boolean, viewCount: number, id: string) => {
@@ -981,6 +1008,11 @@ function DatabasePanel({
   };
   const addView = () => {
     if (!data || !view) return;
+    if (primaryRetired && activeLinked?.sourceId) {
+      void addSourceView(activeLinked.sourceId, crypto.randomUUID()).catch((cause) =>
+        setError(cause instanceof Error ? cause.message : t('dbx.saveFailed')));
+      return;
+    }
     setViewDialog({
       creating: true,
       view: {
@@ -1180,7 +1212,7 @@ function DatabasePanel({
       )}
       <div className="qdb-toolbar">
         {!fixedViewId && <DatabaseViewTabs
-          views={archivedOnly ? data.views : [...data.views, ...visibleLinkedViews]}
+          views={archivedOnly ? primaryViews : [...primaryViews, ...visibleLinkedViews]}
           activeId={activeLinked?.id ?? view.id}
           label={viewLabel}
           display={viewDisplay}
@@ -1689,7 +1721,7 @@ function DatabasePanel({
         />
       )}
       {showDataSources && hasDatabaseSources && canConfigure && <DatabaseDataSources hostId={pageId} title={data.title}
-        viewCount={data.views.length} views={linkedViews} workspaceId={workspaceId}
+        viewCount={primaryViews.length} views={linkedViews} workspaceId={workspaceId}
         onCreate={createSource} onLink={addSourceView} onRename={renameSource} onTrash={trashSource} onUnlink={unlinkSource}
         onMove={data.permission === 'full' ? moveSource : undefined}
         onClose={() => setShowDataSources(false)} />}

@@ -54,6 +54,8 @@ export function DatabaseDataSources({ hostId, title, viewCount, views, workspace
       title: view.sourceId ? view.sourceTitle || t('common.untitled') : t('dbx.dataSources.unavailable'), count: 1 });
   }
   const sourceGroups = [...groups.values()];
+  const ownedGroups = sourceGroups.filter((group) => group.owned);
+  const canRemoveOwnedSource = viewCount > 0 || ownedGroups.length > 1;
   const activeWorkspace = pages[hostId]?.workspaceId ?? workspaceId;
   const candidates = mode === 'link' ? linkedDatabasePages(pages, 'database', activeWorkspace, t('common.untitled'))
     .filter(({ id, path }) => id !== hostId && !groups.has(id) && !pages[id]?.archived && normalizeSearch(path).includes(normalizeSearch(query))) : [];
@@ -176,9 +178,16 @@ export function DatabaseDataSources({ hostId, title, viewCount, views, workspace
         </p>}
         <section aria-label={t('dbx.dataSources.original')}>
           <h3>{t('dbx.dataSources.original')}</h3>
-          <div className="quilt-source-manager-row"><Database size={15} aria-hidden="true" /><span>{title || t('common.untitled')}</span>
-            <small>{t('dbx.dataSources.viewCount', { count: viewCount })}</small></div>
-          {sourceGroups.filter((group) => group.owned).map((group) => <div className="quilt-source-manager-row" key={group.id}>
+          {viewCount > 0 && <div className="quilt-source-manager-row"><Database size={15} aria-hidden="true" /><span>{title || t('common.untitled')}</span>
+            <small>{t('dbx.dataSources.viewCount', { count: viewCount })}</small>
+            {!!ownedGroups.length && <PageActionMenu label={t('dbx.dataSources.actions', { name: title || t('common.untitled') })}
+              groups={[[{ id: 'trash-primary-source', label: t('page.actions.trash'), icon: <Trash2 size={14} />,
+                danger: true, disabled: busy, run: () => {
+                  setActionSource({ id: hostId, title: title || t('common.untitled'), count: viewCount });
+                  show('trash');
+                } }]]} />}
+          </div>}
+          {ownedGroups.map((group) => <div className="quilt-source-manager-row" key={group.id}>
             <Database size={15} aria-hidden="true" /><span>{group.title}</span>
             <small>{t('dbx.dataSources.viewCount', { count: group.count })}</small>
             {group.sourceId && <PageActionMenu label={t('dbx.dataSources.actions', { name: group.title })} groups={[
@@ -187,16 +196,16 @@ export function DatabaseDataSources({ hostId, title, viewCount, views, workspace
                 setActionSource({ id: group.sourceId, title: group.title, count: group.count });
                 show('rename');
                 setQuery(group.title);
-              } }, ...(onMove ? [{ id: 'move-source', label: t('dbx.dataSources.move'), icon: <FolderInput size={14} />, disabled: busy, run: () => {
+              } }, ...(onMove && canRemoveOwnedSource ? [{ id: 'move-source', label: t('dbx.dataSources.move'), icon: <FolderInput size={14} />, disabled: busy, run: () => {
                 if (!group.sourceId) return;
                 setActionSource({ id: group.sourceId, title: group.title, count: group.count });
                 show('move');
               } }] : [])],
-              [{ id: 'trash-source', label: t('page.actions.trash'), icon: <Trash2 size={14} />, danger: true, disabled: busy, run: () => {
+              canRemoveOwnedSource ? [{ id: 'trash-source', label: t('page.actions.trash'), icon: <Trash2 size={14} />, danger: true, disabled: busy, run: () => {
                 if (!group.sourceId) return;
                 setActionSource({ id: group.sourceId, title: group.title, count: group.count });
                 show('trash');
-              } }],
+              } }] : [],
             ]} />}
           </div>)}
           <div className="quilt-linked-picker-options"><button type="button" disabled={busy} onClick={() => show('add')}>
