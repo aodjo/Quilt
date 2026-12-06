@@ -1900,6 +1900,14 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
       }
     }
     const next = applyDatabaseMutation(old.data, action, actorId);
+    if (action.type === 'row.runButton') {
+      const destination = old.data.schema.properties.find(({ id }) => id === action.propertyId)?.button?.open;
+      if (destination?.kind === 'page') {
+        const target = await getPage(c.env.DB, destination.pageId);
+        if (!target || target.workspaceId !== page.workspaceId || !(await pagePermission(c.env.DB, actorId, target)))
+          return deny('The button destination is unavailable', 404);
+      }
+    }
     const changed = next.revision !== old.data.revision;
     if (!changed && !pasteReceipt && !historyIntent) return { page, data: old.data };
     if (changed) await validateReferences(c.env.DB, actorId, page, next, old.data);

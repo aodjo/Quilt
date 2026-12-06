@@ -137,6 +137,42 @@ async function fixture() {
   };
 }
 
+test('database buttons open only valid destinations and check access before applying edits', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Destination', 'doc');
+    await f.addRow('first');
+    await f.mutate({ type: 'property.add', property: { id: 'done', name: 'Done', type: 'checkbox' } });
+    const settings = {
+      open: { kind: 'page', pageId: target.id } as const,
+      edits: [{ propertyId: 'done', propertyType: 'checkbox', value: true } as const],
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'launch', name: 'Open', type: 'button', button: settings } });
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'edit',
+    })).status, 200);
+    const press = { type: 'row.runButton', id: 'first', propertyId: 'launch', expected: settings } as const;
+    const inaccessible = await f.req('member', f.endpoint + '/mutate', 'POST', press);
+    assert.equal(inaccessible.status, 404);
+    assert.equal((await f.get()).rows[0].cells.done, undefined);
+    assert.equal((await f.mutate(press)).rows[0].cells.done, true);
+
+    const invalid = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+      type: 'property.update', id: 'launch', patch: { button: { open: { kind: 'url', url: 'javascript:alert(1)' } } },
+    });
+    assert.equal(invalid.status, 400);
+    const web = await f.mutate({
+      type: 'property.update', id: 'launch', patch: { button: { open: { kind: 'url', url: 'https://example.com' } } },
+    });
+    const saved = web.schema.properties.find(({ id }) => id === 'launch')?.button;
+    assert.deepEqual(saved, { open: { kind: 'url', url: 'https://example.com/' } });
+    assert.ok(saved);
+    assert.equal((await f.mutate({ ...press, expected: saved })).revision, web.revision);
+  } finally {
+    await f.close();
+  }
+});
+
 test('database buttons atomically edit the pressed row using the current configuration and permissions', async () => {
   const f = await fixture();
   try {

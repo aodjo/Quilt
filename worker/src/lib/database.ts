@@ -30,6 +30,7 @@ import type {
   DbView,
 } from './database-types';
 import { validateFormula } from './database-formula';
+import { databaseButtonUrl } from './database-button';
 import {
   DATABASE_OPTION_COLORS as COLORS,
   DATABASE_BUTTON_TARGET_TYPES,
@@ -383,6 +384,26 @@ function buttonSettings(raw: unknown): DbButtonSettings {
     };
     if (!settings.confirm.message || !settings.confirm.accept || !settings.confirm.cancel)
       fail('Button confirmation requires a message and both labels');
+  }
+  if (value.open !== undefined) {
+    const open = object(value.open, 'button destination');
+    switch (open.kind) {
+      case 'row':
+        if (open.mode !== 'side' && open.mode !== 'center' && open.mode !== 'page') return fail('Invalid button page mode');
+        settings.open = { kind: 'row', mode: open.mode };
+        break;
+      case 'page':
+        settings.open = { kind: 'page', pageId: id(open.pageId) };
+        break;
+      case 'url': {
+        const url = databaseButtonUrl(text(open.url, 'button URL', 2000));
+        if (!url) return fail('A button URL must be an HTTP or HTTPS address');
+        settings.open = { kind: 'url', url };
+        break;
+      }
+      default:
+        return fail('Invalid button destination');
+    }
   }
   if (value.edits !== undefined) {
     const edits = array(value.edits, 'button edits');
@@ -2284,7 +2305,7 @@ export function applyDatabaseMutation(
     case 'row.runButton': {
       const trigger = findProperty(action.propertyId);
       const settings = trigger.type === 'button' ? trigger.button : undefined;
-      if (!settings?.edits?.length) return fail('This button has no actions');
+      if (!settings || (!settings.edits?.length && !settings.open)) return fail('This button has no actions');
       if (JSON.stringify(settings) !== JSON.stringify(buttonSettings(action.expected)))
         return fail('This button changed. Open it again before running it.');
       const cells = buttonCells(settings);

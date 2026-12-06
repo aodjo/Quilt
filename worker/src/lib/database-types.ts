@@ -56,9 +56,14 @@ export type DbViewAggregation =
 export const DATABASE_BUTTON_TARGET_TYPES = [
   'title', 'text', 'number', 'select', 'multi_select', 'status', 'date', 'checkbox', 'url', 'email', 'phone_number',
 ] as const;
+export type DbButtonOpen =
+  | { kind: 'row'; mode: DbRowOpenMode }
+  | { kind: 'page'; pageId: string }
+  | { kind: 'url'; url: string };
 export interface DbButtonSettings {
   label?: string;
   confirm?: { message: string; accept: string; cancel: string };
+  open?: DbButtonOpen;
   edits?: Array<{
     propertyId: string;
     propertyType: (typeof DATABASE_BUTTON_TARGET_TYPES)[number];
