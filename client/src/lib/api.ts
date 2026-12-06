@@ -1184,6 +1184,12 @@ export function addDatabaseSourceView(hostId: string, sourceId: string, id: stri
   });
 }
 
+export function createDatabaseSource(hostId: string, id: string) {
+  return request<{ id: string; sourceId: string }>(`${BASE}/database/${encodeURIComponent(hostId)}/owned-sources`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }),
+  });
+}
+
 export function removeDatabaseSourceView(hostId: string, linkId: string, allViews = false) {
   const scope = allViews ? '?source=1' : '';
   return request<{ success: boolean }>(`${BASE}/database/${encodeURIComponent(hostId)}/linked-sources/${encodeURIComponent(linkId)}${scope}`,

@@ -895,6 +895,18 @@ function DatabasePanel({
     await refreshLinkedViews();
     setView(added.id);
   };
+  const createSource = async (id: string) => {
+    const added = await api.createDatabaseSource(pageId, id);
+    await refreshLinkedViews();
+    setView(added.id);
+    void context.refreshPages().catch(() => undefined);
+  };
+  const renameSource = async (id: string, name: string) => {
+    const page = await api.updatePage(id, { title: name });
+    setLinkedViews((views) => views.map((entry) => entry.sourceId === page.id
+      ? { ...entry, sourceTitle: page.title } : entry));
+    void context.refreshPages().catch(() => undefined);
+  };
   const unlinkSource = async (id: string) => {
     await api.removeDatabaseSourceView(pageId, id, true);
     const removed = linkedViews.find((entry) => entry.id === id);
@@ -1165,7 +1177,11 @@ function DatabasePanel({
           onDelete={canConfigure && data.views.length + visibleLinkedViews.length > 1 ? (entry) => {
             setViewAction({ id: entry.id, label: viewLabel(entry), mode: entry.type === 'form' ? 'deleteForm' : 'delete' });
           } : undefined}
-          canDelete={(id) => data.views.length > 1 || visibleLinkedViews.some((entry) => entry.id === id)}
+          canDelete={(id) => {
+            const linked = linkedViews.find((entry) => entry.id === id);
+            if (!linked) return data.views.length > 1;
+            return !linked.owned || linkedViews.some((entry) => entry.id !== id && entry.sourceId === linked.sourceId);
+          }}
           canMove={(id) => data.views.some((entry) => entry.id === id)}
           onMove={canConfigure ? (id, beforeId) => perform({ type: 'view.move', id,
             beforeId: data.views.some((entry) => entry.id === beforeId) ? beforeId : null }) : undefined}
@@ -1218,6 +1234,7 @@ function DatabasePanel({
       {waitingForLinkedView ? <p role="status">{t('common.loading')}</p> : activeLinked ?
         <LinkedDatabaseBlock key={activeLinked.id} linkId={activeLinked.id} databaseHostId={pageId}
         expectedSourceId={activeLinked.sourceId} readOnly={!canEdit} onViewUpdated={updateLinkedView}
+        ownedSourceTitle={activeLinked.owned ? activeLinked.sourceTitle || t('common.untitled') : undefined}
         settingsRequest={linkedSettings?.id === activeLinked.id ? linkedSettings.request : undefined}
         onManageSources={canConfigure ? () => setShowDataSources(true) : undefined} /> : <>
       {view.type !== 'form' && view.type !== 'dashboard' && canConfigure && (grouping || showFilterBar || draftChanged) && (
@@ -1640,7 +1657,8 @@ function DatabasePanel({
         />
       )}
       {showDataSources && hasDatabaseSources && canConfigure && <DatabaseDataSources hostId={pageId} title={data.title}
-        viewCount={data.views.length} views={linkedViews} workspaceId={workspaceId} onLink={addSourceView} onUnlink={unlinkSource}
+        viewCount={data.views.length} views={linkedViews} workspaceId={workspaceId}
+        onCreate={createSource} onLink={addSourceView} onRename={renameSource} onUnlink={unlinkSource}
         onClose={() => setShowDataSources(false)} />}
       {canConfigure && showRowLayout && (
         <RowLayoutDialog sourceId={pageId} data={data} theme={theme} onMutation={mutate} onClose={() => setShowRowLayout(false)} />

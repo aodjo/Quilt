@@ -11024,6 +11024,45 @@ try {
   assert.equal((await sourceData()).rows.length, 2);
   console.log('Verified: linking an existing source adds an independent tab, synchronizes row edits, and respects source access');
 
+  stage = 'creating owned data sources';
+  await manageSources(page.locator('.qdb-page > .qdb-toolbar'));
+  await sourceManager.getByRole('button', { name: t('dbx.dataSources.add'), exact: true }).click();
+  const addSourceDialog = page.getByRole('dialog', { name: t('dbx.dataSources.add'), exact: true });
+  await addSourceDialog.getByRole('button', { name: t('dbx.dataSources.empty'), exact: true }).click();
+  await addSourceDialog.waitFor({ state: 'detached' });
+  await linkedTable.getByText('새 데이터 소스', { exact: true }).waitFor();
+  const ownedViewId = new URL(page.url()).searchParams.get('view');
+  assert.ok(ownedViewId && ownedViewId !== anchoredViewId);
+  assert.equal(await hostTabs.getByRole('tab').count(), 2);
+  assert.equal(await linkedTable.getByRole('link', { name: t('dbx.link.openSource'), exact: true }).count(), 0);
+  await linkedTable.getByRole('button', { name: t('dbx.newRow'), exact: true }).click();
+  const ownedRowTitle = linkedTable.locator('tbody tr[data-row-id] td[data-property-id="title"]');
+  const ownedTitleEditor = ownedRowTitle.getByRole('textbox');
+  await ownedTitleEditor.fill('두 번째 소스에만 있는 행');
+  await ownedTitleEditor.press('Enter');
+  await ownedRowTitle.getByText('두 번째 소스에만 있는 행', { exact: true }).waitFor();
+  await hostTabs.getByRole('tab', { selected: false }).click();
+  await linkedTable.waitFor({ state: 'detached' });
+  assert.equal(await page.getByText('두 번째 소스에만 있는 행', { exact: true }).count(), 0);
+  await hostTabs.getByRole('tab', { selected: false }).click();
+  await manageSources(linkedTable);
+  const originalSources = sourceManager.getByRole('region', { name: t('dbx.dataSources.original'), exact: true });
+  await originalSources.getByRole('button', { name: t('dbx.dataSources.renameNamed', { name: '새 데이터 소스' }), exact: true }).click();
+  const renameSourceDialog = page.getByRole('dialog', { name: t('dbx.dataSources.rename'), exact: true });
+  await renameSourceDialog.getByRole('textbox', { name: t('dbx.dataSources.name'), exact: true }).fill('계획 소스');
+  await renameSourceDialog.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await originalSources.getByText('계획 소스', { exact: true }).waitFor();
+  assert.equal(await sourceManager.getByRole('region', { name: t('dbx.dataSources.linked'), exact: true })
+    .getByText('계획 소스', { exact: true }).count(), 0);
+  await sourceManager.getByRole('button', { name: t('dbx.close'), exact: true }).click();
+  await page.reload();
+  await linkedTable.getByText('계획 소스', { exact: true }).waitFor();
+  await ownedRowTitle.getByText('두 번째 소스에만 있는 행', { exact: true }).waitFor();
+  await viewer.goto(`${origin}/${sourcesHost.id}?view=${ownedViewId}`);
+  await viewer.locator('.quilt-database-source-view').getByText('두 번째 소스에만 있는 행', { exact: true }).waitFor();
+  assert.equal(await viewer.getByRole('button', { name: t('dbx.newRow'), exact: true }).count(), 0);
+  console.log('Verified: creating, renaming, and reloading an owned source preserves its own rows and inherited read access');
+
   stage = 'related pages in workspace forms and publicly accessible databases';
   const relationFormTarget = await create('연결할 프로젝트');
   const relationFormDb = await create('프로젝트 연결 양식');

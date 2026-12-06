@@ -71,6 +71,7 @@ export function LinkedDatabaseBlock({
   display,
   expectedSourceId,
   databaseHostId,
+  ownedSourceTitle,
   settingsRequest,
   onManageSources,
   onViewUpdated,
@@ -81,6 +82,7 @@ export function LinkedDatabaseBlock({
   display?: 'page';
   expectedSourceId?: string;
   databaseHostId?: string;
+  ownedSourceTitle?: string;
   settingsRequest?: string;
   onManageSources?: () => void;
   onViewUpdated?: (linkId: string, view: Pick<DbView, 'id' | 'name' | 'type'>) => void;
@@ -452,10 +454,10 @@ export function LinkedDatabaseBlock({
               label: t(pinAction.pinned ? 'sidebar.layout.removePin' : 'sidebar.layout.addPin'),
               icon: pinAction.pinned ? <PinOff size={15} /> : <Pin size={15} />, disabled: pinAction.disabled,
               run: pinAction.run }]]} /></span>}
-        <Link to={`/${loadedSourceId}`} aria-label={t('dbx.link.openSource')}>
+        {ownedSourceTitle !== undefined ? <strong>{ownedSourceTitle}</strong> : <Link to={`/${loadedSourceId}`} aria-label={t('dbx.link.openSource')}>
           {data.title || t('sidebar.untitledDatabase')}
           <ArrowUpRight size={14} aria-hidden="true" />
-        </Link>
+        </Link>}
         <DatabaseToolbar
           query={query}
           onQueryChange={setQuery}
