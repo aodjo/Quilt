@@ -77,6 +77,9 @@ import {
   MAX_ROW_PINNED_PROPERTIES,
   TIMELINE_LOAD_LIMITS,
   FEED_LOAD_LIMITS,
+  DASHBOARD_WIDGET_LIMIT,
+  DASHBOARD_ROW_WIDGET_LIMIT,
+  type DbDashboardRow,
   DATABASE_CHART_TYPES,
   DATABASE_CHART_AGGREGATIONS,
   DATABASE_CHART_SORTS,
@@ -87,6 +90,7 @@ import {
   DATABASE_CHART_GRID_DIRECTIONS,
 } from './database-types';
 import { filterConditions, filterUsesValue, pruneFilterExpressions } from './database-filters';
+import { localDashboardWidgets } from './database-dashboard';
 import {
   DATABASE_CONDITIONAL_COLORS,
   databaseConditionalColorRuleAllowed,
@@ -1209,7 +1213,8 @@ function copyDatabaseRow(data: DbData, source: DbRow, copyId: string, copyIds: M
   return row;
 }
 /** Generic page previews lack authorization-scoped values. */
-export function chartSafeDatabaseContent(content: string, hideFormViews = false): string {
+export function chartSafeDatabaseContent(content: string, publicDatabaseId?: string): string {
+  const hideFormViews = !!publicDatabaseId;
   let redacted = hideFormViews ? '' : content;
   try {
     const raw = object(JSON.parse(content), 'database') as unknown as DbData;
@@ -1222,7 +1227,8 @@ export function chartSafeDatabaseContent(content: string, hideFormViews = false)
     }
     if (!hideFormViews && projected !== raw) redacted = JSON.stringify(projected);
     const normalized = normalizeDatabase(projected);
-    const data = hideFormViews ? withoutDatabaseFormViews(normalized) : normalized;
+    const data = publicDatabaseId
+      ? localDashboardWidgets(withoutDatabaseFormViews(normalized), publicDatabaseId) : normalized;
     if (hideFormViews) redacted = data !== normalized || projected !== raw ? JSON.stringify(data) : content;
     const safe = projectDatabaseGroupSettings(
       projectChartGroupScopes(projectDatabaseStructureLock(data)),
@@ -1371,6 +1377,7 @@ function normalizeRowLayoutTabs(raw: unknown): DbRowLayoutTabs | undefined {
 export function validateLinkedDatabaseView(raw: unknown, data: DbData, previous?: DbView): DbView {
   const parsed = view(raw, data.schema.properties, new Set(data.rows.map((row) => row.id)), previous);
   if (parsed.type === 'form') fail('Forms are only available in the original database');
+  if (parsed.type === 'dashboard') fail('Dashboards are only available in the original database');
   if (parsed.defaultTemplateId) templateById(data, parsed.defaultTemplateId);
   return parsed;
 }
@@ -1618,6 +1625,37 @@ function formView(raw: unknown, properties: DbProperty[], previous?: DbView | 's
     ...(input.workspaceResponses === true && { workspaceResponses: true }) };
 }
 
+function dashboardRows(value: unknown): DbDashboardRow[] {
+  if (value === undefined) return [];
+  const input = array(value, 'dashboard rows');
+  if (input.length > DASHBOARD_WIDGET_LIMIT) fail('Too many dashboard rows');
+  const dimension = (raw: unknown, minimum: number, maximum: number, label: string) => {
+    if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < minimum || raw > maximum)
+      return fail(`Invalid dashboard ${label}`);
+    return raw;
+  };
+  const rows = input.map((raw) => {
+    const row = object(raw, 'dashboard row');
+    const widgets = array(row.widgets, 'dashboard widgets');
+    if (!widgets.length || widgets.length > DASHBOARD_ROW_WIDGET_LIMIT) fail('Invalid dashboard row widget count');
+    return {
+      id: id(row.id), height: dimension(row.height, 180, 1000, 'row height'),
+      widgets: widgets.map((rawWidget) => {
+        const widget = object(rawWidget, 'dashboard widget');
+        return {
+          id: id(widget.id), viewId: id(widget.viewId), width: dimension(widget.width, 1, 100, 'widget width'),
+          ...(widget.sourceId !== undefined && { sourceId: id(widget.sourceId) }),
+        };
+      }),
+    };
+  });
+  unique(rows.map(({ id }) => id), 'dashboard rows');
+  const widgets = rows.flatMap((row) => row.widgets);
+  if (widgets.length > DASHBOARD_WIDGET_LIMIT) fail('Too many dashboard widgets');
+  unique(widgets.map(({ id }) => id), 'dashboard widgets');
+  return rows;
+}
+
 function view(
   raw: unknown,
   properties: DbProperty[],
@@ -1684,6 +1722,7 @@ function view(
     widths,
   };
   if (result.type === 'form') result.form = formView(value.form, properties, previous);
+  if (result.type === 'dashboard') result.dashboard = dashboardRows(value.dashboard);
   const rawColors = value.conditionalColors === undefined ? previousView?.conditionalColors : value.conditionalColors;
   if (rawColors !== undefined) {
     const rules = array(rawColors, 'conditional colors');
@@ -3305,6 +3344,13 @@ export function applyDatabaseMutation(
       if (action.dependencies !== undefined) configureDependencies(action.dependencies);
       const old = findView(action.id),
         patch = object(action.patch, 'view patch');
+      if (action.expectedDashboard !== undefined) {
+        const current = JSON.stringify(old.dashboard);
+        if (old.type !== 'dashboard' || patch.dashboard === undefined ||
+            (current !== JSON.stringify(dashboardRows(action.expectedDashboard)) &&
+             current !== JSON.stringify(dashboardRows(patch.dashboard))))
+          fail('The dashboard layout has changed. Reopen layout editing to continue.');
+      }
       if (patch.id !== undefined && patch.id !== old.id) fail('View identifiers are immutable');
       if (patch.type === 'map' && old.type !== 'map') ensureMapPlace(data, old.id, action.mapPlaceName);
       const formPropertyIds: string[] = [];

@@ -101,6 +101,7 @@ export function initialDatabaseData(
     chart: ko ? '차트' : 'Chart',
     map: ko ? '지도' : 'Map',
     feed: ko ? '피드' : 'Feed',
+    dashboard: ko ? '대시보드' : 'Dashboard',
     form: ko ? '양식 작성기' : 'Form builder',
   }[type];
   const view: DbView = {
@@ -134,6 +135,9 @@ export function initialDatabaseData(
   } else if (type === 'map') {
     properties.push({ id: 'location', name: ko ? '위치' : 'Location', type: 'place' });
     view.mapBy = 'location';
+  } else if (type === 'dashboard') {
+    view.dashboard = [];
+    views.push({ ...view, id: 'table', name: ko ? '표' : 'Table', type: 'table', dashboard: undefined });
   } else if (type === 'form') {
     properties[0] = { id: 'title', name: ko ? '질문 1' : 'Question 1', type: 'title' };
     properties.push({ id: 'respondent', name: ko ? '응답자' : 'Respondent', type: 'created_by' }, {

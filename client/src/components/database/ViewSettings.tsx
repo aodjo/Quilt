@@ -57,6 +57,7 @@ export function ViewSettings({
   readOnly = false,
   showTemplateDefault = false,
   canConfigureDatabase = false,
+  allowDashboard = true,
   propertyManagement,
   onRowLayout,
   onViewArchived,
@@ -75,6 +76,7 @@ export function ViewSettings({
   readOnly?: boolean;
   showTemplateDefault?: boolean;
   canConfigureDatabase?: boolean;
+  allowDashboard?: boolean;
   propertyManagement?: DatabasePropertyManagement;
   onRowLayout?: () => void;
   onViewArchived?: () => void;
@@ -118,7 +120,7 @@ export function ViewSettings({
     (!immediateColors || draft.type === view.type);
   const nestedSubItems = ['table', 'list', 'timeline'].includes(draft.type);
   const sections = blocked ? [] : [
-    'layout', 'filters', 'sorts', ...(draft.type === 'chart' ? [] : ['properties']),
+    'layout', ...(draft.type === 'dashboard' ? [] : ['filters', 'sorts', ...(draft.type === 'chart' ? [] : ['properties'])]),
     ...(propertyManagement && !creating ? ['editProperties'] : []),
     ...(supportsDatabaseGrouping(draft.type) ? ['group.settings'] : []),
     ...(showColorSettings ? ['color.settings'] : []),
@@ -383,8 +385,9 @@ export function ViewSettings({
               />
             </label>}
             <div className="qdb-layout-grid">
-              {DATABASE_VIEW_TYPES.filter((type) => view.type === 'form' && !creating ? type === 'form'
-                : type !== 'form' || (creating && data.permission === 'full')).map((type) => (
+              {DATABASE_VIEW_TYPES.filter((type) => allowDashboard || type !== 'dashboard')
+                .filter((type) => view.type === 'form' && !creating ? type === 'form'
+                  : type !== 'form' || (creating && data.permission === 'full')).map((type) => (
                 <button
                   type="button"
                   key={type}
@@ -406,7 +409,7 @@ export function ViewSettings({
                 </button>
               ))}
             </div>
-            {showTemplateDefault && draft.type !== 'chart' && draft.type !== 'form' && (
+            {showTemplateDefault && draft.type !== 'chart' && draft.type !== 'form' && draft.type !== 'dashboard' && (
               <label>
                 {t('dbx.templates.defaultForView')}
                 <select
@@ -441,7 +444,7 @@ export function ViewSettings({
                 readOnly={readOnly}
                 onChange={(chart) => patch({ chart })}
               />
-            ) : <label>
+            ) : draft.type !== 'dashboard' && <label>
               {t('dbx.openPagesIn')}
               <select
                 aria-label={t('dbx.openPagesIn')}
@@ -466,7 +469,7 @@ export function ViewSettings({
                 ))}
               </select>
             </label>}
-            {onRowLayout && <button type="button" className="qdb-text-button" data-row-layout-open=""
+            {onRowLayout && draft.type !== 'dashboard' && <button type="button" className="qdb-text-button" data-row-layout-open=""
               aria-haspopup="dialog" disabled={busy} onClick={onRowLayout}>
               {t('dbx.row.layoutSettings')}
             </button>}

@@ -321,7 +321,20 @@ export type DbRowPropertySectionOperation =
   | { type: 'move'; id: string; targetId: string; position: DbRowPropertyMovePosition }
   | { type: 'assign'; propertyId: string; sectionId: string };
 export const MAX_ROW_PINNED_PROPERTIES = 15;
-export const DATABASE_VIEW_TYPES = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart', 'map', 'feed', 'form'] as const;
+export const DATABASE_VIEW_TYPES = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart', 'map', 'feed', 'dashboard', 'form'] as const;
+export const DASHBOARD_WIDGET_LIMIT = 12;
+export const DASHBOARD_ROW_WIDGET_LIMIT = 4;
+export interface DbDashboardWidget {
+  id: string;
+  sourceId?: string;
+  viewId: string;
+  width: number;
+}
+export interface DbDashboardRow {
+  id: string;
+  height: number;
+  widgets: DbDashboardWidget[];
+}
 export const FEED_LOAD_LIMITS = [10, 25, 50, 100] as const;
 export interface DatabaseFeedReaction {
   emoji: string;
@@ -552,6 +565,7 @@ export interface DbView {
   compactCounts?: string[];
   showPageIcons?: boolean;
   feedShowAuthor?: boolean;
+  dashboard?: DbDashboardRow[];
   feedWrapProperties?: boolean;
   feedLoadLimit?: (typeof FEED_LOAD_LIMITS)[number];
   wrappedProperties?: string[];
@@ -708,6 +722,7 @@ export type DbMutation =
       type: 'view.update';
       id: string;
       patch: Partial<DbView>;
+      expectedDashboard?: DbDashboardRow[];
       formProperties?: DbFormNewProperty[];
       formPropertyEdits?: DbFormPropertyEdit[];
       subItemsEnabled?: boolean;

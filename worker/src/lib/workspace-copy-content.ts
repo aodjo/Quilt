@@ -318,6 +318,14 @@ function copyView(
   const rowIds = maps.rowIds.get(sourceId);
   return linkedViewForCurrentSchema({
     ...view,
+    dashboard: view.dashboard?.flatMap((row) => {
+      const widgets = row.widgets.flatMap((widget) => {
+        if (!widget.sourceId) return [widget];
+        const copied = maps.pageIds.get(widget.sourceId);
+        return copied ? [{ ...widget, sourceId: copied }] : [];
+      });
+      return widgets.length ? [{ ...row, widgets }] : [];
+    }),
     filters: copyExpressions(view.filters),
     conditionalColors: view.conditionalColors?.flatMap((rule) => {
       const condition = copyCondition(rule.condition);

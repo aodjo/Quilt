@@ -111,6 +111,7 @@ import { databaseButtonCreations, databaseButtonExecution, databaseButtonOpening
 import { compileFilterExpressions, filterConditions } from '../lib/database-filters';
 import { matchesDatabaseFilter } from '../lib/database-filter-match';
 import { databaseRowValue, projectChartGroupScopes } from '../lib/database-chart';
+import { canUseDashboardView, localDashboardWidgets } from '../lib/database-dashboard';
 import { conditionalColorUsesPeople, projectDatabaseConditionalColors } from '../lib/database-conditional-colors';
 import { projectDatabaseGroupSettings } from '../lib/database-grouping';
 import { getPage, getPageContent } from '../db/pages';
@@ -297,7 +298,7 @@ async function readableRowLayoutTabIds(
   const ids = await Promise.all(tabs.map(async (tab) => {
     if (!sources.has(tab.sourceId)) sources.set(tab.sourceId, resolve(tab.sourceId));
     const source = await sources.get(tab.sourceId);
-    return source?.views.some(({ id, type }) => id === tab.viewId && type !== 'form') &&
+    return source?.views.some(({ id, type }) => id === tab.viewId && canUseDashboardView(type)) &&
       (includeInvalidRelations || !tab.relationPropertyId || databaseRowLayoutTabRelation(source, hostId, tab.relationPropertyId))
       ? [tab.id]
       : [];
@@ -370,7 +371,7 @@ databaseLinkTabRouter.get('/:id/database-tabs/:tabId', async (c) => {
       : undefined;
     if (!host || !loaded || !tab) return deny('Database tab link not found', 404);
     const source = tab.sourceId === host.id ? loaded : await readLinkTabSource(db, host, tab.sourceId);
-    const view = source?.data.views.find(({ id, type }) => id === tab.viewId && type !== 'form');
+    const view = source?.data.views.find(({ id, type }) => id === tab.viewId && canUseDashboardView(type));
     if (!source || !view) return deny('Database tab link not found', 404);
     let selection: Map<string, string[]> | undefined;
     if (tab.relationPropertyId) {
@@ -486,6 +487,7 @@ async function decorate(
   );
   const peopleIds = new Set<string>();
   const authenticated = !!c.get('sessionId');
+  if (!authenticated) data = localDashboardWidgets(data, page.id);
   if (peopleProperties.length) {
     const actorId = c.get('userId');
     const workspaceId = page.workspaceId ?? null;
@@ -579,6 +581,16 @@ async function validateReferences(
     if (!targets.has(targetId)) targets.set(targetId, await relatedDatabase(db, actorId, page, targetId));
     return targets.get(targetId)!;
   };
+  for (const dashboard of next.views) {
+    const saved = previous.views.find(({ id }) => id === dashboard.id)?.dashboard;
+    const known = new Set(saved?.flatMap(({ widgets }) => widgets.map(({ sourceId, viewId }) => JSON.stringify([sourceId, viewId]))));
+    for (const widget of dashboard.dashboard?.flatMap(({ widgets }) => widgets) ?? []) {
+      if (known.has(JSON.stringify([widget.sourceId, widget.viewId]))) continue;
+      const target = !widget.sourceId || widget.sourceId === page.id ? next : await resolveTarget(widget.sourceId);
+      if (!target?.views.some(({ id, type }) => id === widget.viewId && canUseDashboardView(type)))
+        deny('Dashboard widget view is unavailable', 403);
+    }
+  }
   const previousTabs = new Map(previous.rowLayoutTabs?.tabs.map((tab) => [tab.id, tab]));
   for (const tab of next.rowLayoutTabs?.tabs ?? []) {
     const existing = previousTabs.get(tab.id);
@@ -586,7 +598,8 @@ async function validateReferences(
         existing.relationPropertyId === tab.relationPropertyId) continue;
     const target = (tab.sourceId === page.id ? next : await resolveTarget(tab.sourceId)) ??
       deny('Row layout tab source is not accessible', 403);
-    if (!target.views.some(({ id }) => id === tab.viewId)) deny('Row layout tab source view not found');
+    if (!target.views.some(({ id, type }) => id === tab.viewId && canUseDashboardView(type)))
+      deny('Row layout tab source view not found');
     if (tab.relationPropertyId && !databaseRowLayoutTabRelation(target, page.id, tab.relationPropertyId))
       deny('Row layout tab relation must point to the host database');
   }
@@ -1767,7 +1780,7 @@ databaseRouter.get('/:id/views', async (c) => {
       if (typeof view.id !== 'string' || typeof view.name !== 'string' || !type)
         return deny('Stored database views are invalid', 409);
       return { id: view.id, name: view.name, type };
-    }).filter(({ type }) => !relatedTo || type !== 'form');
+    }).filter(({ type }) => !relatedTo || canUseDashboardView(type));
     const relations = relationHost && Array.isArray(properties)
       ? properties.flatMap((raw: Partial<DbProperty> | null) =>
         raw?.type === 'relation' && raw.relation?.databaseId === relatedTo &&
@@ -1943,18 +1956,24 @@ databaseRouter.post('/:id/duplicate', async (c) => {
       });
       const draft = normalizeDatabase({ ...data, title, revision: 0, rows, templates, rowLayoutTabs, uniqueIdCounter: undefined,
         structureLock: undefined, dateFilterSnapshot: undefined, publishedRowLayout: undefined,
-        views: data.views.map(withoutDatabaseFormSharing),
+        views: data.views.map((view) => withoutDatabaseFormSharing(view.dashboard ? {
+          ...view,
+          dashboard: view.dashboard.map((row) => ({ ...row, widgets: row.widgets.map((widget) =>
+            widget.sourceId === source.id ? { ...widget, sourceId: undefined } : widget) })),
+        } : view)),
         schema: { properties: data.schema.properties.map((prop) => selfRelations.has(prop.id)
           ? { ...prop, relation: { databaseId: destination.id } } : prop) },
       });
       const externalIds = [...new Set([
         ...draft.schema.properties.flatMap(({ relation }) => relation ? [relation.databaseId] : []),
         ...(draft.rowLayoutTabs?.tabs.map(({ sourceId }) => sourceId) ?? []),
+        ...draft.views.flatMap(({ dashboard }) => dashboard?.flatMap(({ widgets }) =>
+          widgets.flatMap(({ sourceId }) => sourceId ? [sourceId] : [])) ?? []),
       ])].filter((id) => id !== destination.id);
       if (!await databaseDuplicateCanReadReferences(db, source, externalIds, actor.id))
         return deny('A related database is not accessible', 403);
       await validateReferences(db, actor.id, destination, draft, {
-        ...draft, schema: { properties: [] }, rows: [], templates: undefined, rowLayoutTabs: undefined,
+        ...draft, schema: { properties: [] }, rows: [], templates: undefined, rowLayoutTabs: undefined, views: [],
       }, draft.rows, true);
       for (const row of draft.rows) {
         const doc = documents.get(row.id);

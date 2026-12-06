@@ -1,6 +1,7 @@
 import { subItemFilter, subItemViewRows } from '../../../client/src/lib/databaseSubItems';
 import { projectChartGroupScopes } from './database-chart';
 import { pruneDependencyLinks } from './database-dependencies';
+import { localDashboardWidgets } from './database-dashboard';
 import { filterConditions } from './database-filters';
 import { evaluateDatabase } from './database-formula';
 import { projectDatabaseGroupSettings } from './database-grouping';
@@ -152,7 +153,7 @@ export async function projectPublicDatabaseView(
     const referenced = new Set(rows.flatMap((row) => (row.cells[id] as string[] | undefined) ?? []));
     relationOptions[id] = options.filter((option) => referenced.has(option.id));
   }
-  const safe = projectDatabaseConditionalColors(projected, { relatedRows: relationOptions });
+  const safe = localDashboardWidgets(projectDatabaseConditionalColors(projected, { relatedRows: relationOptions }), sourceId);
   const dateFilterSnapshot = options.frozen && snapshotDatabaseDateFilterContext(safe, dateContext);
   return { data: dateFilterSnapshot ? { ...safe, dateFilterSnapshot } : safe, rowScopes };
 }

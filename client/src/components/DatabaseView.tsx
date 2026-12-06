@@ -236,6 +236,7 @@ function DatabasePanel({
     mode: 'rename' | 'delete' | 'deleteForm';
   }>();
   const [newFormSettingsView, setNewFormSettingsView] = useState<string>();
+  const [newDashboardView, setNewDashboardView] = useState<string>();
   const [copiedViewLink, setCopiedViewLink] = useState(false);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [query, setQuery] = useState(''),
@@ -607,6 +608,7 @@ function DatabasePanel({
   };
   const setView = (id: string) => {
     setNewFormSettingsView(undefined);
+    setNewDashboardView(undefined);
     openingDiscussion.current = undefined;
     setDiscussion(undefined);
     setOpenFilter(undefined);
@@ -847,7 +849,7 @@ function DatabasePanel({
     if (viewDialog.creating) {
       const name = view.name !== t('dbx.newView') ? view.name
         : view.type === 'form' ? t('dbx.form.editor')
-          : view.type === 'map' || view.type === 'feed' ? t(`dbx.layout.${view.type}`) : view.name;
+          : view.type === 'map' || view.type === 'feed' || view.type === 'dashboard' ? t(`dbx.layout.${view.type}`) : view.name;
       await mutate({ type: 'view.add', view: { ...view, name }, ...settings });
     }
     else {
@@ -863,6 +865,7 @@ function DatabasePanel({
     }
     clearViewDraft(view.id);
     setView(view.id);
+    if (viewDialog.creating && view.type === 'dashboard') setNewDashboardView(view.id);
   };
   const addView = () => {
     if (!data || !view) return;
@@ -882,6 +885,7 @@ function DatabasePanel({
         rowOpenMode: undefined,
         rowOrder: undefined,
         chartSlices: undefined,
+        dashboard: undefined,
         form: undefined,
         defaultTemplateId: undefined,
         statusDisplay: undefined,
@@ -1091,20 +1095,20 @@ function DatabasePanel({
         {(view.type !== 'form' || archivedOnly) && <DatabaseToolbar
           query={query}
           onQueryChange={setQuery}
-          filters={!fixedViewId && !structureLocked ? {
+          filters={!fixedViewId && !structureLocked && view.type !== 'dashboard' ? {
             count: activeFilterCount, active: !!view.chartSlices?.length,
             ...(canConfigure ? shownFilters.length ? {
               expanded: showFilterBar,
               run: () => { setOpenFilter(undefined); setCollapsedFilterView(showFilterBar ? view.id : undefined); },
             } : { quick: filterPicker, run: selectAdvancedFilter } : { run: () => editView('filters') }),
           } : undefined}
-          sorts={!fixedViewId && !structureLocked ? {
+          sorts={!fixedViewId && !structureLocked && view.type !== 'dashboard' ? {
             scope: view.id, sorts: view.sorts, run: () => editView('sorts'),
             quick: canConfigure ? { properties: data.schema.properties, onChange: (sorts) => updateViewDraft({ sorts }) } : undefined,
           } : undefined}
           onSettings={!fixedViewId ? (anchor) => editView('overview', anchor) : undefined}
         >
-          {canEdit && !archivedOnly && view.type !== 'chart' && (
+          {canEdit && !archivedOnly && view.type !== 'chart' && view.type !== 'dashboard' && (
             <DatabaseNewRow
               data={data}
               view={view}
@@ -1125,7 +1129,7 @@ function DatabasePanel({
       {copiedViewLink && (
         <p className="qdb-view-link-status" role="status">{t('dbx.viewMenu.copied')}</p>
       )}
-      {view.type !== 'form' && canConfigure && (grouping || showFilterBar || draftChanged) && (
+      {view.type !== 'form' && view.type !== 'dashboard' && canConfigure && (grouping || showFilterBar || draftChanged) && (
         <div className="qdb-quick-view" aria-label={t('dbx.header.quickSettings')}>
           {grouping && (
             <div className="qdb-group-setting">
@@ -1171,13 +1175,17 @@ function DatabasePanel({
         commentUser={publicCommentUser}
         activeRowId={rowId}
         data={displayData}
-        view={archivedOnly ? { ...view, type: view.type === 'form' ? 'table' : view.type,
+        view={archivedOnly ? { ...view, type: view.type === 'form' || view.type === 'dashboard' ? 'table' : view.type,
           filters: [], subItemsFilter: 'all', chartSlices: undefined } : view}
         query={query}
         readOnly={!canEdit || archivedOnly}
         archivedOnly={archivedOnly}
         choices={choices}
         onOpenRow={showRow}
+        onOpenDashboardRow={(row, widgetView) => void showRow(row, rowOpenMode(widgetView))}
+        dashboardStartsEditing={newDashboardView === view.id}
+        onSaveDashboard={canConfigure && !publicLink && !archivedOnly ? (layout, expected) =>
+          mutate({ type: 'view.update', id: view.id, patch: { dashboard: layout }, expectedDashboard: expected }) : undefined}
         propertyComments={tableCommentsEnabled ? {
           counts: discussionCounts.properties, canComment: canCommentOnDatabase,
           onOpen: (row, property) => void openDiscussion(row, property),
@@ -1295,7 +1303,7 @@ function DatabasePanel({
             : undefined
         }
       />}
-      {canConfigure && view.type !== 'table' && view.type !== 'chart' && view.type !== 'form' && (
+      {canConfigure && view.type !== 'table' && view.type !== 'chart' && view.type !== 'form' && view.type !== 'dashboard' && (
         <div className="qdb-bottom">
           <button type="button" aria-haspopup="dialog"
             onClick={(event) => setPropertyPicker({ viewId: view.id, anchor: event.currentTarget })}>

@@ -9,6 +9,7 @@ import {
   Columns3,
   Copy,
   Ellipsis,
+  LayoutDashboard,
   LayoutGrid,
   Link2,
   List,
@@ -57,6 +58,7 @@ const icons = {
   chart: ChartColumnIncreasing,
   map: MapIcon,
   feed: Newspaper,
+  dashboard: LayoutDashboard,
   form: ClipboardList,
 };
 

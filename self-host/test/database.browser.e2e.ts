@@ -10510,6 +10510,62 @@ try {
   await policyPage.close();
   console.log('Verified: an owner can pause and resume workspace analytics from General settings; existing reports hide and return');
 
+  stage = 'dashboard editor and permission-aware saved view widgets';
+  const dashboardDb = await create('업무 대시보드');
+  const dashboardSource = await create('위젯 데이터베이스');
+  const dashboardDate = new Date().toISOString();
+  for (const [source, title] of [[dashboardDb, '로컬 위젯 항목'], [dashboardSource, '외부 위젯 항목']] as const) {
+    const [table] = (await request<DbData>(owner, `/api/database/${source.id}`)).views;
+    await mutate({ type: 'view.add', view: { ...table, id: 'widget-list', type: 'list', name: '위젯 목록', rowOpenMode: 'side' } }, source.id);
+    await mutate({ type: 'row.add', row: { id: 'widget-entry', cells: { title },
+      createdAt: dashboardDate, updatedAt: dashboardDate } }, source.id);
+  }
+  await page.goto(`${origin}/${dashboardDb.id}`);
+  await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.layout.dashboard'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  const dashboard = page.getByRole('region', { name: t('dbx.layout.dashboard'), exact: true });
+  const picker = dashboard.locator('form.qdb-dashboard-picker');
+  await dashboard.getByRole('button', { name: t('dbx.dashboard.addRow'), exact: true }).click();
+  await picker.getByRole('combobox', { name: t('dbx.dashboard.widgetView'), exact: true }).selectOption('widget-list');
+  await picker.getByRole('button', { name: t('dbx.dashboard.addWidget'), exact: true }).click();
+  await dashboard.getByRole('button', { name: t('dbx.dashboard.addWidget'), exact: true }).click();
+  await picker.getByRole('combobox', { name: t('dbx.dashboard.source'), exact: true }).selectOption(dashboardSource.id);
+  await picker.getByRole('combobox', { name: t('dbx.dashboard.widgetView'), exact: true }).selectOption('widget-list');
+  await picker.getByRole('button', { name: t('dbx.dashboard.addWidget'), exact: true }).click();
+  const dashboardWidgets = dashboard.locator('[data-dashboard-widget]');
+  await dashboardWidgets.nth(1).getByRole('button', { name: t('dbx.dashboard.moveLeft'), exact: true }).click();
+  await dashboardWidgets.first().getByRole('spinbutton', { name: t('dbx.dashboard.width'), exact: true }).fill('65');
+  await dashboard.getByRole('spinbutton', { name: t('dbx.dashboard.height'), exact: true }).fill('420');
+  await dashboard.getByRole('button', { name: t('dbx.dashboard.done'), exact: true }).click();
+  await dashboard.getByRole('button', { name: t('dbx.dashboard.edit'), exact: true }).waitFor();
+  const dashboardData = await request<DbData>(owner, `/api/database/${dashboardDb.id}`);
+  const dashboardView = dashboardData.views.find(({ type }) => type === 'dashboard')!;
+  assert.equal(dashboardView.dashboard?.[0]?.height, 420);
+  assert.equal(dashboardView.dashboard?.[0]?.widgets[0]?.sourceId, dashboardSource.id);
+  assert.equal(dashboardView.dashboard?.[0]?.widgets[0]?.width, 65);
+  await page.reload();
+  const remoteRow = dashboardWidgets.first().getByRole('button', { name: '외부 위젯 항목', exact: true });
+  await remoteRow.click();
+  const widgetPeek = page.getByRole('dialog', { name: t('dbx.row.detail'), exact: true });
+  await widgetPeek.waitFor();
+  assert.equal(new URL(page.url()).pathname, `/${dashboardDb.id}`);
+  assert.equal(await widgetPeek.locator('..').getAttribute('data-mode'), 'side');
+  await widgetPeek.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await widgetPeek.waitFor({ state: 'detached' });
+  await dashboardWidgets.last().getByRole('button', { name: '로컬 위젯 항목', exact: true }).click();
+  await widgetPeek.waitFor();
+  await widgetPeek.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await request(owner, `/api/pages/${dashboardDb.id}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'view' });
+  await viewer.goto(`${origin}/${dashboardDb.id}?view=${dashboardView.id}`);
+  const viewerDashboard = viewer.getByRole('region', { name: t('dbx.layout.dashboard'), exact: true });
+  await viewerDashboard.getByRole('button', { name: '로컬 위젯 항목', exact: true }).waitFor();
+  await viewerDashboard.locator('[data-dashboard-widget]').first().locator('.qdb-dashboard-widget-content')
+    .getByText(t('dbx.dashboard.unavailable'), { exact: true }).waitFor();
+  assert.equal(await viewerDashboard.getByRole('button', { name: t('dbx.dashboard.edit'), exact: true }).count(), 0);
+  assert.equal(await viewerDashboard.getByText('외부 위젯 항목', { exact: true }).count(), 0);
+  console.log('Verified: dashboard editing, saved layout and widget access in Chromium');
+
   stage = 'related pages in workspace forms and publicly accessible databases';
   const relationFormTarget = await create('연결할 프로젝트');
   const relationFormDb = await create('프로젝트 연결 양식');

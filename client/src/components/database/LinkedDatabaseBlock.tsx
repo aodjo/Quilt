@@ -624,6 +624,7 @@ export function LinkedDatabaseBlock({
       )}
       {settings && canConfigure && (
         <ViewSettings
+          allowDashboard={false}
           data={{ ...settings.data, relationOptions: { ...choices, ...settings.data.relationOptions } }}
           view={draft ? selectedView : settings.data.views[0]}
           initialTab={settings.tab}

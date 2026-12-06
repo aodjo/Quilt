@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { Hono } from 'hono';
 import type { AppEnv, Comment, Page, Workspace, TrashPreview } from '../../worker/src/types';
 import type {
-  DbButtonSettings, DbConditionalColorOperation, DbConditionalColorRule, DbData, DbDeletedProperty, DbFilter, DbFilterExpression,
+  DbButtonSettings, DbConditionalColorOperation, DbConditionalColorRule, DbDashboardRow, DbData, DbDeletedProperty, DbFilter, DbFilterExpression,
   DbFormSharing, DbLinkedPropertyOperation, DbMutation, DbRowPageOptions, DbRowPropertyPlacement,
   DbRowLayoutTabOperation, DbRowPropertyModuleOperation, DbRowPropertySectionOperation, DbTemplate, DbValue,
 } from '../../worker/src/lib/database-types';
@@ -7929,6 +7929,54 @@ test('a published database records visits only for row pages included in its fro
     assert.equal((await f.req('owner', `/api/hosting/pages/${f.page.id}/publication`, 'DELETE')).status, 200);
     assert.equal((await visitRow('published-post')).status, 404);
     assert.equal(await count(visible), 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test('dashboard layouts persist saved view references with access checks and redact external widgets from public snapshots', async () => {
+  const f = await fixture();
+  try {
+    const source = await f.create('Widget source');
+    const other = await f.req('owner', '/api/workspaces', 'POST', { name: 'Other workspace' });
+    const { workspace } = await other.json() as { workspace: Workspace };
+    const outside = await f.create('Outside source', 'database', workspace.id);
+    const [table] = (await f.get()).views;
+    await f.mutate({ type: 'view.add', view: { ...table, id: 'overview', name: 'Overview', type: 'dashboard' } });
+    const local = { id: 'local-widget', viewId: table.id, width: 60 };
+    const external = { id: 'external-widget', sourceId: source.id, viewId: 'default', width: 40 };
+    const layout: DbDashboardRow[] = [{ id: 'main-row', height: 360, widgets: [local, external] }];
+    const save = (dashboard: DbDashboardRow[], expectedDashboard?: DbDashboardRow[]): DbMutation => ({
+      type: 'view.update', id: 'overview', patch: { dashboard }, expectedDashboard,
+    });
+    const stored = (data: DbData) => data.views.find(({ id }) => id === 'overview')?.dashboard;
+    assert.deepEqual(stored(await f.mutate(save(layout, []))), layout);
+    assert.deepEqual(stored(await f.mutate(save(layout, []))), layout);
+    const perform = (action: DbMutation, user = 'owner') => f.req(user, `${f.endpoint}/mutate`, 'POST', action);
+    const stale = await perform(save([{ ...layout[0], height: 380 }], []));
+    assert.equal(stale.status, 400);
+    assert.match(await stale.text(), /dashboard layout has changed/i);
+    assert.equal((await perform(save([{ ...layout[0], widgets: [{ ...local, viewId: 'overview' }] }]))).status, 403);
+    assert.equal((await perform(save([{ ...layout[0], widgets: [{ ...external, sourceId: outside.id }] }]))).status, 403);
+    assert.equal((await perform(save([{ ...layout[0], widgets: Array.from({ length: 5 }, (_, index) =>
+      ({ ...local, id: `widget-${index}` })) }]))).status, 400);
+    assert.deepEqual(stored(await f.get()), layout);
+    const share = await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    });
+    assert.equal(share.status, 200, await share.clone().text());
+    assert.equal((await perform(save([]), 'member')).status, 403);
+    assert.equal((await f.req('member', `/api/database/${source.id}`)).ok, false);
+
+    const publication = await f.req('owner', `/api/hosting/pages/${f.page.id}/publication`, 'PUT', {
+      title: 'Public overview', content: '{}',
+    });
+    assert.equal(publication.status, 200, await publication.clone().text());
+    const { publication: { slug } } = await publication.json() as { publication: { slug: string } };
+    const published = await f.req('', `/api/public/${slug}`);
+    const { content } = await published.json() as { content: string };
+    assert.deepEqual(stored(JSON.parse(content) as DbData), [{ ...layout[0], widgets: [local] }]);
+    assert.equal(content.includes(source.id), false);
   } finally {
     await f.close();
   }

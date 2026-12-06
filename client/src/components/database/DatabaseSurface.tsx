@@ -35,7 +35,7 @@ import {
   walkSubItems,
   type SubItemOutline,
 } from '../../lib/databaseSubItems';
-import type { DbBulkRowMutation, DbChartSlice, DbGroupSettings } from '../../../../worker/src/lib/database-types';
+import type { DbBulkRowMutation, DbChartSlice, DbDashboardRow, DbGroupSettings } from '../../../../worker/src/lib/database-types';
 import { splitDatabaseDate } from '../../../../worker/src/lib/database-date';
 import { createDatabaseDateFilterContext } from '../../../../worker/src/lib/database-date-filter';
 import { filterConditions } from '../../../../worker/src/lib/database-filters';
@@ -58,6 +58,7 @@ import { openRowDiscussionMenu, rowDiscussionCount, type DatabaseRowDiscussions 
 
 const DatabaseMap = lazy(() => import('./DatabaseMap').then(({ DatabaseMap }) => ({ default: DatabaseMap })));
 const DatabaseFeed = lazy(() => import('./DatabaseFeed').then(({ DatabaseFeed }) => ({ default: DatabaseFeed })));
+const DatabaseDashboard = lazy(() => import('./DatabaseDashboard').then(({ DatabaseDashboard }) => ({ default: DatabaseDashboard })));
 
 export type { DatabaseRowDiscussions } from './rowDiscussions';
 
@@ -74,6 +75,9 @@ interface Props {
   choices?: Record<string, CellChoice[]>;
   columnActions?: TableColumnActions;
   onOpenRow?: (row: DbRow) => void;
+  onOpenDashboardRow?: (row: DbRow, view: DbView) => void;
+  onSaveDashboard?: (layout: DbDashboardRow[], expected: DbDashboardRow[]) => Promise<unknown>;
+  dashboardStartsEditing?: boolean;
   propertyComments?: TablePropertyComments;
   rowDiscussions?: DatabaseRowDiscussions;
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
@@ -209,6 +213,9 @@ export function DatabaseSurface({
   choices = {},
   columnActions,
   onOpenRow,
+  onOpenDashboardRow,
+  onSaveDashboard,
+  dashboardStartsEditing,
   propertyComments,
   rowDiscussions,
   onUpdate,
@@ -251,6 +258,13 @@ export function DatabaseSurface({
   const frozenDate = data.dateFilterSnapshot;
   useDatabaseDayClock(!frozenDate && (filterConditions(view.filters).some((filter) => !!filter.relativeDate) ||
     !!view.conditionalColors?.some(({ condition }) => !!condition.relativeDate)));
+  if (view.type === 'dashboard') {
+    return <Suspense fallback={<p role="status" className="qdb-empty">{t('common.loading')}</p>}>
+      <DatabaseDashboard data={data} view={view} query={query} databaseId={databaseId} readOnly={readOnly}
+        canLoadSource={!!databaseId && !publicLink} onSave={onSaveDashboard} startEditing={dashboardStartsEditing}
+        onOpen={onOpenDashboardRow ?? onOpenRow} onUpdate={onUpdate} />
+    </Suspense>;
+  }
   const dateContext = frozenDate ? createDatabaseDateFilterContext({ ...frozenDate, now: new Date(frozenDate.now) })
     : createReaderDatabaseDateFilterContext();
   const displayedRows = databaseRowsByArchive(data, archivedOnly);

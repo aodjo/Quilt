@@ -8,6 +8,7 @@ import {
 } from '../../worker/src/lib/database';
 import { pruneDependencyLinks } from '../../worker/src/lib/database-dependencies';
 import { withoutDatabaseFormViews } from '../../worker/src/lib/database-form';
+import { canUseDashboardView, localDashboardWidgets } from '../../worker/src/lib/database-dashboard';
 import { evaluateDatabase } from '../../worker/src/lib/database-formula';
 import { getPage, getPageContent } from '../../worker/src/db/pages';
 import { linkPermission, pagePermission } from '../../worker/src/db/permissions';
@@ -43,7 +44,7 @@ export async function databasePublication(
   publisherId?: string,
   dateContext: DatabaseDateFilterContext = createDatabaseDateFilterContext(),
 ): Promise<DbData> {
-  const data = withoutDatabaseFormViews(normalizeDatabase(await read(page.id))),
+  const data = localDashboardWidgets(withoutDatabaseFormViews(normalizeDatabase(await read(page.id))), page.id),
     related: Record<string, DbData> = Object.assign(Object.create(null), { [page.id]: data });
   const sources = new Map<string, Promise<DbData | null>>();
   const resolveSource = (id: string) => {
@@ -86,7 +87,7 @@ export async function databasePublication(
   const result = evaluateDatabase(publicData, publicRelated, dateContext.now);
   const tabs = await Promise.all((data.rowLayoutTabs?.tabs ?? []).map(async (tab) => {
     const source = await resolveSource(tab.sourceId);
-    const view = source?.views.find(({ id }) => id === tab.viewId);
+    const view = source?.views.find(({ id, type }) => id === tab.viewId && canUseDashboardView(type));
     return source && view &&
       (!tab.relationPropertyId || databaseRowLayoutTabRelation(source, page.id, tab.relationPropertyId))
       ? [{ tab, source, view }]

@@ -1,0 +1,43 @@
+.qdb-dashboard { display: grid; gap: 14px; min-width: 0; padding-block: 10px 20px; }
+.qdb-dashboard-toolbar { display: flex; justify-content: flex-end; gap: 8px; }
+.qdb-dashboard-toolbar button, .qdb-dashboard-add-row, .qdb-dashboard-row-actions button, .qdb-dashboard-widget-controls button, .qdb-dashboard-picker button {
+  display: inline-flex;
+  min-height: 28px;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  padding-inline: 7px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.qdb-dashboard button:disabled { cursor: default; }
+.qdb-dashboard-grid { display: grid; gap: 12px; min-width: 0; }
+.qdb-dashboard-widget {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-primary);
+  overflow: hidden;
+}
+.qdb-dashboard-widget > header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 7px; padding: 8px 10px; }
+.qdb-dashboard-widget h3 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
+.qdb-dashboard-widget-content { min-height: 0; overflow: auto; padding: 0 10px 10px; }
+.qdb-dashboard-widget-controls, .qdb-dashboard-row-actions, .qdb-dashboard-picker { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.qdb-dashboard-widget-controls label, .qdb-dashboard-row-actions label, .qdb-dashboard-picker label { display: inline-flex; align-items: center; gap: 5px; color: var(--text-secondary); font-size: 12px; }
+.qdb-dashboard input[type='number'], .qdb-dashboard select { color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 4px; background: var(--bg-primary); font: inherit; }
+.qdb-dashboard input[type='number'] { width: 56px; }
+.qdb-dashboard-row-actions { padding-top: 5px; }
+.qdb-dashboard-add-row { justify-self: start; }
+.qdb-dashboard-picker { min-width: 0; padding: 12px; border: 1px solid var(--border-color); border-radius: 8px; }
+.qdb-dashboard-picker select { max-width: min(220px, 40vw); }
+@media (max-width: 720px) {
+  .qdb-dashboard-grid { grid-template-columns: 1fr !important; height: auto !important; }
+  .qdb-dashboard-widget { min-height: 230px; max-height: 400px; }
+}

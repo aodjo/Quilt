@@ -140,7 +140,7 @@ export function LinkedDatabasePicker({
                   <Table2 size={15} aria-hidden="true" />
                   {t('dbx.link.newTable')}
                 </button>
-                {data.views.map((view) => {
+                {data.views.filter(({ type }) => type !== 'dashboard').map((view) => {
                   const name =
                     view.id === 'default' && view.name === 'Table'
                       ? t('dbx.layout.table')
