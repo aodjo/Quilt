@@ -65,6 +65,52 @@
   display: grid;
   gap: 5px;
 }
+
+.qdb-button-icon-picker {
+  padding: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.qdb-button-icon-types,
+.qdb-button-icon-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.qdb-button-icon-types [aria-pressed='true'] {
+  background: var(--bg-hover);
+}
+
+.qdb-button-icon-search input {
+  flex: 1;
+  min-width: 110px;
+}
+
+.qdb-button-glyphs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(32px, 1fr));
+  gap: 4px;
+}
+
+.qdb-button-glyphs > button {
+  width: 100%;
+  height: 32px;
+  font-size: 18px;
+}
+
+.qdb-button-icon-picker .emoji-picker {
+  position: static;
+  width: 100%;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
 .qdb-button-order {
   min-width: 0;
   margin: 0;

@@ -1,3 +1,4 @@
+import { PageIconMark } from './PageIconMark';
 import { useState, useEffect, useRef, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
@@ -331,7 +332,7 @@ function SearchPanel({ onClose }: { onClose: () => void }) {
                       }}
                     >
                       <span className="search-result-icon" aria-hidden="true">
-                        {page.icon ||
+                        {page.icon ? <PageIconMark icon={page.icon} /> :
                           (page.type === 'database' ? (
                             <Table2 size={20} />
                           ) : (

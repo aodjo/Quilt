@@ -1,3 +1,4 @@
+import { PageIconMark } from './PageIconMark';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -1371,7 +1372,7 @@ function DatabasePanel({
                   disabled={!canChangeMetadata}
                   onClick={() => setIconPicker((value) => !value)}
                 >
-                  {metadata.icon}
+                  <PageIconMark icon={metadata.icon} />
                 </button>
               )}
               {iconPicker && canChangeMetadata && (

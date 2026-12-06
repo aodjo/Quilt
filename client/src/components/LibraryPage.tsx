@@ -1,3 +1,4 @@
+import { PageIconMark } from './PageIconMark';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Archive, ChevronDown, ChevronRight, FileText, Search, SlidersHorizontal, Table2 } from 'lucide-react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -35,7 +36,7 @@ function saveLastView(userId: string, workspaceId: string, view: LibrarySection)
 
 function PageIcon({ page }: { page: Page }) {
   return <span className="library-page-icon" aria-hidden="true">{!page.wrappedKey && page.icon
-    ? page.icon : page.type === 'database' ? <Table2 size={17} /> : <FileText size={17} />}</span>;
+    ? <PageIconMark icon={page.icon} /> : page.type === 'database' ? <Table2 size={17} /> : <FileText size={17} />}</span>;
 }
 
 interface LibraryTrees { personal: TreeNode[]; shared: TreeNode[]; teams: Record<string, TreeNode[]> }

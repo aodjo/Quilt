@@ -17,6 +17,7 @@ import { fetchWorkspace, type WorkspaceMember } from '../../lib/api';
 import { computedDatabaseDateProperties } from '../../lib/databaseDateFilters';
 import { useOptionalWorkspaces } from '../../workspaces';
 import { CellEditor } from './CellValue';
+import { DatabaseButtonIconPicker } from './DatabaseButtonIconPicker';
 import { DatabaseButtonMessage } from './DatabaseButtonMessage';
 import { DatabaseFilterSettings } from './DatabaseFilterSettings';
 import { useDatabaseChoices } from './useDatabaseChoices';
@@ -43,6 +44,7 @@ function ButtonStepOrder({ settings, disabled, onChange }: {
   const stepLabel = (step: DbButtonStep) => {
     if (step === 'editRow') return t('dbx.button.editProperty');
     if (step === 'create') return t('dbx.button.create.enabled');
+    if (step === 'pageIcon') return t('dbx.button.icon.action');
     if (step === 'notify') return t('dbx.button.notify.enabled');
     if (step === 'confirm') return t('dbx.button.order.confirm');
     if (step === 'open') return t('dbx.button.open');
@@ -581,6 +583,13 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
           {t(unavailable ? 'dbx.button.create.unavailable' : 'common.loading')}
         </p>}
       </>}
+      <label className="qdb-button-confirm-toggle">
+        <input type="checkbox" checked={settings.pageIcon !== undefined} onChange={(event) =>
+          onChange({ ...settings, pageIcon: event.currentTarget.checked ? '' : undefined })} />
+        {t('dbx.button.icon.action')}
+      </label>
+      {settings.pageIcon !== undefined && <DatabaseButtonIconPicker icon={settings.pageIcon}
+        onChange={(pageIcon) => onChange({ ...settings, pageIcon })} />}
       <label className="qdb-button-confirm-toggle">
         <input type="checkbox" checked={!!settings.notify} onChange={(event) => onChange({
           ...settings,

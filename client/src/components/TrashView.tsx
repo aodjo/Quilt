@@ -1,3 +1,4 @@
+import { PageIconMark } from './PageIconMark';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -88,7 +89,7 @@ function useTrashRead<T>(load: (signal: AbortSignal) => Promise<T>) {
 }
 
 function EntryIcon({ item }: { item: TrashItem }) {
-  return <span className="trash-entry-icon" aria-hidden="true">{item.icon ||
+  return <span className="trash-entry-icon" aria-hidden="true">{item.icon ? <PageIconMark icon={item.icon} /> :
     (item.type === 'database' ? <Table2 size={17} /> : <FileText size={17} />)}</span>;
 }
 

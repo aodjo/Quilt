@@ -1,3 +1,4 @@
+import { PageIconMark } from '../PageIconMark';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ChangeEvent, KeyboardEvent, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
@@ -1313,7 +1314,7 @@ export function CellEditor(props: CellEditorProps) {
   const pageIcon =
     props.pageIcon === undefined ? null : (
       <span className="qdb-cell-page-icon" aria-hidden="true">
-        {props.pageIcon || <FileText size={15} />}
+        {props.pageIcon ? <PageIconMark icon={props.pageIcon} /> : <FileText size={15} />}
       </span>
     );
   const [local, setLocal] = useState(false),

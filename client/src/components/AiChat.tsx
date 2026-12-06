@@ -1,3 +1,4 @@
+import { PageIconMark, readPageGlyph } from './PageIconMark';
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { BsReverseLayoutSidebarInsetReverse } from 'react-icons/bs';
 import { useAppContext } from '../App';
@@ -354,7 +355,7 @@ const PAGE_ICON_SVG =
 function MentionIcon({ item }: { item: MentionItem }) {
   if (item.type === 'page') {
     if (item.icon) {
-      return <span className="ai-mention-item-icon ai-mention-icon-emoji">{item.icon}</span>;
+      return <span className="ai-mention-item-icon ai-mention-icon-emoji"><PageIconMark icon={item.icon} /></span>;
     }
     return (
       <span
@@ -664,7 +665,9 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     iconSpan.className = 'ai-pill-icon';
     if (item.type === 'page') {
       if (item.icon) {
-        iconSpan.textContent = item.icon;
+        const glyph = readPageGlyph(item.icon);
+        iconSpan.textContent = glyph?.text ?? item.icon;
+        if (glyph) iconSpan.style.color = glyph.color;
         iconSpan.classList.add('ai-pill-icon-emoji');
       } else {
         iconSpan.innerHTML = PAGE_ICON_SVG;

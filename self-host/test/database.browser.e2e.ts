@@ -943,8 +943,65 @@ try {
   await navigationConfirm.getByRole('button', { name: '결과 바꾸기', exact: true }).click();
   await navigationConfirm.waitFor({ state: 'hidden' });
   assert.equal(await readNavigationValue(), 11);
-  await variablePage.close();
   console.log('Verified: confirmation survives button-driven preview and full-page navigation, supports cancellation and continuation, and is discarded on unrelated navigation.');
+
+  stage = 'page icon button updates the pressed row, including an unopened item';
+  const iconButtons = await create('페이지 아이콘 버튼 검증');
+  const iconButtonName = '아이콘 실행';
+  await mutate({ type: 'property.add', property: { id: 'set-page-icon', name: iconButtonName, type: 'button' } }, iconButtons.id);
+  await mutate({ type: 'row.add', row: row('icon-pressed', '아이콘 적용') }, iconButtons.id);
+  await mutate({ type: 'row.add', row: row('icon-other', '다른 항목') }, iconButtons.id);
+  await variablePage.goto(`${origin}/${iconButtons.id}`);
+  const iconEditor = variablePage.locator('.qdb-property-dialog');
+  const openIconEditor = () => openColumnPropertyEditor(variablePage, iconButtonName);
+  const saveIconEditor = async () => {
+    await iconEditor.getByRole('button', { name: t('dbx.property.save'), exact: true }).click();
+    await iconEditor.waitFor({ state: 'hidden' });
+  };
+  await openIconEditor();
+  await iconEditor.getByRole('checkbox', { name: t('dbx.button.icon.action'), exact: true }).check();
+  await iconEditor.getByRole('button', { name: t('dbx.button.icon.add'), exact: true }).click();
+  await iconEditor.getByRole('combobox', { name: t('dbx.button.icon.color'), exact: true }).selectOption('blue');
+  await iconEditor.getByRole('textbox', { name: t('dbx.button.icon.search'), exact: true }).fill('별');
+  await iconEditor.getByRole('button', { name: t('dbx.button.icon.glyph.star'), exact: true }).click();
+  await saveIconEditor();
+  const iconTrigger = variablePage.getByRole('button', { name: iconButtonName, exact: true })
+    .and(variablePage.locator('[data-database-button]'));
+  const pressedIconRow = variablePage.locator('tr[data-row-id="icon-pressed"]');
+  await pressedIconRow.locator(iconTrigger).click();
+  await pressedIconRow.locator('.qdb-cell-page-icon [data-page-glyph="star"]').waitFor();
+  assert.equal(await variablePage.locator('tr[data-row-id="icon-other"] [data-page-glyph]').count(), 0);
+  const iconResponse = await request<DbData>(owner, `/api/database/${iconButtons.id}`);
+  assert.deepEqual(iconResponse.rowIcons, { 'icon-pressed': 'quilt-icon:star:blue' });
+  const iconRowPage = iconResponse.rows.find(({ id }) => id === 'icon-pressed')?.pageId;
+  assert.ok(iconRowPage);
+  assert.equal(iconResponse.rows.find(({ id }) => id === 'icon-other')?.pageId, undefined);
+
+  await openIconEditor();
+  await iconEditor.getByRole('button', { name: t('dbx.button.icon.change'), exact: true }).click();
+  await iconEditor.getByRole('button', { name: t('dbx.button.icon.emoji'), exact: true }).click();
+  await iconEditor.getByRole('button', { name: '⭐', exact: true }).click();
+  await saveIconEditor();
+  await variablePage.goto(`${origin}/${iconRowPage}`);
+  const visiblePageIcon = variablePage.locator('.page-icon-lg');
+  await visiblePageIcon.locator('[data-page-glyph="star"]').waitFor();
+  await iconTrigger.click();
+  await visiblePageIcon.getByText('⭐', { exact: true }).waitFor();
+
+  await variablePage.goto(`${origin}/${iconButtons.id}`);
+  await openIconEditor();
+  await iconEditor.getByRole('button', { name: t('dbx.button.icon.change'), exact: true }).click();
+  await iconEditor.getByRole('button', { name: t('dbx.button.icon.clearSelection'), exact: true }).click();
+  await saveIconEditor();
+  const blankIconRun = variablePage.waitForResponse((response) =>
+    response.url() === `${origin}/api/database/${iconButtons.id}/mutate` &&
+    response.request().method() === 'POST' && response.request().postDataJSON().type === 'row.runButton');
+  await pressedIconRow.locator(iconTrigger).click();
+  const blankIconResponse = await blankIconRun;
+  assert.equal(blankIconResponse.ok(), true);
+  assert.deepEqual(((await blankIconResponse.json()) as DbData).rowIcons, { 'icon-pressed': '⭐' });
+  await variablePage.close();
+  console.log('Verified: button icon selection stores a colored glyph or emoji on the pressed page, updates the open item, and preserves its icon with a blank selection.');
 
   stage = 'delayed mutation and cell draft';
   let release!: () => void,

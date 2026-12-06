@@ -1,3 +1,4 @@
+import { PageIconMark } from '../../components/PageIconMark';
 /**
  * MentionMenu - Popup menu for @mentions (users and pages).
  *
@@ -225,7 +226,7 @@ export function MentionMenu() {
                   selectItem(item);
                 }}
               >
-                <span className="quilt-mention-item-icon">{item.icon}</span>
+                <span className="quilt-mention-item-icon"><PageIconMark icon={item.icon ?? '📄'} /></span>
                 <span className="quilt-mention-item-name">{item.name}</span>
               </div>
             );

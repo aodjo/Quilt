@@ -1,3 +1,4 @@
+import { PageIconMark, readPageGlyph } from './PageIconMark';
 import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { useDocument } from '../hooks/useDocument';
 import { useCollaboration } from '../hooks/useCollaboration';
@@ -143,7 +144,9 @@ export function Editor({ pageId }: Props) {
         ctx.font = '52px serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(icon, 32, 36);
+        const glyph = readPageGlyph(icon);
+        if (glyph && glyph.color !== 'currentColor') ctx.fillStyle = glyph.color;
+        ctx.fillText(glyph?.text ?? icon, 32, 36);
         link.type = 'image/png';
         link.href = canvas.toDataURL('image/png');
       }
@@ -509,7 +512,7 @@ export function Editor({ pageId }: Props) {
                 disabled={readOnly}
                 onClick={() => setShowIconPicker(!showIconPicker)}
               >
-                {icon}
+                <PageIconMark icon={icon} />
               </button>
             )}
             {showIconPicker && (

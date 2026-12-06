@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { databaseRowDescendants, structureLockedFor } from '../../../../worker/src/lib/database';
+import { databaseButtonPhaseSteps } from '../../../../worker/src/lib/database-button';
 import { useAppContext } from '../../App';
 import { useI18n } from '../../i18n';
 import * as api from '../../lib/api';
@@ -43,7 +44,7 @@ export function DatabaseRowPageProperties({
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const { user, pages } = useAppContext();
+  const { user, pages, refreshPages } = useAppContext();
   const actorId = user?.id;
   const [snapshot, setSnapshot] = useState<{ id: string; data: DbData }>();
   const [error, setError] = useState<{ id: string; message: string }>();
@@ -182,6 +183,8 @@ export function DatabaseRowPageProperties({
         onRunButton={canEdit
           ? async (propertyId, expected, requestId, phase) => {
               const result = await mutate({ type: 'row.runButton', id: row.id, propertyId, expected, requestId, phase });
+              if (expected.pageIcon && databaseButtonPhaseSteps(expected, phase).includes('pageIcon'))
+                void refreshPages().catch(() => {});
               const destination = databaseButtonDestination(result, expected, phase);
               if (currentDatabase.current === databaseId && destination?.kind === 'row' && destination.mode !== 'page') {
                 const query = new URLSearchParams({ row: row.id, rowMode: destination.mode });

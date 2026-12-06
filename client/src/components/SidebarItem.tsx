@@ -1,3 +1,4 @@
+import { PageIconMark } from './PageIconMark';
 import { useState, useId } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import type { TreeNode } from '../lib/api';
@@ -165,7 +166,7 @@ export function SidebarItem({
   };
 
   const renderIcon = () => {
-    if (item.icon) return <span className="nav-emoji-icon">{item.icon}</span>;
+    if (item.icon) return <span className="nav-emoji-icon"><PageIconMark icon={item.icon} /></span>;
     if (isDb) return <DatabaseIcon />;
     return <PageIcon />;
   };

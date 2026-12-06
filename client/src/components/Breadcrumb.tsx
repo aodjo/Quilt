@@ -1,3 +1,4 @@
+import { PageIconMark } from './PageIconMark';
 import { Link } from 'react-router-dom';
 import { useAppContext } from '../App';
 import { useI18n } from '../i18n';
@@ -27,7 +28,7 @@ export function Breadcrumb({ pageId, inline = false }: Props) {
         const isLast = i === chain.length - 1;
         const label = (
           <>
-            {item.icon && <span className="bc-icon">{item.icon}</span>}
+            {item.icon && <span className="bc-icon"><PageIconMark icon={item.icon} /></span>}
             <span>{item.title || t('common.untitled')}</span>
           </>
         );

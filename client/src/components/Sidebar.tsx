@@ -1,3 +1,4 @@
+import { PageIconMark } from './PageIconMark';
 import { SidebarItem, PageIcon } from './SidebarItem';
 import { ContextMenu } from './ContextMenu';
 import { InputModal, ConfirmModal } from './Modal';
@@ -431,7 +432,7 @@ export function Sidebar({
               ) : (
                 <li key={p.id}>
                   <Link to={`/${p.id}`} className="sidebar-item-link">
-                    <span className="sidebar-item-icon">{p.icon || <PageIcon />}</span>
+                    <span className="sidebar-item-icon">{p.icon ? <PageIconMark icon={p.icon} /> : <PageIcon />}</span>
                     <span className="sidebar-item-label">{p.title || t('common.untitled')}</span>
                   </Link>
                 </li>
@@ -455,7 +456,7 @@ export function Sidebar({
               ) : (
                 <li key={item.id}>
                   <Link to={`/${item.id}`} className="sidebar-item-link">
-                    <span className="sidebar-item-icon">{item.icon || <PageIcon />}</span>
+                    <span className="sidebar-item-icon">{item.icon ? <PageIconMark icon={item.icon} /> : <PageIcon />}</span>
                     <span className="sidebar-item-label">{item.title || t('common.untitled')}</span>
                   </Link>
                 </li>

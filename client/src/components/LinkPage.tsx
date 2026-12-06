@@ -1,3 +1,4 @@
+import { PageIconMark } from './PageIconMark';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useCollaboration } from '../hooks/useCollaboration';
@@ -217,7 +218,7 @@ export function LinkPage({ user, theme }: { user: User | null; theme: 'light' | 
           className={`link-page-document${page.type === 'database' ? ' link-page-database' : ''}`}
         >
           <h1 ref={titleRef}>
-            {page.icon && <span>{page.icon} </span>}
+            {page.icon && <span><PageIconMark icon={page.icon} /> </span>}
             {page.title || t('common.untitled')}
           </h1>
           {blocks && (
