@@ -277,6 +277,50 @@
   background: var(--bg-primary);
 }
 
+.qdb-form-person-selection {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qdb-form-person-selection > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 8px;
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  font-size: 14px;
+}
+
+.qdb-form-person-selection .modal-btn {
+  display: grid;
+  place-items: center;
+  padding: 4px;
+}
+
+.qdb-form-people-options {
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+
+.qdb-form-people-results {
+  display: grid;
+  gap: 6px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.qdb-form-sharing-warning {
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+
 .qdb-form-check:has(input:disabled) {
   color: var(--text-secondary);
 }

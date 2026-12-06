@@ -1,10 +1,10 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, Copy, ExternalLink, GitBranch, Link2, Paperclip, Plus, Settings2, Trash2 } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ApiError, getDatabaseForm, getDatabaseFormEmailPreference, getDatabaseFormSharing, getPublicDatabaseForm,
   setDatabaseFormEmailPreference, setDatabaseFormSharing,
-  submitDatabaseForm, submitPublicDatabaseForm, uploadDatabaseFormFile,
+  searchDatabaseFormPeople, submitDatabaseForm, submitPublicDatabaseForm, uploadDatabaseFormFile,
 } from '../../lib/api';
 import { databaseFormResponsePath, publicDatabaseFormResponsePath } from '../../lib/databaseFormPath';
 import { formFileUrls, stageSelectedFormFiles, type FormFileUploadCache } from '../../lib/databaseFormFiles';
@@ -12,17 +12,18 @@ import { useI18n } from '../../i18n';
 import { duplicatePropertyName } from '../../../../worker/src/lib/database';
 import { formUploadName, MAX_FORM_FILE_BYTES, MAX_FORM_FILES_PER_QUESTION } from '../../../../worker/src/lib/database-form-files';
 import { databaseFormChoiceDisplay, databaseFormResponseSchema, isDatabaseFormChoice, newDatabaseFormQuestion,
-  orderDatabaseFormQuestions, supportsDatabaseFormQuestion, visibleDatabaseFormQuestions } from '../../../../worker/src/lib/database-form';
+  orderDatabaseFormQuestions, supportsDatabaseFormQuestion, supportsPublicFormQuestion, visibleDatabaseFormQuestions } from '../../../../worker/src/lib/database-form';
 import {
   DATABASE_FORM_PROPERTY_TYPES, DATABASE_FORM_SUBMISSION_ACCESS, DATABASE_OPTION_COLORS,
   MAX_DATABASE_PROPERTY_NAME_LENGTH, MAX_DATABASE_PROPERTY_OPTIONS,
 } from '../../../../worker/src/lib/database-types';
 import type {
-  DbData, DbFormAudience, DbFormChoiceDisplay, DbFormEmailPreference, DbFormNewProperty, DbFormPropertyEdit, DbFormPropertyType,
+  DbData, DbFormAudience, DbFormChoiceDisplay, DbFormEmailPreference, DbFormNewProperty, DbFormPerson, DbFormPropertyEdit, DbFormPropertyType,
   DbFormQuestion, DbFormQuestionCondition,
   DbFormResponseQuestion, DbFormResponseSchema, DbFormSharing, DbFormSubmissionAccess, DbFormSubmitResult, DbFormSubmitScreen,
   DbFormView, DbOption, DbValue, DbView,
 } from '../../../../worker/src/lib/database-types';
+import { DatabaseFormPersonInput, type SearchFormPeople } from './DatabaseFormPersonInput';
 import './database-form.css';
 
 type SaveForm = (form: DbFormView, newProperties: DbFormNewProperty[], propertyEdits: DbFormPropertyEdit[]) => Promise<unknown>;
@@ -37,6 +38,8 @@ interface FormQuestionInputProps {
   onChange: (value: DbValue) => void;
   files?: File[];
   onFilesChange?: (files: File[]) => void;
+  people?: DbFormPerson[];
+  searchPeople?: SearchFormPeople;
 }
 
 export function FormFileLinks({ value, onRemove }: { value: DbValue | undefined; onRemove?: (values: string[]) => void }) {
@@ -169,10 +172,11 @@ function ChoiceQuestionInput({ question, value, onChange }: FormQuestionInputPro
   </fieldset>;
 }
 
-export function QuestionInput({ question, value, onChange, files, onFilesChange }: FormQuestionInputProps) {
+export function QuestionInput({ question, value, onChange, files, onFilesChange, people, searchPeople }: FormQuestionInputProps) {
   const { t } = useI18n();
   const inputId = useId();
   if (question.type === 'file') return <FileQuestionInput {...{ question, value, onChange, files, onFilesChange }} />;
+  if (question.type === 'person') return <DatabaseFormPersonInput {...{ question, value, people, searchPeople, onChange }} />;
   if (isDatabaseFormChoice(question.type)) return <ChoiceQuestionInput question={question} value={value} onChange={onChange} />;
   const descriptionId = question.description ? `${inputId}-notes` : undefined;
   return <div className="qdb-form-question">
@@ -194,10 +198,11 @@ export function QuestionInput({ question, value, onChange, files, onFilesChange 
   </div>;
 }
 
-function ResponseForm({ schema, onSubmit, onUpload }: {
+function ResponseForm({ schema, onSubmit, onUpload, searchPeople }: {
   schema: DbFormResponseSchema;
   onSubmit?: (id: string, answers: Record<string, DbValue>) => Promise<DbFormSubmitResult>;
   onUpload?: (id: string, propertyId: string, file: File) => Promise<{ url: string }>;
+  searchPeople?: SearchFormPeople;
 }) {
   const { t } = useI18n();
   const [answers, setAnswers] = useState<Record<string, DbValue>>({});
@@ -276,7 +281,7 @@ function ResponseForm({ schema, onSubmit, onUpload }: {
       </div>
     </> : <form onSubmit={(event) => void send(event)}>
       <fieldset className="qdb-form-fields" disabled={status === 'sending'}>
-        {questions.map((question) => <QuestionInput key={question.propertyId} question={question}
+        {questions.map((question) => <QuestionInput key={question.propertyId} question={question} searchPeople={searchPeople}
           files={filesByProperty[question.propertyId]} onFilesChange={(files) => {
             attemptId.current = undefined;
             setError('');
@@ -313,6 +318,7 @@ function FormSharingDialog({ databaseId, viewId, onClose, onChange }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [confirmPublic, setConfirmPublic] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -358,12 +364,29 @@ function FormSharingDialog({ databaseId, viewId, onClose, onChange }: {
     {sharing ? <div className="qdb-form-question">
       <label htmlFor={audienceId}>{t('dbx.form.audience')}</label>
       <select id={audienceId} disabled={!sharing.canChange || busy} value={audience} onChange={(event) => {
-        setDraft(audiences.find((option) => option === event.target.value));
+        const next = audiences.find((option) => option === event.target.value);
+        if (next === 'public' && sharing.audience !== 'public' && sharing.publicExcludedQuestions?.length) {
+          setConfirmPublic(true);
+          return;
+        }
+        setDraft(next);
         setCopied(false);
       }}>
         {audiences.map((option) => <option key={option} value={option}>{t(`dbx.form.audience.${option}`)}</option>)}
       </select>
     </div> : !error && <p role="status">{t('common.loading')}</p>}
+    {confirmPublic && <div className="qdb-form-sharing-warning" role="alert">
+      <p>{t('dbx.form.publicExcluded')}</p>
+      <ul>{sharing?.publicExcludedQuestions?.map((name, index) => <li key={index}>{name}</li>)}</ul>
+      <div className="qdb-form-actions">
+        <button type="button" className="modal-btn" onClick={() => setConfirmPublic(false)}>{t('dbx.cancel')}</button>
+        <button type="button" className="modal-btn primary" onClick={() => {
+          setDraft('public');
+          setCopied(false);
+          setConfirmPublic(false);
+        }}>{t('dbx.form.confirmPublic')}</button>
+      </div>
+    </div>}
     {audience === 'workspace' && <label className="qdb-form-check qdb-form-sharing-anonymity">
       <input type="checkbox" checked={workspaceAnonymous} disabled={!sharing?.canChange || busy} onChange={(event) => {
         setAnonymousDraft(event.currentTarget.checked);
@@ -395,7 +418,7 @@ function FormSharingDialog({ databaseId, viewId, onClose, onChange }: {
     {error && <p role="alert">{error}</p>}
     <div className="qdb-form-actions qdb-form-sharing-footer">
       <button type="button" className="modal-btn" onClick={() => dialog.current?.close()}>{t('dbx.close')}</button>
-      {sharing?.canChange && <button type="button" className="modal-btn primary" disabled={!changed || busy}
+      {sharing?.canChange && <button type="button" className="modal-btn primary" disabled={!changed || busy || confirmPublic}
         onClick={() => void save()}>{t('dbx.form.saveSharing')}</button>}
     </div>
   </dialog>;
@@ -517,8 +540,9 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
   const available = eligible.filter(({ id }) => !form.questions.some(({ propertyId }) => propertyId === id));
   const questionsById = new Map(form.questions.map((question) => [question.propertyId, question]));
 
+  const searchPreviewPeople = useCallback((query: string, signal: AbortSignal) =>
+    searchDatabaseFormPeople(databaseId, view.id, query, signal, true), [databaseId, view.id]);
   useEffect(() => {
-    if (!preview) return;
     const controller = new AbortController();
     void getDatabaseFormSharing(databaseId, view.id, controller.signal).then((sharing) => {
       if (!controller.signal.aborted) setPreviewSharing(sharing);
@@ -526,7 +550,7 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
       if (!controller.signal.aborted) setPreviewSharing(undefined);
     });
     return () => controller.abort();
-  }, [databaseId, view.id, preview]);
+  }, [databaseId, view.id]);
 
   let previewIdentity: DbFormResponseSchema['responseIdentity'];
   if (previewSharing?.audience === 'public' || (previewSharing?.audience === 'workspace' && previewSharing.workspaceAnonymous))
@@ -677,6 +701,8 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
             </label>
             <label className="qdb-form-check"><input type="checkbox" checked={!!required}
               onChange={(event) => updateQuestion(propertyId, { required: event.target.checked || undefined })} />{t('dbx.form.required')}</label>
+            {property.type === 'person' && previewSharing?.audience === 'public' &&
+              <p className="qdb-form-hint">{t('dbx.form.publicPersonHidden')}</p>}
             {isDatabaseFormChoice(property.type) && <FormChoiceEditor options={property.options ?? []}
               existingIds={new Set(existingOptions.map(({ id }) => id))} onChange={(options) => editChoices(propertyId, options)}
               onBranch={(optionId) => setEditingBranch({ propertyId, optionId })} />}
@@ -703,7 +729,7 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
                     <option value="dropdown">{t('dbx.form.choiceDropdown')}</option>
                   </select>
                 </div>}
-                {property.type === 'multi_select' && <div className="qdb-form-question">
+                {(property.type === 'multi_select' || property.type === 'person') && <div className="qdb-form-question">
                   <label htmlFor={`${view.id}-${propertyId}-limit`}>{t('dbx.form.choiceLimit')}</label>
                   <input id={`${view.id}-${propertyId}-limit`} type="number" min={1} max={MAX_DATABASE_PROPERTY_OPTIONS}
                     value={maxChoices ?? ''} placeholder={t('dbx.form.unlimitedChoice')}
@@ -832,7 +858,9 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
         {showSubmitScreen && <FormEmailPreference key={view.id} databaseId={databaseId} viewId={view.id} />}
       </div>
     </fieldset>}
-    {preview ? <ResponseForm schema={{ ...schema, responseIdentity: previewIdentity }} /> : <fieldset className="qdb-form-fields" disabled={busy}>
+    {preview ? <ResponseForm schema={{ ...schema, responseIdentity: previewIdentity,
+      questions: previewSharing?.audience === 'public' ? schema.questions.filter(({ type }) => supportsPublicFormQuestion(type)) : schema.questions,
+    }} searchPeople={searchPreviewPeople} /> : <fieldset className="qdb-form-fields" disabled={busy}>
       <label className="qdb-form-question">{t('dbx.form.title')}
         <input value={form.title ?? ''} placeholder={data.title} maxLength={200} onChange={(event) => change({ title: event.target.value })} />
       </label>
@@ -869,6 +897,8 @@ export function DatabaseFormPage() {
   const { t } = useI18n();
   const [result, setResult] = useState<{ key: string; schema?: DbFormResponseSchema }>();
   const key = publicToken ?? `${databaseId}:${viewId}`;
+  const searchPeople = useCallback((query: string, signal: AbortSignal) =>
+    searchDatabaseFormPeople(databaseId, viewId, query, signal), [databaseId, viewId]);
   useEffect(() => {
     const controller = new AbortController();
     const load = publicToken ? getPublicDatabaseForm(publicToken, controller.signal) : getDatabaseForm(databaseId, viewId, controller.signal);
@@ -895,7 +925,8 @@ export function DatabaseFormPage() {
   }
   return <main className="qdb-form-page">
     {result?.key !== key ? <p role="status">{t('common.loading')}</p>
-      : result.schema ? <ResponseForm key={key} schema={result.schema} onSubmit={submit} onUpload={(id, propertyId, file) =>
+      : result.schema ? <ResponseForm key={key} schema={result.schema} onSubmit={submit} searchPeople={publicToken ? undefined : searchPeople}
+        onUpload={(id, propertyId, file) =>
         uploadDatabaseFormFile(publicToken ? { publicToken } : { databaseId, viewId }, id, propertyId, file)} />
       : <p role="alert">{t('dbx.form.unavailable')}</p>}
   </main>;

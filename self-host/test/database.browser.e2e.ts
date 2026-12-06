@@ -9634,14 +9634,19 @@ try {
   await formSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
   await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
   const submissionAccess = shareDialog.getByRole('combobox', { name: t('dbx.form.submissionAccess'), exact: true });
+  await submissionAccess.waitFor();
   const permissionLabels = await submissionAccess.getByRole('option').allTextContents();
   assert.deepEqual(permissionLabels, ['none', 'view', 'comment', 'edit', 'full'].map((role) => t(`dbx.form.submissionAccess.${role}`)));
   const submissionPage = viewer.getByRole('region', { name: t('dbx.form.submissionAnswers'), exact: true });
   const ownResponse = viewer.getByRole('link', { name: t('dbx.form.viewSubmission'), exact: true });
   for (const role of ['view', 'edit'] as const) {
     await submissionAccess.selectOption(role);
-    await saveAudience.click();
-    await formLink.waitFor();
+    const [savedSharing] = await Promise.all([
+      page.waitForResponse((response) => response.url().includes(`${submissionsEndpoint}/forms/`) &&
+        response.url().endsWith('/sharing') && response.request().method() === 'PUT'),
+      saveAudience.click(),
+    ]);
+    assert.equal(savedSharing.ok(), true, await savedSharing.text());
     const href = await formLink.getAttribute('href');
     await viewer.goto(`${origin}${href}`);
     const title = `제출물 ${role}`;
@@ -9781,6 +9786,71 @@ try {
   }
   await attachmentVisitor.close();
   console.log('Verified: anonymous file selection, removal, persisted attachment bytes, and protected downloads');
+
+  stage = 'workspace form people search and public question exclusion';
+  const peopleFormDb = await create('담당자 양식');
+  await page.goto(`${origin}/${peopleFormDb.id}`);
+  await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.layout.form'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await formEditor.getByLabel(t('dbx.form.questionLabel'), { exact: true }).first().fill('요청 이름');
+  const createPersonQuestion = formEditor.getByRole('button', { name: t('dbx.form.createQuestion'), exact: true });
+  await createPersonQuestion.click();
+  await formEditor.getByLabel(t('dbx.form.newQuestionName'), { exact: true }).fill('응답 담당자');
+  await formEditor.getByRole('combobox', { name: t('dbx.form.newQuestionType'), exact: true }).selectOption('person');
+  await createPersonQuestion.click();
+  const personQuestion = formEditor.locator('.qdb-form-question-card').filter({ hasText: '응답 담당자' });
+  await personQuestion.getByRole('checkbox', { name: t('dbx.form.required'), exact: true }).check();
+  await personQuestion.getByText(t('dbx.form.questionSettings'), { exact: true }).click();
+  await personQuestion.getByRole('spinbutton', { name: t('dbx.form.choiceLimit'), exact: true }).fill('1');
+  await formEditor.getByRole('button', { name: t('dbx.form.save'), exact: true }).click();
+  await formEditor.getByRole('status').getByText(t('dbx.form.saved'), { exact: true }).waitFor();
+  await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
+  await formLink.waitFor();
+  await viewer.goto(`${origin}${await formLink.getAttribute('href')}`);
+  await viewer.getByRole('textbox', { name: '요청 이름', exact: true }).fill('담당자 배정');
+  await viewer.getByText(t('dbx.form.chooseUpTo', { count: '1' }), { exact: true }).waitFor();
+  await viewer.locator('.qdb-form-people summary').click();
+  const peopleSearch = viewer.getByRole('textbox', { name: t('dbx.form.searchPeople'), exact: true });
+  await peopleSearch.fill('OwN');
+  await viewer.getByRole('checkbox', { name: 'Owner', exact: true }).check();
+  assert.equal(await viewer.getByRole('checkbox', { name: 'Member', exact: true }).count(), 0);
+  await peopleSearch.fill('Member');
+  await viewer.getByRole('checkbox', { name: 'Member', exact: true }).check();
+  await peopleSearch.press('Escape');
+  await viewer.getByRole('button', { name: t('dbx.form.removePerson', { name: 'Member' }), exact: true }).waitFor();
+  assert.equal(await viewer.getByRole('button', { name: t('dbx.form.removePerson', { name: 'Owner' }), exact: true }).count(), 0);
+  await viewer.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
+  await viewer.getByRole('status').getByText(t('dbx.form.submitted'), { exact: true }).waitFor();
+  const peopleData = await request<DbData>(owner, `/api/database/${peopleFormDb.id}`);
+  const personProperty = peopleData.schema.properties.find(({ type }) => type === 'person')!;
+  assert.deepEqual(peopleData.rows[0].cells[personProperty.id], ['member']);
+  await audience.selectOption('public');
+  const exclusion = shareDialog.getByRole('alert');
+  await exclusion.getByText(t('dbx.form.publicExcluded'), { exact: true }).waitFor();
+  await exclusion.getByText('응답 담당자', { exact: true }).waitFor();
+  await exclusion.getByRole('button', { name: t('dbx.cancel'), exact: true }).click();
+  assert.equal(await audience.inputValue(), 'workspace');
+  await audience.selectOption('public');
+  await exclusion.getByRole('button', { name: t('dbx.form.confirmPublic'), exact: true }).click();
+  await saveAudience.click();
+  await formLink.and(page.locator(`a[href^="/forms/"]:not([href*="${peopleFormDb.id}"])`)).waitFor();
+  const publicPeoplePath = await formLink.getAttribute('href');
+  assert.match(publicPeoplePath ?? '', /^\/forms\/[0-9a-f-]+$/);
+  await shareDialog.getByRole('button', { name: t('dbx.close'), exact: true }).click();
+  await personQuestion.getByText(t('dbx.form.publicPersonHidden'), { exact: true }).waitFor();
+  await formEditor.getByRole('button', { name: t('dbx.form.preview'), exact: true }).click();
+  await formEditor.getByRole('textbox', { name: '요청 이름', exact: true }).waitFor();
+  assert.equal(await formEditor.getByText('응답 담당자', { exact: true }).count(), 0);
+  const noPeopleVisitor = await browser.newPage({ locale: 'ko-KR' });
+  await noPeopleVisitor.addInitScript(() => localStorage.setItem('quilt.locale', 'ko'));
+  await noPeopleVisitor.goto(`${origin}${publicPeoplePath}`);
+  await noPeopleVisitor.getByRole('textbox', { name: '요청 이름', exact: true }).fill('외부 응답');
+  assert.equal(await noPeopleVisitor.getByText('응답 담당자', { exact: true }).count(), 0);
+  await noPeopleVisitor.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
+  await noPeopleVisitor.getByRole('status').getByText(t('dbx.form.submitted'), { exact: true }).waitFor();
+  await noPeopleVisitor.close();
+  console.log('Verified: people search and single selection, disclosure confirmation, public preview, and anonymous submission');
 
   assert.deepEqual(errors, []);
   rmSync(join(root, '.playwright-mcp/database-failure.png'), { force: true });

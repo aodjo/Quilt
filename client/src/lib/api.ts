@@ -1,7 +1,7 @@
 import { getPreferredLocale } from '../i18n/locale';
 import { databaseReaderCalendarHeaders } from './databaseCalendar';
 import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
-import type { DbConditionalColorOperation, DbConditionalColorRule, DbFormAudience, DbFormEmailPreference, DbFormResponseSchema, DbFormSharing,
+import type { DbConditionalColorOperation, DbConditionalColorRule, DbFormAudience, DbFormEmailPreference, DbFormPerson, DbFormResponseSchema, DbFormSharing,
   DbFormSubmissionAccess, DbFormSubmissionPage, DbFormSubmitResult, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
 import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-types';
@@ -1187,6 +1187,11 @@ export function getDatabaseForm(databaseId: string, viewId: string, signal?: Abo
   return request<DbFormResponseSchema>(databaseFormPath(databaseId, viewId), { signal });
 }
 
+export function searchDatabaseFormPeople(databaseId: string, viewId: string, q: string, signal: AbortSignal, preview = false) {
+  const query = new URLSearchParams({ q, ...(preview && { preview: 'true' }) });
+  return request<DbFormPerson[]>(`${databaseFormPath(databaseId, viewId)}/people?${query}`, { signal });
+}
+
 export function submitDatabaseForm(
   databaseId: string, viewId: string, submissionId: string, answers: Record<string, DbValue>, expectedAnonymous?: boolean,
 ) {
@@ -1244,6 +1249,10 @@ export function uploadDatabaseFormSubmissionFile(pageId: string, propertyId: str
 
 export function getDatabaseFormSubmission(pageId: string, signal?: AbortSignal) {
   return request<DbFormSubmissionPage>(databaseSubmissionPagePath(pageId), { signal });
+}
+
+export function searchDatabaseFormSubmissionPeople(pageId: string, q: string, signal: AbortSignal) {
+  return request<DbFormPerson[]>(`${databaseSubmissionPagePath(pageId)}/people?${new URLSearchParams({ q })}`, { signal });
 }
 
 export function updateDatabaseFormSubmission(pageId: string, changes: Record<string, { before: DbValue; after: DbValue }>) {
