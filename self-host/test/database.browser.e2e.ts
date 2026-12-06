@@ -1803,8 +1803,48 @@ try {
   await defaultStatusCell('implicit-status').locator('.qdb-cell-empty').waitFor();
   await defaultStatusCell(newDefaultRowId).locator('.qdb-cell-empty').waitFor();
   await defaultStatusCell('explicit-status').getByText(activeStatus.name, { exact: true }).waitFor();
+
+  await saveStatusDefault(doneStatus.id);
+  await openColumnPropertyEditor(defaultStatusPage, statusName);
+  const statusOptionRow = (id: string) => defaultStatusEditor.locator(`[data-option-id="${id}"]`);
+  const removeStatusOption = (option: typeof doneStatus) => statusOptionRow(option.id).getByRole('button', {
+    name: t('dbx.property.status.removeNamedOption', { name: option.name }), exact: true,
+  });
+  const storedOptions = async () => (await defaultStatusGet()).schema.properties.find(({ id }) =>
+    id === defaultStatusProperty.id)?.options?.map(({ id }) => id);
+  await removeStatusOption(doneStatus).click();
+  const protectedStatus = defaultStatusEditor.getByRole('alert');
+  assert.equal(await protectedStatus.textContent(), t('dbx.property.status.defaultProtected'));
+  await defaultStatusEditor.getByRole('button', { name: t('dbx.property.status.dismissProtected'), exact: true }).click();
+  await removeStatusOption(doneStatus).and(defaultStatusPage.locator(':focus')).waitFor();
+  const optionIdsBeforeRemoval = [initialStatus.id, activeStatus.id, doneStatus.id];
+  assert.deepEqual(await storedOptions(), optionIdsBeforeRemoval);
+
+  const removeReview = defaultStatusEditor.getByRole('group', {
+    name: t('dbx.property.status.confirmRemove'), exact: true,
+  });
+  await removeStatusOption(activeStatus).click();
+  assert.equal(await removeReview.getByRole('status').textContent(),
+    t('dbx.property.status.removeOption', { name: activeStatus.name }));
+  await defaultStatusPage.keyboard.press('Escape');
+  await removeStatusOption(activeStatus).and(defaultStatusPage.locator(':focus')).waitFor();
+  assert.deepEqual(await storedOptions(), optionIdsBeforeRemoval);
+  await removeStatusOption(activeStatus).click();
+  await removeReview.getByRole('button', { name: t('dbx.property.deleteConfirm'), exact: true }).click();
+  await statusOptionRow(activeStatus.id).waitFor({ state: 'detached' });
+  assert.deepEqual(await storedOptions(), optionIdsBeforeRemoval);
+  await groupAction('property.update', () => defaultStatusEditor.getByRole('button', {
+    name: t('dbx.property.save'), exact: true,
+  }).click(), defaultStatusPage, defaultStatusEndpoint);
+  await defaultStatusEditor.waitFor({ state: 'hidden' });
+  await defaultStatusPage.reload();
+  await defaultStatusCell('explicit-status').getByText(doneStatus.name, { exact: true }).waitFor();
+  assert.deepEqual(await storedOptions(), [initialStatus.id, doneStatus.id]);
+  assert.equal((await defaultStatusGet()).computed?.['explicit-status']?.['status-copy'], doneStatus.id);
+  await saveStatusDefault(initialStatus.id);
+  await defaultStatusCell('explicit-status').getByText(initialStatus.name, { exact: true }).waitFor();
   await defaultStatusPage.close();
-  console.log('Verified: status defaults follow schema changes without rewriting explicitly selected statuses');
+  console.log('Verified: defaults follow schema changes, deleting the default is blocked, and removed statuses fall back to the default');
 
   stage = 'status categories in the property and cell editors';
   const statusSource = await create('상태 범주 검증');
