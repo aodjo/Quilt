@@ -9566,6 +9566,51 @@ try {
   await formVisitor.close();
   console.log('Verified: public form link works without signing in, writes an anonymous row, and stops serving responses after closing');
 
+  stage = 'submission pages have independent read and edit access';
+  const submissionsDb = await create('제출물 사용 권한');
+  const submissionsEndpoint = `/api/database/${submissionsDb.id}`;
+  await mutate({ type: 'property.add', property: { id: 'answer', name: '자기 답변', type: 'text' } }, submissionsDb.id);
+  await page.goto(`${origin}/${submissionsDb.id}`);
+  await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.layout.form'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
+  const submissionAccess = shareDialog.getByRole('combobox', { name: t('dbx.form.submissionAccess'), exact: true });
+  const permissionLabels = await submissionAccess.getByRole('option').allTextContents();
+  assert.deepEqual(permissionLabels, ['none', 'view', 'comment', 'edit', 'full'].map((role) => t(`dbx.form.submissionAccess.${role}`)));
+  const submissionPage = viewer.getByRole('region', { name: t('dbx.form.submissionAnswers'), exact: true });
+  const ownResponse = viewer.getByRole('link', { name: t('dbx.form.viewSubmission'), exact: true });
+  for (const role of ['view', 'edit'] as const) {
+    await submissionAccess.selectOption(role);
+    await saveAudience.click();
+    await formLink.waitFor();
+    const href = await formLink.getAttribute('href');
+    await viewer.goto(`${origin}${href}`);
+    const title = `제출물 ${role}`;
+    await viewer.getByRole('textbox', { name: '제목', exact: true }).fill(title);
+    await viewer.getByRole('textbox', { name: '자기 답변', exact: true }).fill('처음 보낸 답변');
+    await viewer.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
+    await ownResponse.click();
+    await submissionPage.waitFor();
+    if (role === 'view') {
+      await submissionPage.getByText('처음 보낸 답변', { exact: true }).waitFor();
+      assert.equal(await submissionPage.getByRole('textbox').count(), 0);
+    } else {
+      await submissionPage.getByRole('textbox', { name: '자기 답변', exact: true }).fill('수정한 답변');
+      const [saved] = await Promise.all([
+        viewer.waitForResponse((response) => response.url().includes('/database/submission-pages/') && response.request().method() === 'PUT'),
+        submissionPage.getByRole('button', { name: t('dbx.save'), exact: true }).click(),
+      ]);
+      assert.equal(saved.ok(), true, await saved.text());
+      await viewer.reload();
+      assert.equal(await submissionPage.getByRole('textbox', { name: '자기 답변', exact: true }).inputValue(), '수정한 답변');
+      const actual = await request<DbData>(owner, submissionsEndpoint);
+      assert.equal(actual.rows.find(({ cells }) => cells.title === title)?.cells.answer, '수정한 답변');
+    }
+    assert.equal((await member.request.get(`${origin}${submissionsEndpoint}`)).status(), 403);
+  }
+  console.log('Verified: submission settings expose only the respondent’s page and its own submitted answers');
+
   assert.deepEqual(errors, []);
   rmSync(join(root, '.playwright-mcp/database-failure.png'), { force: true });
   console.log('Verified: database browser smoke completed without browser runtime errors');

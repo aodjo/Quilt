@@ -1,7 +1,8 @@
 import { getPreferredLocale } from '../i18n/locale';
 import { databaseReaderCalendarHeaders } from './databaseCalendar';
 import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
-import type { DbConditionalColorOperation, DbConditionalColorRule, DbFormAudience, DbFormResponseSchema, DbFormSharing, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
+import type { DbConditionalColorOperation, DbConditionalColorRule, DbFormAudience, DbFormResponseSchema, DbFormSharing,
+  DbFormSubmissionAccess, DbFormSubmissionPage, DbFormSubmitResult, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
 import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-types';
 import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
@@ -1174,7 +1175,7 @@ export function getDatabaseForm(databaseId: string, viewId: string, signal?: Abo
 export function submitDatabaseForm(
   databaseId: string, viewId: string, submissionId: string, answers: Record<string, DbValue>, expectedAnonymous?: boolean,
 ) {
-  return request<{ success: true }>(databaseFormPath(databaseId, viewId), {
+  return request<DbFormSubmitResult>(databaseFormPath(databaseId, viewId), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ submissionId, answers, expectedAnonymous }),
@@ -1186,7 +1187,7 @@ export function getPublicDatabaseForm(token: string, signal?: AbortSignal) {
 }
 
 export function submitPublicDatabaseForm(token: string, submissionId: string, answers: Record<string, DbValue>) {
-  return request<{ success: true }>(publicDatabaseFormApi(token), {
+  return request<DbFormSubmitResult>(publicDatabaseFormApi(token), {
     method: 'POST',
     credentials: 'omit',
     headers: { 'Content-Type': 'application/json' },
@@ -1198,11 +1199,27 @@ export function getDatabaseFormSharing(databaseId: string, viewId: string, signa
   return request<DbFormSharing>(`${databaseFormPath(databaseId, viewId)}/sharing`, { signal });
 }
 
-export function setDatabaseFormSharing(databaseId: string, viewId: string, audience: DbFormAudience, workspaceAnonymous?: boolean) {
+export function setDatabaseFormSharing(databaseId: string, viewId: string, settings: {
+  audience: DbFormAudience; workspaceAnonymous?: boolean; submissionAccess?: DbFormSubmissionAccess;
+}) {
   return request<DbFormSharing>(`${databaseFormPath(databaseId, viewId)}/sharing`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ audience, workspaceAnonymous }),
+    body: JSON.stringify(settings),
+  });
+}
+
+const databaseSubmissionPagePath = (pageId: string) => `${BASE}/database/submission-pages/${encodeURIComponent(pageId)}`;
+
+export function getDatabaseFormSubmission(pageId: string, signal?: AbortSignal) {
+  return request<DbFormSubmissionPage>(databaseSubmissionPagePath(pageId), { signal });
+}
+
+export function updateDatabaseFormSubmission(pageId: string, changes: Record<string, { before: DbValue; after: DbValue }>) {
+  return request<DbFormSubmissionPage>(databaseSubmissionPagePath(pageId), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ changes }),
   });
 }
 

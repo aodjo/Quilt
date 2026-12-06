@@ -20,9 +20,12 @@ import { RowCommentScope, RowPageDiscussion } from './RowComments';
 import { SubItemRowLinks } from './SubItemRowLinks';
 import { useDatabaseChoices } from './useDatabaseChoices';
 import { useDatabaseRowHistory } from './useDatabaseRowHistory';
+import { DatabaseFormSubmissionProperties } from './DatabaseFormSubmissionProperties';
+import type { DbFormSubmissionPage } from '../../../../worker/src/lib/database-types';
 
 export function DatabaseRowPageProperties({
   databaseId,
+  submissionCandidate,
   pageId,
   commentPageId,
   commentItems,
@@ -33,6 +36,7 @@ export function DatabaseRowPageProperties({
   children,
 }: {
   databaseId: string | null;
+  submissionCandidate?: boolean;
   pageId: string;
   commentPageId?: string;
   commentItems: Comment[];
@@ -47,6 +51,8 @@ export function DatabaseRowPageProperties({
   const { user, pages, refreshPages } = useAppContext();
   const actorId = user?.id;
   const [snapshot, setSnapshot] = useState<{ id: string; data: DbData }>();
+  const [submissionState, setSubmissionState] = useState<{ id: string; data: DbFormSubmissionPage }>();
+  const submission = submissionCandidate && submissionState?.id === pageId ? submissionState.data : undefined;
   const [error, setError] = useState<{ id: string; message: string }>();
   const [changingParent, setChangingParent] = useState<string>();
   const [editingStatus, setEditingStatus] = useState<{ databaseId: string; pageId: string; property: DbProperty }>();
@@ -78,6 +84,23 @@ export function DatabaseRowPageProperties({
     </RowCommentScope>
   );
   const body = <>{row && <RowPageDiscussion />}{children}</>;
+
+  useEffect(() => {
+    if (!submissionCandidate) return;
+    const controller = new AbortController();
+    const refresh = () => void api.getDatabaseFormSubmission(pageId, controller.signal).then((data) => {
+      if (!controller.signal.aborted) setSubmissionState({ id: pageId, data });
+    }, (failure: unknown) => {
+      if (!controller.signal.aborted && failure instanceof api.ApiError && [403, 404].includes(failure.status))
+        setSubmissionState(undefined);
+    });
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      controller.abort();
+    };
+  }, [pageId, submissionCandidate]);
 
   useEffect(() => {
     if (!databaseId) return;
@@ -136,6 +159,13 @@ export function DatabaseRowPageProperties({
   };
   const historyKey = canEdit && actorId && databaseId ? JSON.stringify([workspaceId, databaseId, actorId]) : undefined;
   const { record: mutate } = useDatabaseRowHistory(historyKey, sendMutation, { databaseId: databaseId ?? undefined, workspaceId, serializeWrites: false });
+
+  if (submission) return withDiscussions(<>
+    <DatabaseFormSubmissionProperties key={pageId} pageId={pageId} submission={submission} readOnly={readOnly}
+      onSaved={(data) => setSubmissionState({ id: pageId, data })} />
+    <RowPageDiscussion />
+    {children}
+  </>);
 
   if (!databaseId || !data || !row) {
     return withDiscussions(

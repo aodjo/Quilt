@@ -82,8 +82,10 @@ export function Editor({ pageId, preview }: Props) {
   const repositionRef = useRef({ startY: 0, startPos: 0, dragging: false });
   const navigate = useNavigate();
   const page = preview ? { ...preview.page, ...pages[pageId], permission: preview.page.permission } : pages[pageId];
-  const databaseId =
-    page?.parentId && pages[page.parentId]?.type === 'database' ? page.parentId : null;
+  const parent = page?.parentId ? pages[page.parentId] : undefined;
+  const databaseId = parent?.type === 'database' ? parent.id : null;
+  const submissionCandidate = !!page?.parentId && (!parent ||
+    (parent.type === 'database' && parent.permission !== 'edit' && parent.permission !== 'full'));
   const collaboration = useCollaboration(
     pageId,
     !!page && page.type === 'doc' && !page.wrappedKey,
@@ -543,6 +545,7 @@ export function Editor({ pageId, preview }: Props) {
           <PageHeader pageId={pageId} readOnly={readOnly} />
           <DatabaseRowPageProperties
             databaseId={databaseId}
+            submissionCandidate={submissionCandidate}
             pageId={pageId}
             commentPageId={page?.type === 'doc' && !page.wrappedKey && permission ? pageId : undefined}
             commentItems={commentItems}
