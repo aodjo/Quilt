@@ -17,6 +17,11 @@ export function isDatabaseFormChoice(type: DbProperty['type']): type is 'select'
   return type === 'select' || type === 'multi_select';
 }
 
+export function newDatabaseFormQuestion(propertyId: string, type: DbProperty['type']): DbFormQuestion {
+  return { propertyId, ...(isDatabaseFormChoice(type) && { choiceDisplay: 'list' }),
+    ...(type === 'text' && { longAnswer: false }) };
+}
+
 export function databaseFormChoiceDisplay(
   type: DbProperty['type'], display?: DbFormChoiceDisplay,
 ): DbFormChoiceDisplay {

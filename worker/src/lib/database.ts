@@ -40,7 +40,7 @@ import type {
   DbValue,
   DbView,
 } from './database-types';
-import { databaseFormResponseSchema, isDatabaseFormChoice, supportsDatabaseFormQuestion,
+import { databaseFormResponseSchema, isDatabaseFormChoice, newDatabaseFormQuestion, supportsDatabaseFormQuestion,
   withoutDatabaseFormSharing, withoutDatabaseFormViews } from './database-form';
 import { buttonFormulaOutputError, validateFormula } from './database-formula';
 import { databaseButtonConfirmations, databaseButtonEdits, databaseButtonOpeningOrderValid, databaseButtonRowEdits, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError } from './database-button';
@@ -911,7 +911,7 @@ function normalizeStoredCells(raw: unknown, properties: DbProperty[], legacy = f
 }
 
 export function databaseFormResponseCells(data: DbData, view: DbView, raw: unknown): DbRow['cells'] {
-  const response = object(raw, 'form response');
+  const response = { ...object(raw, 'form response') };
   const { questions } = databaseFormResponseSchema(view, data.schema.properties, data.title);
   if (!questions.length) fail('This form has no questions');
   const propertyIds = new Set(questions.map(({ propertyId }) => propertyId));
@@ -923,6 +923,8 @@ export function databaseFormResponseCells(data: DbData, view: DbView, raw: unkno
       fail(`Required answer missing: ${question.label}`);
     if (question.type === 'date' && typeof answer === 'string' && !/^\d{4}-\d{2}-\d{2}$/.test(answer))
       fail('Invalid form date');
+    if (question.type === 'text' && question.longAnswer === false && typeof answer === 'string')
+      response[question.propertyId] = answer.replace(/\r\n?|\n/g, ' ');
     if (question.maxChoices !== undefined && Array.isArray(answer) && answer.length > question.maxChoices)
       fail(`Choose up to ${question.maxChoices} options for ${question.label}`);
   }
@@ -1533,12 +1535,11 @@ function formSubmitScreen(raw: unknown): DbFormSubmitScreen | undefined {
 function formView(raw: unknown, properties: DbProperty[], previous?: DbView | 'stored'): DbFormView {
   const supported = new Map(properties.filter(({ type }) => supportsDatabaseFormQuestion(type)).map(({ id, type }) => [id, type]));
   const configured = raw === undefined && previous !== 'stored' ? previous?.form : raw;
-  if (configured === undefined) return { questions: [...supported].map(([propertyId, type]) => ({
-    propertyId, ...(!previous && isDatabaseFormChoice(type) && { choiceDisplay: 'list' }),
-  })) };
+  if (configured === undefined) return { questions: [...supported].map(([propertyId, type]) =>
+    previous ? { propertyId } : newDatabaseFormQuestion(propertyId, type)) };
   const input = object(configured, 'form settings');
   const questions = array(input.questions, 'form questions');
-  const oldIds = new Set(previous && previous !== 'stored' ? previous.form?.questions.map(({ propertyId }) => propertyId) : []);
+  const oldQuestions = new Map(previous && previous !== 'stored' ? previous.form?.questions.map((question) => [question.propertyId, question]) : []);
   const seen = new Set<string>();
   const normalized = questions.flatMap<DbFormView['questions'][number]>((entry) => {
     const question = object(entry, 'form question');
@@ -1547,19 +1548,24 @@ function formView(raw: unknown, properties: DbProperty[], previous?: DbView | 's
     seen.add(propertyId);
     const propertyType = supported.get(propertyId);
     if (!propertyType) {
-      if (previous === 'stored' || oldIds.has(propertyId)) return [];
+      if (previous === 'stored' || oldQuestions.has(propertyId)) return [];
       return fail('Unsupported form question property');
     }
     const label = question.label === undefined ? undefined : text(question.label, 'form question label', 500).trim();
     const description = question.description === undefined ? undefined : text(question.description, 'form question description', 4000).trim();
     if (question.required !== undefined && typeof question.required !== 'boolean') fail('Invalid form question requirement');
+    if (question.longAnswer !== undefined && typeof question.longAnswer !== 'boolean') fail('Invalid form answer format');
     if (question.syncPropertyName !== undefined && question.syncPropertyName !== false) fail('Invalid question name sync setting');
     const { choiceDisplay, maxChoices } = question;
     if (choiceDisplay !== undefined && choiceDisplay !== 'list' && choiceDisplay !== 'dropdown') return fail('Invalid form choice display');
     if (maxChoices !== undefined && (typeof maxChoices !== 'number' || !Number.isInteger(maxChoices) ||
         maxChoices < 1 || maxChoices > MAX_DATABASE_PROPERTY_OPTIONS)) return fail('Invalid form choice limit');
+    // Earlier forms always used multiline text. Apply the short default only to new questions.
+    const longAnswer = question.longAnswer ?? oldQuestions.get(propertyId)?.longAnswer ??
+      (previous === 'stored' || oldQuestions.has(propertyId) ? undefined : false);
     return [{ propertyId, ...(label && { label }), ...(description && { description }),
       ...(question.required === true && { required: true }),
+      ...(propertyType === 'text' && typeof longAnswer === 'boolean' && { longAnswer }),
       ...(question.syncPropertyName === false && { syncPropertyName: false }),
       ...(isDatabaseFormChoice(propertyType) && choiceDisplay && { choiceDisplay }),
       ...(propertyType === 'multi_select' && maxChoices !== undefined && { maxChoices }),

@@ -160,7 +160,8 @@ test('workspace forms expose questions only and accept idempotent, validated res
     const withDetail = { ...settings, questions: [...settings.questions, { propertyId: detail.id }] };
     const changed = await f.mutate({ type: 'view.update', id: 'intake', patch: { form: withDetail }, formProperties: [detail] });
     assert.equal(changed.schema.properties.find(({ id }) => id === detail.id)?.name, detail.name);
-    assert.deepEqual(changed.views.find(({ id }) => id === 'intake')?.form?.questions, withDetail.questions);
+    assert.deepEqual(changed.views.find(({ id }) => id === 'intake')?.form?.questions,
+      [...settings.questions, { propertyId: detail.id, longAnswer: false }]);
     await f.mutate({ type: 'view.update', id: 'intake', patch: { form: { ...settings, workspaceResponses: true } } });
     assert.equal((await f.req('member', f.endpoint)).status, 403);
     assert.equal((await f.req('other', formPath)).status, 404);
@@ -388,6 +389,36 @@ test('moving a form response carries its answer scope through the destination, u
     const destinationData = await (await f.req('owner', destinationPath)).json() as DbData;
     assert.deepEqual(destinationData.rows.map(({ pageId, cells }) => [pageId, cells.mappedAnswer, cells.privateNote]),
       [[responsePageId, 'Edited in destination', 'Owner review']]);
+  } finally { await f.close(); }
+});
+
+test('new text questions use single-line answers and configured or older multiline questions retain line breaks', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'notes', type: 'text', name: 'Notes' } });
+    const [table] = (await f.get()).views;
+    const form = { questions: [{ propertyId: 'notes', required: true as const }], workspaceResponses: true as const };
+    const add = await f.mutate({ type: 'view.add', view: { ...table, id: 'intake', type: 'form', form } });
+    const url = f.endpoint + '/forms/intake';
+    const post = (notes: string) => f.req('owner', url, 'POST', { submissionId: crypto.randomUUID(), answers: { notes } });
+    const config = (longAnswer: unknown) => f.req('owner', f.endpoint + '/mutate', 'POST', {
+      type: 'view.update', id: 'intake', patch: { form: { ...form, questions: [{ ...form.questions[0], longAnswer }] } },
+    });
+    assert.equal((await config('yes')).status, 400);
+    const responseSchema = async () => await (await f.req('owner', url)).json() as { questions: Array<{ longAnswer?: boolean }> };
+    assert.equal((await responseSchema()).questions[0].longAnswer, false);
+    assert.equal((await post('\n\r')).status, 400);
+    assert.equal((await post('Part one\r\nPart two\nPart three')).status, 200);
+    assert.equal((await config(true)).status, 200);
+    assert.equal((await responseSchema()).questions[0].longAnswer, true);
+    assert.equal((await post('Long one\nLong two')).status, 200);
+    const position = add.views.findIndex(({ id }) => id === 'intake');
+    f.db.sqlite.prepare('UPDATE page_content SET content=json_remove(content,?) WHERE page_id=?')
+      .run(`$.views[${position}].form.questions[0].longAnswer`, f.page.id);
+    assert.equal((await responseSchema()).questions[0].longAnswer, undefined);
+    assert.equal((await post('Legacy one\nLegacy two')).status, 200);
+    assert.deepEqual((await f.get()).rows.map(({ cells }) => cells.notes),
+      ['Part one Part two Part three', 'Long one\nLong two', 'Legacy one\nLegacy two']);
   } finally { await f.close(); }
 });
 

@@ -9445,6 +9445,16 @@ try {
   await formEditor.getByRole('button', { name: t('dbx.form.createQuestion'), exact: true }).click();
   await formEditor.getByLabel(t('dbx.form.newQuestionName'), { exact: true }).fill('요청 상세');
   await formEditor.getByRole('button', { name: t('dbx.form.createQuestion'), exact: true }).click();
+  await formEditor.getByRole('button', { name: t('dbx.form.preview'), exact: true }).click();
+  const detailsPreview = formEditor.getByRole('textbox', { name: '요청 상세', exact: true });
+  assert.equal(await detailsPreview.evaluate((element) => element.tagName), 'INPUT');
+  await formEditor.getByRole('button', { name: t('dbx.form.editor'), exact: true }).click();
+  const detailsSettings = formEditor.locator('.qdb-form-question-card').filter({ hasText: '요청 상세' });
+  await detailsSettings.getByText(t('dbx.form.questionSettings'), { exact: true }).click();
+  await detailsSettings.getByRole('checkbox', { name: t('dbx.form.longAnswer'), exact: true }).check();
+  await formEditor.getByRole('button', { name: t('dbx.form.preview'), exact: true }).click();
+  assert.equal(await detailsPreview.evaluate((element) => element.tagName), 'TEXTAREA');
+  await formEditor.getByRole('button', { name: t('dbx.form.editor'), exact: true }).click();
   await formEditor.getByRole('button', { name: t('dbx.form.createQuestion'), exact: true }).click();
   await formEditor.getByLabel(t('dbx.form.newQuestionName'), { exact: true }).fill('자료 종류');
   await formEditor.getByRole('combobox', { name: t('dbx.form.newQuestionType'), exact: true }).selectOption('multi_select');
@@ -9477,7 +9487,7 @@ try {
   await viewer.getByRole('spinbutton', { name: '평점' }).fill('0');
   await viewer.getByRole('combobox', { name: '관심 분야', exact: true }).selectOption('server');
   await viewer.getByText('개발하고 싶은 영역을 선택해 주세요.', { exact: true }).waitFor();
-  await viewer.getByRole('textbox', { name: '요청 상세' }).fill('신규 속성으로 저장');
+  await viewer.getByRole('textbox', { name: '요청 상세' }).fill('신규 속성으로 저장\n두 번째 줄');
   await viewer.getByRole('group', { name: '선호하는 자료', exact: true }).getByRole('checkbox', { name: '실습', exact: true }).check();
   await viewer.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
   await viewer.getByRole('status').getByText(t('dbx.form.submitted')).waitFor();
@@ -9491,7 +9501,7 @@ try {
   assert.equal(submitted.schema.properties.find(({ id }) => id === 'title')?.name, '요청 제목');
   assert.equal(submitted.schema.properties.find(({ id }) => id === 'area')?.options?.find(({ id }) => id === 'server')?.name, '백엔드');
   assert.deepEqual(submitted.rows[0].cells, { title: '응답 한 건', score: 0, area: ['server'],
-    [detailProperty.id]: '신규 속성으로 저장', [materialProperty.id]: [labOption.id] });
+    [detailProperty.id]: '신규 속성으로 저장\n두 번째 줄', [materialProperty.id]: [labOption.id] });
   await page.reload();
   await formEditor.getByLabel(t('dbx.form.title'), { exact: true }).waitFor();
   assert.equal(await formEditor.getByLabel(t('dbx.form.title'), { exact: true }).inputValue(), '워크스페이스 설문');

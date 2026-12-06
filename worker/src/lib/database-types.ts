@@ -333,6 +333,7 @@ export interface DbFormQuestion {
   label?: string;
   description?: string;
   required?: true;
+  longAnswer?: boolean;
   choiceDisplay?: DbFormChoiceDisplay;
   maxChoices?: number;
   syncPropertyName?: false;

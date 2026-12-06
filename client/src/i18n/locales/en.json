@@ -1135,6 +1135,7 @@
   "dbx.form.description": "Description (optional)",
   "dbx.form.questionLabel": "Question label",
   "dbx.form.questionSettings": "Question settings",
+  "dbx.form.longAnswer": "Long answer",
   "dbx.form.questionDescription": "Question description",
   "dbx.form.syncPropertyName": "Sync with property name",
   "dbx.form.multipleChoice": "Multiple choice",

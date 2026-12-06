@@ -1135,6 +1135,7 @@
   "dbx.form.description": "설명(선택 사항)",
   "dbx.form.questionLabel": "질문 이름",
   "dbx.form.questionSettings": "질문 설정",
+  "dbx.form.longAnswer": "상세 답변",
   "dbx.form.questionDescription": "질문 설명",
   "dbx.form.syncPropertyName": "속성 이름과 동기화",
   "dbx.form.multipleChoice": "객관식",

@@ -8,7 +8,7 @@ import {
 } from '../../lib/api';
 import { databaseFormResponsePath, publicDatabaseFormResponsePath } from '../../lib/databaseFormPath';
 import { useI18n } from '../../i18n';
-import { databaseFormChoiceDisplay, databaseFormResponseSchema, isDatabaseFormChoice,
+import { databaseFormChoiceDisplay, databaseFormResponseSchema, isDatabaseFormChoice, newDatabaseFormQuestion,
   supportsDatabaseFormQuestion } from '../../../../worker/src/lib/database-form';
 import {
   DATABASE_FORM_PROPERTY_TYPES, DATABASE_FORM_SUBMISSION_ACCESS, DATABASE_OPTION_COLORS,
@@ -119,7 +119,7 @@ export function QuestionInput({ question, value, onChange }: FormQuestionInputPr
       <option value="">{t('dbx.form.choose')}</option>
       <option value="true">{t('dbx.form.yes')}</option>
       <option value="false">{t('dbx.form.no')}</option>
-    </select> : question.type === 'text' ? <textarea id={inputId} maxLength={20000} value={String(value ?? '')}
+    </select> : question.type === 'text' && question.longAnswer !== false ? <textarea id={inputId} maxLength={20000} value={String(value ?? '')}
       required={question.required} aria-describedby={descriptionId} onChange={(event) => onChange(event.target.value)} />
     : <input id={inputId} type={question.type === 'title' ? 'text' : question.type === 'phone_number' ? 'tel' : question.type}
       maxLength={question.type === 'title' ? 1000 : 20000} required={question.required} value={String(value ?? '')}
@@ -478,7 +478,7 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
     const property: DbFormNewProperty = { ...newQuestion, name: newQuestion.name.trim(), id: crypto.randomUUID(),
       ...(choice && { options: [] }) };
     setNewProperties([...newProperties, property]);
-    change({ questions: [...form.questions, { propertyId: property.id, ...(choice && { choiceDisplay: 'list' }) }] });
+    change({ questions: [...form.questions, newDatabaseFormQuestion(property.id, property.type)] });
     setNewQuestion(undefined);
   }
   async function save() {
@@ -560,7 +560,7 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
         <textarea value={form.description ?? ''} maxLength={4000} onChange={(event) => change({ description: event.target.value })} />
       </label>
       <ol className="qdb-form-question-list">
-        {form.questions.map(({ propertyId, label, description, required, choiceDisplay, maxChoices, syncPropertyName }, index) => {
+        {form.questions.map(({ propertyId, label, description, required, longAnswer, choiceDisplay, maxChoices, syncPropertyName }, index) => {
           const property = eligible.find(({ id }) => id === propertyId);
           if (!property) return null;
           const nameSynced = syncPropertyName !== false && label === undefined;
@@ -609,6 +609,11 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
                 <label className="qdb-form-question" htmlFor={`${view.id}-${propertyId}-description`}>{t('dbx.form.questionDescription')}</label>
                 <textarea id={`${view.id}-${propertyId}-description`} value={description ?? ''} maxLength={4000}
                   onChange={(event) => updateQuestion(propertyId, { description: event.target.value })} />
+                {property.type === 'text' && <label className="qdb-form-check">
+                  <input type="checkbox" checked={longAnswer !== false}
+                    onChange={(event) => updateQuestion(propertyId, { longAnswer: event.target.checked })} />
+                  {t('dbx.form.longAnswer')}
+                </label>}
                 {isDatabaseFormChoice(property.type) && <div className="qdb-form-question">
                   <label htmlFor={`${view.id}-${propertyId}-display`}>{t('dbx.form.choiceDisplay')}</label>
                   <select id={`${view.id}-${propertyId}-display`} value={databaseFormChoiceDisplay(property.type, choiceDisplay)}
@@ -635,9 +640,7 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
         <span><Plus size={14} /> {t('dbx.form.addQuestion')}</span>
         <select value="" onChange={(event) => {
           const property = available.find(({ id }) => id === event.target.value);
-          if (property) change({ questions: [...form.questions, { propertyId: property.id,
-            ...(isDatabaseFormChoice(property.type) && { choiceDisplay: 'list' }),
-          }] });
+          if (property) change({ questions: [...form.questions, newDatabaseFormQuestion(property.id, property.type)] });
         }}>
           <option value="">{t('dbx.form.choose')}</option>
           {available.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
