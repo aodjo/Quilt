@@ -218,6 +218,16 @@ export function recordPersonAssignments(db: D1Database, event: PersonAssignmentC
     event.actorId, event.authorName, event.commitToken, event.createdAt, event.actorId);
 }
 
+export function canReadButtonDependencies(ids: string, workspace: string, actor: string, includeLink = false) {
+  return `NOT EXISTS (
+    SELECT 1 FROM json_each(${ids}) dependency
+    LEFT JOIN pages_meta referenced ON referenced.id=dependency.value
+    WHERE referenced.id IS NULL OR referenced.workspace_id IS NOT ${workspace}
+      OR referenced.type<>'database' OR NULLIF(referenced.wrapped_key,'') IS NOT NULL
+      OR COALESCE((${pagePermissionRankQuery(includeLink, 'referenced.id', actor)}),0)<1
+  )`;
+}
+
 export function recordButtonNotifications(db: D1Database, event: {
   pageId: string;
   generation: number;
@@ -226,22 +236,25 @@ export function recordButtonNotifications(db: D1Database, event: {
   actorName: string;
   message: string;
   recipientIds: readonly string[];
+  dependencies?: readonly string[];
   createdAt: number;
 }): D1PreparedStatement {
+  const dependencies = event.dependencies?.length ? JSON.stringify(event.dependencies) : null;
   return db.prepare(`
     INSERT INTO comment_inbox (id, recipient_id, workspace_id, page_id, kind,
-      button_row_id, button_request_id, button_actor_name, button_message, created_at)
+      button_row_id, button_request_id, button_actor_name, button_message, created_at, button_dependencies)
     SELECT lower(hex(randomblob(16))), member.user_id, page.workspace_id, page.id, 'buttonNotification',
-      ?, receipt.request_id, ?, ?, ?
+      ?, receipt.request_id, ?, ?, ?, ?
     FROM database_button_runs receipt JOIN pages_meta page
       ON page.id=receipt.source_id AND page.created_at=receipt.source_created_at
     JOIN workspace_members member ON member.workspace_id=page.workspace_id
       AND member.user_id IN (SELECT value FROM json_each(?))
     WHERE receipt.source_id=? AND receipt.source_created_at=? AND receipt.request_id=?
       AND (${pagePermissionRankQuery(false, 'page.id', 'member.user_id')})>0
+      AND ${canReadButtonDependencies('?', 'page.workspace_id', 'member.user_id')}
     ON CONFLICT (recipient_id, page_id, button_request_id) WHERE kind='buttonNotification' DO NOTHING
-  `).bind(event.rowId, event.actorName, event.message, event.createdAt, JSON.stringify(event.recipientIds),
-    event.pageId, event.generation, event.requestId);
+  `).bind(event.rowId, event.actorName, event.message, event.createdAt, dependencies, JSON.stringify(event.recipientIds),
+    event.pageId, event.generation, event.requestId, dependencies);
 }
 
 const PERSON_DOCUMENT = "CASE WHEN json_valid(person_source.content) THEN person_source.content ELSE '{}' END";
@@ -280,7 +293,7 @@ const VISIBLE_INBOX = `
     JOIN json_each(CASE WHEN json_valid(button_source.content) THEN button_source.content ELSE '{}' END, '$.rows') row
     WHERE button_source.page_id = notice.page_id AND button_source.type = 'database'
       AND CASE WHEN row.type = 'object' THEN row.value ->> 'id' END = notice.button_row_id
-  ) ELSE 1 END
+  ) AND ${canReadButtonDependencies('notice.button_dependencies', 'notice.workspace_id', 'notice.recipient_id')} ELSE 1 END
 `;
 const CURRENT_INBOX_WORKSPACE = `EXISTS (
   SELECT 1 FROM pages_meta p WHERE p.id = notice.page_id AND p.workspace_id = notice.workspace_id

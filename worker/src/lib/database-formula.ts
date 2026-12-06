@@ -38,6 +38,7 @@ const LIMIT = {
 const ARITY: Record<string, [number, number]> = {
   prop: [1, 1],
   propId: [1, 1],
+  variable: [1, 1],
   if: [2, 3],
   ifs: [2, 128],
   and: [1, 128],
@@ -341,10 +342,41 @@ class Parser {
     return result;
   }
 }
-export function validateFormula(source: string): string | null {
+function checkFormulaVariables(expr: Expr, available?: ReadonlySet<string> | true) {
+  switch (expr.kind) {
+    case 'call':
+      if (expr.name === 'variable') {
+        if (!available) return fail('Variables are available only in button formulas.');
+        const name = expr.args[0];
+        if (name?.kind !== 'literal' || typeof name.value !== 'string' || !name.value)
+          return fail('Choose a variable by its name or identifier.');
+        if (available !== true && !available.has(name.value))
+          return fail('This variable must be defined in an earlier action.');
+      }
+      expr.args.forEach((argument) => checkFormulaVariables(argument, available));
+      break;
+    case 'conditional':
+      checkFormulaVariables(expr.condition, available);
+      checkFormulaVariables(expr.yes, available);
+      checkFormulaVariables(expr.no, available);
+      break;
+    case 'binary':
+      checkFormulaVariables(expr.left, available);
+      checkFormulaVariables(expr.right, available);
+      break;
+    case 'unary':
+      checkFormulaVariables(expr.value, available);
+      break;
+    case 'list':
+      expr.items.forEach((item) => checkFormulaVariables(item, available));
+      break;
+  }
+}
+
+export function validateFormula(source: string, variables?: ReadonlySet<string> | true): string | null {
   if (!source.trim()) return null;
   try {
-    new Parser(source).parse();
+    checkFormulaVariables(new Parser(source).parse(), variables);
     return null;
   } catch (error) {
     return error instanceof Error ? error.message : 'Invalid formula.';
@@ -632,6 +664,7 @@ function databaseEvaluation(
   related: Record<string, DbData>,
   now: Date,
   onReference?: (databaseId: string) => void,
+  resolveVariable?: (name: string) => DbValue,
 ) {
   const cache = new Map<string, DbValue>(),
     failures = new Map<string, Error>(),
@@ -894,6 +927,10 @@ function databaseEvaluation(
       case 'call': {
         const args = expr.args,
           name = expr.name;
+        if (name === 'variable') {
+          if (!resolveVariable) return fail('Variables are available only in button formulas.');
+          return resolveVariable(text(run(args[0])));
+        }
         if (name === 'prop' || name === 'propId') {
           const reference = text(run(args[0])),
             properties = name === 'propId' ? [] : context.database.schema.properties.filter(
@@ -1178,10 +1215,12 @@ export function evaluateDatabase(
   return { computed, errors };
 }
 
-export function evaluateDatabaseRowMessage(data: DbData, databaseId: string, now: Date) {
+export function evaluateDatabaseRowMessage(
+  data: DbData, databaseId: string, now: Date, resolveVariable?: (name: string) => DbValue,
+) {
   // The notice is delivered to viewers of this database. Keep the evaluation
   // within that database so a sender's access to other sources cannot leak.
-  const evaluation = databaseEvaluation(data, { [databaseId]: data }, now);
+  const evaluation = databaseEvaluation(data, { [databaseId]: data }, now, undefined, resolveVariable);
   return {
     property: evaluation.property,
     expression: (row: DbRow, source: string) => format(evaluation.expression(row, source)),
@@ -1190,7 +1229,8 @@ export function evaluateDatabaseRowMessage(data: DbData, databaseId: string, now
 
 export function evaluateDatabaseButtonValues(
   data: DbData, related: Record<string, DbData>, row: DbRow, now: Date, onReference: (databaseId: string) => void,
+  resolveVariable?: (name: string) => DbValue,
 ) {
-  const evaluation = databaseEvaluation(data, related, now, onReference);
+  const evaluation = databaseEvaluation(data, related, now, onReference, resolveVariable);
   return (source: string) => evaluation.expression(row, source);
 }

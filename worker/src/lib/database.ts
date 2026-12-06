@@ -5,6 +5,7 @@ import type {
   DbButtonMessagePart,
   DbButtonSettings,
   DbButtonStep,
+  DbButtonVariable,
   DbChartConfig,
   DbConditionalColorRule,
   DbChartGroupScope,
@@ -34,7 +35,7 @@ import type {
   DbView,
 } from './database-types';
 import { buttonFormulaOutputError, validateFormula } from './database-formula';
-import { databaseButtonEdits, databaseButtonSteps, databaseButtonUrl } from './database-button';
+import { databaseButtonEdits, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError } from './database-button';
 import { isCompleteDatabaseFilter } from './database-filter-match';
 import {
   DATABASE_OPTION_COLORS as COLORS,
@@ -43,6 +44,7 @@ import {
   MAX_BUTTON_MESSAGE_LENGTH,
   MAX_BUTTON_MESSAGE_PARTS,
   MAX_BUTTON_PAGE_EDIT_ACTIONS,
+  MAX_BUTTON_VARIABLES,
   buttonMessageProperty,
   DATABASE_VIEW_TYPES,
   DATABASE_FILTER_DEPTH,
@@ -397,7 +399,7 @@ function buttonEdits(raw: unknown): DbButtonEdit[] | undefined {
     if (edit.formula !== undefined) {
       if (rawValue !== undefined) return fail('Choose either a manual value or a formula for the button');
       const formula = text(edit.formula, 'button edit formula', 4000).trim();
-      const error = validateFormula(formula);
+      const error = validateFormula(formula, true);
       if (!formula || error) return fail(error ?? 'A button edit formula is required');
       if (buttonFormulaOutputError(formula, propertyType))
         return fail('The button formula must return a value compatible with the target property');
@@ -434,6 +436,8 @@ function buttonMessage(raw: unknown): string | DbButtonMessagePart[] {
         return { type: 'property', propertyId: id(part.propertyId) };
       case 'user':
         return { type: 'user', userId: id(part.userId) };
+      case 'variable':
+        return { type: 'variable', variableId: id(part.variableId) };
       case 'context': {
         const value = BUTTON_MESSAGE_CONTEXT.find((value) => value === part.value);
         if (!value) return fail('Invalid notification mention');
@@ -441,7 +445,7 @@ function buttonMessage(raw: unknown): string | DbButtonMessagePart[] {
       }
       case 'formula': {
         const source = text(part.source, 'notification formula', 4000).trim();
-        const error = validateFormula(source);
+        const error = validateFormula(source, true);
         if (!source || error) return fail(error ?? 'A notification formula is required');
         return { type: 'formula', source };
       }
@@ -498,6 +502,22 @@ export function validateButtonPageSelection(
   return filters;
 }
 
+function buttonVariables(raw: unknown): DbButtonVariable[][] {
+  const groups = array(raw, 'button variable groups');
+  if (groups.length > MAX_BUTTON_VARIABLES) return fail('Too many button variables');
+  const result = groups.map((raw) => {
+    const group = array(raw, 'button variables');
+    if (!group.length || group.length > MAX_BUTTON_VARIABLES) return fail('Invalid button variable group size');
+    return group.map((raw): DbButtonVariable => {
+      const variable = object(raw, 'button variable');
+      return { id: id(variable.id), name: text(variable.name, 'variable name', 100).trim(),
+        formula: text(variable.formula, 'variable formula', 4000).trim() };
+    });
+  });
+  if (result.flat().length > MAX_BUTTON_VARIABLES) fail('Too many button variables');
+  return result;
+}
+
 function buttonSettings(raw: unknown): DbButtonSettings {
   const value = object(raw, 'button settings');
   const settings: DbButtonSettings = {};
@@ -542,6 +562,10 @@ function buttonSettings(raw: unknown): DbButtonSettings {
     const editPages = buttonPageEdits(value.editPages);
     if (editPages.length) settings.editPages = editPages;
   }
+  if (value.variables !== undefined) {
+    const variables = buttonVariables(value.variables);
+    if (variables.length) settings.variables = variables;
+  }
   if (value.notify !== undefined) {
     const notify = object(value.notify, 'button notification');
     const recipients = object(notify.recipients, 'button recipients');
@@ -574,13 +598,16 @@ function buttonSettings(raw: unknown): DbButtonSettings {
       return fail('The button step order must include every step once');
     if (requested.some((step, index) => step !== steps[index])) settings.order = requested;
   }
+  const variableError = databaseButtonVariableError(settings);
+  if (variableError) fail(variableError);
   return settings;
 }
 
 export function databaseButtonForRun(data: DbData, action: Extract<DbMutation, { type: 'row.runButton' }>) {
   const trigger = data.schema.properties.find(({ id }) => id === action.propertyId);
   const settings = trigger?.type === 'button' ? trigger.button : undefined;
-  if (!settings || (!settings.edits?.length && !settings.open && !settings.create && !settings.notify && !settings.editPages?.length))
+  if (!settings || (!settings.edits?.length && !settings.open && !settings.create && !settings.notify &&
+    !settings.editPages?.length && !settings.variables?.length))
     return fail('This button has no actions');
   if (JSON.stringify(settings) !== JSON.stringify(buttonSettings(action.expected)))
     return fail('This button changed. Open it again before running it.');

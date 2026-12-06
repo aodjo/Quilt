@@ -83,16 +83,23 @@ export interface DbButtonEditPages {
 }
 export const MAX_BUTTON_MESSAGE_LENGTH = 2000;
 export const MAX_BUTTON_MESSAGE_PARTS = 24;
+export const MAX_BUTTON_VARIABLES = 20;
 export const BUTTON_MESSAGE_CONTEXT = ['row', 'creator', 'actor', 'runDate', 'runTime'] as const;
 export type DbButtonMessagePart =
   | { type: 'text'; text: string }
   | { type: 'property'; propertyId: string }
   | { type: 'user'; userId: string }
+  | { type: 'variable'; variableId: string }
   | { type: 'formula'; source: string }
   | { type: 'context'; value: (typeof BUTTON_MESSAGE_CONTEXT)[number] };
 export const buttonMessageProperty = (property: Pick<DbProperty, 'type'>) =>
   !['button', 'file', 'relation'].includes(property.type);
-export type DbButtonStep = 'confirm' | 'editRow' | `editPages:${number}` | 'create' | 'notify';
+export interface DbButtonVariable {
+  id: string;
+  name: string;
+  formula: string;
+}
+export type DbButtonStep = 'confirm' | 'editRow' | `editPages:${number}` | 'create' | 'notify' | `variables:${number}`;
 export type DbButtonPhase = 'beforeConfirmation' | 'afterConfirmation';
 export interface DbButtonSettings {
   label?: string;
@@ -100,6 +107,7 @@ export interface DbButtonSettings {
   open?: DbButtonOpen;
   edits?: DbButtonEdit[];
   editPages?: DbButtonEditPages[];
+  variables?: DbButtonVariable[][];
   order?: DbButtonStep[];
   notify?: {
     recipients: { kind: 'people'; userIds: string[] } | { kind: 'property'; propertyId: string };

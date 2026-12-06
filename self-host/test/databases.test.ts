@@ -564,6 +564,133 @@ test('button edit formulas retry if a related rollup source changes before commi
   }
 });
 
+test('button variable groups capture typed values and reuse them after confirmation', async () => {
+  const f = await fixture();
+  try {
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    }, headers)).status, 200);
+    await f.mutate({ type: 'property.add', property: { id: 'amount', name: 'Amount', type: 'number' } });
+    await f.addRow('source', 'Source row', { amount: 4 });
+    const settings: DbButtonSettings = {
+      variables: [
+        [
+          { id: 'base', name: 'Initial amount', formula: 'propId("amount") * 2' },
+          { id: 'prefix', name: 'Prefix', formula: '"Result "' },
+        ],
+        [{ id: 'next', name: 'Final amount', formula: 'variable("base") + propId("amount")' }],
+      ],
+      confirm: { message: 'Continue?', accept: 'Yes', cancel: 'Cancel' },
+      notify: { recipients: { kind: 'people', userIds: ['member'] }, message: [
+        { type: 'variable', variableId: 'prefix' }, { type: 'variable', variableId: 'base' },
+        { type: 'formula', source: '" / " + format(variable("Final amount"))' },
+      ] },
+      create: { databaseId: null, templateId: null, edits: [
+        { propertyId: 'title', propertyType: 'title', formula: 'variable("prefix") + format(variable("next"))' },
+        { propertyId: 'amount', propertyType: 'number', formula: 'variable("next")' },
+      ] },
+      order: ['variables:0', 'confirm', 'variables:1', 'notify', 'create'],
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'run', name: 'Compute', type: 'button', button: settings } });
+    const run = { type: 'row.runButton', id: 'source', propertyId: 'run', expected: settings,
+      requestId: crypto.randomUUID() } as const;
+    const previous = await f.mutate({ ...run, phase: 'beforeConfirmation' });
+    assert.equal(previous.rows.length, 1);
+    const receipt = f.db.sqlite.prepare('SELECT variables_json AS variables FROM database_button_runs WHERE request_id=?');
+    const retained = receipt.get(`${run.requestId}:beforeConfirmation`)?.variables;
+    assert.deepEqual(JSON.parse(String(retained)), {
+      base: { value: 8, dependencies: [] }, prefix: { value: 'Result ', dependencies: [] },
+    });
+    await f.mutate({ type: 'row.update', id: 'source', cells: { amount: 14 } });
+    await f.mutate({ ...run, phase: 'beforeConfirmation' });
+    const continued = { ...run, phase: 'afterConfirmation' } as const;
+    const executions = await Promise.all([f.mutate(continued), f.mutate(continued)]);
+    assert.deepEqual(executions[0].buttonCreatedItem, executions[1].buttonCreatedItem);
+    assert.deepEqual(executions[0].rows.map(({ cells }) => [cells.title, cells.amount]), [['Source row', 14], ['Result 22', 22]]);
+    assert.equal(receipt.get(`${run.requestId}:beforeConfirmation`)?.variables, null);
+    const inbox = await f.req('member', '/api/inbox?status=unread', 'GET', undefined, headers);
+    const { items } = await inbox.json() as { items: Array<{ kind: string; text: string }> };
+    assert.deepEqual(items.filter(({ kind }) => kind === 'buttonNotification').map(({ text }) => text), ['Result 8 / 22']);
+
+    const unavailable: DbButtonSettings[] = [
+      { ...settings, order: ['variables:0', 'notify', 'confirm', 'variables:1', 'create'] },
+      { ...settings, variables: [[{ id: 'base', name: 'Base', formula: 'variable("prefix")' },
+        { id: 'prefix', name: 'Prefix', formula: '"text"' }],
+      [{ id: 'next', name: 'Final amount', formula: '6' }]] },
+    ];
+    for (const invalid of unavailable) {
+      const rejected = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+        type: 'property.update', id: 'run', patch: { button: invalid },
+      });
+      assert.equal(rejected.status, 400);
+      assert.match(await rejected.text(), /earlier action/);
+    }
+    const normalFormula = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+      type: 'property.add', property: { id: 'unscoped', name: 'Unscoped', type: 'formula', formula: 'variable("base")' },
+    });
+    assert.equal(normalFormula.status, 400);
+  } finally {
+    await f.close();
+  }
+});
+
+test('notifications with variables require access to the related calculation data', async () => {
+  const f = await fixture();
+  try {
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    const related = await f.create('Private amounts');
+    for (const user of ['member', 'other']) {
+      f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,?,'member',1)").run(f.workspace.id, user);
+      assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+        email: `${user}@example.test`, permission: 'view',
+      }, headers)).status, 200);
+    }
+    const relatedSharing = `/api/pages/${related.id}/sharing/people`;
+    assert.equal((await f.req('owner', relatedSharing, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    }, headers)).status, 200);
+    const instant = new Date().toISOString();
+    const target = `/api/database/${related.id}/mutate`;
+    assert.equal((await f.req('owner', target, 'POST', {
+      type: 'property.add', property: { id: 'amount', name: 'Amount', type: 'number' },
+    })).status, 200);
+    assert.equal((await f.req('owner', target, 'POST', {
+      type: 'row.add', row: { id: 'total', cells: { title: 'Private total', amount: 13 },
+        createdAt: instant, updatedAt: instant },
+    })).status, 200);
+    await f.mutate({ type: 'property.add', property: { id: 'relation', name: 'Related', type: 'relation', relation: { databaseId: related.id } } });
+    await f.mutate({ type: 'property.add', property: { id: 'rollup', name: 'Private total', type: 'rollup',
+      rollup: { relationPropertyId: 'relation', propertyId: 'amount', aggregation: 'sum' } } });
+    await f.addRow('trigger');
+    await f.mutate({ type: 'row.update', id: 'trigger', cells: { relation: ['total'] } });
+    const settings: DbButtonSettings = {
+      variables: [
+        [{ id: 'hidden', name: 'Subtotal', formula: 'propId("rollup")' }],
+        [{ id: 'final', name: 'Confirmed total', formula: 'variable("hidden") * 2' }],
+      ],
+      notify: { recipients: { kind: 'people', userIds: ['member', 'other'] }, message: [
+        { type: 'formula', source: '"Total " + format(variable("final"))' },
+      ] },
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'notify', name: 'Share result', type: 'button', button: settings } });
+    await f.mutate({ type: 'row.runButton', id: 'trigger', propertyId: 'notify', expected: settings, requestId: crypto.randomUUID() });
+    const inbox = async (user: string) => {
+      const response = await f.req(user, '/api/inbox?status=unread', 'GET', undefined, headers);
+      assert.equal(response.status, 200);
+      const { items } = await response.json() as { items: Array<{ kind: string; text: string }> };
+      return items.filter(({ kind }) => kind === 'buttonNotification').map(({ text }) => text);
+    };
+    assert.deepEqual(await inbox('member'), ['Total 26']);
+    assert.deepEqual(await inbox('other'), []);
+    assert.equal((await f.req('owner', relatedSharing + '/member', 'DELETE', undefined, headers)).status, 200);
+    assert.deepEqual(await inbox('member'), []);
+  } finally {
+    await f.close();
+  }
+});
+
 test('database button messages resolve mentions and formulas from the committed trigger row', async () => {
   const f = await fixture();
   try {

@@ -11,6 +11,7 @@ import {
   type DbButtonEdit,
   type DbButtonEditPages,
   type DbButtonSettings,
+  type DbButtonVariable,
   type DbLinkedPropertyOperation,
   type DbMutation,
   type DbProperty,
@@ -85,7 +86,7 @@ import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace
 import { recordPageEditor } from '../db/page-editors';
 import { databaseRowCreatorStatements } from '../db/page-creators';
 import { databaseArchivedRowIds } from '../db/page-archives';
-import { recordButtonNotifications, recordPersonAssignments } from '../db/inbox';
+import { canReadButtonDependencies, recordButtonNotifications, recordPersonAssignments } from '../db/inbox';
 import {
   deletedDatabaseProperty,
   deletedDatabasePropertyBytes,
@@ -1911,12 +1912,20 @@ interface ButtonFormulaRead {
   token: string | null;
 }
 
+interface ButtonVariableValue {
+  value: DbValue;
+  dependencies: string[];
+}
+
+type ButtonVariableResolver = (name: string, onDependency?: (id: string) => void) => DbValue;
+
 interface ButtonEvaluationContext {
   source: ButtonDatabaseWrite;
   rowId: string;
   plans: ReadonlyMap<string, ButtonDatabaseWrite>;
   reads: ButtonFormulaRead[];
   now: Date;
+  resolveVariable: ButtonVariableResolver;
 }
 
 type ButtonCellsResolver = (edits: DbButtonEdit[], destination: DbData) => Promise<Record<string, DbValue>>;
@@ -1938,36 +1947,53 @@ function buttonFormulaCell(property: DbProperty, value: DbValue): DbValue {
   return value === '' ? null : option(value as string);
 }
 
+async function buttonFormulaEvaluator(c: Context<AppEnv>, context: ButtonEvaluationContext) {
+  const { source, rowId, plans, reads, now, resolveVariable } = context;
+  const data = source.data;
+  const trigger = data.rows.find(({ id }) => id === rowId)!;
+  const snapshots = new Map<string, ButtonFormulaRead>();
+  const { related } = await loadDatabaseFormulaGraph(c, source.page, data,
+    new Map(Array.from(plans, ([id, plan]) => [id, plan.data])),
+    (snapshot) => snapshots.set(snapshot.id, snapshot));
+  return (onDependency?: (id: string) => void) => evaluateDatabaseButtonValues(data, related, trigger, now, (id) => {
+    if (id !== source.page.id) onDependency?.(id);
+    const snapshot = snapshots.get(id);
+    if (snapshot) {
+      snapshots.delete(id);
+      reads.push(snapshot);
+    }
+  }, (name) => resolveVariable(name, onDependency));
+}
+
+function buttonFormulaValue(evaluate: (formula: string) => DbValue, formula: string) {
+  try {
+    return evaluate(formula);
+  } catch (error) {
+    return deny(error instanceof Error ? error.message : 'The button formula could not be evaluated.');
+  }
+}
+
+async function prepareButtonVariables(c: Context<AppEnv>, context: ButtonEvaluationContext, definitions: DbButtonVariable[]) {
+  const makeEvaluator = await buttonFormulaEvaluator(c, context);
+  return definitions.map(({ id, formula }): [string, ButtonVariableValue] => {
+    const dependencies = new Set<string>();
+    // Variables in the same action share an input snapshot. Their results are
+    // made available after the whole definition action has been evaluated.
+    const value = buttonFormulaValue(makeEvaluator((id) => dependencies.add(id)), formula);
+    return [id, { value, dependencies: [...dependencies] }];
+  });
+}
+
 async function buttonTargetCells(
   c: Context<AppEnv>, context: ButtonEvaluationContext, edits: DbButtonEdit[], destination: DbData,
 ) {
-  let evaluate: ReturnType<typeof evaluateDatabaseButtonValues> | undefined;
-  if (edits.some(({ formula }) => formula !== undefined)) {
-    const { source, rowId, plans, reads, now } = context;
-    const data = source.data;
-    const trigger = data.rows.find(({ id }) => id === rowId)!;
-    const snapshots = new Map<string, ButtonFormulaRead>();
-    const { related } = await loadDatabaseFormulaGraph(c, source.page, data,
-      new Map(Array.from(plans, ([id, plan]) => [id, plan.data])),
-      (snapshot) => snapshots.set(snapshot.id, snapshot));
-    evaluate = evaluateDatabaseButtonValues(data, related, trigger, now, (id) => {
-      const snapshot = snapshots.get(id);
-      if (!snapshot) return;
-      snapshots.delete(id);
-      reads.push(snapshot);
-    });
-  }
+  const evaluate = edits.some(({ formula }) => formula !== undefined)
+    ? (await buttonFormulaEvaluator(c, context))() : undefined;
   return Object.fromEntries(edits.map((edit) => {
     const property = destination.schema.properties.find(({ id, type }) => id === edit.propertyId && type === edit.propertyType);
     if (!property) return deny('A button target property is unavailable', 409);
     if (edit.formula === undefined) return [property.id, edit.value] as const;
-    let value;
-    try {
-      value = evaluate!(edit.formula);
-    } catch (error) {
-      return deny(error instanceof Error ? error.message : 'The button formula could not be evaluated.');
-    }
-    return [property.id, buttonFormulaCell(property, value)] as const;
+    return [property.id, buttonFormulaCell(property, buttonFormulaValue(evaluate!, edit.formula))] as const;
   }));
 }
 
@@ -2041,22 +2067,25 @@ async function prepareButtonPageEdits(
 
 async function databaseButtonReceipt(
   db: D1Database, source: Page, id: string, actor: string, hash: string,
-): Promise<{ created?: DbButtonCreatedItem } | undefined> {
-  const existing = await db.prepare(`SELECT actor_id,request_hash,
+): Promise<{ created?: DbButtonCreatedItem; variables?: Record<string, ButtonVariableValue> } | undefined> {
+  const existing = await db.prepare(`SELECT actor_id,request_hash,variables_json,
     target_id AS databaseId,row_id AS rowId,child_id AS pageId
     FROM database_button_runs WHERE source_id=? AND source_created_at=? AND request_id=?`)
-    .bind(source.id, source.createdAt, id).first<{ actor_id: string; request_hash: string } &
+    .bind(source.id, source.createdAt, id).first<{ actor_id: string; request_hash: string; variables_json: string | null } &
       { [Key in keyof DbButtonCreatedItem]: string | null }>();
   if (!existing) return;
   if (existing.actor_id !== actor || existing.request_hash !== hash)
     return deny('This button request was already used', 409);
   const { databaseId, rowId, pageId } = existing;
-  return { created: databaseId && rowId && pageId ? { databaseId, rowId, pageId } : undefined };
+  return {
+    created: databaseId && rowId && pageId ? { databaseId, rowId, pageId } : undefined,
+    variables: existing.variables_json ? JSON.parse(existing.variables_json) as Record<string, ButtonVariableValue> : undefined,
+  };
 }
 
 async function prepareButtonNotification(
   c: Context<AppEnv>, plan: ButtonDatabaseWrite, rowId: string, notify: NonNullable<DbButtonSettings['notify']>,
-  authorName: string, ranAt: Date,
+  authorName: string, ranAt: Date, resolveVariable: ButtonVariableResolver,
 ) {
   const { page, data } = plan;
   const row = data.rows.find(({ id }) => id === rowId)!;
@@ -2070,10 +2099,13 @@ async function prepareButtonNotification(
     recipientIds = Array.isArray(values) ? values.filter((value): value is string => typeof value === 'string') : [];
   }
   if (!recipientIds.length) return;
+  const dependencies = new Set<string>();
   try {
     return {
       recipientIds,
-      message: await renderDatabaseButtonMessage(c.env.DB, page, data, row, notify.message, authorName, ranAt),
+      message: await renderDatabaseButtonMessage(c.env.DB, page, data, row, notify.message, authorName, ranAt,
+        (name) => resolveVariable(name, (id) => dependencies.add(id))),
+      dependencies: [...dependencies],
     };
   } catch (error) {
     return deny(error instanceof Error ? error.message : 'The notification message could not be calculated.', 400);
@@ -2115,6 +2147,14 @@ async function runButtonWithEffects(
       : undefined;
     if (phase === 'afterConfirmation' && !previousPhase)
       return deny('Run the steps before confirmation first', 409);
+    if (phase === 'afterConfirmation' && !previousPhase?.variables &&
+        steps.slice(0, confirmationIndex).some((step) => step.startsWith('variables:'))) {
+      // A successful concurrent continuation may have released the captured values.
+      const finished = await databaseButtonReceipt(db, source, requestId, actor, hash);
+      if (!finished) return deny('The captured button variables are unavailable', 409);
+      if (finished.created) await validateButtonOpenPage(c, source, finished.created.pageId);
+      return { page: source, data: (await stored(db, source)).data, buttonCreatedItem: finished.created };
+    }
     const activeSteps = phase === 'beforeConfirmation' ? steps.slice(0, confirmationIndex)
       : phase === 'afterConfirmation' ? steps.slice(confirmationIndex + 1) : steps;
     const sourceWrite: ButtonDatabaseWrite = {
@@ -2135,7 +2175,20 @@ async function runButtonWithEffects(
       return target;
     };
     const reads: ButtonFormulaRead[] = [];
-    const evaluation = { source: sourceWrite, rowId: action.id, plans, reads, now: ranAt };
+    const usedDependencies = new Set<string>();
+    const variables = new Map(Object.entries(previousPhase?.variables ?? {}));
+    const definitionIds = new Map((settings.variables ?? []).flat().flatMap(({ id, name }) => [[id, id], [name, id]]));
+    const resolveVariable: ButtonVariableResolver = (name, onDependency) => {
+      const id = definitionIds.get(name);
+      const variable = id && variables.get(id);
+      if (!variable) return deny('This button variable is unavailable', 409);
+      for (const dependency of variable.dependencies) {
+        usedDependencies.add(dependency);
+        onDependency?.(dependency);
+      }
+      return variable.value;
+    };
+    const evaluation = { source: sourceWrite, rowId: action.id, plans, reads, now: ranAt, resolveVariable };
     const resolveCells: ButtonCellsResolver = (edits, destination) => buttonTargetCells(c, evaluation, edits, destination);
     const activity = workspaceActivityActor(c.get('user'));
     let created = previousPhase?.created;
@@ -2149,7 +2202,10 @@ async function runButtonWithEffects(
       } else if (step === 'create') {
         created = await prepareButtonItem(await loadTarget(settings.create!.databaseId), settings.create!, actor, ranAt, resolveCells);
       } else if (step === 'notify') {
-        notice = await prepareButtonNotification(c, sourceWrite, action.id, settings.notify!, activity.authorName, ranAt);
+        notice = await prepareButtonNotification(c, sourceWrite, action.id, settings.notify!, activity.authorName, ranAt, resolveVariable);
+      } else if (step.startsWith('variables:')) {
+        const definitions = settings.variables![Number(step.slice('variables:'.length))];
+        for (const [id, value] of await prepareButtonVariables(c, evaluation, definitions)) variables.set(id, value);
       } else if (step !== 'confirm') {
         const edit = settings.editPages![Number(step.slice('editPages:'.length))];
         await prepareButtonPageEdits(c, await loadTarget(edit.databaseId), edit, plans, ranAt, resolveCells);
@@ -2164,6 +2220,15 @@ async function runButtonWithEffects(
       return write && (write.page.createdAt !== createdAt || write.previous.content.updatedAt !== updatedAt ||
         write.previous.token !== token);
     })) continue;
+    const resumedValues = phase === 'beforeConfirmation' && variables.size
+      ? JSON.stringify(Object.fromEntries(variables)) : null;
+    if (resumedValues && new TextEncoder().encode(resumedValues).byteLength > 256 * 1024)
+      return deny('The button variable values are too large to continue after confirmation');
+    const dependencyArgs = usedDependencies.size
+      ? [JSON.stringify([...usedDependencies]), source.workspaceId ?? null, actor, actor, actor, actor] : [];
+    const allowedDependencies = dependencyArgs.length ? canReadButtonDependencies('?', '?', '?', true) : '';
+    if (allowedDependencies && !(await db.prepare(`SELECT 1 WHERE ${allowedDependencies}`).bind(...dependencyArgs).first()))
+      return deny('A source used by a button variable is no longer accessible', 403);
     const externalReads = reads.filter(({ id }) => !plans.has(id));
     const writes = [];
     for (const plan of plans.values()) {
@@ -2199,17 +2264,23 @@ async function runButtonWithEffects(
     // Publishing the receipt requires every write. A failed compare-and-swap
     // trips the NOT NULL constraint and rolls the entire D1 batch back.
     const receipt = db.prepare(`INSERT INTO database_button_runs
-      (source_id,source_created_at,request_id,actor_id,request_hash,target_id,row_id,child_id)
-      VALUES (?,?,?,?,CASE WHEN ${writes.map(() => tokenExists).join(' AND ')} ${readsUnchanged} THEN ? END,?,?,?)`)
+      (source_id,source_created_at,request_id,actor_id,request_hash,target_id,row_id,child_id,variables_json)
+      VALUES (?,?,?,?,CASE WHEN ${writes.map(() => tokenExists).join(' AND ')} ${readsUnchanged}
+        ${allowedDependencies ? `AND ${allowedDependencies}` : ''} THEN ? END,?,?,?,?)`)
       .bind(...key, actor, ...writes.flatMap(({ id, token }) => [id, token]),
         ...(externalReads.length ? [JSON.stringify(externalReads), source.workspaceId ?? null, actor, actor, actor, actor] : []),
-        hash, created?.databaseId ?? null, created?.rowId ?? null, created?.pageId ?? null);
+        ...dependencyArgs, hash, created?.databaseId ?? null, created?.rowId ?? null, created?.pageId ?? null, resumedValues);
     const notifications = notice ? [recordButtonNotifications(db, {
       pageId: source.id, generation: source.createdAt, requestId, rowId: action.id,
       actorName: activity.authorName, ...notice, createdAt: ranAt.getTime(),
     })] : [];
+    const releaseVariables = phase === 'afterConfirmation' && previousPhase?.variables ? [
+      db.prepare(`UPDATE database_button_runs SET variables_json=NULL
+        WHERE source_id=? AND source_created_at=? AND request_id=? AND actor_id=?`)
+        .bind(source.id, source.createdAt, `${pressId}:beforeConfirmation`, actor),
+    ] : [];
     try {
-      await db.batch([...writes.flatMap(({ statements }) => statements), receipt, ...notifications]);
+      await db.batch([...writes.flatMap(({ statements }) => statements), receipt, ...notifications, ...releaseVariables]);
     } catch (error) {
       if (error instanceof Error && /(?:NOT NULL constraint failed: database_button_runs\.request_hash|UNIQUE constraint failed: database_button_runs\.source_id)/.test(error.message))
         continue;

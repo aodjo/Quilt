@@ -19,9 +19,10 @@ export async function renderDatabaseButtonMessage(
   message: string | DbButtonMessagePart[],
   authorName: string,
   now: Date,
+  resolveVariable?: (name: string) => DbValue,
 ) {
   if (typeof message === 'string') return message;
-  const evaluation = evaluateDatabaseRowMessage(data, source.id, now);
+  const evaluation = evaluateDatabaseRowMessage(data, source.id, now, resolveVariable);
   const properties = new Map(data.schema.properties.map((property) => [property.id, property]));
   const title = data.schema.properties.find(({ type }) => type === 'title');
   const instant = now.toISOString();
@@ -40,6 +41,9 @@ export async function renderDatabaseButtonMessage(
         return context[part.value];
       case 'user':
         return { users: [part.userId] };
+      case 'variable':
+        if (!resolveVariable) throw new Error('A notification variable is unavailable.');
+        return display(resolveVariable(part.variableId));
       case 'formula':
         return evaluation.expression(row, part.source);
       case 'property': {
