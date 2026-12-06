@@ -1,7 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Copy, GripVertical, Plus, Sigma, Trash2 } from 'lucide-react';
 import {
-  DATABASE_BUTTON_TARGET_TYPES, MAX_BUTTON_CONFIRMATION_LENGTH, MAX_BUTTON_CONFIRMATIONS, MAX_BUTTON_OPEN_ACTIONS,
+  DATABASE_BUTTON_TARGET_TYPES, MAX_BUTTON_CONFIRMATION_LENGTH, MAX_BUTTON_CONFIRMATIONS,
+  MAX_BUTTON_NOTIFICATION_RECIPIENTS, MAX_BUTTON_OPEN_ACTIONS,
   MAX_BUTTON_PAGE_CREATE_ACTIONS, MAX_BUTTON_PAGE_EDIT_ACTIONS, MAX_BUTTON_ROW_EDIT_ACTIONS, MAX_BUTTON_VARIABLES,
   type DbButtonConfirmation, type DbButtonCreatePage, type DbButtonEdit, type DbButtonEditPages,
   type DbButtonOpen, type DbButtonSettings, type DbButtonStep, type DbButtonVariable, type DbData, type DbProperty, type DbRowOpenMode,
@@ -496,6 +497,12 @@ function ButtonNotificationSettings({ notify, properties, variables, members, lo
       </select>
     </label>
     {recipients.kind === 'people' ? <>
+      <label className="qdb-button-confirm-toggle">
+        <input type="checkbox" checked={!!recipients.includeActor}
+          disabled={!recipients.includeActor && recipients.userIds.length >= MAX_BUTTON_NOTIFICATION_RECIPIENTS}
+          onChange={(event) => updateRecipients({ ...recipients, includeActor: event.currentTarget.checked || undefined })} />
+        {t('dbx.button.notify.includeActor')}
+      </label>
       {recipients.userIds.map((userId) => {
         const member = members?.find(({ id }) => id === userId);
         const name = member?.name || member?.username || t('dbx.button.notify.unavailablePerson');
@@ -503,16 +510,17 @@ function ButtonNotificationSettings({ notify, properties, variables, members, lo
           <span>{name}</span>
           <button type="button" className="qdb-property-icon-button"
             aria-label={t('dbx.button.notify.removePerson', { name })}
-            onClick={() => updateRecipients({ kind: 'people', userIds: recipients.userIds.filter((id) => id !== userId) })}>
+            onClick={() => updateRecipients({ ...recipients, userIds: recipients.userIds.filter((id) => id !== userId) })}>
             <Trash2 size={15} aria-hidden="true" />
           </button>
         </div>;
       })}
       <label>
         {t('dbx.button.notify.addPerson')}
-        <select value="" disabled={!members?.length || recipients.userIds.length >= 20} onChange={(event) => {
+        <select value="" disabled={!members?.length ||
+          recipients.userIds.length + Number(!!recipients.includeActor) >= MAX_BUTTON_NOTIFICATION_RECIPIENTS} onChange={(event) => {
           const id = event.currentTarget.value;
-          if (id && !recipients.userIds.includes(id)) updateRecipients({ kind: 'people', userIds: [...recipients.userIds, id] });
+          if (id && !recipients.userIds.includes(id)) updateRecipients({ ...recipients, userIds: [...recipients.userIds, id] });
         }}>
           <option value="">{t('dbx.button.notify.choosePerson')}</option>
           {members?.filter(({ id }) => !recipients.userIds.includes(id)).map(({ id, name, username }) =>

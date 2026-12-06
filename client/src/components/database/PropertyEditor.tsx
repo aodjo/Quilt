@@ -156,7 +156,7 @@ export function PropertyEditor({
       [...databaseButtonOpenings(button).values()].some((target) =>
         (target.kind === 'page' && !target.pageId) || (target.kind === 'url' && !databaseButtonUrl(target.url))) ||
       (button.notify && (!validButtonMessage(button.notify.message, data.schema.properties) ||
-        (recipients?.kind === 'people' && !recipients.userIds.length) ||
+        (recipients?.kind === 'people' && !recipients.userIds.length && !recipients.includeActor) ||
         (recipients?.kind === 'property' && !data.schema.properties.some(
           ({ id, type }) => id === recipients.propertyId && type === 'person',
         ))))

@@ -1653,6 +1653,7 @@
   "dbx.button.notify.enabled": "Send notification",
   "dbx.button.notify.recipients": "Recipients",
   "dbx.button.notify.people": "Specific people",
+  "dbx.button.notify.includeActor": "Person who clicked the button",
   "dbx.button.notify.property": "People property",
   "dbx.button.notify.addPerson": "Add a recipient",
   "dbx.button.notify.choosePerson": "Choose a member",

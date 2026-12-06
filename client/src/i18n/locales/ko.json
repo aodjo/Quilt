@@ -1653,6 +1653,7 @@
   "dbx.button.notify.enabled": "알림 보내기",
   "dbx.button.notify.recipients": "받는 사람",
   "dbx.button.notify.people": "특정 사용자",
+  "dbx.button.notify.includeActor": "버튼을 누른 사람",
   "dbx.button.notify.property": "사용자 속성",
   "dbx.button.notify.addPerson": "받는 사람 추가",
   "dbx.button.notify.choosePerson": "멤버 선택",

@@ -6277,14 +6277,19 @@ try {
   }) }, notifyDb.id);
   const notifyOwner = await newCommentBrowserPage(owner);
   await notifyOwner.goto(`${origin}/${notifyDb.id}`);
-  const sendNotice = async (recipient: 'people' | 'property', message: string) => {
+  const configureNotice = async (recipient: 'people' | 'property' | 'actor', message: string) => {
     await openColumnPropertyEditor(notifyOwner, '검토 알림');
     const editor = notifyOwner.locator('.qdb-property-dialog');
     const save = editor.getByRole('button', { name: t('dbx.property.save'), exact: true });
-    await editor.getByRole('checkbox', { name: t('dbx.button.notify.enabled'), exact: true }).check();
-    await editor.getByRole('combobox', { name: t('dbx.button.notify.recipients'), exact: true }).selectOption(recipient);
+    const enabled = editor.getByRole('checkbox', { name: t('dbx.button.notify.enabled'), exact: true });
+    if (await enabled.isChecked()) await enabled.uncheck();
+    await enabled.check();
+    await editor.getByRole('combobox', { name: t('dbx.button.notify.recipients'), exact: true })
+      .selectOption(recipient === 'actor' ? 'people' : recipient);
     if (recipient === 'people')
       await editor.getByRole('combobox', { name: t('dbx.button.notify.addPerson'), exact: true }).selectOption('member');
+    else if (recipient === 'actor')
+      await editor.getByRole('checkbox', { name: t('dbx.button.notify.includeActor'), exact: true }).check();
     else
       await editor.getByRole('combobox', { name: t('dbx.button.notify.property'), exact: true }).selectOption('notify-assignee');
     if (recipient === 'people') assert.equal(await save.isDisabled(), true);
@@ -6305,6 +6310,9 @@ try {
     await save.click();
     await editor.waitFor({ state: 'hidden' });
     await notifyOwner.reload({ waitUntil: 'domcontentloaded' });
+  };
+  const sendNotice = async (recipient: 'people' | 'property', message: string) => {
+    await configureNotice(recipient, message);
     await groupAction('row.runButton',
       () => notifyOwner.getByRole('button', { name: '검토 알림', exact: true }).and(notifyOwner.locator('[data-database-button]')).click(),
       notifyOwner, notifyEndpoint);
@@ -6324,10 +6332,34 @@ try {
   await noticeLink.click();
   await noticeInbox.waitForURL(`${origin}${referencedRowPath}`);
   await noticeInbox.locator('.qdb-row-detail').getByText('검토할 항목', { exact: true }).waitFor();
-  await request(owner, `${notifySharing}/member`, 'DELETE');
   await noticeInbox.close();
-  await notifyOwner.close();
   console.log('Verified: button recipients get plain or evaluated messages after reload, and open the triggering row.');
+
+  stage = 'button click notifies the current runner and immediately updates their inbox badge';
+  const dynamicMessage = '이 버튼을 누른 계정에만 도착하는 알림입니다.';
+  await configureNotice('actor', dynamicMessage);
+  await request(owner, notifySharing, 'POST', { email: 'member@example.test', permission: 'edit' });
+  const clicker = await newCommentBrowserPage(member);
+  const { unreadCount: unreadBefore } = await request<{ unreadCount: number }>(member, '/api/inbox?summary=1');
+  await clicker.goto(`${origin}/${notifyDb.id}`);
+  const inboxBadge = (count: number) => clicker.locator(
+    `[data-inbox-nav][aria-description=${JSON.stringify(t('inbox.unreadCount', { count: String(count) }))}]`,
+  );
+  if (unreadBefore) await inboxBadge(unreadBefore).waitFor();
+  await groupAction('row.runButton', () => clicker.locator('[data-database-button]').click(), clicker, notifyEndpoint);
+  await inboxBadge(unreadBefore + 1).waitFor({ timeout: 5000 });
+  await clicker.goto(`${origin}/inbox`);
+  const clickedNotice = clicker.locator('[data-inbox-item-kind="buttonNotification"]')
+    .filter({ has: clicker.getByText(dynamicMessage, { exact: true }) });
+  await clickedNotice.waitFor();
+  assert.equal(await clickedNotice.count(), 1);
+  assert.equal(await clickedNotice.locator('[data-inbox-open]').getAttribute('href'), referencedRowPath);
+  const ownerInbox = await request<{ items: Array<{ text?: string }> }>(owner, '/api/inbox?status=unread');
+  assert.equal(ownerInbox.items.some(({ text }) => text === dynamicMessage), false);
+  await request(owner, `${notifySharing}/member`, 'DELETE');
+  await clicker.close();
+  await notifyOwner.close();
+  console.log('Verified: the runner, independently of the button author, gets the notification and an immediate badge update.');
 
   stage = 'database property deletion and recovery';
   const recoveryDatabase = await create('삭제된 속성 복구 검증');

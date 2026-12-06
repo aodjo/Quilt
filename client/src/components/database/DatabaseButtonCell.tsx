@@ -57,6 +57,8 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
         if (press.current?.settings !== signature) press.current = { settings: signature, requestId: crypto.randomUUID() };
       }
       const result = await run(property.id, settings, needsReceipt ? press.current?.requestId : undefined, phase);
+      if (execution.steps.includes('notify') && settings.notify?.recipients.kind === 'people' && settings.notify.recipients.includeActor)
+        window.dispatchEvent(new Event('quilt:button-notification'));
       const destination = databaseButtonDestination(result, settings, phase);
       const navigationId = execution.confirmation ? press.current?.requestId : undefined;
       const navigation = databaseButtonNavigationOptions(navigationId);

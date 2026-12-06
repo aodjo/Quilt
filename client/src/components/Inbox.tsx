@@ -242,14 +242,20 @@ export function InboxProvider({ userId, children }: { userId: string; children: 
     const onVisible = () => {
       if (document.visibilityState === 'visible') void load();
     };
+    const onButtonNotification = () => {
+      controller.abort();
+      setEpoch((value) => value + 1);
+    };
     void load();
     const timer = window.setInterval(onVisible, showFeed ? 12000 : 30000);
     window.addEventListener('focus', onVisible);
+    window.addEventListener('quilt:button-notification', onButtonNotification);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       controller.abort();
       window.clearInterval(timer);
       window.removeEventListener('focus', onVisible);
+      window.removeEventListener('quilt:button-notification', onButtonNotification);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [workspaceId, scope, status, kind, cursor, filterKey, key, showFeed, epoch, t]);
