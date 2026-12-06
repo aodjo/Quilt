@@ -1,3 +1,28 @@
+.quilt-inline-form > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.quilt-inline-form > header > .page-title {
+  flex: 1;
+  margin: 0;
+  font-size: 20px;
+}
+
+.quilt-inline-form > header > a {
+  display: inline-flex;
+  padding: 6px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+}
+
+.quilt-inline-form > header > a:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
 .quilt-linked-database {
   min-width: 0;
   margin-block: 8px;

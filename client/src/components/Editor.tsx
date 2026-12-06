@@ -15,6 +15,7 @@ import { AiButton } from './AiButton';
 import { AiChat } from './AiChat';
 import { QuiltEditor, parseContent, serializeBlocks, isParseError } from '../lib/editor';
 import type { Block } from '../lib/editor';
+import type { DatabaseBlockMode } from '../../../worker/src/lib/database-block';
 import { ApiError, createDatabaseBlock, type Page } from '../lib/api';
 import { linkedDatabaseViewPath } from '../lib/databaseView';
 import { focusBlock } from '../lib/editor/selection';
@@ -67,7 +68,7 @@ export function Editor({ pageId, preview }: Props) {
   const [databaseBusy, setDatabaseBusy] = useState(false);
   const [databaseError, setDatabaseError] = useState('');
   const databaseInFlight = useRef(false);
-  const databaseAttempt = useRef<{ anchorId: string; mode: 'inline' | 'page'; id: string } | null>(null);
+  const databaseAttempt = useRef<{ anchorId: string; mode: DatabaseBlockMode; id: string } | null>(null);
   const mounted = useRef(false);
   const shareButtonRef = useRef<HTMLButtonElement>(null);
   const currentBlocksRef = useRef<Block[]>([]);
@@ -228,7 +229,7 @@ export function Editor({ pageId, preview }: Props) {
     [ready, parseFailed, readOnly, save, collaboration.mode],
   );
 
-  const createDatabase = async (anchorId: string, mode: 'inline' | 'page') => {
+  const createDatabase = async (anchorId: string, mode: DatabaseBlockMode) => {
     if (databaseInFlight.current) return;
     const live = collaboration.client?.state;
     const focusAnchor = () => requestAnimationFrame(() => {

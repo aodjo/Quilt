@@ -1285,6 +1285,7 @@
   "dbx.link.insert": "Linked database view",
   "dbx.create.inline": "Database - Inline",
   "dbx.create.page": "Database - Full page",
+  "dbx.create.form": "Form",
   "dbx.create.saving": "Creating database…",
   "dbx.create.waitForSave": "Try again once your edits have saved.",
   "dbx.create.changed": "The insertion point changed. Try again at the new location.",

@@ -7,6 +7,7 @@ import { countFilterExpressions, filterConditions, isFilterGroup, pruneFilterExp
 import { canPinSidebarView } from '../../../../worker/src/lib/sidebar-types';
 import { useAppContext } from '../../App';
 import { Breadcrumb } from '../Breadcrumb';
+import { DatabaseView } from '../DatabaseView';
 import { PageHeader } from '../PageHeader';
 import { WorkspaceNavigationButton } from '../WorkspaceNavigation';
 import * as api from '../../lib/api';
@@ -192,6 +193,17 @@ export function LinkedDatabaseBlock({
   if (!result) return <p role="status">{t('common.loading')}</p>;
 
   const { data, sourceId: loadedSourceId } = result;
+  if (data.views[0]?.type === 'form') {
+    return <section ref={element} className="quilt-linked-database quilt-inline-form" id={`linked-${linkId}`} contentEditable={false}>
+      <header>
+        <PageHeader pageId={loadedSourceId} readOnly={!sourceEditable} />
+        <Link to={`/${encodeURIComponent(loadedSourceId)}`} aria-label={t('dbx.link.openSource')}>
+          <ArrowUpRight size={16} aria-hidden="true" />
+        </Link>
+      </header>
+      <DatabaseView pageId={loadedSourceId} readOnly={readOnly} embedded />
+    </section>;
+  }
   if (display === 'page') {
     return (
       <section ref={element} data-database-page-link="" id={`linked-${linkId}`} contentEditable={false}>

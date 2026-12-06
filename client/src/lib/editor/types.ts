@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { DatabaseBlockMode } from '../../../../worker/src/lib/database-block';
 import type { CollaborationClient } from './collaboration';
 import type { Block } from './block-types';
 export type * from './block-types';
@@ -45,7 +46,7 @@ export interface MentionPageItem {
 export interface QuiltEditorProps {
   initialBlocks: Block[];
   linkedDatabasePageId?: string;
-  onCreateDatabase?: (anchorId: string, mode: 'inline' | 'page') => void;
+  onCreateDatabase?: (anchorId: string, mode: DatabaseBlockMode) => void;
   collaboration?: CollaborationClient;
   onChange?: (blocks: Block[]) => void;
   theme?: 'light' | 'dark';

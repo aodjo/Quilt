@@ -498,6 +498,57 @@ try {
     assert.equal(data.views.find((item) => item.id === data.defaultViewId)?.type, view);
   }
 
+  stage = 'slash form insertion creates an inline builder and a response view';
+  const formDocument = await create('폼을 넣을 문서');
+  const formAnchors = [
+    { id: 'preserved-paragraph', type: 'paragraph', props: {}, content: [{ type: 'text', text: '유지할 문장', styles: {} }], children: [] },
+    { id: 'form-anchor', type: 'paragraph', props: {}, content: [], children: [] },
+  ];
+  await req(`/api/pages/${formDocument.id}/content`, 'PUT', { content: JSON.stringify(formAnchors) });
+  await page.goto(`${origin}/${formDocument.id}`);
+  const formAnchor = page.locator('[data-block-id="form-anchor"] .quilt-editable[contenteditable=true]');
+  await formAnchor.click();
+  await formAnchor.press('/');
+  await page.getByRole('combobox', { name: t('slash.search'), exact: true }).fill('폼');
+  const blockEndpoint = `${origin}/api/pages/${formDocument.id}/database-block`;
+  const [insertedForm] = await Promise.all([
+    page.waitForResponse((response) => response.url() === blockEndpoint && response.request().method() === 'POST'),
+    page.locator('.quilt-slash-menu').getByRole('option', { name: t('dbx.create.form'), exact: true }).click(),
+  ]);
+  assert.equal(insertedForm.ok(), true, await insertedForm.text());
+  const { sourceId: formSourceId } = await insertedForm.json() as { sourceId: string };
+  const inlineForm = page.locator('.quilt-inline-form');
+  await inlineForm.getByRole('tab', { name: '양식 작성기', exact: true }).waitFor();
+  await inlineForm.getByRole('tab', { name: '응답', exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, `/${formDocument.id}`);
+  await page.getByText('유지할 문장', { exact: true }).waitFor();
+  assert.equal(await inlineForm.getByLabel(t('dbx.form.questionLabel'), { exact: true }).count(), 2);
+  const formSource = await req<Page>(`/api/pages/${formSourceId}`);
+  assert.equal(formSource.parentId, formDocument.id);
+  const savedForm = await req<DbData>(`/api/database/${formSourceId}`);
+  assert.equal(savedForm.rows.length, 0);
+  const formBuilder = inlineForm.locator('.qdb-form-editor');
+  await formBuilder.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
+  const shareForm = page.getByRole('dialog', { name: t('dbx.form.share'), exact: true });
+  const respond = shareForm.getByRole('link', { name: t('dbx.form.open'), exact: true });
+  await respond.waitFor();
+  const formRespondent = await member.newPage();
+  formRespondent.on('pageerror', (error) => errors.push(error.message));
+  await formRespondent.goto(`${origin}${await respond.getAttribute('href')}`);
+  await formRespondent.getByRole('textbox', { name: '질문 1', exact: true }).fill('새 폼에 제출한 내용');
+  await formRespondent.getByRole('radio', { name: '옵션 2', exact: true }).check();
+  await formRespondent.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
+  await formRespondent.getByRole('status').getByText(t('dbx.form.submitted'), { exact: true }).waitFor();
+  await formRespondent.close();
+  await page.reload();
+  await inlineForm.getByRole('tab', { name: '응답', exact: true }).click();
+  await inlineForm.getByText('응답자', { exact: true }).waitFor();
+  const responseRow = inlineForm.locator('[data-row-id]').filter({ hasText: '새 폼에 제출한 내용' });
+  await responseRow.getByText('Member', { exact: true }).waitFor();
+  await responseRow.getByText('옵션 2', { exact: true }).waitFor();
+  assert.equal((await req<DbData>(`/api/database/${formSourceId}`)).rows[0]?.createdBy, 'member');
+  console.log('Verified: /폼 creates an inline form, keeps surrounding document content, and records a workspace respondent in its response table');
+
   stage = 'lost response retry and duplicate activation';
   await home();
   const beforeLost = count(),

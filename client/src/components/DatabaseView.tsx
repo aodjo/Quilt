@@ -641,7 +641,8 @@ function DatabasePanel({
       if (active.current) setError(t('dbx.viewMenu.copyFailed'));
     }
   };
-  const rowId = fixedViewId ? null : params.get('row'),
+  const inlineDocument = embedded && !publicLink && !fixedViewId;
+  const rowId = fixedViewId || inlineDocument ? null : params.get('row'),
     row = data?.rows.find((row) => row.id === rowId);
   const hierarchyRow = hierarchyDialog && data?.rows.find((row) => row.id === hierarchyDialog.id);
   const viewOpenMode = view ? rowOpenMode(view) : 'side';
@@ -678,8 +679,9 @@ function DatabasePanel({
           return;
         }
       }
-      if (fixedViewId) {
-        navigate(`${databaseViewPath(pageId, fixedViewId)}&row=${encodeURIComponent(entry.id)}${requestedMode && mode !== 'page' ? `&rowMode=${mode}` : ''}`,
+      const standaloneViewId = fixedViewId ?? (inlineDocument ? view?.id : undefined);
+      if (standaloneViewId) {
+        navigate(`${databaseViewPath(pageId, standaloneViewId)}&row=${encodeURIComponent(entry.id)}${requestedMode && mode !== 'page' ? `&rowMode=${mode}` : ''}`,
           databaseButtonNavigationOptions(navigationId));
         return;
       }

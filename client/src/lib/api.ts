@@ -1,5 +1,6 @@
 import { getPreferredLocale } from '../i18n/locale';
 import { databaseReaderCalendarHeaders } from './databaseCalendar';
+import type { DatabaseBlockMode } from '../../../worker/src/lib/database-block';
 import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
 import type { DbConditionalColorOperation, DbConditionalColorRule, DbFormAudience, DbFormEmailPreference, DbFormReference, DbFormResponseSchema, DbFormSharing,
   DbFormSubmissionAccess, DbFormSubmissionPage, DbFormSubmitResult, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
@@ -1124,7 +1125,7 @@ export function saveLinkedDatabaseView(
 }
 
 export function createDatabaseBlock(
-  pageId: string, id: string, anchorId: string, mode: 'inline' | 'page',
+  pageId: string, id: string, anchorId: string, mode: DatabaseBlockMode,
 ) {
   return request<{ sourceId: string; linkId: string; blockId: string }>(
     `${BASE}/pages/${encodeURIComponent(pageId)}/database-block`,

@@ -10,9 +10,10 @@ import { useEditorContext } from './EditorContext';
 import type { SlashMenuState } from './EditorContext';
 import { BLOCK_TYPES } from './ContextMenu';
 import { AiPromptInput } from './AiPromptInput';
-import type { BlockType, BlockProps } from './types';
+import type { BlockType, BlockProps, QuiltEditorProps } from './types';
+import type { DatabaseBlockMode } from '../../../../worker/src/lib/database-block';
 import { focusBlock } from './selection';
-import { Database, Sparkles, Table2 } from 'lucide-react';
+import { ClipboardList, Database, Sparkles, Table2 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 
 /** Search aliases mapping labels to searchable terms. */
@@ -31,6 +32,7 @@ const SEARCH_ALIASES: Record<string, string[]> = {
   'dbx.link.insert': ['linked', 'database', 'data source', '연결', '데이터베이스', '데이터 소스'],
   'dbx.create.inline': ['database', 'database inline', 'inline database', 'table view', '데이터베이스', '인라인', '표 보기'],
   'dbx.create.page': ['database', 'database full page', 'full page database', '데이터베이스', '전체 페이지'],
+  'dbx.create.form': ['form', 'survey', '폼', '양식', '설문'],
   // AI items
   'slash.ai.continue': ['ai', 'continue', '이어', '이어쓰기'],
   'slash.ai.write': ['ai', 'write', '작성', '무엇'],
@@ -59,7 +61,7 @@ interface SlashItem {
   props?: Partial<BlockProps>;
   icon: React.ReactNode;
   aiAction?: string;
-  databaseMode?: 'inline' | 'page';
+  databaseMode?: DatabaseBlockMode;
 }
 
 /** Available AI action items for the AI mode menu. */
@@ -130,6 +132,8 @@ const CREATE_DATABASE_ITEMS: SlashItem[] = [
     icon: <Table2 size={18} strokeWidth={1.75} />, databaseMode: 'inline' },
   { type: 'linkedDatabase', labelKey: 'dbx.create.page', searchAliasKey: 'dbx.create.page',
     icon: <Database size={18} strokeWidth={1.75} />, databaseMode: 'page' },
+  { type: 'linkedDatabase', labelKey: 'dbx.create.form', searchAliasKey: 'dbx.create.form',
+    icon: <ClipboardList size={18} strokeWidth={1.75} />, databaseMode: 'form' },
 ];
 const RECENT_KEY = 'quilt.slash.recent';
 const DEFAULT_SUGGESTIONS = [
@@ -221,7 +225,7 @@ function SlashCommands({
   menu: SlashMenuState;
   onAiAction: (action: string, blockId: string) => void;
   onLinkedDatabase?: (blockId: string) => void;
-  onCreateDatabase?: (blockId: string, mode: 'inline' | 'page') => void;
+  onCreateDatabase?: QuiltEditorProps['onCreateDatabase'];
 }) {
   const { t } = useI18n(),
     { state, dispatch, updateSlashFilter, closeSlashMenu, openSlashMenu } = useEditorContext();
@@ -498,7 +502,7 @@ function SlashCommands({
 
 export function SlashMenu({ onLinkedDatabase, onCreateDatabase }: {
   onLinkedDatabase?: (blockId: string) => void;
-  onCreateDatabase?: (blockId: string, mode: 'inline' | 'page') => void;
+  onCreateDatabase?: QuiltEditorProps['onCreateDatabase'];
 }) {
   const { slashMenu } = useEditorContext();
   const [aiAction, setAiAction] = useState<{ action: string; blockId: string } | null>(null);
