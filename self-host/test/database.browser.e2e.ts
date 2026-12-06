@@ -11120,6 +11120,48 @@ try {
   await liveMoveDoc.close();
   console.log('Verified: move destination selection, retained linked views, moved saved views, and live document insertion');
 
+  stage = 'duplicating a database with multiple data sources';
+  const cloneHost = await create('복제할 여러 소스');
+  const cloneNotesId = crypto.randomUUID();
+  await request(owner, `/api/database/${cloneHost.id}/owned-sources`, 'POST', { id: cloneNotesId });
+  const cloneStamp = new Date().toISOString();
+  await mutate({ type: 'row.add', row: { id: 'original-project', cells: { title: '복제 원본 프로젝트' },
+    createdAt: cloneStamp, updatedAt: cloneStamp } }, cloneHost.id);
+  await mutate({ type: 'row.add', row: { id: 'original-note', cells: { title: '복제 원본 메모' },
+    createdAt: cloneStamp, updatedAt: cloneStamp } }, cloneNotesId);
+  const duplicateFromPageMenu = async (withContent: boolean) => {
+    await page.goto(`${origin}/${cloneHost.id}`);
+    await page.locator('.database-page-menu').getByRole('button', { name: t('page.actions.label'), exact: true }).click();
+    await page.getByRole('menuitem', { name: t('page.actions.duplicate'), exact: true }).click();
+    const duplicateDialog = page.getByRole('dialog', { name: t('page.actions.duplicate'), exact: true });
+    await duplicateDialog.getByRole('button', {
+      name: t(withContent ? 'page.actions.duplicateWithContent' : 'page.actions.duplicateWithoutContent'), exact: true,
+    }).click();
+    await page.waitForURL((url) => url.pathname !== `/${cloneHost.id}`);
+    await hostTabs.getByRole('tab').nth(1).waitFor();
+    return new URL(page.url()).pathname;
+  };
+  const clonePath = await duplicateFromPageMenu(true);
+  await page.getByText('복제 원본 프로젝트', { exact: true }).waitFor();
+  await hostTabs.getByRole('tab', { selected: false }).click();
+  const copiedNote = linkedTable.locator('tr[data-row-id="original-note"] td[data-property-id="title"]');
+  await copiedNote.getByText('복제 원본 메모', { exact: true }).waitFor();
+  await copiedNote.dblclick();
+  const copiedNoteEditor = copiedNote.getByRole('textbox');
+  await copiedNoteEditor.fill('복제본에서 수정한 메모');
+  await copiedNoteEditor.press('Enter');
+  await copiedNote.getByText('복제본에서 수정한 메모', { exact: true }).waitFor();
+  assert.equal((await request<DbData>(owner, `/api/database/${cloneNotesId}`)).rows[0]?.cells.title, '복제 원본 메모');
+  await page.reload();
+  await copiedNote.getByText('복제본에서 수정한 메모', { exact: true }).waitFor();
+  const emptyClonePath = await duplicateFromPageMenu(false);
+  assert.notEqual(emptyClonePath, clonePath);
+  assert.equal(await page.locator('.qdb-table tr[data-row-id]').count(), 0);
+  await hostTabs.getByRole('tab', { selected: false }).click();
+  await linkedTable.getByRole('button', { name: t('dbx.newRow'), exact: true }).waitFor();
+  assert.equal(await linkedTable.locator('tr[data-row-id]').count(), 0);
+  console.log('Verified: both page-menu duplicate modes keep source tabs and preserve independent rows');
+
   stage = 'related pages in workspace forms and publicly accessible databases';
   const relationFormTarget = await create('연결할 프로젝트');
   const relationFormDb = await create('프로젝트 연결 양식');
