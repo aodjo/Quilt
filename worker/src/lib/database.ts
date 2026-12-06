@@ -62,6 +62,7 @@ import {
   buttonMessageProperty,
   DATABASE_VIEW_TYPES,
   MAX_DATABASE_PROPERTY_OPTIONS,
+  MAX_DATABASE_PROPERTY_NAME_LENGTH,
   DATABASE_FILTER_DEPTH,
   DATABASE_FILTER_LIMIT,
   DATABASE_SORT_LIMIT,
@@ -140,6 +141,7 @@ export class DatabaseStructureLockedError extends DatabaseValidationError {
 }
 
 export class DatabaseConditionalColorConflictError extends DatabaseValidationError {}
+export class DatabaseFormPropertyConflictError extends DatabaseValidationError {}
 
 export function structureLockedFor(data: Pick<DbData, 'structureLock'>, actorId?: string): boolean {
   return !!data.structureLock &&
@@ -350,7 +352,6 @@ const DERIVED = new Set<DbPropertyType>([
   'last_edited_by',
 ]);
 const OPTION_TYPES = new Set<DbPropertyType>(['select', 'multi_select', 'status']);
-const MAX_PROPERTY_NAME_LENGTH = 200;
 
 function duplicatePropertyName(name: string): string {
   const trimmed = name.trimEnd();
@@ -362,7 +363,7 @@ function duplicatePropertyName(name: string): string {
   const suffix = `(${increment ? previous + 1 : 1})`;
   const original = increment ? trimmed.slice(0, lastSpace + 1).trimEnd() : trimmed;
   // A maximum-length property name still needs room for the new suffix.
-  const base = original.slice(0, MAX_PROPERTY_NAME_LENGTH - suffix.length - 1)
+  const base = original.slice(0, MAX_DATABASE_PROPERTY_NAME_LENGTH - suffix.length - 1)
     .replace(/[\uD800-\uDBFF]$/, '').trimEnd();
   return base ? `${base} ${suffix}` : suffix;
 }
@@ -733,7 +734,7 @@ function property(
     propertyId = id(value.id),
     type = value.type as DbPropertyType;
   if (!TYPES.includes(type)) fail('Unsupported property type');
-  const name = text(value.name, 'property name', MAX_PROPERTY_NAME_LENGTH);
+  const name = text(value.name, 'property name', MAX_DATABASE_PROPERTY_NAME_LENGTH);
   if (!name.trim()) fail('Property names cannot be empty');
   const result: DbProperty = { id: propertyId, name, type };
   if (value.description !== undefined)
@@ -1475,6 +1476,44 @@ function databaseFilterReader(
   return { readCondition, readFilters };
 }
 
+function formChoices(raw: unknown, propertyId: string, type: DbPropertyType, retainOriginalNames = false): DbOption[] {
+  if (!isDatabaseFormChoice(type)) fail('Only choice questions have options');
+  const choices = array(raw, 'form options');
+  if (choices.length > MAX_DATABASE_PROPERTY_OPTIONS) fail('Too many options');
+  return choices.map((entry) => {
+    const choice = option(entry, propertyId, type);
+    if (retainOriginalNames) return choice;
+    const name = choice.name.trim();
+    if (!name) fail('Option names cannot be empty');
+    return { ...choice, name };
+  });
+}
+
+function editedFormProperty(current: DbProperty, edit: Record<string, unknown>): DbProperty {
+  const conflict = () => {
+    throw new DatabaseFormPropertyConflictError('A connected property changed. Reload the form before saving.');
+  };
+  if (!supportsDatabaseFormQuestion(current.type) || current.type !== edit.type) return conflict();
+  let name = current.name;
+  let options = current.options;
+  if (edit.name !== undefined) {
+    const change = object(edit.name, 'form property name change');
+    name = text(change.after, 'property name', MAX_DATABASE_PROPERTY_NAME_LENGTH).trim();
+    if (current.name !== name && current.name !== change.before) return conflict();
+  }
+  if (edit.options !== undefined) {
+    const change = object(edit.options, 'form option change');
+    options = formChoices(change.after, current.id, current.type);
+    const serialized = JSON.stringify(current.options);
+    if (serialized !== JSON.stringify(options) &&
+        serialized !== JSON.stringify(formChoices(change.before, current.id, current.type, true))) return conflict();
+    const retained = new Set(options.map(({ id }) => id));
+    if (current.options?.some(({ id }) => !retained.has(id)))
+      fail('Existing options can be removed from the database property settings');
+  }
+  return property({ ...current, name, options });
+}
+
 function formView(raw: unknown, properties: DbProperty[], previous?: DbView | 'stored'): DbFormView {
   const supported = new Map(properties.filter(({ type }) => supportsDatabaseFormQuestion(type)).map(({ id, type }) => [id, type]));
   const configured = raw === undefined && previous !== 'stored' ? previous?.form : raw;
@@ -1498,12 +1537,14 @@ function formView(raw: unknown, properties: DbProperty[], previous?: DbView | 's
     const label = question.label === undefined ? undefined : text(question.label, 'form question label', 500).trim();
     const description = question.description === undefined ? undefined : text(question.description, 'form question description', 4000).trim();
     if (question.required !== undefined && typeof question.required !== 'boolean') fail('Invalid form question requirement');
+    if (question.syncPropertyName !== undefined && question.syncPropertyName !== false) fail('Invalid question name sync setting');
     const { choiceDisplay, maxChoices } = question;
     if (choiceDisplay !== undefined && choiceDisplay !== 'list' && choiceDisplay !== 'dropdown') return fail('Invalid form choice display');
     if (maxChoices !== undefined && (typeof maxChoices !== 'number' || !Number.isInteger(maxChoices) ||
         maxChoices < 1 || maxChoices > MAX_DATABASE_PROPERTY_OPTIONS)) return fail('Invalid form choice limit');
     return [{ propertyId, ...(label && { label }), ...(description && { description }),
       ...(question.required === true && { required: true }),
+      ...(question.syncPropertyName === false && { syncPropertyName: false }),
       ...(isDatabaseFormChoice(propertyType) && choiceDisplay && { choiceDisplay }),
       ...(propertyType === 'multi_select' && maxChoices !== undefined && { maxChoices }),
     }];
@@ -3112,20 +3153,32 @@ export function applyDatabaseMutation(
         patch = object(action.patch, 'view patch');
       if (patch.id !== undefined && patch.id !== old.id) fail('View identifiers are immutable');
       const formPropertyIds: string[] = [];
+      if ((action.formProperties !== undefined || action.formPropertyEdits !== undefined) &&
+          (old.type !== 'form' || (patch.type !== undefined && patch.type !== 'form') || !patch.form))
+        fail('Connected properties require a form update');
       if (action.formProperties !== undefined) {
-        if (old.type !== 'form' || (patch.type !== undefined && patch.type !== 'form') || !patch.form)
-          fail('New question properties require a form update');
         for (const raw of array(action.formProperties, 'new question properties')) {
           const input = object(raw, 'question property');
-          const prop = property({ id: input.id, type: input.type, name: input.name });
+          const propertyId = id(input.id);
+          const type = input.type as DbPropertyType;
+          const options = input.options !== undefined ? formChoices(input.options, propertyId, type) : undefined;
+          const prop = property({ id: propertyId, type, name: input.name, options });
           if (prop.type === 'title' || !supportsDatabaseFormQuestion(prop.type)) fail('Unsupported form question property');
           const existing = data.schema.properties.find(({ id }) => id === prop.id);
           if (existing && JSON.stringify(existing) !== JSON.stringify(prop)) fail('Property already exists with a different definition');
           if (!existing) data.schema.properties.push(prop);
           formPropertyIds.push(prop.id);
         }
-        unique(formPropertyIds, 'new question properties');
       }
+      if (action.formPropertyEdits !== undefined) {
+        for (const raw of array(action.formPropertyEdits, 'connected property changes')) {
+          const input = object(raw, 'connected property change');
+          const current = findProperty(id(input.id));
+          data.schema.properties[data.schema.properties.indexOf(current)] = editedFormProperty(current, input);
+          formPropertyIds.push(current.id);
+        }
+      }
+      unique(formPropertyIds, 'changed question properties');
       const updated = view(
         {
           ...old,
@@ -3138,7 +3191,7 @@ export function applyDatabaseMutation(
         old,
       );
       if (formPropertyIds.some((id) => !updated.form?.questions.some(({ propertyId }) => propertyId === id)))
-        fail('New properties must be linked to a form question');
+        fail('Changed properties must be linked to a form question');
       data.views[data.views.indexOf(old)] = updated;
       break;
     }

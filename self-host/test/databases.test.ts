@@ -234,6 +234,51 @@ test('choice questions persist display and description and enforce cardinality o
   } finally { await f.close(); }
 });
 
+test('a form can create and edit choice properties atomically without changing existing answer IDs', async () => {
+  const f = await fixture();
+  try {
+    const [table] = (await f.get()).views;
+    const start = { title: 'Intake', questions: [{ propertyId: 'title' }], workspaceResponses: true as const };
+    await f.mutate({ type: 'view.add', view: { ...table, id: 'intake', type: 'form', form: start } });
+    const form = { ...start, questions: [...start.questions, { propertyId: 'topic' }] };
+    const alpha = { id: 'alpha', name: 'Design', color: 'default' as const };
+    const beta = { id: 'beta', name: 'Operations', color: 'blue' as const };
+    const topic = { id: 'topic', type: 'multi_select' as const, name: 'Topic', options: [alpha, beta] };
+    const create = { type: 'view.update' as const, id: 'intake', patch: { form }, formProperties: [topic] };
+    const failure = await f.req('owner', `${f.endpoint}/mutate`, 'POST', {
+      ...create, formProperties: [{ ...topic, options: [alpha, { ...beta, name: alpha.name }] }],
+    });
+    assert.equal(failure.status, 400);
+    assert.deepEqual((await f.get()).views.find(({ id }) => id === 'intake')?.form, start);
+    assert.equal((await f.get()).schema.properties.some(({ id }) => id === topic.id), false);
+    const created = await f.mutate(create);
+    assert.deepEqual(created.schema.properties.find(({ id }) => id === topic.id), topic);
+    const responsePath = `${f.endpoint}/forms/intake`;
+    const sent = await f.req('owner', responsePath, 'POST', { submissionId: crypto.randomUUID(), answers: { topic: [alpha.id] } });
+    assert.equal(sent.status, 200);
+    const choices = [{ ...alpha, name: 'Product design' }, beta, { id: 'gamma', name: 'Engineering', color: 'gray' as const }];
+    const patch = { type: 'view.update' as const, id: 'intake', patch: { form: { ...form, questions: [
+      { propertyId: 'title', label: 'Your name', syncPropertyName: false as const }, { propertyId: 'topic' },
+    ] } }, formPropertyEdits: [{ id: topic.id, type: topic.type, name: { before: topic.name, after: 'Which topics?' },
+      options: { before: topic.options, after: choices } }] };
+    const edited = await f.mutate(patch);
+    assert.equal(edited.schema.properties.find(({ id }) => id === 'title')?.name,
+      created.schema.properties.find(({ type }) => type === 'title')?.name);
+    assert.deepEqual(edited.schema.properties.find(({ id }) => id === topic.id), { ...topic, name: 'Which topics?', options: choices });
+    assert.deepEqual(edited.rows[0]?.cells.topic, [alpha.id]);
+    await f.mutate(patch);
+    const schema = await (await f.req('owner', responsePath)).json() as { questions: Array<{ label: string; options?: unknown }> };
+    assert.equal(schema.questions[0]?.label, 'Your name');
+    assert.equal(Object.hasOwn(schema.questions[0]!, 'syncPropertyName'), false);
+    assert.equal(schema.questions[1]?.label, 'Which topics?');
+    assert.deepEqual(schema.questions[1]?.options, choices);
+    const stale = await f.req('owner', `${f.endpoint}/mutate`, 'POST', { ...patch, formPropertyEdits: [{ id: topic.id, type: topic.type,
+      name: { before: topic.name, after: 'Stale title' } }] });
+    assert.equal(stale.status, 409);
+    assert.equal((await f.get()).schema.properties.find(({ id }) => id === topic.id)?.name, 'Which topics?');
+  } finally { await f.close(); }
+});
+
 test('public form links accept anonymous responses, revoke independently of database contents, and are controlled by full access', async () => {
   const f = await fixture();
   try {

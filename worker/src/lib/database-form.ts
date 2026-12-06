@@ -41,7 +41,7 @@ export function withoutDatabaseFormViews(data: DbData): DbData {
 
 export function databaseFormResponseSchema(view: DbView, properties: DbProperty[], databaseTitle: string): DbFormResponseSchema {
   const propertiesById = new Map(properties.map((property) => [property.id, property]));
-  const questions = (view.form?.questions ?? []).flatMap((question) => {
+  const questions = (view.form?.questions ?? []).flatMap(({ syncPropertyName: _syncPropertyName, ...question }) => {
     const property = propertiesById.get(question.propertyId);
     if (!property || !supportsDatabaseFormQuestion(property.type)) return [];
     return [{

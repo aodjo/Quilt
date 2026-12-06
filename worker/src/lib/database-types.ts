@@ -326,6 +326,7 @@ export const DATABASE_FORM_PROPERTY_TYPES = [
 export type DbFormPropertyType = (typeof DATABASE_FORM_PROPERTY_TYPES)[number];
 export type DbFormChoiceDisplay = 'list' | 'dropdown';
 export const MAX_DATABASE_PROPERTY_OPTIONS = 200;
+export const MAX_DATABASE_PROPERTY_NAME_LENGTH = 200;
 
 export interface DbFormQuestion {
   propertyId: string;
@@ -334,6 +335,7 @@ export interface DbFormQuestion {
   required?: true;
   choiceDisplay?: DbFormChoiceDisplay;
   maxChoices?: number;
+  syncPropertyName?: false;
 }
 
 export interface DbFormView {
@@ -341,6 +343,15 @@ export interface DbFormView {
   description?: string;
   questions: DbFormQuestion[];
   workspaceResponses?: true;
+}
+
+export type DbFormNewProperty = Pick<DbProperty, 'id' | 'type' | 'name' | 'options'>;
+
+export interface DbFormPropertyEdit {
+  id: string;
+  type: DbPropertyType;
+  name?: { before: string; after: string };
+  options?: { before: DbOption[]; after: DbOption[] };
 }
 
 export type DbFormAudience = 'closed' | 'workspace' | 'public';
@@ -351,7 +362,7 @@ export interface DbFormSharing {
   publicToken?: string;
 }
 
-export interface DbFormResponseQuestion extends DbFormQuestion {
+export interface DbFormResponseQuestion extends Omit<DbFormQuestion, 'syncPropertyName'> {
   label: string;
   type: DbFormPropertyType;
   options?: Pick<DbOption, 'id' | 'name' | 'color'>[];
@@ -623,7 +634,8 @@ export type DbMutation =
       type: 'view.update';
       id: string;
       patch: Partial<DbView>;
-      formProperties?: Pick<DbProperty, 'id' | 'type' | 'name'>[];
+      formProperties?: DbFormNewProperty[];
+      formPropertyEdits?: DbFormPropertyEdit[];
       subItemsEnabled?: boolean;
       dependencies?: DbDependencySettings | null;
     }

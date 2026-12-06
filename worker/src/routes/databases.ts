@@ -37,6 +37,7 @@ import {
   databaseBulkRowCopyGroups,
   databaseRowCopies,
   DatabaseConditionalColorConflictError,
+  DatabaseFormPropertyConflictError,
   DatabaseStructureLockedError,
   dependencySettingsForSchema,
   DatabaseValidationError,
@@ -1169,6 +1170,7 @@ function errorResponse(c: Context<AppEnv>, error: unknown) {
   if (error instanceof HttpError) return c.json({ error: error.message }, error.status);
   if (error instanceof DatabaseStructureLockedError) return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseConditionalColorConflictError) return c.json({ error: error.message }, 409);
+  if (error instanceof DatabaseFormPropertyConflictError) return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseRowHistoryConflictError) return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseValidationError) return c.json({ error: error.message }, 400);
   throw error;
