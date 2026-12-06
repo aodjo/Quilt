@@ -11217,6 +11217,53 @@ try {
   await hostTabs.getByRole('tab').nth(1).waitFor();
   console.log('Verified: trash and restore the primary source while keeping the database URL and its remaining source');
 
+  stage = 'moving a primary source with and without its original view';
+  for (const moveViews of [false, true]) {
+    const label = moveViews ? '보기 포함' : '소스만';
+    const host = await create(`기본 소스 이동 원본 ${label}`);
+    const receiver = await request<Page>(owner, '/api/pages', 'POST', { title: `기본 소스 이동 목적지 ${label}`, type: 'doc' });
+    const remainingId = crypto.randomUUID();
+    await request(owner, `/api/database/${host.id}/owned-sources`, 'POST', { id: remainingId });
+    await mutate({ type: 'view.update', id: 'default', patch: { name: '구성해 둔 기본 테이블' } }, host.id);
+    const originalTitle = `옮겨질 기본 소스 행 ${label}`, remainingTitle = `원본에 남는 소스 행 ${label}`;
+    await mutate({ type: 'row.add', row: { id: 'primary-move-row', cells: { title: originalTitle },
+      createdAt: cloneStamp, updatedAt: cloneStamp } }, host.id);
+    await mutate({ type: 'row.add', row: { id: 'primary-move-survivor', cells: { title: remainingTitle },
+      createdAt: cloneStamp, updatedAt: cloneStamp } }, remainingId);
+    const before = await request<{ pageId: string }>(owner, `/api/database/${host.id}/row/primary-move-row/page`);
+    const externalLinkId = crypto.randomUUID();
+    const linkDocument = await request<Page>(owner, '/api/pages', 'POST', { title: `기존 연결 보기 ${label}`, type: 'doc' });
+    const hostData = await request<DbData>(owner, `/api/database/${host.id}`);
+    await request(owner, `/api/database/${host.id}/linked`, 'POST', {
+      id: externalLinkId, pageId: linkDocument.id, view: { ...hostData.views[0], id: externalLinkId },
+    });
+    await page.goto(`${origin}/${host.id}?view=default`);
+    await page.getByText(originalTitle, { exact: true }).waitFor();
+    await manageSources(page.locator('.qdb-page > .qdb-toolbar'));
+    await originalSources.getByRole('button', { name: t('dbx.dataSources.actions', { name: host.title }), exact: true }).click();
+    await page.getByRole('menuitem', { name: t('dbx.dataSources.move'), exact: true }).click();
+    const picker = page.getByRole('dialog', { name: t('dbx.dataSources.move'), exact: true });
+    await picker.getByRole('searchbox', { name: t('dbx.dataSources.moveSearch'), exact: true }).fill(receiver.title);
+    await picker.getByRole('button', { name: receiver.title, exact: true }).click();
+    const confirmation = page.getByRole('dialog', { name: t('dbx.dataSources.moveTitle', { name: host.title }), exact: true });
+    const action = moveViews ? t('dbx.dataSources.moveBoth', { count: '1' }) : t('dbx.dataSources.moveOnly');
+    await confirmation.getByRole('button', { name: action, exact: true }).click();
+    await sourceManager.getByRole('link', { name: t('dbx.dataSources.openMoved'), exact: true }).click();
+    const movedId = new URL(page.url()).pathname.slice(1);
+    assert.notEqual(movedId, host.id);
+    await page.getByText(originalTitle, { exact: true }).waitFor();
+    assert.equal(await hostTabs.getByRole('tab').count(), 1);
+    assert.equal(await hostTabs.getByRole('tab', { name: '구성해 둔 기본 테이블', exact: true }).count(), moveViews ? 1 : 0);
+    const after = await request<{ pageId: string }>(owner, `/api/database/${movedId}/row/primary-move-row/page`);
+    assert.equal(after.pageId, before.pageId);
+    await page.goto(`${origin}/${host.id}?view=default`);
+    await page.getByText(moveViews ? remainingTitle : originalTitle, { exact: true }).waitFor();
+    assert.equal(await hostTabs.getByRole('tab').count(), moveViews ? 1 : 2);
+    await page.goto(`${origin}/${host.id}?linkedView=${externalLinkId}`);
+    await page.getByText(originalTitle, { exact: true }).waitFor();
+  }
+  console.log('Verified: moving the primary source retains row page IDs and places the saved view according to the chosen option');
+
   stage = 'related pages in workspace forms and publicly accessible databases';
   const relationFormTarget = await create('연결할 프로젝트');
   const relationFormDb = await create('프로젝트 연결 양식');

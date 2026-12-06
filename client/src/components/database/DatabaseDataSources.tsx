@@ -181,7 +181,11 @@ export function DatabaseDataSources({ hostId, title, viewCount, views, workspace
           {viewCount > 0 && <div className="quilt-source-manager-row"><Database size={15} aria-hidden="true" /><span>{title || t('common.untitled')}</span>
             <small>{t('dbx.dataSources.viewCount', { count: viewCount })}</small>
             {!!ownedGroups.length && <PageActionMenu label={t('dbx.dataSources.actions', { name: title || t('common.untitled') })}
-              groups={[[{ id: 'trash-primary-source', label: t('page.actions.trash'), icon: <Trash2 size={14} />,
+              groups={[onMove ? [{ id: 'move-primary-source', label: t('dbx.dataSources.move'), icon: <FolderInput size={14} />,
+                disabled: busy, run: () => {
+                  setActionSource({ id: hostId, title: title || t('common.untitled'), count: viewCount });
+                  show('move');
+                } }] : [], [{ id: 'trash-primary-source', label: t('page.actions.trash'), icon: <Trash2 size={14} />,
                 danger: true, disabled: busy, run: () => {
                   setActionSource({ id: hostId, title: title || t('common.untitled'), count: viewCount });
                   show('trash');

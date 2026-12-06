@@ -35,7 +35,7 @@ import {
   type DbTemplate,
 } from '../../../worker/src/lib/database-types';
 import type { DbTemplateRepeat } from '../../../worker/src/lib/database-recurrence';
-import type { DatabaseSourceView } from '../../../worker/src/lib/database-linked';
+import { visibleDatabaseSourceViews, type DatabaseSourceView } from '../../../worker/src/lib/database-linked';
 import { DatabaseDataSources } from './database/DatabaseDataSources';
 import { LinkedDatabaseBlock } from './database/LinkedDatabaseBlock';
 import {
@@ -601,11 +601,14 @@ function DatabasePanel({
   const shareViewInUrl = !fixedViewId && (!embedded || publicLink);
   const viewFromUrl = shareViewInUrl ? params.get('view') : null;
   const visibleLinkedViews = hasDatabaseSources ? linkedViews.flatMap(({ view }) => view ? [view] : []) : [];
-  const primaryViews = primaryRetired ? [] : data?.views ?? [];
-  const validUrlView = viewFromUrl && (primaryViews.some(({ id }) => id === viewFromUrl) ||
-    visibleLinkedViews.some(({ id }) => id === viewFromUrl)) ? viewFromUrl : null;
+  const primaryViews = primaryRetired || !data ? [] : visibleDatabaseSourceViews(data);
+  const mappedView = viewFromUrl && hasDatabaseSources && primaryRetired
+    ? linkedViews.find(({ previousViewId, view }) => view && previousViewId === viewFromUrl)?.id
+    : undefined;
+  const validUrlView = mappedView ?? (viewFromUrl && (primaryViews.some(({ id }) => id === viewFromUrl) ||
+    visibleLinkedViews.some(({ id }) => id === viewFromUrl)) ? viewFromUrl : null);
   if (validUrlView && validUrlView !== selected) setSelected(validUrlView);
-  const selectedId = viewFromUrl ?? selected;
+  const selectedId = mappedView ?? viewFromUrl ?? selected;
   const waitingForLinkedView = hasDatabaseSources && !linkedViewsReady &&
     (primaryRetired || !!selectedId && !primaryViews.some(({ id }) => id === selectedId));
   const activeLinked = hasDatabaseSources && !archivedOnly
@@ -959,10 +962,21 @@ function DatabasePanel({
   const moveSource = async (sourceId: string, destinationId: string, moveViews: boolean, viewCount: number, id: string) => {
     const moved = await api.moveDatabaseSource(pageId, sourceId, { id, destinationId, moveViews, viewCount });
     if (!active.current) return moved;
+    if (sourceId === pageId) {
+      setPrimaryRetired(true);
+      const remaining = linkedViews.find((entry) => entry.owned && entry.view);
+      if (remaining?.view) setView(remaining.view.id);
+      void refreshLinkedViews().catch(() => undefined);
+      void context.refreshPages().catch(() => undefined);
+      return moved;
+    }
     ++linkedRead.current;
     setLinkedViews((views) => moveViews ? views.filter((entry) => entry.sourceId !== sourceId)
       : views.map((entry) => entry.sourceId === sourceId ? { ...entry, owned: undefined } : entry));
-    if (moveViews && activeLinked?.sourceId === sourceId && data) setView(data.defaultViewId);
+    if (moveViews && activeLinked?.sourceId === sourceId && data) {
+      const remaining = primaryRetired ? linkedViews.find((entry) => entry.owned && entry.sourceId !== sourceId && entry.view) : undefined;
+      setView(remaining?.view?.id ?? data.defaultViewId);
+    }
     void context.refreshPages().catch(() => undefined);
     return moved;
   };
@@ -1238,12 +1252,12 @@ function DatabasePanel({
             const fullView = data.views.find(({ id }) => id === entry.id);
             if (fullView) void duplicateView(fullView);
           } : undefined}
-          onDelete={canConfigure && data.views.length + visibleLinkedViews.length > 1 ? (entry) => {
+          onDelete={canConfigure && primaryViews.length + visibleLinkedViews.length > 1 ? (entry) => {
             setViewAction({ id: entry.id, label: viewLabel(entry), mode: entry.type === 'form' ? 'deleteForm' : 'delete' });
           } : undefined}
           canDelete={(id) => {
             const linked = linkedViews.find((entry) => entry.id === id);
-            if (!linked) return data.views.length > 1;
+            if (!linked) return primaryViews.length > 1;
             return !linked.owned || linkedViews.some((entry) => entry.id !== id && entry.sourceId === linked.sourceId);
           }}
           canMove={(id) => data.views.some((entry) => entry.id === id)}
@@ -1336,7 +1350,7 @@ function DatabasePanel({
         respondentName={context.user?.name || context.user?.username}
         initialSettingsOpen={newFormSettingsView === view.id}
         onRename={canConfigure && !publicLink ? (name) => mutate({ type: 'view.update', id: view.id, patch: { name } }) : undefined}
-        onDelete={canConfigure && !publicLink && !fixedViewId && data.views.length > 1 ? () => deleteView(view.id) : undefined}
+        onDelete={canConfigure && !publicLink && !fixedViewId && primaryViews.length > 1 ? () => deleteView(view.id) : undefined}
         onSave={canConfigure && !publicLink ? (form, formProperties, formPropertyEdits) =>
           mutate({ type: 'view.update', id: view.id, patch: { form },
             ...(formProperties.length && { formProperties }), ...(formPropertyEdits.length && { formPropertyEdits }),
@@ -1713,7 +1727,7 @@ function DatabasePanel({
           } : undefined}
           onSave={saveView}
           onDelete={
-            canConfigure && !viewDialog.creating && data.views.length > 1
+            canConfigure && !viewDialog.creating && primaryViews.length > 1
               ? () => deleteView(viewDialog.view.id)
               : undefined
           }

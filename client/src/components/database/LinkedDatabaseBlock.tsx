@@ -152,7 +152,7 @@ export function LinkedDatabaseBlock({
       try {
         const next = await api.fetchLinkedDatabaseView(linkId, controller.signal, { hostPageId: databaseHostId });
         if (controller.signal.aborted || sequence !== request) return;
-        if (expectedSourceId && next.sourceId !== expectedSourceId) {
+        if (expectedSourceId && next.sourceId !== expectedSourceId && next.previousSourceId !== expectedSourceId) {
           setResult(undefined);
           setFailed(true);
           return;
@@ -216,6 +216,8 @@ export function LinkedDatabaseBlock({
   if (!result) return <p role="status">{t('common.loading')}</p>;
 
   const { data, sourceId: loadedSourceId } = result;
+  const nativeView = result.sourceViewId;
+  const sourcePath = `/${encodeURIComponent(loadedSourceId)}${nativeView ? `?view=${encodeURIComponent(nativeView)}` : ''}`;
   if (result.container && display !== 'page') {
     return <section ref={element} className="quilt-linked-database" id={`linked-${linkId}`} contentEditable={false}>
       <DatabaseView pageId={loadedSourceId} readOnly={!sourceEditable} embedded />
@@ -225,22 +227,23 @@ export function LinkedDatabaseBlock({
     return <section ref={element} className="quilt-linked-database quilt-inline-dashboard"
       id={`linked-${linkId}`} contentEditable={false}>
       <header>
-        <Link to={`/${encodeURIComponent(loadedSourceId)}`} aria-label={t('dbx.row.openPage')} title={t('dbx.row.openPage')}>
+        <Link to={sourcePath} aria-label={t('dbx.row.openPage')} title={t('dbx.row.openPage')}>
           <ArrowUpRight size={16} aria-hidden="true" />
         </Link>
       </header>
-      <DatabaseView pageId={loadedSourceId} readOnly={!sourceEditable} embedded startDashboardEditing={newDashboardLink === linkId} />
+      <DatabaseView pageId={loadedSourceId} fixedViewId={nativeView} readOnly={!sourceEditable} embedded
+        startDashboardEditing={!nativeView && newDashboardLink === linkId} />
     </section>;
   }
   if (data.views[0]?.type === 'form') {
     return <section ref={element} className="quilt-linked-database quilt-inline-form" id={`linked-${linkId}`} contentEditable={false}>
       <header>
         <PageHeader pageId={loadedSourceId} readOnly={!sourceEditable} />
-        <Link to={`/${encodeURIComponent(loadedSourceId)}`} aria-label={t('dbx.link.openSource')}>
+        <Link to={sourcePath} aria-label={t('dbx.link.openSource')}>
           <ArrowUpRight size={16} aria-hidden="true" />
         </Link>
       </header>
-      <DatabaseView pageId={loadedSourceId} readOnly={readOnly} embedded />
+      <DatabaseView pageId={loadedSourceId} fixedViewId={nativeView} readOnly={readOnly} embedded />
     </section>;
   }
   if (display === 'page') {
