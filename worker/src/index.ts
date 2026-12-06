@@ -26,6 +26,7 @@ import { apiRouter } from './routes/api';
 import { aiRouter } from './routes/ai';
 import { serveAuthorizedUpload } from './lib/upload-access';
 import { linkPagesRouter } from './routes/link-pages';
+import { publicDatabaseFormRouter } from './routes/databases';
 import { runScheduledMaintenance } from './lib/scheduled-maintenance';
 
 /**
@@ -196,6 +197,7 @@ app.use('*', async (c, next) => {
 // Everything mounted after the gate is unreachable without one.
 app.route('/api/auth', authRouter);
 app.route('/api/link-pages', linkPagesRouter);
+app.route('/api/form-responses', publicDatabaseFormRouter);
 
 app.use('/api/*', async (c, next) => {
   // Unmatched /api/auth/* paths fall through to here; they must reach the 404

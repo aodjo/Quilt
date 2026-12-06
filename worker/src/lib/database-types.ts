@@ -338,6 +338,14 @@ export interface DbFormView {
   workspaceResponses?: true;
 }
 
+export type DbFormAudience = 'closed' | 'workspace' | 'public';
+
+export interface DbFormSharing {
+  audience: DbFormAudience;
+  canChange: boolean;
+  publicToken?: string;
+}
+
 export interface DbFormResponseQuestion extends DbFormQuestion {
   label: string;
   type: DbFormPropertyType;

@@ -195,6 +195,75 @@ test('workspace forms expose questions only and accept idempotent, validated res
   } finally { await f.close(); }
 });
 
+test('public form links accept anonymous responses, revoke independently of database contents, and are controlled by full access', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'internal', name: 'Internal notes', type: 'text' } });
+    await f.addRow('existing', 'Private database row', { internal: 'Internal value' });
+    const [table] = (await f.get()).views;
+    const view = { ...table, id: 'intake', type: 'form' as const, form: {
+      title: 'Public intake', questions: [{ propertyId: 'title', label: 'Subject', required: true as const }],
+    } };
+    await f.mutate({ type: 'view.add', view });
+    for (const [user, permission] of [['member', 'edit'], ['other', 'view']]) {
+      assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+        email: `${user}@example.test`, permission,
+      })).status, 200);
+    }
+    const sharingPath = `${f.endpoint}/forms/intake/sharing`;
+    assert.equal((await f.req('member', sharingPath, 'PUT', { audience: 'public' })).status, 403);
+    assert.equal((await f.req('member', `${f.endpoint}/mutate`, 'POST', { type: 'view.update', id: 'intake',
+      patch: { form: { ...view.form, workspaceResponses: true } } })).status, 403);
+    const share = async (audience: string) => {
+      const result = await f.req('owner', sharingPath, 'PUT', { audience });
+      assert.equal(result.status, 200, await result.clone().text());
+      return await result.json() as { audience: string; publicToken?: string };
+    };
+    await share('workspace');
+    assert.equal((await f.req('other', `${f.endpoint}/forms/intake`)).status, 200, 'database viewers can respond as guests');
+    assert.equal((await f.req('anonymous', `${f.endpoint}/forms/intake`)).status, 401);
+    const shared = await share('public');
+    assert.ok(shared.publicToken);
+    assert.equal((await share('public')).publicToken, shared.publicToken);
+    assert.deepEqual(await (await f.req('other', sharingPath)).json(), { ...shared, canChange: false });
+    const publicPath = `/api/form-responses/${shared.publicToken}`;
+    const response = await f.req('anonymous', publicPath);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await response.json(), { title: 'Public intake', questions: [
+      { propertyId: 'title', label: 'Subject', type: 'title', required: true },
+    ] });
+    assert.equal((await f.req('anonymous', f.endpoint)).status, 401);
+    assert.equal((await f.req('owner', `${f.endpoint}/forms/intake`)).status, 404);
+    const submissionId = crypto.randomUUID();
+    const body = { submissionId, answers: { title: 'Anonymous response' } };
+    assert.equal((await f.req('anonymous', publicPath, 'POST', { ...body, answers: { title: 'Response', internal: 'Injected' } })).status, 400);
+    const submitted = await Promise.all(['owner', 'anonymous'].map((user) => f.req(user, publicPath, 'POST', body)));
+    for (const result of submitted) assert.deepEqual(await result.json(), { success: true });
+    const rows = (await f.get()).rows;
+    assert.equal(rows.length, 2);
+    assert.deepEqual(rows[1].cells, body.answers);
+    assert.equal(rows[1].createdBy, undefined);
+    assert.equal(rows[1].updatedBy, undefined);
+    f.db.sqlite.prepare('UPDATE database_form_sharing SET response_count=999 WHERE public_token=?').run(shared.publicToken);
+    const limited = await f.req('anonymous', publicPath, 'POST', { ...body, submissionId: crypto.randomUUID() });
+    assert.equal(limited.status, 429);
+    assert.ok(Number(limited.headers.get('retry-after')) > 0);
+    assert.equal((await f.req('anonymous', publicPath, 'POST', body)).status, 200);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/archive`, 'PUT', { archived: true })).status, 200);
+    assert.equal((await f.req('anonymous', publicPath)).status, 404);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/archive`, 'PUT', { archived: false })).status, 200);
+    await share('closed');
+    assert.equal((await f.req('anonymous', publicPath, 'POST', body)).status, 404);
+    const reopened = `/api/form-responses/${(await share('public')).publicToken}`;
+    assert.notEqual(reopened, publicPath);
+    await f.mutate({ type: 'view.delete', id: 'intake' });
+    await f.mutate({ type: 'view.add', view });
+    assert.equal((await f.req('anonymous', reopened)).status, 404);
+    assert.equal((await f.get()).rows.length, 2);
+  } finally { await f.close(); }
+});
+
 test('database buttons create template pages atomically with source edits and deduplicate retries', async () => {
   const f = await fixture();
   try {

@@ -3076,6 +3076,8 @@ export function applyDatabaseMutation(
       const input = object(action.view, 'view');
       const existing = data.views.find((view) => view.id === input.id);
       const entry = view(input, data.schema.properties, new Set(data.rows.map((row) => row.id)), existing);
+      if (entry.form && input.form === undefined && (existing?.form?.workspaceResponses || !existing))
+        entry.form.workspaceResponses = true;
       if (existing) {
         if (JSON.stringify(existing) !== JSON.stringify(entry))
           fail('View already exists with a different definition');
