@@ -959,7 +959,12 @@ try {
   assert.equal(readOnlyArchive.has(pdfAsset), false);
   await visitor.goto(exportDocUrl);
   await visitor.getByText(documentHeading, { exact: true }).waitFor();
-  assert.equal(await documentActions(visitor).locator('[data-page-action-menu-trigger]').count(), 0);
+  assert.equal(await visitor.locator('.quilt-editable[contenteditable="true"]').count(), 0);
+  await documentActions(visitor).locator('[data-page-action-menu-trigger]').click();
+  await documentActions(visitor).getByRole('menu').waitFor();
+  await documentActions(visitor).locator('[data-page-action="page-analytics"]').waitFor();
+  assert.equal(await documentExport(visitor).count(), 0);
+  assert.equal(await visitor.locator('dialog[data-page-export-kind="document"][open]').count(), 0);
   await req(`/api/pages/${exportDoc.id}/sharing/people/guest`, 'PUT', { permission: 'full' });
   await visitor.reload();
   await openDocumentExport(visitor);
