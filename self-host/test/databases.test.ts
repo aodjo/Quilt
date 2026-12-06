@@ -805,6 +805,52 @@ test('form relation answers only use readable, live rows from the configured tar
     assert.equal((await f.req('', publicPickPath)).status, 404);
     assert.equal((await submit('', publicPath, ['alpha'])).status, 400);
     assert.deepEqual((await f.get()).rows.map(({ cells }) => cells.project), [['beta'], undefined, ['alpha']]);
+
+    const publicationPath = `/api/hosting/pages/${target.id}/publication`;
+    const publish = async () => {
+      const published = await f.req('owner', publicationPath, 'PUT', { title: target.title, content: '{}' });
+      assert.equal(published.status, 200, await published.clone().text());
+      return (await published.json() as { publication: { slug: string; updatedAt: number } }).publication;
+    };
+    const original = await publish();
+    assert.deepEqual((await openForm('public')).publicRelationQuestions, ['project']);
+    assert.deepEqual(await publicQuestions(), ['title', 'project']);
+    assert.equal((await f.req('', targetPath)).status, 401);
+    const updateTarget = async (body: object) => {
+      const result = await f.req('owner', `${targetPath}/mutate`, 'POST', body);
+      assert.equal(result.status, 200, await result.clone().text());
+    };
+    await updateTarget({ type: 'row.update', id: 'alpha', cells: { title: 'Renamed project' } });
+    await updateTarget({ type: 'row.add', row: { id: 'unpublished', cells: { title: 'Unpublished project' },
+      createdAt: stamp, updatedAt: stamp } });
+    assert.deepEqual(await (await f.req('', publicPickPath)).json(), [alpha, { id: 'beta', name: 'Beta project' }]);
+    assert.deepEqual(await (await f.req('', `${publicPickPath}?q=Renamed`)).json(), []);
+    assert.equal((await submit('', publicPath, ['unpublished'])).status, 400);
+    const siteAnswer = await submit('', publicPath, ['alpha']);
+    assert.equal(siteAnswer.status, 200, await siteAnswer.clone().text());
+
+    await setTargetVisibility('link');
+    assert.deepEqual(await (await f.req('', `${publicPickPath}?q=Renamed`)).json(), [{ id: 'alpha', name: 'Renamed project' }]);
+    await setTargetVisibility('restricted');
+    const republished = await publish();
+    assert.equal(republished.slug, original.slug);
+    assert.ok(republished.updatedAt > original.updatedAt);
+    assert.deepEqual(await (await f.req('', `${publicPickPath}?q=Renamed`)).json(), [{ id: 'alpha', name: 'Renamed project' }]);
+    assert.deepEqual(await (await f.req('', `${publicPickPath}?q=Unpublished`)).json(), [{ id: 'unpublished', name: 'Unpublished project' }]);
+    await updateTarget({ type: 'row.delete', id: 'beta' });
+    assert.deepEqual(await (await f.req('', `${publicPickPath}?q=Beta`)).json(), []);
+    assert.equal((await submit('', publicPath, ['beta'])).status, 400);
+    const recreatedAt = new Date(Date.parse(stamp) + 1000).toISOString();
+    await updateTarget({ type: 'row.add', row: { id: 'beta', cells: { title: 'Replacement project' },
+      createdAt: recreatedAt, updatedAt: recreatedAt } });
+    assert.deepEqual(await (await f.req('', `${publicPickPath}?q=Beta`)).json(), []);
+    assert.equal((await submit('', publicPath, ['beta'])).status, 400);
+
+    assert.equal((await f.req('owner', publicationPath, 'DELETE')).status, 200);
+    assert.deepEqual(await publicQuestions(), ['title']);
+    assert.equal((await f.req('', publicPickPath)).status, 404);
+    assert.equal((await submit('', publicPath, ['alpha'])).status, 400);
+    assert.deepEqual((await f.get()).rows.slice(-2).map(({ cells }) => cells.project), [['alpha'], ['alpha']]);
   } finally { await f.close(); }
 });
 

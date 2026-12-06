@@ -9962,8 +9962,24 @@ try {
   await relationVisitor.reload();
   await relationVisitor.getByRole('textbox', { name: '제목', exact: true }).waitFor();
   assert.equal(await relationVisitor.locator(relationPicker).count(), 0);
+
+  const relationPublication = `/api/hosting/pages/${relationFormTarget.id}/publication`;
+  await request(owner, relationPublication, 'PUT', { title: '연결할 프로젝트', content: '{}' });
+  await mutate({ type: 'row.update', id: 'alpha', cells: { title: '아직 게시하지 않은 이름' } }, relationFormTarget.id);
+  await relationVisitor.reload();
+  await relationVisitor.getByRole('textbox', { name: '제목', exact: true }).fill('사이트 게시 연결 요청');
+  await relationVisitor.locator(relationPicker).click();
+  await relationVisitor.getByRole('checkbox', { name: '알파 프로젝트', exact: true }).check();
+  assert.equal(await relationVisitor.getByRole('checkbox', { name: '아직 게시하지 않은 이름', exact: true }).count(), 0);
+  await relationVisitor.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
+  await relationVisitor.getByRole('status').getByText(t('dbx.form.submitted'), { exact: true }).waitFor();
+  assert.deepEqual((await request<DbData>(owner, relationFormEndpoint)).rows.map(({ cells }) => cells.project), [['beta'], ['alpha'], ['alpha']]);
+  await request(owner, relationPublication, 'DELETE');
+  await relationVisitor.reload();
+  await relationVisitor.getByRole('textbox', { name: '제목', exact: true }).waitFor();
+  assert.equal(await relationVisitor.locator(relationPicker).count(), 0);
   await relationVisitor.close();
-  console.log('Verified: relation search, selection limit, public exclusions, link-accessible relation answers, and revocation');
+  console.log('Verified: relation search, selection limit, public exclusions, public relation answers, and revocation');
 
   stage = 'form-specific icons, cover placement, and public image access';
   const appearanceDb = await create('양식 꾸미기');

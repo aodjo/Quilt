@@ -244,25 +244,23 @@ export function createHost(
         privateAssets.push(key);
       }
     }
-    const existing = db.sqlite
-      .prepare('SELECT slug FROM published_pages WHERE page_id=?')
-      .get(page.id);
-    const slug = existing?.slug ?? randomBytes(24).toString('base64url'),
-      now = Date.now();
     const title = body.title;
-    db.atomic(() => {
-      db.sqlite
+    const { slug, updatedAt } = db.atomic(() => {
+      const publication = db.sqlite
         .prepare(
-          'INSERT INTO published_pages VALUES (?,?,?,?,?,?) ON CONFLICT(page_id) DO UPDATE SET title=excluded.title, content=excluded.content, updated_at=excluded.updated_at',
+          `INSERT INTO published_pages VALUES (?,?,?,?,?,?) ON CONFLICT(page_id) DO UPDATE SET
+            title=excluded.title, content=excluded.content, updated_at=MAX(published_pages.updated_at+1, excluded.updated_at)
+            RETURNING slug, updated_at AS updatedAt`,
         )
-        .run(page.id, slug, c.get('userId'), title, serialized, now);
+        .get(page.id, randomBytes(24).toString('base64url'), c.get('userId'), title, serialized, Date.now())!;
       db.sqlite.prepare('DELETE FROM public_asset_grants WHERE page_id=?').run(page.id);
       for (const key of privateAssets)
         db.sqlite
           .prepare('INSERT INTO public_asset_grants(page_id,asset_key) VALUES (?,?)')
           .run(page.id, key);
+      return publication;
     });
-    return c.json({ publication: { slug, url: `${origin}/s/${slug}`, updatedAt: now } });
+    return c.json({ publication: { slug, url: `${origin}/s/${slug}`, updatedAt } });
   });
   app.delete('/api/hosting/pages/:pageId/publication', async (c) => {
     const page = await getPage(c.env.DB, c.req.param('pageId'));

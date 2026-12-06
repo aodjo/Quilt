@@ -730,9 +730,21 @@ function rowCopySourcesAvailable(page: Page, sourceIds: string[], actorId: strin
   };
 }
 
+interface FormRelationPublication {
+  slug: string;
+  updatedAt: number;
+}
+
 interface FormRelationSelection {
   actorId: string | null;
-  targets: Array<{ id: string; createdAt: number; updatedAt: number; token: string | null; pageIds: string[] }>;
+  targets: Array<{
+    id: string;
+    createdAt: number;
+    updatedAt: number;
+    token: string | null;
+    pageIds: string[];
+    publication?: FormRelationPublication;
+  }>;
 }
 
 function formRelationPreconditions(page: Page, selection?: FormRelationSelection) {
@@ -747,8 +759,12 @@ function formRelationPreconditions(page: Page, selection?: FormRelationSelection
         OR (content.content ->> '_commit') IS NOT (selection.value ->> 'token')
         OR target.type<>'database' OR NULLIF(target.wrapped_key,'') IS NOT NULL OR COALESCE(target.scope,'') NOT IN ('personal','team')
         OR ${pageArchiveExistsSql('target.id')}
-        OR COALESCE(CASE WHEN request.actor IS NULL THEN (${linkPermissionRankQuery('target.id')})
-          ELSE (${pagePermissionRankQuery(true, 'target.id', 'request.actor')}) END,0)<1
+        OR COALESCE(CASE WHEN request.actor IS NOT NULL THEN (${pagePermissionRankQuery(true, 'target.id', 'request.actor')})
+          WHEN (selection.value ->> 'publication') IS NOT NULL THEN EXISTS(
+            SELECT 1 FROM published_pages publication WHERE publication.page_id=target.id
+              AND publication.slug=(selection.value ->> '$.publication.slug')
+              AND publication.updated_at=(selection.value ->> '$.publication.updatedAt'))
+          ELSE (${linkPermissionRankQuery('target.id')}) END,0)<1
         OR EXISTS(SELECT 1 FROM json_each(selection.value -> 'pageIds') selected
           LEFT JOIN pages_meta child ON child.id=selected.value
           WHERE child.id IS NULL OR child.parent_id IS NOT target.id OR child.workspace_id IS NOT target.workspace_id
@@ -2783,24 +2799,54 @@ async function publicFormRelations(db: D1Database, page: Page, properties: DbPro
     JOIN page_content content ON content.page_id=target.id AND content.type='database'
     WHERE target.id IN (SELECT value FROM json_each(?)) AND target.workspace_id IS ?
       AND target.type='database' AND NULLIF(target.wrapped_key,'') IS NULL AND target.scope IN ('personal','team')
-      AND NOT ${pageArchiveExistsSql('target.id')} AND COALESCE((${linkPermissionRankQuery('target.id')}),0)>=1`)
+      AND NOT ${pageArchiveExistsSql('target.id')}
+      AND (COALESCE((${linkPermissionRankQuery('target.id')}),0)>=1 OR EXISTS(
+        SELECT 1 FROM published_pages publication WHERE publication.page_id=target.id
+          AND CASE WHEN json_valid(publication.content) THEN json_type(publication.content, '$.rows')='array' END))`)
     .bind(JSON.stringify(targets), page.workspaceId ?? null).all<{ id: string }>();
   const readable = new Set(results.map(({ id }) => id));
   return new Set(relations.filter(({ target }) => readable.has(target)).map(({ id }) => id));
 }
 
 async function readFormRelationTarget(db: D1Database, page: Page, id: string, actorId: string | null) {
-  const target = actorId ? await readRelatedDatabase(db, actorId, page, id) : await linkReadableDatabase(db, id, page);
-  if (!target || !await db.prepare(`SELECT 1 WHERE NOT ${pageArchiveExistsSql('?')}`).bind(id).first()) return null;
-  const snapshot = 'data' in target ? target : { page: target, ...await stored(db, target) };
-  const targetPage = snapshot.page;
-  const pageIds = snapshot.data.rows.flatMap(({ pageId }) => pageId ? [pageId] : []);
+  const targetPage = await getPage(db, id);
+  if (!targetPage || targetPage.type !== 'database' || targetPage.wrappedKey || targetPage.workspaceId !== page.workspaceId ||
+      !(await db.prepare(`SELECT 1 WHERE NOT ${pageArchiveExistsSql('?')}`).bind(id).first())) return null;
+
+  let publication: FormRelationPublication | undefined;
+  let publishedRows: Map<string, { createdAt: string; name: string }> | undefined;
+  if (actorId) {
+    if (!(await pagePermission(db, actorId, targetPage))) return null;
+  } else if (!(await linkPermission(db, targetPage))) {
+    const published = await db.prepare(`SELECT slug, updated_at AS updatedAt, content FROM published_pages
+      WHERE page_id=? AND CASE WHEN json_valid(content) THEN json_type(content, '$.rows')='array' END`)
+      .bind(id).first<FormRelationPublication & { content: string }>();
+    if (!published) return null;
+    const data = normalizeDatabase(JSON.parse(published.content));
+    publication = { slug: published.slug, updatedAt: published.updatedAt };
+    publishedRows = new Map(data.rows.map((row) => [row.id, { createdAt: row.createdAt, name: rowTitle(data, row) }]));
+  }
+
+  let snapshot: Awaited<ReturnType<typeof stored>>;
+  try {
+    snapshot = await stored(db, targetPage, !publication);
+  } catch (error) {
+    if (error instanceof HttpError) return null;
+    throw error;
+  }
+  const candidates = snapshot.data.rows.flatMap((row) => {
+    const published = publishedRows?.get(row.id);
+    if (publishedRows && published?.createdAt !== row.createdAt) return [];
+    return [{ id: row.id, pageId: row.pageId, name: published?.name ?? rowTitle(snapshot.data, row) }];
+  });
+  const pageIds = candidates.flatMap(({ pageId }) => pageId ? [pageId] : []);
   const selectable = pageIds.length ? new Set((await db.prepare(`SELECT child.id FROM pages_meta child
     LEFT JOIN page_archives marker ON marker.page_id=child.id AND marker.page_created_at=child.created_at
     WHERE child.id IN (SELECT value FROM json_each(?)) AND child.parent_id=? AND child.workspace_id IS ?
       AND child.type='doc' AND NULLIF(child.wrapped_key,'') IS NULL AND child.scope IN ('personal','team') AND marker.page_id IS NULL`)
     .bind(JSON.stringify(pageIds), targetPage.id, targetPage.workspaceId ?? null).all<{ id: string }>()).results.map(({ id }) => id)) : undefined;
-  return { ...snapshot, rows: snapshot.data.rows.filter(({ pageId }) => !pageId || selectable?.has(pageId)) };
+  const rows = candidates.filter(({ pageId }) => !pageId || selectable?.has(pageId));
+  return { page: targetPage, updatedAt: snapshot.content.updatedAt, token: snapshot.token, rows, publication };
 }
 
 async function formRelationOptions(db: D1Database, page: Page, data: DbData, actorId: string | null, propertyId: string,
@@ -2810,8 +2856,8 @@ async function formRelationOptions(db: D1Database, page: Page, data: DbData, act
   const target = targetId && await readFormRelationTarget(db, page, targetId, actorId);
   if (!target) return [];
   const choices: DbFormReference[] = [];
-  for (const row of target.rows) {
-    const option = { id: row.id, name: rowTitle(target.data, row) };
+  for (const { id, name } of target.rows) {
+    const option = { id, name };
     if (filter(option)) choices.push(option);
     if (choices.length === limit) break;
   }
@@ -2839,11 +2885,12 @@ async function formRelationAnswers(db: D1Database, page: Page, actorId: string |
     const selected = added.map((rowId) => rows.get(String(rowId)) ?? deny('A related page is no longer available', 400));
     let guard = selection.targets.find(({ id }) => id === targetId);
     if (!guard) {
-      guard = { id: targetId, createdAt: target.page.createdAt, updatedAt: target.content.updatedAt, token: target.token, pageIds: [] };
+      guard = { id: targetId, createdAt: target.page.createdAt, updatedAt: target.updatedAt, token: target.token,
+        pageIds: [], publication: target.publication };
       selection.targets.push(guard);
     }
     for (const { pageId } of selected) if (pageId && !guard.pageIds.includes(pageId)) guard.pageIds.push(pageId);
-    answers.set(id, selected.map((row) => ({ id: row.id, name: rowTitle(target.data, row) })));
+    answers.set(id, selected.map(({ id, name }) => ({ id, name })));
   }
   return { selection, answers };
 }
