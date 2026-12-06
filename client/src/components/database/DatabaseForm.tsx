@@ -2,7 +2,8 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ExternalLink, Link2, Plus, Settings2, Trash2 } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
-  ApiError, getDatabaseForm, getDatabaseFormSharing, getPublicDatabaseForm, setDatabaseFormSharing,
+  ApiError, getDatabaseForm, getDatabaseFormEmailPreference, getDatabaseFormSharing, getPublicDatabaseForm,
+  setDatabaseFormEmailPreference, setDatabaseFormSharing,
   submitDatabaseForm, submitPublicDatabaseForm,
 } from '../../lib/api';
 import { databaseFormResponsePath, publicDatabaseFormResponsePath } from '../../lib/databaseFormPath';
@@ -14,7 +15,7 @@ import {
   MAX_DATABASE_PROPERTY_NAME_LENGTH, MAX_DATABASE_PROPERTY_OPTIONS,
 } from '../../../../worker/src/lib/database-types';
 import type {
-  DbData, DbFormAudience, DbFormChoiceDisplay, DbFormNewProperty, DbFormPropertyEdit, DbFormPropertyType, DbFormQuestion,
+  DbData, DbFormAudience, DbFormChoiceDisplay, DbFormEmailPreference, DbFormNewProperty, DbFormPropertyEdit, DbFormPropertyType, DbFormQuestion,
   DbFormResponseQuestion, DbFormResponseSchema, DbFormSharing, DbFormSubmissionAccess, DbFormSubmitResult, DbFormSubmitScreen,
   DbFormView, DbOption, DbValue, DbView,
 } from '../../../../worker/src/lib/database-types';
@@ -353,6 +354,48 @@ function FormChoiceEditor({ options, existingIds, onChange }: {
   </div>;
 }
 
+function FormEmailPreference({ databaseId, viewId }: { databaseId: string; viewId: string }) {
+  const { t } = useI18n();
+  const [preference, setPreference] = useState<DbFormEmailPreference>();
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const noteId = useId();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void getDatabaseFormEmailPreference(databaseId, viewId, controller.signal).then((result) => {
+      if (!controller.signal.aborted) setPreference(result);
+    }, () => {
+      if (!controller.signal.aborted) setFailed(true);
+    });
+    return () => controller.abort();
+  }, [databaseId, viewId]);
+
+  const update = async (enabled: boolean) => {
+    setSaving(true);
+    setFailed(false);
+    try {
+      setPreference(await setDatabaseFormEmailPreference(databaseId, viewId, enabled));
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const reason = preference && (!preference.mailConfigured ? 'dbx.form.emailUnavailable'
+    : !preference.emailVerified ? 'dbx.form.emailUnverified' : undefined);
+  return <div>
+    <label className="qdb-form-check">
+      <input type="checkbox" checked={preference?.enabled ?? false}
+        disabled={!preference || saving || (!!reason && !preference.enabled)}
+        aria-describedby={reason ? noteId : undefined} onChange={(event) => void update(event.currentTarget.checked)} />
+      {t('dbx.form.emailCopy')}
+    </label>
+    {reason && <p id={noteId} className="qdb-form-hint">{t(reason)}</p>}
+    {failed && <p role="alert">{t('dbx.form.emailPreferenceFailed')}</p>}
+  </div>;
+}
+
 function FormEditor({ databaseId, data, view, onSave, respondentName }: {
   databaseId: string;
   data: DbData;
@@ -506,6 +549,7 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
           <textarea value={form.submitScreen?.confirmationBody ?? ''} maxLength={4000}
             onChange={(event) => updateSubmitScreen({ confirmationBody: event.target.value })} />
         </label>
+        {showSubmitScreen && <FormEmailPreference key={view.id} databaseId={databaseId} viewId={view.id} />}
       </div>
     </fieldset>}
     {preview ? <ResponseForm schema={{ ...schema, responseIdentity: previewIdentity }} /> : <fieldset className="qdb-form-fields" disabled={busy}>

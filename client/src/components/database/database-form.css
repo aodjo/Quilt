@@ -57,7 +57,7 @@
   gap: 12px;
 }
 
-.qdb-form-submit-settings-fields > label:nth-child(n+3) {
+.qdb-form-submit-settings-fields > :nth-child(n+3) {
   grid-column: 1 / -1;
 }
 

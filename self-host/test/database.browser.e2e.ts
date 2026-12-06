@@ -47,7 +47,8 @@ const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`
 const host = createHost(
   db,
   new FileBucket(join(directory, 'uploads')),
-  { SESSION_SECRET: 'database-browser-fixture-secret-with-32-characters', PUBLIC_ORIGIN: origin },
+  { SESSION_SECRET: 'database-browser-fixture-secret-with-32-characters', PUBLIC_ORIGIN: origin,
+    FORM_EMAIL_FROM: 'Quilt <forms@example.test>', RESEND_API_KEY: 'browser-fixture-no-delivery' },
   join(root, 'client/dist'),
 );
 server.on('request', getRequestListener(host.fetch));
@@ -9547,6 +9548,9 @@ try {
   await shareDialog.getByRole('button', { name: t('dbx.close'), exact: true }).click();
   await formEditor.getByRole('button', { name: t('dbx.form.settings'), exact: true }).click();
   const submitSettings = formEditor.getByRole('group', { name: t('dbx.form.submitScreen'), exact: true });
+  const emailCopy = submitSettings.getByRole('checkbox', { name: t('dbx.form.emailCopy'), exact: true });
+  await emailCopy.click();
+  await submitSettings.getByRole('checkbox', { name: t('dbx.form.emailCopy'), checked: true }).waitFor();
   const customSubmit = '의견 보내기';
   const confirmationTitle = '의견을 받았습니다';
   const confirmationBody = '응답해 주셔서 감사합니다.\n다음 회의에서 검토할게요.';
@@ -9559,6 +9563,7 @@ try {
   assert.equal(await previewSubmit.isDisabled(), true);
   assert.equal(await previewSubmit.getAttribute('data-color'), 'purple');
   await formEditor.getByRole('button', { name: t('dbx.form.editor'), exact: true }).click();
+  await submitSettings.getByRole('checkbox', { name: t('dbx.form.emailCopy'), checked: true }).waitFor();
   await formEditor.getByRole('button', { name: t('dbx.form.save'), exact: true }).click();
   await formEditor.getByRole('status').getByText(t('dbx.form.saved'), { exact: true }).waitFor();
   const formVisitor = await browser.newPage({ locale: 'ko-KR' });
@@ -9576,6 +9581,11 @@ try {
   assert.equal(afterPublic.rows.length, 4);
   assert.equal(afterPublic.rows[3].cells.title, '외부 사용자의 응답');
   assert.equal(afterPublic.rows[3].createdBy, undefined);
+  const queuedCopies = db.sqlite.prepare('SELECT recipient,body FROM database_form_email_outbox').all();
+  assert.deepEqual(queuedCopies.map(({ recipient }) => recipient), ['owner@example.test']);
+  assert.ok(String(queuedCopies[0].body).includes('외부 사용자의 응답'));
+  await emailCopy.click();
+  await submitSettings.getByRole('checkbox', { name: t('dbx.form.emailCopy'), checked: false }).waitFor();
   await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
   await audience.selectOption('closed');
   const [closed] = await Promise.all([

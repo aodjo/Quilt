@@ -1,7 +1,7 @@
 import { getPreferredLocale } from '../i18n/locale';
 import { databaseReaderCalendarHeaders } from './databaseCalendar';
 import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
-import type { DbConditionalColorOperation, DbConditionalColorRule, DbFormAudience, DbFormResponseSchema, DbFormSharing,
+import type { DbConditionalColorOperation, DbConditionalColorRule, DbFormAudience, DbFormEmailPreference, DbFormResponseSchema, DbFormSharing,
   DbFormSubmissionAccess, DbFormSubmissionPage, DbFormSubmitResult, DbLinkedPropertyOperation } from '../../../worker/src/lib/database-types';
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
 import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-types';
@@ -1206,6 +1206,18 @@ export function setDatabaseFormSharing(databaseId: string, viewId: string, setti
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(settings),
+  });
+}
+
+export function getDatabaseFormEmailPreference(databaseId: string, viewId: string, signal?: AbortSignal) {
+  return request<DbFormEmailPreference>(`${databaseFormPath(databaseId, viewId)}/email-copy`, { signal });
+}
+
+export function setDatabaseFormEmailPreference(databaseId: string, viewId: string, enabled: boolean) {
+  return request<DbFormEmailPreference>(`${databaseFormPath(databaseId, viewId)}/email-copy`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
   });
 }
 
