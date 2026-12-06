@@ -4,6 +4,7 @@ import type {
   DbButtonEditPages,
   DbButtonMessagePart,
   DbButtonSettings,
+  DbButtonStep,
   DbChartConfig,
   DbConditionalColorRule,
   DbChartGroupScope,
@@ -33,7 +34,7 @@ import type {
   DbView,
 } from './database-types';
 import { validateFormula } from './database-formula';
-import { databaseButtonUrl } from './database-button';
+import { databaseButtonSteps, databaseButtonUrl } from './database-button';
 import { isCompleteDatabaseFilter } from './database-filter-match';
 import {
   DATABASE_OPTION_COLORS as COLORS,
@@ -553,6 +554,26 @@ function buttonSettings(raw: unknown): DbButtonSettings {
     };
   }
   if (settings.open?.kind === 'created' && !settings.create) fail('The button must create a page before opening it');
+  if (value.order !== undefined) {
+    const steps = databaseButtonSteps(settings);
+    const requested = array(value.order, 'button step order').map((step) => {
+      if (typeof step !== 'string' || !steps.includes(step as DbButtonStep)) return fail('Unknown button step');
+      return step as DbButtonStep;
+    });
+    if (requested.length !== steps.length || new Set(requested).size !== steps.length)
+      return fail('The button step order must include every step once');
+    if (requested.some((step, index) => step !== steps[index])) settings.order = requested;
+  }
+  return settings;
+}
+
+export function databaseButtonForRun(data: DbData, action: Extract<DbMutation, { type: 'row.runButton' }>) {
+  const trigger = data.schema.properties.find(({ id }) => id === action.propertyId);
+  const settings = trigger?.type === 'button' ? trigger.button : undefined;
+  if (!settings || (!settings.edits?.length && !settings.open && !settings.create && !settings.notify && !settings.editPages?.length))
+    return fail('This button has no actions');
+  if (JSON.stringify(settings) !== JSON.stringify(buttonSettings(action.expected)))
+    return fail('This button changed. Open it again before running it.');
   return settings;
 }
 
@@ -2457,12 +2478,8 @@ export function applyDatabaseMutation(
       break;
     }
     case 'row.runButton': {
-      const trigger = findProperty(action.propertyId);
-      const settings = trigger.type === 'button' ? trigger.button : undefined;
-      if (!settings || (!settings.edits?.length && !settings.open && !settings.create && !settings.notify && !settings.editPages?.length))
-        return fail('This button has no actions');
-      if (JSON.stringify(settings) !== JSON.stringify(buttonSettings(action.expected)))
-        return fail('This button changed. Open it again before running it.');
+      const settings = databaseButtonForRun(data, action);
+      if (action.phase || settings.order) return data;
       const cells = buttonCells(settings);
       if (!applyRowEdits([{ row: findRow(action.id), cells }], 'replace')) return data;
       break;

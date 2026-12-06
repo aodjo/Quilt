@@ -93,12 +93,15 @@ export type DbButtonMessagePart =
   | { type: 'context'; value: (typeof BUTTON_MESSAGE_CONTEXT)[number] };
 export const buttonMessageProperty = (property: Pick<DbProperty, 'type'>) =>
   !['button', 'file', 'relation'].includes(property.type);
+export type DbButtonStep = 'confirm' | 'editRow' | `editPages:${number}` | 'create' | 'notify';
+export type DbButtonPhase = 'beforeConfirmation' | 'afterConfirmation';
 export interface DbButtonSettings {
   label?: string;
   confirm?: { message: string; accept: string; cancel: string };
   open?: DbButtonOpen;
   edits?: DbButtonEdit[];
   editPages?: DbButtonEditPages[];
+  order?: DbButtonStep[];
   notify?: {
     recipients: { kind: 'people'; userIds: string[] } | { kind: 'property'; propertyId: string };
     message: string | DbButtonMessagePart[];
@@ -480,7 +483,7 @@ export type DbMutation =
     }
   | { type: 'row.add'; row: DbRow; templateId?: string | null; viewId?: string }
   | { type: 'row.update'; id: string; cells: Record<string, DbValue>; historyId?: string }
-  | { type: 'row.runButton'; id: string; propertyId: string; expected: DbButtonSettings; requestId?: string }
+  | { type: 'row.runButton'; id: string; propertyId: string; expected: DbButtonSettings; requestId?: string; phase?: DbButtonPhase }
   | { type: 'row.bulkUpdate'; ids: string[]; cells: Record<string, DbValue>; mode?: 'replace' | 'add' | 'remove'; historyId?: string }
   | {
       type: 'row.paste';

@@ -21,6 +21,7 @@ import {
 } from '../lib/database-types';
 import {
   normalizeDatabase,
+  databaseButtonForRun,
   applyDatabaseConditionalColorOperation,
   applyDatabaseMutation,
   databaseBulkRowCopyGroups,
@@ -62,6 +63,7 @@ import {
 import { databaseRowLayoutTabRelation, databaseRowLayoutTabRows } from '../lib/database-row-layout';
 import { evaluateDatabase } from '../lib/database-formula';
 import { renderDatabaseButtonMessage } from '../lib/database-button-message';
+import { databaseButtonSteps, databaseButtonUsesSequence } from '../lib/database-button';
 import { compileFilterExpressions, filterConditions } from '../lib/database-filters';
 import { matchesDatabaseFilter } from '../lib/database-filter-match';
 import { databaseRowValue, projectChartGroupScopes } from '../lib/database-chart';
@@ -1886,7 +1888,7 @@ function buttonTargetCells(edits: DbButtonEdit[], data: DbData) {
 }
 
 async function prepareButtonItem(
-  db: D1Database, target: ButtonDatabaseWrite, create: NonNullable<DbButtonSettings['create']>, actor: string, now: Date,
+  target: ButtonDatabaseWrite, create: NonNullable<DbButtonSettings['create']>, actor: string, now: Date,
 ): Promise<DbButtonCreatedItem> {
   const data = target.data;
   if (create.templateId && !data.templates?.some(({ id }) => id === create.templateId))
@@ -1900,7 +1902,6 @@ async function prepareButtonItem(
     ...(create.templateId !== undefined && { templateId: create.templateId }),
   };
   const next = applyDatabaseMutation(data, add, actor);
-  await validateReferences(db, actor, target.page, next, target.previous.data);
   const row = next.rows.find(({ id }) => id === rowId)!;
   const child = await materializeTemplateRow(data, next, add, actor);
   const pageId = row.pageId ?? (row.pageId = newId());
@@ -1940,7 +1941,8 @@ async function prepareButtonPageEdits(
     candidates = candidates.filter(matches);
   }
   if (!candidates.length) return;
-  const pageIds = candidates.flatMap(({ pageId }) => pageId ? [pageId] : []);
+  const plannedChildren = new Set(target.children.map(({ pageId }) => pageId));
+  const pageIds = candidates.flatMap(({ pageId }) => pageId && !plannedChildren.has(pageId) ? [pageId] : []);
   if (pageIds.length) {
     const { sql, values } = buttonEditedPagesAvailable(page, pageIds, actor);
     if (!(await db.prepare(`SELECT 1 WHERE ${sql}`).bind(...values).first()))
@@ -1952,6 +1954,47 @@ async function prepareButtonPageEdits(
   }, actor);
 }
 
+async function databaseButtonReceipt(
+  db: D1Database, source: Page, id: string, actor: string, hash: string,
+): Promise<{ created?: DbButtonCreatedItem } | undefined> {
+  const existing = await db.prepare(`SELECT actor_id,request_hash,
+    target_id AS databaseId,row_id AS rowId,child_id AS pageId
+    FROM database_button_runs WHERE source_id=? AND source_created_at=? AND request_id=?`)
+    .bind(source.id, source.createdAt, id).first<{ actor_id: string; request_hash: string } &
+      { [Key in keyof DbButtonCreatedItem]: string | null }>();
+  if (!existing) return;
+  if (existing.actor_id !== actor || existing.request_hash !== hash)
+    return deny('This button request was already used', 409);
+  const { databaseId, rowId, pageId } = existing;
+  return { created: databaseId && rowId && pageId ? { databaseId, rowId, pageId } : undefined };
+}
+
+async function prepareButtonNotification(
+  c: Context<AppEnv>, plan: ButtonDatabaseWrite, rowId: string, notify: NonNullable<DbButtonSettings['notify']>,
+  authorName: string, ranAt: Date,
+) {
+  const { page, data } = plan;
+  const row = data.rows.find(({ id }) => id === rowId)!;
+  const recipients = notify.recipients;
+  let recipientIds: string[];
+  if (recipients.kind === 'people') recipientIds = recipients.userIds;
+  else {
+    if (!data.schema.properties.some(({ id, type }) => id === recipients.propertyId && type === 'person'))
+      return deny('The button People property is unavailable', 409);
+    const values = row.cells[recipients.propertyId];
+    recipientIds = Array.isArray(values) ? values.filter((value): value is string => typeof value === 'string') : [];
+  }
+  if (!recipientIds.length) return;
+  try {
+    return {
+      recipientIds,
+      message: await renderDatabaseButtonMessage(c.env.DB, page, data, row, notify.message, authorName, ranAt),
+    };
+  } catch (error) {
+    return deny(error instanceof Error ? error.message : 'The notification message could not be calculated.', 400);
+  }
+}
+
 async function runButtonWithEffects(
   c: Context<AppEnv>,
   databaseId: string,
@@ -1959,37 +2002,41 @@ async function runButtonWithEffects(
 ): Promise<DatabaseMutationResult> {
   const db = c.env.DB;
   const actor = c.get('userId');
-  const requestId = normalizeDatabaseHistoryId(action.requestId);
+  const pressId = normalizeDatabaseHistoryId(action.requestId);
+  const phase = action.phase;
+  if (phase !== undefined && phase !== 'beforeConfirmation' && phase !== 'afterConfirmation')
+    return deny('Invalid button execution phase');
+  // Request IDs supplied by callers cannot contain a colon.
+  const requestId = phase ? `${pressId}:${phase}` : pressId;
   const hash = await requestFingerprint(JSON.stringify([action.id, action.propertyId, action.expected]));
   const ranAt = new Date();
   for (let attempt = 0; attempt < 8; attempt++) {
     const source = await allowed(c, databaseId, true);
     const old = await stored(db, source);
     const key = [source.id, source.createdAt, requestId];
-    const existing = await db.prepare(`SELECT actor_id,request_hash,
-      target_id AS databaseId,row_id AS rowId,child_id AS pageId
-      FROM database_button_runs WHERE source_id=? AND source_created_at=? AND request_id=?`)
-      .bind(...key).first<{ actor_id: string; request_hash: string } &
-        { [Key in keyof DbButtonCreatedItem]: string | null }>();
+    const existing = await databaseButtonReceipt(db, source, requestId, actor, hash);
     if (existing) {
-      if (existing.actor_id !== actor || existing.request_hash !== hash)
-        return deny('This button request was already used', 409);
-      const { databaseId, rowId, pageId } = existing;
-      if (databaseId && rowId && pageId) {
-        await validateButtonOpenPage(c, source, pageId);
-        return { page: source, data: old.data, buttonCreatedItem: { databaseId, rowId, pageId } };
-      }
-      return { page: source, data: old.data };
+      if (existing.created) await validateButtonOpenPage(c, source, existing.created.pageId);
+      return { page: source, data: old.data, buttonCreatedItem: existing.created };
     }
 
-    const settings = old.data.schema.properties.find(({ id }) => id === action.propertyId)?.button;
-    if (!settings || (!settings.create && !settings.notify && !settings.editPages?.length))
-      return deny('The button actions have changed', 409);
+    const settings = databaseButtonForRun(old.data, action);
+    if (!old.data.rows.some(({ id }) => id === action.id)) return deny('Row not found', 404);
+    const steps = databaseButtonSteps(settings);
+    const confirmationIndex = steps.indexOf('confirm');
+    if ((confirmationIndex > 0) !== (phase !== undefined)) return deny('Invalid button execution phase', 409);
+    const previousPhase = phase === 'afterConfirmation'
+      ? await databaseButtonReceipt(db, source, `${pressId}:beforeConfirmation`, actor, hash)
+      : undefined;
+    if (phase === 'afterConfirmation' && !previousPhase)
+      return deny('Run the steps before confirmation first', 409);
+    const activeSteps = phase === 'beforeConfirmation' ? steps.slice(0, confirmationIndex)
+      : phase === 'afterConfirmation' ? steps.slice(confirmationIndex + 1) : steps;
     const sourceWrite: ButtonDatabaseWrite = {
-      page: source, previous: old, data: applyDatabaseMutation(old.data, action, actor),
-      children: [], editedPages: new Set(),
+      page: source, previous: old, data: old.data, children: [], editedPages: new Set(),
     };
-    if (settings.open?.kind === 'page') await validateButtonOpenPage(c, source, settings.open.pageId);
+    if (phase !== 'beforeConfirmation' && settings.open?.kind === 'page')
+      await validateButtonOpenPage(c, source, settings.open.pageId);
     const plans = new Map([[source.id, sourceWrite]]);
     const loadTarget = async (id: string | null): Promise<ButtonDatabaseWrite> => {
       const targetId = id ?? source.id;
@@ -2002,37 +2049,41 @@ async function runButtonWithEffects(
       plans.set(targetId, target);
       return target;
     };
-    for (const edit of settings.editPages ?? [])
-      await prepareButtonPageEdits(c, await loadTarget(edit.databaseId), edit, plans, ranAt);
-    const edited = sourceWrite.data;
-    const created = settings.create
-      ? await prepareButtonItem(db, await loadTarget(settings.create.databaseId), settings.create, actor, ranAt)
-      : undefined;
-    const recipients = settings.notify?.recipients;
-    const trigger = edited.rows.find(({ id }) => id === action.id)!;
-    let recipientIds: string[] | undefined;
-    if (recipients?.kind === 'people') recipientIds = recipients.userIds;
-    else if (recipients?.kind === 'property') {
-      if (!edited.schema.properties.some(({ id, type }) => id === recipients.propertyId && type === 'person'))
-        return deny('The button People property is unavailable', 409);
-      const values = trigger.cells[recipients.propertyId];
-      recipientIds = Array.isArray(values) ? values.filter((value): value is string => typeof value === 'string') : [];
-    }
     const activity = workspaceActivityActor(c.get('user'));
-    let message: string | undefined;
-    if (settings.notify && recipientIds?.length) {
-      try {
-        message = await renderDatabaseButtonMessage(db, source, edited, trigger, settings.notify.message,
-          activity.authorName, ranAt);
-      } catch (error) {
-        return deny(error instanceof Error ? error.message : 'The notification message could not be calculated.', 400);
+    let created = previousPhase?.created;
+    let notice: Awaited<ReturnType<typeof prepareButtonNotification>>;
+    for (const step of activeSteps) {
+      if (step === 'editRow') {
+        const data = sourceWrite.data;
+        sourceWrite.data = applyDatabaseMutation(data, {
+          type: 'row.update', id: action.id, cells: buttonTargetCells(settings.edits!, data),
+        }, actor);
+      } else if (step === 'create') {
+        created = await prepareButtonItem(await loadTarget(settings.create!.databaseId), settings.create!, actor, ranAt);
+      } else if (step === 'notify') {
+        notice = await prepareButtonNotification(c, sourceWrite, action.id, settings.notify!, activity.authorName, ranAt);
+      } else if (step !== 'confirm') {
+        const edit = settings.editPages![Number(step.slice('editPages:'.length))];
+        await prepareButtonPageEdits(c, await loadTarget(edit.databaseId), edit, plans, ranAt);
       }
     }
+    if (previousPhase?.created && settings.open?.kind === 'created')
+      await validateButtonOpenPage(c, source, previousPhase.created.pageId);
+
     const writes = [];
     for (const plan of plans.values()) {
       const changed = plan.data.revision !== plan.previous.data.revision;
-      if (changed && !plan.children.length) await validateReferences(db, actor, plan.page, plan.data, plan.previous.data);
-      const write = await prepareDatabaseCommit(db, plan.page, plan.previous, plan.data, plan.children,
+      let children = plan.children;
+      if (changed) {
+        const newPageIds = new Set(children.map(({ pageId }) => pageId));
+        const rows = plan.data.rows.map((row) => newPageIds.has(row.pageId ?? '') ? { ...row, pageId: undefined } : row);
+        await validateReferences(db, actor, plan.page, plan.data, plan.previous.data, rows);
+        children = children.map((child) => {
+          const row = plan.data.rows.find(({ id }) => id === child.row.id)!;
+          return { ...child, row, title: rowTitle(plan.data, row) };
+        });
+      }
+      const write = await prepareDatabaseCommit(db, plan.page, plan.previous, plan.data, children,
         changed, undefined, activity, {
           bulkActorId: actor, editorId: actor, trackRowEdits: true, buttonEditedPages: [...plan.editedPages],
         });
@@ -2046,9 +2097,9 @@ async function runButtonWithEffects(
       VALUES (?,?,?,?,CASE WHEN ${writes.map(() => tokenExists).join(' AND ')} THEN ? END,?,?,?)`)
       .bind(...key, actor, ...writes.flatMap(({ id, token }) => [id, token]),
         hash, created?.databaseId ?? null, created?.rowId ?? null, created?.pageId ?? null);
-    const notifications = message !== undefined && recipientIds ? [recordButtonNotifications(db, {
+    const notifications = notice ? [recordButtonNotifications(db, {
       pageId: source.id, generation: source.createdAt, requestId, rowId: action.id,
-      actorName: activity.authorName, message, recipientIds, createdAt: ranAt.getTime(),
+      actorName: activity.authorName, ...notice, createdAt: ranAt.getTime(),
     })] : [];
     try {
       await db.batch([...writes.flatMap(({ statements }) => statements), receipt, ...notifications]);
@@ -2064,7 +2115,7 @@ async function runButtonWithEffects(
 
 async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req.param('id')!): Promise<DatabaseMutationResult> {
   if (action?.type === 'row.history') return reversedRowHistory(c, databaseId, action);
-  if (action?.type === 'row.runButton' && (action.expected?.create || action.expected?.notify || action.expected?.editPages?.length))
+  if (action?.type === 'row.runButton' && (action.phase !== undefined || databaseButtonUsesSequence(action.expected)))
     return runButtonWithEffects(c, databaseId, action);
   let bulkDeleteReceipt: string | undefined;
   let pasteReceipt: DatabaseCommitOptions['pasteReceipt'];

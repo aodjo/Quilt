@@ -368,6 +368,84 @@ test('database button page edits apply matching and all-page actions atomically 
   }
 });
 
+test('reordered database button steps apply edits to newly created pages and pause at confirmation', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Ordered actions');
+    const endpoint = `/api/database/${target.id}`;
+    const readTarget = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    await f.mutate({ type: 'property.add', property: { id: 'started', name: 'Started', type: 'checkbox' } });
+    await f.addRow('launch', 'Launch');
+    assert.equal((await f.req('owner', endpoint + '/mutate', 'POST', {
+      type: 'property.add', property: { id: 'done', name: 'Done', type: 'checkbox' },
+    })).status, 200);
+    const settings: DbButtonSettings = {
+      edits: [{ propertyId: 'started', propertyType: 'checkbox', value: true }],
+      create: { databaseId: target.id, templateId: null,
+        edits: [{ propertyId: 'title', propertyType: 'title', value: 'Initial title' }] },
+      editPages: [{ databaseId: target.id, selection: { kind: 'all' },
+        edits: [{ propertyId: 'title', propertyType: 'title', value: 'Edited after creating' }] }],
+      confirm: { message: 'Continue?', accept: 'Continue', cancel: 'Cancel' },
+      order: ['create', 'editPages:0', 'confirm', 'editRow'],
+      open: { kind: 'created', mode: 'page' },
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'sequence', name: 'Run sequence', type: 'button', button: settings } });
+    const run = { type: 'row.runButton', id: 'launch', propertyId: 'sequence', requestId: crypto.randomUUID(), expected: settings } as const;
+    for (const phase of ['afterConfirmation', undefined] as const) {
+      const response = await f.req('owner', f.endpoint + '/mutate', 'POST', { ...run, phase });
+      assert.equal(response.status, 409);
+    }
+    const before = { ...run, phase: 'beforeConfirmation' as const };
+    const [first, retried] = await Promise.all([f.mutate(before), f.mutate(before)]);
+    assert.ok(first.buttonCreatedItem);
+    assert.deepEqual(retried.buttonCreatedItem, first.buttonCreatedItem);
+    assert.equal(first.rows[0].cells.started, undefined);
+    const created = first.buttonCreatedItem;
+    const afterEarly = await readTarget();
+    assert.deepEqual(afterEarly.rows.map(({ id, pageId, cells }) => [id, pageId, cells.title]),
+      [[created.rowId, created.pageId, 'Edited after creating']]);
+    const createdPage = await f.req('owner', `/api/pages/${created.pageId}`);
+    assert.equal((await createdPage.json() as Page).title, 'Edited after creating');
+
+    const after = { ...run, phase: 'afterConfirmation' as const };
+    const [continued, repeated] = await Promise.all([f.mutate(after), f.mutate(after)]);
+    assert.equal(continued.rows[0].cells.started, true);
+    assert.deepEqual(continued.buttonCreatedItem, created);
+    assert.deepEqual(repeated.buttonCreatedItem, created);
+    assert.equal((await readTarget()).rows.length, 1);
+    assert.deepEqual((await f.get()).schema.properties.find(({ id }) => id === 'sequence')?.button?.order, settings.order);
+  } finally {
+    await f.close();
+  }
+});
+
+test('database button notifications use the row values at the configured step', async () => {
+  const f = await fixture();
+  try {
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    }, headers)).status, 200);
+    await f.addRow('task', 'Original');
+    const settings: DbButtonSettings = {
+      order: ['notify', 'editRow'],
+      edits: [{ propertyId: 'title', propertyType: 'title', value: 'Changed' }],
+      notify: { recipients: { kind: 'people', userIds: ['member'] }, message: [{ type: 'context', value: 'row' }] },
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'action', name: 'Send then change', type: 'button', button: settings } });
+    const result = await f.mutate({
+      type: 'row.runButton', id: 'task', propertyId: 'action', requestId: crypto.randomUUID(), expected: settings,
+    });
+    assert.equal(result.rows[0].cells.title, 'Changed');
+    const response = await f.req('member', '/api/inbox?status=unread', 'GET', undefined, headers);
+    const { items } = await response.json() as { items: Array<{ kind: string; text: string }> };
+    assert.deepEqual(items.filter(({ kind }) => kind === 'buttonNotification').map(({ text }) => text), ['Original']);
+  } finally {
+    await f.close();
+  }
+});
+
 test('database button messages resolve mentions and formulas from the committed trigger row', async () => {
   const f = await fixture();
   try {
