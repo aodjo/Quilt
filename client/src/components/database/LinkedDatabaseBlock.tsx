@@ -25,6 +25,7 @@ import { DatabaseToolbar } from './DatabaseToolbar';
 import { DatabaseSurface } from './DatabaseSurface';
 import type { ChangeOptionColor } from './CellValue';
 import { databaseButtonDestination, type RunDatabaseRowButton } from './DatabaseButtonCell';
+import { databaseButtonNavigationOptions } from './DatabaseButtonConfirmation';
 import { canMoveDatabaseRow, databaseRowMoveItem, DatabaseRowMoveDialog, type DatabaseRowMoveItem } from './DatabaseRowMoveDialog';
 import { useDatabaseRowHistory } from './useDatabaseRowHistory';
 import { useDatabaseHistoryShortcuts } from './useDatabaseHistoryShortcuts';
@@ -230,11 +231,11 @@ export function LinkedDatabaseBlock({
   const currentRow = peek?.sourceId === loadedSourceId ? (data.rows.find(({ id }) => id === peek.row.id) ??
     (peek.expectedRevision !== undefined && data.revision < peek.expectedRevision ? peek.row : undefined)) : undefined;
   const isCurrent = () => mounted.current && api.getWorkspaceId() === workspaceId.current;
-  const openFullRow = async (pageId: string) => {
+  const openFullRow = async (pageId: string, navigationId?: string) => {
     await context.refreshPages();
-    if (isCurrent()) navigate(`/${encodeURIComponent(pageId)}`);
+    if (isCurrent()) navigate(`/${encodeURIComponent(pageId)}`, databaseButtonNavigationOptions(navigationId));
   };
-  const openRow = async (entry: DbRow, expectedRevision?: number, requestedMode?: DbRowOpenMode) => {
+  const openRow = async (entry: DbRow, expectedRevision?: number, requestedMode?: DbRowOpenMode, navigationId?: string) => {
     const mode = requestedMode ?? rowOpenMode(selectedView);
     if (openingRow.current || (entry.id === currentRow?.id && mode === peek?.mode) || !isCurrent()) return;
     openingRow.current = true;
@@ -244,7 +245,7 @@ export function LinkedDatabaseBlock({
       if (!isCurrent()) return;
       if (mode === 'page') {
         const { pageId } = await api.databaseRowPage(loadedSourceId, entry.id, workspaceId.current);
-        if (isCurrent()) await openFullRow(pageId);
+        if (isCurrent()) await openFullRow(pageId, navigationId);
       } else {
         setPeek({ sourceId: loadedSourceId, row: entry, mode, expectedRevision });
       }
@@ -337,7 +338,7 @@ export function LinkedDatabaseBlock({
     const destination = databaseButtonDestination(updated, expected, phase);
     if (destination?.kind === 'row') {
       const item = updated.rows.find((entry) => entry.id === id);
-      if (item) await openRow(item, updated.revision, destination.mode);
+      if (item) await openRow(item, updated.revision, destination.mode, phase === 'beforeConfirmation' ? requestId : undefined);
     }
     return updated;
   };

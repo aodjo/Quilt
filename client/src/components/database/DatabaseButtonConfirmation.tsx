@@ -1,9 +1,10 @@
 import { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { useLocation } from 'react-router-dom';
+import { useLocation, type Location } from 'react-router-dom';
 
 interface Confirmation {
   locationKey: string;
+  navigationId?: string;
   message: string;
   accept: string;
   cancel: string;
@@ -13,6 +14,22 @@ interface Confirmation {
   onCancel: () => void;
 }
 
+interface ScopedConfirmation {
+  request: Confirmation;
+  locationKey: string;
+  navigationId?: string;
+}
+
+export function databaseButtonNavigationOptions(navigationId?: string) {
+  return navigationId ? { state: { databaseButtonNavigationId: navigationId } } : undefined;
+}
+
+function confirmationAtLocation(current: ScopedConfirmation | undefined, location: Location) {
+  if (!current || current.locationKey === location.key) return current;
+  if (current.navigationId && current.navigationId === location.state?.databaseButtonNavigationId)
+    return { request: current.request, locationKey: location.key };
+}
+
 const ConfirmationContext = createContext<(confirmation: Confirmation) => void>(() => {
   throw new Error('Database button confirmation is unavailable');
 });
@@ -20,22 +37,28 @@ const ConfirmationContext = createContext<(confirmation: Confirmation) => void>(
 export const useDatabaseButtonConfirmation = () => useContext(ConfirmationContext);
 
 export function DatabaseButtonConfirmationProvider({ children }: { children: ReactNode }) {
-  const { key } = useLocation();
-  const [confirmation, setConfirmation] = useState<Confirmation>();
-  const activeKey = useRef(key);
+  const location = useLocation();
+  const [confirmation, setConfirmation] = useState<ScopedConfirmation>();
+  const active = useRef(location);
   useLayoutEffect(() => {
-    activeKey.current = key;
-    setConfirmation((current) => current?.locationKey === key ? current : undefined);
-  }, [key]);
+    active.current = location;
+    setConfirmation((current) => confirmationAtLocation(current, location));
+  }, [location]);
   const show = useCallback((request: Confirmation) => {
-    if (request.locationKey === activeKey.current) setConfirmation(request);
+    const scoped = confirmationAtLocation({
+      request,
+      locationKey: request.locationKey,
+      navigationId: request.navigationId,
+    }, active.current);
+    if (scoped) setConfirmation(scoped);
   }, []);
+  const visible = confirmationAtLocation(confirmation, location)?.request;
   return (
     <ConfirmationContext.Provider value={show}>
       {children}
-      {confirmation?.locationKey === key && (
-        <ConfirmationDialog confirmation={confirmation}
-          onClose={() => setConfirmation((current) => current === confirmation ? undefined : current)} />
+      {visible && (
+        <ConfirmationDialog confirmation={visible}
+          onClose={() => setConfirmation((current) => current?.request === visible ? undefined : current)} />
       )}
     </ConfirmationContext.Provider>
   );

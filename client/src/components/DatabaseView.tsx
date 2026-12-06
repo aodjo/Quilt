@@ -70,6 +70,7 @@ import { DatabaseSurface } from './database/DatabaseSurface';
 import type { ChangeOptionColor } from './database/CellValue';
 import type { DbRowOpenMode } from '../../../worker/src/lib/database-types';
 import { databaseButtonDestination, type RunDatabaseRowButton } from './database/DatabaseButtonCell';
+import { databaseButtonNavigationOptions } from './database/DatabaseButtonConfirmation';
 import { DatabaseViewActionDialog } from './database/DatabaseViewActionDialog';
 import { DatabaseViewTabs } from './database/DatabaseViewTabs';
 import { canPinSidebarView } from '../../../worker/src/lib/sidebar-types';
@@ -650,13 +651,13 @@ function DatabasePanel({
     next.delete('rowMode');
     setParams(next, { replace: true });
   };
-  const navigateToRow = async (childId: string) => {
+  const navigateToRow = async (childId: string, navigationId?: string) => {
     if (!publicLink) await context.refreshPages();
     if (!active.current) return;
     if (rowId) closeRow();
-    navigate(`${publicLink ? '/l' : ''}/${childId}`);
+    navigate(`${publicLink ? '/l' : ''}/${childId}`, databaseButtonNavigationOptions(navigationId));
   };
-  const showRow = async (entry: DbRow, requestedMode?: DbRowOpenMode) => {
+  const showRow = async (entry: DbRow, requestedMode?: DbRowOpenMode, navigationId?: string) => {
     const mode = requestedMode ?? viewOpenMode;
     if ((entry.id === rowId && mode === openMode) || navigatingRow.current) return;
     navigatingRow.current = true;
@@ -670,19 +671,20 @@ function DatabasePanel({
           ? entry.pageId
           : (await api.databaseRowPage(pageId, entry.id, workspaceId)).pageId;
         if (childId) {
-          if (active.current) await navigateToRow(childId);
+          if (active.current) await navigateToRow(childId, navigationId);
           return;
         }
       }
       if (fixedViewId) {
-        navigate(`${databaseViewPath(pageId, fixedViewId)}&row=${encodeURIComponent(entry.id)}${requestedMode && mode !== 'page' ? `&rowMode=${mode}` : ''}`);
+        navigate(`${databaseViewPath(pageId, fixedViewId)}&row=${encodeURIComponent(entry.id)}${requestedMode && mode !== 'page' ? `&rowMode=${mode}` : ''}`,
+          databaseButtonNavigationOptions(navigationId));
         return;
       }
       const next = new URLSearchParams(params);
       next.set('row', entry.id);
       if (requestedMode && mode !== 'page') next.set('rowMode', mode);
       else next.delete('rowMode');
-      setParams(next, { replace: true });
+      setParams(next, { replace: true, ...databaseButtonNavigationOptions(navigationId) });
     } catch (cause) {
       if (active.current)
         setRowOpenError(cause instanceof Error ? cause.message : t('dbx.row.loadFailed'));
@@ -695,7 +697,7 @@ function DatabasePanel({
     const destination = databaseButtonDestination(result, expected, phase);
     if (destination?.kind === 'row') {
       const item = result.rows.find((entry) => entry.id === id);
-      if (item) await showRow(item, destination.mode);
+      if (item) await showRow(item, destination.mode, phase === 'beforeConfirmation' ? requestId : undefined);
     }
     return result;
   };

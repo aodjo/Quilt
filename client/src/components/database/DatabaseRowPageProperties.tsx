@@ -9,6 +9,7 @@ import { changedPropertyPatch } from '../../lib/databaseCells';
 import { onDatabaseRowPlacement } from '../../lib/databaseRowPlacement';
 import { createDatabaseOption } from '../../lib/databaseView';
 import { databaseButtonDestination } from './DatabaseButtonCell';
+import { databaseButtonNavigationOptions } from './DatabaseButtonConfirmation';
 import { RowProperties } from './RowProperties';
 import { PropertyEditor } from './PropertyEditor';
 import { RowDependencyLinks } from './RowDependencyLinks';
@@ -184,7 +185,8 @@ export function DatabaseRowPageProperties({
               const destination = databaseButtonDestination(result, expected, phase);
               if (currentDatabase.current === databaseId && destination?.kind === 'row' && destination.mode !== 'page') {
                 const query = new URLSearchParams({ row: row.id, rowMode: destination.mode });
-                navigate(`/${encodeURIComponent(databaseId)}?${query}`);
+                navigate(`/${encodeURIComponent(databaseId)}?${query}`,
+                  databaseButtonNavigationOptions(phase === 'beforeConfirmation' ? requestId : undefined));
               }
               return result;
             }

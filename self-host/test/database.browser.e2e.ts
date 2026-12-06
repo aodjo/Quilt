@@ -895,8 +895,56 @@ try {
   await earlyTab.close();
   await afterOpen.getByRole('button', { name: t('dbx.button.run'), exact: true }).click();
   await afterOpen.waitFor({ state: 'hidden' });
-  await variablePage.close();
   console.log('Verified: a page variable opens the trigger row, and a URL can open before confirmation.');
+
+  stage = 'confirmation follows button navigation but not unrelated history changes';
+  const navigationMessage = '페이지를 열었습니다. 결과도 바꿀까요?';
+  const configureNavigation = async (mode: 'center' | 'page') => {
+    await mutate({ type: 'property.update', id: 'open-variable', patch: { button: {
+      open: { kind: 'row', mode },
+      confirm: { message: navigationMessage, accept: '결과 바꾸기', cancel: '그대로 두기' },
+      edits: [{ propertyId: 'result', propertyType: 'number', value: 11 }],
+      order: ['open', 'confirm', 'editRow'],
+    } } }, variableDatabase.id);
+    await variablePage.reload({ waitUntil: 'domcontentloaded' });
+  };
+  const navigationConfirm = variablePage.getByRole('dialog', { name: navigationMessage, exact: true });
+  const readNavigationValue = async () =>
+    (await request<DbData>(owner, `/api/database/${variableDatabase.id}`)).rows[0].cells.result;
+  await configureNavigation('center');
+  await openVariable.click();
+  await rowPreview.getByRole('heading', { name: '변수 대상', exact: true }).waitFor();
+  await navigationConfirm.getByRole('button', { name: '그대로 두기', exact: true }).click();
+  await navigationConfirm.waitFor({ state: 'hidden' });
+  assert.equal(await rowPreview.isVisible(), true);
+  assert.equal(await readNavigationValue(), 8);
+  await variablePage.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  await rowPreview.waitFor({ state: 'hidden' });
+
+  await configureNavigation('page');
+  const sourceDatabaseUrl = variablePage.url();
+  const { pageId: navigationRowPage } = await request<{ pageId: string }>(owner,
+    `/api/database/${variableDatabase.id}/row/variable-row/page`);
+  const rowPageUrl = `${origin}/${navigationRowPage}`;
+  await openVariable.click();
+  await variablePage.waitForURL(rowPageUrl);
+  await navigationConfirm.waitFor();
+  await variablePage.goBack();
+  await variablePage.waitForURL(sourceDatabaseUrl);
+  await navigationConfirm.waitFor({ state: 'hidden' });
+  await variablePage.goForward();
+  await variablePage.waitForURL(rowPageUrl);
+  assert.equal(await navigationConfirm.isVisible(), false);
+  assert.equal(await readNavigationValue(), 8);
+  await variablePage.goBack();
+  await variablePage.waitForURL(sourceDatabaseUrl);
+  await openVariable.click();
+  await variablePage.waitForURL(rowPageUrl);
+  await navigationConfirm.getByRole('button', { name: '결과 바꾸기', exact: true }).click();
+  await navigationConfirm.waitFor({ state: 'hidden' });
+  assert.equal(await readNavigationValue(), 11);
+  await variablePage.close();
+  console.log('Verified: confirmation survives button-driven preview and full-page navigation, supports cancellation and continuation, and is discarded on unrelated navigation.');
 
   stage = 'delayed mutation and cell draft';
   let release!: () => void,

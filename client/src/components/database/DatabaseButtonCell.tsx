@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import type { DbButtonPhase, DbButtonSettings, DbData, DbProperty } from '../../../../worker/src/lib/database-types';
 import { databaseButtonPhaseSteps, databaseButtonSteps, databaseButtonUrl, databaseButtonUsesSequence } from '../../../../worker/src/lib/database-button';
 import { useI18n } from '../../i18n';
-import { useDatabaseButtonConfirmation } from './DatabaseButtonConfirmation';
+import { databaseButtonNavigationOptions, useDatabaseButtonConfirmation } from './DatabaseButtonConfirmation';
 
 type ButtonResult = Pick<DbData, 'buttonCreatedItem' | 'buttonOpened'>;
 
@@ -50,22 +50,24 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
       }
       const result = await run(property.id, settings, needsReceipt ? press.current?.requestId : undefined, phase);
       const destination = databaseButtonDestination(result, settings, phase);
+      const navigationId = phase === 'beforeConfirmation' ? press.current?.requestId : undefined;
+      const navigation = databaseButtonNavigationOptions(navigationId);
       if (tab && !tab.closed) {
         const url = destination?.kind === 'url' ? databaseButtonUrl(destination.url) : null;
         if (!url) throw new Error(t('dbx.button.open.invalidAddress'));
         tab.location.replace(url);
       }
-      if (destination?.kind === 'page') navigate(`/${encodeURIComponent(destination.pageId)}`);
+      if (destination?.kind === 'page') navigate(`/${encodeURIComponent(destination.pageId)}`, navigation);
       if (destination?.kind === 'created') {
         const created = result.buttonCreatedItem;
         if (!created) throw new Error(t('dbx.button.create.missingCreated'));
-        if (destination.mode === 'page') navigate(`/${encodeURIComponent(created.pageId)}`);
+        if (destination.mode === 'page') navigate(`/${encodeURIComponent(created.pageId)}`, navigation);
         else {
           const path = `/${encodeURIComponent(created.databaseId)}`;
           const query = new URLSearchParams(location.pathname === path ? location.search : '');
           query.set('row', created.rowId);
           query.set('rowMode', destination.mode);
-          navigate(`${path}?${query}`);
+          navigate(`${path}?${query}`, navigation);
         }
       }
       if (phase !== 'beforeConfirmation') press.current = undefined;
@@ -87,6 +89,7 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
     confirm({
       ...settings.confirm,
       locationKey: location.key,
+      navigationId: staged ? press.current?.requestId : undefined,
       trigger,
       fallbackError: t('dbx.button.failed'),
       onAccept: () => execute(settings, staged ? 'afterConfirmation' : undefined),
