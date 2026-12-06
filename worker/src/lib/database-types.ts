@@ -595,7 +595,7 @@ export interface DbData {
   title: string;
   schema: { properties: DbProperty[] };
   rows: DbRow[];
-  /** The database contains other sources while its original source is in Trash. */
+  /** The containing page remains after its original source was removed or moved. */
   primaryRetired?: boolean;
   /** Highest ID allocated in this database, including numbers of removed rows. */
   uniqueIdCounter?: number;
@@ -612,6 +612,8 @@ export interface DbData {
   buttonConfirmationMessage?: string;
   views: DbView[];
   defaultViewId: string;
+  /** View definitions still used by source references after their tabs were left elsewhere. */
+  retainedSourceViewIds?: string[];
   templates?: DbTemplate[];
   defaultTemplateId?: string;
   subItemsEnabled?: true;

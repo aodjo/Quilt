@@ -25,6 +25,8 @@ export interface LinkedDatabaseViewWrite {
 
 export interface LinkedDatabaseViewData {
   sourceId: string;
+  previousSourceId?: string;
+  sourceViewId?: string;
   data: DbData;
   viewRevision: string;
   canConfigure: boolean;
@@ -36,6 +38,7 @@ export interface DatabaseSourceView {
   sourceId?: string;
   sourceTitle?: string;
   owned?: boolean;
+  previousViewId?: string;
   view?: Pick<DbView, 'id' | 'name' | 'type'>;
 }
 
@@ -83,6 +86,12 @@ export function appendLinkedViewBlock(blocks: Block[], id: string): Block[] {
     block,
     { id: crypto.randomUUID(), type: 'paragraph', props: {}, content: [], children: [] },
   ];
+}
+
+export function visibleDatabaseSourceViews(data: DbData): DbView[] {
+  if (!data.retainedSourceViewIds?.length) return data.views;
+  const retained = new Set(data.retainedSourceViewIds);
+  return data.views.filter(({ id }) => !retained.has(id));
 }
 
 export function linkedViewForCurrentSchema(view: DbView, data: DbData): DbView {

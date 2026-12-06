@@ -177,6 +177,7 @@ import {
   linkedViewForCurrentSchema,
   LINKED_VIEW_INSERT,
   linkedViewInsertValues,
+  visibleDatabaseSourceViews,
   type DatabaseSourceView,
 } from '../lib/database-linked';
 import { parseContent } from '../../../client/src/lib/editor/serialization';
@@ -1333,13 +1334,15 @@ function errorResponse(c: Context<AppEnv>, error: unknown) {
 
 type StoredLinkedView = {
   source_id: string;
+  previous_source_id?: string | null;
+  previous_view_id?: string | null;
   page_id: string;
   view_json: string;
   request_hash: string;
   host_kind: 'document' | 'database';
 };
 const linkedView = (db: D1Database, id: string) => db.prepare(
-  'SELECT source_id,page_id,view_json,request_hash,host_kind FROM linked_database_views WHERE id=?',
+  'SELECT source_id,page_id,view_json,request_hash,host_kind,previous_source_id,previous_view_id FROM linked_database_views WHERE id=?',
 ).bind(id).first<StoredLinkedView>();
 
 async function requestFingerprint(input: string) {
@@ -1595,11 +1598,11 @@ databaseRouter.get('/:id/linked-sources', async (c) => {
     const db = c.env.DB, actor = c.get('userId');
     const primaryRetired = await databasePrimarySourceRetired(db, host);
     const canManage = permissionRank(await pagePermission(db, actor, host)) >= permissionRank('edit');
-    const { results } = await db.prepare(`SELECT view.id,view.source_id,view.view_json,(owned.source_id IS NOT NULL) AS owned
+    const { results } = await db.prepare(`SELECT view.id,view.source_id,view.view_json,view.previous_view_id,(owned.source_id IS NOT NULL) AS owned
       FROM linked_database_views view LEFT JOIN database_owned_sources owned
         ON owned.source_id=view.source_id AND owned.host_id=view.page_id
       WHERE view.page_id=? AND view.host_kind='database' ORDER BY view.rowid`).bind(host.id)
-      .all<{ id: string; source_id: string; view_json: string; owned: number }>();
+      .all<{ id: string; source_id: string; view_json: string; previous_view_id: string | null; owned: number }>();
     const sources = new Map<string, Promise<Page | null>>();
     const views = await Promise.all(results.map(async (record): Promise<DatabaseSourceView | null> => {
       if (!sources.has(record.source_id)) sources.set(record.source_id, (async () => {
@@ -1612,6 +1615,7 @@ databaseRouter.get('/:id/linked-sources', async (c) => {
       if (!source) return canManage && !record.owned ? { id: record.id } : null;
       const { id, name, type } = JSON.parse(record.view_json) as DbView;
       return { id: record.id, sourceId: source.id, sourceTitle: source.title, view: { id, name, type },
+        ...(primaryRetired && !record.owned && record.previous_view_id && { previousViewId: record.previous_view_id }),
         ...(record.owned && { owned: true }) };
     }));
     c.header('Cache-Control', 'no-store');
@@ -1679,7 +1683,7 @@ databaseRouter.delete('/:id/owned-sources/:sourceId', async (c) => {
     const { host, raw } = await editableDatabaseSourceHost(c);
     const db = c.env.DB, actor = c.get('userId');
     const { data, raw: current } = await stored(db, host, false);
-    if (current !== raw || data.views.length !== count || await databasePrimarySourceRetired(db, host))
+    if (current !== raw || visibleDatabaseSourceViews(data).length !== count || await databasePrimarySourceRetired(db, host))
       return deny('Data source changed. Open the settings again.', 409);
     const empty = initialDatabaseData(host.title, 'table', c.get('locale'));
     try {
@@ -1718,9 +1722,12 @@ databaseRouter.post('/:id/owned-sources/:sourceId/move', async (c) => {
     if (previous) return previous;
     const { host, raw: hostContent } = await editableDatabaseSourceHost(c, hostId);
     if (await pagePermission(db, actor.id, host, false) !== 'full') return deny('Full access is required to move a data source', 403);
-    if (await ownedDatabaseSourceHost(db, sourceId) !== host.id) return await receipt() ?? deny('Data source not found', 404);
+    const isPrimary = hostId === sourceId;
+    const ownerHost = await ownedDatabaseSourceHost(db, sourceId);
+    if (isPrimary ? !!ownerHost || await databasePrimarySourceRetired(db, host) : ownerHost !== host.id)
+      return await receipt() ?? deny('Data source not found', 404);
     const [source, destination] = await Promise.all([getPage(db, sourceId), getPage(db, destinationId)]);
-    if (source?.type !== 'database' || source.parentId !== host.id || source.wrappedKey)
+    if (source?.type !== 'database' || (!isPrimary && source.parentId !== host.id) || source.wrappedKey)
       return await receipt() ?? deny('Data source not found', 404);
     if (!destination || destination.workspaceId !== host.workspaceId || destination.wrappedKey ||
         permissionRank(await pagePermission(db, actor.id, destination, false)) < permissionRank('edit'))
@@ -1734,21 +1741,48 @@ databaseRouter.post('/:id/owned-sources/:sourceId/move', async (c) => {
       if (structureLockedFor(data, actor.id)) throw new DatabaseStructureLockedError();
     }
     const { data, raw: sourceContent } = await stored(db, source, false);
-    const { results: views } = await db.prepare(`SELECT id,view_json FROM linked_database_views
+    const primaryViews = isPrimary ? visibleDatabaseSourceViews(data) : [];
+    const views = isPrimary ? primaryViews.map((view) => {
+      const id = crypto.randomUUID();
+      return { id, view_json: JSON.stringify({ ...view, id }), previous_view_id: view.id };
+    }) : (await db.prepare(`SELECT id,view_json,previous_view_id FROM linked_database_views
       WHERE page_id=? AND source_id=? AND host_kind='database' ORDER BY rowid`)
-      .bind(host.id, source.id).all<DatabaseSourceMoveView>();
+      .bind(host.id, source.id).all<DatabaseSourceMoveView>()).results;
     if (views.length !== viewCount) return await receipt() ?? deny('Source views changed. Open the settings again.', 409);
-    const savedViews = moveViews ? views.map(({ view_json }) => linkedViewForCurrentSchema(JSON.parse(view_json) as DbView, data)) : [];
+    const savedViews = !moveViews ? [] : isPrimary && destination.type === 'doc' ? primaryViews :
+      views.map(({ view_json, previous_view_id }) => {
+        const view = JSON.parse(view_json) as DbView;
+        const native = destination.type === 'doc' && (view.type === 'form' || view.type === 'dashboard') &&
+          data.views.find(({ id, type }) => id === previous_view_id && type === view.type);
+        return native || linkedViewForCurrentSchema(view, data);
+      });
     const initialTable = initialDatabaseData(source.title, 'table', c.get('locale')).views[0]!;
     const arrivalView = savedViews.some(({ type }) => type === 'table') ? undefined : validateLinkedDatabaseView({
       ...initialTable, id, propertyOrder: data.schema.properties.map(({ id }) => id),
     }, data);
-    const viewId = arrivalView?.id ?? savedViews[0]!.id;
-    const result = { databaseId: destination.type === 'database' ? destination.id : source.id, viewId };
+    const viewId = arrivalView?.id ?? (isPrimary && destination.type === 'doc' ? data.defaultViewId : savedViews[0]!.id);
+    const movedSource = isPrimary ? { ...source, id: crypto.randomUUID() } : source;
+    const result = { databaseId: destination.type === 'database' ? destination.id : movedSource.id, viewId };
     const write: DatabaseSourceMoveWrite = { id, requestHash, host, source, destination, hostContent, sourceContent,
       destinationContent, views, moveViews, arrivalView, result };
+    if (isPrimary) {
+      const empty = initialDatabaseData(host.title, 'table', c.get('locale'));
+      const rowPages = data.rows.flatMap(({ pageId }) => pageId ? [pageId] : []);
+      const detached = destination.type === 'doc' && arrivalView ? {
+        views: [arrivalView, ...data.views],
+        defaultViewId: viewId,
+        ...(!moveViews && { retainedSourceViewIds: data.views.map(({ id }) => id) }),
+      } : {};
+      const content = JSON.stringify(normalizeDatabase({ ...data, ...detached, revision: data.revision + 1 }));
+      if (new TextEncoder().encode(content).byteLength > 4 * 1024 * 1024)
+        return deny('Database is too large', 409);
+      write.primary = { id: movedSource.id, rowPages, sourceContent: content,
+        emptyHostContent: JSON.stringify({ ...empty, structureLock: data.structureLock, revision: data.revision + 1 }) };
+    }
     if (destination.type === 'doc') {
-      write.destinationBlocks = databaseSourceDestinationBlocks(destinationContent.content, id, source);
+      write.destinationBlocks = databaseSourceDestinationBlocks(destinationContent.content, id, movedSource);
+    }
+    if (destination.type === 'doc' && !isPrimary) {
       const moved = [...(arrivalView ? [arrivalView] : []), ...savedViews];
       // Omit the unused backing table, but preserve views configured through its direct URL.
       const baseline = JSON.stringify({ ...initialTable, name: '' });
@@ -1930,11 +1964,15 @@ databaseRouter.get('/linked/:linkId', async (c) => {
   try {
     const { source, link, canConfigure, container } = await openLinkedView(c, c.req.param('linkId'), c.req.query('hostPageId'));
     const { data } = await stored(c.env.DB, source);
-    const view = linkedViewForCurrentSchema(JSON.parse(link.view_json) as DbView, data);
-    const editsSourceView = view.type === 'form' || view.type === 'dashboard';
+    const savedView = JSON.parse(link.view_json) as DbView;
+    const editsSourceView = savedView.type === 'form' || savedView.type === 'dashboard';
+    const native = editsSourceView && data.views.find(({ id, type }) => id === link.previous_view_id && type === savedView.type);
+    const view = linkedViewForCurrentSchema(native ? { ...native, id: savedView.id } : savedView, data);
     c.header('Cache-Control', 'no-store');
     return c.json({
       sourceId: source.id,
+      ...(link.previous_source_id && { previousSourceId: link.previous_source_id }),
+      ...(native && { sourceViewId: native.id }),
       data: await decorate(c, source, { ...data, ...(editsSourceView && { rows: [] }), views: [view], defaultViewId: view.id },
         canConfigure && !editsSourceView, data),
       viewRevision: await requestFingerprint(link.view_json),

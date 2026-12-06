@@ -2262,7 +2262,6 @@ export function normalizeDatabase(raw: unknown, previous?: DbData): DbData {
     const input = object(entry, 'view');
     return view(input, properties, rowIds, previous.views.find(({ id }) => id === input.id), conditionalPropertyChanges);
   });
-  if (!views.length || views.length > 30) fail('Invalid view count');
   unique(
     views.map((entry) => entry.id),
     'view identifiers',
@@ -2270,7 +2269,14 @@ export function normalizeDatabase(raw: unknown, previous?: DbData): DbData {
   const revision = value.revision === undefined ? 0 : value.revision;
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0)
     fail('Invalid database revision');
+  if (!views.length) fail('Invalid view count');
   const defaultViewId = value.defaultViewId === undefined ? views[0]!.id : id(value.defaultViewId);
+  const viewIds = new Set(views.map(({ id }) => id));
+  const retainedSourceViewIds = value.retainedSourceViewIds === undefined ? []
+    : unique(array(value.retainedSourceViewIds, 'retained source views').map(id), 'retained source views')
+      .filter((viewId) => viewId !== defaultViewId && viewIds.has(viewId));
+  if (views.length - retainedSourceViewIds.length > 30 || retainedSourceViewIds.length > 60)
+    fail('Invalid view count');
   if (!views.some((entry) => entry.id === defaultViewId)) fail('Unknown default view');
   const templates = value.templates === undefined ? templatesForSchema(previous, properties)
     : array(value.templates, 'templates').map((entry) => normalizeTemplate(entry, properties));
@@ -2305,6 +2311,7 @@ export function normalizeDatabase(raw: unknown, previous?: DbData): DbData {
     ...(uniqueIdCounter !== undefined && { uniqueIdCounter }),
     views,
     defaultViewId,
+    ...(retainedSourceViewIds.length && { retainedSourceViewIds }),
     ...(templates.length && { templates }),
     ...(defaultTemplateId && { defaultTemplateId }),
     ...(subItemsEnabled === true && { subItemsEnabled }),
@@ -3598,9 +3605,11 @@ export function applyDatabaseMutation(
     case 'view.delete': {
       id(action.id);
       if (!data.views.some((view) => view.id === action.id)) return data;
-      if (data.views.length === 1) fail('At least one view is required');
-      data.views = data.views.filter((view) => view.id !== action.id);
-      if (data.defaultViewId === action.id) data.defaultViewId = data.views[0]!.id;
+      const remaining = data.views.filter((view) => view.id !== action.id);
+      const nextDefault = remaining.find(({ id }) => !data.retainedSourceViewIds?.includes(id)) ??
+        fail('At least one view is required');
+      data.views = remaining;
+      if (data.defaultViewId === action.id) data.defaultViewId = nextDefault.id;
       break;
     }
     default:

@@ -8411,6 +8411,109 @@ test('moving views to a database keeps their IDs and leaving them behind creates
   } finally { await f.close(); }
 });
 
+test('moving a primary source alone leaves the host and reconnects its views and relations to the same rows', async () => {
+  const f = await fixture();
+  try {
+    const survivor = crypto.randomUUID(), externalLink = crypto.randomUUID();
+    const destination = await f.create('Receiving document', 'doc');
+    const external = await f.create('External database');
+    const externalPath = `/api/database/${external.id}`;
+    const movePath = `${f.endpoint}/owned-sources/${f.page.id}/move`;
+    const move = (id = crypto.randomUUID(), destinationId = destination.id) =>
+      f.req('owner', movePath, 'POST', { id, destinationId, moveViews: false, viewCount: 1 });
+    assert.equal((await move()).status, 409);
+    assert.equal((await f.req('owner', `${f.endpoint}/owned-sources`, 'POST', { id: survivor })).status, 201);
+    await f.mutate({ type: 'property.add', property: {
+      id: 'own', name: 'Self relation', type: 'relation', relation: { databaseId: f.page.id },
+    } });
+    await f.mutate({ type: 'view.update', id: 'default', patch: { name: 'Existing table' } });
+    await f.addRow('original', f.page.id);
+    const { pageId: rowId } = await (await f.req('owner', `${f.endpoint}/row/original/page`)).json() as { pageId: string };
+    assert.equal((await move(crypto.randomUUID(), rowId)).status, 409);
+    assert.equal((await f.req('owner', `${externalPath}/mutate`, 'POST', { type: 'property.add', property: {
+      id: 'external', name: 'Project', type: 'relation', relation: { databaseId: f.page.id },
+    } })).status, 200);
+    assert.equal((await f.req('owner', `${externalPath}/linked-sources`, 'POST', { id: externalLink, sourceId: f.page.id })).status, 200);
+
+    const token = crypto.randomUUID();
+    const moved = await move(token);
+    assert.equal(moved.status, 200, await moved.clone().text());
+    const { databaseId: source, viewId } = await moved.json() as { databaseId: string; viewId: string };
+    assert.notEqual(source, f.page.id);
+    assert.deepEqual(await (await move(token)).json(), { databaseId: source, viewId });
+    assert.ok((await f.get()).primaryRetired);
+    const { views } = await (await f.req('owner', `${f.endpoint}/linked-sources`)).json() as { views: DatabaseSourceView[] };
+    assert.deepEqual(views.map(({ sourceId, owned }) => [sourceId, !!owned]), [[survivor, true], [source, false]]);
+    const { data: originalLink } = await (await f.req('owner', `/api/database/linked/${views[1]!.id}`)).json() as { data: DbData };
+    assert.equal(originalLink.views[0]?.name, 'Existing table');
+    assert.equal(originalLink.rows[0]?.pageId, rowId);
+    assert.equal(originalLink.rows[0]?.cells.title, f.page.id);
+    assert.equal(originalLink.schema.properties.find(({ id }) => id === 'own')?.relation?.databaseId, source);
+    const sourcePage = await (await f.req('owner', `/api/database/${source}`)).json() as DbData;
+    assert.equal(sourcePage.defaultViewId, viewId);
+    assert.deepEqual(sourcePage.retainedSourceViewIds, ['default']);
+    const rowPage = await (await f.req('owner', `/api/pages/${rowId}`)).json() as Page;
+    assert.equal(rowPage.parentId, source);
+    const doc = await (await f.req('owner', `/api/pages/${destination.id}`)).json() as { content: string };
+    assert.ok(doc.content.includes(source));
+    const survivingExternalLink = await (await f.req('owner', `/api/database/linked/${externalLink}`)).json() as {
+      sourceId: string; previousSourceId: string;
+    };
+    assert.equal(survivingExternalLink.sourceId, source);
+    assert.equal(survivingExternalLink.previousSourceId, f.page.id);
+    const related = await (await f.req('owner', externalPath)).json() as DbData;
+    assert.equal(related.schema.properties.find(({ id }) => id === 'external')?.relation?.databaseId, source);
+    assert.equal(related.relationOptions?.external?.[0]?.id, 'original');
+  } finally { await f.close(); }
+});
+
+test('moving a primary source with its views to a database preserves configurations and uses its permissions', async () => {
+  const f = await fixture();
+  try {
+    const survivor = crypto.randomUUID();
+    const destination = await f.create('Receiving database');
+    const destinationPath = `/api/database/${destination.id}`;
+    assert.equal((await f.req('owner', `${f.endpoint}/owned-sources`, 'POST', { id: survivor })).status, 201);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST',
+      { email: 'member@example.test', permission: 'view' })).status, 200);
+    await f.addRow('only-original', 'Moving row');
+    const { pageId: rowId } = await (await f.req('owner', `${f.endpoint}/row/only-original/page`)).json() as { pageId: string };
+    const [table] = (await f.get()).views;
+    await f.mutate({ type: 'view.add', view: { ...table!, id: 'board', name: 'Saved board', type: 'board' } });
+    await f.mutate({ type: 'view.add', view: { ...table!, id: 'survey', name: 'Saved form', type: 'form',
+      form: { title: 'Published survey', questions: [{ propertyId: 'title' }] } } });
+    const sharing = await f.req('owner', `${f.endpoint}/forms/survey/sharing`, 'PUT', { audience: 'public' });
+    assert.equal(sharing.status, 200, await sharing.clone().text());
+    const { publicToken } = await sharing.json() as DbFormSharing;
+    assert.ok(publicToken);
+    const moved = await f.req('owner', `${f.endpoint}/owned-sources/${f.page.id}/move`, 'POST', {
+      id: crypto.randomUUID(), destinationId: destination.id, moveViews: true, viewCount: 3,
+    });
+    assert.equal(moved.status, 200, await moved.clone().text());
+    const { viewId, databaseId } = await moved.json() as { viewId: string; databaseId: string };
+    assert.equal(databaseId, destination.id);
+    const { views } = await (await f.req('owner', `${destinationPath}/linked-sources`)).json() as { views: DatabaseSourceView[] };
+    assert.deepEqual(views.map(({ owned, view }) => [owned, view?.type]), [[true, 'table'], [true, 'board'], [true, 'form']]);
+    assert.equal(views[0]?.id, viewId);
+    assert.equal(views[1]?.view?.name, 'Saved board');
+    const linkedForm = await (await f.req('owner', `/api/database/linked/${views[2]!.id}`)).json() as {
+      sourceViewId: string; data: DbData;
+    };
+    assert.equal(linkedForm.sourceViewId, 'survey');
+    assert.deepEqual(linkedForm.data.rows, []);
+    const publicForm = await f.req('', `/api/form-responses/${publicToken}`);
+    assert.equal(publicForm.status, 200, await publicForm.clone().text());
+    assert.equal((await publicForm.json() as { title: string }).title, 'Published survey');
+    assert.equal((await f.req('member', `/api/pages/${rowId}`)).status, 403);
+    assert.equal((await f.req('member', `/api/database/linked/${viewId}`)).status, 403);
+    const origin = await (await f.req('owner', `${f.endpoint}/linked-sources`)).json() as {
+      primaryRetired: boolean; views: DatabaseSourceView[];
+    };
+    assert.ok(origin.primaryRetired);
+    assert.deepEqual(origin.views.map(({ id, owned }) => ({ id, owned })), [{ id: survivor, owned: true }]);
+  } finally { await f.close(); }
+});
+
 test('dashboard layouts persist saved view references with access checks and redact external widgets from public snapshots', async () => {
   const f = await fixture();
   try {
