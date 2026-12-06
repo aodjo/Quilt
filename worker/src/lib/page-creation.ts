@@ -100,6 +100,7 @@ export function initialDatabaseData(
     timeline: ko ? '타임라인' : 'Timeline',
     chart: ko ? '차트' : 'Chart',
     map: ko ? '지도' : 'Map',
+    feed: ko ? '피드' : 'Feed',
     form: ko ? '양식 작성기' : 'Form builder',
   }[type];
   const view: DbView = {

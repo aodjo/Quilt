@@ -465,6 +465,7 @@ export function LinkedDatabaseBlock({
       )}
       <DatabaseSurface
         databaseId={loadedSourceId}
+        activeRowId={currentRow?.id}
         data={data}
         view={selectedView}
         query={query}

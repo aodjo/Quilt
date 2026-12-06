@@ -10187,6 +10187,111 @@ try {
   assert.equal(linkedMapData.views[0].mapBy, 'location');
   console.log('Verified: slash command inserts a linked map with its own place property');
 
+  stage = 'database feed cards, layout settings, and inline page discussions';
+  const feedDb = await create('개발 소식');
+  const feedApi = `/api/database/${feedDb.id}`;
+  const feedBody = '페이지를 열지 않아도 읽을 수 있는 소식입니다.';
+  const feedComment = '피드 카드에서 남긴 댓글';
+  const feedStamp = new Date().toISOString();
+  await mutate({ type: 'property.add', property: { id: 'team', name: '게시 팀', type: 'text' } }, feedDb.id);
+  for (let at = 1; at <= 11; at++) {
+    await mutate({ type: 'row.add', row: { id: `post-${at}`, cells: { title: `소식 ${at}`, team: '제품 팀' },
+      createdAt: feedStamp, updatedAt: feedStamp } }, feedDb.id);
+  }
+  const { pageId: feedEntry } = await request<{ pageId: string }>(owner, `${feedApi}/row/post-1/page`);
+  await request(owner, `/api/pages/${feedEntry}/content`, 'PUT', { content: JSON.stringify([
+    { id: 'feed-content', type: 'paragraph', props: {}, children: [],
+      content: [{ type: 'text', text: feedBody, styles: {} }] },
+  ]) });
+  await request(owner, `/api/comments/${feedEntry}`, 'POST', { text: '본문 블록에만 표시할 댓글', blockId: 'feed-content' });
+  await page.goto(`${origin}/${feedDb.id}`);
+  await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.layout.feed'), exact: true }).click();
+  await formSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  const feedRegion = page.getByRole('region', { name: t('dbx.layout.feed'), exact: true });
+  const feedCards = feedRegion.getByRole('article');
+  const firstPost = feedRegion.locator('[data-row-id="post-1"]');
+  await firstPost.getByText(feedBody, { exact: true }).waitFor();
+  await firstPost.locator('.qdb-feed-byline strong').waitFor();
+  assert.equal(await feedCards.count(), 10);
+  await feedRegion.getByRole('button', { name: t('dbx.feed.loadMore'), exact: true }).click();
+  assert.equal(await feedCards.count(), 11);
+  assert.equal(await firstPost.getByText('게시 팀', { exact: true }).count(), 0);
+  assert.equal(await firstPost.getByText('본문 블록에만 표시할 댓글', { exact: true }).count(), 0);
+  await firstPost.getByPlaceholder(t('comments.newCommentPlaceholder')).fill(feedComment);
+  await firstPost.getByRole('button', { name: t('comments.send'), exact: true }).click();
+  await firstPost.getByText(feedComment, { exact: true }).waitFor();
+  const feedTab = page.locator('.qdb-view-tabs').getByRole('tab', { name: t('dbx.layout.feed'), exact: true });
+  await feedTab.click();
+  await page.locator('.qdb-view-menu').getByRole('menuitem', { name: t('dbx.viewMenu.edit'), exact: true }).click();
+  const feedSettings = page.getByRole('dialog', { name: t('dbx.viewSettings'), exact: true });
+  await feedSettings.getByRole('combobox', { name: t('dbx.feed.initialLoad'), exact: true }).selectOption('25');
+  await feedSettings.getByRole('checkbox', { name: t('dbx.feed.showAuthor'), exact: true }).uncheck();
+  await feedSettings.getByRole('checkbox', { name: t('dbx.feed.wrapProperties'), exact: true }).check();
+  await feedSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  const feedView = (await request<DbData>(owner, feedApi)).views.find(({ type }) => type === 'feed')!;
+  assert.equal(feedView.feedLoadLimit, 25);
+  assert.equal(feedView.feedShowAuthor, false);
+  assert.equal(feedView.feedWrapProperties, true);
+  await mutate({ type: 'view.update', id: feedView.id, patch: { hiddenProperties: [] } }, feedDb.id);
+  const feedPath = `${origin}/${feedDb.id}?view=${feedView.id}`;
+  await page.goto(feedPath);
+  await firstPost.getByText('제품 팀', { exact: true }).waitFor();
+  assert.equal(await feedCards.count(), 11);
+  assert.equal(await firstPost.locator('.qdb-feed-byline strong').count(), 0);
+  assert.equal(await firstPost.getAttribute('data-wrap-properties'), 'true');
+  await firstPost.getByText(feedComment, { exact: true }).waitFor();
+  await firstPost.getByRole('button', { name: '소식 1', exact: true }).click();
+  const feedPeek = page.getByRole('dialog', { name: t('dbx.row.detail'), exact: true });
+  await feedPeek.getByText(feedBody, { exact: true }).waitFor();
+  assert.equal(await page.locator('.qdb-row-overlay').getAttribute('data-mode'), 'center');
+  await feedPeek.locator('[data-row-page-discussion] p').filter({ hasText: feedComment }).waitFor();
+  await feedPeek.getByRole('button', { name: t('dbx.row.close'), exact: true }).click();
+  const secondPost = feedRegion.locator('[data-row-id="post-2"]');
+  await secondPost.getByRole('button', { name: t('comments.newCommentPlaceholder'), exact: true }).click();
+  await secondPost.getByPlaceholder(t('comments.newCommentPlaceholder')).fill('페이지를 처음 만든 댓글');
+  await secondPost.getByRole('button', { name: t('comments.send'), exact: true }).click();
+  await secondPost.getByText('페이지를 처음 만든 댓글', { exact: true }).waitFor();
+  assert.ok((await request<DbData>(owner, feedApi)).rows.find(({ id }) => id === 'post-2')?.pageId);
+  const shareFeed = (permission: 'view' | 'comment') => request(
+    owner, `/api/pages/${feedDb.id}/sharing/people`, 'POST', { email: 'member@example.test', permission },
+  );
+  await shareFeed('view');
+  await viewer.goto(feedPath);
+  const viewerPost = viewer.locator('.qdb-feed [data-row-id="post-1"]');
+  await viewerPost.getByText(feedComment, { exact: true }).waitFor();
+  assert.equal(await viewerPost.getByPlaceholder(t('comments.newCommentPlaceholder')).count(), 0);
+  await shareFeed('comment');
+  await viewer.reload();
+  await viewerPost.getByPlaceholder(t('comments.newCommentPlaceholder')).fill('댓글 권한으로 추가한 의견');
+  await viewerPost.getByRole('button', { name: t('comments.send'), exact: true }).click();
+  await viewerPost.getByText('댓글 권한으로 추가한 의견', { exact: true }).waitFor();
+  console.log('Verified: feed layout, page body, page discussion on existing and legacy rows, and reader permissions');
+
+  stage = 'inserting a feed with the slash command';
+  const feedDoc = await request<Page>(owner, '/api/pages', 'POST', { title: '피드를 넣을 문서', type: 'doc', scope: 'personal' });
+  const feedAnchor = 'feed-command-anchor';
+  await request(owner, `/api/pages/${feedDoc.id}/content`, 'PUT', { content: JSON.stringify([
+    { id: feedAnchor, type: 'paragraph', props: {}, content: [], children: [] },
+  ]) });
+  await page.goto(`${origin}/${feedDoc.id}`);
+  const feedSlash = page.locator(`[data-block-id="${feedAnchor}"] .quilt-editable[contenteditable=true]`);
+  await feedSlash.click();
+  await feedSlash.press('/');
+  await page.getByRole('combobox', { name: t('slash.search'), exact: true }).fill('피드');
+  const [insertedFeed] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith(`/pages/${feedDoc.id}/database-block`) && response.request().method() === 'POST'),
+    page.locator('.quilt-slash-menu').getByRole('option', { name: t('dbx.create.feed'), exact: true }).click(),
+  ]);
+  assert.equal(insertedFeed.ok(), true, await insertedFeed.text());
+  const { sourceId: inlineFeedId } = await insertedFeed.json() as { sourceId: string };
+  await feedRegion.waitFor();
+  await page.reload();
+  await feedRegion.waitFor();
+  assert.equal((await request<DbData>(owner, `/api/database/${inlineFeedId}`)).views[0].type, 'feed');
+  assert.equal(new URL(page.url()).pathname, `/${feedDoc.id}`);
+  console.log('Verified: slash command inserts a persistent linked feed in the document');
+
   stage = 'related pages in workspace forms and publicly accessible databases';
   const relationFormTarget = await create('연결할 프로젝트');
   const relationFormDb = await create('프로젝트 연결 양식');

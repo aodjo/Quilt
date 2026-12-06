@@ -3,7 +3,7 @@ import { isParseError, parseContent } from '../../../client/src/lib/editor/seria
 import { containsLinkedView } from './database-linked';
 import { flattenDocumentBlocks } from './document-blocks';
 
-export type DatabaseBlockMode = 'inline' | 'page' | 'form' | 'map';
+export type DatabaseBlockMode = 'inline' | 'page' | 'form' | 'map' | 'feed';
 
 export interface DatabaseBlockRequest {
   id: string;

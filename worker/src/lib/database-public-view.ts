@@ -145,6 +145,7 @@ export async function projectPublicDatabaseView(
   }, { includedRowsOnly: true });
   delete projected.rowLayoutTabs;
   delete projected.publishedRowLayout;
+  delete projected.feedAuthors;
   delete projected.structureLock;
   delete projected.uniqueIdCounter;
   for (const [id, options] of Object.entries(relationOptions)) {

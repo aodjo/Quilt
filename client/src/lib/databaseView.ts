@@ -64,7 +64,7 @@ export function readDatabaseViewPreference(key: string) {
 }
 
 export function rowOpenMode(view: Pick<DbView, 'type' | 'rowOpenMode'>) {
-  return view.rowOpenMode ?? (view.type === 'gallery' || view.type === 'calendar' || view.type === 'map' ? 'center' : 'side');
+  return view.rowOpenMode ?? (view.type === 'gallery' || view.type === 'calendar' || view.type === 'map' || view.type === 'feed' ? 'center' : 'side');
 }
 
 /** An archive view flattens its rows, and a live view lifts children whose archived parent is hidden. */

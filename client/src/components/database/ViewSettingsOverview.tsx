@@ -1,13 +1,13 @@
 import {
   Archive, ArrowDownUp, CalendarDays, ChartColumnIncreasing, ChartGantt, ChevronRight, Columns3,
-  ClipboardList, Database, Eye, LayoutGrid, Link2, List, ListFilter, ListTree, LockKeyhole, LockKeyholeOpen, Map as MapIcon, PaintRoller, Table2, Workflow,
+  ClipboardList, Database, Eye, LayoutGrid, Link2, List, ListFilter, ListTree, LockKeyhole, LockKeyholeOpen, Map as MapIcon, Newspaper, PaintRoller, Table2, Workflow,
 } from 'lucide-react';
 import { filterConditions } from '../../../../worker/src/lib/database-filters';
 import { useI18n } from '../../i18n';
 import type { DbData, DbView } from '../../lib/api';
 
 const viewIcons = { table: Table2, board: Columns3, gallery: LayoutGrid, list: List, calendar: CalendarDays,
-  timeline: ChartGantt, chart: ChartColumnIncreasing, map: MapIcon, form: ClipboardList };
+  timeline: ChartGantt, chart: ChartColumnIncreasing, map: MapIcon, feed: Newspaper, form: ClipboardList };
 const viewSections = [
   { id: 'layout', Icon: LayoutGrid },
   { id: 'properties', Icon: Eye },
@@ -48,7 +48,8 @@ export function ViewSettingsOverview({ data, draft, sections, readOnly, busy, co
   const changeLock = databaseLock?.onChange;
   const summaries: Record<string, string | number> = {
     layout: t(`dbx.layout.${draft.type}`),
-    properties: data.schema.properties.filter(({ id }) => !draft.hiddenProperties.includes(id)).length,
+    properties: data.schema.properties.filter(({ id, type }) =>
+      !draft.hiddenProperties.includes(id) && (draft.type !== 'feed' || type !== 'title')).length,
     filters: filterConditions(draft.filters).length || '',
     sorts: draft.sorts.length || '',
     'group.settings': data.schema.properties.find(({ id }) => id === draft.groupBy)?.name ?? '',

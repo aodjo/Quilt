@@ -13,6 +13,7 @@ import {
   Link2,
   List,
   Map as MapIcon,
+  Newspaper,
   Pencil,
   Pin,
   PinOff,
@@ -55,6 +56,7 @@ const icons = {
   timeline: ChartGantt,
   chart: ChartColumnIncreasing,
   map: MapIcon,
+  feed: Newspaper,
   form: ClipboardList,
 };
 

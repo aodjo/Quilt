@@ -76,6 +76,7 @@ import {
   MAX_DATABASE_ROW_LAYOUT_TAB_NAME_LENGTH,
   MAX_ROW_PINNED_PROPERTIES,
   TIMELINE_LOAD_LIMITS,
+  FEED_LOAD_LIMITS,
   DATABASE_CHART_TYPES,
   DATABASE_CHART_AGGREGATIONS,
   DATABASE_CHART_SORTS,
@@ -1810,6 +1811,18 @@ function view(
   if (value.showPageIcons !== undefined) {
     if (typeof value.showPageIcons !== 'boolean') fail('Invalid page icon setting');
     result.showPageIcons = value.showPageIcons as boolean;
+  }
+  if (result.type === 'feed') {
+    for (const field of ['feedShowAuthor', 'feedWrapProperties'] as const) {
+      if (value[field] === undefined) continue;
+      if (typeof value[field] !== 'boolean') fail('Invalid feed display setting');
+      result[field] = value[field] as boolean;
+    }
+    if (value.feedLoadLimit !== undefined) {
+      const limit = FEED_LOAD_LIMITS.find((entry) => entry === value.feedLoadLimit);
+      if (limit === undefined) fail('Invalid feed load limit');
+      result.feedLoadLimit = limit;
+    }
   }
   if (value.rowOpenMode != null) {
     if (

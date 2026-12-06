@@ -321,7 +321,8 @@ export type DbRowPropertySectionOperation =
   | { type: 'move'; id: string; targetId: string; position: DbRowPropertyMovePosition }
   | { type: 'assign'; propertyId: string; sectionId: string };
 export const MAX_ROW_PINNED_PROPERTIES = 15;
-export const DATABASE_VIEW_TYPES = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart', 'map', 'form'] as const;
+export const DATABASE_VIEW_TYPES = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart', 'map', 'feed', 'form'] as const;
+export const FEED_LOAD_LIMITS = [10, 25, 50, 100] as const;
 export const DATABASE_FORM_PROPERTY_TYPES = [
   'title', 'text', 'number', 'select', 'multi_select', 'date', 'checkbox', 'url', 'email', 'phone_number', 'file', 'person', 'relation', 'place',
 ] as const;
@@ -545,6 +546,9 @@ export interface DbView {
   aggregations?: Record<string, DbViewAggregation>;
   compactCounts?: string[];
   showPageIcons?: boolean;
+  feedShowAuthor?: boolean;
+  feedWrapProperties?: boolean;
+  feedLoadLimit?: (typeof FEED_LOAD_LIMITS)[number];
   wrappedProperties?: string[];
   frozenThrough?: string;
   rowOpenMode?: DbRowOpenMode | null;
@@ -609,6 +613,7 @@ export interface DbData {
   errors?: Record<string, Record<string, string>>;
   relationOptions?: Record<string, Array<{ id: string; title: string }>>;
   rowIcons?: Record<string, string>;
+  feedAuthors?: Record<string, string>;
   permission?: 'full' | 'edit' | 'comment' | 'view';
 }
 

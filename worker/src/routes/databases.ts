@@ -504,10 +504,20 @@ async function decorate(
   }
   const editor = permissionRank(permission) >= 3;
   const rowIcons: Record<string, string> = {};
+  const feedAuthors: Record<string, string> = {};
+  if (authenticated && data.views.some((view) => view.type === 'feed')) {
+    const ids = [...new Set(data.rows.flatMap(({ createdBy }) => createdBy ? [createdBy] : []))];
+    if (ids.length) {
+      const authors = await c.env.DB.prepare(
+        "SELECT id, COALESCE(NULLIF(name,''), username) AS name FROM users WHERE id IN (SELECT value FROM json_each(?))",
+      ).bind(JSON.stringify(ids)).all<{ id: string; name: string }>();
+      Object.assign(feedAuthors, Object.fromEntries(authors.results.map(({ id, name }) => [id, name])));
+    }
+  }
   const childIds = data.rows.flatMap((row) => (row.pageId ? [row.pageId] : []));
   if (
     childIds.length &&
-    data.views.some((view) => view.type === 'table' && view.showPageIcons !== false)
+    data.views.some((view) => (view.type === 'table' || view.type === 'feed') && view.showPageIcons !== false)
   ) {
     const children = await c.env.DB.prepare(
       "SELECT id,icon FROM pages_meta WHERE parent_id=? AND workspace_id IS ? AND type='doc' AND wrapped_key IS NULL AND scope IN ('personal','team') AND icon<>'' AND id IN(SELECT value FROM json_each(?))",
@@ -538,6 +548,7 @@ async function decorate(
     ...(archivedRowIds.length && { archivedRowIds }),
     relationOptions: options,
     rowIcons,
+    ...(Object.keys(feedAuthors).length && { feedAuthors }),
     permission: permission!,
   })), { relatedRows: options, people: authenticated ? peopleIds : undefined });
 }

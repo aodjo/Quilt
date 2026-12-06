@@ -12,7 +12,7 @@ const SUPPORTED_PROPERTIES = new Set<DbPropertyType>([
 ]);
 
 export function supportsDatabaseConditionalColor(type: DbView['type']) {
-  return type === 'table' || type === 'board' || type === 'gallery' || type === 'list' ||
+  return type === 'table' || type === 'board' || type === 'gallery' || type === 'list' || type === 'feed' ||
     type === 'timeline' || type === 'calendar';
 }
 

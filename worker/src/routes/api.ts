@@ -498,7 +498,7 @@ apiRouter.post('/pages/:id/database', async (c) => {
 apiRouter.post('/pages/:id/database-block', async (c) => {
   const request = await c.req.json<{ id?: unknown; anchorId?: unknown; mode?: unknown }>().catch(() => null);
   if (!request || !isLinkedViewId(request.id) || !isDocumentBlockId(request.anchorId) ||
-      (request.mode !== 'inline' && request.mode !== 'page' && request.mode !== 'form' && request.mode !== 'map'))
+      (request.mode !== 'inline' && request.mode !== 'page' && request.mode !== 'form' && request.mode !== 'map' && request.mode !== 'feed'))
     return c.json({ error: 'Invalid database block request' }, 400);
 
   const db = c.env.DB;

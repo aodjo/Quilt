@@ -844,7 +844,8 @@ function DatabasePanel({
     if (!viewDialog) return;
     if (viewDialog.creating) {
       const name = view.name !== t('dbx.newView') ? view.name
-        : view.type === 'form' ? t('dbx.form.editor') : view.type === 'map' ? t('dbx.layout.map') : view.name;
+        : view.type === 'form' ? t('dbx.form.editor')
+          : view.type === 'map' || view.type === 'feed' ? t(`dbx.layout.${view.type}`) : view.name;
       await mutate({ type: 'view.add', view: { ...view, name }, ...settings });
     }
     else {
@@ -1164,6 +1165,9 @@ function DatabasePanel({
           }) : undefined} /> : <DatabaseSurface
         key={`${view.id}:${archivedOnly}`}
         databaseId={pageId}
+        publicLink={publicLink}
+        commentUser={publicCommentUser}
+        activeRowId={rowId}
         data={displayData}
         view={archivedOnly ? { ...view, type: view.type === 'form' ? 'table' : view.type,
           filters: [], subItemsFilter: 'all', chartSlices: undefined } : view}

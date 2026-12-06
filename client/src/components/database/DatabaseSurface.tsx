@@ -21,6 +21,7 @@ import type {
   DbRow,
   DbValue,
   DbView,
+  User,
 } from '../../lib/api';
 import { createReaderDatabaseDateFilterContext, databaseRowsByArchive, rowValue, viewDateProperty, viewProperties } from '../../lib/databaseView';
 import { databaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
@@ -56,11 +57,15 @@ import { RowDiscussionMarker } from './RowDiscussionMarker';
 import { openRowDiscussionMenu, rowDiscussionCount, type DatabaseRowDiscussions } from './rowDiscussions';
 
 const DatabaseMap = lazy(() => import('./DatabaseMap').then(({ DatabaseMap }) => ({ default: DatabaseMap })));
+const DatabaseFeed = lazy(() => import('./DatabaseFeed').then(({ DatabaseFeed }) => ({ default: DatabaseFeed })));
 
 export type { DatabaseRowDiscussions } from './rowDiscussions';
 
 interface Props {
   databaseId?: string;
+  publicLink?: boolean;
+  commentUser?: User;
+  activeRowId?: string | null;
   data: DbData;
   view: DbView;
   query?: string;
@@ -193,6 +198,9 @@ function RowActions({
 
 export function DatabaseSurface({
   databaseId,
+  publicLink,
+  commentUser,
+  activeRowId,
   data,
   view,
   query = '',
@@ -516,6 +524,16 @@ export function DatabaseSurface({
     return <Suspense fallback={<p role="status" className="qdb-empty">{t('common.loading')}</p>}>
       <DatabaseMap data={displayData} view={view} rows={rows} rowTitle={rowTitle} onOpenRow={onOpenRow}
         onAdd={readOnly ? undefined : onAdd} />
+    </Suspense>;
+  }
+  if (view.type === 'feed') {
+    return <Suspense fallback={<p role="status" className="qdb-empty">{t('common.loading')}</p>}>
+      <DatabaseFeed key={view.id} data={displayData} view={view} rows={rows} properties={properties}
+        databaseId={databaseId} publicLink={publicLink} commentUser={commentUser} activeRowId={activeRowId}
+        allowComments={!archivedOnly && (!publicLink || !!commentUser) && !!data.permission && data.permission !== 'view'}
+        rowTitle={rowTitle} renderProperty={(row, property) => cell(row, property, false)}
+        rowActions={(row) => actions(row, false)} rowColor={(row) => conditionalColor?.(row)?.row}
+        onOpenRow={onOpenRow} onAdd={!readOnly && onAdd ? () => void onAdd({}, 'page') : undefined} />
     </Suspense>;
   }
   if (view.type === 'chart') {

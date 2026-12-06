@@ -4,6 +4,7 @@ import { Plus, X, ArrowUp, ArrowDown, ArrowLeft, Trash2 } from 'lucide-react';
 import type { DbData, DbView, DbViewAggregation } from '../../lib/api';
 import {
   DATABASE_VIEW_TYPES,
+  FEED_LOAD_LIMITS,
   TIMELINE_LOAD_LIMITS,
   type DbConditionalColorOperation,
   type DbConditionalColorRule,
@@ -389,7 +390,17 @@ export function ViewSettings({
                   key={type}
                   disabled={readOnly}
                   aria-pressed={draft.type === type}
-                  onClick={() => patch({ type })}
+                  onClick={() => patch({
+                    type,
+                    ...(creating && type === 'feed' && draft.type !== 'feed' && {
+                      hiddenProperties: properties.filter((property) => property.type !== 'title').map(({ id }) => id),
+                      rowOpenMode: null,
+                    }),
+                    ...(creating && type !== 'feed' && draft.type === 'feed' && {
+                      hiddenProperties: view.hiddenProperties,
+                      rowOpenMode: view.rowOpenMode,
+                    }),
+                  })}
                 >
                   {t(`dbx.layout.${type}`)}
                 </button>
@@ -466,6 +477,30 @@ export function ViewSettings({
                 {properties.filter(({ type }) => type === 'place').map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
               </select>
             </label>}
+            {draft.type === 'feed' && <>
+              <label>
+                {t('sidebar.layout.showPageIcons')}
+                <input type="checkbox" checked={draft.showPageIcons !== false} disabled={readOnly}
+                  onChange={(event) => patch({ showPageIcons: event.currentTarget.checked })} />
+              </label>
+              <label>
+                {t('dbx.feed.wrapProperties')}
+                <input type="checkbox" checked={!!draft.feedWrapProperties} disabled={readOnly}
+                  onChange={(event) => patch({ feedWrapProperties: event.currentTarget.checked })} />
+              </label>
+              <label>
+                {t('dbx.feed.showAuthor')}
+                <input type="checkbox" checked={draft.feedShowAuthor !== false} disabled={readOnly}
+                  onChange={(event) => patch({ feedShowAuthor: event.currentTarget.checked })} />
+              </label>
+              <label>
+                {t('dbx.feed.initialLoad')}
+                <select value={draft.feedLoadLimit ?? 10} disabled={readOnly}
+                  onChange={(event) => patch({ feedLoadLimit: FEED_LOAD_LIMITS.find((limit) => limit === Number(event.target.value)) })}>
+                  {FEED_LOAD_LIMITS.map((limit) => <option key={limit} value={limit}>{limit}</option>)}
+                </select>
+              </label>
+            </>}
             {(draft.type === 'calendar' || draft.type === 'timeline') && (
               <label>
                 {t(draft.type === 'timeline' ? 'dbx.timeline.startProperty' : 'dbx.dateProperty')}

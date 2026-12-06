@@ -797,9 +797,11 @@ interface Props {
   portalContainer?: HTMLElement;
   onLocate?: (root: Comment, fromPermalink?: boolean) => void;
   targetCommentId?: string;
+  inline?: boolean;
+  autoFocus?: boolean;
 }
 
-export function Comments({ pageId, open, onClose, readOnly = false, currentUser, publicLink = false, scope, items, portalContainer, onLocate, targetCommentId }: Props) {
+export function Comments({ pageId, open, onClose, readOnly = false, currentUser, publicLink = false, scope, items, portalContainer, onLocate, targetCommentId, inline = false, autoFocus = !inline }: Props) {
   const { locale, t } = useI18n();
   const { user: contextUser } = useAppContext();
   const user = currentUser ?? contextUser;
@@ -903,10 +905,10 @@ export function Comments({ pageId, open, onClose, readOnly = false, currentUser,
   }, [open, pageId, showFilters, status, authorIds]);
 
   useEffect(() => {
-    if (!open || targetCommentId) return;
+    if (!open || !autoFocus || targetCommentId) return;
     const timer = window.setTimeout(() => inputRef.current?.focus(), 200);
     return () => window.clearTimeout(timer);
-  }, [open, targetCommentId]);
+  }, [open, autoFocus, targetCommentId]);
 
   const submit = async () => {
     if (sending.current || !canStartThread || !text.trim()) return;
@@ -983,6 +985,7 @@ export function Comments({ pageId, open, onClose, readOnly = false, currentUser,
   }, [emojiPickerFor]);
 
   const scopedThreads = groupThreads(comments).filter(({ root }) => {
+    if (inline && (root.resolved || root.blockId || root.propertyId || root.textAnchor)) return false;
     if (!scope) return true;
     if (scope.threadId) return root.id === scope.threadId;
     if (scope.propertyId) return root.propertyId === scope.propertyId;
@@ -1042,9 +1045,11 @@ export function Comments({ pageId, open, onClose, readOnly = false, currentUser,
     (!selectedAuthors.size || selectedAuthors.has(thread.root.authorId) || thread.replies.some(({ authorId }) => selectedAuthors.has(authorId)))
   )).sort((a, b) => (ranks.get(a.root.id) ?? -1) - (ranks.get(b.root.id) ?? -1)) : scopedThreads;
 
+  if (inline && !canStartThread && !threads.length) return null;
   const panel = (
-    <aside className={`thread-sidebar ${open ? 'open' : ''}`} inert={!open}>
-      <div className="thread-sidebar-header">
+    <aside className={inline ? 'thread-inline' : `thread-sidebar ${open ? 'open' : ''}`}
+      aria-label={inline ? t('comments.pageDiscussion') : undefined} inert={!open}>
+      {!inline && <div className="thread-sidebar-header">
         <span className="thread-sidebar-title">
           {scope?.propertyId ? t('comments.propertyTitle', { name: scope.propertyName ?? '' })
             : scope?.pageName ? t('comments.rowDiscussionTitle', { name: scope.pageName })
@@ -1060,7 +1065,7 @@ export function Comments({ pageId, open, onClose, readOnly = false, currentUser,
             />
           </svg>
         </button>
-      </div>
+      </div>}
       {showFilters && (
         <div className="thread-filters">
           <select
@@ -1126,7 +1131,7 @@ export function Comments({ pageId, open, onClose, readOnly = false, currentUser,
           {textExcerpt(scope.textAnchor)}
         </blockquote>
       )}
-      <div className="thread-messages" ref={listRef}>
+      {(!inline || !!threads.length) && <div className="thread-messages" ref={listRef}>
         {linkKey && loaded && !linkedThread && <p className="thread-empty" role="status">{t('comments.linkTargetMissing')}</p>}
         {threads.length === 0 && <div className="thread-empty">{t(showFilters && scopedThreads.length ? 'comments.filteredEmpty' : 'comments.empty')}</div>}
         {threads.map((threadItem) => (
@@ -1156,7 +1161,7 @@ export function Comments({ pageId, open, onClose, readOnly = false, currentUser,
             })}
           />
         ))}
-      </div>
+      </div>}
       {copiedLink && <p className="thread-link-status" role="status">{t('comments.linkCopied')}</p>}
       {clipboardFallback && (
         <div className="thread-link-status">
