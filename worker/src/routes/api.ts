@@ -32,6 +32,7 @@ import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace
 import { recordPageEditor } from '../db/page-editors';
 import { pageCreationTimestamp, recordPageCreator } from '../db/page-creators';
 import { pageArchiveExistsSql, readPageArchive, setPageArchive } from '../db/page-archives';
+import { isFeedReactionEmoji, readDatabaseFeedReactions, setDatabaseFeedReaction } from '../db/database-feed-reactions';
 import { canAccessPage } from '../db/access';
 import {
   getPage,
@@ -270,6 +271,8 @@ apiRouter.get('/pages/:id', async (c) => {
   if ('response' in got) return got.response;
   const userId = c.get('userId');
   const content = await getPageContent(c.env.DB, got.page.id);
+  const includeReactions = c.req.query('feedReactions') === 'true' && got.page.type === 'doc';
+  if (includeReactions) c.header('Cache-Control', 'private, no-store');
 
   // page.wrappedKey opens only for the owner. Everyone else reads their own
   // copy, wrapped for them by whoever shared it.
@@ -283,7 +286,23 @@ apiRouter.get('/pages/:id', async (c) => {
       : content?.content ?? '',
     share,
     archive: await readPageArchive(c.env.DB, got.page, userId),
+    ...(includeReactions && { feedReactions: await readDatabaseFeedReactions(c.env.DB, got.page, userId) }),
   });
+});
+
+apiRouter.put('/pages/:id/feed-reactions', async (c) => {
+  const t = c.get('t');
+  if (!c.get('sessionId')) return c.json({ error: t('errors.unauthorized') }, 401);
+  const got = await accessPage(c, c.req.param('id'), 'comment');
+  if ('response' in got) return got.response;
+  const { emoji, active } = await readJson<{ emoji: unknown; active: unknown }>(c);
+  if (!isFeedReactionEmoji(emoji) || typeof active !== 'boolean')
+    return c.json({ error: t('api.emojiRequired') }, 400);
+  const db = c.env.DB, actorId = c.get('userId');
+  if (!await setDatabaseFeedReaction(db, got.page, actorId, emoji, active))
+    return c.json({ error: t('errors.forbidden') }, 403);
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({ reactions: await readDatabaseFeedReactions(db, got.page, actorId) });
 });
 
 apiRouter.get('/pages/:id/archive', async (c) => {

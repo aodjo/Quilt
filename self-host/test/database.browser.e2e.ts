@@ -10221,6 +10221,18 @@ try {
   await firstPost.getByPlaceholder(t('comments.newCommentPlaceholder')).fill(feedComment);
   await firstPost.getByRole('button', { name: t('comments.send'), exact: true }).click();
   await firstPost.getByText(feedComment, { exact: true }).waitFor();
+  const chooseFeedReaction = async (post: Locator) => {
+    await post.getByRole('button', { name: t('dbx.feed.addReaction'), exact: true }).click();
+    const picker = post.getByRole('dialog', { name: t('dbx.feed.addReaction'), exact: true });
+    await picker.getByPlaceholder(t('emoji.searchPlaceholder')).fill('👍');
+    await picker.getByRole('button', { name: '👍', exact: true }).click();
+    await picker.waitFor({ state: 'hidden' });
+  };
+  await chooseFeedReaction(firstPost);
+  const ownerPill = firstPost.getByRole('button', { name: '👍 1', exact: true, pressed: true });
+  await ownerPill.waitFor();
+  await page.reload();
+  await ownerPill.waitFor();
   const feedTab = page.locator('.qdb-view-tabs').getByRole('tab', { name: t('dbx.layout.feed'), exact: true });
   await feedTab.click();
   await page.locator('.qdb-view-menu').getByRole('menuitem', { name: t('dbx.viewMenu.edit'), exact: true }).click();
@@ -10261,11 +10273,22 @@ try {
   const viewerPost = viewer.locator('.qdb-feed [data-row-id="post-1"]');
   await viewerPost.getByText(feedComment, { exact: true }).waitFor();
   assert.equal(await viewerPost.getByPlaceholder(t('comments.newCommentPlaceholder')).count(), 0);
+  await viewerPost.getByText('👍 1', { exact: true }).waitFor();
+  assert.equal(await viewerPost.getByRole('button', { name: t('dbx.feed.addReaction'), exact: true }).count(), 0);
   await shareFeed('comment');
   await viewer.reload();
   await viewerPost.getByPlaceholder(t('comments.newCommentPlaceholder')).fill('댓글 권한으로 추가한 의견');
   await viewerPost.getByRole('button', { name: t('comments.send'), exact: true }).click();
   await viewerPost.getByText('댓글 권한으로 추가한 의견', { exact: true }).waitFor();
+  await chooseFeedReaction(viewerPost);
+  const memberPill = viewerPost.getByRole('button', { name: '👍 2', exact: true, pressed: true });
+  await memberPill.click();
+  await viewerPost.getByRole('button', { name: '👍 1', exact: true, pressed: false }).waitFor();
+  const lazyPost = feedRegion.locator('[data-row-id="post-3"]');
+  await chooseFeedReaction(lazyPost);
+  await lazyPost.getByRole('button', { name: '👍 1', exact: true, pressed: true }).waitFor();
+  assert.ok((await request<DbData>(owner, feedApi)).rows.find(({ id }) => id === 'post-3')?.pageId);
+  console.log('Verified: feed post reactions add and remove across reloads and reader roles');
   console.log('Verified: feed layout, page body, page discussion on existing and legacy rows, and reader permissions');
 
   stage = 'inserting a feed with the slash command';

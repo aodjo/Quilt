@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { FileText, Plus } from 'lucide-react';
-import type { DbData, DbProperty, DbRow, DbView, User } from '../../lib/api';
-import { databaseRowPage, fetchPage, type Page } from '../../lib/api';
+import type { DatabaseFeedReaction, DbData, DbProperty, DbRow, DbView, User } from '../../lib/api';
+import { databaseRowPage, fetchPage, updateDatabaseFeedReaction, type Page } from '../../lib/api';
+import { useAppContext } from '../../App';
 import { isParseError, parseContent } from '../../lib/editor';
 import { useI18n } from '../../i18n';
 import { Comments } from '../Comments';
 import { PageIconMark } from '../PageIconMark';
 import { ReadOnlyBlocks } from '../PublishedPage';
+import { DatabaseFeedReactions } from './DatabaseFeedReactions';
 import './database-feed.css';
 
 const pageDiscussion = {};
@@ -36,12 +38,16 @@ function FeedCard({
   openInBackground, allowComments, showIcon, wrapProperties, properties, actions, onOpen,
 }: FeedCardProps) {
   const { locale, t } = useI18n();
+  const { user } = useAppContext();
   const card = useRef<HTMLElement>(null);
-  const pendingPage = useRef(false);
+  const pendingPage = useRef<Promise<string> | undefined>(undefined);
+  const reactionWrites = useRef(0);
   const [inRange, setInRange] = useState(false);
   const [materialized, setMaterialized] = useState<string>();
+  const [focusComment, setFocusComment] = useState(false);
   const [error, setError] = useState('');
   const [page, setPage] = useState<(Page & { content: string })>();
+  const [reactions, setReactions] = useState<DatabaseFeedReaction[]>([]);
   const pageId = row.pageId ?? materialized;
 
   useEffect(() => {
@@ -56,9 +62,12 @@ function FeedCard({
   useEffect(() => {
     if (!databaseId || !pageId || !inRange || openInBackground) return;
     const request = new AbortController();
-    void fetchPage(pageId, undefined, { signal: request.signal, trackRevision: false }).then((next) => {
+    const revision = reactionWrites.current;
+    void fetchPage(pageId, undefined, { signal: request.signal, trackRevision: false, feedReactions: true }).then((next) => {
       if (request.signal.aborted) return;
-      setPage(next.type === 'doc' && !next.wrappedKey && next.parentId === databaseId ? next : undefined);
+      const authorized = next.type === 'doc' && !next.wrappedKey && next.parentId === databaseId;
+      setPage(authorized ? next : undefined);
+      if (reactionWrites.current === revision) setReactions(authorized ? next.feedReactions ?? [] : []);
     }).catch(() => {
       if (!request.signal.aborted) setPage(undefined);
     });
@@ -79,19 +88,32 @@ function FeedCard({
   const effectiveIcon = loaded?.icon || icon;
   const canComment = allowComments && !!loaded?.permission && loaded.permission !== 'view' && !loaded.archive;
 
+  function ensurePage() {
+    if (pageId) return Promise.resolve(pageId);
+    if (!databaseId) return Promise.reject(new Error(t('dbx.row.loadFailed')));
+    pendingPage.current ??= databaseRowPage(databaseId, row.id).then(({ pageId }) => {
+      setMaterialized(pageId);
+      setInRange(true);
+      return pageId;
+    }).finally(() => { pendingPage.current = undefined; });
+    return pendingPage.current;
+  }
+
   async function startComment() {
-    if (!databaseId || pendingPage.current) return;
-    pendingPage.current = true;
     setError('');
     try {
-      const result = await databaseRowPage(databaseId, row.id);
-      setMaterialized(result.pageId);
-      setInRange(true);
+      await ensurePage();
+      setFocusComment(true);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('comments.actionFailed'));
-    } finally {
-      pendingPage.current = false;
     }
+  }
+
+  async function changeReaction(emoji: string, active: boolean) {
+    const id = await ensurePage();
+    const result = await updateDatabaseFeedReaction(id, emoji, active);
+    reactionWrites.current++;
+    setReactions(result.reactions);
   }
 
   return (
@@ -114,9 +136,11 @@ function FeedCard({
       </header>
       {properties}
       {!!blocks.length && <div className="qdb-feed-body"><ReadOnlyBlocks blocks={blocks} /></div>}
+      {(loaded || !row.pageId && allowComments) && <DatabaseFeedReactions
+        reactions={reactions} canReact={!!user && (loaded ? canComment : allowComments)} onChange={changeReaction} />}
       {loaded && (!publicLink || commentUser) && <Comments key={loaded.id} inline open pageId={loaded.id}
         scope={pageDiscussion} readOnly={!canComment} publicLink={publicLink} currentUser={commentUser}
-        autoFocus={!!materialized} onClose={keepOpen} />}
+        autoFocus={focusComment} onClose={keepOpen} />}
       {!pageId && allowComments && <button type="button" className="qdb-feed-start-comment"
         onClick={() => void startComment()}>{t('comments.newCommentPlaceholder')}</button>}
       {error && <p role="alert" className="thread-action-error">{error}</p>}

@@ -2,7 +2,7 @@ import { getPreferredLocale } from '../i18n/locale';
 import { databaseReaderCalendarHeaders } from './databaseCalendar';
 import type { DatabaseBlockMode } from '../../../worker/src/lib/database-block';
 import type { CommentTextAnchor } from '../../../worker/src/lib/comment-text-anchor';
-import type { DbConditionalColorOperation, DbConditionalColorRule, DbFormAudience, DbFormEmailPreference, DbFormReference, DbFormResponseSchema, DbFormSharing,
+import type { DatabaseFeedReaction, DbConditionalColorOperation, DbConditionalColorRule, DbFormAudience, DbFormEmailPreference, DbFormReference, DbFormResponseSchema, DbFormSharing,
   DbFormSubmissionAccess, DbFormSubmissionPage, DbFormSubmitResult, DbLinkedPropertyOperation, DbPlace } from '../../../worker/src/lib/database-types';
 import type { TrashListItem as TrashItem, TrashPreview } from '../../../worker/src/lib/trash-types';
 import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-types';
@@ -16,6 +16,7 @@ import type { WorkspaceContentFacets, WorkspaceContentFilters, WorkspaceContentM
   WorkspaceContentManagementStatus, WorkspaceContentPermissions, WorkspaceContentRestoreResult, WorkspaceContentResults,
   WorkspaceContentStatus, WorkspaceRestoreDestination } from '../../../worker/src/lib/workspace-content-types';
 export type { CommentTextAnchor, CommentTextRange } from '../../../worker/src/lib/comment-text-anchor';
+export type { DatabaseFeedReaction };
 export type { TrashItem, TrashPreview };
 export type { PageArchiveStatus };
 export type { DatabaseRowMoveResult };
@@ -892,11 +893,18 @@ export function updateLibraryPageIcons(workspaceId: string, ids: string[], icon:
 }
 
 export function fetchPage(id: string, workspaceId?: string | null,
-  options?: { signal?: AbortSignal; trackRevision?: boolean }) {
-  return request<Page & { content: string }>(
-    `${BASE}/pages/${id}`,
+  options?: { signal?: AbortSignal; trackRevision?: boolean; feedReactions?: boolean }) {
+  return request<Page & { content: string; feedReactions?: DatabaseFeedReaction[] }>(
+    `${BASE}/pages/${id}${options?.feedReactions ? '?feedReactions=true' : ''}`,
     { headers: workspaceId ? { 'X-Workspace-Id': workspaceId } : undefined, signal: options?.signal },
     options?.trackRevision,
+  );
+}
+
+export function updateDatabaseFeedReaction(pageId: string, emoji: string, active: boolean) {
+  return request<{ reactions: DatabaseFeedReaction[] }>(
+    `${BASE}/pages/${encodeURIComponent(pageId)}/feed-reactions`,
+    { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ emoji, active }) },
   );
 }
 

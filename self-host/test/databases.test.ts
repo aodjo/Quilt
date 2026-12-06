@@ -7696,6 +7696,55 @@ test('property comments are scoped to assigned row properties and expose only un
   }
 });
 
+test('feed reactions are idempotent per viewer, respect page roles and follow the row through Trash', async () => {
+  const f = await fixture();
+  try {
+    await f.addRow('feed-post', 'Post');
+    const { pageId } = await (await f.req('owner', `${f.endpoint}/row/feed-post/page`)).json() as { pageId: string };
+    const path = `/api/pages/${pageId}`;
+    const read = async (actor: string) => {
+      const response = await f.req(actor, `${path}?feedReactions=true`);
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as { feedReactions: { emoji: string; count: number; reacted: boolean }[] }).feedReactions;
+    };
+    const react = (actor: string, emoji: string, active: boolean) =>
+      f.req(actor, `${path}/feed-reactions`, 'PUT', { emoji, active });
+    const share = (permission: 'view' | 'comment') => f.req('owner', `/api/pages/${f.page.id}/sharing/people`,
+      'POST', { email: 'member@example.test', permission });
+    const emoji = '👍';
+    assert.deepEqual(await read('owner'), []);
+    assert.equal((await react('owner', 'not an emoji', true)).status, 400);
+    assert.equal((await react('owner', '👍😀', true)).status, 400);
+    assert.equal((await react('other', emoji, true)).status, 403);
+    assert.equal((await f.req('other', `${path}?feedReactions=true`)).status, 403);
+    const repeated = await Promise.all([react('owner', emoji, true), react('owner', emoji, true)]);
+    for (const response of repeated) assert.equal(response.status, 200, await response.clone().text());
+    assert.deepEqual(await read('owner'), [{ emoji, count: 1, reacted: true }]);
+    assert.equal((await share('view')).status, 200);
+    assert.deepEqual(await read('member'), [{ emoji, count: 1, reacted: false }]);
+    assert.equal((await react('member', emoji, true)).status, 403);
+    assert.equal((await share('comment')).status, 200);
+    assert.equal((await react('member', emoji, true)).status, 200);
+    assert.deepEqual(await read('owner'), [{ emoji, count: 2, reacted: true }]);
+    assert.equal((await react('owner', emoji, false)).status, 200);
+    assert.equal((await react('owner', emoji, false)).status, 200);
+    assert.deepEqual(await read('owner'), [{ emoji, count: 1, reacted: false }]);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/archive`, 'PUT', { archived: true })).status, 200);
+    assert.equal((await react('member', emoji, false)).status, 403);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/archive`, 'PUT', { archived: false })).status, 200);
+    await f.mutate({ type: 'row.delete', id: 'feed-post' });
+    assert.equal((await f.req('owner', `${path}?feedReactions=true`)).status, 404);
+    const trashed = await f.db.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?')
+      .bind(pageId).first<{ trash_id: string }>();
+    assert.ok(trashed);
+    assert.equal((await f.req('owner', `/api/trash/${trashed.trash_id}/restore`, 'POST')).status, 200);
+    assert.deepEqual(await read('member'), [{ emoji, count: 1, reacted: true }]);
+    assert.deepEqual(await read('owner'), [{ emoji, count: 1, reacted: false }]);
+  } finally {
+    await f.close();
+  }
+});
+
 test('row pages materialize once, inherit database permissions, retain renamed titles and move their content safely to trash', async () => {
   const f = await fixture();
   try {

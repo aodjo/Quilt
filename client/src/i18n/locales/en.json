@@ -1132,6 +1132,8 @@
   "dbx.layout.map": "Map",
   "dbx.layout.feed": "Feed",
   "dbx.feed.initialLoad": "Initial load",
+  "dbx.feed.reactions": "Post reactions",
+  "dbx.feed.addReaction": "Add reaction",
   "dbx.feed.loadMore": "Load more posts",
   "dbx.feed.showAuthor": "Show author",
   "dbx.feed.wrapProperties": "Wrap properties",

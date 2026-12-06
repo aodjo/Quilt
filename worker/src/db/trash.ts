@@ -1084,6 +1084,8 @@ function appendRestoredPageStatements(
   const pageId = restored.id, id = item.trashId;
   statements.push(
     db.prepare(pageStatements.insertSql()).bind(...pageStatements.insertValues(restored)),
+    db.prepare(`INSERT INTO database_feed_reactions(page_id, emoji, user_id, created_at)
+      SELECT ?, emoji, user_id, created_at FROM trash_database_feed_reactions WHERE trash_id=?`).bind(pageId, id),
   );
 
   if (contentRow) {

@@ -1132,6 +1132,8 @@
   "dbx.layout.map": "지도",
   "dbx.layout.feed": "피드",
   "dbx.feed.initialLoad": "처음 불러오기",
+  "dbx.feed.reactions": "게시물 반응",
+  "dbx.feed.addReaction": "반응 추가",
   "dbx.feed.loadMore": "게시물 더 불러오기",
   "dbx.feed.showAuthor": "작성자 표시",
   "dbx.feed.wrapProperties": "속성 줄바꿈",

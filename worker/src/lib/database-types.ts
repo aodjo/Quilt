@@ -323,6 +323,11 @@ export type DbRowPropertySectionOperation =
 export const MAX_ROW_PINNED_PROPERTIES = 15;
 export const DATABASE_VIEW_TYPES = ['table', 'board', 'gallery', 'list', 'calendar', 'timeline', 'chart', 'map', 'feed', 'form'] as const;
 export const FEED_LOAD_LIMITS = [10, 25, 50, 100] as const;
+export interface DatabaseFeedReaction {
+  emoji: string;
+  count: number;
+  reacted: boolean;
+}
 export const DATABASE_FORM_PROPERTY_TYPES = [
   'title', 'text', 'number', 'select', 'multi_select', 'date', 'checkbox', 'url', 'email', 'phone_number', 'file', 'person', 'relation', 'place',
 ] as const;
