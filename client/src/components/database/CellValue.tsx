@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ChangeEvent, KeyboardEvent, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronLeft, FileText, LoaderCircle, Minus, Palette, Paperclip, Plus, Search, X } from 'lucide-react';
+import { Check, ChevronLeft, FileText, LoaderCircle, Minus, Palette, Paperclip, Plus, Search, Settings2, X } from 'lucide-react';
 import { DATABASE_OPTION_COLORS } from '../../../../worker/src/lib/database-types';
 import type {
   DbOption,
@@ -40,6 +40,7 @@ export interface CellEditorProps extends DisplayProps {
   readOnly?: boolean;
   onUpload?: (files: File[]) => Promise<string[]>;
   onCreateOption?: (name: string) => Promise<DbOption>;
+  onEditStatusProperty?: () => void;
   onChangeOptionColor?: ChangeOptionColor;
   editing?: boolean;
   initialInput?: string;
@@ -551,6 +552,7 @@ function ChoiceEditor({
   choices = [],
   onChange,
   onCreateOption,
+  onEditStatusProperty,
   onChangeOptionColor,
   finish,
 }: CellEditorProps & { finish: Finish }) {
@@ -608,15 +610,17 @@ function ChoiceEditor({
   const ungrouped = status ? unavailable : [...filtered, ...unavailable];
   const visible = [...sections.flatMap((section) => section.options), ...ungrouped];
   const positions = new Map(visible.map((option, index) => [option.id, index]));
+  const editStatusProperty = status ? onEditStatusProperty : undefined;
+  const currentStatus = status ? options.find(({ id }) => id === selected[0]) : undefined;
   const canCreate =
-    OPTIONS.has(property.type) &&
+    (property.type === 'select' || tags) &&
     !!onCreateOption &&
     !!query.trim() &&
     query.trim().length <= 100 &&
     !options.some(
       (option) => option.title.toLocaleLowerCase() === query.trim().toLocaleLowerCase(),
     );
-  const count = visible.length + (canCreate ? 1 : 0),
+  const count = visible.length + (canCreate || editStatusProperty ? 1 : 0),
     at = Math.min(highlight, Math.max(0, count - 1));
   useEffect(() => {
     mounted.current = true;
@@ -726,6 +730,7 @@ function ChoiceEditor({
           if (option && canEditColor(option.id)) openColors(option.id);
         } else if (option) activateOption(option.id);
         else if (canCreate) void create();
+        else editStatusProperty?.();
       }
     }
     if (event.key === 'Tab') {
@@ -837,6 +842,11 @@ function ChoiceEditor({
       )}
       <div className="qdb-cell-popover-search">
         <Search size={15} />
+        {currentStatus && (
+          <span className={`qdb-cell-chip qdb-cell-current-status qdb-color-${currentStatus.color ?? 'gray'}`} title={currentStatus.title}>
+            {currentStatus.title}
+          </span>
+        )}
         <input
           ref={search}
           data-initial-focus
@@ -895,6 +905,22 @@ function ChoiceEditor({
           >
             {busy ? <LoaderCircle size={15} className="qdb-cell-spinner" /> : <Plus size={15} />}
             <span>{t('dbx.cell.createOption', { name: query.trim() })}</span>
+          </button>
+        )}
+        {editStatusProperty && (
+          <button
+            type="button"
+            role="option"
+            id={`${id}-${visible.length}`}
+            aria-selected="false"
+            className={`qdb-cell-option qdb-cell-edit-status${at === visible.length ? ' active' : ''}`}
+            disabled={busy}
+            onMouseDown={(event) => event.preventDefault()}
+            onMouseEnter={() => setHighlight(visible.length)}
+            onClick={editStatusProperty}
+          >
+            <Settings2 size={15} aria-hidden="true" />
+            {t('dbx.property.edit')}
           </button>
         )}
         {!count && <p className="qdb-cell-picker-empty">{t('dbx.cell.noChoices')}</p>}
@@ -1254,6 +1280,16 @@ export function CellEditor(props: CellEditorProps) {
     if (!controlled) setLocal(next);
     onEditingChange?.(next);
   };
+  const cellFocusTarget = () => {
+    const control = trigger.current ?? statusTrigger.current;
+    return controlled ? host.current?.closest<HTMLElement>('[role="gridcell"]') ?? control : control;
+  };
+  const editStatusProperty = props.onEditStatusProperty && (() => {
+    const target = cellFocusTarget();
+    changeEditing(false);
+    target?.focus({ preventScroll: true });
+    props.onEditStatusProperty?.();
+  });
   const finish: Finish = (restore = true, direction) => {
     const previousFocus = document.activeElement;
     changeEditing(false);
@@ -1263,10 +1299,7 @@ export function CellEditor(props: CellEditorProps) {
     }
     if (restore)
       requestAnimationFrame(() => {
-        const control = trigger.current ?? statusTrigger.current;
-        const target = controlled
-          ? (host.current?.closest<HTMLElement>('[role="gridcell"]') ?? control)
-          : control;
+        const target = cellFocusTarget();
         const focused = document.activeElement;
         if (!focused || focused === previousFocus || focused === document.body || target?.contains(focused))
           target?.focus({ preventScroll: true });
@@ -1373,7 +1406,7 @@ export function CellEditor(props: CellEditorProps) {
             onClose={(restore) => finish(restore)}
             onNavigate={(direction) => finish(false, direction)}
           >
-            <ChoiceEditor {...props} finish={finish} />
+            <ChoiceEditor {...props} onEditStatusProperty={editStatusProperty} finish={finish} />
           </CellPopover>
         )}
       </div>
@@ -1451,7 +1484,7 @@ export function CellEditor(props: CellEditorProps) {
           ) : property.type === 'file' ? (
             <FileEditor {...props} />
           ) : (
-            <ChoiceEditor {...props} finish={finish} />
+            <ChoiceEditor {...props} onEditStatusProperty={editStatusProperty} finish={finish} />
           )}
         </CellPopover>
       )}

@@ -291,6 +291,10 @@
 .qdb-cell-popover-search > svg {
   flex: none;
 }
+.qdb-cell-popover-search > .qdb-cell-current-status {
+  flex: 0 0 auto;
+  max-width: 45%;
+}
 .qdb-cell-popover-search input {
   width: 100%;
   min-width: 0;
@@ -348,6 +352,9 @@
   margin-left: auto;
   flex: none;
   color: var(--text-secondary);
+}
+.qdb-cell-option.qdb-cell-edit-status > svg {
+  margin-left: 0;
 }
 .qdb-cell-option:disabled {
   cursor: wait;

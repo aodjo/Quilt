@@ -1052,6 +1052,7 @@ export function TableGrid({
                 onCreateOption={
                   onCreateOption ? (name) => onCreateOption(property, name) : undefined
                 }
+                onEditStatusProperty={onProperty && property.type === 'status' ? () => onProperty(property) : undefined}
                 onChangeOptionColor={onChangeOptionColor}
               />
               {title && <RowDiscussionMarker discussions={rowDiscussions} row={row} name={name} />}

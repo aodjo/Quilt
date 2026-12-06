@@ -286,6 +286,7 @@ export function DatabaseSurface({
       onUpload={onUpload}
       onChange={(value) => onUpdate?.(row, property, value)}
       onCreateOption={onCreateOption ? (name) => onCreateOption(property, name) : undefined}
+      onEditStatusProperty={onProperty && property.type === 'status' ? () => onProperty(property) : undefined}
       onChangeOptionColor={onChangeOptionColor}
     />
   );
