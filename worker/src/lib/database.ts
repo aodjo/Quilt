@@ -20,6 +20,7 @@ import type {
   DbDependencySettings,
   DbFilter,
   DbFilterExpression,
+  DbFormPropertySnapshot,
   DbFormSubmitScreen,
   DbFormView,
   DbGroupMode,
@@ -40,7 +41,7 @@ import type {
   DbValue,
   DbView,
 } from './database-types';
-import { databaseFormResponseSchema, isDatabaseFormChoice, newDatabaseFormQuestion, supportsDatabaseFormQuestion,
+import { DATABASE_FORM_QUESTION_TYPES, databaseFormResponseSchema, isDatabaseFormChoice, newDatabaseFormQuestion, supportsDatabaseFormQuestion,
   orderDatabaseFormQuestions, visibleDatabaseFormQuestions, withoutDatabaseFormSharing, withoutDatabaseFormViews } from './database-form';
 import { validFormCover, validFormIcon } from './database-form-appearance';
 import { buttonFormulaOutputError, validateFormula } from './database-formula';
@@ -1496,13 +1497,16 @@ function formChoices(raw: unknown, propertyId: string, type: DbPropertyType, ret
   });
 }
 
-function editedFormProperty(current: DbProperty, edit: Record<string, unknown>): DbProperty {
+function editedFormProperty(current: DbProperty, edit: Record<string, unknown>, snapshot?: DbFormPropertySnapshot): DbProperty {
   const conflict = () => {
     throw new DatabaseFormPropertyConflictError('A connected property changed. Reload the form before saving.');
   };
-  if (!supportsDatabaseFormQuestion(current.type) || current.type !== edit.type) return conflict();
+  const typeAfter = DATABASE_FORM_QUESTION_TYPES.find((type) => type === edit.typeAfter);
+  if (edit.typeAfter !== undefined && (!typeAfter || current.type === 'title')) fail('Unsupported question type change');
+  if (!supportsDatabaseFormQuestion(current.type) || (current.type !== edit.type && current.type !== typeAfter)) return conflict();
+  const type = typeAfter ?? current.type;
   let name = current.name;
-  let options = current.options;
+  let options = isDatabaseFormChoice(type) ? snapshot?.options ?? current.options ?? [] : undefined;
   if (edit.name !== undefined) {
     const change = object(edit.name, 'form property name change');
     name = text(change.after, 'property name', MAX_DATABASE_PROPERTY_NAME_LENGTH).trim();
@@ -1510,15 +1514,15 @@ function editedFormProperty(current: DbProperty, edit: Record<string, unknown>):
   }
   if (edit.options !== undefined) {
     const change = object(edit.options, 'form option change');
-    options = formChoices(change.after, current.id, current.type);
+    options = formChoices(change.after, current.id, type);
     const serialized = JSON.stringify(current.options);
-    if (serialized !== JSON.stringify(options) &&
+    if (isDatabaseFormChoice(current.type) && serialized !== JSON.stringify(options) &&
         serialized !== JSON.stringify(formChoices(change.before, current.id, current.type, true))) return conflict();
     const retained = new Set(options.map(({ id }) => id));
-    if (current.options?.some(({ id }) => !retained.has(id)))
+    if (type === current.type && current.options?.some(({ id }) => !retained.has(id)))
       fail('Existing options can be removed from the database property settings');
   }
-  return property({ ...current, name, options });
+  return property({ ...current, name, type, options });
 }
 
 function formSubmitScreen(raw: unknown): DbFormSubmitScreen | undefined {
@@ -2261,6 +2265,104 @@ function convertValue(
   return cell(next, value);
 }
 
+function convertFormValue(old: DbProperty, next: DbProperty, value: DbValue | undefined, restored?: DbValue): DbValue | undefined {
+  if (restored !== undefined) return convertValue(next, next, restored);
+  if (next.type === 'file' || next.type === 'person') return null;
+  if (next.type === 'multi_select' && next.options) {
+    const labels = (Array.isArray(value) ? value : [value]).map((entry) =>
+      old.options?.find(({ id }) => id === entry)?.name ?? String(entry ?? ''));
+    const names = new Set(next.options.map(({ name }) => name));
+    for (const label of labels) if (label) names.add(label);
+    if (names.size > MAX_DATABASE_PROPERTY_OPTIONS) return null;
+  }
+  try {
+    return convertValue(old, next, value);
+  } catch (error) {
+    if (!(error instanceof DatabaseValidationError)) throw error;
+    if (next.type === 'number' && (old.type === 'text' || isDatabaseFormChoice(old.type))) {
+      const label = convertValue(old, { ...next, type: 'text' }, value);
+      const number = typeof label === 'string' && label.match(/[-+]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)/)?.[0];
+      if (number) {
+        const converted = Number(number.replaceAll(',', ''));
+        if (Number.isFinite(converted)) return converted;
+      }
+    }
+    return null;
+  }
+}
+
+function applyPropertyChange(data: DbData, old: DbProperty, next: DbProperty, formChange?: { snapshot?: DbFormPropertySnapshot }) {
+  const savedRows = new Map(formChange?.snapshot?.rows.map(([id, createdAt, value]) => [id, { createdAt, value }]));
+  const savedTemplates = new Map(formChange?.snapshot?.templates);
+  for (const row of data.rows) {
+    const stored = row.cells[old.id];
+    if (old.type === 'status' && next.type === 'status' && stored === undefined) continue;
+    const saved = savedRows.get(row.id);
+    const converted = formChange ? convertFormValue(old, next, stored, saved?.createdAt === row.createdAt ? saved.value : undefined)
+      : convertValue(old, next, old.type === 'status' && next.type !== 'status' ? databaseStatusValue(old, stored) : stored);
+    if (converted === undefined) delete row.cells[old.id];
+    else row.cells[old.id] = converted;
+  }
+  for (const template of data.templates ?? []) {
+    if (!Object.hasOwn(template.cells, old.id) && !savedTemplates.has(template.id)) continue;
+    const converted = formChange ? convertFormValue(old, next, template.cells[old.id], savedTemplates.get(template.id))
+      : convertValue(old, next, template.cells[old.id]);
+    if (converted === undefined) delete template.cells[old.id];
+    else template.cells[old.id] = converted;
+  }
+  data.schema.properties[data.schema.properties.indexOf(old)] = next;
+  data.dependencies = dependencySettingsForSchema(data.dependencies, data.schema.properties);
+  for (const view of data.views) {
+    if (old.type !== next.type) {
+      removeChartScopeProperty(view, old.id);
+      if (next.type === 'button') {
+        view.filters = pruneFilterExpressions(view.filters, (filter) => filter.propertyId !== old.id);
+        view.sorts = view.sorts.filter(({ propertyId }) => propertyId !== old.id);
+        if (view.groupBy === old.id) delete view.groupBy;
+        if (view.aggregations) delete view.aggregations[old.id];
+      } else if (!databaseDateFilterPropertyAllowed(next))
+        view.filters = pruneFilterExpressions(view.filters, (filter) =>
+          filter.propertyId !== old.id || !isTypedDatabaseDateFilter(filter));
+      if (view.conditionalColors)
+        view.conditionalColors = view.conditionalColors.filter(({ condition }) => condition.propertyId !== old.id);
+      if (view.groupSettings?.propertyId === old.id) delete view.groupSettings;
+      if (view.subGroupSettings?.propertyId === old.id) delete view.subGroupSettings;
+      if (view.subGroupBy === old.id && !isBoardGroupProperty(next)) delete view.subGroupBy;
+    }
+    if (!view.chart) continue;
+    if (view.chart.categoryProperty === old.id && !chartPropertyAllowed(next, 'category'))
+      delete view.chart.categoryProperty;
+    if (view.chart.seriesProperty === old.id && !chartPropertyAllowed(next, 'series'))
+      delete view.chart.seriesProperty;
+    if (view.chart.valueProperty === old.id) {
+      if (!chartPropertyAllowed(next, 'value')) delete view.chart.valueProperty;
+      if (view.chart.aggregation && !chartAggregations(view.chart.valueProperty ? next : undefined).includes(view.chart.aggregation))
+        delete view.chart.aggregation;
+    }
+  }
+  if (DATABASE_DATE_TYPES.some((type) => type === old.type) &&
+      !DATABASE_DATE_TYPES.some((type) => type === next.type))
+    for (const view of data.views) {
+      if (view.dateProperty === old.id) delete view.dateProperty;
+      if (view.timelineEndProperty === old.id) delete view.timelineEndProperty;
+    }
+}
+
+function clearChangedFormConditions(raw: unknown, properties: DbProperty[], retyped: ReadonlySet<string>) {
+  if (!raw || !retyped.size) return raw;
+  const form = object(raw, 'form settings');
+  const questions = array(form.questions, 'form questions').map((entry) => {
+    const question = object(entry, 'form question');
+    if (!question.showWhen) return question;
+    const condition = object(question.showWhen, 'form question condition');
+    if (typeof condition.propertyId !== 'string' || !retyped.has(condition.propertyId)) return question;
+    const parent = properties.find(({ id }) => id === condition.propertyId);
+    return parent && isDatabaseFormChoice(parent.type) && parent.options?.some(({ id }) => id === condition.optionId)
+      ? question : { ...question, showWhen: undefined };
+  });
+  return { ...form, questions } as unknown as DbFormView;
+}
+
 export function applyDatabaseConditionalColorOperation(
   target: DbView, data: Pick<DbData, 'schema' | 'rows'>, rawOperation: unknown,
 ): DbView {
@@ -2327,6 +2429,7 @@ export function applyDatabaseMutation(
   rawAction: DbMutation,
   actorId?: string,
   now = new Date(),
+  formHistory: readonly DbFormPropertySnapshot[] = [],
 ): DbData {
   const data = normalizeDatabase(raw),
     action = object(rawAction, 'mutation') as unknown as DbMutation;
@@ -3072,56 +3175,7 @@ export function applyDatabaseMutation(
         fail('Title type is immutable');
       if (old.type === 'unique_id' && next.type !== 'unique_id') fail('ID type is immutable');
       if (next.button && patch.button !== undefined) validateButton(next.button);
-      for (const row of data.rows) {
-        const stored = row.cells[old.id];
-        if (old.type === 'status' && next.type === 'status' && stored === undefined) continue;
-        const converted = convertValue(old, next,
-          old.type === 'status' && next.type !== 'status' ? databaseStatusValue(old, stored) : stored);
-        if (converted === undefined) delete row.cells[old.id];
-        else row.cells[old.id] = converted;
-      }
-      for (const template of data.templates ?? []) {
-        if (!Object.hasOwn(template.cells, old.id)) continue;
-        const converted = convertValue(old, next, template.cells[old.id]);
-        if (converted === undefined) delete template.cells[old.id];
-        else template.cells[old.id] = converted;
-      }
-      data.schema.properties[data.schema.properties.indexOf(old)] = next;
-      data.dependencies = dependencySettingsForSchema(data.dependencies, data.schema.properties);
-      for (const view of data.views) {
-        if (old.type !== next.type) {
-          removeChartScopeProperty(view, old.id);
-          if (next.type === 'button') {
-            view.filters = pruneFilterExpressions(view.filters, (filter) => filter.propertyId !== old.id);
-            view.sorts = view.sorts.filter(({ propertyId }) => propertyId !== old.id);
-            if (view.groupBy === old.id) delete view.groupBy;
-            if (view.aggregations) delete view.aggregations[old.id];
-          } else if (!databaseDateFilterPropertyAllowed(next))
-            view.filters = pruneFilterExpressions(view.filters, (filter) =>
-              filter.propertyId !== old.id || !isTypedDatabaseDateFilter(filter));
-          if (view.conditionalColors)
-            view.conditionalColors = view.conditionalColors.filter(({ condition }) => condition.propertyId !== old.id);
-          if (view.groupSettings?.propertyId === old.id) delete view.groupSettings;
-          if (view.subGroupSettings?.propertyId === old.id) delete view.subGroupSettings;
-          if (view.subGroupBy === old.id && !isBoardGroupProperty(next)) delete view.subGroupBy;
-        }
-        if (!view.chart) continue;
-        if (view.chart.categoryProperty === old.id && !chartPropertyAllowed(next, 'category'))
-          delete view.chart.categoryProperty;
-        if (view.chart.seriesProperty === old.id && !chartPropertyAllowed(next, 'series'))
-          delete view.chart.seriesProperty;
-        if (view.chart.valueProperty === old.id) {
-          if (!chartPropertyAllowed(next, 'value')) delete view.chart.valueProperty;
-          if (view.chart.aggregation && !chartAggregations(view.chart.valueProperty ? next : undefined).includes(view.chart.aggregation))
-            delete view.chart.aggregation;
-        }
-      }
-      if (DATABASE_DATE_TYPES.some((type) => type === old.type) &&
-          !DATABASE_DATE_TYPES.some((type) => type === next.type))
-        for (const view of data.views) {
-          if (view.dateProperty === old.id) delete view.dateProperty;
-          if (view.timelineEndProperty === old.id) delete view.timelineEndProperty;
-        }
+      applyPropertyChange(data, old, next);
       break;
     }
     case 'property.delete': {
@@ -3203,6 +3257,7 @@ export function applyDatabaseMutation(
         patch = object(action.patch, 'view patch');
       if (patch.id !== undefined && patch.id !== old.id) fail('View identifiers are immutable');
       const formPropertyIds: string[] = [];
+      const retyped = new Set<string>();
       if ((action.formProperties !== undefined || action.formPropertyEdits !== undefined) &&
           (old.type !== 'form' || (patch.type !== undefined && patch.type !== 'form') || !patch.form))
         fail('Connected properties require a form update');
@@ -3224,15 +3279,25 @@ export function applyDatabaseMutation(
         for (const raw of array(action.formPropertyEdits, 'connected property changes')) {
           const input = object(raw, 'connected property change');
           const current = findProperty(id(input.id));
-          data.schema.properties[data.schema.properties.indexOf(current)] = editedFormProperty(current, input);
+          const snapshot = current.type === input.typeAfter ? undefined :
+            formHistory.find((entry) => entry.propertyId === current.id && entry.type === input.typeAfter);
+          const next = editedFormProperty(current, input, snapshot);
+          if (next.type !== current.type) {
+            retyped.add(current.id);
+            applyPropertyChange(data, current, next, { snapshot });
+          } else data.schema.properties[data.schema.properties.indexOf(current)] = next;
           formPropertyIds.push(current.id);
         }
       }
       unique(formPropertyIds, 'changed question properties');
+      if (retyped.size) for (const entry of data.views) {
+        if (entry.form) entry.form = clearChangedFormConditions(entry.form, data.schema.properties, retyped) as DbFormView;
+      }
       const updated = view(
         {
           ...old,
           ...patch,
+          ...(patch.form === undefined ? {} : { form: clearChangedFormConditions(patch.form, data.schema.properties, retyped) }),
           id: old.id,
           ...(patch.chart !== undefined && { chart: { ...old.chart, ...object(patch.chart, 'chart') } }),
         },

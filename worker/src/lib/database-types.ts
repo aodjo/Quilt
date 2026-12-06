@@ -367,8 +367,17 @@ export type DbFormNewProperty = Pick<DbProperty, 'id' | 'type' | 'name' | 'optio
 export interface DbFormPropertyEdit {
   id: string;
   type: DbPropertyType;
+  typeAfter?: DbFormPropertyType;
   name?: { before: string; after: string };
   options?: { before: DbOption[]; after: DbOption[] };
+}
+
+export interface DbFormPropertySnapshot {
+  propertyId: string;
+  type: DbFormPropertyType;
+  options?: DbOption[];
+  rows: Array<[id: string, createdAt: string, value: DbValue]>;
+  templates: Array<[id: string, value: DbValue]>;
 }
 
 export type DbFormAudience = 'closed' | 'workspace' | 'public';

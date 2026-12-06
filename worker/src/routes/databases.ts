@@ -11,6 +11,7 @@ import {
   type DbData,
   type DbFormAudience,
   type DbFormEmailPreference,
+  type DbFormPropertySnapshot,
   type DbFormReference,
   type DbFormSharing,
   type DbFormSubmissionAccess,
@@ -65,6 +66,7 @@ import {
   databaseFormResponseQuestions, databaseFormResponseSchema, supportsPublicFormQuestion, visibleDatabaseFormQuestions, withoutDatabaseFormSharing,
 } from '../lib/database-form';
 import { formPeopleAreSelectable, formPeoplePreconditions, formPersonIds, recordedFormPeople, searchFormPeople } from '../db/database-form-people';
+import { formPropertyHistoryStatements, readFormPropertyHistory, snapshotFormPropertyChanges } from '../db/database-form-property-history';
 import { formCoverImage, formImageAsset } from '../lib/database-form-appearance';
 import { serveUpload, uploadExtension } from '../lib/r2';
 import { formEmailAvailable, formEmailCopy } from '../lib/database-form-email';
@@ -687,6 +689,7 @@ interface DatabaseCommitOptions {
   formResponse?: DatabaseFormAdmission;
   formEmail?: FormEmailCopy;
   formPeople?: { actorId: string; ids: string[] };
+  formPropertyHistory?: DbFormPropertySnapshot[];
   formRelations?: FormRelationSelection;
   formUpload?: FormUploadCommit;
   formSubmission?: DatabaseFormSubmissionGrant;
@@ -883,7 +886,7 @@ async function prepareDatabaseCommit(
   activityActor?: ReturnType<typeof workspaceActivityActor>,
   { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
     editorId, materializingActorId, materializingWithoutLinkAccess, formOwnerActor, formResponse, formEmail, formSubmission, formSubmissionEdit, trackRowEdits,
-    buttonEditedPages, buttonPageIcon, formUpload, formPeople, formRelations }: DatabaseCommitOptions = {},
+    buttonEditedPages, buttonPageIcon, formUpload, formPeople, formRelations, formPropertyHistory }: DatabaseCommitOptions = {},
 ): Promise<{ statements: D1PreparedStatement[]; token: string }> {
   const edited = recordEdit && databaseContentsChanged(old.data, next);
   const now = repeatCreation?.processedAt ?? Date.now(),
@@ -1110,6 +1113,8 @@ async function prepareDatabaseCommit(
   }
   if (formSubmission) statements.push(...recordFormSubmission(db, page, formSubmission, token, now));
   if (formUpload) statements.push(...commitFormUploads(db, page, formUpload, token));
+  statements.push(...formPropertyHistoryStatements(db, page, token,
+    addedProperties.filter((id) => id !== restoredProperty?.propertyId), formPropertyHistory ?? []));
   if (titleChangesJson) {
     statements.push(
       db
@@ -2626,7 +2631,8 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
         return deny('Row already exists', 409);
       }
     }
-    const next = applyDatabaseMutation(old.data, action, actorId);
+    const history = await readFormPropertyHistory(c.env.DB, page, action);
+    const next = applyDatabaseMutation(old.data, action, actorId, new Date(), history);
     if (action.type === 'row.runButton') {
       const destination = old.data.schema.properties.find(({ id }) => id === action.propertyId)?.button?.open;
       if (destination?.kind === 'page') await validateButtonOpenPage(c, page, destination.pageId);
@@ -2681,7 +2687,8 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
     const rowHistory = historyIntent && { ...historyIntent, changed, ...(changed && { diff: databaseRowHistoryDiff(old.data, next) }) };
     if (await commit(c.env.DB, page, old, next, children, changed, undefined,
       workspaceActivityActor(c.get('user')), { bulkActorId: isBulk || rowHistory ? actorId : undefined,
-        bulkDeleteReceipt, pasteReceipt, rowHistory, editorId: c.get('sessionId') ? actorId : undefined, trackRowEdits, formOwnerActor }))
+        bulkDeleteReceipt, pasteReceipt, rowHistory, editorId: c.get('sessionId') ? actorId : undefined, trackRowEdits, formOwnerActor,
+        formPropertyHistory: snapshotFormPropertyChanges(old.data, next, action) }))
       return { page, data: next, ...(rowHistory && { rowHistory: { id: rowHistory.id, state: 'applied', changed } }) };
   }
   return deny('The database changed repeatedly. Please retry.', 409);

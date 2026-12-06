@@ -13,6 +13,9 @@ export function supportsDatabaseFormQuestion(type: DbProperty['type']): type is 
   return DATABASE_FORM_PROPERTY_TYPES.some((supported) => supported === type);
 }
 
+export const DATABASE_FORM_QUESTION_TYPES = DATABASE_FORM_PROPERTY_TYPES.filter((type) =>
+  type !== 'title' && type !== 'select' && type !== 'relation');
+
 export function supportsPublicFormQuestion(type: DbFormPropertyType, publicRelation = false) {
   return type !== 'person' && (type !== 'relation' || publicRelation);
 }

@@ -469,6 +469,70 @@ test('form icons and covers are stored per view and uploaded images follow form 
   } finally { await f.close(); }
 });
 
+test('changing a form question type keeps its property and restores earlier answers by type', async () => {
+  const f = await fixture();
+  try {
+    assert.equal((await f.req('owner', `${f.endpoint}/mutate`, 'POST', null)).status, 400);
+    const options = [{ id: 'option2', name: 'Option 2', color: 'blue' as const },
+      { id: 'other', name: 'Other', color: 'gray' as const }];
+    await f.mutate({ type: 'property.add', property: { id: 'choice', name: 'Choice', type: 'multi_select', options } });
+    await f.mutate({ type: 'property.add', property: { id: 'details', name: 'Details', type: 'text' } });
+    const [table] = (await f.get()).views;
+    const survey = { ...table, id: 'survey', type: 'form' as const, form: { workspaceResponses: true as const, questions: [
+      { propertyId: 'title' }, { propertyId: 'choice', maxChoices: 1 },
+      { propertyId: 'details', showWhen: { propertyId: 'choice', optionId: 'option2' } },
+    ] } };
+    await f.mutate({ type: 'view.add', view: survey });
+    await f.mutate({ type: 'view.add', view: { ...survey, id: 'second-form' } });
+    const path = `${f.endpoint}/forms/survey`;
+    const submit = (title: string, value: DbValue) => f.req('owner', path, 'POST', { submissionId: crypto.randomUUID(),
+      answers: { title, choice: value } });
+    assert.equal((await submit('First', ['option2'])).status, 200);
+    assert.equal((await submit('Second', ['other'])).status, 200);
+    const switchType = async (before: 'multi_select' | 'text' | 'number', after: 'multi_select' | 'text' | 'number') => {
+      const view = (await f.get()).views.find(({ id }) => id === 'survey')!;
+      const change = { type: 'view.update' as const, id: 'survey', patch: { form: view.form },
+        formPropertyEdits: [{ id: 'choice', type: before, typeAfter: after }] };
+      return await f.mutate(change);
+    };
+    const changedToText = await switchType('multi_select', 'text');
+    assert.equal(changedToText.schema.properties.find(({ id }) => id === 'choice')?.type, 'text');
+    assert.deepEqual(changedToText.rows.map(({ cells }) => cells.choice), ['Option 2', 'Other']);
+    for (const formView of changedToText.views.filter(({ type }) => type === 'form')) {
+      assert.deepEqual(formView.form?.questions.map(({ propertyId }) => propertyId), ['title', 'choice', 'details']);
+      assert.ok(formView.form?.questions.every(({ showWhen, maxChoices }) => !showWhen && maxChoices === undefined));
+    }
+    const numberData = await switchType('text', 'number');
+    assert.deepEqual(numberData.rows.map(({ cells }) => cells.choice ?? null), [2, null]);
+    assert.equal((await submit('Third', 17)).status, 200);
+    const textAgain = await switchType('number', 'text');
+    assert.deepEqual(textAgain.rows.map(({ cells }) => cells.choice), ['Option 2', 'Other', '17']);
+    const choiceAgain = await switchType('text', 'multi_select');
+    assert.deepEqual(choiceAgain.rows.slice(0, 2).map(({ cells }) => cells.choice), [['option2'], ['other']]);
+    const choiceProperty = choiceAgain.schema.properties.find(({ id }) => id === 'choice');
+    assert.deepEqual(choiceProperty?.options?.slice(0, 2), options);
+    assert.equal(choiceProperty?.options?.find(({ id }) => id === (choiceAgain.rows[2].cells.choice as string[])[0])?.name, '17');
+    const replay = await switchType('text', 'multi_select');
+    assert.deepEqual(replay.rows, choiceAgain.rows);
+    const invalid = await f.req('owner', `${f.endpoint}/mutate`, 'POST', {
+      type: 'view.update', id: 'survey', patch: { form: survey.form },
+      formPropertyEdits: [{ id: 'title', type: 'title', typeAfter: 'text' }],
+    });
+    assert.equal(invalid.status, 400);
+    assert.deepEqual((await f.get()).rows, choiceAgain.rows);
+    const historyCount = () => f.db.sqlite.prepare('SELECT COUNT(*) AS n FROM database_form_property_history WHERE page_id=? AND property_id=?')
+      .get(f.page.id, 'choice')!.n;
+    assert.ok(Number(historyCount()) > 0);
+    await f.mutate({ type: 'property.delete', id: 'choice' });
+    assert.ok(Number(historyCount()) > 0);
+    const archivePath = `${f.endpoint}/deleted-properties`;
+    const { properties } = await (await f.req('owner', archivePath)).json() as { properties: DbDeletedProperty[] };
+    const deletion = properties.find(({ id }) => id === 'choice')!;
+    assert.equal((await f.req('owner', `${archivePath}/${deletion.deletionId}`, 'DELETE')).status, 200);
+    assert.equal(historyCount(), 0);
+  } finally { await f.close(); }
+});
+
 test('form attachments are staged for one response and downloaded through row or database permissions', async () => {
   const f = await fixture();
   try {
