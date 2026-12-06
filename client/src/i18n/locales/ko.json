@@ -1156,6 +1156,7 @@
   "dbx.form.newQuestionName": "새 질문 이름",
   "dbx.form.newQuestionType": "답변 유형",
   "dbx.form.removeQuestion": "질문 삭제",
+  "dbx.form.duplicateQuestion": "질문 복제",
   "dbx.form.moveUp": "질문 위로 이동",
   "dbx.form.moveDown": "질문 아래로 이동",
   "dbx.form.required": "필수 응답",

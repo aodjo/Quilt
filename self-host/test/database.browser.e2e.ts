@@ -9455,6 +9455,11 @@ try {
   await formEditor.getByRole('button', { name: t('dbx.form.preview'), exact: true }).click();
   assert.equal(await detailsPreview.evaluate((element) => element.tagName), 'TEXTAREA');
   await formEditor.getByRole('button', { name: t('dbx.form.editor'), exact: true }).click();
+  await detailsSettings.getByText(t('dbx.form.questionSettings'), { exact: true }).click();
+  await detailsSettings.getByRole('button', { name: t('dbx.form.duplicateQuestion'), exact: true }).click();
+  await formEditor.getByRole('button', { name: t('dbx.form.preview'), exact: true }).click();
+  assert.deepEqual(await detailsPreview.evaluateAll((elements) => elements.map(({ tagName }) => tagName)), ['TEXTAREA', 'TEXTAREA']);
+  await formEditor.getByRole('button', { name: t('dbx.form.editor'), exact: true }).click();
   await formEditor.getByRole('button', { name: t('dbx.form.createQuestion'), exact: true }).click();
   await formEditor.getByLabel(t('dbx.form.newQuestionName'), { exact: true }).fill('자료 종류');
   await formEditor.getByRole('combobox', { name: t('dbx.form.newQuestionType'), exact: true }).selectOption('multi_select');
@@ -9467,6 +9472,7 @@ try {
   await materialQuestion.getByText(t('dbx.form.questionSettings'), { exact: true }).click();
   await materialQuestion.getByLabel(t('dbx.form.syncPropertyName'), { exact: true }).uncheck();
   await materialQuestion.getByLabel(t('dbx.form.questionLabel'), { exact: true }).fill('선호하는 자료');
+  await materialQuestion.getByRole('button', { name: t('dbx.form.duplicateQuestion'), exact: true }).click();
   await formEditor.getByRole('button', { name: t('dbx.form.save'), exact: true }).click();
   await formEditor.getByRole('status').getByText(t('dbx.form.saved'), { exact: true }).waitFor();
   await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();
@@ -9487,26 +9493,35 @@ try {
   await viewer.getByRole('spinbutton', { name: '평점' }).fill('0');
   await viewer.getByRole('combobox', { name: '관심 분야', exact: true }).selectOption('server');
   await viewer.getByText('개발하고 싶은 영역을 선택해 주세요.', { exact: true }).waitFor();
-  await viewer.getByRole('textbox', { name: '요청 상세' }).fill('신규 속성으로 저장\n두 번째 줄');
-  await viewer.getByRole('group', { name: '선호하는 자료', exact: true }).getByRole('checkbox', { name: '실습', exact: true }).check();
+  const detailResponses = viewer.getByRole('textbox', { name: '요청 상세', exact: true });
+  await detailResponses.first().fill('신규 속성으로 저장\n두 번째 줄');
+  await detailResponses.last().fill('복제 질문의 답변\n다음 줄');
+  const materialResponses = viewer.getByRole('group', { name: '선호하는 자료', exact: true });
+  await materialResponses.first().getByRole('checkbox', { name: '실습', exact: true }).check();
+  await materialResponses.last().getByRole('checkbox', { name: '문서', exact: true }).check();
   await viewer.getByRole('button', { name: t('dbx.form.submit'), exact: true }).click();
   await viewer.getByRole('status').getByText(t('dbx.form.submitted')).waitFor();
   const submitted = await request<DbData>(owner, intakeEndpoint);
   assert.equal(submitted.rows.length, 1);
   const detailProperty = submitted.schema.properties.find(({ name }) => name === '요청 상세');
+  const clonedDetails = submitted.schema.properties.find(({ name }) => name === '요청 상세 (1)');
   const materialProperty = submitted.schema.properties.find(({ name }) => name === '자료 종류');
+  const clonedMaterials = submitted.schema.properties.find(({ name }) => name === '자료 종류 (1)');
   const labOption = materialProperty?.options?.find(({ name }) => name === '실습');
-  assert.ok(detailProperty);
-  assert.ok(materialProperty && labOption);
+  const clonedDocument = clonedMaterials?.options?.find(({ name }) => name === '문서');
+  assert.ok(detailProperty && clonedDetails);
+  assert.ok(materialProperty && labOption && clonedMaterials && clonedDocument);
+  assert.ok(!materialProperty.options?.some(({ id }) => id === clonedDocument.id));
   assert.equal(submitted.schema.properties.find(({ id }) => id === 'title')?.name, '요청 제목');
   assert.equal(submitted.schema.properties.find(({ id }) => id === 'area')?.options?.find(({ id }) => id === 'server')?.name, '백엔드');
   assert.deepEqual(submitted.rows[0].cells, { title: '응답 한 건', score: 0, area: ['server'],
-    [detailProperty.id]: '신규 속성으로 저장\n두 번째 줄', [materialProperty.id]: [labOption.id] });
+    [detailProperty.id]: '신규 속성으로 저장\n두 번째 줄', [clonedDetails.id]: '복제 질문의 답변\n다음 줄',
+    [materialProperty.id]: [labOption.id], [clonedMaterials.id]: [clonedDocument.id] });
   await page.reload();
   await formEditor.getByLabel(t('dbx.form.title'), { exact: true }).waitFor();
   assert.equal(await formEditor.getByLabel(t('dbx.form.title'), { exact: true }).inputValue(), '워크스페이스 설문');
-  assert.equal(await materialQuestion.getByLabel(t('dbx.form.questionLabel'), { exact: true }).inputValue(), '선호하는 자료');
-  console.log('Verified: form builder, preview, saved questions, authenticated submit-only link and persisted response');
+  assert.equal(await materialQuestion.first().getByLabel(t('dbx.form.questionLabel'), { exact: true }).inputValue(), '선호하는 자료');
+  console.log('Verified: form question formats, preview, independent copies of text and choice questions, and persisted responses');
 
   stage = 'workspace form anonymity and identity changes';
   await formEditor.getByRole('button', { name: t('dbx.form.share'), exact: true }).click();

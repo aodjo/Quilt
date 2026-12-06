@@ -354,7 +354,7 @@ const DERIVED = new Set<DbPropertyType>([
 ]);
 const OPTION_TYPES = new Set<DbPropertyType>(['select', 'multi_select', 'status']);
 
-function duplicatePropertyName(name: string): string {
+export function duplicatePropertyName(name: string): string {
   const trimmed = name.trimEnd();
   const lastSpace = trimmed.lastIndexOf(' ');
   const finalWord = trimmed.slice(lastSpace + 1);

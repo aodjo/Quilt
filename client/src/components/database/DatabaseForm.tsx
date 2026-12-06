@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ExternalLink, Link2, Plus, Settings2, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, Copy, ExternalLink, Link2, Plus, Settings2, Trash2 } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ApiError, getDatabaseForm, getDatabaseFormEmailPreference, getDatabaseFormSharing, getPublicDatabaseForm,
@@ -8,6 +8,7 @@ import {
 } from '../../lib/api';
 import { databaseFormResponsePath, publicDatabaseFormResponsePath } from '../../lib/databaseFormPath';
 import { useI18n } from '../../i18n';
+import { duplicatePropertyName } from '../../../../worker/src/lib/database';
 import { databaseFormChoiceDisplay, databaseFormResponseSchema, isDatabaseFormChoice, newDatabaseFormQuestion,
   supportsDatabaseFormQuestion } from '../../../../worker/src/lib/database-form';
 import {
@@ -472,6 +473,25 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
     [questions[from], questions[to]] = [questions[to]!, questions[from]!];
     change({ questions });
   };
+  function duplicateQuestion(index: number) {
+    const question = form.questions[index];
+    const property = properties.find(({ id }) => id === question.propertyId);
+    if (!property || property.type === 'title' || !supportsDatabaseFormQuestion(property.type)) return;
+    const usedNames = new Set(properties.map(({ name }) => name.trim()));
+    let name = duplicatePropertyName(property.name.trim());
+    while (usedNames.has(name)) name = duplicatePropertyName(name);
+    const copy: DbFormNewProperty = {
+      id: crypto.randomUUID(), name, type: property.type,
+      ...(property.options && { options: property.options.map((option) => ({ ...option, id: crypto.randomUUID() })) }),
+    };
+    const questions = [...form.questions];
+    questions.splice(index + 1, 0, {
+      ...question, propertyId: copy.id, label: question.label || property.name, syncPropertyName: false,
+      ...(property.type === 'text' && { longAnswer: question.longAnswer !== false }),
+    });
+    setNewProperties([...newProperties, copy]);
+    change({ questions });
+  }
   function addQuestionProperty() {
     if (!newQuestion?.name.trim()) return;
     const choice = isDatabaseFormChoice(newQuestion.type);
@@ -630,6 +650,11 @@ function FormEditor({ databaseId, data, view, onSave, respondentName }: {
                       const input = event.currentTarget;
                       if (input.validity.valid) updateQuestion(propertyId, { maxChoices: input.value ? input.valueAsNumber : undefined });
                     }} />
+                </div>}
+                {property.type !== 'title' && <div className="qdb-form-actions">
+                  <button type="button" className="modal-btn" disabled={!property.name.trim()} onClick={() => duplicateQuestion(index)}>
+                    <Copy size={14} aria-hidden="true" />{t('dbx.form.duplicateQuestion')}
+                  </button>
                 </div>}
               </div>
             </details>
