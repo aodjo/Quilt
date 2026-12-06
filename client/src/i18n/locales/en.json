@@ -1521,6 +1521,7 @@
   "dbx.property.type.formula": "Formula",
   "dbx.property.type.unique_id": "ID",
   "dbx.property.idPrefix": "ID prefix",
+  "dbx.property.useSuggestedIdPrefix": "Use suggested prefix",
   "dbx.property.confirmIdPrefix": "Confirm ID prefix change",
   "dbx.property.idPrefixChangeNotice": "Changing the prefix expires existing ID links. Automations that use these IDs may need to be updated.",
   "dbx.property.applyIdPrefix": "Change ID prefix",

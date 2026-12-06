@@ -11,7 +11,7 @@ import type {
   DbPropertyType,
 } from '../../../../worker/src/lib/database-types';
 import { validateFormula } from '../../../../worker/src/lib/database-formula';
-import { isDatabaseIdPrefix, normalizeDatabaseIdPrefix } from '../../../../worker/src/lib/database-unique-id';
+import { isDatabaseIdPrefix, normalizeDatabaseIdPrefix, suggestDatabaseIdPrefix } from '../../../../worker/src/lib/database-unique-id';
 import {
   DATABASE_STATUS_CATEGORIES,
   DEFAULT_NEW_STATUS_OPTION_ID,
@@ -80,6 +80,7 @@ export function PropertyEditor({
   const reviewCancel = useRef<HTMLButtonElement>(null);
   const reviewTrigger = useRef<HTMLElement | null>(null);
   const defaultStatusControl = useRef<HTMLSelectElement>(null);
+  const prefixControl = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
   const nextOptionFocus = useRef<{ id: string; control: string }>(null);
   const [name, setName] = useState(property?.name ?? initialName ?? '');
@@ -526,13 +527,23 @@ export function PropertyEditor({
             </fieldset>
           )}
           {type === 'unique_id' && (
-            <label>
-              {t('dbx.property.idPrefix')}
-              <input value={uniqueIdPrefix} onChange={(event) => setUniqueIdPrefix(event.target.value)}
-                maxLength={10} disabled={busy} aria-invalid={invalidPrefix || undefined} />
-              {invalidPrefix ? <span className="qdb-property-error" role="status">{t('dbx.property.invalidIdPrefix')}</span>
-                : <span className="qdb-property-help">{prefix ? `${prefix}-1, ${prefix}-2, ${prefix}-3, …` : '1, 2, 3, …'}</span>}
-            </label>
+            <>
+              <label>
+                {t('dbx.property.idPrefix')}
+                <input ref={prefixControl} value={uniqueIdPrefix} onChange={(event) => setUniqueIdPrefix(event.target.value)}
+                  maxLength={10} disabled={busy} aria-invalid={invalidPrefix || undefined} />
+                {invalidPrefix ? <span className="qdb-property-error" role="status">{t('dbx.property.invalidIdPrefix')}</span>
+                  : <span className="qdb-property-help">{prefix ? `${prefix}-1, ${prefix}-2, ${prefix}-3, …` : '1, 2, 3, …'}</span>}
+              </label>
+              {!prefix && !property?.uniqueIdPrefix && (
+                <button type="button" className="qdb-property-text-button" disabled={busy} onClick={() => {
+                  setUniqueIdPrefix(suggestDatabaseIdPrefix(data.title));
+                  prefixControl.current?.focus();
+                }}>
+                  {t('dbx.property.useSuggestedIdPrefix')}
+                </button>
+              )}
+            </>
           )}
           {type === 'number' && (
             <label>

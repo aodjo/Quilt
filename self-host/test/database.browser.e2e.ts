@@ -335,7 +335,7 @@ try {
   console.log('Verified: anchored property picker renders distinct property icons in light and dark modes, searches types, and persists the chosen name and icon');
 
   stage = 'unique ID numbers and editable prefix';
-  const idSource = await create('식별 번호 검증');
+  const idSource = await create('Quilt Project Deliveries');
   const idEndpoint = `/api/database/${idSource.id}`;
   await mutate({ type: 'row.add', row: row('item-first', '첫 번째 항목') }, idSource.id);
   await mutate({ type: 'row.add', row: row('item-second', '두 번째 항목') }, idSource.id);
@@ -364,6 +364,11 @@ try {
   const idEditor = idPage.locator('dialog.qdb-property-dialog');
   const prefixField = idEditor.getByRole('textbox', { name: t('dbx.property.idPrefix'), exact: false });
   const saveIdProperty = idEditor.getByRole('button', { name: t('dbx.property.save'), exact: true });
+  await idEditor.getByRole('button', { name: t('dbx.property.useSuggestedIdPrefix'), exact: true }).click();
+  assert.equal(await prefixField.inputValue(), 'QPD');
+  assert.equal(await prefixField.evaluate((element) => element === document.activeElement), true);
+  const suggestedIdData = await request<DbData>(owner, idEndpoint);
+  assert.equal(suggestedIdData.schema.properties.find(({ id }) => id === idProperty.id)?.uniqueIdPrefix ?? '', '');
   await prefixField.fill('QA!');
   assert.equal(await saveIdProperty.isDisabled(), true);
   await prefixField.fill('qa');

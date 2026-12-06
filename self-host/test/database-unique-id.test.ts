@@ -3,6 +3,17 @@ import { test } from 'node:test';
 import { applyDatabaseMutation, normalizeDatabase } from '../../worker/src/lib/database';
 import { databaseRowValue } from '../../worker/src/lib/database-chart';
 import { evaluateDatabase } from '../../worker/src/lib/database-formula';
+import { suggestDatabaseIdPrefix } from '../../worker/src/lib/database-unique-id';
+
+test('ID prefix suggestions use title initials or an abbreviated single word', () => {
+  assert.equal(suggestDatabaseIdPrefix('Quilt Project Deliveries'), 'QPD');
+  assert.equal(suggestDatabaseIdPrefix('Projects'), 'PRO');
+  assert.equal(suggestDatabaseIdPrefix('AlphaBeta'), 'AB');
+  assert.equal(suggestDatabaseIdPrefix('Quilt-Project 2026'), 'QP2');
+  assert.equal(suggestDatabaseIdPrefix('한글 작업 목록'), 'TSK');
+  assert.equal(suggestDatabaseIdPrefix(''), 'TSK');
+  assert.equal(suggestDatabaseIdPrefix('A'), 'TSK');
+});
 
 test('database IDs stay with rows, never reuse deleted numbers, and expose the edited prefix', () => {
   const before = normalizeDatabase({
