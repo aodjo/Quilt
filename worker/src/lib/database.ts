@@ -53,6 +53,7 @@ import {
   MAX_BUTTON_MESSAGE_PARTS,
   MAX_BUTTON_NOTIFICATION_RECIPIENTS,
   MAX_BUTTON_PAGE_EDIT_ACTIONS,
+  MAX_BUTTON_PERSON_TARGETS,
   MAX_BUTTON_ROW_EDIT_ACTIONS,
   MAX_BUTTON_VARIABLES,
   buttonMessageProperty,
@@ -405,6 +406,18 @@ function buttonEdits(raw: unknown): DbButtonEdit[] | undefined {
     const propertyType = edit.propertyType as DbButtonEdit['propertyType'];
     if (!DATABASE_BUTTON_TARGET_TYPES.includes(propertyType)) fail('Invalid button target type');
     const propertyId = id(edit.propertyId);
+    if (propertyType === 'person') {
+      if (edit.value !== undefined || edit.formula !== undefined) return fail('Invalid button people edit');
+      const people = object(edit.people, 'button people edit');
+      const { mode } = people;
+      if (mode !== 'replace' && mode !== 'add' && mode !== 'remove') return fail('Invalid button people edit mode');
+      if (people.includeActor !== undefined && typeof people.includeActor !== 'boolean') return fail('Invalid button person target');
+      const userIds = unique(array(people.userIds, 'button people targets').map(id), 'button people targets');
+      const includeActor = people.includeActor === true;
+      const count = userIds.length + Number(includeActor);
+      if (count > MAX_BUTTON_PERSON_TARGETS || (mode !== 'replace' && !count)) return fail('Invalid number of button people targets');
+      return { propertyId, propertyType, people: { mode, userIds, ...(includeActor && { includeActor }) } };
+    }
     const rawValue = edit.value;
     if (edit.formula !== undefined) {
       if (rawValue !== undefined) return fail('Choose either a manual value or a formula for the button');
@@ -2195,7 +2208,7 @@ export function applyDatabaseMutation(
   const buttonCells = (edits: readonly DbButtonEdit[]) => edits.flatMap(({ propertyId, propertyType, value, formula }) => {
     const target = findProperty(propertyId);
     if (target.type !== propertyType) return fail('A button target property has changed type');
-    return formula === undefined ? [[propertyId, cell(target, value)!] as const] : [];
+    return propertyType !== 'person' && formula === undefined ? [[propertyId, cell(target, value)!] as const] : [];
   });
   const validateButton = (settings: DbButtonSettings) => {
     for (const edits of databaseButtonRowEdits(settings).values()) buttonCells(edits);
@@ -2607,7 +2620,8 @@ export function applyDatabaseMutation(
     }
     case 'row.runButton': {
       const settings = databaseButtonForRun(data, action);
-      if (action.phase || settings.order || settings.rowEdits?.length || settings.edits?.some(({ formula }) => formula !== undefined)) return data;
+      if (action.phase || settings.order || settings.rowEdits?.length ||
+          settings.edits?.some(({ formula, propertyType }) => formula !== undefined || propertyType === 'person')) return data;
       const cells = buttonCells(settings.edits ?? []);
       if (!applyRowEdits([{ row: findRow(action.id), cells }], 'replace')) return data;
       break;

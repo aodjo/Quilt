@@ -325,6 +325,83 @@ test('button notifications resolve the current authenticated runner and deduplic
   }
 });
 
+test('button people edits add and remove the actual runner without changing another row or another assignee', async () => {
+  const f = await fixture();
+  try {
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    const share = await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'edit',
+    }, headers);
+    assert.equal(share.status, 200, await share.text());
+    await f.mutate({ type: 'property.add', property: { id: 'people', name: 'Assignees', type: 'person' } });
+    await f.mutate({ type: 'property.add', property: { id: 'ready', name: 'Ready', type: 'checkbox' } });
+    await f.addRow('task');
+    await f.addRow('other');
+    await f.mutate({ type: 'row.bulkUpdate', ids: ['task', 'other'], cells: { people: ['owner'], ready: false } });
+
+    const usePeople = async (mode: 'replace' | 'add' | 'remove', userIds: string[], includeActor: boolean) => {
+      const button: DbButtonSettings = { edits: [
+        { propertyId: 'people', propertyType: 'person', people: { mode, userIds, includeActor } },
+        { propertyId: 'ready', propertyType: 'checkbox', value: true },
+      ] };
+      await f.mutate({ type: 'property.update', id: 'button', patch: { button } });
+      return button;
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'button', name: 'Edit people', type: 'button' } });
+    const press = (expected: DbButtonSettings, requestId = crypto.randomUUID()) => f.mutate({
+      type: 'row.runButton', id: 'task', propertyId: 'button', expected, requestId,
+    }, 'member');
+    const values = async () => (await f.get()).rows.map(({ cells }) => [cells.people, cells.ready]);
+    const add = await usePeople('add', [], true);
+    const requestId = crypto.randomUUID();
+    await press(add, requestId);
+    await press(add, requestId);
+    await press(add);
+    assert.deepEqual(await values(), [[['owner', 'member'], true], [['owner'], false]]);
+    await press(await usePeople('remove', [], true));
+    assert.deepEqual(await values(), [[['owner'], true], [['owner'], false]]);
+    await press(await usePeople('replace', ['owner', 'member'], true));
+    assert.deepEqual(await values(), [[['owner', 'member'], true], [['owner'], false]]);
+    await press(await usePeople('replace', [], false));
+    assert.deepEqual(await values(), [[[], true], [['owner'], false]]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('button people modes apply to each selected page and preserve the created page template', async () => {
+  const f = await fixture();
+  try {
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,?,'member',1)").run(f.workspace.id, 'member');
+    await f.mutate({ type: 'property.add', property: { id: 'people', name: 'Assignees', type: 'person' } });
+    await f.addRow('task');
+    await f.addRow('other');
+    await f.mutate({ type: 'row.update', id: 'task', cells: { people: ['member'] } });
+    await f.mutate({ type: 'template.add', template: {
+      id: 'template', name: 'From template', cells: { people: ['member'] }, content: templateBody('Preserved template body'),
+    } });
+    const button: DbButtonSettings = {
+      editPages: [{ databaseId: null, selection: { kind: 'all' }, edits: [
+        { propertyId: 'people', propertyType: 'person', people: { mode: 'add', userIds: [], includeActor: true } },
+      ] }],
+      create: { databaseId: null, templateId: 'template', edits: [
+        { propertyId: 'people', propertyType: 'person', people: { mode: 'add', userIds: [], includeActor: true } },
+      ] },
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'button', name: 'Edit pages', type: 'button', button } });
+    const result = await f.mutate({ type: 'row.runButton', id: 'task', propertyId: 'button', expected: button, requestId: crypto.randomUUID() });
+    assert.ok(result.buttonCreatedItem?.pageId);
+    const created = await f.req('owner', `/api/pages/${result.buttonCreatedItem.pageId}`);
+    assert.equal(created.status, 200);
+    assert.match((await created.json() as { content: string }).content, /Preserved template body/);
+    assert.deepEqual((await f.get()).rows.map(({ cells }) => cells.people), [
+      ['member', 'owner'], ['owner'], ['member', 'owner'],
+    ]);
+  } finally {
+    await f.close();
+  }
+});
+
 test('database button page edits apply matching and all-page actions atomically across destinations', async () => {
   const f = await fixture();
   try {

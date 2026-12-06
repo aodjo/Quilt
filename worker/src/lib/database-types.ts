@@ -54,7 +54,7 @@ export type DbViewAggregation =
   | 'percent_empty'
   | 'percent_not_empty';
 export const DATABASE_BUTTON_TARGET_TYPES = [
-  'title', 'text', 'number', 'select', 'multi_select', 'status', 'date', 'checkbox', 'url', 'email', 'phone_number',
+  'title', 'text', 'number', 'select', 'multi_select', 'status', 'date', 'checkbox', 'url', 'email', 'phone_number', 'person',
 ] as const;
 export type DbButtonOpenTarget =
   | { kind: 'row'; mode: DbRowOpenMode }
@@ -63,10 +63,18 @@ export type DbButtonOpenTarget =
   | { kind: 'url'; url: string };
 export type DbButtonOpen = DbButtonOpenTarget | { kind: 'variable'; variableId: string; mode: DbRowOpenMode };
 export const MAX_BUTTON_OPEN_ACTIONS = 5;
-export type DbButtonEdit = {
+export const MAX_BUTTON_PERSON_TARGETS = 200;
+export type DbButtonPersonEdit = {
   propertyId: string;
-  propertyType: (typeof DATABASE_BUTTON_TARGET_TYPES)[number];
-} & ({ value: DbValue; formula?: never } | { formula: string; value?: never });
+  propertyType: 'person';
+  people: { mode: 'replace' | 'add' | 'remove'; userIds: string[]; includeActor?: boolean };
+  value?: never;
+  formula?: never;
+};
+export type DbButtonEdit = DbButtonPersonEdit | ({
+  propertyId: string;
+  propertyType: Exclude<(typeof DATABASE_BUTTON_TARGET_TYPES)[number], 'person'>;
+} & ({ value: DbValue; formula?: never } | { formula: string; value?: never }));
 export const MAX_BUTTON_ROW_EDIT_ACTIONS = 20;
 export interface DbButtonRowEdit {
   id: string;

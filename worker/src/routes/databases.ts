@@ -14,6 +14,7 @@ import {
   type DbButtonEditPages,
   type DbButtonOpenTarget,
   type DbButtonPageReference,
+  type DbButtonPersonEdit,
   type DbButtonSettings,
   type DbButtonVariable,
   type DbLinkedPropertyOperation,
@@ -1953,7 +1954,10 @@ interface ButtonEvaluationContext {
   resolveVariable: ButtonVariableResolver;
 }
 
-type ButtonCellsResolver = (edits: DbButtonEdit[], destination: DbData) => Promise<Record<string, DbValue>>;
+const buttonEditModes = ['replace', 'add', 'remove'] as const;
+type ButtonEditMode = DbButtonPersonEdit['people']['mode'];
+type ButtonCells = Record<ButtonEditMode, Record<string, DbValue>>;
+type ButtonCellsResolver = (edits: DbButtonEdit[], destination: DbData) => Promise<ButtonCells>;
 
 function buttonFormulaCell(property: DbProperty, value: DbValue): DbValue {
   if (value === null) return null;
@@ -2022,15 +2026,30 @@ async function prepareButtonVariables(c: Context<AppEnv>, context: ButtonEvaluat
 
 async function buttonTargetCells(
   c: Context<AppEnv>, context: ButtonEvaluationContext, edits: DbButtonEdit[], destination: DbData,
-) {
+): Promise<ButtonCells> {
   const evaluate = edits.some(({ formula }) => formula !== undefined)
     ? (await buttonFormulaEvaluator(c, context))() : undefined;
-  return Object.fromEntries(edits.map((edit) => {
+  const cells: ButtonCells = { replace: {}, add: {}, remove: {} };
+  for (const edit of edits) {
     const property = destination.schema.properties.find(({ id, type }) => id === edit.propertyId && type === edit.propertyType);
     if (!property) return deny('A button target property is unavailable', 409);
-    if (edit.formula === undefined) return [property.id, edit.value] as const;
-    return [property.id, buttonFormulaCell(property, buttonFormulaValue(evaluate!, edit.formula))] as const;
-  }));
+    if (edit.propertyType === 'person') {
+      const { mode, userIds, includeActor } = edit.people;
+      cells[mode][property.id] = includeActor ? [...new Set([...userIds, c.get('userId')])] : userIds;
+    } else {
+      cells.replace[property.id] = edit.formula === undefined ? edit.value
+        : buttonFormulaCell(property, buttonFormulaValue(evaluate!, edit.formula));
+    }
+  }
+  return cells;
+}
+
+function applyButtonCells(data: DbData, ids: string[], cells: ButtonCells, actor: string) {
+  for (const mode of buttonEditModes) {
+    if (Object.keys(cells[mode]).length)
+      data = applyDatabaseMutation(data, { type: 'row.bulkUpdate', ids, mode, cells: cells[mode] }, actor);
+  }
+  return data;
 }
 
 async function prepareButtonItem(
@@ -2045,10 +2064,11 @@ async function prepareButtonItem(
   const stamp = now.toISOString();
   const add: Extract<DbMutation, { type: 'row.add' }> = {
     type: 'row.add',
-    row: { id: rowId, cells, createdAt: stamp, updatedAt: stamp },
+    row: { id: rowId, cells: cells.replace, createdAt: stamp, updatedAt: stamp },
     ...(create.templateId !== undefined && { templateId: create.templateId }),
   };
-  const next = applyDatabaseMutation(data, add, actor);
+  const withTemplate = applyDatabaseMutation(data, add, actor);
+  const next = applyButtonCells(withTemplate, [rowId], { ...cells, replace: {} }, actor);
   const row = next.rows.find(({ id }) => id === rowId)!;
   const child = await materializeTemplateRow(data, next, add, actor);
   const pageId = row.pageId ?? (row.pageId = newId());
@@ -2096,9 +2116,7 @@ async function prepareButtonPageEdits(
       return deny('Some selected pages cannot be edited', 403);
     for (const pageId of pageIds) target.editedPages.add(pageId);
   }
-  target.data = applyDatabaseMutation(data, {
-    type: 'row.bulkUpdate', ids: candidates.map(({ id }) => id), cells,
-  }, actor);
+  target.data = applyButtonCells(data, candidates.map(({ id }) => id), cells, actor);
 }
 
 async function prepareButtonPageIcon(c: Context<AppEnv>, source: ButtonDatabaseWrite, rowId: string, value: string) {
@@ -2292,9 +2310,7 @@ async function runButtonWithEffects(
         else createdItems.set(creation.id, item);
       } else if (edits) {
         const data = sourceWrite.data;
-        sourceWrite.data = applyDatabaseMutation(data, {
-          type: 'row.update', id: action.id, cells: await resolveCells(edits, data),
-        }, actor);
+        sourceWrite.data = applyButtonCells(data, [action.id], await resolveCells(edits, data), actor);
       } else if (step === 'pageIcon') {
         await prepareButtonPageIcon(c, sourceWrite, action.id, settings.pageIcon!);
       } else if (step === 'notify') {
