@@ -67,6 +67,11 @@ export type DbButtonEdit = {
   propertyId: string;
   propertyType: (typeof DATABASE_BUTTON_TARGET_TYPES)[number];
 } & ({ value: DbValue; formula?: never } | { formula: string; value?: never });
+export const MAX_BUTTON_ROW_EDIT_ACTIONS = 20;
+export interface DbButtonRowEdit {
+  id: string;
+  edits: DbButtonEdit[];
+}
 export interface DbButtonCreatedItem {
   databaseId: string;
   rowId: string;
@@ -119,7 +124,7 @@ export type DbButtonVariable = {
   name: string;
 } & ({ formula: string; page?: never } | { page: DbButtonPageReference; formula?: never });
 export type DbButtonStep =
-  | 'confirm' | `confirm:${string}` | 'editRow' | `editPages:${number}` | 'create' | `createPage:${string}`
+  | 'confirm' | `confirm:${string}` | 'editRow' | `editRow:${string}` | `editPages:${number}` | 'create' | `createPage:${string}`
   | 'pageIcon' | 'notify' | 'open' | `openPage:${string}` | `variables:${number}`;
 export type DbButtonConfirmationPhase = `confirmation:${number}`;
 export type DbButtonPhase = 'beforeConfirmation' | 'afterConfirmation' | DbButtonConfirmationPhase;
@@ -131,6 +136,7 @@ export interface DbButtonSettings {
   openPages?: Array<{ id: string; target: DbButtonOpen }>;
   pageIcon?: string;
   edits?: DbButtonEdit[];
+  rowEdits?: DbButtonRowEdit[];
   editPages?: DbButtonEditPages[];
   variables?: DbButtonVariable[][];
   order?: DbButtonStep[];

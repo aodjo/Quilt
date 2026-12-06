@@ -422,6 +422,46 @@ test('reordered database button steps apply edits to newly created pages and pau
   }
 });
 
+test('repeated button row edits see earlier changes and stop at a confirmation boundary', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'quantity', name: 'Quantity', type: 'number' } });
+    await f.addRow('trigger', 'Original', { quantity: 5 });
+    await f.addRow('other', 'Other', { quantity: 3 });
+    const settings: DbButtonSettings = {
+      edits: [{ propertyId: 'quantity', propertyType: 'number', formula: 'propId("quantity") + 2' }],
+      rowEdits: [
+        { id: 'double', edits: [{ propertyId: 'quantity', propertyType: 'number', formula: 'propId("quantity") * 2' }] },
+        { id: 'increment', edits: [{ propertyId: 'quantity', propertyType: 'number', formula: 'propId("quantity") + 1' }] },
+      ],
+      confirm: { message: [{ type: 'property', propertyId: 'quantity' }], accept: 'Continue', cancel: 'Stop' },
+      order: ['editRow', 'confirm', 'editRow:double', 'editRow:increment'],
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'edit', name: 'Edit', type: 'button', button: settings } });
+    const run = { type: 'row.runButton', id: 'trigger', propertyId: 'edit', requestId: crypto.randomUUID(), expected: settings } as const;
+    const quantities = async () => (await f.get()).rows.map(({ cells }) => cells.quantity);
+    const before = await f.mutate({ ...run, phase: 'beforeConfirmation' });
+    assert.equal(before.buttonConfirmationMessage, '7');
+    assert.deepEqual(await quantities(), [7, 3]);
+    await f.mutate({ ...run, phase: 'beforeConfirmation' });
+    assert.deepEqual(await quantities(), [7, 3]);
+    const resume = { ...run, phase: 'afterConfirmation' } as const;
+    await Promise.all([f.mutate(resume), f.mutate(resume)]);
+    assert.deepEqual(await quantities(), [15, 3]);
+
+    const invalid: DbButtonSettings = {
+      ...settings, rowEdits: [{ id: 'double', edits: [{ propertyId: 'missing', propertyType: 'number', value: 1 }] }],
+      order: ['editRow', 'confirm', 'editRow:double'],
+    };
+    const rejected = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+      type: 'property.update', id: 'edit', patch: { button: invalid },
+    });
+    assert.equal(rejected.status, 400);
+  } finally {
+    await f.close();
+  }
+});
+
 test('button navigation resolves page variables in their phase and preserves the target on retries', async () => {
   const f = await fixture();
   try {

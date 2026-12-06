@@ -1,5 +1,5 @@
 import { validateFormula } from './database-formula';
-import type { DbButtonConfirmation, DbButtonConfirmationPhase, DbButtonCreatePage, DbButtonOpen, DbButtonPhase, DbButtonSettings, DbButtonStep, DbButtonVariable } from './database-types';
+import type { DbButtonConfirmation, DbButtonConfirmationPhase, DbButtonCreatePage, DbButtonEdit, DbButtonOpen, DbButtonPhase, DbButtonSettings, DbButtonStep, DbButtonVariable } from './database-types';
 
 export const databaseButtonCreationStep = (id?: string): DbButtonStep => id === undefined ? 'create' : `createPage:${id}`;
 
@@ -24,8 +24,15 @@ export function databaseButtonConfirmations(settings: DbButtonSettings) {
   return actions;
 }
 
+export function databaseButtonRowEdits(settings: DbButtonSettings) {
+  const actions = new Map<DbButtonStep, DbButtonEdit[]>();
+  if (settings.edits?.length) actions.set('editRow', settings.edits);
+  for (const { id, edits } of settings.rowEdits ?? []) actions.set(`editRow:${id}`, edits);
+  return actions;
+}
+
 export function databaseButtonEdits(settings: DbButtonSettings) {
-  return [...(settings.edits ?? []), ...[...databaseButtonCreations(settings).values()].flatMap(({ edits }) => edits ?? []),
+  return [...[...databaseButtonRowEdits(settings).values()].flat(), ...[...databaseButtonCreations(settings).values()].flatMap(({ edits }) => edits ?? []),
     ...(settings.editPages?.flatMap(({ edits }) => edits) ?? [])];
 }
 
@@ -33,7 +40,7 @@ export function databaseButtonSteps(settings: DbButtonSettings): DbButtonStep[] 
   const defaults: DbButtonStep[] = [];
   defaults.push(...databaseButtonConfirmations(settings).keys());
   settings.variables?.forEach((_, index) => defaults.push(`variables:${index}`));
-  if (settings.edits?.length) defaults.push('editRow');
+  defaults.push(...databaseButtonRowEdits(settings).keys());
   settings.editPages?.forEach((_, index) => defaults.push(`editPages:${index}`));
   defaults.push(...databaseButtonCreations(settings).keys());
   if (settings.pageIcon !== undefined) defaults.push('pageIcon');
@@ -79,7 +86,7 @@ export function databaseButtonExecution(settings: DbButtonSettings, phase?: DbBu
 export function databaseButtonUsesSequence(settings?: DbButtonSettings) {
   return !!(settings?.order?.length || settings?.create || settings?.createPages?.length || settings?.notify || settings?.editPages?.length ||
     settings?.openPages?.length || settings?.variables?.length || settings?.pageIcon !== undefined || settings?.confirmations?.length ||
-    Array.isArray(settings?.confirm?.message) ||
+    Array.isArray(settings?.confirm?.message) || settings?.rowEdits?.length ||
     settings?.edits?.some(({ formula }) => formula !== undefined));
 }
 
@@ -126,6 +133,7 @@ export function databaseButtonVariableError(settings: DbButtonSettings): string 
   const creations = databaseButtonCreations(settings);
   const openings = databaseButtonOpenings(settings);
   const confirmations = databaseButtonConfirmations(settings);
+  const rowEdits = databaseButtonRowEdits(settings);
   const created = new Set<DbButtonStep>();
   for (const [step, available] of databaseButtonVariableScopes(settings)) {
     const scalar = databaseButtonFormulaVariables(available);
@@ -152,8 +160,8 @@ export function databaseButtonVariableError(settings: DbButtonSettings): string 
         }
       }
     } else {
-      const edits = step === 'editRow' ? settings.edits :
-        step.startsWith('editPages:') ? settings.editPages![Number(step.slice('editPages:'.length))].edits : creations.get(step)?.edits;
+      const edits = rowEdits.get(step) ?? (step.startsWith('editPages:')
+        ? settings.editPages![Number(step.slice('editPages:'.length))].edits : creations.get(step)?.edits);
       formulae = edits?.flatMap(({ formula }) => formula === undefined ? [] : [formula]) ?? [];
     }
     if (creations.has(step)) created.add(step);

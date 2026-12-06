@@ -69,7 +69,7 @@ import {
 import { databaseRowLayoutTabRelation, databaseRowLayoutTabRows } from '../lib/database-row-layout';
 import { evaluateDatabase, evaluateDatabaseButtonValues } from '../lib/database-formula';
 import { renderDatabaseButtonMessage } from '../lib/database-button-message';
-import { databaseButtonCreations, databaseButtonExecution, databaseButtonOpenings, databaseButtonUsesSequence } from '../lib/database-button';
+import { databaseButtonCreations, databaseButtonExecution, databaseButtonOpenings, databaseButtonRowEdits, databaseButtonUsesSequence } from '../lib/database-button';
 import { compileFilterExpressions, filterConditions } from '../lib/database-filters';
 import { matchesDatabaseFilter } from '../lib/database-filter-match';
 import { databaseRowValue, projectChartGroupScopes } from '../lib/database-chart';
@@ -2241,6 +2241,7 @@ async function runButtonWithEffects(
     }
     const creationSteps = databaseButtonCreations(settings);
     const openingSteps = databaseButtonOpenings(settings);
+    const rowEditSteps = databaseButtonRowEdits(settings);
     const sourceWrite: ButtonDatabaseWrite = {
       page: source, previous: old, data: old.data, children: [], editedPages: new Set(),
     };
@@ -2282,14 +2283,15 @@ async function runButtonWithEffects(
     for (const step of execution.steps) {
       const creation = creationSteps.get(step);
       const destination = openingSteps.get(step);
+      const edits = rowEditSteps.get(step);
       if (creation) {
         const item = await prepareButtonItem(await loadTarget(creation.databaseId), creation, actor, ranAt, resolveCells);
         if (creation.id === undefined) created = item;
         else createdItems.set(creation.id, item);
-      } else if (step === 'editRow') {
+      } else if (edits) {
         const data = sourceWrite.data;
         sourceWrite.data = applyDatabaseMutation(data, {
-          type: 'row.update', id: action.id, cells: await resolveCells(settings.edits!, data),
+          type: 'row.update', id: action.id, cells: await resolveCells(edits, data),
         }, actor);
       } else if (step === 'pageIcon') {
         await prepareButtonPageIcon(c, sourceWrite, action.id, settings.pageIcon!);

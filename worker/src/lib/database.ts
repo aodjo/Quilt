@@ -39,7 +39,7 @@ import type {
   DbView,
 } from './database-types';
 import { buttonFormulaOutputError, validateFormula } from './database-formula';
-import { databaseButtonConfirmations, databaseButtonEdits, databaseButtonOpeningOrderValid, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError } from './database-button';
+import { databaseButtonConfirmations, databaseButtonEdits, databaseButtonOpeningOrderValid, databaseButtonRowEdits, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError } from './database-button';
 import { isCompleteDatabaseFilter } from './database-filter-match';
 import {
   DATABASE_OPTION_COLORS as COLORS,
@@ -52,6 +52,7 @@ import {
   MAX_BUTTON_MESSAGE_LENGTH,
   MAX_BUTTON_MESSAGE_PARTS,
   MAX_BUTTON_PAGE_EDIT_ACTIONS,
+  MAX_BUTTON_ROW_EDIT_ACTIONS,
   MAX_BUTTON_VARIABLES,
   buttonMessageProperty,
   DATABASE_VIEW_TYPES,
@@ -618,6 +619,18 @@ function buttonSettings(raw: unknown): DbButtonSettings {
   }
   const edits = buttonEdits(value.edits);
   if (edits) settings.edits = edits;
+  if (value.rowEdits !== undefined) {
+    const actions = array(value.rowEdits, 'button row edit actions');
+    if (actions.length + Number(!!edits) > MAX_BUTTON_ROW_EDIT_ACTIONS) fail('Too many button row edit actions');
+    const rowEdits = actions.map((raw) => {
+      const action = object(raw, 'button row edit action');
+      const edits = buttonEdits(action.edits);
+      if (!edits) return fail('A button row edit action needs at least one property');
+      return { id: id(action.id), edits };
+    });
+    unique(rowEdits.map(({ id }) => id), 'button row edit actions');
+    if (rowEdits.length) settings.rowEdits = rowEdits;
+  }
   if (value.editPages !== undefined) {
     const editPages = buttonPageEdits(value.editPages);
     if (editPages.length) settings.editPages = editPages;
@@ -2174,13 +2187,13 @@ export function applyDatabaseMutation(
         fail('Adding or removing values requires an array property and array values');
       return [key, normalized] as const;
     });
-  const buttonCells = (settings: DbButtonSettings) => (settings.edits ?? []).flatMap(({ propertyId, propertyType, value, formula }) => {
+  const buttonCells = (edits: readonly DbButtonEdit[]) => edits.flatMap(({ propertyId, propertyType, value, formula }) => {
     const target = findProperty(propertyId);
     if (target.type !== propertyType) return fail('A button target property has changed type');
     return formula === undefined ? [[propertyId, cell(target, value)!] as const] : [];
   });
   const validateButton = (settings: DbButtonSettings) => {
-    buttonCells(settings);
+    for (const edits of databaseButtonRowEdits(settings).values()) buttonCells(edits);
     if (databaseButtonEdits(settings).some(({ formula, propertyType }) =>
       formula !== undefined && buttonFormulaOutputError(formula, propertyType, data.schema.properties)))
       fail('The button formula must return a value compatible with the target property');
@@ -2589,8 +2602,8 @@ export function applyDatabaseMutation(
     }
     case 'row.runButton': {
       const settings = databaseButtonForRun(data, action);
-      if (action.phase || settings.order || settings.edits?.some(({ formula }) => formula !== undefined)) return data;
-      const cells = buttonCells(settings);
+      if (action.phase || settings.order || settings.rowEdits?.length || settings.edits?.some(({ formula }) => formula !== undefined)) return data;
+      const cells = buttonCells(settings.edits ?? []);
       if (!applyRowEdits([{ row: findRow(action.id), cells }], 'replace')) return data;
       break;
     }
