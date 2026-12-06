@@ -1,10 +1,10 @@
 import { useEffect, useId, useMemo, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, GripVertical, Plus, Trash2 } from 'lucide-react';
 import {
   DATABASE_BUTTON_TARGET_TYPES, MAX_BUTTON_PAGE_EDIT_ACTIONS, type DbButtonEdit, type DbButtonEditPages,
-  type DbButtonSettings, type DbData, type DbProperty, type DbRowOpenMode,
+  type DbButtonSettings, type DbButtonStep, type DbData, type DbProperty, type DbRowOpenMode,
 } from '../../../../worker/src/lib/database-types';
-import { databaseButtonUrl } from '../../../../worker/src/lib/database-button';
+import { databaseButtonSteps, databaseButtonUrl } from '../../../../worker/src/lib/database-button';
 import { countFilterExpressions, filterConditions, pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
 import { isCompleteDatabaseFilter } from '../../../../worker/src/lib/database-filter-match';
 import { useAppContext } from '../../App';
@@ -18,6 +18,67 @@ import { DatabaseFilterSettings } from './DatabaseFilterSettings';
 import { useDatabaseChoices } from './useDatabaseChoices';
 
 type EditableType = DbButtonEdit['propertyType'];
+
+function ButtonStepOrder({ settings, disabled, onChange }: {
+  settings: DbButtonSettings;
+  disabled: boolean;
+  onChange: (order: DbButtonStep[]) => void;
+}) {
+  const { t } = useI18n();
+  const { pages } = useAppContext();
+  const [dragged, setDragged] = useState<DbButtonStep>();
+  const order = databaseButtonSteps(settings);
+  if (order.length < 2) return null;
+  const move = (step: DbButtonStep, to: number) => {
+    const from = order.indexOf(step);
+    if (disabled || from === -1 || to < 0 || to >= order.length || from === to) return;
+    const next = order.filter((item) => item !== step);
+    next.splice(to, 0, step);
+    onChange(next);
+  };
+  const stepLabel = (step: DbButtonStep) => {
+    if (step === 'editRow') return t('dbx.button.editProperty');
+    if (step === 'create') return t('dbx.button.create.enabled');
+    if (step === 'notify') return t('dbx.button.notify.enabled');
+    if (step === 'confirm') return t('dbx.button.order.confirm');
+    const target = settings.editPages?.[Number(step.slice('editPages:'.length))]?.databaseId;
+    const name = target ? pages[target]?.title || t('dbx.button.create.unavailable') : t('dbx.button.create.current');
+    return t('dbx.button.order.editPages', { name });
+  };
+  return <fieldset className="qdb-button-order">
+    <legend>{t('dbx.button.order.title')}</legend>
+    <ol>
+      {order.map((step, index) => {
+        const label = stepLabel(step);
+        return <li key={step} data-button-step={step} onDragOver={(event) => {
+          if (dragged && dragged !== step) event.preventDefault();
+        }} onDrop={(event) => {
+          if (!dragged) return;
+          event.preventDefault();
+          move(dragged, index);
+          setDragged(undefined);
+        }}>
+          <span className="qdb-button-order-handle" draggable={!disabled} onDragStart={(event) => {
+            setDragged(step);
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('text/plain', step);
+          }} onDragEnd={() => setDragged(undefined)}>
+            <GripVertical size={15} aria-hidden="true" />
+          </span>
+          <span>{label}</span>
+          <button type="button" className="qdb-property-icon-button" disabled={index === 0}
+            aria-label={t('dbx.button.order.up', { name: label })} onClick={() => move(step, index - 1)}>
+            <ArrowUp size={14} aria-hidden="true" />
+          </button>
+          <button type="button" className="qdb-property-icon-button" disabled={index === order.length - 1}
+            aria-label={t('dbx.button.order.down', { name: label })} onClick={() => move(step, index + 1)}>
+            <ArrowDown size={14} aria-hidden="true" />
+          </button>
+        </li>;
+      })}
+    </ol>
+  </fieldset>;
+}
 
 function ButtonPropertyEdits({ edits = [], properties, label, disabled, onChange }: {
   edits?: readonly DbButtonEdit[];
@@ -237,7 +298,7 @@ function ButtonNotificationSettings({ notify, properties, onChange }: {
   </>;
 }
 
-export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled, onChange }: {
+export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled, onChange: update }: {
   settings: DbButtonSettings;
   data: DbData;
   loadDatabase: (id: string) => Promise<DbData>;
@@ -249,6 +310,18 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
   const create = settings.create;
   const { data: target, unavailable } = useButtonTarget(data, create?.databaseId, loadDatabase);
   const pageEdits = settings.editPages ?? [];
+  const onChange = (next: DbButtonSettings) =>
+    update(next.order ? { ...next, order: databaseButtonSteps(next) } : next);
+  const removePageEdit = (index: number) => onChange({
+    ...settings,
+    editPages: pageEdits.filter((_, at) => at !== index),
+    order: settings.order?.flatMap((step): DbButtonStep[] => {
+      if (!step.startsWith('editPages:')) return [step];
+      const at = Number(step.slice('editPages:'.length));
+      if (at === index) return [];
+      return [`editPages:${at > index ? at - 1 : at}`];
+    }),
+  });
   const destination = settings.open;
   const addressErrorId = useId();
   const invalidAddress = destination?.kind === 'url' && !!destination.url && !databaseButtonUrl(destination.url);
@@ -274,7 +347,7 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
       {pageEdits.map((action, index) => <ButtonPageEdits key={index} action={action} data={data}
         load={loadDatabase} disabled={disabled} onChange={(next) => onChange({
           ...settings, editPages: pageEdits.map((action, at) => at === index ? next : action),
-        })} onRemove={() => onChange({ ...settings, editPages: pageEdits.filter((_, at) => at !== index) })} />)}
+        })} onRemove={() => removePageEdit(index)} />)}
       <button type="button" className="qdb-property-text-button" disabled={pageEdits.length >= MAX_BUTTON_PAGE_EDIT_ACTIONS}
         onClick={() => onChange({
           ...settings, editPages: [...pageEdits, { databaseId: null, selection: { kind: 'all' }, edits: [] }],
@@ -383,6 +456,7 @@ export function DatabaseButtonSettings({ settings, data, loadDatabase, disabled,
             onChange={(event) => updateConfirmation(field, event.currentTarget.value)} />
         </label>
       ))}
+      <ButtonStepOrder settings={settings} disabled={disabled} onChange={(order) => onChange({ ...settings, order })} />
     </fieldset>
   );
 }

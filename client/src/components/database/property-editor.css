@@ -65,6 +65,39 @@
   display: grid;
   gap: 5px;
 }
+.qdb-button-order {
+  min-width: 0;
+  margin: 0;
+  padding: 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+}
+.qdb-button-order ol {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.qdb-button-order li {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: var(--bg-secondary);
+}
+.qdb-button-order-handle {
+  display: grid;
+  place-items: center;
+  color: var(--text-secondary);
+  cursor: grab;
+}
+.qdb-button-order-handle:active {
+  cursor: grabbing;
+}
 .qdb-button-settings > .qdb-button-confirm-toggle {
   display: flex;
   align-items: center;

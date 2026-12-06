@@ -1,45 +1,34 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import type { DbButtonCreatedItem, DbButtonSettings, DbProperty } from '../../../../worker/src/lib/database-types';
-import { databaseButtonUrl } from '../../../../worker/src/lib/database-button';
+import type { DbButtonCreatedItem, DbButtonPhase, DbButtonSettings, DbProperty } from '../../../../worker/src/lib/database-types';
+import { databaseButtonSteps, databaseButtonUrl, databaseButtonUsesSequence } from '../../../../worker/src/lib/database-button';
 import { useI18n } from '../../i18n';
+import { useDatabaseButtonConfirmation } from './DatabaseButtonConfirmation';
 
-export type RunDatabaseButton = (propertyId: string, expected: DbButtonSettings, requestId?: string) => Promise<DbButtonCreatedItem | undefined>;
+export type RunDatabaseButton = (
+  propertyId: string, expected: DbButtonSettings, requestId?: string, phase?: DbButtonPhase,
+) => Promise<DbButtonCreatedItem | undefined>;
 export type RunDatabaseRowButton = (rowId: string, ...args: Parameters<RunDatabaseButton>) => ReturnType<RunDatabaseButton>;
 
 export function DatabaseButtonCell({ property, run }: { property: DbProperty; run?: RunDatabaseButton }) {
   const { t } = useI18n();
   const navigate = useNavigate();
   const location = useLocation();
-  const headingId = useId();
+  const confirm = useDatabaseButtonConfirmation();
   const button = useRef<HTMLButtonElement>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef(false);
   const press = useRef<{ settings: string; requestId: string } | undefined>(undefined);
-  const [confirmation, setConfirmation] = useState<DbButtonSettings>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  useLayoutEffect(() => {
-    if (!confirmation || !dialog.current) return;
-    const element = dialog.current;
-    const trigger = button.current;
-    element.showModal();
-    return () => {
-      element.close();
-      trigger?.focus({ preventScroll: true });
-    };
-  }, [confirmation]);
-
-  const execute = async (settings: DbButtonSettings) => {
+  const execute = async (settings: DbButtonSettings, phase?: DbButtonPhase) => {
     if (!run || pending.current) return;
     pending.current = true;
     setBusy(true);
     setError('');
     let tab: Window | null = null;
     try {
-      const destination = settings.open;
+      const destination = phase === 'beforeConfirmation' ? undefined : settings.open;
       const url = destination?.kind === 'url' ? databaseButtonUrl(destination.url) : null;
       if (destination?.kind === 'url') {
         if (!url) throw new Error(t('dbx.button.open.invalidAddress'));
@@ -48,12 +37,13 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
         if (!tab) throw new Error(t('dbx.button.open.popupBlocked'));
         tab.opener = null;
       }
-      const hasEffects = !!(settings.create || settings.notify || settings.editPages?.length);
-      if (hasEffects) {
+      const needsReceipt = phase !== undefined || databaseButtonUsesSequence(settings);
+      if (needsReceipt) {
         const signature = JSON.stringify(settings);
         if (press.current?.settings !== signature) press.current = { settings: signature, requestId: crypto.randomUUID() };
       }
-      const created = await run(property.id, settings, hasEffects ? press.current?.requestId : undefined);
+      const created = await run(property.id, settings, needsReceipt ? press.current?.requestId : undefined, phase);
+      if (phase === 'beforeConfirmation') return;
       if (tab && !tab.closed && url) tab.location.replace(url);
       if (destination?.kind === 'page') navigate(`/${encodeURIComponent(destination.pageId)}`);
       if (destination?.kind === 'created') {
@@ -68,19 +58,29 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
         }
       }
       press.current = undefined;
-      setConfirmation(undefined);
     } catch (cause) {
       tab?.close();
-      setError(cause instanceof Error ? cause.message : t('dbx.button.failed'));
+      throw cause;
     } finally {
       pending.current = false;
       setBusy(false);
     }
   };
-  const cancel = () => {
+  const start = async (settings: DbButtonSettings) => {
     if (pending.current) return;
-    setConfirmation(undefined);
     setError('');
+    if (!settings.confirm) return execute(settings);
+    const trigger = button.current;
+    const staged = databaseButtonSteps(settings).indexOf('confirm') > 0;
+    if (staged) await execute(settings, 'beforeConfirmation');
+    confirm({
+      ...settings.confirm,
+      locationKey: location.key,
+      trigger,
+      fallbackError: t('dbx.button.failed'),
+      onAccept: () => execute(settings, staged ? 'afterConfirmation' : undefined),
+      onCancel: () => { press.current = undefined; },
+    });
   };
   const settings = property.button;
 
@@ -94,29 +94,11 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
         onClick={(event) => {
           event.stopPropagation();
           if (!settings) return;
-          if (settings.confirm) {
-            setError('');
-            setConfirmation(settings);
-          } else void execute(settings);
+          void start(settings).catch((cause) => setError(cause instanceof Error ? cause.message : t('dbx.button.failed')));
         }}>
         {settings?.label || property.name}
       </button>
-      {!confirmation && error && <span role="alert" className="qdb-property-error">{error}</span>}
-      {confirmation?.confirm && createPortal(
-        <dialog ref={dialog} className="qdb-property-dialog qdb-button-confirm-dialog" aria-labelledby={headingId}
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => event.stopPropagation()}
-          onCancel={(event) => { event.preventDefault(); event.stopPropagation(); cancel(); }}>
-          <header><h2 id={headingId}>{confirmation.confirm.message}</h2></header>
-          {error && <p role="alert" className="qdb-property-error">{error}</p>}
-          <footer>
-            <button type="button" autoFocus disabled={busy} onClick={cancel}>{confirmation.confirm.cancel}</button>
-            <button type="button" className="qdb-property-primary" disabled={busy}
-              onClick={() => void execute(confirmation)}>{confirmation.confirm.accept}</button>
-          </footer>
-        </dialog>,
-        document.body,
-      )}
+      {error && <span role="alert" className="qdb-property-error">{error}</span>}
     </span>
   );
 }

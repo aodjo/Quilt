@@ -439,8 +439,8 @@ function DatabasePanel({
             entry.resolve(next);
           } catch (error) {
             pending.current.shift();
-            // Undo and redo own their retry receipt and feedback.
-            if (entry.action.type === 'row.history') {
+            // History and staged buttons own their retries and feedback.
+            if (entry.action.type === 'row.history' || (entry.action.type === 'row.runButton' && entry.action.phase)) {
               publish();
               entry.reject(error);
               continue;
@@ -690,9 +690,9 @@ function DatabasePanel({
       navigatingRow.current = false;
     }
   };
-  const runButton: RunDatabaseRowButton = async (id, propertyId, expected, requestId) => {
-    const result = await mutate({ type: 'row.runButton', id, propertyId, expected, requestId });
-    if (expected.open?.kind === 'row') {
+  const runButton: RunDatabaseRowButton = async (id, propertyId, expected, requestId, phase) => {
+    const result = await mutate({ type: 'row.runButton', id, propertyId, expected, requestId, phase });
+    if (phase !== 'beforeConfirmation' && expected.open?.kind === 'row') {
       const item = result.rows.find((entry) => entry.id === id);
       if (item) await showRow(item, expected.open.mode);
     }

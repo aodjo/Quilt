@@ -331,10 +331,10 @@ export function LinkedDatabaseBlock({
     await mutate(action);
     await refresh.current();
   };
-  const runButton: RunDatabaseRowButton = async (id, propertyId, expected, requestId) => {
-    const updated = await mutate({ type: 'row.runButton', id, propertyId, expected, requestId });
+  const runButton: RunDatabaseRowButton = async (id, propertyId, expected, requestId, phase) => {
+    const updated = await mutate({ type: 'row.runButton', id, propertyId, expected, requestId, phase });
     await refresh.current();
-    if (expected.open?.kind === 'row') {
+    if (phase !== 'beforeConfirmation' && expected.open?.kind === 'row') {
       const item = updated.rows.find((entry) => entry.id === id);
       if (item) await openRow(item, updated.revision, expected.open.mode);
     }

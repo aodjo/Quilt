@@ -31,6 +31,7 @@ import { PublishedPage } from './components/PublishedPage';
 import { LinkPage } from './components/LinkPage';
 import { PageAccessRequest } from './components/PageAccessRequest';
 import { WorkspaceProvider, useWorkspaces } from './workspaces';
+import { DatabaseButtonConfirmationProvider } from './components/database/DatabaseButtonConfirmation';
 import { visitPage } from './lib/recentPages';
 import { usePageCreation } from './hooks/usePageCreation';
 import { WorkspaceNavigationButton } from './components/WorkspaceNavigation';
@@ -487,42 +488,44 @@ export default function App() {
   return (
     <BrowserRouter>
       <ErrorBoundary>
-        <Routes>
-          <Route path="/s/:slug" element={<PublishedPage />} />
-          <Route path="/l/:pageId" element={<LinkPage user={user ?? null} theme={theme} />} />
-          <Route path="/login" element={<LoginPage />} />
-          <Route
-            path="/admin"
-            element={
-              user ? (
-                isAdmin ? (
-                  <AdminDashboardPage />
+        <DatabaseButtonConfirmationProvider key={user?.id}>
+          <Routes>
+            <Route path="/s/:slug" element={<PublishedPage />} />
+            <Route path="/l/:pageId" element={<LinkPage user={user ?? null} theme={theme} />} />
+            <Route path="/login" element={<LoginPage />} />
+            <Route
+              path="/admin"
+              element={
+                user ? (
+                  isAdmin ? (
+                    <AdminDashboardPage />
+                  ) : (
+                    <Navigate to="/" replace />
+                  )
                 ) : (
-                  <Navigate to="/" replace />
+                  <LoginRedirect />
                 )
-              ) : (
-                <LoginRedirect />
-              )
-            }
-          />
-          <Route
-            path="/*"
-            element={
-              user ? (
-                <WorkspaceProvider key={user.id} user={user}>
-                  <AuthenticatedApp
-                    user={user}
-                    refreshUser={refreshUser}
-                    theme={theme}
-                    toggleTheme={toggleTheme}
-                  />
-                </WorkspaceProvider>
-              ) : (
-                <LoginRedirect />
-              )
-            }
-          />
-        </Routes>
+              }
+            />
+            <Route
+              path="/*"
+              element={
+                user ? (
+                  <WorkspaceProvider key={user.id} user={user}>
+                    <AuthenticatedApp
+                      user={user}
+                      refreshUser={refreshUser}
+                      theme={theme}
+                      toggleTheme={toggleTheme}
+                    />
+                  </WorkspaceProvider>
+                ) : (
+                  <LoginRedirect />
+                )
+              }
+            />
+          </Routes>
+        </DatabaseButtonConfirmationProvider>
       </ErrorBoundary>
     </BrowserRouter>
   );

@@ -668,8 +668,62 @@ try {
   assert.deepEqual(changedTarget.rows.map(({ id, cells }) => [id, cells.done]), [
     ['edit-match', true], ['edit-skip', false],
   ]);
-  await bulkButtonPage.close();
   console.log('Verified: a saved database button uses its target filter after reload and edits only matching existing rows.');
+
+  stage = 'database button action order and cancellation at an intermediate confirmation';
+  await mutate({ type: 'row.update', id: 'edit-match', cells: { done: false } }, bulkButtonTarget.id);
+  await mutate({ type: 'property.add', property: { id: 'started', name: '시작됨', type: 'checkbox' } }, bulkButtonSource.id);
+  await bulkButtonPage.reload({ waitUntil: 'domcontentloaded' });
+  await openColumnPropertyEditor(bulkButtonPage, '선별 편집');
+  await bulkEditor.getByRole('combobox', { name: t('dbx.button.editProperty'), exact: true }).selectOption('started');
+  await bulkEditor.getByRole('checkbox', { name: '시작됨', exact: true }).click();
+  await bulkEditor.getByRole('checkbox', { name: t('dbx.button.requireConfirmation'), exact: true }).check();
+  await bulkEditor.getByRole('textbox', { name: t('dbx.button.confirm.message'), exact: true }).fill('계속 편집할까요?');
+  const order = bulkEditor.locator('[data-button-step]');
+  const readOrder = () => order.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-button-step')));
+  assert.deepEqual(await readOrder(), ['confirm', 'editRow', 'editPages:0']);
+  await bulkEditor.locator('[data-button-step="confirm"] [draggable="true"]')
+    .dragTo(bulkEditor.locator('[data-button-step="editPages:0"]'));
+  assert.deepEqual(await readOrder(), ['editRow', 'editPages:0', 'confirm']);
+  await bulkEditor.getByRole('button', {
+    name: t('dbx.button.order.up', { name: t('dbx.button.order.confirm') }), exact: true,
+  }).click();
+  assert.deepEqual(await readOrder(), ['editRow', 'confirm', 'editPages:0']);
+  await bulkSave.click();
+  await bulkEditor.waitFor({ state: 'hidden' });
+  await bulkButtonPage.reload({ waitUntil: 'domcontentloaded' });
+  const orderedButton = bulkButtonPage.getByRole('button', { name: '선별 편집', exact: true })
+    .and(bulkButtonPage.locator('[data-database-button]'));
+  const intermediateConfirmation = bulkButtonPage.getByRole('dialog', { name: '계속 편집할까요?', exact: true });
+  const targetDone = async () => (await request<DbData>(owner, `/api/database/${bulkButtonTarget.id}`))
+    .rows.find(({ id }) => id === 'edit-match')?.cells.done;
+  await orderedButton.click();
+  await intermediateConfirmation.waitFor();
+  assert.equal((await request<DbData>(owner, `/api/database/${bulkButtonSource.id}`)).rows[0].cells.started, true);
+  assert.equal(await targetDone(), false);
+  await intermediateConfirmation.getByRole('button', { name: t('dbx.property.cancel'), exact: true }).click();
+  await intermediateConfirmation.waitFor({ state: 'hidden' });
+  assert.equal(await targetDone(), false);
+  await orderedButton.click();
+  await intermediateConfirmation.getByRole('button', { name: t('dbx.button.run'), exact: true }).click();
+  await intermediateConfirmation.waitFor({ state: 'hidden' });
+  assert.equal(await targetDone(), true);
+  await mutate({ type: 'row.update', id: 'edit-match', cells: { done: false } }, bulkButtonTarget.id);
+  await mutate({ type: 'row.update', id: 'activate-edit', cells: { started: false } }, bulkButtonSource.id);
+  const orderedSource = await request<DbData>(owner, `/api/database/${bulkButtonSource.id}`);
+  await mutate({ type: 'view.update', id: orderedSource.defaultViewId, patch: {
+    filters: [{ id: 'not-started', propertyId: 'started', operator: 'is_unchecked' }],
+  } }, bulkButtonSource.id);
+  await bulkButtonPage.reload({ waitUntil: 'domcontentloaded' });
+  await orderedButton.click();
+  await intermediateConfirmation.waitFor();
+  await orderedButton.waitFor({ state: 'hidden' });
+  assert.equal(await targetDone(), false);
+  await intermediateConfirmation.getByRole('button', { name: t('dbx.button.run'), exact: true }).click();
+  await intermediateConfirmation.waitFor({ state: 'hidden' });
+  assert.equal(await targetDone(), true);
+  await bulkButtonPage.close();
+  console.log('Verified: button step order survives reload, cancellation stops later actions, and confirmation survives a filtered-out trigger row.');
 
   stage = 'delayed mutation and cell draft';
   let release!: () => void,

@@ -178,9 +178,10 @@ export function DatabaseRowPageProperties({
         readOnly={!canEdit}
         choices={choices}
         onRunButton={canEdit
-          ? async (propertyId, expected, requestId) => {
-              const result = await mutate({ type: 'row.runButton', id: row.id, propertyId, expected, requestId });
-              if (currentDatabase.current === databaseId && expected.open?.kind === 'row' && expected.open.mode !== 'page') {
+          ? async (propertyId, expected, requestId, phase) => {
+              const result = await mutate({ type: 'row.runButton', id: row.id, propertyId, expected, requestId, phase });
+              if (phase !== 'beforeConfirmation' && currentDatabase.current === databaseId &&
+                  expected.open?.kind === 'row' && expected.open.mode !== 'page') {
                 const query = new URLSearchParams({ row: row.id, rowMode: expected.open.mode });
                 navigate(`/${encodeURIComponent(databaseId)}?${query}`);
               }
