@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, FileText, MoreHorizontal, Plus } from 'lucide-react';
 import type {
   DbData,
@@ -26,18 +26,60 @@ interface Props {
 export function DatabaseNewRow({ data, view, onCreate, onEdit, onRepeat, onMutate }: Props) {
   const { t } = useI18n();
   const popoverId = useId();
+  const dialogTitleId = useId();
   const toggle = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
-  const [actionsFor, setActionsFor] = useState<string>();
+  const defaultDialog = useRef<HTMLDialogElement>(null);
+  const defaultCancel = useRef<HTMLButtonElement>(null);
+  const [actionsFor, setActionsFor] = useState<string | null>();
   const [deleteId, setDeleteId] = useState<string>();
+  const [defaultChoice, setDefaultChoice] = useState<{ id: string | null; name: string }>();
+  const canManage = !!onMutate;
   const templates = data.templates ?? [];
   const preferredId =
     view.defaultTemplateId === undefined ? data.defaultTemplateId : view.defaultTemplateId;
   const preferred = templates.find(({ id }) => id === preferredId);
+  const emptyName = t('dbx.templates.empty');
+  useEffect(() => {
+    const dialog = defaultDialog.current;
+    if (!dialog || !defaultChoice || !canManage) return;
+    const opener = toggle.current;
+    dialog.showModal();
+    defaultCancel.current?.focus();
+    return () => {
+      dialog.close();
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [defaultChoice, canManage]);
   const action = (change: () => void) => {
     menu.current?.hidePopover();
     change();
   };
+  const chooseDefault = (id: string | null, name: string) => action(() => setDefaultChoice({ id, name }));
+  const applyDefault = (scope: 'view' | 'database' | 'inherit') => {
+    if (!defaultChoice || !onMutate) return;
+    onMutate({
+      type: 'template.default',
+      id: scope === 'inherit' ? null : defaultChoice.id,
+      ...(scope !== 'database' && { viewId: view.id }),
+      ...(scope === 'inherit' && { inherit: true }),
+    });
+    setDefaultChoice(undefined);
+  };
+  const entryActions = (id: string | null, name: string) => onMutate && (
+    <button
+      type="button"
+      className="qdb-template-actions"
+      aria-label={t('dbx.templates.actions', { name })}
+      aria-expanded={actionsFor === id}
+      onClick={() => {
+        setActionsFor(actionsFor === id ? undefined : id);
+        setDeleteId(undefined);
+      }}
+    >
+      <MoreHorizontal size={16} aria-hidden="true" />
+    </button>
+  );
   const duplicate = (template: DbTemplate) => {
     const base = t('dbx.templates.copyName', { name: template.name.slice(0, 175) });
     const names = new Set(templates.map(({ name }) => name));
@@ -51,11 +93,12 @@ export function DatabaseNewRow({ data, view, onCreate, onEdit, onRepeat, onMutat
       <button
         className="qdb-primary qdb-template-new-row"
         type="button"
+        aria-label={t('dbx.templates.createPage')}
         title={preferred ? t('dbx.templates.useDefault', { name: preferred.name }) : undefined}
         onClick={() => onCreate()}
       >
-        <Plus size={14} aria-hidden="true" />
-        {t('dbx.newRow')}
+        <Plus className="qdb-template-new-icon" size={16} aria-hidden="true" />
+        <span className="qdb-template-new-label">{t('dbx.templates.createPage')}</span>
       </button>
       {(onEdit || templates.length > 0) && (
         <>
@@ -91,14 +134,8 @@ export function DatabaseNewRow({ data, view, onCreate, onEdit, onRepeat, onMutat
               }
             }}
           >
-            <button
-              type="button"
-              className="qdb-template-plain"
-              onClick={() => action(() => onCreate(null))}
-            >
-              <FileText size={15} aria-hidden="true" />
-              {t('dbx.templates.empty')}
-            </button>
+            <div className="qdb-template-heading">{t('dbx.templates.heading')}</div>
+            {!templates.length && <p className="qdb-template-empty-note">{t('dbx.templates.emptyNote')}</p>}
             {templates.map((template) => (
               <div className="qdb-template-entry" key={template.id}>
                 <div className="qdb-template-entry-title">
@@ -109,20 +146,7 @@ export function DatabaseNewRow({ data, view, onCreate, onEdit, onRepeat, onMutat
                   {preferredId === template.id && (
                     <span className="qdb-template-default">{t('dbx.templates.default')}</span>
                   )}
-                  {onMutate && (
-                    <button
-                      type="button"
-                      className="qdb-template-actions"
-                      aria-label={t('dbx.templates.actions', { name: template.name })}
-                      aria-expanded={actionsFor === template.id}
-                      onClick={() => {
-                        setActionsFor(actionsFor === template.id ? undefined : template.id);
-                        setDeleteId(undefined);
-                      }}
-                    >
-                      <MoreHorizontal size={16} aria-hidden="true" />
-                    </button>
-                  )}
+                  {entryActions(template.id, template.name)}
                 </div>
                 {actionsFor === template.id && onMutate && (
                   <div className="qdb-template-action-list">
@@ -160,44 +184,9 @@ export function DatabaseNewRow({ data, view, onCreate, onEdit, onRepeat, onMutat
                         >
                           {t('dbx.templates.duplicate')}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            action(() =>
-                              onMutate({
-                                type: 'template.default',
-                                id: template.id,
-                                viewId: view.id,
-                              }),
-                            )
-                          }
-                        >
-                          {t('dbx.templates.setDefaultView')}
+                        <button type="button" onClick={() => chooseDefault(template.id, template.name)}>
+                          {t('dbx.templates.setDefault')}
                         </button>
-                        {data.defaultTemplateId === template.id ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              action(() => onMutate({ type: 'template.default', id: null }))
-                            }
-                          >
-                            {t('dbx.templates.clearDefaultDatabase')}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              action(() =>
-                                onMutate({
-                                  type: 'template.default',
-                                  id: template.id,
-                                }),
-                              )
-                            }
-                          >
-                            {t('dbx.templates.setDefaultDatabase')}
-                          </button>
-                        )}
                         <button
                           type="button"
                           className="qdb-danger"
@@ -211,51 +200,51 @@ export function DatabaseNewRow({ data, view, onCreate, onEdit, onRepeat, onMutat
                 )}
               </div>
             ))}
+            {templates.length > 0 && (
+              <div className="qdb-template-entry">
+                <div className="qdb-template-entry-title">
+                  <button type="button" onClick={() => action(() => onCreate(null))}>
+                    <FileText size={15} aria-hidden="true" />
+                    <span>{emptyName}</span>
+                  </button>
+                  {!preferred && <span className="qdb-template-default">{t('dbx.templates.default')}</span>}
+                  {entryActions(null, emptyName)}
+                </div>
+                {actionsFor === null && onMutate && (
+                  <div className="qdb-template-action-list">
+                    <button type="button" onClick={() => chooseDefault(null, emptyName)}>{t('dbx.templates.setDefault')}</button>
+                  </div>
+                )}
+              </div>
+            )}
             {onEdit && (
               <button type="button" className="qdb-template-plain" onClick={() => action(onEdit)}>
                 <Plus size={15} aria-hidden="true" />
                 {t('dbx.templates.new')}
               </button>
             )}
-            {onMutate && (templates.length > 0 || view.defaultTemplateId !== undefined) && (
-              <div className="qdb-template-defaults">
-                {view.defaultTemplateId !== null && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      action(() =>
-                        onMutate({
-                          type: 'template.default',
-                          id: null,
-                          viewId: view.id,
-                        }),
-                      )
-                    }
-                  >
-                    {t('dbx.templates.setBlankDefaultView')}
-                  </button>
-                )}
-                {view.defaultTemplateId !== undefined && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      action(() =>
-                        onMutate({
-                          type: 'template.default',
-                          id: null,
-                          viewId: view.id,
-                          inherit: true,
-                        }),
-                      )
-                    }
-                  >
-                    {t('dbx.templates.inheritDefault')}
-                  </button>
-                )}
-              </div>
-            )}
           </div>
         </>
+      )}
+      {defaultChoice && canManage && (
+        <dialog
+          ref={defaultDialog}
+          className="qdb-template-scope"
+          aria-labelledby={dialogTitleId}
+          onCancel={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setDefaultChoice(undefined);
+          }}
+        >
+          <h2 id={dialogTitleId}>{t('dbx.templates.confirmDefault', { name: defaultChoice.name })}</h2>
+          <button type="button" onClick={() => applyDefault('database')}>{t('dbx.templates.setDefaultDatabase')}</button>
+          <button type="button" onClick={() => applyDefault('view')}>{t('dbx.templates.setDefaultView')}</button>
+          {view.defaultTemplateId !== undefined && (
+            <button type="button" onClick={() => applyDefault('inherit')}>{t('dbx.templates.inheritDefault')}</button>
+          )}
+          <button ref={defaultCancel} type="button" onClick={() => setDefaultChoice(undefined)}>{t('dbx.cancel')}</button>
+        </dialog>
       )}
     </div>
   );
