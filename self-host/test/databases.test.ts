@@ -137,6 +137,43 @@ async function fixture() {
   };
 }
 
+test('database buttons atomically edit the pressed row using the current configuration and permissions', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'done', name: 'Done', type: 'checkbox' } });
+    await f.mutate({ type: 'property.add', property: { id: 'note', name: 'Note', type: 'text' } });
+    await f.addRow('first');
+    await f.addRow('second');
+    const edits = [
+      { propertyId: 'done', propertyType: 'checkbox', value: true },
+      { propertyId: 'note', propertyType: 'text', value: 'Checked' },
+    ] as const;
+    const settings = { label: 'Complete', edits: [...edits] };
+    await f.mutate({ type: 'property.add', property: { id: 'button', name: 'Action', type: 'button', button: settings } });
+    const press = { type: 'row.runButton', id: 'first', propertyId: 'button', expected: settings } as const;
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    })).status, 200);
+    const viewer = await f.get('member');
+    assert.deepEqual(viewer.schema.properties.find(({ id }) => id === 'button')?.button, { label: 'Complete' });
+    const denied = await f.req('member', f.endpoint + '/mutate', 'POST', press);
+    assert.equal(denied.status, 403);
+    const changed = await f.mutate(press);
+    assert.deepEqual(changed.rows[0].cells, { title: 'first', done: true, note: 'Checked' });
+    assert.equal(changed.rows[1].cells.done, undefined);
+    assert.equal(changed.rows[1].cells.note, undefined);
+    assert.equal((await f.mutate(press)).revision, changed.revision);
+    const stale = { ...press, id: 'second', expected: { ...settings, label: 'Old name' } };
+    assert.equal((await f.req('owner', f.endpoint + '/mutate', 'POST', stale)).status, 400);
+    await f.mutate({ type: 'property.delete', id: 'note' });
+    const broken = await f.req('owner', f.endpoint + '/mutate', 'POST', { ...press, id: 'second' });
+    assert.equal(broken.status, 400);
+    assert.equal((await f.get()).rows[1].cells.done, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
 test('short database IDs open one readable row using the current workspace and prefix', async () => {
   const f = await fixture();
   try {

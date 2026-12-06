@@ -451,6 +451,10 @@ async function decorate(
       includeTemplates && editor,
     ),
     ...evaluateDatabase(data, related),
+    ...(!editor && {
+      schema: { properties: data.schema.properties.map((property) =>
+        property.type === 'button' && property.button ? { ...property, button: { label: property.button.label } } : property) },
+    }),
     ...(archivedRowIds.length && { archivedRowIds }),
     relationOptions: options,
     rowIcons,

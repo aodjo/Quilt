@@ -115,6 +115,8 @@ export async function projectPublicDatabaseView(
     ...scoped,
     schema: {
       properties: scoped.schema.properties.map((property) => {
+        if (property.type === 'button' && property.button)
+          return { ...property, button: { label: property.button.label } };
         const privateTarget = property.relation && privateIds.has(property.id);
         const privateRollup = property.rollup && privateIds.has(property.rollup.relationPropertyId);
         if (!privateTarget && !privateRollup) return property;

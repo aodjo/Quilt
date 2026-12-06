@@ -18,6 +18,7 @@ export type DbPropertyType =
   | 'relation'
   | 'rollup'
   | 'unique_id'
+  | 'button'
   | 'created_time'
   | 'last_edited_time'
   | 'created_by'
@@ -52,6 +53,18 @@ export type DbViewAggregation =
   | 'count_not_empty'
   | 'percent_empty'
   | 'percent_not_empty';
+export const DATABASE_BUTTON_TARGET_TYPES = [
+  'title', 'text', 'number', 'select', 'multi_select', 'status', 'date', 'checkbox', 'url', 'email', 'phone_number',
+] as const;
+export interface DbButtonSettings {
+  label?: string;
+  confirm?: { message: string; accept: string; cancel: string };
+  edits?: Array<{
+    propertyId: string;
+    propertyType: (typeof DATABASE_BUTTON_TARGET_TYPES)[number];
+    value: DbValue;
+  }>;
+}
 export interface DbProperty {
   id: string;
   name: string;
@@ -67,6 +80,7 @@ export interface DbProperty {
   numberFormat?: 'number' | 'percent' | 'currency';
   personNotifications?: 'users' | 'none';
   uniqueIdPrefix?: string;
+  button?: DbButtonSettings;
 }
 export interface DbDeletedProperty {
   id: string;
@@ -420,6 +434,7 @@ export type DbMutation =
     }
   | { type: 'row.add'; row: DbRow; templateId?: string | null; viewId?: string }
   | { type: 'row.update'; id: string; cells: Record<string, DbValue>; historyId?: string }
+  | { type: 'row.runButton'; id: string; propertyId: string; expected: DbButtonSettings }
   | { type: 'row.bulkUpdate'; ids: string[]; cells: Record<string, DbValue>; mode?: 'replace' | 'add' | 'remove'; historyId?: string }
   | {
       type: 'row.paste';

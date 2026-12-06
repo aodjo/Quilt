@@ -1,5 +1,6 @@
 import type {
   DbAggregation,
+  DbButtonSettings,
   DbChartConfig,
   DbConditionalColorRule,
   DbChartGroupScope,
@@ -31,6 +32,7 @@ import type {
 import { validateFormula } from './database-formula';
 import {
   DATABASE_OPTION_COLORS as COLORS,
+  DATABASE_BUTTON_TARGET_TYPES,
   DATABASE_VIEW_TYPES,
   DATABASE_FILTER_DEPTH,
   DATABASE_FILTER_LIMIT,
@@ -282,6 +284,7 @@ const TYPES: DbPropertyType[] = [
   'relation',
   'rollup',
   'unique_id',
+  'button',
   'created_time',
   'last_edited_time',
   'created_by',
@@ -312,6 +315,7 @@ const DERIVED = new Set<DbPropertyType>([
   'formula',
   'rollup',
   'unique_id',
+  'button',
   'created_time',
   'last_edited_time',
   'created_by',
@@ -363,6 +367,47 @@ function option(
     statusCategory: requested ?? previousOptions?.get(result.id)?.statusCategory ?? statusCategoryForOption(result),
   };
 }
+function buttonSettings(raw: unknown): DbButtonSettings {
+  const value = object(raw, 'button settings');
+  const settings: DbButtonSettings = {};
+  if (value.label !== undefined) {
+    const label = text(value.label, 'button label', 100).trim();
+    if (label) settings.label = label;
+  }
+  if (value.confirm !== undefined) {
+    const confirm = object(value.confirm, 'button confirmation');
+    settings.confirm = {
+      message: text(confirm.message, 'confirmation message', 500).trim(),
+      accept: text(confirm.accept, 'confirmation button', 60).trim(),
+      cancel: text(confirm.cancel, 'cancel button', 60).trim(),
+    };
+    if (!settings.confirm.message || !settings.confirm.accept || !settings.confirm.cancel)
+      fail('Button confirmation requires a message and both labels');
+  }
+  if (value.edits !== undefined) {
+    const edits = array(value.edits, 'button edits');
+    if (edits.length > 30) fail('Too many button edits');
+    const literal = (raw: unknown): string | number | boolean | null => {
+      if (raw === null || typeof raw === 'boolean') return raw;
+      if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+      return text(raw, 'button value', 20000);
+    };
+    if (edits.length) settings.edits = edits.map((entry) => {
+      const edit = object(entry, 'button edit');
+      const propertyType = edit.propertyType as (typeof DATABASE_BUTTON_TARGET_TYPES)[number];
+      if (!DATABASE_BUTTON_TARGET_TYPES.includes(propertyType)) fail('Invalid button target type');
+      const rawValue = edit.value;
+      if (Array.isArray(rawValue) && rawValue.length > 200) fail('Too many button values');
+      return {
+        propertyId: id(edit.propertyId), propertyType,
+        value: Array.isArray(rawValue) ? rawValue.map(literal) : literal(rawValue),
+      };
+    });
+    unique(settings.edits?.map(({ propertyId }) => propertyId) ?? [], 'button target properties');
+  }
+  return settings;
+}
+
 function property(
   raw: unknown,
   { previous, seedStatus }: { previous?: DbProperty; seedStatus?: boolean } = {},
@@ -377,6 +422,8 @@ function property(
   if (value.description !== undefined)
     result.description = text(value.description, 'property description', 2000);
   if (value.icon !== undefined) result.icon = text(value.icon, 'property icon', 64);
+  if (type === 'button' && value.button !== undefined)
+    result.button = buttonSettings(value.button);
   if (type === 'unique_id' && value.uniqueIdPrefix !== undefined) {
     const prefix = normalizeDatabaseIdPrefix(text(value.uniqueIdPrefix, 'ID prefix', 80));
     if (!isDatabaseIdPrefix(prefix)) fail('Invalid ID prefix');
@@ -1840,6 +1887,11 @@ export function applyDatabaseMutation(
         fail('Adding or removing values requires an array property and array values');
       return [key, normalized] as const;
     });
+  const buttonCells = (settings: DbButtonSettings) => (settings.edits ?? []).map(({ propertyId, propertyType, value }) => {
+    const target = findProperty(propertyId);
+    if (target.type !== propertyType) return fail('A button target property has changed type');
+    return [propertyId, cell(target, value)!] as const;
+  });
   const applyRowEdits = (
     edits: Array<{ row: DbRow; cells: ReturnType<typeof normalizeCellEdits> }>,
     mode: 'replace' | 'add' | 'remove',
@@ -2229,6 +2281,16 @@ export function applyDatabaseMutation(
       data.rows.push(row);
       break;
     }
+    case 'row.runButton': {
+      const trigger = findProperty(action.propertyId);
+      const settings = trigger.type === 'button' ? trigger.button : undefined;
+      if (!settings?.edits?.length) return fail('This button has no actions');
+      if (JSON.stringify(settings) !== JSON.stringify(buttonSettings(action.expected)))
+        return fail('This button changed. Open it again before running it.');
+      const cells = buttonCells(settings);
+      if (!applyRowEdits([{ row: findRow(action.id), cells }], 'replace')) return data;
+      break;
+    }
     case 'row.update':
     case 'row.bulkUpdate': {
       const mode = action.type === 'row.update' || action.mode === undefined ? 'replace' : action.mode;
@@ -2389,6 +2451,7 @@ export function applyDatabaseMutation(
         fail('Property already exists with a different definition');
       }
       if (prop.type === 'title') fail('Title is immutable');
+      if (prop.button) buttonCells(prop.button);
       if (action.placement !== undefined) {
         const placement = object(action.placement, 'property placement');
         const target =
@@ -2503,6 +2566,7 @@ export function applyDatabaseMutation(
       )
         fail('Title type is immutable');
       if (old.type === 'unique_id' && next.type !== 'unique_id') fail('ID type is immutable');
+      if (next.button && patch.button !== undefined) buttonCells(next.button);
       for (const row of data.rows) {
         const stored = row.cells[old.id];
         if (old.type === 'status' && next.type === 'status' && stored === undefined) continue;
@@ -2522,7 +2586,12 @@ export function applyDatabaseMutation(
       for (const view of data.views) {
         if (old.type !== next.type) {
           removeChartScopeProperty(view, old.id);
-          if (!databaseDateFilterPropertyAllowed(next))
+          if (next.type === 'button') {
+            view.filters = pruneFilterExpressions(view.filters, (filter) => filter.propertyId !== old.id);
+            view.sorts = view.sorts.filter(({ propertyId }) => propertyId !== old.id);
+            if (view.groupBy === old.id) delete view.groupBy;
+            if (view.aggregations) delete view.aggregations[old.id];
+          } else if (!databaseDateFilterPropertyAllowed(next))
             view.filters = pruneFilterExpressions(view.filters, (filter) =>
               filter.propertyId !== old.id || !isTypedDatabaseDateFilter(filter));
           if (view.conditionalColors)
