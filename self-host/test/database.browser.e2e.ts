@@ -11061,10 +11061,25 @@ try {
       .dragTo(table.locator(`tr[data-row-id="${before}"] [data-property-id="title"]`), { targetPosition: { x: 30, y: 3 } });
   };
   const mainTable = page.locator('.qdb-page > .qdb-table-scroll .qdb-table');
+  await page.evaluate(() => {
+    const setDragImage = DataTransfer.prototype.setDragImage;
+    DataTransfer.prototype.setDragImage = function (image, x, y) {
+      document.documentElement.dataset.tableDragPreview = JSON.stringify({
+        rowId: image.getAttribute('data-row-id'),
+        cells: Array.from(image.querySelectorAll('td[data-property-id]'), (cell) => cell.textContent?.trim()),
+      });
+      DataTransfer.prototype.setDragImage = setDragImage;
+      setDragImage.call(this, image, x, y);
+    };
+  });
   const manualMove = page.waitForResponse((response) => response.url().endsWith(`${tasksSourceApi}/mutate`) &&
     response.request().postDataJSON()?.type === 'view.row.move');
   await dragTableRowBefore(mainTable, 'source-hidden', 'source-visible');
   assert.equal((await manualMove).status(), 200);
+  const dragPreview = JSON.parse(await page.locator('html').getAttribute('data-table-drag-preview') ?? 'null');
+  assert.equal(dragPreview?.rowId, 'source-hidden');
+  assert.ok(dragPreview?.cells[0]?.includes('숨길 업무'));
+  assert.equal(dragPreview?.cells[1], '공유된 메모');
   await page.reload();
   await mainTable.locator('tr[data-row-id="source-hidden"]').first().waitFor();
   assert.deepEqual(await tableRowIds(mainTable), ['source-hidden', 'source-visible']);

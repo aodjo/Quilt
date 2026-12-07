@@ -413,6 +413,11 @@ export function TableGrid({
       draggingRow.current = { scope: reorderScope, key: placement.key, keys: [...moving.values()].map(({ key }) => key), selected };
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData(TABLE_ROW_DRAG, placement.key);
+      const row = event.currentTarget.closest('tr[data-row-id]');
+      if (row) {
+        const { left, top } = row.getBoundingClientRect();
+        event.dataTransfer.setDragImage(row, Math.max(0, event.clientX - left), Math.max(0, event.clientY - top));
+      }
     },
     onDragEnd: clearRowDrag,
     onKeyDown: onReorderRow ? (event) => {
