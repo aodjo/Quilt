@@ -47,6 +47,7 @@ export function parseDatabaseRowMove(raw: unknown): DatabaseRowMoveRequest | nul
     if (titleContains !== undefined &&
       (view.group || !('rowId' in view) || typeof titleContains !== 'string' || !titleContains.trim() || titleContains.length > 20000)) return null;
     if ('rowId' in view) viewPlacement = { ...view, ...(titleContains !== undefined && { titleContains }) };
+    else if (view.position === 'first' && view.group) viewPlacement = { ...view, position: 'first', group: view.group };
     else if (view.position === 'last') viewPlacement = { ...view, position: 'last' };
     else return null;
   }
