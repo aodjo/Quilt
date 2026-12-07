@@ -6278,6 +6278,87 @@ test('an empty Status-filtered view ignores archived matches and rechecks active
   }
 });
 
+test('an empty Title-filtered view rechecks canonical peer titles on move and redo', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const destination = await f.create('Empty Title filter');
+    const endpoint = `/api/database/${destination.id}`;
+    const read = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    const raw = (id: string) => f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(id)?.content as string;
+    const save = async (action: DbMutation) => {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    const stamp = new Date().toISOString();
+    await save({ type: 'row.add', row: { id: 'peer', cells: { title: 'Hidden peer' }, createdAt: stamp, updatedAt: stamp } });
+    const viewId = (await read()).views[0]!.id;
+    await save({ type: 'view.update', id: viewId, patch: { filters: [
+      { id: 'title-filter', propertyId: 'title', operator: 'contains', value: 'Needle' },
+    ] } });
+    await f.addRow('moving', 'Draft');
+    const peer = await f.req('owner', endpoint + '/row/peer/page');
+    assert.equal(peer.status, 200, await peer.clone().text());
+    const { pageId: peerId } = await peer.json() as { pageId: string };
+    const renamePeer = async (title: string) => {
+      const response = await f.req('owner', `/api/pages/${peerId}`, 'PUT', { title });
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    const move = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body,
+      { 'X-Workspace-Id': f.workspace.id });
+    const request = { rowIds: ['moving'], destination: { kind: 'database', databaseId: destination.id },
+      placement: { viewId, position: 'last', titleContains: 'Needle' } };
+    await renamePeer('Visible Needle');
+    assert.equal((JSON.parse(raw(destination.id)) as DbData).rows[0]?.cells.title, 'Hidden peer');
+    assert.equal((await read()).rows[0]?.cells.title, 'Visible Needle');
+    assert.equal((await move(request)).status, 404);
+    await renamePeer('Hidden peer');
+    const originalRaw = [raw(f.page.id), raw(destination.id)];
+    let raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) => {
+        const { sql } = statement as unknown as { sql: string };
+        return sql.includes('row_view_placement_changed') && sql.includes('json_array(id,created_at,title)');
+      })) {
+        raced = true;
+        f.db.sqlite.prepare('UPDATE pages_meta SET title=? WHERE id=?').run('Concurrent Needle', peerId);
+      }
+      return batch(statements);
+    };
+    assert.equal((await move(request)).status, 409);
+    f.db.batch = batch;
+    assert.ok(raced);
+    assert.deepEqual([raw(f.page.id), raw(destination.id)], originalRaw);
+    assert.equal((await read()).rows[0]?.cells.title, 'Concurrent Needle');
+
+    await renamePeer('Hidden peer');
+    const moved = await move(request);
+    assert.equal(moved.status, 200, await moved.clone().text());
+    const { rows: [arrival], undoId } = await moved.json() as { rows: { rowId: string; pageId: string }[]; undoId: string };
+    assert.ok(arrival && undoId);
+    assert.deepEqual((await read()).rows.map(({ cells }) => cells.title), ['Hidden peer', 'DraftNeedle']);
+    await renamePeer('Independent Needle');
+    const undone = await move({ undoId }, '/undo');
+    assert.equal(undone.status, 200, await undone.clone().text());
+    const { redoId } = await undone.json() as { redoId: string };
+    assert.ok(redoId);
+    const restored = (await f.get()).rows[0];
+    assert.equal(restored?.pageId, arrival.pageId);
+    assert.equal(restored?.cells.title, 'Draft');
+    assert.equal((await move({ redoId }, '/redo')).status, 409);
+    assert.equal((await read()).rows[0]?.cells.title, 'Independent Needle');
+    await renamePeer('Hidden again');
+    const redone = await move({ redoId }, '/redo');
+    assert.equal(redone.status, 200, await redone.clone().text());
+    assert.deepEqual((await read()).rows.map(({ pageId, cells }) => [pageId, cells.title]),
+      [[peerId, 'Hidden again'], [arrival.pageId, 'DraftNeedle']]);
+    assert.deepEqual((await read()).views[0]?.rowOrder, ['peer', arrival.rowId]);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});
+
 test('filtered row transfers roll back when an authoritative page title changes during the move', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);
