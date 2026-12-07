@@ -1,0 +1,145 @@
+import { structureLockedFor } from '../lib/database';
+import { linkedViewForCurrentSchema } from '../lib/database-linked';
+import type { DbData, DbRow, DbView } from '../lib/database-types';
+import type { DatabaseSnapshot } from './database-row-move';
+import { rowMoveRawFingerprint } from './database-row-move-undo-receipt';
+import {
+  libraryDatabaseLinkedPlacementGuard,
+  planLibraryDatabasePlacement,
+  readLibraryDatabaseLinkedPlacement,
+} from './library-database-placement';
+import { pageArchiveExistsSql } from './page-archives';
+import { pagePermissionRankQuery } from './permissions';
+
+interface DatabaseRowViewPlacement {
+  viewId: string;
+  rowId: string;
+  position: 'before' | 'after';
+  linked?: true;
+}
+
+interface AnchorIdentity {
+  createdAt: string;
+  page?: { id: string; createdAt: number };
+}
+
+export interface StoredDatabaseRowViewPlacement {
+  request: DatabaseRowViewPlacement;
+  anchor: AnchorIdentity;
+  linkedHost?: { id: string; createdAt: number };
+  previousOrder?: string[];
+  appliedOrderFingerprint: string;
+}
+
+interface PlacementContext {
+  actorId: string;
+  workspaceId: string;
+  target: DatabaseSnapshot;
+  data: DbData;
+}
+
+const visibleAnchorPage = `FROM pages_meta page
+  WHERE page.id=? AND page.workspace_id=? AND page.parent_id=? AND page.type='doc'
+    AND NULLIF(page.wrapped_key,'') IS NULL AND NOT ${pageArchiveExistsSql('page.id')}
+    AND COALESCE((${pagePermissionRankQuery(false, 'page.id')}),0)>=1`;
+
+async function readPlacement(
+  db: D1Database, { actorId, workspaceId, target }: PlacementContext,
+  request: DatabaseRowViewPlacement, expected?: StoredDatabaseRowViewPlacement,
+) {
+  const row = target.data.rows.find(({ id }) => id === request.rowId);
+  if (!row || row.parentRowId || (expected && row.createdAt !== expected.anchor.createdAt)) return;
+
+  const anchorValues = row.pageId ? [row.pageId, workspaceId, target.page.id, actorId, actorId, actorId, actorId] : undefined;
+  const page = anchorValues && await db.prepare(`SELECT page.id,page.created_at AS createdAt ${visibleAnchorPage}`)
+    .bind(...anchorValues).first<NonNullable<AnchorIdentity['page']>>();
+  if ((row.pageId && !page) || (expected?.anchor.page &&
+    (page?.id !== expected.anchor.page.id || page.createdAt !== expected.anchor.page.createdAt))) return;
+  const anchor: AnchorIdentity = { createdAt: row.createdAt, ...(page && { page }) };
+
+  const linked = request.linked
+    ? await readLibraryDatabaseLinkedPlacement(db, actorId, workspaceId, target.page.id, request.viewId) : undefined;
+  if (request.linked ? !linked : structureLockedFor(target.data, actorId)) return;
+  const linkedHost = linked && { id: linked.pageId, createdAt: linked.createdAt };
+  if (expected && (linkedHost?.id !== expected.linkedHost?.id || linkedHost?.createdAt !== expected.linkedHost?.createdAt)) return;
+
+  const saved = linked ? JSON.parse(linked.viewJson) as DbView : target.data.views.find(({ id }) => id === request.viewId);
+  if (!saved || saved.id !== request.viewId || saved.type !== 'table') return;
+  const view = linked ? linkedViewForCurrentSchema(saved, target.data) : saved;
+  if (view.sorts.length || view.filters.length || view.groupBy || view.subGroupBy || view.subItemsFilter === 'children') return;
+
+  const linkedGuard = linked && libraryDatabaseLinkedPlacementGuard(actorId, workspaceId, target.page.id, view.id, linked);
+  const anchorGuard = page && `AND EXISTS(SELECT 1 ${visibleAnchorPage} AND page.created_at=?)`;
+  const preconditions = anchorGuard || linkedGuard ? [db.prepare(`SELECT CASE WHEN EXISTS(
+      SELECT 1 WHERE 1=1 ${anchorGuard ?? ''} ${linkedGuard?.sql ?? ''}
+    ) THEN 1 ELSE json('row_view_placement_changed') END`)
+    .bind(...(anchorValues && page ? [...anchorValues, page.createdAt] : []), ...(linkedGuard?.values ?? []))] : [];
+
+  return { anchor, linked, linkedHost, preconditions, saved, view };
+}
+
+function placementWrite(
+  db: D1Database, target: DatabaseSnapshot, data: DbData, current: NonNullable<Awaited<ReturnType<typeof readPlacement>>>,
+  rowOrder: string[] | undefined,
+) {
+  const { linked, saved, preconditions } = current;
+  const view = { ...saved, rowOrder };
+  return {
+    data: linked ? data : { ...data, views: data.views.map((candidate) => candidate.id === view.id ? view : candidate) },
+    preconditions,
+    statements(sourceCommit: [string, string], targetCommit: [string, string]): D1PreparedStatement[] {
+      if (!linked) return [];
+      const committed = `EXISTS(SELECT 1 FROM page_content committed_source WHERE committed_source.page_id=?
+          AND committed_source.content ->> '_commit'=?)
+        AND EXISTS(SELECT 1 FROM page_content committed_target WHERE committed_target.page_id=?
+          AND committed_target.content ->> '_commit'=?)`;
+      return [
+        db.prepare(`UPDATE linked_database_views SET view_json=?
+          WHERE id=? AND source_id=? AND page_id=? AND view_json=? AND (${committed})`)
+          .bind(JSON.stringify(view), view.id, target.page.id, linked.pageId, linked.viewJson, ...sourceCommit, ...targetCommit),
+        db.prepare(`SELECT CASE WHEN changes()=1 OR NOT (${committed})
+          THEN 1 ELSE json('row_view_placement_changed') END`).bind(...sourceCommit, ...targetCommit),
+      ];
+    },
+  };
+}
+
+export async function planDatabaseRowViewPlacement(
+  db: D1Database, context: PlacementContext & {
+    added: DbRow[]; placement: DatabaseRowViewPlacement; stamp: number; expected?: StoredDatabaseRowViewPlacement;
+  },
+) {
+  const { target, data, added, placement, stamp, expected } = context;
+  const current = await readPlacement(db, context, placement, expected);
+  if (!current) return;
+  const { view, saved, linked, linkedHost, anchor } = current;
+  const result = planLibraryDatabasePlacement(data, added, placement, view, stamp, new Map());
+  if (!result?.view.rowOrder) return;
+  const rows = linked ? [...data.rows, ...added] : result.rows;
+  const snapshot: StoredDatabaseRowViewPlacement = {
+    request: placement, anchor, linkedHost, previousOrder: saved.rowOrder,
+    appliedOrderFingerprint: await rowMoveRawFingerprint(JSON.stringify(result.view.rowOrder)),
+  };
+  const confirmationKey = [anchor, linkedHost, linked && await rowMoveRawFingerprint(linked.viewJson)];
+  return { ...placementWrite(db, target, { ...data, rows }, current, result.view.rowOrder), added, snapshot, confirmationKey };
+}
+
+export async function undoDatabaseRowViewPlacement(
+  db: D1Database, context: PlacementContext & { snapshot: StoredDatabaseRowViewPlacement; rowIds: string[]; stamp: number },
+) {
+  const { target, data, snapshot, rowIds } = context;
+  const current = await readPlacement(db, context, snapshot.request, snapshot);
+  if (!current) return;
+  const { rowOrder } = current.saved;
+  const order = [...new Set([...(rowOrder ?? []), ...target.data.rows.map(({ id }) => id)])];
+  const anchorIndex = order.indexOf(snapshot.request.rowId);
+  const before = snapshot.request.position === 'before';
+  if (!rowIds.every((id) => {
+    const index = order.indexOf(id);
+    return index >= 0 && (before ? index < anchorIndex : index > anchorIndex);
+  })) return;
+  const moved = new Set(rowIds);
+  const previous = rowOrder && await rowMoveRawFingerprint(JSON.stringify(rowOrder)) === snapshot.appliedOrderFingerprint
+    ? snapshot.previousOrder : rowOrder?.filter((id) => !moved.has(id));
+  return placementWrite(db, target, data, current, previous);
+}
