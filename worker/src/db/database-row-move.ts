@@ -9,6 +9,7 @@ import {
   type MoveParameters,
 } from './library-move';
 import { rowMoveRawFingerprint, storeRowMoveUndo, undoRowsFingerprint, type MoveUndoSnapshot } from './database-row-move-undo-receipt';
+import { placeDatabaseRowsBesideSibling, readDatabaseRowMoveSibling } from './database-row-move-sibling';
 import { guardRowMoveRedo, readRowMoveRedo, rowMoveSourceLinks, type MoveRedoSnapshot } from './database-row-move-redo-receipt';
 import { pageArchiveExistsSql } from './page-archives';
 import { recordPageEditor } from './page-editors';
@@ -27,13 +28,21 @@ export class DatabaseRowMoveError extends Error {
 
 export function parseDatabaseRowMove(raw: unknown): DatabaseRowMoveRequest | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const { rowIds, destination, confirmation, insertAtStart } = raw as Record<string, unknown>;
+  const { rowIds, destination, confirmation, insertAtStart, sibling } = raw as Record<string, unknown>;
   const move = parseLibraryMove({ ids: rowIds, destination });
   if (!move || (insertAtStart !== undefined && (insertAtStart !== true || move.destination.kind !== 'database')) ||
       (confirmation !== undefined && (typeof confirmation !== 'string' || !/^[a-f0-9]{64}$/.test(confirmation))))
     return null;
+  let anchor: DatabaseRowMoveRequest['sibling'];
+  if (sibling !== undefined) {
+    if (!sibling || typeof sibling !== 'object' || Array.isArray(sibling) || move.destination.kind === 'database') return null;
+    const { pageId, position } = sibling as Record<string, unknown>;
+    if (typeof pageId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(pageId) || (position !== 'before' && position !== 'after'))
+      return null;
+    anchor = { pageId, position };
+  }
   return { rowIds: move.ids, destination: move.destination, ...(confirmation !== undefined && { confirmation }),
-    ...(insertAtStart === true && { insertAtStart }) };
+    ...(insertAtStart === true && { insertAtStart }), ...(anchor && { sibling: anchor }) };
 }
 
 async function fingerprint(input: unknown) {
@@ -308,12 +317,19 @@ export async function moveDatabaseRows(
   const source = await snapshot(db, databaseId, workspaceId, actorId);
   if (replay && source.page.createdAt !== replay.databaseCreatedAt) return redoConflict();
   const stamp = Date.now();
-  const placementKey = request.insertAtStart ? [true] : [];
+  const placementKey = request.sibling ? [request.sibling] : request.insertAtStart ? [true] : [];
   const requestHash = await fingerprint([rowIds, destination, ...placementKey]);
   const guard: MoveParameters = [actorId, workspaceId, destination.kind, targetId, '[]', stamp, authorName, databaseId];
   const destinationPlacement = await readLibraryDestination(db, guard);
   if (!destinationPlacement) throw new DatabaseRowMoveError('destinationUnavailable');
   if (replay && JSON.stringify(destinationPlacement) !== JSON.stringify(replay.snapshot.placement)) return redoConflict();
+  const anchor = replay?.snapshot.sibling ?? request.sibling;
+  const relativeTo = anchor && await readDatabaseRowMoveSibling(db, actorId, workspaceId, destinationPlacement, anchor.pageId);
+  if (anchor && (!relativeTo || (replay?.snapshot.sibling && relativeTo.createdAt !== replay.snapshot.sibling.createdAt))) {
+    if (replay) return redoConflict();
+    throw new DatabaseRowMoveError('destinationUnavailable');
+  }
+  const sibling = anchor && relativeTo ? { ...anchor, createdAt: relativeTo.createdAt } : undefined;
   const target = destination.kind === 'database' ? await snapshot(db, destination.databaseId, workspaceId, actorId) : null;
   const byId = new Map(source.data.rows.map((row) => [row.id, row]));
   if (rowIds.some((id) => !byId.has(id))) {
@@ -383,7 +399,7 @@ export async function moveDatabaseRows(
     if (losses.length || structure) {
       const confirmation = await fingerprint([actorId, workspaceId, databaseId, source.page.createdAt, source.raw,
         destination, destinationPlacement, target?.raw, rowIds, movedRows, losses, structure,
-        topology.subItemsEnabled, [...topology.parents], [...cellsByRow], ...placementKey]);
+        topology.subItemsEnabled, [...topology.parents], [...cellsByRow], ...(sibling ? [sibling] : placementKey)]);
       if (confirmation !== request.confirmation) throw new DatabaseRowMoveError('propertyLoss', losses, confirmation, structure);
     }
     const placed = new Set(target?.data.rows.map(({ id }) => id));
@@ -410,6 +426,7 @@ export async function moveDatabaseRows(
   const result: DatabaseRowMoveResult = { movedIds: pages.map(({ id }) => id), rows: pages.map((page, index) => ({
     sourceRowId: page.source.id, pageId: page.id, ...(added[index] && { rowId: added[index].id }),
   })) };
+  if (sibling && result.movedIds.includes(sibling.pageId)) throw new DatabaseRowMoveError('destinationUnavailable');
   let formSubmissions = replay?.snapshot.formSubmissions ?? [];
   if (target && !replay)
     formSubmissions = await planFormSubmissionMove(db, source.page, result.rows, propertyMappings);
@@ -456,6 +473,7 @@ export async function moveDatabaseRows(
     );
   }
   statements.push(...moveStatements(db, guard, commit));
+  if (sibling) statements.push(...placeDatabaseRowsBesideSibling(db, actorId, workspaceId, destinationPlacement, sibling, result.movedIds, commit));
   statements.push(db.prepare(`SELECT CASE WHEN NOT (${wasSaved}) OR NOT EXISTS(
     SELECT 1 FROM json_each(?) expected LEFT JOIN pages_meta active ON active.id=expected.value ->> '$.id'
     WHERE active.id IS NULL OR active.created_at<>expected.value ->> '$.createdAt' OR active.parent_id IS NOT ?
@@ -464,14 +482,14 @@ export async function moveDatabaseRows(
     destinationPlacement.id, workspaceId, destinationPlacement.scope, destinationPlacement.teamId));
   if (target && formSubmissions.length)
     statements.push(moveFormSubmissionScopes(db, source.page, target.page, formSubmissions, guardKey));
-  if (destination.kind === 'private') statements.push(...privatizeMovedPages(db, actorId, workspaceId, items));
+  if (destination.kind === 'private' && !sibling) statements.push(...privatizeMovedPages(db, actorId, workspaceId, items));
   statements.push(...snapshotSideEffects(db, source, sourceToken, stamp, actorId, authorName));
   statements.push(db.prepare(`INSERT INTO page_last_editors(page_id,user_id,edited_at)
     SELECT p.id,u.id,? FROM json_each(?) item JOIN pages_meta p ON p.id=item.value JOIN users u ON u.id=?
     WHERE ${wasSaved} ON CONFLICT(page_id) DO UPDATE SET user_id=excluded.user_id,
       edited_at=MAX(page_last_editors.edited_at,excluded.edited_at)`)
     .bind(stamp, JSON.stringify(result.movedIds), actorId, ...guardKey));
-  const undoId = destination.kind === 'private' ? undefined : crypto.randomUUID();
+  const undoId = destination.kind === 'private' && !sibling ? undefined : crypto.randomUUID();
   let undoStatement = -1;
   if (undoId) {
     const moved = new Set(movedRows);
@@ -481,6 +499,7 @@ export async function moveDatabaseRows(
     const undo: MoveUndoSnapshot = {
       destination, placement: destinationPlacement,
       ...(targetStartCount && { targetStartCount }),
+      ...(sibling && { sibling }),
       ...(formSubmissions.length && { formSubmissions }),
       moved: pages.map(({ source, id, createdAt, sortOrder, hydrate }, index) => ({
         source, pageId: id, pageCreatedAt: createdAt,

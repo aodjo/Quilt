@@ -1,10 +1,16 @@
 import type { LibraryMoveDestination } from './library-move-types';
 
+export interface DatabaseRowMoveSibling {
+  pageId: string;
+  position: 'before' | 'after';
+}
+
 export interface DatabaseRowMoveRequest {
   rowIds: string[];
   destination: LibraryMoveDestination;
   confirmation?: string;
   insertAtStart?: true;
+  sibling?: DatabaseRowMoveSibling;
 }
 
 export interface DatabaseRowMovePlacement {

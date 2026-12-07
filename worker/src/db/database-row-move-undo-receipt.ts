@@ -4,6 +4,7 @@ import type { Page } from '../types';
 import type { FormSubmissionMove } from './database-form-submissions';
 import type { LibraryDestinationPlacement } from './library-move';
 import { pagePermissionRankQuery } from './permissions';
+import type { DatabaseRowMoveSiblingSnapshot } from './database-row-move-sibling';
 
 export interface UndoMovedRow {
   source: DbRow;
@@ -16,6 +17,7 @@ export interface UndoMovedRow {
 export interface MoveUndoSnapshot {
   destination: LibraryMoveDestination;
   targetStartCount?: number;
+  sibling?: DatabaseRowMoveSiblingSnapshot;
   placement: LibraryDestinationPlacement;
   moved: UndoMovedRow[];
   sourceOrder: string[];

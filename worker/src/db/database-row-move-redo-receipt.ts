@@ -4,12 +4,14 @@ import type { Page } from '../types';
 import { rowMoveUndoImpact, rowUndoImpactBindings, type StoredMoveUndo } from './database-row-move-undo-receipt';
 import type { LibraryDestinationPlacement } from './library-move';
 import { pagePermissionRankQuery } from './permissions';
+import type { DatabaseRowMoveSiblingSnapshot } from './database-row-move-sibling';
 
 type PropertyShape = Pick<DbProperty, 'id' | 'type' | 'relation'>;
 
 export interface MoveRedoSnapshot {
   destination: LibraryMoveDestination;
   targetStartCount?: number;
+  sibling?: DatabaseRowMoveSiblingSnapshot;
   placement: LibraryDestinationPlacement;
   moved: Array<{ sourceRowId: string; pageId: string; pageCreatedAt: number }>;
   sourceFingerprint: string;

@@ -155,7 +155,7 @@ export async function undoDatabaseRowMove(
   if (receipt.result) return JSON.parse(receipt.result) as DatabaseRowMoveUndoResult;
   const undo = JSON.parse(receipt.snapshot) as StoredMoveUndo;
   const { destination, placement } = undo;
-  if (destination.kind === 'private') return conflict();
+  if (destination.kind === 'private' && !undo.sibling) return conflict();
 
   const stamp = Date.now();
   const items = JSON.stringify(undo.moved.map(({ pageId }) => ({ id: pageId, activityId: crypto.randomUUID().replaceAll('-', '') })));
@@ -239,6 +239,7 @@ export async function undoDatabaseRowMove(
   const redo: MoveRedoSnapshot = {
     destination, placement,
     ...(undo.targetStartCount && { targetStartCount: undo.targetStartCount }),
+    ...(undo.sibling && { sibling: undo.sibling }),
     moved: undo.moved.map(({ source, pageId, pageCreatedAt }) => ({ sourceRowId: source.id, pageId, pageCreatedAt })),
     sourceFingerprint: await undoRowsFingerprint(restored, sourceTitleId),
     sourceProperties: undo.sourceProperties,
