@@ -692,11 +692,12 @@ export interface DbRelationOption {
   displayValues?: Array<{
     property: Pick<DbProperty, 'id' | 'name' | 'type' | 'options' | 'numberFormat' | 'rollup'>;
     value: DbValue;
+    choices?: Array<Pick<DbRelationOption, 'id' | 'title'>>;
   }>;
 }
 
 export const databaseRelationDisplayPropertyAllowed = ({ type }: Pick<DbProperty, 'type'>): boolean =>
-  !['title', 'button', 'relation', 'person', 'created_by', 'last_edited_by', 'file'].includes(type);
+  !['title', 'button', 'created_by', 'last_edited_by', 'file'].includes(type);
 
 export interface DbRowHistoryResult {
   id: string;

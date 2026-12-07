@@ -5191,6 +5191,62 @@ test('relation previews round-trip in configured order and expose only readable 
   }
 });
 
+test('authenticated relation previews only return accessible people and nested related rows', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Project owner and linked detail');
+    const nested = await f.create('Protected detail');
+    const mutate = async (page: Page, action: DbMutation) => {
+      const response = await f.req('owner', '/api/database/' + page.id + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    const grant = async (page: Page, user: string, permission: 'view' | 'edit') => {
+      const response = await f.req('owner', '/api/pages/' + page.id + '/sharing/people', 'POST',
+        { email: user + '@example.test', permission });
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    await grant(target, 'other', 'view');
+    const stamp = new Date().toISOString();
+    await mutate(nested, { type: 'row.add', row: { id: 'detail', cells: { title: 'Protected detail title' }, createdAt: stamp, updatedAt: stamp } });
+    await mutate(nested, { type: 'row.add', row: { id: 'hidden_detail', cells: { title: 'Archived detail title' }, createdAt: stamp, updatedAt: stamp } });
+    const materialized = await f.req('owner', '/api/database/' + nested.id + '/row/hidden_detail/page');
+    assert.equal(materialized.status, 200);
+    const { pageId } = await materialized.json() as { pageId: string };
+    assert.equal((await f.req('owner', '/api/pages/' + pageId + '/archive', 'PUT', { archived: true })).status, 200);
+    await mutate(target, { type: 'property.add', property: { id: 'assigned', name: 'Assigned', type: 'person' } });
+    await mutate(target, { type: 'property.add', property: {
+      id: 'inner', name: 'Nested relation', type: 'relation', relation: { databaseId: nested.id },
+    } });
+    await mutate(target, { type: 'row.add', row: { id: 'project',
+      cells: { title: 'Project', assigned: ['owner', 'other'], inner: ['detail', 'hidden_detail'] }, createdAt: stamp, updatedAt: stamp } });
+    await f.mutate({ type: 'property.add', property: { id: 'related', name: 'Related', type: 'relation',
+      relation: { databaseId: target.id, displayPropertyIds: ['assigned', 'inner'] } } });
+
+    const ownerPreview = (await f.get()).relationOptions?.related[0]?.displayValues;
+    assert.deepEqual(ownerPreview?.map(({ property, value, choices }) => [property.id, value, choices]), [
+      ['assigned', ['owner'], [{ id: 'owner', title: 'Owner' }]],
+      ['inner', ['detail'], [{ id: 'detail', title: 'Protected detail title' }]],
+    ]);
+    await grant(f.page, 'member', 'edit');
+    await grant(target, 'member', 'view');
+    const excluded = await f.get('member');
+    const unreadable = excluded.relationOptions?.related[0];
+    assert.equal(unreadable?.title, 'Project');
+    assert.equal(unreadable?.displayValues, undefined);
+    const excludedValue = JSON.stringify(unreadable);
+    for (const secret of ['Protected detail title', 'Archived detail title', 'owner', 'other', 'hidden_detail'])
+      assert.ok(!excludedValue.includes(secret), secret);
+
+    await grant(nested, 'member', 'view');
+    assert.deepEqual((await f.get('member')).relationOptions?.related[0]?.displayValues?.map(({ property, value, choices }) =>
+      [property.id, value, choices]), [['inner', ['detail'], [{ id: 'detail', title: 'Protected detail title' }]]]);
+    f.db.sqlite.prepare('DELETE FROM page_permissions WHERE page_id=? AND user_id=?').run(nested.id, 'member');
+    assert.equal((await f.get('member')).relationOptions?.related[0]?.displayValues, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
 test('one-page relations preserve old links and reject new over-limit edits atomically', async () => {
   const f = await fixture();
   try {

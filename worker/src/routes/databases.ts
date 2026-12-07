@@ -519,10 +519,10 @@ async function decorate(
   const peopleIds = new Set<string>();
   const authenticated = !!c.get('sessionId');
   if (!authenticated) data = localDashboardWidgets(data, page.id);
+  let peopleDirectory: ReturnType<typeof databaseGroupingPeople> | undefined;
+  const readPeople = () => peopleDirectory ??= databaseGroupingPeople(c.env.DB, c.get('userId'), page.workspaceId ?? null);
   if (peopleProperties.length) {
-    const actorId = c.get('userId');
-    const workspaceId = page.workspaceId ?? null;
-    const people = await databaseGroupingPeople(c.env.DB, actorId, workspaceId);
+    const people = await readPeople();
     for (const property of peopleProperties) options[property.id] = people;
     if (authenticated) for (const { id, title } of people) {
       peopleIds.add(id);
@@ -562,16 +562,27 @@ async function decorate(
     return related[id] ?? (attempted.has(id) ? null : relatedDatabase(c.env.DB, c.get('userId'), page, id));
   }, editor);
   const archivedRowIds = await databaseArchivedRowIds(c.env.DB, page, data.rows);
-  const relationDisplayTargets = new Set(data.schema.properties.flatMap(({ relation }) =>
-    relation?.displayPropertyIds?.length && related[relation.databaseId] ? [relation.databaseId] : []));
+  const relationDisplayTargets = new Set<string>();
+  let displayPeople = false;
+  for (const { relation } of data.schema.properties) {
+    if (!relation?.displayPropertyIds?.length) continue;
+    const target = related[relation.databaseId];
+    if (!target) continue;
+    relationDisplayTargets.add(relation.databaseId);
+    if (authenticated) for (const field of target.schema.properties) {
+      if (!relation.displayPropertyIds.includes(field.id)) continue;
+      if (field.type === 'person') displayPeople = true;
+      if (field.relation && related[field.relation.databaseId]) relationDisplayTargets.add(field.relation.databaseId);
+    }
+  }
   const displayRelated = { ...related };
   await Promise.all([...relationDisplayTargets].map(async (id) => {
+    const target = related[id];
     const relatedPage = relatedPages.get(id) ?? await getPage(c.env.DB, id);
-    if (!relatedPage) {
+    if (!target || !relatedPage) {
       delete displayRelated[id];
       return;
     }
-    const target = related[id];
     displayRelated[id] = { ...target, archivedRowIds: id === page.id ? archivedRowIds :
       await databaseArchivedRowIds(c.env.DB, relatedPage, target.rows) };
   }));
@@ -591,7 +602,9 @@ async function decorate(
     ...(Object.keys(feedAuthors).length && { feedAuthors }),
     permission: permission!,
   })), { relatedRows: options, people: authenticated ? peopleIds : undefined });
-  return projectDatabaseRelationDisplay(projected, displayRelated, { isPublic: !authenticated });
+  return projectDatabaseRelationDisplay(projected, displayRelated, {
+    isPublic: !authenticated, people: displayPeople ? await readPeople() : undefined,
+  });
 }
 async function validateReferences(
   db: D1Database,
