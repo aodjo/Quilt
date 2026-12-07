@@ -24,6 +24,7 @@ import {
 import { isLinkedViewId, linkedViewForCurrentSchema } from '../../worker/src/lib/database-linked';
 import { projectPublicDatabaseView } from '../../worker/src/lib/database-public-view';
 import { projectDatabaseRelationDisplay, scopeDatabaseRelationDisplayOptions } from '../../worker/src/lib/database-relation-display';
+import { projectMissingDatabaseRelationRows } from '../../worker/src/lib/database-relation-availability';
 import { databaseArchivedRowIds } from '../../worker/src/db/page-archives';
 import { databaseRowLayoutTabRelation, databaseRowLayoutTabRowIndex } from '../../worker/src/lib/database-row-layout';
 import { validateBlocks } from '../shared/document';
@@ -95,9 +96,11 @@ export async function databasePublication(
   const publicRelated = Object.fromEntries(Object.entries(related).map(([id, collection]) => {
     const privateProperties = collection.schema.properties.filter((property) =>
       property.relation && !related[property.relation.databaseId]);
-    if (!privateProperties.length) return [id, collection];
     const blank = Object.fromEntries(privateProperties.map(({ id }) => [id, []]));
-    return [id, { ...collection, rows: collection.rows.map((row) => ({ ...row, cells: { ...row.cells, ...blank } })) }];
+    const scoped = privateProperties.length ? {
+      ...collection, rows: collection.rows.map((row) => ({ ...row, cells: { ...row.cells, ...blank } })),
+    } : collection;
+    return [id, projectMissingDatabaseRelationRows(scoped, related, { isPublic: true })];
   }));
   const publicData = publicRelated[page.id];
   const result = evaluateDatabase(publicData, publicRelated, dateContext.now);

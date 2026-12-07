@@ -116,6 +116,7 @@ import {
 } from '../db/database-row-history';
 import { projectPublicDatabaseView } from '../lib/database-public-view';
 import { projectDatabaseRelationDisplay } from '../lib/database-relation-display';
+import { projectMissingDatabaseRelationRows } from '../lib/database-relation-availability';
 import { databaseDateFilterContextFromHeaders } from '../lib/database-date-filter';
 import {
   canCommentOnProperty, supportsPropertyComments, type DatabaseRowPropertyCommentTarget,
@@ -635,10 +636,12 @@ async function decorate(
     ...(Object.keys(feedAuthors).length && { feedAuthors }),
     permission: permission!,
   })), { relatedRows: options, people: authenticated ? peopleIds : undefined });
-  return projectDatabaseRelationDisplay(projected, displayRelated, {
+  const displayed = projectDatabaseRelationDisplay(projected, displayRelated, {
     isPublic: !authenticated, includeDisplayOrder: authenticated && editor,
     people: displayPeople ? await readPeople() : undefined,
   });
+  return projectMissingDatabaseRelationRows(displayed, source === data ? related : { ...related, [page.id]: source },
+    { isPublic: !authenticated });
 }
 async function validateReferences(
   db: D1Database,
@@ -733,9 +736,11 @@ async function validateReferences(
           if (newDisplay.some((id) => !displayable.has(id))) deny('Invalid relation display property');
         }
         const ids = new Set(target.rows.map((row) => row.id));
-        for (const { current } of changedCells)
+        for (const { current, previous } of changedCells) {
+          const retained = changed ? undefined : new Set((previous?.[prop.id] as string[] | undefined) ?? []);
           for (const reference of (current[prop.id] as string[]) ?? [])
-            if (!ids.has(reference)) deny('Related row not found');
+            if (!retained?.has(reference) && !ids.has(reference)) deny('Related row not found');
+        }
       }
     }
     const oldRelationTarget = old?.rollup

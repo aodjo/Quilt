@@ -5290,6 +5290,111 @@ test('relation picker creation checks both ACLs and rolls back stale targets or 
   }
 });
 
+test('missing relation rows are hidden for authorized reads and preserved until their target is restored', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Related targets');
+    const targetPath = '/api/database/' + target.id;
+    const trashRowId = 'missing-target-row-unique';
+    const stamps = { createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    for (const [id, title] of [[trashRowId, 'Trashed related title'], ['still_live', 'Still linked'], ['appendable', 'Other live target']]) {
+      const added = await f.req('owner', targetPath + '/mutate', 'POST', {
+        type: 'row.add', row: { id, ...stamps, cells: { title } },
+      });
+      assert.equal(added.status, 200, await added.clone().text());
+    }
+    await f.mutate({ type: 'property.add', property: {
+      id: 'related', name: 'Related', type: 'relation', relation: { databaseId: target.id },
+    } });
+    await f.addRow('source');
+    await f.addRow('second');
+    const before = await f.mutate({ type: 'row.update', id: 'source', cells: { related: [trashRowId, 'still_live'] } });
+    const physical = await f.req('owner', targetPath + '/row/' + trashRowId + '/page');
+    assert.equal(physical.status, 200, await physical.clone().text());
+    const { pageId } = await physical.json() as { pageId: string };
+    const moveToTrash = await f.req('owner', targetPath + '/mutate', 'POST', { type: 'row.delete', id: trashRowId });
+    assert.equal(moveToTrash.status, 200, await moveToTrash.clone().text());
+
+    const hidden = (data: DbData) => data.schema.properties.find(({ id }) => id === 'related')?.relation?.hiddenRowIds;
+    const selection = (data: DbData) => data.rows.find(({ id }) => id === 'source')?.cells.related;
+    const trashed = await f.get();
+    assert.equal(trashed.revision, before.revision);
+    assert.deepEqual(hidden(trashed), [trashRowId]);
+    assert.deepEqual(selection(trashed), [trashRowId, 'still_live']);
+    assert.ok(!trashed.relationOptions?.related.some(({ id, title }) => id === trashRowId || title === 'Trashed related title'));
+    const raw = () => String(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(f.page.id)?.content);
+    assert.ok(!raw().includes('hiddenRowIds'));
+
+    const host = await f.create('Linked host');
+    const linkId = crypto.randomUUID();
+    assert.equal((await f.req('owner', '/api/database/' + host.id + '/linked-sources', 'POST', {
+      id: linkId, sourceId: f.page.id,
+    })).status, 200);
+    const linked = await f.req('owner', '/api/database/linked/' + linkId);
+    assert.equal(linked.status, 200);
+    assert.deepEqual(hidden((await linked.json() as { data: DbData }).data), [trashRowId]);
+
+    const deniedTarget = await f.req('owner', '/api/pages/' + f.page.id + '/sharing/people', 'POST',
+      { email: 'member@example.test', permission: 'view' });
+    assert.equal(deniedTarget.status, 200);
+    const unavailable = await f.get('member');
+    assert.equal(unavailable.relationOptions?.related, undefined);
+    assert.equal(hidden(unavailable), undefined);
+
+    const appended = await f.mutate({ type: 'row.update', id: 'source', cells: { related: [trashRowId, 'still_live', 'appendable'] } });
+    assert.deepEqual(selection(appended), [trashRowId, 'still_live', 'appendable']);
+    const badWrites: DbMutation[] = [
+      { type: 'row.update', id: 'second', cells: { related: [trashRowId] } },
+      { type: 'row.update', id: 'source', cells: { related: [trashRowId, 'arbitrary_unavailable_id'] } },
+    ];
+    for (const action of badWrites) {
+      const rejected = await f.req('owner', f.endpoint + '/mutate', 'POST', action);
+      assert.equal(rejected.status, 400, await rejected.clone().text());
+      assert.match(await rejected.text(), /Related row not found/);
+    }
+    assert.equal((await f.get()).revision, appended.revision);
+    const create = await f.req('owner', f.endpoint + '/row/source/relation/related/create', 'POST', {
+      title: 'Created beside the hidden target', requestId: crypto.randomUUID(),
+      expectedTargetId: target.id, expectedSelection: [trashRowId, 'still_live', 'appendable'],
+    });
+    assert.equal(create.status, 200, await create.clone().text());
+    const newTarget = await create.json() as { data: DbData; rowId: string };
+    assert.deepEqual(hidden(newTarget.data), [trashRowId]);
+    assert.deepEqual(selection(newTarget.data), [trashRowId, 'still_live', 'appendable', newTarget.rowId]);
+
+    const shared = await f.req('owner', '/api/pages/' + target.id + '/sharing', 'PUT', { access: 'link', permission: 'view' });
+    assert.equal(shared.status, 200, await shared.clone().text());
+    const published = await f.req('owner', '/api/hosting/pages/' + f.page.id + '/publication', 'PUT', { title: 'Relation snapshot', content: '{}' });
+    assert.equal(published.status, 200, await published.clone().text());
+    const { publication: { slug } } = await published.json() as { publication: { slug: string } };
+    const { content } = await (await f.req('', '/api/public/' + slug)).json() as { content: string };
+    const publicData = JSON.parse(content) as DbData;
+    assert.equal(hidden(publicData), undefined);
+    assert.deepEqual(selection(publicData), ['still_live', 'appendable', newTarget.rowId]);
+    assert.ok(!content.includes(trashRowId));
+
+    const deleted = f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(pageId);
+    assert.ok(deleted?.trash_id);
+    const restored = await f.req('owner', '/api/trash/' + String(deleted.trash_id) + '/restore', 'POST');
+    assert.equal(restored.status, 200, await restored.clone().text());
+    const live = await f.get();
+    assert.equal(hidden(live), undefined);
+    assert.equal(live.revision, newTarget.data.revision);
+    assert.deepEqual(selection(live), [trashRowId, 'still_live', 'appendable', newTarget.rowId]);
+    assert.equal(live.relationOptions?.related.find(({ id }) => id === trashRowId)?.title, 'Trashed related title');
+
+    // Missing-row visibility is computed from the target, never stored from another client's snapshot.
+    const fake = { ...live, schema: { properties: live.schema.properties.map((property) => !property.relation
+      ? property : { ...property, relation: { ...property.relation, hiddenRowIds: ['still_live'] } }) } };
+    const put = await f.req('owner', f.endpoint, 'PUT', fake);
+    assert.equal(put.status, 200, await put.clone().text());
+    assert.equal(hidden(await f.get()), undefined);
+    assert.ok(!raw().includes('hiddenRowIds'));
+  } finally {
+    await f.close();
+  }
+});
+
 test('relation previews round-trip in configured order and expose only readable live target values', async () => {
   const f = await fixture();
   try {

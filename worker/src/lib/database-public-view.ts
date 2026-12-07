@@ -121,9 +121,13 @@ export async function projectPublicDatabaseView(
           return { ...property, button: { label: property.button.label } };
         const privateTarget = property.relation && privateIds.has(property.id);
         const privateRollup = property.rollup && privateIds.has(property.rollup.relationPropertyId);
-        if (!privateTarget && !privateRollup) return property;
+        if (!privateTarget && !privateRollup && !property.relation?.hiddenRowIds) return property;
         const safe = { ...property };
         if (privateTarget) delete safe.relation;
+        else if (safe.relation?.hiddenRowIds) {
+          const { hiddenRowIds: _hidden, ...relation } = safe.relation;
+          safe.relation = relation;
+        }
         if (privateRollup) delete safe.rollup;
         return safe;
       }),

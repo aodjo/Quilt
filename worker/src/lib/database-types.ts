@@ -172,7 +172,14 @@ export interface DbProperty {
   description?: string;
   icon?: string;
   formula?: string;
-  relation?: { databaseId: string; limit?: 1; displayPropertyIds?: string[]; displayPropertyOrder?: string[] };
+  relation?: {
+    databaseId: string;
+    limit?: 1;
+    displayPropertyIds?: string[];
+    displayPropertyOrder?: string[];
+    /** Response only. Stored links stay intact when their target row is missing. */
+    hiddenRowIds?: string[];
+  };
   rollup?: { relationPropertyId: string; propertyId: string; aggregation: DbRollupAggregation };
   numberFormat?: 'number' | 'percent' | 'currency';
   personNotifications?: 'users' | 'none';
