@@ -676,7 +676,8 @@ export function DatabaseSurface({
   }
   if (view.type === 'calendar') {
     const date = viewDateProperty(data, view);
-    const start = new Date(month.getFullYear(), month.getMonth(), 1 - ((month.getDay() + 6) % 7));
+    const leadingDays = (month.getDay() - dateContext.weekStartsOn + 7) % 7;
+    const start = new Date(month.getFullYear(), month.getMonth(), 1 - leadingDays);
     const days = Array.from(
       { length: 42 },
       (_, index) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + index),

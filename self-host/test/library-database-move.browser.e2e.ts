@@ -801,6 +801,8 @@ try {
   assert.equal((await request<DbData>(calendarApi)).revision, beforeCalendar.revision);
 
   await page.goto(`${origin}/${calendarDatabase.id}?view=${calendarViewId}`);
+  const firstCalendarDate = await page.locator('.qdb-calendar-grid [data-calendar-date]').first().getAttribute('data-calendar-date');
+  assert.equal(new Date(`${firstCalendarDate}T12:00:00`).getDay(), 0, 'Calendar columns start on Sunday');
   const yearAndMonth = await page.evaluate(() => {
     const date = new Date();
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
