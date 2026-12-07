@@ -1260,7 +1260,7 @@ try {
     const response = await transfer(transferApi, () => grip.dragTo(receiver, { targetPosition }));
     assert.deepEqual(response.request().postDataJSON(), {
       rowIds: [record.id], destination: { kind: 'database', databaseId: filteredInlineTarget.id },
-      placement: { viewId: filteredReceiverLink, linked: true, rowId: anchorId, position: 'after' },
+      placement: { viewId: filteredReceiverLink, linked: true, rowId: anchorId, position: 'after', titleContains: titleNeedle },
     });
     const receipt = await response.json() as DatabaseRowMoveResult;
     assert.deepEqual(receipt.rows, [{ sourceRowId: record.id, rowId: record.id, pageId: record.pageId }]);
