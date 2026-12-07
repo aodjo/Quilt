@@ -394,9 +394,10 @@ export function TimelineGrid({
     const { receive } = sidebarImport;
     if (!receive || !startProperty || !event.dataTransfer.types.includes(SIDEBAR_DOCUMENT_DRAG)) return;
     const target = event.target instanceof HTMLElement ? event.target : undefined;
-    const isBlankTrack = target?.classList.contains('qdb-timeline-track');
+    const track = target?.classList.contains('qdb-timeline-track') ? target
+      : target?.closest('.qdb-timeline-bar')?.closest<HTMLElement>('.qdb-timeline-track');
     const isBlankGroup = target?.classList.contains('qdb-timeline-group');
-    const placement = isBlankTrack ? byPlacement.get(target?.parentElement?.dataset.placementId ?? '') : undefined;
+    const placement = track ? byPlacement.get(track.parentElement?.dataset.placementId ?? '') : undefined;
     const groupKey = isBlankGroup ? target?.dataset.groupKey : placement?.groupKey;
     const group = groupKey === undefined ? undefined : writableGroups.get(groupKey);
     const property = grouping?.property;
