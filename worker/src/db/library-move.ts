@@ -31,7 +31,18 @@ export function parseLibraryMove(value: unknown): LibraryMoveRequest | null {
   if (placement !== undefined) {
     if (destination.kind !== 'database' || !isId(destination.databaseId) || !isObject(placement) ||
         !isId(placement.viewId) || (placement.linked !== undefined && placement.linked !== true)) return null;
-    const view = { viewId: placement.viewId, ...(placement.linked === true && { linked: true as const }) };
+    const { group } = placement;
+    let grouping: LibraryDatabasePlacement['group'];
+    if (group !== undefined) {
+      if (!isObject(group) || !isId(group.propertyId) || typeof group.key !== 'string' || !group.key.length || group.key.length > 2048)
+        return null;
+      grouping = { propertyId: group.propertyId, key: group.key };
+    }
+    const view = {
+      viewId: placement.viewId,
+      ...(placement.linked === true && { linked: true as const }),
+      ...(grouping && { group: grouping }),
+    };
     const target = { kind: 'database' as const, databaseId: destination.databaseId };
     const { position, rowId } = placement;
     if ((position === 'before' || position === 'after') && isId(rowId))
@@ -405,7 +416,7 @@ async function moveIntoDatabase(
       if (gesture.linked && !linked) throw new LibraryMoveError('destinationUnavailable');
       if (!linked && structureLockedFor(data, actorId)) throw new LibraryMoveError('forbidden');
       const view = linked ? JSON.parse(linked.viewJson) as DbView : views.find(({ id }) => id === gesture.viewId);
-      const positioned = view && planLibraryDatabasePlacement(data, appended, gesture, view);
+      const positioned = view && planLibraryDatabasePlacement(data, appended, gesture, view, stamp);
       if (!positioned) throw new LibraryMoveError('databaseChanged');
       rows = positioned.rows;
       if (linked) {

@@ -1,8 +1,12 @@
 import { parseContent } from '../../../client/src/lib/editor/serialization';
 import { normalizeDatabase, structureLockedFor } from '../lib/database';
 import { containsLinkedView } from '../lib/database-linked';
-import { getGroupProperty } from '../lib/database-grouping';
-import type { DbData, DbRow, DbView } from '../lib/database-types';
+import {
+  canImportIntoDatabaseGroup, databaseFixedGroupMembers, databaseGroupMembers,
+  databaseGroupMultiMode, databaseGroupToday, getGroupProperty,
+} from '../lib/database-grouping';
+import { databaseRowValue } from '../lib/database-chart';
+import type { DbData, DbProperty, DbRow, DbValue, DbView } from '../lib/database-types';
 import type { LibraryDatabasePlacement } from '../lib/library-move-types';
 import { retiredPrimarySourceSql } from './database-owned-sources';
 import { pageArchiveExistsSql } from './page-archives';
@@ -51,14 +55,58 @@ export function libraryDatabaseLinkedPlacementGuard(
   };
 }
 
+function groupImportCells(
+  data: DbData, view: DbView, property: DbProperty, group: NonNullable<LibraryDatabasePlacement['group']>,
+  anchor: DbRow | undefined, stamp: number,
+): Record<string, DbValue> | undefined {
+  if (group.propertyId !== property.id || !canImportIntoDatabaseGroup(property)) return;
+  const settings = view.groupSettings?.propertyId === property.id ? view.groupSettings : undefined;
+  if (settings?.hidden?.includes(group.key)) return;
+  const now = new Date(stamp);
+  const multi = databaseGroupMultiMode(view.type, property);
+  const members = (row: DbRow) => databaseGroupMembers(property, databaseRowValue(data, row, property), multi, undefined, settings, now);
+  const inGroup = (row: DbRow) => members(row).find(({ key }) => key === group.key);
+
+  // In a nested view the displayed group belongs to the top-level ancestor.
+  let groupAnchor = anchor;
+  if (view.subItemsDisplay !== 'flat' && groupAnchor?.parentRowId) {
+    const rows = new Map(data.rows.map((row) => [row.id, row]));
+    while (groupAnchor?.parentRowId) groupAnchor = rows.get(groupAnchor.parentRowId);
+  }
+  let member = groupAnchor ? inGroup(groupAnchor)
+    : databaseFixedGroupMembers(property, multi, settings, now).find(({ key }) => key === group.key);
+  if (!member && !anchor) {
+    for (const row of data.rows) {
+      if (view.subItemsDisplay !== 'flat' && row.parentRowId) continue;
+      member = inGroup(row);
+      if (member) break;
+    }
+  }
+  if (!member || member.bucket?.kind === 'initial' || (member.bucket && member.value === null)) return;
+
+  let value = member.value;
+  if (property.type === 'multi_select') value = Array.isArray(value) ? value : value === null ? [] : [value];
+  if (member.bucket?.kind === 'date' || member.bucket?.kind === 'relative') {
+    const today = databaseGroupToday(now, settings?.timeZone);
+    if (today >= member.bucket.start && today <= member.bucket.end) value = today;
+  }
+  return { [property.id]: value };
+}
+
 export function planLibraryDatabasePlacement(
-  data: DbData, added: DbRow[], placement: LibraryDatabasePlacement, view: DbView,
+  data: DbData, added: DbRow[], placement: LibraryDatabasePlacement, view: DbView, stamp: number,
 ) {
-  if (view.type !== 'table' || getGroupProperty(data, view)) return;
+  if (view.type !== 'table') return;
+  const groupProperty = getGroupProperty(data, view);
+  if (!!groupProperty !== !!placement.group) return;
   const anchor = 'rowId' in placement ? data.rows.find(({ id }) => id === placement.rowId) : undefined;
   if ('rowId' in placement && !anchor) return;
+  const cells = groupProperty && placement.group ? groupImportCells(data, view, groupProperty, placement.group, anchor, stamp) : undefined;
+  if (groupProperty && !cells) return;
   const parentRowId = data.subItemsEnabled && view.subItemsDisplay !== 'flat' ? anchor?.parentRowId : undefined;
-  const incoming = parentRowId ? added.map((row) => ({ ...row, parentRowId })) : added;
+  const incoming = cells || parentRowId ? added.map((row) => ({
+    ...row, ...(cells && { cells: { ...row.cells, ...cells } }), ...(parentRowId && { parentRowId }),
+  })) : added;
   const incomingIds = incoming.map(({ id }) => id);
   const baseIds = data.rows.map(({ id }) => id);
   const insertionIndex = (ids: string[]) => 'rowId' in placement

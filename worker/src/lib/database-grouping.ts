@@ -31,6 +31,13 @@ const groupedLayouts: readonly DbView['type'][] = ['table', 'board', 'gallery', 
 const membershipProperties: readonly DbProperty['type'][] = ['multi_select', 'person', 'relation'];
 const namedProperties = ['relation', 'person', 'created_by', 'last_edited_by'];
 const computedProperties = ['formula', 'rollup'];
+const importGroupProperties: readonly DbProperty['type'][] = [
+  'text', 'number', 'status', 'select', 'multi_select', 'date', 'checkbox', 'url', 'email', 'phone_number',
+];
+
+export function canImportIntoDatabaseGroup(property: Pick<DbProperty, 'type'>) {
+  return importGroupProperties.includes(property.type);
+}
 
 export function supportsDatabaseGrouping(type: DbView['type']): boolean {
   return groupedLayouts.includes(type);
