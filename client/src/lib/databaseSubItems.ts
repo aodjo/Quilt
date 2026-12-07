@@ -44,13 +44,13 @@ export function subItemViewRows(
   if (filter === 'children') {
     return visibleRows(data, view, query, dateContext).filter((row) => !!row.parentRowId);
   }
+  const flat = subItemDisplay(view) === 'flat';
+  if (flat && (nestedViews.has(view.type) || view.filters.length || view.chartSlices?.length)) {
+    return visibleRows(data, view, query, dateContext).filter((row) => !row.parentRowId);
+  }
 
   const { children } = subItemTree(data.rows);
   const roots = visibleRows(data, view, '', dateContext).filter((row) => !row.parentRowId);
-  if (subItemDisplay(view) === 'flat' && (view.filters.length || view.chartSlices?.length)) {
-    const rootIds = new Set(roots.map(({ id }) => id));
-    return visibleRows(data, view, query, dateContext).filter(({ id }) => rootIds.has(id));
-  }
 
   const allowed = new Set<string>();
   const queue = [...roots];
@@ -62,7 +62,7 @@ export function subItemViewRows(
   const filteredData = { ...data, rows: data.rows.filter(({ id }) => allowed.has(id)) };
   const sortView = { ...view, filters: [], chartSlices: undefined };
   const matched = visibleRows(filteredData, sortView, query, dateContext);
-  if (!query.trim() || subItemDisplay(view) === 'flat') return matched;
+  if (!query.trim() || flat) return matched;
 
   // Keep parents for orientation while showing only matching branches during search.
   const matching = new Set<string>();

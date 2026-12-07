@@ -66,6 +66,7 @@ interface Props {
   selectionContext: string;
   summaryRows: DbRow[];
   outline?: SubItemOutline;
+  subItemCounts?: ReadonlyMap<string, number>;
   properties: DbProperty[];
   conditionalColor?: DatabaseConditionalColorLookup;
   readOnly: boolean;
@@ -251,6 +252,7 @@ export function TableGrid({
   selectionContext,
   summaryRows,
   outline,
+  subItemCounts,
   properties,
   conditionalColor,
   readOnly,
@@ -385,8 +387,8 @@ export function TableGrid({
   const fill = useTableCellSelection(cellSelectionContext, selection.desktop && !selectedRows.length,
     selection.enabled && !selectedRows.length && !clipboardBusy, placements, properties, onBulkMutate);
   const placementIndexes = new Map(placements.map(({ key }, index) => [key, index]));
-  const siblingPlacement = (first: RowPlacement, second: RowPlacement) =>
-    first.groupKey === second.groupKey && first.row.parentRowId === second.row.parentRowId;
+  const sameOrderSection = (first: RowPlacement, second: RowPlacement) =>
+    first.groupKey === second.groupKey && (!outline || first.row.parentRowId === second.row.parentRowId);
   const canChangeRowGroup = ({ row, groupKey }: RowPlacement) =>
     canChangeGroup && groupKey !== undefined && (!outline || outline.entries.get(row.id)?.rootId === row.id);
   const groupDropValue = (placement: RowPlacement, target: (typeof sortedGroups)[number]) => {
@@ -423,7 +425,7 @@ export function TableGrid({
     if (parentId && !outline?.entries.has(parentId)) return;
     const selected = new Set(dragged.map(({ row }) => row.id));
     const anchor = side === 'before' ? target : placements.slice((placementIndexes.get(target.key) ?? -1) + 1)
-      .find((placement) => siblingPlacement(target, placement) && !selected.has(placement.row.id));
+      .find((placement) => sameOrderSection(target, placement) && !selected.has(placement.row.id));
     return parentMove(parentId, anchor?.row.id ?? null);
   };
   const reorderDrop = (source: RowPlacement, target: RowPlacement) => {
@@ -431,11 +433,13 @@ export function TableGrid({
     if (moving.some(({ row }) => row.id === target.row.id)) return;
     const group = target.groupKey === undefined ? undefined : groupsByKey.get(target.groupKey);
     const updates = group && groupRowUpdates(moving, group);
-    if (!updates?.length) return siblingPlacement(source, target) ? { moving } : undefined;
-    if (!groupProperty || confirmReorderSorts || view.sorts.length || !moving.some((placement) => siblingPlacement(placement, target))) return;
+    if (!updates?.length) return sameOrderSection(source, target) ? { moving } : undefined;
+    if (!groupProperty || confirmReorderSorts || view.sorts.length || !moving.some((placement) => sameOrderSection(placement, target))) return;
     // In an unsorted group, selected rows already there move as a block with the incoming rows.
-    const matchingParent = new Set(moving.filter(({ row }) => row.parentRowId === target.row.parentRowId).map(({ row }) => row.id));
-    if (!updates.every(({ id }) => matchingParent.has(id))) return;
+    if (outline) {
+      const matchingParent = new Set(moving.filter(({ row }) => row.parentRowId === target.row.parentRowId).map(({ row }) => row.id));
+      if (!updates.every(({ id }) => matchingParent.has(id))) return;
+    }
     return { moving, groupChange: { propertyId: groupProperty.id, updates } };
   };
   const clearRowDrag = () => {
@@ -443,12 +447,12 @@ export function TableGrid({
     setRowDrop(undefined);
   };
   const movePlacement = (source: RowPlacement, target: RowPlacement, side: 'before' | 'after', dragged = [source], groupChange?: TableRowGroupChange) => {
-    if (!onReorderRow || readOnly || (!groupChange && !siblingPlacement(source, target))) return;
+    if (!onReorderRow || readOnly || (!groupChange && !sameOrderSection(source, target))) return;
     const selected = new Set(dragged.map(({ key }) => key));
     if (selected.has(target.key)) return;
-    const siblings = placements.filter((placement) => siblingPlacement(target, placement));
-    const stationary = siblings.filter(({ key }) => !selected.has(key));
-    const moving = siblings.filter(({ key }) => selected.has(key));
+    const section = placements.filter((placement) => sameOrderSection(target, placement));
+    const stationary = section.filter(({ key }) => !selected.has(key));
+    const moving = section.filter(({ key }) => selected.has(key));
     const index = stationary.indexOf(target) + Number(side === 'after');
     const beforeId = stationary[index]?.row.id ?? null;
     if (groupChange) {
@@ -459,7 +463,7 @@ export function TableGrid({
       return;
     }
     stationary.splice(index, 0, ...moving);
-    if (stationary.every((placement, position) => placement === siblings[position])) return;
+    if (stationary.every((placement, position) => placement === section[position])) return;
     const rowIds = moving.map(({ row }) => row.id);
     if (confirmReorderSorts || view.sorts.length) setSortedDrop({ scope: reorderScope, rowIds, beforeId });
     else void onReorderRow(rowIds, beforeId, false).catch(() => undefined);
@@ -488,7 +492,7 @@ export function TableGrid({
     onKeyDown: onReorderRow ? (event) => {
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
           (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
-      const siblings = placements.filter((candidate) => siblingPlacement(placement, candidate));
+      const siblings = placements.filter((candidate) => sameOrderSection(placement, candidate));
       const up = event.key === 'ArrowUp';
       const target = siblings[siblings.indexOf(placement) + (up ? -1 : 1)];
       if (!target) return;
@@ -1235,6 +1239,7 @@ export function TableGrid({
                 choices={choices(property)}
                 statusDisplay={statusDisplay}
                 readOnly={!editable}
+                subItemCount={title ? subItemCounts?.get(row.id) : undefined}
                 pageIcon={
                   title && view.showPageIcons !== false
                     ? (data.rowIcons?.[row.id] ?? '')

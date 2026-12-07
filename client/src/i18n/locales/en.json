@@ -1077,6 +1077,7 @@
   "dbx.subItems.parent": "Parent item",
   "dbx.subItems.noParent": "No parent item",
   "dbx.subItems.label": "Sub-items",
+  "dbx.subItems.count": "Sub-items: {count}",
   "dbx.subItems.expand": "Expand sub-items for {name}",
   "dbx.subItems.collapse": "Collapse sub-items for {name}",
   "dbx.subItems.delete": "Move item and sub-items to trash",

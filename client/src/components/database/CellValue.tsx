@@ -51,6 +51,7 @@ export interface CellEditorProps extends DisplayProps {
   editing?: boolean;
   initialInput?: string;
   pageIcon?: string;
+  subItemCount?: number;
   onEditingChange?: (editing: boolean) => void;
   onNavigate?: (direction: Direction) => void;
   onValidationError?: (message: string) => void;
@@ -1323,6 +1324,11 @@ export function CellEditor(props: CellEditorProps) {
         {props.pageIcon ? <PageIconMark icon={props.pageIcon} /> : <FileText size={15} />}
       </span>
     );
+  const subItemCount = props.subItemCount ? (
+    <small className="qdb-cell-subitem-count" title={t('dbx.subItems.count', { count: props.subItemCount })}>
+      {props.subItemCount}
+    </small>
+  ) : null;
   const [local, setLocal] = useState(false),
     [invalid, setInvalid] = useState<InvalidDraft>();
   const controlled = editing !== undefined,
@@ -1382,6 +1388,7 @@ export function CellEditor(props: CellEditorProps) {
       <>
         {pageIcon}
         <CellDisplay property={property} value={value} error={error} choices={choices} statusDisplay={statusDisplay} />
+        {subItemCount}
       </>
     );
   if (property.type === 'checkbox')
@@ -1508,6 +1515,7 @@ export function CellEditor(props: CellEditorProps) {
           >
             {pageIcon}
             <CellDisplay property={property} value={value} error={error} choices={choices} />
+            {subItemCount}
             {value === null ||
             value === undefined ||
             value === '' ||

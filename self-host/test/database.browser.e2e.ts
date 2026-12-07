@@ -11453,6 +11453,54 @@ try {
   assert.equal((await addedFromSlot).status(), 200);
   assert.ok((await getDragSubItems()).rows.some(({ parentRowId }) => parentRowId === 'drag-parent-a'));
   console.log('Verified: nesting and promoting preserve branches, undo and redo restore the parent, cyclic undo is rejected, and linked sorts are preserved');
+
+  stage = 'reordering rows across parent boundaries in a flat table';
+  await mutate({ type: 'view.update', id: 'default', patch: { subItemsDisplay: 'flat', subItemsFilter: 'all' } }, dragSubItems.id);
+  await page.goto(`${origin}/${dragSubItems.id}`);
+  await descendantRow(mainTable).waitFor();
+  const beforeFlatDrag = await tableRowIds(mainTable);
+  assert.equal(await descendantRow(mainTable).getAttribute('data-subitem-depth'), null);
+  const flatOrderSave = page.waitForResponse((response) => response.url().endsWith(`${dragSubItemsApi}/mutate`) &&
+    response.request().postDataJSON()?.type === 'view.row.move');
+  await dragTableRowBefore(mainTable, 'drag-descendant', 'drag-parent-a');
+  assert.equal((await flatOrderSave).status(), 200);
+  await tableHistory(mainTable, dragSubItemsApi, 'undo');
+  assert.deepEqual(await tableRowIds(mainTable), beforeFlatDrag);
+  await tableHistory(mainTable, dragSubItemsApi, 'redo');
+  await page.reload();
+  await descendantRow(mainTable).waitFor();
+  assert.equal((await tableRowIds(mainTable))[0], 'drag-descendant');
+  const flatSourceData = await getDragSubItems();
+  assert.equal(flatSourceData.rows.find(({ id }) => id === 'drag-descendant')?.parentRowId, 'drag-branch');
+
+  stage = 'showing direct child counts for flat views that include only parents';
+  await mutate({ type: 'view.update', id: 'default', patch: { subItemsFilter: 'parents' } }, dragSubItems.id);
+  await page.reload();
+  const flatParentB = mainTable.locator('tr[data-row-id="drag-parent-b"]');
+  await flatParentB.waitFor();
+  assert.deepEqual(await tableRowIds(mainTable), ['drag-parent-a', 'drag-parent-b']);
+  assert.equal(await flatParentB.locator('.qdb-cell-subitem-count').innerText(), '1');
+  assert.equal(await mainTable.locator('tr[data-row-id="drag-parent-a"] .qdb-cell-subitem-count').innerText(), '1');
+
+  stage = 'moving a selection across parents in an independently sorted flat linked view';
+  const flatLink = await request<{ data: DbData; viewRevision: string }>(owner, dragSubItemsLinkApi);
+  await request(owner, dragSubItemsLinkApi, 'PATCH', {
+    view: { ...flatLink.data.views[0], subItemsDisplay: 'flat', subItemsFilter: 'all' }, viewRevision: flatLink.viewRevision,
+  });
+  await page.goto(`${origin}/${dragSubItemsHost.id}?view=${dragSubItemsLink}`);
+  await groupRowSelection(linkedTable, 'drag-branch').check();
+  await groupRowSelection(linkedTable, 'drag-descendant').check();
+  await dragTableRowBefore(linkedTable, 'drag-descendant', 'drag-parent-a');
+  await removeSortDialog.getByRole('button', { name: t('dbx.table.removeSortsConfirm'), exact: true }).click();
+  await removeSortDialog.waitFor({ state: 'detached' });
+  await page.reload();
+  await descendantRow(linkedTable).waitFor();
+  assert.deepEqual((await tableRowIds(linkedTable)).slice(0, 3), ['drag-branch', 'drag-descendant', 'drag-parent-a']);
+  const afterFlatLinkedDrag = await getDragSubItems();
+  assert.equal(afterFlatLinkedDrag.rows.find(({ id }) => id === 'drag-branch')?.parentRowId, 'drag-parent-b');
+  assert.equal(afterFlatLinkedDrag.rows.find(({ id }) => id === 'drag-descendant')?.parentRowId, 'drag-branch');
+  assert.deepEqual(afterFlatLinkedDrag.views[0]?.rowOrder, flatSourceData.views[0]?.rowOrder);
+  console.log('Verified: flat table reordering leaves hierarchy intact, linked order is independent, and parents-only counts exclude grandchildren');
   await page.goto(`${origin}/${sourcesHost.id}`);
 
   stage = 'choosing and dismissing a view when connecting an existing source';

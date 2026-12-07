@@ -1077,6 +1077,7 @@
   "dbx.subItems.parent": "상위 항목",
   "dbx.subItems.noParent": "상위 항목 없음",
   "dbx.subItems.label": "하위 항목",
+  "dbx.subItems.count": "하위 항목 {count}개",
   "dbx.subItems.expand": "{name}의 하위 항목 펼치기",
   "dbx.subItems.collapse": "{name}의 하위 항목 접기",
   "dbx.subItems.delete": "하위 항목도 휴지통으로 이동",

@@ -31,6 +31,7 @@ import { databaseGroupLabel, linearDatabaseGroups } from '../../lib/databaseGrou
 import { parseDatabaseSnapshot } from '../../lib/databaseSnapshot';
 import {
   subItemDisplay,
+  subItemFilter,
   subItemTree,
   subItemViewRows,
   walkSubItems,
@@ -297,6 +298,10 @@ export function DatabaseSurface({
     title = data.schema.properties.find((property) => property.type === 'title')!;
   const rowTitle = (row: DbRow) => String(rowValue(data, row, title) ?? '') || t('common.untitled');
   const display = data.subItemsEnabled && !archivedOnly ? subItemDisplay(view) : 'flat';
+  const flatParentCounts = data.subItemsEnabled && !archivedOnly && view.type === 'table' &&
+    display === 'flat' && subItemFilter(view) === 'parents'
+    ? new Map([...subItemTree(displayedRows).children].map(([id, children]) => [id, children.length]))
+    : undefined;
   const tree = display === 'flat' ? undefined : subItemTree(matches);
   const allEntries = display === 'nested' && tree ? walkSubItems(tree.roots, tree.children) : undefined;
   const collapsed = folded?.query === query ? folded.ids : new Set<string>();
@@ -745,6 +750,7 @@ export function DatabaseSurface({
         selectionContext={JSON.stringify([query, view.filterMode, view.filters, view.chartSlices, view.subItemsDisplay, view.subItemsFilter])}
         summaryRows={summaryRows}
         outline={outline}
+        subItemCounts={flatParentCounts}
         properties={properties}
         readOnly={readOnly}
         conditionalColor={conditionalColor}
