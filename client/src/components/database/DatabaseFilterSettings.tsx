@@ -9,6 +9,7 @@ import {
   type DbFilterGroup,
   type DbFilterMode,
   type DbProperty,
+  type DbStatusCategory,
   type DbStatusFilterTarget,
 } from '../../../../worker/src/lib/database-types';
 import {
@@ -20,6 +21,7 @@ import { databaseDateFilterPropertyAllowed } from '../../../../worker/src/lib/da
 import {
   DATABASE_STATUS_CATEGORIES,
   MAX_DATABASE_STATUS_FILTER_TARGETS,
+  statusCategoryForOption,
 } from '../../../../worker/src/lib/database-status';
 import { useI18n } from '../../i18n';
 import { normalizeSearch } from '../../lib/searchText';
@@ -98,6 +100,22 @@ function StatusFilterValue({
   const legacyOption: DbStatusFilterTarget = { type: 'option', value: legacyValue };
   const selected = filter.statusTargets ?? (choices.has(statusTargetKey(legacyOption)) ? [legacyOption] : []);
   const selectedKeys = new Set(selected.map(statusTargetKey));
+  const optionCategories = new Map(statusProperty?.options?.map((option) => [option.id, statusCategoryForOption(option)]));
+  const categoryFor = (target: DbStatusFilterTarget) =>
+    target.type === 'category' ? target.value : optionCategories.get(target.value);
+  const categoryTarget = (value: DbStatusCategory): DbStatusFilterTarget => ({ type: 'category', value });
+  const optionTarget = (value: string): DbStatusFilterTarget => ({ type: 'option', value });
+  const membersOf = (category: DbStatusCategory) => (statusProperty?.options ?? [])
+    .filter(({ id }) => optionCategories.get(id) === category).map(({ id }) => optionTarget(id));
+  const explicitlySelected = (target: DbStatusFilterTarget) => selectedKeys.has(statusTargetKey(target));
+  const checked = (target: DbStatusFilterTarget) => {
+    if (explicitlySelected(target)) return true;
+    const category = categoryFor(target);
+    if (!category) return false;
+    if (target.type === 'option') return explicitlySelected(categoryTarget(category));
+    const members = membersOf(category);
+    return members.length > 0 && members.every(explicitlySelected);
+  };
   const unavailable = t('dbx.filter.statusUnavailable');
   const stale = selected.filter((target) => !choices.has(statusTargetKey(target)));
   if (stale.length) {
@@ -115,11 +133,25 @@ function StatusFilterValue({
     entries: group.entries.filter(({ label }) => normalizeSearch(label).includes(search)),
   })) : groups;
   const toggle = (target: DbStatusFilterTarget) => {
-    const key = statusTargetKey(target);
-    const next = selectedKeys.has(key)
-      ? selected.filter((item) => statusTargetKey(item) !== key)
+    const category = categoryFor(target);
+    const withoutCategory = () => selected.filter((item) => categoryFor(item) !== category);
+    let next = explicitlySelected(target) ? selected.filter((item) => statusTargetKey(item) !== statusTargetKey(target))
       : [...selected, target];
-    update({ statusTargets: next, value: undefined });
+    if (target.type === 'category') {
+      next = checked(target) ? withoutCategory() : [...withoutCategory(), target];
+    } else if (category) {
+      const group = categoryTarget(category);
+      const members = membersOf(category);
+      if (explicitlySelected(group)) {
+        next = [...withoutCategory(), ...members.filter(({ value }) => value !== target.value)];
+      } else if (!explicitlySelected(target) && members.every((item) => item.value === target.value || explicitlySelected(item))) {
+        next = [...withoutCategory(), group];
+      }
+    }
+    update({
+      statusTargets: [...next.filter(({ type }) => type === 'category'), ...next.filter(({ type }) => type === 'option')],
+      value: undefined,
+    });
   };
   return (
     <>
@@ -189,13 +221,16 @@ function StatusFilterValue({
             <legend>{title}</legend>
             {entries.map(({ target, label }) => {
               const key = statusTargetKey(target);
+              const isChecked = checked(target);
+              const partial = target.type === 'category' && !isChecked && membersOf(target.value).some(explicitlySelected);
               return (
                 <label key={key}>
                   <input
                     type="checkbox"
                     data-status-filter-target={key}
-                    checked={selectedKeys.has(key)}
-                    disabled={disabled || (!selectedKeys.has(key) && selected.length >= MAX_DATABASE_STATUS_FILTER_TARGETS)}
+                    checked={isChecked}
+                    ref={(input) => { if (input) input.indeterminate = partial; }}
+                    disabled={disabled || (!isChecked && selected.length >= MAX_DATABASE_STATUS_FILTER_TARGETS)}
                     onChange={() => toggle(target)}
                   />
                   <span>{label}</span>
