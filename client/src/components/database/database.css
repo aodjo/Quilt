@@ -592,7 +592,7 @@
   flex: 1;
   font-size: 16px;
 }
-.qdb-calendar > header button {
+.qdb-calendar > header > button {
   display: flex;
   align-items: center;
   padding: 4px 6px;
@@ -630,6 +630,7 @@
   color: var(--text-secondary);
 }
 .qdb-day[data-calendar-document-drop],
+.qdb-day[data-calendar-schedule-drop],
 .qdb-calendar-row[data-calendar-document-drop],
 .qdb-calendar-card[data-calendar-document-drop] {
   box-shadow: inset 0 0 0 2px var(--accent);
@@ -698,20 +699,6 @@
   text-align: start;
   cursor: pointer;
   overflow-wrap: anywhere;
-}
-.qdb-unscheduled {
-  margin-top: 12px;
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-.qdb-unscheduled > button {
-  display: block;
-  padding: 6px;
-  border: 0;
-  color: var(--text-primary);
-  background: transparent;
-  font: inherit;
-  cursor: pointer;
 }
 .qdb-settings {
   width: min(680px, calc(100vw - 24px));

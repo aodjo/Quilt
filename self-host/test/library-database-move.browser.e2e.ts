@@ -954,7 +954,7 @@ try {
   });
   const calendarDate = `${yearAndMonth}-17`;
   const calendarDay = page.locator(`.qdb-day[data-calendar-date="${calendarDate}"]`);
-  const undatedCount = page.locator('.qdb-unscheduled summary');
+  const undatedCount = page.locator('.qdb-calendar > header').getByRole('button', { name: /^날짜 없음\(/ });
   const countBeforeDrop = await undatedCount.innerText();
   assert.match(countBeforeDrop, /\(1\)$/);
   assert.equal(await calendarDay.locator('[data-row-id]').count(), 0);
@@ -1030,6 +1030,91 @@ try {
   assert.equal(afterRangeDrop.rows.length, beforeRangeDrop.rows.length + 1);
   assert.equal(afterRangeDrop.rows.find(({ id }) => id === calendarRow.rowId)?.cells[activeDateId], eventRange);
   console.log('Verified occupied calendar days accept event drops on the clicked date and preserve existing events.');
+
+  stage = 'searching and scheduling existing undated calendar rows';
+  const calendarUndatedOpenId = 'calendar-undated-open';
+  const calendarUndatedNextId = 'calendar-undated-next';
+  const calendarUndatedDragId = 'calendar-undated-drag';
+  for (const [id, title] of [[calendarUndatedOpenId, '열기만 할 페이지'],
+    [calendarUndatedNextId, '다음 달에 배치할 일정'], [calendarUndatedDragId, '드래그해 배치할 일정']]) {
+    await request(`${calendarApi}/mutate`, 'POST', {
+      type: 'row.add', row: { id, cells: { title, [previousDateId]: calendarDate }, createdAt: now, updatedAt: now },
+    });
+  }
+  const calendarUrl = `${origin}/${calendarDatabase.id}?view=${calendarViewId}`;
+  await page.goto(calendarUrl);
+  const calendarToolbar = page.locator('.qdb-calendar > header');
+  const pickerPanel = page.locator('.qdb-calendar').getByRole('dialog', { name: '날짜 없음', exact: true });
+  const pickerSearch = pickerPanel.getByRole('searchbox', { name: /페이지를 검색/ });
+  const clickUndated = async (count: number) => {
+    await calendarToolbar.getByRole('button', { name: `날짜 없음(${count})`, exact: true }).click();
+    await pickerSearch.waitFor();
+    await page.waitForFunction(() => document.activeElement?.matches('.qdb-calendar .qdb-unscheduled-picker input'));
+  };
+  const calendarValue = async (rowId: string) => (await request<DbData>(calendarApi)).rows.find(({ id }) => id === rowId)?.cells;
+  const recordSchedule = async (rowId: string, day: string, interaction: () => Promise<void>) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === `${calendarApi}/mutate` &&
+        entry.request().postDataJSON()?.type === 'row.update' && entry.request().postDataJSON()?.id === rowId),
+      interaction(),
+    ]);
+    assert.ok(response.ok(), await response.text());
+    assert.deepEqual(response.request().postDataJSON()?.cells, { [activeDateId]: day });
+    await page.locator(`.qdb-day[data-calendar-date="${day}"] [data-row-id="${rowId}"]`).waitFor();
+    assert.equal((await calendarValue(rowId))?.[activeDateId], day);
+  };
+
+  await clickUndated(4);
+  await pickerSearch.fill('열기만 할');
+  await pickerPanel.getByRole('button', { name: '열기만 할 페이지 열기', exact: true }).click();
+  await page.locator('.qdb-row-detail').waitFor();
+  assert.equal((await calendarValue(calendarUndatedOpenId))?.[activeDateId] ?? null, null);
+  await page.goto(calendarUrl);
+
+  const todayDate = await page.locator('.qdb-day.today').getAttribute('data-calendar-date');
+  assert.ok(todayDate);
+  await clickUndated(4);
+  await pickerSearch.fill('없는 항목');
+  assert.equal(await pickerPanel.locator('li').count(), 1);
+  await recordSchedule('undated-calendar-row', todayDate,
+    () => pickerPanel.getByRole('button', { name: '날짜 없는 항목', exact: true }).click());
+  await pickerSearch.waitFor();
+  await calendarToolbar.getByRole('button', { name: '날짜 없음(3)', exact: true }).click();
+  await pickerPanel.waitFor({ state: 'hidden' });
+
+  await calendarToolbar.getByRole('button', { name: '다음 달', exact: true }).click();
+  const firstVisibleDay = await page.locator('.qdb-day').first().getAttribute('data-calendar-date');
+  assert.ok(firstVisibleDay);
+  await clickUndated(3);
+  await recordSchedule(calendarUndatedNextId, firstVisibleDay,
+    () => pickerPanel.getByRole('button', { name: '다음 달에 배치할 일정', exact: true }).click());
+  assert.equal((await calendarValue(calendarUndatedNextId))?.[previousDateId], calendarDate);
+  await calendarToolbar.getByRole('button', { name: '날짜 없음(2)', exact: true }).click();
+
+  await calendarToolbar.getByRole('button', { name: '오늘', exact: true }).click();
+  await clickUndated(2);
+  await pickerSearch.fill('드래그해');
+  await recordSchedule(calendarUndatedDragId, calendarDate, () => pickerPanel.getByRole('button', {
+    name: '드래그해 배치할 일정', exact: true,
+  }).dragTo(calendarDay, { targetPosition: { x: 12, y: 40 } }));
+  await calendarToolbar.getByRole('button', { name: '날짜 없음(1)', exact: true }).waitFor();
+  await page.reload();
+  await calendarDay.locator(`[data-row-id="${calendarUndatedDragId}"]`).waitFor();
+  assert.equal((await calendarValue(calendarUndatedDragId))?.[previousDateId], calendarDate);
+  stage = 'scheduling an undated row through a linked calendar';
+  const calendarLinkId = crypto.randomUUID();
+  await request(`/api/database/${linkHost.id}/linked-sources`, 'POST', { id: calendarLinkId, sourceId: calendarDatabase.id });
+  const calendarLinkApi = `/api/database/linked/${calendarLinkId}`;
+  const calendarLink = await request<{ viewRevision: string; data: DbData }>(calendarLinkApi);
+  await request(calendarLinkApi, 'PATCH', { viewRevision: calendarLink.viewRevision,
+    view: { ...calendarLink.data.views[0], type: 'calendar', dateProperty: activeDateId } });
+  await page.goto(`${origin}/${linkHost.id}?view=${calendarLinkId}`);
+  await clickUndated(1);
+  await recordSchedule(calendarUndatedOpenId, todayDate,
+    () => pickerPanel.getByRole('button', { name: '열기만 할 페이지', exact: true }).click());
+  await calendarToolbar.getByRole('button', { name: '날짜 없음(0)', exact: true }).waitFor();
+  assert.equal((await calendarValue(calendarUndatedOpenId))?.[previousDateId], calendarDate);
+  console.log('Verified searchable undated rows in native and linked calendars open separately or schedule by click or drag.');
 
   stage = 'dropping a sidebar document between cards in a grouped board';
   const boardId = 'import-board';
