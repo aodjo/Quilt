@@ -11211,7 +11211,7 @@ try {
   await mainTable.locator('tr[data-row-id]').first().and(page.locator('tr[data-row-id="source-visible"]')).waitFor();
   assert.deepEqual(await tableRowIds(mainTable), ['source-visible', 'source-hidden']);
   await moveToEdge('source-hidden', 'first', true);
-  await page.reload();
+  await page.reload({ waitUntil: 'domcontentloaded' });
   await mainTable.locator('tr[data-row-id="source-hidden"]').waitFor();
   assert.deepEqual(await tableRowIds(mainTable), ['source-hidden', 'source-visible']);
   console.log('Verified: drops in the page space beneath or above the table append or prepend rows and both persist');
