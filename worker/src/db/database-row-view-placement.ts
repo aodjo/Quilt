@@ -105,7 +105,7 @@ async function readPlacement(
     }
   }
   const titleContains = databaseRowTransferTitleFilter(target.data, view);
-  const requestedTitleContains = 'rowId' in request ? request.titleContains : undefined;
+  const requestedTitleContains = 'titleContains' in request ? request.titleContains : undefined;
   const statusFilter = databaseRowTransferStatusFilter(target.data, view);
   const requestedStatusFilter = 'statusFilter' in request ? request.statusFilter : undefined;
   const titlePropertyId = titleContains ? target.data.schema.properties.find(({ type }) => type === 'title')?.id : undefined;
@@ -113,8 +113,9 @@ async function readPlacement(
     (view.filters.length && !titleContains && !statusFilter) ||
     requestedTitleContains !== titleContains || view.chartSlices?.length ||
     view.subGroupBy || view.subItemsFilter === 'children') return;
-  if (titleContains && (!row || !titlePropertyId ||
-    !databaseRowTransferTitleMatches(page?.title ?? String(row.cells[titlePropertyId] ?? ''), titleContains))) return;
+  if (titleContains && (!titlePropertyId || (row
+    ? !databaseRowTransferTitleMatches(page?.title ?? String(row.cells[titlePropertyId] ?? ''), titleContains)
+    : request.position !== 'last'))) return;
   if (requestedStatusFilter?.propertyId !== statusFilter?.propertyId ||
     requestedStatusFilter?.targets.length !== statusFilter?.targets.length ||
     statusFilter?.targets.some(({ type, value }, index) => {
@@ -145,6 +146,33 @@ async function readPlacement(
     anchor, linked, linkedHost, preconditions, saved, view, titleContains, titlePropertyId,
     statusFilter, requestedGroup, reassignedProperty, boundaryRowId,
   };
+}
+
+async function readFilteredTitleSnapshot(db: D1Database, target: DatabaseSnapshot, rows: DbRow[]) {
+  const pageIds = [...new Set(rows.flatMap(({ pageId }) => pageId ? [pageId] : []))];
+  const titles = new Map<string, string>();
+  const preconditions: D1PreparedStatement[] = [];
+  if (!pageIds.length) return { titles, preconditions };
+
+  const sql = `SELECT json_group_array(json_array(id,created_at,title)) AS snapshot FROM (
+    SELECT id,created_at,title FROM pages_meta
+    WHERE parent_id=? AND workspace_id IS ? AND type='doc' AND wrapped_key IS NULL
+      AND id IN(SELECT value FROM json_each(?))
+    ORDER BY id
+  )`;
+  const parts: Array<[string, string | null, string]> = [];
+  for (let index = 0; index < pageIds.length; index += 200) {
+    parts.push([target.page.id, target.page.workspaceId ?? null, JSON.stringify(pageIds.slice(index, index + 200))]);
+  }
+  const results = await db.batch<{ snapshot: string }>(parts.map((values) => db.prepare(sql).bind(...values)));
+  for (const [index, values] of parts.entries()) {
+    const snapshot = results[index]?.results[0]?.snapshot;
+    if (snapshot === undefined) return;
+    for (const [id, , title] of JSON.parse(snapshot) as Array<[string, number, string]>) titles.set(id, title);
+    preconditions.push(db.prepare(`SELECT CASE WHEN (${sql})=? THEN 1
+      ELSE json('row_view_placement_changed') END`).bind(...values, snapshot));
+  }
+  return { titles, preconditions };
 }
 
 function placementWrite(
@@ -181,20 +209,31 @@ export async function planDatabaseRowViewPlacement(
 ) {
   const { target, data, added, placement, stamp, expected } = context;
   // A plain empty-table drop has no neighbor if unrelated rows arrive before Redo.
-  if (placement.position === 'last' && !placement.group && !placement.statusFilter && target.data.rows.length) return;
+  if (placement.position === 'last' && !placement.group && !placement.titleContains && !placement.statusFilter &&
+    target.data.rows.length) return;
   const current = await readPlacement(db, context, placement, expected);
   if (!current) return;
   const {
     view, saved, linked, linkedHost, anchor, titleContains, titlePropertyId,
     statusFilter, requestedGroup, reassignedProperty, boundaryRowId,
   } = current;
-  if (placement.position === 'last' && statusFilter && reassignedProperty) {
-    const { matchingOptions } = reassignedProperty;
-    const property = target.data.schema.properties.find(({ id }) => id === statusFilter.propertyId);
-    if (!property || !matchingOptions) return;
+  if (placement.position === 'last' && (statusFilter || titleContains)) {
     const parentsOnly = target.data.subItemsEnabled && view.subItemsFilter === 'parents';
-    const matches = target.data.rows.filter((row) => (!parentsOnly || !row.parentRowId) &&
-      matchingOptions.has(String(databaseRowValue(target.data, row, property) ?? '')));
+    const candidates = parentsOnly ? target.data.rows.filter(({ parentRowId }) => !parentRowId) : target.data.rows;
+    let matches: DbRow[];
+    if (titleContains && titlePropertyId) {
+      const snapshot = await readFilteredTitleSnapshot(db, target, candidates);
+      if (!snapshot) return;
+      matches = candidates.filter(({ pageId, cells }) => databaseRowTransferTitleMatches(
+        (pageId && snapshot.titles.get(pageId)) ?? String(cells[titlePropertyId] ?? ''), titleContains,
+      ));
+      current.preconditions.push(...snapshot.preconditions);
+    } else {
+      const matchingOptions = reassignedProperty?.matchingOptions;
+      const property = target.data.schema.properties.find(({ id }) => id === statusFilter?.propertyId);
+      if (!property || !matchingOptions) return;
+      matches = candidates.filter((row) => matchingOptions.has(String(databaseRowValue(target.data, row, property) ?? '')));
+    }
     if (matches.some(({ pageId }) => !pageId)) return;
     const archived = databaseArchivedRowQuery(target.page, matches);
     if (archived) {

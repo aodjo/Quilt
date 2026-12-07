@@ -20,7 +20,7 @@ export type DatabaseRowViewPlacement = Pick<LibraryDatabasePlacement, 'viewId' |
     group?: LibraryDatabaseDropGroup;
   }
   | { position: 'first'; group: LibraryDatabaseDropGroup }
-  | { position: 'last'; group?: LibraryDatabaseDropGroup; statusFilter?: DatabaseRowTransferStatusFilter }
+  | { position: 'last'; group?: LibraryDatabaseDropGroup; titleContains?: string; statusFilter?: DatabaseRowTransferStatusFilter }
 );
 
 export interface DatabaseRowMoveRequest {

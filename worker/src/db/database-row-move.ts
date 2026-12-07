@@ -74,16 +74,17 @@ export function parseDatabaseRowMove(raw: unknown): DatabaseRowMoveRequest | nul
     const { titleContains, statusFilter } = placement as Record<string, unknown>;
     if (view.subgroup || sibling !== undefined || insertAtStart !== undefined) return null;
     if (titleContains !== undefined &&
-      (view.group || !('rowId' in view) || typeof titleContains !== 'string' || !titleContains.trim() || titleContains.length > 20000)) return null;
+      (view.group || (!('rowId' in view) && view.position !== 'last') ||
+        typeof titleContains !== 'string' || !titleContains.trim() || titleContains.length > 20000)) return null;
     const parsedStatusFilter = statusFilter === undefined ? undefined : parseRowTransferStatusFilter(statusFilter);
     if (statusFilter !== undefined && (!parsedStatusFilter || (!('rowId' in view) && view.position !== 'last') ||
       view.group || titleContains !== undefined)) return null;
-    const statusPlacement = parsedStatusFilter && { statusFilter: parsedStatusFilter };
-    if ('rowId' in view) viewPlacement = {
-      ...view, ...(titleContains !== undefined && { titleContains }), ...statusPlacement,
+    const filterPlacement = {
+      ...(titleContains !== undefined && { titleContains }), ...(parsedStatusFilter && { statusFilter: parsedStatusFilter }),
     };
+    if ('rowId' in view) viewPlacement = { ...view, ...filterPlacement };
     else if (view.position === 'first' && view.group) viewPlacement = { ...view, position: 'first', group: view.group };
-    else if (view.position === 'last') viewPlacement = { ...view, position: 'last', ...statusPlacement };
+    else if (view.position === 'last') viewPlacement = { ...view, position: 'last', ...filterPlacement };
     else return null;
   }
   let anchor: DatabaseRowMoveRequest['sibling'];
