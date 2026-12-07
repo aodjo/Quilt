@@ -1,6 +1,7 @@
 import { structureLockedFor } from '../lib/database';
 import { linkedViewForCurrentSchema } from '../lib/database-linked';
 import type { DatabaseRowViewPlacement } from '../lib/database-row-move-types';
+import { databaseRowTransferTitleFilter, databaseRowTransferTitleMatches } from '../lib/database-row-transfer-title';
 import type { DbData, DbRow, DbView } from '../lib/database-types';
 import type { DatabaseSnapshot } from './database-row-move';
 import { rowMoveRawFingerprint } from './database-row-move-undo-receipt';
@@ -23,6 +24,7 @@ export interface StoredDatabaseRowViewPlacement {
   linkedHost?: { id: string; createdAt: number };
   previousOrder?: string[];
   appliedOrderFingerprint: string;
+  titleContains?: string;
 }
 
 interface PlacementContext {
@@ -46,12 +48,14 @@ async function readPlacement(
     return;
 
   const anchorValues = row?.pageId ? [row.pageId, workspaceId, target.page.id, actorId, actorId, actorId, actorId] : undefined;
-  const page = anchorValues && await db.prepare(`SELECT page.id,page.created_at AS createdAt ${visibleAnchorPage}`)
-    .bind(...anchorValues).first<NonNullable<AnchorIdentity['page']>>();
+  const page = anchorValues && await db.prepare(`SELECT page.id,page.created_at AS createdAt,page.title ${visibleAnchorPage}`)
+    .bind(...anchorValues).first<NonNullable<AnchorIdentity['page']> & { title: string }>();
   const expectedPage = expected?.anchor?.page;
   if ((row?.pageId && !page) || (expectedPage &&
       (page?.id !== expectedPage.id || page.createdAt !== expectedPage.createdAt))) return;
-  const anchor: AnchorIdentity | undefined = row && { createdAt: row.createdAt, ...(page && { page }) };
+  const anchor: AnchorIdentity | undefined = row && {
+    createdAt: row.createdAt, ...(page && { page: { id: page.id, createdAt: page.createdAt } }),
+  };
 
   const linked = request.linked
     ? await readLibraryDatabaseLinkedPlacement(db, actorId, workspaceId, target.page.id, request.viewId) : undefined;
@@ -62,17 +66,23 @@ async function readPlacement(
   const saved = linked ? JSON.parse(linked.viewJson) as DbView : target.data.views.find(({ id }) => id === request.viewId);
   if (!saved || saved.id !== request.viewId || saved.type !== 'table') return;
   const view = linked ? linkedViewForCurrentSchema(saved, target.data) : saved;
-  if ((request.position === 'last' && view.sorts.length) || view.filters.length || view.chartSlices?.length ||
+  const titleContains = databaseRowTransferTitleFilter(target.data, view);
+  const titlePropertyId = titleContains ? target.data.schema.properties.find(({ type }) => type === 'title')?.id : undefined;
+  if ((request.position === 'last' && (view.sorts.length || view.filters.length)) || (view.filters.length && !titleContains) ||
+    (expected && expected.titleContains !== titleContains) || view.chartSlices?.length ||
     view.groupBy || view.subGroupBy || view.subItemsFilter === 'children') return;
+  if (titleContains && (!row || !titlePropertyId ||
+    !databaseRowTransferTitleMatches(page?.title ?? String(row.cells[titlePropertyId] ?? ''), titleContains))) return;
 
   const linkedGuard = linked && libraryDatabaseLinkedPlacementGuard(actorId, workspaceId, target.page.id, view.id, linked);
-  const anchorGuard = page && `AND EXISTS(SELECT 1 ${visibleAnchorPage} AND page.created_at=?)`;
+  const anchorGuard = page && `AND EXISTS(SELECT 1 ${visibleAnchorPage} AND page.created_at=?${titleContains ? ' AND page.title=?' : ''})`;
   const preconditions = anchorGuard || linkedGuard ? [db.prepare(`SELECT CASE WHEN EXISTS(
       SELECT 1 WHERE 1=1 ${anchorGuard ?? ''} ${linkedGuard?.sql ?? ''}
     ) THEN 1 ELSE json('row_view_placement_changed') END`)
-    .bind(...(anchorValues && page ? [...anchorValues, page.createdAt] : []), ...(linkedGuard?.values ?? []))] : [];
+    .bind(...(anchorValues && page ? [...anchorValues, page.createdAt, ...(titleContains ? [page.title] : [])] : []),
+      ...(linkedGuard?.values ?? []))] : [];
 
-  return { anchor, linked, linkedHost, preconditions, saved, view };
+  return { anchor, linked, linkedHost, preconditions, saved, view, titleContains, titlePropertyId };
 }
 
 function placementWrite(
@@ -111,16 +121,26 @@ export async function planDatabaseRowViewPlacement(
   if (placement.position === 'last' && target.data.rows.length) return;
   const current = await readPlacement(db, context, placement, expected);
   if (!current) return;
-  const { view, saved, linked, linkedHost, anchor } = current;
-  const result = planLibraryDatabasePlacement(data, added, placement, view, stamp, new Map());
+  const { view, saved, linked, linkedHost, anchor, titleContains, titlePropertyId } = current;
+  const incoming = titleContains && titlePropertyId ? added.map((row) => {
+    const title = String(row.cells[titlePropertyId] ?? '');
+    if (databaseRowTransferTitleMatches(title, titleContains)) return row;
+    return { ...row, cells: { ...row.cells, [titlePropertyId]: title + titleContains } };
+  }) : added;
+  if (titleContains && titlePropertyId && incoming.some((row) => {
+    const title = String(row.cells[titlePropertyId] ?? '');
+    return title.length > 1000 || !databaseRowTransferTitleMatches(title, titleContains);
+  })) return;
+  const result = planLibraryDatabasePlacement(data, incoming, placement, view, stamp, new Map());
   if (!result?.view.rowOrder) return;
-  const rows = linked ? [...data.rows, ...added] : result.rows;
+  const rows = linked ? [...data.rows, ...incoming] : result.rows;
   const snapshot: StoredDatabaseRowViewPlacement = {
     request: placement, anchor, linkedHost, previousOrder: saved.rowOrder,
     appliedOrderFingerprint: await rowMoveRawFingerprint(JSON.stringify(result.view.rowOrder)),
+    titleContains,
   };
   const confirmationKey = [anchor, linkedHost, linked && await rowMoveRawFingerprint(linked.viewJson)];
-  return { ...placementWrite(db, target, { ...data, rows }, current, result.view.rowOrder), added, snapshot, confirmationKey };
+  return { ...placementWrite(db, target, { ...data, rows }, current, result.view.rowOrder), added: incoming, snapshot, confirmationKey };
 }
 
 export async function undoDatabaseRowViewPlacement(
