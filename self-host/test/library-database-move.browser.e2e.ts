@@ -364,6 +364,68 @@ try {
   assert.deepEqual((await request<DbData>(groupedApi)).views[0].rowOrder, groupedData.views[0].rowOrder);
   console.log('Verified empty and populated status group drops and rollback for an anchor in the wrong group.');
 
+  stage = 'dropping a sidebar document into a linked view grouped by a relation to another database';
+  const relationshipTarget = await makePage('관계형 대상 데이터베이스', { type: 'database' }, member);
+  const relationshipApi = `/api/database/${relationshipTarget.id}`;
+  const relatedRowId = 'relationship-record';
+  await request(`${relationshipApi}/mutate`, 'POST', { type: 'row.add', row: {
+    id: relatedRowId, cells: { title: '관계형 대상 항목' }, createdAt: now, updatedAt: now,
+  } }, member);
+  const targetBeforeRelation = await request<DbData>(relationshipApi, 'GET', undefined, member);
+  await request(`${pageApi(relationshipTarget.id)}/sharing/people`, 'POST', { email: 'owner@example.test', permission: 'view' }, member);
+  const relation = { id: 'import-relation', name: '다른 데이터베이스 연결', type: 'relation', relation: { databaseId: relationshipTarget.id } };
+  await request(`${groupedApi}/mutate`, 'POST', { type: 'property.add', property: relation });
+  await request(`${groupedApi}/mutate`, 'POST', { type: 'row.update', id: 'original-active', cells: { [relation.id]: [relatedRowId] } });
+  const relationLink = await request<{ viewRevision: string; data: DbData }>(groupedLinkApi);
+  await request(groupedLinkApi, 'PATCH', { viewRevision: relationLink.viewRevision,
+    view: { ...relationLink.data.views[0], groupBy: relation.id, groupSettings: { propertyId: relation.id, hideEmpty: false } } });
+  const relationDocument = await makePage('별도 관계형 그룹에 놓을 문서');
+  const staleRelationDocument = await makePage('권한이 사라진 관계형 그룹에 놓을 문서');
+  await page.goto(`${origin}/${linkHost.id}?view=${groupedLinkId}`);
+  const relationshipGroupKey = groupKey(relatedRowId);
+  const relationshipGroup = page.locator(`tbody[data-group-key='${relationshipGroupKey}']`);
+  await relationshipGroup.locator('.qdb-group-row').getByText('관계형 대상 항목', { exact: true }).waitFor();
+  const relationshipMove = await dragDocument(relationDocument, 'original-active', 'before');
+  const relationshipPlacement = { viewId: groupedLinkId, linked: true, position: 'before', rowId: 'original-active',
+    group: { propertyId: relation.id, key: relationshipGroupKey } };
+  assert.deepEqual(relationshipMove.request().postDataJSON().placement, relationshipPlacement);
+  const relationshipRow = ((await relationshipMove.json()) as LibraryMoveResult).rows?.[0];
+  assert.equal(relationshipRow?.pageId, relationDocument.id);
+  assert.ok(relationshipRow);
+  await page.reload();
+  await relationshipGroup.locator(`tr[data-row-id="${relationshipRow.rowId}"]`).waitFor();
+  assert.deepEqual(await relationshipGroup.locator('tr[data-row-id]').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-row-id'))),
+    [relationshipRow.rowId, 'original-active']);
+  const relationshipData = await request<DbData>(groupedApi);
+  assert.deepEqual(relationshipData.rows.find(({ id }) => id === relationshipRow.rowId)?.cells[relation.id], [relatedRowId]);
+  assert.equal((await request<DbData>(relationshipApi, 'GET', undefined, member)).revision, targetBeforeRelation.revision);
+
+  database.sqlite.prepare('DELETE FROM page_permissions WHERE page_id=? AND user_id=?').run(relationshipTarget.id, 'owner');
+  const revokedRelationMove = await owner.request.post(`${origin}/api/library/move`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { ids: [staleRelationDocument.id], destination: { kind: 'database', databaseId: groupedTarget.id }, placement: relationshipPlacement },
+  });
+  assert.equal(revokedRelationMove.status(), 409);
+  assert.equal((await request<Page>(pageApi(staleRelationDocument.id))).parentId, null);
+  assert.equal((await request<DbData>(groupedApi)).revision, relationshipData.revision);
+
+  stage = 'dropping a sidebar document into a self-relation group saves the reciprocal value';
+  const selfRelation = { id: 'import-self-relation', name: '같은 데이터베이스 연결', type: 'relation', relation: { databaseId: groupedTarget.id } };
+  await request(`${groupedApi}/mutate`, 'POST', { type: 'property.add', property: selfRelation });
+  await request(`${groupedApi}/mutate`, 'POST', { type: 'row.update', id: 'original-active', cells: { [selfRelation.id]: [linkedGroupRow.rowId] } });
+  await request(`${groupedApi}/mutate`, 'POST', { type: 'view.update', id: groupedViewId,
+    patch: { groupBy: selfRelation.id, groupSettings: { propertyId: selfRelation.id, hideEmpty: false } } });
+  const selfRelationDocument = await makePage('같은 데이터베이스 관계형 그룹에 놓을 문서');
+  await page.goto(`${origin}/${groupedTarget.id}`);
+  const selfRelationMove = await dragDocument(selfRelationDocument, 'original-active', 'before');
+  const selfRelationRow = ((await selfRelationMove.json()) as LibraryMoveResult).rows?.[0];
+  assert.equal(selfRelationRow?.pageId, selfRelationDocument.id);
+  assert.ok(selfRelationRow);
+  const selfRelationData = await request<DbData>(groupedApi);
+  assert.deepEqual(selfRelationData.rows.find(({ id }) => id === selfRelationRow.rowId)?.cells[selfRelation.id], [linkedGroupRow.rowId]);
+  assert.deepEqual(selfRelationData.rows.find(({ id }) => id === linkedGroupRow.rowId)?.cells[selfRelation.id], [selfRelationRow.rowId]);
+  console.log('Verified one-way relation groups, reciprocal self-relation drops, linked view positions and rollback after access changes.');
+
   stage = 'dropping a sidebar document into a People group';
   const people = { id: 'import-owner', name: '담당자', type: 'person' as const };
   const ownedDocument = await makePage('담당자 그룹에 놓을 문서');

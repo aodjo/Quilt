@@ -13,7 +13,10 @@ import { pageArchiveExistsSql } from './page-archives';
 import { pagePermissionRankQuery } from './permissions';
 import { recordPageEditor } from './page-editors';
 import { recordWorkspaceActivity, workspaceActivityActor } from './workspace-activity';
-import { libraryDatabaseLinkedPlacementGuard, planLibraryDatabasePlacement, readLibraryDatabaseLinkedPlacement } from './library-database-placement';
+import {
+  libraryDatabaseLinkedPlacementGuard, libraryDatabaseRelationGuard, planLibraryDatabasePlacement,
+  readLibraryDatabaseLinkedPlacement, readLibraryDatabaseRelationMembers,
+} from './library-database-placement';
 import { databaseGroupingPeople, unavailableDatabasePeople } from './database-people';
 import { recordPersonAssignments } from './inbox';
 
@@ -411,7 +414,7 @@ async function moveIntoDatabase(
     let views = data.views;
     let linkedGuard = { sql: '', values: [] as Array<string | number> };
     let linkedOrderWrite: D1PreparedStatement | undefined;
-    let peopleGuard: ReturnType<typeof unavailableDatabasePeople> | undefined;
+    let groupGuard: { sql: string; values: unknown[] } | undefined;
     let assignmentWrite: D1PreparedStatement | undefined;
     const token = crypto.randomUUID();
     const committed = [databaseId, token];
@@ -421,18 +424,38 @@ async function moveIntoDatabase(
       if (gesture.linked && !linked) throw new LibraryMoveError('destinationUnavailable');
       if (!linked && structureLockedFor(data, actorId)) throw new LibraryMoveError('forbidden');
       const view = linked ? JSON.parse(linked.viewJson) as DbView : views.find(({ id }) => id === gesture.viewId);
-      const people = view && getGroupProperty(data, view)?.type === 'person'
-        ? new Set((await databaseGroupingPeople(db, actorId, workspaceId)).map(({ id }) => id)) : undefined;
-      const positioned = view && planLibraryDatabasePlacement(data, appended, gesture, view, stamp, people);
+      const property = view && getGroupProperty(data, view);
+      let available: ReadonlySet<string> | undefined;
+      if (property?.type === 'person')
+        available = new Set((await databaseGroupingPeople(db, actorId, workspaceId)).map(({ id }) => id));
+      if (property?.relation)
+        available = await readLibraryDatabaseRelationMembers(db, actorId, workspaceId, property.relation.databaseId);
+      const positioned = view && planLibraryDatabasePlacement(data, appended, gesture, view, stamp, available);
       if (!positioned) throw new LibraryMoveError('databaseChanged');
       rows = positioned.rows;
       if (positioned.assignee) {
         const assignee = positioned.assignee;
-        peopleGuard = unavailableDatabasePeople({ id: databaseId, workspaceId, ownerId: placement.ownerId }, [assignee.recipientId]);
+        const guard = unavailableDatabasePeople({ id: databaseId, workspaceId, ownerId: placement.ownerId }, [assignee.recipientId]);
+        groupGuard = { sql: `AND NOT EXISTS(${guard.sql})`, values: guard.values };
         assignmentWrite = recordPersonAssignments(db, {
           pageId: databaseId, commitToken: token, actorId, authorName, createdAt: stamp,
           assignments: appended.map(({ id }) => ({ rowId: id, ...assignee })),
         });
+      }
+      if (positioned.related) {
+        const { databaseId: relatedId, propertyId, rowId } = positioned.related;
+        groupGuard = libraryDatabaseRelationGuard(actorId, workspaceId, relatedId, rowId);
+        // A relation to this data source uses the same property on both rows.
+        if (relatedId === databaseId) {
+          const incomingIds = appended.map(({ id }) => id);
+          rows = rows.map((row) => {
+            if (row.id !== rowId) return row;
+            const existing = row.cells[propertyId];
+            const values = Array.isArray(existing) ? existing : [];
+            return { ...row, cells: { ...row.cells, [propertyId]: [...new Set([...values, ...incomingIds])] },
+              updatedAt: new Date(Math.max(Date.parse(row.updatedAt), stamp)).toISOString(), updatedBy: actorId };
+          });
+        }
       }
       if (linked) {
         originalLinkedView ??= linked.viewJson;
@@ -462,10 +485,10 @@ async function moveIntoDatabase(
       UPDATE page_content SET content=?,updated_at=MAX(updated_at,?)
       WHERE page_id=? AND type='database' AND content=? AND EXISTS(SELECT 1 FROM database_move_plan plan
         WHERE plan.fault IS NULL AND plan.target=? AND plan.roots=? AND plan.selectedGenerations=? AND plan.updates=?) ${linkedGuard.sql}
-      ${peopleGuard ? `AND NOT EXISTS(${peopleGuard.sql})` : ''}
+      ${groupGuard?.sql ?? ''}
       RETURNING page_id`)
       .bind(...parameters, serialized, stamp, databaseId, plan.raw, plan.target, plan.roots, plan.selectedGenerations, plan.updates,
-        ...linkedGuard.values, ...(peopleGuard?.values ?? []));
+        ...linkedGuard.values, ...(groupGuard?.values ?? []));
     try {
       const [write] = await db.batch<{ page_id: string }>([
         persist,

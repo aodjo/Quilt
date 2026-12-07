@@ -55,6 +55,33 @@ export function libraryDatabaseLinkedPlacementGuard(
   };
 }
 
+const relatedPlacementRows = `FROM pages_meta target CROSS JOIN actor
+  JOIN page_content body ON body.page_id=target.id AND body.type='database'
+  JOIN json_each(CASE WHEN json_valid(body.content) THEN body.content ELSE '{}' END,'$.rows') row
+  LEFT JOIN json_each(CASE WHEN json_valid(body.content) THEN body.content ELSE '{}' END,'$.schema.properties') title
+    ON title.value ->> '$.type'='title'
+  LEFT JOIN pages_meta child ON child.id=row.value ->> '$.pageId' AND child.parent_id=target.id
+    AND child.workspace_id=target.workspace_id AND child.type='doc' AND child.wrapped_key IS NULL
+  WHERE target.id=? AND target.workspace_id=? AND target.type='database' AND NULLIF(target.wrapped_key,'') IS NULL
+    AND NOT ${retiredPrimarySourceSql('target.id', 'target.created_at')}
+    AND COALESCE((${pagePermissionRankQuery(true, 'target.id', 'actor.id')}),0)>=1
+    AND COALESCE(child.title, (row.value -> 'cells') ->> COALESCE(title.value ->> '$.id','title'), '')<>''`;
+
+export async function readLibraryDatabaseRelationMembers(
+  db: D1Database, actorId: string, workspaceId: string, relatedDatabaseId: string,
+) {
+  const { results } = await db.prepare(`${actorCte} SELECT row.value ->> '$.id' AS id ${relatedPlacementRows}`)
+    .bind(actorId, relatedDatabaseId, workspaceId).all<{ id: string }>();
+  return new Set(results.map(({ id }) => id));
+}
+
+export function libraryDatabaseRelationGuard(actorId: string, workspaceId: string, relatedDatabaseId: string, rowId: string) {
+  return {
+    sql: `AND EXISTS(${actorCte} SELECT 1 ${relatedPlacementRows} AND row.value ->> '$.id'=?)`,
+    values: [actorId, relatedDatabaseId, workspaceId, rowId],
+  };
+}
+
 function groupImport(
   data: DbData, view: DbView, property: DbProperty, group: NonNullable<LibraryDatabasePlacement['group']>,
   anchor: DbRow | undefined, stamp: number, available?: ReadonlySet<string>,
@@ -85,7 +112,7 @@ function groupImport(
   if (!member || member.bucket?.kind === 'initial' || (member.bucket && member.value === null)) return;
 
   let value = member.value;
-  if (property.type === 'multi_select' || property.type === 'person')
+  if (property.type === 'multi_select' || property.type === 'person' || property.type === 'relation')
     value = Array.isArray(value) ? value : value === null ? [] : [value];
   if (member.bucket?.kind === 'date' || member.bucket?.kind === 'relative') {
     const today = databaseGroupToday(now, settings?.timeZone);
@@ -93,12 +120,14 @@ function groupImport(
   }
   const assignee = property.type === 'person' && typeof member.value === 'string'
     ? { propertyId: property.id, recipientId: member.value } : undefined;
-  return { cells: { [property.id]: value }, assignee };
+  const related = property.relation && typeof member.value === 'string'
+    ? { databaseId: property.relation.databaseId, propertyId: property.id, rowId: member.value } : undefined;
+  return { cells: { [property.id]: value }, assignee, related };
 }
 
 export function planLibraryDatabasePlacement(
   data: DbData, added: DbRow[], placement: LibraryDatabasePlacement, view: DbView, stamp: number,
-  availablePeople?: ReadonlySet<string>,
+  availableGroupValues?: ReadonlySet<string>,
 ) {
   if (view.type !== 'table') return;
   const groupProperty = getGroupProperty(data, view);
@@ -106,7 +135,7 @@ export function planLibraryDatabasePlacement(
   const anchor = 'rowId' in placement ? data.rows.find(({ id }) => id === placement.rowId) : undefined;
   if ('rowId' in placement && !anchor) return;
   const group = groupProperty && placement.group
-    ? groupImport(data, view, groupProperty, placement.group, anchor, stamp, availablePeople) : undefined;
+    ? groupImport(data, view, groupProperty, placement.group, anchor, stamp, availableGroupValues) : undefined;
   if (groupProperty && !group) return;
   const cells = group?.cells;
   const parentRowId = data.subItemsEnabled && view.subItemsDisplay !== 'flat' ? anchor?.parentRowId : undefined;
@@ -123,5 +152,5 @@ export function planLibraryDatabasePlacement(
   const baseSet = new Set(baseIds);
   const order = [...new Set([...(view.rowOrder ?? []), ...baseIds])].filter((id) => baseSet.has(id));
   order.splice(insertionIndex(order), 0, ...incomingIds);
-  return { rows, view: { ...view, rowOrder: order }, assignee: group?.assignee };
+  return { rows, view: { ...view, rowOrder: order }, assignee: group?.assignee, related: group?.related };
 }
