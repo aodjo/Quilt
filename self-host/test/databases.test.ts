@@ -5914,6 +5914,113 @@ test('a title-filtered table transfer updates both title records and replays the
   }
 });
 
+test('an exact Status filter on a table adopts its option and guards move history', async () => {
+  const f = await fixture();
+  try {
+    const destination = await f.create('Status-filtered table');
+    const endpoint = `/api/database/${destination.id}`;
+    const read = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    const save = async (action: DbMutation) => {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    const phases = (prefix: string): DbMutation => ({ type: 'property.add', property: {
+      id: `${prefix}-phase`, type: 'status', name: 'Phase', options: [
+        { id: `${prefix}-done`, name: 'Done', color: 'green', statusCategory: 'complete' },
+        { id: `${prefix}-reviewed`, name: 'Reviewed', color: 'green', statusCategory: 'complete' },
+        { id: `${prefix}-queued`, name: 'Queued', color: 'gray', statusCategory: 'todo' },
+      ],
+    } });
+    await f.mutate(phases('source'));
+    await save(phases('target'));
+    const note: DbMutation = { type: 'property.add', property: { id: 'note', type: 'text', name: 'Note' } };
+    await f.mutate(note);
+    await save(note);
+    const rowsToMove = ['matching', 'same-category', 'other-category'];
+    const originalStatuses = ['source-done', 'source-reviewed', 'source-queued'];
+    for (const [index, id] of rowsToMove.entries()) {
+      await f.addRow(id, id, { 'source-phase': originalStatuses[index]!, note: `Note for ${id}` });
+    }
+    const page = await f.req('owner', f.endpoint + '/row/same-category/page');
+    assert.equal(page.status, 200, await page.clone().text());
+    const { pageId } = await page.json() as { pageId: string };
+    const content = templateBody('The Status transfer keeps this original body');
+    assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content })).status, 200);
+    const stamp = new Date().toISOString();
+    for (const [id, phase] of [['hidden-peer', 'target-reviewed'], ['anchor', 'target-done']] as const) {
+      await save({ type: 'row.add', row: { id, cells: { title: id, 'target-phase': phase }, createdAt: stamp, updatedAt: stamp } });
+    }
+    const viewId = (await read()).views[0]!.id;
+    const schemaFilter = (value: string, operator: 'equals' | 'not_equals' = 'equals'): DbFilter => ({
+      id: 'drop-status', propertyId: 'target-phase', operator, statusTargets: [{ type: 'option', value }],
+    });
+    const applyFilter = (filter: DbFilter) => save({ type: 'view.update', id: viewId, patch: { filters: [filter] } });
+    const done = schemaFilter('target-done');
+    const reviewed = schemaFilter('target-reviewed');
+    const move = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body,
+      { 'X-Workspace-Id': f.workspace.id });
+    const placement = { viewId, rowId: 'anchor', position: 'after', statusFilter: {
+      propertyId: done.propertyId, targets: done.statusTargets!,
+    } };
+    const request = { rowIds: rowsToMove, destination: { kind: 'database', databaseId: destination.id }, placement };
+    const hiddenEdge = { ...request, placement: { ...placement, rowId: 'hidden-peer' } };
+    await applyFilter(schemaFilter('target-done', 'not_equals'));
+    assert.equal((await move(hiddenEdge)).status, 404);
+    await applyFilter(reviewed);
+    assert.equal((await move(hiddenEdge)).status, 404);
+    await applyFilter(done);
+    assert.equal((await move(hiddenEdge)).status, 404);
+    assert.deepEqual((await f.get()).rows.map(({ cells }) => cells['source-phase']), originalStatuses);
+    assert.deepEqual((await read()).rows.map(({ id }) => id), ['hidden-peer', 'anchor']);
+
+    const response = await move(request);
+    assert.equal(response.status, 200, await response.clone().text());
+    const { rows, undoId } = await response.json() as {
+      rows: Array<{ sourceRowId: string; rowId: string; pageId: string }>; undoId: string;
+    };
+    assert.ok(undoId);
+    assert.deepEqual(rows.map(({ sourceRowId }) => sourceRowId), rowsToMove);
+    assert.equal(rows[1]?.pageId, pageId);
+    const assertDestination = async () => {
+      const data = await read();
+      const view = data.views[0]!;
+      assert.deepEqual(view.filters, [done]);
+      assert.deepEqual(visibleRows(data, view).map(({ id }) => id), ['anchor', ...rows.map(({ rowId }) => rowId)]);
+      assert.deepEqual(data.rows.map(({ cells }) => cells['target-phase']),
+        ['target-reviewed', 'target-done', 'target-done', 'target-done', 'target-done']);
+      assert.deepEqual(data.rows.slice(2).map(({ cells }) => cells.note), rowsToMove.map((id) => `Note for ${id}`));
+      assert.equal(f.db.sqlite.prepare('SELECT parent_id FROM pages_meta WHERE id=?').get(pageId)?.parent_id, destination.id);
+      assert.equal(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(pageId)?.content, content);
+    };
+    await assertDestination();
+    const updatePhase = (value: string) => save({ type: 'row.update', id: rows[1]!.rowId, cells: { 'target-phase': value } });
+    await updatePhase('target-reviewed');
+    const independent = await read();
+    assert.equal((await move({ undoId }, '/undo')).status, 409);
+    assert.deepEqual(await read(), independent);
+    assert.deepEqual((await f.get()).rows, []);
+    await updatePhase('target-done');
+    const undone = await move({ undoId }, '/undo');
+    assert.equal(undone.status, 200, await undone.clone().text());
+    const { redoId } = await undone.json() as { redoId: string };
+    assert.ok(redoId);
+    const restored = (await f.get()).rows;
+    assert.deepEqual(restored.map(({ cells }) => cells['source-phase']), originalStatuses);
+    assert.deepEqual(restored.map(({ pageId }) => pageId), rows.map(({ pageId }) => pageId));
+    await applyFilter(reviewed);
+    assert.equal((await move({ redoId }, '/redo')).status, 409);
+    assert.deepEqual((await read()).rows.map(({ id }) => id), ['hidden-peer', 'anchor']);
+    assert.deepEqual((await f.get()).rows, restored);
+    await applyFilter(done);
+    const redone = await move({ redoId }, '/redo');
+    assert.equal(redone.status, 200, await redone.clone().text());
+    assert.deepEqual((await redone.json() as { rows: typeof rows }).rows, rows);
+    await assertDestination();
+  } finally {
+    await f.close();
+  }
+});
+
 test('filtered row transfers roll back when an authoritative page title changes during the move', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);
