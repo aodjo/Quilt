@@ -3232,6 +3232,28 @@ try {
   assert.deepEqual(await readRelations(), [betaRelation.id]);
   console.log('Verified relation display properties persist, update selected and available page labels, and can be cleared from a linked row.');
 
+  stage = 'displaying authorized related pages and people as passive values in the relation picker';
+  const previewAssignee = { id: 'relation-display-person', name: '대상 담당자', type: 'person' };
+  const previewPeer = { id: 'relation-display-peer', name: '대상 추가 연결', type: 'relation',
+    relation: { databaseId: relationPickerTarget.id } };
+  for (const property of [previewAssignee, previewPeer]) {
+    await request(`${relationPickerTargetApi}/mutate`, 'POST', { type: 'property.add', property });
+  }
+  await request(`${relationPickerTargetApi}/mutate`, 'POST', { type: 'row.update', id: betaRelation.id,
+    cells: { [previewAssignee.id]: ['owner'], [previewPeer.id]: [alphaRelation.id] } });
+  await request(`${relationPickerApi}/mutate`, 'POST', {
+    type: 'property.relationDisplay', id: relationPickerProperty.id, databaseId: relationPickerTarget.id,
+    displayPropertyIds: [previewAssignee.id, previewPeer.id],
+  });
+  await page.reload();
+  await relationDisplayCell.getByText('문서 이동 소유자', { exact: true }).waitFor();
+  await relationDisplayCell.getByText(alphaRelation.title, { exact: true }).waitFor();
+  await openRelationCell();
+  await linkedRelations.getByText('문서 이동 소유자', { exact: true }).waitFor();
+  await linkedRelations.getByText(alphaRelation.title, { exact: true }).waitFor();
+  assert.equal(await linkedRelations.locator('.qdb-relation-display-values').getByRole('button').count(), 0);
+  console.log('Verified resolved person and relation previews display in cells and the picker without adding actions.');
+
   assert.deepEqual(runtimeErrors, []);
 
   console.log('Verified database destinations from Library and page actions, canonical row identity, saved document bodies and nested pages.');

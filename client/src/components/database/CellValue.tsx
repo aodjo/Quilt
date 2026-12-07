@@ -176,9 +176,9 @@ function RelationDisplayValues({ values }: { values: DbRelationOption['displayVa
   if (!values?.length) return null;
   return (
     <span className="qdb-relation-display-values">
-      {values.map(({ property, value }) => (
+      {values.map(({ property, value, choices }) => (
         <span key={property.id} className="qdb-relation-display-value" title={property.name}>
-          <CellDisplay property={property} value={value} interactive={false} />
+          <CellDisplay property={property} value={value} choices={choices} interactive={false} />
         </span>
       ))}
     </span>
