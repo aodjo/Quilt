@@ -81,7 +81,8 @@ export async function planLibraryExternalBacklinks(
     let data: DbData;
     try { data = normalizeDatabase(JSON.parse(stored.content)); } catch { return 'databaseChanged'; }
     const properties = new Map(data.schema.properties.map((property) => [property.id, property]));
-    const rows = new Map(data.rows.map((row) => [row.id, row]));
+    const originalRows = new Map(data.rows.map((row) => [row.id, row]));
+    const rows = new Map(originalRows);
     const rowPageIds = new Set<string>();
     for (const edge of targetEdges) {
       const inverse = properties.get(edge.targetPropertyId)?.relation;
@@ -102,7 +103,8 @@ export async function planLibraryExternalBacklinks(
       if (undo && !previous?.hadValue && !next.length) delete cells[edge.targetPropertyId];
       else cells[edge.targetPropertyId] = next;
       rows.set(row.id, { ...row, cells, updatedAt: new Date(Math.max(Date.parse(row.updatedAt), stamp)).toISOString(), updatedBy: actorId });
-      backlinks.push(previous ?? { ...edge, databaseCreatedAt: page.createdAt, rowCreatedAt: row.createdAt, hadValue: cell !== undefined });
+      const hadValue = originalRows.get(row.id)?.cells[edge.targetPropertyId] !== undefined;
+      backlinks.push(previous ?? { ...edge, databaseCreatedAt: page.createdAt, rowCreatedAt: row.createdAt, hadValue });
     }
     const materialized = [...rowPageIds];
     if (materialized.length && !await db.prepare(`SELECT 1 WHERE ${activeRowPages}`)

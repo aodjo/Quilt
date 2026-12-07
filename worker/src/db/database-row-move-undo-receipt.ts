@@ -38,7 +38,10 @@ export interface StoredMoveUndo extends MoveUndoSnapshot {
 }
 
 /** A stable reduced snapshot. Body, title, icon, history and edit times stay independently editable. */
-export const rowMoveUndoImpact = `
+export function rowMoveUndoImpactSql(destination: 'page' | 'pageList') {
+  const destinationIds = destination === 'page' ? 'undo_scope.destination_id'
+    : 'SELECT value FROM json_each(undo_scope.destination_id)';
+  return `
   undo_scope(workspace_id,source_id,destination_id,root_ids) AS (VALUES (?,?,?,?)),
   undo_tree(id) AS (
     SELECT value FROM undo_scope,json_each(root_ids)
@@ -48,7 +51,7 @@ export const rowMoveUndoImpact = `
   ),
   undo_lineage(id,parent_id) AS (
     SELECT p.id,p.parent_id FROM pages_meta p CROSS JOIN undo_scope
-      WHERE p.id IN (undo_scope.source_id,undo_scope.destination_id) AND p.workspace_id=undo_scope.workspace_id
+      WHERE (p.id=undo_scope.source_id OR p.id IN (${destinationIds})) AND p.workspace_id=undo_scope.workspace_id
     UNION
     SELECT p.id,p.parent_id FROM undo_lineage child JOIN pages_meta p ON p.id=child.parent_id
       CROSS JOIN undo_scope WHERE p.workspace_id=undo_scope.workspace_id
@@ -78,6 +81,9 @@ export const rowMoveUndoImpact = `
         ) ORDER BY member.user_id)))
     ) AS signature
   )`;
+}
+
+export const rowMoveUndoImpact = rowMoveUndoImpactSql('page');
 
 export function rowUndoImpactBindings(
   workspaceId: string, databaseId: string,

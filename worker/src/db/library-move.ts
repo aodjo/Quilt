@@ -25,8 +25,8 @@ import { databaseGroupingPeople, unavailableDatabasePeople } from './database-pe
 import { recordPersonAssignments } from './inbox';
 import { recordLibraryNestedMove } from './library-nested-move-history';
 import {
-  createRowImportSnapshot, restoreRowImport, rowImportImpactBindings, rowImportImpactSql, storeRowImportHistory,
-  type RowImportSnapshot, type StoredRowImport,
+  createRowImportSnapshot, restoreRowImport, rowImportEntries, rowImportImpactBindings, rowImportImpactSql, storeRowImportHistory,
+  type LibraryRowImportOrigin, type RowImportSnapshot, type StoredRowImport,
 } from './library-row-import-history';
 import { libraryExternalImportEdges, planLibraryExternalBacklinks, writeLibraryExternalBacklinks } from './library-row-import-relations';
 
@@ -534,21 +534,20 @@ async function moveIntoDatabase(
       throw new LibraryMoveError('databaseCapacity');
     const importedIds = new Set(appended.map(({ id }) => id));
     const externalEdges = viewPlacement ? libraryExternalImportEdges(databaseId, next, next.rows.filter(({ id }) => importedIds.has(id))) : [];
-    if (externalEdges.length && (appended.length !== 1 || roots.length !== 1))
-      throw new LibraryMoveError('reciprocalImportUnavailable');
     const peerContext = { databaseId, workspaceId, actorId, authorName, stamp, token };
     const peers = await planLibraryExternalBacklinks(db, externalEdges, peerContext);
     if (typeof peers === 'string') throw new LibraryMoveError(peers);
     const externalTargets = JSON.stringify(peers.backlinks.map(({ hadValue: _value, importedRowId: _id, ...target }) => target));
     originalExternalTargets ??= externalTargets;
     if (externalTargets !== originalExternalTargets) throw new LibraryMoveError('databaseChanged');
-    if (gesture && viewPlacement && appended.length === 1 && roots.length === 1) {
-      const { id, createdAt, parentId, scope, teamId, ownerId, sortOrder, parentCreatedAt } = roots[0]!;
-      const origin = { id, createdAt, parentId, scope, teamId, ownerId, sortOrder, parentCreatedAt };
-      const snapshot = await createRowImportSnapshot(origin, {
+    if (gesture && viewPlacement && (externalEdges.length || (appended.length === 1 && roots.length === 1))) {
+      const pageIds = new Set(appended.map(({ pageId }) => pageId));
+      const origins = roots.filter(({ id }) => pageIds.has(id)).map(({ id, createdAt, parentId, scope,
+        teamId, ownerId, sortOrder, parentCreatedAt }) => ({ id, createdAt, parentId, scope, teamId, ownerId, sortOrder, parentCreatedAt }));
+      const snapshot = await createRowImportSnapshot(origins, {
         id: databaseId, createdAt: placement.generation, parentId: placement.parentId,
         scope: placement.scope, teamId: placement.teamId, ownerId: placement.ownerId,
-      }, gesture, data, next.rows, appended[0]!.id, viewPlacement.before, viewPlacement.after, viewPlacement.linkedHost);
+      }, gesture, data, next.rows, [...importedIds], viewPlacement.before, viewPlacement.after, viewPlacement.linkedHost);
       if (peers.backlinks.length) snapshot.externalReciprocal = peers.backlinks;
       rowImportHistory = { id: crypto.randomUUID(), version: 0 };
       historyWrite = storeRowImportHistory(db, rowImportHistory.id, workspaceId, actorId, snapshot, token);
@@ -631,6 +630,31 @@ export async function moveLibraryPages(
 
 const rowImportConflict = () => new LibraryMoveError('databaseChanged');
 
+async function rowImportMoveGroups(db: D1Database, snapshot: RowImportSnapshot, undo: boolean,
+  context: { databaseId: string; actorId: string; workspaceId: string; stamp: number; authorName: string },
+) {
+  const { databaseId, actorId, workspaceId, stamp, authorName } = context;
+  const originsByDestination = new Map<string, { kind: MoveParameters[2]; targetId: string | null; origins: LibraryRowImportOrigin[] }>();
+  for (const { origin } of rowImportEntries(snapshot)) {
+    const kind = !undo ? 'database' : origin.parentId ? 'page' : origin.scope === 'team' ? 'teamspace' : 'private';
+    const targetId = !undo ? databaseId : origin.parentId ?? origin.teamId;
+    const key = JSON.stringify([kind, targetId]);
+    const group = originsByDestination.get(key);
+    if (group) group.origins.push(origin);
+    else originsByDestination.set(key, { kind, targetId, origins: [origin] });
+  }
+  return Promise.all([...originsByDestination.values()].map(async ({ kind, targetId, origins }) => {
+    const items = JSON.stringify(origins.map(({ id }) => ({ id, activityId: crypto.randomUUID().replaceAll('-', '') })));
+    const parameters: MoveParameters = [actorId, workspaceId, kind, targetId, items, stamp, authorName, undo ? databaseId : null];
+    const target = await readLibraryDestination(db, parameters);
+    if (!target || (undo ? origins.some((origin) => target.id !== origin.parentId || target.scope !== origin.scope ||
+        target.teamId !== origin.teamId || target.createdAt !== origin.parentCreatedAt) :
+      (Object.keys(snapshot.destination) as Array<keyof LibraryDestinationPlacement>)
+        .some((key) => target[key] !== snapshot.destination[key]))) throw rowImportConflict();
+    return { parameters, target, origins };
+  }));
+}
+
 export async function applyLibraryRowImportHistory(
   db: D1Database,
   workspaceId: string,
@@ -650,22 +674,20 @@ export async function applyLibraryRowImportHistory(
     .bind(id, workspaceId, actorId).first<StoredRowImport>();
   if (!stored) throw new LibraryMoveError('notFound');
   const snapshot = JSON.parse(stored.snapshot) as RowImportSnapshot;
-  const { origin, destination, gesture, row, linkedHost, externalReciprocal } = snapshot;
+  const { destination, gesture, linkedHost, externalReciprocal } = snapshot;
   const databaseId = stored.databaseId;
-  const result = { movedIds: [origin.id], ...(!undo && { rows: [{ pageId: origin.id, rowId: row.id }] }),
+  const entries = rowImportEntries(snapshot);
+  const importedRows = entries.map(({ row }) => row);
+  const rowIds = new Set(importedRows.map(({ id }) => id));
+  const rowIdsJson = JSON.stringify([...rowIds]);
+  const origins = entries.map(({ origin }) => origin);
+  const result = { movedIds: origins.map(({ id }) => id), ...(!undo && { rows: entries.map(({ origin, row }) => ({ pageId: origin.id, rowId: row.id })) }),
     rowImportHistory: { id, version: version + 1 } };
   if (stored.version === version + 1 && stored.requestId === requestId) return result;
   if (stored.version !== version || stored.requestId === requestId) throw rowImportConflict();
 
   const stamp = Date.now();
-  const items = JSON.stringify([{ id: origin.id, activityId: crypto.randomUUID().replaceAll('-', '') }]);
-  const kind = !undo ? 'database' : origin.parentId ? 'page' : origin.scope === 'team' ? 'teamspace' : 'private';
-  const targetId = !undo ? databaseId : origin.parentId ?? origin.teamId;
-  const parameters: MoveParameters = [actorId, workspaceId, kind, targetId, items, stamp, authorName, undo ? databaseId : null];
-  const target = await readLibraryDestination(db, parameters);
-  if (!target || (Object.keys(destination) as Array<keyof LibraryDestinationPlacement>).some((key) => !undo && target[key] !== destination[key]) ||
-      (undo && (target.id !== origin.parentId || target.scope !== origin.scope || target.teamId !== origin.teamId ||
-        target.createdAt !== origin.parentCreatedAt))) throw rowImportConflict();
+  const movement = await rowImportMoveGroups(db, snapshot, undo, { databaseId, actorId, workspaceId, stamp, authorName });
 
   const data = normalizeDatabase(JSON.parse(stored.raw));
   const linked = linkedHost ?
@@ -673,11 +695,13 @@ export async function applyLibraryRowImportHistory(
   if (linkedHost && (!linked || linked.pageId !== linkedHost.id || linked.createdAt !== linkedHost.createdAt)) throw rowImportConflict();
   if (!linked && structureLockedFor(data, actorId)) throw new LibraryMoveError('forbidden');
   const view = linked ? JSON.parse(linked.viewJson) as DbView : data.views.find((candidate) => candidate.id === gesture.viewId);
-  const page = await db.prepare('SELECT title FROM pages_meta WHERE id=? AND workspace_id=? AND created_at=?')
-    .bind(origin.id, workspaceId, origin.createdAt).first<{ title: string }>();
-  const next = view && page && await restoreRowImport(data, view, snapshot, undo, page.title, stamp, actorId);
-  if (!next || !page || (undo && data.views.some((candidate) =>
-    (linked || candidate.id !== gesture.viewId) && candidate.rowOrder?.includes(row.id)))) throw rowImportConflict();
+  const pages = await db.prepare(`SELECT p.id,p.title FROM json_each(?) expected
+    JOIN pages_meta p ON p.id=expected.value ->> '$.id' AND p.created_at=expected.value ->> '$.createdAt' AND p.workspace_id=?`)
+    .bind(JSON.stringify(origins), workspaceId).all<{ id: string; title: string }>();
+  const titles = new Map(pages.results.map(({ id, title }) => [id, title]));
+  const next = view && titles.size === entries.length && await restoreRowImport(data, view, snapshot, undo, titles, stamp, actorId);
+  if (!next || (undo && data.views.some((candidate) =>
+    (linked || candidate.id !== gesture.viewId) && candidate.rowOrder?.some((id) => rowIds.has(id))))) throw rowImportConflict();
   const views = linked ? data.views : data.views.map((candidate) => candidate.id === gesture.viewId ? next.view : candidate);
   const token = crypto.randomUUID();
   const committed = [databaseId, token];
@@ -685,7 +709,7 @@ export async function applyLibraryRowImportHistory(
   if (!databaseRelationLimitsAllowChanges(data, restored)) throw rowImportConflict();
   const json = JSON.stringify({ ...restored, _commit: token });
   if (new TextEncoder().encode(json).byteLength > 4 * 1024 * 1024) throw new LibraryMoveError('databaseCapacity');
-  const externalEdges = libraryExternalImportEdges(databaseId, data, [row]);
+  const externalEdges = libraryExternalImportEdges(databaseId, data, importedRows);
   if (!externalReciprocal && !undo && externalEdges.length) throw new LibraryMoveError('reciprocalImportUnavailable');
   const peerContext = { databaseId, workspaceId, actorId, authorName, stamp, token };
   const peers = externalReciprocal ? await planLibraryExternalBacklinks(db, externalEdges, peerContext,
@@ -694,44 +718,53 @@ export async function applyLibraryRowImportHistory(
 
   const linkedGuard = linked ? libraryDatabaseLinkedPlacementGuard(actorId, workspaceId, databaseId, gesture.viewId, linked) :
     { sql: '', values: [] };
+  const propertyMembers = (id: string) => [...new Set(importedRows.flatMap(({ cells }) => {
+    const values = cells[id];
+    return Array.isArray(values) ? values.filter((value): value is string => typeof value === 'string') : [];
+  }))];
   const relationGuards = undo ? [] : data.schema.properties.flatMap(({ id, relation }) => {
-    const values = row.cells[id];
-    return relation && Array.isArray(values) ? values.flatMap((value) => typeof value === 'string' ?
-      [libraryDatabaseRelationGuard(actorId, workspaceId, relation.databaseId, value)] : []) : [];
+    return relation ? propertyMembers(id).map((value) =>
+      libraryDatabaseRelationGuard(actorId, workspaceId, relation.databaseId, value)) : [];
   });
-  const people = undo ? [] : data.schema.properties.flatMap(({ id, type }) => {
-    const values = row.cells[id];
-    return type === 'person' && Array.isArray(values) ? values.filter((value): value is string => typeof value === 'string') : [];
-  });
+  const people = undo ? [] : data.schema.properties.flatMap(({ id, type }) => type === 'person' ? propertyMembers(id) : []);
   const peopleGuard = people.length ? unavailableDatabasePeople({ id: databaseId, workspaceId, ownerId: destination.ownerId }, people) : null;
-  const current = undo ? { parentId: databaseId, scope: destination.scope, teamId: destination.teamId } : origin;
+  const current = origins.map(({ id, createdAt, sortOrder, ownerId, ...origin }) => ({
+    id, createdAt, sortOrder, ownerId, title: titles.get(id),
+    parentId: undo ? databaseId : origin.parentId,
+    scope: undo ? destination.scope : origin.scope,
+    teamId: undo ? destination.teamId : origin.teamId,
+  }));
   // The receipt, original page placement and source permissions must still agree inside the write transaction.
   const save = db.prepare(`WITH RECURSIVE ${rowImportImpactSql},request(actor_id) AS (VALUES (?))
     UPDATE page_content SET content=?,updated_at=MAX(updated_at,?)
     WHERE page_id=? AND type='database' AND content=?
       AND EXISTS(SELECT 1 FROM library_row_import_history receipt
-        JOIN pages_meta source ON source.id=receipt.database_id
-        JOIN pages_meta page ON page.id=receipt.page_id CROSS JOIN request
+        JOIN pages_meta source ON source.id=receipt.database_id CROSS JOIN request
         WHERE receipt.id=? AND receipt.version=? AND receipt.actor_id=request.actor_id AND receipt.workspace_id=?
           AND receipt.impact_json=(SELECT signature FROM undo_impact)
           AND source.type='database' AND source.created_at=? AND source.workspace_id=receipt.workspace_id
           AND NULLIF(source.wrapped_key,'') IS NULL AND NOT ${pageArchiveExistsSql('source.id')}
           AND NOT ${retiredPrimarySourceSql('source.id', 'source.created_at')} AND ${actorRank('source.id')}>=3
-          AND page.type='doc' AND page.created_at=? AND page.workspace_id=receipt.workspace_id
-          AND page.parent_id IS ? AND page.scope IS ? AND page.team_id IS ? AND page.owner_id IS ?
-          AND page.title=? AND (? OR page.sort_order=?))
+          AND NOT EXISTS(SELECT 1 FROM json_each(?) expected LEFT JOIN pages_meta page ON page.id=expected.value ->> '$.id'
+            WHERE page.id IS NULL OR page.type<>'doc' OR page.created_at IS NOT (expected.value ->> '$.createdAt')
+              OR page.workspace_id IS NOT receipt.workspace_id OR page.parent_id IS NOT (expected.value ->> '$.parentId')
+              OR page.scope IS NOT (expected.value ->> '$.scope') OR page.team_id IS NOT (expected.value ->> '$.teamId')
+              OR page.owner_id IS NOT (expected.value ->> '$.ownerId') OR page.title IS NOT (expected.value ->> '$.title')
+              OR (NOT ? AND page.sort_order IS NOT (expected.value ->> '$.sortOrder'))))
       ${linkedGuard.sql}
       ${relationGuards.map(({ sql }) => sql).join(' ')}
       ${peopleGuard ? `AND NOT EXISTS(${peopleGuard.sql})` : ''}
       ${undo ? `AND NOT EXISTS(SELECT 1 FROM linked_database_views other,json_each(other.view_json,'$.rowOrder') ordered
-        WHERE other.source_id=? AND other.id IS NOT ? AND ordered.value=?)` : ''}
+        WHERE other.source_id=? AND other.id IS NOT ? AND ordered.value IN (SELECT value FROM json_each(?)))` : ''}
     RETURNING page_id`)
     .bind(...rowImportImpactBindings(workspaceId, snapshot), actorId, json, stamp, databaseId, stored.raw,
-      id, version, workspaceId, destination.createdAt, origin.createdAt, current.parentId, current.scope, current.teamId,
-      origin.ownerId, page.title, Number(undo), origin.sortOrder, ...linkedGuard.values,
+      id, version, workspaceId, destination.createdAt, JSON.stringify(current), Number(undo), ...linkedGuard.values,
       ...relationGuards.flatMap(({ values }) => values), ...(peopleGuard?.values ?? []),
-      ...(undo ? [databaseId, linked ? gesture.viewId : null, row.id] : []));
+      ...(undo ? [databaseId, linked ? gesture.viewId : null, rowIdsJson] : []));
   const commit = { databaseId, token };
+  const landing = movement.flatMap(({ target, origins }) => origins.map(({ id, createdAt }) => ({
+    id, createdAt, parentId: target.id, scope: target.scope, teamId: target.teamId,
+  })));
   try {
     const [saved] = await db.batch<{ page_id: string }>([
       save,
@@ -744,9 +777,9 @@ export async function applyLibraryRowImportHistory(
         JOIN json_each(CASE WHEN cell.type='array' THEN cell.value ELSE '[]' END) related
         WHERE other.workspace_id=? AND other.type='database' AND other.id<>?
           AND property.value ->> '$.type'='relation' AND property.value ->> '$.relation.databaseId'=?
-          AND related.value=?) THEN 1 ELSE json('row_import_external_reference_conflict') END`)
-        .bind(...committed, workspaceId, databaseId, databaseId, row.id)] : []),
-      rowPlacementGuard(db, parameters, commit, target, [origin]),
+          AND related.value IN (SELECT value FROM json_each(?))) THEN 1 ELSE json('row_import_external_reference_conflict') END`)
+        .bind(...committed, workspaceId, databaseId, databaseId, rowIdsJson)] : []),
+      ...movement.map(({ parameters, target, origins }) => rowPlacementGuard(db, parameters, commit, target, origins)),
       ...(linked ? [
         db.prepare(`UPDATE linked_database_views SET view_json=?
           WHERE id=? AND source_id=? AND page_id=? AND view_json=? AND ${didCommit}`)
@@ -754,13 +787,17 @@ export async function applyLibraryRowImportHistory(
         db.prepare(`SELECT CASE WHEN NOT (${didCommit}) OR changes()=1 THEN 1 ELSE json('row_import_linked_conflict') END`)
           .bind(...committed),
       ] : []),
-      ...moveStatements(db, parameters, commit),
-      db.prepare(`SELECT CASE WHEN NOT (${didCommit}) OR EXISTS(
-        SELECT 1 FROM pages_meta WHERE id=? AND created_at=? AND workspace_id=? AND parent_id IS ? AND scope IS ? AND team_id IS ?
+      ...movement.flatMap(({ parameters }) => moveStatements(db, parameters, commit)),
+      db.prepare(`SELECT CASE WHEN NOT (${didCommit}) OR NOT EXISTS(
+        SELECT 1 FROM json_each(?) expected LEFT JOIN pages_meta page ON page.id=expected.value ->> '$.id'
+        WHERE page.id IS NULL OR page.created_at IS NOT (expected.value ->> '$.createdAt') OR page.workspace_id IS NOT ?
+          OR page.parent_id IS NOT (expected.value ->> '$.parentId') OR page.scope IS NOT (expected.value ->> '$.scope')
+          OR page.team_id IS NOT (expected.value ->> '$.teamId')
       ) THEN 1 ELSE json('row_import_page_conflict') END`)
-        .bind(...committed, origin.id, origin.createdAt, workspaceId, target.id, target.scope, target.teamId),
-      ...(undo ? [db.prepare(`UPDATE pages_meta SET sort_order=? WHERE id=? AND created_at=? AND ${didCommit}`)
-        .bind(origin.sortOrder, origin.id, origin.createdAt, ...committed)] : []),
+        .bind(...committed, JSON.stringify(landing), workspaceId),
+      ...(undo ? [db.prepare(`UPDATE pages_meta SET sort_order=expected.value ->> '$.sortOrder' FROM json_each(?) expected
+        WHERE pages_meta.id=expected.value ->> '$.id' AND pages_meta.created_at=expected.value ->> '$.createdAt' AND ${didCommit}`)
+        .bind(JSON.stringify(origins), ...committed)] : []),
       db.prepare(`WITH RECURSIVE ${rowImportImpactSql}
         UPDATE library_row_import_history SET version=version+1,last_request_id=?,impact_json=(SELECT signature FROM undo_impact)
         WHERE id=? AND version=? AND ${didCommit}`)
