@@ -1,5 +1,6 @@
 import {
   MAX_LIBRARY_MOVE_PAGES,
+  type LibraryDatabaseDropGroup,
   type LibraryDatabasePlacement,
   type LibraryMoveRequest,
   type LibraryMoveResult,
@@ -10,6 +11,7 @@ import { getGroupProperty } from '../lib/database-grouping';
 import type { DbData, DbRow, DbView } from '../lib/database-types';
 import type { User } from '../types';
 import { pageArchiveExistsSql } from './page-archives';
+import { retiredPrimarySourceSql } from './database-owned-sources';
 import { pagePermissionRankQuery } from './permissions';
 import { recordPageEditor } from './page-editors';
 import { recordWorkspaceActivity, workspaceActivityActor } from './workspace-activity';
@@ -27,27 +29,31 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 const isId = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+const isDropGroup = (value: unknown): value is LibraryDatabaseDropGroup =>
+  isObject(value) && isId(value.propertyId) && typeof value.key === 'string' && value.key.length > 0 && value.key.length <= 2048;
 
 export function parseLibraryMove(value: unknown): LibraryMoveRequest | null {
   if (!isObject(value)) return null;
-  const { ids, destination, placement } = value;
+  const { ids, destination, placement, rowDestination } = value;
   if (!Array.isArray(ids) || !ids.length || ids.length > MAX_LIBRARY_MOVE_PAGES || !ids.every(isId) || !isObject(destination))
     return null;
   const uniqueIds = [...new Set(ids)];
+  if (rowDestination !== undefined) {
+    if (placement !== undefined || destination.kind !== 'page' || !isId(destination.pageId) ||
+        !isObject(rowDestination) || !isId(rowDestination.databaseId) || !isId(rowDestination.rowId)) return null;
+    return { ids: uniqueIds, destination: { kind: 'page', pageId: destination.pageId },
+      rowDestination: { databaseId: rowDestination.databaseId, rowId: rowDestination.rowId } };
+  }
   if (placement !== undefined) {
     if (destination.kind !== 'database' || !isId(destination.databaseId) || !isObject(placement) ||
         !isId(placement.viewId) || (placement.linked !== undefined && placement.linked !== true)) return null;
-    const { group } = placement;
-    let grouping: LibraryDatabasePlacement['group'];
-    if (group !== undefined) {
-      if (!isObject(group) || !isId(group.propertyId) || typeof group.key !== 'string' || !group.key.length || group.key.length > 2048)
-        return null;
-      grouping = { propertyId: group.propertyId, key: group.key };
-    }
+    const { group, subgroup } = placement;
+    if ((group !== undefined && !isDropGroup(group)) || (subgroup !== undefined && !isDropGroup(subgroup))) return null;
     const view = {
       viewId: placement.viewId,
       ...(placement.linked === true && { linked: true as const }),
-      ...(grouping && { group: grouping }),
+      ...(group && { group: { propertyId: group.propertyId, key: group.key } }),
+      ...(subgroup && { subgroup: { propertyId: subgroup.propertyId, key: subgroup.key } }),
     };
     const target = { kind: 'database' as const, databaseId: destination.databaseId };
     const { position, rowId } = placement;
@@ -87,6 +93,16 @@ const hasInlinePlacement = `EXISTS(
     AND json_extract(${wrappingDocument},block.fullkey||'.props.linkedViewId')=placement.id
     AND json_extract(${wrappingDocument},block.fullkey||'.props.linkedDisplay') IS NOT 'page'
 )`;
+const rowDestination = "CASE WHEN request.kind='rowPage' THEN request.target_id ELSE '{}' END";
+const isRowDestination = `grandparent.type='database' AND grandparent.workspace_id=request.workspace_id
+  AND grandparent.id=(${rowDestination}) ->> '$.databaseId' AND NULLIF(grandparent.wrapped_key,'') IS NULL
+  AND NOT ${retiredPrimarySourceSql('grandparent.id', 'grandparent.created_at')}
+  AND ${actorRank('grandparent.id')}>=3 AND EXISTS (
+    SELECT 1 FROM page_content content
+    JOIN json_each(CASE WHEN json_valid(content.content) THEN content.content ELSE '{}' END,'$.rows') row
+    WHERE content.page_id=grandparent.id AND content.type='database'
+      AND row.value ->> '$.id'=(${rowDestination}) ->> '$.rowId' AND row.value ->> '$.pageId'=parent.id
+  )`;
 
 // Every leg of the SQL batch evaluates the same policy in one transaction.
 // The materialized update set keeps its original ancestry while moving roots.
@@ -120,9 +136,11 @@ const moveQuery = `WITH RECURSIVE
     UNION ALL
     SELECT parent.id,parent.scope,parent.team_id FROM pages_meta parent CROSS JOIN request
       LEFT JOIN pages_meta grandparent ON grandparent.id=parent.parent_id
-      WHERE request.kind IN ('page','database') AND parent.id=request.target_id AND parent.workspace_id=request.workspace_id
+      WHERE request.kind IN ('page','database','rowPage') AND parent.workspace_id=request.workspace_id
+        AND parent.id=CASE WHEN request.kind='rowPage' THEN (${rowDestination}) ->> '$.pageId' ELSE request.target_id END
         AND parent.type=CASE request.kind WHEN 'database' THEN 'database' ELSE 'doc' END
-        AND NULLIF(parent.wrapped_key,'') IS NULL AND grandparent.type IS NOT 'database'
+        AND NULLIF(parent.wrapped_key,'') IS NULL
+        AND CASE WHEN request.kind='rowPage' THEN (${isRowDestination}) ELSE grandparent.type IS NOT 'database' END
         AND ${actorRank('parent.id')}>=3 AND NOT ${pageArchiveExistsSql('parent.id')}
         AND ((parent.scope='personal' AND parent.owner_id=request.actor_id)
           OR (parent.scope='team' AND ${isTeamMember('parent.team_id')}))
@@ -172,7 +190,7 @@ const moveQuery = `WITH RECURSIVE
         WHERE (request.kind<>'database' OR root.parent_id IS NOT request.target_id) AND
           (${actorRank('root.id')}<4 OR (root.parent_id IS NOT NULL AND (
             parent.id IS NULL OR parent.workspace_id IS NOT request.workspace_id OR ${actorRank('parent.id')}<3)))) THEN 'forbidden'
-      WHEN (request.kind='database' OR request.row_source_id IS NOT NULL) AND EXISTS (SELECT 1 FROM roots root
+      WHEN (request.kind IN ('database','rowPage') OR request.row_source_id IS NOT NULL) AND EXISTS (SELECT 1 FROM roots root
         WHERE root.type<>'doc' OR NULLIF(root.wrapped_key,'') IS NOT NULL) THEN 'protected'
       WHEN EXISTS (SELECT 1 FROM root_moves root LEFT JOIN pages_meta parent ON parent.id=root.parent_id WHERE
         (parent.type='database' AND parent.id IS NOT request.row_source_id)
@@ -231,7 +249,7 @@ const privatizedSubtree = `WITH RECURSIVE
   )`;
 
 export type MoveParameters = [
-  actorId: string, workspaceId: string, kind: LibraryMoveRequest['destination']['kind'], target: string | null,
+  actorId: string, workspaceId: string, kind: LibraryMoveRequest['destination']['kind'] | 'rowPage', target: string | null,
   items: string, stamp: number, actorName: string, rowSourceId: string | null,
 ];
 export type MoveCommit = { databaseId: string; token: string };
@@ -414,7 +432,7 @@ async function moveIntoDatabase(
     let views = data.views;
     let linkedGuard = { sql: '', values: [] as Array<string | number> };
     let linkedOrderWrite: D1PreparedStatement | undefined;
-    let groupGuard: { sql: string; values: unknown[] } | undefined;
+    const groupGuards: { sql: string; values: (string | null)[] }[] = [];
     let assignmentWrite: D1PreparedStatement | undefined;
     const token = crypto.randomUUID();
     const committed = [databaseId, token];
@@ -424,27 +442,28 @@ async function moveIntoDatabase(
       if (gesture.linked && !linked) throw new LibraryMoveError('destinationUnavailable');
       if (!linked && structureLockedFor(data, actorId)) throw new LibraryMoveError('forbidden');
       const view = linked ? JSON.parse(linked.viewJson) as DbView : views.find(({ id }) => id === gesture.viewId);
-      const property = view && getGroupProperty(data, view);
-      let available: ReadonlySet<string> | undefined;
-      if (property?.type === 'person')
-        available = new Set((await databaseGroupingPeople(db, actorId, workspaceId)).map(({ id }) => id));
-      if (property?.relation)
-        available = await readLibraryDatabaseRelationMembers(db, actorId, workspaceId, property.relation.databaseId);
+      const available = new Map<string, ReadonlySet<string>>();
+      if (view) for (const axis of ['group', 'subgroup'] as const) {
+        const property = getGroupProperty(data, view, axis);
+        if (property?.type === 'person')
+          available.set(property.id, new Set((await databaseGroupingPeople(db, actorId, workspaceId)).map(({ id }) => id)));
+        if (property?.relation)
+          available.set(property.id, await readLibraryDatabaseRelationMembers(db, actorId, workspaceId, property.relation.databaseId));
+      }
       const positioned = view && planLibraryDatabasePlacement(data, appended, gesture, view, stamp, available);
       if (!positioned) throw new LibraryMoveError('databaseChanged');
       rows = positioned.rows;
-      if (positioned.assignee) {
-        const assignee = positioned.assignee;
-        const guard = unavailableDatabasePeople({ id: databaseId, workspaceId, ownerId: placement.ownerId }, [assignee.recipientId]);
-        groupGuard = { sql: `AND NOT EXISTS(${guard.sql})`, values: guard.values };
+      const assignees = positioned.groups.flatMap(({ assignee }) => assignee ?? []);
+      if (assignees.length) {
+        const guard = unavailableDatabasePeople({ id: databaseId, workspaceId, ownerId: placement.ownerId }, assignees.map(({ recipientId }) => recipientId));
+        groupGuards.push({ sql: `AND NOT EXISTS(${guard.sql})`, values: guard.values });
         assignmentWrite = recordPersonAssignments(db, {
           pageId: databaseId, commitToken: token, actorId, authorName, createdAt: stamp,
-          assignments: appended.map(({ id }) => ({ rowId: id, ...assignee })),
+          assignments: appended.flatMap(({ id }) => assignees.map((assignee) => ({ rowId: id, ...assignee }))),
         });
       }
-      if (positioned.related) {
-        const { databaseId: relatedId, propertyId, rowId } = positioned.related;
-        groupGuard = libraryDatabaseRelationGuard(actorId, workspaceId, relatedId, rowId);
+      for (const { databaseId: relatedId, propertyId, rowId } of positioned.groups.flatMap(({ related }) => related ?? [])) {
+        groupGuards.push(libraryDatabaseRelationGuard(actorId, workspaceId, relatedId, rowId));
         // A relation to this data source uses the same property on both rows.
         if (relatedId === databaseId) {
           const incomingIds = appended.map(({ id }) => id);
@@ -485,10 +504,10 @@ async function moveIntoDatabase(
       UPDATE page_content SET content=?,updated_at=MAX(updated_at,?)
       WHERE page_id=? AND type='database' AND content=? AND EXISTS(SELECT 1 FROM database_move_plan plan
         WHERE plan.fault IS NULL AND plan.target=? AND plan.roots=? AND plan.selectedGenerations=? AND plan.updates=?) ${linkedGuard.sql}
-      ${groupGuard?.sql ?? ''}
+      ${groupGuards.map(({ sql }) => sql).join(' ')}
       RETURNING page_id`)
       .bind(...parameters, serialized, stamp, databaseId, plan.raw, plan.target, plan.roots, plan.selectedGenerations, plan.updates,
-        ...linkedGuard.values, ...(groupGuard?.values ?? []));
+        ...linkedGuard.values, ...groupGuards.flatMap(({ values }) => values));
     try {
       const [write] = await db.batch<{ page_id: string }>([
         persist,
@@ -530,13 +549,15 @@ export async function moveLibraryPages(
   db: D1Database,
   workspaceId: string,
   user: Pick<User, 'id' | 'name' | 'username'>,
-  { ids, destination, placement }: LibraryMoveRequest,
+  { ids, destination, placement, rowDestination }: LibraryMoveRequest,
 ): Promise<LibraryMoveResult> {
   const { actorId, authorName } = workspaceActivityActor(user);
+  const row = destination.kind === 'page' && rowDestination;
   const target = destination.kind === 'page' ? destination.pageId : destination.kind === 'teamspace' ? destination.teamId
     : destination.kind === 'database' ? destination.databaseId : null;
   const items = JSON.stringify(ids.map((id) => ({ id, activityId: crypto.randomUUID().replaceAll('-', '') })));
-  const parameters: MoveParameters = [actorId, workspaceId, destination.kind, target, items, Date.now(), authorName, null];
+  const targetBinding = row ? JSON.stringify({ ...row, pageId: target }) : target;
+  const parameters: MoveParameters = [actorId, workspaceId, row ? 'rowPage' : destination.kind, targetBinding, items, Date.now(), authorName, null];
   if (destination.kind === 'database') return moveIntoDatabase(db, parameters, destination.databaseId, placement);
   const plan = db.prepare(`${moveQuery}
     SELECT fault,(SELECT json_group_array(id) FROM (SELECT id FROM root_moves ORDER BY position)) AS movedIds FROM decision`)

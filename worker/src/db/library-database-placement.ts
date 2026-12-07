@@ -6,8 +6,8 @@ import {
   databaseGroupMultiMode, databaseGroupToday, getGroupProperty,
 } from '../lib/database-grouping';
 import { databaseRowValue } from '../lib/database-chart';
-import type { DbData, DbProperty, DbRow, DbView } from '../lib/database-types';
-import type { LibraryDatabasePlacement } from '../lib/library-move-types';
+import type { DbData, DbGroupSettings, DbProperty, DbRow, DbValue, DbView } from '../lib/database-types';
+import type { LibraryDatabaseDropGroup, LibraryDatabasePlacement } from '../lib/library-move-types';
 import { retiredPrimarySourceSql } from './database-owned-sources';
 import { pageArchiveExistsSql } from './page-archives';
 import { pagePermissionRankQuery } from './permissions';
@@ -83,11 +83,11 @@ export function libraryDatabaseRelationGuard(actorId: string, workspaceId: strin
 }
 
 function groupImport(
-  data: DbData, view: DbView, property: DbProperty, group: NonNullable<LibraryDatabasePlacement['group']>,
-  anchor: DbRow | undefined, stamp: number, available?: ReadonlySet<string>,
+  data: DbData, view: DbView, property: DbProperty, group: LibraryDatabaseDropGroup,
+  rawSettings: DbGroupSettings | null | undefined, anchor: DbRow | undefined, stamp: number, available?: ReadonlySet<string>,
 ) {
   if (group.propertyId !== property.id || !canImportIntoDatabaseGroup(property)) return;
-  const settings = view.groupSettings?.propertyId === property.id ? view.groupSettings : undefined;
+  const settings = rawSettings?.propertyId === property.id ? rawSettings : undefined;
   if (settings?.hidden?.includes(group.key)) return;
   const now = new Date(stamp);
   const multi = databaseGroupMultiMode(view.type, property);
@@ -96,7 +96,8 @@ function groupImport(
 
   // In a nested view the displayed group belongs to the top-level ancestor.
   let groupAnchor = anchor;
-  if (view.subItemsDisplay !== 'flat' && groupAnchor?.parentRowId) {
+  const nested = view.type === 'table' && view.subItemsDisplay !== 'flat';
+  if (nested && groupAnchor?.parentRowId) {
     const rows = new Map(data.rows.map((row) => [row.id, row]));
     while (groupAnchor?.parentRowId) groupAnchor = rows.get(groupAnchor.parentRowId);
   }
@@ -104,7 +105,7 @@ function groupImport(
     : databaseFixedGroupMembers(property, multi, settings, now).find(({ key }) => key === group.key);
   if (!member && !anchor) {
     for (const row of data.rows) {
-      if (view.subItemsDisplay !== 'flat' && row.parentRowId) continue;
+      if (nested && row.parentRowId) continue;
       member = inGroup(row);
       if (member) break;
     }
@@ -127,20 +128,27 @@ function groupImport(
 
 export function planLibraryDatabasePlacement(
   data: DbData, added: DbRow[], placement: LibraryDatabasePlacement, view: DbView, stamp: number,
-  availableGroupValues?: ReadonlySet<string>,
+  availableGroupValues: ReadonlyMap<string, ReadonlySet<string>>,
 ) {
-  if (view.type !== 'table') return;
-  const groupProperty = getGroupProperty(data, view);
-  if (!!groupProperty !== !!placement.group) return;
+  if (view.type !== 'table' && view.type !== 'board') return;
   const anchor = 'rowId' in placement ? data.rows.find(({ id }) => id === placement.rowId) : undefined;
   if ('rowId' in placement && !anchor) return;
-  const group = groupProperty && placement.group
-    ? groupImport(data, view, groupProperty, placement.group, anchor, stamp, availableGroupValues) : undefined;
-  if (groupProperty && !group) return;
-  const cells = group?.cells;
-  const parentRowId = data.subItemsEnabled && view.subItemsDisplay !== 'flat' ? anchor?.parentRowId : undefined;
-  const incoming = cells || parentRowId ? added.map((row) => ({
-    ...row, ...(cells && { cells: { ...row.cells, ...cells } }), ...(parentRowId && { parentRowId }),
+  const groups = [];
+  const cells: Record<string, DbValue> = {};
+  for (const [axis, requested, settings] of [
+    ['group', placement.group, view.groupSettings], ['subgroup', placement.subgroup, view.subGroupSettings],
+  ] as const) {
+    const property = getGroupProperty(data, view, axis);
+    if (!property && !requested) continue;
+    if (!property || !requested) return;
+    const group = groupImport(data, view, property, requested, settings, anchor, stamp, availableGroupValues.get(property.id));
+    if (!group) return;
+    groups.push(group);
+    Object.assign(cells, group.cells);
+  }
+  const parentRowId = view.type === 'table' && data.subItemsEnabled && view.subItemsDisplay !== 'flat' ? anchor?.parentRowId : undefined;
+  const incoming = groups.length || parentRowId ? added.map((row) => ({
+    ...row, cells: { ...row.cells, ...cells }, ...(parentRowId && { parentRowId }),
   })) : added;
   const incomingIds = incoming.map(({ id }) => id);
   const baseIds = data.rows.map(({ id }) => id);
@@ -152,5 +160,5 @@ export function planLibraryDatabasePlacement(
   const baseSet = new Set(baseIds);
   const order = [...new Set([...(view.rowOrder ?? []), ...baseIds])].filter((id) => baseSet.has(id));
   order.splice(insertionIndex(order), 0, ...incomingIds);
-  return { rows, view: { ...view, rowOrder: order }, assignee: group?.assignee, related: group?.related };
+  return { rows, view: { ...view, rowOrder: order }, groups };
 }
