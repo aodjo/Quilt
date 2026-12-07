@@ -469,7 +469,7 @@ test('created and edited timestamps group read-only on Sunday-based boards', () 
 
     const legacySettings = { ...settings, hidden: ['date:week:2026-11-30'] };
     const legacyView = { ...board.views[1], groupSettings: legacySettings };
-    const legacy = { ...legacySettings, weekStartsOn: 1 };
+    const legacy: DbGroupSettings = { ...legacySettings, weekStartsOn: 1 };
     assert.deepEqual(linkedViewForCurrentSchema(legacyView, board).groupSettings, legacy);
     const frozen = parseDatabaseSnapshot(JSON.stringify({ ...board, views: [board.views[0], legacyView] }));
     assert.deepEqual(frozen?.views[1].groupSettings, legacy);
