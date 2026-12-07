@@ -6082,6 +6082,121 @@ test('Status category filter redo retains its adopted option only while it still
   }
 });
 
+test('multiple exact Status options use saved selection order and reject changed descriptors', async () => {
+  const f = await fixture();
+  try {
+    const destination = await f.create('Multiple Status options');
+    const endpoint = `/api/database/${destination.id}`;
+    const read = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    const save = async (action: DbMutation) => {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    const queued = { id: 'queued', name: 'Queued', color: 'gray', statusCategory: 'todo' } as const;
+    const done = { id: 'done', name: 'Done', color: 'green', statusCategory: 'complete' } as const;
+    const reviewed = { id: 'reviewed', name: 'Reviewed', color: 'green', statusCategory: 'complete' } as const;
+    const approved = { id: 'approved', name: 'Approved', color: 'green', statusCategory: 'complete' } as const;
+    const phase = { id: 'phase', name: 'Phase', type: 'status', options: [queued, done, reviewed, approved] } as const;
+    const property = { ...phase, options: [...phase.options] };
+    await f.mutate({ type: 'property.add', property });
+    await save({ type: 'property.add', property });
+    const rowIds = ['needs-filter-option', 'matches-second-option'];
+    await f.addRow(rowIds[0]!, 'Needs an option', { phase: queued.id });
+    await f.addRow(rowIds[1]!, 'Already matches', { phase: done.id });
+    const page = await f.req('owner', f.endpoint + '/row/' + rowIds[0] + '/page');
+    assert.equal(page.status, 200, await page.clone().text());
+    const { pageId } = await page.json() as { pageId: string };
+    const content = templateBody('The original body stays on this filtered row');
+    assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content })).status, 200);
+
+    const stamp = new Date().toISOString();
+    for (const option of [done, reviewed]) {
+      const title = `anchor-${option.id}`;
+      await save({ type: 'row.add', row: {
+        id: title, cells: { title, phase: option.id }, createdAt: stamp, updatedAt: stamp,
+      } });
+    }
+    const viewId = (await read()).views[0]!.id;
+    const statusFilter = (...ids: string[]) => ({
+      propertyId: phase.id, targets: ids.map((value) => ({ type: 'option' as const, value })),
+    });
+    const reviewedFirst = statusFilter(reviewed.id, done.id);
+    const doneFirst = statusFilter(done.id, reviewed.id);
+    const changedSecond = statusFilter(reviewed.id, approved.id);
+    const applyFilter = (filter: typeof reviewedFirst) => save({ type: 'view.update', id: viewId, patch: {
+      filters: [{ id: 'many-options', propertyId: filter.propertyId, operator: 'equals', statusTargets: filter.targets }],
+    } });
+    const move = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body,
+      { 'X-Workspace-Id': f.workspace.id });
+    const request = (filter: typeof reviewedFirst, rowId = 'anchor-done') => ({
+      rowIds, destination: { kind: 'database', databaseId: destination.id },
+      placement: { viewId, rowId, position: 'after', statusFilter: filter },
+    });
+    const pageParents = () => f.db.sqlite.prepare(
+      'SELECT id,parent_id FROM pages_meta WHERE parent_id IN (?,?) ORDER BY id',
+    ).all(f.page.id, destination.id);
+    const snapshots = async () => [(await f.get()).rows, await read(), pageParents()];
+    const assertRejected = async (body: unknown, status: number, suffix = '') => {
+      const before = await snapshots();
+      const result = await move(body, suffix);
+      assert.equal(result.status, status, await result.clone().text());
+      assert.deepEqual(await snapshots(), before);
+    };
+
+    await applyFilter(reviewedFirst);
+    await assertRejected(request(changedSecond, 'anchor-reviewed'), 404);
+    await assertRejected(request(doneFirst, 'anchor-reviewed'), 404);
+    await applyFilter(changedSecond);
+    await assertRejected(request(reviewedFirst, 'anchor-reviewed'), 404);
+    await applyFilter(reviewedFirst);
+
+    const moved = await move(request(reviewedFirst));
+    assert.equal(moved.status, 200, await moved.clone().text());
+    const receipt = await moved.json() as {
+      rows: Array<{ sourceRowId: string; rowId: string; pageId: string }>; undoId: string;
+    };
+    assert.ok(receipt.undoId);
+    assert.equal(receipt.rows[0]?.pageId, pageId);
+    const assertPlacement = async (filter: typeof reviewedFirst, expected: string[]) => {
+      const data = await read();
+      const placedIds = receipt.rows.map(({ rowId }) => rowId);
+      assert.deepEqual(data.views[0]?.filters[0], {
+        id: 'many-options', propertyId: phase.id, operator: 'equals', statusTargets: filter.targets,
+      });
+      assert.deepEqual(data.views[0]?.rowOrder, ['anchor-done', ...placedIds, 'anchor-reviewed']);
+      assert.deepEqual(placedIds.map((id) => data.rows.find((row) => row.id === id)?.cells.phase), expected);
+      assert.equal(f.db.sqlite.prepare('SELECT parent_id FROM pages_meta WHERE id=?').get(pageId)?.parent_id, destination.id);
+      assert.equal(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(pageId)?.content, content);
+    };
+    const undo = async (undoId: string) => {
+      const response = await move({ undoId }, '/undo');
+      assert.equal(response.status, 200, await response.clone().text());
+      assert.deepEqual((await f.get()).rows.map(({ cells }) => cells.phase), [queued.id, done.id]);
+      return (await response.json() as { redoId: string }).redoId;
+    };
+    await assertPlacement(reviewedFirst, [reviewed.id, done.id]);
+    const redoId = await undo(receipt.undoId);
+    await applyFilter(doneFirst);
+    await assertRejected({ redoId }, 409, '/redo');
+    await applyFilter(reviewedFirst);
+    await save({ type: 'property.update', id: phase.id, patch: { options: [reviewed, done, queued, approved] } });
+    const redone = await move({ redoId }, '/redo');
+    assert.equal(redone.status, 200, await redone.clone().text());
+    const replay = await redone.json() as typeof receipt;
+    assert.deepEqual(replay.rows, receipt.rows);
+    await assertPlacement(reviewedFirst, [reviewed.id, done.id]);
+    await undo(replay.undoId);
+
+    await applyFilter(doneFirst);
+    const reorderedMove = await move(request(doneFirst));
+    assert.equal(reorderedMove.status, 200, await reorderedMove.clone().text());
+    assert.deepEqual((await reorderedMove.json() as typeof receipt).rows, receipt.rows);
+    await assertPlacement(doneFirst, [done.id, done.id]);
+  } finally {
+    await f.close();
+  }
+});
+
 test('filtered row transfers roll back when an authoritative page title changes during the move', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);
