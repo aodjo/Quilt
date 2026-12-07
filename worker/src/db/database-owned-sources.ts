@@ -15,6 +15,12 @@ export const retiredPrimarySourceSql = (host: string, generation: string) => `EX
   SELECT 1 FROM database_retired_primary_sources retired WHERE retired.host_id=${host} AND retired.host_created_at=${generation}
 )`;
 
+export const liveOwnedDatabaseSourceSql = (source: string, host: string) => `(
+  ${source}.type='database' AND ${host}.type='database' AND ${source}.workspace_id=${host}.workspace_id
+    AND ${source}.parent_id=${host}.id AND NULLIF(${host}.wrapped_key,'') IS NULL
+    AND EXISTS(SELECT 1 FROM database_owned_sources owned WHERE owned.source_id=${source}.id AND owned.host_id=${host}.id)
+)`;
+
 export const otherOwnedDatabaseSourceSql = (host: string, excluded: string) => `EXISTS(
   SELECT 1 FROM database_owned_sources owned JOIN pages_meta child ON child.id=owned.source_id
   WHERE owned.host_id=${host} AND child.id<>${excluded} AND child.parent_id=owned.host_id AND child.type='database'

@@ -236,6 +236,7 @@ export interface Page {
   wrappedKey?: string | null;
   archive?: PageArchiveStatus | null;
   archived?: boolean;
+  rowMoveDestination?: 'ownedSource' | 'retiredPrimary';
   id: string;
   title: string;
   parentId: string | null;

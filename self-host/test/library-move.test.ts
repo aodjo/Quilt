@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { Hono } from 'hono';
 import type { RowImportSnapshot } from '../../worker/src/db/library-row-import-history';
 import { chartValueKey, EMPTY_CHART_GROUP } from '../../worker/src/lib/database-chart';
+import type { DatabaseRowMoveResult, DatabaseRowMoveUndoResult } from '../../worker/src/lib/database-row-move-types';
 import type { DbData, DbDeletedProperty, DbMutation, DbRow } from '../../worker/src/lib/database-types';
 import { MAX_LIBRARY_MOVE_PAGES, type LibraryMoveDestination, type LibraryMoveRequest, type LibraryMoveResult } from '../../worker/src/lib/library-move-types';
 import { startSession } from '../../worker/src/lib/session';
@@ -1522,6 +1523,93 @@ test('maximum reciprocal import batches origin checks and excludes a previously 
     }, f.workspace.id);
     assert.deepEqual(redone.rows, moved.rows.slice(1));
     assert.deepEqual(preflightSizes, [freshIds.length, 1]);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});
+
+test('row moves use a live owned data source directly and can restore a row into it', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const source = await f.page('From regular database', { type: 'database' });
+    const host = await f.page('Host with a secondary source', { type: 'database' });
+    const ownedId = crypto.randomUUID();
+    await f.json('owner', `/api/database/${host.id}/owned-sources`, 'POST', { id: ownedId }, f.workspace.id);
+    const folder = await f.page('Plain folder');
+    const unregistered = await f.page('Unregistered database child', { type: 'database' });
+    f.db.sqlite.prepare('UPDATE pages_meta SET parent_id=? WHERE id=?').run(host.id, unregistered.id);
+    type DestinationPage = Page & { rowMoveDestination?: 'ownedSource' | 'retiredPrimary'; children: DestinationPage[] };
+    const list = () => f.json<{ tree: { personal: DestinationPage[] } }>('owner', '/api/pages', 'GET', undefined, f.workspace.id);
+    const hostEntry = (await list()).tree.personal.find(({ id }) => id === host.id)!;
+    assert.equal(hostEntry.children.find(({ id }) => id === ownedId)?.rowMoveDestination, 'ownedSource');
+    assert.equal(hostEntry.children.find(({ id }) => id === unregistered.id)?.rowMoveDestination, undefined);
+
+    const originalRowId = await f.addRow(source.id, 'Original row');
+    const { pageId } = await f.json<{ pageId: string }>('owner', `/api/database/${source.id}/row/${originalRowId}/page`);
+    await f.json('owner', `/api/pages/${pageId}/content`, 'PUT', { content: '# Original document' });
+    const route = (databaseId: string) => `/api/database/${databaseId}/rows/move`;
+    const sourceMove = (destination: LibraryMoveDestination) => f.request('owner', route(source.id), 'POST', {
+      rowIds: [originalRowId], destination,
+    }, f.workspace.id);
+    const destination = { kind: 'database', databaseId: ownedId } as const;
+    assert.equal((await sourceMove({ kind: 'page', pageId: ownedId })).status, 404);
+    assert.equal((await sourceMove({ kind: 'database', databaseId: unregistered.id })).status, 404);
+    f.db.sqlite.prepare('INSERT INTO database_retired_primary_sources(host_id,host_created_at) VALUES (?,?)').run(host.id, host.createdAt);
+    assert.equal((await list()).tree.personal.find(({ id }) => id === host.id)?.rowMoveDestination, 'retiredPrimary');
+    assert.equal((await sourceMove({ kind: 'database', databaseId: host.id })).status, 404);
+
+    const viewerSource = await f.page('Viewer-owned rows', { type: 'database' }, 'member');
+    const now = new Date().toISOString();
+    const viewerRowId = 'viewer-owned-source-row';
+    await f.json('member', `/api/database/${viewerSource.id}/mutate`, 'POST', { type: 'row.add', row: {
+      id: viewerRowId, cells: { title: 'Read-only destination test' }, createdAt: now, updatedAt: now,
+    } }, f.workspace.id);
+    await f.addGrant(host.id, 'member', 'view');
+    const forbidden = await f.request('member', route(viewerSource.id), 'POST', { rowIds: [viewerRowId], destination }, f.workspace.id);
+    assert.equal(forbidden.status, 404);
+
+    const rawDb = (id: string) => f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(id)?.content;
+    const before = [rawDb(source.id), rawDb(ownedId), rawDb(host.id)];
+    let raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('library_row_placement_changed'))) {
+        raced = true;
+        f.db.sqlite.prepare('DELETE FROM database_owned_sources WHERE source_id=?').run(ownedId);
+      }
+      return batch(statements);
+    };
+    const changed = await sourceMove(destination);
+    f.db.batch = batch;
+    assert.equal(changed.status, 409, await changed.clone().text());
+    assert.ok(raced);
+    assert.deepEqual([rawDb(source.id), rawDb(ownedId), rawDb(host.id)], before);
+    assert.equal((await f.read(pageId)).parentId, source.id);
+    f.db.sqlite.prepare('INSERT INTO database_owned_sources(source_id,host_id) VALUES (?,?)').run(ownedId, host.id);
+
+    const moved = await sourceMove(destination);
+    assert.ok(moved.ok, await moved.clone().text());
+    const receipt = await moved.json() as DatabaseRowMoveResult;
+    assert.ok(receipt.undoId);
+    assert.deepEqual(receipt.rows, [{ sourceRowId: originalRowId, pageId, rowId: originalRowId }]);
+    assert.equal((await f.read(pageId)).parentId, ownedId);
+    assert.equal(rawDb(host.id), before[2]);
+    const undone = await f.json<DatabaseRowMoveUndoResult>('owner', `${route(source.id)}/undo`, 'POST', { undoId: receipt.undoId }, f.workspace.id);
+    assert.ok(undone.redoId);
+    assert.equal((await f.read(pageId)).parentId, source.id);
+    await f.json('owner', `${route(source.id)}/redo`, 'POST', { redoId: undone.redoId }, f.workspace.id);
+
+    const toFolder = await f.json<DatabaseRowMoveResult>('owner', route(ownedId), 'POST', {
+      rowIds: [originalRowId], destination: { kind: 'page', pageId: folder.id },
+    }, f.workspace.id);
+    assert.ok(toFolder.undoId);
+    assert.equal((await f.read(pageId)).parentId, folder.id);
+    await f.json('owner', `${route(ownedId)}/undo`, 'POST', { undoId: toFolder.undoId }, f.workspace.id);
+    const restored = await f.read(pageId);
+    assert.deepEqual([restored.id, restored.parentId, restored.content], [pageId, ownedId, '# Original document']);
+    assert.equal(rawDb(host.id), before[2]);
   } finally {
     f.db.batch = batch;
     await f.close();

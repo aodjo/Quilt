@@ -13,7 +13,7 @@ import { validDatabaseDay } from '../lib/database-date';
 import type { DbData, DbRow, DbView } from '../lib/database-types';
 import type { User } from '../types';
 import { pageArchiveExistsSql } from './page-archives';
-import { retiredPrimarySourceSql } from './database-owned-sources';
+import { liveOwnedDatabaseSourceSql, retiredPrimarySourceSql } from './database-owned-sources';
 import { pagePermissionRankQuery } from './permissions';
 import { recordPageEditor } from './page-editors';
 import { recordWorkspaceActivity, workspaceActivityActor } from './workspace-activity';
@@ -164,7 +164,10 @@ const moveQuery = `WITH RECURSIVE
         AND parent.id=CASE WHEN request.kind='rowPage' THEN (${rowDestination}) ->> '$.pageId' ELSE request.target_id END
         AND parent.type=CASE request.kind WHEN 'database' THEN 'database' ELSE 'doc' END
         AND NULLIF(parent.wrapped_key,'') IS NULL
-        AND CASE WHEN request.kind='rowPage' THEN (${isRowDestination}) ELSE grandparent.type IS NOT 'database' END
+        AND CASE WHEN request.kind='rowPage' THEN (${isRowDestination})
+          WHEN request.kind='database' THEN NOT ${retiredPrimarySourceSql('parent.id', 'parent.created_at')}
+            AND (grandparent.type IS NOT 'database' OR ${liveOwnedDatabaseSourceSql('parent', 'grandparent')})
+          ELSE grandparent.type IS NOT 'database' END
         AND ${actorRank('parent.id')}>=3 AND NOT ${pageArchiveExistsSql('parent.id')}
         AND ((parent.scope='personal' AND parent.owner_id=request.actor_id)
           OR (parent.scope='team' AND ${isTeamMember('parent.team_id')}))

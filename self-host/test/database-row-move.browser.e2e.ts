@@ -161,12 +161,14 @@ try {
     ]);
     assert.deepEqual(response.request().postDataJSON(), { undoId });
     assert.ok(response.ok(), await response.text());
-    const { restoredIds } = await response.json() as DatabaseRowMoveUndoResult;
+    const result = await response.json() as DatabaseRowMoveUndoResult;
+    const { restoredIds } = result;
     assert.deepEqual(new Set(restoredIds), new Set(receipt.rows.map(({ sourceRowId }) => sourceRowId)));
     assert.equal(restoredIds.length, receipt.rows.length);
     await page.locator('[data-database-row-moved]').waitFor({ state: 'hidden' });
     await page.locator('.qdb-row-move-announcement[aria-live="polite"]')
       .filter({ hasText: `항목 ${restoredIds.length}개를 원래 데이터베이스로 돌려놓았습니다.` }).waitFor({ state: 'attached' });
+    return result;
   };
 
   stage = 'existing database row moves from its side peek into a second database';
@@ -902,6 +904,69 @@ try {
   assert.deepEqual((await readDb(relationPeer)).rows[0]?.cells, { title: '연결된 원래 페이지', [sourceInverse]: ['paired-move-row'] });
   assert.equal((await readBody(relationPageId, '양방향 링크와 함께 보존되는 본문')).parentId, relationSource.id);
   console.log('Verified menu-driven two-way relation row move and Undo preserve the original page and both backlinks.');
+
+  stage = 'moving a row into an owned secondary source and undoing a move out of it';
+  const ownedHost = await makePage('보조 데이터 소스가 있는 데이터베이스', { type: 'database' });
+  const ownedOrigin = await makePage('보조 데이터 소스로 옮기는 원본', { type: 'database' });
+  const ownedId = crypto.randomUUID();
+  await request(`${databaseApi(ownedHost)}/owned-sources`, 'POST', { id: ownedId });
+  const ownedDestination = await request<Page>(pageApi(ownedId));
+  const ownedLink = `/api/database/linked/${ownedId}?hostPageId=${ownedHost.id}`;
+  const priority = { id: 'owned-priority', name: '정렬값', type: 'number' } as const;
+  for (const database of [ownedOrigin, ownedDestination])
+    await mutate(database, { type: 'property.add', property: priority });
+  for (const [id, title, value] of [['owned-existing', '보조 보기 기존 항목', 10], ['owned-filtered', '숨길 기존 항목', 0]] as const)
+    await mutate(ownedDestination, { type: 'row.add', row: { id, cells: { title, [priority.id]: value }, createdAt: now, updatedAt: now } });
+  const initialOwnedView = await request<{ viewRevision: string; data: DbData }>(ownedLink);
+  const configuredOwnedView = await request<{ viewRevision: string }>(ownedLink, 'PATCH', {
+    viewRevision: initialOwnedView.viewRevision, view: { ...initialOwnedView.data.views[0],
+      filters: [{ id: 'owned-title-filter', propertyId: 'title', operator: 'contains', value: '보조 보기' }],
+      sorts: [{ propertyId: priority.id, direction: 'asc' }] },
+  });
+  const ownedRowId = 'owned-destination-moving-row';
+  await mutate(ownedOrigin, { type: 'row.add', row: { id: ownedRowId,
+    cells: { title: '보조 보기로 옮기는 항목', [priority.id]: 1 }, createdAt: now, updatedAt: now } });
+  const ownedMovingPage = await request<{ pageId: string }>(`${databaseApi(ownedOrigin)}/row/${ownedRowId}/page`);
+  const ownedBody = '보조 데이터 소스로 옮겨도 원래 본문을 유지';
+  await saveBody(ownedMovingPage.pageId, ownedBody);
+  const hostBefore = await readDb(ownedHost);
+
+  await page.goto(`${origin}/${ownedOrigin.id}`);
+  await row(ownedRowId).hover();
+  await row(ownedRowId).locator('button.qdb-row-actions').click();
+  await row(ownedRowId).locator(`[data-row-move-action="${ownedRowId}"]`).click();
+  await search.fill(ownedHost.title);
+  await page.locator(`[data-library-move-database="${ownedId}"]`).click();
+  const selectedOwned = await applyMove(ownedOrigin, [ownedRowId], { kind: 'database', databaseId: ownedId });
+  assert.ok(selectedOwned.ok(), await selectedOwned.text());
+  const toOwned = await selectedOwned.json() as DatabaseRowMoveResult;
+  assert.deepEqual(toOwned.rows, [{ sourceRowId: ownedRowId, rowId: ownedRowId, pageId: ownedMovingPage.pageId }]);
+  assert.equal((await readBody(ownedMovingPage.pageId, ownedBody)).parentId, ownedId);
+  assert.deepEqual(await readDb(ownedHost), hostBefore);
+  const returned = await undoMove(ownedOrigin, toOwned);
+  assert.ok(returned.redoId);
+  assert.equal((await readBody(ownedMovingPage.pageId, ownedBody)).parentId, ownedOrigin.id);
+  await request(`${databaseApi(ownedOrigin)}/rows/move/redo`, 'POST', { redoId: returned.redoId });
+
+  await page.goto(`${origin}/${ownedHost.id}?view=${ownedId}`);
+  await row(ownedRowId).waitFor();
+  assert.deepEqual(await page.locator('.qdb-table tr[data-row-id]').evaluateAll((entries) => entries.map((row) => row.getAttribute('data-row-id'))),
+    [ownedRowId, 'owned-existing']);
+  await row(ownedRowId).hover();
+  await row(ownedRowId).locator('button.qdb-row-actions').click();
+  await row(ownedRowId).locator(`[data-row-move-action="${ownedRowId}"]`).click();
+  await search.fill(ownedOrigin.title);
+  await page.locator(`[data-library-move-database="${ownedOrigin.id}"]`).click();
+  const movedOut = await applyMove(ownedDestination, [ownedRowId], { kind: 'database', databaseId: ownedOrigin.id });
+  assert.ok(movedOut.ok(), await movedOut.text());
+  const fromOwned = await movedOut.json() as DatabaseRowMoveResult;
+  await row(ownedRowId).waitFor({ state: 'detached' });
+  await undoMove(ownedDestination, fromOwned);
+  await row(ownedRowId).waitFor();
+  assert.equal((await readBody(ownedMovingPage.pageId, ownedBody)).parentId, ownedId);
+  assert.equal((await request<{ viewRevision: string }>(ownedLink)).viewRevision, configuredOwnedView.viewRevision);
+  assert.deepEqual(await readDb(ownedHost), hostBefore);
+  console.log('Verified the Move picker targets the owned data source and Undo restores it with the host view’s filter and sort.');
 
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified database row moves, Undo preserving concurrent additions, and keyboard Undo/Redo interleaving row moves and cell edits.');

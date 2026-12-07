@@ -135,7 +135,9 @@ export function PageMoveDialog({ selected, busy, error, sourceDatabaseId, confir
 
   const candidates = Object.values(targetPages).filter((page) => !page.archived && !page.wrappedKey &&
     (page.permission === 'full' || page.permission === 'edit') && page.id !== sourceDatabaseId && !selectedIds.has(page.id) &&
-    (!page.parentId || targetPages[page.parentId]?.type !== 'database') && (page.type !== 'database' || databaseAvailable) &&
+    (!page.parentId || targetPages[page.parentId]?.type !== 'database' ||
+      (!!sourceDatabaseId && !choosingCopy && page.rowMoveDestination === 'ownedSource')) &&
+    (page.type !== 'database' || (databaseAvailable && page.rowMoveDestination !== 'retiredPrimary')) &&
     (page.scope === 'personal' ? page.ownerId === user?.id : !!page.teamId && teamNames.has(page.teamId)));
   for (const page of candidates.sort((first, second) => pageTitle(first).localeCompare(pageTitle(second), locale))) {
     const parents = pageMoveAncestors(page, targetPages);

@@ -33,7 +33,7 @@ import { sidebarRouter } from './sidebar';
 import { pageAccessRequestsRouter } from './page-access-requests';
 import { recordWorkspaceActivity, workspaceActivityActor } from '../db/workspace-activity';
 import { recordPageEditor } from '../db/page-editors';
-import { databasePrimarySourceRetired, ownedDatabaseSourceHost } from '../db/database-owned-sources';
+import { databasePrimarySourceRetired, liveOwnedDatabaseSourceSql, ownedDatabaseSourceHost, retiredPrimarySourceSql } from '../db/database-owned-sources';
 import { pageCreationTimestamp, recordPageCreator } from '../db/page-creators';
 import { pageArchiveExistsSql, readPageArchive, setPageArchive } from '../db/page-archives';
 import { isFeedReactionEmoji, readDatabaseFeedReactions, setDatabaseFeedReaction } from '../db/database-feed-reactions';
@@ -246,11 +246,19 @@ apiRouter.get('/pages', async (c) => {
     visiblePages(c.env.DB, userId, workspaceId),
     listFavorites(c.env.DB, userId),
   ]);
-  const archived = visiblePagesList.length ? await c.env.DB.prepare(`SELECT p.id FROM pages_meta p
-    WHERE p.id IN (SELECT value FROM json_each(?)) AND ${pageArchiveExistsSql('p.id')}`)
-    .bind(JSON.stringify(visiblePagesList.map(({ id }) => id))).all<{ id: string }>() : undefined;
-  const archivedIds = new Set(archived?.results.map(({ id }) => id));
-  const pages = visiblePagesList.map((page) => archivedIds.has(page.id) ? { ...page, archived: true } : page);
+  const statuses = visiblePagesList.length ? await c.env.DB.prepare(`SELECT p.id,${pageArchiveExistsSql('p.id')} AS archived,
+      CASE WHEN p.type='database' AND ${retiredPrimarySourceSql('p.id', 'p.created_at')} THEN 'retiredPrimary'
+        WHEN ${liveOwnedDatabaseSourceSql('p', 'host')} THEN 'ownedSource' END AS rowMoveDestination
+    FROM pages_meta p LEFT JOIN pages_meta host ON host.id=p.parent_id
+    WHERE p.id IN (SELECT value FROM json_each(?))`)
+    .bind(JSON.stringify(visiblePagesList.map(({ id }) => id)))
+    .all<{ id: string; archived: number; rowMoveDestination: 'ownedSource' | 'retiredPrimary' | null }>() : undefined;
+  const statusById = new Map(statuses?.results.map((status) => [status.id, status]));
+  const pages = visiblePagesList.map((page) => {
+    const status = statusById.get(page.id);
+    return { ...page, ...(status?.archived && { archived: true }),
+      ...(status?.rowMoveDestination && { rowMoveDestination: status.rowMoveDestination }) };
+  });
 
   const personal = pages.filter((p) => p.scope === 'personal' && p.ownerId === userId);
   const byTeam: Record<string, unknown> = {};
