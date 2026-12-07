@@ -17,7 +17,7 @@ import { canCommentOnProperty, supportsPropertyComments } from '../../../../work
 import { aggregate, rowValue, seedNewTablePasteRow, valueText } from '../../lib/databaseView';
 import { readTableClipboard, writeTableClipboard } from '../../lib/databaseTableClipboard';
 import { databaseRowSidebarDrag, SIDEBAR_DOCUMENT_DRAG, startDatabaseRowSidebarDrag, TABLE_ROW_DRAG, type DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
-import type { LibraryDatabaseDropPosition } from '../../../../worker/src/lib/library-move-types';
+import type { LibraryDatabaseDropGroup, LibraryDatabaseDropPosition } from '../../../../worker/src/lib/library-move-types';
 import { canImportIntoDatabaseGroup } from '../../../../worker/src/lib/database-grouping';
 import { databaseRowTransferGroup } from '../../../../worker/src/lib/database-row-transfer-group';
 import { databaseRowTransferTitleFilter } from '../../../../worker/src/lib/database-row-transfer-title';
@@ -116,6 +116,9 @@ interface RowPlacement {
 }
 type RowDropSide = 'before' | 'after';
 type RowDropPosition = { target: RowPlacement; side: RowDropSide; edge?: RowDropSide };
+type TableBoundaryTransfer =
+  | { position: 'last' }
+  | { position: 'first' | 'last'; group: LibraryDatabaseDropGroup };
 const tableEdgeKey = (groupKey: string | undefined, edge: RowDropSide) => JSON.stringify(['edge', groupKey, edge]);
 interface CellInteraction {
   position: Position;
@@ -570,6 +573,11 @@ export function TableGrid({
     if (groupProperty && group && groupBucketCellValue(groupProperty, group) !== undefined)
       return { propertyId: groupProperty.id, key: group.key };
   };
+  const groupBoundaryTransfer = (position: 'first' | 'last', groupKey?: string): TableBoundaryTransfer | undefined => {
+    if (!canTransferIntoGroup || groupKey === undefined || isCollapsed(groupKey)) return;
+    const group = dropGroup(groupKey);
+    if (group) return { position, group };
+  };
   const sidebarGroupPosition = (position: LibraryDatabaseDropPosition, groupKey?: string): LibraryDatabaseDropPosition | undefined => {
     if (!canInsertSidebarPage) return;
     if (!groupProperty) return position;
@@ -638,11 +646,11 @@ export function TableGrid({
     resolve: (event: DragEvent<HTMLTableRowElement>) => RowDropPosition | undefined,
     indicatorSide?: RowDropSide,
     importPosition?: LibraryDatabaseDropPosition,
-    transferIntoEmpty = false,
+    boundaryTransfer?: TableBoundaryTransfer,
   ) => {
     if (readOnly || (!onReorderRow && !onReparentRows && !sidebarImport.receive && !transferTarget)) return {};
     const indicator = rowDrop?.key === key && (rowDrop.kind === 'import' ||
-      (rowDrop.kind === 'transfer' && transferTarget && (!indicatorSide || transferIntoEmpty)) ||
+      (rowDrop.kind === 'transfer' && transferTarget && (!indicatorSide || boundaryTransfer)) ||
       (rowDrop.kind === 'row' && draggingRow.current?.scope === reorderScope)) ? rowDrop.side : undefined;
     const handleSidebarDocument = (event: DragEvent<HTMLTableRowElement>, position: RowDropPosition | undefined) => {
       if (!event.dataTransfer.types.includes(SIDEBAR_DOCUMENT_DRAG)) return false;
@@ -658,15 +666,13 @@ export function TableGrid({
       const drag = databaseRowSidebarDrag(event.currentTarget, event.dataTransfer);
       if (!drag || drag.sourceId === databaseId) return false;
       const group = dropGroup(position?.target.groupKey);
-      const placement = transferIntoEmpty
-        ? { position: 'last' } as const
-        : position?.edge && !position.target.row.parentRowId && (!grouped || group)
-          ? {
-              position: position.edge, rowId: position.target.row.id,
-              ...(transferTitleContains && { titleContains: transferTitleContains }),
-              ...(group && { group }),
-            }
-          : undefined;
+      const placement = boundaryTransfer ?? (
+        position?.edge && !position.target.row.parentRowId && (!grouped || group) ? {
+          position: position.edge, rowId: position.target.row.id,
+          ...(transferTitleContains && { titleContains: transferTitleContains }),
+          ...(group && { group }),
+        } : undefined
+      );
       if (!transferTarget || !placement) {
         if (rowDrop?.kind === 'transfer') setRowDrop(undefined);
         return true;
@@ -730,12 +736,15 @@ export function TableGrid({
     const target = edge === 'before' ? available[0] : available.at(-1);
     return target ? { target, side: edge } : undefined;
   };
-  const tableEdgeDropProps = (groupKey: string | undefined, edge: RowDropSide) =>
-    rowDropProps(tableEdgeKey(groupKey, edge), () => tableEdgePosition(
+  const tableEdgeDropProps = (groupKey: string | undefined, edge: RowDropSide) => {
+    const emptyTable = !grouped && groupKey === undefined && data.rows.length === 0 &&
+      !hasTransferFilters && !view.sorts.length && !confirmReorderSorts;
+    const boundaryTransfer = edge === 'after'
+      ? (emptyTable ? { position: 'last' } as const : groupBoundaryTransfer('last', groupKey)) : undefined;
+    return rowDropProps(tableEdgeKey(groupKey, edge), () => tableEdgePosition(
       groupKey === undefined ? placements : groupsByKey.get(groupKey)?.placements ?? [], edge,
-    ), edge === 'before' ? 'after' : 'before', sidebarEdgePosition(edge, groupKey),
-    edge === 'after' && !grouped && groupKey === undefined && data.rows.length === 0 &&
-      !hasTransferFilters && !view.sorts.length && !confirmReorderSorts);
+    ), edge === 'before' ? 'after' : 'before', sidebarEdgePosition(edge, groupKey), boundaryTransfer);
+  };
   const pageEdgeDrag = useEffectEvent((event: globalThis.DragEvent) => {
     const source = draggedPlacement();
     const table = grid.current;
@@ -1822,6 +1831,7 @@ export function TableGrid({
           sortedGroups.map((group) => {
             const identity = groupIdentity(group.key);
             const expanded = !isCollapsed(group.key);
+            const boundaryTransfer = groupBoundaryTransfer('first', group.key);
             const groupName = group.label;
             const cell = groupBucketCellValue(groupProperty, group);
             const initialCells = cell === undefined ? undefined : { [groupProperty.id]: cell };
@@ -1858,8 +1868,8 @@ export function TableGrid({
                     if (saved) selection.relocateRows(updates.map(({ id }) => id), group.key);
                   });
                 } : undefined}>
-                <tr className="qdb-group-row" {...(sidebarImport.receive
-                  ? rowDropProps(identity, () => undefined, 'after', sidebarEdgePosition('before', group.key)) : {})}>
+                <tr className="qdb-group-row" {...(sidebarImport.receive || boundaryTransfer
+                  ? rowDropProps(identity, () => undefined, 'after', sidebarEdgePosition('before', group.key), boundaryTransfer) : {})}>
                   <td colSpan={columnCount}>
                     <button
                       type="button"
