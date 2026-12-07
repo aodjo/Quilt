@@ -20,6 +20,7 @@ import { databaseRowSidebarDrag, SIDEBAR_DOCUMENT_DRAG, startDatabaseRowSidebarD
 import type { LibraryDatabaseDropGroup, LibraryDatabaseDropPosition } from '../../../../worker/src/lib/library-move-types';
 import { canImportIntoDatabaseGroup } from '../../../../worker/src/lib/database-grouping';
 import { databaseRowTransferGroup } from '../../../../worker/src/lib/database-row-transfer-group';
+import { databaseRowTransferStatusFilter } from '../../../../worker/src/lib/database-row-transfer-status';
 import { databaseRowTransferTitleFilter } from '../../../../worker/src/lib/database-row-transfer-title';
 import {
   databaseGroupLabel,
@@ -393,14 +394,15 @@ export function TableGrid({
   const grouped = !!groupProperty;
   const transferView = sidebarDocumentTarget?.rowTransferView;
   const hasTransferFilters = !!(view.filters.length || transferView?.saved.filters.length);
-  const transferTitleContains = transferView && !transferView.hasLocalChanges && !view.sorts.length
-    ? databaseRowTransferTitleFilter(data, transferView.saved) : undefined;
+  const savedFilterView = transferView && !transferView.hasLocalChanges && !view.sorts.length ? transferView.saved : undefined;
+  const transferTitleContains = savedFilterView && databaseRowTransferTitleFilter(data, savedFilterView);
+  const transferStatusFilter = savedFilterView && databaseRowTransferStatusFilter(data, savedFilterView);
   const savedTransferGroup = transferView && !transferView.hasLocalChanges
     ? databaseRowTransferGroup(data, transferView.saved) : undefined;
   const canTransferIntoGroup = savedTransferGroup && savedTransferGroup.id === databaseRowTransferGroup(data, view)?.id;
   const transferTarget = !readOnly && databaseId && sidebarDocumentTarget &&
     (!view.groupBy || canTransferIntoGroup) && !view.subGroupBy && view.subItemsFilter !== 'children' &&
-    (!hasTransferFilters || transferTitleContains) && !view.chartSlices?.length && !quickSearchActive
+    (!hasTransferFilters || transferTitleContains || transferStatusFilter) && !view.chartSlices?.length && !quickSearchActive
     ? { databaseId, ...sidebarDocumentTarget } : undefined;
   const canInsertSidebarPage = !groupProperty || canImportIntoDatabaseGroup(groupProperty);
   const sidebarImport = useSidebarDocumentImport(databaseId, view.id, readOnly ? undefined : sidebarDocumentTarget);
@@ -670,6 +672,7 @@ export function TableGrid({
         position?.edge && !position.target.row.parentRowId && (!grouped || group) ? {
           position: position.edge, rowId: position.target.row.id,
           ...(transferTitleContains && { titleContains: transferTitleContains }),
+          ...(transferStatusFilter && { statusFilter: transferStatusFilter }),
           ...(group && { group }),
         } : undefined
       );
