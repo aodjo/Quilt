@@ -1340,6 +1340,7 @@ function DatabasePanel({
       )}
       {waitingForLinkedView ? <p role="status">{t('common.loading')}</p> : activeLinked ?
         <LinkedDatabaseBlock key={activeLinked.id} linkId={activeLinked.id} databaseHostId={pageId}
+        tablePageDropRegion={embedded ? undefined : databaseSection}
         expectedSourceId={activeLinked.sourceId} readOnly={!canEdit} onViewUpdated={updateLinkedView}
         ownedSourceTitle={activeLinked.owned ? activeLinked.sourceTitle || t('common.untitled') : undefined}
         settingsRequest={linkedSettings?.id === activeLinked.id ? linkedSettings.request : undefined}
@@ -1386,6 +1387,7 @@ function DatabasePanel({
           }) : undefined} /> : <DatabaseSurface
         key={`${view.id}:${archivedOnly}`}
         databaseId={pageId}
+        tablePageDropRegion={embedded ? undefined : databaseSection}
         publicLink={publicLink}
         commentUser={publicCommentUser}
         activeRowId={rowId}

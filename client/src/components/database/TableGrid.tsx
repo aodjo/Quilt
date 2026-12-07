@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type DragEventHandler, type KeyboardEvent, type KeyboardEventHandler, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type DragEventHandler, type KeyboardEvent, type KeyboardEventHandler, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, MessageCircle, Minus, Plus } from 'lucide-react';
 import type {
   DbViewAggregation,
@@ -60,6 +60,7 @@ const TABLE_ROW_DRAG = 'application/x-quilt-table-row';
 
 interface Props {
   databaseId?: string;
+  tablePageDropRegion?: RefObject<HTMLElement | null>;
   data: DbData;
   view: DbView;
   rows: DbRow[];
@@ -102,6 +103,8 @@ interface RowPlacement {
   groupKey?: string;
 }
 type RowDropSide = 'before' | 'after';
+type RowDropPosition = { target: RowPlacement; side: RowDropSide };
+const tableEdgeKey = (groupKey: string | undefined, edge: RowDropSide) => JSON.stringify(['edge', groupKey, edge]);
 interface CellInteraction {
   position: Position;
   editing: boolean;
@@ -247,6 +250,7 @@ export function ColumnCalculation({
 
 export function TableGrid({
   databaseId,
+  tablePageDropRegion,
   data,
   view,
   rows: visible,
@@ -504,36 +508,42 @@ export function TableGrid({
     if (confirmReorderSorts || view.sorts.length) setSortedDrop({ scope: reorderScope, rowIds, beforeId });
     else void onReorderRow(rowIds, beforeId, false).catch(() => undefined);
   };
+  const rowDropPlan = (source: RowPlacement, position: RowDropPosition | undefined) => {
+    if (!position) return;
+    const { target, side } = position;
+    const hierarchy = parentMoveBeside(target, side);
+    if (hierarchy) return { hierarchy, side };
+    const reorder = reorderDrop(source, target);
+    if (reorder) return { ...reorder, source, target, side };
+  };
+  const markRowDrop = (key: string, side: RowDropSide) => {
+    if (rowDrop?.kind !== 'row' || rowDrop.key !== key || rowDrop.side !== side) setRowDrop({ kind: 'row', key, side });
+  };
+  const commitRowDrop = (plan: NonNullable<ReturnType<typeof rowDropPlan>>) => {
+    clearRowDrag();
+    if (plan.hierarchy) void onReparentRows?.(plan.hierarchy).catch(() => undefined);
+    else movePlacement(plan.source, plan.target, plan.side, plan.moving, plan.groupChange);
+  };
   const rowDropProps = (
     key: string,
-    resolve: (event: DragEvent<HTMLTableRowElement>) => { target: RowPlacement; side: RowDropSide } | undefined,
+    resolve: (event: DragEvent<HTMLTableRowElement>) => RowDropPosition | undefined,
     indicatorSide?: RowDropSide,
   ) => {
     if (readOnly || (!onReorderRow && !onReparentRows)) return {};
     const indicator = rowDrop?.kind === 'row' && rowDrop.key === key && draggingRow.current?.scope === reorderScope
       ? rowDrop.side : undefined;
-    const getPlan = (event: DragEvent<HTMLTableRowElement>, source: RowPlacement) => {
-      const position = resolve(event);
-      if (!position) return;
-      const { target, side } = position;
-      const hierarchy = parentMoveBeside(target, side);
-      if (hierarchy) return { hierarchy, side };
-      const reorder = reorderDrop(source, target);
-      if (reorder) return { ...reorder, source, target, side };
-    };
     return {
       'data-table-row-insert': indicator,
       onDragOver(event: DragEvent<HTMLTableRowElement>) {
         const source = draggedPlacement();
-        const plan = source && getPlan(event, source);
+        const plan = source && rowDropPlan(source, resolve(event));
         if (!plan) {
           if (source && rowDrop?.kind === 'row') setRowDrop(undefined);
           return;
         }
         event.preventDefault();
         event.dataTransfer.dropEffect = 'move';
-        const side = indicatorSide ?? plan.side;
-        if (indicator !== side) setRowDrop({ kind: 'row', key, side });
+        markRowDrop(key, indicatorSide ?? plan.side);
       },
       onDragLeave(event: DragEvent<HTMLTableRowElement>) {
         if (indicator && (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)))
@@ -542,25 +552,77 @@ export function TableGrid({
       onDrop(event: DragEvent<HTMLTableRowElement>) {
         const source = draggedPlacement();
         if (!source || event.dataTransfer.getData(TABLE_ROW_DRAG) !== source.key) return;
-        const plan = getPlan(event, source);
+        const plan = rowDropPlan(source, resolve(event));
         if (!plan) return;
         event.preventDefault();
-        clearRowDrag();
-        if (plan.hierarchy) void onReparentRows?.(plan.hierarchy).catch(() => undefined);
-        else movePlacement(plan.source, plan.target, plan.side, plan.moving, plan.groupChange);
+        commitRowDrop(plan);
       },
     };
   };
+  const tableEdgePosition = (section: RowPlacement[], edge: RowDropSide): RowDropPosition | undefined => {
+    const movingIds = new Set(draggedPlacements().map(({ row }) => row.id));
+    const available = section.filter(({ row }) => !movingIds.has(row.id) && (!outline || !row.parentRowId));
+    const target = edge === 'before' ? available[0] : available.at(-1);
+    return target ? { target, side: edge } : undefined;
+  };
   const tableEdgeDropProps = (groupKey: string | undefined, edge: RowDropSide) =>
-    rowDropProps(JSON.stringify(['edge', groupKey, edge]), () => {
-      const section = groupKey === undefined ? placements : groupsByKey.get(groupKey)?.placements ?? [];
-      const movingIds = new Set(draggedPlacements().map(({ row }) => row.id));
-      const stationary = (placement: RowPlacement) => !movingIds.has(placement.row.id) &&
-        (!outline || !placement.row.parentRowId);
-      const available = section.filter(stationary);
-      const target = edge === 'before' ? available[0] : available.at(-1);
-      return target ? { target, side: edge } : undefined;
-    }, edge === 'before' ? 'after' : 'before');
+    rowDropProps(tableEdgeKey(groupKey, edge), () => tableEdgePosition(
+      groupKey === undefined ? placements : groupsByKey.get(groupKey)?.placements ?? [], edge,
+    ), edge === 'before' ? 'after' : 'before');
+  const pageEdgeDrag = useEffectEvent((event: globalThis.DragEvent) => {
+    const source = draggedPlacement();
+    const table = grid.current;
+    const viewport = scroller.current;
+    if (!source || !table || !viewport) return;
+    const { clientX, clientY, dataTransfer } = event;
+    const { left, right } = viewport.getBoundingClientRect();
+    const { top, bottom } = table.getBoundingClientRect();
+    const edge = clientY < top ? 'before' : clientY >= bottom ? 'after' : undefined;
+    if (event.type === 'dragleave') {
+      const page = tablePageDropRegion?.current;
+      if (!page || rowDrop?.kind !== 'row') return;
+      const destination = event.relatedTarget instanceof Node
+        ? event.relatedTarget : page.ownerDocument.elementFromPoint(clientX, clientY);
+      if (!page.contains(destination)) setRowDrop(undefined);
+      return;
+    }
+    if (!edge || clientX < left || clientX >= right || !dataTransfer) {
+      if (event.type === 'dragover' && rowDrop?.kind === 'row' &&
+          (!(event.target instanceof Node) || !table.contains(event.target))) setRowDrop(undefined);
+      return;
+    }
+    const sections = sortedGroups.filter(({ key }) => !isCollapsed(key));
+    const group = edge === 'before' ? sections[0] : sections.at(-1);
+    if (grouped && !group) return;
+    const section = group?.placements ?? placements;
+    const plan = rowDropPlan(source, tableEdgePosition(section, edge));
+    if (!plan) {
+      if (event.type === 'dragover' && rowDrop?.kind === 'row') setRowDrop(undefined);
+      return;
+    }
+    if (event.type === 'drop') {
+      if (dataTransfer.getData(TABLE_ROW_DRAG) !== source.key) return;
+      event.preventDefault();
+      commitRowDrop(plan);
+      return;
+    }
+    event.preventDefault();
+    dataTransfer.dropEffect = 'move';
+    const hasAddRow = onAdd && (!group?.bucket || (groupProperty && groupBucketCellValue(groupProperty, group) !== undefined));
+    const last = section.at(-1);
+    if (edge === 'after' && !hasAddRow && last) markRowDrop(last.key, 'after');
+    else markRowDrop(tableEdgeKey(group?.key, edge), edge === 'before' ? 'after' : 'before');
+  });
+  const canDropOnPage = !readOnly && (!!onReorderRow || !!onReparentRows);
+  useEffect(() => {
+    const region = tablePageDropRegion?.current;
+    if (!region || !canDropOnPage) return;
+    const controller = new AbortController();
+    for (const type of ['dragover', 'dragleave', 'drop'] as const) {
+      region.addEventListener(type, pageEdgeDrag, { signal: controller.signal });
+    }
+    return () => controller.abort();
+  }, [tablePageDropRegion, canDropOnPage]);
   const dragHandle = (placement: RowPlacement): TableRowDragHandle => ({
     onDragStart: (event) => {
       rowDragEscape.current?.abort();

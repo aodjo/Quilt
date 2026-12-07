@@ -11085,13 +11085,17 @@ try {
     await page.mouse.move(handle.x + handle.width / 2 + 14, handle.y + handle.height / 2, { steps: 4 });
     await dragPreview.waitFor();
   };
-  const dropTableRowAtEdge = async (table: Locator, from: string, edge: 'first' | 'last') => {
+  const dropTableRowAtEdge = async (table: Locator, from: string, edge: 'first' | 'last', inPageSpace = false) => {
     const target = table.locator(edge === 'first' ? '.qdb-property-row' : '.qdb-new-row:not(.qdb-new-subitem-row)').first();
     await startTableRowDrag(table, from);
     const bounds = await target.boundingBox();
     assert.ok(bounds);
-    await page.mouse.move(bounds.x + 42, bounds.y + bounds.height / 2, { steps: 6 });
-    await page.mouse.move(bounds.x + 43, bounds.y + bounds.height / 2);
+    const y = inPageSpace ? await target.evaluate((row, edge) => {
+      const rect = row.closest('table')!.getBoundingClientRect();
+      return edge === 'first' ? rect.top - 28 : rect.bottom + 44;
+    }, edge) : bounds.y + bounds.height / 2;
+    await page.mouse.move(bounds.x + 42, y, { steps: 6 });
+    await page.mouse.move(bounds.x + 43, y);
     const line = target.and(page.locator(`[data-table-row-insert="${edge === 'first' ? 'after' : 'before'}"]`));
     await line.waitFor();
     await page.mouse.up();
@@ -11131,24 +11135,26 @@ try {
   await mainTable.locator('tr[data-row-id="source-hidden"]').first().waitFor();
   assert.deepEqual(await tableRowIds(mainTable), ['source-hidden', 'source-visible']);
 
-  stage = 'reordering rows by dropping onto the table header and the new row';
-  const moveToEdge = async (from: string, edge: 'first' | 'last') => {
+  stage = 'reordering rows from blank page space above and below the table';
+  const moveToEdge = async (from: string, edge: 'first' | 'last', inPageSpace: boolean) => {
     const saved = page.waitForResponse((response) => response.url().endsWith(`${tasksSourceApi}/mutate`) &&
       response.request().postDataJSON()?.type === 'view.row.move');
-    await dropTableRowAtEdge(mainTable, from, edge);
+    await dropTableRowAtEdge(mainTable, from, edge, inPageSpace);
     const response = await saved;
     assert.equal(response.status(), 200);
     assert.equal(response.request().postDataJSON().rowId, from);
     assert.equal(response.request().postDataJSON().beforeId, edge === 'first' ? 'source-visible' : null);
   };
-  await moveToEdge('source-hidden', 'last');
+  await moveToEdge('source-hidden', 'last', false);
+  await moveToEdge('source-hidden', 'first', false);
+  await moveToEdge('source-hidden', 'last', true);
   await mainTable.locator('tr[data-row-id]').first().and(page.locator('tr[data-row-id="source-visible"]')).waitFor();
   assert.deepEqual(await tableRowIds(mainTable), ['source-visible', 'source-hidden']);
-  await moveToEdge('source-hidden', 'first');
+  await moveToEdge('source-hidden', 'first', true);
   await page.reload();
   await mainTable.locator('tr[data-row-id="source-hidden"]').waitFor();
   assert.deepEqual(await tableRowIds(mainTable), ['source-hidden', 'source-visible']);
-  console.log('Verified: dropping onto the new-row area appends, dropping onto column headers prepends, and both persist');
+  console.log('Verified: drops in the page space beneath or above the table append or prepend rows and both persist');
 
   stage = 'confirming removal of a saved sort when reordering onto the table header';
   const tableSort = [{ propertyId: 'title', direction: 'asc' as const }];
@@ -11162,7 +11168,7 @@ try {
   await removeSortDialog.getByRole('button', { name: t('dbx.table.keepSorts'), exact: true }).click();
   assert.deepEqual(await tableRowIds(mainTable), [sortHead, sortTail]);
   assert.deepEqual((await sourceData()).views[0]?.sorts, tableSort);
-  await dragTableRowBefore(mainTable, sortTail, sortHead);
+  await dropTableRowAtEdge(mainTable, sortTail, 'first', true);
   await removeSortDialog.getByRole('button', { name: t('dbx.table.removeSortsConfirm'), exact: true }).click();
   await removeSortDialog.waitFor({ state: 'detached' });
   await tableHistory(mainTable, tasksSourceApi, 'undo');
@@ -11182,7 +11188,7 @@ try {
   const underlyingOrder = (await sourceData()).views[0]?.rowOrder;
   const linkedOrderSave = page.waitForResponse((response) => response.url().endsWith(`/api/database/linked/${reorderLinkedId}/row-move`) &&
     response.request().method() === 'POST');
-  await dropTableRowAtEdge(linkedTable, 'source-hidden', 'first');
+  await dropTableRowAtEdge(linkedTable, 'source-hidden', 'first', true);
   assert.equal((await linkedOrderSave).status(), 200);
   await tableHistory(linkedTable, tasksSourceApi, 'undo');
   assert.deepEqual(await tableRowIds(linkedTable), ['source-visible', 'source-hidden']);
@@ -11207,6 +11213,21 @@ try {
   assert.deepEqual((await linkedReorderView()).data.views[0]?.sorts, []);
   assert.deepEqual((await sourceData()).views[0]?.sorts, []);
   console.log('Verified: table order undo and redo restore the position, restore removed sorts, and keep linked history local to the view');
+
+  stage = 'reordering the standalone linked table from the page margin';
+  await page.goto(`${origin}/${tasksSource.id}?linkedView=${reorderLinkedId}`);
+  const standaloneTable = page.locator('.qdb-page > .quilt-linked-database .qdb-table');
+  await standaloneTable.locator('tr[data-row-id]').first().waitFor();
+  const [firstLinkedRow, lastLinkedRow] = await tableRowIds(standaloneTable);
+  assert.ok(firstLinkedRow && lastLinkedRow);
+  const standaloneOrderSave = page.waitForResponse((response) => response.url().endsWith(`${linkedOrderApi}/row-move`) &&
+    response.request().method() === 'POST');
+  await dropTableRowAtEdge(standaloneTable, firstLinkedRow, 'last', true);
+  assert.equal((await standaloneOrderSave).status(), 200);
+  await page.reload();
+  await standaloneTable.locator('tr[data-row-id]').first().waitFor();
+  assert.deepEqual(await tableRowIds(standaloneTable), [lastLinkedRow, firstLinkedRow]);
+  assert.deepEqual((await sourceData()).views[0]?.rowOrder, underlyingOrder);
 
   stage = 'moving grouped table rows without clearing the sort or manual order';
   const groupMoveSource = await create('상태 그룹 이동 원본');
@@ -11327,15 +11348,16 @@ try {
   await groupRowSelection(mainTable, moveAlpha).check();
   await groupRowSelection(mainTable, moveCharlie).check();
 
-  stage = 'releasing a table row drag outside the table retains the selection';
+  stage = 'releasing a table row drag beside the table retains the selection and order';
   await startTableRowDrag(mainTable, moveBravo);
   const tableBounds = await mainTable.boundingBox();
-  const viewport = page.viewportSize();
-  assert.ok(tableBounds && viewport && tableBounds.y + tableBounds.height + 30 < viewport.height);
-  await page.mouse.move(tableBounds.x + 40, tableBounds.y + tableBounds.height + 30, { steps: 6 });
-  await page.mouse.move(tableBounds.x + 41, tableBounds.y + tableBounds.height + 30);
+  assert.ok(tableBounds && tableBounds.x > 24);
+  const sideY = tableBounds.y + tableBounds.height / 2;
+  await page.mouse.move(tableBounds.x - 24, sideY, { steps: 6 });
+  await page.mouse.move(tableBounds.x - 23, sideY);
   await page.mouse.up();
   await dragPreview.waitFor({ state: 'detached' });
+  assert.deepEqual(await tableRowIds(workingTableGroup(mainTable)), [moveBravo, moveDelta, moveAlpha, moveCharlie]);
   assert.equal(await groupRowSelection(mainTable, moveAlpha).getAttribute('aria-checked'), 'true');
   assert.equal(await groupRowSelection(mainTable, moveCharlie).getAttribute('aria-checked'), 'true');
 

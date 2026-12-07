@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useRef, useId, useMemo, type ReactNode } from 'react';
+import { lazy, Suspense, useState, useRef, useId, useMemo, type ReactNode, type RefObject } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Archive,
@@ -68,6 +68,7 @@ export type { DatabaseRowDiscussions } from './rowDiscussions';
 
 interface Props {
   databaseId?: string;
+  tablePageDropRegion?: RefObject<HTMLElement | null>;
   publicLink?: boolean;
   commentUser?: User;
   activeRowId?: string | null;
@@ -219,6 +220,7 @@ function RowActions({
 
 export function DatabaseSurface({
   databaseId,
+  tablePageDropRegion,
   publicLink,
   commentUser,
   activeRowId,
@@ -772,6 +774,7 @@ export function DatabaseSurface({
     <>
       <TableGrid
         databaseId={databaseId}
+        tablePageDropRegion={tablePageDropRegion}
         data={data}
         view={view}
         rows={rows.slice(0, limit)}

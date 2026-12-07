@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { ArrowUpRight, Pin, PinOff, Table2 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { databaseRowDescendants, structureLockedFor } from '../../../../worker/src/lib/database';
@@ -54,15 +54,17 @@ export function LinkedDatabasePage({ pageId, linkId, readOnly }: {
   readOnly: boolean;
 }) {
   const { theme } = useAppContext();
+  const tablePageDropRegion = useRef<HTMLElement>(null);
   return (
     <>
       <header className="document-topbar">
         <WorkspaceNavigationButton />
         <div className="document-topbar-breadcrumb"><Breadcrumb pageId={pageId} inline /></div>
       </header>
-      <section className="qdb-page" data-theme={theme}>
+      <section ref={tablePageDropRegion} className="qdb-page" data-theme={theme}>
         <div className="qdb-page-heading"><PageHeader pageId={pageId} readOnly /></div>
-        <LinkedDatabaseBlock key={linkId} linkId={linkId} expectedSourceId={pageId} readOnly={readOnly} />
+        <LinkedDatabaseBlock key={linkId} linkId={linkId} expectedSourceId={pageId} readOnly={readOnly}
+          tablePageDropRegion={tablePageDropRegion} />
       </section>
     </>
   );
@@ -73,6 +75,7 @@ export function LinkedDatabaseBlock({
   display,
   expectedSourceId,
   databaseHostId,
+  tablePageDropRegion,
   ownedSourceTitle,
   settingsRequest,
   onManageSources,
@@ -85,6 +88,7 @@ export function LinkedDatabaseBlock({
   display?: 'page';
   expectedSourceId?: string;
   databaseHostId?: string;
+  tablePageDropRegion?: RefObject<HTMLElement | null>;
   ownedSourceTitle?: string;
   settingsRequest?: string;
   onManageSources?: () => void;
@@ -549,6 +553,7 @@ export function LinkedDatabaseBlock({
       )}
       <DatabaseSurface
         databaseId={loadedSourceId}
+        tablePageDropRegion={tablePageDropRegion}
         activeRowId={currentRow?.id}
         data={data}
         view={selectedView}
