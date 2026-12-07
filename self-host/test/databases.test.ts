@@ -5682,6 +5682,124 @@ test('linked table-edge moves roll back when the linked view changes before its 
   }
 });
 
+test('an empty table drop is atomic against its first concurrent row', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const target = await f.create('Empty native table');
+    const endpoint = `/api/database/${target.id}`;
+    const read = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    const save = async (action: DbMutation) => {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    const transfer = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body, headers);
+    await f.addRow('empty-first');
+    await f.addRow('empty-second');
+    const viewId = (await read()).views[0]!.id;
+    const args = {
+      rowIds: ['empty-first', 'empty-second'], destination: { kind: 'database', databaseId: target.id },
+      placement: { viewId, position: 'last' },
+    };
+    const stamp = new Date().toISOString();
+    const concurrent = { id: 'concurrent', cells: { title: 'Concurrent first item' }, createdAt: stamp, updatedAt: stamp };
+    let intercepted = false;
+    f.db.batch = async (statements) => {
+      if (!intercepted && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('UPDATE page_content SET content'))) {
+        intercepted = true;
+        f.db.sqlite.prepare("UPDATE page_content SET content=json_set(content,'$.rows',json(?)) WHERE page_id=?")
+          .run(JSON.stringify([concurrent]), target.id);
+      }
+      return batch(statements);
+    };
+    const raced = await transfer(args);
+    assert.equal(raced.status, 409, await raced.clone().text());
+    assert.equal(intercepted, true);
+    assert.deepEqual((await f.get()).rows.map(({ id, pageId }) => [id, pageId]), [
+      ['empty-first', undefined], ['empty-second', undefined],
+    ]);
+    assert.deepEqual((await read()).rows.map(({ id }) => id), ['concurrent']);
+    f.db.batch = batch;
+    const stale = await transfer(args);
+    assert.equal(stale.status, 404, await stale.clone().text());
+    await save({ type: 'row.delete', id: 'concurrent' });
+    const response = await transfer(args);
+    assert.equal(response.status, 200, await response.clone().text());
+    const moved = await response.json() as { rows: Array<{ rowId: string; pageId: string }>; undoId: string };
+    assert.ok(moved.undoId);
+    const ids = moved.rows.map(({ rowId }) => rowId);
+    assert.deepEqual((await read()).rows.map(({ id }) => id), ids);
+    assert.deepEqual((await read()).views[0]?.rowOrder, ids);
+    const retried = await transfer(args);
+    assert.equal(retried.status, 200, await retried.clone().text());
+    assert.deepEqual(await retried.json(), moved);
+    await save({ type: 'row.add', row: { ...concurrent, id: 'independent' } });
+    const undone = await transfer({ undoId: moved.undoId }, '/undo');
+    assert.equal(undone.status, 200, await undone.clone().text());
+    assert.deepEqual((await read()).rows.map(({ id }) => id), ['independent']);
+    assert.deepEqual((await f.get()).rows.map(({ pageId }) => pageId), moved.rows.map(({ pageId }) => pageId));
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});
+
+test('the first row in an empty linked table has independent order across Undo and Redo', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Empty linked source');
+    const host = await f.create('Linked view container');
+    const endpoint = `/api/database/${target.id}`;
+    const viewId = crypto.randomUUID();
+    const attached = await f.req('owner', `/api/database/${host.id}/linked-sources`, 'POST', { id: viewId, sourceId: target.id });
+    assert.equal(attached.status, 200, await attached.clone().text());
+    const read = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    const linked = async () => {
+      const response = await f.req('owner', `/api/database/linked/${viewId}`);
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as { data: DbData }).data.views[0]!;
+    };
+    await f.addRow('linked-empty');
+    const materialize = await f.req('owner', f.endpoint + '/row/linked-empty/page');
+    assert.equal(materialize.status, 200, await materialize.clone().text());
+    const { pageId } = await materialize.json() as { pageId: string };
+    const content = templateBody('The existing document moved into the empty linked table');
+    assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content })).status, 200);
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    const transfer = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body, headers);
+    const args = {
+      rowIds: ['linked-empty'], destination: { kind: 'database', databaseId: target.id },
+      placement: { viewId, linked: true, position: 'last' },
+    };
+    assert.equal((await linked()).rowOrder, undefined);
+    const moved = await transfer(args);
+    assert.equal(moved.status, 200, await moved.clone().text());
+    const { rows: [arrival], undoId } = await moved.json() as { rows: Array<{ rowId: string; pageId: string }>; undoId: string };
+    assert.ok(arrival && undoId);
+    assert.equal(arrival.pageId, pageId);
+    assert.deepEqual((await linked()).rowOrder, [arrival.rowId]);
+    assert.equal((await read()).views[0]?.rowOrder, undefined);
+
+    const undone = await transfer({ undoId }, '/undo');
+    assert.equal(undone.status, 200, await undone.clone().text());
+    assert.equal((await linked()).rowOrder, undefined);
+    assert.deepEqual((await read()).rows, []);
+    assert.equal((await f.get()).rows[0]?.pageId, pageId);
+    const { redoId } = await undone.json() as { redoId: string };
+    assert.ok(redoId);
+    const redone = await transfer({ redoId }, '/redo');
+    assert.equal(redone.status, 200, await redone.clone().text());
+    assert.deepEqual((await read()).rows.map(({ id, pageId }) => [id, pageId]), [[arrival.rowId, pageId]]);
+    assert.deepEqual((await linked()).rowOrder, [arrival.rowId]);
+    assert.equal((await read()).views[0]?.rowOrder, undefined);
+    assert.equal(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(pageId)?.content, content);
+  } finally {
+    await f.close();
+  }
+});
+
 test('relation picker creation checks both ACLs and rolls back stale targets or revoked access', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);
