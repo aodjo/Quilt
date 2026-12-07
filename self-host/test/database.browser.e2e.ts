@@ -11103,6 +11103,71 @@ try {
   assert.deepEqual(await tableRowIds(linkedTable), ['source-hidden', 'source-visible']);
   assert.deepEqual((await sourceData()).views[0]?.rowOrder, underlyingOrder);
   console.log('Verified: table handles persist manual order, preserve sorting on cancel, and reorder a linked view independently');
+
+  stage = 'moving grouped table rows without clearing the sort or manual order';
+  const groupMoveSource = await create('상태 그룹 이동 원본');
+  const groupMoveApi = `/api/database/${groupMoveSource.id}`;
+  const groupMovePropertyId = 'handoff';
+  await mutate({ type: 'property.add', property: {
+    id: groupMovePropertyId, name: '이동 상태', type: 'status', options: [
+      { id: 'ready', name: '이동 대기', color: 'gray', statusCategory: 'todo' },
+      { id: 'working', name: '이동 작업 중', color: 'blue', statusCategory: 'inProgress' },
+      { id: 'completed', name: '이동 완료', color: 'green', statusCategory: 'complete' },
+    ],
+  } }, groupMoveSource.id);
+  const groupMoveStamp = new Date().toISOString();
+  const originalGroupOrder = ['group-move-alpha', 'group-move-bravo'];
+  for (const [id, title, state] of [
+    [originalGroupOrder[0], 'Alpha', 'ready'], [originalGroupOrder[1], 'Bravo', 'working'],
+  ]) await mutate({ type: 'row.add', row: {
+    id, cells: { title, [groupMovePropertyId]: state }, createdAt: groupMoveStamp, updatedAt: groupMoveStamp,
+  } }, groupMoveSource.id);
+  await mutate({ type: 'view.update', id: 'default', patch: {
+    groupBy: groupMovePropertyId, groupSettings: { propertyId: groupMovePropertyId, hideEmpty: false },
+    sorts: tableSort, rowOrder: originalGroupOrder,
+  } }, groupMoveSource.id);
+  const completedTableGroup = (table: Locator) => table.locator('tbody[data-group-key]').filter({
+    has: page.locator('.qdb-group-row').getByText('이동 완료', { exact: true }),
+  });
+  const groupMoveHandle = (table: Locator, id: string) =>
+    table.locator(`tr[data-row-id="${id}"]`).getByRole('button', { name: t('dbx.rowActions'), exact: true });
+  const waitForGroupedRowUpdate = () => page.waitForResponse((response) => response.url().endsWith(`${groupMoveApi}/mutate`) &&
+    response.request().postDataJSON()?.type === 'row.update');
+  await page.goto(`${origin}/${groupMoveSource.id}`);
+  const alphaTableHandle = groupMoveHandle(mainTable, originalGroupOrder[0]);
+  await mainTable.locator(`tr[data-row-id="${originalGroupOrder[0]}"]`).hover();
+  const emptyGroupUpdate = waitForGroupedRowUpdate();
+  await alphaTableHandle.dragTo(completedTableGroup(mainTable).getByRole('button', { name: t('dbx.newRow'), exact: true }));
+  assert.equal((await emptyGroupUpdate).status(), 200);
+  await completedTableGroup(mainTable).locator(`tr[data-row-id="${originalGroupOrder[0]}"]`).waitFor();
+  assert.equal(await removeSortDialog.count(), 0);
+  await page.reload();
+  await completedTableGroup(mainTable).locator(`tr[data-row-id="${originalGroupOrder[0]}"]`).waitFor();
+  const groupedSourceState = async () => request<DbData>(owner, groupMoveApi);
+  assert.deepEqual((await groupedSourceState()).views[0]?.sorts, tableSort);
+  assert.deepEqual((await groupedSourceState()).views[0]?.rowOrder, originalGroupOrder);
+  assert.equal((await groupedSourceState()).rows.find(({ id }) => id === originalGroupOrder[0])?.cells[groupMovePropertyId], 'completed');
+
+  const groupMoveLinkHost = await create('상태 그룹 이동 연결 보기');
+  const groupMoveLinkId = crypto.randomUUID();
+  const groupMoveLinkApi = `/api/database/linked/${groupMoveLinkId}`;
+  await request(owner, `/api/database/${groupMoveLinkHost.id}/linked-sources`, 'POST', {
+    id: groupMoveLinkId, sourceId: groupMoveSource.id,
+  });
+  const groupCopyOptions = await request<{ viewRevision: string }>(owner, `${groupMoveLinkApi}/copy-views`);
+  await request(owner, `${groupMoveLinkApi}/copy-view`, 'POST', { sourceViewId: 'default', viewRevision: groupCopyOptions.viewRevision });
+  await page.goto(`${origin}/${groupMoveLinkHost.id}?view=${groupMoveLinkId}`);
+  const linkedGroupUpdate = waitForGroupedRowUpdate();
+  await dragTableRowBefore(linkedTable, originalGroupOrder[1], originalGroupOrder[0]);
+  assert.equal((await linkedGroupUpdate).status(), 200);
+  await completedTableGroup(linkedTable).locator(`tr[data-row-id="${originalGroupOrder[1]}"]`).waitFor();
+  assert.equal(await removeSortDialog.count(), 0);
+  assert.deepEqual(await tableRowIds(completedTableGroup(linkedTable)), originalGroupOrder);
+  const linkedGroupState = await request<{ data: DbData }>(owner, groupMoveLinkApi);
+  assert.deepEqual(linkedGroupState.data.views[0]?.sorts, tableSort);
+  assert.deepEqual(linkedGroupState.data.views[0]?.rowOrder, originalGroupOrder);
+  assert.equal((await groupedSourceState()).rows.find(({ id }) => id === originalGroupOrder[1])?.cells[groupMovePropertyId], 'completed');
+  console.log('Verified: dropping rows into empty and populated groups saves their status without editing the view order or sorts');
   await page.goto(`${origin}/${sourcesHost.id}`);
 
   stage = 'choosing and dismissing a view when connecting an existing source';

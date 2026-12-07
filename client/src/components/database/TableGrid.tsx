@@ -50,7 +50,7 @@ export interface TablePropertyComments {
 export interface TableRowDragHandle {
   onDragStart: DragEventHandler<HTMLButtonElement>;
   onDragEnd: DragEventHandler<HTMLButtonElement>;
-  onKeyDown: KeyboardEventHandler<HTMLButtonElement>;
+  onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
 }
 export type ReorderTableRow = (rowId: string, beforeId: string | null, clearSorts: boolean) => Promise<unknown>;
 const TABLE_ROW_DRAG = 'application/x-quilt-table-row';
@@ -295,7 +295,9 @@ export function TableGrid({
     scope: string; x: number; y: number; origin: HTMLElement | null;
   }>();
   const draggingRow = useRef<{ scope: string; key: string }>(null);
-  const [rowInsertion, setRowInsertion] = useState<{ key: string; side: 'before' | 'after' }>();
+  const [rowDrop, setRowDrop] = useState<
+    { kind: 'row'; key: string; side: 'before' | 'after' } | { kind: 'group'; key: string }
+  >();
   const [sortedDrop, setSortedDrop] = useState<{ scope: string; rowId: string; beforeId: string | null }>();
   const [clipboardBusy, setClipboardBusy] = useState(false);
   const [clipboardError, setClipboardError] = useState('');
@@ -336,6 +338,9 @@ export function TableGrid({
         }))
     : [];
   const grouped = !!groupProperty;
+  const groupsByKey = new Map(sortedGroups.map((group) => [group.key, group]));
+  const canChangeGroup = !!onUpdate && !readOnly && !!groupProperty && !derived.has(groupProperty.type) &&
+    sortedGroups.length > 1;
   const placements = grouped
     ? sortedGroups.flatMap((group) => (isCollapsed(group.key) ? [] : group.placements))
     : visible.map((row) => place(row));
@@ -363,13 +368,20 @@ export function TableGrid({
   const placementIndexes = new Map(placements.map(({ key }, index) => [key, index]));
   const siblingPlacement = (first: RowPlacement, second: RowPlacement) =>
     first.groupKey === second.groupKey && first.row.parentRowId === second.row.parentRowId;
+  const canChangeRowGroup = ({ row, groupKey }: RowPlacement) =>
+    canChangeGroup && groupKey !== undefined && (!outline || outline.entries.get(row.id)?.rootId === row.id);
+  const groupDropValue = (placement: RowPlacement, target: (typeof sortedGroups)[number]) => {
+    if (!groupProperty || !canChangeRowGroup(placement) || placement.groupKey === target.key) return;
+    const source = placement.groupKey === undefined ? undefined : groupsByKey.get(placement.groupKey);
+    if (source) return groupBucketCellValue(groupProperty, target, rowValue(data, placement.row, groupProperty), source);
+  };
   const draggedPlacement = () => {
     const drag = draggingRow.current;
     return drag?.scope === reorderScope ? placements[placementIndexes.get(drag.key) ?? -1] : undefined;
   };
   const clearRowDrag = () => {
     draggingRow.current = null;
-    setRowInsertion(undefined);
+    setRowDrop(undefined);
   };
   const movePlacement = (source: RowPlacement, target: RowPlacement, side: 'before' | 'after') => {
     if (!onReorderRow || readOnly || !siblingPlacement(source, target)) return;
@@ -388,7 +400,7 @@ export function TableGrid({
       event.dataTransfer.setData(TABLE_ROW_DRAG, placement.key);
     },
     onDragEnd: clearRowDrag,
-    onKeyDown: (event) => {
+    onKeyDown: onReorderRow ? (event) => {
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
           (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
       const siblings = placements.filter((candidate) => siblingPlacement(placement, candidate));
@@ -398,7 +410,7 @@ export function TableGrid({
       event.preventDefault();
       event.stopPropagation();
       movePlacement(placement, target, up ? 'before' : 'after');
-    },
+    } : undefined,
   });
   const activeInteraction = interaction &&
     placementIndexes.has(interaction.position.placementKey) &&
@@ -891,23 +903,26 @@ export function TableGrid({
       aria-selected={selection.enabled ? selected : undefined}
       data-conditional-color={colors?.row}
       data-subitem-depth={outline?.entries.get(row.id)?.depth}
-      data-table-row-insert={rowInsertion?.key === key && draggingRow.current?.scope === reorderScope ? rowInsertion.side : undefined}
+      data-table-row-insert={rowDrop?.kind === 'row' && rowDrop.key === key &&
+        draggingRow.current?.scope === reorderScope ? rowDrop.side : undefined}
       onContextMenu={hasRowActions ? (event) => openTableRowMenu(event, placement) : undefined}
       onDragOver={onReorderRow && !readOnly ? (event) => {
         const moved = draggedPlacement();
         if (!moved || moved.key === key || !siblingPlacement(moved, placement)) {
-          if (draggingRow.current && rowInsertion) setRowInsertion(undefined);
+          if (draggingRow.current && rowDrop?.kind === 'row') setRowDrop(undefined);
           return;
         }
         event.preventDefault();
         event.dataTransfer.dropEffect = 'move';
         const rect = event.currentTarget.getBoundingClientRect();
         const side = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-        if (rowInsertion?.key !== key || rowInsertion.side !== side) setRowInsertion({ key, side });
+        if (rowDrop?.kind !== 'row' || rowDrop.key !== key || rowDrop.side !== side)
+          setRowDrop({ kind: 'row', key, side });
       } : undefined}
       onDrop={onReorderRow && !readOnly ? (event) => {
         const moved = draggedPlacement();
-        if (!moved || event.dataTransfer.getData(TABLE_ROW_DRAG) !== moved.key) return;
+        if (!moved || moved.key === key || !siblingPlacement(moved, placement) ||
+            event.dataTransfer.getData(TABLE_ROW_DRAG) !== moved.key) return;
         event.preventDefault();
         clearRowDrag();
         const rect = event.currentTarget.getBoundingClientRect();
@@ -915,7 +930,7 @@ export function TableGrid({
       } : undefined}
     >
       {hasRowActions && <td role="presentation" className={rowHandleClass}>
-        {actions(row, onReorderRow && !readOnly ? dragHandle(placement) : undefined)}
+        {actions(row, !readOnly && (onReorderRow || canChangeRowGroup(placement)) ? dragHandle(placement) : undefined)}
       </td>}
       {properties.map((property, columnIndex) => {
         const position = { placementKey: key, propertyId: property.id },
@@ -1318,7 +1333,29 @@ export function TableGrid({
             const cell = groupBucketCellValue(groupProperty, group);
             const initialCells = cell === undefined ? undefined : { [groupProperty.id]: cell };
             return (
-              <tbody key={identity} className="qdb-table-group" data-group-key={group.key} aria-label={groupName}>
+              <tbody key={identity} className="qdb-table-group" data-group-key={group.key} aria-label={groupName}
+                data-table-group-drop={rowDrop?.kind === 'group' && rowDrop.key === group.key &&
+                  draggingRow.current?.scope === reorderScope || undefined}
+                onDragOver={canChangeGroup ? (event) => {
+                  const moved = draggedPlacement();
+                  if (!moved || groupDropValue(moved, group) === undefined) {
+                    if (rowDrop?.kind === 'group') setRowDrop(undefined);
+                    return;
+                  }
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'move';
+                  if (rowDrop?.kind !== 'group' || rowDrop.key !== group.key)
+                    setRowDrop({ kind: 'group', key: group.key });
+                } : undefined}
+                onDrop={canChangeGroup ? (event) => {
+                  const moved = draggedPlacement();
+                  if (!moved || event.dataTransfer.getData(TABLE_ROW_DRAG) !== moved.key) return;
+                  const value = groupDropValue(moved, group);
+                  if (value === undefined) return;
+                  event.preventDefault();
+                  clearRowDrag();
+                  onUpdate?.(moved.row, groupProperty, value);
+                } : undefined}>
                 <tr className="qdb-group-row">
                   <td colSpan={columnCount}>
                     <button

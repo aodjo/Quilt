@@ -1149,6 +1149,9 @@
 .qdb-table .qdb-row-handle-cell .qdb-row-actions[draggable='true']:active { cursor: grabbing; }
 .qdb-table tr[data-table-row-insert='before'] > td { box-shadow: inset 0 2px var(--accent); }
 .qdb-table tr[data-table-row-insert='after'] > td { box-shadow: inset 0 -2px var(--accent); }
+.qdb-table tbody[data-table-group-drop] > :is(.qdb-group-row, .qdb-new-row) > td {
+  background-color: color-mix(in srgb, var(--accent) 12%, var(--bg-primary));
+}
 .qdb-value-cell,
 .qdb-title-cell {
   min-height: 34px;

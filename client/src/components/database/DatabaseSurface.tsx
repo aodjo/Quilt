@@ -164,7 +164,7 @@ function RowActions({
         popoverTarget={id}
         aria-label={t('dbx.rowActions')}
         aria-haspopup="menu"
-        aria-keyshortcuts={dragHandle ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+        aria-keyshortcuts={dragHandle?.onKeyDown ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
         draggable={!!dragHandle}
         {...dragHandle}
         data-table-row-action-trigger={tableHandle ? rowId : undefined}
