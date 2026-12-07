@@ -10,7 +10,7 @@ import type { AccountPageViewMode, PageAnalytics, PageAnalyticsPeriod, PageViewM
   WorkspacePageAnalyticsPolicy } from '../../../worker/src/lib/page-analytics-types';
 import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
 import type { LibraryResult, LibraryPreferences, LibraryTrashResult } from '../../../worker/src/lib/library-types';
-import type { LibraryMoveDestination, LibraryMoveRequest, LibraryMoveResult, LibraryNestedMoveHistoryRequest,
+import type { LibraryDatabasePlacement, LibraryMoveDestination, LibraryMoveRequest, LibraryMoveResult, LibraryNestedMoveHistoryRequest,
   LibraryNestedMoveHistoryResult, LibraryRowImportHistoryRequest } from '../../../worker/src/lib/library-move-types';
 import type { WorkspaceCopyRequest, WorkspaceCopyResult } from '../../../worker/src/lib/workspace-copy-types';
 import type { DatabaseRowMoveRequest, DatabaseRowMoveResult, DatabaseRowMoveUndoResult } from '../../../worker/src/lib/database-row-move-types';
@@ -1535,10 +1535,11 @@ export function databaseRowPage(id: string, rowId: string, workspaceId?: string 
 }
 
 export function moveDatabaseRows(id: string, rowIds: string[], destination: LibraryMoveDestination,
-  workspaceId: string, confirmation?: string, placement?: Pick<DatabaseRowMoveRequest, 'insertAtStart' | 'sibling'>) {
+  workspaceId: string, confirmation?: string, options?: Pick<DatabaseRowMoveRequest, 'insertAtStart' | 'sibling'> &
+    { placement?: LibraryDatabasePlacement }) {
   return request<DatabaseRowMoveResult>(`${BASE}/database/${encodeURIComponent(id)}/rows/move`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Workspace-Id': workspaceId },
-    body: JSON.stringify({ rowIds, destination, confirmation, ...placement }),
+    body: JSON.stringify({ rowIds, destination, confirmation, ...options }),
   });
 }
 

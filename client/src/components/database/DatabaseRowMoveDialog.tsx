@@ -64,14 +64,17 @@ export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, 
     let result: api.DatabaseRowMoveResult | undefined;
     try {
       await history.writeBarrier();
-      if (!await beforeMove()) throw new Error(t('page.actions.moveWaitForSave'));
+      if (!await beforeMove() || (await sidebarTarget?.beforeMove?.()) === false)
+        throw new Error(t('page.actions.moveWaitForSave'));
       const source = items.some(({ rowId }) => !rowId) ? await api.fetchDatabase(databaseId, undefined, workspace.id) : undefined;
       const rowIds = items.map(({ rowId, pageId }) => rowId ?? source?.rows.find((row) => row.pageId === pageId)?.id);
       if (!rowIds.every((id): id is string => !!id)) throw new Error(t('dbx.row.moveChanged'));
+      if (api.getWorkspaceId() !== workspaceId) return;
       const confirmation = loss && JSON.stringify(loss.destination) === JSON.stringify(destination) ? loss.result.confirmation : undefined;
       const write = api.moveDatabaseRows(databaseId, rowIds, destination, workspace.id, confirmation, sidebarTarget && {
-        insertAtStart: destination.kind === 'database' ? true : undefined,
+        insertAtStart: destination.kind === 'database' && !sidebarTarget.placement ? true : undefined,
         sibling: sidebarTarget.sibling,
+        placement: sidebarTarget.placement,
       });
       history.trackWrite(write);
       result = await write;

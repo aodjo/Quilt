@@ -1072,6 +1072,7 @@ export function DatabaseSurface({
         databaseId={databaseId}
         tablePageDropRegion={tablePageDropRegion}
         sidebarDocumentTarget={sidebarDocumentTarget}
+        quickSearchActive={!!query?.trim()}
         data={data}
         view={view}
         rows={rows.slice(0, limit)}

@@ -16,7 +16,7 @@ import { MAX_LIBRARY_MOVE_PAGES } from '../../../../worker/src/lib/library-move-
 import { canCommentOnProperty, supportsPropertyComments } from '../../../../worker/src/lib/database-property-comments';
 import { aggregate, rowValue, seedNewTablePasteRow, valueText } from '../../lib/databaseView';
 import { readTableClipboard, writeTableClipboard } from '../../lib/databaseTableClipboard';
-import { SIDEBAR_DOCUMENT_DRAG, startDatabaseRowSidebarDrag, TABLE_ROW_DRAG, type DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
+import { databaseRowSidebarDrag, SIDEBAR_DOCUMENT_DRAG, startDatabaseRowSidebarDrag, TABLE_ROW_DRAG, type DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
 import type { LibraryDatabaseDropPosition } from '../../../../worker/src/lib/library-move-types';
 import { canImportIntoDatabaseGroup } from '../../../../worker/src/lib/database-grouping';
 import {
@@ -66,6 +66,7 @@ interface Props {
   databaseId?: string;
   tablePageDropRegion?: RefObject<HTMLElement | null>;
   sidebarDocumentTarget?: SidebarDocumentTarget;
+  quickSearchActive: boolean;
   data: DbData;
   view: DbView;
   rows: DbRow[];
@@ -112,7 +113,7 @@ interface RowPlacement {
   groupKey?: string;
 }
 type RowDropSide = 'before' | 'after';
-type RowDropPosition = { target: RowPlacement; side: RowDropSide };
+type RowDropPosition = { target: RowPlacement; side: RowDropSide; edge?: RowDropSide };
 const tableEdgeKey = (groupKey: string | undefined, edge: RowDropSide) => JSON.stringify(['edge', groupKey, edge]);
 interface CellInteraction {
   position: Position;
@@ -261,6 +262,7 @@ export function TableGrid({
   databaseId,
   tablePageDropRegion,
   sidebarDocumentTarget,
+  quickSearchActive,
   data,
   view,
   rows: visible,
@@ -326,7 +328,7 @@ export function TableGrid({
   const dismissSidebarDrag = useRef<() => void>(undefined);
   const rowDragEscape = useRef<AbortController>(undefined);
   const [rowDrop, setRowDrop] = useState<
-    { kind: 'row'; key: string; side: RowDropSide } |
+    { kind: 'row' | 'transfer'; key: string; side: RowDropSide } |
     { kind: 'import'; key: string; side: RowDropSide | 'inside' } |
     { kind: 'group' | 'sub-item'; key: string }
   >();
@@ -384,6 +386,9 @@ export function TableGrid({
         }))
     : [];
   const grouped = !!groupProperty;
+  const transferTarget = !readOnly && databaseId && sidebarDocumentTarget &&
+    !grouped && !view.sorts.length && !view.filters.length && !quickSearchActive
+    ? { databaseId, ...sidebarDocumentTarget } : undefined;
   const canInsertSidebarPage = !groupProperty || canImportIntoDatabaseGroup(groupProperty);
   const sidebarImport = useSidebarDocumentImport(databaseId, view.id, readOnly ? undefined : sidebarDocumentTarget);
   const groupsByKey = new Map(sortedGroups.map((group) => [group.key, group]));
@@ -613,28 +618,49 @@ export function TableGrid({
     indicatorSide?: RowDropSide,
     importPosition?: LibraryDatabaseDropPosition,
   ) => {
-    if (readOnly || (!onReorderRow && !onReparentRows && !sidebarImport.receive)) return {};
-    const indicator = rowDrop?.key === key && (rowDrop.kind === 'import' ||
+    if (readOnly || (!onReorderRow && !onReparentRows && !sidebarImport.receive && !transferTarget)) return {};
+    const indicator = rowDrop?.key === key && (rowDrop.kind === 'import' || rowDrop.kind === 'transfer' ||
       (rowDrop.kind === 'row' && draggingRow.current?.scope === reorderScope)) ? rowDrop.side : undefined;
     const handleSidebarDocument = (event: DragEvent<HTMLTableRowElement>, position: RowDropPosition | undefined) => {
       if (!event.dataTransfer.types.includes(SIDEBAR_DOCUMENT_DRAG)) return false;
       const propertyCell = event.target instanceof Element ? event.target.closest('td[data-property-id]') : null;
-      if (position && propertyCell?.parentElement === event.currentTarget) {
-        const { top, bottom, height } = event.currentTarget.getBoundingClientRect();
-        const edge = Math.min(8, height / 4);
-        if (event.clientY >= top + edge && event.clientY < bottom - edge)
-          return sidebarImportDrop(event, key, { insideRowId: position.target.row.id }, 'inside');
-      }
+      if (position && !indicatorSide && !position.edge && propertyCell?.parentElement === event.currentTarget)
+        return sidebarImportDrop(event, key, { insideRowId: position.target.row.id }, 'inside');
       const target = importPosition ?? (position && sidebarGroupPosition(
         { position: position.side, rowId: position.target.row.id }, position.target.groupKey,
       ));
       return sidebarImportDrop(event, key, target, indicatorSide ?? position?.side ?? 'before');
     };
+    const handleCrossTableMove = (event: DragEvent<HTMLTableRowElement>, position: RowDropPosition | undefined) => {
+      const drag = databaseRowSidebarDrag(event.currentTarget, event.dataTransfer);
+      if (!drag || drag.sourceId === databaseId) return false;
+      if (!transferTarget || !position?.edge || position.target.row.parentRowId) {
+        if (rowDrop?.kind === 'transfer') setRowDrop(undefined);
+        return true;
+      }
+      const { edge: side, target: { row } } = position;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      if (event.type === 'drop') {
+        setRowDrop(undefined);
+        if (event.dataTransfer.getData(TABLE_ROW_DRAG) !== drag.key) return true;
+        event.stopPropagation();
+        drag.moveTo({
+          title: data.title || view.name || t('common.untitled'),
+          destination: { kind: 'database', databaseId: transferTarget.databaseId },
+          placement: { viewId: view.id, rowId: row.id, position: side, linked: transferTarget.linked },
+          beforeMove: transferTarget.beforeMove,
+        });
+      } else if (rowDrop?.kind !== 'transfer' || rowDrop.key !== key || rowDrop.side !== side) {
+        setRowDrop({ kind: 'transfer', key, side });
+      }
+      return true;
+    };
     return {
       'data-table-row-insert': indicator,
       onDragOver(event: DragEvent<HTMLTableRowElement>) {
         const position = resolve(event);
-        if (handleSidebarDocument(event, position)) return;
+        if (handleSidebarDocument(event, position) || handleCrossTableMove(event, position)) return;
         const source = draggedPlacement();
         const plan = source && rowDropPlan(source, position);
         if (!plan) {
@@ -646,12 +672,14 @@ export function TableGrid({
         markRowDrop(key, indicatorSide ?? plan.side);
       },
       onDragLeave(event: DragEvent<HTMLTableRowElement>) {
-        if (indicator && (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)))
-          setRowDrop((current) => current?.key === key && (current.kind === 'row' || current.kind === 'import') ? undefined : current);
+        if (indicator && (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))) {
+          setRowDrop((current) => current?.key === key &&
+            (current.kind === 'row' || current.kind === 'import' || current.kind === 'transfer') ? undefined : current);
+        }
       },
       onDrop(event: DragEvent<HTMLTableRowElement>) {
         const position = resolve(event);
-        if (handleSidebarDocument(event, position)) return;
+        if (handleSidebarDocument(event, position) || handleCrossTableMove(event, position)) return;
         const source = draggedPlacement();
         if (!source || event.dataTransfer.getData(TABLE_ROW_DRAG) !== source.key) return;
         const plan = rowDropPlan(source, position);
@@ -734,13 +762,14 @@ export function TableGrid({
     }
     return () => controller.abort();
   }, [tablePageDropRegion, canDropOnPage]);
-  const canReceiveSidebarPage = !!sidebarImport.receive;
+  const canReceiveExternalRow = !!sidebarImport.receive || !!transferTarget;
   useEffect(() => {
-    if (!canReceiveSidebarPage) return;
-    const clear = () => setRowDrop((current) => current?.kind === 'import' ? undefined : current);
+    if (!canReceiveExternalRow) return;
+    const clear = () => setRowDrop((current) =>
+      current?.kind === 'import' || current?.kind === 'transfer' ? undefined : current);
     document.addEventListener('dragend', clear);
     return () => document.removeEventListener('dragend', clear);
-  }, [canReceiveSidebarPage]);
+  }, [canReceiveExternalRow]);
   const dragHandle = (placement: RowPlacement): TableRowDragHandle => ({
     onDragStart: (event) => {
       rowDragEscape.current?.abort();
@@ -1290,7 +1319,9 @@ export function TableGrid({
       {...rowDropProps(key, (event) => {
         const rect = event.currentTarget.getBoundingClientRect();
         const side = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-        return { target: placement, side };
+        const edgeSize = Math.min(8, rect.height / 4);
+        const edge = event.clientY < rect.top + edgeSize || event.clientY >= rect.bottom - edgeSize ? side : undefined;
+        return { target: placement, side, edge };
       })}
     >
       {hasRowActions && <td role="presentation" className={rowHandleClass}>
