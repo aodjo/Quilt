@@ -14,7 +14,7 @@ export interface MoveRedoSnapshot {
   sibling?: DatabaseRowMoveSiblingSnapshot;
   rowViewPlacement?: StoredMoveUndo['rowViewPlacement'];
   placement: LibraryDestinationPlacement;
-  moved: Array<{ sourceRowId: string; pageId: string; pageCreatedAt: number }>;
+  moved: Array<Pick<StoredMoveUndo['moved'][number], 'pageId' | 'pageCreatedAt' | 'titleChange'> & { sourceRowId: string }>;
   sourceFingerprint: string;
   sourceProperties: PropertyShape[];
   sourceLinks: string;

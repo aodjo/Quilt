@@ -12,6 +12,7 @@ import { rowMoveRawFingerprint, storeRowMoveUndo, undoRowsFingerprint, type Move
 import { placeDatabaseRowsBesideSibling, readDatabaseRowMoveSibling } from './database-row-move-sibling';
 import { guardRowMoveRedo, readRowMoveRedo, rowMoveSourceLinks, type MoveRedoSnapshot } from './database-row-move-redo-receipt';
 import { planDatabaseRowViewPlacement } from './database-row-view-placement';
+import { databaseRowMoveTitleStatements } from './database-row-move-title';
 import {
   activeRowMovePairTo, guardRowMoveReciprocalMapping, guardRowMoveReciprocalPeer, mapRowMoveLocalSelfProperties,
   planRowMoveReciprocalPeers, rowMoveLocalSelfPropertyShapes, saveRowMoveReciprocalPeers,
@@ -462,8 +463,23 @@ export async function moveDatabaseRows(
     throw new DatabaseRowMoveError('destinationUnavailable');
   }
   if (positioned) added = positioned.added;
+  const targetTitleId = targetBase?.schema.properties.find(({ type }) => type === 'title')?.id;
+  const filteredTitles = positioned?.snapshot.titleContains !== undefined && targetTitleId
+    ? pages.map(({ id, createdAt, title }, index) => ({
+      id, createdAt, before: title, after: String(added[index]!.cells[targetTitleId] ?? ''),
+    }))
+    : [];
+  const titleChanges = filteredTitles.map(({ before, after }) => before !== after ? { before, after } : undefined);
+  if (replay && pages.some((_page, index) => {
+    const recorded = replay.snapshot.moved[index]?.titleChange;
+    const computed = titleChanges[index];
+    return recorded?.before !== computed?.before || recorded?.after !== computed?.after;
+  })) return redoConflict();
   if (propertyLoss) {
-    const confirmation = await fingerprint(positioned ? [...propertyLoss.fields, positioned.confirmationKey] : propertyLoss.fields);
+    const confirmation = await fingerprint([
+      ...propertyLoss.fields, ...(positioned ? [positioned.confirmationKey] : []),
+      ...filteredTitles.map(({ before, after }, index) => [pages[index]!.source.id, before, after]),
+    ]);
     if (confirmation !== request.confirmation)
       throw new DatabaseRowMoveError('propertyLoss', propertyLoss.losses, confirmation, propertyLoss.structure);
   }
@@ -533,6 +549,9 @@ export async function moveDatabaseRows(
   }
   statements.push(...saveRowMoveReciprocalPeers(db, reciprocal.peers, guardKey, actorId, authorName, stamp));
   statements.push(...moveStatements(db, guard, commit));
+  if (target && filteredTitles.length) statements.push(...databaseRowMoveTitleStatements(db, {
+    workspaceId, parentId: target.page.id, actorId, commit: guardKey, stamp, edits: filteredTitles,
+  }));
   if (sibling) statements.push(...placeDatabaseRowsBesideSibling(db, actorId, workspaceId, destinationPlacement, sibling, result.movedIds, commit));
   statements.push(db.prepare(`SELECT CASE WHEN NOT (${wasSaved}) OR NOT EXISTS(
     SELECT 1 FROM json_each(?) expected LEFT JOIN pages_meta active ON active.id=expected.value ->> '$.id'
@@ -569,6 +588,7 @@ export async function moveDatabaseRows(
         source, pageId: id, pageCreatedAt: createdAt,
         sortOrder: hydrate ? index : sortOrder,
         ...(added[index] && { targetRowId: added[index]!.id }),
+        ...(titleChanges[index] && { titleChange: titleChanges[index] }),
       })),
       sourceOrder: source.data.rows.map(({ id }) => id),
       sourceViews: source.data.views.flatMap(({ id, rowOrder }) =>

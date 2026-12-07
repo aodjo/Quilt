@@ -14,6 +14,7 @@ export interface UndoMovedRow {
   pageCreatedAt: number;
   sortOrder: number;
   targetRowId?: string;
+  titleChange?: { before: string; after: string };
 }
 
 export interface MoveUndoSnapshot {

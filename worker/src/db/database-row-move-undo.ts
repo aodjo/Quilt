@@ -12,6 +12,7 @@ import {
 } from './database-row-move-undo-receipt';
 import { rowMoveSourceLinks, storeRowMoveRedo, type MoveRedoSnapshot } from './database-row-move-redo-receipt';
 import { undoDatabaseRowViewPlacement } from './database-row-view-placement';
+import { databaseRowMoveTitleStatements } from './database-row-move-title';
 import { guardRowMoveReciprocalPeer, planRowMoveReciprocalPeers, saveRowMoveReciprocalPeers } from './database-row-move-reciprocal';
 import { moveStatements, readLibraryDestination, rowPlacementGuard, type MoveParameters } from './library-move';
 import { workspaceActivityActor } from './workspace-activity';
@@ -171,8 +172,15 @@ export async function undoDatabaseRowMove(
     .bind(JSON.stringify(undo.moved.map(({ pageId, pageCreatedAt }) => ({ pageId, pageCreatedAt }))),
       workspaceId, placement.id, placement.scope, placement.teamId).all<CurrentPage>();
   if (currentPages.results.length !== undo.moved.length) return conflict();
-  const { data: sourceData, restored } = restoreSource(source.data, undo,
-    new Map(currentPages.results.map(({ id, title }) => [id, title])), actorId, stamp);
+  const restoredTitles = new Map(currentPages.results.map(({ id, title }) => [id, title]));
+  const titleEdits = undo.moved.flatMap(({ pageId, pageCreatedAt, titleChange }) => titleChange ? [{
+    id: pageId, createdAt: pageCreatedAt, before: titleChange.after, after: titleChange.before,
+  }] : []);
+  for (const { id, before, after } of titleEdits) {
+    if (restoredTitles.get(id) !== before) return conflict();
+    restoredTitles.set(id, after);
+  }
+  const { data: sourceData, restored } = restoreSource(source.data, undo, restoredTitles, actorId, stamp);
   const nextDestination = target ? await removeFromDestination(target, undo) : null;
   const positioned = undo.rowViewPlacement && target && nextDestination ? await undoDatabaseRowViewPlacement(db, {
     actorId, workspaceId, target, data: nextDestination.data, snapshot: undo.rowViewPlacement,
@@ -221,6 +229,9 @@ export async function undoDatabaseRowMove(
   statements.push(...saveRowMoveReciprocalPeers(db, reciprocal.peers, sourceGuard, actorId, authorName, stamp));
   statements.push(...verifyTransferReferences(db, source.page, restored, sourceData.schema.properties, actorId, sourceGuard));
   statements.push(...moveStatements(db, reverse, commit));
+  if (titleEdits.length) statements.push(...databaseRowMoveTitleStatements(db, {
+    workspaceId, parentId: databaseId, actorId, commit: sourceGuard, stamp, edits: titleEdits,
+  }));
   const restoredPlacement = JSON.stringify(undo.moved.map(({ pageId, pageCreatedAt, sortOrder }) =>
     ({ id: pageId, createdAt: pageCreatedAt, order: sortOrder })));
   statements.push(
@@ -256,7 +267,9 @@ export async function undoDatabaseRowMove(
     ...(undo.targetStartCount && { targetStartCount: undo.targetStartCount }),
     ...(undo.sibling && { sibling: undo.sibling }),
     ...(undo.rowViewPlacement && { rowViewPlacement: undo.rowViewPlacement }),
-    moved: undo.moved.map(({ source, pageId, pageCreatedAt }) => ({ sourceRowId: source.id, pageId, pageCreatedAt })),
+    moved: undo.moved.map(({ source, pageId, pageCreatedAt, titleChange }) => ({
+      sourceRowId: source.id, pageId, pageCreatedAt, ...(titleChange && { titleChange }),
+    })),
     sourceFingerprint: await undoRowsFingerprint(restored, sourceTitleId),
     sourceProperties: undo.sourceProperties,
     sourceLinks: rowMoveSourceLinks(databaseId, sourceData, new Set(result.restoredIds)),
