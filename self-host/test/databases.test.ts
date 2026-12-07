@@ -6115,6 +6115,77 @@ test('Select-group drops assign the target option without discarding unrelated p
   }
 });
 
+test('Status group headings and add rows assign the target status and honor group-relative order', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Grouped boundary destination');
+    const endpoint = `/api/database/${target.id}`;
+    const read = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    const save = async (action: DbMutation) => {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'source-phase', name: 'Phase', type: 'status', options: [
+      { id: 'source-queued', name: 'Source queued', color: 'gray', statusCategory: 'todo' },
+    ] } });
+    await save({ type: 'property.add', property: { id: 'target-phase', name: 'Phase', type: 'status', options: [
+      { id: 'target-queued', name: 'Target queued', color: 'gray', statusCategory: 'todo' },
+      { id: 'target-done', name: 'Done', color: 'green', statusCategory: 'complete' },
+    ] } });
+    for (const id of ['first-in-empty', 'group-tail', 'group-heading']) {
+      await f.addRow(id, id, { 'source-phase': 'source-queued' });
+    }
+    const stamp = new Date().toISOString();
+    await save({ type: 'row.add', row: { id: 'existing-queued', cells: { title: 'Queued', 'target-phase': 'target-queued' },
+      createdAt: stamp, updatedAt: stamp } });
+    const viewId = (await read()).views[0]!.id;
+    const configure = (hideEmpty: boolean, hidden?: string[]) => save({ type: 'view.update', id: viewId, patch: {
+      groupBy: 'target-phase', groupSettings: { propertyId: 'target-phase', mode: 'exact', hideEmpty, hidden },
+    } });
+    const move = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body,
+      { 'X-Workspace-Id': f.workspace.id });
+    const group = { propertyId: 'target-phase', key: chartValueKey('target-done') };
+    const transfer = (row: string, position: 'first' | 'last') => move({
+      rowIds: [row], destination: { kind: 'database', databaseId: target.id }, placement: { viewId, position, group },
+    });
+    await configure(true);
+    assert.equal((await transfer('first-in-empty', 'first')).status, 404);
+    await configure(false, [group.key]);
+    assert.equal((await transfer('first-in-empty', 'first')).status, 404);
+    await configure(false);
+    const first = await transfer('first-in-empty', 'first');
+    assert.equal(first.status, 200, await first.clone().text());
+    const { rows: [arrival], undoId } = await first.json() as {
+      rows: Array<{ rowId: string; pageId: string }>; undoId: string;
+    };
+    assert.ok(arrival && undoId);
+    const order = async () => (await read()).views[0]?.rowOrder;
+    assert.deepEqual(await order(), [arrival.rowId, 'existing-queued']);
+    await configure(true);
+    const last = await transfer('group-tail', 'last');
+    assert.equal(last.status, 200, await last.clone().text());
+    const head = await transfer('group-heading', 'first');
+    assert.equal(head.status, 200, await head.clone().text());
+    assert.deepEqual(await order(), ['group-heading', arrival.rowId, 'group-tail', 'existing-queued']);
+    assert.deepEqual((await read()).rows.map((row) => [row.id, row.cells['target-phase']]), [
+      ['group-heading', 'target-done'], [arrival.rowId, 'target-done'], ['group-tail', 'target-done'], ['existing-queued', 'target-queued'],
+    ]);
+    const undone = await move({ undoId }, '/undo');
+    assert.equal(undone.status, 200, await undone.clone().text());
+    assert.deepEqual(await order(), ['group-heading', 'group-tail', 'existing-queued']);
+    const restored = (await f.get()).rows[0];
+    assert.equal(restored?.pageId, arrival.pageId);
+    assert.equal(restored?.cells['source-phase'], 'source-queued');
+    const { redoId } = await undone.json() as { redoId: string };
+    const redone = await move({ redoId }, '/redo');
+    assert.equal(redone.status, 200, await redone.clone().text());
+    assert.deepEqual(await order(), [arrival.rowId, 'group-heading', 'group-tail', 'existing-queued']);
+    assert.equal((await read()).rows.find(({ id }) => id === arrival.rowId)?.pageId, arrival.pageId);
+  } finally {
+    await f.close();
+  }
+});
+
 test('relation picker creation checks both ACLs and rolls back stale targets or revoked access', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);
