@@ -1441,7 +1441,7 @@ function DatabasePanel({
         }
         onReorderTableRow={canConfigure && !archivedOnly ? reorderTableRow : undefined}
         onReparentTableRows={canConfigure && data.subItemsEnabled && !archivedOnly ? (move) =>
-          mutate({ type: 'view.row.parentMove', id: view.id, expectedRevision: data.revision, ...move }) : undefined}
+          mutate({ type: 'view.row.parentMove', id: view.id, expectedRevision: data.revision, historyId: crypto.randomUUID(), ...move }) : undefined}
         confirmTableReorderSorts={!!savedView?.sorts.length}
         onDependencyChange={canEdit && data.dependencies ? changeDependency : undefined}
         onTimelineTableVisibility={

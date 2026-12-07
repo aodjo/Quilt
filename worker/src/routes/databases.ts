@@ -92,7 +92,7 @@ import {
 import { formUploadKey, isFormFileKey, MAX_FORM_FILE_BYTES, MAX_FORM_FILES_PER_QUESTION } from '../lib/database-form-files';
 import { pruneDependencyLinks } from '../lib/database-dependencies';
 import { databaseUniqueId, parseDatabaseUniqueId } from '../lib/database-unique-id';
-import { applyDatabaseRowHistory, databaseRowHistoryDiff, databaseViewOrderHistoryDiff, DatabaseRowHistoryConflictError } from '../lib/database-row-history';
+import { applyDatabaseRowHistory, databaseRowHistoryDiff, databaseRowParentHistoryDiff, databaseViewOrderHistoryDiff, DatabaseRowHistoryConflictError } from '../lib/database-row-history';
 import {
   databaseRowHistoryEntry,
   databaseRowHistoryPrecondition,
@@ -1998,8 +1998,9 @@ async function reorderLinkedTableRows(c: Context<AppEnv>) {
     const next = normalizeDatabase({ ...applied, structureLock: old.data.structureLock, views: old.data.views, defaultViewId: old.data.defaultViewId });
     await validateReferences(db, actorId, source, next, old.data);
     const viewJson = JSON.stringify(applied.views[0]);
-    const diff = history && databaseViewOrderHistoryDiff(view, applied.views[0]!, true);
-    const rowHistory = history && { ...history, changed: !!diff?.viewOrder, diff };
+    const parentDiff = history && body.action.type === 'view.row.parentMove' && databaseRowParentHistoryDiff(old.data, applied);
+    const diff = history && (parentDiff || databaseViewOrderHistoryDiff(view, applied.views[0]!, true));
+    const rowHistory = history && { ...history, changed: !!(diff?.parents?.length || diff?.viewOrder), diff };
     if (!await commit(db, source, old, next, [], changed, undefined, workspaceActivityActor(c.get('user')), {
       linkedViewWrite: { id: linkId, oldViewJson: link.view_json, viewJson, destination, destinationContent, actorId },
       editorId: actorId, trackRowEdits: body.action.type === 'view.row.groupMove' || body.action.type === 'view.row.parentMove', rowHistory,
@@ -3356,8 +3357,9 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
         const previous = old.data.views.find(({ id }) => id === action.id);
         const view = next.views.find(({ id }) => id === action.id);
         if (previous?.type !== 'table' || view?.type !== 'table') return deny('Table view required');
-        const diff = databaseViewOrderHistoryDiff(previous, view);
-        rowHistory = { ...historyIntent, changed: !!diff.viewOrder, diff };
+        const parentDiff = action.type === 'view.row.parentMove' && databaseRowParentHistoryDiff(old.data, next);
+        const diff = parentDiff || databaseViewOrderHistoryDiff(previous, view);
+        rowHistory = { ...historyIntent, changed: !!(diff.parents?.length || diff.viewOrder), diff };
       } else {
         rowHistory = { ...historyIntent, changed, ...(changed && { diff: databaseRowHistoryDiff(old.data, next) }) };
       }

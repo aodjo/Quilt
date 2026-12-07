@@ -3572,7 +3572,10 @@ export function applyDatabaseMutation(
         const order = [...new Set([...(target.rowOrder ?? []), ...byId.keys()])];
         const stationary = order.filter((key) => !selected.has(key));
         stationary.splice(before ? stationary.indexOf(before.id) : stationary.length, 0, ...rowIds);
-        if (!stationary.every((key, index) => key === order[index])) {
+        const onlySiblings = (key: string) => byId.get(key)?.parentRowId === parent?.id;
+        const previousOrder = changed ? order : order.filter(onlySiblings);
+        const nextOrder = changed ? stationary : stationary.filter(onlySiblings);
+        if (!nextOrder.every((key, index) => key === previousOrder[index])) {
           target.rowOrder = stationary;
           changed = true;
         }

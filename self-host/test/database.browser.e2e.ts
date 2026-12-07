@@ -11359,20 +11359,49 @@ try {
   };
   const waitForNativeParentMove = () => page.waitForResponse((response) => response.url().endsWith(`${dragSubItemsApi}/mutate`) &&
     response.request().postDataJSON()?.type === 'view.row.parentMove');
+  const branchRow = (table: Locator) => table.locator('tr[data-row-id="drag-branch"]');
+  const descendantRow = (table: Locator) => table.locator('tr[data-row-id="drag-descendant"]');
   await page.goto(`${origin}/${dragSubItems.id}`);
   await openSubItemDropRow(mainTable, 'drag-parent-a');
   const nesting = waitForNativeParentMove();
   await dragToSubItemDropRow(mainTable, 'drag-branch', 'drag-parent-a');
   assert.equal((await nesting).status(), 200);
+  const orderAfterNesting = (await getDragSubItems()).views[0]?.rowOrder;
+  await tableHistory(mainTable, dragSubItemsApi, 'undo');
+  assert.equal(await branchRow(mainTable).getAttribute('data-subitem-depth'), '0');
+  assert.equal(await descendantRow(mainTable).getAttribute('data-subitem-depth'), '1');
+  assert.deepEqual((await getDragSubItems()).views[0]?.rowOrder, orderAfterNesting);
+  await tableHistory(mainTable, dragSubItemsApi, 'redo');
+  assert.equal(await branchRow(mainTable).getAttribute('data-subitem-depth'), '1');
+  const beforeNoOp = (await getDragSubItems()).revision;
+  const samePosition = waitForNativeParentMove();
+  await dragToSubItemDropRow(mainTable, 'drag-branch', 'drag-parent-a');
+  const unchanged = (await (await samePosition).json()) as DbData;
+  assert.equal(unchanged.revision, beforeNoOp);
+  assert.equal(unchanged.rowHistory?.changed, false);
   await page.reload();
-  const branchRow = (table: Locator) => table.locator('tr[data-row-id="drag-branch"]');
-  const descendantRow = (table: Locator) => table.locator('tr[data-row-id="drag-descendant"]');
   await descendantRow(mainTable).waitFor();
   assert.equal(await branchRow(mainTable).getAttribute('data-subitem-depth'), '1');
   assert.equal(await descendantRow(mainTable).getAttribute('data-subitem-depth'), '2');
   const promoting = waitForNativeParentMove();
   await dragTableRowBefore(mainTable, 'drag-branch', 'drag-parent-b');
-  assert.equal((await promoting).status(), 200);
+  const promotingResponse = await promoting;
+  assert.equal(promotingResponse.status(), 200);
+  const promotionHistoryId = ((await promotingResponse.json()) as DbData).rowHistory?.id;
+  assert.ok(promotionHistoryId);
+  await mutate({ type: 'row.reparent', id: 'drag-parent-a', parentRowId: 'drag-descendant' }, dragSubItems.id);
+  const cyclicUndo = await owner.request.post(`${origin}${dragSubItemsApi}/mutate`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { type: 'row.history', direction: 'undo', historyId: promotionHistoryId, requestId: crypto.randomUUID() },
+  });
+  assert.equal(cyclicUndo.status(), 409);
+  const afterConflict = await getDragSubItems();
+  assert.equal(afterConflict.rows.find(({ id }) => id === 'drag-branch')?.parentRowId, undefined);
+  assert.equal(afterConflict.rows.find(({ id }) => id === 'drag-parent-a')?.parentRowId, 'drag-descendant');
+  await mutate({ type: 'row.reparent', id: 'drag-parent-a', parentRowId: null }, dragSubItems.id);
+  await tableHistory(mainTable, dragSubItemsApi, 'undo');
+  assert.equal(await branchRow(mainTable).getAttribute('data-subitem-depth'), '1');
+  await tableHistory(mainTable, dragSubItemsApi, 'redo');
   await page.reload();
   await descendantRow(mainTable).waitFor();
   assert.deepEqual(await tableRowIds(mainTable), ['drag-parent-a', 'drag-branch', 'drag-descendant', 'drag-parent-b']);
@@ -11395,6 +11424,14 @@ try {
   const linkedNesting = page.waitForResponse((response) => response.url().endsWith(`${dragSubItemsLinkApi}/row-move`));
   await dragToSubItemDropRow(linkedTable, 'drag-branch', 'drag-parent-b');
   assert.equal((await linkedNesting).status(), 200);
+  await mutate({ type: 'row.update', id: 'drag-descendant', cells: { title: 'Delta revised' } }, dragSubItems.id);
+  await tableHistory(linkedTable, dragSubItemsApi, 'undo');
+  assert.equal(await branchRow(linkedTable).getAttribute('data-subitem-depth'), '0');
+  assert.equal(await descendantRow(linkedTable).getAttribute('data-subitem-depth'), '1');
+  assert.ok((await descendantRow(linkedTable).textContent())?.includes('Delta revised'));
+  const linkedUndo = await request<{ data: DbData }>(owner, dragSubItemsLinkApi);
+  assert.deepEqual(linkedUndo.data.views[0]?.sorts, tableSort);
+  await tableHistory(linkedTable, dragSubItemsApi, 'redo');
   await page.reload();
   await descendantRow(linkedTable).waitFor();
   assert.equal(await branchRow(linkedTable).getAttribute('data-subitem-depth'), '1');
@@ -11415,7 +11452,7 @@ try {
   await subItemDropRow(linkedTable, 'drag-parent-a').getByRole('button').click();
   assert.equal((await addedFromSlot).status(), 200);
   assert.ok((await getDragSubItems()).rows.some(({ parentRowId }) => parentRowId === 'drag-parent-a'));
-  console.log('Verified: nesting, promoting, in-place sub-item creation, branch preservation, and sorted linked moves');
+  console.log('Verified: nesting and promoting preserve branches, undo and redo restore the parent, cyclic undo is rejected, and linked sorts are preserved');
   await page.goto(`${origin}/${sourcesHost.id}`);
 
   stage = 'choosing and dismissing a view when connecting an existing source';

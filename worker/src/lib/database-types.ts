@@ -690,7 +690,7 @@ export type DbTableRowParentMove = {
   parentRowId: string | null;
   beforeId: string | null;
   expectedRevision: number;
-  historyId?: never;
+  historyId?: string;
 };
 
 export type DbMutation =

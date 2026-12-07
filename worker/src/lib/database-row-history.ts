@@ -13,11 +13,20 @@ interface CellChange {
   after?: DbValue;
 }
 
+type RowIdentity = Pick<DbRow, 'id' | 'createdAt'>;
+
+interface ParentChange {
+  row: RowIdentity;
+  before?: RowIdentity;
+  after?: RowIdentity;
+}
+
 export interface DatabaseRowHistoryDiff {
   types: Record<string, DbPropertyType>;
   edits: Array<{ id: string; createdAt: string; cells: CellChange[] }>;
   appended: DbRow[];
   previousTail?: string;
+  parents?: ParentChange[];
   viewOrder?: {
     id: string;
     linked?: true;
@@ -37,6 +46,24 @@ export function databaseViewOrderHistoryDiff(before: DbView, after: DbView, link
     types: {}, edits: [], appended: [],
     ...(!sameValue(previous, next) && { viewOrder: { id: before.id, ...(linked && { linked: true as const }), before: previous, after: next } }),
   };
+}
+
+const rowIdentity = ({ id, createdAt }: DbRow): RowIdentity => ({ id, createdAt });
+
+export function databaseRowParentHistoryDiff(before: DbData, after: DbData): DatabaseRowHistoryDiff | undefined {
+  const originals = new Map(before.rows.map((row) => [row.id, row]));
+  const parents = after.rows.flatMap((row) => {
+    const previous = originals.get(row.id);
+    if (!previous || previous.parentRowId === row.parentRowId) return [];
+    const previousParent = previous.parentRowId ? originals.get(previous.parentRowId) : undefined;
+    const nextParent = row.parentRowId ? originals.get(row.parentRowId) : undefined;
+    return [{
+      row: rowIdentity(row),
+      before: previousParent && rowIdentity(previousParent),
+      after: nextParent && rowIdentity(nextParent),
+    }];
+  });
+  return parents.length ? { types: {}, edits: [], appended: [], parents } : undefined;
 }
 
 export function databaseRowHistoryDiff(before: DbData, after: DbData): DatabaseRowHistoryDiff {
@@ -105,6 +132,17 @@ export function applyDatabaseRowHistory(
     }
     updated.set(row.id, { ...row, cells, updatedAt: stamp, updatedBy: actorId });
   }
+  if (diff.parents?.length) {
+    if (!data.subItemsEnabled) conflict();
+    const parentExists = (parent?: RowIdentity) => !parent || current.get(parent.id)?.createdAt === parent.createdAt;
+    for (const change of diff.parents) {
+      const row = updated.get(change.row.id) ?? current.get(change.row.id);
+      const expected = undo ? change.after : change.before, target = undo ? change.before : change.after;
+      if (!row || row.createdAt !== change.row.createdAt || row.parentRowId !== expected?.id ||
+          !parentExists(expected) || !parentExists(target)) throw new DatabaseRowHistoryConflictError();
+      updated.set(row.id, { ...row, parentRowId: target?.id, updatedAt: stamp, updatedBy: actorId });
+    }
+  }
   let rows = data.rows.map((row) => updated.get(row.id) ?? row);
   if (diff.appended.length && undo) {
     const removedIds = new Set(diff.appended.map(({ id }) => id));
@@ -125,7 +163,7 @@ export function applyDatabaseRowHistory(
     const index = diff.previousTail !== undefined && predecessor < 0 ? rows.length : predecessor + 1;
     rows.splice(index, 0, ...diff.appended.map((row) => ({ ...row, updatedAt: stamp, updatedBy: actorId })));
   }
-  if (!diff.edits.length && !diff.appended.length && !diff.viewOrder) return data;
+  if (!diff.edits.length && !diff.appended.length && !diff.viewOrder && !diff.parents?.length) return data;
   try {
     return normalizeDatabase({ ...data, rows, views, revision: data.revision + 1 });
   } catch (error) {
