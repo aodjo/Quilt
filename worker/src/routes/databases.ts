@@ -1716,9 +1716,12 @@ async function runTemplateRepeat(db: D1Database, repeat: StoredTemplateRepeat, n
     const child = await materializeTemplateRow(old.data, next, action, repeat.actor_id);
     if (!child) return false;
     const actor = await getUserById(db, repeat.actor_id);
-    if (await commit(db, page, old, next, [child], true, {
-      repeat, nextRunAt, processedAt: now,
-    }, actor ? workspaceActivityActor(actor) : undefined)) return true;
+    const activity = actor ? workspaceActivityActor(actor) : undefined;
+    const occurrence = { repeat, nextRunAt, processedAt: now };
+    const committed = reciprocalRelationCellsChanged(old.data, next)
+      ? await commitReciprocalTemplateOccurrence(db, page, old, next, child, occurrence, activity)
+      : await commit(db, page, old, next, [child], true, occurrence, activity);
+    if (committed) return true;
     const latest = await getTemplateRepeat(db, page.id, repeat.template_id);
     if (latest?.version !== repeat.version || latest.next_run_at !== repeat.next_run_at) break;
   }
@@ -4196,6 +4199,51 @@ type FormResponseCommitOptions = DatabaseCommitOptions & (
   { formResponse: DatabaseFormAdmission } | { formSubmissionEdit: NonNullable<DatabaseCommitOptions['formSubmissionEdit']> }
 );
 
+type GuardedReciprocalWrite = Awaited<ReturnType<typeof prepareDatabaseCommit>> & {
+  pageId: string;
+  guard: { sql: string; values: unknown[] };
+};
+
+async function commitGuardedReciprocalWrites(db: D1Database, writes: readonly GuardedReciprocalWrite[]) {
+  const checks = writes.map(({ pageId, token, guard }) => db.prepare(`SELECT CASE WHEN ${guard.sql}
+    AND EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND content ->> '_commit'=?)
+    THEN 1 ELSE json('database_reciprocal_conflict') END`).bind(...guard.values, pageId, token));
+  try {
+    await db.batch([...writes.flatMap(({ statements }) => statements), ...checks]);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && /malformed JSON/i.test(error.message)) return false;
+    throw error;
+  }
+}
+
+async function commitReciprocalTemplateOccurrence(
+  db: D1Database, source: Page, previous: Awaited<ReturnType<typeof stored>>, next: DbData,
+  child: Child, occurrence: RepeatCreation, activity?: ReturnType<typeof workspaceActivityActor>,
+) {
+  const actorId = occurrence.repeat.actor_id;
+  const plans = new Map([[source.id, { page: source, previous, data: next } satisfies ReciprocalDatabaseWrite]]);
+  const staged = await planReciprocalRelationEdits(new Map([[source.id, { previous: previous.data, data: next }]]), async (id) => {
+    const page = await getPage(db, id);
+    if (!page || page.workspaceId !== source.workspaceId || !await canCreateDatabaseRelation(db, page, actorId))
+      return deny('The template author needs access to both sides of the two-way relation', 403);
+    const old = await stored(db, page);
+    plans.set(id, { page, previous: old, data: old.data });
+    return { previous: old.data, data: old.data };
+  }, actorId, new Date(occurrence.processedAt), false);
+  const writes: GuardedReciprocalWrite[] = [];
+  for (const [id, { page, previous }] of plans) {
+    const local = id === source.id;
+    const data = staged.get(id)!.data;
+    const children = local ? [{ ...child, row: data.rows.find((row) => row.id === child.row.id)! }] : [];
+    const write = await prepareDatabaseCommit(db, page, previous, data, children,
+      data.revision !== previous.data.revision, local ? occurrence : undefined, activity,
+      { editorId: actorId, trackRowEdits: true });
+    writes.push({ ...write, pageId: id, guard: databaseRelationWriteGuard(page, actorId) });
+  }
+  return commitGuardedReciprocalWrites(db, writes);
+}
+
 async function commitDatabaseFormReciprocalLinks(
   db: D1Database, source: Page, previous: Awaited<ReturnType<typeof stored>>, next: DbData,
   children: Child[], options: FormResponseCommitOptions, activity?: ReturnType<typeof workspaceActivityActor>,
@@ -4226,8 +4274,7 @@ async function commitDatabaseFormReciprocalLinks(
     return { previous: old.data, data: old.data };
   }, options.editorId, new Date(), false);
 
-  const statements = [];
-  const checks = [];
+  const writes: GuardedReciprocalWrite[] = [];
   // The response write validates the selected targets' old revisions, so it goes before their inverse writes.
   for (const [id, { page, previous }] of plans) {
     const data = staged.get(id)!.data;
@@ -4235,19 +4282,9 @@ async function commitDatabaseFormReciprocalLinks(
     const write = await prepareDatabaseCommit(db, page, previous, data, local ? children : [],
       data.revision !== previous.data.revision, undefined, local ? activity : undefined,
       local ? options : {});
-    const guard = active(page);
-    statements.push(...write.statements);
-    checks.push(db.prepare(`SELECT CASE WHEN ${guard.sql} AND EXISTS(
-      SELECT 1 FROM page_content WHERE page_id=? AND content ->> '_commit'=?
-    ) THEN 1 ELSE json('database_reciprocal_conflict') END`).bind(...guard.values, id, write.token));
+    writes.push({ ...write, pageId: id, guard: active(page) });
   }
-  try {
-    await db.batch([...statements, ...checks]);
-    return true;
-  } catch (error) {
-    if (error instanceof Error && /malformed JSON/i.test(error.message)) return false;
-    throw error;
-  }
+  return commitGuardedReciprocalWrites(db, writes);
 }
 
 async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, submit = false) {

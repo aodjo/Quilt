@@ -3484,6 +3484,49 @@ test('repeating database templates atomically create one independent row and res
   }
 });
 
+test('a recurring template commits the occurrence and its reciprocal link together', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Recurring relation targets');
+    const targetPath = `/api/database/${target.id}`;
+    const stamp = new Date().toISOString();
+    const added = await f.req('owner', `${targetPath}/mutate`, 'POST', { type: 'row.add',
+      row: { id: 'folder', cells: { title: 'Folder' }, createdAt: stamp, updatedAt: stamp },
+    });
+    assert.equal(added.status, 200, await added.clone().text());
+    const paired = await f.mutate({ type: 'property.add', property: { id: 'folder', name: 'Folder', type: 'relation',
+      relation: { databaseId: target.id } }, inverseName: 'Scheduled items' });
+    const inverse = paired.schema.properties.find(({ id }) => id === 'folder')?.relation?.inversePropertyId;
+    assert.ok(inverse);
+    const template = { id: 'linked-repeat', name: 'Linked repeat', cells: { title: 'Scheduled entry', folder: ['folder'] },
+      content: templateBody('Scheduled document') };
+    await f.mutate({ type: 'template.add', template });
+    const startDate = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
+    const settings = { frequency: 'daily', interval: 1, startDate, time: '09:30', timeZone: 'UTC' };
+    const occurrence = Date.parse(`${startDate}T09:30:00Z`);
+    const repeatPath = `${f.endpoint}/templates/${template.id}/repeat`;
+    assert.equal((await f.req('owner', repeatPath, 'PUT', { settings })).status, 200);
+    const links = async () => ((await (await f.req('owner', targetPath)).json()) as DbData).rows[0]?.cells[inverse];
+    f.db.sqlite.exec(`CREATE TEMP TRIGGER fail_repeat_inverse BEFORE UPDATE ON page_content
+      WHEN OLD.page_id='${target.id}' BEGIN SELECT RAISE(IGNORE); END`);
+    try {
+      assert.equal(await runDueDatabaseTemplates(f.host.bindings, occurrence), 0);
+      assert.deepEqual((await f.get()).rows, []);
+      assert.equal(await links(), undefined);
+      assert.deepEqual(await (await f.req('owner', repeatPath)).json(), { repeat: { settings, nextRunAt: occurrence } });
+    } finally { f.db.sqlite.exec('DROP TRIGGER fail_repeat_inverse'); }
+
+    assert.equal(await runDueDatabaseTemplates(f.host.bindings, occurrence), 1);
+    assert.equal(await runDueDatabaseTemplates(f.host.bindings, occurrence), 0);
+    const [created] = (await f.get()).rows;
+    assert.ok(created.pageId);
+    assert.deepEqual(created.cells.folder, ['folder']);
+    assert.deepEqual(await links(), [created.id]);
+    const content = f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(created.pageId) as { content: string };
+    assert.equal(JSON.parse(content.content)[0].content[0].text, 'Scheduled document');
+  } finally { await f.close(); }
+});
+
 test('repeating database templates stop at permission revocation or source template deletion', async () => {
   const f = await fixture();
   try {
