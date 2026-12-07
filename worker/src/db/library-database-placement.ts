@@ -6,7 +6,7 @@ import {
   databaseGroupMultiMode, databaseGroupToday, getGroupProperty,
 } from '../lib/database-grouping';
 import { databaseRowValue } from '../lib/database-chart';
-import type { DbData, DbProperty, DbRow, DbValue, DbView } from '../lib/database-types';
+import type { DbData, DbProperty, DbRow, DbView } from '../lib/database-types';
 import type { LibraryDatabasePlacement } from '../lib/library-move-types';
 import { retiredPrimarySourceSql } from './database-owned-sources';
 import { pageArchiveExistsSql } from './page-archives';
@@ -55,16 +55,16 @@ export function libraryDatabaseLinkedPlacementGuard(
   };
 }
 
-function groupImportCells(
+function groupImport(
   data: DbData, view: DbView, property: DbProperty, group: NonNullable<LibraryDatabasePlacement['group']>,
-  anchor: DbRow | undefined, stamp: number,
-): Record<string, DbValue> | undefined {
+  anchor: DbRow | undefined, stamp: number, available?: ReadonlySet<string>,
+) {
   if (group.propertyId !== property.id || !canImportIntoDatabaseGroup(property)) return;
   const settings = view.groupSettings?.propertyId === property.id ? view.groupSettings : undefined;
   if (settings?.hidden?.includes(group.key)) return;
   const now = new Date(stamp);
   const multi = databaseGroupMultiMode(view.type, property);
-  const members = (row: DbRow) => databaseGroupMembers(property, databaseRowValue(data, row, property), multi, undefined, settings, now);
+  const members = (row: DbRow) => databaseGroupMembers(property, databaseRowValue(data, row, property), multi, available, settings, now);
   const inGroup = (row: DbRow) => members(row).find(({ key }) => key === group.key);
 
   // In a nested view the displayed group belongs to the top-level ancestor.
@@ -85,24 +85,30 @@ function groupImportCells(
   if (!member || member.bucket?.kind === 'initial' || (member.bucket && member.value === null)) return;
 
   let value = member.value;
-  if (property.type === 'multi_select') value = Array.isArray(value) ? value : value === null ? [] : [value];
+  if (property.type === 'multi_select' || property.type === 'person')
+    value = Array.isArray(value) ? value : value === null ? [] : [value];
   if (member.bucket?.kind === 'date' || member.bucket?.kind === 'relative') {
     const today = databaseGroupToday(now, settings?.timeZone);
     if (today >= member.bucket.start && today <= member.bucket.end) value = today;
   }
-  return { [property.id]: value };
+  const assignee = property.type === 'person' && typeof member.value === 'string'
+    ? { propertyId: property.id, recipientId: member.value } : undefined;
+  return { cells: { [property.id]: value }, assignee };
 }
 
 export function planLibraryDatabasePlacement(
   data: DbData, added: DbRow[], placement: LibraryDatabasePlacement, view: DbView, stamp: number,
+  availablePeople?: ReadonlySet<string>,
 ) {
   if (view.type !== 'table') return;
   const groupProperty = getGroupProperty(data, view);
   if (!!groupProperty !== !!placement.group) return;
   const anchor = 'rowId' in placement ? data.rows.find(({ id }) => id === placement.rowId) : undefined;
   if ('rowId' in placement && !anchor) return;
-  const cells = groupProperty && placement.group ? groupImportCells(data, view, groupProperty, placement.group, anchor, stamp) : undefined;
-  if (groupProperty && !cells) return;
+  const group = groupProperty && placement.group
+    ? groupImport(data, view, groupProperty, placement.group, anchor, stamp, availablePeople) : undefined;
+  if (groupProperty && !group) return;
+  const cells = group?.cells;
   const parentRowId = data.subItemsEnabled && view.subItemsDisplay !== 'flat' ? anchor?.parentRowId : undefined;
   const incoming = cells || parentRowId ? added.map((row) => ({
     ...row, ...(cells && { cells: { ...row.cells, ...cells } }), ...(parentRowId && { parentRowId }),
@@ -117,5 +123,5 @@ export function planLibraryDatabasePlacement(
   const baseSet = new Set(baseIds);
   const order = [...new Set([...(view.rowOrder ?? []), ...baseIds])].filter((id) => baseSet.has(id));
   order.splice(insertionIndex(order), 0, ...incomingIds);
-  return { rows, view: { ...view, rowOrder: order } };
+  return { rows, view: { ...view, rowOrder: order }, assignee: group?.assignee };
 }

@@ -32,7 +32,7 @@ const membershipProperties: readonly DbProperty['type'][] = ['multi_select', 'pe
 const namedProperties = ['relation', 'person', 'created_by', 'last_edited_by'];
 const computedProperties = ['formula', 'rollup'];
 const importGroupProperties: readonly DbProperty['type'][] = [
-  'text', 'number', 'status', 'select', 'multi_select', 'date', 'checkbox', 'url', 'email', 'phone_number',
+  'text', 'number', 'status', 'select', 'multi_select', 'person', 'date', 'checkbox', 'url', 'email', 'phone_number',
 ];
 
 export function canImportIntoDatabaseGroup(property: Pick<DbProperty, 'type'>) {

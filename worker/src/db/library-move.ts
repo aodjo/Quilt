@@ -6,6 +6,7 @@ import {
   type LibraryMovedRow,
 } from '../lib/library-move-types';
 import { normalizeDatabase, structureLockedFor } from '../lib/database';
+import { getGroupProperty } from '../lib/database-grouping';
 import type { DbData, DbRow, DbView } from '../lib/database-types';
 import type { User } from '../types';
 import { pageArchiveExistsSql } from './page-archives';
@@ -13,6 +14,8 @@ import { pagePermissionRankQuery } from './permissions';
 import { recordPageEditor } from './page-editors';
 import { recordWorkspaceActivity, workspaceActivityActor } from './workspace-activity';
 import { libraryDatabaseLinkedPlacementGuard, planLibraryDatabasePlacement, readLibraryDatabaseLinkedPlacement } from './library-database-placement';
+import { databaseGroupingPeople, unavailableDatabasePeople } from './database-people';
+import { recordPersonAssignments } from './inbox';
 
 type MoveFault = 'forbidden' | 'notFound' | 'destinationUnavailable' | 'invalidTree' | 'protected' | 'ownership' | 'databaseChanged' | 'databaseCapacity';
 interface MovePlan { fault: MoveFault | null; movedIds: string }
@@ -408,6 +411,8 @@ async function moveIntoDatabase(
     let views = data.views;
     let linkedGuard = { sql: '', values: [] as Array<string | number> };
     let linkedOrderWrite: D1PreparedStatement | undefined;
+    let peopleGuard: ReturnType<typeof unavailableDatabasePeople> | undefined;
+    let assignmentWrite: D1PreparedStatement | undefined;
     const token = crypto.randomUUID();
     const committed = [databaseId, token];
     if (gesture) {
@@ -416,9 +421,19 @@ async function moveIntoDatabase(
       if (gesture.linked && !linked) throw new LibraryMoveError('destinationUnavailable');
       if (!linked && structureLockedFor(data, actorId)) throw new LibraryMoveError('forbidden');
       const view = linked ? JSON.parse(linked.viewJson) as DbView : views.find(({ id }) => id === gesture.viewId);
-      const positioned = view && planLibraryDatabasePlacement(data, appended, gesture, view, stamp);
+      const people = view && getGroupProperty(data, view)?.type === 'person'
+        ? new Set((await databaseGroupingPeople(db, actorId, workspaceId)).map(({ id }) => id)) : undefined;
+      const positioned = view && planLibraryDatabasePlacement(data, appended, gesture, view, stamp, people);
       if (!positioned) throw new LibraryMoveError('databaseChanged');
       rows = positioned.rows;
+      if (positioned.assignee) {
+        const assignee = positioned.assignee;
+        peopleGuard = unavailableDatabasePeople({ id: databaseId, workspaceId, ownerId: placement.ownerId }, [assignee.recipientId]);
+        assignmentWrite = recordPersonAssignments(db, {
+          pageId: databaseId, commitToken: token, actorId, authorName, createdAt: stamp,
+          assignments: appended.map(({ id }) => ({ rowId: id, ...assignee })),
+        });
+      }
       if (linked) {
         originalLinkedView ??= linked.viewJson;
         if (linked.viewJson !== originalLinkedView) throw new LibraryMoveError('databaseChanged');
@@ -447,9 +462,10 @@ async function moveIntoDatabase(
       UPDATE page_content SET content=?,updated_at=MAX(updated_at,?)
       WHERE page_id=? AND type='database' AND content=? AND EXISTS(SELECT 1 FROM database_move_plan plan
         WHERE plan.fault IS NULL AND plan.target=? AND plan.roots=? AND plan.selectedGenerations=? AND plan.updates=?) ${linkedGuard.sql}
+      ${peopleGuard ? `AND NOT EXISTS(${peopleGuard.sql})` : ''}
       RETURNING page_id`)
       .bind(...parameters, serialized, stamp, databaseId, plan.raw, plan.target, plan.roots, plan.selectedGenerations, plan.updates,
-        ...linkedGuard.values);
+        ...linkedGuard.values, ...(peopleGuard?.values ?? []));
     try {
       const [write] = await db.batch<{ page_id: string }>([
         persist,
@@ -461,6 +477,7 @@ async function moveIntoDatabase(
         ...moveStatements(db, parameters, { databaseId, token }),
         db.prepare(`SELECT CASE WHEN NOT (${didCommit}) OR changes()=? THEN 1 ELSE json('library_database_move_conflict') END`)
           .bind(...committed, plan.updates),
+        ...(assignmentWrite ? [assignmentWrite] : []),
         db.prepare(`UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=? AND ${didCommit}`)
           .bind(stamp, databaseId, ...committed),
         recordPageEditor(db, databaseId, actorId, stamp, true),

@@ -10,6 +10,7 @@ import { Hono } from 'hono';
 import { chromium, type Locator } from 'playwright';
 import { parseContent } from '../../client/src/lib/editor/serialization';
 import { createWorkspace } from '../../worker/src/db/workspaces';
+import { EMPTY_CHART_GROUP } from '../../worker/src/lib/database-chart';
 import type { DbData, DbMutation } from '../../worker/src/lib/database-types';
 import type { LibraryMoveResult } from '../../worker/src/lib/library-move-types';
 import { startSession } from '../../worker/src/lib/session';
@@ -362,6 +363,59 @@ try {
   assert.equal(groupedLinkSaved.rows.find(({ id }) => id === linkedGroupRow.rowId)?.cells[status.id], 'drop-active');
   assert.deepEqual((await request<DbData>(groupedApi)).views[0].rowOrder, groupedData.views[0].rowOrder);
   console.log('Verified empty and populated status group drops and rollback for an anchor in the wrong group.');
+
+  stage = 'dropping a sidebar document into a People group';
+  const people = { id: 'import-owner', name: '담당자', type: 'person' as const };
+  const ownedDocument = await makePage('담당자 그룹에 놓을 문서');
+  const unassignedDocument = await makePage('담당자 없는 그룹에 놓을 문서');
+  await request(`${pageApi(groupedTarget.id)}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'view' });
+  await request(`${groupedApi}/mutate`, 'POST', { type: 'property.add', property: people });
+  await request(`${groupedApi}/mutate`, 'POST', { type: 'row.update', id: 'original-active', cells: { [people.id]: ['member'] } });
+  await request(`${groupedApi}/mutate`, 'POST', { type: 'view.update', id: groupedViewId,
+    patch: { groupBy: people.id, groupSettings: { propertyId: people.id, hideEmpty: false } } });
+  const memberGroupKey = groupKey('member');
+  await page.goto(`${origin}/${groupedTarget.id}`);
+  const memberGroup = page.locator(`tbody[data-group-key='${memberGroupKey}']`);
+  await memberGroup.locator('.qdb-group-row').getByText('문서 이동 멤버', { exact: true }).waitFor();
+  const peopleMove = await dragDocument(ownedDocument, 'original-active', 'before');
+  assert.deepEqual(peopleMove.request().postDataJSON().placement, { viewId: groupedViewId,
+    position: 'before', rowId: 'original-active', group: { propertyId: people.id, key: memberGroupKey } });
+  const assignedRow = ((await peopleMove.json()) as LibraryMoveResult).rows?.[0];
+  assert.equal(assignedRow?.pageId, ownedDocument.id);
+  assert.ok(assignedRow);
+  await page.reload();
+  await memberGroup.locator(`tr[data-row-id="${assignedRow.rowId}"]`).waitFor();
+  assert.deepEqual(await memberGroup.locator('tr[data-row-id]').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-row-id'))),
+    [assignedRow.rowId, 'original-active']);
+  const peopleData = await request<DbData>(groupedApi);
+  assert.deepEqual(peopleData.rows.find(({ id }) => id === assignedRow.rowId)?.cells[people.id], ['member']);
+  assert.equal((await request<Page>(pageApi(ownedDocument.id))).parentId, groupedTarget.id);
+  assert.equal(database.sqlite.prepare(`SELECT COUNT(*) AS count FROM comment_inbox
+    WHERE page_id=? AND kind='personAssigned' AND recipient_id='member'
+      AND assignment_row_id=? AND assignment_property_id=?`).get(groupedTarget.id, assignedRow.rowId, people.id)?.count, 1);
+
+  stage = 'dropping into the unassigned group after a member becomes unavailable';
+  database.sqlite.prepare('DELETE FROM page_permissions WHERE page_id=? AND user_id=?').run(groupedTarget.id, 'member');
+  database.sqlite.prepare('DELETE FROM workspace_members WHERE workspace_id=? AND user_id=?').run(workspace.id, 'member');
+  const expiredPeopleMove = await owner.request.post(`${origin}/api/library/move`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { ids: [unassignedDocument.id], destination: { kind: 'database', databaseId: groupedTarget.id },
+      placement: { viewId: groupedViewId, position: 'before', rowId: 'original-active',
+        group: { propertyId: people.id, key: memberGroupKey } } },
+  });
+  assert.equal(expiredPeopleMove.status(), 409);
+  assert.equal((await request<Page>(pageApi(unassignedDocument.id))).parentId, null);
+  assert.equal((await request<DbData>(groupedApi)).revision, peopleData.revision);
+  await page.reload();
+  const unassignedGroup = page.locator(`tbody[data-group-key='${EMPTY_CHART_GROUP}']`);
+  await unassignedGroup.locator('tr[data-row-id="original-active"]').waitFor();
+  const unassignedMove = await dragDocument(unassignedDocument, 'original-active', 'before');
+  assert.equal(unassignedMove.request().postDataJSON().placement.group.key, EMPTY_CHART_GROUP);
+  const unassignedRow = ((await unassignedMove.json()) as LibraryMoveResult).rows?.[0];
+  assert.equal(unassignedRow?.pageId, unassignedDocument.id);
+  const unassignedData = await request<DbData>(groupedApi);
+  assert.deepEqual(unassignedData.rows.find(({ id }) => id === unassignedRow?.rowId)?.cells[people.id], []);
+  console.log('Verified People group assignments, saved positions, assignment notifications, and unassigned drops after membership changes.');
 
   assert.deepEqual(runtimeErrors, []);
 

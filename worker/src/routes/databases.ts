@@ -1,5 +1,6 @@
 import { DatabaseRowMoveError, moveDatabaseRows, parseDatabaseRowMove, redoDatabaseRowMove } from '../db/database-row-move';
 import { undoDatabaseRowMove } from '../db/database-row-move-undo';
+import { databaseGroupingPeople, unavailableDatabasePeople } from '../db/database-people';
 import { Hono, type Context } from 'hono';
 import { customAlphabet } from 'nanoid';
 import type { AppEnv, Page } from '../types';
@@ -514,15 +515,9 @@ async function decorate(
   if (peopleProperties.length) {
     const actorId = c.get('userId');
     const workspaceId = page.workspaceId ?? null;
-    const people = await c.env.DB.prepare(
-      `SELECT u.id, COALESCE(NULLIF(u.name,''), u.username) AS title FROM users u
-       WHERE u.id=? OR (
-         EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=?) AND
-         EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=u.id)
-       )`,
-    ).bind(actorId, workspaceId, actorId, workspaceId).all<{ id: string; title: string }>();
-    for (const property of peopleProperties) options[property.id] = people.results;
-    if (authenticated) for (const { id, title } of people.results) {
+    const people = await databaseGroupingPeople(c.env.DB, actorId, workspaceId);
+    for (const property of peopleProperties) options[property.id] = people;
+    if (authenticated) for (const { id, title } of people) {
       peopleIds.add(id);
       peopleIds.add(title);
     }
@@ -681,12 +676,10 @@ async function validateReferences(
         }
       }
   }
-  if (people.size && await db.prepare(`SELECT 1 AS invalid FROM json_each(?) selected
-    WHERE NOT EXISTS(SELECT 1 FROM users u WHERE u.id=selected.value AND (? IS NULL
-      OR EXISTS(SELECT 1 FROM workspace_members WHERE user_id=u.id AND workspace_id=?)
-      OR EXISTS(SELECT 1 FROM page_permissions WHERE user_id=u.id AND page_id=?) OR u.id=?)) LIMIT 1`)
-    .bind(JSON.stringify([...people]), page.workspaceId ?? null, page.workspaceId ?? null, page.id, page.ownerId).first())
-    deny('Person is not available in this workspace');
+  if (people.size) {
+    const { sql, values } = unavailableDatabasePeople(page, people);
+    if (await db.prepare(`${sql} LIMIT 1`).bind(...values).first()) deny('Person is not available in this workspace');
+  }
   if (assets.size && await db.prepare(`SELECT 1 AS invalid FROM uploaded_assets
     WHERE asset_key IN (SELECT value FROM json_each(?)) AND workspace_id IS NOT NULL AND workspace_id IS NOT ? LIMIT 1`)
     .bind(JSON.stringify([...assets]), page.workspaceId ?? null).first())
