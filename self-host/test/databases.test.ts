@@ -13,7 +13,7 @@ import type {
 import {
   DATABASE_ROW_LAYOUT_FIELDS, MAX_DATABASE_ROW_LAYOUT_TABS, MAX_ROW_PINNED_PROPERTIES,
 } from '../../worker/src/lib/database-types';
-import { visibleRows } from '../../client/src/lib/databaseView';
+import { databaseRowsByArchive, visibleRows } from '../../client/src/lib/databaseView';
 import { subItemViewRows } from '../../client/src/lib/databaseSubItems';
 import { normalizeDatabase, applyDatabaseMutation, databaseRowPropertyOrder } from '../../worker/src/lib/database';
 import { chartValueKey } from '../../worker/src/lib/database-chart';
@@ -6192,6 +6192,87 @@ test('multiple exact Status options use saved selection order and reject changed
     assert.equal(reorderedMove.status, 200, await reorderedMove.clone().text());
     assert.deepEqual((await reorderedMove.json() as typeof receipt).rows, receipt.rows);
     await assertPlacement(doneFirst, [done.id, done.id]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('an empty Status-filtered view ignores archived matches and rechecks active matches on redo', async () => {
+  const f = await fixture();
+  try {
+    const destination = await f.create('Empty Status filter');
+    const endpoint = `/api/database/${destination.id}`;
+    const read = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    const save = async (action: DbMutation) => {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    const queued = { id: 'queued', name: 'Queued', color: 'gray', statusCategory: 'todo' } as const;
+    const done = { id: 'done', name: 'Done', color: 'green', statusCategory: 'complete' } as const;
+    const phase = { id: 'phase', name: 'Phase', type: 'status' } as const;
+    await f.mutate({ type: 'property.add', property: { ...phase, options: [queued] } });
+    await save({ type: 'property.add', property: { ...phase, options: [queued, done] } });
+    await f.addRow('moving', 'Moving', { phase: queued.id });
+    const stamp = new Date().toISOString();
+    const add = (id: string, value: string) => save({
+      type: 'row.add', row: { id, cells: { title: id, phase: value }, createdAt: stamp, updatedAt: stamp },
+    });
+    await add('hidden-first', queued.id);
+    await add('archived-match', done.id);
+    await add('hidden-last', queued.id);
+    const viewId = (await read()).views[0]!.id;
+    const initialOrder = ['hidden-last', 'archived-match', 'hidden-first'];
+    await save({ type: 'view.row.order', id: viewId, rowOrder: initialOrder, expectedSorts: [] });
+    const filter: DbFilter = { id: 'done-filter', propertyId: phase.id, operator: 'equals',
+      statusTargets: [{ type: 'option', value: done.id }] };
+    await save({ type: 'view.update', id: viewId, patch: { filters: [filter] } });
+    const move = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body,
+      { 'X-Workspace-Id': f.workspace.id });
+    const request = { rowIds: ['moving'], destination: { kind: 'database', databaseId: destination.id },
+      placement: { viewId, position: 'last', statusFilter: { propertyId: phase.id, targets: filter.statusTargets! } } };
+    const archive = async (id: string) => {
+      const rowPage = await f.req('owner', endpoint + '/row/' + id + '/page');
+      assert.equal(rowPage.status, 200, await rowPage.clone().text());
+      const { pageId } = await rowPage.json() as { pageId: string };
+      const archived = await f.req('owner', `/api/pages/${pageId}/archive`, 'PUT', { archived: true });
+      assert.equal(archived.status, 200, await archived.clone().text());
+    };
+    assert.equal((await move(request)).status, 404);
+    assert.equal((await f.get()).rows[0]?.cells.phase, queued.id);
+    await archive('archived-match');
+    assert.deepEqual((await read()).archivedRowIds, ['archived-match']);
+
+    const moved = await move(request);
+    assert.equal(moved.status, 200, await moved.clone().text());
+    const { rows: [arrival], undoId } = await moved.json() as { rows: { rowId: string; pageId: string }[]; undoId: string };
+    assert.ok(arrival && undoId);
+    assert.deepEqual((await read()).views[0]?.rowOrder, [...initialOrder, arrival.rowId]);
+    await add('new-match', done.id);
+    const undone = await move({ undoId }, '/undo');
+    assert.equal(undone.status, 200, await undone.clone().text());
+    const { redoId } = await undone.json() as { redoId: string };
+    assert.ok(redoId);
+    const restored = (await f.get()).rows[0];
+    assert.equal(restored?.cells.phase, queued.id);
+    assert.equal(restored?.pageId, arrival.pageId);
+    assert.equal((await read()).rows.find(({ id }) => id === 'new-match')?.cells.phase, done.id);
+
+    await archive('new-match');
+    const phaseOfHiddenPeer = (value: string) => save({ type: 'row.update', id: 'hidden-first', cells: { phase: value } });
+    await phaseOfHiddenPeer(done.id);
+    assert.equal((await move({ redoId }, '/redo')).status, 409);
+    assert.deepEqual((await f.get()).rows[0], restored);
+    await phaseOfHiddenPeer(queued.id);
+    const redone = await move({ redoId }, '/redo');
+    assert.equal(redone.status, 200, await redone.clone().text());
+    const latest = await read();
+    assert.deepEqual(latest.rows.map(({ id, cells }) => [id, cells.phase]), [
+      ['hidden-first', queued.id], ['archived-match', done.id], ['hidden-last', queued.id],
+      ['new-match', done.id], [arrival.rowId, done.id],
+    ]);
+    assert.deepEqual(latest.views[0]?.rowOrder, [...initialOrder, 'new-match', arrival.rowId]);
+    assert.deepEqual(visibleRows({ ...latest, rows: databaseRowsByArchive(latest) }, latest.views[0]!)
+      .map(({ id, pageId }) => [id, pageId]), [[arrival.rowId, arrival.pageId]]);
   } finally {
     await f.close();
   }
