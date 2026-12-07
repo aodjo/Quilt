@@ -1286,8 +1286,8 @@ try {
     assert.deepEqual(receiverData.rows.find(({ id }) => id === combinedHidden), hiddenBefore);
     assert.deepEqual(view.filters, combinedFilters);
     assert.deepEqual(view.sorts, sorted ? inlineSorts : []);
-    assert.ok(view.rowOrder?.includes(combinedHidden));
-    if (!sorted) assert.deepEqual(view.rowOrder.filter((id) => id !== combinedHidden), order);
+    assert.equal(view.rowOrder?.filter((id) => id === combinedHidden).length, 1);
+    if (!sorted) assert.deepEqual(view.rowOrder?.filter((id) => id !== combinedHidden), order);
     assert.equal(page.url(), combinedUrl);
   };
 
