@@ -1960,6 +1960,25 @@ try {
   assert.equal(originalPrivateChild.scope, 'personal');
   console.log('Verified nested document history protects scope changes and preserves edits and descendants across undo and redo.');
 
+  stage = 'creating a calendar event from the date header action';
+  await page.goto(nativeCalendarUrl);
+  const creationDay = page.locator('.qdb-day[data-calendar-date]:not(.muted)').first();
+  const creationDate = await creationDay.getAttribute('data-calendar-date');
+  const createEvent = creationDay.getByRole('button', { name: `${creationDate}에 새 항목`, exact: true });
+  await page.mouse.move(4, 4);
+  assert.equal(await createEvent.evaluate((button) => getComputedStyle(button).opacity), '0');
+  await creationDay.hover({ position: { x: 32, y: 15 } });
+  assert.equal(await createEvent.evaluate((button) => getComputedStyle(button).opacity), '1');
+  const [createdEvent] = await Promise.all([
+    page.waitForResponse((entry) => new URL(entry.url()).pathname === `${calendarApi}/mutate` &&
+      entry.request().postDataJSON()?.type === 'row.add'),
+    createEvent.click(),
+  ]);
+  assert.ok(createdEvent.ok(), await createdEvent.text());
+  const createdEventId = createdEvent.request().postDataJSON().row.id;
+  assert.equal((await request<DbData>(calendarApi)).rows.find(({ id }) => id === createdEventId)?.cells[activeDateId], creationDate);
+  console.log('Verified calendar date actions appear on hover and create a row with the selected date.');
+
   assert.deepEqual(runtimeErrors, []);
 
   console.log('Verified database destinations from Library and page actions, canonical row identity, saved document bodies and nested pages.');

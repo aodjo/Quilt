@@ -922,11 +922,11 @@ export function DatabaseSurface({
                       >
                         <header>
                           <span>{day.getDate()}</span>
-                          {!readOnly && date.type === 'date' && (
+                          {!readOnly && date.type === 'date' && onAdd && (
                             <button
                               type="button"
                               aria-label={t('dbx.addOnDate', { date: key })}
-                              onClick={() => onAdd?.({ [date.id]: key }, 'page')}
+                              onClick={() => onAdd({ [date.id]: key }, 'page')}
                             >
                               <Plus size={12} />
                             </button>

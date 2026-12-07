@@ -656,7 +656,7 @@
   font-size: 12px;
 }
 .qdb-day > header > span {
-  margin-left: auto;
+  margin-inline-start: auto;
   padding: 2px 4px;
 }
 .qdb-day.today > header > span {
@@ -665,13 +665,24 @@
   border-radius: 50%;
 }
 .qdb-day > header button {
+  order: -1;
   display: flex;
   padding: 2px;
-  margin-left: 2px;
+  margin-inline-start: 2px;
   background: transparent;
   border: 0;
   color: var(--text-secondary);
   cursor: pointer;
+}
+@media (hover: hover) and (pointer: fine) {
+  .qdb-day > header button {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .qdb-day:is(:hover, :focus-within) > header button {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .qdb-calendar-span {
   position: relative;
