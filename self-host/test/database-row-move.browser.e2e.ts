@@ -1727,8 +1727,8 @@ try {
   const donorStatus = categoryStatus('status-filter-source');
   const receiverBaseStatus = categoryStatus('status-filter-receiver');
   const [donorTodo, , , donorAccepted, donorDone] = donorStatus.options;
-  const [receiverTodo, receiverActive, receiverArchived, receiverAccepted, receiverDone] = receiverBaseStatus.options;
-  const receiverStatus = { ...receiverBaseStatus, options: [receiverTodo, receiverActive, receiverAccepted, receiverArchived, receiverDone] };
+  const [receiverTodo, receiverActive, receiverArchived, filterAccepted, filterDone] = receiverBaseStatus.options;
+  const receiverStatus = { ...receiverBaseStatus, options: [receiverTodo, receiverActive, filterAccepted, receiverArchived, filterDone] };
   await mutate(statusFilterSource, { type: 'property.add', property: donorStatus });
   await mutate(statusFilterReceiver, { type: 'property.add', property: receiverStatus });
   const statusFilterNeighbor = 'status-filter-neighbor';
@@ -1738,9 +1738,9 @@ try {
   const statusFilterHidden = 'status-filter-hidden';
   for (const [database, propertyId, id, status, title] of [
     [statusFilterSource, donorStatus.id, statusFilterNeighbor, donorTodo.id, '원본에 남는 상태 필터 항목'],
-    [statusFilterReceiver, receiverStatus.id, statusFilterAnchor, receiverDone.id, '완료 상태 기준 항목'],
-    [statusFilterReceiver, receiverStatus.id, statusFilterTail, receiverDone.id, '완료 상태 마지막 항목'],
-    [statusFilterReceiver, receiverStatus.id, statusFilterAccepted, receiverAccepted.id, '검토 승인 상태 기존 항목'],
+    [statusFilterReceiver, receiverStatus.id, statusFilterAnchor, filterDone.id, '완료 상태 기준 항목'],
+    [statusFilterReceiver, receiverStatus.id, statusFilterTail, filterDone.id, '완료 상태 마지막 항목'],
+    [statusFilterReceiver, receiverStatus.id, statusFilterAccepted, filterAccepted.id, '검토 승인 상태 기존 항목'],
     [statusFilterReceiver, receiverStatus.id, statusFilterHidden, receiverTodo.id, '완료 카테고리 밖의 항목'],
   ] as const) await mutate(database, { type: 'row.add', row: {
     id, cells: { title, [propertyId]: status }, createdAt: now, updatedAt: now,
@@ -1749,14 +1749,14 @@ try {
   let statusFilterOrder = [statusFilterAnchor, statusFilterTail, statusFilterAccepted, statusFilterHidden];
   for (const { filterTarget, hiddenRows, cases } of [
     {
-      filterTarget: { type: 'option', value: receiverDone.id },
+      filterTarget: { type: 'option', value: filterDone.id },
       hiddenRows: [statusFilterAccepted, statusFilterHidden],
-      cases: [[donorDone, receiverDone], [donorAccepted, receiverDone], [donorTodo, receiverDone]],
+      cases: [[donorDone, filterDone], [donorAccepted, filterDone], [donorTodo, filterDone]],
     },
     {
       filterTarget: { type: 'category', value: 'complete' },
       hiddenRows: [statusFilterHidden],
-      cases: [[donorDone, receiverDone], [donorTodo, receiverAccepted]],
+      cases: [[donorDone, filterDone], [donorTodo, filterAccepted]],
     },
   ] as const) {
     const filterType = filterTarget.type;
@@ -1810,7 +1810,7 @@ try {
         const row = (moved ? receiverData : sourceData).rows.find(({ id }) => id === rowId);
         assert.equal(row?.pageId, pageId);
         assert.equal(row?.cells[moved ? receiverStatus.id : donorStatus.id], moved ? expectedStatus.id : original.id);
-        assert.equal(receiverData.rows.find(({ id }) => id === statusFilterAccepted)?.cells[receiverStatus.id], receiverAccepted.id);
+        assert.equal(receiverData.rows.find(({ id }) => id === statusFilterAccepted)?.cells[receiverStatus.id], filterAccepted.id);
         assert.equal(receiverData.rows.find(({ id }) => id === statusFilterHidden)?.cells[receiverStatus.id], receiverTodo.id);
         assert.equal([...sourceData.rows, ...receiverData.rows].filter((entry) => entry.pageId === pageId).length, 1);
         assert.equal(rowPage.title, title);
