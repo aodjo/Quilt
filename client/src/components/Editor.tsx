@@ -101,6 +101,7 @@ export function Editor({ pageId, preview }: Props) {
     return () => { mounted.current = false; };
   }, []);
   const permission = collaboration.state?.permission ?? page?.permission;
+  const plaintextDocumentPageId = page?.type === 'doc' && !page.wrappedKey && permission ? pageId : undefined;
   usePageViewRecording(page && !page.wrappedKey && !loading && permission ? pageId : undefined, user?.id);
   const registerFlush = preview?.registerFlush;
   useEffect(() => {
@@ -573,8 +574,9 @@ export function Editor({ pageId, preview }: Props) {
             databaseId={databaseId}
             submissionCandidate={submissionCandidate}
             pageId={pageId}
-            commentPageId={page?.type === 'doc' && !page.wrappedKey && permission ? pageId : undefined}
+            commentPageId={plaintextDocumentPageId}
             commentItems={commentItems}
+            showChildPages={!preview && !!plaintextDocumentPageId}
             readOnly={readOnly}
             canComment={permission === 'comment' || permission === 'edit' || permission === 'full'}
             registerPendingChanges={registerRowPendingChanges}

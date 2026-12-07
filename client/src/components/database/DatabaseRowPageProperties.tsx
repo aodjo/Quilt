@@ -13,6 +13,7 @@ import { databaseButtonDestination } from './DatabaseButtonCell';
 import { databaseButtonNavigationOptions } from './DatabaseButtonConfirmation';
 import { RowProperties } from './RowProperties';
 import { PropertyEditor } from './PropertyEditor';
+import { RowChildPageLinks } from './RowChildPageLinks';
 import { RowDependencyLinks } from './RowDependencyLinks';
 import { RowHierarchyDialog } from './RowHierarchyDialog';
 import { RowLayoutTabs } from './RowLayoutTabs';
@@ -29,6 +30,7 @@ export function DatabaseRowPageProperties({
   pageId,
   commentPageId,
   commentItems,
+  showChildPages,
   readOnly,
   canComment,
   registerPendingChanges,
@@ -40,6 +42,7 @@ export function DatabaseRowPageProperties({
   pageId: string;
   commentPageId?: string;
   commentItems: Comment[];
+  showChildPages: boolean;
   readOnly: boolean;
   canComment?: boolean;
   registerPendingChanges?: (hasPendingChanges: () => boolean) => void;
@@ -83,7 +86,11 @@ export function DatabaseRowPageProperties({
       {content}
     </RowCommentScope>
   );
-  const body = <>{row && <RowPageDiscussion />}{children}</>;
+  const body = <>
+    {row && <RowPageDiscussion />}
+    {row && showChildPages && <RowChildPageLinks pageId={pageId} />}
+    {children}
+  </>;
 
   useEffect(() => {
     if (!submissionCandidate) return;

@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Link } from 'react-router-dom';
-import { Archive, ArrowUpRight, ChartNoAxesColumn, FileText, FolderInput, X } from 'lucide-react';
+import { Archive, ArrowUpRight, ChartNoAxesColumn, FolderInput, X } from 'lucide-react';
 import type {
   DbData,
   DbOption,
@@ -30,8 +29,8 @@ import { ReadOnlyBlocks } from '../PublishedPage';
 import { PageActionMenu, type PageActionMenuItem } from '../PageActionMenu';
 import { PageArchiveBanner } from '../PageArchiveBanner';
 import { PageAnalyticsDialog } from '../PageAnalytics';
-import { PageIconMark } from '../PageIconMark';
 import type { CellChoice, ChangeOptionColor } from './CellValue';
+import { RowChildPageLinks } from './RowChildPageLinks';
 import { RowLayoutTabs } from './RowLayoutTabs';
 import { RowCommentScope, RowPageDiscussion } from './RowComments';
 import { RowProperties } from './RowProperties';
@@ -231,10 +230,6 @@ function RowBody({
   reportDiscussionAccess: (access: RowDiscussionAccess) => void;
 }) {
   const { t, locale } = useI18n();
-  const { pages } = useAppContext();
-  const children = useMemo(() => publicLink ? [] : Object.values(pages)
-    .filter((child) => child.parentId === pageId && child.type === 'doc')
-    .sort((left, right) => left.order - right.order), [pages, pageId, publicLink]);
   const workspaceId = api.getWorkspaceId();
   const collaboration = useCollaboration(pageId, true, publicLink);
   const [page, setPage] = useState<{
@@ -515,18 +510,7 @@ function RowBody({
           {t('dbx.row.accessChanged')}
         </p>
       )}
-      {page && !blocked && children.length > 0 && (
-        <ul className="qdb-row-child-pages">
-          {children.map((child) => (
-            <li key={child.id}>
-              <Link to={`/${child.id}`}>
-                {child.icon ? <PageIconMark icon={child.icon} /> : <FileText size={16} aria-hidden="true" />}
-                {child.title || t('common.untitled')}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
+      {page && !blocked && !publicLink && <RowChildPageLinks pageId={pageId} />}
       <div ref={body} className="qdb-row-body">
         {blocked ? null : !page || !blocks ? (
           <p>{t('common.loading')}</p>

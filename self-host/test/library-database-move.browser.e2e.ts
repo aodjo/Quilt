@@ -894,6 +894,47 @@ try {
   assert.deepEqual(await boardOrder(), [boardEarlierId, boardRow.rowId, sortedBoardRow.rowId, boardAnchorId]);
   console.log('Verified sorted board drops keep the sort, restore the selected gap when cleared, and allow direct card nesting.');
 
+  stage = 'opening the original child document from a full-page database row';
+  const fullRowPage = await request<Page>(pageApi(boardParentPageId));
+  const fullRowBody = '하위 문서와 함께 열리는 데이터베이스 행의 기존 본문';
+  const fullRowApi = `${origin}${pageApi(fullRowPage.id)}`;
+  const rowHeaders = { 'X-Workspace-Id': workspace.id };
+  const currentRow = await owner.request.get(fullRowApi, { headers: rowHeaders });
+  assert.ok(currentRow.ok(), await currentRow.text());
+  const rowVersion = currentRow.headers().etag;
+  assert.ok(rowVersion);
+  const rowBodyWrite = await owner.request.put(`${fullRowApi}/content`, {
+    headers: { ...rowHeaders, 'If-Match': rowVersion }, data: { content: body(fullRowBody) },
+  });
+  assert.ok(rowBodyWrite.ok(), await rowBodyWrite.text());
+  await page.goto(`${origin}/${fullRowPage.id}`);
+  await page.getByText(fullRowBody, { exact: true }).waitFor();
+  const fullRowLinks = page.locator('.qdb-row-child-pages');
+  const fullRowChild = fullRowLinks.getByRole('link', { name: boardInside.title, exact: true });
+  const fullRowSecondChild = fullRowLinks.getByRole('link', { name: sortedNestedDocument.title, exact: true });
+  await fullRowSecondChild.waitFor();
+  assert.equal(await fullRowSecondChild.getAttribute('href'), `/${sortedNestedDocument.id}`);
+  await fullRowChild.click();
+  await page.waitForURL((url) => url.pathname === `/${boardInside.id}`);
+  await page.getByText(boardInsideBody, { exact: true }).waitFor();
+  assert.equal((await readBody(fullRowPage, fullRowBody)).parentId, groupedTarget.id);
+
+  stage = 'anonymous live links preserve row content and omit private child links';
+  await request(`${pageApi(fullRowPage.id)}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+  const rowVisitor = await browser.newPage({ locale: 'ko-KR' });
+  rowVisitor.setDefaultTimeout(15000);
+  rowVisitor.on('pageerror', (error) => runtimeErrors.push(error.message));
+  try {
+    await rowVisitor.goto(`${origin}/l/${fullRowPage.id}`);
+    await rowVisitor.getByText(fullRowBody, { exact: true }).waitFor();
+    assert.equal(await rowVisitor.locator('.qdb-row-child-pages').count(), 0);
+    assert.equal(await rowVisitor.getByText(boardInside.title, { exact: true }).count(), 0);
+    assert.equal(await rowVisitor.getByText(sortedNestedDocument.title, { exact: true }).count(), 0);
+  } finally {
+    await rowVisitor.close();
+  }
+  console.log('Verified full-page rows retain their original body, open moved children, and keep private child links off anonymous live links.');
+
   assert.deepEqual(runtimeErrors, []);
 
   console.log('Verified database destinations from Library and page actions, canonical row identity, saved document bodies and nested pages.');
