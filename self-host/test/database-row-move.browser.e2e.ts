@@ -1721,7 +1721,7 @@ try {
       : 'Verified a Status category add-row drop assigns its first configured option and appends the row, with Undo restoring the original.');
   }
 
-  stage = 'preparing linked tables with exact and category Status filters';
+  stage = 'preparing linked tables with saved Status filters';
   const statusFilterSource = await makePage('완료 상태 필터 이동 원본', { type: 'database' });
   const statusFilterReceiver = await makePage('완료 상태 필터 이동 대상', { type: 'database' });
   const donorStatus = categoryStatus('status-filter-source');
@@ -1747,36 +1747,68 @@ try {
   } });
   const statusFilterApi = `${databaseApi(statusFilterSource)}/rows/move`;
   let statusFilterOrder = [statusFilterAnchor, statusFilterTail, statusFilterAccepted, statusFilterHidden];
-  for (const { filterTarget, hiddenRows, cases } of [
+  for (const { name, targets, visibleOptions, anchorId, cases } of [
     {
-      filterTarget: { type: 'option', value: filterDone.id },
-      hiddenRows: [statusFilterAccepted, statusFilterHidden],
+      name: 'option', targets: [{ type: 'option', value: filterDone.id }],
+      visibleOptions: [filterDone.id], anchorId: statusFilterAnchor,
       cases: [[donorDone, filterDone], [donorAccepted, filterDone], [donorTodo, filterDone]],
     },
     {
-      filterTarget: { type: 'category', value: 'complete' },
-      hiddenRows: [statusFilterHidden],
+      name: 'category', targets: [{ type: 'category', value: 'complete' }],
+      visibleOptions: [filterAccepted.id, receiverArchived.id, filterDone.id], anchorId: statusFilterAnchor,
       cases: [[donorDone, filterDone], [donorTodo, filterAccepted]],
     },
+    {
+      name: 'archived-first', targets: [{ type: 'option', value: receiverArchived.id }, { type: 'option', value: filterAccepted.id }],
+      visibleOptions: [receiverArchived.id, filterAccepted.id], anchorId: statusFilterAccepted,
+      cases: [[donorTodo, receiverArchived], [donorAccepted, filterAccepted]],
+    },
+    {
+      name: 'accepted-first', targets: [{ type: 'option', value: filterAccepted.id }, { type: 'option', value: receiverArchived.id }],
+      visibleOptions: [receiverArchived.id, filterAccepted.id], anchorId: statusFilterAccepted,
+      cases: [[donorTodo, filterAccepted]],
+    },
+    {
+      name: 'category-and-option', targets: [{ type: 'category', value: 'complete' }, { type: 'option', value: receiverActive.id }],
+      visibleOptions: [filterAccepted.id, receiverArchived.id, filterDone.id, receiverActive.id], anchorId: statusFilterAnchor,
+      cases: [[donorTodo, filterAccepted], [donorDone, filterDone]],
+    },
   ] as const) {
-    const filterType = filterTarget.type;
-    const statusFilterHost = await makePage(`${filterType} 완료 필터로 항목을 옮기는 문서`);
+    const statusFilterHost = await makePage(`${name} 완료 필터로 항목을 옮기는 문서`);
     const statusSenderLink = await createInlineTable(statusFilterHost, statusFilterSource, '상태 필터 원본 표');
-    const statusFilter = { propertyId: receiverStatus.id, targets: [filterTarget] };
-    const statusFilters = [{ id: `status-filter-${filterType}`, propertyId: receiverStatus.id,
+    const statusFilter = { propertyId: receiverStatus.id, targets: [...targets] };
+    const statusFilters = [{ id: `status-filter-${name}`, propertyId: receiverStatus.id,
       operator: 'equals' as const, statusTargets: statusFilter.targets }];
+    const initialFilters = name === 'accepted-first'
+      ? statusFilters.map((filter) => ({ ...filter, statusTargets: [...filter.statusTargets].reverse() })) : statusFilters;
     const statusReceiverLink = await createInlineTable(statusFilterHost, statusFilterReceiver, '완료 상태만 표시하는 표', {
-      filters: statusFilters, rowOrder: statusFilterOrder,
+      filters: initialFilters, rowOrder: statusFilterOrder,
     });
     const statusFilterUrl = `${origin}/${statusFilterHost.id}`;
     const statusFilterHistoryCell = localRow(statusSenderLink, statusFilterNeighbor).locator('td[data-property-id="title"]');
     await page.goto(statusFilterUrl);
-    const excluded = new Set<string>(hiddenRows);
-    let visibleStatusOrder = statusFilterOrder.filter((id) => !excluded.has(id));
+    if (name === 'accepted-first') {
+      stage = 'changing the first saved Status filter target in the linked-view picker';
+      const table = inlineTable(statusReceiverLink);
+      await table.locator('.qdb-quick-filter-chip').click();
+      await table.locator('[data-status-filter-trigger]').click();
+      const archiveFilter = table.locator(`[data-status-filter-popover]:popover-open input[data-status-filter-target="option:${receiverArchived.id}"]`);
+      await archiveFilter.uncheck();
+      await archiveFilter.check();
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+      const save = table.getByRole('button', { name: '모두에게 저장', exact: true });
+      await save.click();
+      await save.waitFor({ state: 'hidden' });
+      assert.deepEqual((await inlineView(statusReceiverLink)).filters, statusFilters);
+    }
+    const visible = new Set<string>(visibleOptions);
+    const visibleRowIds = new Set((await readDb(statusFilterReceiver)).rows
+      .filter(({ cells }) => visible.has(String(cells[receiverStatus.id]))).map(({ id }) => id));
 
     for (const [original, expectedStatus] of cases) {
-      stage = `moving the ${original.name} row into the ${filterType} Status filter`;
-      const rowId = `${filterType}-${original.id}-moving`;
+      stage = `moving the ${original.name} row into the ${name} Status filter`;
+      const rowId = `${name}-${original.id}-moving`;
       const title = `${original.name} 상태의 원래 항목`;
       const body = `${title}에서 계속 보존할 본문`;
       await mutate(statusFilterSource, { type: 'row.add', row: {
@@ -1785,15 +1817,19 @@ try {
       const { pageId } = await request<{ pageId: string }>(`${databaseApi(statusFilterSource)}/row/${rowId}/page`);
       await saveBody(pageId, body);
       await page.reload();
-      const { receiver, targetPosition } = await edgeOf(statusReceiverLink, statusFilterAnchor);
-      assert.deepEqual(await uidRows(statusReceiverLink), visibleStatusOrder);
-      const after = [statusFilterAnchor, rowId, ...visibleStatusOrder.slice(1)];
+      const { receiver, targetPosition } = await edgeOf(statusReceiverLink, anchorId);
+      assert.deepEqual(await uidRows(statusReceiverLink), statusFilterOrder.filter((id) => visibleRowIds.has(id)));
+      const after = [...statusFilterOrder];
+      const anchorIndex = after.indexOf(anchorId);
+      assert.notEqual(anchorIndex, -1);
+      after.splice(anchorIndex + 1, 0, rowId);
+      visibleRowIds.add(rowId);
       const requestOffset: number = transfers.length;
       const handle = localRow(statusSenderLink, rowId).locator('[data-table-row-action-trigger]');
       const drop = await transfer(statusFilterApi, () => handle.dragTo(receiver, { targetPosition }));
       assert.deepEqual(drop.request().postDataJSON(), {
         rowIds: [rowId], destination: { kind: 'database', databaseId: statusFilterReceiver.id },
-        placement: { viewId: statusReceiverLink, linked: true, rowId: statusFilterAnchor, position: 'after', statusFilter },
+        placement: { viewId: statusReceiverLink, linked: true, rowId: anchorId, position: 'after', statusFilter },
       });
       const receipt = await drop.json() as DatabaseRowMoveResult;
       assert.deepEqual(receipt.rows, [{ sourceRowId: rowId, rowId, pageId }]);
@@ -1802,8 +1838,8 @@ try {
       const verifyStatusFilterMove = async (moved: boolean) => {
         await localRow(moved ? statusReceiverLink : statusSenderLink, rowId).getByText(title, { exact: true }).waitFor();
         await localRow(moved ? statusSenderLink : statusReceiverLink, rowId).waitFor({ state: 'detached' });
-        const expectedOrder = moved ? after : visibleStatusOrder;
-        assert.deepEqual(await uidRows(statusReceiverLink), expectedOrder);
+        const expectedOrder = moved ? after : statusFilterOrder;
+        assert.deepEqual(await uidRows(statusReceiverLink), expectedOrder.filter((id) => visibleRowIds.has(id)));
         const [sourceData, receiverData, savedView, rowPage] = await Promise.all([
           readDb(statusFilterSource), readDb(statusFilterReceiver), inlineView(statusReceiverLink), readBody(pageId, body),
         ]);
@@ -1816,7 +1852,7 @@ try {
         assert.equal(rowPage.title, title);
         assert.equal(rowPage.parentId, moved ? statusFilterReceiver.id : statusFilterSource.id);
         assert.deepEqual(savedView.filters, statusFilters);
-        assert.deepEqual(savedView.rowOrder, [...expectedOrder, ...hiddenRows]);
+        assert.deepEqual(savedView.rowOrder, expectedOrder);
         assert.equal(page.url(), statusFilterUrl);
       };
       await verifyStatusFilterMove(true);
@@ -1830,12 +1866,12 @@ try {
       await verifyStatusFilterMove(true);
       await page.reload();
       await verifyStatusFilterMove(true);
-      visibleStatusOrder = after;
+      statusFilterOrder = after;
       assert.deepEqual(transfers.slice(requestOffset), [statusFilterApi, `${statusFilterApi}/undo`, `${statusFilterApi}/redo`]);
     }
-    statusFilterOrder = [...visibleStatusOrder, ...hiddenRows];
+    console.log(`Verified saved Status filter row moves (${name}), including Undo/Redo and reload.`);
   }
-  console.log('Verified row transfers preserve matching Status values and adopt the exact option or first configured category option when needed.');
+  console.log('Verified Status-filtered row transfers preserve matches and adopt the first saved target when needed.');
 
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified database row moves, Undo preserving concurrent additions, and keyboard Undo/Redo interleaving row moves and cell edits.');
