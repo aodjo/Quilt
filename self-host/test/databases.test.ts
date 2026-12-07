@@ -5233,6 +5233,26 @@ test('relation picker creation and sequenced buttons commit both sides of recipr
     const revision = (await targetData()).revision;
     await f.mutate(action);
     assert.equal((await targetData()).revision, revision);
+
+    const other = await f.create('One-way import source');
+    const otherPath = `/api/database/${other.id}`;
+    const seed = async (mutation: DbMutation) => {
+      const result = await f.req('owner', `${otherPath}/mutate`, 'POST', mutation);
+      assert.equal(result.status, 200, await result.clone().text());
+    };
+    await seed({ type: 'property.add', property: { id: 'paired', type: 'relation', name: 'Paired', relation: { databaseId: target.id } } });
+    await seed({ type: 'row.add', row: { id: 'forward-only', cells: { title: 'Forward only', paired: ['prior'] }, createdAt: stamp, updatedAt: stamp } });
+    await seed({ type: 'row.add', row: { id: 'no-relation', cells: { title: 'No relation' }, createdAt: stamp, updatedAt: stamp } });
+    const transfer = (rowId: string) => f.req('owner', `${otherPath}/rows/move`, 'POST', {
+      rowIds: [rowId], destination: { kind: 'database', databaseId: f.page.id },
+    }, { 'X-Workspace-Id': f.workspace.id });
+    const guarded = await transfer('forward-only');
+    assert.equal(guarded.status, 409, await guarded.clone().text());
+    assert.equal((await guarded.json() as { code: string }).code, 'reciprocalRelation');
+    assert.equal((await f.get()).rows.some(({ id }) => id === 'forward-only'), false);
+    assert.deepEqual(await readBack('prior'), ['reciprocal-trigger']);
+    const permitted = await transfer('no-relation');
+    assert.equal(permitted.status, 200, await permitted.clone().text());
   } finally {
     await f.close();
   }

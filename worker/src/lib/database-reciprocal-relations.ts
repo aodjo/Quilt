@@ -20,9 +20,11 @@ const edgeKey = (source: Endpoint, target: Endpoint) =>
   JSON.stringify([JSON.stringify(source), JSON.stringify(target)].sort());
 
 function changedRelations(databaseId: string, { previous, data }: ReciprocalRelationDataset) {
+  const pairedProperties = data.schema.properties.filter(({ relation }) => !!relation?.inversePropertyId);
+  if (!pairedProperties.length) return [];
   const oldRows = new Map(previous.rows.map((row) => [row.id, row]));
   const changes: Edge[] = [];
-  for (const { id, relation } of data.schema.properties) {
+  for (const { id, relation } of pairedProperties) {
     if (!relation?.inversePropertyId) continue;
     const inverseId = relation.inversePropertyId;
     for (const row of data.rows) {
@@ -39,6 +41,10 @@ function changedRelations(databaseId: string, { previous, data }: ReciprocalRela
     }
   }
   return changes;
+}
+
+export function reciprocalRelationCellsChanged(previous: DbData, data: DbData) {
+  return changedRelations('', { previous, data }).length > 0;
 }
 
 export function reciprocalRelationSchemaUnchanged(before: DbData, after: DbData) {

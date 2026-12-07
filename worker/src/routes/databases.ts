@@ -118,7 +118,7 @@ import {
 import { projectPublicDatabaseView } from '../lib/database-public-view';
 import { projectDatabaseRelationDisplay } from '../lib/database-relation-display';
 import {
-  DatabaseReciprocalRelationConflict, planReciprocalRelationEdits, reciprocalRelationSchemaUnchanged,
+  DatabaseReciprocalRelationConflict, planReciprocalRelationEdits, reciprocalRelationCellsChanged, reciprocalRelationSchemaUnchanged,
   type ReciprocalRelationDataset,
 } from '../lib/database-reciprocal-relations';
 import { copyDatabaseRelation } from '../lib/database-relation-copy';
@@ -1384,6 +1384,8 @@ async function prepareDatabaseCommit(
 }
 
 async function commit(...args: Parameters<typeof prepareDatabaseCommit>): Promise<boolean> {
+  if (reciprocalRelationCellsChanged(args[2].data, args[3]))
+    throw new DatabaseReciprocalRelationConflict('This operation cannot synchronize the two-way relation');
   const { statements } = await prepareDatabaseCommit(...args);
   const db = args[0];
   const results = await db.batch<{ committed: number }>(statements);
@@ -4725,6 +4727,7 @@ databaseRouter.post('/:id/rows/move', async (c) => {
       case 'notFound': return c.json({ error: t('errors.notFound') }, 404);
       case 'destinationUnavailable': return c.json({ error: t('api.libraryMoveDestinationUnavailable'), code: error.code }, 404);
       case 'rowStructure': return c.json({ error: t('api.databaseRowMoveStructure'), code: error.code }, 409);
+      case 'reciprocalRelation': return c.json({ error: 'This move cannot synchronize the two-way relation', code: error.code }, 409);
       case 'moveChanged': return c.json({ error: t('api.libraryMoveDatabaseChanged'), code: error.code }, 409);
       case 'databaseCapacity': return c.json({ error: t('api.libraryMoveDatabaseCapacity'), code: error.code }, 409);
       case 'propertyLoss': return c.json({ error: t('api.databaseRowMovePropertyLoss'), code: error.code,

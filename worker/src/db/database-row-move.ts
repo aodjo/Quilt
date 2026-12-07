@@ -1,5 +1,6 @@
 import { databaseRelationLimitsAllowChanges, databaseRowDescendantRows, normalizeDatabase, structureLockedFor } from '../lib/database';
 import { rowTransferCells, rowTransferProperties, rowTransferTopology } from '../lib/database-row-transfer';
+import { reciprocalRelationCellsChanged } from '../lib/database-reciprocal-relations';
 import type { DatabaseRowMoveRequest, DatabaseRowMoveResult, DatabaseRowMoveStructureLoss } from '../lib/database-row-move-types';
 import type { DbData, DbProperty, DbRow } from '../lib/database-types';
 import type { Page, User } from '../types';
@@ -17,7 +18,7 @@ import { getPage, getPageContent } from './pages';
 import { pagePermission, pagePermissionRankQuery, permissionRank } from './permissions';
 import { recordWorkspaceActivity, workspaceActivityActor } from './workspace-activity';
 
-type MoveCode = 'notFound' | 'forbidden' | 'destinationUnavailable' | 'rowStructure' | 'propertyLoss' | 'moveChanged' | 'databaseCapacity';
+type MoveCode = 'notFound' | 'forbidden' | 'destinationUnavailable' | 'rowStructure' | 'propertyLoss' | 'moveChanged' | 'databaseCapacity' | 'reciprocalRelation';
 
 export class DatabaseRowMoveError extends Error {
   constructor(
@@ -423,6 +424,8 @@ export async function moveDatabaseRows(
     }) : [];
     if (target) propertyChanges = [...transfer.mappings].flatMap(([from, to]) => from === to.id ? [] : [[from, to.id]]);
   }
+  if (target && reciprocalRelationCellsChanged(target.data, { ...target.data, rows: added }))
+    throw new DatabaseRowMoveError('reciprocalRelation');
   const result: DatabaseRowMoveResult = { movedIds: pages.map(({ id }) => id), rows: pages.map((page, index) => ({
     sourceRowId: page.source.id, pageId: page.id, ...(added[index] && { rowId: added[index].id }),
   })) };
