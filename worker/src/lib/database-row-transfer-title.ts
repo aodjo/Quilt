@@ -2,9 +2,9 @@ import { normalizeSearch } from '../../../client/src/lib/searchText';
 import type { DbData, DbView } from './database-types';
 
 export function databaseRowTransferTitleFilter(
-  data: Pick<DbData, 'schema'>, view: Pick<DbView, 'filters' | 'sorts' | 'chartSlices'>,
+  data: Pick<DbData, 'schema'>, view: Pick<DbView, 'filters' | 'chartSlices'>,
 ): string | undefined {
-  if (view.sorts.length || view.chartSlices?.length || view.filters.length !== 1) return;
+  if (view.chartSlices?.length || view.filters.length !== 1) return;
   const [filter] = view.filters;
   if (!filter || !('operator' in filter) || filter.operator !== 'contains' || typeof filter.value !== 'string' ||
     filter.statusTargets || filter.relativeDate || filter.dateRange || filter.dateEndpoint) return;

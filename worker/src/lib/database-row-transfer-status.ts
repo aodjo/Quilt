@@ -3,9 +3,9 @@ import { defaultStatusOption, hasDatabaseStatusFilterTarget } from './database-s
 import type { DbData, DbView } from './database-types';
 
 export function databaseRowTransferStatusFilter(
-  data: Pick<DbData, 'schema'>, view: Pick<DbView, 'filters' | 'sorts' | 'chartSlices' | 'groupBy'>,
+  data: Pick<DbData, 'schema'>, view: Pick<DbView, 'filters' | 'chartSlices' | 'groupBy'>,
 ): DatabaseRowTransferStatusFilter | undefined {
-  if (view.sorts.length || view.chartSlices?.length || view.groupBy || view.filters.length !== 1) return;
+  if (view.chartSlices?.length || view.groupBy || view.filters.length !== 1) return;
   const [filter] = view.filters;
   if (!filter || !('operator' in filter) || filter.operator !== 'equals' || !filter.statusTargets?.length) return;
   const { statusTargets: targets } = filter;
