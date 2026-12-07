@@ -1974,6 +1974,78 @@ try {
   }
   console.log('Verified Status-filtered row transfers preserve matches and adopt the first saved target when needed.');
 
+  stage = 'removing the title sort after dropping a row into a saved Status filter';
+  const sortedStatusHost = await makePage('상태 필터와 제목 정렬이 적용된 인라인 표 문서');
+  const sortedStatusReceiver = await makePage('상태 필터와 제목 정렬이 있는 데이터 소스', { type: 'database' });
+  const sortedStatusMovingId = 'inline-combined-status-moving';
+  const sortedStatusAnchor = 'inline-combined-status-anchor';
+  const sortedStatusTail = 'inline-combined-status-tail';
+  const sortedStatusHidden = 'inline-combined-status-hidden';
+  const sortedStatusTitle = 'A 처음에 정렬되는 이동 항목';
+  const sortedStatusBody = '상태가 바뀌고 제목 정렬을 제거해도 보존하는 본문';
+  await mutate(sortedStatusReceiver, { type: 'property.add', property: receiverStatus });
+  for (const [id, title, option] of [
+    [sortedStatusAnchor, 'M 완료 상태 기준 항목', filterDone],
+    [sortedStatusTail, 'Z 검토 승인 상태 항목', filterAccepted],
+    [sortedStatusHidden, 'P 시작 전으로 숨겨진 항목', receiverTodo],
+  ] as const) await mutate(sortedStatusReceiver, { type: 'row.add', row: {
+    id, cells: { title, [receiverStatus.id]: option.id }, createdAt: now, updatedAt: now,
+  } });
+  await mutate(statusFilterSource, { type: 'row.add', row: {
+    id: sortedStatusMovingId, cells: { title: sortedStatusTitle, [donorStatus.id]: donorTodo.id }, createdAt: now, updatedAt: now,
+  } });
+  const { pageId: sortedStatusPageId } = await request<{ pageId: string }>(`${databaseApi(statusFilterSource)}/row/${sortedStatusMovingId}/page`);
+  await saveBody(sortedStatusPageId, sortedStatusBody);
+  const sortedStatusSenderLink = await createInlineTable(sortedStatusHost, statusFilterSource, '원래 상태가 있는 원본 표');
+  const sortedStatusFilter = { propertyId: receiverStatus.id, targets: [
+    { type: 'option' as const, value: filterDone.id }, { type: 'option' as const, value: filterAccepted.id },
+  ] };
+  const sortedStatusFilters = [{ id: 'inline-combined-status-filter', propertyId: receiverStatus.id,
+    operator: 'equals' as const, statusTargets: sortedStatusFilter.targets }];
+  const sortedStatusReceiverLink = await createInlineTable(sortedStatusHost, sortedStatusReceiver, '상태로 거르고 제목으로 정렬한 표', {
+    filters: sortedStatusFilters, sorts: inlineSorts, rowOrder: [sortedStatusTail, sortedStatusHidden, sortedStatusAnchor],
+  });
+  const sortedStatusHiddenBefore = (await readDb(sortedStatusReceiver)).rows.find(({ id }) => id === sortedStatusHidden);
+  await page.goto(`${origin}/${sortedStatusHost.id}`);
+  const statusEdge = await edgeOf(sortedStatusReceiverLink, sortedStatusAnchor);
+  const statusHandle = localRow(sortedStatusSenderLink, sortedStatusMovingId).locator('[data-table-row-action-trigger]');
+  const statusDropOffset = transfers.length;
+  const statusDrop = await transfer(statusFilterApi, () => statusHandle.dragTo(statusEdge.receiver, { targetPosition: statusEdge.targetPosition }));
+  assert.deepEqual(statusDrop.request().postDataJSON(), {
+    rowIds: [sortedStatusMovingId], destination: { kind: 'database', databaseId: sortedStatusReceiver.id },
+    placement: { viewId: sortedStatusReceiverLink, linked: true, rowId: sortedStatusAnchor, position: 'after', statusFilter: sortedStatusFilter },
+  });
+  const statusReceipt = await statusDrop.json() as DatabaseRowMoveResult;
+  assert.deepEqual(statusReceipt.rows, [{ sourceRowId: sortedStatusMovingId, rowId: sortedStatusMovingId, pageId: sortedStatusPageId }]);
+  await sortedPrompt.waitFor();
+
+  const verifySortedStatusMove = async (keepSort: boolean) => {
+    const order = keepSort ? [sortedStatusMovingId, sortedStatusAnchor, sortedStatusTail] : [sortedStatusAnchor, sortedStatusMovingId, sortedStatusTail];
+    const table = inlineTable(sortedStatusReceiverLink);
+    await table.locator('tr[data-row-id]').nth(keepSort ? 0 : 1).getByText(sortedStatusTitle, { exact: true }).waitFor();
+    assert.deepEqual(await uidRows(sortedStatusReceiverLink), order);
+    const [target, view, documentPage] = await Promise.all([
+      readDb(sortedStatusReceiver), inlineView(sortedStatusReceiverLink), readBody(sortedStatusPageId, sortedStatusBody),
+    ]);
+    const row = target.rows.find(({ id }) => id === sortedStatusMovingId);
+    assert.equal(row?.pageId, sortedStatusPageId);
+    assert.equal(row?.cells[receiverStatus.id], filterDone.id);
+    assert.equal(documentPage.title, sortedStatusTitle);
+    assert.equal(documentPage.parentId, sortedStatusReceiver.id);
+    assert.deepEqual(target.rows.find(({ id }) => id === sortedStatusHidden), sortedStatusHiddenBefore);
+    assert.deepEqual(view.filters, sortedStatusFilters);
+    assert.deepEqual(view.sorts, keepSort ? inlineSorts : []);
+    if (!keepSort) assert.deepEqual(view.rowOrder?.filter((id) => id !== sortedStatusHidden), order);
+  };
+  await verifySortedStatusMove(true);
+  await sortedPrompt.getByRole('button', { name: '제거', exact: true }).click();
+  await sortedPrompt.waitFor({ state: 'hidden' });
+  await verifySortedStatusMove(false);
+  await page.reload();
+  await verifySortedStatusMove(false);
+  assert.deepEqual(transfers.slice(statusDropOffset), [statusFilterApi]);
+  console.log('Verified a sorted Status-filtered table assigns the first saved status before its sort prompt and keeps that status after Remove.');
+
   const emptyStatusFilter = { propertyId: receiverStatus.id, targets: [{ type: 'option' as const, value: filterDone.id }] };
   const emptyStatusTitle = '빈 완료 필터로 옮길 원래 항목';
   const emptyNameTitle = '빈 이름 필터로 옮길 원래 항목';
