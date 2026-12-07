@@ -1726,23 +1726,30 @@ try {
         ?.textContent === '130',
   );
   assert.equal(await cell(formulaId).innerText(), '200');
+
+  stage = 'table column width and horizontal scrolling';
+  const titleWidth = await cell('title').evaluate((element) => element.getBoundingClientRect().width);
   assert.ok(
-    (await alpha().locator('td').first().boundingBox())!.width >= 270,
-    'Configured title column must retain its 280px width',
+    Math.abs(titleWidth - 280) <= 1,
+    `Title column must retain its 280px width, measured ${titleWidth}px`,
   );
-  assert.equal(
-    await page
-      .locator('.qdb-table-scroll')
-      .evaluate((element) => element.scrollWidth > element.clientWidth),
-    true,
-    'Wide schemas must scroll horizontally',
-  );
-  await page.locator('.qdb-table-scroll').evaluate((element) => {
-    element.scrollLeft = 0;
+  const tableViewport = page.locator('.qdb-table-scroll');
+  const horizontalScroll = await tableViewport.evaluate((element) => {
+    const available = element.scrollWidth - element.clientWidth;
+    element.scrollLeft = available;
+    return element.scrollLeft;
   });
+  assert.ok(horizontalScroll > 0, 'Wide schemas must scroll horizontally');
+  const formulaVisible = await cell(formulaId).evaluate((element) => {
+    const viewport = element.closest('.qdb-table-scroll')!.getBoundingClientRect();
+    const bounds = element.getBoundingClientRect();
+    return bounds.left >= viewport.left && bounds.right <= viewport.right + 1;
+  });
+  assert.ok(formulaVisible, 'Horizontal scrolling must reveal the full rightmost property');
+  await tableViewport.evaluate((element) => { element.scrollLeft = 0; });
   await screenshot('table-light');
   console.log(
-    'Verified: formula syntax validation, computed formula, authorized relation chooser and live sum rollup',
+    'Verified: formula syntax validation, computed formula, authorized relation chooser, live sum rollup, and table width and scrolling',
   );
 
   stage = 'saved layouts';
