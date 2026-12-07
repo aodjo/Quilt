@@ -41,7 +41,7 @@ interface Props {
   onDragOver?: DragEventHandler<HTMLDivElement>;
   onDragLeave?: DragEventHandler<HTMLDivElement>;
   onDrop?: DragEventHandler<HTMLDivElement>;
-  onOpenRow?: (row: DbRow) => void;
+  onOpenPlacement?: (placement: TimelineRow) => void;
   onDropRow: (placementId: string, target: TimelineDrop) => void;
   canDragRow: (placementId: string) => boolean;
   canPlaceRow: (placementId: string, targetId: string) => boolean;
@@ -133,7 +133,7 @@ export function TimelineTable({
   onDragOver,
   onDragLeave,
   onDrop,
-  onOpenRow,
+  onOpenPlacement,
   onDropRow,
   canDragRow,
   canPlaceRow,
@@ -326,11 +326,11 @@ export function TimelineTable({
                       <GripVertical size={13} />
                     </button>
                   )}
-                  {titleColumnIndex < 0 && columnIndex === 0 && onOpenRow && (
+                  {titleColumnIndex < 0 && columnIndex === 0 && onOpenPlacement && (
                     <button
                       className="qdb-timeline-grip"
                       type="button"
-                      onClick={() => onOpenRow(row)}
+                      onClick={() => onOpenPlacement(line)}
                       aria-label={t('dbx.openRow', { name: title })}
                     >
                       <ArrowUpRight size={13} />
@@ -349,8 +349,8 @@ export function TimelineTable({
                     <button
                       className="qdb-timeline-row-title"
                       type="button"
-                      disabled={!onOpenRow}
-                      onClick={() => onOpenRow?.(row)}
+                      disabled={!onOpenPlacement}
+                      onClick={() => onOpenPlacement?.(line)}
                     >
                       {title}
                     </button>

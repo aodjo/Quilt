@@ -8,6 +8,7 @@ import {
   type DragEvent,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import { ChevronLeft, ChevronRight, List, MoveRight } from 'lucide-react';
 import type { DbData, DbProperty, DbRow, DbValue, DbView, DbViewAggregation } from '../../lib/api';
@@ -42,6 +43,7 @@ import { DatabaseUnscheduledPicker } from './DatabaseUnscheduledPicker';
 import { useTimelineDependencies, type DependencyChange } from './useTimelineDependencies';
 import type { DatabaseRowDiscussions } from './rowDiscussions';
 import { useSidebarDocumentImport, type SidebarDocumentTarget } from './useSidebarDocumentImport';
+import { useDatabasePeekOrder, type DatabasePeekOrder } from './useDatabasePeekOrder';
 import './timeline.css';
 
 const HOUR = 3600000;
@@ -143,6 +145,7 @@ interface Props {
   data: DbData;
   view: DbView;
   rows: DbRow[];
+  peekOrder?: RefObject<DatabasePeekOrder | undefined>;
   summaryRows: DbRow[];
   outline?: SubItemOutline;
   actions?: (row: DbRow) => ReactNode;
@@ -169,6 +172,7 @@ export function TimelineGrid({
   data,
   view,
   rows,
+  peekOrder,
   summaryRows,
   outline,
   actions,
@@ -189,6 +193,8 @@ export function TimelineGrid({
   onDependencyChange,
 }: Props) {
   const { t, locale } = useI18n();
+  const [peekFromTimeline, setPeekFromTimeline] = useState(false);
+  const preferredSection = useRef<string>(undefined);
   const [axisAnchor, setAxisAnchor] = useState(() => localCoordinate(new Date()));
   const [scaleOverride, setScaleOverride] = useState<{ viewId: string; value: Scale; saving: boolean }>();
   const currentScaleOverride = scaleOverride?.viewId === view.id ? scaleOverride : undefined;
@@ -411,6 +417,28 @@ export function TimelineGrid({
       lines.push({ kind: 'row', row, placementId: placementKey(row.id) });
   }
   const displayedPlacements = lines.filter((line): line is TimelineRow => line.kind === 'row');
+  const peekSections = new Map<string, DbRow[]>();
+  if (peekFromTimeline) {
+    for (const { row, groupKey } of displayedPlacements) {
+      const id = groupKey ?? 'timeline';
+      const section = peekSections.get(id);
+      if (section) section.push(row);
+      else peekSections.set(id, [row]);
+    }
+  }
+  useDatabasePeekOrder(peekOrder, {
+    preferredSection,
+    sections: [...peekSections].map(([id, rows]) => ({ id, rows })),
+  });
+  const openTimelinePlacement = ({ row, groupKey }: Pick<TimelineRow, 'row' | 'groupKey'>) => {
+    preferredSection.current = groupKey;
+    setPeekFromTimeline(true);
+    onOpenRow?.(row);
+  };
+  const openUndatedRow = (row: DbRow) => {
+    setPeekFromTimeline(false);
+    onOpenRow?.(row);
+  };
   const displayedCount = grouping ? loadedRowIds.size : displayedPlacements.length;
   const expandedRowCount = grouping ? expandedRowIds.size : available.length;
   const byPlacement = new Map(displayedPlacements.map((line) => [line.placementId, line]));
@@ -683,7 +711,7 @@ export function TimelineGrid({
       <header className="qdb-timeline-controls">
         <strong>{heading}</strong>
         <DatabaseUnscheduledPicker key={view.id} rows={undated} rowTitle={rowTitle}
-          onOpenRow={onOpenRow} onScheduleRow={scheduleRow} />
+          onOpenRow={onOpenRow && openUndatedRow} onScheduleRow={scheduleRow} />
         <button
           type="button"
           aria-pressed={showRows}
@@ -780,7 +808,7 @@ export function TimelineGrid({
                 rowTitle={rowTitle}
                 renderCell={renderCell}
                 conditionalColor={conditionalColor}
-                onOpenRow={onOpenRow}
+                onOpenPlacement={onOpenRow && openTimelinePlacement}
                 dropTarget={tableDocumentDrop ?? dropTarget}
                 onDragOver={(event) => receiveSidebarDocument(event, 'table')}
                 onDragLeave={(event) => leaveDocumentDrop(event, 'table')}
@@ -1020,7 +1048,7 @@ export function TimelineGrid({
                                 return;
                               }
                               if (event.detail === 0 || suppressedPlacement.current !== placementId)
-                                onOpenRow?.(row);
+                                openTimelinePlacement({ row, groupKey });
                               if (suppressedPlacement.current === placementId)
                                 suppressedPlacement.current = undefined;
                             }}

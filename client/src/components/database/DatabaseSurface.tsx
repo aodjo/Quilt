@@ -700,6 +700,7 @@ export function DatabaseSurface({
         data={displayData}
         view={view}
         rows={rows}
+        peekOrder={peekOrder}
         summaryRows={summaryRows}
         outline={outline}
         actions={data.subItemsEnabled && (onAddSubItem || onSetParent) ? (row) => actions(row, false) : undefined}

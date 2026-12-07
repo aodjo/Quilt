@@ -944,6 +944,86 @@ try {
   assert.equal(await timelineScale.inputValue(), 'week');
   console.log('Verified new timelines start at Month and zoom persists independently for native and linked timelines.');
 
+  stage = 'keyboard navigation follows timeline table rows and stops at the opened group';
+  await timelineTableRow(timelineBefore.rowId).locator('.qdb-timeline-row-title').click();
+  await peekHeading(timelineTableBeforeDoc.title).waitFor();
+  await page.keyboard.press(`${peekShortcut}J`);
+  await peekHeading('타임라인 날짜가 있는 행').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('view'), timelineViewId);
+  assert.equal(new URL(page.url()).searchParams.get('row'), timelineAnchorId);
+  assert.equal(await page.locator('.qdb-row-overlay').getAttribute('data-mode'), 'side');
+  await page.keyboard.press(`${peekShortcut}K`);
+  await peekHeading(timelineTableBeforeDoc.title).waitFor();
+  await peekClose.click();
+  await peekPanel.waitFor({ state: 'hidden' });
+
+  await bar.click();
+  await peekHeading('타임라인 날짜가 있는 행').waitFor();
+  await page.keyboard.press(`${peekShortcut}J`);
+  await peekHeading(timelineTableAfterDoc.title).waitFor();
+  await page.keyboard.press(`${peekShortcut}K`);
+  await peekHeading('타임라인 날짜가 있는 행').waitFor();
+  await peekClose.click();
+  await peekPanel.waitFor({ state: 'hidden' });
+
+  const activeOrder = await activeTimelineOrder();
+  const allTimelineOrder = await page.locator('.qdb-timeline-table-row[data-row-id]').evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute('data-row-id')));
+  assert.ok(activeOrder.length > 1 && allTimelineOrder.length > activeOrder.length);
+  const precedingGroup = allTimelineOrder.indexOf(activeOrder[0]) > 0;
+  const outerTimelineRow = precedingGroup ? activeOrder[0] : activeOrder.at(-1);
+  const innerTimelineRow = precedingGroup ? activeOrder[1] : activeOrder.at(-2);
+  assert.ok(outerTimelineRow && innerTimelineRow);
+  await timelineTableRow(outerTimelineRow).locator('.qdb-timeline-row-title').click();
+  await peekPanel.waitFor();
+  await page.keyboard.press(`${peekShortcut}${precedingGroup ? 'K' : 'J'}`);
+  assert.equal(new URL(page.url()).searchParams.get('row'), outerTimelineRow);
+  await page.keyboard.press(`${peekShortcut}${precedingGroup ? 'J' : 'K'}`);
+  await page.waitForURL((url) => url.searchParams.get('row') === innerTimelineRow);
+
+  await peekClose.click();
+  await peekPanel.waitFor({ state: 'hidden' });
+  const timelineTableToggle = page.locator('.qdb-timeline-controls').getByRole('button', { name: '항목 목록', exact: true });
+  await timelineTableToggle.click();
+  await page.locator('.qdb-timeline-table').waitFor({ state: 'hidden' });
+  await timelineTrack(timelineAfter.rowId).waitFor({ state: 'hidden' });
+  const plottedNextId = activeOrder.slice(activeOrder.indexOf(timelineAnchorId) + 1)
+    .find((id) => id === timelineTrackRow.rowId || id === timelineBarRow.rowId);
+  assert.ok(plottedNextId);
+  await bar.click();
+  await peekHeading('타임라인 날짜가 있는 행').waitFor();
+  await page.keyboard.press(`${peekShortcut}J`);
+  await page.waitForURL((url) => url.searchParams.get('row') === plottedNextId);
+  await page.keyboard.press(`${peekShortcut}K`);
+  await peekHeading('타임라인 날짜가 있는 행').waitFor();
+  await peekClose.click();
+  await peekPanel.waitFor({ state: 'hidden' });
+  await timelineTableToggle.click();
+  await page.locator('.qdb-timeline-table').waitFor();
+
+  await timelineTrigger(2).click();
+  await timelinePicker.getByRole('button', { name: `${timelineTableBeforeDoc.title} 열기`, exact: true }).click();
+  await peekHeading(timelineTableBeforeDoc.title).waitFor();
+  await page.keyboard.press(`${peekShortcut}J`);
+  assert.equal(new URL(page.url()).searchParams.get('row'), timelineBefore.rowId);
+  await peekClose.click();
+  await peekPanel.waitFor({ state: 'hidden' });
+
+  const timelineLinkForKeys = await request<{ data: DbData; viewRevision: string }>(timelineLinkApi);
+  await request(timelineLinkApi, 'PATCH', { viewRevision: timelineLinkForKeys.viewRevision,
+    view: { ...timelineLinkForKeys.data.views[0], rowOrder: [timelineAfter.rowId, timelineAnchorId, timelineBefore.rowId],
+      filters: [{ id: 'timeline-rows-for-keys', propertyId: titleProperty.id, operator: 'contains', value: '타임라인 왼쪽 표 행' }] } });
+  await page.goto(timelineLinkUrl);
+  const linkedTimelineTable = page.locator('.qdb-timeline-table');
+  await linkedTimelineTable.getByRole('button', { name: timelineTableAfterDoc.title, exact: true }).click();
+  await peekHeading(timelineTableAfterDoc.title).waitFor();
+  await page.keyboard.press(`${peekShortcut}J`);
+  await peekHeading(timelineTableBeforeDoc.title).waitFor();
+  assert.equal(page.url(), timelineLinkUrl);
+  await page.keyboard.press(`${peekShortcut}K`);
+  await peekHeading(timelineTableAfterDoc.title).waitFor();
+  console.log('Verified native and linked Timeline peeks from tables and plotted bars, group boundaries, filtered rows, and the separate undated picker.');
+
   stage = 'moving and resizing timed timeline bars in quarter-hour steps';
   const timedBarId = 'timeline-edit-timed-range';
   const dateOnlyBarId = 'timeline-edit-date-only-range';
