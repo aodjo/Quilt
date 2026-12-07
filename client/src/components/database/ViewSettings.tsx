@@ -6,6 +6,8 @@ import {
   DATABASE_VIEW_TYPES,
   FEED_LOAD_LIMITS,
   TIMELINE_LOAD_LIMITS,
+  supportsNestedSubItems,
+  withDefaultSubItemFilter,
   type DbConditionalColorOperation,
   type DbConditionalColorRule,
   type DbDependencySettings,
@@ -124,10 +126,12 @@ export function ViewSettings({
     DATABASE_DATE_TYPES.some((type) => type === property.type),
   );
   const subItemsEnabled = subItemsDraft ?? !!data.subItemsEnabled;
+  const draftWithSubItemDefaults = withDefaultSubItemFilter(draft,
+    subItemsEnabled && (creating || !data.subItemsEnabled || !supportsNestedSubItems(view.type)));
   const immediateColors = !creating && !!onConditionalColorsChange;
   const showColorSettings = !readOnly && supportsDatabaseConditionalColor(draft.type) &&
     (!immediateColors || draft.type === view.type);
-  const nestedSubItems = ['table', 'list', 'timeline'].includes(draft.type);
+  const nestedSubItems = supportsNestedSubItems(draft.type);
   const sections = blocked ? [] : personalView ? ['filters', 'sorts'] : [
     'layout', ...(draft.type === 'dashboard' ? [] : ['filters', 'sorts', ...(draft.type === 'chart' ? [] : ['properties'])]),
     ...(propertyManagement && !creating ? ['editProperties'] : []),
@@ -237,7 +241,7 @@ export function ViewSettings({
             condition: condition.statusTargets?.length === 0 ? { ...condition, statusTargets: undefined } : condition,
           };
         }) : []);
-      await onSave({ ...draft, filters, conditionalColors, ...(form && { form }) }, {
+      await onSave({ ...draftWithSubItemDefaults, filters, conditionalColors, ...(form && { form }) }, {
         subItemsEnabled: changeSubItems,
         dependencies: canConfigureDatabase ? dependencyDraft : undefined,
         ...(canConfigureDatabase && draft.type === 'map' && (creating || view.type !== 'map') && { mapPlaceName: t('dbx.map.defaultProperty') }),
@@ -367,7 +371,7 @@ export function ViewSettings({
                     {t('dbx.subItems.filter')}
                     <select
                       aria-label={t('dbx.subItems.filter')}
-                      value={subItemFilter(draft)}
+                    value={subItemFilter(draftWithSubItemDefaults)}
                       disabled={readOnly || busy}
                       onChange={(event) =>
                         patch({ subItemsFilter: event.target.value as DbView['subItemsFilter'] })

@@ -7535,6 +7535,7 @@ try {
   await subItemsRow('subitem-parent').waitFor();
   await openSubItemsSettings();
   await subItemsSettings.getByLabel(t('dbx.subItems.enable'), { exact: true }).check();
+  assert.equal(await subItemsSettings.getByLabel(t('dbx.subItems.filter'), { exact: true }).inputValue(), 'parents');
   await saveSubItemsSettings();
   assert.equal((await request<DbData>(owner, subItemsEndpoint)).subItemsEnabled, true);
 
@@ -7596,6 +7597,7 @@ try {
   await openSubItemsSettings();
   const subItemsDisplay = subItemsSettings.getByLabel(t('dbx.subItems.display'), { exact: true });
   await subItemsDisplay.selectOption('flat');
+  await subItemsSettings.getByLabel(t('dbx.subItems.filter'), { exact: true }).selectOption('all');
   await saveSubItemsSettings();
   await subItemsPage.reload();
   await subItemsPeer.waitFor();
@@ -11341,6 +11343,7 @@ try {
   const dragSubItemsApi = `/api/database/${dragSubItems.id}`;
   const getDragSubItems = () => request<DbData>(owner, dragSubItemsApi);
   await mutate({ type: 'database.subItems', enabled: true }, dragSubItems.id);
+  assert.equal((await getDragSubItems()).views[0]?.subItemsFilter, 'parents');
   for (const [id, title, parentRowId] of [
     ['drag-parent-a', 'Alpha'], ['drag-parent-b', 'Bravo'], ['drag-branch', 'Charlie'], ['drag-descendant', 'Delta', 'drag-branch'],
   ]) await mutate({ type: 'row.add', row: {
@@ -11582,6 +11585,26 @@ try {
     ['drag-parent-b', 'drag-branch', 'drag-descendant']);
   assert.equal(await descendantRow(linkedTable).getAttribute('data-subitem-depth'), '2');
   console.log('Verified: nested filter matches retain their ancestor path in native and linked views, and changing the filter reopens the matching branch');
+
+  stage = 'starting a new table with the default sub-item settings';
+  await mutate({ type: 'view.update', id: 'default', patch: { subItemsFilter: 'children', subItemsDisplay: 'flat', filters: [] } }, dragSubItems.id);
+  await page.goto(`${origin}/${dragSubItems.id}`);
+  await descendantRow(mainTable).waitFor();
+  await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
+  const freshSubItemSettings = page.locator('dialog.qdb-settings');
+  const freshSubItemViewName = '새 하위 항목 기본 보기';
+  await freshSubItemSettings.getByLabel(t('dbx.viewName'), { exact: true }).fill(freshSubItemViewName);
+  await freshSubItemSettings.getByRole('button', { name: t('dbx.subItems.settings'), exact: true }).click();
+  assert.equal(await freshSubItemSettings.getByLabel(t('dbx.subItems.display'), { exact: true }).inputValue(), 'nested');
+  assert.equal(await freshSubItemSettings.getByLabel(t('dbx.subItems.filter'), { exact: true }).inputValue(), 'parents');
+  await freshSubItemSettings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
+  await freshSubItemSettings.waitFor({ state: 'hidden' });
+  await page.getByRole('tab', { name: freshSubItemViewName, exact: true }).waitFor();
+  const savedSubItemViews = (await getDragSubItems()).views;
+  assert.equal(savedSubItemViews.find(({ name }) => name === freshSubItemViewName)?.subItemsFilter, 'parents');
+  assert.equal(savedSubItemViews.find(({ id }) => id === 'default')?.subItemsFilter, 'children');
+  assert.deepEqual(await tableRowIds(mainTable), ['drag-parent-a', 'drag-parent-b']);
+  console.log('Verified: a fresh table uses the sub-item defaults even when created from a flat, children-only view');
   await page.goto(`${origin}/${sourcesHost.id}`);
 
   stage = 'choosing and dismissing a view when connecting an existing source';

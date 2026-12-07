@@ -6434,6 +6434,68 @@ test('chart group visibility merges concurrent keys and validates axis changes a
   }
 });
 
+test('new sub-item settings default to parents in native and linked views and preserve explicit choices', async () => {
+  const f = await fixture();
+  try {
+    const initial = (await f.get()).views[0]!;
+    await f.mutate({ type: 'view.add', view: { ...initial, id: 'explicit-all', subItemsFilter: 'all' } });
+    await f.mutate({ type: 'view.add', view: { ...initial, id: 'existing-flat', subItemsDisplay: 'flat' } });
+    const host = await f.create('Linked host');
+    const doc = await f.create('Linked document', 'doc');
+    const hosted = async (viewId?: string) => {
+      const id = crypto.randomUUID();
+      const response = await f.req('owner', `/api/database/${host.id}/linked-sources`, 'POST', { id, sourceId: f.page.id, viewId });
+      assert.equal(response.status, 200, await response.clone().text());
+      return id;
+    };
+    const documentView = async () => {
+      const id = crypto.randomUUID();
+      const response = await f.req('owner', `${f.endpoint}/linked`, 'POST', { id, pageId: doc.id, view: { ...initial, id } });
+      assert.equal(response.status, 200, await response.clone().text());
+      return id;
+    };
+    const linked = async (id: string) => {
+      const response = await f.req('owner', `/api/database/linked/${id}`);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as { data: DbData; viewRevision: string };
+    };
+    const unsetHost = await hosted(), explicitHost = await hosted(), unsetDoc = await documentView();
+    const explicit = await linked(explicitHost);
+    const changed = await f.req('owner', `/api/database/linked/${explicitHost}`, 'PATCH', {
+      viewRevision: explicit.viewRevision, view: { ...explicit.data.views[0], subItemsFilter: 'children' },
+    });
+    assert.equal(changed.status, 200, await changed.clone().text());
+    assert.equal((await linked(unsetHost)).data.views[0]?.subItemsFilter, undefined);
+
+    const enabled = await f.mutate({ type: 'view.update', id: initial.id, patch: {}, subItemsEnabled: true });
+    assert.equal(enabled.views.find(({ id }) => id === initial.id)?.subItemsFilter, 'parents');
+    assert.equal(enabled.views.find(({ id }) => id === 'explicit-all')?.subItemsFilter, 'all');
+    const existingFlat = enabled.views.find(({ id }) => id === 'existing-flat');
+    assert.equal(existingFlat?.subItemsDisplay, 'flat');
+    assert.equal(existingFlat?.subItemsFilter, 'parents');
+    assert.equal((await linked(unsetHost)).data.views[0]?.subItemsFilter, 'parents');
+    assert.equal((await linked(unsetDoc)).data.views[0]?.subItemsFilter, 'parents');
+    assert.equal((await linked(explicitHost)).data.views[0]?.subItemsFilter, 'children');
+
+    const add = { type: 'view.add', view: { ...initial, id: 'fresh-table' } } as const;
+    const added = await f.mutate(add);
+    assert.equal(added.views.find(({ id }) => id === 'fresh-table')?.subItemsFilter, 'parents');
+    assert.equal((await f.mutate(add)).revision, added.revision);
+    const duplicate = await f.mutate({ type: 'view.duplicate', id: 'explicit-all', newId: 'all-copy' });
+    assert.equal(duplicate.views.find(({ id }) => id === 'all-copy')?.subItemsFilter, 'all');
+    assert.equal((await linked(await hosted())).data.views[0]?.subItemsFilter, 'parents');
+    assert.equal((await linked(await documentView())).data.views[0]?.subItemsFilter, 'parents');
+    assert.equal((await linked(await hosted(explicitHost))).data.views[0]?.subItemsFilter, 'children');
+    const copied = await f.req('owner', `/api/database/linked/${unsetHost}/copy-view`, 'POST', {
+      sourceViewId: 'explicit-all', viewRevision: (await linked(unsetHost)).viewRevision,
+    });
+    assert.equal(copied.status, 200, await copied.clone().text());
+    assert.equal((await linked(unsetHost)).data.views[0]?.subItemsFilter, 'all');
+  } finally {
+    await f.close();
+  }
+});
+
 test('sub-items persist and validate their hierarchy, duplicate row documents, and trash a subtree atomically', async () => {
   const f = await fixture();
   try {

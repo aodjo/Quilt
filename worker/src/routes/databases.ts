@@ -8,6 +8,8 @@ import {
   DATABASE_ROW_LAYOUT_FIELDS,
   DATABASE_VIEW_TYPES,
   isDatabaseTableRowOrderMutation,
+  supportsNestedSubItems,
+  withDefaultSubItemFilter,
   MAX_BUTTON_CONFIRMATION_LENGTH,
   type DbData,
   type DbFormAudience,
@@ -1239,6 +1241,13 @@ async function prepareDatabaseCommit(
   ));
   const changedColorProperties = old.data.schema.properties.filter((property) =>
     next.schema.properties.find(({ id }) => id === property.id)?.type !== property.type).map(({ id }) => id);
+  if (!old.data.subItemsEnabled && next.subItemsEnabled) {
+    statements.push(db.prepare(
+      `UPDATE linked_database_views SET view_json=json_set(view_json,'$.subItemsFilter','parents')
+        WHERE source_id=? AND ${gate} AND view_json ->> 'type' IN ('table','list','timeline')
+        AND json_type(view_json,'$.subItemsFilter') IS NULL`,
+    ).bind(page.id, ...condition));
+  }
   if (changedColorProperties.length) {
     // A linked view has independent settings. Drop old type-bound color rules
     // in the same transaction as the source schema change.
@@ -1761,9 +1770,10 @@ databaseRouter.post('/:id/owned-sources/:sourceId/move', async (c) => {
         return native || linkedViewForCurrentSchema(view, data);
       });
     const initialTable = initialDatabaseData(source.title, 'table', c.get('locale')).views[0]!;
-    const arrivalView = savedViews.some(({ type }) => type === 'table') ? undefined : validateLinkedDatabaseView({
-      ...initialTable, id, propertyOrder: data.schema.properties.map(({ id }) => id),
-    }, data);
+    const arrivalView = savedViews.some(({ type }) => type === 'table') ? undefined : withDefaultSubItemFilter(
+      validateLinkedDatabaseView({ ...initialTable, id, propertyOrder: data.schema.properties.map(({ id }) => id) }, data),
+      data.subItemsEnabled,
+    );
     const viewId = arrivalView?.id ?? (isPrimary && destination.type === 'doc' ? data.defaultViewId : savedViews[0]!.id);
     const movedSource = isPrimary ? { ...source, id: crypto.randomUUID() } : source;
     const result = { databaseId: destination.type === 'database' ? destination.id : movedSource.id, viewId };
@@ -1839,7 +1849,10 @@ databaseRouter.post('/:id/linked-sources', async (c) => {
     const base = sourceView ? { ...sourceView, name: `${sourceView.name.slice(0, 95)} (1)` } : {
       name: c.get('locale') === 'ko' ? '표' : 'Table', type: 'table', filters: [], sorts: [],
     };
-    const view = validateLinkedDatabaseView(await linkedSettingsWithTemplateAccess(c, source, { ...base, id: body.id }), data);
+    const view = withDefaultSubItemFilter(
+      validateLinkedDatabaseView(await linkedSettingsWithTemplateAccess(c, source, { ...base, id: body.id }), data),
+      !sourceView && data.subItemsEnabled,
+    );
     const result = await db.prepare(`INSERT OR IGNORE INTO linked_database_views(id,source_id,page_id,view_json,request_hash,host_kind)
       SELECT ?,source.id,host.id,?,?,'database'
       FROM pages_meta host JOIN page_content content ON content.page_id=host.id AND content.type='database'
@@ -2161,10 +2174,9 @@ databaseRouter.patch('/linked/:linkId', async (c) => {
     }
     const view = body.colorOperation !== undefined
       ? applyDatabaseConditionalColorOperation(previous, data, body.colorOperation)
-      : validateLinkedDatabaseView(
-          await linkedSettingsWithTemplateAccess(c, source, requestedView, previous),
-          data,
-          previous,
+      : withDefaultSubItemFilter(
+          validateLinkedDatabaseView(await linkedSettingsWithTemplateAccess(c, source, requestedView, previous), data, previous),
+          data.subItemsEnabled && !supportsNestedSubItems(previous.type),
         );
     if (view.id !== id) return deny('Invalid linked database view ID');
     const serialized = JSON.stringify(view);
@@ -2220,9 +2232,9 @@ databaseRouter.post('/:id/linked', async (c) => {
     }
     if (await databasePrimarySourceRetired(c.env.DB, source)) return deny('Choose an active data source', 409);
     const { data } = await stored(c.env.DB, source);
-    const view = validateLinkedDatabaseView(
-      await linkedSettingsWithTemplateAccess(c, source, body.view),
-      data,
+    const view = withDefaultSubItemFilter(
+      validateLinkedDatabaseView(await linkedSettingsWithTemplateAccess(c, source, body.view), data),
+      data.subItemsEnabled,
     );
     if (view.id !== id) return deny('Invalid linked database view ID');
     const write = { id, sourceId: source.id, pageId: page.id, viewJson: JSON.stringify(view), requestHash, anchorId: body.anchorId };
@@ -4274,6 +4286,8 @@ databaseRouter.put('/:id', async (c) => {
       title: page.title,
       revision: old.data.revision + 1,
       subItemsEnabled,
+      views: subItemsEnabled && !old.data.subItemsEnabled
+        ? normalized.views.map((view) => withDefaultSubItemFilter(view, true)) : normalized.views,
       dependencies,
       structureLock: old.data.structureLock,
     });

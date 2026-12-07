@@ -1,14 +1,14 @@
 import type { DbData, DbRow, DbView } from '../../../worker/src/lib/database-types';
+import { supportsNestedSubItems } from '../../../worker/src/lib/database-types';
 import type { DatabaseDateFilterContext } from '../../../worker/src/lib/database-date-filter';
 import { createReaderDatabaseDateFilterContext, visibleRows } from './databaseView';
 
 const cardViews = new Set<DbView['type']>(['board', 'gallery', 'calendar']);
-const nestedViews = new Set<DbView['type']>(['table', 'list', 'timeline']);
 
 export function subItemDisplay(view: DbView): NonNullable<DbView['subItemsDisplay']> {
   if (view.subItemsDisplay === 'flat') return 'flat';
   if (cardViews.has(view.type)) return 'cards';
-  return nestedViews.has(view.type) ? 'nested' : 'flat';
+  return supportsNestedSubItems(view.type) ? 'nested' : 'flat';
 }
 
 export function subItemFilter(view: DbView): NonNullable<DbView['subItemsFilter']> {
@@ -45,7 +45,7 @@ export function subItemViewRows(
     return visibleRows(data, view, query, dateContext).filter((row) => !!row.parentRowId);
   }
   const flat = subItemDisplay(view) === 'flat';
-  if (flat && (nestedViews.has(view.type) || view.filters.length || view.chartSlices?.length)) {
+  if (flat && (supportsNestedSubItems(view.type) || view.filters.length || view.chartSlices?.length)) {
     return visibleRows(data, view, query, dateContext).filter((row) => !row.parentRowId);
   }
 

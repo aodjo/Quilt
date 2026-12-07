@@ -589,6 +589,16 @@ export interface DbView {
   /** Omit to inherit the database default. Null selects a blank page. */
   defaultTemplateId?: string | null;
 }
+
+export function supportsNestedSubItems(type: DbView['type']): boolean {
+  return type === 'table' || type === 'list' || type === 'timeline';
+}
+
+export function withDefaultSubItemFilter(view: DbView, enabled: boolean | undefined): DbView {
+  if (!enabled || !supportsNestedSubItems(view.type) || view.subItemsFilter !== undefined) return view;
+  return { ...view, subItemsFilter: 'parents' };
+}
+
 export interface DbData {
   version: 2;
   revision: number;

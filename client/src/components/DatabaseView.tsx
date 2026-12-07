@@ -1059,6 +1059,8 @@ function DatabasePanel({
         form: undefined,
         defaultTemplateId: undefined,
         statusDisplay: undefined,
+        subItemsDisplay: undefined,
+        subItemsFilter: undefined,
       },
     });
   };

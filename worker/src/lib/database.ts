@@ -65,6 +65,8 @@ import {
   MAX_BUTTON_VARIABLES,
   buttonMessageProperty,
   DATABASE_VIEW_TYPES,
+  supportsNestedSubItems,
+  withDefaultSubItemFilter,
   MAX_DATABASE_PROPERTY_OPTIONS,
   MAX_DATABASE_PROPERTY_NAME_LENGTH,
   DATABASE_FILTER_DEPTH,
@@ -2063,7 +2065,7 @@ function view(
       array(value.compactCounts, 'compact count properties').map(requireProperty),
       'compact count properties',
     );
-  const treeLayout = result.type === 'table' || result.type === 'list' || result.type === 'timeline';
+  const treeLayout = supportsNestedSubItems(result.type);
   if (value.subItemsDisplay !== undefined) {
     const display = value.subItemsDisplay;
     if (display !== 'nested' && display !== 'flat' && display !== 'cards')
@@ -2608,8 +2610,10 @@ export function applyDatabaseMutation(
   ) throw new DatabaseStructureLockedError();
   const configureSubItems = (enabled: unknown) => {
     if (typeof enabled !== 'boolean') fail('Invalid sub-item setting');
-    if (enabled) data.subItemsEnabled = true;
-    else delete data.subItemsEnabled;
+    if (enabled) {
+      if (!data.subItemsEnabled) data.views = data.views.map((view) => withDefaultSubItemFilter(view, true));
+      data.subItemsEnabled = true;
+    } else delete data.subItemsEnabled;
   };
   const configureDependencies = (config: unknown) => {
     const next = dependencySettings(config, data.schema.properties);
@@ -3386,7 +3390,8 @@ export function applyDatabaseMutation(
       const input = object(action.view, 'view');
       const existing = data.views.find((view) => view.id === input.id);
       if (input.type === 'map' && !existing) ensureMapPlace(data, id(input.id), action.mapPlaceName);
-      const entry = view(input, data.schema.properties, new Set(data.rows.map((row) => row.id)), existing);
+      const entry = withDefaultSubItemFilter(view(input, data.schema.properties, new Set(data.rows.map((row) => row.id)), existing),
+        existing ? existing.subItemsFilter === 'parents' : data.subItemsEnabled);
       if (entry.form && input.form === undefined && (existing?.form?.workspaceResponses || !existing))
         entry.form.workspaceResponses = true;
       if (existing) {
@@ -3480,7 +3485,7 @@ export function applyDatabaseMutation(
       );
       if (formPropertyIds.some((id) => !updated.form?.questions.some(({ propertyId }) => propertyId === id)))
         fail('Changed properties must be linked to a form question');
-      data.views[data.views.indexOf(old)] = updated;
+      data.views[data.views.indexOf(old)] = withDefaultSubItemFilter(updated, data.subItemsEnabled && !supportsNestedSubItems(old.type));
       break;
     }
     case 'view.duplicate': {
