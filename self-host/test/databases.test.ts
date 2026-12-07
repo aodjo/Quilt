@@ -11547,3 +11547,144 @@ test('confirmed row moves into a plain folder clean and replay external reciproc
     await f.close();
   }
 });
+
+test('confirmed direct reciprocal transfers detach only retained destination backlinks and replay without displacement', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const target = await f.create('Direct reciprocal destination');
+    const sourceApi = f.endpoint;
+    const targetApi = `/api/database/${target.id}`;
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    const forward = 'direct';
+    const configured = await f.mutate({ type: 'property.add', inverseName: 'References from source', property: {
+      id: forward, name: 'Direct relation', type: 'relation', relation: { databaseId: target.id, limit: 1 },
+    } });
+    const inverse = configured.schema.properties.find(({ id }) => id === forward)?.relation?.inversePropertyId;
+    assert.ok(inverse);
+    await f.mutate({ type: 'property.add', property: { id: inverse, name: 'Original source row', type: 'relation',
+      relation: { databaseId: f.page.id } } });
+    const editTarget = async (action: DbMutation) => {
+      const response = await f.req('owner', `${targetApi}/mutate`, 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    await editTarget({ type: 'property.add', property: { id: forward, name: 'Direct relation', type: 'relation',
+      relation: { databaseId: target.id } } });
+    const stamp = new Date().toISOString();
+    const addTarget = (id: string, title: string) => editTarget({ type: 'row.add', row: { id, cells: { title }, createdAt: stamp, updatedAt: stamp } });
+    await addTarget('moving', 'Retained destination row with a colliding ID');
+    const retainedReply = await f.req('owner', `${targetApi}/row/moving/page`);
+    assert.equal(retainedReply.status, 200);
+    const { pageId: retainedPageId } = await retainedReply.json() as { pageId: string };
+    await f.addRow('keep');
+    await f.addRow('moving');
+    await f.mutate({ type: 'row.update', id: 'keep', cells: { [forward]: ['moving'] } });
+    await f.mutate({ type: 'row.update', id: 'moving', cells: { [forward]: ['moving'], [inverse]: ['keep'] } });
+    const originalReply = await f.req('owner', `${sourceApi}/row/moving/page`);
+    assert.equal(originalReply.status, 200);
+    const { pageId: originalPageId } = await originalReply.json() as { pageId: string };
+    const body = templateBody('This original page stays intact');
+    assert.equal((await f.req('owner', `/api/pages/${originalPageId}/content`, 'PUT', { content: body })).status, 200);
+
+    const raw = (id: string) => String(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(id)?.content);
+    const rows = (id: string) => (JSON.parse(raw(id)) as DbData).rows;
+    const backlinks = () => rows(target.id).find(({ id }) => id === 'moving')?.cells[inverse];
+    const parent = (pageId: string) => f.db.sqlite.prepare('SELECT parent_id FROM pages_meta WHERE id=?').get(pageId)?.parent_id;
+    const send = (api: string, request: unknown, suffix = '') => f.req('owner', `${api}/rows/move${suffix}`, 'POST', request, headers);
+    const confirm = async (api: string, databaseId: string, losses: string[]) => {
+      const move = { rowIds: ['moving'], destination: { kind: 'database', databaseId } };
+      const proposed = await send(api, move);
+      assert.equal(proposed.status, 409, await proposed.clone().text());
+      const result = await proposed.json() as { code: string; confirmation?: string; properties: string[] };
+      assert.equal(result.code, 'propertyLoss');
+      assert.deepEqual(result.properties, losses);
+      assert.ok(result.confirmation);
+      return { ...move, confirmation: result.confirmation };
+    };
+    const lossNames = ['Direct relation', 'Original source row'];
+    const writeTarget = (data: string) => f.db.sqlite.prepare('UPDATE page_content SET content=? WHERE page_id=?').run(data, target.id);
+    const originalTarget = raw(target.id);
+    const stale = JSON.parse(originalTarget) as DbData;
+    stale.schema.properties.find(({ id }) => id === inverse)!.relation!.inversePropertyId = 'wrong-source-property';
+    writeTarget(JSON.stringify(stale));
+    const staleState = [raw(f.page.id), raw(target.id)];
+    assert.equal((await send(sourceApi, await confirm(sourceApi, target.id, lossNames))).status, 409);
+    assert.deepEqual([raw(f.page.id), raw(target.id)], staleState);
+    writeTarget(originalTarget);
+
+    const originalSource = raw(f.page.id);
+    const orphan = JSON.parse(originalSource) as DbData;
+    delete orphan.rows.find(({ id }) => id === 'moving')!.cells[forward];
+    const writeSource = (data: string) => f.db.sqlite.prepare('UPDATE page_content SET content=? WHERE page_id=?').run(data, f.page.id);
+    writeSource(JSON.stringify(orphan));
+    const orphanState = [raw(f.page.id), raw(target.id)];
+    assert.equal((await send(sourceApi, await confirm(sourceApi, target.id, ['Original source row']))).status, 409);
+    assert.deepEqual([raw(f.page.id), raw(target.id)], orphanState);
+    writeSource(originalSource);
+
+    const request = await confirm(sourceApi, target.id, lossNames);
+    let raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('library_row_target_changed'))) {
+        raced = true;
+        f.db.sqlite.prepare(`UPDATE page_content SET content=json_set(content,'$.rows[0].cells.title','Race before CAS') WHERE page_id=?`)
+          .run(target.id);
+      }
+      return batch(statements);
+    };
+    assert.equal((await send(sourceApi, request)).status, 409);
+    f.db.batch = batch;
+    assert.ok(raced);
+    assert.equal(raw(f.page.id), originalSource);
+    assert.deepEqual(backlinks(), ['keep', 'moving']);
+    assert.equal(parent(originalPageId), f.page.id);
+    assert.equal(parent(retainedPageId), target.id);
+
+    const response = await send(sourceApi, await confirm(sourceApi, target.id, lossNames));
+    assert.equal(response.status, 200, await response.clone().text());
+    const moved = await response.json() as { rows: Array<{ rowId: string; pageId: string }>; undoId?: string };
+    const movedId = moved.rows[0]?.rowId;
+    assert.ok(movedId && moved.undoId);
+    assert.notEqual(movedId, 'moving');
+    assert.equal(moved.rows[0]?.pageId, originalPageId);
+    assert.equal(rows(target.id).find(({ id }) => id === movedId)?.cells[forward], undefined);
+    assert.equal(rows(target.id).find(({ id }) => id === movedId)?.cells[inverse], undefined);
+    assert.deepEqual(backlinks(), ['keep']);
+    assert.equal(raw(originalPageId), body);
+    const undone = await send(sourceApi, { undoId: moved.undoId }, '/undo');
+    assert.equal(undone.status, 200, await undone.clone().text());
+    const { redoId } = await undone.json() as { redoId?: string };
+    assert.ok(redoId);
+    assert.equal(parent(originalPageId), f.page.id);
+    const restored = rows(f.page.id).find(({ id }) => id === 'moving');
+    assert.deepEqual(restored?.cells[forward], ['moving']);
+    assert.deepEqual(restored?.cells[inverse], ['keep']);
+    assert.deepEqual(backlinks(), ['keep', 'moving']);
+    assert.equal((await send(sourceApi, { redoId }, '/redo')).status, 200);
+    assert.deepEqual(backlinks(), ['keep']);
+    assert.equal(parent(originalPageId), target.id);
+    assert.equal(raw(originalPageId), body);
+
+    const reverse = await send(targetApi, await confirm(targetApi, f.page.id, ['References from source']));
+    assert.equal(reverse.status, 200, await reverse.clone().text());
+    const reverseMove = await reverse.json() as { undoId?: string };
+    assert.ok(reverseMove.undoId);
+    assert.equal(parent(retainedPageId), f.page.id);
+    assert.deepEqual(rows(f.page.id).find(({ id }) => id === 'keep')?.cells[forward], []);
+    await addTarget('new-peer', 'New one-page target');
+    await f.mutate({ type: 'row.update', id: 'keep', cells: { [forward]: ['new-peer'] } });
+    const occupied = [raw(f.page.id), raw(target.id)];
+    assert.equal((await send(targetApi, { undoId: reverseMove.undoId }, '/undo')).status, 409);
+    assert.deepEqual([raw(f.page.id), raw(target.id)], occupied);
+    await f.mutate({ type: 'row.update', id: 'keep', cells: { [forward]: [] } });
+    assert.equal((await send(targetApi, { undoId: reverseMove.undoId }, '/undo')).status, 200);
+    assert.equal(parent(retainedPageId), target.id);
+    assert.equal(parent(originalPageId), target.id);
+    assert.deepEqual(backlinks(), ['keep']);
+    assert.deepEqual(rows(f.page.id).find(({ id }) => id === 'keep')?.cells[forward], ['moving']);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});

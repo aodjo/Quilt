@@ -11,7 +11,7 @@ import {
   rowMoveUndoImpact, rowUndoImpactBindings, undoRowsFingerprint, rowMoveRawFingerprint, type StoredMoveUndo,
 } from './database-row-move-undo-receipt';
 import { rowMoveSourceLinks, storeRowMoveRedo, type MoveRedoSnapshot } from './database-row-move-redo-receipt';
-import { planRowMoveReciprocalPeers, saveRowMoveReciprocalPeers } from './database-row-move-reciprocal';
+import { guardRowMoveReciprocalPeer, planRowMoveReciprocalPeers, saveRowMoveReciprocalPeers } from './database-row-move-reciprocal';
 import { moveStatements, readLibraryDestination, rowPlacementGuard, type MoveParameters } from './library-move';
 import { workspaceActivityActor } from './workspace-activity';
 
@@ -175,8 +175,11 @@ export async function undoDatabaseRowMove(
   const nextDestination = target ? await removeFromDestination(target, undo) : null;
 
   const departed = target && nextDestination ? { id: target.page.id, data: target.data, rows: nextDestination.removed } : null;
-  const reciprocalPeers = await planRowMoveReciprocalPeers(db, workspaceId, actorId, departed,
-    { id: source.page.id, data: sourceData, rows: restored }, stamp, undo.reciprocal ?? [], true);
+  const reciprocal = await planRowMoveReciprocalPeers(db, workspaceId, actorId, departed,
+    { id: source.page.id, data: sourceData, rows: restored }, stamp, {
+      expected: undo.reciprocal ?? [], undo: true,
+      destination: target && nextDestination ? { previous: target, data: nextDestination.data } : undefined,
+    });
 
   const sourceToken = crypto.randomUUID();
   const sourceGuard: [string, string] = [databaseId, sourceToken];
@@ -199,13 +202,14 @@ export async function undoDatabaseRowMove(
   if (target && nextDestination) {
     const token = crypto.randomUUID();
     statements.push(
-      saveSnapshot(db, target, nextDestination.data, token, stamp, actorId, sourceGuard),
+      saveSnapshot(db, target, reciprocal.destination?.data ?? nextDestination.data, token, stamp, actorId, sourceGuard),
       db.prepare(`SELECT CASE WHEN NOT (${wasSaved}) OR (${wasSaved}) THEN 1 ELSE json('database_row_move_undo_target') END`)
         .bind(...sourceGuard, target.page.id, token),
+      ...(reciprocal.destination ? [guardRowMoveReciprocalPeer(db, reciprocal.destination, sourceGuard, token, actorId)] : []),
       ...snapshotSideEffects(db, target, token, stamp, actorId, authorName),
     );
   }
-  statements.push(...saveRowMoveReciprocalPeers(db, reciprocalPeers, sourceGuard, actorId, authorName, stamp));
+  statements.push(...saveRowMoveReciprocalPeers(db, reciprocal.peers, sourceGuard, actorId, authorName, stamp));
   statements.push(...verifyTransferReferences(db, source.page, restored, sourceData.schema.properties, actorId, sourceGuard));
   statements.push(...moveStatements(db, reverse, commit));
   const restoredPlacement = JSON.stringify(undo.moved.map(({ pageId, pageCreatedAt, sortOrder }) =>

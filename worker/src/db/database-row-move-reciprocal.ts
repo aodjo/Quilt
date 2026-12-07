@@ -40,6 +40,12 @@ interface PeerDraft extends PeerWrite {
   cells: Map<string, PeerCellDelta>;
 }
 
+interface ReciprocalMoveOptions {
+  expected?: readonly RowMoveReciprocalDelta[];
+  undo?: boolean;
+  destination?: { previous: DatabaseSnapshot; data: DbData };
+}
+
 const key = (row: string, property: string) => JSON.stringify([row, property]);
 const equal = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 const conflict = (): never => { throw new DatabaseRowMoveError('moveChanged'); };
@@ -51,6 +57,10 @@ function values(row: DbRow, propertyId: string) {
 }
 
 const active = (property?: DbProperty) => !!property?.relation?.inversePropertyId && !property.relation.inverseArchiveId;
+
+export function activeRowMovePairTo(property: DbProperty | undefined, databaseId: string) {
+  return active(property) && property?.relation?.databaseId === databaseId;
+}
 
 function localSelfProperties({ id, data }: Pick<TransitionSide, 'id' | 'data'>) {
   return data.schema.properties.filter((property) => active(property) && property.relation?.databaseId === id);
@@ -120,6 +130,7 @@ export function guardRowMoveReciprocalMapping(
       const selected = values(row, id);
       const property = sources.get(id);
       if (!selected?.length || !active(property)) continue;
+      if (activeRowMovePairTo(property, arriving.id) && !mappings.has(id)) continue;
       const pair = pairs.get(id);
       const remapped = property?.relation?.databaseId === departed.id && pair?.relation?.databaseId === arriving.id
         ? selected.map((id) => movedIds.get(id)) : selected;
@@ -133,13 +144,15 @@ export function guardRowMoveReciprocalMapping(
 /** A row transfer is not Trash. Its departed side must remove live backlinks. */
 export async function planRowMoveReciprocalPeers(
   db: D1Database, workspaceId: string, actorId: string, departed: TransitionSide | null, arriving: TransitionSide | null,
-  stamp: number, expected?: readonly RowMoveReciprocalDelta[], undo = false,
-): Promise<PeerWrite[]> {
+  stamp: number, { expected, undo = false, destination }: ReciprocalMoveOptions = {},
+) {
   if (departed) validateClosedLocalLinks(departed, expected ? conflict : unsupported);
   if (arriving) validateClosedLocalLinks(arriving, expected ? conflict : unsupported, true);
   const peers = new Map<string, PeerDraft>();
   const past = new Map(expected?.map((delta) => [delta.databaseId, delta]));
   const editedAt = new Date(stamp).toISOString();
+  const destinationId = destination?.previous.page.id;
+  const retainedDestinationIds = new Set(destination?.previous.data.rows.map(({ id }) => id));
   const planSide = async (side: TransitionSide, add: boolean) => {
     for (const property of side.data.schema.properties) {
       const relation = property.relation;
@@ -148,16 +161,19 @@ export async function planRowMoveReciprocalPeers(
       const peerId = relation.databaseId;
       if (peerId === side.id) continue;
       for (const row of side.rows) for (const relatedId of values(row, property.id) ?? []) {
-        if (peerId === departed?.id || peerId === arriving?.id) unsupported();
+        const pairOnDestination = destination && peerId === destinationId && add === undo;
+        if ((peerId === departed?.id || peerId === arriving?.id) && !pairOnDestination) unsupported();
+        if (pairOnDestination && !retainedDestinationIds.has(relatedId)) conflict();
         let peer = peers.get(peerId);
         if (!peer) {
           const generation = past.get(peerId)?.databaseCreatedAt;
           if (expected && generation === undefined) conflict();
-          const previous = await snapshot(db, peerId, workspaceId, actorId);
+          const previous = pairOnDestination ? destination.previous : await snapshot(db, peerId, workspaceId, actorId);
           if (!await canCreateDatabaseRelation(db, previous.page, actorId))
             throw new DatabaseRowMoveError('forbidden');
           if (expected && generation !== previous.page.createdAt) conflict();
-          peer = { previous, data: previous.data, rows: new Map(previous.data.rows.map((item) => [item.id, item])),
+          const data = pairOnDestination ? destination.data : previous.data;
+          peer = { previous, data, rows: new Map(data.rows.map((item) => [item.id, item])),
             cells: new Map(), delta: { databaseId: peerId, databaseCreatedAt: previous.page.createdAt, cells: [] } };
           peers.set(peerId, peer);
         }
@@ -174,6 +190,10 @@ export async function planRowMoveReciprocalPeers(
         const present = (cell.after ?? []).includes(row.id);
         if (present === add) conflict();
         cell.after = add ? [...cell.after ?? [], row.id] : (cell.after ?? []).filter((id) => id !== row.id);
+        if (pairOnDestination && opposite?.limit === 1 && (add ? cell.after.length : cell.before?.length ?? 0) > 1) {
+          if (expected) conflict();
+          unsupported();
+        }
         if (!expected && add && opposite?.limit === 1 && cell.after.length > 1 && cell.after.some((id) => !cell.before?.includes(id)))
           unsupported();
         peer.cells.set(cellKey, cell);
@@ -203,29 +223,45 @@ export async function planRowMoveReciprocalPeers(
       peer.rows.set(row.id, { ...row, cells, updatedAt: editedAt, updatedBy: actorId });
       peer.delta.cells.push(change);
     }
-    peer.data = { ...peer.previous.data, rows: [...peer.rows.values()] };
+    peer.data = { ...peer.data, rows: [...peer.rows.values()] };
   }
-  return [...peers.values()];
+  const destinationPeer = destinationId ? peers.get(destinationId) : undefined;
+  if (destination) {
+    const movedRows = undo ? arriving : departed;
+    const movedIds = new Set(movedRows?.rows.map(({ id }) => id));
+    const current = undo ? destination.data : destinationPeer?.data ?? destination.data;
+    if (movedRows && current.schema.properties.some((property) => activeRowMovePairTo(property, movedRows.id) &&
+      current.rows.some((row) => values(row, property.id)?.some((id) => movedIds.has(id))))) conflict();
+  }
+  return { peers: [...peers.values()].filter(({ previous }) => previous.page.id !== destinationId),
+    destination: destinationPeer };
+}
+
+export function guardRowMoveReciprocalPeer(
+  db: D1Database, { previous, delta }: PeerWrite, guard: [string, string], token: string, actorId: string,
+) {
+  const page = previous.page;
+  const permission = databaseRelationWriteGuard(page, actorId);
+  const materialized = [...new Set(delta.cells.flatMap(({ rowPageId }) => rowPageId ?? []))];
+  return db.prepare(`SELECT CASE WHEN NOT (${wasSaved}) OR ((${wasSaved}) AND ${permission.sql}
+    AND NOT EXISTS(SELECT 1 FROM json_each(?) expected WHERE NOT EXISTS (
+      SELECT 1 FROM pages_meta row_page WHERE row_page.id=expected.value AND row_page.parent_id=?
+        AND row_page.workspace_id IS ? AND row_page.type='doc' AND NULLIF(row_page.wrapped_key,'') IS NULL
+        AND row_page.scope IN ('personal','team') AND NOT ${pageArchiveExistsSql('row_page.id')}
+    ))) THEN 1 ELSE json('database_row_move_reciprocal_changed') END`)
+    .bind(...guard, page.id, token, ...permission.values, JSON.stringify(materialized), page.id, page.workspaceId);
 }
 
 export function saveRowMoveReciprocalPeers(
   db: D1Database, peers: readonly PeerWrite[], guard: [string, string],
   actorId: string, authorName: string, stamp: number,
 ) {
-  return peers.flatMap(({ previous, data, delta }) => {
-    const page = previous.page;
+  return peers.flatMap((peer) => {
+    const { previous, data } = peer;
     const token = crypto.randomUUID();
-    const permission = databaseRelationWriteGuard(page, actorId);
-    const materialized = [...new Set(delta.cells.flatMap(({ rowPageId }) => rowPageId ?? []))];
     return [
       saveSnapshot(db, previous, data, token, stamp, actorId, guard),
-      db.prepare(`SELECT CASE WHEN NOT (${wasSaved}) OR ((${wasSaved}) AND ${permission.sql}
-        AND NOT EXISTS(SELECT 1 FROM json_each(?) expected WHERE NOT EXISTS (
-          SELECT 1 FROM pages_meta row_page WHERE row_page.id=expected.value AND row_page.parent_id=?
-            AND row_page.workspace_id IS ? AND row_page.type='doc' AND NULLIF(row_page.wrapped_key,'') IS NULL
-            AND row_page.scope IN ('personal','team') AND NOT ${pageArchiveExistsSql('row_page.id')}
-        ))) THEN 1 ELSE json('database_row_move_reciprocal_changed') END`)
-        .bind(...guard, page.id, token, ...permission.values, JSON.stringify(materialized), page.id, page.workspaceId),
+      guardRowMoveReciprocalPeer(db, peer, guard, token, actorId),
       ...snapshotSideEffects(db, previous, token, stamp, actorId, authorName),
     ];
   });

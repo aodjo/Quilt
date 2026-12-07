@@ -12,8 +12,8 @@ import { rowMoveRawFingerprint, storeRowMoveUndo, undoRowsFingerprint, type Move
 import { placeDatabaseRowsBesideSibling, readDatabaseRowMoveSibling } from './database-row-move-sibling';
 import { guardRowMoveRedo, readRowMoveRedo, rowMoveSourceLinks, type MoveRedoSnapshot } from './database-row-move-redo-receipt';
 import {
-  guardRowMoveReciprocalMapping, mapRowMoveLocalSelfProperties, planRowMoveReciprocalPeers,
-  rowMoveLocalSelfPropertyShapes, saveRowMoveReciprocalPeers,
+  activeRowMovePairTo, guardRowMoveReciprocalMapping, guardRowMoveReciprocalPeer, mapRowMoveLocalSelfProperties,
+  planRowMoveReciprocalPeers, rowMoveLocalSelfPropertyShapes, saveRowMoveReciprocalPeers,
 } from './database-row-move-reciprocal';
 import { pageArchiveExistsSql } from './page-archives';
 import { recordPageEditor } from './page-editors';
@@ -395,17 +395,20 @@ export async function moveDatabaseRows(
     ({ properties, added, subItemsEnabled } = replayDestination(target, replay.snapshot, pages, actorId, stamp));
   } else {
     const transfer = rowTransferProperties(source.data, target?.data ?? null, selected, canConfigureTarget);
+    const sourceProperties = new Map(source.data.schema.properties.map((property) => [property.id, property]));
+    const ordinaryMappings = target ? new Map([...transfer.mappings].filter(([id, to]) =>
+      !activeRowMovePairTo(sourceProperties.get(id), target.page.id) && !activeRowMovePairTo(to, databaseId))) : transfer.mappings;
     const selfMappings = target ? mapRowMoveLocalSelfProperties({ id: databaseId, data: source.data, rows: selected },
-      { id: target.page.id, data: target.data }, transfer.mappings) : new Map<string, DbProperty>();
+      { id: target.page.id, data: target.data }, ordinaryMappings) : new Map<string, DbProperty>();
     properties = transfer.properties;
-    propertyMappings = new Map([...transfer.mappings, ...selfMappings]);
+    propertyMappings = new Map([...ordinaryMappings, ...selfMappings]);
     subItemsEnabled = topology.subItemsEnabled;
-    const references = target ? await referenceValues(db, actorId, workspaceId, databaseId, target, selected, transfer.mappings)
+    const references = target ? await referenceValues(db, actorId, workspaceId, databaseId, target, selected, ordinaryMappings)
       : { relations: new Map(), people: new Set<string>(), invalidFiles: new Set<string>() };
     const ordinarySource = selfMappings.size ? { ...source.data, schema: { ...source.data.schema,
       properties: source.data.schema.properties.filter(({ id }) => !selfMappings.has(id)),
     } } : source.data;
-    const { cellsByRow, losses } = rowTransferCells(ordinarySource, selected, transfer.mappings, references);
+    const { cellsByRow, losses } = rowTransferCells(ordinarySource, selected, ordinaryMappings, references);
     const structure = topology.losses.hierarchy || topology.losses.dependencies ? topology.losses : undefined;
     if (losses.length || structure) {
       const confirmation = await fingerprint([actorId, workspaceId, databaseId, source.page.createdAt, source.raw,
@@ -474,28 +477,32 @@ export async function moveDatabaseRows(
   const departed = { id: source.page.id, data: source.data, rows: selected };
   const arriving = target && nextTarget ? { id: target.page.id, data: nextTarget, rows: added } : null;
   if (arriving && !replay) guardRowMoveReciprocalMapping(departed, arriving, propertyMappings);
-  const reciprocalPeers = await planRowMoveReciprocalPeers(db, workspaceId, actorId, departed, arriving, stamp,
-    replay ? replay.snapshot.reciprocal ?? [] : undefined);
+  const reciprocal = await planRowMoveReciprocalPeers(db, workspaceId, actorId, departed, arriving, stamp, {
+    expected: replay ? replay.snapshot.reciprocal ?? [] : undefined,
+    destination: target && nextTarget ? { previous: target, data: nextTarget } : undefined,
+  });
+  const finalTarget = reciprocal.destination?.data ?? nextTarget;
   const selfRelations = arriving ? rowMoveLocalSelfPropertyShapes(arriving) : [];
-  if (target && targetToken && nextTarget) {
-    if (!databaseRelationLimitsAllowChanges(target.data, nextTarget)) return redoConflict();
+  if (target && targetToken && finalTarget) {
+    if (!databaseRelationLimitsAllowChanges(target.data, finalTarget)) return redoConflict();
     if (replay) {
       let normalized: DbData;
-      try { normalized = normalizeDatabase(nextTarget); } catch { return redoConflict(); }
+      try { normalized = normalizeDatabase(finalTarget); } catch { return redoConflict(); }
       const normalizedRows = new Map(normalized.rows.map((row) => [row.id, row]));
       const titleId = replay.snapshot.target!.titleId;
       if (await undoRowsFingerprint(added.map((row) => normalizedRows.get(row.id)!), titleId) !==
           await undoRowsFingerprint(added, titleId)) return redoConflict();
     }
     statements.push(
-      saveSnapshot(db, target, nextTarget, targetToken, stamp, actorId, guardKey),
+      saveSnapshot(db, target, finalTarget, targetToken, stamp, actorId, guardKey),
       db.prepare(`SELECT CASE WHEN NOT (${wasSaved}) OR (${wasSaved}) THEN 1 ELSE json('library_row_target_changed') END`)
         .bind(...guardKey, target.page.id, targetToken),
+      ...(reciprocal.destination ? [guardRowMoveReciprocalPeer(db, reciprocal.destination, guardKey, targetToken, actorId)] : []),
       ...verifyTransferReferences(db, target.page, added, properties, actorId, guardKey),
       ...snapshotSideEffects(db, target, targetToken, stamp, actorId, authorName),
     );
   }
-  statements.push(...saveRowMoveReciprocalPeers(db, reciprocalPeers, guardKey, actorId, authorName, stamp));
+  statements.push(...saveRowMoveReciprocalPeers(db, reciprocal.peers, guardKey, actorId, authorName, stamp));
   statements.push(...moveStatements(db, guard, commit));
   if (sibling) statements.push(...placeDatabaseRowsBesideSibling(db, actorId, workspaceId, destinationPlacement, sibling, result.movedIds, commit));
   statements.push(db.prepare(`SELECT CASE WHEN NOT (${wasSaved}) OR NOT EXISTS(
@@ -520,12 +527,14 @@ export async function moveDatabaseRows(
     const usedProperties = new Set(selected.flatMap(({ cells }) => Object.keys(cells)));
     const priorTargetLayout = target && (properties.length > target.data.schema.properties.length ||
       (!target.data.subItemsEnabled && subItemsEnabled)) ? layoutBeforeRowMove(target.data) : undefined;
+    const reciprocalDeltas = reciprocal.peers.map(({ delta }) => delta);
+    if (reciprocal.destination) reciprocalDeltas.push(reciprocal.destination.delta);
     const undo: MoveUndoSnapshot = {
       destination, placement: destinationPlacement,
       ...(targetStartCount && { targetStartCount }),
       ...(sibling && { sibling }),
       ...(formSubmissions.length && { formSubmissions }),
-      ...(reciprocalPeers.length && { reciprocal: reciprocalPeers.map(({ delta }) => delta) }),
+      ...(reciprocalDeltas.length && { reciprocal: reciprocalDeltas }),
       moved: pages.map(({ source, id, createdAt, sortOrder, hydrate }, index) => ({
         source, pageId: id, pageCreatedAt: createdAt,
         sortOrder: hydrate ? index : sortOrder,
@@ -542,8 +551,8 @@ export async function moveDatabaseRows(
         const dependsOn = original.dependsOn?.filter((id) => moved.has(id)) ?? [];
         return parentRowId || dependsOn.length ? [{ id: row.id, createdAt: row.createdAt, parentRowId, dependsOn }] : [];
       }),
-      ...(target && targetToken && nextTarget && { target: {
-        afterFingerprint: await rowMoveRawFingerprint(encodeSnapshot(target, nextTarget, targetToken)),
+      ...(target && targetToken && finalTarget && { target: {
+        afterFingerprint: await rowMoveRawFingerprint(encodeSnapshot(target, finalTarget, targetToken)),
         rowFingerprint: await undoRowsFingerprint(added, target.data.schema.properties.find(({ type }) => type === 'title')!.id),
         ...(selfRelations.length && { selfRelations }),
         ...(priorTargetLayout && { previousLayout: priorTargetLayout }),
