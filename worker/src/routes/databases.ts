@@ -1,6 +1,10 @@
 import { DatabaseRowMoveError, moveDatabaseRows, parseDatabaseRowMove, redoDatabaseRowMove } from '../db/database-row-move';
 import { undoDatabaseRowMove } from '../db/database-row-move-undo';
 import { databaseGroupingPeople, unavailableDatabasePeople } from '../db/database-people';
+import {
+  canCreateDatabaseRelation, canLinkCreatedRelationToRow, checkedRelationCreateReceipt, databaseRelationCreateReceipt,
+  isDatabaseRelationCreateConflict,
+} from '../db/database-relation-create';
 import { Hono, type Context } from 'hono';
 import { customAlphabet } from 'nanoid';
 import type { AppEnv, Page } from '../types';
@@ -35,6 +39,8 @@ import {
   type DbLinkedPropertyOperation,
   type DbMutation,
   type DbProperty,
+  type DbRelationCreateRequest,
+  type DbRelationCreateResult,
   type DbRow,
   type DbRowHistoryResult,
   type DbRowLayoutTab,
@@ -489,6 +495,30 @@ async function loadDatabaseFormulaGraph(
   return { related, attempted, relatedPages };
 }
 
+function relationCreateWorkspaceMatches(c: Context<AppEnv>, page: Page) {
+  const workspace = c.get('workspaceId');
+  return workspace === undefined || page.workspaceId === workspace;
+}
+
+async function relationCreatePermissions(
+  c: Context<AppEnv>, source: Page, data: DbData, relatedPages: ReadonlyMap<string, Page>,
+) {
+  if (!c.get('sessionId') || !relationCreateWorkspaceMatches(c, source)) return;
+  const relations = data.schema.properties.flatMap(({ id, relation }) => {
+    const target = relation && relatedPages.get(relation.databaseId);
+    return target ? [{ id, target }] : [];
+  });
+  const db = c.env.DB, actorId = c.get('userId');
+  if (!relations.length || !await canCreateDatabaseRelation(db, source, actorId)) return;
+  const writable = new Map([[source.id, Promise.resolve(true)]]);
+  const permissions = await Promise.all(relations.map(async ({ id, target }) => {
+    if (!writable.has(target.id)) writable.set(target.id, canCreateDatabaseRelation(db, target, actorId));
+    return await writable.get(target.id) ? [id, true] as const : undefined;
+  }));
+  const allowed = permissions.filter((item) => item !== undefined);
+  return allowed.length ? Object.fromEntries(allowed) : undefined;
+}
+
 async function decorate(
   c: Context<AppEnv>,
   page: Page,
@@ -507,6 +537,8 @@ async function decorate(
     }
   const permission = await pagePermission(c.env.DB, c.get('userId'), page);
   if (!permission) deny('Access denied', 403);
+  const editor = permissionRank(permission) >= permissionRank('edit');
+  const createPermissions = editor ? relationCreatePermissions(c, page, data, relatedPages) : undefined;
   const groupIds = new Set(data.views.flatMap((view) => [
     view.groupSettings?.propertyId,
     view.subGroupSettings?.propertyId,
@@ -529,7 +561,6 @@ async function decorate(
       peopleIds.add(title);
     }
   }
-  const editor = permissionRank(permission) >= 3;
   const rowIcons: Record<string, string> = {};
   const feedAuthors: Record<string, string> = {};
   if (authenticated && data.views.some((view) => view.type === 'feed')) {
@@ -586,6 +617,7 @@ async function decorate(
     displayRelated[id] = { ...target, archivedRowIds: id === page.id ? archivedRowIds :
       await databaseArchivedRowIds(c.env.DB, relatedPage, target.rows) };
   }));
+  const writableRelations = await createPermissions;
   const projected = projectDatabaseConditionalColors(projectDatabaseGroupSettings(projectChartGroupScopes({
     ...projectDatabaseTemplates(
       projectDatabaseStructureLock(projectDatabaseRowLayoutTabs(data, ({ id }) => readableTabs.has(id)), editor ? c.get('userId') : undefined),
@@ -598,6 +630,7 @@ async function decorate(
     }),
     ...(archivedRowIds.length && { archivedRowIds }),
     relationOptions: options,
+    relationCreatePermissions: writableRelations,
     rowIcons,
     ...(Object.keys(feedAuthors).length && { feedAuthors }),
     permission: permission!,
@@ -4489,6 +4522,113 @@ databaseRouter.put('/:id/row/:rowId', async (c) => {
     return errorResponse(c, error);
   }
 });
+function parseRelationCreateRequest(raw: unknown): DbRelationCreateRequest {
+  const body = raw as Partial<DbRelationCreateRequest> | null;
+  const title = typeof body?.title === 'string' ? body.title.trim() : '';
+  if (!title || title.length > 1000) return deny('Enter a title between 1 and 1000 characters');
+  if (!Array.isArray(body?.expectedSelection) || body.expectedSelection.length > 10000)
+    return deny('Invalid relation selection');
+  const expectedSelection = body.expectedSelection.map(normalizeDatabaseHistoryId);
+  if (new Set(expectedSelection).size !== expectedSelection.length) return deny('Invalid relation selection');
+  return { title, requestId: normalizeDatabaseHistoryId(body.requestId),
+    expectedTargetId: normalizeDatabaseHistoryId(body.expectedTargetId), expectedSelection };
+}
+
+async function createDatabaseRelationRow(
+  c: Context<AppEnv>, sourceId: string, sourceRowId: string, propertyId: string, request: DbRelationCreateRequest,
+) {
+  const db = c.env.DB, actorId = c.get('userId');
+  const { title, expectedTargetId, expectedSelection, requestId } = request;
+  const requestHash = await requestFingerprint(JSON.stringify([sourceRowId, propertyId, expectedTargetId, expectedSelection, title]));
+  const rowId = crypto.randomUUID();
+  const now = new Date();
+  const stamp = now.toISOString();
+  const activity = workspaceActivityActor(c.get('user'));
+  let sourceGeneration: number | undefined;
+  let targetGeneration: number | undefined;
+  let sourceRowCreatedAt: string | undefined;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const source = await allowed(c, sourceId, true);
+    sourceGeneration ??= source.createdAt;
+    if (source.createdAt !== sourceGeneration) return deny('The source database changed', 409);
+    if (!relationCreateWorkspaceMatches(c, source) || !await canCreateDatabaseRelation(db, source, actorId))
+      return deny('The source database is not editable', 403);
+    const old = await stored(db, source);
+    const receipt = await databaseRelationCreateReceipt(db, source, requestId);
+    if (receipt && (receipt.actor_id !== actorId || receipt.request_hash !== requestHash))
+      return deny('This relation creation request was already used', 409);
+
+    const row = old.data.rows.find(({ id }) => id === sourceRowId);
+    const relation = old.data.schema.properties.find(({ id }) => id === propertyId)?.relation;
+    if (!receipt) {
+      if (!row) return deny('Row not found', 404);
+      sourceRowCreatedAt ??= row.createdAt;
+      if (row.createdAt !== sourceRowCreatedAt) return deny('The source row changed', 409);
+      const previous = row.cells[propertyId] ?? [];
+      if (relation?.databaseId !== expectedTargetId || !equal(previous, expectedSelection))
+        return deny('The relation changed. Reopen the picker and try again.', 409);
+      if (!await canLinkCreatedRelationToRow(db, source, row.pageId)) return deny('The source row is not active', 409);
+    }
+
+    const target = expectedTargetId === source.id ? source : await getPage(db, expectedTargetId);
+    if (!target || target.workspaceId !== source.workspaceId || !await canCreateDatabaseRelation(db, target, actorId))
+      return deny('The related database is not editable', 403);
+    targetGeneration ??= target.createdAt;
+    if (target.createdAt !== targetGeneration) return deny('The related database changed', 409);
+    const selfRelation = target.id === source.id;
+    const oldTarget = selfRelation ? old : await stored(db, target);
+    if (receipt) {
+      const created = oldTarget.data.rows.find(({ id, createdAt }) => id === receipt.row_id && createdAt === receipt.row_created_at);
+      if (receipt.target_id !== target.id || receipt.target_created_at !== target.createdAt || !created ||
+          !await canLinkCreatedRelationToRow(db, target, created.pageId)) return deny('The created page is no longer available', 409);
+      return { source, data: old.data, rowId: receipt.row_id };
+    }
+
+    const nextTarget = applyDatabaseMutation(oldTarget.data, {
+      type: 'row.add', row: { id: rowId, cells: { [titleProperty(oldTarget.data).id]: title }, createdAt: stamp, updatedAt: stamp },
+      templateId: null,
+    }, actorId, now);
+    const nextSource = applyDatabaseMutation(selfRelation ? nextTarget : old.data, {
+      type: 'row.update', id: sourceRowId,
+      cells: { [propertyId]: relation?.limit === 1 ? [rowId] : [...expectedSelection, rowId] },
+    }, actorId, now);
+    if (selfRelation) nextSource.revision = old.data.revision + 1;
+    const created = nextTarget.rows.find(({ id }) => id === rowId)!;
+    const edited = nextSource.rows.find(({ id }) => id === sourceRowId)!;
+    await validateReferences(db, actorId, source, nextSource, old.data, [edited],
+      new Map([[target.id, selfRelation ? nextSource : nextTarget]]));
+
+    const options = { bulkActorId: actorId, editorId: actorId, trackRowEdits: true };
+    const sourceWrite = await prepareDatabaseCommit(db, source, old, nextSource, [], true, undefined, activity, options);
+    const writes = [{ ...sourceWrite, id: source.id }];
+    if (!selfRelation) {
+      const targetWrite = await prepareDatabaseCommit(db, target, oldTarget, nextTarget, [], true, undefined, activity, options);
+      writes.push({ ...targetWrite, id: target.id });
+    }
+    try {
+      await db.batch([...writes.flatMap(({ statements }) => statements), checkedRelationCreateReceipt(db, source, target, created,
+        { actorId, requestId, requestHash, sourceRowPageId: row?.pageId }, writes)]);
+    } catch (error) {
+      if (isDatabaseRelationCreateConflict(error)) continue;
+      throw error;
+    }
+    return { source, data: nextSource, rowId };
+  }
+  return deny('The databases changed repeatedly. Please retry.', 409);
+}
+
+databaseRouter.post('/:id/row/:rowId/relation/:propertyId/create', async (c) => {
+  if (!c.get('sessionId')) return c.json({ error: 'Sign in to create a related page' }, 401);
+  try {
+    const request = parseRelationCreateRequest(await readBody(c));
+    const result = await createDatabaseRelationRow(c, c.req.param('id'), normalizeDatabaseHistoryId(c.req.param('rowId')),
+      normalizeDatabaseHistoryId(c.req.param('propertyId')), request);
+    return c.json<DbRelationCreateResult>({ data: await decorate(c, result.source, result.data), rowId: result.rowId });
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
 databaseRouter.delete('/:id/row/:rowId', async (c) => {
   try {
     const result = await mutate(c, { type: 'row.delete', id: c.req.param('rowId') });

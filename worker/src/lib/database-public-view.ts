@@ -145,6 +145,7 @@ export async function projectPublicDatabaseView(
     errors: match(scoped.errors),
     permission: 'view',
   }, { includedRowsOnly: true });
+  delete projected.relationCreatePermissions;
   delete projected.rowLayoutTabs;
   delete projected.publishedRowLayout;
   delete projected.feedAuthors;

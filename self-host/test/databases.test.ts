@@ -8,7 +8,7 @@ import type { AppEnv, Comment, Page, Workspace, TrashPreview } from '../../worke
 import type {
   DbButtonSettings, DbConditionalColorOperation, DbConditionalColorRule, DbDashboardFilter, DbDashboardRow, DbData, DbDeletedProperty, DbFilter, DbFilterExpression,
   DbFormSharing, DbLinkedPropertyOperation, DbMutation, DbRowPageOptions, DbRowPropertyPlacement,
-  DbRowLayoutTabOperation, DbRowPropertyModuleOperation, DbRowPropertySectionOperation, DbTemplate, DbValue, DbView,
+  DbRelationCreateRequest, DbRowLayoutTabOperation, DbRowPropertyModuleOperation, DbRowPropertySectionOperation, DbTemplate, DbValue, DbView,
 } from '../../worker/src/lib/database-types';
 import {
   DATABASE_ROW_LAYOUT_FIELDS, MAX_DATABASE_ROW_LAYOUT_TABS, MAX_ROW_PINNED_PROPERTIES,
@@ -5101,6 +5101,189 @@ test('full database and ordinary document moves both reject inverse-edge races a
     assert.equal(parentOf(target.id), null);
     assert.equal(parentOf(f.page.id), target.id);
     assert.equal(parentOf(pageId), f.page.id);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});
+
+test('relation picker creation atomically creates one real target row and replaces or appends links', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Target');
+    const targetPath = '/api/database/' + target.id;
+    const stamps = { createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    const seeded = await f.req('owner', targetPath + '/mutate', 'POST', {
+      type: 'row.add', row: { id: 'prior', cells: { title: 'Prior target' }, ...stamps },
+    });
+    assert.equal(seeded.status, 200, await seeded.clone().text());
+    await f.addRow('source');
+    for (const [id, limit] of [['one', 1], ['many', undefined]] as const) {
+      await f.mutate({ type: 'property.add', property: { id, name: id, type: 'relation',
+        relation: { databaseId: target.id, limit } } });
+    }
+    const before = await f.mutate({ type: 'row.update', id: 'source', cells: { one: ['prior'], many: ['prior'] } });
+    assert.deepEqual(before.relationCreatePermissions, { one: true, many: true });
+    const endpoint = f.endpoint + '/row/source/relation/';
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    const request = { title: '  New related page  ', requestId: crypto.randomUUID(),
+      expectedTargetId: target.id, expectedSelection: ['prior'] };
+    const add = (property: string, body = request, actor = 'owner') =>
+      f.req(actor, endpoint + property + '/create', 'POST', body, headers);
+    const responses = await Promise.all([add('one'), add('one')]);
+    for (const response of responses) assert.equal(response.status, 200, await response.clone().text());
+    const result = await responses[0]!.json() as { data: DbData; rowId: string };
+    const repeated = await responses[1]!.json() as typeof result;
+    assert.equal(repeated.rowId, result.rowId);
+    assert.equal(result.data.revision, before.revision + 1);
+    assert.equal(repeated.data.revision, result.data.revision);
+    assert.deepEqual(result.data.rows[0]?.cells.one, [result.rowId]);
+    assert.equal(result.data.relationOptions?.one.find(({ id }) => id === result.rowId)?.title, 'New related page');
+    const readTarget = async () => (await (await f.req('owner', targetPath)).json()) as DbData;
+    const createdTarget = await readTarget();
+    assert.deepEqual(createdTarget.rows.map(({ id, cells, pageId }) => [id, cells.title, pageId]),
+      [['prior', 'Prior target', undefined], [result.rowId, 'New related page', undefined]]);
+    assert.equal((await add('one', { ...request, title: 'Another title' })).status, 409);
+    assert.equal((await add('one', { ...request, requestId: crypto.randomUUID() })).status, 409);
+    assert.equal((await add('one', { ...request, expectedTargetId: f.page.id, requestId: crypto.randomUUID() })).status, 409);
+    assert.equal((await add('one', { ...request, title: '   ', requestId: crypto.randomUUID() })).status, 400);
+    assert.equal((await readTarget()).revision, createdTarget.revision);
+
+    const unlinked = await f.mutate({ type: 'row.update', id: 'source', cells: { one: ['prior'] } });
+    const retry = await add('one');
+    assert.equal(retry.status, 200);
+    const replay = await retry.json() as typeof result;
+    assert.equal(replay.rowId, result.rowId);
+    assert.equal(replay.data.revision, unlinked.revision);
+    assert.deepEqual(replay.data.rows[0]?.cells.one, ['prior']);
+    assert.equal((await readTarget()).rows.length, 2);
+
+    const append = await add('many', { ...request, title: 'Additional page', requestId: crypto.randomUUID() });
+    assert.equal(append.status, 200, await append.clone().text());
+    const added = await append.json() as typeof result;
+    assert.deepEqual(added.data.rows[0]?.cells.many, ['prior', added.rowId]);
+    assert.equal((await readTarget()).rows.length, 3);
+    const opened = await f.req('owner', targetPath + '/row/' + result.rowId + '/page');
+    assert.equal(opened.status, 200, await opened.clone().text());
+    const { pageId } = await opened.json() as { pageId: string };
+    assert.equal((await readTarget()).rows.find(({ id }) => id === result.rowId)?.pageId, pageId);
+
+    const self = await f.mutate({ type: 'property.add', property: { id: 'self', name: 'Self', type: 'relation',
+      relation: { databaseId: f.page.id, limit: 1 } } });
+    const local = await add('self', { ...request, title: 'Same database', requestId: crypto.randomUUID(),
+      expectedTargetId: f.page.id, expectedSelection: [] });
+    assert.equal(local.status, 200, await local.clone().text());
+    const both = await local.json() as typeof result;
+    assert.equal(both.data.revision, self.revision + 1);
+    assert.deepEqual(both.data.rows[0]?.cells.self, [both.rowId]);
+    assert.equal(both.data.rows[1]?.cells.title, 'Same database');
+  } finally {
+    await f.close();
+  }
+});
+
+test('relation picker creation checks both ACLs and rolls back stale targets or revoked access', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const target = await f.create('Shared target');
+    const content = (id: string) => String(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(id)?.content);
+    const grant = async (id: string, permission: 'view' | 'edit') => {
+      const response = await f.req('owner', '/api/pages/' + id + '/sharing/people', 'POST',
+        { email: 'member@example.test', permission });
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    await f.addRow('source');
+    await f.mutate({ type: 'property.add', property: { id: 'related', name: 'Related', type: 'relation',
+      relation: { databaseId: target.id } } });
+    await grant(f.page.id, 'edit');
+    await grant(target.id, 'view');
+    const beforeSource = content(f.page.id);
+    const beforeTarget = content(target.id);
+    const endpoint = f.endpoint + '/row/source/relation/related/create';
+    const request: DbRelationCreateRequest = {
+      title: 'No phantom page', requestId: crypto.randomUUID(), expectedTargetId: target.id, expectedSelection: [],
+    };
+    const add = (body = request) => f.req('member', endpoint, 'POST', body, { 'X-Workspace-Id': f.workspace.id });
+    const { workspace: alternateWorkspace } = await (await f.req('owner', '/api/workspaces', 'POST',
+      { name: 'Different active workspace' })).json() as { workspace: Workspace };
+    assert.equal((await f.req('owner', endpoint, 'POST', request, { 'X-Workspace-Id': alternateWorkspace.id })).status, 403);
+    assert.equal((await f.get('member')).relationCreatePermissions?.related, undefined);
+    assert.equal((await add()).status, 403);
+    assert.equal(content(f.page.id), beforeSource);
+    assert.equal(content(target.id), beforeTarget);
+    await grant(target.id, 'edit');
+    assert.equal((await f.get('member')).relationCreatePermissions?.related, true);
+
+    let raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('INSERT INTO database_relation_creates'))) {
+        raced = true;
+        f.db.sqlite.prepare('DELETE FROM page_permissions WHERE page_id=? AND user_id=?').run(target.id, 'member');
+      }
+      return batch(statements);
+    };
+    assert.equal((await add()).status, 403);
+    assert.equal(raced, true);
+    assert.equal(content(f.page.id), beforeSource);
+    assert.equal(content(target.id), beforeTarget);
+    assert.equal(f.db.sqlite.prepare('SELECT count(*) AS n FROM database_relation_creates').get()?.n, 0);
+    f.db.batch = batch;
+    await grant(target.id, 'edit');
+
+    raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('INSERT INTO database_relation_creates'))) {
+        raced = true;
+        f.db.sqlite.prepare('INSERT INTO page_archives(page_id,page_created_at,archived_at,actor_id) VALUES(?,?,?,?)')
+          .run(target.id, target.createdAt, Date.now(), 'owner');
+      }
+      return batch(statements);
+    };
+    assert.equal((await add()).status, 403);
+    assert.equal(raced, true);
+    assert.equal(content(f.page.id), beforeSource);
+    assert.equal(content(target.id), beforeTarget);
+    assert.equal(f.db.sqlite.prepare('SELECT count(*) AS n FROM database_relation_creates').get()?.n, 0);
+    f.db.sqlite.prepare('DELETE FROM page_archives WHERE page_id=?').run(target.id);
+
+    raced = false;
+    let rolledBack = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('INSERT INTO database_relation_creates'))) {
+        raced = true;
+        f.db.sqlite.prepare("UPDATE page_content SET content=json_set(content,'$.revision',19) WHERE page_id=?").run(target.id);
+        try {
+          return await batch(statements);
+        } catch (error) {
+          rolledBack = true;
+          assert.equal(content(f.page.id), beforeSource);
+          throw error;
+        }
+      }
+      return batch(statements);
+    };
+    const created = await add();
+    assert.equal(created.status, 200, await created.clone().text());
+    assert.equal(raced && rolledBack, true);
+    const { rowId } = await created.json() as { rowId: string };
+    assert.deepEqual(JSON.parse(content(target.id)).rows.map(({ id }: { id: string }) => id), [rowId]);
+    assert.equal(JSON.parse(content(target.id)).revision, 20);
+    const targetAfter = content(target.id);
+    const unauthorizedReplay = await f.req('owner', endpoint, 'POST', request);
+    assert.equal(unauthorizedReplay.status, 409);
+    assert.equal(content(target.id), targetAfter);
+    f.db.batch = batch;
+
+    const row = await f.req('owner', f.endpoint + '/row/source/page');
+    const { pageId } = await row.json() as { pageId: string };
+    assert.equal((await f.req('owner', '/api/pages/' + pageId + '/archive', 'PUT', { archived: true })).status, 200);
+    const onArchivedRow = await add({ ...request, requestId: crypto.randomUUID(), expectedSelection: [rowId] });
+    assert.equal(onArchivedRow.status, 409);
+    assert.equal(content(target.id), targetAfter);
   } finally {
     f.db.batch = batch;
     await f.close();

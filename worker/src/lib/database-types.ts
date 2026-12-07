@@ -681,6 +681,7 @@ export interface DbData {
   computed?: Record<string, Record<string, DbValue>>;
   errors?: Record<string, Record<string, string>>;
   relationOptions?: Record<string, DbRelationOption[]>;
+  relationCreatePermissions?: Record<string, true>;
   rowIcons?: Record<string, string>;
   feedAuthors?: Record<string, string>;
   permission?: 'full' | 'edit' | 'comment' | 'view';
@@ -700,6 +701,18 @@ export interface DbRelationOption {
 
 export const databaseRelationDisplayPropertyAllowed = ({ type }: Pick<DbProperty, 'type'>): boolean =>
   !['title', 'button', 'created_by', 'last_edited_by', 'file'].includes(type);
+
+export interface DbRelationCreateRequest {
+  title: string;
+  requestId: string;
+  expectedTargetId: string;
+  expectedSelection: string[];
+}
+
+export interface DbRelationCreateResult {
+  data: DbData;
+  rowId: string;
+}
 
 export interface DbRowHistoryResult {
   id: string;
