@@ -1140,6 +1140,88 @@ try {
   assert.deepEqual(transfers.slice(transferCount), [transferApi, `${transferApi}/undo`, `${transferApi}/redo`]);
   console.log('Verified the empty linked table add-row drop, preserved page identity and body, and keyboard Undo/Redo.');
 
+  stage = 'moving a row into a sorted linked table before deciding whether to clear its sort';
+  const sortedInlineHost = await makePage('정렬된 인라인 표로 옮기는 문서');
+  const sortedInlineTarget = await makePage('정렬만 적용한 받는 데이터 소스', { type: 'database' });
+  const sortedIncomingId = 'inline-sorted-incoming';
+  const sortedSecondId = 'inline-sorted-second';
+  const sortedAnchorId = 'inline-sorted-anchor';
+  const sortedTailId = 'inline-sorted-tail';
+  const sortedIncomingTitle = 'A 들어오는 항목';
+  const sortedIncomingBody = '정렬된 표로 옮겨도 유지되는 본문';
+  const sortedSecondBody = '정렬 제거 뒤에도 유지되는 본문';
+  for (const [database, id, title] of [
+    [relationSource, sortedIncomingId, sortedIncomingTitle],
+    [relationSource, sortedSecondId, 'B 이어서 들어오는 항목'],
+    [sortedInlineTarget, sortedAnchorId, 'M 기준 항목'],
+    [sortedInlineTarget, sortedTailId, 'Z 마지막 항목'],
+  ] as const) await mutate(database, { type: 'row.add', row: { id, cells: { title }, createdAt: now, updatedAt: now } });
+  const { pageId: sortedIncomingPageId } = await request<{ pageId: string }>(`${databaseApi(relationSource)}/row/${sortedIncomingId}/page`);
+  await saveBody(sortedIncomingPageId, sortedIncomingBody);
+  const { pageId: sortedSecondPageId } = await request<{ pageId: string }>(`${databaseApi(relationSource)}/row/${sortedSecondId}/page`);
+  await saveBody(sortedSecondPageId, sortedSecondBody);
+  const sortedSourceLink = await createInlineTable(sortedInlineHost, relationSource, '정렬 표로 옮기는 원본');
+  const inlineSorts = [{ propertyId: 'title', direction: 'asc' as const }];
+  const sortedReceiverLink = await createInlineTable(sortedInlineHost, sortedInlineTarget, '정렬만 적용한 받는 보기', {
+    sorts: inlineSorts, rowOrder: [sortedTailId, sortedAnchorId],
+  });
+  const sortedInlineUrl = `${origin}/${sortedInlineHost.id}`;
+  await page.goto(sortedInlineUrl);
+  await localRow(sortedReceiverLink, sortedAnchorId).waitFor();
+  assert.deepEqual(await uidRows(sortedReceiverLink), [sortedAnchorId, sortedTailId]);
+  const sortedTransferCount = transfers.length;
+  const sortedPrompt = page.getByRole('dialog', { name: '정렬을 제거하시겠습니까?', exact: true });
+  const dropOnSortedAnchor = async (rowId: string, pageId: string) => {
+    const grip = localRow(sortedSourceLink, rowId).locator('[data-table-row-action-trigger]');
+    const { receiver, targetPosition } = await edgeOf(sortedReceiverLink, sortedAnchorId);
+    const response = await transfer(transferApi, () => grip.dragTo(receiver, { targetPosition }));
+    assert.deepEqual(response.request().postDataJSON(), {
+      rowIds: [rowId], destination: { kind: 'database', databaseId: sortedInlineTarget.id },
+      placement: { viewId: sortedReceiverLink, linked: true, rowId: sortedAnchorId, position: 'after' },
+    });
+    const receipt = await response.json() as DatabaseRowMoveResult;
+    assert.deepEqual(receipt.rows, [{ sourceRowId: rowId, rowId, pageId }]);
+    await sortedPrompt.waitFor();
+  };
+  await dropOnSortedAnchor(sortedIncomingId, sortedIncomingPageId);
+  const verifyKeptSort = async () => {
+    await localRow(sortedReceiverLink, sortedIncomingId).waitFor();
+    await localRow(sortedSourceLink, sortedIncomingId).waitFor({ state: 'detached' });
+    assert.deepEqual(await uidRows(sortedReceiverLink), [sortedIncomingId, sortedAnchorId, sortedTailId]);
+    assert.deepEqual((await inlineView(sortedReceiverLink)).sorts, inlineSorts);
+    assert.equal((await readBody(sortedIncomingPageId, sortedIncomingBody)).parentId, sortedInlineTarget.id);
+    assert.equal(page.url(), sortedInlineUrl);
+  };
+  await verifyKeptSort();
+  await sortedPrompt.getByRole('button', { name: '제거하지 않음', exact: true }).click();
+  await sortedPrompt.waitFor({ state: 'hidden' });
+  await page.reload();
+  await verifyKeptSort();
+  assert.deepEqual(transfers.slice(sortedTransferCount), [transferApi]);
+
+  await dropOnSortedAnchor(sortedSecondId, sortedSecondPageId);
+  await localRow(sortedReceiverLink, sortedSecondId).waitFor();
+  assert.deepEqual(await uidRows(sortedReceiverLink), [sortedIncomingId, sortedSecondId, sortedAnchorId, sortedTailId]);
+  assert.deepEqual((await inlineView(sortedReceiverLink)).sorts, inlineSorts);
+  await sortedPrompt.getByRole('button', { name: '제거', exact: true }).click();
+  await sortedPrompt.waitFor({ state: 'hidden' });
+  const sortedReceiverRows = [sortedIncomingId, sortedAnchorId, sortedSecondId, sortedTailId];
+  await page.waitForFunction(({ id, rows }) => {
+    const actual = [...document.querySelectorAll(`#linked-${id} tr[data-row-id]`)]
+      .map((entry) => entry.getAttribute('data-row-id'));
+    return actual.join(',') === rows.join(',');
+  }, { id: sortedReceiverLink, rows: sortedReceiverRows });
+  const savedManualReceiver = await inlineView(sortedReceiverLink);
+  assert.deepEqual(savedManualReceiver.sorts, []);
+  assert.deepEqual(savedManualReceiver.rowOrder, sortedReceiverRows);
+  assert.equal((await readBody(sortedSecondPageId, sortedSecondBody)).parentId, sortedInlineTarget.id);
+  await page.reload();
+  await localRow(sortedReceiverLink, sortedSecondId).waitFor();
+  assert.deepEqual(await uidRows(sortedReceiverLink), sortedReceiverRows);
+  assert.equal(page.url(), sortedInlineUrl);
+  assert.deepEqual(transfers.slice(sortedTransferCount), [transferApi, transferApi]);
+  console.log('Verified cross-source drops precede sort confirmation, keeping sort preserves visible order, and removing it moves only the dropped row within the visibly sorted stationary rows.');
+
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified database row moves, Undo preserving concurrent additions, and keyboard Undo/Redo interleaving row moves and cell edits.');
 } catch (error) {
