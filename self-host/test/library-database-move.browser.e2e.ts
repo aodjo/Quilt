@@ -3672,6 +3672,157 @@ try {
   assert.equal(await trashCell.getByText(deletedTarget.title, { exact: true }).count(), 0);
   console.log('Verified trashed relation targets stay hidden while editing or creating live links in the same picker.');
 
+  stage = 'enabling a named two-way relation and backfilling its existing link';
+  const inverseSource = await makePage('양방향을 설정할 데이터베이스', { type: 'database' });
+  const inverseTarget = await makePage('반대쪽 관계형 데이터베이스', { type: 'database' });
+  const inverseSourceApi = `/api/database/${inverseSource.id}`;
+  const inverseTargetApi = `/api/database/${inverseTarget.id}`;
+  const inversePropertyId = 'two-way-source-property';
+  const inverseSourceRow = 'two-way-source-row';
+  const oldInverseTargetRow = 'two-way-first-target-row';
+  const newInverseTargetRow = 'two-way-second-target-row';
+  const previousPropertyName = '양방향으로 바꿀 관계형';
+  const updatedPropertyName = '양방향 원본 속성';
+  const inversePropertyName = '대상에서 원본으로 연결';
+  for (const [id, title] of [[oldInverseTargetRow, '처음 연결한 대상'], [newInverseTargetRow, '새로 연결할 대상']]) {
+    await request(`${inverseTargetApi}/mutate`, 'POST', { type: 'row.add', row: {
+      id, cells: { title }, createdAt: now, updatedAt: now,
+    } } satisfies DbMutation);
+  }
+  await request(`${inverseSourceApi}/mutate`, 'POST', { type: 'property.add', property: {
+    id: inversePropertyId, name: previousPropertyName, type: 'relation', relation: { databaseId: inverseTarget.id },
+  } } satisfies DbMutation);
+  await request(`${inverseSourceApi}/mutate`, 'POST', { type: 'row.add', row: {
+    id: inverseSourceRow, cells: { title: '반대쪽에서도 보일 행', [inversePropertyId]: [oldInverseTargetRow] },
+    createdAt: now, updatedAt: now,
+  } } satisfies DbMutation);
+
+  const inverseEditor = page.getByRole('dialog', { name: '속성 편집', exact: true });
+  const inverseSwitch = inverseEditor.getByRole('switch', { name: '양방향 관계형', exact: true });
+  const inverseNameInput = inverseEditor.getByRole('textbox', { name: '관련 속성 이름', exact: true });
+  const openInverseEditor = async (propertyName: string) => {
+    await page.getByRole('button', { name: `${propertyName} 속성 편집`, exact: true }).click();
+    await page.locator('.qdb-column-menu:popover-open').getByRole('button', { name: '속성 편집', exact: true }).click();
+    await inverseEditor.waitFor();
+  };
+  const saveInverseEditor = async (inverseName: string | null) => {
+    const [saved] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === `${inverseSourceApi}/mutate` &&
+        entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'property.relationInverse'),
+      inverseEditor.getByRole('button', { name: '저장', exact: true }).click(),
+    ]);
+    assert.ok(saved.ok(), await saved.text());
+    const action = saved.request().postDataJSON();
+    assert.equal(action.id, inversePropertyId);
+    assert.equal(action.databaseId, inverseTarget.id);
+    assert.equal(action.inverseName, inverseName);
+    await inverseEditor.waitFor({ state: 'hidden' });
+  };
+  const readInverseRelation = async () => (await request<DbData>(inverseSourceApi)).schema.properties.find(({ id }) => id === inversePropertyId);
+  await page.goto(`${origin}/${inverseSource.id}`);
+  await openInverseEditor(previousPropertyName);
+  await inverseSwitch.and(page.locator('button:enabled')).waitFor();
+  assert.equal(await inverseSwitch.getAttribute('aria-checked'), 'false');
+  await inverseSwitch.click();
+  assert.equal(await inverseNameInput.inputValue(), inverseSource.title);
+  await inverseNameInput.fill(inversePropertyName);
+  await inverseEditor.getByRole('textbox', { name: '이름', exact: true }).fill(updatedPropertyName);
+  await inverseEditor.getByRole('combobox', { name: '제한', exact: true }).selectOption('1');
+  await saveInverseEditor(inversePropertyName);
+  const savedInverse = await readInverseRelation();
+  assert.ok(savedInverse);
+  const reciprocalId = savedInverse.relation?.inversePropertyId;
+  assert.ok(reciprocalId);
+  assert.equal(savedInverse.name, updatedPropertyName);
+  assert.equal(savedInverse.relation?.limit, 1);
+  const backfilled = await request<DbData>(inverseTargetApi);
+  assert.equal(backfilled.schema.properties.find(({ id }) => id === reciprocalId)?.name, inversePropertyName);
+  assert.equal(backfilled.schema.properties.find(({ id }) => id === reciprocalId)?.relation?.inversePropertyId, inversePropertyId);
+  assert.deepEqual(backfilled.rows.find(({ id }) => id === oldInverseTargetRow)?.cells[reciprocalId], [inverseSourceRow]);
+
+  stage = 'editing and removing a two-way relation from a linked table';
+  const inverseLinkedView = crypto.randomUUID();
+  await request(`/api/database/${linkHost.id}/linked-sources`, 'POST', { id: inverseLinkedView, sourceId: inverseSource.id });
+  await page.goto(`${origin}/${linkHost.id}?view=${inverseLinkedView}`);
+  await openInverseEditor(updatedPropertyName);
+  await inverseNameInput.waitFor();
+  assert.equal(await inverseSwitch.getAttribute('aria-checked'), 'true');
+  assert.equal(await inverseNameInput.inputValue(), inversePropertyName);
+  const renamedInverse = '이름을 바꾼 반대쪽 속성';
+  await inverseNameInput.fill(renamedInverse);
+  await saveInverseEditor(renamedInverse);
+  assert.equal((await request<DbData>(inverseTargetApi)).schema.properties.find(({ id }) => id === reciprocalId)?.name, renamedInverse);
+
+  await page.locator(`tr[data-row-id="${inverseSourceRow}"]`).getByRole('button', { name: updatedPropertyName, exact: true }).click();
+  const [savedReplacement] = await Promise.all([
+    page.waitForResponse((entry) => new URL(entry.url()).pathname === `${inverseSourceApi}/mutate` &&
+      entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'row.update'),
+    page.getByRole('dialog', { name: updatedPropertyName, exact: true }).getByRole('option', { name: '새로 연결할 대상', exact: true }).click(),
+  ]);
+  assert.ok(savedReplacement.ok(), await savedReplacement.text());
+  const movedInverse = await request<DbData>(inverseTargetApi);
+  assert.deepEqual(movedInverse.rows.find(({ id }) => id === oldInverseTargetRow)?.cells[reciprocalId] ?? [], []);
+  assert.deepEqual(movedInverse.rows.find(({ id }) => id === newInverseTargetRow)?.cells[reciprocalId], [inverseSourceRow]);
+
+  await openInverseEditor(updatedPropertyName);
+  await inverseSwitch.and(page.locator('button:enabled')).waitFor();
+  await inverseSwitch.click();
+  await saveInverseEditor(null);
+  assert.equal((await readInverseRelation())?.relation?.inversePropertyId, undefined);
+  const disconnected = await request<DbData>(inverseTargetApi);
+  assert.deepEqual(disconnected.schema.properties.find(({ id }) => id === reciprocalId)?.relation, { databaseId: inverseSource.id });
+  assert.deepEqual(disconnected.rows.find(({ id }) => id === newInverseTargetRow)?.cells[reciprocalId], [inverseSourceRow]);
+  assert.deepEqual((await request<DbData>(inverseSourceApi)).rows.find(({ id }) => id === inverseSourceRow)?.cells[inversePropertyId], [newInverseTargetRow]);
+  console.log('Verified enabling, renaming, updating and removing a reciprocal relation in native and linked tables.');
+
+  stage = 'adding two-way relations together and preserving an unsaved draft if the target locks';
+  const newInverseSourceName = '두 속성을 동시에 만드는 관계형';
+  const newInverseTargetName = '새 관계형의 반대쪽 속성';
+  await page.goto(`${origin}/${inverseSource.id}`);
+  await page.locator('.qdb-table').getByRole('button', { name: '속성 추가', exact: true }).click();
+  await page.locator('.qdb-property-type-picker:popover-open').getByRole('button', { name: '관계형', exact: true }).click();
+  const newInverseEditor = page.getByRole('dialog', { name: '속성 추가', exact: true }).and(page.locator('.qdb-property-dialog'));
+  await newInverseEditor.getByRole('textbox', { name: '속성 이름', exact: true }).fill(newInverseSourceName);
+  await newInverseEditor.getByRole('combobox', { name: '연결할 데이터베이스', exact: true }).selectOption(inverseTarget.id);
+  const newInverseSwitch = newInverseEditor.getByRole('switch', { name: '관련된 속성 추가하기', exact: true });
+  await newInverseSwitch.and(page.locator('button:enabled')).waitFor();
+  assert.equal(await newInverseSwitch.getAttribute('aria-checked'), 'false');
+  await newInverseSwitch.click();
+  const newInverseInput = newInverseEditor.getByRole('textbox', { name: '관계형 속성 이름', exact: true });
+  assert.equal(await newInverseInput.inputValue(), '');
+  assert.equal(await newInverseInput.getAttribute('placeholder'), `${inverseSource.title}에 다시 관계됨`);
+  await newInverseInput.fill(newInverseTargetName);
+
+  const saveNewInverse = async () => {
+    const [saved] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === `${inverseSourceApi}/mutate` &&
+        entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'property.add'),
+      newInverseEditor.getByRole('button', { name: '관계형 추가', exact: true }).click(),
+    ]);
+    assert.equal(saved.request().postDataJSON().inverseName, newInverseTargetName);
+    return saved;
+  };
+  const setInverseTargetLock = (locked: boolean) => request(`${inverseTargetApi}/mutate`, 'POST', {
+    type: 'database.lock', scope: 'everyone', locked,
+  } satisfies DbMutation);
+  await setInverseTargetLock(true);
+  const rejectedPair = await saveNewInverse();
+  assert.equal(rejectedPair.ok(), false);
+  await newInverseEditor.getByRole('alert').waitFor();
+  assert.equal(await newInverseInput.inputValue(), newInverseTargetName);
+  assert.equal((await request<DbData>(inverseSourceApi)).schema.properties.some(({ name }) => name === newInverseSourceName), false);
+  assert.equal((await request<DbData>(inverseTargetApi)).schema.properties.some(({ name }) => name === newInverseTargetName), false);
+  await setInverseTargetLock(false);
+  const newPair = await saveNewInverse();
+  assert.ok(newPair.ok(), await newPair.text());
+  await newInverseEditor.waitFor({ state: 'hidden' });
+  const newForward = (await request<DbData>(inverseSourceApi)).schema.properties.find(({ name }) => name === newInverseSourceName);
+  const newBackward = (await request<DbData>(inverseTargetApi)).schema.properties.find(({ name }) => name === newInverseTargetName);
+  assert.ok(newForward && newBackward);
+  assert.equal(newForward.relation?.inversePropertyId, newBackward.id);
+  assert.equal(newBackward.relation?.inversePropertyId, newForward.id);
+  console.log('Verified both relation properties save together and a rejected target leaves the editor draft intact.');
+
   assert.deepEqual(runtimeErrors, []);
 
   console.log('Verified database destinations from Library and page actions, canonical row identity, saved document bodies and nested pages.');

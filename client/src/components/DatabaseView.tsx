@@ -399,6 +399,8 @@ function DatabasePanel({
           action.type === 'database.rowProperty.move' || action.type === 'database.rowProperty.pin' ||
           action.type === 'database.rowProperty.section' || action.type === 'database.rowProperty.placement' ||
           action.type === 'property.relationDisplay' ||
+          action.type === 'property.relationInverse' ||
+          (action.type === 'property.add' && action.inverseName !== undefined) ||
           action.type === 'database.rowPage.options' || action.type === 'row.pageWidth' ||
           action.type === 'database.rowProperty.module' || action.type === 'database.rowLayout.reset') continue;
       try {
@@ -545,7 +547,9 @@ function DatabasePanel({
           } catch (error) {
             pending.current.shift();
             // History and staged buttons own their retries and feedback.
-            if (entry.action.type === 'row.history' || (entry.action.type === 'row.runButton' && entry.action.phase)) {
+            if (entry.action.type === 'row.history' || entry.action.type === 'property.relationInverse' ||
+                (entry.action.type === 'property.add' && entry.action.inverseName !== undefined) ||
+                (entry.action.type === 'row.runButton' && entry.action.phase)) {
               publish();
               entry.reject(error);
               continue;
@@ -1769,16 +1773,17 @@ function DatabasePanel({
             .filter((page) => page.type === 'database' && !page.wrappedKey)
             .map((page) => ({ id: page.id, title: page.title || t('common.untitled') }))}
           loadDatabase={api.fetchDatabase}
-          onSave={async (property) => {
-            await mutate(
-              propertyDialog === 'new'
-                ? { type: 'property.add', property, placement }
-                : {
-                    type: 'property.update',
-                    id: property.id,
-                    patch: changedPropertyPatch(propertyDialog, property),
-                  },
-            );
+          allowNewRelationInverse
+          onSave={async (property, inverseName) => {
+            if (propertyDialog === 'new') {
+              await mutate({ type: 'property.add', property, placement,
+                ...(typeof inverseName === 'string' && { inverseName }) });
+              return;
+            }
+            const patch = changedPropertyPatch(propertyDialog, property);
+            await mutate(inverseName !== undefined && property.relation
+              ? { type: 'property.relationInverse', id: property.id, databaseId: property.relation.databaseId, inverseName, patch }
+              : { type: 'property.update', id: property.id, patch });
           }}
           onDuplicate={propertyDialog !== 'new' && canDuplicateDatabaseProperty(propertyDialog)
             ? async () => {

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronUp, Copy, Plus, Trash2, X } from 'lucide-react';
-import { DATABASE_OPTION_COLORS } from '../../../../worker/src/lib/database-types';
+import { DATABASE_OPTION_COLORS, MAX_DATABASE_PROPERTY_NAME_LENGTH } from '../../../../worker/src/lib/database-types';
 import type {
   DbAggregation,
   DbButtonSettings,
@@ -13,6 +13,7 @@ import type {
   DbRollupAggregation,
 } from '../../../../worker/src/lib/database-types';
 import { databaseCalendarDateProperties, validateFormula } from '../../../../worker/src/lib/database-formula';
+import { structureLockedFor } from '../../../../worker/src/lib/database';
 import { isDatabaseIdPrefix, normalizeDatabaseIdPrefix, suggestDatabaseIdPrefix } from '../../../../worker/src/lib/database-unique-id';
 import { databaseButtonConfirmations, databaseButtonOpeningOrderValid, databaseButtonOpenings, databaseButtonUrl, databaseButtonVariableError } from '../../../../worker/src/lib/database-button';
 import {
@@ -22,6 +23,7 @@ import {
   statusCategoryForOption,
 } from '../../../../worker/src/lib/database-status';
 import { useI18n } from '../../i18n';
+import { useAppContext } from '../../App';
 import { PROPERTY_TYPES, randomDatabaseOptionColor } from '../../lib/databaseCells';
 import { DatabaseButtonSettings, validButtonEdits, validButtonPageEdits } from './DatabaseButtonSettings';
 import { validButtonMessage } from './DatabaseButtonMessage';
@@ -60,7 +62,8 @@ export interface PropertyEditorProps {
   data: DbData;
   databases: Array<{ id: string; title: string }>;
   loadDatabase: (id: string) => Promise<DbData>;
-  onSave: (property: DbProperty) => Promise<void>;
+  onSave: (property: DbProperty, inverseName?: string | null) => Promise<void>;
+  allowNewRelationInverse?: boolean;
   onDuplicate?: () => Promise<void>;
   onDelete?: () => Promise<void>;
   onClose: () => void;
@@ -75,11 +78,13 @@ export function PropertyEditor({
   databases,
   loadDatabase,
   onSave,
+  allowNewRelationInverse = false,
   onDuplicate,
   onDelete,
   onClose,
 }: PropertyEditorProps) {
   const { t, locale } = useI18n();
+  const actorId = useAppContext().user?.id;
   const dialog = useRef<HTMLDialogElement>(null);
   const origin = useRef(document.activeElement as HTMLElement | null);
   const reviewCancel = useRef<HTMLButtonElement>(null);
@@ -103,6 +108,7 @@ export function PropertyEditor({
   const [button, setButton] = useState<DbButtonSettings>(property?.button ?? {});
   const [databaseId, setDatabaseId] = useState(property?.relation?.databaseId ?? '');
   const [relationLimit, setRelationLimit] = useState(property?.relation?.limit);
+  const [inverseDraft, setInverseDraft] = useState<string | null>();
   const [relationId, setRelationId] = useState(property?.rollup?.relationPropertyId ?? '');
   const [targetPropertyId, setTargetPropertyId] = useState(property?.rollup?.propertyId ?? '');
   const [aggregation, setAggregation] = useState<DbRollupAggregation>(
@@ -127,12 +133,25 @@ export function PropertyEditor({
   const relationProperties = data.schema.properties.filter(
     (item) => item.type === 'relation' && item.id !== property?.id,
   );
+  const newRelation = type === 'relation' && !property;
+  const showRelationInverse = type === 'relation' && (property ? property.type === 'relation' : allowNewRelationInverse);
   const targetDatabaseId =
     type === 'rollup'
       ? (relationProperties.find((item) => item.id === relationId)?.relation?.databaseId ?? '')
-      : '';
+      : showRelationInverse ? databaseId : '';
   const targetData = target?.id === targetDatabaseId ? target.data : undefined;
   const targetProperties = targetData?.schema.properties;
+  const inversePropertyId = property?.relation?.inversePropertyId;
+  const inverseProperty = targetProperties?.find(({ id }) => id === inversePropertyId);
+  const sourceName = data.title || t('common.untitled');
+  const newInverseName = t('dbx.property.relationInverseDefault', { name: sourceName }).slice(0, MAX_DATABASE_PROPERTY_NAME_LENGTH);
+  const inverseEnabled = inverseDraft === undefined ? !!inversePropertyId : inverseDraft !== null;
+  const inverseName = inverseDraft === undefined ? inverseProperty?.name ?? '' : inverseDraft ?? '';
+  const stagedInverseName = typeof inverseDraft === 'string' ? inverseDraft.trim() || (newRelation ? newInverseName : '') : inverseDraft;
+  const storedInverseName = inversePropertyId ? inverseProperty?.name : null;
+  const requestedInverse = stagedInverseName === storedInverseName ? undefined : stagedInverseName;
+  const canConfigureInverse = showRelationInverse && !!targetData &&
+    (targetData.permission === 'full' || targetData.permission === 'edit') && !structureLockedFor(targetData, actorId);
   const dateTargets = useMemo(() => databaseCalendarDateProperties(targetProperties ?? []), [targetProperties]);
   const canRollupDateRange = dateTargets.some(({ id }) => id === targetPropertyId);
   const formulaError = type === 'formula' ? validateFormula(formula) : null;
@@ -147,7 +166,8 @@ export function PropertyEditor({
       new Set(options.map((option) => option.name.trim())).size !== options.length);
   const recipients = button.notify?.recipients;
   const invalidConfiguration =
-    (type === 'relation' && !databaseId) ||
+    (type === 'relation' && (!databaseId ||
+      (requestedInverse !== undefined && (!canConfigureInverse || requestedInverse === '')))) ||
     (type === 'rollup' && (!relationId || !targetPropertyId ||
       (aggregation === 'date_range' && !!targetProperties && !canRollupDateRange))) ||
     (type === 'unique_id' && (invalidPrefix || hasOtherUniqueId)) ||
@@ -211,6 +231,7 @@ export function PropertyEditor({
   const changeType = (next: DbPropertyType) => {
     setType(next);
     setError('');
+    setInverseDraft(undefined);
     if (next === 'status' && type !== 'status') {
       if (!options.length) setStatusDefaultOptionId(DEFAULT_NEW_STATUS_OPTION_ID);
       setOptions((current) => current.length ? current.map(categorizedOption) : defaultStatusOptions(locale));
@@ -314,7 +335,7 @@ export function PropertyEditor({
     setBusy(true);
     setError('');
     try {
-      await onSave(result);
+      await onSave(result, type === 'relation' ? requestedInverse : undefined);
       onClose();
     } catch (cause) {
       setReview(null);
@@ -485,7 +506,7 @@ export function PropertyEditor({
         </header>
         <div className="qdb-property-fields" inert={!!review}>
           <label>
-            {t('dbx.property.name')}
+            {t(newRelation ? 'dbx.property.relationName' : 'dbx.property.name')}
             <input
               autoFocus
               value={name}
@@ -499,7 +520,7 @@ export function PropertyEditor({
             <select
               value={type}
               onChange={(event) => changeType(event.target.value as DbPropertyType)}
-              disabled={busy || titleProperty || property?.type === 'unique_id'}
+              disabled={busy || titleProperty || property?.type === 'unique_id' || !!inversePropertyId}
             >
               {titleProperty && <option value="title">{t('dbx.property.type.title')}</option>}
               {PROPERTY_TYPES.map((value) => (
@@ -636,8 +657,11 @@ export function PropertyEditor({
                 {t('dbx.property.relatedDatabase')}
                 <select
                   value={databaseId}
-                  disabled={busy}
-                  onChange={(event) => setDatabaseId(event.target.value)}
+                  disabled={busy || !!inversePropertyId}
+                  onChange={(event) => {
+                    setDatabaseId(event.target.value);
+                    setInverseDraft(undefined);
+                  }}
                 >
                   <option value="">{t('dbx.property.chooseDatabase')}</option>
                   {databaseId && !databases.some((item) => item.id === databaseId) && (
@@ -663,6 +687,25 @@ export function PropertyEditor({
                   <option value="1">{t('dbx.property.relationLimitOne')}</option>
                 </select>
               </label>
+              {showRelationInverse && (
+                <>
+                  <button type="button" className="qdb-column-action" role="switch" aria-checked={inverseEnabled}
+                    disabled={busy || !canConfigureInverse}
+                    onClick={() => setInverseDraft(inverseEnabled ? null : inverseProperty?.name ??
+                      (newRelation ? '' : sourceName.slice(0, MAX_DATABASE_PROPERTY_NAME_LENGTH)))}>
+                    {t(newRelation ? 'dbx.property.relationInverseAdd' : 'dbx.property.relationInverse')}
+                    <span className="qdb-column-switch" aria-hidden="true" />
+                  </button>
+                  {inverseEnabled && (inverseProperty || inverseDraft !== undefined) && (
+                    <label>
+                      {t(newRelation ? 'dbx.property.relationInverseNewName' : 'dbx.property.relationInverseName')}
+                      <input value={inverseName} placeholder={newRelation ? newInverseName : undefined}
+                        maxLength={MAX_DATABASE_PROPERTY_NAME_LENGTH} disabled={busy || !canConfigureInverse}
+                        onChange={(event) => setInverseDraft(event.target.value)} />
+                    </label>
+                  )}
+                </>
+              )}
             </>
           )}
           {type === 'rollup' && (
@@ -831,7 +874,7 @@ export function PropertyEditor({
               busy || !name.trim() || !!formulaError || invalidOptions || !!invalidConfiguration
             }
           >
-            {t(busy ? 'dbx.property.saving' : 'dbx.property.save')}
+            {t(busy ? 'dbx.property.saving' : newRelation ? 'dbx.property.relationAdd' : 'dbx.property.save')}
           </button>
         </footer>
       </form>

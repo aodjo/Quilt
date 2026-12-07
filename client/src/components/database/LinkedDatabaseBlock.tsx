@@ -744,9 +744,17 @@ export function LinkedDatabaseBlock({
           initialName={propertyEditor.initial?.name} initialIcon={propertyEditor.initial?.icon}
           data={data} databases={Object.values(context.pages).filter((page) => page.type === 'database' && !page.wrappedKey)
             .map((page) => ({ id: page.id, title: page.title || t('common.untitled') }))} loadDatabase={api.fetchDatabase}
-          onSave={(property) => propertyEditor.property
-            ? editSourceProperty({ type: 'property.update', id: property.id, patch: changedPropertyPatch(propertyEditor.property, property) })
-            : changeTableProperty({ type: 'property.add', property, ...propertyEditor.placement })}
+          allowNewRelationInverse={!propertyEditor.placement?.anchorId}
+          onSave={(property, inverseName) => {
+            if (!propertyEditor.property) {
+              return typeof inverseName === 'string' ? editSourceProperty({ type: 'property.add', property, inverseName })
+                : changeTableProperty({ type: 'property.add', property, ...propertyEditor.placement });
+            }
+            const patch = changedPropertyPatch(propertyEditor.property, property);
+            return editSourceProperty(inverseName !== undefined && property.relation
+              ? { type: 'property.relationInverse', id: property.id, databaseId: property.relation.databaseId, inverseName, patch }
+              : { type: 'property.update', id: property.id, patch });
+          }}
           onDuplicate={propertyEditor.property && canDuplicateDatabaseProperty(propertyEditor.property) ? () =>
             changeTableProperty({ type: 'property.duplicate', id: propertyEditor.property!.id, newId: crypto.randomUUID() }) : undefined}
           onDelete={propertyEditor.property && propertyEditor.property.type !== 'title' ? () =>
