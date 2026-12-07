@@ -726,7 +726,8 @@ try {
   await page.clock.setFixedTime(new Date('2026-12-07T12:30:00+09:00'));
   await page.goto(`${origin}/${timelineDatabase.id}?view=${timelineViewId}`);
   await timelineScroll.evaluate((element) => {
-    element.style.width = '730px';
+    const table = element.querySelector('.qdb-timeline-table');
+    element.style.width = `${(table?.clientWidth ?? 0) + 676}px`;
     return new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
   });
   const scheduleTimelineRow = async (document: Page, id: string) => {
@@ -772,8 +773,8 @@ try {
   await timelineTrigger(2).click();
   const scheduledMonth = await scheduleTimelineRow(timelineGroupDoc, timelineGroupRow.rowId);
   assert.equal(scheduledMonth[status.id], 'drop-ready');
-  assert.equal(scheduledMonth[timelineStart.id], '2026-12-05');
-  assert.equal(scheduledMonth[timelineEnd.id], '2026-12-09');
+  assert.equal(scheduledMonth[timelineStart.id], '2026-12-02');
+  assert.equal(scheduledMonth[timelineEnd.id], '2026-12-06');
   await timelinePicker.waitFor();
   await timelineTrigger(1).waitFor();
   await page.reload();
@@ -790,7 +791,7 @@ try {
   await page.locator('.qdb-timeline-controls').getByRole('button', { name: '오늘', exact: true }).click();
   await timelineTrigger(1).click();
   const scheduledDay = await scheduleTimelineRow(timelineBarDoc, timelineBarRow.rowId);
-  assert.equal(scheduledDay[timelineStart.id], '2026-12-07T10:30/2026-12-07T13:30');
+  assert.equal(scheduledDay[timelineStart.id], '2026-12-07T08:45/2026-12-07T11:45');
   assert.equal(scheduledDay[timelineEnd.id] ?? null, null);
   await timelinePicker.getByRole('status').getByText('표시할 항목이 없습니다.', { exact: true }).waitFor();
   await timelineSearch.press('Escape');

@@ -50,7 +50,7 @@ const ROW_HEIGHT = 38;
 const BAR_TOP = 5;
 const BAR_HEIGHT = 27;
 const MIN_BAR_WIDTH = 16;
-const INITIAL_SCHEDULE_WIDTH = 200;
+const PICKER_START_OFFSET = 190;
 type EditMode = 'start' | 'end' | 'move';
 type TimelineDocumentDrop = { surface: 'chart'; key: string } | { surface: 'table'; target: TimelinePlacement };
 
@@ -598,8 +598,8 @@ export function TimelineGrid({
     ? (row: DbRow) => {
         const [, rangeEnd] = splitDatabaseDate(rowValue(data, row, startProperty));
         const [separateEnd] = splitDatabaseDate(endProperty && rowValue(data, row, endProperty));
-        const span = (INITIAL_SCHEDULE_WIDTH / axisWidth) * (last - first);
-        const position = Math.max(visibleStart, (visibleStart + visibleEnd - span) / 2);
+        const offset = (PICKER_START_OFFSET / axisWidth) * (last - first);
+        const position = Math.max(visibleStart, (visibleStart + visibleEnd) / 2 - offset);
         const range = initialScheduleRange(scale, position, first, last);
         const cells = dateCells(row, range, '', endProperty ? separateEnd : rangeEnd);
         return cells ? onScheduleRow(row, cells) : Promise.resolve();
