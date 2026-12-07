@@ -123,19 +123,20 @@ function groupImport(
   const assignee = property.type === 'person' && typeof member.value === 'string'
     ? { propertyId: property.id, recipientId: member.value } : undefined;
   const related = property.relation && typeof member.value === 'string'
-    ? { databaseId: property.relation.databaseId, propertyId: property.id, rowId: member.value } : undefined;
+    ? { databaseId: property.relation.databaseId, propertyId: property.id, rowId: member.value,
+      inverseArchived: Boolean(property.relation.inverseArchiveId) } : undefined;
   return { cells: { [property.id]: value }, assignee, related };
 }
 
 export function librarySelfRelationBacklink(data: DbData, databaseId: string, propertyId: string) {
   const property = data.schema.properties.find(({ id, type }) => id === propertyId && type === 'relation');
   const relation = property?.relation;
-  if (!relation || relation.databaseId !== databaseId) return undefined;
+  if (!relation || relation.databaseId !== databaseId || relation.inverseArchiveId) return undefined;
   const { inversePropertyId } = relation;
   if (!inversePropertyId) return propertyId;
   if (inversePropertyId === propertyId) return undefined;
   const peer = data.schema.properties.find(({ id, type }) => id === inversePropertyId && type === 'relation');
-  return peer?.relation?.databaseId === databaseId && peer.relation.inversePropertyId === propertyId
+  return peer?.relation?.databaseId === databaseId && peer.relation.inversePropertyId === propertyId && !peer.relation.inverseArchiveId
     ? inversePropertyId : undefined;
 }
 

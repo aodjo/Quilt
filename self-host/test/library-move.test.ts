@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { Hono } from 'hono';
 import type { RowImportSnapshot } from '../../worker/src/db/library-row-import-history';
 import { chartValueKey, EMPTY_CHART_GROUP } from '../../worker/src/lib/database-chart';
-import type { DbData, DbMutation, DbRow } from '../../worker/src/lib/database-types';
+import type { DbData, DbDeletedProperty, DbMutation, DbRow } from '../../worker/src/lib/database-types';
 import type { LibraryMoveDestination, LibraryMoveRequest, LibraryMoveResult } from '../../worker/src/lib/library-move-types';
 import { startSession } from '../../worker/src/lib/session';
 import type { AppEnv, Page, Workspace } from '../../worker/src/types';
@@ -1193,6 +1193,61 @@ test('external two-way relation groups preserve legacy undo and reject redo with
     assert.deepEqual(final.rows.find(({ pageId }) => pageId === empty.id)?.cells[forward], []);
     assert.equal(final.rows.find(({ pageId }) => pageId === independent.id)?.cells[forward], undefined);
     assert.equal(rawDatabase(peer.id), beforePeer);
+  } finally { await f.close(); }
+});
+
+test('relation group imports accept individually restored fields while their companions stay archived', async () => {
+  const f = await fixture();
+  try {
+    for (const self of [true, false]) {
+      const source = await f.page('Source database', { type: 'database' });
+      const peer = self ? source : await f.page('Peer database', { type: 'database' });
+      const anchor = await f.addRow(source.id, 'Existing member');
+      const related = await f.addRow(peer.id, 'Related row');
+      const document = await f.page('Document to import');
+      const sourceApi = `/api/database/${source.id}`;
+      const peerApi = `/api/database/${peer.id}`;
+      const mutate = (action: DbMutation) => f.json<DbData>('owner', `${sourceApi}/mutate`, 'POST', action, f.workspace.id);
+      const pair = await mutate({ type: 'property.add', property: {
+        id: 'outgoing', name: 'Outgoing', type: 'relation', relation: { databaseId: peer.id },
+      }, inverseName: 'Incoming' });
+      const inverseId = pair.schema.properties.find(({ id }) => id === 'outgoing')?.relation?.inversePropertyId;
+      assert.ok(inverseId);
+      await mutate({ type: 'row.update', id: anchor, cells: { outgoing: [related] } });
+      await mutate({ type: 'property.delete', id: 'outgoing' });
+      const restore = async (api: string, propertyId: string) => {
+        const { properties } = await f.json<{ properties: DbDeletedProperty[] }>('owner', `${api}/deleted-properties`);
+        const archived = properties.find(({ id }) => id === propertyId);
+        assert.ok(archived);
+        await f.json('owner', `${api}/deleted-properties/${archived.deletionId}/restore`, 'POST', undefined, f.workspace.id);
+      };
+      await restore(sourceApi, 'outgoing');
+      const viewId = pair.views[0]!.id;
+      await mutate({ type: 'view.update', id: viewId, patch: { groupBy: 'outgoing' } });
+      const moveApi = '/api/library/move';
+      const imported = await f.json<LibraryMoveResult>('owner', moveApi, 'POST', {
+        ids: [document.id], destination: { kind: 'database', databaseId: source.id },
+        placement: { viewId, position: 'before', rowId: anchor,
+          group: { propertyId: 'outgoing', key: chartValueKey(related) } },
+      } satisfies LibraryMoveRequest, f.workspace.id);
+      assert.ok(imported.rowImportHistory && imported.rows?.[0]);
+      const rowId = imported.rows[0].rowId;
+      const history = `${moveApi}/row-import-history`;
+      const undone = await f.json<LibraryMoveResult>('owner', history, 'POST', {
+        ...imported.rowImportHistory, direction: 'undo', requestId: 'undo-dormant-relation-import',
+      }, f.workspace.id);
+      assert.equal((await f.read(document.id)).parentId, null);
+      await f.json('owner', history, 'POST', {
+        ...undone.rowImportHistory, direction: 'redo', requestId: 'redo-dormant-relation-import',
+      }, f.workspace.id);
+      const read = (api: string) => f.json<DbData>('owner', api, 'GET', undefined, f.workspace.id);
+      assert.deepEqual((await read(sourceApi)).rows.find(({ id }) => id === rowId)?.cells.outgoing, [related]);
+      assert.equal((await read(peerApi)).rows.find(({ id }) => id === related)?.cells[inverseId], undefined);
+      await restore(peerApi, inverseId);
+      assert.deepEqual(new Set((await read(peerApi)).rows.find(({ id }) => id === related)?.cells[inverseId] as string[]),
+        new Set([anchor, rowId]));
+      assert.equal((await f.read(document.id)).parentId, source.id);
+    }
   } finally { await f.close(); }
 });
 

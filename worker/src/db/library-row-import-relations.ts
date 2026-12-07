@@ -35,7 +35,7 @@ interface ExternalImportPlan {
 
 export function libraryExternalImportEdges(databaseId: string, data: DbData, imported: readonly DbRow[]) {
   const properties = data.schema.properties.flatMap(({ id, relation }) =>
-    relation?.inversePropertyId && relation.databaseId !== databaseId ? [{
+    relation?.inversePropertyId && !relation.inverseArchiveId && relation.databaseId !== databaseId ? [{
       id, targetDatabaseId: relation.databaseId, targetPropertyId: relation.inversePropertyId,
     }] : []);
   return imported.flatMap((row) => properties.flatMap(({ id, targetDatabaseId, targetPropertyId }) => {
@@ -86,7 +86,8 @@ export async function planLibraryExternalBacklinks(
     for (const edge of targetEdges) {
       const inverse = properties.get(edge.targetPropertyId)?.relation;
       const row = rows.get(edge.targetRowId);
-      if (inverse?.databaseId !== databaseId || inverse.inversePropertyId !== edge.sourcePropertyId || !row) return 'databaseChanged';
+      if (inverse?.databaseId !== databaseId || inverse.inversePropertyId !== edge.sourcePropertyId || inverse.inverseArchiveId || !row)
+        return 'databaseChanged';
       const previous = expected?.get(edgeIdentity(edge));
       if (history && (!previous || previous.databaseCreatedAt !== page.createdAt || previous.rowCreatedAt !== row.createdAt))
         return 'databaseChanged';

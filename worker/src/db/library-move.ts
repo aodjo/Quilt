@@ -494,9 +494,9 @@ async function moveIntoDatabase(
           assignments: appended.flatMap(({ id }) => assignees.map((assignee) => ({ rowId: id, ...assignee }))),
         });
       }
-      for (const { databaseId: relatedId, propertyId, rowId } of positioned.groups.flatMap(({ related }) => related ?? [])) {
+      for (const { databaseId: relatedId, propertyId, rowId, inverseArchived } of positioned.groups.flatMap(({ related }) => related ?? [])) {
         groupGuards.push(libraryDatabaseRelationGuard(actorId, workspaceId, relatedId, rowId));
-        if (relatedId !== databaseId) continue;
+        if (relatedId !== databaseId || inverseArchived) continue;
         const backlink = librarySelfRelationBacklink(data, databaseId, propertyId);
         if (!backlink) throw new LibraryMoveError('databaseChanged');
         const incomingIds = appended.map(({ id }) => id);
