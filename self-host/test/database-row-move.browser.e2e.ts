@@ -1523,8 +1523,9 @@ try {
     { option: receiverTeal, position: 'last', initialCount: 1 },
   ] as const) {
     const surface = position === 'first' ? 'heading' : 'add-row button';
-    const occupancy = initialCount ? 'occupied' : 'blank';
-    stage = `dropping an inline row on the Select group ${surface} (${occupancy})`;
+    const collapsed = position === 'first' && initialCount > 0;
+    const groupState = collapsed ? 'occupied and collapsed' : initialCount ? 'occupied' : 'blank';
+    stage = `dropping an inline row on the Select group ${surface} (${groupState})`;
     const groupedRowId = `inline-group-surface-moving-${option.id}-${initialCount}`;
     const groupedRowTitle = `${option.name} 그룹으로 옮길 ${initialCount + 1}번째 항목`;
     const groupedRowBody = `${option.name} 그룹으로 옮겨도 그대로 읽을 ${initialCount + 1}번째 본문`;
@@ -1540,6 +1541,11 @@ try {
     assert.equal(await heading.getAttribute('aria-expanded'), 'true');
     const initialBucketOrder = await selectBucketRows(option.id);
     assert.equal(initialBucketOrder.length, initialCount);
+    if (collapsed) {
+      await heading.click();
+      assert.equal(await heading.getAttribute('aria-expanded'), 'false');
+      assert.deepEqual(await selectBucketRows(option.id), []);
+    }
     const expectedBucketOrder = position === 'first' ? [groupedRowId, ...initialBucketOrder] : [...initialBucketOrder, groupedRowId];
     const bucketIds = new Set(expectedBucketOrder);
     const originalView = await inlineView(selectReceiverLink);
@@ -1556,6 +1562,12 @@ try {
     const receipt = await drop.json() as DatabaseRowMoveResult;
     assert.deepEqual(receipt.rows, [{ sourceRowId: groupedRowId, rowId: groupedRowId, pageId: groupedRowPageId }]);
     assert.ok(receipt.undoId);
+    if (collapsed) {
+      await localRow(selectSenderLink, groupedRowId).waitFor({ state: 'detached' });
+      assert.equal(await heading.getAttribute('aria-expanded'), 'false');
+      assert.deepEqual(await selectBucketRows(option.id), []);
+      await heading.click();
+    }
 
     const verifyGroupTransfer = async (moved: boolean) => {
       await localRow(moved ? selectReceiverLink : selectSenderLink, groupedRowId).getByText(groupedRowTitle, { exact: true }).waitFor();
@@ -1591,7 +1603,7 @@ try {
     await page.reload();
     await verifyGroupTransfer(true);
     assert.deepEqual(transfers.slice(groupTransferCount), [transferApi, `${transferApi}/undo`, `${transferApi}/redo`]);
-    console.log(`Verified cross-source Select group ${surface} placement (${occupancy}) and Undo restoration.`);
+    console.log(`Verified cross-source Select group ${surface} placement (${groupState}) and Undo restoration.`);
   }
 
   assert.deepEqual(runtimeErrors, []);
