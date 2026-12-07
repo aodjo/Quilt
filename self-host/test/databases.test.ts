@@ -11591,8 +11591,8 @@ test('confirmed direct reciprocal transfers detach only retained destination bac
     const backlinks = () => rows(target.id).find(({ id }) => id === 'moving')?.cells[inverse];
     const parent = (pageId: string) => f.db.sqlite.prepare('SELECT parent_id FROM pages_meta WHERE id=?').get(pageId)?.parent_id;
     const send = (api: string, request: unknown, suffix = '') => f.req('owner', `${api}/rows/move${suffix}`, 'POST', request, headers);
-    const confirm = async (api: string, databaseId: string, losses: string[]) => {
-      const move = { rowIds: ['moving'], destination: { kind: 'database', databaseId } };
+    const confirm = async (api: string, databaseId: string, losses: string[], rowId = 'moving') => {
+      const move = { rowIds: [rowId], destination: { kind: 'database', databaseId } };
       const proposed = await send(api, move);
       assert.equal(proposed.status, 409, await proposed.clone().text());
       const result = await proposed.json() as { code: string; confirmation?: string; properties: string[] };
@@ -11683,6 +11683,22 @@ test('confirmed direct reciprocal transfers detach only retained destination bac
     assert.equal(parent(originalPageId), target.id);
     assert.deepEqual(backlinks(), ['keep']);
     assert.deepEqual(rows(f.page.id).find(({ id }) => id === 'keep')?.cells[forward], ['moving']);
+
+    const sourceLimit = (limit?: 1) => f.mutate({ type: 'property.update', id: forward,
+      patch: { relation: { databaseId: target.id, limit } } });
+    await sourceLimit();
+    await f.mutate({ type: 'row.update', id: 'keep', cells: { [forward]: ['moving', 'new-peer'] } });
+    const multiple = await send(sourceApi, await confirm(sourceApi, target.id, ['Direct relation'], 'keep'));
+    assert.equal(multiple.status, 200, await multiple.clone().text());
+    const multipleMove = await multiple.json() as { undoId?: string };
+    assert.ok(multipleMove.undoId);
+    await sourceLimit(1);
+    const capped = [raw(f.page.id), raw(target.id)];
+    assert.equal((await send(sourceApi, { undoId: multipleMove.undoId }, '/undo')).status, 409);
+    assert.deepEqual([raw(f.page.id), raw(target.id)], capped);
+    await sourceLimit();
+    assert.equal((await send(sourceApi, { undoId: multipleMove.undoId }, '/undo')).status, 200);
+    assert.deepEqual(rows(f.page.id).find(({ id }) => id === 'keep')?.cells[forward], ['moving', 'new-peer']);
   } finally {
     f.db.batch = batch;
     await f.close();

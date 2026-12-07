@@ -160,8 +160,12 @@ export async function planRowMoveReciprocalPeers(
       if (!relation || !inverseId || relation.inverseArchiveId) continue;
       const peerId = relation.databaseId;
       if (peerId === side.id) continue;
+      const pairOnDestination = destination && peerId === destinationId && add === undo;
+      if (pairOnDestination && relation.limit === 1 && side.rows.some((row) => (values(row, property.id)?.length ?? 0) > 1)) {
+        if (expected) conflict();
+        unsupported();
+      }
       for (const row of side.rows) for (const relatedId of values(row, property.id) ?? []) {
-        const pairOnDestination = destination && peerId === destinationId && add === undo;
         if ((peerId === departed?.id || peerId === arriving?.id) && !pairOnDestination) unsupported();
         if (pairOnDestination && !retainedDestinationIds.has(relatedId)) conflict();
         let peer = peers.get(peerId);
