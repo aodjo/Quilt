@@ -2469,6 +2469,76 @@ try {
   await page.clock.setFixedTime(new Date(now));
   console.log('Verified date formulas and rollups drive read-only Calendar placement, with a multiweek range in native, linked and published views.');
 
+  stage = 'displaying computed rollup ranges as localized durations';
+  const daysSourceId = 'duration-days-source';
+  const singleSourceId = 'duration-single-source';
+  const timedSourceId = 'duration-timed-source';
+  const roundedDownSourceId = 'duration-rounded-down-source';
+  const daysDurationId = 'all-day-duration';
+  const singleDurationId = 'one-date-duration';
+  const timedDurationId = 'time-span-duration';
+  const roundedDownDurationId = 'time-span-duration-rounded-down';
+  for (const [id, value] of [
+    [daysSourceId, '2026-12-18/2026-12-20'], [singleSourceId, '2026-12-20'],
+    [timedSourceId, '2026-12-07T08:15:00+09:00/2026-12-07T11:45:00+09:00'],
+    [roundedDownSourceId, '2026-12-07T08:15:00+09:00/2026-12-07T14:30:00+09:00'],
+  ]) {
+    await request(`/api/database/${rollupCalendarSource.id}/mutate`, 'POST', { type: 'row.add',
+      row: { id, cells: { title: id, 'rollup-origin-date': value }, createdAt: now, updatedAt: now } });
+  }
+  for (const [id, related] of [
+    [daysDurationId, daysSourceId], [singleDurationId, singleSourceId], [timedDurationId, timedSourceId],
+    [roundedDownDurationId, roundedDownSourceId],
+  ]) {
+    await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'row.add',
+      row: { id, cells: { title: id, [formulaCalendarDateId]: inputDay, 'formula-calendar-relation': [related] },
+        createdAt: now, updatedAt: now } });
+  }
+  const durationData = await request<DbData>(formulaCalendarApi);
+  assert.equal(durationData.computed?.[daysDurationId]?.[rangeRollupId], '2026-12-18/2026-12-20');
+  assert.equal(durationData.computed?.[singleDurationId]?.[rangeRollupId], '2026-12-20/2026-12-20');
+  const nativeDurationView = durationData.views.find(({ id }) => id === durationData.defaultViewId);
+  assert.equal(nativeDurationView?.type, 'table');
+  const assertDurationTable = async (target = page) => {
+    const durationCell = (id: string) => target.locator(`.qdb-table tr[data-row-id="${id}"] td[data-property-id="${rangeRollupId}"]`);
+    assert.equal(await durationCell(daysDurationId).innerText(), '2일');
+    assert.equal(await durationCell(singleDurationId).innerText(), '0분');
+    assert.equal(await durationCell(timedDurationId).innerText(), '4시간');
+    assert.equal(await durationCell(roundedDownDurationId).innerText(), '6시간');
+    assert.equal(await durationCell('missing-formula-source').innerText(), '');
+  };
+  await page.goto(`${origin}/${formulaCalendar.id}?view=${durationData.defaultViewId}`);
+  await assertDurationTable();
+
+  const durationCalendarView = durationData.views.find(({ id }) => id === formulaCalendarViewId);
+  assert.ok(durationCalendarView);
+  await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'view.update', id: formulaCalendarViewId,
+    patch: { hiddenProperties: durationCalendarView.hiddenProperties.filter((id) => id !== rangeRollupId) } });
+  await page.clock.setFixedTime(formulaCalendarClock);
+  await page.goto(formulaCalendarUrl);
+  const durationCard = page.locator(`[data-calendar-span-row="${daysDurationId}"]`).locator(`[data-calendar-property="${rangeRollupId}"]`);
+  assert.equal(await durationCard.innerText(), '2일');
+  await page.clock.setFixedTime(new Date(now));
+
+  const currentDurationLink = await request<{ viewRevision: string }>(formulaLinkApi);
+  await request(formulaLinkApi, 'PATCH', { viewRevision: currentDurationLink.viewRevision, view: { ...nativeDurationView, id: formulaLinkId } });
+  await page.goto(`${origin}/${linkHost.id}?view=${formulaLinkId}`);
+  await assertDurationTable();
+
+  await request(`${pageApi(rollupCalendarSource.id)}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+  const { publication: { slug: durationSlug } } = await request<{ publication: { slug: string } }>(
+    `/api/hosting/pages/${formulaCalendar.id}/publication`, 'PUT', { title: '공개 기간 롤업', content: '{}' },
+  );
+  const publicDurationContext = await browser.newContext({ locale: 'ko-KR', timezoneId: 'Asia/Seoul' });
+  try {
+    const publicDurationPage = await publicDurationContext.newPage();
+    await publicDurationPage.goto(`${origin}/s/${durationSlug}?view=${durationData.defaultViewId}`);
+    await assertDurationTable(publicDurationPage);
+  } finally {
+    await publicDurationContext.close();
+  }
+  console.log('Verified native, linked, and published duration cells and Calendar card duration properties.');
+
   stage = 'creating a calendar event from the date header action';
   await page.goto(nativeCalendarUrl);
   const creationDay = page.locator('.qdb-day[data-calendar-date]:not(.muted)').first();
