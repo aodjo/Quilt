@@ -5,7 +5,7 @@ import type { SidebarDocumentTarget } from './useSidebarDocumentImport';
 import { useListSidebarDocumentDrop } from './useListSidebarDocumentDrop';
 import { useCalendarSidebarDocumentDrop } from './useCalendarSidebarDocumentDrop';
 import { DatabaseUnscheduledPicker } from './DatabaseUnscheduledPicker';
-import { useCalendarScheduleDrag } from './useCalendarScheduleDrag';
+import { useCalendarScheduleDrag, type CalendarEventSource } from './useCalendarScheduleDrag';
 import {
   Archive,
   ChevronLeft,
@@ -46,7 +46,7 @@ import {
 } from '../../lib/databaseSubItems';
 import type { DbBulkRowMutation, DbChartSlice, DbDashboardFilter, DbDashboardRow, DbGroupSettings, DbTimelineScale } from '../../../../worker/src/lib/database-types';
 import type { DashboardViewMutation } from './DashboardWidgetViewSettings';
-import { splitDatabaseDate } from '../../../../worker/src/lib/database-date';
+import { moveDatabaseCalendarDate, splitDatabaseDate } from '../../../../worker/src/lib/database-date';
 import { createDatabaseDateFilterContext } from '../../../../worker/src/lib/database-date-filter';
 import { filterConditions } from '../../../../worker/src/lib/database-filters';
 import { useDatabaseDayClock } from '../../hooks/useDatabaseDayClock';
@@ -714,20 +714,23 @@ export function DatabaseSurface({
     const monthIncludesToday = today.getFullYear() === year && today.getMonth() === month;
     const scheduleScope = JSON.stringify([databaseId, view.id, date?.id]);
     const canSchedule = !readOnly && date?.type === 'date' && !!onScheduleRow;
-    const schedule = async (row: DbRow, day: string) => {
-      if (!canSchedule || calendarSchedulePending.current ||
-          !unscheduled.some(({ id }) => id === row.id)) return;
+    const schedule = async (row: DbRow, day: string, scheduled?: CalendarEventSource) => {
+      if (!canSchedule || calendarSchedulePending.current) return;
+      const current = rowValue(data, row, date);
+      if (scheduled ? current !== scheduled.value : !!current) return;
+      const value = scheduled ? moveDatabaseCalendarDate(scheduled.value, scheduled.day, day) : day;
+      if (!value) return;
       calendarSchedulePending.current = true;
       setCalendarScheduleError(undefined);
       try {
-        await onScheduleRow(row, { [date.id]: day });
+        await onScheduleRow(row, { [date.id]: value });
       } finally {
         calendarSchedulePending.current = false;
       }
     };
-    const scheduleDrop = (rowId: string, day: string) => {
-      const row = unscheduled.find(({ id }) => id === rowId);
-      if (row) void schedule(row, day).catch((error: unknown) => setCalendarScheduleError({
+    const scheduleDrop = (rowId: string, day: string, scheduled?: CalendarEventSource) => {
+      const row = rows.find(({ id }) => id === rowId);
+      if (row) void schedule(row, day, scheduled).catch((error: unknown) => setCalendarScheduleError({
         scope: scheduleScope, message: error instanceof Error ? error.message : t('dbx.saveFailed'),
       }));
     };
@@ -735,6 +738,8 @@ export function DatabaseSurface({
       const hasCard = data.subItemsEnabled || rowDiscussions?.canComment || rowDiscussionCount(row, rowDiscussions) > 0;
       const color = conditionalColor?.(row)?.row;
       const drop = date?.type === 'date' ? calendarDocumentDrop.dropProps(date.id, scheduledDate, row.id) : {};
+      const current = date && rowValue(data, row, date);
+      const movable = canSchedule && typeof current === 'string' && !!current;
       const open = (
         <button
           type="button"
@@ -744,6 +749,11 @@ export function DatabaseSurface({
           disabled={!onOpenRow}
           key={row.id}
           onClick={() => onOpenRow?.(row)}
+          draggable={movable}
+          onDragStart={movable ? (event) => calendarScheduleDrag.start(
+            event, scheduleScope, row.id, { day: scheduledDate, value: current },
+          ) : undefined}
+          onDragEnd={movable ? calendarScheduleDrag.clear : undefined}
           {...(!hasCard && drop)}
         >
           {rowTitle(row)}
@@ -825,11 +835,11 @@ export function DatabaseSurface({
                     {...sidebarDrop}
                     data-calendar-schedule-drop={calendarScheduleDrag.isHighlighted(scheduleScope, key) || undefined}
                     onDragOver={(event) => {
-                      if (!canSchedule || !calendarScheduleDrag.receive(event, scheduleScope, key, (id) => scheduleDrop(id, key)))
+                      if (!canSchedule || !calendarScheduleDrag.receive(event, scheduleScope, key, (id, source) => scheduleDrop(id, key, source)))
                         sidebarDrop.onDragOver?.(event);
                     }}
                     onDrop={(event) => {
-                      if (!canSchedule || !calendarScheduleDrag.receive(event, scheduleScope, key, (id) => scheduleDrop(id, key)))
+                      if (!canSchedule || !calendarScheduleDrag.receive(event, scheduleScope, key, (id, source) => scheduleDrop(id, key, source)))
                         sidebarDrop.onDrop?.(event);
                     }}
                     onDragLeave={(event) => {

@@ -1366,6 +1366,88 @@ try {
   assert.equal((await visibleWeekDays()).length, 42);
   console.log('Verified native and linked Calendar display settings, weekly navigation, and dated drops without changing undated rows.');
 
+  stage = 'dragging an existing event between weekday cells in the native calendar';
+  const originalCalendarView = (await request<DbData>(calendarApi)).views.find(({ id }) => id === calendarViewId);
+  assert.ok(originalCalendarView);
+  const calendarWeekView = { calendarDisplayUnit: 'week', calendarShowWeekends: false } as const;
+  await request(`${calendarApi}/mutate`, 'POST', { type: 'view.update', id: calendarViewId, patch: calendarWeekView });
+  await page.goto(calendarUrl);
+  await page.locator('.qdb-calendar[data-calendar-display-unit="week"][data-show-weekends="false"]').waitFor();
+  const weekdays = await visibleWeekDays();
+  assert.equal(weekdays.length, 5);
+  const [calendarMonday, calendarTuesday, calendarWednesday, calendarThursday, calendarFriday] = weekdays;
+  const singleEventId = 'calendar-single-drag', timedEventId = 'calendar-timed-range-drag';
+  const timedStartSuffix = 'T09:30:15.500+09:00', timedEndSuffix = 'T18:45:00+09:00';
+  const rangeValue = (first: string, last: string) => `${first}${timedStartSuffix}/${last}${timedEndSuffix}`;
+  for (const [id, title, date] of [
+    [singleEventId, '주간 보기에서 옮기는 기존 일정', calendarThursday],
+    [timedEventId, '시간과 기간을 유지하는 기존 일정', rangeValue(calendarMonday, calendarWednesday)],
+  ]) {
+    await request(`${calendarApi}/mutate`, 'POST', {
+      type: 'row.add', row: { id, cells: { title, [activeDateId]: date, [previousDateId]: calendarDate }, createdAt: now, updatedAt: now },
+    });
+  }
+  const { pageId: eventPageId } = await request<{ pageId: string }>(`${calendarApi}/row/${singleEventId}/page`);
+  const eventPage = await request<Page>(pageApi(eventPageId));
+  const existingEventBody = '날짜를 바꿔도 남아야 할 원래 일정 본문';
+  await saveBody(eventPage, existingEventBody);
+  await page.reload();
+  const eventButton = (day: string, id: string) =>
+    weekDate(day).locator(`[data-row-id="${id}"] .qdb-calendar-row, .qdb-calendar-row[data-row-id="${id}"]`);
+  const dragExistingEvent = (id: string, from: string, to: string) => eventButton(from, id).dragTo(weekDate(to), {
+    sourcePosition: { x: 26, y: 8 }, targetPosition: { x: 12, y: 76 },
+  });
+  await eventButton(calendarThursday, singleEventId).waitFor();
+  const beforeSameDayDrop = await request<DbData>(calendarApi);
+  await dragExistingEvent(singleEventId, calendarThursday, calendarThursday);
+  assert.equal((await request<DbData>(calendarApi)).revision, beforeSameDayDrop.revision);
+  await recordSchedule(singleEventId, calendarWednesday,
+    () => dragExistingEvent(singleEventId, calendarThursday, calendarWednesday));
+  assert.equal((await calendarValue(singleEventId))?.[previousDateId], calendarDate);
+  assert.deepEqual((await request<DbData>(calendarApi)).rows.find(({ id }) => id === singleEventId)?.pageId, eventPageId);
+  await readBody(eventPage, existingEventBody);
+  await eventButton(calendarThursday, singleEventId).waitFor({ state: 'detached' });
+
+  const restoreRescheduledEvent = async (direction: 'undo' | 'redo', day: string) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === `${calendarApi}/mutate` &&
+        entry.request().postDataJSON()?.type === 'row.history' && entry.request().postDataJSON()?.direction === direction),
+      calendarToolbar.getByRole('button', { name: '오늘', exact: true }).press(
+        direction === 'undo' ? 'ControlOrMeta+z' : 'ControlOrMeta+Shift+z',
+      ),
+    ]);
+    assert.ok(response.ok(), await response.text());
+    await eventButton(day, singleEventId).waitFor();
+    assert.equal((await calendarValue(singleEventId))?.[activeDateId], day);
+  };
+  await restoreRescheduledEvent('undo', calendarThursday);
+  await restoreRescheduledEvent('redo', calendarWednesday);
+  await page.reload();
+  await eventButton(calendarWednesday, singleEventId).waitFor();
+
+  stage = 'dragging a timed range from a later displayed day in a linked calendar';
+  const originalEventLink = await request<{ viewRevision: string; data: DbData }>(calendarLinkApi);
+  await request(calendarLinkApi, 'PATCH', { viewRevision: originalEventLink.viewRevision,
+    view: { ...originalEventLink.data.views[0], ...calendarWeekView } });
+  await page.goto(`${origin}/${linkHost.id}?view=${calendarLinkId}`);
+  await eventButton(calendarTuesday, timedEventId).waitFor();
+  assert.deepEqual(await visibleWeekDays(), weekdays);
+  const adjustedRange = rangeValue(calendarWednesday, calendarFriday);
+  await recordSchedule(timedEventId, adjustedRange,
+    () => dragExistingEvent(timedEventId, calendarTuesday, calendarThursday), false);
+  await eventButton(calendarThursday, timedEventId).waitFor();
+  await eventButton(calendarTuesday, timedEventId).waitFor({ state: 'detached' });
+  await page.reload();
+  await eventButton(calendarFriday, timedEventId).waitFor();
+  assert.equal((await calendarValue(timedEventId))?.[previousDateId], calendarDate);
+  const currentEventLink = await request<{ viewRevision: string; data: DbData }>(calendarLinkApi);
+  await request(calendarLinkApi, 'PATCH', { viewRevision: currentEventLink.viewRevision, view: originalEventLink.data.views[0] });
+  await request(`${calendarApi}/mutate`, 'POST', { type: 'view.update', id: calendarViewId, patch: {
+    calendarDisplayUnit: originalCalendarView.calendarDisplayUnit ?? 'month',
+    calendarShowWeekends: originalCalendarView.calendarShowWeekends !== false,
+  } });
+  console.log('Verified Calendar event drag preserves row identity, history, timed ranges, and unrelated date properties.');
+
   stage = 'dropping a sidebar document between cards in a grouped board';
   const boardId = 'import-board';
   const boardAnchorId = 'original-active';

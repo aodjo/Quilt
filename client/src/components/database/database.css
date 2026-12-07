@@ -703,6 +703,10 @@
   cursor: pointer;
   overflow-wrap: anywhere;
 }
+.qdb-calendar-row[draggable="true"],
+.qdb-calendar-card-heading > button.qdb-calendar-row[draggable="true"] {
+  cursor: grab;
+}
 .qdb-settings {
   width: min(680px, calc(100vw - 24px));
   max-width: none;

@@ -26,6 +26,31 @@ export function validDatabaseDay(value: unknown): value is string {
   return typeof value === 'string' && value.length === 10 && validDatabaseDate(value);
 }
 
+/** Shifts a calendar entry by the number of dates crossed while preserving its stored time suffixes. */
+export function moveDatabaseCalendarDate(value: string, fromDay: string, toDay: string): string | undefined {
+  if (fromDay === toDay || !validDatabaseDay(fromDay) || !validDatabaseDay(toDay)) return;
+  const [start, end] = splitDatabaseDate(value);
+  if (!validDatabaseDate(start) || (value.includes('/') &&
+      (!validDatabaseDate(end) || Date.parse(end) < Date.parse(start)))) return;
+  const firstDay = start.slice(0, 10);
+  const lastDay = (end || start).slice(0, 10);
+  if (fromDay < firstDay || fromDay > lastDay) return;
+
+  const delta = Date.parse(toDay) - Date.parse(fromDay);
+  const shift = (endpoint: string) => {
+    const date = new Date(Date.parse(endpoint.slice(0, 10)) + delta);
+    const year = date.getUTCFullYear();
+    if (year < 0 || year > 9999) return;
+    return date.toISOString().slice(0, 10) + endpoint.slice(10);
+  };
+  const movedStart = shift(start);
+  if (!movedStart || !validDatabaseDate(movedStart)) return;
+  if (!end) return movedStart;
+  const movedEnd = shift(end);
+  if (!movedEnd || !validDatabaseDate(movedEnd) || Date.parse(movedEnd) < Date.parse(movedStart)) return;
+  return `${movedStart}/${movedEnd}`;
+}
+
 export function databaseCalendarDay(year: number, month: number, day: number): number {
   // Unlike Date.UTC(), setUTCFullYear() preserves years 0 through 99.
   return new Date(0).setUTCFullYear(year, month, day);
