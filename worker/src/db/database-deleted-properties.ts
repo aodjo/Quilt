@@ -75,13 +75,20 @@ export function propertyArchivePreconditions(
 export const deletedDatabasePropertyBytes = (db: D1Database, page: DatabaseIdentity) =>
   db.prepare(archiveBytes).bind(...identityValues(page)).first<number>('bytes');
 
-export function newlyArchivedProperties(before: DbData, after: DbData) {
+export type DatabasePropertyArchivePlans = ReadonlyMap<string, {
+  deletionId: string;
+  reciprocalArchive?: ArchivedDatabaseProperty['reciprocalArchive'];
+}>;
+
+export function newlyArchivedProperties(before: DbData, after: DbData, planned?: DatabasePropertyArchivePlans) {
   const nextIds = new Set(after.schema.properties.map(({ id }) => id));
-  return before.schema.properties.filter(({ id, type }) => type !== 'title' && !nextIds.has(id))
-    .map((property) => ({
-      id: property.id, name: property.name, type: property.type,
-      content: JSON.stringify(archiveDatabaseProperty(before, property)),
-    }));
+  return before.schema.properties.filter(({ id, type }) => type !== 'title' && !nextIds.has(id)).map((property) => {
+    const { deletionId = crypto.randomUUID(), reciprocalArchive } = planned?.get(property.id) ?? {};
+    return {
+      id: property.id, name: property.name, type: property.type, deletionId,
+      content: JSON.stringify({ ...archiveDatabaseProperty(before, property), reciprocalArchive }),
+    };
+  });
 }
 
 export function propertyArchiveStatements(
@@ -95,7 +102,7 @@ export function propertyArchiveStatements(
     .map((property) => db.prepare(
       `INSERT INTO database_deleted_properties(page_id,page_created_at,deletion_id,property_id,name,property_type,deleted_at,archive_json)
         SELECT ?,?,?,?,?,?,?,? WHERE ${committed}`,
-    ).bind(...scope, crypto.randomUUID(), property.id, property.name, property.type, now,
+    ).bind(...scope, property.deletionId, property.id, property.name, property.type, now,
       property.content, ...condition));
 
   // A row that did not yet have a document receives one as it enters trash.

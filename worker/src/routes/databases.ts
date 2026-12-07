@@ -36,6 +36,7 @@ import {
   type DbButtonPageReference,
   type DbButtonSettings,
   type DbButtonVariable,
+  type DbDeletedProperty,
   MAX_DATABASE_PROPERTY_NAME_LENGTH,
   type DbLinkedPropertyOperation,
   type DbMutation,
@@ -177,6 +178,7 @@ import {
   MAX_DELETED_DATABASE_PROPERTY_BYTES,
   newlyArchivedProperties,
   propertyArchivePreconditions,
+  type DatabasePropertyArchivePlans,
   propertyArchiveStatements,
   purgeDeletedDatabaseProperties,
 } from '../db/database-deleted-properties';
@@ -657,6 +659,7 @@ async function validateReferences(
   previous: DbData,
   rows = next.rows,
   plannedDatabases?: ReadonlyMap<string, DbData>,
+  restoredRelations?: ReadonlySet<string>,
 ) {
   const oldRows = new Map(previous.rows.map((row) => [row.id, row]));
   const oldTemplates = new Map(previous.templates?.map((entry) => [entry.id, entry]));
@@ -715,7 +718,7 @@ async function validateReferences(
   const people = new Set<string>(), assets = new Set<string>();
   for (const prop of next.schema.properties) {
     const old = previous.schema.properties.find((entry) => entry.id === prop.id);
-    if (prop.relation) {
+    if (prop.relation && !restoredRelations?.has(prop.id)) {
       const changed = old?.relation?.databaseId !== prop.relation.databaseId;
       const previousDisplay = changed ? [] : old?.relation?.displayPropertyIds ?? [];
       // Copy plans carry settings already stored on the source. Missing target fields are projected away on read.
@@ -831,6 +834,8 @@ interface LinkedViewCommit {
 interface DatabaseCommitOptions {
   reciprocalSchemaWrite?: boolean;
   restoredProperty?: { propertyId: string; deletionId: string; actorId: string };
+  propertyArchives?: DatabasePropertyArchivePlans;
+  restorePeer?: { page: Page; raw: string; deletionId: string };
   linkedViewWrite?: LinkedViewCommit;
   bulkActorId?: string;
   bulkDeleteReceipt?: string;
@@ -1055,7 +1060,7 @@ async function prepareDatabaseCommit(
   recordEdit = true,
   repeatCreation?: RepeatCreation,
   activityActor?: ReturnType<typeof workspaceActivityActor>,
-  { reciprocalSchemaWrite, restoredProperty, linkedViewWrite, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
+  { reciprocalSchemaWrite, restoredProperty, propertyArchives, restorePeer, linkedViewWrite, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
     editorId, materializingActorId, materializingWithoutLinkAccess, formOwnerActor, formCopy, formResponse, formEmail,
     formSubmission, formSubmissionEdit, trackRowEdits,
     buttonEditedPages, buttonPageIcon, formUpload, formPeople, formRelations, formPropertyHistory }: DatabaseCommitOptions = {},
@@ -1085,13 +1090,17 @@ async function prepareDatabaseCommit(
   const addedProperties = next.schema.properties.filter(({ id }) => !previousPropertyIds.has(id)).map(({ id }) => id);
   if (await hasReservedDatabaseProperties(db, page, addedProperties, restoredProperty?.deletionId))
     deny('Restore or permanently delete the archived property before reusing its identifier', 409);
-  const archives = newlyArchivedProperties(old.data, next);
+  const archives = newlyArchivedProperties(old.data, next, propertyArchives);
   const archiveAvailableBytes = MAX_DELETED_DATABASE_PROPERTY_BYTES -
     archives.reduce((sum, { content }) => sum + new TextEncoder().encode(content).byteLength, 0);
   if (archives.length && (archiveAvailableBytes < 0 ||
       (await deletedDatabasePropertyBytes(db, page) ?? 0) > archiveAvailableBytes))
     deny('Deleted property storage is full. Permanently delete an archived property first.', 409);
   const archivePrecondition = propertyArchivePreconditions(page, addedProperties, archiveAvailableBytes, restoredProperty);
+  const restorePeerPrecondition = restorePeer ? `AND EXISTS(SELECT 1 FROM pages_meta peer JOIN page_content content ON content.page_id=peer.id
+    JOIN database_deleted_properties deleted ON deleted.page_id=peer.id AND deleted.page_created_at=peer.created_at
+    WHERE peer.id=? AND peer.created_at=? AND content.content=? AND deleted.deletion_id=?)` : '';
+  const restorePeerValues = restorePeer ? [restorePeer.page.id, restorePeer.page.createdAt, restorePeer.raw, restorePeer.deletionId] : [];
   const destructive =
     removedRows.length > 0 ||
     old.data.schema.properties.some(
@@ -1163,7 +1172,7 @@ async function prepareDatabaseCommit(
     db
       .prepare(
         `UPDATE page_content SET content=?,updated_at=? WHERE page_id=? AND type='database' AND content=?
-        ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql} ${linkedPrecondition.sql} ${databasePlacement}
+        ${childPreconditions} ${repeatPreconditions} ${archivePrecondition.sql} ${restorePeerPrecondition} ${linkedPrecondition.sql} ${databasePlacement}
         ${currentPermission} ${formPreconditions.sql} ${uploadPreconditions.sql} ${peoplePreconditions.sql}
         ${relationPreconditions.sql} ${submissionPreconditions.sql} ${pastePrecondition}
         ${historyPrecondition.sql} ${copyPreconditions ? `AND ${copyPreconditions.sql}` : ''}
@@ -1171,7 +1180,7 @@ async function prepareDatabaseCommit(
       )
       .bind(
         serialized, edited ? now : old.content.updatedAt, page.id, old.raw,
-        ...childValues, ...repeatValues, ...archivePrecondition.values, ...linkedPrecondition.values,
+        ...childValues, ...repeatValues, ...archivePrecondition.values, ...restorePeerValues, ...linkedPrecondition.values,
         ...databasePlacementValues, ...currentPermissionValues, ...formPreconditions.values, ...uploadPreconditions.values,
         ...peoplePreconditions.values, ...relationPreconditions.values, ...submissionPreconditions.values,
         ...pasteKey, ...historyPrecondition.values,
@@ -1395,6 +1404,7 @@ interface ReciprocalDatabaseWrite {
   page: Page;
   previous: Awaited<ReturnType<typeof stored>>;
   data: DbData;
+  propertyArchives?: DatabasePropertyArchivePlans;
 }
 
 async function editableReciprocalDatabase(c: Context<AppEnv>, source: Page, targetId: string) {
@@ -1446,12 +1456,15 @@ async function commitDatabaseReciprocalWrites(
   const actorId = c.get('userId');
   const activity = workspaceActivityActor(c.get('user'));
   const writes = [];
-  for (const { page, previous, data } of plans.values()) {
+  for (const { page, previous, data, propertyArchives } of plans.values()) {
     const local = page.id === sourceId;
     const prepared = await prepareDatabaseCommit(db, page, previous, data, local ? children : [],
-      data.revision !== previous.data.revision, undefined, activity, local ? options : {
-        bulkActorId: actorId, editorId: actorId, trackRowEdits: true,
-        reciprocalSchemaWrite: options.reciprocalSchemaWrite,
+      data.revision !== previous.data.revision, undefined, activity, {
+        ...(local ? options : {
+          bulkActorId: actorId, editorId: actorId, trackRowEdits: true,
+          reciprocalSchemaWrite: options.reciprocalSchemaWrite,
+        }),
+        propertyArchives,
       });
     writes.push({ ...prepared, id: page.id });
   }
@@ -2823,6 +2836,7 @@ interface DatabaseMutationResult {
   page: Page;
   data: DbData;
   rowHistory?: DbRowHistoryResult;
+  deletedProperty?: Pick<DbDeletedProperty, 'id' | 'deletionId'>;
   buttonCreatedItem?: DbButtonCreatedItem;
   buttonCreatedItems?: Record<string, DbButtonCreatedItem>;
   buttonOpened?: DbButtonOpenTarget;
@@ -3485,6 +3499,63 @@ async function requiredFormOwner(c: Context<AppEnv>, page: Page, before: DbData,
   return actor;
 }
 
+function findDatabaseReciprocalProperty(
+  sourceId: string, targetId: string, property: DbProperty, target: DbData,
+) {
+  const id = property.relation?.inversePropertyId;
+  if (!id) return;
+  const opposite = target.schema.properties.find((field) => field.id === id);
+  if (!opposite || opposite.relation?.databaseId !== sourceId || opposite.relation.inversePropertyId !== property.id ||
+      (sourceId === targetId && id === property.id))
+    return deny('The paired relation changed. Reopen its settings.', 409);
+  return opposite;
+}
+
+async function deleteDatabaseReciprocalProperty(
+  c: Context<AppEnv>, sourceId: string, initial: Page, property: DbProperty,
+): Promise<DatabaseMutationResult> {
+  const db = c.env.DB, actorId = c.get('userId');
+  const targetId = property.relation!.databaseId;
+  const inverseId = property.relation!.inversePropertyId!;
+  const deletionId = crypto.randomUUID(), inverseDeletionId = crypto.randomUUID();
+  let targetGeneration: number | undefined;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const source = await allowed(c, sourceId, true);
+    await editableReciprocalDatabase(c, source, source.id);
+    if (source.createdAt !== initial.createdAt) return deny('The source database changed', 409);
+    const previous = await stored(db, source);
+    const original = previous.data.schema.properties.find(({ id }) => id === property.id);
+    if (!original) return { page: source, data: previous.data };
+    if (original.relation?.databaseId !== targetId || original.relation.inversePropertyId !== inverseId)
+      return deny('The paired relation changed. Reopen its settings.', 409);
+    const target = await editableReciprocalDatabase(c, source, targetId);
+    targetGeneration ??= target.createdAt;
+    if (target.createdAt !== targetGeneration) return deny('The related database changed', 409);
+    const sameDatabase = source.id === target.id;
+    const other = sameDatabase ? previous : await stored(db, target);
+    const inverse = findDatabaseReciprocalProperty(source.id, target.id, original, other.data)!;
+    const applyDelete = (data: DbData, propertyId: string) =>
+      applyDatabaseMutation(data, { type: 'property.delete', id: propertyId }, actorId);
+    const sourceDeleted = applyDelete(previous.data, property.id);
+    const targetDeleted = applyDelete(sameDatabase ? sourceDeleted : other.data, inverse.id);
+    const data = sameDatabase ? { ...targetDeleted, revision: sourceDeleted.revision } : sourceDeleted;
+    const propertyArchives = new Map([[property.id, {
+      deletionId, reciprocalArchive: { databaseCreatedAt: target.createdAt, deletionId: inverseDeletionId },
+    }]]);
+    const inverseArchive = {
+      deletionId: inverseDeletionId, reciprocalArchive: { databaseCreatedAt: source.createdAt, deletionId },
+    };
+    if (sameDatabase) propertyArchives.set(inverse.id, inverseArchive);
+    const plans = new Map<string, ReciprocalDatabaseWrite>([[source.id, { page: source, previous, data, propertyArchives }]]);
+    if (!sameDatabase) plans.set(target.id, { page: target, previous: other, data: targetDeleted,
+      propertyArchives: new Map([[inverse.id, inverseArchive]]) });
+    await validateDatabaseReciprocalWrites(db, actorId, plans);
+    if (await commitDatabaseReciprocalWrites(c, plans, source.id, { reciprocalSchemaWrite: true, editorId: actorId }))
+      return { page: source, data, deletedProperty: { id: property.id, deletionId } };
+  }
+  return deny('The databases changed repeatedly. Please retry.', 409);
+}
+
 type LinkedReciprocalPlacement = {
   id: string;
   viewRevision: string;
@@ -3541,11 +3612,8 @@ async function configureDatabaseReciprocalRelation(
     if (structureLockedFor(previous.data, actorId) || structureLockedFor(other.data, actorId))
       throw new DatabaseStructureLockedError();
 
-    const existingId = original?.relation?.inversePropertyId;
-    const existingInverse = existingId && other.data.schema.properties.find(({ id }) => id === existingId);
-    if (existingId && (!existingInverse || existingInverse.relation?.databaseId !== source.id ||
-        existingInverse.relation.inversePropertyId !== propertyId || (sameDatabase && existingId === propertyId)))
-      return deny('The paired relation changed. Reopen its settings.', 409);
+    const existingInverse = original && findDatabaseReciprocalProperty(source.id, target.id, original, other.data);
+    const existingId = existingInverse?.id;
     if (adding && original && (!existingInverse || existingInverse.name !== name ||
         !equal(original, { ...action.property, relation: { ...action.property.relation, inversePropertyId: existingId } })))
       return deny('The relation property already exists with a different definition', 409);
@@ -3645,6 +3713,10 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
     const old = await stored(c.env.DB, page);
     if (action?.type !== 'database.lock' && await databasePrimarySourceRetired(c.env.DB, page))
       return deny('Choose an active data source', 409);
+    if (action?.type === 'property.delete') {
+      const property = old.data.schema.properties.find(({ id }) => id === action.id);
+      if (property?.relation?.inversePropertyId) return deleteDatabaseReciprocalProperty(c, databaseId, page, property);
+    }
     historyIntent ??= await requestedRowHistory(action, actorId);
     if (historyIntent) {
       historyGeneration ??= page.createdAt;
@@ -4621,6 +4693,7 @@ databaseRouter.post('/:id/mutate', async (c) => {
     const result = await mutate(c, (await readBody(c)) as DbMutation);
     const data = await decorate(c, result.page, result.data);
     return c.json({ ...data, ...(result.rowHistory && { rowHistory: result.rowHistory }),
+      ...(result.deletedProperty && { deletedProperty: result.deletedProperty }),
       ...(result.buttonCreatedItem && { buttonCreatedItem: result.buttonCreatedItem }),
       ...(result.buttonCreatedItems && { buttonCreatedItems: result.buttonCreatedItems }),
       ...(result.buttonOpened && { buttonOpened: result.buttonOpened }),
@@ -4651,6 +4724,83 @@ databaseRouter.get('/:id/deleted-properties', async (c) => {
   }
 });
 
+type DeletedPropertyRecord = NonNullable<Awaited<ReturnType<typeof deletedDatabaseProperty>>>;
+
+function rebuildRestoredReciprocalRows(data: DbData, id: string, source: DbData, inverseId: string, limit?: 1): DbData {
+  const activeSources = new Set(source.rows.map(({ id }) => id));
+  const incoming = new Map<string, Set<string>>();
+  for (const row of source.rows) {
+    const values = row.cells[inverseId];
+    if (!Array.isArray(values)) continue;
+    for (const value of values) if (typeof value === 'string') {
+      const ids = incoming.get(value);
+      if (ids) ids.add(row.id);
+      else incoming.set(value, new Set([row.id]));
+    }
+  }
+  return { ...data, rows: data.rows.map((row) => {
+    const saved = row.cells[id];
+    const archived = Array.isArray(saved) ? saved.filter((value): value is string => typeof value === 'string') : [];
+    const added = incoming.get(row.id);
+    if (!archived.length && !added?.size) return row;
+    const values = [...new Set([...archived.filter((value) => !activeSources.has(value) || added?.has(value)), ...added ?? []])];
+    if (limit === 1 && values.length > 1 && values.some((value) => !archived.includes(value)))
+      return deny('Resolve the conflicting links before restoring the one-page relation', 409);
+    return { ...row, cells: { ...row.cells, [id]: values } };
+  }) };
+}
+
+async function restoreArchivedDatabaseRelation(
+  c: Context<AppEnv>, source: Page, previous: Awaited<ReturnType<typeof stored>>, deleted: DeletedPropertyRecord,
+) {
+  const db = c.env.DB, actorId = c.get('userId');
+  const { property, reciprocalArchive } = deleted.archive;
+  const relation = property.relation!;
+  const inverseId = relation.inversePropertyId!;
+  const peer = source.id === relation.databaseId ? source : await getPage(db, relation.databaseId);
+  const target = peer?.createdAt === reciprocalArchive!.databaseCreatedAt && peer.type === 'database' &&
+    !peer.wrappedKey && peer.workspaceId === source.workspaceId ? peer : undefined;
+  const sameDatabase = source.id === target?.id;
+  const other = target && (sameDatabase ? previous : await stored(db, target));
+  const inverse = other?.data.schema.properties.find(({ id }) => id === inverseId);
+  const restoredProperty = { propertyId: deleted.id, deletionId: deleted.deletionId, actorId };
+  if (target && other && inverse?.relation?.databaseId === source.id && inverse.relation.inversePropertyId === deleted.id &&
+      inverse.relation.inverseArchiveId === deleted.deletionId) {
+    await editableReciprocalDatabase(c, source, source.id);
+    await editableReciprocalDatabase(c, source, target.id);
+    if (structureLockedFor(other.data, actorId)) throw new DatabaseStructureLockedError();
+    const { inverseArchiveId: _archive, ...pairedRelation } = inverse.relation;
+    const peerData: DbData = {
+      ...other.data, revision: other.data.revision + 1,
+      schema: { properties: other.data.schema.properties.map((field) => field.id === inverseId
+        ? { ...field, relation: pairedRelation } : field) },
+    };
+    const restored = restoreDatabaseProperty(sameDatabase ? peerData : previous.data, deleted.archive);
+    const data = rebuildRestoredReciprocalRows({ ...restored, revision: previous.data.revision + 1 },
+      deleted.id, peerData, inverseId, relation.limit);
+    const plans = new Map([[source.id, { page: source, previous, data }]]);
+    if (!sameDatabase) plans.set(target.id, { page: target, previous: other, data: peerData });
+    const staged = new Map([...plans].map(([id, { data }]) => [id, data]));
+    await validateReferences(db, actorId, source, data, previous.data, data.rows, staged, new Set([deleted.id]));
+    if (await commitDatabaseReciprocalWrites(c, plans, source.id, { reciprocalSchemaWrite: true, restoredProperty, editorId: actorId }))
+      return data;
+    return;
+  }
+  const opposite = target && !inverse && await deletedDatabaseProperty(db, target, reciprocalArchive!.deletionId);
+  const pending = opposite && opposite.id === inverseId && opposite.archive.property.relation?.databaseId === source.id &&
+    opposite.archive.property.relation.inversePropertyId === deleted.id &&
+    opposite.archive.reciprocalArchive?.databaseCreatedAt === source.createdAt &&
+    opposite.archive.reciprocalArchive.deletionId === deleted.deletionId;
+  const { inversePropertyId: _inverse, inverseArchiveId: _archive, ...detached } = relation;
+  const restoredRelation = pending ? { ...detached, inversePropertyId: inverseId, inverseArchiveId: opposite.deletionId } : detached;
+  const data = restoreDatabaseProperty(previous.data, { ...deleted.archive, property: { ...property, relation: restoredRelation } });
+  await validateReferences(db, actorId, source, data, previous.data, data.rows, undefined, new Set([deleted.id]));
+  if (await commit(db, source, previous, data, [], true, undefined, workspaceActivityActor(c.get('user')), {
+    reciprocalSchemaWrite: true, restoredProperty, editorId: actorId,
+    ...(pending && target && other && { restorePeer: { page: target, raw: other.raw, deletionId: opposite.deletionId } }),
+  })) return data;
+}
+
 databaseRouter.post('/:id/deleted-properties/:deletionId/restore', async (c) => {
   try {
     const deletionId = c.req.param('deletionId');
@@ -4665,6 +4815,12 @@ databaseRouter.post('/:id/deleted-properties/:deletionId/restore', async (c) => 
       if (!deleted) return deny('Deleted property not found', 404);
       if (old.data.schema.properties.some(({ id }) => id === deleted.id))
         return deny('A property with this identifier already exists', 409);
+      if (deleted.archive.reciprocalArchive && deleted.archive.property.relation?.inversePropertyId) {
+        const restored = await restoreArchivedDatabaseRelation(c, page, old, deleted);
+        if (!restored) continue;
+        c.header('ETag', `"db-${restored.revision}"`);
+        return c.json(await decorate(c, page, restored));
+      }
       const next = restoreDatabaseProperty(old.data, deleted.archive);
       await validateReferences(db, actorId, page, next, old.data);
       if (await commit(db, page, old, next, [], true, undefined, workspaceActivityActor(c.get('user')), {

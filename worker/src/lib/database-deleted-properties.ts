@@ -22,6 +22,7 @@ interface ArchivedPropertyView {
 
 export interface ArchivedDatabaseProperty {
   property: DbProperty;
+  reciprocalArchive?: { databaseCreatedAt: number; deletionId: string };
   schemaOrder: string[];
   rows: Array<{ id: string; createdAt: string; pageId?: string; value: DbValue }>;
   templates: Array<{ id: string; value: DbValue }>;

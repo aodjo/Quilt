@@ -5676,7 +5676,12 @@ test('two-way relations backfill and synchronize both views of a link atomically
       type: 'property.update', id: 'outgoing', patch: { relation: { databaseId: target.id, inversePropertyId: 'unpaired' } },
     });
     assert.equal(injected.status, 409, await injected.clone().text());
-    const deletion = await f.req('owner', f.endpoint + '/mutate', 'POST', { type: 'property.delete', id: 'outgoing' });
+    const snapshot = await f.get();
+    const deletion = await f.req('owner', f.endpoint, 'PUT', {
+      ...snapshot, schema: { properties: snapshot.schema.properties.filter(({ id }) => id !== 'outgoing') },
+      rows: snapshot.rows.map(({ cells: { outgoing: _outgoing, ...cells }, ...row }) => ({ ...row, cells })),
+      views: snapshot.views.map((view) => ({ ...view, propertyOrder: view.propertyOrder.filter((id) => id !== 'outgoing') })),
+    });
     assert.equal(deletion.status, 409, await deletion.clone().text());
 
     const detached = await f.mutate({ ...configure, inverseName: null });
@@ -5804,6 +5809,179 @@ test('two-way relation creation commits anchored linked table placement with bot
     assert.equal((await read()).data.revision, inserted.data.revision);
     assert.equal((await targetSchema()).properties.filter(({ name }) => name === 'Mirror').length, 1);
   } finally {
+    await f.close();
+  }
+});
+
+test('deleting either field archives both and individually restored self relation fields recouple', async () => {
+  const f = await fixture();
+  try {
+    const pair = await f.mutate({ type: 'property.add', inverseName: 'Incoming', property: {
+      id: 'outgoing', name: 'Outgoing', type: 'relation', relation: { databaseId: f.page.id, limit: 1 },
+    } });
+    const inverseId = pair.schema.properties.find(({ id }) => id === 'outgoing')?.relation?.inversePropertyId;
+    assert.ok(inverseId);
+    await f.mutate({ type: 'property.update', id: inverseId, patch: { relation: { databaseId: f.page.id, limit: 1 } } });
+    await f.addRow('one');
+    await f.addRow('two');
+    const before = await f.mutate({ type: 'row.update', id: 'one', cells: { outgoing: ['two'] } });
+    const archives = `${f.endpoint}/deleted-properties`;
+    const list = async () => (await (await f.req('owner', archives)).json() as { properties: DbDeletedProperty[] }).properties;
+    const response = await f.req('owner', f.endpoint + '/mutate', 'POST', { type: 'property.delete', id: inverseId });
+    assert.equal(response.status, 200, await response.clone().text());
+    const deleted = await response.json() as DbData & { deletedProperty: Pick<DbDeletedProperty, 'id' | 'deletionId'> };
+    assert.equal(deleted.revision, before.revision + 1);
+    assert.equal(deleted.deletedProperty.id, inverseId);
+    assert.deepEqual(deleted.schema.properties.map(({ id }) => id), ['title']);
+    assert.deepEqual(deleted.rows.map(({ cells }) => cells), [{ title: 'one' }, { title: 'two' }]);
+    const records = await list();
+    assert.equal(records.find(({ id }) => id === inverseId)?.deletionId, deleted.deletedProperty.deletionId);
+    const outgoing = records.find(({ id }) => id === 'outgoing');
+    assert.ok(outgoing);
+    assert.deepEqual(new Set(records.map(({ id }) => id)), new Set(['outgoing', inverseId]));
+    const restore = await f.req('owner', `${archives}/${outgoing.deletionId}/restore`, 'POST');
+    assert.equal(restore.status, 200, await restore.clone().text());
+    const partiallyRestored = await restore.json() as DbData;
+    assert.equal(partiallyRestored.revision, deleted.revision + 1);
+    assert.deepEqual(partiallyRestored.schema.properties.map(({ id }) => id), ['title', 'outgoing']);
+    const property = partiallyRestored.schema.properties.find(({ id }) => id === 'outgoing');
+    assert.equal(property?.relation?.inversePropertyId, inverseId);
+    assert.equal(property?.relation?.inverseArchiveId, undefined);
+    assert.deepEqual(partiallyRestored.rows[0]?.cells.outgoing, ['two']);
+    assert.deepEqual((await list()).map(({ id }) => id), [inverseId]);
+    await f.mutate({ type: 'row.update', id: 'one', cells: { outgoing: ['one'] } });
+    await f.mutate({ type: 'row.update', id: 'two', cells: { outgoing: ['one'] } });
+    const conflict = await f.req('owner', `${archives}/${deleted.deletedProperty.deletionId}/restore`, 'POST');
+    assert.equal(conflict.status, 409, await conflict.clone().text());
+    assert.deepEqual((await list()).map(({ id }) => id), [inverseId]);
+    assert.deepEqual((await f.get()).rows.map(({ cells }) => cells.outgoing), [['one'], ['one']]);
+    await f.mutate({ type: 'row.update', id: 'two', cells: { outgoing: [] } });
+    const second = await f.req('owner', `${archives}/${deleted.deletedProperty.deletionId}/restore`, 'POST');
+    assert.equal(second.status, 200, await second.clone().text());
+    const restored = await second.json() as DbData;
+    assert.deepEqual(restored.schema, before.schema);
+    assert.deepEqual(restored.rows[0]?.cells, { title: 'one', outgoing: ['one'], [inverseId]: ['one'] });
+    assert.deepEqual(restored.rows[1]?.cells, { title: 'two', outgoing: [], [inverseId]: [] });
+    await f.mutate({ type: 'row.update', id: 'two', cells: { outgoing: ['two'] } });
+    assert.deepEqual((await f.get()).rows.map(({ cells }) => cells[inverseId]), [['one'], ['two']]);
+    assert.deepEqual(await list(), []);
+    assert.equal((await f.req('owner', `${archives}/${outgoing.deletionId}/restore`, 'POST')).status, 404);
+  } finally {
+    await f.close();
+  }
+});
+
+test('cross-database paired archive and restore roll back on permission drift and retry a peer content change safely', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const target = await f.create('Archive peer');
+    const targetEndpoint = `/api/database/${target.id}`;
+    const stamp = new Date().toISOString();
+    assert.equal((await f.req('owner', targetEndpoint + '/mutate', 'POST', { type: 'row.add', row: {
+      id: 'peer', cells: { title: 'Peer title' }, createdAt: stamp, updatedAt: stamp,
+    } })).status, 200);
+    const configured = await f.mutate({ type: 'property.add', inverseName: 'Incoming', property: {
+      id: 'paired', name: 'Outgoing', type: 'relation', relation: { databaseId: target.id },
+    } });
+    const inverseId = configured.schema.properties.find(({ id }) => id === 'paired')?.relation?.inversePropertyId;
+    assert.ok(inverseId);
+    await f.addRow('source');
+    await f.mutate({ type: 'row.update', id: 'source', cells: { paired: ['peer'] } });
+    const grant = async (id: string) => {
+      const response = await f.req('owner', `/api/pages/${id}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'edit' });
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    await grant(f.page.id);
+    await grant(target.id);
+    const snapshots = () => [f.page.id, target.id].map((id) =>
+      f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(id)?.content);
+    const list = async (endpoint: string) => (await (await f.req('owner', endpoint + '/deleted-properties')).json() as { properties: DbDeletedProperty[] }).properties;
+    const action = { type: 'property.delete', id: 'paired' };
+    const deletes = (actor: string) => f.req(actor, f.endpoint + '/mutate', 'POST', action);
+    let raced = false;
+    const intercept = (effect: () => void) => {
+      raced = false;
+      f.db.batch = async (statements) => {
+        if (!raced && statements.some((statement) =>
+          (statement as unknown as { sql: string }).sql.includes('database_reciprocal_conflict'))) {
+          raced = true;
+          effect();
+        }
+        return batch(statements);
+      };
+    };
+    const revokePeer = () => f.db.sqlite.prepare('DELETE FROM page_permissions WHERE page_id=? AND user_id=?').run(target.id, 'member');
+    const before = snapshots();
+    intercept(revokePeer);
+    assert.equal((await deletes('member')).status, 403);
+    assert.equal(raced, true);
+    assert.deepEqual(snapshots(), before);
+    assert.deepEqual(await list(f.endpoint), []);
+    assert.deepEqual(await list(targetEndpoint), []);
+    f.db.batch = batch;
+    const deleted = await deletes('owner');
+    assert.equal(deleted.status, 200, await deleted.clone().text());
+    const sourceArchives = await list(f.endpoint), targetArchives = await list(targetEndpoint);
+    assert.deepEqual(sourceArchives.map(({ id }) => id), ['paired']);
+    assert.deepEqual(targetArchives.map(({ id }) => id), [inverseId]);
+    const restore = (actor: string, endpoint = f.endpoint, deletionId = sourceArchives[0]!.deletionId) =>
+      f.req(actor, `${endpoint}/deleted-properties/${deletionId}/restore`, 'POST');
+    const memberTargetView = await f.req('owner', `/api/pages/${target.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    });
+    assert.equal(memberTargetView.status, 200, await memberTargetView.clone().text());
+    const first = await restore('member');
+    assert.equal(first.status, 200, await first.clone().text());
+    const partiallyRestored = await first.json() as DbData;
+    assert.deepEqual(partiallyRestored.rows[0]?.cells.paired, ['peer']);
+    assert.deepEqual(await list(f.endpoint), []);
+    assert.deepEqual(await list(targetEndpoint), targetArchives);
+    await grant(target.id);
+    const archived = snapshots();
+    intercept(() => f.db.sqlite.prepare('DELETE FROM page_permissions WHERE page_id=? AND user_id=?').run(f.page.id, 'member'));
+    assert.equal((await restore('member', targetEndpoint, targetArchives[0]!.deletionId)).status, 403);
+    assert.equal(raced, true);
+    assert.deepEqual(snapshots(), archived);
+    assert.deepEqual(await list(f.endpoint), []);
+    assert.deepEqual(await list(targetEndpoint), targetArchives);
+
+    intercept(() => f.db.sqlite.prepare(`UPDATE page_content SET content=json_set(content,
+      '$.revision', CAST(content ->> 'revision' AS INTEGER)+1, '$.rows[0].cells.title', ?) WHERE page_id=?`).run('Concurrent title', f.page.id));
+    const restored = await restore('owner', targetEndpoint, targetArchives[0]!.deletionId);
+    assert.equal(restored.status, 200, await restored.clone().text());
+    assert.equal(raced, true);
+    f.db.batch = batch;
+    const source = await f.get();
+    const peer = await restored.json() as DbData;
+    assert.deepEqual(source.rows[0]?.cells, { title: 'Concurrent title', paired: ['peer'] });
+    assert.deepEqual(peer.rows[0]?.cells, { title: 'Peer title', [inverseId]: ['source'] });
+    assert.equal(source.schema.properties.find(({ id }) => id === 'paired')?.relation?.inversePropertyId, inverseId);
+    assert.equal(peer.schema.properties.find(({ id }) => id === inverseId)?.relation?.inversePropertyId, 'paired');
+    assert.deepEqual(await list(f.endpoint), []);
+    assert.deepEqual(await list(targetEndpoint), []);
+
+    assert.equal((await deletes('owner')).status, 200);
+    const [againSource] = await list(f.endpoint), [againTarget] = await list(targetEndpoint);
+    raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('JOIN database_deleted_properties deleted ON'))) {
+        raced = true;
+        const earlier = await restore('owner', targetEndpoint, againTarget!.deletionId);
+        assert.equal(earlier.status, 200, await earlier.clone().text());
+      }
+      return batch(statements);
+    };
+    const concurrent = await restore('owner', f.endpoint, againSource!.deletionId);
+    assert.equal(concurrent.status, 200, await concurrent.clone().text());
+    assert.equal(raced, true);
+    f.db.batch = batch;
+    await f.mutate({ type: 'row.update', id: 'source', cells: { paired: [] } });
+    const finalTarget = await (await f.req('owner', targetEndpoint)).json() as DbData;
+    assert.deepEqual(finalTarget.rows[0]?.cells[inverseId], []);
+  } finally {
+    f.db.batch = batch;
     await f.close();
   }
 });

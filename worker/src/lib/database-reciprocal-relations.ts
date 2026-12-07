@@ -20,7 +20,7 @@ const edgeKey = (source: Endpoint, target: Endpoint) =>
   JSON.stringify([JSON.stringify(source), JSON.stringify(target)].sort());
 
 function changedRelations(databaseId: string, { previous, data }: ReciprocalRelationDataset) {
-  const pairedProperties = data.schema.properties.filter(({ relation }) => !!relation?.inversePropertyId);
+  const pairedProperties = data.schema.properties.filter(({ relation }) => relation?.inversePropertyId && !relation.inverseArchiveId);
   if (!pairedProperties.length) return [];
   const oldRows = new Map(previous.rows.map((row) => [row.id, row]));
   const changes: Edge[] = [];
@@ -49,7 +49,7 @@ export function reciprocalRelationCellsChanged(previous: DbData, data: DbData) {
 
 export function reciprocalRelationSchemaUnchanged(before: DbData, after: DbData) {
   const pairs = (data: DbData) => new Map(data.schema.properties.flatMap(({ id, relation }) =>
-    relation?.inversePropertyId ? [[id, JSON.stringify([relation.databaseId, relation.inversePropertyId])]] : []));
+    relation?.inversePropertyId ? [[id, JSON.stringify([relation.databaseId, relation.inversePropertyId, relation.inverseArchiveId])]] : []));
   const previous = pairs(before), next = pairs(after);
   return previous.size === next.size && [...previous].every(([id, pair]) => next.get(id) === pair);
 }
@@ -103,7 +103,7 @@ export async function planReciprocalRelationEdits(
     database.changed = true;
   };
   const paired = (source: Endpoint, target: Endpoint, property?: DbProperty) =>
-    property?.relation?.databaseId === target.databaseId && property.relation.inversePropertyId === target.propertyId
+    property?.relation?.databaseId === target.databaseId && property.relation.inversePropertyId === target.propertyId && !property.relation.inverseArchiveId
       && (source.databaseId !== target.databaseId || source.propertyId !== target.propertyId);
   const apply = async ({ source, target, linked }: Edge) => {
     const left = await get(source.databaseId), right = await get(target.databaseId);

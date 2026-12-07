@@ -66,10 +66,10 @@ export function projectDatabaseRelationDisplay(
     const relation = property.relation;
     if (!relation || (!relation.inversePropertyId && !relation.displayPropertyIds?.length && !relation.displayPropertyOrder?.length))
       return property;
-    const { databaseId, inversePropertyId, displayPropertyIds: _enabled, displayPropertyOrder, ...settings } = relation;
+    const { databaseId, inversePropertyId, inverseArchiveId, displayPropertyIds: _enabled, displayPropertyOrder, ...settings } = relation;
     const target = related[databaseId];
-    const showInverse = !isPublic && inversePropertyId && target?.schema.properties.some((field) =>
-      field.id === inversePropertyId && field.relation?.databaseId === sourceId && field.relation?.inversePropertyId === property.id);
+    const showInverse = !isPublic && inversePropertyId && target && (inverseArchiveId || target.schema.properties.some((field) =>
+      field.id === inversePropertyId && field.relation?.databaseId === sourceId && field.relation?.inversePropertyId === property.id));
     const { fields, order } = displayPlan(property, target, isPublic);
     const visibleIds = fields.filter(({ type }) => type !== 'title').map(({ id }) => id);
     const relatedOptions = options[property.id];

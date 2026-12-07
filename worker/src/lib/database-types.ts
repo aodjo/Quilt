@@ -176,6 +176,8 @@ export interface DbProperty {
     databaseId: string;
     limit?: 1;
     inversePropertyId?: string;
+    /** Storage only. The counterpart must be restored from this archive before links are mirrored. */
+    inverseArchiveId?: string;
     displayPropertyIds?: string[];
     displayPropertyOrder?: string[];
     /** Response only. Stored links stay intact when their target row is missing. */

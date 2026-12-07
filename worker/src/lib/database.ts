@@ -815,6 +815,10 @@ function property(
     const inversePropertyId = relation.inversePropertyId === undefined
       ? previous?.relation?.databaseId === databaseId ? previous.relation.inversePropertyId : undefined
       : id(relation.inversePropertyId);
+    const inverseArchiveId = inversePropertyId && (relation.inverseArchiveId === undefined
+      ? previous?.relation?.databaseId === databaseId && previous.relation.inversePropertyId === inversePropertyId
+        ? previous.relation.inverseArchiveId : undefined
+      : id(relation.inverseArchiveId));
     const displayPropertyIds = relation.displayPropertyIds === undefined
       ? previous?.relation?.databaseId === databaseId ? previous.relation.displayPropertyIds : undefined
       : unique(array(relation.displayPropertyIds, 'relation display properties').map(id), 'relation display properties');
@@ -827,6 +831,7 @@ function property(
       databaseId,
       ...(relation.limit === 1 && { limit: 1 }),
       ...(inversePropertyId && { inversePropertyId }),
+      ...(inverseArchiveId && { inverseArchiveId }),
       ...(displayPropertyIds?.length && { displayPropertyIds }),
       ...(displayPropertyOrder?.length && { displayPropertyOrder }),
     };

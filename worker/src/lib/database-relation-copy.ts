@@ -8,8 +8,8 @@ export function copyDatabaseRelation(
   originalTarget?: Pick<DbData, 'schema'>,
 ): DbProperty['relation'] {
   if (!property.relation) return undefined;
-  const { inversePropertyId, hiddenRowIds: _hidden, ...relation } = property.relation;
-  const peer = copiedTargetId && inversePropertyId
+  const { inversePropertyId, inverseArchiveId, hiddenRowIds: _hidden, ...relation } = property.relation;
+  const peer = copiedTargetId && inversePropertyId && !inverseArchiveId
     ? originalTarget?.schema.properties.find(({ id, type }) => id === inversePropertyId && type === 'relation')
     : undefined;
   const selfProperty = relation.databaseId === sourceId && inversePropertyId === property.id;
@@ -17,6 +17,6 @@ export function copyDatabaseRelation(
     ...relation,
     databaseId: copiedTargetId ?? relation.databaseId,
     ...(!selfProperty && peer?.relation?.databaseId === sourceId &&
-      peer.relation.inversePropertyId === property.id && { inversePropertyId }),
+      peer.relation.inversePropertyId === property.id && !peer.relation.inverseArchiveId && { inversePropertyId }),
   };
 }
