@@ -1184,7 +1184,8 @@ try {
     await listEditEditor.getByRole('button', { name, exact: true }).click();
     const picker = listEditPage.getByRole('dialog', { name, exact: true });
     await picker.getByRole('option', { name: option, exact: true }).click();
-    await picker.getByRole('combobox', { name: t('dbx.cell.searchChoices'), exact: true }).press('Escape');
+    const searchLabel = id === 'links' ? 'dbx.cell.relationSearch' : 'dbx.cell.searchChoices';
+    await picker.getByRole('combobox', { name: t(searchLabel), exact: true }).press('Escape');
     await picker.waitFor({ state: 'hidden' });
   }
   await listEditSave.click();
