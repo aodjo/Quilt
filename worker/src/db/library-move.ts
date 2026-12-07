@@ -29,7 +29,8 @@ import {
   type RowImportSnapshot, type StoredRowImport,
 } from './library-row-import-history';
 
-type MoveFault = 'forbidden' | 'notFound' | 'destinationUnavailable' | 'invalidTree' | 'protected' | 'ownership' | 'databaseChanged' | 'databaseCapacity';
+type MoveFault = 'forbidden' | 'notFound' | 'destinationUnavailable' | 'invalidTree' | 'protected' | 'ownership'
+  | 'databaseChanged' | 'databaseCapacity' | 'reciprocalImportUnavailable';
 interface MovePlan { fault: MoveFault | null; movedIds: string }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -493,18 +494,21 @@ async function moveIntoDatabase(
       }
       for (const { databaseId: relatedId, propertyId, rowId } of positioned.groups.flatMap(({ related }) => related ?? [])) {
         groupGuards.push(libraryDatabaseRelationGuard(actorId, workspaceId, relatedId, rowId));
-        if (relatedId === databaseId) {
-          const backlink = librarySelfRelationBacklink(data, databaseId, propertyId);
-          if (!backlink) throw new LibraryMoveError('databaseChanged');
-          const incomingIds = appended.map(({ id }) => id);
-          rows = rows.map((row) => {
-            if (row.id !== rowId) return row;
-            const existing = row.cells[backlink];
-            const values = Array.isArray(existing) ? existing : [];
-            return { ...row, cells: { ...row.cells, [backlink]: [...new Set([...values, ...incomingIds])] },
-              updatedAt: new Date(Math.max(Date.parse(row.updatedAt), stamp)).toISOString(), updatedBy: actorId };
-          });
+        if (relatedId !== databaseId) {
+          if (data.schema.properties.some(({ id, relation }) => id === propertyId && relation?.inversePropertyId))
+            throw new LibraryMoveError('reciprocalImportUnavailable');
+          continue;
         }
+        const backlink = librarySelfRelationBacklink(data, databaseId, propertyId);
+        if (!backlink) throw new LibraryMoveError('databaseChanged');
+        const incomingIds = appended.map(({ id }) => id);
+        rows = rows.map((row) => {
+          if (row.id !== rowId) return row;
+          const existing = row.cells[backlink];
+          const values = Array.isArray(existing) ? existing : [];
+          return { ...row, cells: { ...row.cells, [backlink]: [...new Set([...values, ...incomingIds])] },
+            updatedAt: new Date(Math.max(Date.parse(row.updatedAt), stamp)).toISOString(), updatedBy: actorId };
+        });
       }
       viewPlacement = { before: view, after: positioned.view, linkedHost: linked &&
         { id: linked.pageId, createdAt: linked.createdAt } };
@@ -664,6 +668,10 @@ export async function applyLibraryRowImportHistory(
   const next = view && page && await restoreRowImport(data, view, snapshot, undo, page.title, stamp, actorId);
   if (!next || !page || (undo && data.views.some((candidate) =>
     (linked || candidate.id !== gesture.viewId) && candidate.rowOrder?.includes(row.id)))) throw rowImportConflict();
+  if (!undo && data.schema.properties.some(({ id, relation }) => {
+    const value = row.cells[id];
+    return relation?.inversePropertyId && relation.databaseId !== databaseId && Array.isArray(value) && value.length > 0;
+  })) throw new LibraryMoveError('reciprocalImportUnavailable');
   const views = linked ? data.views : data.views.map((candidate) => candidate.id === gesture.viewId ? next.view : candidate);
   const token = crypto.randomUUID();
   const committed = [databaseId, token];

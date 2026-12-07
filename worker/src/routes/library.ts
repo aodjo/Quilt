@@ -121,6 +121,7 @@ libraryRouter.post('/move', async (c) => {
       case 'ownership': return c.json({ error: t('api.libraryMoveOwnership'), code: error.code }, 409);
       case 'databaseChanged': return c.json({ error: t('api.libraryMoveDatabaseChanged'), code: error.code }, 409);
       case 'databaseCapacity': return c.json({ error: t('api.libraryMoveDatabaseCapacity'), code: error.code }, 409);
+      case 'reciprocalImportUnavailable': return c.json({ error: t('api.libraryMoveReciprocalImportUnavailable'), code: error.code }, 409);
     }
   }
 });
@@ -152,6 +153,8 @@ libraryRouter.post('/move/row-import-history', async (c) => {
     if (error.code === 'forbidden') return c.json({ error: t('errors.forbidden') }, 403);
     if (error.code === 'databaseCapacity')
       return c.json({ error: t('api.libraryMoveDatabaseCapacity'), code: error.code }, 409);
+    if (error.code === 'reciprocalImportUnavailable')
+      return c.json({ error: t('api.libraryMoveReciprocalImportUnavailable'), code: error.code }, 409);
     return c.json({ error: t('api.libraryMoveDatabaseChanged'), code: 'databaseChanged' }, 409);
   }
 });

@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { Hono } from 'hono';
+import type { RowImportSnapshot } from '../../worker/src/db/library-row-import-history';
+import { chartValueKey, EMPTY_CHART_GROUP } from '../../worker/src/lib/database-chart';
 import type { DbData, DbMutation, DbRow } from '../../worker/src/lib/database-types';
 import type { LibraryMoveDestination, LibraryMoveRequest, LibraryMoveResult } from '../../worker/src/lib/library-move-types';
 import { startSession } from '../../worker/src/lib/session';
@@ -1099,5 +1101,93 @@ test('grouped row import updates the explicit reciprocal property through undo a
     assert.deepEqual(redone.rows, [row]);
     assert.deepEqual(redone.rowImportHistory, { id: moved.rowImportHistory.id, version: 2 });
     await assertLinks(true);
+  } finally { await f.close(); }
+});
+
+test('external two-way relation groups reject forward-only imports and redo but allow undo and empty groups', async () => {
+  const f = await fixture();
+  try {
+    const database = await f.page('Grouped database', { type: 'database' });
+    const peer = await f.page('Related database', { type: 'database' });
+    const legacy = await f.page('Previously imported document');
+    const blocked = await f.page('Document for the populated group');
+    const empty = await f.page('Document for the empty group');
+    const independent = await f.page('Document for an ordinary move');
+    const databaseApi = `/api/database/${database.id}`;
+    const anchor = await f.addRow(database.id, 'Existing member');
+    const related = await f.addRow(peer.id, 'Related row');
+    const forward = 'outgoing';
+    const mutate = (action: DbMutation) => f.json<DbData>('owner', `${databaseApi}/mutate`, 'POST', action, f.workspace.id);
+    await mutate({ type: 'property.add', property: { id: forward, name: 'Outgoing', type: 'relation', relation: { databaseId: peer.id } } });
+    const configured = await mutate({ type: 'row.update', id: anchor, cells: { [forward]: [related] } });
+    const viewId = configured.views[0]!.id;
+    await mutate({ type: 'view.update', id: viewId,
+      patch: { groupBy: forward, groupSettings: { propertyId: forward, hideEmpty: false } } });
+    const destination = { kind: 'database', databaseId: database.id } as const;
+    const moveRequest = (pageId: string): LibraryMoveRequest => ({ ids: [pageId], destination,
+      placement: { viewId, position: 'before', rowId: anchor, group: { propertyId: forward, key: chartValueKey(related) } },
+    });
+    const moveApi = '/api/library/move';
+    const historyApi = `${moveApi}/row-import-history`;
+    const moved = await f.json<LibraryMoveResult>('owner', moveApi, 'POST', moveRequest(legacy.id), f.workspace.id);
+    const receipt = moved.rowImportHistory;
+    const legacyRowId = moved.rows?.[0]?.rowId;
+    assert.ok(receipt && legacyRowId);
+
+    const paired = await mutate({ type: 'property.relationInverse', id: forward, databaseId: peer.id, inverseName: 'Incoming' });
+    const relation = paired.schema.properties.find(({ id }) => id === forward)?.relation;
+    assert.ok(relation?.inversePropertyId);
+    const rawDatabase = (id: string) => f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(id)?.content as string;
+    const peerData = JSON.parse(rawDatabase(peer.id)) as DbData;
+    const peerRow = peerData.rows.find(({ id }) => id === related)!;
+    assert.deepEqual(new Set(peerRow.cells[relation.inversePropertyId] as string[]), new Set([anchor, legacyRowId]));
+    // Reproduce a pre-guard paired import receipt and its missing external backlink.
+    peerRow.cells[relation.inversePropertyId] = [anchor];
+    f.db.sqlite.prepare('UPDATE page_content SET content=? WHERE page_id=?').run(JSON.stringify(peerData), peer.id);
+    const saved = f.db.sqlite.prepare('SELECT snapshot_json FROM library_row_import_history WHERE id=?').get(receipt.id);
+    const snapshot = JSON.parse(saved?.snapshot_json as string) as RowImportSnapshot;
+    snapshot.properties = [[forward, JSON.stringify(['relation', relation, null])]];
+    f.db.sqlite.prepare('UPDATE library_row_import_history SET snapshot_json=? WHERE id=?').run(JSON.stringify(snapshot), receipt.id);
+
+    const beforeDrop = rawDatabase(database.id);
+    const beforePeer = rawDatabase(peer.id);
+    const rejected = await f.request('owner', moveApi, 'POST', moveRequest(blocked.id), f.workspace.id);
+    assert.equal(rejected.status, 409);
+    assert.equal((await rejected.json() as { code: string }).code, 'reciprocalImportUnavailable');
+    assert.equal((await f.read(blocked.id)).parentId, null);
+    assert.equal(rawDatabase(database.id), beforeDrop);
+    assert.equal(rawDatabase(peer.id), beforePeer);
+
+    const undone = await f.json<LibraryMoveResult>('owner', historyApi, 'POST', {
+      ...receipt, direction: 'undo', requestId: 'undo-pre-guard-import',
+    }, f.workspace.id);
+    assert.equal((await f.read(legacy.id)).parentId, null);
+    const beforeRedo = rawDatabase(database.id);
+    const rejectedRedo = await f.request('owner', historyApi, 'POST', {
+      ...undone.rowImportHistory, direction: 'redo', requestId: 'redo-pre-guard-import',
+    }, f.workspace.id);
+    assert.equal(rejectedRedo.status, 409);
+    assert.equal((await rejectedRedo.json() as { code: string }).code, 'reciprocalImportUnavailable');
+    assert.equal(rawDatabase(database.id), beforeRedo);
+    assert.equal(rawDatabase(peer.id), beforePeer);
+    assert.equal((await f.read(legacy.id)).parentId, null);
+
+    const emptyMove = await f.json<LibraryMoveResult>('owner', moveApi, 'POST', { ids: [empty.id], destination,
+      placement: { viewId, position: 'last', group: { propertyId: forward, key: EMPTY_CHART_GROUP } },
+    } satisfies LibraryMoveRequest, f.workspace.id);
+    assert.ok(emptyMove.rowImportHistory);
+    const emptyUndo = await f.json<LibraryMoveResult>('owner', historyApi, 'POST', {
+      ...emptyMove.rowImportHistory, direction: 'undo', requestId: 'undo-empty-external-group-import',
+    }, f.workspace.id);
+    await f.json('owner', historyApi, 'POST', {
+      ...emptyUndo.rowImportHistory, direction: 'redo', requestId: 'redo-empty-external-group-import',
+    }, f.workspace.id);
+    await f.moved([independent.id], destination);
+    assert.equal((await f.read(empty.id)).parentId, database.id);
+    assert.equal((await f.read(independent.id)).parentId, database.id);
+    const final = JSON.parse(rawDatabase(database.id)) as DbData;
+    assert.deepEqual(final.rows.find(({ pageId }) => pageId === empty.id)?.cells[forward], []);
+    assert.equal(final.rows.find(({ pageId }) => pageId === independent.id)?.cells[forward], undefined);
+    assert.equal(rawDatabase(peer.id), beforePeer);
   } finally { await f.close(); }
 });
