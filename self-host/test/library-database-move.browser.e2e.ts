@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getRequestListener } from '@hono/node-server';
 import { Hono } from 'hono';
-import { chromium } from 'playwright';
+import { chromium, type Locator } from 'playwright';
 import { parseContent } from '../../client/src/lib/editor/serialization';
 import { createWorkspace } from '../../worker/src/db/workspaces';
 import type { DbData, DbMutation } from '../../worker/src/lib/database-types';
@@ -227,19 +227,21 @@ try {
   assert.equal((await readBody(dragged, draggedText)).parentId, null);
   await page.goto(`${origin}/${target.id}`);
   const rowAt = (id: string) => page.locator(`.qdb-table tr[data-row-id="${id}"]`);
-  const dragDocument = async (document: Page, rowId: string, position: 'before' | 'after') => {
+  const dragDocumentTo = async (document: Page, cell: Locator, position?: 'before' | 'after') => {
     const source = page.locator(`.sidebar .nav-row-link[href="/${document.id}"]`);
-    const cell = rowAt(rowId).locator('td[data-property-id="title"]');
     await cell.waitFor();
     const bounds = await cell.boundingBox();
     assert.ok(bounds);
     const [response] = await Promise.all([
       page.waitForResponse((entry) => new URL(entry.url()).pathname === '/api/library/move' && entry.request().method() === 'POST'),
-      source.dragTo(cell, { targetPosition: { x: 36, y: position === 'before' ? 3 : Math.floor(bounds.height) - 3 } }),
+      source.dragTo(cell, { targetPosition: { x: 36, y: position === 'before' ? 3 :
+        position === 'after' ? Math.floor(bounds.height) - 3 : bounds.height / 2 } }),
     ]);
     assert.ok(response.ok(), await response.text());
     return response;
   };
+  const dragDocument = (document: Page, rowId: string, position: 'before' | 'after') =>
+    dragDocumentTo(document, rowAt(rowId).locator('td[data-property-id="title"]'), position);
   const intoNative = await dragDocument(dragged, directSource.id, 'before');
   assert.deepEqual(intoNative.request().postDataJSON(), { ids: [dragged.id],
     destination: { kind: 'database', databaseId: target.id }, placement: { viewId: nativeViewId, position: 'before', rowId: directSource.id } });
@@ -294,6 +296,72 @@ try {
   assert.deepEqual(afterRemovingSorts.sorts, []);
   assert.deepEqual(afterRemovingSorts.rowOrder?.slice(-2), [lastSortedRow, sortedInserted.rowId]);
   console.log('Verified the existing sort survives the import until confirmation, then the imported page uses the chosen drop position.');
+
+  stage = 'importing a sidebar document into an empty status group';
+  const groupedTarget = await makePage('사이드바 페이지를 그룹으로 받을 표', { type: 'database' });
+  const emptyGroupDoc = await makePage('완료 그룹으로 드래그할 문서');
+  const populatedGroupDoc = await makePage('진행 중 그룹으로 드래그할 문서');
+  const groupedApi = `/api/database/${groupedTarget.id}`;
+  const status = {
+    id: 'import-status', name: '가져오기 상태', type: 'status' as const,
+    options: [{ id: 'drop-ready', name: '시작 전', color: 'gray', statusCategory: 'todo' as const },
+      { id: 'drop-active', name: '진행 중', color: 'blue', statusCategory: 'inProgress' as const },
+      { id: 'drop-done', name: '완료', color: 'green', statusCategory: 'complete' as const }],
+  };
+  const groupSettings = { propertyId: status.id, hideEmpty: false };
+  const groupedViewId = (await request<DbData>(groupedApi)).views[0].id;
+  await request(`${groupedApi}/mutate`, 'POST', { type: 'property.add', property: status });
+  await request(`${groupedApi}/mutate`, 'POST', { type: 'view.update', id: groupedViewId,
+    patch: { groupBy: status.id, groupSettings } });
+  await request(`${groupedApi}/mutate`, 'POST', { type: 'row.add', row: {
+    id: 'original-active', cells: { title: '진행 중 원래 행', [status.id]: 'drop-active' }, createdAt: now, updatedAt: now,
+  } });
+  const groupKey = (id: string) => `value:${JSON.stringify(id)}`;
+  const completedGroupKey = groupKey('drop-done');
+  const wrongGroup = await owner.request.post(`${origin}/api/library/move`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { ids: [emptyGroupDoc.id], destination: { kind: 'database', databaseId: groupedTarget.id },
+      placement: { viewId: groupedViewId, position: 'before', rowId: 'original-active',
+        group: { propertyId: status.id, key: completedGroupKey } } },
+  });
+  assert.equal(wrongGroup.status(), 409);
+  assert.equal((await request<Page>(pageApi(emptyGroupDoc.id))).parentId, null);
+  await page.goto(`${origin}/${groupedTarget.id}`);
+  const completedGroup = page.locator(`tbody[data-group-key='${completedGroupKey}']`);
+  const emptyGroupMove = await dragDocumentTo(emptyGroupDoc, completedGroup.locator('.qdb-group-row td'));
+  const emptyGroupResult = await emptyGroupMove.json() as LibraryMoveResult;
+  const emptyImportedRow = emptyGroupResult.rows?.[0];
+  assert.ok(emptyImportedRow);
+  await completedGroup.locator(`tr[data-row-id="${emptyImportedRow.rowId}"]`).waitFor();
+  const groupedData = await request<DbData>(groupedApi);
+  assert.equal(groupedData.rows.find(({ id }) => id === emptyImportedRow.rowId)?.cells[status.id], 'drop-done');
+  assert.equal(emptyImportedRow.pageId, emptyGroupDoc.id);
+
+  stage = 'dropping a sidebar document before a row in a populated linked status group';
+  const groupedLinkId = crypto.randomUUID();
+  await request(`/api/database/${linkHost.id}/linked-sources`, 'POST', { id: groupedLinkId, sourceId: groupedTarget.id });
+  const groupedLinkApi = `/api/database/linked/${groupedLinkId}`;
+  const groupedLink = await request<{ viewRevision: string; data: DbData }>(groupedLinkApi);
+  await request(groupedLinkApi, 'PATCH', { viewRevision: groupedLink.viewRevision,
+    view: { ...groupedLink.data.views[0], groupBy: status.id, groupSettings } });
+  await page.goto(`${origin}/${linkHost.id}?view=${groupedLinkId}`);
+  const populatedGroupMove = await dragDocument(populatedGroupDoc, 'original-active', 'before');
+  assert.deepEqual(populatedGroupMove.request().postDataJSON().placement, {
+    viewId: groupedLinkId, linked: true, position: 'before', rowId: 'original-active',
+    group: { propertyId: status.id, key: groupKey('drop-active') },
+  });
+  const populatedGroupResult = await populatedGroupMove.json() as LibraryMoveResult;
+  const linkedGroupRow = populatedGroupResult.rows?.[0];
+  assert.ok(linkedGroupRow);
+  await page.reload();
+  await rowAt(linkedGroupRow.rowId).waitFor();
+  const activeGroupRows = page.locator(`tbody[data-group-key='${groupKey('drop-active')}'] tr[data-row-id]`);
+  assert.deepEqual(await activeGroupRows.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-row-id'))),
+    [linkedGroupRow.rowId, 'original-active']);
+  const groupedLinkSaved = (await request<{ data: DbData }>(groupedLinkApi)).data;
+  assert.equal(groupedLinkSaved.rows.find(({ id }) => id === linkedGroupRow.rowId)?.cells[status.id], 'drop-active');
+  assert.deepEqual((await request<DbData>(groupedApi)).views[0].rowOrder, groupedData.views[0].rowOrder);
+  console.log('Verified empty and populated status group drops and rollback for an anchor in the wrong group.');
 
   assert.deepEqual(runtimeErrors, []);
 

@@ -17,6 +17,7 @@ import { aggregate, rowValue, seedNewTablePasteRow, valueText } from '../../lib/
 import { readTableClipboard, writeTableClipboard } from '../../lib/databaseTableClipboard';
 import { SIDEBAR_DOCUMENT_DRAG, startDatabaseRowSidebarDrag, TABLE_ROW_DRAG, type DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
 import type { LibraryDatabaseDropPosition } from '../../../../worker/src/lib/library-move-types';
+import { canImportIntoDatabaseGroup } from '../../../../worker/src/lib/database-grouping';
 import {
   databaseGroupLabel,
   databaseGroupMultiMode,
@@ -372,7 +373,8 @@ export function TableGrid({
         }))
     : [];
   const grouped = !!groupProperty;
-  const sidebarImport = useSidebarDocumentImport(databaseId, view.id, !grouped && !readOnly ? sidebarDocumentTarget : undefined);
+  const canImport = !readOnly && (!groupProperty || canImportIntoDatabaseGroup(groupProperty));
+  const sidebarImport = useSidebarDocumentImport(databaseId, view.id, canImport ? sidebarDocumentTarget : undefined);
   const groupsByKey = new Map(sortedGroups.map((group) => [group.key, group]));
   const canChangeGroup = !!onUpdate && !readOnly && !!groupProperty && !derived.has(groupProperty.type) &&
     sortedGroups.length > 1;
@@ -528,6 +530,19 @@ export function TableGrid({
   const markRowDrop = (key: string, side: RowDropSide) => {
     if (rowDrop?.kind !== 'row' || rowDrop.key !== key || rowDrop.side !== side) setRowDrop({ kind: 'row', key, side });
   };
+  const sidebarGroupPosition = (position: LibraryDatabaseDropPosition, groupKey?: string): LibraryDatabaseDropPosition | undefined => {
+    if (!groupProperty) return position;
+    const group = groupKey === undefined ? undefined : groupsByKey.get(groupKey);
+    if (!group || groupBucketCellValue(groupProperty, group) === undefined) return;
+    return { ...position, group: { propertyId: groupProperty.id, key: group.key } };
+  };
+  const sidebarEdgePosition = (edge: RowDropSide, groupKey?: string) => {
+    const group = groupKey === undefined ? undefined : groupsByKey.get(groupKey);
+    const rows = group?.placements.filter(({ row }) => !outline || !row.parentRowId);
+    const anchor = edge === 'before' ? rows?.[0] : rows?.at(-1);
+    return sidebarGroupPosition(anchor ? { position: edge, rowId: anchor.row.id } :
+      { position: edge === 'before' ? 'first' : 'last' }, groupKey);
+  };
   const sidebarImportDrop = (
     event: Pick<globalThis.DragEvent, 'type' | 'dataTransfer' | 'preventDefault'>,
     key: string, position: LibraryDatabaseDropPosition | undefined, side: RowDropSide,
@@ -545,12 +560,13 @@ export function TableGrid({
       const pageId = dataTransfer.getData(SIDEBAR_DOCUMENT_DRAG);
       if (pageId) {
         const confirm = !!onReorderRow && (confirmReorderSorts || view.sorts.length > 0);
+        const section = position.group ? groupsByKey.get(position.group.key)?.placements ?? [] : placements;
         let beforeId: string | null = null;
         if ('rowId' in position) {
-          const anchor = placements.findIndex(({ row }) => row.id === position.rowId);
+          const anchor = section.findIndex(({ row }) => row.id === position.rowId);
           if (position.position === 'before') beforeId = position.rowId;
-          else if (anchor !== -1) beforeId = placements[anchor + 1]?.row.id ?? null;
-        } else if (position.position === 'first') beforeId = placements[0]?.row.id ?? null;
+          else if (anchor !== -1) beforeId = section[anchor + 1]?.row.id ?? null;
+        } else if (position.position === 'first') beforeId = section[0]?.row.id ?? null;
         void sidebarImport.receive(pageId, position).then((result) => {
           if (confirm && result?.movedIds.length && result.rows?.length)
             setSortedDrop({ scope: reorderScope, rowIds: result.rows.map(({ rowId }) => rowId), beforeId });
@@ -576,7 +592,9 @@ export function TableGrid({
     const indicator = rowDrop?.key === key && (rowDrop.kind === 'import' ||
       (rowDrop.kind === 'row' && draggingRow.current?.scope === reorderScope)) ? rowDrop.side : undefined;
     const handleSidebarDocument = (event: DragEvent<HTMLTableRowElement>, position: RowDropPosition | undefined) => {
-      const target = importPosition ?? (position && { position: position.side, rowId: position.target.row.id });
+      const target = importPosition ?? (position && sidebarGroupPosition(
+        { position: position.side, rowId: position.target.row.id }, position.target.groupKey,
+      ));
       return sidebarImportDrop(event, key, target, indicatorSide ?? position?.side ?? 'before');
     };
     return {
@@ -619,7 +637,7 @@ export function TableGrid({
   const tableEdgeDropProps = (groupKey: string | undefined, edge: RowDropSide) =>
     rowDropProps(tableEdgeKey(groupKey, edge), () => tableEdgePosition(
       groupKey === undefined ? placements : groupsByKey.get(groupKey)?.placements ?? [], edge,
-    ), edge === 'before' ? 'after' : 'before', { position: edge === 'before' ? 'first' : 'last' });
+    ), edge === 'before' ? 'after' : 'before', sidebarEdgePosition(edge, groupKey));
   const pageEdgeDrag = useEffectEvent((event: globalThis.DragEvent) => {
     const source = draggedPlacement();
     const table = grid.current;
@@ -644,8 +662,10 @@ export function TableGrid({
       return;
     }
     if (fromSidebar) {
-      sidebarImportDrop(event, tableEdgeKey(undefined, edge), { position: edge === 'before' ? 'first' : 'last' },
-        edge === 'before' ? 'after' : 'before');
+      const group = edge === 'before' ? sortedGroups[0] : sortedGroups.at(-1);
+      const groupHeading = group && isCollapsed(group.key);
+      const key = groupHeading ? groupIdentity(group.key) : tableEdgeKey(group?.key, edge);
+      sidebarImportDrop(event, key, sidebarEdgePosition(edge, group?.key), edge === 'before' || groupHeading ? 'after' : 'before');
       return;
     }
     if (!source) return;
@@ -1729,7 +1749,8 @@ export function TableGrid({
                     if (saved) selection.relocateRows(updates.map(({ id }) => id), group.key);
                   });
                 } : undefined}>
-                <tr className="qdb-group-row">
+                <tr className="qdb-group-row" {...(sidebarImport.receive
+                  ? rowDropProps(identity, () => undefined, 'after', sidebarEdgePosition('before', group.key)) : {})}>
                   <td colSpan={columnCount}>
                     <button
                       type="button"
