@@ -1423,8 +1423,11 @@ try {
   const sourceSelectBase = groupedSelect('inline-source-select');
   const sourceOrange = { id: 'inline-source-select-orange', name: 'Quilt Orange', color: 'orange' as const };
   const sourceSelect = { ...sourceSelectBase, options: [...sourceSelectBase.options, sourceOrange] };
-  const receiverSelect = groupedSelect('inline-target-select');
-  const [receiverBlue, receiverGreen] = receiverSelect.options;
+  const receiverSelectBase = groupedSelect('inline-target-select');
+  const receiverViolet = { id: 'inline-target-select-violet', name: 'Quilt Violet', color: 'purple' as const };
+  const receiverTeal = { id: 'inline-target-select-teal', name: 'Quilt Teal', color: 'green' as const };
+  const receiverSelect = { ...receiverSelectBase, options: [...receiverSelectBase.options, receiverViolet, receiverTeal] };
+  const [receiverBlue, receiverGreen] = receiverSelectBase.options;
   const retainedMemoProperty = { id: 'inline-select-memo', name: '유지할 메모', type: 'text' } satisfies DbProperty;
   const retainedMemo = '선택 값과 별도로 보존할 속성';
   await mutate(relationSource, { type: 'property.add', property: sourceSelect });
@@ -1510,6 +1513,84 @@ try {
   await verifySelectTransfer(true);
   assert.deepEqual(transfers.slice(selectTransferCount), [transferApi, `${transferApi}/undo`, `${transferApi}/redo`]);
   console.log('Verified a cross-source Select-group edge adopts the receiver option at the chosen position and restores the original option on Undo.');
+
+  for (const { option, position, initialCount } of [
+    { option: receiverViolet, position: 'first', initialCount: 0 },
+    { option: receiverTeal, position: 'last', initialCount: 0 },
+    { option: receiverViolet, position: 'first', initialCount: 1 },
+    { option: receiverTeal, position: 'last', initialCount: 1 },
+  ] as const) {
+    const surface = position === 'first' ? 'heading' : 'add-row button';
+    const occupancy = initialCount ? 'occupied' : 'blank';
+    stage = `dropping an inline row on the Select group ${surface} (${occupancy})`;
+    const groupedRowId = `inline-group-surface-moving-${option.id}-${initialCount}`;
+    const groupedRowTitle = `${option.name} 그룹으로 옮길 ${initialCount + 1}번째 항목`;
+    const groupedRowBody = `${option.name} 그룹으로 옮겨도 그대로 읽을 ${initialCount + 1}번째 본문`;
+    await mutate(relationSource, { type: 'row.add', row: {
+      id: groupedRowId, cells: { title: groupedRowTitle, [retainedMemoProperty.id]: retainedMemo }, createdAt: now, updatedAt: now,
+    } });
+    const { pageId: groupedRowPageId } = await request<{ pageId: string }>(`${databaseApi(relationSource)}/row/${groupedRowId}/page`);
+    await saveBody(groupedRowPageId, groupedRowBody);
+    await page.reload();
+    const bucket = selectBucket(option.id);
+    const heading = bucket.locator('tr.qdb-group-row > td > button');
+    await heading.waitFor();
+    assert.equal(await heading.getAttribute('aria-expanded'), 'true');
+    const initialBucketOrder = await selectBucketRows(option.id);
+    assert.equal(initialBucketOrder.length, initialCount);
+    const expectedBucketOrder = position === 'first' ? [groupedRowId, ...initialBucketOrder] : [...initialBucketOrder, groupedRowId];
+    const bucketIds = new Set(expectedBucketOrder);
+    const originalView = await inlineView(selectReceiverLink);
+    assert.ok(originalView.rowOrder?.length);
+    const groupTransferCount: number = transfers.length;
+    const handle = localRow(selectSenderLink, groupedRowId).locator('[data-table-row-action-trigger]');
+    const receiver = position === 'first' ? heading : bucket.locator('tr.qdb-new-row .qdb-add-row');
+    const drop = await transfer(transferApi, () => handle.dragTo(receiver));
+    assert.deepEqual(drop.request().postDataJSON(), {
+      rowIds: [groupedRowId], destination: { kind: 'database', databaseId: selectInlineTarget.id },
+      placement: { viewId: selectReceiverLink, linked: true, position,
+        group: { propertyId: receiverSelect.id, key: bucketKey(option.id) } },
+    });
+    const receipt = await drop.json() as DatabaseRowMoveResult;
+    assert.deepEqual(receipt.rows, [{ sourceRowId: groupedRowId, rowId: groupedRowId, pageId: groupedRowPageId }]);
+    assert.ok(receipt.undoId);
+
+    const verifyGroupTransfer = async (moved: boolean) => {
+      await localRow(moved ? selectReceiverLink : selectSenderLink, groupedRowId).getByText(groupedRowTitle, { exact: true }).waitFor();
+      await localRow(moved ? selectSenderLink : selectReceiverLink, groupedRowId).waitFor({ state: 'detached' });
+      const expected = moved ? expectedBucketOrder : initialBucketOrder;
+      assert.deepEqual(await selectBucketRows(option.id), expected);
+      assert.deepEqual(await selectBucketRows(receiverBlue.id), [blueSentinel]);
+      assert.deepEqual(await selectBucketRows(receiverGreen.id), [greenAnchor, selectedMovingId, greenTail]);
+      const [originData, receiverData, savedView, rowPage] = await Promise.all([
+        readDb(relationSource), readDb(selectInlineTarget), inlineView(selectReceiverLink), readBody(groupedRowPageId, groupedRowBody),
+      ]);
+      const selected = (moved ? receiverData : originData).rows.find(({ id }) => id === groupedRowId);
+      assert.equal(selected?.pageId, groupedRowPageId);
+      assert.equal(selected?.cells[moved ? receiverSelect.id : sourceSelect.id] ?? null, moved ? option.id : null);
+      assert.equal(selected?.cells[retainedMemoProperty.id], retainedMemo);
+      assert.equal([...originData.rows, ...receiverData.rows].filter(({ pageId }) => pageId === groupedRowPageId).length, 1);
+      assert.equal(rowPage.parentId, moved ? selectInlineTarget.id : relationSource.id);
+      assert.equal(rowPage.title, groupedRowTitle);
+      assert.deepEqual(savedView.rowOrder?.filter((id) => bucketIds.has(id)), expected);
+      assert.deepEqual({ ...savedView, rowOrder: savedView.rowOrder?.filter((id) => id !== groupedRowId) }, originalView);
+      assert.equal(page.url(), selectHostUrl);
+    };
+    await verifyGroupTransfer(true);
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    const undo = await transfer(`${transferApi}/undo`, () => selectHistoryCell.press('ControlOrMeta+z'));
+    const undone = await undo.json() as DatabaseRowMoveUndoResult;
+    assert.deepEqual(undo.request().postDataJSON(), { undoId: receipt.undoId });
+    assert.ok(undone.redoId);
+    await verifyGroupTransfer(false);
+    const redo = await transfer(`${transferApi}/redo`, () => selectHistoryCell.press('ControlOrMeta+Shift+z'));
+    assert.deepEqual(redo.request().postDataJSON(), { redoId: undone.redoId });
+    await verifyGroupTransfer(true);
+    await page.reload();
+    await verifyGroupTransfer(true);
+    assert.deepEqual(transfers.slice(groupTransferCount), [transferApi, `${transferApi}/undo`, `${transferApi}/redo`]);
+    console.log(`Verified cross-source Select group ${surface} placement (${occupancy}) and Undo restoration.`);
+  }
 
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified database row moves, Undo preserving concurrent additions, and keyboard Undo/Redo interleaving row moves and cell edits.');
