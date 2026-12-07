@@ -1,6 +1,7 @@
 import type { DbData, DbRow, DbView } from '../lib/database-types';
 import type { LibraryDatabasePlacement } from '../lib/library-move-types';
 import { rowMoveRawFingerprint, rowMoveUndoImpact } from './database-row-move-undo-receipt';
+import { librarySelfRelationBacklink } from './library-database-placement';
 import type { LibraryDestinationPlacement } from './library-move';
 
 type PagePlacement = {
@@ -27,7 +28,12 @@ export interface RowImportSnapshot {
   row: DbRow;
   titleId: string;
   properties: Array<[string, string]>;
-  reciprocal: Array<{ rowId: string; propertyId: string; hadValue: boolean }>;
+  reciprocal: Array<{
+    rowId: string;
+    propertyId: string;
+    hadValue: boolean;
+    pair?: { sourcePropertyId: string; targetCreatedAt: string };
+  }>;
   rows: RowNeighbors;
   anchors: Array<[string, string]>;
   viewOrder?: { neighbors: RowNeighbors; originalLength?: number; appliedFingerprint: string };
@@ -73,11 +79,15 @@ export async function createRowImportSnapshot(
   const row = rows.find(({ id }) => id === rowId)!;
   const titleId = data.schema.properties.find(({ type }) => type === 'title')!.id;
   const reciprocals = data.schema.properties.filter(({ relation }) => relation?.databaseId === destination.id);
-  const reciprocal = rows.flatMap((candidate) => candidate.id === row.id ? [] : reciprocals.flatMap(({ id }) => {
+  const reciprocal = rows.flatMap((candidate) => candidate.id === row.id ? [] : reciprocals.flatMap(({ id, relation }) => {
     const values = candidate.cells[id];
     const original = data.rows.find((previous) => previous.id === candidate.id)?.cells[id];
-    return Array.isArray(values) && values.includes(row.id) && !(Array.isArray(original) && original.includes(row.id)) ?
-      [{ rowId: candidate.id, propertyId: id, hadValue: original !== undefined }] : [];
+    if (!Array.isArray(values) || !values.includes(row.id) || (Array.isArray(original) && original.includes(row.id))) return [];
+    const sourcePropertyId = relation?.inversePropertyId;
+    return [{
+      rowId: candidate.id, propertyId: id, hadValue: original !== undefined,
+      ...(sourcePropertyId && { pair: { sourcePropertyId, targetCreatedAt: candidate.createdAt } }),
+    }];
   }));
   const positions = neighbors(rows.map(({ id }) => id), rowId);
   const order = gesture.position === 'calendarDate' ? undefined : after.rowOrder;
@@ -101,7 +111,8 @@ function comparableRow({ cells, updatedAt: _time, updatedBy: _editor, ...row }: 
 export async function restoreRowImport(
   data: DbData, view: DbView, receipt: RowImportSnapshot, undo: boolean, title: string, stamp: number, actorId: string,
 ) {
-  const { row, titleId, reciprocal, viewOrder } = receipt;
+  const { destination: { id: databaseId }, row, titleId, reciprocal, viewOrder } = receipt;
+  if (!databaseId) return;
   const atStart = receipt.gesture.position === 'first';
   if (importedState(view) !== receipt.viewContext || !data.schema.properties.some(({ id, type }) => id === titleId && type === 'title') ||
       receipt.properties.some(([id, fingerprint]) => propertyFingerprint(data, id) !== fingerprint)) return;
@@ -111,7 +122,7 @@ export async function restoreRowImport(
   if (receipt.anchors.some(([id, generation]) => !data.rows.some((candidate) =>
     candidate.id === id && candidate.createdAt === generation))) return;
 
-  const selfRelations = data.schema.properties.filter(({ relation }) => relation?.databaseId === receipt.destination.id);
+  const selfRelations = data.schema.properties.filter(({ relation }) => relation?.databaseId === databaseId);
   const currentRows = undo ? data.rows.filter(({ id }) => id !== row.id) : [...data.rows];
   if (currentRows.some((candidate) => candidate.parentRowId === row.id || candidate.dependsOn?.includes(row.id) ||
     selfRelations.some(({ id }) => {
@@ -123,6 +134,8 @@ export async function restoreRowImport(
     const index = currentRows.findIndex(({ id }) => id === change.rowId);
     const candidate = currentRows[index];
     if (!candidate) return;
+    if (change.pair && (change.pair.targetCreatedAt !== candidate.createdAt ||
+      librarySelfRelationBacklink(data, databaseId, change.pair.sourcePropertyId) !== change.propertyId)) return;
     const previous = candidate.cells[change.propertyId];
     if (previous != null && !Array.isArray(previous)) return;
     const values = previous ?? [];

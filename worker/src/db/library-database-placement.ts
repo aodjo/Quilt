@@ -127,6 +127,18 @@ function groupImport(
   return { cells: { [property.id]: value }, assignee, related };
 }
 
+export function librarySelfRelationBacklink(data: DbData, databaseId: string, propertyId: string) {
+  const property = data.schema.properties.find(({ id, type }) => id === propertyId && type === 'relation');
+  const relation = property?.relation;
+  if (!relation || relation.databaseId !== databaseId) return undefined;
+  const { inversePropertyId } = relation;
+  if (!inversePropertyId) return propertyId;
+  if (inversePropertyId === propertyId) return undefined;
+  const peer = data.schema.properties.find(({ id, type }) => id === inversePropertyId && type === 'relation');
+  return peer?.relation?.databaseId === databaseId && peer.relation.inversePropertyId === propertyId
+    ? inversePropertyId : undefined;
+}
+
 export function planLibraryDatabasePlacement(
   data: DbData, added: DbRow[], placement: LibraryDatabasePlacement, view: DbView, stamp: number,
   availableGroupValues: ReadonlyMap<string, ReadonlySet<string>>,

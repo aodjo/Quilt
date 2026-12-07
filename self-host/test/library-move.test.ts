@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { Hono } from 'hono';
-import type { DbData, DbRow } from '../../worker/src/lib/database-types';
-import type { LibraryMoveDestination, LibraryMoveResult } from '../../worker/src/lib/library-move-types';
+import type { DbData, DbMutation, DbRow } from '../../worker/src/lib/database-types';
+import type { LibraryMoveDestination, LibraryMoveRequest, LibraryMoveResult } from '../../worker/src/lib/library-move-types';
 import { startSession } from '../../worker/src/lib/session';
 import type { AppEnv, Page, Workspace } from '../../worker/src/types';
 import { createHost } from '../src/app';
@@ -1013,5 +1013,91 @@ test('database-row import history restores the original sidebar position and iso
     }, f.workspace.id)).status, 409);
     assert.equal((await f.read(original.id)).parentId, database.id);
     assert.equal((await f.json<DbData>('owner', databaseApi)).revision, recreated.revision);
+  } finally { await f.close(); }
+});
+
+test('grouped row import updates the explicit reciprocal property through undo and redo', async () => {
+  const f = await fixture();
+  try {
+    const folder = await f.page('Source folder');
+    const original = await f.page('Original document', { parentId: folder.id });
+    const rejected = await f.page('Another document', { parentId: folder.id });
+    await f.json('owner', `/api/pages/${original.id}/content`, 'PUT', { content: '# Existing body' });
+    const database = await f.page('Grouped database', { type: 'database', scope: 'team', teamId: f.team.teamId });
+    const databaseApi = `/api/database/${database.id}`;
+    const readDatabase = () => f.json<DbData>('owner', databaseApi);
+    const mutate = (action: DbMutation) => f.json<DbData>('owner', `${databaseApi}/mutate`, 'POST', action, f.workspace.id);
+    const related = await f.addRow(database.id, 'Related group row');
+    const anchor = await f.addRow(database.id, 'Existing group member');
+    const forward = 'outgoing';
+    const inverse = 'incoming';
+    for (const [id, name] of [[forward, 'Outgoing'], [inverse, 'Incoming']] as const) {
+      await mutate({ type: 'property.add', property: { id, name, type: 'relation', relation: { databaseId: database.id } } });
+    }
+    await mutate({ type: 'row.update', id: anchor, cells: { [forward]: [related] } });
+    await mutate({ type: 'row.update', id: related, cells: { [inverse]: [anchor] } });
+    const viewId = (await readDatabase()).views[0]!.id;
+    await mutate({ type: 'view.update', id: viewId,
+      patch: { groupBy: forward, groupSettings: { propertyId: forward, hideEmpty: false } } });
+
+    const raw = () => f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(database.id)?.content as string;
+    const setPair = (limit?: 1, incomingPeer = forward) => {
+      const current = JSON.parse(raw()) as DbData;
+      current.schema.properties.find(({ id }) => id === forward)!.relation = { databaseId: database.id, inversePropertyId: inverse };
+      current.schema.properties.find(({ id }) => id === inverse)!.relation = {
+        databaseId: database.id, inversePropertyId: incomingPeer, ...(limit && { limit }),
+      };
+      f.db.sqlite.prepare('UPDATE page_content SET content=? WHERE page_id=?').run(JSON.stringify(current), database.id);
+    };
+    setPair();
+    const moveRequest = (pageId: string): LibraryMoveRequest => ({ ids: [pageId],
+      destination: { kind: 'database', databaseId: database.id },
+      placement: { viewId, position: 'before', rowId: anchor, group: { propertyId: forward, key: `value:${JSON.stringify(related)}` } },
+    });
+    const moveApi = '/api/library/move';
+    const moved = await f.json<LibraryMoveResult>('owner', moveApi, 'POST', moveRequest(original.id), f.workspace.id);
+    const row = moved.rows?.[0];
+    assert.ok(row && moved.rowImportHistory);
+    assert.equal(row.pageId, original.id);
+    const assertLinks = async (imported: boolean) => {
+      const data = await readDatabase();
+      const target = data.rows.find(({ id }) => id === related)!;
+      assert.equal(target.cells[forward], undefined);
+      assert.deepEqual(target.cells[inverse], imported ? [anchor, row.rowId] : [anchor]);
+      const importedRow = data.rows.find(({ id }) => id === row.rowId);
+      assert.deepEqual(importedRow?.cells[forward], imported ? [related] : undefined);
+      assert.equal(importedRow?.cells[inverse], undefined);
+      assert.equal((await f.read(original.id)).parentId, imported ? database.id : folder.id);
+      assert.equal((await f.read(original.id)).content, '# Existing body');
+    };
+    await assertLinks(true);
+
+    const historyApi = `${moveApi}/row-import-history`;
+    const undo = { ...moved.rowImportHistory, direction: 'undo', requestId: 'undo-grouped-import' };
+    setPair(undefined, inverse);
+    const mismatchedPair = raw();
+    assert.equal((await f.request('owner', historyApi, 'POST', undo, f.workspace.id)).status, 409);
+    assert.equal((await f.request('owner', moveApi, 'POST', moveRequest(rejected.id), f.workspace.id)).status, 409);
+    assert.equal(raw(), mismatchedPair);
+    await assertLinks(true);
+
+    setPair();
+    const undone = await f.json<LibraryMoveResult>('owner', historyApi, 'POST', undo, f.workspace.id);
+    assert.deepEqual(undone.rowImportHistory, { id: moved.rowImportHistory.id, version: 1 });
+    await assertLinks(false);
+    const redo = { ...undone.rowImportHistory, direction: 'redo', requestId: 'redo-grouped-import' };
+    setPair(1);
+    const occupied = raw();
+    assert.equal((await f.request('owner', historyApi, 'POST', redo, f.workspace.id)).status, 409);
+    assert.equal((await f.request('owner', moveApi, 'POST', moveRequest(rejected.id), f.workspace.id)).status, 409);
+    assert.equal(raw(), occupied);
+    assert.equal((await f.read(rejected.id)).parentId, folder.id);
+    await assertLinks(false);
+
+    setPair();
+    const redone = await f.json<LibraryMoveResult>('owner', historyApi, 'POST', redo, f.workspace.id);
+    assert.deepEqual(redone.rows, [row]);
+    assert.deepEqual(redone.rowImportHistory, { id: moved.rowImportHistory.id, version: 2 });
+    await assertLinks(true);
   } finally { await f.close(); }
 });

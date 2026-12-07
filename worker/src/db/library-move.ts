@@ -18,7 +18,7 @@ import { pagePermissionRankQuery } from './permissions';
 import { recordPageEditor } from './page-editors';
 import { recordWorkspaceActivity, workspaceActivityActor } from './workspace-activity';
 import {
-  libraryDatabaseLinkedPlacementGuard, libraryDatabaseRelationGuard, planLibraryDatabasePlacement,
+  libraryDatabaseLinkedPlacementGuard, libraryDatabaseRelationGuard, librarySelfRelationBacklink, planLibraryDatabasePlacement,
   readLibraryDatabaseLinkedPlacement, readLibraryDatabaseRelationMembers,
 } from './library-database-placement';
 import { databaseGroupingPeople, unavailableDatabasePeople } from './database-people';
@@ -493,14 +493,15 @@ async function moveIntoDatabase(
       }
       for (const { databaseId: relatedId, propertyId, rowId } of positioned.groups.flatMap(({ related }) => related ?? [])) {
         groupGuards.push(libraryDatabaseRelationGuard(actorId, workspaceId, relatedId, rowId));
-        // A relation to this data source uses the same property on both rows.
         if (relatedId === databaseId) {
+          const backlink = librarySelfRelationBacklink(data, databaseId, propertyId);
+          if (!backlink) throw new LibraryMoveError('databaseChanged');
           const incomingIds = appended.map(({ id }) => id);
           rows = rows.map((row) => {
             if (row.id !== rowId) return row;
-            const existing = row.cells[propertyId];
+            const existing = row.cells[backlink];
             const values = Array.isArray(existing) ? existing : [];
-            return { ...row, cells: { ...row.cells, [propertyId]: [...new Set([...values, ...incomingIds])] },
+            return { ...row, cells: { ...row.cells, [backlink]: [...new Set([...values, ...incomingIds])] },
               updatedAt: new Date(Math.max(Date.parse(row.updatedAt), stamp)).toISOString(), updatedBy: actorId };
           });
         }
