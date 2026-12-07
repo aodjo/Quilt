@@ -4,7 +4,7 @@ import { FileText, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { normalizeSearch } from '../../lib/searchText';
 import type { CellChoice } from './CellValue';
-import { RelationDisplaySettings, type RelationSettings } from './RelationDisplaySettings';
+import { RelationDisplaySettings, type RelationDisplayConfiguration, type RelationSettings } from './RelationDisplaySettings';
 import './relation-picker.css';
 
 interface RelationPickerProps {
@@ -14,12 +14,12 @@ interface RelationPickerProps {
   onChange: (ids: string[]) => void;
   onClose: (restoreFocus: boolean) => void;
   onOpen?: (id: string) => void;
-  onUpdateDisplay?: (databaseId: string, displayPropertyIds: string[]) => Promise<unknown>;
-  renderDisplayValues: (choice: CellChoice) => ReactNode;
+  onUpdateDisplay?: (databaseId: string, configuration: RelationDisplayConfiguration) => Promise<unknown>;
+  renderPageLabel: (choice: CellChoice | undefined, title: string) => ReactNode;
 }
 
 export function RelationPicker({
-  relation, value, choices = [], onChange, onClose, onOpen, onUpdateDisplay, renderDisplayValues,
+  relation, value, choices = [], onChange, onClose, onOpen, onUpdateDisplay, renderPageLabel,
 }: RelationPickerProps) {
   const { t } = useI18n();
   const id = useId();
@@ -107,7 +107,7 @@ export function RelationPicker({
             {linked.map((rowId) => {
               const choice = choicesById.get(rowId);
               const title = choice?.title ?? t('dbx.cell.unavailableRelation');
-              const label = <><FileText size={15} aria-hidden="true" /><span>{title}</span>{choice && renderDisplayValues(choice)}</>;
+              const label = <><FileText size={15} aria-hidden="true" />{renderPageLabel(choice, title)}</>;
               const open = onOpen && choice ? () => { onClose(false); onOpen(rowId); } : undefined;
               return (
                 <div key={rowId} className="qdb-cell-option-row qdb-relation-selected-row">
@@ -160,8 +160,7 @@ export function RelationPicker({
               onClick={() => select(choice.id)}
             >
               <FileText size={15} aria-hidden="true" />
-              <span>{choice.title}</span>
-              {renderDisplayValues(choice)}
+              {renderPageLabel(choice, choice.title)}
             </button>
           ))}
         </div>

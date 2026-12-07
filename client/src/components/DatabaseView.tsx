@@ -1443,8 +1443,8 @@ function DatabasePanel({
         choices={choices}
         onOpenRow={showRow}
         onOpenRelatedPage={openRelatedRow}
-        onUpdateRelationDisplay={canConfigure ? (id, databaseId, displayPropertyIds) =>
-          mutate({ type: 'property.relationDisplay', id, databaseId, displayPropertyIds }) : undefined}
+        onUpdateRelationDisplay={canConfigure ? (id, databaseId, configuration) =>
+          mutate({ type: 'property.relationDisplay', id, databaseId, ...configuration }) : undefined}
         onOpenDashboardRow={(row, widgetView) => void showRow(row, rowOpenMode(widgetView))}
         dashboardStartsEditing={newDashboardView === view.id}
         onSaveDashboard={canConfigure && !publicLink && !archivedOnly ? (layout, expected) =>
@@ -1953,7 +1953,7 @@ function DatabasePanel({
           onOpenRelatedRow={showRow}
           onOpenRelatedPage={openRelatedRow}
           onUpdateRelationDisplay={canConfigure && view.type !== 'chart'
-            ? (id, databaseId, displayPropertyIds) => mutate({ type: 'property.relationDisplay', id, databaseId, displayPropertyIds }) : undefined}
+            ? (id, databaseId, configuration) => mutate({ type: 'property.relationDisplay', id, databaseId, ...configuration }) : undefined}
           onMove={canMoveItem(row) ? () => openRowMove([row], undefined, true) : undefined}
           onDependencyChange={canEdit && data.dependencies ? changeDependency : undefined}
           onAddSubItem={canEdit && data.subItemsEnabled ? addSubItem : undefined}

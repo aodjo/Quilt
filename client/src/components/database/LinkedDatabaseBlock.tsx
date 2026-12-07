@@ -601,8 +601,8 @@ export function LinkedDatabaseBlock({
         } : undefined}
         onOpenRow={openRow}
         onOpenRelatedPage={openRelatedRow}
-        onUpdateRelationDisplay={canEditSchema ? (id, databaseId, displayPropertyIds) =>
-          editSourceProperty({ type: 'property.relationDisplay', id, databaseId, displayPropertyIds }) : undefined}
+        onUpdateRelationDisplay={canEditSchema ? (id, databaseId, configuration) =>
+          editSourceProperty({ type: 'property.relationDisplay', id, databaseId, ...configuration }) : undefined}
         onMoveRows={canMove ? openRowMove : undefined}
         canMoveRow={canMoveItem}
         onAdd={canEdit ? addRow : undefined}
@@ -706,8 +706,8 @@ export function LinkedDatabaseBlock({
         onResetRowLayout={canConfigurePeek ? () => editSourceProperty({ type: 'database.rowLayout.reset' }) : undefined}
         onOpenRelatedRow={(entry) => void openRow(entry)}
         onOpenRelatedPage={openRelatedRow}
-        onUpdateRelationDisplay={canConfigurePeek ? (id, databaseId, displayPropertyIds) =>
-          editSourceProperty({ type: 'property.relationDisplay', id, databaseId, displayPropertyIds }) : undefined}
+        onUpdateRelationDisplay={canConfigurePeek ? (id, databaseId, configuration) =>
+          editSourceProperty({ type: 'property.relationDisplay', id, databaseId, ...configuration }) : undefined}
         onAddSubItem={canEditHierarchy ? (row) => void addRow({}, 'page', { parentRowId: row.id }) : undefined}
         onSetParent={canEditHierarchy ? (row) => setHierarchyRowId(row.id) : undefined}
         onDependencyChange={canEdit && data.dependencies ? (predecessorId, id, enabled) =>

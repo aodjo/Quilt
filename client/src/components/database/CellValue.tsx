@@ -26,6 +26,7 @@ import { formatDatabaseRollupDuration } from '../../lib/databaseCells';
 import { DatabaseButtonCell, type RunDatabaseButton } from './DatabaseButtonCell';
 import { DatabasePlaceInput } from './DatabasePlaceInput';
 import { RelationPicker } from './RelationPicker';
+import type { RelationDisplayConfiguration } from './RelationDisplaySettings';
 import './cell-editor.css';
 
 export interface CellChoice extends DbRelationOption {
@@ -43,7 +44,7 @@ interface DisplayProps {
 }
 type Direction = 'next' | 'previous' | 'down' | 'up';
 export type ChangeOptionColor = (propertyId: string, optionId: string, color: DbOptionColor) => Promise<unknown>;
-export type UpdateRelationDisplay = (propertyId: string, databaseId: string, displayPropertyIds: string[]) => Promise<unknown>;
+export type UpdateRelationDisplay = (propertyId: string, databaseId: string, configuration: RelationDisplayConfiguration) => Promise<unknown>;
 export interface CellEditorProps extends DisplayProps {
   onChange: (value: DbValue) => void;
   onRunButton?: RunDatabaseButton;
@@ -172,10 +173,10 @@ function CopyableId({ value }: { value: string }) {
   );
 }
 
-function RelationDisplayValues({ values }: { values: DbRelationOption['displayValues'] }) {
+function RelationDisplayValues({ values, position }: { values: DbRelationOption['displayValues']; position: 'before' | 'after' }) {
   if (!values?.length) return null;
   return (
-    <span className="qdb-relation-display-values">
+    <span className="qdb-relation-display-values" data-position={position}>
       {values.map(({ property, value, choices }) => (
         <span key={property.id} className="qdb-relation-display-value" title={property.name}>
           <CellDisplay property={property} value={value} choices={choices} interactive={false} />
@@ -183,6 +184,16 @@ function RelationDisplayValues({ values }: { values: DbRelationOption['displayVa
       ))}
     </span>
   );
+}
+
+function RelationDisplayLabel({ choice, children }: { choice?: CellChoice; children: ReactNode }) {
+  const titleIndex = choice?.titleIndex ?? 0;
+  const values = choice?.displayValues;
+  return <>
+    {titleIndex > 0 && <RelationDisplayValues values={values?.slice(0, titleIndex)} position="before" />}
+    {children}
+    <RelationDisplayValues values={titleIndex ? values?.slice(titleIndex) : values} position="after" />
+  </>;
 }
 
 export function CellDisplay({
@@ -247,16 +258,17 @@ export function CellDisplay({
           const title = choice ? choice.title || t('common.untitled') : t('dbx.cell.unavailableRelation');
           return (
             <span key={id} className="qdb-relation-value">
-              {interactive && choice && onOpenRelatedPage ? (
-                <button type="button" className="qdb-cell-chip qdb-color-gray qdb-row-relation-link"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onOpenRelatedPage(property, id);
-                  }}>
-                  {title}
-                </button>
-              ) : <span className={`qdb-cell-chip qdb-color-${choice?.color ?? 'gray'}`}>{title}</span>}
-              <RelationDisplayValues values={choice?.displayValues} />
+              <RelationDisplayLabel choice={choice}>
+                {interactive && choice && onOpenRelatedPage ? (
+                  <button type="button" className="qdb-cell-chip qdb-color-gray qdb-row-relation-link"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onOpenRelatedPage(property, id);
+                    }}>
+                    {title}
+                  </button>
+                ) : <span className={`qdb-cell-chip qdb-color-${choice?.color ?? 'gray'}`}>{title}</span>}
+              </RelationDisplayLabel>
             </span>
           );
         })}
@@ -1596,8 +1608,9 @@ export function CellEditor(props: CellEditorProps) {
               onChange={onChange}
               onClose={finish}
               onOpen={props.onOpenRelatedPage && ((id) => props.onOpenRelatedPage?.(property, id))}
-              onUpdateDisplay={onUpdateRelationDisplay && ((databaseId, ids) => onUpdateRelationDisplay(property.id, databaseId, ids))}
-              renderDisplayValues={(choice) => <RelationDisplayValues values={choice.displayValues} />}
+              onUpdateDisplay={onUpdateRelationDisplay && ((databaseId, configuration) =>
+                onUpdateRelationDisplay(property.id, databaseId, configuration))}
+              renderPageLabel={(choice, title) => <RelationDisplayLabel choice={choice}><span>{title}</span></RelationDisplayLabel>}
             />
           ) : (
             <ChoiceEditor {...props} onEditStatusProperty={editStatusProperty} finish={finish} />

@@ -233,8 +233,8 @@ export function DatabaseRowPageProperties({
         readOnly={!canEdit}
         choices={choices}
         onOpenRelatedPage={openRelatedRow}
-        onUpdateRelationDisplay={canConfigure ? (id, databaseId, displayPropertyIds) =>
-          mutate({ type: 'property.relationDisplay', id, databaseId, displayPropertyIds }) : undefined}
+        onUpdateRelationDisplay={canConfigure ? (id, databaseId, configuration) =>
+          mutate({ type: 'property.relationDisplay', id, databaseId, ...configuration }) : undefined}
         onRunButton={canEdit
           ? async (propertyId, expected, requestId, phase) => {
               const result = await mutate({ type: 'row.runButton', id: row.id, propertyId, expected, requestId, phase });

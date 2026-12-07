@@ -55,7 +55,7 @@
   max-width: 100%;
 }
 
-.qdb-relation-page .qdb-relation-display-values {
+.qdb-relation-page .qdb-relation-display-values[data-position='after'] {
   margin-left: auto;
   flex: 0 1 auto;
 }
@@ -83,6 +83,19 @@
   outline: none;
 }
 
+.qdb-relation-display-setting {
+  position: relative;
+}
+
+.qdb-relation-display-setting label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+}
+
 .qdb-relation-display-setting input {
   margin: 0 0 0 auto;
   accent-color: var(--accent);
@@ -91,6 +104,42 @@
 .qdb-relation-display-setting:focus-within {
   background: var(--bg-hover);
 }
+
+.qdb-relation-display-grip {
+  display: grid;
+  flex: none;
+  width: 20px;
+  height: 24px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: grab;
+}
+
+.qdb-relation-display-grip:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+.qdb-relation-display-grip[aria-disabled='true'] {
+  cursor: default;
+}
+
+.qdb-relation-display-setting[data-drop-side]::after {
+  position: absolute;
+  right: 4px;
+  left: 4px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  content: '';
+  pointer-events: none;
+}
+
+.qdb-relation-display-setting[data-drop-side='before']::after { top: 0; }
+.qdb-relation-display-setting[data-drop-side='after']::after { bottom: 0; }
 
 .qdb-relation-display-property-icon {
   text-align: center;

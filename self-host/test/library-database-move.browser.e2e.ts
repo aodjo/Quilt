@@ -3172,7 +3172,8 @@ try {
     { id: 'released', name: '배포 완료', color: 'green', statusCategory: 'complete' },
   ] };
   const previewNote = { id: 'relation-display-note', name: '대상 메모', type: 'text' };
-  for (const property of [previewStatus, previewNote]) {
+  const previewUnused = { id: 'relation-display-unused', name: '추가 메모', type: 'text' };
+  for (const property of [previewStatus, previewNote, previewUnused]) {
     await request(`${relationPickerTargetApi}/mutate`, 'POST', { type: 'property.add', property });
   }
   await request(`${relationPickerTargetApi}/mutate`, 'POST', { type: 'row.update', id: alphaRelation.id,
@@ -3190,11 +3191,15 @@ try {
       displayStatus.click(),
     ]);
     assert.ok(saved.ok(), await saved.text());
-    assert.deepEqual(saved.request().postDataJSON(), {
+    const action = saved.request().postDataJSON();
+    assert.deepEqual(action, {
       type: 'property.relationDisplay', id: relationPickerProperty.id, databaseId: relationPickerTarget.id,
       displayPropertyIds: checked ? [previewStatus.id] : [],
+      displayPropertyOrder: action.displayPropertyOrder,
     });
-    assert.deepEqual((await readRelationSettings())?.displayPropertyIds, checked ? [previewStatus.id] : undefined);
+    const stored = await readRelationSettings();
+    assert.deepEqual(stored?.displayPropertyIds, checked ? [previewStatus.id] : undefined);
+    assert.deepEqual(stored?.displayPropertyOrder, action.displayPropertyOrder);
     await displayStatus.and(page.locator(`input:${checked ? 'checked' : 'not(:checked)'}:enabled`)).waitFor();
   };
   await page.reload();
@@ -3217,6 +3222,58 @@ try {
   await page.reload();
   await relationDisplayCell.locator('.qdb-color-green').filter({ hasText: '배포 완료' }).waitFor();
   assert.equal(await relationDisplayCell.getByText('표시하지 않을 메모 값', { exact: true }).count(), 0);
+
+  stage = 'reordering visible and hidden relation properties with the title in the configured position';
+  const settings = relationDialog.getByRole('dialog', { name: '표시할 속성을 선택하세요.', exact: true });
+  const handle = (name: string) => settings.getByRole('button', { name: `${name} 순서 변경`, exact: true });
+  const rowForProperty = (id: string) => settings.locator(`[data-relation-display-property="${id}"]`);
+  const settingsOrder = () => settings.locator('[data-relation-display-property]').evaluateAll((rows) =>
+    rows.map((row) => row.getAttribute('data-relation-display-property')).filter((id) => id !== null));
+  const moveDisplay = async (gesture: () => Promise<unknown>, enabled: string[], front: string[]) => {
+    const [saved] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === `${relationPickerApi}/mutate` &&
+        entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'property.relationDisplay'),
+      gesture(),
+    ]);
+    assert.ok(saved.ok(), await saved.text());
+    const config = await readRelationSettings();
+    assert.deepEqual(config?.displayPropertyIds, enabled);
+    assert.deepEqual(config?.displayPropertyOrder?.slice(0, front.length), front);
+    await handle(previewStatus.name).and(settings.locator('[aria-disabled="false"]')).waitFor();
+    assert.deepEqual((await settingsOrder()).slice(0, front.length), front);
+  };
+  await openRelationCell();
+  await displayProperties.click();
+  await handle(previewNote.name).waitFor();
+  const beforeHidden = (await settingsOrder()).filter((id) => id !== previewUnused.id);
+  const hiddenNoteIndex = beforeHidden.indexOf(previewNote.id);
+  const hiddenOrder = [...beforeHidden.slice(0, hiddenNoteIndex), previewUnused.id, ...beforeHidden.slice(hiddenNoteIndex)];
+  await moveDisplay(() => handle(previewUnused.name).dragTo(rowForProperty(previewNote.id), { targetPosition: { x: 24, y: 3 } }),
+    [previewStatus.id], hiddenOrder);
+  await moveDisplay(() => handle(previewNote.name).dragTo(rowForProperty(previewStatus.id), { targetPosition: { x: 24, y: 3 } }),
+    [previewNote.id, previewStatus.id], [targetTitle.id, previewNote.id, previewStatus.id]);
+  await moveDisplay(() => handle(targetTitle.name).press('ArrowDown'), [previewNote.id, previewStatus.id],
+    [previewNote.id, targetTitle.id, previewStatus.id]);
+  assert.equal(await displayTitle.isChecked(), true);
+  assert.equal(await displayTitle.isDisabled(), true);
+  const orderedLabel = async (locator: typeof relationDisplayCell) => {
+    const text = await locator.innerText();
+    const note = text.indexOf('표시하지 않을 메모 값');
+    const title = text.indexOf(betaRelation.title);
+    const status = text.indexOf('배포 완료');
+    assert.ok(note >= 0 && title > note && status > title, text);
+  };
+  await orderedLabel(linkedRelations);
+  await page.reload();
+  await relationDisplayCell.getByText('표시하지 않을 메모 값', { exact: true }).waitFor();
+  await orderedLabel(relationDisplayCell);
+  await openRelationCell();
+  await displayProperties.click();
+  await handle(previewNote.name).waitFor();
+  await moveDisplay(() => handle(previewNote.name).dragTo(rowForProperty(previewUnused.id), { targetPosition: { x: 24, y: 23 } }),
+    [previewStatus.id], [targetTitle.id, previewStatus.id, previewUnused.id, previewNote.id]);
+  assert.equal(await settings.getByRole('checkbox', { name: previewNote.name, exact: true }).isChecked(), false);
+  console.log('Verified drag changes hidden and visible relation property order, title position and displayed values persist, and keyboard reorder works.');
 
   stage = 'clearing the same relation display setting from linked row detail';
   await page.goto(`${origin}/${linkHost.id}?view=${relationPickerLink}`);
