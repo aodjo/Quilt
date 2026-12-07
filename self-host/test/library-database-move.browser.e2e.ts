@@ -1138,6 +1138,77 @@ try {
   await page.getByText(listNestedBody, { exact: true }).waitFor();
   console.log('Verified list row edges retain placement and grouping, while center drops nest the original document.');
 
+  stage = 'keyboard navigation follows visible list and gallery items';
+  const cardPeekDatabase = await makePage('목록과 갤러리 키보드 탐색', { type: 'database' });
+  const cardPeekApi = `/api/database/${cardPeekDatabase.id}`;
+  const cardGroup = { id: 'peek-category', name: '이동 그룹', type: 'multi_select' as const, options: [
+    { id: 'peek-first-group', name: 'A 그룹', color: 'blue' },
+    { id: 'peek-second-group', name: 'B 그룹', color: 'green' },
+  ] };
+  await request(`${cardPeekApi}/mutate`, 'POST', { type: 'property.add', property: cardGroup });
+  const cardRows = [
+    { id: 'peek-shared', title: '탐색 공통 항목', categories: ['peek-first-group', 'peek-second-group'] },
+    { id: 'peek-hidden', title: '필터로 제외된 항목', categories: ['peek-second-group'] },
+    { id: 'peek-first-only', title: '탐색 첫 그룹 항목', categories: ['peek-first-group'] },
+    { id: 'peek-second-only', title: '탐색 둘째 그룹 항목', categories: ['peek-second-group'] },
+  ];
+  for (const { id, title, categories } of cardRows) {
+    await request(`${cardPeekApi}/mutate`, 'POST', {
+      type: 'row.add', row: { id, cells: { title, [cardGroup.id]: categories }, createdAt: now, updatedAt: now },
+    });
+  }
+  const [sharedCard, filteredCard, firstGroupCard, secondGroupCard] = cardRows;
+  for (const type of ['list', 'gallery'] as const) {
+    for (const linked of [false, true]) {
+      const grouped = linked === (type === 'list');
+      const viewId = linked ? crypto.randomUUID() : `peek-${type}-view`;
+      const view = {
+        id: viewId, name: `키보드 ${type}`, type, sorts: [], rowOrder: cardRows.map(({ id }) => id),
+        filters: [{ id: 'visible-titles', propertyId: titleProperty.id, operator: 'contains', value: '탐색' }],
+        ...(grouped && { groupBy: cardGroup.id, groupSettings: { propertyId: cardGroup.id, hideEmpty: true } }),
+      };
+      if (linked) {
+        await request(`/api/database/${linkHost.id}/linked-sources`, 'POST', { id: viewId, sourceId: cardPeekDatabase.id });
+        const linkedCardApi = `/api/database/linked/${viewId}`;
+        const linkedCardView = await request<{ viewRevision: string; data: DbData }>(linkedCardApi);
+        await request(linkedCardApi, 'PATCH', { viewRevision: linkedCardView.viewRevision,
+          view: { ...linkedCardView.data.views[0], ...view } });
+      } else {
+        await request(`${cardPeekApi}/mutate`, 'POST', { type: 'view.add', view });
+      }
+      await page.goto(`${origin}/${linked ? linkHost.id : cardPeekDatabase.id}?view=${viewId}`);
+      const hostUrl = page.url();
+      const layout = page.locator(type === 'list' ? '.qdb-list' : '.qdb-gallery');
+      const currentLayout = grouped
+        ? page.locator(`.qdb-card-group[data-group-key='${groupKey('peek-second-group')}']`).locator(layout)
+        : layout;
+      const titleButton = currentLayout.getByRole('button', { name: sharedCard.title, exact: true });
+      await titleButton.waitFor();
+      assert.equal(await layout.locator(`[data-row-id="${filteredCard.id}"]`).count(), 0);
+      if (grouped) assert.equal(await layout.getByRole('button', { name: sharedCard.title, exact: true }).count(), 2);
+      await titleButton.click();
+      await peekHeading(sharedCard.title).waitFor();
+      await page.keyboard.press(`${peekShortcut}J`);
+      const next = grouped ? secondGroupCard : firstGroupCard;
+      await peekHeading(next.title).waitFor();
+      assert.equal(await page.locator('.qdb-row-overlay').getAttribute('data-mode'), type === 'list' ? 'side' : 'center');
+      if (linked) assert.equal(page.url(), hostUrl);
+      else {
+        assert.equal(new URL(page.url()).searchParams.get('row'), next.id);
+        assert.equal(new URL(page.url()).searchParams.get('view'), viewId);
+      }
+      if (grouped) {
+        await page.keyboard.press(`${peekShortcut}J`);
+        assert.equal(await peekHeading(next.title).count(), 1);
+      }
+      await page.keyboard.press(`${peekShortcut}K`);
+      await peekHeading(sharedCard.title).waitFor();
+      await peekClose.click();
+      await peekPanel.waitFor({ state: 'hidden' });
+    }
+  }
+  console.log('Verified native and linked list and gallery peek navigation, filtered cards and independent groups.');
+
   stage = 'assigning a sidebar document to an empty calendar date';
   const calendarDatabase = await makePage('달력 날짜에 문서를 옮길 데이터베이스', { type: 'database' });
   const calendarApi = `/api/database/${calendarDatabase.id}`;

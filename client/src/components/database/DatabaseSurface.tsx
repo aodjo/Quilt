@@ -39,7 +39,7 @@ import { createReaderDatabaseDateFilterContext, databaseRowsByArchive, isComplet
 import { databaseReaderTimeZone } from '../../lib/databaseCalendar';
 import { databaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
 import { propertyTypeIcon } from '../../lib/databaseCells';
-import { databaseGroupLabel, linearDatabaseGroups, type GroupBucket } from '../../lib/databaseGrouping';
+import { databaseGroupLabel, linearDatabaseGroups } from '../../lib/databaseGrouping';
 import { parseDatabaseSnapshot } from '../../lib/databaseSnapshot';
 import {
   subItemDisplay,
@@ -72,7 +72,7 @@ import type { TableColumnActions } from './TableColumnMenu';
 import { SubItemToggle } from './SubItemToggle';
 import { BoardGrid } from './BoardGrid';
 import { GalleryDocumentDropSurface } from './GalleryDocumentDropSurface';
-import { DatabaseCardGroups, type DatabaseCardRowDrag } from './DatabaseCardGroups';
+import { DatabaseCardGroups, DatabaseCardRows, type DatabaseCardRowDrag, type RenderDatabaseCard } from './DatabaseCardGroups';
 import { RowDiscussionMarker } from './RowDiscussionMarker';
 import { openRowDiscussionMenu, rowDiscussionCount, type DatabaseRowDiscussions } from './rowDiscussions';
 
@@ -496,7 +496,7 @@ export function DatabaseSurface({
       </>
     );
   };
-  const card = (row: DbRow, drag?: DatabaseCardRowDrag, rememberColumn?: () => void) => (
+  const card = (row: DbRow, drag?: DatabaseCardRowDrag, rememberGroup?: () => void) => (
     <article
       className="qdb-card"
       key={row.id}
@@ -507,7 +507,7 @@ export function DatabaseSurface({
     >
       <div className="qdb-card-heading">
         <button type="button" disabled={!onOpenRow} onClick={() => {
-          rememberColumn?.();
+          rememberGroup?.();
           onOpenRow?.(row);
         }}>
           {rowTitle(row)}
@@ -582,7 +582,7 @@ export function DatabaseSurface({
       label: (property, value, member) => databaseGroupLabel(displayData, property, value, t, locale, member),
       locale,
     });
-    const listRow = (row: DbRow, drag?: DatabaseCardRowDrag, bucket?: GroupBucket) => {
+    const listRow: RenderDatabaseCard = (row, drag, bucket, rememberGroup) => {
       const entry = outline?.entries.get(row.id);
       const name = rowTitle(row);
       return (
@@ -609,7 +609,10 @@ export function DatabaseSurface({
             type="button"
             className="qdb-list-title"
             disabled={!onOpenRow}
-            onClick={() => onOpenRow?.(row)}
+            onClick={() => {
+              rememberGroup?.();
+              onOpenRow?.(row);
+            }}
           >
             {name}
           </button>
@@ -623,7 +626,8 @@ export function DatabaseSurface({
         </div>
       );
     };
-    const renderRow = view.type === 'gallery' ? (row: DbRow, drag?: DatabaseCardRowDrag) => card(row, drag) : listRow;
+    const renderRow: RenderDatabaseCard = view.type === 'gallery'
+      ? (row, drag, _group, rememberGroup) => card(row, drag, rememberGroup) : listRow;
     const listDropError = view.type === 'list' && listDocumentDrop.error &&
       <p role="alert" className="qdb-error">{listDocumentDrop.error}</p>;
     const content = grouping ? (
@@ -634,6 +638,7 @@ export function DatabaseSurface({
           layout={view.type}
           {...grouping}
           limit={limit}
+          peekOrder={peekOrder}
           renderRow={renderRow}
           onLoadMore={loadMore}
           onAdd={addInGroup}
@@ -645,9 +650,7 @@ export function DatabaseSurface({
     ) : (
       <>
         {listDropError}
-        <div className={view.type === 'gallery' ? 'qdb-gallery' : 'qdb-list'}>
-          {rows.slice(0, limit).map((row) => renderRow(row))}
-        </div>
+        <DatabaseCardRows layout={view.type} peekOrder={peekOrder} rows={rows.slice(0, limit)} renderRow={renderRow} />
         {more}
         {!rows.length && <p className="qdb-empty">{t('dbx.noRows')}</p>}
       </>
