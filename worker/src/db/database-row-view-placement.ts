@@ -16,7 +16,7 @@ import {
   planLibraryDatabasePlacement,
   readLibraryDatabaseLinkedPlacement,
 } from './library-database-placement';
-import { pageArchiveExistsSql } from './page-archives';
+import { databaseArchivedRowQuery, pageArchiveExistsSql } from './page-archives';
 import { pagePermissionRankQuery } from './permissions';
 
 interface AnchorIdentity {
@@ -107,9 +107,9 @@ async function readPlacement(
   const titleContains = databaseRowTransferTitleFilter(target.data, view);
   const requestedTitleContains = 'rowId' in request ? request.titleContains : undefined;
   const statusFilter = databaseRowTransferStatusFilter(target.data, view);
-  const requestedStatusFilter = 'rowId' in request ? request.statusFilter : undefined;
+  const requestedStatusFilter = 'statusFilter' in request ? request.statusFilter : undefined;
   const titlePropertyId = titleContains ? target.data.schema.properties.find(({ type }) => type === 'title')?.id : undefined;
-  if ((request.position === 'last' && (view.sorts.length || view.filters.length)) ||
+  if ((request.position === 'last' && view.sorts.length) ||
     (view.filters.length && !titleContains && !statusFilter) ||
     requestedTitleContains !== titleContains || view.chartSlices?.length ||
     view.subGroupBy || view.subItemsFilter === 'children') return;
@@ -124,12 +124,12 @@ async function readPlacement(
   if (statusFilter) {
     const { propertyId, targets } = statusFilter;
     const property = target.data.schema.properties.find(({ id }) => id === propertyId);
-    if (!row || !property) return;
+    if (!property || (!row && request.position !== 'last')) return;
     const options = targets.flatMap((target) => (property.options ?? []).filter((option) => target.type === 'option'
       ? option.id === target.value : statusCategoryForOption(option) === target.value));
     const value = options[0]?.id;
     const matchingOptions = new Set(options.map(({ id }) => id));
-    if (!value || !matchingOptions.has(String(databaseRowValue(target.data, row, property) ?? ''))) return;
+    if (!value || (row && !matchingOptions.has(String(databaseRowValue(target.data, row, property) ?? '')))) return;
     reassignedProperty = { propertyId, value, matchingOptions };
   }
 
@@ -180,14 +180,32 @@ export async function planDatabaseRowViewPlacement(
   },
 ) {
   const { target, data, added, placement, stamp, expected } = context;
-  // An empty-table drop has no neighbor to locate it if unrelated rows arrive before Redo.
-  if (placement.position === 'last' && !placement.group && target.data.rows.length) return;
+  // A plain empty-table drop has no neighbor if unrelated rows arrive before Redo.
+  if (placement.position === 'last' && !placement.group && !placement.statusFilter && target.data.rows.length) return;
   const current = await readPlacement(db, context, placement, expected);
   if (!current) return;
   const {
     view, saved, linked, linkedHost, anchor, titleContains, titlePropertyId,
     statusFilter, requestedGroup, reassignedProperty, boundaryRowId,
   } = current;
+  if (placement.position === 'last' && statusFilter && reassignedProperty) {
+    const { matchingOptions } = reassignedProperty;
+    const property = target.data.schema.properties.find(({ id }) => id === statusFilter.propertyId);
+    if (!property || !matchingOptions) return;
+    const parentsOnly = target.data.subItemsEnabled && view.subItemsFilter === 'parents';
+    const matches = target.data.rows.filter((row) => (!parentsOnly || !row.parentRowId) &&
+      matchingOptions.has(String(databaseRowValue(target.data, row, property) ?? '')));
+    if (matches.some(({ pageId }) => !pageId)) return;
+    const archived = databaseArchivedRowQuery(target.page, matches);
+    if (archived) {
+      const countSql = `SELECT COUNT(*) AS count FROM (${archived.sql})`;
+      const count = await db.prepare(countSql).bind(...archived.values).first<number>('count');
+      if (count !== matches.length) return;
+      // Archive changes do not update the database's row snapshot.
+      current.preconditions.push(db.prepare(`SELECT CASE WHEN (${countSql})=? THEN 1
+        ELSE json('row_view_placement_changed') END`).bind(...archived.values, matches.length));
+    }
+  }
   // Descendants that come along with a row have no independently targeted drop.
   if ((titleContains || statusFilter) && added.some(({ parentRowId }) => parentRowId)) return;
   let incoming = titleContains && titlePropertyId ? added.map((row) => {

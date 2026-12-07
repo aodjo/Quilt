@@ -61,13 +61,21 @@ export async function setPageArchive(db: D1Database, page: Page, actorId: string
 }
 
 /** Directly archived row documents in this database, separate from a containing page's archive. */
-export async function databaseArchivedRowIds(db: D1Database, database: Page, rows: DbRow[]): Promise<string[]> {
+export function databaseArchivedRowQuery(database: Page, rows: DbRow[]) {
   const materialized = rows.flatMap(({ id, pageId }) => pageId ? [[id, pageId]] : []);
-  if (!materialized.length) return [];
-  const { results } = await db.prepare(`SELECT item.value ->> '$[0]' AS rowId
+  if (!materialized.length) return;
+  return {
+    sql: `SELECT item.value ->> '$[0]' AS rowId
     FROM json_each(?) item JOIN pages_meta child ON child.id=item.value ->> '$[1]'
     JOIN page_archives marker ON marker.page_id=child.id AND marker.page_created_at=child.created_at
-    WHERE child.parent_id=? AND child.workspace_id IS ? AND child.type='doc'`)
-    .bind(JSON.stringify(materialized), database.id, database.workspaceId ?? null).all<{ rowId: string }>();
+    WHERE child.parent_id=? AND child.workspace_id IS ? AND child.type='doc'`,
+    values: [JSON.stringify(materialized), database.id, database.workspaceId ?? null],
+  };
+}
+
+export async function databaseArchivedRowIds(db: D1Database, database: Page, rows: DbRow[]): Promise<string[]> {
+  const query = databaseArchivedRowQuery(database, rows);
+  if (!query) return [];
+  const { results } = await db.prepare(query.sql).bind(...query.values).all<{ rowId: string }>();
   return results.map(({ rowId }) => rowId);
 }
