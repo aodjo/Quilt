@@ -1,4 +1,4 @@
-import type { DbAggregation, DbData, DbProperty, DbRow, DbValue } from './database-types';
+import type { DbData, DbProperty, DbRollupAggregation, DbRow, DbValue } from './database-types';
 import { DATABASE_DATE_TYPES, splitDatabaseDate } from './database-date';
 import { databaseStatusValue } from './database-status';
 import { databaseUniqueId } from './database-unique-id';
@@ -418,7 +418,8 @@ export function databaseCalendarDateProperties(properties: readonly DbProperty[]
   const output = (property: DbProperty | null | undefined): CalendarFormulaOutput => {
     if (!property) return 'other';
     if (DATABASE_DATE_TYPES.some((type) => type === property.type) || (property.type === 'rollup' &&
-      (property.rollup?.aggregation === 'earliest_date' || property.rollup?.aggregation === 'latest_date'))) return 'date';
+      (property.rollup?.aggregation === 'earliest_date' || property.rollup?.aggregation === 'latest_date' ||
+        property.rollup?.aggregation === 'date_range'))) return 'date';
     if (property.type !== 'formula' || !property.formula?.trim()) return 'other';
     const previous = inferred.get(property.id);
     if (previous) return previous;
@@ -581,7 +582,7 @@ function unique(values: Scalar[]): Scalar[] {
 function date(value: unknown): Date {
   const source = text(value);
   if (
-    !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.test(
+    !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(
       source,
     )
   )
@@ -595,19 +596,24 @@ function date(value: unknown): Date {
   const result = new Date(
     source.length === 10
       ? `${source}T00:00:00.000Z`
-      : /(?:Z|[+-]\d{2}:\d{2})$/.test(source)
+      : /(?:Z|[+-]\d{2}:?\d{2})$/.test(source)
         ? source
         : `${source}Z`,
   );
   if (!Number.isFinite(result.getTime())) fail('Invalid date-time.');
   return result;
 }
-function dateEndpoint(value: unknown, useEnd: boolean) {
+function dateBounds(value: unknown) {
   const source = text(value);
   const [start, end] = splitDatabaseDate(source);
-  const from = date(start);
-  if (source.includes('/') && date(end).getTime() < from.getTime()) fail('Invalid date range.');
-  return useEnd && end ? end : start;
+  const from = date(start).getTime();
+  const to = source.includes('/') ? date(end).getTime() : from;
+  if (to < from) fail('Invalid date range.');
+  return { start, end: end || start, from, to };
+}
+function dateEndpoint(value: unknown, useEnd: boolean) {
+  const bounds = dateBounds(value);
+  return useEnd ? bounds.end : bounds.start;
 }
 function dateUnit(value: unknown): string {
   const unit = text(value).toLowerCase().replace(/s$/, '');
@@ -809,7 +815,7 @@ function databaseEvaluation(
         .filter((row): row is DbRow => !!row),
     };
   };
-  const aggregate = (aggregation: DbAggregation, values: DbValue[], count: number): DbValue => {
+  const aggregate = (aggregation: DbRollupAggregation, values: DbValue[], count: number): DbValue => {
     const original = flat(values),
       present = original.filter((value) => value !== null && value !== '');
     switch (aggregation) {
@@ -853,6 +859,16 @@ function databaseEvaluation(
         return dates.length
           ? dates[aggregation === 'earliest_date' ? 0 : dates.length - 1]!.value
           : null;
+      }
+      case 'date_range': {
+        let first: ReturnType<typeof dateBounds> | undefined;
+        let last: ReturnType<typeof dateBounds> | undefined;
+        for (const value of present) {
+          const bounds = dateBounds(value);
+          if (!first || bounds.from < first.from) first = bounds;
+          if (!last || bounds.to >= last.to) last = bounds;
+        }
+        return first && last ? `${first.start}/${last.end}` : null;
       }
       default:
         return fail('Unsupported rollup aggregation.');

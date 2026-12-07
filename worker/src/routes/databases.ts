@@ -110,7 +110,7 @@ import {
   canCommentOnProperty, supportsPropertyComments, type DatabaseRowPropertyCommentTarget,
 } from '../lib/database-property-comments';
 import { databaseRowLayoutTabRelation, databaseRowLayoutTabRows } from '../lib/database-row-layout';
-import { evaluateDatabase, evaluateDatabaseButtonValues } from '../lib/database-formula';
+import { databaseCalendarDateProperties, evaluateDatabase, evaluateDatabaseButtonValues } from '../lib/database-formula';
 import { renderDatabaseButtonMessage } from '../lib/database-button-message';
 import { databaseButtonCreations, databaseButtonExecution, databaseButtonOpenings, databaseButtonRowEdits, databaseButtonUsesSequence } from '../lib/database-button';
 import { compileFilterExpressions, filterConditions } from '../lib/database-filters';
@@ -658,14 +658,14 @@ async function validateReferences(
       ? next.schema.properties.find((entry) => entry.id === prop.rollup!.relationPropertyId)
           ?.relation
       : undefined;
-    if (prop.rollup && (!equal(old?.rollup, prop.rollup) || !equal(oldRelation, newRelation))) {
-      const relation = next.schema.properties.find(
-        (entry) => entry.id === prop.rollup!.relationPropertyId,
-      )!;
-      const target = await resolve(relation);
-      if (!target) deny('Related database is not accessible', 403);
-      if (!target!.schema.properties.some((entry) => entry.id === prop.rollup!.propertyId))
-        deny('Rollup property not found');
+    const rollup = prop.rollup;
+    if (rollup && (!equal(old?.rollup, rollup) || !equal(oldRelation, newRelation))) {
+      const relation = next.schema.properties.find((entry) => entry.id === rollup.relationPropertyId)!;
+      const target = await resolve(relation) ?? deny('Related database is not accessible', 403);
+      const properties = target.schema.properties;
+      if (!properties.some(({ id }) => id === rollup.propertyId)) deny('Rollup property not found');
+      if (rollup.aggregation === 'date_range' && !databaseCalendarDateProperties(properties).some(({ id }) => id === rollup.propertyId))
+        deny('Date range rollup requires a date property');
     }
     if (prop.type === 'person' || prop.type === 'file')
       for (const { current, previous } of cells) {

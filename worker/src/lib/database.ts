@@ -1,5 +1,6 @@
 import type {
   DbAggregation,
+  DbRollupAggregation,
   DbButtonConfirmation,
   DbButtonCreatePage,
   DbButtonEdit,
@@ -352,6 +353,7 @@ const AGGREGATIONS: DbAggregation[] = [
   'earliest_date',
   'latest_date',
 ];
+const ROLLUP_AGGREGATIONS: DbRollupAggregation[] = [...AGGREGATIONS, 'date_range'];
 const VIEW_AGGREGATIONS: DbViewAggregation[] = [
   ...AGGREGATIONS,
   'count_unique',
@@ -807,12 +809,12 @@ function property(
   }
   if (type === 'rollup') {
     const rollup = object(value.rollup, 'rollup');
-    if (!AGGREGATIONS.includes(rollup.aggregation as DbAggregation))
+    if (!ROLLUP_AGGREGATIONS.includes(rollup.aggregation as DbRollupAggregation))
       fail('Invalid rollup aggregation');
     result.rollup = {
       relationPropertyId: id(rollup.relationPropertyId),
       propertyId: id(rollup.propertyId),
-      aggregation: rollup.aggregation as DbAggregation,
+      aggregation: rollup.aggregation as DbRollupAggregation,
     };
   }
   if (type === 'number' && value.numberFormat !== undefined) {

@@ -48,6 +48,7 @@ export type DbAggregation =
   | 'percent_checked'
   | 'earliest_date'
   | 'latest_date';
+export type DbRollupAggregation = DbAggregation | 'date_range';
 export type DbViewAggregation =
   | DbAggregation
   | 'count_unique'
@@ -172,7 +173,7 @@ export interface DbProperty {
   icon?: string;
   formula?: string;
   relation?: { databaseId: string };
-  rollup?: { relationPropertyId: string; propertyId: string; aggregation: DbAggregation };
+  rollup?: { relationPropertyId: string; propertyId: string; aggregation: DbRollupAggregation };
   numberFormat?: 'number' | 'percent' | 'currency';
   personNotifications?: 'users' | 'none';
   uniqueIdPrefix?: string;
