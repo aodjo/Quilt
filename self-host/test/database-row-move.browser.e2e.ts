@@ -1411,6 +1411,106 @@ try {
   assert.deepEqual(transfers.slice(groupedTransferCount), [transferApi, `${transferApi}/undo`, `${transferApi}/redo`]);
   console.log('Verified a cross-source Status-group edge preserves the moved row status, identity, body and backlinks through Undo/Redo and reload.');
 
+  stage = 'moving an inline row beneath an anchor in a different Select group';
+  const selectInlineHost = await makePage('선택 그룹으로 옮기는 인라인 표 문서');
+  const selectInlineTarget = await makePage('선택 그룹을 가진 받는 데이터 소스', { type: 'database' });
+  const groupedSelect = (id: string) => ({
+    id, name: '이동 분류', type: 'select', options: [
+      { id: `${id}-blue`, name: 'Quilt Blue', color: 'blue' },
+      { id: `${id}-green`, name: 'Quilt Green', color: 'green' },
+    ],
+  } satisfies DbProperty);
+  const sourceSelectBase = groupedSelect('inline-source-select');
+  const sourceOrange = { id: 'inline-source-select-orange', name: 'Quilt Orange', color: 'orange' as const };
+  const sourceSelect = { ...sourceSelectBase, options: [...sourceSelectBase.options, sourceOrange] };
+  const receiverSelect = groupedSelect('inline-target-select');
+  const [receiverBlue, receiverGreen] = receiverSelect.options;
+  const retainedMemoProperty = { id: 'inline-select-memo', name: '유지할 메모', type: 'text' } satisfies DbProperty;
+  const retainedMemo = '선택 값과 별도로 보존할 속성';
+  await mutate(relationSource, { type: 'property.add', property: sourceSelect });
+  await mutate(selectInlineTarget, { type: 'property.add', property: receiverSelect });
+  for (const database of [relationSource, selectInlineTarget]) await mutate(database, {
+    type: 'property.add', property: retainedMemoProperty,
+  });
+  const selectedMovingId = 'inline-select-moving';
+  const selectedMovingTitle = '선택 그룹으로 옮길 원래 항목';
+  const selectedMovingBody = '선택 값이 바뀌어도 그대로 유지되는 본문';
+  const blueSentinel = 'inline-select-blue-sentinel';
+  const greenAnchor = 'inline-select-green-anchor';
+  const greenTail = 'inline-select-green-tail';
+  await mutate(relationSource, { type: 'row.add', row: {
+    id: selectedMovingId, cells: { title: selectedMovingTitle, [sourceSelect.id]: sourceOrange.id, [retainedMemoProperty.id]: retainedMemo },
+    createdAt: now, updatedAt: now,
+  } });
+  for (const [id, title, value] of [
+    [blueSentinel, '파란색 기존 행', receiverBlue.id],
+    [greenAnchor, '초록색 기준 행', receiverGreen.id],
+    [greenTail, '초록색 다음 행', receiverGreen.id],
+  ]) await mutate(selectInlineTarget, { type: 'row.add', row: {
+    id, cells: { title, [receiverSelect.id]: value }, createdAt: now, updatedAt: now,
+  } });
+  const { pageId: selectedMovingPageId } = await request<{ pageId: string }>(`${databaseApi(relationSource)}/row/${selectedMovingId}/page`);
+  await saveBody(selectedMovingPageId, selectedMovingBody);
+  const selectSenderLink = await createInlineTable(selectInlineHost, relationSource, '원래 선택 값이 있는 표');
+  const selectReceiverLink = await createInlineTable(selectInlineHost, selectInlineTarget, '선택 그룹으로 받는 표', {
+    groupBy: receiverSelect.id, groupSettings: { propertyId: receiverSelect.id, mode: 'exact', hideEmpty: false },
+    rowOrder: [blueSentinel, greenAnchor, greenTail],
+  });
+  const selectView = await inlineView(selectReceiverLink);
+  const selectHostUrl = `${origin}/${selectInlineHost.id}`;
+  const selectBucket = (optionId: string) => inlineTable(selectReceiverLink).locator(`tbody[data-group-key='${bucketKey(optionId)}']`);
+  const selectBucketRows = (optionId: string) => selectBucket(optionId).locator('tr[data-row-id]').evaluateAll((rows) =>
+    rows.map((entry) => entry.getAttribute('data-row-id')));
+  await page.goto(selectHostUrl);
+  await selectBucket(receiverGreen.id).locator(`tr[data-row-id="${greenAnchor}"]`).waitFor();
+  const selectTransferCount = transfers.length;
+  const selectGrip = localRow(selectSenderLink, selectedMovingId).locator('[data-table-row-action-trigger]');
+  const selectEdge = await edgeOf(selectReceiverLink, greenAnchor);
+  const selectDrop = await transfer(transferApi, () => selectGrip.dragTo(selectEdge.receiver, { targetPosition: selectEdge.targetPosition }));
+  assert.deepEqual(selectDrop.request().postDataJSON(), {
+    rowIds: [selectedMovingId], destination: { kind: 'database', databaseId: selectInlineTarget.id },
+    placement: { viewId: selectReceiverLink, linked: true, rowId: greenAnchor, position: 'after',
+      group: { propertyId: receiverSelect.id, key: bucketKey(receiverGreen.id) } },
+  });
+  const selectReceipt = await selectDrop.json() as DatabaseRowMoveResult;
+  assert.deepEqual(selectReceipt.rows, [{ sourceRowId: selectedMovingId, rowId: selectedMovingId, pageId: selectedMovingPageId }]);
+  assert.ok(selectReceipt.undoId);
+
+  const verifySelectTransfer = async (moved: boolean) => {
+    await localRow(moved ? selectReceiverLink : selectSenderLink, selectedMovingId).getByText(selectedMovingTitle, { exact: true }).waitFor();
+    await localRow(moved ? selectSenderLink : selectReceiverLink, selectedMovingId).waitFor({ state: 'detached' });
+    assert.deepEqual(await selectBucketRows(receiverBlue.id), [blueSentinel]);
+    const expectedGreen = moved ? [greenAnchor, selectedMovingId, greenTail] : [greenAnchor, greenTail];
+    assert.deepEqual(await selectBucketRows(receiverGreen.id), expectedGreen);
+    const [originData, receiverData, savedView, movedPage] = await Promise.all([
+      readDb(relationSource), readDb(selectInlineTarget), inlineView(selectReceiverLink), readBody(selectedMovingPageId, selectedMovingBody),
+    ]);
+    const selected = (moved ? receiverData : originData).rows.find(({ id }) => id === selectedMovingId);
+    assert.equal(selected?.pageId, selectedMovingPageId);
+    assert.equal(selected?.cells[moved ? receiverSelect.id : sourceSelect.id], moved ? receiverGreen.id : sourceOrange.id);
+    assert.equal(selected?.cells[retainedMemoProperty.id], retainedMemo);
+    assert.equal([...originData.rows, ...receiverData.rows].filter(({ pageId }) => pageId === selectedMovingPageId).length, 1);
+    assert.equal(movedPage.parentId, moved ? selectInlineTarget.id : relationSource.id);
+    assert.equal(movedPage.title, selectedMovingTitle);
+    assert.deepEqual(savedView, { ...selectView, rowOrder: [blueSentinel, ...expectedGreen] });
+    assert.equal(page.url(), selectHostUrl);
+  };
+  await verifySelectTransfer(true);
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  const selectHistoryCell = localRow(selectSenderLink, inlineSourceNeighbor).locator('td[data-property-id="title"]');
+  const selectUndoResponse = await transfer(`${transferApi}/undo`, () => selectHistoryCell.press('ControlOrMeta+z'));
+  assert.deepEqual(selectUndoResponse.request().postDataJSON(), { undoId: selectReceipt.undoId });
+  const selectUndo = await selectUndoResponse.json() as DatabaseRowMoveUndoResult;
+  assert.ok(selectUndo.redoId);
+  await verifySelectTransfer(false);
+  const selectRedoResponse = await transfer(`${transferApi}/redo`, () => selectHistoryCell.press('ControlOrMeta+Shift+z'));
+  assert.deepEqual(selectRedoResponse.request().postDataJSON(), { redoId: selectUndo.redoId });
+  await verifySelectTransfer(true);
+  await page.reload();
+  await verifySelectTransfer(true);
+  assert.deepEqual(transfers.slice(selectTransferCount), [transferApi, `${transferApi}/undo`, `${transferApi}/redo`]);
+  console.log('Verified a cross-source Select-group edge adopts the receiver option at the chosen position and restores the original option on Undo.');
+
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified database row moves, Undo preserving concurrent additions, and keyboard Undo/Redo interleaving row moves and cell edits.');
 } catch (error) {
