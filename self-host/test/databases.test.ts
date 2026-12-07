@@ -5552,6 +5552,128 @@ test('cross-database reciprocal row move rolls back if an external peer changes 
   }
 });
 
+test('a table-edge row move and its history keep the exact named anchor', async () => {
+  const f = await fixture();
+  try {
+    const destination = await f.create('Another table');
+    const endpoint = `/api/database/${destination.id}`;
+    const read = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    const save = async (action: DbMutation) => {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    const stamp = new Date().toISOString();
+    const add = (id: string, createdAt = stamp) => save({ type: 'row.add', row: {
+      id, cells: { title: id }, createdAt, updatedAt: createdAt,
+    } });
+    for (const id of ['leading', 'anchor', 'trailing']) await add(id);
+    await f.addRow('moving');
+    const nativeView = (await read()).views[0]!;
+    await save({ type: 'view.add', view: { ...nativeView, id: 'sorted', sorts: [{ propertyId: 'title', direction: 'asc' }] } });
+    const placement = { viewId: nativeView.id, rowId: 'anchor', position: 'before' };
+    const args = { rowIds: ['moving'], destination: { kind: 'database', databaseId: destination.id }, placement };
+    const transfer = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body,
+      { 'X-Workspace-Id': f.workspace.id });
+    const sorted = await transfer({ ...args, placement: { ...placement, viewId: 'sorted' } });
+    assert.ok([400, 409].includes(sorted.status), await sorted.clone().text());
+    const malformed = await transfer({ ...args, insertAtStart: true });
+    assert.equal(malformed.status, 400, await malformed.clone().text());
+    assert.deepEqual((await f.get()).rows.map(({ id }) => id), ['moving']);
+
+    const moved = await transfer(args);
+    assert.equal(moved.status, 200, await moved.clone().text());
+    const { rows: [arrival], undoId } = await moved.json() as { rows: Array<{ rowId: string; pageId: string }>; undoId: string };
+    assert.ok(arrival && undoId);
+    const ids = async () => (await read()).rows.map(({ id }) => id);
+    assert.deepEqual(await ids(), ['leading', arrival.rowId, 'anchor', 'trailing']);
+    assert.deepEqual((await read()).views[0]?.rowOrder, await ids());
+    await add('unrelated');
+    const undone = await transfer({ undoId }, '/undo');
+    assert.equal(undone.status, 200, await undone.clone().text());
+    assert.deepEqual(await ids(), ['leading', 'anchor', 'trailing', 'unrelated']);
+    assert.equal((await read()).views[0]?.rowOrder, undefined);
+    assert.equal((await f.get()).rows[0]?.pageId, arrival.pageId);
+    const { redoId } = await undone.json() as { redoId: string };
+    assert.ok(redoId);
+
+    await save({ type: 'row.delete', id: 'anchor' });
+    await add('anchor', '2020-01-02T00:00:00.000Z');
+    const stale = await transfer({ redoId }, '/redo');
+    assert.equal(stale.status, 409, await stale.clone().text());
+    assert.deepEqual(await ids(), ['leading', 'trailing', 'unrelated', 'anchor']);
+    assert.equal((await f.get()).rows[0]?.pageId, arrival.pageId);
+  } finally {
+    await f.close();
+  }
+});
+
+test('linked table-edge moves roll back when the linked view changes before its order is written', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const destination = await f.create('Linked destination');
+    const endpoint = `/api/database/${destination.id}`;
+    const data = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    const body = (page: Page) => f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(page.id)?.content;
+    const stamp = new Date().toISOString();
+    for (const id of ['anchor', 'retained']) {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', { type: 'row.add', row: {
+        id, cells: { title: id }, createdAt: stamp, updatedAt: stamp,
+      } });
+      assert.equal(response.status, 200, await response.clone().text());
+    }
+    const anchor = await f.req('owner', endpoint + '/row/anchor/page');
+    assert.equal(anchor.status, 200, await anchor.clone().text());
+    const viewId = crypto.randomUUID();
+    const linkedPath = `/api/database/linked/${viewId}`;
+    const attached = await f.req('owner', `${f.endpoint}/linked-sources`, 'POST', { id: viewId, sourceId: destination.id });
+    assert.equal(attached.status, 200, await attached.clone().text());
+    await f.addRow('moving');
+    const transfer = () => f.req('owner', f.endpoint + '/rows/move', 'POST', {
+      rowIds: ['moving'], destination: { kind: 'database', databaseId: destination.id },
+      placement: { viewId, linked: true, rowId: 'anchor', position: 'after' },
+    }, { 'X-Workspace-Id': f.workspace.id });
+    const original = [body(f.page), body(destination)];
+    let changed = false;
+    f.db.batch = async (statements) => {
+      if (!changed && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('row_view_placement_changed'))) {
+        changed = true;
+        f.db.sqlite.prepare("UPDATE linked_database_views SET view_json=json_set(view_json,'$.name','Concurrent name') WHERE id=?")
+          .run(viewId);
+      }
+      return batch(statements);
+    };
+    const raced = await transfer();
+    assert.equal(raced.status, 409, await raced.clone().text());
+    assert.equal(changed, true);
+    assert.deepEqual([body(f.page), body(destination)], original);
+
+    f.db.batch = batch;
+    const moved = await transfer();
+    assert.equal(moved.status, 200, await moved.clone().text());
+    const { rows: [arrival], undoId } = await moved.json() as { rows: Array<{ rowId: string }>; undoId: string };
+    assert.ok(arrival && undoId);
+    const linked = async () => {
+      const response = await f.req('owner', linkedPath);
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json() as { data: DbData }).data.views[0]!;
+    };
+    assert.equal((await linked()).name, 'Concurrent name');
+    assert.deepEqual((await linked()).rowOrder, ['anchor', arrival.rowId, 'retained']);
+    assert.deepEqual((await data()).rows.map(({ id }) => id), ['anchor', 'retained', arrival.rowId]);
+    assert.equal((await data()).views[0]?.rowOrder, undefined);
+    const undone = await f.req('owner', f.endpoint + '/rows/move/undo', 'POST', { undoId },
+      { 'X-Workspace-Id': f.workspace.id });
+    assert.equal(undone.status, 200, await undone.clone().text());
+    assert.equal((await linked()).rowOrder, undefined);
+    assert.equal((await linked()).name, 'Concurrent name');
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});
+
 test('relation picker creation checks both ACLs and rolls back stale targets or revoked access', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);
