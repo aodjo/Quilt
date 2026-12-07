@@ -11085,6 +11085,18 @@ try {
     await page.mouse.move(handle.x + handle.width / 2 + 14, handle.y + handle.height / 2, { steps: 4 });
     await dragPreview.waitFor();
   };
+  const dropTableRowAtEdge = async (table: Locator, from: string, edge: 'first' | 'last') => {
+    const target = table.locator(edge === 'first' ? '.qdb-property-row' : '.qdb-new-row:not(.qdb-new-subitem-row)').first();
+    await startTableRowDrag(table, from);
+    const bounds = await target.boundingBox();
+    assert.ok(bounds);
+    await page.mouse.move(bounds.x + 42, bounds.y + bounds.height / 2, { steps: 6 });
+    await page.mouse.move(bounds.x + 43, bounds.y + bounds.height / 2);
+    const line = target.and(page.locator(`[data-table-row-insert="${edge === 'first' ? 'after' : 'before'}"]`));
+    await line.waitFor();
+    await page.mouse.up();
+    await line.waitFor({ state: 'detached' });
+  };
   stage = 'showing row contents beneath the pointer and cancelling without a move';
   await startTableRowDrag(mainTable, 'source-hidden');
   const previewRow = dragPreview.locator('[data-table-drag-preview-row="source-hidden"]');
@@ -11119,6 +11131,26 @@ try {
   await mainTable.locator('tr[data-row-id="source-hidden"]').first().waitFor();
   assert.deepEqual(await tableRowIds(mainTable), ['source-hidden', 'source-visible']);
 
+  stage = 'reordering rows by dropping onto the table header and the new row';
+  const moveToEdge = async (from: string, edge: 'first' | 'last') => {
+    const saved = page.waitForResponse((response) => response.url().endsWith(`${tasksSourceApi}/mutate`) &&
+      response.request().postDataJSON()?.type === 'view.row.move');
+    await dropTableRowAtEdge(mainTable, from, edge);
+    const response = await saved;
+    assert.equal(response.status(), 200);
+    assert.equal(response.request().postDataJSON().rowId, from);
+    assert.equal(response.request().postDataJSON().beforeId, edge === 'first' ? 'source-visible' : null);
+  };
+  await moveToEdge('source-hidden', 'last');
+  await mainTable.locator('tr[data-row-id]').first().and(page.locator('tr[data-row-id="source-visible"]')).waitFor();
+  assert.deepEqual(await tableRowIds(mainTable), ['source-visible', 'source-hidden']);
+  await moveToEdge('source-hidden', 'first');
+  await page.reload();
+  await mainTable.locator('tr[data-row-id="source-hidden"]').waitFor();
+  assert.deepEqual(await tableRowIds(mainTable), ['source-hidden', 'source-visible']);
+  console.log('Verified: dropping onto the new-row area appends, dropping onto column headers prepends, and both persist');
+
+  stage = 'confirming removal of a saved sort when reordering onto the table header';
   const tableSort = [{ propertyId: 'title', direction: 'asc' as const }];
   await mutate({ type: 'view.update', id: 'default', patch: { sorts: tableSort } }, tasksSource.id);
   await page.reload();
@@ -11126,7 +11158,7 @@ try {
   const [sortHead, sortTail] = await tableRowIds(mainTable);
   assert.ok(sortHead && sortTail);
   const removeSortDialog = page.getByRole('dialog', { name: t('dbx.table.removeSorts'), exact: true });
-  await dragTableRowBefore(mainTable, sortTail, sortHead);
+  await dropTableRowAtEdge(mainTable, sortTail, 'first');
   await removeSortDialog.getByRole('button', { name: t('dbx.table.keepSorts'), exact: true }).click();
   assert.deepEqual(await tableRowIds(mainTable), [sortHead, sortTail]);
   assert.deepEqual((await sourceData()).views[0]?.sorts, tableSort);
@@ -11150,7 +11182,7 @@ try {
   const underlyingOrder = (await sourceData()).views[0]?.rowOrder;
   const linkedOrderSave = page.waitForResponse((response) => response.url().endsWith(`/api/database/linked/${reorderLinkedId}/row-move`) &&
     response.request().method() === 'POST');
-  await dragTableRowBefore(linkedTable, 'source-hidden', 'source-visible');
+  await dropTableRowAtEdge(linkedTable, 'source-hidden', 'first');
   assert.equal((await linkedOrderSave).status(), 200);
   await tableHistory(linkedTable, tasksSourceApi, 'undo');
   assert.deepEqual(await tableRowIds(linkedTable), ['source-visible', 'source-hidden']);
@@ -11290,7 +11322,7 @@ try {
   await dragPreview.waitFor({ state: 'detached' });
   const multiTableOrder = page.waitForResponse((response) => response.url().endsWith(`${groupMoveApi}/mutate`) &&
     response.request().postDataJSON()?.type === 'view.row.move');
-  await dragTableRowBefore(mainTable, moveCharlie, moveBravo);
+  await dropTableRowAtEdge(workingTableGroup(mainTable), moveCharlie, 'first');
   assert.equal((await multiTableOrder).status(), 200);
   await page.reload();
   await workingTableGroup(mainTable).locator(`tr[data-row-id="${moveDelta}"]`).waitFor();

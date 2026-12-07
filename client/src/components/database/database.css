@@ -1174,8 +1174,8 @@
   opacity: 0.95;
 }
 .qdb-table-row-drag-preview .qdb-row-handle-cell .qdb-row-actions { opacity: 1; }
-.qdb-table tr[data-table-row-insert='before'] > td { box-shadow: inset 0 2px var(--accent); }
-.qdb-table tr[data-table-row-insert='after'] > td { box-shadow: inset 0 -2px var(--accent); }
+.qdb-table tr[data-table-row-insert='before'] > :is(th, td) { box-shadow: inset 0 2px var(--accent); }
+.qdb-table tr[data-table-row-insert='after'] > :is(th, td) { box-shadow: inset 0 -2px var(--accent); }
 .qdb-table tbody[data-table-group-drop] > :is(.qdb-group-row, .qdb-new-row) > td {
   background-color: color-mix(in srgb, var(--accent) 12%, var(--bg-primary));
 }
