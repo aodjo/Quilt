@@ -1104,13 +1104,14 @@ test('grouped row import updates the explicit reciprocal property through undo a
   } finally { await f.close(); }
 });
 
-test('external two-way relation groups reject forward-only imports and redo but allow undo and empty groups', async () => {
+test('external two-way relation groups preserve legacy undo and reject redo without a peer receipt', async () => {
   const f = await fixture();
   try {
     const database = await f.page('Grouped database', { type: 'database' });
     const peer = await f.page('Related database', { type: 'database' });
     const legacy = await f.page('Previously imported document');
-    const blocked = await f.page('Document for the populated group');
+    const blocked = await f.page('First document in a bulk import');
+    const blockedTogether = await f.page('Second document in a bulk import');
     const empty = await f.page('Document for the empty group');
     const independent = await f.page('Document for an ordinary move');
     const databaseApi = `/api/database/${database.id}`;
@@ -1151,10 +1152,13 @@ test('external two-way relation groups reject forward-only imports and redo but 
 
     const beforeDrop = rawDatabase(database.id);
     const beforePeer = rawDatabase(peer.id);
-    const rejected = await f.request('owner', moveApi, 'POST', moveRequest(blocked.id), f.workspace.id);
+    const rejected = await f.request('owner', moveApi, 'POST', {
+      ...moveRequest(blocked.id), ids: [blocked.id, blockedTogether.id],
+    }, f.workspace.id);
     assert.equal(rejected.status, 409);
     assert.equal((await rejected.json() as { code: string }).code, 'reciprocalImportUnavailable');
     assert.equal((await f.read(blocked.id)).parentId, null);
+    assert.equal((await f.read(blockedTogether.id)).parentId, null);
     assert.equal(rawDatabase(database.id), beforeDrop);
     assert.equal(rawDatabase(peer.id), beforePeer);
 
@@ -1190,4 +1194,134 @@ test('external two-way relation groups reject forward-only imports and redo but 
     assert.equal(final.rows.find(({ pageId }) => pageId === independent.id)?.cells[forward], undefined);
     assert.equal(rawDatabase(peer.id), beforePeer);
   } finally { await f.close(); }
+});
+
+test('external reciprocal group import writes multiple peers atomically and replays only its own links', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const database = await f.page('Grouped source', { type: 'database', scope: 'team', teamId: f.team.teamId });
+    const firstPeer = await f.page('Primary relation target', { type: 'database' });
+    const secondPeer = await f.page('Secondary relation target', { type: 'database' });
+    const document = await f.page('Original document', undefined, 'member');
+    await f.json('member', `/api/pages/${document.id}/content`, 'PUT', { content: '# Keep the original body' });
+    const anchor = await f.addRow(database.id, 'Existing member of both groups');
+    const unrelated = await f.addRow(database.id, 'Unrelated relation member');
+    const primary = await f.addRow(firstPeer.id, 'Primary group row');
+    const secondary = await f.addRow(secondPeer.id, 'Secondary group row');
+    await f.json('owner', `/api/database/${secondPeer.id}/row/${secondary}/page`);
+    const mutate = (id: string, action: DbMutation) =>
+      f.json<DbData>('owner', `/api/database/${id}/mutate`, 'POST', action, f.workspace.id);
+    const pair = async (id: string, targetId: string, name: string) => {
+      const data = await mutate(database.id, { type: 'property.add', property: {
+        id, name, type: 'relation', relation: { databaseId: targetId },
+      }, inverseName: `From ${name}` });
+      const inverse = data.schema.properties.find((property) => property.id === id)?.relation?.inversePropertyId;
+      assert.ok(inverse);
+      return inverse;
+    };
+    const firstProperty = 'primary-rel';
+    const secondProperty = 'secondary-rel';
+    const firstInverse = await pair(firstProperty, firstPeer.id, 'Primary');
+    const secondInverse = await pair(secondProperty, secondPeer.id, 'Secondary');
+    await mutate(database.id, { type: 'row.update', id: anchor, cells: { [firstProperty]: [primary], [secondProperty]: [secondary] } });
+    const viewId = 'paired-board';
+    await mutate(database.id, { type: 'view.add', view: {
+      id: viewId, name: 'Paired Board', type: 'board', groupBy: firstProperty, subGroupBy: secondProperty,
+      filters: [], filterMode: 'and', sorts: [], propertyOrder: ['title', firstProperty, secondProperty], hiddenProperties: [], widths: {},
+    } });
+    for (const page of [database, firstPeer, secondPeer]) await f.addGrant(page.id, 'member', 'edit');
+
+    const peerContent = (id: string) => f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(id)?.content as string;
+    const targetLinks = (databaseId: string, rowId: string, propertyId: string) => (JSON.parse(peerContent(databaseId)) as DbData)
+      .rows.find(({ id }) => id === rowId)?.cells[propertyId];
+    const state = () => [database, firstPeer, secondPeer].map(({ id }) => peerContent(id));
+    const moveApi = '/api/library/move';
+    const historyApi = `${moveApi}/row-import-history`;
+    const placement: LibraryMoveRequest = { ids: [document.id], destination: { kind: 'database', databaseId: database.id },
+      placement: { viewId, position: 'before', rowId: anchor,
+        group: { propertyId: firstProperty, key: chartValueKey(primary) },
+        subgroup: { propertyId: secondProperty, key: chartValueKey(secondary) } },
+    };
+    const beforeImport = state();
+    let racedPermission = false;
+    f.db.batch = async (statements) => {
+      const first = statements[0] as unknown as { sql?: string } | undefined;
+      if (!racedPermission && first?.sql?.includes('SELECT 1 FROM database_move_plan plan')) {
+        racedPermission = true;
+        f.db.sqlite.prepare("UPDATE page_permissions SET permission='view' WHERE page_id=? AND user_id='member'").run(secondPeer.id);
+      }
+      return batch(statements);
+    };
+    const forbidden = await f.request('member', moveApi, 'POST', placement, f.workspace.id);
+    f.db.batch = batch;
+    assert.ok(racedPermission, await forbidden.clone().text());
+    assert.equal(forbidden.status, 403);
+    assert.deepEqual(state(), beforeImport);
+    assert.equal((await f.read(document.id, 'member')).parentId, null);
+    await f.addGrant(secondPeer.id, 'member', 'edit');
+
+    const moved = await f.json<LibraryMoveResult>('member', moveApi, 'POST', placement, f.workspace.id);
+    const receipt = moved.rowImportHistory;
+    const imported = moved.rows?.[0];
+    assert.ok(receipt && imported);
+    assert.equal(imported.pageId, document.id);
+    const importedState = JSON.parse(peerContent(database.id)) as DbData;
+    assert.deepEqual(importedState.rows.find(({ id }) => id === imported.rowId)?.cells, {
+      title: document.title, [firstProperty]: [primary], [secondProperty]: [secondary],
+    });
+    assert.deepEqual(targetLinks(firstPeer.id, primary, firstInverse), [anchor, imported.rowId]);
+    assert.deepEqual(targetLinks(secondPeer.id, secondary, secondInverse), [anchor, imported.rowId]);
+    assert.equal((await f.read(document.id, 'member')).parentId, database.id);
+    await mutate(database.id, { type: 'row.update', id: unrelated, cells: { [firstProperty]: [primary] } });
+
+    const other = await f.page('Unrelated incoming reference', { type: 'database' });
+    const otherRow = await f.addRow(other.id, 'Unrelated external row');
+    await mutate(other.id, { type: 'property.add', property: { id: 'reference', type: 'relation', name: 'Reference',
+      relation: { databaseId: database.id } } });
+    await mutate(other.id, { type: 'row.update', id: otherRow, cells: { reference: [imported.rowId] } });
+    const undo = { ...receipt, direction: 'undo', requestId: 'undo-external-reciprocal-import' };
+    const beforeBlockedUndo = state();
+    assert.equal((await f.request('member', historyApi, 'POST', undo, f.workspace.id)).status, 409);
+    assert.deepEqual(state(), beforeBlockedUndo);
+    assert.equal((await f.read(document.id, 'member')).parentId, database.id);
+    await mutate(other.id, { type: 'row.update', id: otherRow, cells: { reference: [] } });
+
+    const undone = await f.json<LibraryMoveResult>('member', historyApi, 'POST', undo, f.workspace.id);
+    assert.deepEqual(targetLinks(firstPeer.id, primary, firstInverse), [anchor, unrelated]);
+    assert.deepEqual(targetLinks(secondPeer.id, secondary, secondInverse), [anchor]);
+    assert.equal((await f.read(document.id, 'member')).parentId, null);
+    await f.json('member', `/api/pages/${document.id}/content`, 'PUT', { content: '# Edited after restoring the document' });
+    const redo = { ...undone.rowImportHistory, direction: 'redo', requestId: 'redo-external-reciprocal-import' };
+
+    const rawSecond = peerContent(secondPeer.id);
+    const staleSecond = JSON.parse(rawSecond) as DbData;
+    staleSecond.rows.find(({ id }) => id === secondary)!.createdAt = '2040-01-01T00:00:00.000Z';
+    const writeSecond = (content: string) => f.db.sqlite.prepare('UPDATE page_content SET content=? WHERE page_id=?').run(content, secondPeer.id);
+    writeSecond(JSON.stringify(staleSecond));
+    const beforeStaleRedo = state();
+    assert.equal((await f.request('member', historyApi, 'POST', redo, f.workspace.id)).status, 409);
+    assert.deepEqual(state(), beforeStaleRedo);
+    writeSecond(rawSecond);
+
+    await mutate(secondPeer.id, { type: 'property.update', id: secondInverse, patch: { relation: { databaseId: database.id, limit: 1 } } });
+    const beforeLimitedRedo = state();
+    assert.equal((await f.request('member', historyApi, 'POST', redo, f.workspace.id)).status, 409);
+    assert.deepEqual(state(), beforeLimitedRedo);
+    assert.equal((await f.read(document.id, 'member')).parentId, null);
+    await mutate(secondPeer.id, { type: 'property.update', id: secondInverse, patch: { relation: { databaseId: database.id } } });
+
+    const redone = await f.json<LibraryMoveResult>('member', historyApi, 'POST', redo, f.workspace.id);
+    assert.deepEqual(redone.rows, [imported]);
+    assert.deepEqual(targetLinks(firstPeer.id, primary, firstInverse), [anchor, unrelated, imported.rowId]);
+    assert.deepEqual(targetLinks(secondPeer.id, secondary, secondInverse), [anchor, imported.rowId]);
+    const committed = state();
+    assert.deepEqual(await f.json('member', historyApi, 'POST', redo, f.workspace.id), redone);
+    assert.deepEqual(state(), committed);
+    const final = await f.read(document.id, 'member');
+    assert.deepEqual([final.id, final.parentId, final.content], [document.id, database.id, '# Edited after restoring the document']);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
 });

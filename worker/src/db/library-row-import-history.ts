@@ -3,6 +3,7 @@ import type { LibraryDatabasePlacement } from '../lib/library-move-types';
 import { rowMoveRawFingerprint, rowMoveUndoImpact } from './database-row-move-undo-receipt';
 import { librarySelfRelationBacklink } from './library-database-placement';
 import type { LibraryDestinationPlacement } from './library-move';
+import type { ExternalImportBacklink } from './library-row-import-relations';
 
 type PagePlacement = {
   id: string;
@@ -34,6 +35,7 @@ export interface RowImportSnapshot {
     hadValue: boolean;
     pair?: { sourcePropertyId: string; targetCreatedAt: string };
   }>;
+  externalReciprocal?: ExternalImportBacklink[];
   rows: RowNeighbors;
   anchors: Array<[string, string]>;
   viewOrder?: { neighbors: RowNeighbors; originalLength?: number; appliedFingerprint: string };
