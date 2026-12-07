@@ -92,6 +92,7 @@ export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, 
     if (result && api.getWorkspaceId() === workspaceId) {
       announce({ sourceId: databaseId, targetId: destination.kind === 'database' ? destination.databaseId : undefined, result });
       onMoved(result);
+      sidebarTarget?.onMoved?.(result);
     }
   };
   const moveFromSidebar = useEffectEvent(() => {

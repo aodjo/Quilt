@@ -388,7 +388,7 @@ export function TableGrid({
   const grouped = !!groupProperty;
   const transferTarget = !readOnly && databaseId && sidebarDocumentTarget &&
     !view.groupBy && !view.subGroupBy && view.subItemsFilter !== 'children' &&
-    !view.sorts.length && !view.filters.length && !view.chartSlices?.length && !quickSearchActive
+    !view.filters.length && !view.chartSlices?.length && !quickSearchActive
     ? { databaseId, ...sidebarDocumentTarget } : undefined;
   const canInsertSidebarPage = !groupProperty || canImportIntoDatabaseGroup(groupProperty);
   const sidebarImport = useSidebarDocumentImport(databaseId, view.id, readOnly ? undefined : sidebarDocumentTarget);
@@ -570,6 +570,21 @@ export function TableGrid({
     return sidebarGroupPosition(anchor ? { position: edge, rowId: anchor.row.id } :
       { position: edge === 'before' ? 'first' : 'last' }, groupKey);
   };
+  const prepareSortRemoval = (position: LibraryDatabaseDropPosition) => {
+    if (!onReorderRow || (!confirmReorderSorts && !view.sorts.length)) return;
+    const section = position.group ? groupsByKey.get(position.group.key)?.placements ?? [] : placements;
+    let beforeId: string | null = null;
+    if ('rowId' in position) {
+      const anchor = section.findIndex(({ row }) => row.id === position.rowId);
+      if (position.position === 'before') beforeId = position.rowId;
+      else if (anchor !== -1) beforeId = section[anchor + 1]?.row.id ?? null;
+    } else if (position.position === 'first') {
+      beforeId = section[0]?.row.id ?? null;
+    }
+    return (rowIds: string[]) => {
+      if (rowIds.length) setSortedDrop({ scope: reorderScope, rowIds, beforeId });
+    };
+  };
   const sidebarImportDrop = (
     event: Pick<globalThis.DragEvent, 'type' | 'dataTransfer' | 'preventDefault'>,
     key: string, position: SidebarDocumentPlacement | undefined, side: RowDropSide | 'inside',
@@ -590,17 +605,9 @@ export function TableGrid({
           void sidebarImport.receive(pageId, position);
           return true;
         }
-        const confirm = !!onReorderRow && (confirmReorderSorts || view.sorts.length > 0);
-        const section = position.group ? groupsByKey.get(position.group.key)?.placements ?? [] : placements;
-        let beforeId: string | null = null;
-        if ('rowId' in position) {
-          const anchor = section.findIndex(({ row }) => row.id === position.rowId);
-          if (position.position === 'before') beforeId = position.rowId;
-          else if (anchor !== -1) beforeId = section[anchor + 1]?.row.id ?? null;
-        } else if (position.position === 'first') beforeId = section[0]?.row.id ?? null;
+        const confirm = prepareSortRemoval(position);
         void sidebarImport.receive(pageId, position).then((result) => {
-          if (confirm && result?.movedIds.length && result.rows?.length)
-            setSortedDrop({ scope: reorderScope, rowIds: result.rows.map(({ rowId }) => rowId), beforeId });
+          if (result?.movedIds.length && result.rows) confirm?.(result.rows.map(({ rowId }) => rowId));
         });
       }
     } else if (rowDrop?.kind !== 'import' || rowDrop.key !== key || rowDrop.side !== side) {
@@ -653,11 +660,13 @@ export function TableGrid({
         setRowDrop(undefined);
         if (event.dataTransfer.getData(TABLE_ROW_DRAG) !== drag.key) return true;
         event.stopPropagation();
+        const confirm = prepareSortRemoval(placement);
         drag.moveTo({
           title: data.title || view.name || t('common.untitled'),
           destination: { kind: 'database', databaseId: transferTarget.databaseId },
           placement: { ...placement, viewId: view.id, linked: transferTarget.linked },
           beforeMove: transferTarget.beforeMove,
+          onMoved: confirm && ((result) => confirm(result.rows.flatMap(({ rowId }) => rowId ?? []))),
         });
       } else if (rowDrop?.kind !== 'transfer' || rowDrop.key !== key || rowDrop.side !== side) {
         setRowDrop({ kind: 'transfer', key, side });
@@ -707,7 +716,8 @@ export function TableGrid({
     rowDropProps(tableEdgeKey(groupKey, edge), () => tableEdgePosition(
       groupKey === undefined ? placements : groupsByKey.get(groupKey)?.placements ?? [], edge,
     ), edge === 'before' ? 'after' : 'before', sidebarEdgePosition(edge, groupKey),
-    edge === 'after' && groupKey === undefined && data.rows.length === 0);
+    edge === 'after' && groupKey === undefined && data.rows.length === 0 &&
+      !view.sorts.length && !confirmReorderSorts);
   const pageEdgeDrag = useEffectEvent((event: globalThis.DragEvent) => {
     const source = draggedPlacement();
     const table = grid.current;

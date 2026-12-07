@@ -1,5 +1,5 @@
 import type { LibraryMoveDestination } from '../../../worker/src/lib/library-move-types';
-import type { DatabaseRowMoveSibling, DatabaseRowViewPlacement } from '../../../worker/src/lib/database-row-move-types';
+import type { DatabaseRowMoveResult, DatabaseRowMoveSibling, DatabaseRowViewPlacement } from '../../../worker/src/lib/database-row-move-types';
 
 export const TABLE_ROW_DRAG = 'application/x-quilt-table-row';
 export const SIDEBAR_DOCUMENT_DRAG = 'application/x-quilt-sidebar-document';
@@ -10,6 +10,7 @@ export interface DatabaseRowSidebarTarget {
   sibling?: DatabaseRowMoveSibling;
   placement?: DatabaseRowViewPlacement;
   beforeMove?: () => boolean | Promise<boolean>;
+  onMoved?: (result: DatabaseRowMoveResult) => void;
 }
 
 interface SidebarDrag {
