@@ -396,7 +396,7 @@ export function TableGrid({
   const transferView = sidebarDocumentTarget?.rowTransferView;
   const hasTransferFilters = !!(view.filters.length || transferView?.saved.filters.length);
   const savedFilterView = transferView && !transferView.hasLocalChanges &&
-    !view.groupBy && !transferView.saved.groupBy && !view.sorts.length ? transferView.saved : undefined;
+    !view.groupBy && !transferView.saved.groupBy ? transferView.saved : undefined;
   const transferTitleContains = savedFilterView && databaseRowTransferTitleFilter(data, savedFilterView);
   const transferStatusFilter = savedFilterView && databaseRowTransferStatusFilter(data, savedFilterView);
   const transferFilter = transferTitleContains ? { titleContains: transferTitleContains }
@@ -597,16 +597,17 @@ export function TableGrid({
     return sidebarGroupPosition(anchor ? { position: edge, rowId: anchor.row.id } :
       { position: edge === 'before' ? 'first' : 'last' }, groupKey);
   };
-  const prepareSortRemoval = (position: LibraryDatabaseDropPosition) => {
+  const prepareSortRemoval = (position: LibraryDatabaseDropPosition, filteredRows?: readonly DbRow[]) => {
     if (!onReorderRow || (!confirmReorderSorts && !view.sorts.length)) return;
     const section = position.group ? groupsByKey.get(position.group.key)?.placements ?? [] : placements;
+    const rows = filteredRows ?? section.map(({ row }) => row);
     let beforeId: string | null = null;
     if ('rowId' in position) {
-      const anchor = section.findIndex(({ row }) => row.id === position.rowId);
+      const anchor = rows.findIndex(({ id }) => id === position.rowId);
       if (position.position === 'before') beforeId = position.rowId;
-      else if (anchor !== -1) beforeId = section[anchor + 1]?.row.id ?? null;
+      else if (anchor !== -1) beforeId = rows[anchor + 1]?.id ?? null;
     } else if (position.position === 'first') {
-      beforeId = section[0]?.row.id ?? null;
+      beforeId = rows[0]?.id ?? null;
     }
     return (rowIds: string[]) => {
       if (rowIds.length) setSortedDrop({ scope: reorderScope, rowIds, beforeId });
@@ -690,7 +691,7 @@ export function TableGrid({
         setRowDrop(undefined);
         if (event.dataTransfer.getData(TABLE_ROW_DRAG) !== drag.key) return true;
         event.stopPropagation();
-        const confirm = prepareSortRemoval(placement);
+        const confirm = prepareSortRemoval(placement, transferFilter ? selectableRows : undefined);
         drag.moveTo({
           title: data.title || view.name || t('common.untitled'),
           destination: { kind: 'database', databaseId: transferTarget.databaseId },
