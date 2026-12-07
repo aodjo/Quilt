@@ -11,6 +11,7 @@ import type {
   DbView,
 } from '../../lib/api';
 import { nextDatabaseStatusCheckboxValue } from '../../../../worker/src/lib/database-status';
+import type { DatabaseRowTransferStatusFilter } from '../../../../worker/src/lib/database-row-move-types';
 import type { DbBulkRowMutation, DbTableRowGroupMove, DbTableRowParentMove } from '../../../../worker/src/lib/database-types';
 import { MAX_LIBRARY_MOVE_PAGES } from '../../../../worker/src/lib/library-move-types';
 import { canCommentOnProperty, supportsPropertyComments } from '../../../../worker/src/lib/database-property-comments';
@@ -118,7 +119,7 @@ interface RowPlacement {
 type RowDropSide = 'before' | 'after';
 type RowDropPosition = { target: RowPlacement; side: RowDropSide; edge?: RowDropSide };
 type TableBoundaryTransfer =
-  | { position: 'last' }
+  | { position: 'last'; statusFilter?: DatabaseRowTransferStatusFilter }
   | { position: 'first' | 'last'; group: LibraryDatabaseDropGroup };
 const tableEdgeKey = (groupKey: string | undefined, edge: RowDropSide) => JSON.stringify(['edge', groupKey, edge]);
 interface CellInteraction {
@@ -741,10 +742,11 @@ export function TableGrid({
     return target ? { target, side: edge } : undefined;
   };
   const tableEdgeDropProps = (groupKey: string | undefined, edge: RowDropSide) => {
-    const emptyTable = !grouped && groupKey === undefined && data.rows.length === 0 &&
-      !hasTransferFilters && !view.sorts.length && !confirmReorderSorts;
-    const boundaryTransfer = edge === 'after'
-      ? (emptyTable ? { position: 'last' } as const : groupBoundaryTransfer('last', groupKey)) : undefined;
+    const emptyView = transferStatusFilter ? selectableRows.length === 0 : !hasTransferFilters && data.rows.length === 0;
+    const emptyTable = !grouped && groupKey === undefined && emptyView && !view.sorts.length && !confirmReorderSorts;
+    const boundaryTransfer = edge === 'after' ? (emptyTable
+      ? { position: 'last', ...(transferStatusFilter && { statusFilter: transferStatusFilter }) } as const
+      : groupBoundaryTransfer('last', groupKey)) : undefined;
     return rowDropProps(tableEdgeKey(groupKey, edge), () => tableEdgePosition(
       groupKey === undefined ? placements : groupsByKey.get(groupKey)?.placements ?? [], edge,
     ), edge === 'before' ? 'after' : 'before', sidebarEdgePosition(edge, groupKey), boundaryTransfer);
