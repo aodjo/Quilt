@@ -296,6 +296,9 @@ export function DatabaseSurface({
     view.type === 'calendar' && !readOnly ? sidebarDocumentTarget : undefined);
   const calendarScheduleDrag = useCalendarScheduleDrag();
   const calendarSchedulePending = useRef(false);
+  const [calendarResizePreview, setCalendarResizePreview] = useState<{
+    scope: string; rowId: string; edge: CalendarResizeEdge; source: string; value: string;
+  }>();
   const calendarGrab = useRef<{ scope: string; rowId: string; day: string }>(undefined);
   const [calendarScheduleError, setCalendarScheduleError] = useState<{ scope: string; message: string }>();
   const [limit, setLimit] = useState(100);
@@ -720,6 +723,13 @@ export function DatabaseSurface({
     const monthIncludesToday = today.getFullYear() === year && today.getMonth() === month;
     const scheduleScope = JSON.stringify([databaseId, view.id, date?.id]);
     const canSchedule = !readOnly && date?.type === 'date' && !!onScheduleRow;
+    const preview = canSchedule && calendarResizePreview?.scope === scheduleScope && dated.some(({ row }) =>
+      row.id === calendarResizePreview.rowId && rowValue(data, row, date) === calendarResizePreview.source)
+      ? calendarResizePreview : undefined;
+    const [previewStart, previewEnd] = splitDatabaseDate(preview?.value);
+    const previewWeeks = preview ? packCalendarWeeks([...dayByKey.keys()], dated.map((entry) => entry.row.id === preview.rowId
+      ? { ...entry, start: previewStart.slice(0, 10), end: (previewEnd || previewStart).slice(0, 10), startTime: previewStart }
+      : entry), showWeekends) : undefined;
     const schedule = async (row: DbRow, day: string, scheduled?: CalendarEventSource, edge?: CalendarResizeEdge) => {
       if (!canSchedule || calendarSchedulePending.current) return;
       const current = rowValue(data, row, date);
@@ -801,16 +811,24 @@ export function DatabaseSurface({
     };
     const scheduleAt = (event: DragEvent<HTMLDivElement>, day: string) =>
       canSchedule && calendarScheduleDrag.receive(event, scheduleScope, day, (id, source) => scheduleDrop(id, day, source));
-    const calendarSpan = (span: CalendarWeekSpan<DbRow>, weekDays: readonly string[]) => {
+    const calendarSpan = (span: CalendarWeekSpan<DbRow>, weekDays: readonly string[], mode?: 'capture' | 'preview') => {
       const { row, firstDayIndex, lastDayIndex, lane, rangeStartsHere, rangeEndsHere } = span;
       const dates = weekDays.slice(firstDayIndex, lastDayIndex + 1);
-      const current = date && rowValue(data, row, date);
+      const current = mode === 'preview' ? preview?.value : date && rowValue(data, row, date);
       const resizeStart = rangeStartsHere ? dates[0] : undefined;
       const resizeEnd = rangeEndsHere ? dates.at(-1) : undefined;
-      const resize = canSchedule && typeof current === 'string' && (resizeStart || resizeEnd)
+      const resize = mode !== 'preview' && canSchedule && typeof current === 'string' && (resizeStart || resizeEnd)
         ? <CalendarResizeHandles title={rowTitle(row)} start={resizeStart} end={resizeEnd} onResize={(edge, day) => {
             const endpoint = edge === 'start' ? resizeStart : resizeEnd;
             if (endpoint) scheduleDrop(row.id, day, { day: endpoint, value: current }, edge);
+          }} onPreview={(edge, day) => {
+            const value = day && resizeDatabaseCalendarDate(current, edge, day);
+            if (value) {
+              setCalendarResizePreview({ scope: scheduleScope, rowId: row.id, edge, source: current, value });
+            } else {
+              setCalendarResizePreview((previous) => previous?.scope === scheduleScope && previous.rowId === row.id &&
+                previous.edge === edge && previous.source === current ? undefined : previous);
+            }
           }} />
         : null;
       const range = dates.length > 1 || !rangeStartsHere || !rangeEndsHere;
@@ -824,9 +842,13 @@ export function DatabaseSurface({
       };
       return (
         <div
-          key={row.id}
+          key={mode === 'preview' ? `preview:${row.id}` : row.id}
           className="qdb-calendar-span"
-          data-calendar-span-row={row.id}
+          data-calendar-span-row={mode === 'capture' ? undefined : row.id}
+          data-calendar-resize-capture={mode === 'capture' || undefined}
+          data-calendar-resize-draft={mode === 'preview' || undefined}
+          aria-hidden={mode ? true : undefined}
+          inert={mode === 'preview' || undefined}
           data-calendar-span-start={dates[0]}
           data-calendar-span-end={dates.at(-1)}
           data-calendar-range={range || undefined}
@@ -892,11 +914,21 @@ export function DatabaseSurface({
               ))}
             </div>
             <div className="qdb-calendar-grid">
-              {weeks.map((week) => (
-                <div
+              {weeks.map((week, index) => {
+                const draft = previewWeeks?.[index];
+                const draftByRow = draft && new Map(draft.spans.map((span) => [span.row.id, span]));
+                const draftSpan = preview && draftByRow?.get(preview.rowId);
+                const laneCount = Math.max(draft?.laneCount ?? 0, week.laneCount);
+                const renderSpans = (include: (span: CalendarWeekSpan<DbRow>) => boolean) => [
+                  ...week.spans.filter(include).map((span) => span.row.id === preview?.rowId
+                    ? calendarSpan(span, week.days, 'capture')
+                    : calendarSpan(draftByRow?.get(span.row.id) ?? span, week.days)),
+                  ...(draftSpan && include(draftSpan) ? [calendarSpan(draftSpan, week.days, 'preview')] : []),
+                ];
+                return <div
                   className="qdb-calendar-week-grid"
                   key={week.firstDay}
-                  style={{ gridTemplateRows: `26px ${week.laneCount ? `repeat(${week.laneCount}, max-content) ` : ''}minmax(0, 1fr)` }}
+                  style={{ gridTemplateRows: `26px ${laneCount ? `repeat(${laneCount}, max-content) ` : ''}minmax(0, 1fr)` }}
                 >
                   {week.days.map((key, index) => {
                     const day = dayByKey.get(key)!;
@@ -932,15 +964,13 @@ export function DatabaseSurface({
                             </button>
                           )}
                         </header>
-                        {week.spans.filter((span) => span.firstDayIndex === index && span.lastDayIndex === index)
-                          .map((span) => calendarSpan(span, week.days))}
+                        {renderSpans((span) => span.firstDayIndex === index && span.lastDayIndex === index)}
                       </div>
                     );
                   })}
-                  {week.spans.filter(({ firstDayIndex, lastDayIndex }) => firstDayIndex !== lastDayIndex)
-                    .map((span) => calendarSpan(span, week.days))}
-                </div>
-              ))}
+                  {renderSpans(({ firstDayIndex, lastDayIndex }) => firstDayIndex !== lastDayIndex)}
+                </div>;
+              })}
             </div>
           </>
         )}

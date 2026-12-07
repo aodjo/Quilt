@@ -1592,6 +1592,83 @@ try {
   await resizeHandle(singleTitle, calendarTuesday, 'start').waitFor();
   console.log('Verified actual calendar range endpoints preview and resize independently, preserve timed values and original pages, and support undo and keyboard controls.');
 
+  stage = 'previewing live calendar resize across week boundaries before saving';
+  const previewEvent = 'calendar-live-resize';
+  const previewTitle = '주 경계를 넘겨 조정하는 일정';
+  const firstDate = '2026-12-04';
+  const existingEnd = '2026-12-09';
+  const widerDate = '2026-12-10';
+  const acrossWeekDate = '2026-12-16';
+  await request(`${calendarApi}/mutate`, 'POST', { type: 'view.update', id: calendarViewId,
+    patch: { calendarDisplayUnit: 'month', calendarShowWeekends: true } });
+  await request(`${calendarApi}/mutate`, 'POST', { type: 'row.add', row: {
+    id: previewEvent, cells: { title: previewTitle, [activeDateId]: `${firstDate}/${existingEnd}` }, createdAt: now, updatedAt: now,
+  } });
+  await page.clock.setFixedTime(new Date('2026-12-07T12:00:00+09:00'));
+  await page.goto(calendarUrl);
+  const previews = page.locator(`[data-calendar-resize-draft][data-calendar-span-row="${previewEvent}"]`);
+  const oldPreviewGrip = resizeHandle(previewTitle, existingEnd, 'end');
+  const initialFirst = await calendarSpanAt(firstDate, previewEvent).boundingBox();
+  const initialLast = await calendarSpanAt(existingEnd, previewEvent).boundingBox();
+  assert.ok(initialFirst && initialLast);
+  const beginPreview = async () => {
+    await oldPreviewGrip.locator('xpath=ancestor::*[@data-calendar-resizable][1]').hover();
+    const originalGrip = await oldPreviewGrip.elementHandle();
+    const position = await originalGrip.boundingBox();
+    assert.ok(position);
+    await page.mouse.move(position.x + position.width / 2, position.y + position.height / 2);
+    await page.mouse.down();
+    return originalGrip;
+  };
+  const aimResize = async (day: string) => {
+    const position = await weekDate(day).boundingBox();
+    assert.ok(position);
+    await page.mouse.move(position.x + position.width / 2, position.y + position.height / 2, { steps: 6 });
+    await weekDate(day).and(page.locator('[data-calendar-resize-preview]')).waitFor();
+  };
+  const oldBaseline = await request<DbData>(calendarApi);
+  const originalGrip = await beginPreview();
+  await aimResize(widerDate);
+  await previews.filter({ hasText: previewTitle }).first().waitFor();
+  const beginningDraft = calendarSpanAt(firstDate, previewEvent).and(previews);
+  const widenedDraft = calendarSpanAt(widerDate, previewEvent).and(previews);
+  assert.equal(await widenedDraft.getAttribute('data-calendar-span-end'), widerDate);
+  assert.equal(await widenedDraft.getByText(previewTitle, { exact: true }).count(), 1);
+  const firstDraftBox = await beginningDraft.boundingBox();
+  const widenedBox = await widenedDraft.boundingBox();
+  const widerCellBox = await weekDate(widerDate).boundingBox();
+  assert.ok(firstDraftBox && widenedBox && widerCellBox);
+  assert.ok(Math.abs(firstDraftBox.width - initialFirst.width) < 1);
+  assert.ok(Math.abs(widenedBox.width - initialLast.width - widerCellBox.width) < 1);
+
+  await aimResize(acrossWeekDate);
+  const acrossWeekDraft = calendarSpanAt(acrossWeekDate, previewEvent).and(previews);
+  assert.equal(await acrossWeekDraft.getAttribute('data-calendar-span-end'), acrossWeekDate);
+  const shortenedDate = '2026-12-05';
+  await aimResize(shortenedDate);
+  await acrossWeekDraft.waitFor({ state: 'detached' });
+  assert.equal(await calendarSpanAt(shortenedDate, previewEvent).and(previews).getAttribute('data-calendar-span-end'), shortenedDate);
+  assert.equal(await originalGrip.evaluate((handle) => handle.isConnected && handle.hasAttribute('data-resize-active') &&
+    !!handle.closest('[data-calendar-resize-capture]')), true);
+  assert.equal((await request<DbData>(calendarApi)).revision, oldBaseline.revision);
+  assert.equal((await calendarValue(previewEvent))?.[activeDateId], `${firstDate}/${existingEnd}`);
+  await page.keyboard.press('Escape');
+  await previews.first().waitFor({ state: 'hidden' });
+  await page.mouse.up();
+  assert.equal(await oldPreviewGrip.count(), 1);
+  assert.equal((await request<DbData>(calendarApi)).revision, oldBaseline.revision);
+
+  await beginPreview();
+  await aimResize(acrossWeekDate);
+  await recordSchedule(previewEvent, `${firstDate}/${acrossWeekDate}`, () => page.mouse.up(), false);
+  await previews.first().waitFor({ state: 'hidden' });
+  await resizeHandle(previewTitle, acrossWeekDate, 'end').waitFor();
+  await page.reload();
+  await resizeHandle(previewTitle, acrossWeekDate, 'end').waitFor();
+  assert.equal((await calendarValue(previewEvent))?.[activeDateId], `${firstDate}/${acrossWeekDate}`);
+  await page.clock.setFixedTime(new Date(now));
+  console.log('Verified live resize redraws weekly fragments, retains capture after a fragment disappears, cancels safely and saves only on release.');
+
   const currentEventLink = await request<{ viewRevision: string; data: DbData }>(calendarLinkApi);
   await request(calendarLinkApi, 'PATCH', { viewRevision: currentEventLink.viewRevision, view: originalEventLink.data.views[0] });
   await request(`${calendarApi}/mutate`, 'POST', { type: 'view.update', id: calendarViewId, patch: {

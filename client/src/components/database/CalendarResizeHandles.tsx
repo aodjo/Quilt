@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react';
 import { DATABASE_CALENDAR_DAY_MS, type CalendarResizeEdge } from '../../../../worker/src/lib/database-date';
 import { useI18n } from '../../i18n';
 import { calendarCellAtPoint } from '../../lib/calendarDayHit';
@@ -9,25 +9,55 @@ interface Props {
   start?: string;
   end?: string;
   onResize: (edge: CalendarResizeEdge, day: string) => void;
+  onPreview?: (edge: CalendarResizeEdge, day?: string) => void;
 }
 
-export function CalendarResizeHandles({ title, start, end, onResize }: Props) {
+export function CalendarResizeHandles({ title, start, end, onResize, onPreview }: Props) {
   const { t } = useI18n();
-  const pointer = useRef<{ id: number; edge: CalendarResizeEdge; day: string; calendar: HTMLElement }>(null);
+  const pointer = useRef<{
+    id: number;
+    edge: CalendarResizeEdge;
+    day: string;
+    target?: string;
+    calendar: HTMLElement;
+    handle: HTMLButtonElement;
+    preview?: Props['onPreview'];
+  }>(null);
   const [active, setActive] = useState<CalendarResizeEdge>();
   const preview = useRef<HTMLElement>(undefined);
-  const highlight = (cell?: HTMLElement) => {
+  const highlight = useCallback((cell?: HTMLElement) => {
     if (preview.current === cell) return;
     preview.current?.removeAttribute('data-calendar-resize-preview');
     cell?.setAttribute('data-calendar-resize-preview', '');
     preview.current = cell;
-  };
-  useEffect(() => () => preview.current?.removeAttribute('data-calendar-resize-preview'), []);
-  const clear = (event: PointerEvent<HTMLButtonElement>) => {
-    if (pointer.current?.id !== event.pointerId) return;
+  }, []);
+  const finish = useCallback(() => {
+    const current = pointer.current;
+    if (!current) return;
     pointer.current = null;
     highlight();
     setActive(undefined);
+    if (current.target) current.preview?.(current.edge);
+    if (current.handle.hasPointerCapture(current.id)) current.handle.releasePointerCapture(current.id);
+  }, [highlight]);
+  useEffect(() => () => {
+    preview.current?.removeAttribute('data-calendar-resize-preview');
+    const current = pointer.current;
+    if (current?.target) current.preview?.(current.edge);
+  }, []);
+  useEffect(() => {
+    if (!active) return;
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !pointer.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      finish();
+    };
+    document.addEventListener('keydown', cancel, true);
+    return () => document.removeEventListener('keydown', cancel, true);
+  }, [active, finish]);
+  const cancelPointer = (event: PointerEvent<HTMLButtonElement>) => {
+    if (pointer.current?.id === event.pointerId) finish();
   };
 
   const handle = (edge: CalendarResizeEdge, day: string) => (
@@ -40,7 +70,7 @@ export function CalendarResizeHandles({ title, start, end, onResize }: Props) {
         if (!calendar) return;
         event.preventDefault();
         event.stopPropagation();
-        pointer.current = { id: event.pointerId, edge, day, calendar };
+        pointer.current = { id: event.pointerId, edge, day, calendar, handle: event.currentTarget, preview: onPreview };
         setActive(edge);
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
@@ -48,18 +78,23 @@ export function CalendarResizeHandles({ title, start, end, onResize }: Props) {
         const current = pointer.current;
         if (current?.id !== event.pointerId || current.edge !== edge) return;
         const cell = calendarCellAtPoint(current.calendar, event.clientX, event.clientY);
-        highlight(cell?.dataset.calendarDate === current.day ? undefined : cell);
+        const target = cell?.dataset.calendarDate === current.day ? undefined : cell?.dataset.calendarDate;
+        highlight(target ? cell : undefined);
+        if (target !== current.target) {
+          current.target = target;
+          current.preview?.(edge, target);
+        }
       }}
       onPointerUp={(event) => {
         const current = pointer.current;
         if (current?.id !== event.pointerId || current.edge !== edge) return;
         event.stopPropagation();
         const target = calendarCellAtPoint(current.calendar, event.clientX, event.clientY)?.dataset.calendarDate;
-        clear(event);
+        finish();
         if (target && target !== current.day) onResize(edge, target);
       }}
-      onPointerCancel={clear}
-      onLostPointerCapture={clear}
+      onPointerCancel={cancelPointer}
+      onLostPointerCapture={cancelPointer}
       onDragStart={(event) => {
         event.preventDefault();
         event.stopPropagation();
