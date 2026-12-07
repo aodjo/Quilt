@@ -19,6 +19,7 @@ import { readTableClipboard, writeTableClipboard } from '../../lib/databaseTable
 import { databaseRowSidebarDrag, SIDEBAR_DOCUMENT_DRAG, startDatabaseRowSidebarDrag, TABLE_ROW_DRAG, type DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
 import type { LibraryDatabaseDropPosition } from '../../../../worker/src/lib/library-move-types';
 import { canImportIntoDatabaseGroup } from '../../../../worker/src/lib/database-grouping';
+import { databaseRowTransferGroup } from '../../../../worker/src/lib/database-row-transfer-group';
 import { databaseRowTransferTitleFilter } from '../../../../worker/src/lib/database-row-transfer-title';
 import {
   databaseGroupLabel,
@@ -391,8 +392,11 @@ export function TableGrid({
   const hasTransferFilters = !!(view.filters.length || transferView?.saved.filters.length);
   const transferTitleContains = transferView && !transferView.hasLocalChanges && !view.sorts.length
     ? databaseRowTransferTitleFilter(data, transferView.saved) : undefined;
+  const savedTransferGroup = transferView && !transferView.hasLocalChanges
+    ? databaseRowTransferGroup(data, transferView.saved) : undefined;
+  const canTransferIntoGroup = savedTransferGroup && savedTransferGroup.id === databaseRowTransferGroup(data, view)?.id;
   const transferTarget = !readOnly && databaseId && sidebarDocumentTarget &&
-    !view.groupBy && !view.subGroupBy && view.subItemsFilter !== 'children' &&
+    (!view.groupBy || canTransferIntoGroup) && !view.subGroupBy && view.subItemsFilter !== 'children' &&
     (!hasTransferFilters || transferTitleContains) && !view.chartSlices?.length && !quickSearchActive
     ? { databaseId, ...sidebarDocumentTarget } : undefined;
   const canInsertSidebarPage = !groupProperty || canImportIntoDatabaseGroup(groupProperty);
@@ -561,12 +565,16 @@ export function TableGrid({
   const markRowDrop = (key: string, side: RowDropSide) => {
     if (rowDrop?.kind !== 'row' || rowDrop.key !== key || rowDrop.side !== side) setRowDrop({ kind: 'row', key, side });
   };
+  const dropGroup = (groupKey?: string) => {
+    const group = groupKey === undefined ? undefined : groupsByKey.get(groupKey);
+    if (groupProperty && group && groupBucketCellValue(groupProperty, group) !== undefined)
+      return { propertyId: groupProperty.id, key: group.key };
+  };
   const sidebarGroupPosition = (position: LibraryDatabaseDropPosition, groupKey?: string): LibraryDatabaseDropPosition | undefined => {
     if (!canInsertSidebarPage) return;
     if (!groupProperty) return position;
-    const group = groupKey === undefined ? undefined : groupsByKey.get(groupKey);
-    if (!group || groupBucketCellValue(groupProperty, group) === undefined) return;
-    return { ...position, group: { propertyId: groupProperty.id, key: group.key } };
+    const group = dropGroup(groupKey);
+    if (group) return { ...position, group };
   };
   const sidebarEdgePosition = (edge: RowDropSide, groupKey?: string) => {
     const group = groupKey === undefined ? undefined : groupsByKey.get(groupKey);
@@ -649,12 +657,14 @@ export function TableGrid({
     const handleCrossTableMove = (event: DragEvent<HTMLTableRowElement>, position: RowDropPosition | undefined) => {
       const drag = databaseRowSidebarDrag(event.currentTarget, event.dataTransfer);
       if (!drag || drag.sourceId === databaseId) return false;
+      const group = dropGroup(position?.target.groupKey);
       const placement = transferIntoEmpty
         ? { position: 'last' } as const
-        : position?.edge && !position.target.row.parentRowId
+        : position?.edge && !position.target.row.parentRowId && (!grouped || group)
           ? {
               position: position.edge, rowId: position.target.row.id,
               ...(transferTitleContains && { titleContains: transferTitleContains }),
+              ...(group && { group }),
             }
           : undefined;
       if (!transferTarget || !placement) {
@@ -724,7 +734,7 @@ export function TableGrid({
     rowDropProps(tableEdgeKey(groupKey, edge), () => tableEdgePosition(
       groupKey === undefined ? placements : groupsByKey.get(groupKey)?.placements ?? [], edge,
     ), edge === 'before' ? 'after' : 'before', sidebarEdgePosition(edge, groupKey),
-    edge === 'after' && groupKey === undefined && data.rows.length === 0 &&
+    edge === 'after' && !grouped && groupKey === undefined && data.rows.length === 0 &&
       !hasTransferFilters && !view.sorts.length && !confirmReorderSorts);
   const pageEdgeDrag = useEffectEvent((event: globalThis.DragEvent) => {
     const source = draggedPlacement();
