@@ -1,6 +1,7 @@
 import type { DbChartGroupScope, DbData, DbGroupSettings, DbView } from './database-types';
 import type { Block } from '../../../client/src/lib/editor/block-types';
 import { chartAggregations, chartDateBucket, chartPropertyAllowed } from './database-chart';
+import { databaseCalendarDateProperties } from './database-formula';
 import { filterConditions, pruneFilterExpressions } from './database-filters';
 import { pruneViewConditionalColors } from './database-conditional-colors';
 import { databaseDateFilterPropertyAllowed, isTypedDatabaseDateFilter } from './database-date-filter';
@@ -147,9 +148,11 @@ export function linkedViewForCurrentSchema(view: DbView, data: DbData): DbView {
     }
     return repaired;
   };
-  const date = (id?: string) => {
+  const date = (id?: string, calendar = false) => {
     const property = id ? properties.get(id) : undefined;
-    return property && chartDateBucket(property, undefined) ? id : undefined;
+    const allowed = property && (chartDateBucket(property, undefined) || (calendar && (property.type === 'formula' || property.type === 'rollup') &&
+      databaseCalendarDateProperties(data.schema.properties).some((entry) => entry.id === id)));
+    return allowed ? id : undefined;
   };
   const groupValid = (scope: DbChartGroupScope, axis: 'category' | 'series') => {
     const property = properties.get(scope.propertyId);
@@ -223,7 +226,7 @@ export function linkedViewForCurrentSchema(view: DbView, data: DbData): DbView {
     ...grouping,
     groupSettings: groupSettings(view.groupSettings, 'group'),
     subGroupSettings: groupSettings(view.subGroupSettings, 'subgroup'),
-    dateProperty: date(view.dateProperty),
+    dateProperty: date(view.dateProperty, view.type === 'calendar'),
     timelineEndProperty: date(view.timelineEndProperty),
     mapBy: view.type === 'map' && view.mapBy && properties.get(view.mapBy)?.type === 'place' ? view.mapBy : undefined,
     timelineColumns: view.timelineColumns?.filter(({ propertyId }) => properties.has(propertyId)),

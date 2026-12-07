@@ -45,7 +45,7 @@ import { DATABASE_FORM_QUESTION_TYPES, databaseFormResponseSchema, isDatabaseFor
   orderDatabaseFormQuestions, visibleDatabaseFormQuestions, withoutDatabaseFormViews } from './database-form';
 import { databasePlace, databasePlaceText } from './database-place';
 import { validFormCover, validFormIcon } from './database-form-appearance';
-import { buttonFormulaOutputError, validateFormula } from './database-formula';
+import { buttonFormulaOutputError, databaseCalendarDateProperties, validateFormula } from './database-formula';
 import { databaseButtonConfirmations, databaseButtonEdits, databaseButtonOpeningOrderValid, databaseButtonRowEdits, databaseButtonSteps, databaseButtonUrl, databaseButtonVariableError } from './database-button';
 import { isCompleteDatabaseFilter } from './database-filter-match';
 import {
@@ -1936,8 +1936,16 @@ function view(
     if (value[key] === undefined || value[key] === '') continue;
     const propertyId = requireProperty(value[key]);
     const property = properties.find((entry) => entry.id === propertyId)!;
-    if (!DATABASE_DATE_TYPES.some((type) => type === property.type))
-      fail('Calendar and timeline require a date property');
+    if (!DATABASE_DATE_TYPES.some((type) => type === property.type)) {
+      const calendarSource = result.type === 'calendar' && key === 'dateProperty';
+      const existingCalendarSource = key === 'dateProperty' && previousView?.type === 'calendar' &&
+        previousView.dateProperty === propertyId;
+      if (!(calendarSource && (property.type === 'formula' || property.type === 'rollup') &&
+        databaseCalendarDateProperties(properties).some(({ id }) => id === propertyId))) {
+        if ((calendarSource && previous === 'stored') || existingCalendarSource) continue;
+        fail('Calendar and timeline require a date property');
+      }
+    }
     result[key] = propertyId;
   }
   if (result.type === 'calendar' && value.calendarShowWeekends !== undefined) {

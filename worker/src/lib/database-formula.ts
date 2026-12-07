@@ -1,5 +1,5 @@
 import type { DbAggregation, DbData, DbProperty, DbRow, DbValue } from './database-types';
-import { splitDatabaseDate } from './database-date';
+import { DATABASE_DATE_TYPES, splitDatabaseDate } from './database-date';
 import { databaseStatusValue } from './database-status';
 import { databaseUniqueId } from './database-unique-id';
 
@@ -381,6 +381,59 @@ export function validateFormula(source: string, variables?: ReadonlySet<string> 
   } catch (error) {
     return error instanceof Error ? error.message : 'Invalid formula.';
   }
+}
+
+type CalendarFormulaOutput = 'date' | 'empty' | 'other';
+
+const CALENDAR_DATE_FUNCTIONS = new Set([
+  'dateAdd', 'dateSubtract', 'dateStart', 'dateEnd', 'dateRange', 'now', 'today', 'parseDate', 'fromTimestamp',
+]);
+
+function calendarFormulaOutput(
+  expr: Expr, propertyOutput: (name: string, byId: boolean) => CalendarFormulaOutput,
+): CalendarFormulaOutput {
+  const merge = (branches: Expr[]): CalendarFormulaOutput => {
+    const outputs = branches.map((branch) => calendarFormulaOutput(branch, propertyOutput));
+    return outputs.includes('other') ? 'other' : outputs.includes('date') ? 'date' : 'empty';
+  };
+  if (expr.kind === 'literal') return expr.value === null ? 'empty' : 'other';
+  if (expr.kind === 'conditional') return merge([expr.yes, expr.no]);
+  if (expr.kind !== 'call') return 'other';
+  const { name, args } = expr;
+  if (CALENDAR_DATE_FUNCTIONS.has(name)) return 'date';
+  if (name === 'if') return merge(args.slice(1));
+  if (name === 'ifs') return merge(args.filter((_, index) => index % 2 === 1 || index === args.length - 1));
+  const reference = args[0];
+  if ((name === 'prop' || name === 'propId') && reference?.kind === 'literal' && typeof reference.value === 'string')
+    return propertyOutput(reference.value, name === 'propId');
+  return 'other';
+}
+
+/** Calendar eligibility follows the expression's date type, not its displayed string. */
+export function databaseCalendarDateProperties(properties: readonly DbProperty[]): DbProperty[] {
+  const ids = new Map(properties.map((property) => [property.id, property]));
+  const names = new Map<string, DbProperty | null>();
+  for (const property of properties) names.set(property.name, names.has(property.name) ? null : property);
+  const inferred = new Map<string, CalendarFormulaOutput>();
+  const output = (property: DbProperty | null | undefined): CalendarFormulaOutput => {
+    if (!property) return 'other';
+    if (DATABASE_DATE_TYPES.some((type) => type === property.type) || (property.type === 'rollup' &&
+      (property.rollup?.aggregation === 'earliest_date' || property.rollup?.aggregation === 'latest_date'))) return 'date';
+    if (property.type !== 'formula' || !property.formula?.trim()) return 'other';
+    const previous = inferred.get(property.id);
+    if (previous) return previous;
+    inferred.set(property.id, 'other');
+    try {
+      const expr = new Parser(property.formula).parse();
+      const result = calendarFormulaOutput(expr, (key, byId) =>
+        output(!byId && names.has(key) ? names.get(key) : ids.get(key)));
+      inferred.set(property.id, result);
+      return result;
+    } catch {
+      return 'other';
+    }
+  };
+  return properties.filter((property) => output(property) === 'date');
 }
 
 type FormulaOutput = 'text' | 'number' | 'checkbox' | 'list' | 'empty' | 'unknown';

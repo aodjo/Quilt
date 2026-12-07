@@ -51,7 +51,10 @@ import {
 } from '../../lib/databaseSubItems';
 import type { DbBulkRowMutation, DbChartSlice, DbDashboardFilter, DbDashboardRow, DbGroupSettings, DbTimelineScale } from '../../../../worker/src/lib/database-types';
 import type { DashboardViewMutation } from './DashboardWidgetViewSettings';
-import { databaseWallTimeAt, databaseZoneClock, moveDatabaseCalendarDate, resizeDatabaseCalendarDate, splitDatabaseDate, type CalendarResizeEdge } from '../../../../worker/src/lib/database-date';
+import {
+  databaseWallTimeAt, databaseZoneClock, moveDatabaseCalendarDate, resizeDatabaseCalendarDate, splitDatabaseDate,
+  validDatabaseDate, type CalendarResizeEdge,
+} from '../../../../worker/src/lib/database-date';
 import { createDatabaseDateFilterContext } from '../../../../worker/src/lib/database-date-filter';
 import { filterConditions } from '../../../../worker/src/lib/database-filters';
 import { useDatabaseDayClock } from '../../hooks/useDatabaseDayClock';
@@ -716,6 +719,7 @@ export function DatabaseSurface({
       : new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' }).format(monthStart);
     const goToPeriod = (direction: -1 | 1) => setCalendarAnchor((current) =>
       weekly ? shiftCalendarDays(current, direction * 7) : new Date(year, month + direction, 1));
+    const computedDateSource = date?.type === 'formula' || date?.type === 'rollup';
     const dated = rows.map((row) => {
       const [rawStart, end] = splitDatabaseDate(date ? rowValue(data, row, date) : null);
       let start = rawStart;
@@ -723,6 +727,9 @@ export function DatabaseSurface({
         const instant = Date.parse(rawStart);
         start = Number.isFinite(instant) ? new Date(databaseWallTimeAt(systemClock, instant)).toISOString() : '';
       }
+      if (computedDateSource && (!validDatabaseDate(start) ||
+        (end && (!validDatabaseDate(end) || Date.parse(end) < Date.parse(start)))))
+        return { row, start: '', end: '', startTime: '' };
       return { row, start: start.slice(0, 10), end: (end || start).slice(0, 10), startTime: start };
     });
     const dayByKey = new Map(days.map((day) => [dayKey(day), day]));
@@ -899,7 +906,7 @@ export function DatabaseSurface({
       <div className="qdb-calendar" data-calendar-display-unit={weekly ? 'week' : 'month'} data-show-weekends={showWeekends}>
         <header>
           <strong>{calendarPeriodLabel}</strong>
-          {date && <DatabaseUnscheduledPicker rows={unscheduled} rowTitle={rowTitle} onOpenRow={onOpenRow}
+          {date?.type === 'date' && <DatabaseUnscheduledPicker rows={unscheduled} rowTitle={rowTitle} onOpenRow={onOpenRow}
             onScheduleRow={canSchedule ? (row) => schedule(row, dayKey(defaultScheduleDay)) : undefined}
             onDragStart={canSchedule ? (event, row) => calendarScheduleDrag.start(event, scheduleScope, row.id) : undefined}
             onDragEnd={calendarScheduleDrag.clear} />}

@@ -15,6 +15,7 @@ import {
   type DbFormView,
 } from '../../../../worker/src/lib/database-types';
 import { DATABASE_DATE_TYPES } from '../../../../worker/src/lib/database-date';
+import { databaseCalendarDateProperties } from '../../../../worker/src/lib/database-formula';
 import { supportsDatabaseConditionalColor } from '../../../../worker/src/lib/database-conditional-colors';
 import { pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
 import { supportsDatabaseFormQuestion } from '../../../../worker/src/lib/database-form';
@@ -130,6 +131,8 @@ export function ViewSettings({
   const computedDateProperties = useMemo(() => computedDatabaseDateProperties({ schema: data.schema, computed: data.computed }),
     [data.schema, data.computed]);
   const tableColumns = timelineColumns(properties, draft.timelineColumns);
+  const calendarDates = useMemo(() => draft.type === 'calendar' ? databaseCalendarDateProperties(properties) : [],
+    [draft.type, properties]);
   const dates = properties.filter((property) =>
     DATABASE_DATE_TYPES.some((type) => type === property.type),
   );
@@ -434,6 +437,8 @@ export function ViewSettings({
                   aria-pressed={draft.type === type}
                   onClick={() => patch({
                     type,
+                    ...(draft.type === 'calendar' && type !== 'calendar' && properties.some(({ id, type }) =>
+                      id === draft.dateProperty && (type === 'formula' || type === 'rollup')) && { dateProperty: '' }),
                     ...((creating || view.type !== 'calendar') && draft.type === 'calendar' && type !== 'calendar' && {
                       hiddenProperties: initialHiddenProperties,
                     }),
@@ -568,7 +573,7 @@ export function ViewSettings({
                   onChange={(event) => patch({ dateProperty: event.target.value })}
                 >
                   <option value="">{t('dbx.automatic')}</option>
-                  {dates.map((property) => (
+                  {(draft.type === 'calendar' ? calendarDates : dates).map((property) => (
                     <option key={property.id} value={property.id}>
                       {property.name}
                     </option>
