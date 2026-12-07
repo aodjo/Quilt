@@ -426,6 +426,70 @@ try {
   assert.deepEqual(selfRelationData.rows.find(({ id }) => id === linkedGroupRow.rowId)?.cells[selfRelation.id], [selfRelationRow.rowId]);
   console.log('Verified one-way relation groups, reciprocal self-relation drops, linked view positions and rollback after access changes.');
 
+  stage = 'dropping a sidebar document onto a gallery card nests it and gaps do nothing';
+  const galleryTarget = await makePage('갤러리 카드 문서 이동 검증', { type: 'database' });
+  const galleryApi = `/api/database/${galleryTarget.id}`;
+  const galleryRows = ['gallery-first-card', 'gallery-second-card'];
+  await request(`${galleryApi}/mutate`, 'POST', { type: 'property.add', property: status });
+  for (const id of galleryRows) {
+    await request(`${galleryApi}/mutate`, 'POST', { type: 'row.add', row: {
+      id, cells: { title: id, [status.id]: 'drop-active' }, createdAt: now, updatedAt: now,
+    } });
+  }
+  for (const grouped of [true, false]) {
+    const viewId = grouped ? 'grouped-gallery' : 'plain-gallery';
+    await request(`${galleryApi}/mutate`, 'POST', { type: 'view.add', view: {
+      id: viewId, name: viewId, type: 'gallery', filters: [], sorts: [], rowOrder: galleryRows,
+      ...(grouped && { groupBy: status.id, groupSettings: { propertyId: status.id, hideEmpty: true } }),
+    } });
+    const galleryDocument = await makePage(`갤러리 카드 아래에 둘 문서 ${viewId}`);
+    const galleryBody = `카드 아래로 옮겨도 유지되는 문서 본문 ${viewId}`;
+    await saveBody(galleryDocument, galleryBody);
+    await page.goto(`${origin}/${galleryTarget.id}?view=${viewId}`);
+    const gallery = page.locator(grouped ? `.qdb-card-group[data-group-key='${groupKey('drop-active')}'] .qdb-gallery` : '.qdb-gallery');
+    const firstCard = gallery.locator(`.qdb-card[data-row-id="${galleryRows[0]}"]`);
+    const secondCard = gallery.locator(`.qdb-card[data-row-id="${galleryRows[1]}"]`);
+    await secondCard.waitFor();
+    const sourceLink = page.locator(`.sidebar .nav-row-link[href="/${galleryDocument.id}"]`);
+    await sourceLink.scrollIntoViewIfNeeded();
+    const [sourceBox, firstBox, secondBox] = await Promise.all([sourceLink.boundingBox(), firstCard.boundingBox(), secondCard.boundingBox()]);
+    assert.ok(sourceBox && firstBox && secondBox);
+    const firstRight = firstBox.x + firstBox.width;
+    assert.ok(firstRight < secondBox.x && Math.abs(firstBox.y - secondBox.y) <= 1, 'Gallery cards must leave a horizontal gap');
+    const sourceX = sourceBox.x + sourceBox.width / 2;
+    const sourceY = sourceBox.y + sourceBox.height / 2;
+    const hoverY = secondBox.y + 30;
+    await page.mouse.move(sourceX, sourceY);
+    await page.mouse.down();
+    await page.mouse.move(sourceX + 14, sourceY, { steps: 4 });
+    await page.mouse.move(secondBox.x + 16, hoverY, { steps: 6 });
+    await page.mouse.move(secondBox.x + 17, hoverY);
+    await secondCard.and(page.locator('[data-gallery-document-drop]')).waitFor();
+    const gapX = (firstRight + secondBox.x) / 2;
+    await page.mouse.move(gapX, hoverY, { steps: 4 });
+    await page.mouse.move(gapX, hoverY + 1);
+    await gallery.locator('[data-gallery-document-drop]').waitFor({ state: 'detached' });
+    await page.mouse.up();
+    assert.equal((await request<Page>(pageApi(galleryDocument.id))).parentId, null);
+    assert.deepEqual((await request<DbData>(galleryApi)).rows.map(({ id }) => id), galleryRows);
+
+    const galleryDrop = await dragDocumentTo(galleryDocument, secondCard);
+    const galleryData = await request<DbData>(galleryApi);
+    assert.deepEqual(galleryData.rows.map(({ id }) => id), galleryRows);
+    const parentId = galleryData.rows.find(({ id }) => id === galleryRows[1])?.pageId;
+    assert.ok(parentId);
+    assert.deepEqual(galleryDrop.request().postDataJSON(), {
+      ids: [galleryDocument.id], destination: { kind: 'page', pageId: parentId },
+      rowDestination: { databaseId: galleryTarget.id, rowId: galleryRows[1] },
+    });
+    assert.equal((await readBody(galleryDocument, galleryBody)).parentId, parentId);
+    await secondCard.getByRole('button', { name: galleryRows[1], exact: true }).click();
+    const movedLink = page.locator('.qdb-row-child-pages').getByRole('link', { name: galleryDocument.title, exact: true });
+    await movedLink.waitFor();
+    assert.equal(await movedLink.getAttribute('href'), `/${galleryDocument.id}`);
+  }
+  console.log('Verified grouped and ungrouped gallery cards nest the original document and horizontal gaps do not create cards.');
+
   stage = 'dropping a sidebar document into a People group';
   const people = { id: 'import-owner', name: '담당자', type: 'person' as const };
   const ownedDocument = await makePage('담당자 그룹에 놓을 문서');

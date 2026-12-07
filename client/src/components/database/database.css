@@ -537,6 +537,10 @@
   min-height: 130px;
   margin: 0;
 }
+.qdb-gallery > .qdb-card[data-gallery-document-drop] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .qdb-list {
   padding: 8px 0;
 }

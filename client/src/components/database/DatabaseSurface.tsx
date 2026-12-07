@@ -59,6 +59,7 @@ import type { LinkedDestination } from './ChartDrilldown';
 import type { TableColumnActions } from './TableColumnMenu';
 import { SubItemToggle } from './SubItemToggle';
 import { BoardGrid } from './BoardGrid';
+import { GalleryDocumentDropSurface } from './GalleryDocumentDropSurface';
 import { DatabaseCardGroups, type DatabaseCardRowDrag } from './DatabaseCardGroups';
 import { RowDiscussionMarker } from './RowDiscussionMarker';
 import { openRowDiscussionMenu, rowDiscussionCount, type DatabaseRowDiscussions } from './rowDiscussions';
@@ -580,26 +581,23 @@ export function DatabaseSurface({
     const renderRow = view.type === 'gallery' ? card : listRow;
     const listDropError = view.type === 'list' && listDocumentDrop.error &&
       <p role="alert" className="qdb-error">{listDocumentDrop.error}</p>;
-    if (grouping) {
-      return (
-        <>
-          {listDropError}
-          <DatabaseCardGroups
-            key={`${view.id}:${view.type}:${grouping.property.id}`}
-            layout={view.type}
-            {...grouping}
-            limit={limit}
-            renderRow={renderRow}
-            onLoadMore={loadMore}
-            onAdd={addInGroup}
-            groupValue={(row) => rowValue(data, row, grouping.property)}
-            canDragRow={(row) => !outline?.entries.get(row.id)?.depth}
-            onUpdate={readOnly ? undefined : onUpdateCells}
-          />
-        </>
-      );
-    }
-    return (
+    const content = grouping ? (
+      <>
+        {listDropError}
+        <DatabaseCardGroups
+          key={`${view.id}:${view.type}:${grouping.property.id}`}
+          layout={view.type}
+          {...grouping}
+          limit={limit}
+          renderRow={renderRow}
+          onLoadMore={loadMore}
+          onAdd={addInGroup}
+          groupValue={(row) => rowValue(data, row, grouping.property)}
+          canDragRow={(row) => !outline?.entries.get(row.id)?.depth}
+          onUpdate={readOnly ? undefined : onUpdateCells}
+        />
+      </>
+    ) : (
       <>
         {listDropError}
         <div className={view.type === 'gallery' ? 'qdb-gallery' : 'qdb-list'}>
@@ -608,6 +606,12 @@ export function DatabaseSurface({
         {more}
         {!rows.length && <p className="qdb-empty">{t('dbx.noRows')}</p>}
       </>
+    );
+    if (view.type !== 'gallery' || !sidebarDocumentTarget || readOnly) return content;
+    return (
+      <GalleryDocumentDropSurface databaseId={databaseId} viewId={view.id} target={sidebarDocumentTarget}>
+        {content}
+      </GalleryDocumentDropSurface>
     );
   }
   if (view.type === 'map') {
