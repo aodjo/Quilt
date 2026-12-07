@@ -605,7 +605,6 @@ function RowPanel({
     overlay = useRef<HTMLDivElement>(null),
     animations = useRef<Animation[]>([]);
   const closeButton = useRef<HTMLButtonElement>(null),
-    origin = useRef(document.activeElement as HTMLElement | null),
     active = useRef(true),
     closingRef = useRef(false);
   const flush = useRef<() => Promise<boolean>>(noopFlush);
@@ -673,17 +672,6 @@ function RowPanel({
     );
     return () => registerNavigationFlush?.(null);
   }, [registerNavigationFlush]);
-  useLayoutEffect(() => {
-    if (!centered) return;
-    const background = document.querySelector<HTMLElement>(
-      published ? '.published-page' : publicLink ? '.link-page' : '.app-layout',
-    );
-    if (!background || background.inert) return;
-    background.inert = true;
-    return () => {
-      background.inert = false;
-    };
-  }, [centered, publicLink, published]);
   useLayoutEffect(() => {
     if (
       !window.matchMedia('(prefers-reduced-motion: reduce)').matches &&
@@ -753,11 +741,9 @@ function RowPanel({
   }, [centered, hiddenTransform, onClose]);
   useEffect(() => {
     active.current = true;
-    const previous = origin.current;
     closeButton.current?.focus({ preventScroll: true });
     return () => {
       active.current = false;
-      if (previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, []);
   useEffect(() => {
@@ -1003,6 +989,25 @@ function RowPanel({
 }
 
 export function RowDetail(props: RowDetailProps) {
+  const { mode, published, publicLink } = props;
+  const origin = useRef(document.activeElement);
+  useLayoutEffect(() => {
+    if (mode !== 'center') return;
+    const background = document.querySelector<HTMLElement>(
+      published ? '.published-page' : publicLink ? '.link-page' : '.app-layout',
+    );
+    if (!background || background.inert) return;
+    background.inert = true;
+    return () => {
+      background.inert = false;
+    };
+  }, [mode, publicLink, published]);
+  useEffect(() => {
+    const previous = origin.current;
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
   return <RowPanel key={`${props.databaseId}:${props.row.id}`} {...props} />;
 }
 

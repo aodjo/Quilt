@@ -285,7 +285,8 @@ try {
   const peekClose = peekPanel.locator('.qdb-row-header > button').first();
   const peekShortcut = await page.evaluate(() => /^Mac/.test(navigator.platform) ? 'Control+Shift+' : 'Control+');
   const linkedHostUrl = page.url();
-  await rowAt(linkedOrderAfter[0]).locator('.qdb-open-row').click();
+  const linkedPeekOpener = rowAt(linkedOrderAfter[0]).locator('.qdb-open-row');
+  await linkedPeekOpener.click();
   await peekHeading(source.title).waitFor();
   await page.keyboard.press(`${peekShortcut}J`);
   await peekHeading(linkedDocument.title).waitFor();
@@ -308,6 +309,7 @@ try {
   assert.equal(await peekHeading(source.title).count(), 1);
   await peekClose.click();
   await peekPanel.waitFor({ state: 'hidden' });
+  assert.equal(await linkedPeekOpener.evaluate((button) => button === document.activeElement), true);
 
   const unfilteredLink = await request<{ viewRevision: string; data: DbData }>(linkApi);
   const unfilteredLinkView = unfilteredLink.data.views[0];
@@ -1699,7 +1701,8 @@ try {
     await page.keyboard.press(`${peekShortcut}${direction}`);
     await peekHeading(event.title).waitFor();
   };
-  await openCalendarKeyEvent(spanningCalendarEvent, '2026-12-13');
+  const calendarPeekOpener = calendarSpanAt('2026-12-13', spanningCalendarEvent.id).locator('button.qdb-calendar-row');
+  await calendarPeekOpener.click();
   await peekHeading(spanningCalendarEvent.title).waitFor();
   assert.equal(await page.locator('.qdb-row-overlay').getAttribute('data-mode'), 'center');
   await stepCalendarPeek('J', earlierCalendarEvent);
@@ -1710,6 +1713,7 @@ try {
   await stepCalendarPeek('K', firstCalendarEvent);
   await peekClose.click();
   await peekPanel.waitFor({ state: 'hidden' });
+  assert.equal(await calendarPeekOpener.evaluate((button) => button === document.activeElement), true);
   await openCalendarKeyEvent(lastCalendarEvent, '2026-12-15');
   await peekHeading(lastCalendarEvent.title).waitFor();
   await stepCalendarPeek('J', lastCalendarEvent);

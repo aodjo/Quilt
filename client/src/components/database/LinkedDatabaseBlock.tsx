@@ -692,7 +692,6 @@ export function LinkedDatabaseBlock({
         }
       />
       {peek && currentRow && <RowDetail
-        key={currentRow.id}
         databaseId={loadedSourceId}
         row={currentRow}
         data={data}

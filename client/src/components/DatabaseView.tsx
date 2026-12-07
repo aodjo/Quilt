@@ -1912,7 +1912,6 @@ function DatabasePanel({
       )}
       {row && (
         <RowDetail
-          key={row.id}
           databaseId={pageId}
           row={row}
           data={publicLink ? { ...data, rowLayoutTabs: publicRowLayout } : data}
