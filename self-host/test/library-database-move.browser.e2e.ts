@@ -1354,7 +1354,8 @@ try {
   await nextWeek.click();
   const nextWeekDates = await visibleWeekDays();
   assert.equal(Date.parse(nextWeekDates[0]) - Date.parse(thisWeekDates[0]), 7 * 86_400_000);
-  assert.notEqual(await weekHeading.innerText(), weekHeadingText);
+  if (thisWeekDates[0].slice(0, 7) === nextWeekDates.at(-1)!.slice(0, 7))
+    assert.equal(await weekHeading.innerText(), weekHeadingText);
   const previousWeek = calendarToolbar.getByRole('button', { name: '이전 주', exact: true });
   await previousWeek.click();
   assert.deepEqual(await visibleWeekDays(), thisWeekDates);

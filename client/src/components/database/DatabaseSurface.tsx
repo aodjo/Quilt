@@ -2,7 +2,7 @@ import { lazy, Suspense, useState, useRef, useId, useMemo, type DragEvent, type 
 import { useSearchParams } from 'react-router-dom';
 import type { DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
 import { calendarDayAtPoint } from '../../lib/calendarDayHit';
-import { packCalendarWeeks, type CalendarWeekSpan } from '../../lib/calendarWeeks';
+import { formatCalendarWeekLabel, packCalendarWeeks, type CalendarWeekSpan } from '../../lib/calendarWeeks';
 import type { SidebarDocumentTarget } from './useSidebarDocumentImport';
 import { useListSidebarDocumentDrop } from './useListSidebarDocumentDrop';
 import { useCalendarSidebarDocumentDrop } from './useCalendarSidebarDocumentDrop';
@@ -712,7 +712,7 @@ export function DatabaseSurface({
     const days = Array.from({ length: weekly ? 7 : monthScroll.dayCount }, (_, index) => shiftCalendarDays(start, index));
     const showWeekends = view.calendarShowWeekends !== false;
     const calendarPeriodLabel = weekly
-      ? new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long', day: 'numeric' }).formatRange(start, days[6]!)
+      ? formatCalendarWeekLabel(locale, start, days[6]!)
       : new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' }).format(monthStart);
     const goToPeriod = (direction: -1 | 1) => setCalendarAnchor((current) =>
       weekly ? shiftCalendarDays(current, direction * 7) : new Date(year, month + direction, 1));

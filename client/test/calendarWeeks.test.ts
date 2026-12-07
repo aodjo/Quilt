@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { packCalendarWeeks, type CalendarWeek } from '../src/lib/calendarWeeks';
+import { formatCalendarWeekLabel, packCalendarWeeks, type CalendarWeek } from '../src/lib/calendarWeeks';
 
 const days = Array.from({ length: 14 }, (_, index) =>
   new Date(Date.UTC(2026, 11, 6 + index)).toISOString().slice(0, 10));
@@ -101,4 +101,16 @@ test('events sharing a day sort date-only first, then by the displayed clock wit
     ['11:15 first', 3], ['11:15 second', 4], ['12:45', 5],
   ]);
   verifyLanes(week);
+});
+
+test('weekly calendar labels omit day numbers and include a year for each side only across years', () => {
+  const periods = [
+    [new Date(2026, 11, 6), new Date(2026, 11, 12), '2026년 12월', 'December 2026'],
+    [new Date(2026, 10, 29), new Date(2026, 11, 5), '11월 - 2026년 12월', 'November - December 2026'],
+    [new Date(2026, 11, 27), new Date(2027, 0, 2), '2026년 12월 - 2027년 1월', 'December 2026 - January 2027'],
+  ] as const;
+  for (const [first, last, korean, english] of periods) {
+    assert.equal(formatCalendarWeekLabel('ko', first, last), korean);
+    assert.equal(formatCalendarWeekLabel('en', first, last), english);
+  }
 });

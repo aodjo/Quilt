@@ -25,6 +25,15 @@ export interface CalendarWeek<Row> {
   laneCount: number;
 }
 
+export function formatCalendarWeekLabel(locale: string, first: Date, last: Date): string {
+  const monthAndYear = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' });
+  const lastLabel = monthAndYear.format(last);
+  const sameYear = first.getFullYear() === last.getFullYear();
+  if (sameYear && first.getMonth() === last.getMonth()) return lastLabel;
+  const firstLabel = sameYear ? new Intl.DateTimeFormat(locale, { month: 'long' }).format(first) : monthAndYear.format(first);
+  return `${firstLabel} - ${lastLabel}`;
+}
+
 function clockTime(start: string | undefined): number {
   const clock = start?.match(/^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?/);
   if (!clock) return -1;
