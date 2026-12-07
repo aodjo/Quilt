@@ -1224,7 +1224,7 @@ function DatabasePanel({
     }
     const rowOrder = databaseViewRowOrder(data, view, rowIds, beforeId, true);
     if (!rowOrder) return;
-    await mutate({ type: 'view.row.order', id: view.id, rowOrder, expectedSorts: savedView?.sorts ?? [], historyId });
+    await mutate({ type: 'view.row.order', id: view.id, rowOrder, expectedSorts: savedView?.sorts ?? [], expectedRevision: data.revision, historyId });
     if (viewDraft?.sorts) updateViewDraft({ sorts: undefined });
   };
   const shownFilters = draftFilters ?? view.filters;

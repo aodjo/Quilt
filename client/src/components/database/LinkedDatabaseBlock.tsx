@@ -464,7 +464,7 @@ export function LinkedDatabaseBlock({
       } else if (clearSorts) {
         const rowOrder = databaseViewRowOrder(data, selectedView, rowIds, beforeId, true);
         if (!rowOrder) return;
-        action = { type: 'view.row.order', id: linkId, rowOrder, expectedSorts: sharedView.sorts, historyId };
+        action = { type: 'view.row.order', id: linkId, rowOrder, expectedSorts: sharedView.sorts, expectedRevision: data.revision, historyId };
       } else {
         action = { type: 'view.row.move', id: linkId, rowIds, beforeId, historyId };
       }
