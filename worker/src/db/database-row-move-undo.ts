@@ -11,6 +11,7 @@ import {
   rowMoveUndoImpact, rowUndoImpactBindings, undoRowsFingerprint, rowMoveRawFingerprint, type StoredMoveUndo,
 } from './database-row-move-undo-receipt';
 import { rowMoveSourceLinks, storeRowMoveRedo, type MoveRedoSnapshot } from './database-row-move-redo-receipt';
+import { planRowMoveReciprocalPeers, saveRowMoveReciprocalPeers } from './database-row-move-reciprocal';
 import { moveStatements, readLibraryDestination, rowPlacementGuard, type MoveParameters } from './library-move';
 import { workspaceActivityActor } from './workspace-activity';
 
@@ -64,7 +65,9 @@ function restoreSource(
   const properties = new Map(source.schema.properties.map((property) => [property.id, property]));
   for (const required of undo.sourceProperties) {
     const current = properties.get(required.id);
-    if (!current || current.type !== required.type || current.relation?.databaseId !== required.relation?.databaseId)
+    if (!current || current.type !== required.type || current.relation?.databaseId !== required.relation?.databaseId ||
+        current.relation?.inversePropertyId !== required.relation?.inversePropertyId ||
+        current.relation?.inverseArchiveId !== required.relation?.inverseArchiveId)
       conflict();
   }
   const titleId = source.schema.properties.find(({ type }) => type === 'title')!.id;
@@ -177,6 +180,10 @@ export async function undoDatabaseRowMove(
     new Map(currentPages.results.map(({ id, title }) => [id, title])), actorId, stamp);
   const nextDestination = target ? await removeFromDestination(target, undo) : null;
 
+  const reciprocalPeers = target && nextDestination ? await planRowMoveReciprocalPeers(db, workspaceId, actorId,
+    { id: target.page.id, data: target.data, rows: nextDestination.removed },
+    { id: source.page.id, data: sourceData, rows: restored }, stamp, undo.reciprocal ?? [], true) : [];
+
   const sourceToken = crypto.randomUUID();
   const sourceGuard: [string, string] = [databaseId, sourceToken];
   const commit = { databaseId, token: sourceToken };
@@ -204,6 +211,7 @@ export async function undoDatabaseRowMove(
       ...snapshotSideEffects(db, target, token, stamp, actorId, authorName),
     );
   }
+  statements.push(...saveRowMoveReciprocalPeers(db, reciprocalPeers, sourceGuard, actorId, authorName, stamp));
   statements.push(...verifyTransferReferences(db, source.page, restored, sourceData.schema.properties, actorId, sourceGuard));
   statements.push(...moveStatements(db, reverse, commit));
   const restoredPlacement = JSON.stringify(undo.moved.map(({ pageId, pageCreatedAt, sortOrder }) =>
@@ -250,6 +258,7 @@ export async function undoDatabaseRowMove(
       undo.sourceLinks.some(({ dependsOn }) => dependsOn.length > 0),
     comments: undo.comments,
     ...(undo.formSubmissions?.length && { formSubmissions: undo.formSubmissions }),
+    ...(undo.reciprocal && { reciprocal: undo.reciprocal }),
     ...(target && nextDestination && { target: {
       rows: nextDestination.removed, titleId: nextDestination.titleId,
       properties: target.data.schema.properties.filter(({ id }) => targetPropertyIds.has(id))

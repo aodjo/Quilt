@@ -861,6 +861,48 @@ try {
   await checkNestedOrder();
   console.log('Verified sibling sidebar drops, placement beside the source database, Undo/Redo, and rejection when the anchor changes parents.');
 
+  stage = 'moving a two-way relation row to a database with a matching relation';
+  const relationSource = await makePage('양방향 이동 원본', { type: 'database' });
+  const relationTarget = await makePage('양방향 이동 대상', { type: 'database' });
+  const relationPeer = await makePage('양방향 이동 관계 대상', { type: 'database' });
+  const pair = async (database: Page, name: string) => {
+    const configured = await mutate(database, { type: 'property.add', inverseName: name, property: {
+      id: 'paired', name: '연결 항목', type: 'relation', relation: { databaseId: relationPeer.id },
+    } });
+    const opposite = configured.schema.properties.find(({ id }) => id === 'paired')?.relation?.inversePropertyId;
+    assert.ok(opposite);
+    return opposite;
+  };
+  const sourceInverse = await pair(relationSource, '원본에 있던 연결');
+  const targetInverse = await pair(relationTarget, '대상으로 옮긴 연결');
+  await mutate(relationPeer, { type: 'row.add', row: {
+    id: 'relation-peer', cells: { title: '연결된 원래 페이지' }, createdAt: now, updatedAt: now,
+  } });
+  await mutate(relationSource, { type: 'row.add', row: {
+    id: 'paired-move-row', cells: { title: '양방향으로 옮길 항목', paired: ['relation-peer'] }, createdAt: now, updatedAt: now,
+  } });
+  const { pageId: relationPageId } = await request<{ pageId: string }>(`${databaseApi(relationSource)}/row/paired-move-row/page`);
+  await saveBody(relationPageId, '양방향 링크와 함께 보존되는 본문');
+  await page.goto(`${origin}/${relationSource.id}`);
+  await row('paired-move-row').locator('.qdb-open-row').click();
+  await openMove(peek.locator('.qdb-row-header'));
+  await search.fill(relationTarget.title);
+  await page.locator(`[data-library-move-database="${relationTarget.id}"]`).click();
+  const pairedMove = await applyMove(relationSource, ['paired-move-row'], { kind: 'database', databaseId: relationTarget.id });
+  assert.ok(pairedMove.ok(), await pairedMove.text());
+  const pairedReceipt = await pairedMove.json() as DatabaseRowMoveResult;
+  assert.deepEqual(pairedReceipt.movedIds, [relationPageId]);
+  const movedRelationId = pairedReceipt.rows[0]?.rowId;
+  assert.ok(movedRelationId);
+  assert.deepEqual((await readDb(relationPeer)).rows[0]?.cells, {
+    title: '연결된 원래 페이지', [sourceInverse]: [], [targetInverse]: [movedRelationId],
+  });
+  assert.equal((await readBody(relationPageId, '양방향 링크와 함께 보존되는 본문')).parentId, relationTarget.id);
+  await undoMove(relationSource, pairedReceipt);
+  assert.deepEqual((await readDb(relationPeer)).rows[0]?.cells, { title: '연결된 원래 페이지', [sourceInverse]: ['paired-move-row'] });
+  assert.equal((await readBody(relationPageId, '양방향 링크와 함께 보존되는 본문')).parentId, relationSource.id);
+  console.log('Verified menu-driven two-way relation row move and Undo preserve the original page and both backlinks.');
+
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified database row moves, Undo preserving concurrent additions, and keyboard Undo/Redo interleaving row moves and cell edits.');
 } catch (error) {

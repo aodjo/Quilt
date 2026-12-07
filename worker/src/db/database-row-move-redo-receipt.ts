@@ -21,6 +21,7 @@ export interface MoveRedoSnapshot {
   needsSourceDependencies?: boolean;
   comments: StoredMoveUndo['comments'];
   formSubmissions?: StoredMoveUndo['formSubmissions'];
+  reciprocal?: StoredMoveUndo['reciprocal'];
   target?: {
     rows: DbRow[];
     titleId: string;

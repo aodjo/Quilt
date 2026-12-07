@@ -4,6 +4,7 @@ import type { Page } from '../types';
 import type { FormSubmissionMove } from './database-form-submissions';
 import type { LibraryDestinationPlacement } from './library-move';
 import { pagePermissionRankQuery } from './permissions';
+import type { RowMoveReciprocalDelta } from './database-row-move-reciprocal';
 import type { DatabaseRowMoveSiblingSnapshot } from './database-row-move-sibling';
 
 export interface UndoMovedRow {
@@ -25,6 +26,7 @@ export interface MoveUndoSnapshot {
   sourceProperties: Array<Pick<DbProperty, 'id' | 'type' | 'relation'>>;
   sourceLinks: Array<{ id: string; createdAt: string; parentRowId?: string; dependsOn: string[] }>;
   formSubmissions?: FormSubmissionMove[];
+  reciprocal?: RowMoveReciprocalDelta[];
   target?: {
     afterFingerprint: string;
     rowFingerprint: string;

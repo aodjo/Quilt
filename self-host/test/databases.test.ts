@@ -5388,6 +5388,170 @@ test('relation picker creation and sequenced buttons commit both sides of recipr
   }
 });
 
+test('cross-database row move transfers matching reciprocal values and replays exact peer links', async () => {
+  const f = await fixture();
+  try {
+    const destination = await f.create('Row destination');
+    const first = await f.create('First external peer');
+    const second = await f.create('Second external peer');
+    const endpoint = (page: Page) => `/api/database/${page.id}`;
+    const read = async (page: Page) => await (await f.req('owner', endpoint(page))).json() as DbData;
+    const save = async (page: Page, action: DbMutation) => {
+      const response = await f.req('owner', endpoint(page) + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as DbData;
+    };
+    const stamp = new Date().toISOString();
+    const add = (page: Page, id: string, cells: Record<string, DbValue> = {}) => save(page, { type: 'row.add', row: {
+      id, cells: { title: id, ...cells }, createdAt: stamp, updatedAt: stamp,
+    } });
+    const pair = async (page: Page, peer: Page, id: string, inverseName: string, name: string) => {
+      const data = await save(page, { type: 'property.add', inverseName, property: {
+        id, name, type: 'relation', relation: { databaseId: peer.id },
+      } });
+      const inverse = data.schema.properties.find((field) => field.id === id)?.relation?.inversePropertyId;
+      assert.ok(inverse);
+      return inverse;
+    };
+    const firstBefore = await pair(f.page, first, 'first', 'Project rows', 'First link');
+    const firstAfter = await pair(destination, first, 'mapped-first', 'Destination rows', 'First link');
+    const secondBefore = await pair(f.page, second, 'second', 'Project rows', 'Second link');
+    const secondAfter = await pair(destination, second, 'second', 'Destination rows', 'Second link');
+    await add(first, 'peer-one');
+    const peerPage = await f.req('owner', `${endpoint(first)}/row/peer-one/page`);
+    assert.equal(peerPage.status, 200, await peerPage.clone().text());
+    await add(second, 'peer-two');
+    await add(destination, 'moving');
+    await add(destination, 'retained');
+    await add(f.page, 'moving', { first: ['peer-one'], second: ['peer-two'] });
+    const rendered = await f.req('owner', f.endpoint + '/row/moving/page');
+    assert.equal(rendered.status, 200, await rendered.clone().text());
+    const { pageId } = await rendered.json() as { pageId: string };
+    const content = templateBody('A moved page keeps its original document body');
+    assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content })).status, 200);
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    const move = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body, headers);
+    const args = { rowIds: ['moving'], destination: { kind: 'database', databaseId: destination.id } };
+    const cap = (limit?: 1) => save(first, { type: 'property.update', id: firstAfter, patch: {
+      relation: { databaseId: destination.id, limit },
+    } });
+    await cap(1);
+    const editUnrelatedLink = (selected: string[]) => save(destination, { type: 'row.update', id: 'retained', cells: { 'mapped-first': selected } });
+    await editUnrelatedLink(['peer-one']);
+    const blocked = await move(args);
+    assert.equal(blocked.status, 409, await blocked.clone().text());
+    assert.equal((await blocked.json() as { code: string }).code, 'reciprocalRelation');
+    assert.deepEqual((await read(first)).rows[0]?.cells[firstBefore], ['moving']);
+    assert.deepEqual((await read(first)).rows[0]?.cells[firstAfter], ['retained']);
+    assert.equal((await read(destination)).rows.some((row) => row.pageId === pageId), false);
+    await editUnrelatedLink([]);
+    await cap();
+    const moved = await move(args);
+    assert.equal(moved.status, 200, await moved.clone().text());
+    const result = await moved.json() as { movedIds: string[]; rows: { sourceRowId: string; rowId: string; pageId: string }[]; undoId?: string };
+    assert.ok(result.undoId);
+    assert.deepEqual(result.movedIds, [pageId]);
+    const movedId = result.rows[0]?.rowId;
+    assert.ok(movedId && movedId !== 'moving');
+    assert.equal((await f.get()).rows.find((row) => row.id === 'moving'), undefined);
+    assert.deepEqual((await read(destination)).rows.find((row) => row.id === movedId)?.cells,
+      { title: 'moving', 'mapped-first': ['peer-one'], second: ['peer-two'] });
+    const peerValues = async () => {
+      const [one, two] = await Promise.all([read(first), read(second)]);
+      return [one.rows[0]?.cells[firstBefore], one.rows[0]?.cells[firstAfter],
+        two.rows[0]?.cells[secondBefore], two.rows[0]?.cells[secondAfter]];
+    };
+    assert.deepEqual(await peerValues(), [[], [movedId], [], [movedId]]);
+    await editUnrelatedLink(['peer-one']);
+    const rejectedUndo = await move({ undoId: result.undoId }, '/undo');
+    assert.equal(rejectedUndo.status, 409, await rejectedUndo.clone().text());
+    assert.deepEqual(await peerValues(), [[], [movedId, 'retained'], [], [movedId]]);
+    assert.equal((await read(destination)).rows.some((row) => row.pageId === pageId), true);
+    await editUnrelatedLink([]);
+    await save(first, { type: 'row.update', id: 'peer-one', cells: { title: 'Independent peer title edit' } });
+    const undone = await move({ undoId: result.undoId }, '/undo');
+    assert.equal(undone.status, 200, await undone.clone().text());
+    const { redoId } = await undone.json() as { redoId?: string };
+    assert.ok(redoId);
+    assert.deepEqual(await peerValues(), [['moving'], [], ['moving'], undefined]);
+    assert.equal((await f.get()).rows[0]?.pageId, pageId);
+    assert.equal((await read(first)).rows[0]?.cells.title, 'Independent peer title edit');
+    const redone = await move({ redoId }, '/redo');
+    assert.equal(redone.status, 200, await redone.clone().text());
+    assert.deepEqual(await peerValues(), [[], [movedId], [], [movedId]]);
+    assert.equal((await read(destination)).rows.find((row) => row.id === movedId)?.pageId, pageId);
+    assert.equal(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(pageId)?.content, content);
+  } finally {
+    await f.close();
+  }
+});
+
+test('cross-database reciprocal row move rolls back if an external peer changes before commit', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const destination = await f.create('Move destination');
+    const peer = await f.create('Move peer');
+    const save = async (page: Page, action: DbMutation) => {
+      const response = await f.req('owner', `/api/database/${page.id}/mutate`, 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as DbData;
+    };
+    for (const source of [f.page, destination]) await save(source, { type: 'property.add', inverseName: `From ${source.title}`,
+      property: { id: 'paired', name: 'Paired', type: 'relation', relation: { databaseId: peer.id } },
+    });
+    const stamp = new Date().toISOString();
+    await save(peer, { type: 'row.add', row: { id: 'peer', cells: { title: 'Peer' }, createdAt: stamp, updatedAt: stamp } });
+    await f.addRow('moving');
+    await f.mutate({ type: 'row.update', id: 'moving', cells: { paired: ['peer'] } });
+    const before = (id: string) => f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(id)?.content;
+    const original = before(f.page.id), target = before(destination.id);
+    const pageCount = () => f.db.sqlite.prepare('SELECT count(*) AS total FROM pages_meta WHERE parent_id IN (?,?)').get(f.page.id, destination.id)?.total;
+    const count = pageCount();
+    const transfer = (id: string) => f.req('owner', f.endpoint + '/rows/move', 'POST', {
+      rowIds: [id], destination: { kind: 'database', databaseId: destination.id },
+    }, { 'X-Workspace-Id': f.workspace.id });
+    let raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('database_row_move_reciprocal_changed'))) {
+        raced = true;
+        f.db.sqlite.prepare(`UPDATE page_content SET content=json_set(content,'$.rows[0].cells.title',?) WHERE page_id=?`)
+          .run('A concurrent peer edit', peer.id);
+      }
+      return batch(statements);
+    };
+    const rejected = await transfer('moving');
+    assert.equal(rejected.status, 409, await rejected.clone().text());
+    assert.equal(raced, true);
+    assert.equal(before(f.page.id), original);
+    assert.equal(before(destination.id), target);
+    assert.equal(pageCount(), count);
+    f.db.batch = batch;
+    assert.equal((await transfer('moving')).status, 200);
+    const related = await (await f.req('owner', `/api/database/${peer.id}`)).json() as DbData;
+    assert.equal(related.rows[0]?.cells.title, 'A concurrent peer edit');
+
+    await f.mutate({ type: 'property.add', inverseName: 'Self mirror', property: {
+      id: 'self-paired', name: 'Self paired', type: 'relation', relation: { databaseId: f.page.id },
+    } });
+    await save(destination, { type: 'property.add', inverseName: 'Destination mirror', property: {
+      id: 'self-paired', name: 'Self paired', type: 'relation', relation: { databaseId: f.page.id },
+    } });
+    await f.addRow('not-moving');
+    await f.addRow('self-moving');
+    await f.mutate({ type: 'row.update', id: 'self-moving', cells: { 'self-paired': ['not-moving'] } });
+    const localSnapshot = before(f.page.id);
+    const unsupported = await transfer('self-moving');
+    assert.equal(unsupported.status, 409, await unsupported.clone().text());
+    assert.equal((await unsupported.json() as { code: string }).code, 'reciprocalRelation');
+    assert.equal(before(f.page.id), localSnapshot);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});
+
 test('relation picker creation checks both ACLs and rolls back stale targets or revoked access', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);

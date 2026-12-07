@@ -1,6 +1,5 @@
 import { databaseRelationLimitsAllowChanges, databaseRowDescendantRows, normalizeDatabase, structureLockedFor } from '../lib/database';
 import { rowTransferCells, rowTransferProperties, rowTransferTopology } from '../lib/database-row-transfer';
-import { reciprocalRelationCellsChanged } from '../lib/database-reciprocal-relations';
 import type { DatabaseRowMoveRequest, DatabaseRowMoveResult, DatabaseRowMoveStructureLoss } from '../lib/database-row-move-types';
 import type { DbData, DbProperty, DbRow } from '../lib/database-types';
 import type { Page, User } from '../types';
@@ -12,6 +11,7 @@ import {
 import { rowMoveRawFingerprint, storeRowMoveUndo, undoRowsFingerprint, type MoveUndoSnapshot } from './database-row-move-undo-receipt';
 import { placeDatabaseRowsBesideSibling, readDatabaseRowMoveSibling } from './database-row-move-sibling';
 import { guardRowMoveRedo, readRowMoveRedo, rowMoveSourceLinks, type MoveRedoSnapshot } from './database-row-move-redo-receipt';
+import { guardRowMoveReciprocalMapping, planRowMoveReciprocalPeers, saveRowMoveReciprocalPeers } from './database-row-move-reciprocal';
 import { pageArchiveExistsSql } from './page-archives';
 import { recordPageEditor } from './page-editors';
 import { getPage, getPageContent } from './pages';
@@ -269,7 +269,9 @@ function preservesProperties(properties: DbProperty[], expected: MoveRedoSnapsho
   const byId = new Map(properties.map((property) => [property.id, property]));
   return expected.every((required) => {
     const actual = byId.get(required.id);
-    return actual?.type === required.type && actual.relation?.databaseId === required.relation?.databaseId;
+    return actual?.type === required.type && actual.relation?.databaseId === required.relation?.databaseId &&
+      actual.relation?.inversePropertyId === required.relation?.inversePropertyId &&
+      actual.relation?.inverseArchiveId === required.relation?.inverseArchiveId;
   });
 }
 
@@ -424,8 +426,6 @@ export async function moveDatabaseRows(
     }) : [];
     if (target) propertyChanges = [...transfer.mappings].flatMap(([from, to]) => from === to.id ? [] : [[from, to.id]]);
   }
-  if (target && reciprocalRelationCellsChanged(target.data, { ...target.data, rows: added }))
-    throw new DatabaseRowMoveError('reciprocalRelation');
   const result: DatabaseRowMoveResult = { movedIds: pages.map(({ id }) => id), rows: pages.map((page, index) => ({
     sourceRowId: page.source.id, pageId: page.id, ...(added[index] && { rowId: added[index].id }),
   })) };
@@ -458,6 +458,14 @@ export async function moveDatabaseRows(
     views: targetStartCount ? target.data.views.map((view) => view.rowOrder
       ? { ...view, rowOrder: [...incomingIds, ...view.rowOrder] } : view) : target.data.views,
     subItemsEnabled } : null;
+  let reciprocalPeers: Awaited<ReturnType<typeof planRowMoveReciprocalPeers>> = [];
+  if (target && nextTarget) {
+    const departed = { id: source.page.id, data: source.data, rows: selected };
+    const arriving = { id: target.page.id, data: nextTarget, rows: added };
+    if (!replay) guardRowMoveReciprocalMapping(departed, arriving, propertyMappings);
+    reciprocalPeers = await planRowMoveReciprocalPeers(db, workspaceId, actorId, departed, arriving, stamp,
+      replay ? replay.snapshot.reciprocal ?? [] : undefined);
+  }
   if (target && targetToken && nextTarget) {
     if (!databaseRelationLimitsAllowChanges(target.data, nextTarget)) return redoConflict();
     if (replay) {
@@ -476,6 +484,7 @@ export async function moveDatabaseRows(
       ...snapshotSideEffects(db, target, targetToken, stamp, actorId, authorName),
     );
   }
+  statements.push(...saveRowMoveReciprocalPeers(db, reciprocalPeers, guardKey, actorId, authorName, stamp));
   statements.push(...moveStatements(db, guard, commit));
   if (sibling) statements.push(...placeDatabaseRowsBesideSibling(db, actorId, workspaceId, destinationPlacement, sibling, result.movedIds, commit));
   statements.push(db.prepare(`SELECT CASE WHEN NOT (${wasSaved}) OR NOT EXISTS(
@@ -505,6 +514,7 @@ export async function moveDatabaseRows(
       ...(targetStartCount && { targetStartCount }),
       ...(sibling && { sibling }),
       ...(formSubmissions.length && { formSubmissions }),
+      ...(reciprocalPeers.length && { reciprocal: reciprocalPeers.map(({ delta }) => delta) }),
       moved: pages.map(({ source, id, createdAt, sortOrder, hydrate }, index) => ({
         source, pageId: id, pageCreatedAt: createdAt,
         sortOrder: hydrate ? index : sortOrder,
