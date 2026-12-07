@@ -171,6 +171,8 @@ import { databaseArchivedRowIds, pageArchiveExistsSql } from '../db/page-archive
 import { canReadButtonDependencies, recordButtonNotifications, recordPersonAssignments } from '../db/inbox';
 import {
   deletedDatabaseProperty,
+  databasePropertyTrashRelationCells,
+  type DatabasePropertyTrashRelationCell,
   deletedDatabasePropertyBytes,
   hasReservedDatabaseProperties,
   isPropertyDeletionId,
@@ -833,7 +835,7 @@ interface LinkedViewCommit {
 
 interface DatabaseCommitOptions {
   reciprocalSchemaWrite?: boolean;
-  restoredProperty?: { propertyId: string; deletionId: string; actorId: string };
+  restoredProperty?: { propertyId: string; deletionId: string; actorId: string; trashRelationCells?: DatabasePropertyTrashRelationCell[] };
   propertyArchives?: DatabasePropertyArchivePlans;
   restorePeer?: { page: Page; raw: string; deletionId: string };
   linkedViewWrite?: LinkedViewCommit;
@@ -4726,7 +4728,7 @@ databaseRouter.get('/:id/deleted-properties', async (c) => {
 
 type DeletedPropertyRecord = NonNullable<Awaited<ReturnType<typeof deletedDatabaseProperty>>>;
 
-function rebuildRestoredReciprocalRows(data: DbData, id: string, source: DbData, inverseId: string, limit?: 1): DbData {
+function restoredReciprocalSelection(source: DbData, inverseId: string, limit?: 1) {
   const activeSources = new Set(source.rows.map(({ id }) => id));
   const incoming = new Map<string, Set<string>>();
   for (const row of source.rows) {
@@ -4738,16 +4740,16 @@ function rebuildRestoredReciprocalRows(data: DbData, id: string, source: DbData,
       else incoming.set(value, new Set([row.id]));
     }
   }
-  return { ...data, rows: data.rows.map((row) => {
-    const saved = row.cells[id];
+  const select = (id: string, saved?: DbValue) => {
     const archived = Array.isArray(saved) ? saved.filter((value): value is string => typeof value === 'string') : [];
-    const added = incoming.get(row.id);
-    if (!archived.length && !added?.size) return row;
+    const added = incoming.get(id);
+    if (!archived.length && !added?.size) return;
     const values = [...new Set([...archived.filter((value) => !activeSources.has(value) || added?.has(value)), ...added ?? []])];
     if (limit === 1 && values.length > 1 && values.some((value) => !archived.includes(value)))
       return deny('Resolve the conflicting links before restoring the one-page relation', 409);
-    return { ...row, cells: { ...row.cells, [id]: values } };
-  }) };
+    return values;
+  };
+  return { select, incomingRowIds: [...incoming.keys()] };
 }
 
 async function restoreArchivedDatabaseRelation(
@@ -4776,13 +4778,23 @@ async function restoreArchivedDatabaseRelation(
         ? { ...field, relation: pairedRelation } : field) },
     };
     const restored = restoreDatabaseProperty(sameDatabase ? peerData : previous.data, deleted.archive);
-    const data = rebuildRestoredReciprocalRows({ ...restored, revision: previous.data.revision + 1 },
-      deleted.id, peerData, inverseId, relation.limit);
+    const { select, incomingRowIds } = restoredReciprocalSelection(peerData, inverseId, relation.limit);
+    const data: DbData = { ...restored, revision: previous.data.revision + 1, rows: restored.rows.map((row) => {
+      const values = select(row.id, row.cells[deleted.id]);
+      return values ? { ...row, cells: { ...row.cells, [deleted.id]: values } } : row;
+    }) };
+    const trashed = await databasePropertyTrashRelationCells(db, source, deleted.deletionId, deleted.id, incomingRowIds);
+    const trashRelationCells = trashed.flatMap((row) => {
+      const values = select(row.rowId, row.values);
+      return values && !equal(values, row.values) ? [{ ...row, values }] : [];
+    });
     const plans = new Map([[source.id, { page: source, previous, data }]]);
     if (!sameDatabase) plans.set(target.id, { page: target, previous: other, data: peerData });
     const staged = new Map([...plans].map(([id, { data }]) => [id, data]));
     await validateReferences(db, actorId, source, data, previous.data, data.rows, staged, new Set([deleted.id]));
-    if (await commitDatabaseReciprocalWrites(c, plans, source.id, { reciprocalSchemaWrite: true, restoredProperty, editorId: actorId }))
+    if (await commitDatabaseReciprocalWrites(c, plans, source.id, {
+      reciprocalSchemaWrite: true, restoredProperty: { ...restoredProperty, trashRelationCells }, editorId: actorId,
+    }))
       return data;
     return;
   }

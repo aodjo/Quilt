@@ -6035,6 +6035,54 @@ test('deleting either field archives both and individually restored self relatio
   }
 });
 
+test('restoring an inverse property reconciles the back-links of rows still in Trash', async () => {
+  const f = await fixture();
+  try {
+    const paired = await f.mutate({ type: 'property.add', inverseName: 'Reverse', property: {
+      id: 'forward', name: 'Forward', type: 'relation', relation: { databaseId: f.page.id },
+    } });
+    const inverse = paired.schema.properties.find(({ id }) => id === 'forward')?.relation?.inversePropertyId;
+    assert.ok(inverse);
+    await f.addRow('one');
+    await f.addRow('two');
+    await f.addRow('three');
+    await f.addRow('four');
+    await f.addRow('five');
+    await f.mutate({ type: 'row.update', id: 'one', cells: { forward: ['two', 'three', 'four'] } });
+    await f.mutate({ type: 'row.bulkDelete', ids: ['three', 'four'] });
+    await f.mutate({ type: 'property.delete', id: 'forward' });
+    const endpoint = f.endpoint + '/deleted-properties';
+    const { properties: archived } = await (await f.req('owner', endpoint)).json() as { properties: DbDeletedProperty[] };
+    const restore = async (propertyId: string) => {
+      const record = archived.find(({ id }) => id === propertyId);
+      assert.ok(record);
+      const response = await f.req('owner', `${endpoint}/${record.deletionId}/restore`, 'POST');
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    await restore('forward');
+    await f.mutate({ type: 'row.update', id: 'one', cells: { forward: ['two', 'three', 'four', 'five'] } });
+    await f.mutate({ type: 'row.bulkDelete', ids: ['two', 'five'] });
+    await f.mutate({ type: 'row.update', id: 'one', cells: { forward: ['three', 'five'] } });
+    await restore(inverse);
+    for (const id of ['two', 'three', 'four', 'five']) {
+      const trash = f.db.sqlite.prepare(`SELECT trash_id FROM trash_meta WHERE
+        page_meta_json ->> '$._databaseId'=? AND page_meta_json ->> '$._databaseRow.id'=?`).get(f.page.id, id);
+      assert.ok(trash?.trash_id);
+      const restored = await f.req('owner', `/api/trash/${String(trash.trash_id)}/restore`, 'POST');
+      assert.equal(restored.status, 200, await restored.clone().text());
+    }
+    const data = await f.get();
+    const cells = (id: string) => data.rows.find((row) => row.id === id)?.cells;
+    assert.deepEqual(cells('one')?.forward, ['three', 'five']);
+    assert.deepEqual(cells('two')?.[inverse] ?? [], []);
+    assert.deepEqual(cells('three')?.[inverse], ['one']);
+    assert.deepEqual(cells('four')?.[inverse] ?? [], []);
+    assert.deepEqual(cells('five')?.[inverse], ['one']);
+  } finally {
+    await f.close();
+  }
+});
+
 test('cross-database paired archive and restore roll back on permission drift and retry a peer content change safely', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);

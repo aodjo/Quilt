@@ -43,10 +43,55 @@ export async function hasReservedDatabaseProperties(
   ).bind(...identityValues(page), JSON.stringify(propertyIds), restoredId).first();
 }
 
+export interface DatabasePropertyTrashRelationCell {
+  pageId: string;
+  rowId: string;
+  createdAt: string;
+  values: string[];
+}
+
+/** A trashed row may hold its value in the column archive or in its older row snapshot. */
+export async function databasePropertyTrashRelationCells(
+  db: D1Database, page: DatabaseIdentity, deletionId: string, propertyId: string, incomingRowIds: readonly string[],
+): Promise<DatabasePropertyTrashRelationCell[]> {
+  const { results } = await db.prepare(`WITH property AS MATERIALIZED (
+      SELECT archive_json -> '$.property' definition, archive_json -> '$.rows' cells
+      FROM database_deleted_properties WHERE ${identity} AND deletion_id=? AND property_id=?
+    ), saved AS MATERIALIZED (
+      SELECT entry.value ->> '$.pageId' pageId, entry.value ->> '$.id' rowId,
+        entry.value ->> '$.createdAt' createdAt, entry.value -> '$.value' cell
+      FROM property, json_each(property.cells) entry WHERE entry.value ->> '$.pageId' IS NOT NULL
+    ), rows AS MATERIALIZED (
+      SELECT trash.page_id pageId, trash.page_meta_json ->> '$._databaseRow.id' rowId,
+        trash.page_meta_json ->> '$._databaseRow.createdAt' createdAt,
+        trash.page_meta_json -> '$._databaseRow.cells' -> ? cell,
+        EXISTS(SELECT 1 FROM json_each(trash.page_meta_json,'$._databaseProperties') field
+          WHERE field.value ->> '$.id'=property.definition ->> '$.id') alreadyPresent,
+        EXISTS(SELECT 1 FROM json_each(trash.page_meta_json,'$._databaseProperties') field
+          WHERE field.value ->> '$.id'=? AND field.value ->> '$.type'='relation'
+            AND field.value ->> '$.relation.databaseId'=property.definition ->> '$.relation.databaseId'
+            AND field.value ->> '$.relation.inversePropertyId'=property.definition ->> '$.relation.inversePropertyId') compatible
+      FROM trash_meta trash CROSS JOIN property
+      WHERE trash.page_meta_json ->> '$._databaseId'=? AND trash.page_meta_json ->> '$._databaseCreatedAt'=?
+        AND trash.page_meta_json ->> '$._databaseRow.pageId'=trash.page_id
+    ) SELECT rows.pageId,rows.rowId,rows.createdAt,CASE WHEN rows.compatible THEN rows.cell ELSE saved.cell END cell
+      FROM rows LEFT JOIN saved USING(pageId,rowId,createdAt)
+      WHERE (rows.compatible AND json_type(rows.cell)='array') OR (NOT rows.alreadyPresent AND json_type(saved.cell)='array')
+        OR ((rows.compatible OR NOT rows.alreadyPresent) AND rows.rowId IN (SELECT value FROM json_each(?)))`)
+    .bind(...identityValues(page), deletionId, propertyId, `$."${propertyId}"`, propertyId, ...identityValues(page),
+      JSON.stringify(incomingRowIds))
+    .all<Omit<DatabasePropertyTrashRelationCell, 'values'> & { cell: string | null }>();
+  return results.map(({ cell, ...row }) => {
+    const value = cell && JSON.parse(cell);
+    return { ...row, values: Array.isArray(value) ? value : [] };
+  });
+}
+
 interface RestorePrecondition {
   propertyId: string;
   deletionId: string;
   actorId: string;
+  trashRelationCells?: DatabasePropertyTrashRelationCell[];
 }
 
 export function propertyArchivePreconditions(
@@ -158,6 +203,29 @@ export function propertyArchiveStatements(
         AND ${committed}`,
     ).bind(...scope, restored.propertyId, restored.deletionId,
       `$._databaseRow.cells."${restored.propertyId}"`, ...scope, restored.propertyId, ...condition));
+    if (restored.trashRelationCells?.length) statements.push(db.prepare(
+      `WITH property AS MATERIALIZED (
+        SELECT archive_json -> '$.property' definition FROM database_deleted_properties
+        WHERE ${identity} AND property_id=? AND deletion_id=?
+      )
+      UPDATE trash_meta AS trash SET page_meta_json=CASE WHEN EXISTS(
+        SELECT 1 FROM json_each(trash.page_meta_json,'$._databaseProperties') field WHERE field.value ->> '$.id'=?
+      ) THEN json_set(trash.page_meta_json, ?, change.value -> '$.values')
+        ELSE json_set(trash.page_meta_json, ?, change.value -> '$.values', '$._databaseProperties[#]', json(property.definition)) END
+      FROM json_each(?) change CROSS JOIN property
+      WHERE trash.page_id=change.value ->> '$.pageId' AND trash.page_meta_json ->> '$._databaseId'=?
+        AND trash.page_meta_json ->> '$._databaseCreatedAt'=?
+        AND trash.page_meta_json ->> '$._databaseRow.pageId'=trash.page_id
+        AND trash.page_meta_json ->> '$._databaseRow.id'=change.value ->> '$.rowId'
+        AND trash.page_meta_json ->> '$._databaseRow.createdAt'=change.value ->> '$.createdAt'
+        AND NOT EXISTS(SELECT 1 FROM json_each(trash.page_meta_json,'$._databaseProperties') field
+          WHERE field.value ->> '$.id'=? AND (field.value ->> '$.type' IS NOT 'relation'
+            OR field.value ->> '$.relation.databaseId' IS NOT (property.definition ->> '$.relation.databaseId')
+            OR field.value ->> '$.relation.inversePropertyId' IS NOT (property.definition ->> '$.relation.inversePropertyId')))
+        AND ${committed}`,
+    ).bind(...scope, restored.propertyId, restored.deletionId, restored.propertyId,
+      `$._databaseRow.cells."${restored.propertyId}"`, `$._databaseRow.cells."${restored.propertyId}"`,
+      JSON.stringify(restored.trashRelationCells), ...scope, restored.propertyId, ...condition));
     statements.push(db.prepare(
       `DELETE FROM database_deleted_properties WHERE ${identity} AND property_id=? AND deletion_id=? AND ${committed}`,
     ).bind(...scope, restored.propertyId, restored.deletionId, ...condition));
