@@ -3434,6 +3434,16 @@ try {
   const relationDashboard = await makePage('관계형 작업 대시보드', { type: 'database' });
   const remoteDashboardSource = await makePage('대시보드의 외부 보기 원본', { type: 'database' });
   const dashboardRelationTarget = await makePage('대시보드 관계형 대상', { type: 'database' });
+  const viewOnlyAuthorId = 'dashboard-target-author';
+  database.sqlite.prepare('INSERT INTO users(id,username,name,email,email_verified,created_at,updated_at) VALUES (?,?,?,?,1,1,1)')
+    .run(viewOnlyAuthorId, viewOnlyAuthorId, '보기 전용 대상 소유자', 'dashboard-target-author@example.test');
+  database.sqlite.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at) VALUES (?,?,'member',1)")
+    .run(workspace.id, viewOnlyAuthorId);
+  const viewOnlyAuthor = await signIn(viewOnlyAuthorId);
+  const viewOnlyDashboardTarget = await makePage('대시보드의 보기 전용 관계형 대상', { type: 'database' }, viewOnlyAuthor);
+  await request(`${pageApi(viewOnlyDashboardTarget.id)}/sharing/people`, 'POST', { email: 'owner@example.test', permission: 'view' }, viewOnlyAuthor);
+  const dashboardViewOnlyApi = `/api/database/${viewOnlyDashboardTarget.id}`;
+  assert.equal((await request<DbData>(dashboardViewOnlyApi)).permission, 'view');
   const dashboardTargetApi = `/api/database/${dashboardRelationTarget.id}`;
   const dashboardOriginalTarget = { id: 'dashboard-original-target', title: '대시보드에서 열 원본 항목' };
   const dashboardTargetStatus = { id: 'dashboard-target-status', name: '준비 상태', label: '검증 대기' };
@@ -3446,14 +3456,15 @@ try {
     id: dashboardOriginalTarget.id, cells: { title: dashboardOriginalTarget.title, [dashboardTargetStatus.id]: 'waiting' },
     createdAt: now, updatedAt: now,
   } } satisfies DbMutation);
-  await request(`/api/database/${readOnlyTarget.id}/mutate`, 'POST', { type: 'row.add', row: {
+  await request(`${dashboardViewOnlyApi}/mutate`, 'POST', { type: 'row.add', row: {
     id: dashboardTargetReadOnly.id, cells: { title: dashboardTargetReadOnly.title }, createdAt: now, updatedAt: now,
-  } } satisfies DbMutation, member);
+  } } satisfies DbMutation, viewOnlyAuthor);
+  await viewOnlyAuthor.close();
 
   const dashboardRelation = { id: 'dashboard-relation', name: '대시보드 관계형', type: 'relation',
     relation: { databaseId: dashboardRelationTarget.id } } as const;
   const dashboardReadOnlyRelation = { id: 'dashboard-read-only-relation', name: '보기 전용 대상 관계형', type: 'relation',
-    relation: { databaseId: readOnlyTarget.id } } as const;
+    relation: { databaseId: viewOnlyDashboardTarget.id } } as const;
   const dashboardFixtures = [
     { page: relationDashboard, key: 'dashboard-local-relations', rowId: 'dashboard-local-row', title: '로컬 위젯 원본 행' },
     { page: remoteDashboardSource, key: 'dashboard-remote-relations', rowId: 'dashboard-remote-row', title: '외부 위젯 원본 행' },
