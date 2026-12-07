@@ -801,8 +801,7 @@ export function TimelineGrid({
                 const selectingDependency = !!dependency.draft;
                 const eligibleTarget = selectingDependency && dependency.draft?.predecessor.rowId !== row.id;
                 const timed = start.includes('T') && (!end || end.includes('T'));
-                const unit =
-                  timed && scale === 'hours' ? QUARTER_HOUR : timed && scale === 'day' ? HOUR : DAY;
+                const unit = timed && (scale === 'hours' || scale === 'day') ? QUARTER_HOUR : DAY;
                 const drag = (event: PointerEvent<HTMLButtonElement>) => {
                   const active = pointer.current;
                   if (active?.id !== event.pointerId || active.placementId !== placementId) return;

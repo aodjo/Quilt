@@ -887,6 +887,59 @@ try {
   assert.equal(await timelineScale.inputValue(), 'week');
   console.log('Verified new timelines start at Month and zoom persists independently for native and linked timelines.');
 
+  stage = 'moving and resizing timed timeline bars in quarter-hour steps';
+  const timedBarId = 'timeline-edit-timed-range';
+  const dateOnlyBarId = 'timeline-edit-date-only-range';
+  const timedRange = (start: string, end: string) => `2026-12-07T${start}:12+09:00/2026-12-07T${end}:12+09:00`;
+  for (const [id, date] of [[timedBarId, timedRange('11:30', '12:30')], [dateOnlyBarId, '2026-12-07/2026-12-08']]) {
+    await request(`${timelineApi}/mutate`, 'POST', { type: 'row.add', row: {
+      id, cells: { title: id, [timelineStart.id]: date }, createdAt: now, updatedAt: now,
+    } });
+  }
+  await page.clock.setFixedTime(new Date('2026-12-07T12:00:00+09:00'));
+  await page.goto(`${origin}/${timelineDatabase.id}?view=${timelineRangeView}`);
+  assert.equal(await timelineScale.inputValue(), 'day');
+  const timedBar = timelineTrack(timedBarId).locator('.qdb-timeline-bar');
+  const trackResize = (id: string, edge: 'start' | 'end') =>
+    timelineTrack(id).locator(`.qdb-timeline-resize[data-edge="${edge}"]`);
+  const dragTimelineBar = async (target: Locator, dx: number) => {
+    await target.scrollIntoViewIfNeeded();
+    const bounds = await target.boundingBox();
+    assert.ok(bounds);
+    const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y, { steps: 4 });
+    await page.mouse.up();
+  };
+  const saveTimelineBar = async (id: string, value: string, gesture: () => Promise<unknown>) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((entry) => {
+        if (new URL(entry.url()).pathname !== `${timelineApi}/mutate`) return false;
+        const action = entry.request().postDataJSON() as DbMutation | null;
+        return action?.type === 'row.update' && action.id === id;
+      }),
+      gesture(),
+    ]);
+    assert.ok(response.ok(), await response.text());
+    const cells = (await response.json() as DbData).rows.find((row) => row.id === id)?.cells;
+    assert.equal(cells?.[timelineStart.id], value);
+    const [start, end] = value.split('/');
+    await timelineTrack(id).locator(`.qdb-timeline-bar[data-start="${start}"][data-end="${end}"]`).waitFor();
+  };
+  await saveTimelineBar(timedBarId, timedRange('11:45', '12:45'), () => dragTimelineBar(timedBar, 13));
+  await saveTimelineBar(timedBarId, timedRange('11:45', '13:00'), () => dragTimelineBar(trackResize(timedBarId, 'end'), 13));
+  await saveTimelineBar(timedBarId, timedRange('11:30', '13:00'), () => trackResize(timedBarId, 'start').press('ArrowLeft'));
+  await saveTimelineBar(dateOnlyBarId, '2026-12-07/2026-12-09', () => trackResize(dateOnlyBarId, 'end').press('ArrowRight'));
+  await saveTimelineScale(`${timelineApi}/mutate`, 'POST', 'hours');
+  await page.locator('.qdb-timeline-controls').getByRole('button', { name: '오늘', exact: true }).click();
+  await saveTimelineBar(timedBarId, timedRange('11:15', '13:00'), () => dragTimelineBar(trackResize(timedBarId, 'start'), -73));
+  await page.reload();
+  assert.equal(await timedBar.getAttribute('data-start'), '2026-12-07T11:15:12+09:00');
+  assert.equal(await timedBar.getAttribute('data-end'), '2026-12-07T13:00:12+09:00');
+  await page.clock.setFixedTime(new Date(now));
+  console.log('Verified timed bars move and resize by a quarter hour, preserve offset and seconds, and keep date-only keyboard resizing at one day.');
+
   stage = 'dropping sidebar documents at grouped list row edges';
   const listDatabase = await makePage('목록에서 문서를 옮길 데이터베이스', { type: 'database' });
   const listApi = `/api/database/${listDatabase.id}`;
